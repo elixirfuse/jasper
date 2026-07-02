@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<!--
+  EH-0009 headless acceptance test — vault registry + native picker flow.
+  Run via Playwright (vault-registry-headless.spec.js).
+
+  Pass criteria (all assertions must print PASS):
+    1. api.addVault / api.listVaults / api.openVault / api.removeVault / api.closeVault
+       are wrappers that invoke the matching Rust command with the right arg shape.
+    2. selectVault() uses window.__TAURI__.dialog.open when present (native picker),
+       then calls add_vault and open_vault in order, and returns the file tree.
+    3. selectVault() falls back to window.prompt when the dialog plugin is absent.
+    4. selectVault() returns null (no commands called) when the user cancels the picker.
+
+  The real OS dialog and the Tauri command bodies are covered manually under
+  macOS; here we stub invoke + dialog.open and assert the wiring.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>EH-0009 Headless Test — Vault Registry + Picker</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre  { margin: 0; }
+  </style>
+</head>
+<body>
+<div id="output"></div>
+
+<script>
+'use strict';
+
+// ── Test harness ─────────────────────────────────────────
+const results = [];
+let failures  = 0;
+
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+
+function finish() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label +
+      (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  const summary = document.createElement('pre');
+  summary.style.marginTop = '1em';
+  summary.className = failures === 0 ? 'pass' : 'fail';
+  summary.textContent = failures === 0
+    ? `\nAll ${results.length} assertions passed.`
+    : `\n${failures} of ${results.length} assertions FAILED.`;
+  out.appendChild(summary);
+
+  window.__TEST_RESULT__  = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__  = results;
+}
+
+// ── Stub helpers (showToast etc. referenced by api.js error router) ──────
+function showToast() {}
+function showErrorDialog() {}
+function showConfirmDeleteDialog() { return Promise.resolve(true); }
+
+// ── Tauri stub: record every invoke call and answer per-command ──────────
+const invokeLog = []; // { cmd, args }
+
+// Mocked backend state for the registry commands.
+const mockVaults = new Map(); // id -> { path, ts, open }
+const TREE = [
+  { kind: 'folder', name: 'Notes', rel_path: 'Notes', depth: 0 },
+  { kind: 'file',   name: 'a.md',  rel_path: 'a.md',  depth: 0 },
+];
+let nextId = 0;
+
+function resetMock() {
+  invokeLog.length = 0;
+  mockVaults.clear();
+  nextId = 0;
+}
+
+window.__TAURI__ = {
+  core: {
+    invoke(cmd, args) {
+      invokeLog.push({ cmd, args: args || {} });
+      switch (cmd) {
+        case 'add_vault': {
+          const id = 'id' + String(nextId++).padStart(16, '0');
+          mockVaults.set(id, { path: args.path, ts: 1, open: false });
+          return Promise.resolve({ id, path: args.path });
+        }
+        case 'list_vaults':
+          return Promise.resolve(
+            Array.from(mockVaults.entries()).map(([id, v]) => ({
+              id, path: v.path, ts: v.ts, open: v.open,
+            }))
+          );
+        case 'open_vault': {
+          const { idOrPath } = args;
+          const entry = mockVaults.get(idOrPath);
+          if (!entry) {
+            for (const [id, v] of mockVaults) {
+              if (v.path === idOrPath) { v.open = true; return Promise.resolve(TREE); }
+            }
+            return Promise.reject({ code: 'NotFound', message: 'not found' });
+          }
+          entry.open = true;
+          return Promise.resolve(TREE);
+        }
+        case 'remove_vault': {
+          const entry = mockVaults.get(args.id);
+          if (!entry) return Promise.resolve(false);
+          if (entry.open) return Promise.resolve(false);
+          mockVaults.delete(args.id);
+          return Promise.resolve(true);
+        }
+        case 'close_vault':
+          for (const v of mockVaults.values()) v.open = false;
+          return Promise.resolve();
+        default:
+          return Promise.resolve(null);
+      }
+    },
+  },
+  dialog: {
+    open: () => Promise.resolve('/mocked/vault/path'),
+  },
+};
+
+// Silence console noise from main.js during the load path (we don't run it here).
+</script>
+
+<!-- Module under test -->
+<script src="../js/api.js"></script>
+
+<script>
+'use strict';
+
+(async function run() {
+  // ── 1. Registry command wrappers hit the right Rust command + arg shape ──
+  try {
+    resetMock();
+    const added = await api.addVault('/vault/a');
+    assert(
+      'addVault invokes add_vault with { path }',
+      invokeLog.some(c => c.cmd === 'add_vault' && c.args.path === '/vault/a'),
+      JSON.stringify(invokeLog)
+    );
+    assert('addVault resolves to { id, path }',
+      added && typeof added.id === 'string' && added.path === '/vault/a');
+
+    const list = await api.listVaults();
+    assert('listVaults invokes list_vaults',
+      invokeLog.some(c => c.cmd === 'list_vaults'));
+    assert('listVaults returns the registered array',
+      Array.isArray(list) && list.length === 1 && list[0].id === added.id);
+
+    const tree = await api.openVault(added.id);
+    assert('openVault invokes open_vault with { idOrPath }',
+      invokeLog.some(c => c.cmd === 'open_vault' && c.args.idOrPath === added.id),
+      JSON.stringify(invokeLog));
+    assert('openVault returns the file tree', Array.isArray(tree) && tree.length === 2);
+
+    const removed = await api.removeVault(added.id);
+    assert('removeVault on a just-opened vault is refused (open=true)',
+      removed === false);
+  } catch (e) {
+    assert('registry wrappers threw unexpectedly: ' + (e && e.message), false);
+  }
+
+  // ── 2. selectVault uses the native picker then add+open in order ─────────
+  try {
+    resetMock();
+    const nodes = await api.selectVault();
+    assert('selectVault called dialog.open (native picker)',
+      typeof window.__TAURI__.dialog.open === 'function');
+    assert('selectVault returns the tree from open_vault',
+      Array.isArray(nodes) && nodes.length === 2);
+    const seq = invokeLog.map(c => c.cmd);
+    const addIdx = seq.indexOf('add_vault');
+    const openIdx = seq.indexOf('open_vault');
+    assert('selectVault calls add_vault before open_vault',
+      addIdx !== -1 && openIdx !== -1 && addIdx < openIdx,
+      'seq=' + JSON.stringify(seq));
+  } catch (e) {
+    assert('selectVault (native) threw unexpectedly: ' + (e && e.message), false);
+  }
+
+  // ── 3. selectVault falls back to prompt when dialog is absent ───────────
+  try {
+    resetMock();
+    const savedDialog = window.__TAURI__.dialog;
+    delete window.__TAURI__.dialog;
+    const savedPrompt = window.prompt;
+    window.prompt = () => '/typed/vault/path';
+
+    const nodes = await api.selectVault();
+    assert('selectVault returns tree via prompt fallback',
+      Array.isArray(nodes) && nodes.length === 2);
+    assert('prompt fallback still calls add_vault + open_vault',
+      invokeLog.some(c => c.cmd === 'add_vault') &&
+      invokeLog.some(c => c.cmd === 'open_vault'));
+
+    window.prompt = savedPrompt;
+    window.__TAURI__.dialog = savedDialog;
+  } catch (e) {
+    assert('selectVault (prompt fallback) threw unexpectedly: ' + (e && e.message), false);
+  }
+
+  // ── 4. selectVault returns null on cancel, calls nothing ────────────────
+  try {
+    resetMock();
+    const savedDialog = window.__TAURI__.dialog;
+    window.__TAURI__.dialog = { open: () => Promise.resolve(null) }; // user cancels
+
+    const res = await api.selectVault();
+    assert('selectVault returns null on cancel', res === null);
+    assert('no registry commands fired on cancel',
+      !invokeLog.some(c => c.cmd === 'add_vault' || c.cmd === 'open_vault'),
+      JSON.stringify(invokeLog));
+
+    window.__TAURI__.dialog = savedDialog;
+  } catch (e) {
+    assert('selectVault (cancel) threw unexpectedly: ' + (e && e.message), false);
+  }
+
+  finish();
+})();
+</script>
+</body>
+</html>

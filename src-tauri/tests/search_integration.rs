@@ -1,0 +1,249 @@
+// Search integration tests: verify content / path / file / tag / property
+// matching over a real on-disk fixture vault.
+//
+// Acceptance coverage:
+//   - content term finds the right files
+//   - tag:#foo returns only files containing that tag
+//   - path:Projects filters by path
+//   - [status] matches frontmatter property
+
+mod common;
+
+use jasper_lib::search::{parse_query, search_vault};
+
+// ── helpers ───────────────────────────────────────────────
+
+/// Build an extended vault with files needed for search tests.
+///
+/// Layout:
+/// ```
+/// <tempdir>/
+///   root.md                "# Root\nThis is the root note."
+///   Notes/
+///     Welcome.md           "# Welcome\n\nSome text [[Ideas]] and #mytag"
+///   Projects/
+///     alpha.md             frontmatter status:active, content "alpha project details"
+///     beta.md              frontmatter status:done, content "beta project done"
+///   Tags/
+///     tagged.md            "#rust #search content here"
+/// ```
+fn build_search_vault() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::TempDir::new().expect("create temp vault dir");
+    let root = dir.path();
+
+    // root note
+    std::fs::write(root.join("root.md"), "# Root\nThis is the root note.").unwrap();
+
+    // Notes folder
+    std::fs::create_dir_all(root.join("Notes")).unwrap();
+    std::fs::write(
+        root.join("Notes/Welcome.md"),
+        "# Welcome\n\nSome text [[Ideas]] and #mytag",
+    )
+    .unwrap();
+
+    // Projects folder with frontmatter
+    std::fs::create_dir_all(root.join("Projects")).unwrap();
+    std::fs::write(
+        root.join("Projects/alpha.md"),
+        "---\nstatus: active\n---\n# Alpha\nalpha project details",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("Projects/beta.md"),
+        "---\nstatus: done\n---\n# Beta\nbeta project done",
+    )
+    .unwrap();
+
+    // Tags folder
+    std::fs::create_dir_all(root.join("Tags")).unwrap();
+    std::fs::write(root.join("Tags/tagged.md"), "#rust #search content here").unwrap();
+
+    let canonical = root.canonicalize().expect("canonicalize vault root");
+    (dir, canonical)
+}
+
+// ── content-term search ───────────────────────────────────
+
+#[test]
+fn content_term_finds_matching_files() {
+    let (_guard, root) = build_search_vault();
+    let q = parse_query("root note");
+    let hits = search_vault(&root, &q);
+    let paths: Vec<&str> = hits.iter().map(|h| h.rel_path.as_str()).collect();
+    assert!(
+        paths.contains(&"root.md"),
+        "expected root.md in hits, got: {:?}",
+        paths
+    );
+    // Notes/Welcome.md does not contain "root note"
+    assert!(
+        !paths.contains(&"Notes/Welcome.md"),
+        "Welcome.md should not match 'root note': {:?}",
+        paths
+    );
+}
+
+#[test]
+fn content_term_returns_line_no_and_snippet() {
+    let (_guard, root) = build_search_vault();
+    let q = parse_query("root note");
+    let hits = search_vault(&root, &q);
+    let hit = hits
+        .iter()
+        .find(|h| h.rel_path == "root.md")
+        .expect("root.md hit not found");
+    assert!(
+        hit.line_no > 0,
+        "line_no should be non-zero for content hit"
+    );
+    assert!(
+        hit.snippet.to_lowercase().contains("root"),
+        "snippet should contain 'root': {:?}",
+        hit.snippet
+    );
+}
+
+// ── tag: operator ─────────────────────────────────────────
+
+#[test]
+fn tag_filter_returns_only_tagged_files() {
+    let (_guard, root) = build_search_vault();
+    let q = parse_query("tag:#mytag");
+    let hits = search_vault(&root, &q);
+    let paths: Vec<&str> = hits.iter().map(|h| h.rel_path.as_str()).collect();
+    assert!(
+        paths.contains(&"Notes/Welcome.md"),
+        "expected Notes/Welcome.md for tag:#mytag, got: {:?}",
+        paths
+    );
+    // Files without #mytag must not appear.
+    assert!(
+        !paths.contains(&"root.md"),
+        "root.md should not match tag:#mytag: {:?}",
+        paths
+    );
+}
+
+#[test]
+fn tag_filter_without_hash_prefix_also_works() {
+    let (_guard, root) = build_search_vault();
+    let q = parse_query("tag:mytag");
+    let hits = search_vault(&root, &q);
+    let paths: Vec<&str> = hits.iter().map(|h| h.rel_path.as_str()).collect();
+    assert!(
+        paths.contains(&"Notes/Welcome.md"),
+        "tag:mytag (no #) should match Notes/Welcome.md, got: {:?}",
+        paths
+    );
+}
+
+// ── path: operator ────────────────────────────────────────
+
+#[test]
+fn path_filter_restricts_to_matching_directory() {
+    let (_guard, root) = build_search_vault();
+    let q = parse_query("path:Projects");
+    let hits = search_vault(&root, &q);
+    let paths: Vec<&str> = hits.iter().map(|h| h.rel_path.as_str()).collect();
+    // Both Projects files should match.
+    assert!(
+        paths.iter().all(|p| p.contains("Projects")),
+        "path:Projects should return only files under Projects, got: {:?}",
+        paths
+    );
+    assert!(
+        paths.len() >= 2,
+        "expected at least alpha.md and beta.md, got: {:?}",
+        paths
+    );
+}
+
+#[test]
+fn path_filter_excludes_other_directories() {
+    let (_guard, root) = build_search_vault();
+    let q = parse_query("path:Projects");
+    let hits = search_vault(&root, &q);
+    let paths: Vec<&str> = hits.iter().map(|h| h.rel_path.as_str()).collect();
+    assert!(
+        !paths.contains(&"root.md"),
+        "root.md should not match path:Projects: {:?}",
+        paths
+    );
+    assert!(
+        !paths.iter().any(|p| p.contains("Notes")),
+        "Notes files should not match path:Projects: {:?}",
+        paths
+    );
+}
+
+// ── [property] operator ───────────────────────────────────
+
+#[test]
+fn property_key_exists_matches_frontmatter_files() {
+    let (_guard, root) = build_search_vault();
+    let q = parse_query("[status]");
+    let hits = search_vault(&root, &q);
+    let paths: Vec<&str> = hits.iter().map(|h| h.rel_path.as_str()).collect();
+    assert!(
+        paths.iter().any(|p| p.contains("alpha")),
+        "Projects/alpha.md should match [status], got: {:?}",
+        paths
+    );
+    assert!(
+        paths.iter().any(|p| p.contains("beta")),
+        "Projects/beta.md should match [status], got: {:?}",
+        paths
+    );
+    // root.md has no frontmatter.
+    assert!(
+        !paths.contains(&"root.md"),
+        "root.md has no frontmatter, should not match [status]: {:?}",
+        paths
+    );
+}
+
+#[test]
+fn property_key_value_matches_exact_frontmatter_value() {
+    let (_guard, root) = build_search_vault();
+    let q = parse_query("[status:active]");
+    let hits = search_vault(&root, &q);
+    let paths: Vec<&str> = hits.iter().map(|h| h.rel_path.as_str()).collect();
+    assert!(
+        paths.iter().any(|p| p.contains("alpha")),
+        "alpha.md (status:active) should match [status:active], got: {:?}",
+        paths
+    );
+    // beta has status:done, not active.
+    assert!(
+        !paths.iter().any(|p| p.contains("beta")),
+        "beta.md (status:done) should not match [status:active]: {:?}",
+        paths
+    );
+}
+
+// ── matched_operator field ────────────────────────────────
+
+#[test]
+fn content_hit_has_content_operator_label() {
+    let (_guard, root) = build_search_vault();
+    let q = parse_query("details");
+    let hits = search_vault(&root, &q);
+    assert!(
+        hits.iter().all(|h| h.matched_operator == "content"),
+        "all plain-term hits should have matched_operator='content': {:?}",
+        hits
+    );
+}
+
+#[test]
+fn tag_hit_has_tag_operator_label() {
+    let (_guard, root) = build_search_vault();
+    let q = parse_query("tag:#mytag");
+    let hits = search_vault(&root, &q);
+    assert!(
+        hits.iter().all(|h| h.matched_operator == "tag"),
+        "tag hits should have matched_operator='tag': {:?}",
+        hits
+    );
+}

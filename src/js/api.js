@@ -1,0 +1,265 @@
+/* ═══════════════════════════════════════════════════════
+   JASPER UI — api.js
+   Thin wrappers over every registered Tauri command.
+   Loaded first (before data.js); exposes a single global `const api`.
+
+   Design: Option A (ordered globals, no ES modules yet).
+   All callers in this codebase reach commands through `api.*` so
+   the invoke string is defined exactly once. Option B (convert to
+   type=module imports) is deferred until the full command surface
+   stabilises; converting mid-wiring multiplies merge risk.
+
+   Error contract: every wrapper catches the structured VaultError
+   the Rust side emits as `{ kind, message }` and rethrows a
+   normalised `{ code, message }` object so callers and the error
+   toast/dialog card have a stable shape regardless of which command
+   failed.
+   ═══════════════════════════════════════════════════════ */
+
+'use strict';
+
+// Normalise whatever Tauri surfaces for a rejected invoke into a stable
+// { code, message } shape.  The Rust VaultError serialises as
+// { code: "NoVault"|"NotFound"|..., message: "..." } via serde's internal tag.
+function _normaliseError(err) {
+  if (err && typeof err === 'object') {
+    // Structured VaultError / SettingsError from Rust: { code, message }
+    if (err.code) {
+      return { code: err.code, message: err.message || String(err.code) };
+    }
+  }
+  // Plain string or unknown shape
+  return { code: 'Unknown', message: String(err) };
+}
+
+// ── Error routing ───────────────────────────────────────
+// Map a normalised { code, message } error to a user-friendly string.
+// Never include absolute filesystem paths in the returned text.
+const ERROR_MESSAGES = {
+  NoVault:      'No vault is open. Please open a vault first.',
+  NotFound:     'File or folder not found.',
+  AlreadyExists:'A file or folder with that name already exists.',
+  OutsideVault: 'That path is outside the vault boundary.',
+  InvalidPath:  'Invalid path.',
+  Io:           'A storage error occurred. Check that the vault folder is accessible.',
+  Json:         'Settings could not be read (invalid format).',
+  NoConfigDir:  'App configuration directory is not available.',
+  Unknown:      'An unexpected error occurred.',
+};
+
+// Transient errors surface as toasts; destructive / blocking ones as dialogs.
+// This set defines which codes need a dialog instead of a toast.
+const DIALOG_ERROR_CODES = new Set(['NoVault', 'OutsideVault', 'InvalidPath']);
+
+// Route a caught error to the appropriate UI surface.
+// Depends on showToast() (modals.js) and showErrorDialog() (modals.js),
+// both of which are loaded after api.js in the global scope.
+function _routeError(err) {
+  const { code } = err;
+  const msg = ERROR_MESSAGES[code] || ERROR_MESSAGES.Unknown;
+  if (DIALOG_ERROR_CODES.has(code)) {
+    // Blocking error: show a small dialog (not a toast that auto-dismisses).
+    if (typeof showErrorDialog === 'function') showErrorDialog(msg);
+    else if (typeof showToast === 'function') showToast(msg);
+  } else {
+    // Transient: toast is sufficient.
+    if (typeof showToast === 'function') showToast(msg);
+  }
+}
+
+// All invoke paths live here; callers never spell out a command string.
+const api = {
+  // ── Vault lifecycle ────────────────────────────────────
+  // Open a vault by absolute path; returns Vec<FileNode>.
+  // (Native folder-picker dialog is a follow-up: needs tauri-plugin-dialog.)
+  setVault(path) {
+    return window.__TAURI__.core.invoke('set_vault', { path })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Prompt the user to choose a vault folder via the native OS dialog, then
+  // register and open it. Falls back to window.prompt when the Tauri dialog
+  // plugin is unavailable (e.g. during headless Playwright tests, which inject
+  // their own stub).
+  async selectVault() {
+    let path = null;
+    const dialog = window.__TAURI__ && window.__TAURI__.dialog;
+    if (dialog && typeof dialog.open === 'function') {
+      path = await dialog.open({ directory: true, multiple: false });
+    } else {
+      path = window.prompt('Enter the path to your vault folder:');
+    }
+    if (!path || !String(path).trim()) return null;
+    path = String(path).trim();
+
+    // Register (dedups by canonical path) then open via the registry flow so
+    // the vault is tracked in jasper.json and flagged open.
+    const added = await this.addVault(path);
+    return this.openVault(added.id);
+  },
+
+  // ── Vault registry (EH-0009) ──────────────────────────
+  // Register a vault directory by absolute path. Dedups by canonical path.
+  // Returns { id, path }. Does NOT open — call openVault(id) afterwards.
+  addVault(path) {
+    return window.__TAURI__.core.invoke('add_vault', { path })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Remove a vault from the registry by id. Returns true if removed, false if
+  // absent or currently open (open vaults can't be removed).
+  removeVault(id) {
+    return window.__TAURI__.core.invoke('remove_vault', { id })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // List all registered vaults: [{ id, path, ts, open }].
+  listVaults() {
+    return window.__TAURI__.core.invoke('list_vaults')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Open a vault by id (preferred) or path. Marks it open in the registry and
+  // returns the flat file tree (Vec<FileNode>).
+  openVault(idOrPath) {
+    return window.__TAURI__.core.invoke('open_vault', { idOrPath })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Close the currently-open vault (marks it closed in the registry).
+  closeVault() {
+    return window.__TAURI__.core.invoke('close_vault')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Re-read the currently open vault's flat file tree; returns Vec<FileNode>.
+  readVaultTree() {
+    return window.__TAURI__.core.invoke('read_vault_tree')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // ── File I/O ───────────────────────────────────────────
+  // Read a file's text contents by vault-relative path.
+  readFile(rel) {
+    return window.__TAURI__.core.invoke('read_file', { rel })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Overwrite an *existing* file (use createNote for new files).
+  writeFile(rel, contents) {
+    return window.__TAURI__.core.invoke('write_file', { rel, contents })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // ── Create ─────────────────────────────────────────────
+  // Create a new note; errors if the path already exists. Returns FileNode.
+  createNote(rel, contents = '') {
+    return window.__TAURI__.core.invoke('create_note', { rel, contents })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Create a new folder (parent must already exist). Returns FileNode.
+  createFolder(rel) {
+    return window.__TAURI__.core.invoke('create_folder', { rel })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // ── Rename / move ──────────────────────────────────────
+  // Rename or move an entry within the vault.
+  // When updateLinks is true (default), [[wikilinks]] across the vault that
+  // pointed at the old name are rewritten to the new name.
+  // Returns { old_rel, new_rel, links_rewritten }.
+  renameEntry(from, to, updateLinks = true) {
+    return window.__TAURI__.core.invoke('rename_entry', { from, to, updateLinks })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // ── Backlinks (metadata cache, EH-0019) ────────────────
+  // Returns BacklinkHit[] for the given file: every other file that links to
+  // it. Each hit: { source_path, line_no, link_text, snippet }.
+  getBacklinks(rel) {
+    return window.__TAURI__.core.invoke('get_backlinks', { rel })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // ── Graph edges (metadata cache, EH-0018) ──────────────
+  // Returns every resolved link edge in the vault, flattened from the cache's
+  // `resolved` map. The cache is the single source of truth shared with
+  // backlinks and the reading view, so the graph never re-derives a link map.
+  // Each edge: { source, target, weight }.
+  getGraphEdges() {
+    return window.__TAURI__.core.invoke('get_graph_edges')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // ── File metadata (metadata cache, properties panel) ───
+  // Returns the parsed metadata for one file from the cache:
+  //   { tags: string[], links: {link,display,line_no}[], frontmatter: Object|null, link_count: number }
+  // Not-found / non-markdown files resolve to an empty view (not an error).
+  getFileMetadata(rel) {
+    return window.__TAURI__.core.invoke('get_file_metadata', { rel })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // ── Delete ─────────────────────────────────────────────
+  // mode: "trash" (moves to <vault>/.trash/) | "permanent" (irreversible).
+  deleteEntry(rel, mode = 'trash') {
+    return window.__TAURI__.core.invoke('delete_entry', { rel, mode })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // ── Markdown rendering ─────────────────────────────────
+  // Read `rel` from the vault and return sanitized HTML with resolved
+  // [[wikilinks]] (rendered server-side by pulldown-cmark).
+  renderMarkdown(rel) {
+    return window.__TAURI__.core.invoke('render_markdown', { rel })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // ── Settings persistence (EH-0009) ─────────────────────
+  // Return persisted settings (or Rust defaults if settings.json is absent).
+  getSettings() {
+    return window.__TAURI__.core.invoke('get_settings')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Persist a settings object to disk.
+  // `settings` must match the Rust Settings shape:
+  //   { accent_color: string, font_size: number, vault_path: string }
+  setSettings(settings) {
+    return window.__TAURI__.core.invoke('set_settings', { settings })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // ── Error surface helpers ──────────────────────────────
+  // Route a caught VaultError/SettingsError to the appropriate UI surface
+  // (toast for transient, dialog for blocking/destructive) and re-throw so
+  // callers that need to recover can still catch it.
+  handleError(err) {
+    const normalised = _normaliseError(err);
+    _routeError(normalised);
+    return normalised; // return (not re-throw) so callers can decide
+  },
+
+  // ── Vault full-text search (EH-0010) ──────────────────
+  // Returns up to 200 ranked SearchHit objects for the given query string.
+  // Supports path:/file:/tag:/line:/section:/[property] operators.
+  searchVault(query) {
+    return window.__TAURI__.core.invoke('search_vault', { query })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // ── Delete with optional confirmation gate ─────────────
+  // Wraps deleteEntry behind the "Confirm before deleting files" setting.
+  // When `confirmNeeded` is true (driven by state.settings.confirm_delete),
+  // shows the confirm-delete dialog and resolves to false if the user cancels.
+  // Resolves to true after a successful delete, rejects on error.
+  async deleteEntryConfirmed(rel, mode = 'trash', confirmNeeded = true) {
+    if (confirmNeeded) {
+      const confirmed = await showConfirmDeleteDialog(rel);
+      if (!confirmed) return false;
+    }
+    await this.deleteEntry(rel, mode);
+    return true;
+  },
+};

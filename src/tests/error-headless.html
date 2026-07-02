@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<!--
+  EH-0012 headless acceptance test — error surfacing (toast/dialog) + confirm-gate
+  Run via Playwright (error-headless.spec.js).
+
+  Pass criteria (all assertions must print PASS):
+    1. A failed readFile (NotFound) routes to showToast with a human-readable message,
+       not an unhandled rejection or raw panic string.
+    2. User-facing messages do NOT include absolute filesystem paths.
+    3. deleteEntryConfirmed with confirmNeeded=true shows the confirm-delete dialog
+       and only invokes api.deleteEntry after the user confirms.
+    4. deleteEntryConfirmed with confirmNeeded=true does NOT invoke api.deleteEntry
+       when the user cancels.
+    5. deleteEntryConfirmed with confirmNeeded=false bypasses the dialog and invokes
+       api.deleteEntry directly.
+
+  RESIDUAL (manual, macOS runtime-only): the native tauri-plugin-dialog confirm
+  appears and the real file is destroyed only after confirming.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>EH-0012 Headless Test — Error surfacing + confirm-gate</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre  { margin: 0; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+
+<!-- Minimal DOM stubs required by api.js / modals.js -->
+<div id="file-tree"></div>
+<div id="tab-bar"></div>
+<div id="editor-content"></div>
+<div id="view-graph" class="hidden"></div>
+<div id="view-canvas" class="hidden"></div>
+<div id="active-file-title"></div>
+<div id="editor-body" contenteditable="true"></div>
+<div id="word-count"></div>
+<div id="char-count"></div>
+<div id="quick-switcher-modal" class="hidden"></div>
+<div id="command-palette-modal" class="hidden"></div>
+<div id="new-note-modal" class="hidden"></div>
+<div id="settings-modal" class="hidden"></div>
+<div id="settings-content"></div>
+<div id="toast"></div>
+<div id="context-menu" class="hidden"></div>
+<div id="tooltip" class="hidden"></div>
+<div id="left-panel"></div>
+<div id="resize-handle"></div>
+<div id="qs-input"></div>
+<div id="cp-input"></div>
+<div id="qs-results"></div>
+<div id="cp-results"></div>
+<div id="new-note-input"></div>
+
+<!-- Error dialog and confirm-delete dialog (same as index.html) -->
+<div class="hidden" id="error-dialog">
+  <p id="error-dialog-message"></p>
+  <button onclick="closeErrorDialog()">OK</button>
+</div>
+<div class="hidden" id="confirm-delete-dialog">
+  <p>Delete <strong id="confirm-delete-name"></strong>?</p>
+  <button id="confirm-delete-accept" onclick="confirmDeleteAccept()">Delete</button>
+  <button id="confirm-delete-cancel" onclick="confirmDeleteCancel()">Cancel</button>
+</div>
+
+<div id="output"></div>
+
+<script>
+'use strict';
+
+// ── Test harness ─────────────────────────────────────────
+const results = [];
+let failures  = 0;
+
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label +
+      (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  const summary = document.createElement('pre');
+  summary.style.marginTop = '1em';
+  summary.className = failures === 0 ? 'pass' : 'fail';
+  summary.textContent = failures === 0
+    ? `\nAll ${results.length} assertions passed.`
+    : `\n${failures} of ${results.length} assertions FAILED.`;
+  out.appendChild(summary);
+
+  window.__TEST_RESULT__   = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__  = results;
+}
+
+// ── Stubs for globals not loaded in headless environment ─
+const _toasts = [];
+const _errorDialogs = [];
+
+// Override showToast so we can capture calls before modals.js redefines it.
+// modals.js will redefine showToast — that is fine; our spy wraps the DOM element.
+function showToast(msg) { _toasts.push(msg); }
+function showErrorDialog(msg) { _errorDialogs.push(msg); }
+function closeErrorDialog() {}
+
+function updateWordCount() {}
+function renderTabs() {}
+function renderEditorForActiveTab() {}
+function renderFileTree() {}
+function renderFileTreePlaceholder() {}
+function openFileInEditor() {}
+function saveActiveTab() {}
+function closeQuickSwitcher() {}
+function closeCommandPalette() {}
+function closeNewNoteModal() {}
+function confirmNewNote() {}
+function toggleReadingView() {}
+function openSettings() {}
+function closeSettings() {}
+function openQuickSwitcher() {}
+function openCommandPalette() {}
+function openNewNoteModal() {}
+function setLeftPanel() {}
+function registerWatcherListener() {}
+function renderSettingsPanel() {}
+function handleAction() {}
+function bindEvents() {}
+
+// Stub querySelector for selectors used by modals/views
+document.querySelector = (function(orig) {
+  return function(sel) {
+    if (sel === '.inline-title') return document.createElement('span');
+    if (sel === '.tab-title-bar') return null;
+    return orig.call(document, sel);
+  };
+})(document.querySelector.bind(document));
+
+// ── Shared app globals ───────────────────────────────────
+let VAULT = [];
+const COMMANDS = [];
+const SETTINGS_PANELS = { general: '' };
+
+const state = {
+  activePanel: 'file-explorer',
+  leftPanelOpen: true,
+  settingsOpen: false,
+  activeSettingsTab: 'general',
+  tabs: [{ id: 'welcome', title: 'Welcome', type: 'md' }],
+  activeTabId: 'welcome',
+  settings: { confirm_delete: true, accent_color: '#7c3aed', font_size: 16, vault_path: '' },
+};
+
+const $  = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+</script>
+
+<!-- Load api.js (provides the global `api`) -->
+<script src="../js/api.js"></script>
+
+<!-- Load modals.js (provides showToast, showConfirmDeleteDialog, etc.) -->
+<script src="../js/modals.js"></script>
+
+<script>
+'use strict';
+
+// After modals.js loaded, wrap showToast so our spy array stays current.
+// modals.js defines its own showToast that writes to the DOM; we wrap it.
+const _originalShowToast = (typeof showToast === 'function') ? showToast : null;
+window.showToast = function(msg) {
+  _toasts.push(msg);
+  if (_originalShowToast) _originalShowToast(msg);
+};
+
+// Mock window.__TAURI__ — simulates an unavailable runtime (commands will reject).
+// readFile rejects with a structured VaultError { code, message }.
+// deleteEntry can be spied on.
+let _deleteInvocations = [];
+
+window.__TAURI__ = {
+  core: {
+    invoke(cmd, args) {
+      if (cmd === 'read_file') {
+        // Simulate a NotFound error from the Rust backend.
+        return Promise.reject({ code: 'NotFound', message: 'file not found' });
+      }
+      if (cmd === 'delete_entry') {
+        _deleteInvocations.push({ rel: args && args.rel, mode: args && args.mode });
+        return Promise.resolve(null);
+      }
+      return Promise.resolve(null);
+    }
+  }
+};
+
+async function runTests() {
+
+  // ── 1. Failed readFile → human-readable toast, not raw error ────────────
+  // Simulate a caller that uses api.handleError on a caught error.
+  const toastsBefore = _toasts.length;
+  let caughtNormalized = null;
+  try {
+    await api.readFile('missing/note.md');
+  } catch (normErr) {
+    // normErr is already normalised by api.readFile's .catch
+    caughtNormalized = normErr;
+    // Route to UI surface (what a real caller would do).
+    api.handleError(normErr);
+  }
+
+  // Give the microtask queue a tick for any async paths.
+  await new Promise(r => setTimeout(r, 10));
+
+  const toastsAfter = _toasts.length;
+  const newToasts = _toasts.slice(toastsBefore);
+
+  assert(
+    'Failed readFile (NotFound) normalises to {code, message} shape',
+    caughtNormalized && caughtNormalized.code === 'NotFound',
+    'caughtNormalized=' + JSON.stringify(caughtNormalized)
+  );
+
+  assert(
+    'Failed readFile surfaces a human-readable toast (not an unhandled rejection)',
+    toastsAfter > toastsBefore,
+    'toasts before=' + toastsBefore + ' after=' + toastsAfter +
+      ' new=' + JSON.stringify(newToasts)
+  );
+
+  assert(
+    'Toast message is human-readable (not raw code/panic string)',
+    newToasts.length > 0 && newToasts[0] !== 'NotFound' &&
+      !newToasts[0].includes('/Users/') && !newToasts[0].includes('/home/'),
+    'toast text=' + JSON.stringify(newToasts[0])
+  );
+
+  // ── 2. User-facing messages do not include absolute paths ────────────────
+  // Simulate an Io error that might naively include a path.
+  let caughtIoErr = null;
+  try {
+    // Inject an Io error directly through _normaliseError path
+    // by throwing a raw string that api._normaliseError will wrap.
+    await (async () => {
+      throw '/Users/vault/notes/secret.md: permission denied';
+    })();
+  } catch (rawErr) {
+    caughtIoErr = api.handleError(rawErr);
+  }
+
+  // handleError returns a normalised error; the routed message comes from ERROR_MESSAGES.
+  // The important thing is showToast / showErrorDialog never receives the raw path.
+  const allSurfacedMessages = _toasts.concat(_errorDialogs);
+  const pathLeak = allSurfacedMessages.some(m =>
+    typeof m === 'string' && (m.includes('/Users/') || m.includes('/home/'))
+  );
+
+  assert(
+    'No absolute filesystem paths appear in surfaced toast/dialog messages',
+    !pathLeak,
+    'surfaced messages: ' + JSON.stringify(allSurfacedMessages)
+  );
+
+  // ── 3. Confirm-gate: delete shows dialog, proceeds only after confirm ────
+  _deleteInvocations = [];
+
+  // Simulate the confirm-gate: confirmNeeded=true.
+  // showConfirmDeleteDialog returns a Promise; we must resolve it after asserting
+  // that the dialog is visible.
+  const deletePromise = api.deleteEntryConfirmed('notes/test.md', 'trash', true);
+
+  // Dialog should now be visible (no longer has 'hidden' class).
+  const dialogEl = document.getElementById('confirm-delete-dialog');
+  const dialogVisible = dialogEl && !dialogEl.classList.contains('hidden');
+
+  assert(
+    'Confirm-delete dialog is shown before delete executes (confirmNeeded=true)',
+    dialogVisible,
+    'dialog classList=' + (dialogEl ? dialogEl.className : 'element not found')
+  );
+
+  assert(
+    'deleteEntry NOT yet invoked while dialog is pending',
+    _deleteInvocations.length === 0,
+    'invocations so far: ' + _deleteInvocations.length
+  );
+
+  // Simulate user clicking "Delete" (confirm).
+  confirmDeleteAccept();
+
+  const result = await deletePromise;
+  await new Promise(r => setTimeout(r, 10));
+
+  assert(
+    'deleteEntryConfirmed resolves to true after user confirms',
+    result === true,
+    'result=' + JSON.stringify(result)
+  );
+
+  assert(
+    'deleteEntry invoked exactly once after confirm',
+    _deleteInvocations.length === 1,
+    'invocations=' + JSON.stringify(_deleteInvocations)
+  );
+
+  // ── 4. Confirm-gate: cancel does NOT invoke deleteEntry ──────────────────
+  _deleteInvocations = [];
+
+  const cancelPromise = api.deleteEntryConfirmed('notes/other.md', 'trash', true);
+
+  // Simulate user clicking "Cancel".
+  confirmDeleteCancel();
+
+  const cancelResult = await cancelPromise;
+  await new Promise(r => setTimeout(r, 10));
+
+  assert(
+    'deleteEntryConfirmed resolves to false when user cancels',
+    cancelResult === false,
+    'cancelResult=' + JSON.stringify(cancelResult)
+  );
+
+  assert(
+    'deleteEntry NOT invoked when user cancels the confirm dialog',
+    _deleteInvocations.length === 0,
+    'invocations after cancel: ' + _deleteInvocations.length
+  );
+
+  // ── 5. confirmNeeded=false bypasses the dialog ───────────────────────────
+  _deleteInvocations = [];
+
+  const directResult = await api.deleteEntryConfirmed('notes/quick.md', 'trash', false);
+
+  assert(
+    'deleteEntryConfirmed with confirmNeeded=false resolves to true without dialog',
+    directResult === true,
+    'directResult=' + JSON.stringify(directResult)
+  );
+
+  assert(
+    'deleteEntry invoked directly when confirmNeeded=false',
+    _deleteInvocations.length === 1,
+    'invocations=' + JSON.stringify(_deleteInvocations)
+  );
+
+  printResults();
+}
+
+runTests();
+</script>
+</body>
+</html>

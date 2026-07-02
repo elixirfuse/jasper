@@ -1,0 +1,145 @@
+/* ═══════════════════════════════════════════════════════
+   JASPER UI — main.js
+   Entry point. Wires the initial render once the DOM is ready.
+   Loaded last so every function above is already defined.
+   ═══════════════════════════════════════════════════════ */
+
+'use strict';
+
+// ── Vault-change listener ────────────────────────────────
+// Subscribe to `vault://changed` events emitted by the Rust watcher.
+// On each event:
+//  1. If the changed path is open in a dirty tab, signal a conflict instead
+//     of silently clobbering unsaved edits.
+//  2. Re-fetch the tree from the backend, preserve open/closed folder state,
+//     and re-render.
+// Safe to call before or after any vault is selected; if no vault is open,
+// readVaultTree() will throw NoVault and we bail silently.
+function registerWatcherListener() {
+  // Guard: __TAURI__ may not be available outside the Tauri runtime
+  // (e.g. during headless Playwright tests the mock is injected instead).
+  const eventApi = window.__TAURI__ && window.__TAURI__.event;
+  if (!eventApi) return;
+
+  eventApi.listen('vault://changed', async (event) => {
+    const { kind, rel_path } = event.payload || {};
+
+    // Conflict detection: if the changed file is open in a dirty tab, warn the
+    // user instead of silently overwriting their unsaved edits.
+    if (rel_path && state && state.tabs) {
+      const dirtyTab = state.tabs.find(t => t.path === rel_path && t.dirty);
+      if (dirtyTab) {
+        const label = dirtyTab.title || rel_path;
+        showToast(`"${label}" was changed externally. Save or discard your edits to sync.`);
+        // Do NOT refresh the tree entry or reload the file; the user must
+        // explicitly save/discard. Still refresh the tree structure (folders,
+        // other files) below.
+      }
+    }
+
+    // Capture open-folder state before overwriting VAULT.
+    const openFolders = new Set(
+      VAULT.filter(n => n.type === 'folder' && n.open).map(n => n.rel_path)
+    );
+
+    try {
+      const nodes = await api.readVaultTree();
+      VAULT = nodes.map(n => ({
+        type:     n.kind,
+        name:     n.name,
+        rel_path: n.rel_path,
+        depth:    n.depth,
+        open:     n.kind === 'folder' ? openFolders.has(n.rel_path) : undefined,
+      }));
+    } catch (err) {
+      if (err.code !== 'NoVault') {
+        console.error('[watcher] readVaultTree failed after change event:', err);
+      }
+      return;
+    }
+
+    renderFileTree();
+  });
+}
+
+document.addEventListener('DOMContentLoaded', async () => {
+  // ── Auto-open a registered vault if exactly one exists (EH-0009) ──
+  // On startup the backend reconciles and prunes jasper.json. If a single vault
+  // is registered we open it directly (basic convenience; multi-vault UI is a
+  // later card). Errors here are non-fatal — we fall through to the readVaultTree
+  // path which shows the "Open vault" placeholder when no vault is open.
+  try {
+    const vaults = await api.listVaults();
+    if (vaults && vaults.length === 1) {
+      const nodes = await api.openVault(vaults[0].id);
+      VAULT = nodes.map(n => ({
+        type:     n.kind,
+        name:     n.name,
+        rel_path: n.rel_path,
+        depth:    n.depth,
+        open:     n.kind === 'folder' ? false : undefined,
+      }));
+    }
+  } catch (err) {
+    // NoVault/NotFound/NotFound are benign on first launch; log others quietly.
+    if (err && err.code !== 'NoVault' && err.code !== 'NotFound') {
+      console.warn('[startup] auto-open registered vault failed:', err);
+    }
+  }
+
+  // Load the real vault tree from the backend before rendering (only if the
+  // auto-open above didn't already populate VAULT).
+  // api.readVaultTree() returns Vec<FileNode> with shape { kind, name, rel_path, depth }.
+  // We normalise to the frontend VAULT shape ({ type, name, rel_path, depth, open }).
+  // On NoVault the catch block leaves VAULT empty; renderFileTree() shows the placeholder.
+  if (VAULT.length === 0) {
+    try {
+      const nodes = await api.readVaultTree();
+      VAULT = nodes.map(n => ({
+        type:     n.kind,          // 'file' | 'folder' (Rust field is `kind`)
+        name:     n.name,
+        rel_path: n.rel_path,
+        depth:    n.depth,
+        open:     n.kind === 'folder' ? false : undefined,
+      }));
+    } catch (err) {
+      // NoVault is expected on first launch; other errors are surfaced as a toast.
+      if (err.code !== 'NoVault') {
+        console.error('readVaultTree failed:', err);
+      }
+      // VAULT stays [] — renderFileTree will show the "Open vault" placeholder.
+    }
+  }
+
+  renderFileTree();
+  renderTabs();
+  bindEvents();
+  updateWordCount();
+
+  // ── Restore Vim keymap setting (EH-0010) ───────────────
+  // Read the persisted toggle before any editor mounts so the first edit tab
+  // starts in the right mode.
+  try {
+    if (localStorage.getItem('jasper.vim') === '1') {
+      state.vimMode = true;
+    }
+  } catch (_) { /* localStorage may be unavailable in some contexts */ }
+
+  // ── Load and apply persisted settings (EH-0009) ────────
+  // Fetch from the Rust backend; fall back to CSS-default values on error
+  // (e.g. outside the Tauri runtime during headless tests).
+  try {
+    const s = await api.getSettings();
+    state.settings = s;
+    applySettingsToDom(s);   // sets --accent, --toggle-on, --font-size CSS vars
+  } catch (err) {
+    // Outside Tauri runtime (Playwright headless, dev browser) or first-run:
+    // leave the stylesheet defaults in place.
+    console.warn('[settings] getSettings failed, using defaults:', err);
+  }
+
+  renderSettingsPanel(state.activeSettingsTab);
+
+  // Register the filesystem-watcher event listener after initial render.
+  registerWatcherListener();
+});

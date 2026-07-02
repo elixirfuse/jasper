@@ -1,0 +1,248 @@
+// Metadata cache integration tests: verify the content-hash metadata cache,
+// link resolution, backlinks, and `[[wikilink]]` rewriting over a real on-disk
+// fixture vault. Covers EH-0019 (metadata cache) and the rename link-rewrite.
+//
+// Acceptance coverage:
+//   - build() indexes files and resolves links
+//   - unresolved links land in the unresolved map
+//   - backlinks() returns the inverse references
+//   - rewrite_links() rewrites [[old]] -> [[new]] across the vault on disk
+//   - invalidate / rename_path keep the cache consistent
+//   - graph_edges() flattens the resolved map (cache as single source of truth
+//     for the graph view, EH-0018)
+//   - frontmatter is parsed and exposed on FileMetadata (properties panel)
+
+mod common;
+
+use jasper_lib::metadata::{rewrite_links, MetadataCache};
+
+/// Extended fixture with a link cycle and an unresolved target.
+///
+/// ```text
+/// <tempdir>/
+///   root.md           "root links [[Welcome]] and [[Missing]]"
+///   Notes/
+///     Welcome.md      "# Welcome\n\nSee [[Ideas]] too."
+///   Ideas.md          "# Ideas"
+/// ```
+fn build_linked_vault() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::TempDir::new().expect("create temp vault dir");
+    let root = dir.path();
+
+    std::fs::write(
+        root.join("root.md"),
+        "root links [[Welcome]] and [[Missing]]",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("Notes")).unwrap();
+    std::fs::write(
+        root.join("Notes/Welcome.md"),
+        "# Welcome\n\nSee [[Ideas]] too.",
+    )
+    .unwrap();
+    std::fs::write(root.join("Ideas.md"), "# Ideas").unwrap();
+
+    let canonical = root.canonicalize().expect("canonicalize vault root");
+    (dir, canonical)
+}
+
+#[test]
+fn build_resolves_links_and_tracks_unresolved() {
+    let (_guard, root) = build_linked_vault();
+    let cache = MetadataCache::build(&root).unwrap();
+
+    // root.md -> Notes/Welcome.md (resolved) and Missing (unresolved).
+    let resolved_root = cache.resolved.get("root.md").expect("root.md indexed");
+    assert!(
+        resolved_root.contains_key("Notes/Welcome.md"),
+        "root.md should resolve [[Welcome]]; got {:?}",
+        resolved_root
+    );
+    let unresolved_root = cache
+        .unresolved
+        .get("root.md")
+        .expect("root.md has an unresolved link");
+    assert!(
+        unresolved_root.contains_key("Missing"),
+        "root.md should track [[Missing]] as unresolved; got {:?}",
+        unresolved_root
+    );
+}
+
+#[test]
+fn backlinks_returns_inverse_references() {
+    let (_guard, root) = build_linked_vault();
+    let cache = MetadataCache::build(&root).unwrap();
+
+    // Notes/Welcome.md is linked from root.md.
+    let bl = cache.backlinks("Notes/Welcome.md");
+    assert!(
+        bl.iter().any(|b| b.source_path == "root.md"),
+        "root.md should backlink Notes/Welcome.md; got {:?}",
+        bl
+    );
+    // Ideas.md is linked from Notes/Welcome.md.
+    let bl_ideas = cache.backlinks("Ideas.md");
+    assert!(
+        bl_ideas.iter().any(|b| b.source_path == "Notes/Welcome.md"),
+        "Welcome should backlink Ideas; got {:?}",
+        bl_ideas
+    );
+}
+
+#[test]
+fn rewrite_links_updates_referencing_files_on_disk() {
+    let (_guard, root) = build_linked_vault();
+    let report = rewrite_links(&root, "Notes/Welcome.md", "Notes/Welcome2.md").unwrap();
+    assert_eq!(
+        report.links_touched, 1,
+        "root.md's [[Welcome]] should be rewritten"
+    );
+    let root_content = std::fs::read_to_string(root.join("root.md")).unwrap();
+    assert!(
+        root_content.contains("[[Welcome2]]"),
+        "root.md should now link to [[Welcome2]]; got: {root_content}"
+    );
+    assert!(
+        !root_content.contains("[[Welcome]]"),
+        "old [[Welcome]] should be gone; got: {root_content}"
+    );
+}
+
+#[test]
+fn invalidate_then_reindex_keeps_cache_consistent() {
+    let (_guard, root) = build_linked_vault();
+    let mut cache = MetadataCache::build(&root).unwrap();
+    // Sanity: before the edit, Welcome links to Ideas.
+    assert!(
+        cache
+            .resolved
+            .get("Notes/Welcome.md")
+            .map(|m| m.contains_key("Ideas.md"))
+            .unwrap_or(false),
+        "precondition: Welcome should link to Ideas"
+    );
+
+    // Simulate a file edit: reindex Notes/Welcome.md with a new, unresolved link.
+    std::fs::write(
+        root.join("Notes/Welcome.md"),
+        "# Welcome\n\nNow links [[New Target]].",
+    )
+    .unwrap();
+    cache.index_path(&root, "Notes/Welcome.md").unwrap();
+
+    // The old resolved link to Ideas must be gone (recompute rebuilt the maps).
+    let still_has_ideas = cache
+        .resolved
+        .get("Notes/Welcome.md")
+        .map(|m| m.contains_key("Ideas.md"))
+        .unwrap_or(false);
+    assert!(
+        !still_has_ideas,
+        "old [[Ideas]] link should be gone after reindex"
+    );
+    // New target is unresolved (no such file).
+    let unresolved = cache
+        .unresolved
+        .get("Notes/Welcome.md")
+        .expect("Welcome has an unresolved link now");
+    assert!(
+        unresolved.contains_key("New Target"),
+        "[[New Target]] should be unresolved; got {:?}",
+        unresolved
+    );
+}
+
+#[test]
+fn rename_path_rekeys_the_cache_entry() {
+    let (_guard, root) = build_linked_vault();
+    let mut cache = MetadataCache::build(&root).unwrap();
+    assert!(cache.files.contains_key("Ideas.md"));
+
+    cache.rename_path("Ideas.md", "Concepts.md");
+    assert!(
+        cache.files.contains_key("Concepts.md"),
+        "Ideas.md should be rekeyed to Concepts.md"
+    );
+    assert!(
+        !cache.files.contains_key("Ideas.md"),
+        "old Ideas.md key should be gone"
+    );
+}
+
+#[test]
+fn graph_edges_flattens_resolved_links() {
+    let (_guard, root) = build_linked_vault();
+    let cache = MetadataCache::build(&root).unwrap();
+
+    // The cache is the single source of truth the graph view reads from.
+    // Two resolved edges exist: root.md -> Notes/Welcome.md and
+    // Notes/Welcome.md -> Ideas.md. The unresolved root.md -> Missing must NOT
+    // appear (graph_edges only flattens the resolved map).
+    let edges = cache.graph_edges();
+    assert!(
+        edges.contains(&("root.md".to_string(), "Notes/Welcome.md".to_string(), 1)),
+        "root.md -> Welcome edge missing; got {edges:?}"
+    );
+    assert!(
+        edges.contains(&("Notes/Welcome.md".to_string(), "Ideas.md".to_string(), 1)),
+        "Welcome -> Ideas edge missing; got {edges:?}"
+    );
+    assert!(
+        !edges.iter().any(|(_, t, _)| t == "Missing"),
+        "unresolved link leaked into graph edges; got {edges:?}"
+    );
+    // The same edges that drive the graph must agree with backlinks (inverse).
+    let welcome_backlinks = cache.backlinks("Notes/Welcome.md");
+    assert!(
+        welcome_backlinks.iter().any(|b| b.source_path == "root.md"),
+        "graph and backlinks disagree on root.md -> Welcome"
+    );
+}
+
+#[test]
+fn frontmatter_is_parsed_and_exposed_on_file_metadata() {
+    // The properties panel reads frontmatter from the cache via the
+    // get_file_metadata command. This test exercises the underlying cache path
+    // (the command is a thin wrapper over these same fields) to guarantee the
+    // frontmatter is parsed and reachable by rel -> hash -> FileMetadata.
+    let dir = tempfile::TempDir::new().expect("create temp vault dir");
+    let root = dir.path();
+    std::fs::write(
+        root.join("note.md"),
+        "---\ntitle: Hello\nstatus: active\n---\n\n# Hello\n\nBody [[Ideas]] #demo\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("Ideas.md"), "# Ideas").unwrap();
+    let canonical = root.canonicalize().expect("canonicalize");
+
+    let cache = MetadataCache::build(&canonical).unwrap();
+    let file_meta = cache.files.get("note.md").expect("note.md indexed");
+    let md = cache
+        .meta
+        .get(&file_meta.hash)
+        .expect("parsed metadata present");
+
+    // Frontmatter parsed into a flat key->value map.
+    let fm = md
+        .frontmatter
+        .as_ref()
+        .expect("frontmatter should be parsed");
+    assert_eq!(fm.get("title").map(String::as_str), Some("Hello"));
+    assert_eq!(fm.get("status").map(String::as_str), Some("active"));
+
+    // Tags parsed too (properties panel renders these alongside frontmatter).
+    assert!(
+        md.tags.iter().any(|t| t == "demo"),
+        "tag #demo should be parsed; got {:?}",
+        md.tags
+    );
+    // The outgoing link is counted and exposed as link_count by the command.
+    assert_eq!(md.links.len(), 1, "one [[Ideas]] link expected");
+
+    // A rel that isn't a markdown file returns no entry (command returns empty).
+    assert!(
+        !cache.files.contains_key("does-not-exist.md"),
+        "missing file should have no cache entry"
+    );
+}

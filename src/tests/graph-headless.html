@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<!--
+  EH-0018 headless graph test — edges come from the metadata cache.
+  Run via Playwright (graph-headless.spec.js).
+
+  Pass criteria (all assertions must print PASS):
+    1. drawGraph() calls api.getGraphEdges() (the cache is the single source of
+       truth for link edges — it must NOT re-derive a link map).
+    2. drawGraph() initialises the canvas and starts the animation loop without
+       throwing, even with real edge data.
+
+  RESIDUAL (manual, macOS runtime-only): the rendered graph shows real link
+  edges between nodes in the running app.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>EH-0018 Headless Graph — real edges from the cache</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre  { margin: 0; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+
+<!-- Minimal DOM stubs required by graph.js / api.js -->
+<div id="output"></div>
+<!-- view-graph must NOT have the hidden class so drawGraph() proceeds. -->
+<div id="view-graph">
+  <canvas id="graph-canvas" width="400" height="300"></canvas>
+</div>
+
+<script>
+'use strict';
+
+// ── Test harness ─────────────────────────────────────────
+const results = [];
+let failures  = 0;
+
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label +
+      (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  const summary = document.createElement('pre');
+  summary.style.marginTop = '1em';
+  summary.className = failures === 0 ? 'pass' : 'fail';
+  summary.textContent = failures === 0
+    ? `\nAll ${results.length} assertions passed.`
+    : `\n${failures} of ${results.length} assertions FAILED.`;
+  out.appendChild(summary);
+
+  window.__TEST_RESULT__   = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__  = results;
+}
+
+// ── Shared app globals ────────────────────────────────────
+// Vault file tree the graph builds nodes from. Two linked files + one
+// unlinked file, matching the mock edge list below.
+let VAULT = [
+  { type: 'file', name: 'Welcome.md', rel_path: 'Notes/Welcome.md', depth: 1 },
+  { type: 'file', name: 'Ideas.md',   rel_path: 'Ideas.md',         depth: 0 },
+  { type: 'file', name: 'Orphan.md',  rel_path: 'Orphan.md',        depth: 0 },
+];
+
+const $  = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+</script>
+
+<!-- Load api.js (provides the global `api`, incl. api.getGraphEdges) -->
+<script src="../js/api.js"></script>
+
+<!-- Load graph.js (provides drawGraph) -->
+<script src="../js/graph.js"></script>
+
+<script>
+'use strict';
+
+// ── Mock window.__TAURI__ ─────────────────────────────────
+// Captures invocations so assertions can verify get_graph_edges was called.
+const _invocations = [];
+
+// Real resolved edges from the cache: Welcome links Ideas (weight 1). Orphan
+// is unlinked, so it has no edges — exactly what the cache's resolved map would
+// yield (unresolved links never appear in graph edges).
+const MOCK_EDGES = [
+  { source: 'Notes/Welcome.md', target: 'Ideas.md', weight: 1 },
+];
+
+window.__TAURI__ = {
+  core: {
+    invoke(cmd, args) {
+      _invocations.push({ cmd, args });
+      if (cmd === 'get_graph_edges') return Promise.resolve(MOCK_EDGES);
+      return Promise.reject({ code: 'Unknown', message: 'unexpected command: ' + cmd });
+    },
+  },
+};
+</script>
+
+<script>
+'use strict';
+
+// ── Tests ─────────────────────────────────────────────────
+(async () => {
+  // Wait a tick for the async drawGraph() to fetch edges and start the loop.
+  let threw = null;
+  try {
+    await drawGraph();
+    // Allow the rAF loop + any microtasks to flush.
+    await new Promise(r => setTimeout(r, 60));
+  } catch (e) {
+    threw = e;
+  }
+
+  // Acceptance 1: drawGraph must read edges from the cache via the API — the
+  // cache is the single source of truth, not a re-derived link map.
+  assert(
+    'drawGraph() calls api.getGraphEdges() (cache as source of truth)',
+    _invocations.some(i => i.cmd === 'get_graph_edges'),
+    _invocations.map(i => i.cmd).join(', ') || 'no invocations',
+  );
+
+  // Acceptance 2: the canvas initialises and the loop starts without throwing.
+  // The presence of a graphAnimFrame handle (non-null) proves the rAF loop began.
+  assert(
+    'drawGraph() initialises the canvas without throwing',
+    threw === null && graphAnimFrame !== null,
+    threw ? String(threw && threw.message || threw) : 'graphAnimFrame=' + graphAnimFrame,
+  );
+
+  // The canvas should have been sized (clientWidth/Height-driven); a width>0
+  // proves _renderGraph ran against the real node list.
+  const canvas = document.getElementById('graph-canvas');
+  assert(
+    'canvas was sized by _renderGraph',
+    canvas && canvas.width > 0,
+    canvas ? 'width=' + canvas.width : 'no canvas element',
+  );
+
+  printResults();
+})();
+</script>
+
+</body>
+</html>

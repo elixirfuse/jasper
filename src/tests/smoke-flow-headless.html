@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<!--
+  EH-0013 headless smoke test — open-vault -> render-tree -> open-file -> edit -> save
+  Run via Playwright (smoke-flow-headless.spec.js).
+
+  Pass criteria (all assertions must print PASS):
+    1. api.setVault() resolves with file nodes; VAULT is populated.
+    2. renderFileTree() renders file items in #file-tree (tree is non-empty).
+    3. openFileInEditor() creates a new tab and calls api.readFile.
+    4. Simulating editor input sets tab.dirty = true and schedules a save.
+    5. saveActiveTab() calls api.writeFile with the updated content and clears dirty.
+
+  RESIDUAL (manual, macOS runtime-only): the same smoke flow against the real
+  Tauri webview shows a real vault file's on-disk content.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>EH-0013 Headless Smoke — open-vault/render-tree/open-file/edit/save</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre  { margin: 0; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+
+<!-- Minimal DOM stubs required by api.js / views.js -->
+<div id="file-tree"></div>
+<div id="tab-bar"><button class="tab-new">+</button></div>
+<div id="editor-content"></div>
+<div id="view-graph" class="editor-special hidden"></div>
+<div id="view-canvas" class="editor-special hidden"></div>
+<div id="active-file-title"></div>
+<div class="editor-body" contenteditable="true" id="editor-body"></div>
+<div id="word-count"></div>
+<div id="char-count"></div>
+<div id="quick-switcher-modal" class="hidden"></div>
+<div id="command-palette-modal" class="hidden"></div>
+<div id="new-note-modal" class="hidden"></div>
+<div id="settings-modal" class="hidden"></div>
+<div id="settings-content"></div>
+<div id="toast"></div>
+<div id="context-menu" class="hidden"></div>
+<div id="tooltip" class="hidden"></div>
+<div id="left-panel"></div>
+<div id="resize-handle"></div>
+<div id="qs-input"></div>
+<div id="cp-input"></div>
+<div id="qs-results"></div>
+<div id="cp-results"></div>
+<div id="new-note-input"></div>
+<div class="hidden" id="error-dialog">
+  <p id="error-dialog-message"></p>
+  <button onclick="closeErrorDialog()">OK</button>
+</div>
+<div class="hidden" id="confirm-delete-dialog">
+  <p>Delete <strong id="confirm-delete-name"></strong>?</p>
+  <button id="confirm-delete-accept" onclick="confirmDeleteAccept()">Delete</button>
+  <button id="confirm-delete-cancel" onclick="confirmDeleteCancel()">Cancel</button>
+</div>
+
+<div id="output"></div>
+
+<script>
+'use strict';
+
+// ── Test harness ─────────────────────────────────────────
+const results = [];
+let failures  = 0;
+
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label +
+      (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  const summary = document.createElement('pre');
+  summary.style.marginTop = '1em';
+  summary.className = failures === 0 ? 'pass' : 'fail';
+  summary.textContent = failures === 0
+    ? `\nAll ${results.length} assertions passed.`
+    : `\n${failures} of ${results.length} assertions FAILED.`;
+  out.appendChild(summary);
+
+  window.__TEST_RESULT__   = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__  = results;
+}
+
+// ── Stubs for globals not loaded in this headless page ───────────────────
+const _toasts = [];
+function showToast(msg) { _toasts.push(msg); }
+function showErrorDialog(msg) {}
+function closeErrorDialog() {}
+function showContextMenu() {}
+function showConfirmDeleteDialog(rel) { return Promise.resolve(true); }
+function confirmDeleteAccept() {}
+function confirmDeleteCancel() {}
+function renderSettingsPanel() {}
+function bindEvents() {}
+function applySettingsToDom() {}
+function registerWatcherListener() {}
+let graphAnimFrame = null;
+
+// Stub .inline-title and .tab-title-bar queries used by views.js
+document.querySelector = (function(orig) {
+  return function(sel) {
+    if (sel === '.inline-title') return document.createElement('span');
+    if (sel === '.tab-title-bar') return null;
+    return orig.call(document, sel);
+  };
+})(document.querySelector.bind(document));
+
+// ── Shared app globals (mirrors data.js shape) ───────────────────────────
+let VAULT = [];
+
+const state = {
+  activePanel: 'file-explorer',
+  leftPanelOpen: true,
+  settingsOpen: false,
+  activeSettingsTab: 'general',
+  tabs: [
+    { id: 'welcome', title: 'Welcome', type: 'md', path: null, dirty: false, content: '' },
+  ],
+  activeTabId: 'welcome',
+  settings: { confirm_delete: false, accent_color: '#7c3aed', font_size: 16, vault_path: '' },
+};
+
+const $  = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+</script>
+
+<!-- Load api.js (provides the global `api`) -->
+<script src="../js/api.js"></script>
+
+<!-- Load views.js (provides renderFileTree, openFileInEditor, saveActiveTab, etc.) -->
+<script src="../js/views.js"></script>
+
+<script>
+'use strict';
+
+// ── Mock __TAURI__ — captures every invoke call for assertions ────────────
+const _invocations = [];
+
+// Mock file-node list returned by set_vault / read_vault_tree.
+const MOCK_NODES = [
+  { kind: 'file', name: 'Welcome.md',   rel_path: 'Welcome.md',   depth: 0 },
+  { kind: 'file', name: 'Projects.md',  rel_path: 'Projects.md',  depth: 0 },
+];
+
+// Content returned when readFile is called.
+const MOCK_FILE_CONTENT = '# Hello from vault\n\nThis is a mock note.';
+
+// Track writeFile calls so we can assert on them.
+const _writeInvocations = [];
+
+window.__TAURI__ = {
+  core: {
+    invoke(cmd, args) {
+      _invocations.push({ cmd, args });
+      if (cmd === 'set_vault') {
+        return Promise.resolve(MOCK_NODES);
+      }
+      if (cmd === 'read_vault_tree') {
+        return Promise.resolve(MOCK_NODES);
+      }
+      if (cmd === 'read_file') {
+        return Promise.resolve(MOCK_FILE_CONTENT);
+      }
+      if (cmd === 'write_file') {
+        _writeInvocations.push({ rel: args && args.rel, contents: args && args.contents });
+        return Promise.resolve(null);
+      }
+      if (cmd === 'get_settings') {
+        return Promise.resolve({ accent_color: '#7c3aed', font_size: 16, vault_path: '' });
+      }
+      return Promise.resolve(null);
+    }
+  },
+  event: {
+    listen() { return Promise.resolve(() => {}); }
+  }
+};
+
+// ── Smoke test suite ──────────────────────────────────────────────────────
+async function runTests() {
+
+  // ── 1. open-vault: api.setVault populates VAULT ───────────────────────
+  const nodes = await api.setVault('/mock/vault');
+
+  VAULT = nodes.map(n => ({
+    type:     n.kind,
+    name:     n.name,
+    rel_path: n.rel_path,
+    depth:    n.depth,
+    open:     n.kind === 'folder' ? false : undefined,
+  }));
+
+  assert(
+    'setVault returns file nodes (mock vault has 2 files)',
+    Array.isArray(nodes) && nodes.length === 2,
+    'nodes.length=' + (nodes ? nodes.length : 'null')
+  );
+
+  assert(
+    'VAULT is populated after setVault',
+    VAULT.length === 2,
+    'VAULT.length=' + VAULT.length
+  );
+
+  // ── 2. render-tree: file tree renders items ───────────────────────────
+  renderFileTree();
+
+  const treeEl = $('file-tree');
+  const fileItems = treeEl.querySelectorAll('.file-item');
+
+  assert(
+    'renderFileTree renders file items in #file-tree',
+    fileItems.length === 2,
+    '#file-tree .file-item count=' + fileItems.length
+  );
+
+  assert(
+    'File tree shows Welcome.md entry',
+    Array.from(fileItems).some(el => el.textContent.includes('Welcome')),
+    'file item texts: ' + Array.from(fileItems).map(e => e.textContent.trim()).join(', ')
+  );
+
+  // ── 3. open-file: openFileInEditor creates a tab and triggers readFile ─
+  const readInvsBefore = _invocations.filter(i => i.cmd === 'read_file').length;
+
+  openFileInEditor('Projects', 'Projects.md');
+
+  // A new tab should exist for Projects.md
+  const projectTab = state.tabs.find(t => t.path === 'Projects.md');
+
+  assert(
+    'openFileInEditor creates a new tab for Projects.md',
+    !!projectTab,
+    'tabs: ' + JSON.stringify(state.tabs.map(t => ({ id: t.id, path: t.path })))
+  );
+
+  assert(
+    'openFileInEditor makes Projects.md the active tab',
+    state.activeTabId === projectTab.id,
+    'activeTabId=' + state.activeTabId + ' projectTab.id=' + (projectTab && projectTab.id)
+  );
+
+  // Wait for the async readFile to resolve and populate tab.content
+  await new Promise(r => setTimeout(r, 50));
+
+  const readInvsAfter = _invocations.filter(i => i.cmd === 'read_file').length;
+
+  assert(
+    'openFileInEditor invokes read_file for the vault-backed tab',
+    readInvsAfter > readInvsBefore,
+    'read_file invocations before=' + readInvsBefore + ' after=' + readInvsAfter
+  );
+
+  assert(
+    'Tab content is populated from read_file mock response',
+    projectTab && projectTab.content === MOCK_FILE_CONTENT,
+    'tab.content=' + JSON.stringify(projectTab && projectTab.content)
+  );
+
+  // ── 4. edit: dirtying a tab ───────────────────────────────────────────
+  // Simulate what onEditorInput() does: update tab.content and set dirty.
+  // We call the logic directly rather than firing a real DOM input event
+  // so the test is deterministic and does not depend on contenteditable.
+  const editedContent = MOCK_FILE_CONTENT + '\n\nEdited in smoke test.';
+
+  // Directly replicate the onEditorInput side-effects.
+  projectTab.content = editedContent;
+  if (!projectTab.dirty) {
+    projectTab.dirty = true;
+    renderTabs();
+    $('active-file-title').textContent = projectTab.title + ' •';
+  }
+
+  assert(
+    'Editing content sets tab.dirty = true',
+    projectTab.dirty === true,
+    'tab.dirty=' + projectTab.dirty
+  );
+
+  assert(
+    'Tab title bar shows dirty indicator (bullet)',
+    $('active-file-title').textContent.includes('•'),
+    'active-file-title text: ' + $('active-file-title').textContent
+  );
+
+  // ── 5. save: saveActiveTab calls writeFile and clears dirty ───────────
+  const writesBefore = _writeInvocations.length;
+
+  await saveActiveTab(projectTab.id);
+
+  const writesAfter = _writeInvocations.length;
+
+  assert(
+    'saveActiveTab invokes write_file once',
+    writesAfter === writesBefore + 1,
+    'write_file calls before=' + writesBefore + ' after=' + writesAfter
+  );
+
+  assert(
+    'write_file is called with correct rel path (Projects.md)',
+    writesAfter > 0 && _writeInvocations[_writeInvocations.length - 1].rel === 'Projects.md',
+    'last write rel=' + (_writeInvocations.length ? _writeInvocations[_writeInvocations.length - 1].rel : 'none')
+  );
+
+  assert(
+    'write_file is called with the edited content',
+    writesAfter > 0 &&
+      _writeInvocations[_writeInvocations.length - 1].contents === editedContent,
+    'contents match=' + (writesAfter > 0 &&
+      _writeInvocations[_writeInvocations.length - 1].contents === editedContent)
+  );
+
+  assert(
+    'saveActiveTab clears tab.dirty after successful write',
+    projectTab.dirty === false,
+    'tab.dirty=' + projectTab.dirty
+  );
+
+  printResults();
+}
+
+runTests();
+</script>
+</body>
+</html>

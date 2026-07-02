@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<!--
+  EH-0009 headless acceptance test — settings persistence: apply on init + persist on change
+  Run via Playwright (settings-headless.spec.js).
+
+  Pass criteria (all assertions must print PASS):
+    1. applySettingsToDom() sets --accent and --font-size CSS vars from stored settings.
+    2. _applySettingsToPanel() populates color input and slider values from state.settings.
+    3. A 'change' event on a color input updates state.settings.accent_color and
+       calls api.setSettings() with the new accent value.
+    4. A 'change' event on #font-size-slider updates state.settings.font_size and
+       calls api.setSettings() with the new font_size.
+    5. _persistSettings() is a no-op when state.settings is null (no crash).
+
+  RESIDUAL (manual, macOS runtime-only): change accent/font in real app, restart, values
+  applied on first paint.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>EH-0009 Headless Test — Settings Persistence</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre  { margin: 0; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+
+<!-- Minimal DOM stubs required by modals.js / actions.js -->
+<div id="file-tree"></div>
+<div id="tab-bar"></div>
+<div id="editor-content"></div>
+<div id="view-graph" class="hidden"></div>
+<div id="view-canvas" class="hidden"></div>
+<div id="active-file-title"></div>
+<div id="editor-body" contenteditable="true"></div>
+<div id="word-count"></div>
+<div id="char-count"></div>
+<div id="quick-switcher-modal" class="hidden"></div>
+<div id="command-palette-modal" class="hidden"></div>
+<div id="new-note-modal" class="hidden"></div>
+<div id="settings-modal" class="hidden"></div>
+<div id="settings-content"></div>
+<div id="toast"></div>
+<div id="context-menu" class="hidden"></div>
+<div id="tooltip" class="hidden"></div>
+<div id="left-panel"></div>
+<div id="resize-handle"></div>
+<div id="qs-input"></div>
+<div id="cp-input"></div>
+<div id="qs-results"></div>
+<div id="cp-results"></div>
+<div id="new-note-input"></div>
+
+<div id="output"></div>
+
+<script>
+'use strict';
+
+// ── Test harness ─────────────────────────────────────────
+const results = [];
+let failures  = 0;
+
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label +
+      (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  const summary = document.createElement('pre');
+  summary.style.marginTop = '1em';
+  summary.className = failures === 0 ? 'pass' : 'fail';
+  summary.textContent = failures === 0
+    ? `\nAll ${results.length} assertions passed.`
+    : `\n${failures} of ${results.length} assertions FAILED.`;
+  out.appendChild(summary);
+
+  window.__TEST_RESULT__   = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__  = results;
+}
+
+// ── Stubs for globals not loaded in headless environment ─
+function updateWordCount() {}
+function renderTabs() {}
+function renderEditorForActiveTab() {}
+function renderFileTree() {}
+function renderFileTreePlaceholder() {}
+function openFileInEditor() {}
+function saveActiveTab() {}
+function closeQuickSwitcher() {}
+function closeCommandPalette() {}
+function closeNewNoteModal() {}
+function confirmNewNote() {}
+function toggleReadingView() {}
+function openSettings() {}
+function closeSettings() {}
+function openQuickSwitcher() {}
+function openCommandPalette() {}
+function openNewNoteModal() {}
+function showToast() {}
+function setLeftPanel() {}
+function registerWatcherListener() {}
+function renderSettingsPanel() {}
+
+// Stub querySelector for non-existent selectors used by modals/views
+document.querySelector = (function(orig) {
+  return function(sel) {
+    if (sel === '.inline-title') return document.createElement('span');
+    if (sel === '.tab-title-bar') return null;
+    return orig.call(document, sel);
+  };
+})(document.querySelector.bind(document));
+
+// ── Shared app globals ───────────────────────────────────
+let VAULT = [];
+const SETTINGS_PANELS = { general: '' };
+
+const state = {
+  activePanel: 'file-explorer',
+  leftPanelOpen: true,
+  settingsOpen: false,
+  activeSettingsTab: 'general',
+  tabs: [{ id: 'welcome', title: 'Welcome', type: 'md' }],
+  activeTabId: 'welcome',
+  settings: null,
+};
+
+const $  = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+</script>
+
+<!-- Load api.js (provides the global `api`) -->
+<script src="../js/api.js"></script>
+
+<!-- Load modals.js (provides applySettingsToDom, _applySettingsToPanel) -->
+<script src="../js/modals.js"></script>
+
+<!-- Load actions.js (provides bindEvents, _persistSettings) -->
+<script src="../js/actions.js"></script>
+
+<script>
+'use strict';
+
+// Track api.setSettings calls via a spy.
+let setSettingsCalls = [];
+const _origSetSettings = api.setSettings.bind(api);
+api.setSettings = function(settings) {
+  setSettingsCalls.push(JSON.parse(JSON.stringify(settings)));
+  // Return a resolved promise (no-op; no Tauri runtime here).
+  return Promise.resolve();
+};
+
+async function runTests() {
+
+  // ── 1. applySettingsToDom sets CSS vars from stored settings ─────────
+  const stored = { accent_color: '#ff5500', font_size: 20, vault_path: '' };
+  applySettingsToDom(stored);
+
+  const accentVar = document.documentElement.style.getPropertyValue('--accent');
+  const fontVar   = document.documentElement.style.getPropertyValue('--font-size');
+
+  assert(
+    'applySettingsToDom sets --accent CSS var',
+    accentVar === '#ff5500',
+    '--accent=' + JSON.stringify(accentVar)
+  );
+
+  assert(
+    'applySettingsToDom sets --font-size CSS var',
+    fontVar === '20px',
+    '--font-size=' + JSON.stringify(fontVar)
+  );
+
+  // ── 2. _applySettingsToPanel populates rendered controls ─────────────
+  // Create a fake color input and slider in the DOM (simulates rendered panel).
+  state.settings = { accent_color: '#abcdef', font_size: 18, vault_path: '' };
+
+  const colorInput = document.createElement('input');
+  colorInput.type = 'color';
+  colorInput.id = 'accent-color-input';
+  document.body.appendChild(colorInput);
+
+  const slider = document.createElement('input');
+  slider.type = 'range';
+  slider.id = 'font-size-slider';
+  document.body.appendChild(slider);
+
+  _applySettingsToPanel();
+
+  assert(
+    '_applySettingsToPanel sets color input value',
+    colorInput.value === '#abcdef',
+    'colorInput.value=' + JSON.stringify(colorInput.value)
+  );
+
+  assert(
+    '_applySettingsToPanel sets slider value',
+    String(slider.value) === '18',
+    'slider.value=' + JSON.stringify(slider.value)
+  );
+
+  // ── 3. Change event on color input persists via api.setSettings ───────
+  state.settings = { accent_color: '#112233', font_size: 16, vault_path: '' };
+  setSettingsCalls = [];
+
+  // bindEvents attaches the delegated 'change' listener once.
+  bindEvents();
+
+  // Fire a 'change' event on the color input.
+  colorInput.value = '#00aaff';
+  colorInput.dispatchEvent(new Event('change', { bubbles: true }));
+
+  // setSettings is async; give the microtask queue a tick.
+  await new Promise(r => setTimeout(r, 20));
+
+  assert(
+    "color change updates state.settings.accent_color",
+    state.settings.accent_color === '#00aaff',
+    'accent_color=' + JSON.stringify(state.settings.accent_color)
+  );
+
+  assert(
+    'color change triggers api.setSettings call',
+    setSettingsCalls.length >= 1,
+    'setSettingsCalls.length=' + setSettingsCalls.length
+  );
+
+  assert(
+    'setSettings called with correct accent_color',
+    setSettingsCalls[0] && setSettingsCalls[0].accent_color === '#00aaff',
+    'setSettingsCalls[0]=' + JSON.stringify(setSettingsCalls[0])
+  );
+
+  // ── 4. Change event on font-size slider persists via api.setSettings ──
+  state.settings = { accent_color: '#112233', font_size: 16, vault_path: '' };
+  setSettingsCalls = [];
+
+  slider.value = '22';
+  slider.dispatchEvent(new Event('change', { bubbles: true }));
+
+  await new Promise(r => setTimeout(r, 20));
+
+  assert(
+    'font-size change updates state.settings.font_size',
+    state.settings.font_size === 22,
+    'font_size=' + JSON.stringify(state.settings.font_size)
+  );
+
+  assert(
+    'font-size change triggers api.setSettings call',
+    setSettingsCalls.length >= 1,
+    'setSettingsCalls.length=' + setSettingsCalls.length
+  );
+
+  assert(
+    'setSettings called with correct font_size',
+    setSettingsCalls[0] && setSettingsCalls[0].font_size === 22,
+    'setSettingsCalls[0]=' + JSON.stringify(setSettingsCalls[0])
+  );
+
+  // ── 5. _persistSettings is a no-op when state.settings is null ────────
+  state.settings = null;
+  let noCrash = true;
+  try {
+    _persistSettings();
+  } catch (e) {
+    noCrash = false;
+  }
+  assert(
+    '_persistSettings with null settings does not throw',
+    noCrash,
+    'threw an exception'
+  );
+
+  printResults();
+}
+
+runTests();
+</script>
+</body>
+</html>

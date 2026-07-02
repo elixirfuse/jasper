@@ -1,0 +1,22 @@
+{
+  "name": "jasper",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Jasper desktop app — headless acceptance tests + editor build",
+  "scripts": {
+    "test": "playwright test",
+    "test:headed": "playwright test --headed",
+    "build:editor": "esbuild src/js/editor/cm-editor.js --bundle --format=iife --global-name=JasperEditor --outfile=src/vendor/cm-editor.bundle.js --minify"
+  },
+  "devDependencies": {
+    "@codemirror/commands": "^6.8.0",
+    "@codemirror/lang-markdown": "^6.3.0",
+    "@codemirror/language": "^6.10.0",
+    "@codemirror/state": "^6.4.0",
+    "@codemirror/view": "^6.34.0",
+    "@lezer/highlight": "^1.2.0",
+    "@playwright/test": "^1.44.0",
+    "@replit/codemirror-vim": "^6.2.0",
+    "esbuild": "^0.25.12"
+  }
+}

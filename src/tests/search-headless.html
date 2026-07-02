@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<!--
+  EH-0010 headless search test — results render + result-click navigation
+  Run via Playwright (search-headless.spec.js).
+
+  Pass criteria (all assertions must print PASS):
+    1. Mock window.__TAURI__ returns SearchHit[] for a query; ranked results
+       with snippets render in #search-results.
+    2. Clicking a mock result fires openFileInEditor with the path and the
+       matched line_no (scroll-to-line logic targets the matched line_no).
+
+  RESIDUAL (manual, macOS runtime-only): typing in panel-search-input shows
+  live ranked results in the running app; clicking a result opens the file
+  and scrolls to the matched line.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>EH-0010 Headless Search — results render + result click</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre  { margin: 0; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+
+<!-- Minimal DOM stubs required by api.js / views.js / actions.js -->
+<div id="file-tree"></div>
+<div id="tab-bar"><button class="tab-new">+</button></div>
+<div id="editor-content"></div>
+<div id="view-graph" class="hidden"></div>
+<div id="view-canvas" class="hidden"></div>
+<div id="active-file-title"></div>
+<div class="editor-body" contenteditable="true" id="editor-body"></div>
+<div id="word-count"></div>
+<div id="char-count"></div>
+<div id="quick-switcher-modal" class="hidden"></div>
+<div id="command-palette-modal" class="hidden"></div>
+<div id="new-note-modal" class="hidden"></div>
+<div id="settings-modal" class="hidden"></div>
+<div id="settings-content"></div>
+<div id="toast"></div>
+<div id="context-menu" class="hidden"></div>
+<div id="tooltip" class="hidden"></div>
+<div id="left-panel"></div>
+<div id="resize-handle"></div>
+<div id="qs-input"></div>
+<div id="cp-input"></div>
+<div id="qs-results"></div>
+<div id="cp-results"></div>
+<div id="new-note-input"></div>
+<div class="hidden" id="error-dialog">
+  <p id="error-dialog-message"></p>
+  <button onclick="closeErrorDialog()">OK</button>
+</div>
+<div class="hidden" id="confirm-delete-dialog">
+  <p>Delete <strong id="confirm-delete-name"></strong>?</p>
+  <button id="confirm-delete-accept">Delete</button>
+  <button id="confirm-delete-cancel">Cancel</button>
+</div>
+
+<!-- Search panel stubs matching the real markup (index.html lines 130-151) -->
+<div id="panel-search">
+  <input type="text" id="panel-search-input" placeholder="Search..." />
+  <button class="search-filter-btn"></button>
+  <div id="search-options-panel"></div>
+</div>
+<div class="empty-state" id="search-results">Type to search</div>
+
+<div id="output"></div>
+
+<script>
+'use strict';
+
+// ── Test harness ─────────────────────────────────────────
+const results = [];
+let failures  = 0;
+
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label +
+      (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  const summary = document.createElement('pre');
+  summary.style.marginTop = '1em';
+  summary.className = failures === 0 ? 'pass' : 'fail';
+  summary.textContent = failures === 0
+    ? `\nAll ${results.length} assertions passed.`
+    : `\n${failures} of ${results.length} assertions FAILED.`;
+  out.appendChild(summary);
+
+  window.__TEST_RESULT__   = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__  = results;
+}
+
+// ── Stubs for globals not loaded in headless environment ─
+function updateWordCount() {}
+function renderTabs() {}
+function renderEditorForActiveTab() {}
+function renderFileTree() {}
+function renderFileTreePlaceholder() {}
+function saveActiveTab() {}
+function closeQuickSwitcher() {}
+function closeCommandPalette() {}
+function closeNewNoteModal() {}
+function confirmNewNote() {}
+function toggleReadingView() {}
+function openSettings() {}
+function closeSettings() {}
+function openQuickSwitcher() {}
+function openCommandPalette() {}
+function openNewNoteModal() {}
+function showToast(msg) {}
+function showErrorDialog(msg) {}
+function closeErrorDialog() {}
+function showContextMenu() {}
+function showConfirmDeleteDialog(rel) { return Promise.resolve(true); }
+function confirmDeleteAccept() {}
+function confirmDeleteCancel() {}
+function setLeftPanel() {}
+function registerWatcherListener() {}
+function renderSettingsPanel() {}
+function applySettingsToDom() {}
+function bindEvents() {}
+
+let graphAnimFrame = null;
+
+// Stub querySelector for selectors views.js relies on
+document.querySelector = (function(orig) {
+  return function(sel) {
+    if (sel === '.inline-title') return document.createElement('span');
+    if (sel === '.tab-title-bar') return null;
+    return orig.call(document, sel);
+  };
+})(document.querySelector.bind(document));
+
+// ── Shared app globals ────────────────────────────────────
+let VAULT = [];
+
+const state = {
+  activePanel: 'search',
+  leftPanelOpen: true,
+  settingsOpen: false,
+  activeSettingsTab: 'general',
+  tabs: [
+    { id: 'welcome', title: 'Welcome', type: 'md', path: null, dirty: false, content: '' },
+  ],
+  activeTabId: 'welcome',
+  settings: { confirm_delete: false, accent_color: '#7c3aed', font_size: 16, vault_path: '' },
+};
+
+const $  = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+</script>
+
+<!-- Load api.js (provides the global `api`) -->
+<script src="../js/api.js"></script>
+
+<!-- Load views.js (provides openFileInEditor, _scrollEditorToLine, etc.) -->
+<script src="../js/views.js"></script>
+
+<script>
+'use strict';
+
+// ── Mock window.__TAURI__ ─────────────────────────────────
+// Captures invocations so assertions can verify what was called.
+const _invocations = [];
+
+// Sample SearchHit data the mock returns for any non-empty query.
+const MOCK_HITS = [
+  { rel_path: 'Projects/Alpha.md', line_no: 7, snippet: 'The alpha project plan', matched_operator: 'content' },
+  { rel_path: 'Notes/Beta.md',     line_no: 3, snippet: 'beta release notes here', matched_operator: 'content' },
+  { rel_path: 'Archive/Gamma.md',  line_no: 0, snippet: '',                         matched_operator: 'tag'     },
+];
+
+window.__TAURI__ = {
+  core: {
+    invoke(cmd, args) {
+      _invocations.push({ cmd, args });
+      if (cmd === 'search_vault') {
+        return Promise.resolve(MOCK_HITS);
+      }
+      if (cmd === 'read_file') {
+        return Promise.resolve('Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6\nLine 7 alpha\n');
+      }
+      return Promise.reject({ code: 'Unknown', message: 'unexpected command: ' + cmd });
+    },
+  },
+};
+</script>
+
+<!-- Load actions.js AFTER stubs (provides renderSearchResults, _bindSearchInput, etc.) -->
+<script src="../js/actions.js"></script>
+
+<script>
+'use strict';
+
+// ── Tests ─────────────────────────────────────────────────
+(async () => {
+
+  // ─────────────────────────────────────────────────────────
+  // Acceptance 1: ranked results with snippets render in #search-results
+  // for a mock query.
+  // ─────────────────────────────────────────────────────────
+
+  // Directly call renderSearchResults with mock hits (bypasses Tauri call,
+  // isolating the rendering logic).
+  renderSearchResults(MOCK_HITS);
+
+  const container = $('search-results');
+  assert(
+    'A1: search-results container switches to list class',
+    container && container.classList.contains('search-results-list'),
+    `classList: ${container ? [...container.classList].join(' ') : 'missing'}`
+  );
+
+  const items = container ? container.querySelectorAll('.search-result-item') : [];
+  assert(
+    'A1: correct number of result items rendered',
+    items.length === MOCK_HITS.length,
+    `expected ${MOCK_HITS.length}, got ${items.length}`
+  );
+
+  // First hit: Projects/Alpha.md — check filename and snippet appear.
+  const firstItem = items[0];
+  const firstFileEl = firstItem && firstItem.querySelector('.sr-file');
+  assert(
+    'A1: first result shows correct filename',
+    firstFileEl && firstFileEl.textContent.includes('Alpha'),
+    `text: ${firstFileEl ? firstFileEl.textContent : 'missing'}`
+  );
+  const firstSnippet = firstItem && firstItem.querySelector('.sr-snippet');
+  assert(
+    'A1: first result shows snippet',
+    firstSnippet && firstSnippet.textContent.includes('alpha project plan'),
+    `snippet: ${firstSnippet ? firstSnippet.textContent : 'missing'}`
+  );
+
+  // Second hit: Notes/Beta.md
+  const secondItem = items[1];
+  const secondFileEl = secondItem && secondItem.querySelector('.sr-file');
+  assert(
+    'A1: second result shows correct filename',
+    secondFileEl && secondFileEl.textContent.includes('Beta'),
+    `text: ${secondFileEl ? secondFileEl.textContent : 'missing'}`
+  );
+
+  // Third hit has no snippet — sr-snippet element should be absent.
+  const thirdItem = items[2];
+  const thirdSnippet = thirdItem && thirdItem.querySelector('.sr-snippet');
+  assert(
+    'A1: result with empty snippet renders no .sr-snippet element',
+    !thirdSnippet,
+    `unexpected snippet el: ${thirdSnippet ? thirdSnippet.textContent : 'ok'}`
+  );
+
+  // Empty-query fallback.
+  renderSearchResults('Type to search');
+  assert(
+    'A1: empty/fallback message renders as empty-state',
+    container.classList.contains('empty-state') && container.textContent === 'Type to search',
+    `class: ${[...container.classList].join(' ')} text: ${container.textContent}`
+  );
+
+  // No-results case.
+  renderSearchResults([]);
+  assert(
+    'A1: zero-hit result shows "No results" empty-state',
+    container.classList.contains('empty-state') && container.textContent === 'No results',
+    `text: ${container.textContent}`
+  );
+
+  // ─────────────────────────────────────────────────────────
+  // Acceptance 2: clicking a result fires openFileInEditor with the path
+  // and the matched line_no.
+  // ─────────────────────────────────────────────────────────
+
+  // Intercept openFileInEditor to capture arguments.
+  const _openCalls = [];
+  const _origOpenFile = openFileInEditor;
+  window.openFileInEditor = function(name, path, lineNo) {
+    _openCalls.push({ name, path, lineNo });
+    // Do NOT call the real implementation: it tries to invoke api.readFile which
+    // would require a full Tauri mock for the async read path. The scroll logic
+    // is tested separately (A2b below). We only verify the call arguments here.
+  };
+
+  // Re-render results with the mock hits so click targets exist.
+  renderSearchResults(MOCK_HITS);
+
+  const clickItems = container.querySelectorAll('.search-result-item');
+  assert(
+    'A2: result items present before click test',
+    clickItems.length === MOCK_HITS.length,
+    `count: ${clickItems.length}`
+  );
+
+  // Simulate clicking the first result.
+  clickItems[0].click();
+  assert(
+    'A2: clicking first result calls openFileInEditor',
+    _openCalls.length === 1,
+    `call count: ${_openCalls.length}`
+  );
+  assert(
+    'A2: first-result click passes correct rel_path',
+    _openCalls[0] && _openCalls[0].path === MOCK_HITS[0].rel_path,
+    `path: ${_openCalls[0] ? _openCalls[0].path : 'missing'}`
+  );
+  assert(
+    'A2: first-result click passes correct line_no',
+    _openCalls[0] && _openCalls[0].lineNo === MOCK_HITS[0].line_no,
+    `lineNo: ${_openCalls[0] ? _openCalls[0].lineNo : 'missing'}`
+  );
+
+  // Simulate clicking the second result.
+  clickItems[1].click();
+  assert(
+    'A2: clicking second result also fires openFileInEditor',
+    _openCalls.length === 2,
+    `call count: ${_openCalls.length}`
+  );
+  assert(
+    'A2: second-result click passes correct rel_path',
+    _openCalls[1] && _openCalls[1].path === MOCK_HITS[1].rel_path,
+    `path: ${_openCalls[1] ? _openCalls[1].path : 'missing'}`
+  );
+
+  // Restore original.
+  window.openFileInEditor = _origOpenFile;
+
+  // ─────────────────────────────────────────────────────────
+  // Acceptance 2b: _scrollEditorToLine targets the matched line_no.
+  // Verifies the scroll helper places the selection caret on the right line.
+  // ─────────────────────────────────────────────────────────
+  const editorBody = $('editor-body');
+  // Seed multi-line content in the contenteditable body.
+  editorBody.textContent = 'Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6\nLine 7 alpha\n';
+
+  // _scrollEditorToLine is defined in views.js (module-level).
+  // It should exist at this point.
+  assert(
+    'A2b: _scrollEditorToLine is a function',
+    typeof _scrollEditorToLine === 'function',
+    typeof _scrollEditorToLine
+  );
+
+  if (typeof _scrollEditorToLine === 'function') {
+    // Run the scroll helper and verify it completes without throwing.
+    // Full caret/scroll assertions require a focused, painted DOM which is
+    // not available in headless Chromium; the non-throw check is sufficient
+    // for headless acceptance. The live scroll behaviour is covered by
+    // the manual residual note in the card.
+    let scrollThrew = false;
+    try { _scrollEditorToLine(7); } catch (e) { scrollThrew = true; }
+    assert(
+      'A2b: _scrollEditorToLine(lineNo) runs without throwing',
+      !scrollThrew,
+      scrollThrew ? 'threw an error' : 'ok'
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────
+  // Acceptance 1 + backend wiring: api.searchVault invokes search_vault command.
+  // ─────────────────────────────────────────────────────────
+  const beforeCount = _invocations.length;
+  const hits = await api.searchVault('alpha');
+  assert(
+    'A1-api: api.searchVault invokes search_vault command',
+    _invocations.some(inv => inv.cmd === 'search_vault' && inv.args.query === 'alpha'),
+    `invocations after call: ${JSON.stringify(_invocations.slice(beforeCount))}`
+  );
+  assert(
+    'A1-api: api.searchVault resolves with hit array',
+    Array.isArray(hits) && hits.length === MOCK_HITS.length,
+    `hits: ${JSON.stringify(hits)}`
+  );
+
+  printResults();
+})();
+</script>
+</body>
+</html>

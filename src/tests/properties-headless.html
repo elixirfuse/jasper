@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<!--
+  EH-0019 properties-panel headless test — frontmatter + tags from the cache.
+  Run via Playwright (properties-headless.spec.js).
+
+  Pass criteria (all assertions must print PASS):
+    1. renderPropertiesPanel() calls api.getFileMetadata() for the active vault
+       file (the cache is the single source of truth for frontmatter).
+    2. Frontmatter renders as key/value rows in #properties-panel and tags
+       render as chips; the panel is un-hidden.
+    3. An active tab with no frontmatter/tags hides the panel (empty state).
+
+  RESIDUAL (manual, macOS runtime-only): the properties panel updates live as
+  the active file changes in the running app.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>EH-0019 Headless Properties — frontmatter + tags from the cache</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre  { margin: 0; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+
+<!-- Minimal DOM stubs required by views.js / api.js -->
+<div id="output"></div>
+<div id="editor-content">
+  <div class="properties-panel hidden" id="properties-panel"></div>
+</div>
+
+<script>
+'use strict';
+
+// ── Test harness ─────────────────────────────────────────
+const results = [];
+let failures  = 0;
+
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label +
+      (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  const summary = document.createElement('pre');
+  summary.style.marginTop = '1em';
+  summary.className = failures === 0 ? 'pass' : 'fail';
+  summary.textContent = failures === 0
+    ? `\nAll ${results.length} assertions passed.`
+    : `\n${failures} of ${results.length} assertions FAILED.`;
+  out.appendChild(summary);
+
+  window.__TEST_RESULT__   = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__  = results;
+}
+
+// ── Stubs for globals not loaded in headless environment ─
+function updateWordCount() {}
+function updateBacklinkCount() {}
+
+// ── Shared app globals ────────────────────────────────────
+let VAULT = [];
+
+// Active tab is a real vault-backed markdown file with frontmatter.
+const state = {
+  activePanel: 'file-explorer',
+  tabs: [
+    { id: 'note-1', title: 'note', type: 'md', path: 'note.md', dirty: false, content: '' },
+  ],
+  activeTabId: 'note-1',
+};
+
+const $  = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+</script>
+
+<!-- Load api.js (provides the global `api`, incl. api.getFileMetadata) -->
+<script src="../js/api.js"></script>
+
+<!-- Load views.js (provides renderPropertiesPanel, _fillPropertiesPanel) -->
+<script src="../js/views.js"></script>
+
+<script>
+'use strict';
+
+// ── Mock window.__TAURI__ ─────────────────────────────────
+// Captures invocations so assertions can verify get_file_metadata was called.
+const _invocations = [];
+
+// Frontmatter + tags the cache would return for note.md.
+const MOCK_META = {
+  tags: ['demo', 'rust'],
+  links: [{ link: 'Ideas', display: 'Ideas', line_no: 4 }],
+  frontmatter: { title: 'Hello', status: 'active' },
+  link_count: 1,
+};
+
+window.__TAURI__ = {
+  core: {
+    invoke(cmd, args) {
+      _invocations.push({ cmd, args });
+      if (cmd === 'get_file_metadata') return Promise.resolve(MOCK_META);
+      return Promise.reject({ code: 'Unknown', message: 'unexpected command: ' + cmd });
+    },
+  },
+};
+</script>
+
+<script>
+'use strict';
+
+// ── Tests ─────────────────────────────────────────────────
+(async () => {
+
+  // ─────────────────────────────────────────────────────────
+  // Acceptance 1 & 2: renderPropertiesPanel reads from the cache and fills the
+  // panel with frontmatter key/value rows + tag chips.
+  // ─────────────────────────────────────────────────────────
+  renderPropertiesPanel();
+  // Allow the async api.getFileMetadata promise to resolve.
+  await new Promise(r => setTimeout(r, 60));
+
+  const panel = document.getElementById('properties-panel');
+
+  assert(
+    'renderPropertiesPanel() calls api.getFileMetadata() (cache as source of truth)',
+    _invocations.some(i => i.cmd === 'get_file_metadata'),
+    _invocations.map(i => i.cmd).join(', ') || 'no invocations',
+  );
+
+  assert(
+    'panel is un-hidden when frontmatter/tags are present',
+    !panel.classList.contains('hidden'),
+    'className=' + panel.className,
+  );
+
+  // Frontmatter key/value rows.
+  assert(
+    'frontmatter key "title" renders',
+    panel.innerHTML.includes('title'),
+    panel.innerHTML,
+  );
+  assert(
+    'frontmatter value "Hello" renders',
+    panel.innerHTML.includes('Hello'),
+    panel.innerHTML,
+  );
+  assert(
+    'frontmatter value "active" renders',
+    panel.innerHTML.includes('active'),
+    panel.innerHTML,
+  );
+
+  // Tag chips (prefixed with #).
+  assert(
+    'tag chip "#demo" renders',
+    panel.innerHTML.includes('#demo'),
+    panel.innerHTML,
+  );
+  assert(
+    'tag chip "#rust" renders',
+    panel.innerHTML.includes('#rust'),
+    panel.innerHTML,
+  );
+
+  // HTML escaping: a malicious value must be escaped (no raw injection).
+  // NOTE: the payload is assembled at runtime so the literal closing-script
+  // sequence never appears in this file's source (the HTML parser would
+  // otherwise treat it as the end of this inline script block).
+  const evilPanel = document.createElement('div');
+  const EVIL_VAL = '<' + 'script' + '>alert(1)<' + '/script' + '>';
+  _fillPropertiesPanel(evilPanel, {
+    tags: [],
+    links: [],
+    frontmatter: { x: EVIL_VAL },
+    link_count: 0,
+  });
+  assert(
+    'frontmatter values are HTML-escaped',
+    !evilPanel.innerHTML.includes('<' + 'script>'),
+    evilPanel.innerHTML,
+  );
+
+  // ─────────────────────────────────────────────────────────
+  // Acceptance 3: an active tab with NO frontmatter/tags hides the panel
+  // (empty state). Switch the active tab to an empty-metadata file.
+  // ─────────────────────────────────────────────────────────
+  const emptyMeta = { tags: [], links: [], frontmatter: null, link_count: 0 };
+  window.__TAURI__.core.invoke = (cmd) =>
+    cmd === 'get_file_metadata' ? Promise.resolve(emptyMeta) : Promise.reject({ code: 'Unknown' });
+
+  renderPropertiesPanel();
+  await new Promise(r => setTimeout(r, 60));
+
+  assert(
+    'panel is hidden when the active file has no frontmatter/tags',
+    panel.classList.contains('hidden'),
+    'className=' + panel.className,
+  );
+
+  printResults();
+})();
+</script>
+
+</body>
+</html>

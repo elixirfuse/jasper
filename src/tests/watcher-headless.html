@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<!--
+  EH-0007 headless acceptance test — watcher listener/render path
+  Open in a browser (file:// or http) or run via Playwright.
+
+  Pass criteria (all assertions must print PASS):
+    1. registerWatcherListener() registers a listener via window.__TAURI__.event.listen.
+    2. Dispatching a fake vault://changed event re-runs renderFileTree():
+       the DOM tree node count changes when the mocked readVaultTree returns a
+       different set of files.
+    3. A vault://changed for a path open in a dirty tab shows a conflict toast
+       instead of silently overwriting.
+
+  Exit code semantics for Playwright:
+    window.__TEST_RESULT__ === 'PASS'  -> all good
+    window.__TEST_RESULT__ === 'FAIL'  -> at least one assertion failed
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>EH-0007 Headless Test — Watcher Listener/Render</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre  { margin: 0; }
+  </style>
+</head>
+<body>
+<!-- Minimal DOM stubs needed by views.js / main.js -->
+<div id="file-tree"></div>
+<div id="tab-bar"><button class="tab-new">+</button></div>
+<div id="editor-content"></div>
+<div id="view-graph" class="hidden"></div>
+<div id="view-canvas" class="hidden"></div>
+<div id="active-file-title"></div>
+<div id="editor-body"></div>
+<div id="word-count"></div>
+<div id="char-count"></div>
+
+<div id="output"></div>
+
+<script>
+'use strict';
+
+// ── Test harness ─────────────────────────────────────────
+const results = [];
+let failures  = 0;
+
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label +
+      (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  const summary = document.createElement('pre');
+  summary.style.marginTop = '1em';
+  summary.className = failures === 0 ? 'pass' : 'fail';
+  summary.textContent = failures === 0
+    ? `\nAll ${results.length} assertions passed.`
+    : `\n${failures} of ${results.length} assertions FAILED.`;
+  out.appendChild(summary);
+
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__  = results;
+}
+
+// ── Minimal stubs for globals used by data.js / views.js / main.js ──
+
+// Stub showToast (normally defined in actions.js)
+const _toasts = [];
+function showToast(msg) { _toasts.push(msg); }
+
+// Stub showContextMenu (called by right-click handler in renderFileTree)
+function showContextMenu() {}
+
+// Stub renderSettingsPanel / renderTabs / bindEvents / updateWordCount / drawGraph
+function renderSettingsPanel() {}
+function renderTabs() {}
+function bindEvents() {}
+function updateWordCount() {}
+let graphAnimFrame = null;
+
+// Stub .inline-title query
+document.querySelector = (function(orig) {
+  return function(sel) {
+    if (sel === '.inline-title') {
+      // Return a harmless dummy that accepts .textContent sets.
+      return document.createElement('span');
+    }
+    return orig.call(document, sel);
+  };
+})(document.querySelector.bind(document));
+
+// ── Inline data.js globals (minimal; avoids loading the full 28 KB) ────────
+let VAULT = [];
+const state = {
+  activePanel: 'file-explorer',
+  leftPanelOpen: true,
+  settingsOpen: false,
+  activeSettingsTab: 'general',
+  tabs: [
+    { id: 'release-notes', title: 'Release Notes 0.1.0', type: 'md' },
+    { id: 'welcome',       title: 'Welcome',             type: 'md' }
+  ],
+  activeTabId: 'welcome',
+};
+const $ = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+</script>
+
+<!-- Load the modules under test -->
+<script src="../js/api.js"></script>
+<script src="../js/views.js"></script>
+<script src="../js/main.js"></script>
+
+<script>
+'use strict';
+// ── Test execution (runs after the modules are loaded) ────────────────────
+
+// ── Tape the listener capture variable ──────────────────────────────────
+// registerWatcherListener() calls window.__TAURI__.event.listen(name, cb).
+// We mock that API so we can capture and invoke the callback ourselves.
+
+let _capturedEvent  = null;  // { name, cb }
+
+window.__TAURI__ = {
+  core: {
+    // api.js invokes these; not relevant for this test suite.
+    invoke(cmd) { return Promise.resolve([]); }
+  },
+  event: {
+    listen(name, cb) {
+      _capturedEvent = { name, cb };
+      // Return a fake unsubscribe handle (Tauri returns a Promise<UnlistenFn>)
+      return Promise.resolve(() => {});
+    }
+  }
+};
+
+// ── Set up initial VAULT ────────────────────────────────────────────────
+VAULT = [
+  { type: 'file', name: 'Welcome.md', rel_path: 'Welcome.md', depth: 0 },
+];
+renderFileTree();
+
+const initialCount = document.getElementById('file-tree').children.length;
+
+// ── Mock api.readVaultTree to return an expanded set ────────────────────
+// After the watcher event the listener calls api.readVaultTree().
+// Return 2 nodes so we can verify the tree was re-rendered.
+const _originalReadVaultTree = api.readVaultTree.bind(api);
+api.readVaultTree = function() {
+  return Promise.resolve([
+    { kind: 'file', name: 'Welcome.md', rel_path: 'Welcome.md', depth: 0 },
+    { kind: 'file', name: 'NewNote.md', rel_path: 'NewNote.md', depth: 0 },
+  ]);
+};
+
+// ── Register the watcher listener ───────────────────────────────────────
+registerWatcherListener();
+
+// Assertion 1: listener was registered for the correct event name.
+assert(
+  'registerWatcherListener registers "vault://changed" via __TAURI__.event.listen',
+  _capturedEvent && _capturedEvent.name === 'vault://changed',
+  _capturedEvent ? 'captured name: ' + _capturedEvent.name : 'no listener captured'
+);
+
+// ── Fire the fake event and await the async re-render ───────────────────
+async function runEventTest() {
+  if (!_capturedEvent) {
+    assert('vault://changed callback fires and updates DOM tree', false, 'no listener was registered');
+    printResults();
+    return;
+  }
+
+  const fakeEvent = { payload: { kind: 'created', rel_path: 'NewNote.md' } };
+  // cb returns a Promise; await it.
+  await _capturedEvent.cb(fakeEvent);
+
+  const newCount = document.getElementById('file-tree').children.length;
+  assert(
+    'DOM tree re-renders after vault://changed: node count increases from ' +
+      initialCount + ' to ' + newCount,
+    newCount > initialCount,
+    'initial=' + initialCount + ' after-event=' + newCount
+  );
+
+  // ── Conflict-signal test ──────────────────────────────────────────────
+  // Add a dirty tab for a file, then fire a vault://changed for that path.
+  // Expect a toast but no silent overwrite (tab stays dirty, content unchanged).
+  const dirtyTab = {
+    id: 'tab-conflict-test',
+    title: 'Conflict.md',
+    type: 'md',
+    path: 'Conflict.md',
+    dirty: true,
+    content: 'unsaved edits here',
+  };
+  state.tabs.push(dirtyTab);
+
+  // Intercept readVaultTree to also include the conflicted file.
+  api.readVaultTree = function() {
+    return Promise.resolve([
+      { kind: 'file', name: 'Conflict.md', rel_path: 'Conflict.md', depth: 0 },
+    ]);
+  };
+
+  const toastsBefore = _toasts.length;
+  const conflictEvent = { payload: { kind: 'modified', rel_path: 'Conflict.md' } };
+  await _capturedEvent.cb(conflictEvent);
+
+  const toastFired = _toasts.length > toastsBefore;
+  assert(
+    'Conflict toast fires when a dirty tab file changes externally',
+    toastFired,
+    toastFired
+      ? 'toast: ' + _toasts[_toasts.length - 1]
+      : 'no toast fired (toasts: ' + JSON.stringify(_toasts) + ')'
+  );
+
+  assert(
+    'Dirty tab content is NOT overwritten on external change',
+    dirtyTab.content === 'unsaved edits here' && dirtyTab.dirty === true,
+    'content=' + dirtyTab.content + ' dirty=' + dirtyTab.dirty
+  );
+
+  printResults();
+}
+
+runEventTest();
+</script>
+</body>
+</html>

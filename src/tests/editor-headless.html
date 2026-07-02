@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<!--
+  EH-0010 headless editor test — CM6 mount → edit → save; vim toggle; reading view.
+  Run via Playwright (editor-headless.spec.js).
+
+  This stubs window.JasperEditor with a fake whose onChange callback is
+  captured, so we can assert that an edit flows through to api.write_file
+  without needing the real CodeMirror bundle (heavy) in the headless harness.
+
+  Pass criteria (all assertions must print PASS):
+    1. openFileInEditor for a vault file mounts the fake editor with the file's doc.
+    2. Firing the editor onChange dirties the tab and schedules a debounced save.
+    3. saveActiveTab calls api.write_file with the edited content.
+    4. toggleVimMode reconfigures the editor handle and persists to localStorage.
+    5. toggleReadingView unmounts the editor (handle.destroy called).
+
+  RESIDUAL (manual, macOS runtime-only): the real CM6 bundle against the Tauri webview.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>EH-0010 Headless Editor — CM6 mount/edit/save/vim/reading</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre  { margin: 0; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+
+<!-- Minimal DOM stubs required by views.js -->
+<div id="file-tree"></div>
+<div id="tab-bar"><button class="tab-new">+</button></div>
+<div id="editor-content"></div>
+<div id="view-graph" class="editor-special hidden"></div>
+<div id="view-canvas" class="editor-special hidden"></div>
+<div id="active-file-title"></div>
+<div class="editor-body" id="editor-body"></div>
+<div id="word-count"></div>
+<div id="char-count"></div>
+<div id="quick-switcher-modal" class="hidden"></div>
+<div id="command-palette-modal" class="hidden"></div>
+<div id="new-note-modal" class="hidden"></div>
+<div id="settings-modal" class="hidden"></div>
+<div id="settings-content"></div>
+<div id="toast"></div>
+<div id="context-menu" class="hidden"></div>
+<div id="tooltip" class="hidden"></div>
+<div id="left-panel"></div>
+<div id="resize-handle"></div>
+<div id="qs-input"></div>
+<div id="cp-input"></div>
+<div id="qs-results"></div>
+<div id="cp-results"></div>
+<div id="new-note-input"></div>
+
+<div id="output"></div>
+
+<script>
+'use strict';
+
+// ── Test harness ─────────────────────────────────────────
+const results = [];
+let failures  = 0;
+
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label +
+      (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  const summary = document.createElement('pre');
+  summary.style.marginTop = '1em';
+  summary.className = failures === 0 ? 'pass' : 'fail';
+  summary.textContent = failures === 0
+    ? `\nAll ${results.length} assertions passed.`
+    : `\n${failures} of ${results.length} assertions FAILED.`;
+  out.appendChild(summary);
+
+  window.__TEST_RESULT__   = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__  = results;
+}
+
+// ── Stubs for globals not loaded in this headless page ───────────────────
+const _toasts = [];
+function showToast(msg) { _toasts.push(msg); }
+function showErrorDialog(msg) {}
+function showContextMenu() {}
+function showConfirmDeleteDialog(rel) { return Promise.resolve(true); }
+function renderSettingsPanel() {}
+function bindEvents() {}
+function applySettingsToDom() {}
+function registerWatcherListener() {}
+function renderTabs() {}
+let graphAnimFrame = null;
+
+// Stub .inline-title and .tab-title-bar queries used by views.js
+document.querySelector = (function(orig) {
+  return function(sel) {
+    if (sel === '.inline-title') return document.createElement('span');
+    if (sel === '.tab-title-bar') return null;
+    return orig.call(document, sel);
+  };
+})(document.querySelector.bind(document));
+
+// ── Shared app globals (mirrors data.js shape) ───────────────────────────
+let VAULT = [
+  { type: 'file', name: 'Note.md', rel_path: 'Note.md', depth: 0 },
+];
+
+const state = {
+  activePanel: 'file-explorer',
+  leftPanelOpen: true,
+  settingsOpen: false,
+  activeSettingsTab: 'general',
+  tabs: [],
+  activeTabId: null,
+  settings: { accent_color: '#7c3aed', font_size: 16, vault_path: '' },
+  vimMode: false,
+};
+
+const $  = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+</script>
+
+<!-- Load api.js + views.js (the units under test) -->
+<script src="../js/api.js"></script>
+<script src="../js/views.js"></script>
+
+<script>
+'use strict';
+
+// ── Mock __TAURI__ ────────────────────────────────────────
+const _invocations = [];
+const _writeInvocations = [];
+const MOCK_CONTENT = '# Note\n\nInitial body.';
+
+window.__TAURI__ = {
+  core: {
+    invoke(cmd, args) {
+      _invocations.push({ cmd, args });
+      if (cmd === 'read_vault_tree') return Promise.resolve([
+        { kind: 'file', name: 'Note.md', rel_path: 'Note.md', depth: 0 },
+      ]);
+      if (cmd === 'read_file') return Promise.resolve(MOCK_CONTENT);
+      if (cmd === 'write_file') {
+        _writeInvocations.push({ rel: args && args.rel, contents: args && args.contents });
+        return Promise.resolve(null);
+      }
+      if (cmd === 'get_backlinks') return Promise.resolve([]);
+      return Promise.resolve(null);
+    }
+  },
+  event: { listen() { return Promise.resolve(() => {}); } }
+};
+
+// ── Fake JasperEditor ────────────────────────────────────
+// Captures the onChange/onLinkClick callbacks and records reconfigure/destroy
+// calls so assertions can verify the CM6 wiring without the real bundle.
+const _editor = {
+  created: 0,
+  onChange: null,
+  onLinkClick: null,
+  doc: '',
+  reconfigureCalls: [],
+  destroyed: 0,
+  handle: null,
+};
+window.JasperEditor = {
+  create(parentEl, opts) {
+    _editor.created++;
+    _editor.onChange = opts.onChange;
+    _editor.onLinkClick = opts.onLinkClick;
+    _editor.doc = opts.initialDoc || '';
+    _editor.handle = {
+      getDoc: () => _editor.doc,
+      setDoc: (t) => { _editor.doc = t; },
+      reconfigure: (cfg) => { _editor.reconfigureCalls.push(cfg); },
+      focus: () => {},
+      destroy: () => { _editor.destroyed++; _editor.handle = null; },
+      _view: () => null,
+    };
+    return _editor.handle;
+  },
+};
+
+// Helper: simulate CM6 firing onChange for a new doc.
+function fireEditorChange(newDoc) {
+  _editor.doc = newDoc;
+  if (_editor.onChange) _editor.onChange(newDoc);
+}
+
+async function runTests() {
+  // ── 1. open vault file → mounts editor with the file doc ────────────
+  openFileInEditor('Note', 'Note.md');
+  const tab = state.tabs.find(t => t.path === 'Note.md');
+  await new Promise(r => setTimeout(r, 30)); // let readFile resolve
+
+  // renderEditorForActiveTab is what mounts the editor; call it now that
+  // tab.content is populated.
+  renderEditorForActiveTab();
+
+  assert(
+    'openFileInEditor created a vault-backed tab for Note.md',
+    !!tab && tab.path === 'Note.md',
+    'tabs: ' + JSON.stringify(state.tabs.map(t => t.path))
+  );
+  assert(
+    'JasperEditor.create was invoked (CM6 mounted)',
+    _editor.created === 1,
+    'create calls=' + _editor.created
+  );
+  assert(
+    'Editor was seeded with the file contents',
+    _editor.doc === MOCK_CONTENT,
+    'editor doc=' + JSON.stringify(_editor.doc)
+  );
+
+  // ── 2. edit → onChange dirties the tab ──────────────────────────────
+  const edited = MOCK_CONTENT + '\n\nEdited line.';
+  fireEditorChange(edited);
+
+  assert(
+    'Editor onChange set tab.content to the edited doc',
+    tab.content === edited,
+    'tab.content=' + JSON.stringify(tab.content)
+  );
+  assert(
+    'Editor onChange marked the tab dirty',
+    tab.dirty === true,
+    'tab.dirty=' + tab.dirty
+  );
+
+  // ── 3. debounced save fires write_file ──────────────────────────────
+  const writesBefore = _writeInvocations.length;
+  await saveActiveTab(tab.id);
+
+  assert(
+    'saveActiveTab invoked write_file once',
+    _writeInvocations.length === writesBefore + 1,
+    'writes before=' + writesBefore + ' after=' + _writeInvocations.length
+  );
+  assert(
+    'write_file received the edited content',
+    _writeInvocations.length > 0 &&
+      _writeInvocations[_writeInvocations.length - 1].contents === edited,
+    'last write contents=' + JSON.stringify(_writeInvocations.length > 0 ? _writeInvocations[_writeInvocations.length - 1].contents : null)
+  );
+  assert(
+    'saveActiveTab cleared the dirty flag',
+    tab.dirty === false,
+    'tab.dirty=' + tab.dirty
+  );
+
+  // ── 4. vim toggle reconfigures + persists ───────────────────────────
+  _editor.reconfigureCalls.length = 0;
+  toggleVimMode(true);
+
+  assert(
+    'toggleVimMode(true) reconfigured the editor handle',
+    _editor.reconfigureCalls.some(c => c.vim === true),
+    'reconfigure calls=' + JSON.stringify(_editor.reconfigureCalls)
+  );
+  assert(
+    'toggleVimMode persisted to localStorage',
+    localStorage.getItem('jasper.vim') === '1',
+    'localStorage jasper.vim=' + localStorage.getItem('jasper.vim')
+  );
+  assert(
+    'toggleVimMode set state.vimMode',
+    state.vimMode === true,
+    'state.vimMode=' + state.vimMode
+  );
+
+  // ── 5. reading view unmounts the editor ─────────────────────────────
+  const destroyedBefore = _editor.destroyed;
+  toggleReadingView(); // reading ON
+  await new Promise(r => setTimeout(r, 20));
+  assert(
+    'Toggle to reading view destroyed the CM6 editor',
+    _editor.destroyed > destroyedBefore,
+    'destroyed before=' + destroyedBefore + ' after=' + _editor.destroyed
+  );
+
+  printResults();
+}
+
+runTests();
+</script>
+</body>
+</html>

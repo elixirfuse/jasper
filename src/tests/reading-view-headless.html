@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<!--
+  EH-0008 headless acceptance test — reading view toggle
+  Run via Playwright (reading-view-headless.spec.js).
+
+  Pass criteria (all assertions must print PASS):
+    1. toggleReadingView() on a vault-backed tab swaps the editor body for the
+       reading-view div whose innerHTML matches the mocked render_markdown HTML.
+    2. Toggling again hides the reading-view div and un-hides the editor body.
+    3. Toggling a pathless tab (e.g. Welcome) is a no-op.
+
+  Exit code semantics for Playwright:
+    window.__TEST_RESULT__ === 'PASS'  -> all good
+    window.__TEST_RESULT__ === 'FAIL'  -> at least one assertion failed
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>EH-0008 Headless Test — Reading View Toggle</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre  { margin: 0; }
+    /* Minimal layout: enough to satisfy class checks */
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+
+<!-- Minimal DOM stubs required by views.js -->
+<div id="file-tree"></div>
+<div id="tab-bar"><button class="tab-new">+</button></div>
+<div id="editor-content"></div>
+<div id="view-graph" class="editor-special hidden"></div>
+<div id="view-canvas" class="editor-special hidden"></div>
+<div id="active-file-title"></div>
+<div class="editor-body" contenteditable="true" id="editor-body"></div>
+<div id="word-count"></div>
+<div id="char-count"></div>
+
+<div id="output"></div>
+
+<script>
+'use strict';
+
+// ── Test harness ─────────────────────────────────────────
+const results = [];
+let failures  = 0;
+
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label +
+      (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  const summary = document.createElement('pre');
+  summary.style.marginTop = '1em';
+  summary.className = failures === 0 ? 'pass' : 'fail';
+  summary.textContent = failures === 0
+    ? `\nAll ${results.length} assertions passed.`
+    : `\n${failures} of ${results.length} assertions FAILED.`;
+  out.appendChild(summary);
+
+  window.__TEST_RESULT__   = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__  = results;
+}
+
+// ── Stubs for globals not loaded in the headless page ───────────────────
+function showToast(msg) {}
+function showContextMenu() {}
+function renderSettingsPanel() {}
+function renderTabs() {}
+function bindEvents() {}
+function renderFileTree() {}
+function registerWatcherListener() {}
+let graphAnimFrame = null;
+
+// Stub .inline-title query (views.js sets .textContent on it)
+document.querySelector = (function(orig) {
+  return function(sel) {
+    if (sel === '.inline-title') return document.createElement('span');
+    if (sel === '.tab-title-bar') return null;
+    return orig.call(document, sel);
+  };
+})(document.querySelector.bind(document));
+
+// ── Minimal app state ───────────────────────────────────────────────────
+let VAULT = [];
+
+const VAULT_TAB_ID = 'tab-vault-001';
+const PATHLESS_TAB_ID = 'welcome';
+
+const state = {
+  activePanel: 'file-explorer',
+  leftPanelOpen: true,
+  settingsOpen: false,
+  activeSettingsTab: 'general',
+  tabs: [
+    // Vault-backed markdown tab
+    {
+      id: VAULT_TAB_ID,
+      title: 'TestNote',
+      type: 'md',
+      path: 'TestNote.md',
+      dirty: false,
+      content: '# Hello\n\n[[Welcome]] #tag',
+      readingView: false,
+    },
+    // Pathless tab — toggle should be a no-op
+    {
+      id: PATHLESS_TAB_ID,
+      title: 'Welcome',
+      type: 'md',
+      path: null,
+      dirty: false,
+      content: '',
+      readingView: false,
+    },
+  ],
+  activeTabId: VAULT_TAB_ID,
+};
+
+const $ = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+</script>
+
+<!-- Load api.js (provides the `api` global) -->
+<script src="../js/api.js"></script>
+
+<!-- Load views.js (provides renderEditorForActiveTab, toggleReadingView) -->
+<script src="../js/views.js"></script>
+
+<script>
+'use strict';
+
+const MOCK_HTML = '<h1>Hello</h1>\n<p><a href="Notes/Welcome.md">Welcome</a> <a href="#" data-wikilink="tag" class="wikilink-unresolved">#tag</a></p>\n';
+
+// ── Mock window.__TAURI__ with render_markdown returning known HTML ──────
+window.__TAURI__ = {
+  core: {
+    invoke(cmd, args) {
+      if (cmd === 'render_markdown') {
+        return Promise.resolve(MOCK_HTML);
+      }
+      return Promise.resolve(null);
+    }
+  },
+  event: {
+    listen() { return Promise.resolve(() => {}); }
+  }
+};
+
+// ── Helpers ──────────────────────────────────────────────────────────────
+function editorBodyHidden() {
+  const b = $('editor-body');
+  return b && b.classList.contains('hidden');
+}
+
+function readingViewVisible() {
+  const rv = $('reading-view-body');
+  return rv && !rv.classList.contains('hidden');
+}
+
+function readingViewHTML() {
+  const rv = $('reading-view-body');
+  return rv ? rv.innerHTML : null;
+}
+
+// ── Test suite ────────────────────────────────────────────────────────────
+async function runTests() {
+
+  // ── 1. Toggle ON for a vault-backed tab ──────────────────────────────
+  state.activeTabId = VAULT_TAB_ID;
+  toggleReadingView();
+
+  const tab = state.tabs.find(t => t.id === VAULT_TAB_ID);
+  assert(
+    'toggleReadingView sets tab.readingView = true',
+    tab.readingView === true,
+    'tab.readingView=' + tab.readingView
+  );
+
+  assert(
+    'editor-body gets .hidden after toggle ON',
+    editorBodyHidden(),
+    'editor-body classList: ' + ($('editor-body') ? $('editor-body').className : 'not found')
+  );
+
+  assert(
+    'reading-view-body element is created and visible after toggle ON',
+    readingViewVisible(),
+    'reading-view-body found: ' + !!$('reading-view-body')
+  );
+
+  // Wait for the async renderMarkdown Promise to resolve
+  await new Promise(r => setTimeout(r, 50));
+
+  const html = readingViewHTML();
+  assert(
+    'reading-view-body innerHTML matches mocked render_markdown output',
+    html === MOCK_HTML,
+    'got: ' + JSON.stringify(html) + '\nexpected: ' + JSON.stringify(MOCK_HTML)
+  );
+
+  // ── 2. Toggle OFF restores the editor body ──────────────────────────
+  toggleReadingView();
+
+  assert(
+    'toggleReadingView sets tab.readingView = false on second toggle',
+    tab.readingView === false,
+    'tab.readingView=' + tab.readingView
+  );
+
+  assert(
+    'editor-body loses .hidden after toggle OFF',
+    !editorBodyHidden(),
+    'editor-body classList: ' + ($('editor-body') ? $('editor-body').className : 'not found')
+  );
+
+  assert(
+    'reading-view-body is hidden after toggle OFF',
+    !readingViewVisible(),
+    'reading-view-body classList: ' + ($('reading-view-body') ? $('reading-view-body').className : 'not found')
+  );
+
+  // ── 3. Toggle on pathless tab is a no-op ────────────────────────────
+  state.activeTabId = PATHLESS_TAB_ID;
+  const pathlessTab = state.tabs.find(t => t.id === PATHLESS_TAB_ID);
+  toggleReadingView();
+
+  assert(
+    'toggleReadingView on pathless tab leaves readingView=false (no-op)',
+    pathlessTab.readingView === false,
+    'pathlessTab.readingView=' + pathlessTab.readingView
+  );
+
+  printResults();
+}
+
+runTests();
+</script>
+</body>
+</html>

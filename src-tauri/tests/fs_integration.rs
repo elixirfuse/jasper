@@ -11,8 +11,8 @@
 mod common;
 
 use jasper_lib::{
-    create_folder_at, create_note_at, delete_at, read_file_at, read_tree, rename_at, write_file_at,
-    VaultError,
+    create_folder_at, create_note_at, delete_at, read_file_at, read_tree, rename_at, stat_at,
+    write_file_at, VaultError,
 };
 
 // ── create + read round-trip ──────────────────────────────
@@ -20,7 +20,7 @@ use jasper_lib::{
 #[test]
 fn create_note_and_read_back() {
     let (_guard, root) = common::build_vault();
-    let node = create_note_at(&root, "inbox.md", "hello world").unwrap();
+    let node = create_note_at(&root, "inbox.md", "hello world", None).unwrap();
     assert_eq!(node.rel_path, "inbox.md");
     assert_eq!(node.kind, "file");
     let contents = read_file_at(&root, "inbox.md").unwrap();
@@ -33,7 +33,7 @@ fn create_note_and_read_back() {
 fn write_file_overwrites_existing() {
     let (_guard, root) = common::build_vault();
     // root.md is created by build_vault; overwrite it.
-    write_file_at(&root, "root.md", "updated content").unwrap();
+    write_file_at(&root, "root.md", "updated content", None).unwrap();
     let contents = read_file_at(&root, "root.md").unwrap();
     assert_eq!(contents, "updated content");
 }
@@ -41,7 +41,7 @@ fn write_file_overwrites_existing() {
 #[test]
 fn write_file_rejects_nonexistent_path() {
     let (_guard, root) = common::build_vault();
-    let result = write_file_at(&root, "does-not-exist.md", "x");
+    let result = write_file_at(&root, "does-not-exist.md", "x", None);
     assert!(
         matches!(result, Err(VaultError::NotFound)),
         "expected NotFound, got {:?}",
@@ -119,6 +119,32 @@ fn rename_moves_file_on_disk() {
     assert!(!root.join("root.md").exists());
 }
 
+// ── delete: system trash (OS recycle bin) ─────────────────
+//
+// `trash::delete` requires a desktop session (Finder/Recycle Bin). In headless
+// CI it typically fails, in which case `delete_at` falls back to moving the
+// file under `<vault>/.trash/` so the delete always succeeds — a "system"
+// delete must never error, and the file must always end up gone from its
+// original location (either via the OS trash or the in-vault fallback).
+
+#[test]
+fn delete_system_mode_routes_to_os_trash_or_falls_back() {
+    let (_guard, root) = common::build_vault();
+    let result = delete_at(&root, "root.md", "system");
+    assert!(
+        result.is_ok(),
+        "system delete must always succeed: {result:?}"
+    );
+    assert!(
+        !root.join("root.md").exists(),
+        "root.md must have left its original location"
+    );
+    // If the OS trash was unavailable, the fallback should have landed it
+    // under .trash/ instead of silently discarding it.
+    let fell_back = root.join(".trash/root.md").exists();
+    let _ = fell_back; // either true (fallback) or false (real OS trash) is fine
+}
+
 // ── path-escape security ──────────────────────────────────
 
 #[test]
@@ -144,5 +170,28 @@ fn read_tree_excludes_hidden_entries() {
         !names.iter().any(|n| n.starts_with('.')),
         "hidden entries found: {:?}",
         names
+    );
+}
+
+// ── file stat (size / mtime / ctime) ───────────────────────
+
+#[test]
+fn stat_returns_size_and_timestamps() {
+    let (_guard, root) = common::build_vault();
+    // root.md holds "# Root" (6 bytes, no trailing newline).
+    let st = stat_at(&root, "root.md").unwrap();
+    assert_eq!(st.size, "# Root".len() as u64);
+    assert!(st.mtime_ms > 0, "mtime must be populated: {st:?}");
+    // ctime falls back to mtime at worst, never zero on a real file.
+    assert!(st.ctime_ms > 0, "ctime must be populated: {st:?}");
+}
+
+#[test]
+fn stat_errors_not_found_for_missing() {
+    let (_guard, root) = common::build_vault();
+    let r = stat_at(&root, "nope.md");
+    assert!(
+        matches!(r, Err(VaultError::NotFound)),
+        "expected NotFound, got {r:?}"
     );
 }

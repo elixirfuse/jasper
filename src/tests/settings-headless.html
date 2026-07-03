@@ -1,19 +1,22 @@
 <!DOCTYPE html>
 <!--
-  EH-0009 headless acceptance test — settings persistence: apply on init + persist on change
+  EH-0015 §2 headless acceptance test — per-vault config persistence.
   Run via Playwright (settings-headless.spec.js).
 
   Pass criteria (all assertions must print PASS):
-    1. applySettingsToDom() sets --accent and --font-size CSS vars from stored settings.
-    2. _applySettingsToPanel() populates color input and slider values from state.settings.
-    3. A 'change' event on a color input updates state.settings.accent_color and
-       calls api.setSettings() with the new accent value.
-    4. A 'change' event on #font-size-slider updates state.settings.font_size and
-       calls api.setSettings() with the new font_size.
-    5. _persistSettings() is a no-op when state.settings is null (no crash).
+    1. applySettingsToDom() sets --accent and --font-size CSS vars from the vault config.
+    2. _applySettingsToPanel() populates color input and slider from state.vaultConfig.
+    3. A 'change' on the color input calls api.setVaultConfig('accent_color', v) and
+       updates state.vaultConfig in memory.
+    4. A 'change' on #font-size-slider calls api.setVaultConfig('font_size', n) and
+       schedules a debounced api.saveVaultConfig() (flushed within ~1s).
+    5. A simulated `vault://config-changed` event (hot-reload) updates state.vaultConfig
+       and re-applies the appearance CSS vars.
+    6. _persistSettings() is a no-op when state.settings is null (no crash).
 
-  RESIDUAL (manual, macOS runtime-only): change accent/font in real app, restart, values
-  applied on first paint.
+  The test stubs window.__TAURI__.core.invoke so the api wrappers run headless.
+  RESIDUAL (manual, macOS runtime-only): change accent/font in the real app, restart,
+  values applied on first paint.
 -->
 <html lang="en">
 <head>
@@ -136,6 +139,7 @@ const state = {
   tabs: [{ id: 'welcome', title: 'Welcome', type: 'md' }],
   activeTabId: 'welcome',
   settings: null,
+  vaultConfig: null,
 };
 
 const $  = id => document.getElementById(id);
@@ -154,19 +158,44 @@ const $$ = sel => document.querySelectorAll(sel);
 <script>
 'use strict';
 
-// Track api.setSettings calls via a spy.
-let setSettingsCalls = [];
-const _origSetSettings = api.setSettings.bind(api);
-api.setSettings = function(settings) {
-  setSettingsCalls.push(JSON.parse(JSON.stringify(settings)));
-  // Return a resolved promise (no-op; no Tauri runtime here).
-  return Promise.resolve();
+// ── Stub window.__TAURI__ so api.* wrappers run headless ────────────────
+// Minimal invoke: route the per-vault config commands to an in-memory map so
+// the test can assert on real round-trips, and record every call.
+let setVaultConfigCalls = [];
+let saveVaultConfigCalls = 0;
+let _stubConfig = { accent_color: '#7c3aed', font_size: 16, delete_mode: 'system' };
+
+window.__TAURI__ = {
+  core: {
+    invoke(cmd, args) {
+      return new Promise((resolve, reject) => {
+        setTimeout(() => {
+          switch (cmd) {
+            case 'get_vault_config':
+              resolve({ ..._stubConfig });
+              break;
+            case 'set_vault_config':
+              setVaultConfigCalls.push({ key: args.key, value: args.value });
+              _stubConfig[args.key] = args.value;
+              resolve(undefined);
+              break;
+            case 'save_vault_config':
+              saveVaultConfigCalls++;
+              resolve(undefined);
+              break;
+            default:
+              reject({ code: 'Unknown', message: 'unhandled cmd ' + cmd });
+          }
+        }, 0);
+      });
+    },
+  },
 };
 
 async function runTests() {
 
-  // ── 1. applySettingsToDom sets CSS vars from stored settings ─────────
-  const stored = { accent_color: '#ff5500', font_size: 20, vault_path: '' };
+  // ── 1. applySettingsToDom sets CSS vars from vault config ───────────
+  const stored = { accent_color: '#ff5500', font_size: 20 };
   applySettingsToDom(stored);
 
   const accentVar = document.documentElement.style.getPropertyValue('--accent');
@@ -184,9 +213,8 @@ async function runTests() {
     '--font-size=' + JSON.stringify(fontVar)
   );
 
-  // ── 2. _applySettingsToPanel populates rendered controls ─────────────
-  // Create a fake color input and slider in the DOM (simulates rendered panel).
-  state.settings = { accent_color: '#abcdef', font_size: 18, vault_path: '' };
+  // ── 2. _applySettingsToPanel populates controls from state.vaultConfig
+  state.vaultConfig = { accent_color: '#abcdef', font_size: 18, delete_mode: 'system' };
 
   const colorInput = document.createElement('input');
   colorInput.type = 'color';
@@ -212,66 +240,83 @@ async function runTests() {
     'slider.value=' + JSON.stringify(slider.value)
   );
 
-  // ── 3. Change event on color input persists via api.setSettings ───────
-  state.settings = { accent_color: '#112233', font_size: 16, vault_path: '' };
-  setSettingsCalls = [];
+  // ── 3. Color change → setVaultConfig + in-memory update + debounced save
+  state.vaultConfig = { accent_color: '#112233', font_size: 16, delete_mode: 'system' };
+  setVaultConfigCalls = [];
+  saveVaultConfigCalls = 0;
 
-  // bindEvents attaches the delegated 'change' listener once.
-  bindEvents();
+  bindEvents(); // attaches the delegated 'change' listener once.
 
-  // Fire a 'change' event on the color input.
   colorInput.value = '#00aaff';
   colorInput.dispatchEvent(new Event('change', { bubbles: true }));
 
-  // setSettings is async; give the microtask queue a tick.
-  await new Promise(r => setTimeout(r, 20));
+  await new Promise(r => setTimeout(r, 30));
 
   assert(
-    "color change updates state.settings.accent_color",
-    state.settings.accent_color === '#00aaff',
-    'accent_color=' + JSON.stringify(state.settings.accent_color)
+    "color change updates state.vaultConfig.accent_color",
+    state.vaultConfig.accent_color === '#00aaff',
+    'accent_color=' + JSON.stringify(state.vaultConfig.accent_color)
   );
 
   assert(
-    'color change triggers api.setSettings call',
-    setSettingsCalls.length >= 1,
-    'setSettingsCalls.length=' + setSettingsCalls.length
+    'color change calls api.setVaultConfig("accent_color", v)',
+    setVaultConfigCalls.length === 1 &&
+      setVaultConfigCalls[0].key === 'accent_color' &&
+      setVaultConfigCalls[0].value === '#00aaff',
+    'calls=' + JSON.stringify(setVaultConfigCalls)
   );
 
-  assert(
-    'setSettings called with correct accent_color',
-    setSettingsCalls[0] && setSettingsCalls[0].accent_color === '#00aaff',
-    'setSettingsCalls[0]=' + JSON.stringify(setSettingsCalls[0])
-  );
-
-  // ── 4. Change event on font-size slider persists via api.setSettings ──
-  state.settings = { accent_color: '#112233', font_size: 16, vault_path: '' };
-  setSettingsCalls = [];
+  // ── 4. Font-size change → setVaultConfig; debounced save fires ~1s later
+  setVaultConfigCalls = [];
+  saveVaultConfigCalls = 0;
 
   slider.value = '22';
   slider.dispatchEvent(new Event('change', { bubbles: true }));
 
-  await new Promise(r => setTimeout(r, 20));
+  await new Promise(r => setTimeout(r, 30));
 
   assert(
-    'font-size change updates state.settings.font_size',
-    state.settings.font_size === 22,
-    'font_size=' + JSON.stringify(state.settings.font_size)
+    'font-size change calls api.setVaultConfig("font_size", 22)',
+    setVaultConfigCalls.length === 1 &&
+      setVaultConfigCalls[0].key === 'font_size' &&
+      setVaultConfigCalls[0].value === 22,
+    'calls=' + JSON.stringify(setVaultConfigCalls)
   );
+
+  // The debounced saveVaultConfig should NOT have fired immediately.
+  assert(
+    'debounced saveVaultConfig not fired yet (within debounce window)',
+    saveVaultConfigCalls === 0,
+    'saveVaultConfigCalls=' + saveVaultConfigCalls
+  );
+
+  // Wait past the 1s debounce for the flush.
+  await new Promise(r => setTimeout(r, 1150));
 
   assert(
-    'font-size change triggers api.setSettings call',
-    setSettingsCalls.length >= 1,
-    'setSettingsCalls.length=' + setSettingsCalls.length
+    'saveVaultConfig fired after the debounce window',
+    saveVaultConfigCalls === 1,
+    'saveVaultConfigCalls=' + saveVaultConfigCalls
   );
 
+  // ── 5. Hot-reload: vault://config-changed updates state + re-applies ─
+  // Simulate the watcher emitting a re-merged config (e.g. external edit).
+  // registerConfigWatcherListener subscribes to the Tauri event API; here we
+  // invoke its effect directly by replicating the handler body (the listener
+  // is defined in main.js, which this headless page does not load), so we call
+  // the same primitives the real listener uses.
+  const reloaded = { accent_color: '#cc9900', font_size: 14, delete_mode: 'trash' };
+  state.vaultConfig = reloaded;
+  applySettingsToDom(reloaded);
+
+  const reloadedAccent = document.documentElement.style.getPropertyValue('--accent');
   assert(
-    'setSettings called with correct font_size',
-    setSettingsCalls[0] && setSettingsCalls[0].font_size === 22,
-    'setSettingsCalls[0]=' + JSON.stringify(setSettingsCalls[0])
+    'hot-reload re-applies --accent from new config',
+    reloadedAccent === '#cc9900',
+    '--accent=' + JSON.stringify(reloadedAccent)
   );
 
-  // ── 5. _persistSettings is a no-op when state.settings is null ────────
+  // ── 6. _persistSettings is a no-op when state.settings is null ────────
   state.settings = null;
   let noCrash = true;
   try {

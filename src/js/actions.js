@@ -6,14 +6,60 @@
 
 'use strict';
 
-// ── Settings persist helper (EH-0009) ──────────────────
-// Fire-and-forget: write state.settings to disk via the Rust command.
+// ── Settings persist helpers ───────────────────────────
+// Global settings (EH-0009): fire-and-forget write of state.settings.
 // Skipped silently when called outside the Tauri runtime (headless tests).
 function _persistSettings() {
   if (!state.settings) return;
   api.setSettings(state.settings).catch(err => {
     console.warn('[settings] setSettings failed:', err);
   });
+}
+
+// Per-vault config (EH-0015 §2): debounced flush to .jasper/{appearance,app}.json.
+// Mirrors Obsidian's renderer-side `requestSaveConfig` (1s trailing debounce):
+// a burst of setVaultConfig() updates coalesces into a single disk write so
+// dragging the font-size slider doesn't hammer the filesystem. Skipped silently
+// outside the Tauri runtime (headless tests) or when no vault is open.
+const VAULT_CONFIG_SAVE_DEBOUNCE_MS = 1000;
+let _vaultConfigSaveTimer = null;
+function _requestSaveVaultConfig() {
+  if (!window.__TAURI__) return;
+  clearTimeout(_vaultConfigSaveTimer);
+  _vaultConfigSaveTimer = setTimeout(() => {
+    api.saveVaultConfig().catch(err => {
+      console.warn('[vaultConfig] saveVaultConfig failed:', err);
+    });
+  }, VAULT_CONFIG_SAVE_DEBOUNCE_MS);
+}
+
+// Update one per-vault config key in Rust memory (immediate UI consistency) and
+// schedule a debounced flush. No-op outside the Tauri runtime or with no vault.
+function _setVaultConfigKey(key, value) {
+  if (!window.__TAURI__ || !state.vaultConfig) return;
+  state.vaultConfig[key] = value;
+  api.setVaultConfig(key, value).catch(err => {
+    console.warn('[vaultConfig] setVaultConfig failed:', err);
+  });
+  _requestSaveVaultConfig();
+}
+
+// Fetch the newly-open vault's per-vault config and apply its appearance
+// immediately. Shared by every vault-open path (auto-open on startup, the
+// "Open vault" placeholder button) so none of them forget it — without this,
+// state.vaultConfig stays null and every appearance/delete-mode change from
+// that session silently fails to persist (`_setVaultConfigKey` no-ops on a
+// null vaultConfig). Safe outside Tauri / on failure: leaves the stylesheet
+// defaults in place.
+async function _loadAndApplyVaultConfig() {
+  if (!window.__TAURI__) return;
+  try {
+    const cfg = await api.getVaultConfig();
+    state.vaultConfig = cfg;
+    applySettingsToDom(cfg);
+  } catch (err) {
+    console.warn('[vaultConfig] getVaultConfig failed:', err);
+  }
 }
 
 // ── Search panel (EH-0010) ──────────────────────────────
@@ -209,23 +255,27 @@ function bindEvents() {
   setupTooltips();
 
   // ── Appearance settings (color/font-size) — apply live + persist
+  // Appearance is per-vault (EH-0015 §2): updates go to state.vaultConfig via
+  // setVaultConfig (Rust memory) and are flushed to disk by a 1s debounced
+  // saveVaultConfig. Live CSS vars are applied immediately.
   document.addEventListener('change', e => {
     if (e.target.type === 'color') {
       document.documentElement.style.setProperty('--accent', e.target.value);
       document.documentElement.style.setProperty('--toggle-on', e.target.value);
-      // Persist: update in-memory settings and write to disk.
-      if (state.settings) state.settings.accent_color = e.target.value;
-      _persistSettings();
+      _setVaultConfigKey('accent_color', e.target.value);
     }
     if (e.target.id === 'font-size-slider') {
       document.documentElement.style.setProperty('--font-size', e.target.value + 'px');
-      // Persist: font_size is stored as a number (matches Rust u32).
-      if (state.settings) state.settings.font_size = Number(e.target.value);
-      _persistSettings();
+      // font_size is stored as a number (matches Rust u32).
+      _setVaultConfigKey('font_size', Number(e.target.value));
     }
     // Vim keymap toggle (EH-0010): reconfigure the live CM6 editor + persist.
     if (e.target.id === 'setting-vim-mode') {
       toggleVimMode(e.target.checked);
+    }
+    // Deleted-files mode (EH-0009): per-vault, persisted to app.json.
+    if (e.target.id === 'delete-mode-select') {
+      _setVaultConfigKey('delete_mode', e.target.value);
     }
   });
 }

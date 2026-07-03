@@ -62,6 +62,28 @@ function registerWatcherListener() {
   });
 }
 
+// ── Per-vault config-change listener (EH-0015 §2 hot-reload) ──
+// Subscribe to `vault://config-changed` events emitted by the Rust watcher
+// when `.jasper/{app,appearance,hotkeys}.json` change on disk. The payload
+// carries the re-merged config; we update state.vaultConfig, re-apply the
+// appearance CSS vars, and refresh the settings panel so a live external edit
+// (or another tool) is reflected without a restart. Safe before/after any vault
+// is open — if none is open the event simply isn't emitted.
+function registerConfigWatcherListener() {
+  const eventApi = window.__TAURI__ && window.__TAURI__.event;
+  if (!eventApi) return;
+
+  eventApi.listen('vault://config-changed', (event) => {
+    const cfg = (event && event.payload && event.payload.config) || null;
+    if (!cfg) return;
+    state.vaultConfig = cfg;
+    applySettingsToDom(cfg);          // re-apply --accent / --font-size
+    if (state.settingsOpen) {
+      _applySettingsToPanel();        // refresh the visible panel controls
+    }
+  });
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
   // ── Auto-open a registered vault if exactly one exists (EH-0009) ──
   // On startup the backend reconciles and prunes jasper.json. If a single vault
@@ -79,6 +101,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         depth:    n.depth,
         open:     n.kind === 'folder' ? false : undefined,
       }));
+      // Load the per-vault config (EH-0015 §2) and apply appearance immediately
+      // so the first paint of an auto-opened vault uses its accent/font.
+      await _loadAndApplyVaultConfig();
     }
   } catch (err) {
     // NoVault/NotFound/NotFound are benign on first launch; log others quietly.
@@ -126,12 +151,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   } catch (_) { /* localStorage may be unavailable in some contexts */ }
 
   // ── Load and apply persisted settings (EH-0009) ────────
-  // Fetch from the Rust backend; fall back to CSS-default values on error
-  // (e.g. outside the Tauri runtime during headless tests).
+  // Global settings (vault_path, insider, …). Appearance now lives per-vault
+  // (EH-0015 §2): if a vault was auto-opened above, state.vaultConfig was
+  // already applied; otherwise the no-vault state keeps the stylesheet defaults.
   try {
     const s = await api.getSettings();
     state.settings = s;
-    applySettingsToDom(s);   // sets --accent, --toggle-on, --font-size CSS vars
   } catch (err) {
     // Outside Tauri runtime (Playwright headless, dev browser) or first-run:
     // leave the stylesheet defaults in place.
@@ -140,6 +165,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   renderSettingsPanel(state.activeSettingsTab);
 
-  // Register the filesystem-watcher event listener after initial render.
+  // Register the filesystem-watcher event listeners after initial render.
   registerWatcherListener();
+  registerConfigWatcherListener();
 });

@@ -237,6 +237,11 @@ function renderFileTreePlaceholder(tree) {
         depth:    n.depth,
         open:     n.kind === 'folder' ? false : undefined,
       }));
+      // Load the per-vault config (EH-0015 §2) so appearance/delete-mode
+      // controls apply and persist for this session — without this, this
+      // being the only vault-open path besides startup auto-open, every
+      // change made after opening a vault this way would silently no-op.
+      await _loadAndApplyVaultConfig();
     } catch (err) {
       console.error('selectVault failed:', err);
     }

@@ -145,6 +145,36 @@ const api = {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // File stat for a vault-relative path: { size, mtime_ms, ctime_ms }.
+  // ctime_ms is creation/birth time (falls back to mtime_ms where birthtime is
+  // unsupported); mtime_ms is the modification time; both are epoch ms.
+  getFileStat(rel) {
+    return window.__TAURI__.core.invoke('get_file_stat', { rel })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Vault-wide filesystem info: { case_insensitive }. Probed once on vault
+  // open; true on macOS/Windows (case-insensitive FS), false on Linux.
+  getVaultFsInfo() {
+    return window.__TAURI__.core.invoke('get_vault_fs_info')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // ── jasper-vault:// resource prefix (EH-0003) ──────────
+  // Return the URL prefix the frontend prepends to vault-relative media paths
+  // to build jasper-vault:// resource URLs: `jasper-vault://<token>/`. The token
+  // is a per-session secret generated once at startup; requests whose first path
+  // segment doesn't match it are rejected with 403 by the protocol handler.
+  // Rejects with NoVault when no vault is open (the prefix is only meaningful
+  // when a vault root can be resolved against).
+  //
+  // The getResourceUrl(relPath) helper + ![[embed]] translation lives in the
+  // markdown pipeline (§8); here we expose only the raw prefix.
+  getResourcePrefix() {
+    return window.__TAURI__.core.invoke('get_resource_prefix')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // Overwrite an *existing* file (use createNote for new files).
   writeFile(rel, contents) {
     return window.__TAURI__.core.invoke('write_file', { rel, contents })
@@ -225,9 +255,34 @@ const api = {
 
   // Persist a settings object to disk.
   // `settings` must match the Rust Settings shape:
-  //   { accent_color: string, font_size: number, vault_path: string }
+  //   { vault_path: string, insider: boolean, update_disabled: boolean, disable_gpu: boolean, frame: 'native'|'custom', cli: boolean }
   setSettings(settings) {
     return window.__TAURI__.core.invoke('set_settings', { settings })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // ── Per-vault config (EH-0015 §2) ─────────────────────
+  // Return the active vault's merged config (appearance + app, app winning).
+  // Shape: { accent_color: string, font_size: number, delete_mode: string, ... }.
+  // Rejects with NoVault when no vault is open.
+  getVaultConfig() {
+    return window.__TAURI__.core.invoke('get_vault_config')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Update one key in the active vault config IN MEMORY (immediate UI
+  // consistency); pair with a debounced saveVaultConfig() to flush to disk.
+  // `value` may be any JSON value (string/number/boolean/object).
+  setVaultConfig(key, value) {
+    return window.__TAURI__.core.invoke('set_vault_config', { key, value })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Flush the active vault config to .jasper/{appearance,app}.json. The
+  // frontend debounces this (1s) on the JS side; call after a burst of
+  // setVaultConfig updates.
+  saveVaultConfig() {
+    return window.__TAURI__.core.invoke('save_vault_config')
       .catch(err => { throw _normaliseError(err); });
   },
 
@@ -253,13 +308,16 @@ const api = {
   // Wraps deleteEntry behind the "Confirm before deleting files" setting.
   // When `confirmNeeded` is true (driven by state.settings.confirm_delete),
   // shows the confirm-delete dialog and resolves to false if the user cancels.
+  // `mode` defaults to the persisted per-vault "Deleted files" preference
+  // (state.vaultConfig.delete_mode), falling back to 'trash' for safety.
   // Resolves to true after a successful delete, rejects on error.
-  async deleteEntryConfirmed(rel, mode = 'trash', confirmNeeded = true) {
+  async deleteEntryConfirmed(rel, mode = null, confirmNeeded = true) {
+    const effectiveMode = mode || (state.vaultConfig && state.vaultConfig.delete_mode) || 'trash';
     if (confirmNeeded) {
       const confirmed = await showConfirmDeleteDialog(rel);
       if (!confirmed) return false;
     }
-    await this.deleteEntry(rel, mode);
+    await this.deleteEntry(rel, effectiveMode);
     return true;
   },
 };

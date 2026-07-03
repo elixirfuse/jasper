@@ -1,4 +1,4 @@
-//! Global config + vault registry + per-vault `.jasper/` config helpers.
+//! Global config + vault registry.
 //!
 //! ## Persistence model (EH-0009 + EH-0015)
 //!
@@ -7,19 +7,19 @@
 //!   - `vaults`: the registry, a `BTreeMap<vaultId, VaultEntry>` where each
 //!     entry is `{ path, ts (epoch ms), open }`. A `vaultId` is 16 lowercase
 //!     hex chars (mirrors Obsidian's `ct(16)`).
-//!   - appearance fields (`accent_color`, `font_size`) and a `vault_path`
-//!     convenience pointer — kept flat at the top level so the existing
-//!     frontend reads (`state.settings.accent_color`) survive the migration
-//!     unchanged. The TODO's per-vault appearance routing is a later card.
+//!   - a `vault_path` convenience pointer (the registry is the source of truth).
 //!   - global flags from the EH-0015 schema (`insider`, `update_disabled`,
 //!     `disable_gpu`, `frame`, `cli`). Ad-block/icon are intentionally
 //!     omitted: those subsystems don't exist yet.
 //!
+//! **Appearance** (`accent_color`, `font_size`, `delete_mode`) is **per-vault**,
+//! stored under `<vault>/.jasper/{appearance,app}.json` — see
+//! [`crate::vault_config`]. The no-vault (starter) state uses hardcoded Rust
+//! defaults in that module. (Previously these lived globally here; the move to
+//! per-vault is card EH-0015 §2.)
+//!
 //! Per-vault window-state bounds live in their own file
 //! `<app_config_dir>/<vaultId>.json`, saved on unload and restored on load.
-//!
-//! Per-vault config (`workspace.json`, `hotkeys.json`, …) lives under
-//! `<vault>/.jasper/<name>.json` via the helpers near the bottom.
 //!
 //! ## Atomicity
 //! Obsidian's config writes are *non-atomic* (direct truncate-and-overwrite;
@@ -28,11 +28,12 @@
 //!
 //! ## Migration
 //! On the first load after this change, if `jasper.json` is absent but the
-//! legacy `settings.json` exists, its `accent_color`/`font_size`/`vault_path`
-//! are read once into a fresh `jasper.json` and the old file is left in place
-//! (not deleted, so a downgrade can still read it).
+//! legacy `settings.json` exists, its `vault_path` is read once into a fresh
+//! `jasper.json` and the old file is left in place (not deleted, so a downgrade
+//! can still read it). Legacy global appearance values are lifted into the
+//! first-opened vault's `.jasper/appearance.json` by [`crate::vault_config`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -75,19 +76,12 @@ pub struct VaultEntry {
 /// `#[serde(default)]` on every field means missing/older/partial files still
 /// deserialize cleanly (forward/backward compat) — an empty `{}` is a valid
 /// config that yields all defaults.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct GlobalConfig {
     /// Vault registry: `vaultId` (16 hex) -> entry.
     #[serde(default)]
     pub vaults: BTreeMap<String, VaultEntry>,
 
-    // ── Appearance (flat for frontend-compat; per-vault routing is a later card) ──
-    /// Accent color as CSS hex string, e.g. "#7c3aed".
-    #[serde(default = "GlobalConfig::default_accent")]
-    pub accent_color: String,
-    /// Editor/reading font size in pixels.
-    #[serde(default = "GlobalConfig::default_font_size")]
-    pub font_size: u32,
     /// Last opened vault path (absolute). Empty string means none. Convenience
     /// pointer; the registry is the source of truth.
     #[serde(default)]
@@ -109,38 +103,28 @@ pub struct GlobalConfig {
     /// Whether the CLI local-socket daemon should run (EH-0006, not yet wired).
     #[serde(default)]
     pub cli: bool,
+
+    /// User-approved external URL schemes (EH-0008 open-url guard). When the
+    /// navigation policy hits a non-http(s)/jasper scheme, it shows a confirm
+    /// dialog; a confirmed "always open `<scheme>://" adds the scheme here so
+    /// future navigations skip the prompt. Mirrors Obsidian's `C.openSchemes`.
+    /// Schemes are stored lowercased and without the trailing `:`.
+    #[serde(default)]
+    pub open_schemes: BTreeSet<String>,
+
+    /// Set once the pre-per-vault-config global `accent_color`/`font_size`
+    /// (if any) have been lifted into a vault's `.jasper/appearance.json`.
+    /// Global (not per-vault) so the one-time upgrade only ever fires once
+    /// per installation — without this flag, every brand-new vault's first
+    /// open would keep re-lifting the same stale legacy values forever,
+    /// since the legacy file itself is intentionally never deleted.
+    #[serde(default)]
+    pub legacy_appearance_migrated: bool,
 }
 
 /// Backwards-compatibility alias. Historical code (and integration tests) refer
 /// to `Settings`; the canonical name is now [`GlobalConfig`].
 pub type Settings = GlobalConfig;
-
-impl GlobalConfig {
-    pub(crate) fn default_accent() -> String {
-        "#7c3aed".to_owned()
-    }
-    /// Default font size (px). `pub(crate)` so cross-module tests can assert
-    /// forward-compat defaults without hardcoding the literal.
-    pub(crate) fn default_font_size() -> u32 {
-        16
-    }
-}
-
-impl Default for GlobalConfig {
-    fn default() -> Self {
-        Self {
-            vaults: BTreeMap::new(),
-            accent_color: Self::default_accent(),
-            font_size: Self::default_font_size(),
-            vault_path: String::new(),
-            insider: false,
-            update_disabled: false,
-            disable_gpu: false,
-            frame: FrameStyle::default(),
-            cli: false,
-        }
-    }
-}
 
 /// Serializable error for settings/registry commands — distinct from
 /// [`VaultError`](crate::fsio::VaultError) so the frontend can distinguish
@@ -197,8 +181,9 @@ fn global_config_path(app: &tauri::AppHandle) -> Result<PathBuf, SettingsError> 
 }
 
 /// Atomic write via temp-then-rename so a crash never leaves a half-written
-/// file. Reused by every persist path in this module.
-fn atomic_write_json(path: &Path, json: &str) -> Result<(), SettingsError> {
+/// file. Reused by every persist path in this module and by
+/// [`crate::vault_config`] (hence `pub(crate)`).
+pub(crate) fn atomic_write_json(path: &Path, json: &str) -> Result<(), SettingsError> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -367,17 +352,14 @@ pub fn load_global(app: &tauri::AppHandle) -> Result<GlobalConfig, SettingsError
     }
 
     // ── One-time migration from legacy settings.json ──
+    // Only `vault_path` is lifted here; legacy global appearance values
+    // (`accent_color`/`font_size`) are migrated per-vault by
+    // `vault_config::seed_defaults` when a vault is first opened.
     let legacy = json_path(&dir, LEGACY_CONFIG_STEM);
     if legacy.exists() {
         if let Ok(raw) = std::fs::read_to_string(&legacy) {
             if let Ok(legacy_v) = serde_json::from_str::<serde_json::Value>(&raw) {
                 let mut cfg = GlobalConfig::default();
-                if let Some(s) = legacy_v.get("accent_color").and_then(|v| v.as_str()) {
-                    cfg.accent_color = s.to_owned();
-                }
-                if let Some(n) = legacy_v.get("font_size").and_then(|v| v.as_u64()) {
-                    cfg.font_size = n as u32;
-                }
                 if let Some(s) = legacy_v.get("vault_path").and_then(|v| v.as_str()) {
                     cfg.vault_path = s.to_owned();
                 }
@@ -474,48 +456,9 @@ pub fn save_settings(app: &tauri::AppHandle, cfg: &GlobalConfig) -> Result<(), S
     save_global(app, cfg)
 }
 
-// ── Per-vault `.jasper/` config helpers ─────────────────
-// These form the per-vault config API used by the workspace (EH-0013) and
-// hotkeys (EH-0016) cards. They are pub so those cards can reuse them; allow
-// dead_code until those cards land.
-/// Resolve `<vault>/.jasper/<name>.json` for a per-vault config file.
-///
-/// `root` must already be canonical. `name` is the config stem (e.g.
-/// `"workspace"`, `"hotkeys"`); the `.json` extension and `.jasper/` prefix
-/// are added here.
-#[allow(dead_code)]
-pub fn vault_config_path(root: &Path, name: &str) -> PathBuf {
-    root.join(VAULT_CONFIG_DIR).join(format!("{name}.json"))
-}
-
-/// Read a per-vault config JSON file. Returns `Ok(None)` if the file is
-/// absent. Parse errors propagate so callers can surface them.
-#[allow(dead_code)]
-pub fn read_vault_config(
-    root: &Path,
-    name: &str,
-) -> Result<Option<serde_json::Value>, SettingsError> {
-    let path = vault_config_path(root, name);
-    if !path.exists() {
-        return Ok(None);
-    }
-    let raw = std::fs::read_to_string(&path)?;
-    let value: serde_json::Value = serde_json::from_str(&raw)?;
-    Ok(Some(value))
-}
-
-/// Write a per-vault config JSON file atomically (temp-then-rename, pretty
-/// 2-space). Creates `.jasper/` if needed.
-#[allow(dead_code)]
-pub fn write_vault_config(
-    root: &Path,
-    name: &str,
-    value: &serde_json::Value,
-) -> Result<(), SettingsError> {
-    let path = vault_config_path(root, name);
-    let json = serde_json::to_string_pretty(value)?;
-    atomic_write_json(&path, &json)
-}
+// ── Per-vault `.jasper/` config lives in [`crate::vault_config`] ──
+// (split-file load+merge, atomic split-save, seed). The generic
+// `vault_config_path`/`read`/`write` helpers formerly here moved there too.
 
 // ── Tests ───────────────────────────────────────────────
 #[cfg(test)]
@@ -553,9 +496,8 @@ mod tests {
     #[test]
     fn global_config_empty_json_yields_defaults() {
         let cfg: GlobalConfig = serde_json::from_str("{}").expect("deserialize {}");
-        assert_eq!(cfg.accent_color, GlobalConfig::default_accent());
-        assert_eq!(cfg.font_size, GlobalConfig::default_font_size());
         assert!(cfg.vaults.is_empty());
+        assert_eq!(cfg.vault_path, "");
         assert_eq!(cfg.frame, FrameStyle::Native);
         assert!(!cfg.insider && !cfg.update_disabled && !cfg.disable_gpu && !cfg.cli);
     }
@@ -566,12 +508,30 @@ mod tests {
         let raw = r##"{"insider":true,"vaults":{"abc":{"path":"/x","open":true}}}"##;
         let cfg: GlobalConfig = serde_json::from_str(raw).expect("deserialize partial");
         assert!(cfg.insider);
-        assert_eq!(cfg.accent_color, GlobalConfig::default_accent());
-        assert_eq!(cfg.font_size, GlobalConfig::default_font_size());
         let entry = cfg.vaults.get("abc").expect("vault present");
         assert_eq!(entry.path, "/x");
         assert!(entry.open);
         assert_eq!(entry.ts, 0, "missing ts defaults to 0");
+    }
+
+    #[test]
+    fn global_config_strips_legacy_appearance_keys() {
+        // Pre-this-card global configs carried accent_color/font_size; after the
+        // move to per-vault config those keys must be ignored on load (serde
+        // deny_unknown_fields is OFF, so they're silently dropped — verify the
+        // round-trip no longer emits them).
+        let raw = r##"{"accent_color":"#ff0000","font_size":20,"insider":true}"##;
+        let cfg: GlobalConfig = serde_json::from_str(raw).expect("deserialize legacy");
+        assert!(cfg.insider);
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(
+            !json.contains("accent_color"),
+            "no appearance in global: {json}"
+        );
+        assert!(
+            !json.contains("font_size"),
+            "no appearance in global: {json}"
+        );
     }
 
     #[test]
@@ -620,10 +580,12 @@ mod tests {
     #[test]
     fn back_compat_settings_alias_is_global_config() {
         // The historical `Settings` name must still construct/serialize as the
-        // global config shape (frontend reads accent_color/font_size top-level).
+        // global config shape (registry + global flags; appearance is per-vault).
         let s: Settings = GlobalConfig::default();
         let json = serde_json::to_string(&s).unwrap();
-        assert!(json.contains("accent_color"));
-        assert!(json.contains("font_size"));
+        assert!(json.contains("vaults"));
+        assert!(json.contains("insider"));
+        // Appearance now lives per-vault — assert it's absent from the global file.
+        assert!(!json.contains("accent_color"));
     }
 }

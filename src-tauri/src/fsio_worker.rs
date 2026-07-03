@@ -1,0 +1,343 @@
+//! Per-vault mutation serialization worker with a 60s watchdog.
+//!
+//! Mirrors Obsidian's file-adapter `queue(fn)`: every mutating op (write,
+//! create, rename, delete) funnels through a single background thread that
+//! drains jobs **strictly in arrival order**, so concurrent mutations can't
+//! race the filesystem (e.g. a rapid editor save overlapping a watcher
+//! reindex). Each job is wrapped in a watchdog: if it doesn't complete within
+//! the timeout (60s in production), the caller gets an error and isn't blocked
+//! forever — matching Obsidian's `wc(kill, 60000, true)`.
+//!
+//! Reads are NOT serialized; they stay direct on the calling thread (matches
+//! Obsidian, where only mutations queue).
+//!
+//! ## Design
+//! - One background thread drains an [`mpsc`] channel of [`Job`]s.
+//! - Each job carries a type-erased closure (`Box<dyn FnOnce>`) and a reply
+//!   channel. The worker runs the closure, then sends the result back.
+//! - [`FsioWorker::submit`] blocks on the reply with a `recv_timeout` equal to
+//!   the watchdog duration. A timed-out caller drops its receiver; the late
+//!   result send is silently ignored (mpsc `send` returns `Err`).
+//! - [`FsioWorker::submit_val`] wraps a value-producing closure: it side-channels
+//!   the value through a second mpsc, reusing the watchdog on `submit`. Since
+//!   the value is sent *before* the unit result, it's already buffered when
+//!   `submit` returns `Ok`, so retrieval is immediate via `try_recv`.
+//!
+//! ## Testability
+//! The watchdog is injected via [`FsioWorker::spawn_with_watchdog`] so tests
+//! use a short timeout instead of waiting 60s.
+
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
+
+use crate::fsio::VaultError;
+
+/// Default watchdog: a mutation that hasn't finished in 60s is reported as
+/// failed to the caller (the underlying fs op may still complete late).
+pub const WATCHDOG: Duration = Duration::from_secs(60);
+
+/// A single serialized mutation: a type-erased closure + its reply channel.
+struct Job {
+    run: Box<dyn FnOnce() -> Result<(), VaultError> + Send + 'static>,
+    reply: mpsc::Sender<Result<(), VaultError>>,
+}
+
+/// Cheap, `Clone`-able handle to a running worker's submission channel.
+///
+/// Exists so a caller only needs to hold whatever lock guards the
+/// `FsioWorker` (e.g. `AppState`'s `Mutex<Option<FsioWorker>>`) just long
+/// enough to clone this handle out, not for the full duration of the
+/// blocking `submit`/`submit_val` wait below. Cloning a `mpsc::Sender` is a
+/// cheap, lock-free operation, so `submit`/`submit_val` never need to touch
+/// the outer lock again once they have a handle.
+#[derive(Clone)]
+pub struct WorkerHandle {
+    tx: mpsc::Sender<Job>,
+    watchdog: Duration,
+}
+
+impl WorkerHandle {
+    /// Submit a mutation (returning `()`) and block until it completes or the
+    /// watchdog fires. Jobs run strictly in submission order.
+    pub fn submit<F>(&self, run: F) -> Result<(), VaultError>
+    where
+        F: FnOnce() -> Result<(), VaultError> + Send + 'static,
+    {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let job = Job {
+            run: Box::new(run),
+            reply: reply_tx,
+        };
+        self.tx
+            .send(job)
+            .map_err(|_| VaultError::Io("mutation worker dropped job".into()))?;
+        match reply_rx.recv_timeout(self.watchdog) {
+            Ok(result) => result,
+            Err(RecvTimeoutError::Timeout) => Err(VaultError::Io(
+                "watchdog: file mutation exceeded the time limit".into(),
+            )),
+            Err(RecvTimeoutError::Disconnected) => {
+                Err(VaultError::Io("mutation worker disconnected".into()))
+            }
+        }
+    }
+
+    /// Submit a mutation that produces a value `T`. The watchdog (on
+    /// [`submit`][Self::submit]) covers the execution; the value is retrieved
+    /// immediately after since it was sent before the unit result.
+    pub fn submit_val<T, F>(&self, run: F) -> Result<T, VaultError>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> Result<T, VaultError> + Send + 'static,
+    {
+        let (val_tx, val_rx) = mpsc::channel();
+        let unit_run = move || {
+            let val = run()?;
+            // If the caller timed out and dropped val_rx, this Err is ignored.
+            let _ = val_tx.send(val);
+            Ok(())
+        };
+        self.submit(unit_run)?;
+        // The job ran successfully; the value was sent before submit returned
+        // Ok, so it's already buffered in the channel.
+        val_rx
+            .try_recv()
+            .map_err(|e| VaultError::Io(format!("mutation worker: result channel lost: {e}")))
+    }
+}
+
+/// Handle to the mutation worker. Cloneable senders allow multiple command
+/// handlers to submit concurrently; the worker serializes their execution.
+///
+/// On [`Drop`], the sender is taken (closing the channel) and the worker
+/// thread is joined, ensuring no mutation is left half-run at vault close.
+pub struct FsioWorker {
+    tx: Option<mpsc::Sender<Job>>,
+    join: Option<std::thread::JoinHandle<()>>,
+    watchdog: Duration,
+}
+
+impl FsioWorker {
+    /// Spawn a worker with the default 60s watchdog.
+    pub fn spawn() -> Self {
+        Self::spawn_with_watchdog(WATCHDOG)
+    }
+
+    /// Spawn a worker with a custom watchdog (used by tests to avoid a 60s wait).
+    pub fn spawn_with_watchdog(watchdog: Duration) -> Self {
+        let (tx, rx) = mpsc::channel::<Job>();
+        let join = std::thread::Builder::new()
+            .name("jasper-fsio-worker".into())
+            .spawn(move || {
+                // Drain jobs serially. When all senders drop, `rx` iterates
+                // to exhaustion and the thread exits cleanly.
+                //
+                // `catch_unwind` keeps a panicking job from taking the whole
+                // worker thread down with it: without it, the thread would
+                // exit, drop `rx`, and every future `submit`/`submit_val` call
+                // would fail for the rest of the session with a generic
+                // "mutation worker dropped job" error and no recovery.
+                for job in rx {
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job.run))
+                        .unwrap_or_else(|payload| {
+                            let msg = payload
+                                .downcast_ref::<&str>()
+                                .map(|s| s.to_string())
+                                .or_else(|| payload.downcast_ref::<String>().cloned())
+                                .unwrap_or_else(|| "mutation job panicked".into());
+                            Err(VaultError::Io(msg))
+                        });
+                    // A timed-out caller has already dropped its receiver; the
+                    // late send is harmless (Err, ignored).
+                    let _ = job.reply.send(result);
+                }
+            })
+            .expect("spawn fsio worker thread");
+        Self {
+            tx: Some(tx),
+            join: Some(join),
+            watchdog,
+        }
+    }
+
+    /// Cheap clone of the submission channel, safe to hold outside whatever
+    /// lock guards this `FsioWorker` — see [`WorkerHandle`]. `tx` is `Some`
+    /// for the entire lifetime of a live `FsioWorker` (it's only taken in
+    /// `Drop`), so this never fails on a value reachable via `&self`.
+    pub fn handle(&self) -> WorkerHandle {
+        WorkerHandle {
+            tx: self
+                .tx
+                .clone()
+                .expect("FsioWorker::handle called on a live (non-dropped) worker"),
+            watchdog: self.watchdog,
+        }
+    }
+
+    /// Submit a mutation (returning `()`) and block until it completes or the
+    /// watchdog fires. Jobs run strictly in submission order.
+    pub fn submit<F>(&self, run: F) -> Result<(), VaultError>
+    where
+        F: FnOnce() -> Result<(), VaultError> + Send + 'static,
+    {
+        self.handle().submit(run)
+    }
+
+    /// Submit a mutation that produces a value `T`. The watchdog (on
+    /// [`submit`][Self::submit]) covers the execution; the value is retrieved
+    /// immediately after since it was sent before the unit result.
+    pub fn submit_val<T, F>(&self, run: F) -> Result<T, VaultError>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> Result<T, VaultError> + Send + 'static,
+    {
+        self.handle().submit_val(run)
+    }
+}
+
+impl Drop for FsioWorker {
+    fn drop(&mut self) {
+        // Drop the sender first so the worker's `for job in rx` loop ends
+        // after draining the queue, then join to ensure clean shutdown.
+        self.tx.take();
+        if let Some(join) = self.join.take() {
+            // A wedged job (e.g. a stalled network-mounted vault) can leave
+            // the worker thread stuck forever inside `(job.run)()` — Rust has
+            // no way to forcibly interrupt a running OS thread. `join()` alone
+            // would then block THIS call forever, which callers reach while
+            // holding `AppState::mutator` locked (see `run_mutation`/vault
+            // switching in lib.rs), freezing the whole app.
+            //
+            // Bound the wait to the watchdog: forward the join onto a
+            // detached thread and wait for it here with a timeout. If the
+            // worker thread is genuinely wedged, that forwarding thread (and
+            // the wedged worker) leak harmlessly instead of blocking us.
+            let (done_tx, done_rx) = mpsc::channel();
+            let watchdog = self.watchdog;
+            let _ = std::thread::Builder::new()
+                .name("jasper-fsio-worker-join".into())
+                .spawn(move || {
+                    let _ = join.join();
+                    let _ = done_tx.send(());
+                });
+            let _ = done_rx.recv_timeout(watchdog);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    // ── Serialization: jobs run strictly in arrival order ──
+    #[test]
+    fn jobs_run_in_submission_order() {
+        let worker = FsioWorker::spawn_with_watchdog(Duration::from_secs(5));
+        let order = Arc::new(Mutex::new(Vec::<usize>::new()));
+
+        for i in 0..20 {
+            let order = Arc::clone(&order);
+            worker
+                .submit(move || {
+                    order.lock().unwrap().push(i);
+                    Ok(())
+                })
+                .expect("job should succeed");
+        }
+
+        let recorded = order.lock().unwrap().clone();
+        assert_eq!(
+            recorded,
+            (0..20).collect::<Vec<_>>(),
+            "jobs must run in exact submission order"
+        );
+    }
+
+    // ── Value-returning mutation ──
+    #[test]
+    fn submit_val_returns_the_value() {
+        let worker = FsioWorker::spawn_with_watchdog(Duration::from_secs(5));
+        let node: PathBuf = worker
+            .submit_val(|| Ok(PathBuf::from("Notes/Welcome.md")))
+            .expect("value should come back");
+        assert_eq!(node, PathBuf::from("Notes/Welcome.md"));
+    }
+
+    // ── Error propagation ──
+    #[test]
+    fn submit_propagates_errors() {
+        let worker = FsioWorker::spawn_with_watchdog(Duration::from_secs(5));
+        let r = worker.submit(|| Err(VaultError::NotFound));
+        assert!(matches!(r, Err(VaultError::NotFound)), "got {r:?}");
+    }
+
+    // ── Watchdog timeout ──
+    #[test]
+    fn watchdog_times_out_a_stalled_job() {
+        // 50ms watchdog; the job sleeps 500ms, so it must time out.
+        let worker = FsioWorker::spawn_with_watchdog(Duration::from_millis(50));
+        let r = worker.submit(|| {
+            std::thread::sleep(Duration::from_millis(500));
+            Ok(())
+        });
+        assert!(
+            matches!(r, Err(VaultError::Io(ref msg)) if msg.contains("watchdog")),
+            "expected watchdog timeout error, got {r:?}"
+        );
+    }
+
+    // ── Burst to the same path: last-write-wins ──
+    #[test]
+    fn burst_writes_to_same_file_last_write_wins() {
+        let worker = FsioWorker::spawn_with_watchdog(Duration::from_secs(5));
+        let dir = std::env::temp_dir().join(format!(
+            "jasper_worker_burst_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("same.md");
+
+        for i in 0..50u32 {
+            let t = target.clone();
+            worker
+                .submit(move || {
+                    std::fs::write(&t, i.to_string()).map_err(|e| VaultError::Io(e.to_string()))?;
+                    Ok(())
+                })
+                .expect("burst write");
+        }
+
+        let content = std::fs::read_to_string(&target).unwrap();
+        assert_eq!(content, "49", "last write should win: got {content}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // ── Drop cleanly stops the worker ──
+    #[test]
+    fn drop_stops_the_worker_thread() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let c = Arc::clone(&counter);
+        let worker = FsioWorker::spawn_with_watchdog(Duration::from_secs(5));
+        worker
+            .submit(move || {
+                c.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+            .unwrap();
+        drop(worker);
+        // After drop the thread has exited; submitting through a dropped worker
+        // isn't possible (tx is taken), but we can assert the counter advanced.
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+    }
+
+    // Local Mutex import alias to avoid pulling std::sync::Mutex into the test
+    // module namespace twice (it's used for the order vector).
+    use std::sync::Mutex;
+}

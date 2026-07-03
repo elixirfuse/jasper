@@ -324,7 +324,7 @@ const SETTINGS_PANELS = {
         <div class="settings-item-desc">What happens to a file after you delete it.</div>
       </div>
       <div class="settings-item-control">
-        <select class="settings-select"><option>Move to system trash</option><option>Move to .trash folder</option><option>Permanently delete</option></select>
+        <select class="settings-select" id="delete-mode-select"><option value="system">Move to system trash</option><option value="trash">Move to .trash folder</option><option value="permanent">Permanently delete</option></select>
       </div>
     </div>
   `,
@@ -577,8 +577,13 @@ const state = {
   ],
   activeTabId: 'welcome',
   // Loaded from the Rust backend on startup (EH-0009).
-  // Shape mirrors the Rust Settings struct: { accent_color, font_size, vault_path }.
+  // Shape mirrors the Rust Settings struct: { vault_path, insider, ... } (global flags).
   settings: null,
+  // Per-vault config (EH-0015 §2): the merged appearance+app map for the
+  // currently-open vault. Loaded after a vault opens; hot-reloaded by the
+  // `vault://config-changed` watcher event. null when no vault is open.
+  // Shape: { accent_color: string, font_size: number, delete_mode: string, ... }.
+  vaultConfig: null,
   // Vim keymap toggle (EH-0010). Persisted to localStorage['jasper.vim'].
   vimMode: false,
 };

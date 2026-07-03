@@ -29,14 +29,29 @@ notify-debouncer-full = "0.3"
 pulldown-cmark = { version = "0.12", default-features = false, features = ["html"] }
 sha2 = "0.10"
 tauri-plugin-dialog = "2.7.1"
+# OS recycle bin (system trash) — EH-0009. Cross-platform, no unsafe.
+trash = "5"
+# OS CSPRNG (getrandom/BCryptGenRandom) for the jasper-vault:// session token
+# (EH-0003). default-features = false disables the weak fallback so the token
+# is always OS-grade entropy — appropriate for an access-control secret.
+getrandom = { version = "0.2", default-features = false }
+# Percent-decoding for the jasper-vault:// URI path component (EH-0003).
+# Already resolved transitively (via tauri's url/form_urlencoded stack);
+# declared directly since we call it ourselves.
+percent-encoding = "2"
 
 [dev-dependencies]
 tempfile = "3"
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+#
+# `panic = "abort"` was removed: it disables unwinding process-wide, which
+# means a panic inside the FsioWorker's background thread (see
+# fsio_worker.rs's `catch_unwind`) would abort the ENTIRE app instead of being
+# caught and turned into an error for just that one mutation. Unwind panics
+# cost a modest amount of binary size (unwind tables); correctness here wins.
 [profile.release]
 codegen-units = 1
 lto = true
 opt-level = 3
-panic = "abort"
 strip = true

@@ -72,6 +72,14 @@ pip install -r requirements.txt
 - `src-tauri/`: Rust backend, config, and Cargo setup.
   - `src-tauri/src/main.rs`: Main binary entrypoint.
   - `src-tauri/src/lib.rs`: Tauri builder and command handlers.
+  - `src-tauri/src/config.rs`: App config load/save.
+  - `src-tauri/src/vault_config.rs`: Per-vault config load/save.
+  - `src-tauri/src/fsio.rs`: Vault filesystem operations (read/write/create/rename/delete).
+  - `src-tauri/src/fsio_worker.rs`: Background worker for filesystem/watcher operations.
+  - `src-tauri/src/metadata.rs`: File metadata (frontmatter, tags, links) extraction.
+  - `src-tauri/src/parse.rs`: Markdown parsing helpers.
+  - `src-tauri/src/search.rs`: Search indexing/query logic.
+  - `src-tauri/src/security.rs`: Path containment and escape-prevention checks.
   - `src-tauri/tauri.conf.json`: Tauri configuration.
 - `package.json`: Frontend package configuration, used for CodeMirror dependencies, esbuild bundling, and Playwright tests.
 - `visual-reference/`: Visual assets or mockup references.
@@ -82,17 +90,17 @@ Two-layer strategy: Rust for logic, Playwright for wired flows.
 
 ### Rust (logic layer)
 - Use `cargo test` to run all Rust tests.
-- Integration tests live in `src-tauri/tests/` and use `tempfile` for isolated, auto-cleaned vault fixtures.
-- Shared fixture helper: `src-tauri/tests/fixtures.rs` — call `fixtures::build_vault()` to get a throwaway vault in any integration test.
+- Integration tests live in `src-tauri/tests/` (`fs_integration.rs`, `fsio_worker_integration.rs`, `metadata_integration.rs`, `search_integration.rs`, `vault_config_integration.rs`, `vault_registry_integration.rs`) and use `tempfile` for isolated, auto-cleaned vault fixtures.
+- Shared fixture helper: `src-tauri/tests/common/mod.rs` — call `common::build_vault()` to get a throwaway vault in any integration test.
 - Unit tests (`#[cfg(test)]` blocks in `lib.rs`) cover pure helpers and error branches.
-- Add new integration tests by creating `src-tauri/tests/<name>.rs` and importing `mod fixtures;`.
+- Add new integration tests by creating `src-tauri/tests/<name>.rs` and importing `mod common;`.
 
 ### Playwright (frontend flows)
 - Run with `npx playwright test`.
 - Tests live in `src/tests/` as `*.spec.js` files served against a static `python3 -m http.server` on port 8734.
 - Each spec loads a paired `*-headless.html` page that stubs `window.__TAURI__.core.invoke` so tests run fully headless without the Tauri runtime.
 - The stub sets `window.__TEST_RESULT__ = 'PASS' | 'FAIL'`; the spec asserts on that value.
-- Covers wired flows: open-vault, render-tree, open-file, edit, save, watcher, error states, settings.
+- Covers wired flows: open-vault, render-tree, open-file, edit, save, watcher, error states, settings, search, properties, reading-view, graph, vault-registry, smoke-flow.
 - Residual: the same flows against the real Tauri webview (live macOS build) are manual spot-checks only.
 
 ### What each layer owns

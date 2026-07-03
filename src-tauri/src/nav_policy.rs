@@ -1,0 +1,327 @@
+//! Navigation & egress policy (EH-0008 open-url guard).
+//!
+//! Tauri v2's `plugin::Builder::on_navigation` hook fires for *every* webview
+//! — including the config-declared `main` window — and returning `false`
+//! cancels the navigation. We funnel every attempted URL through a single pure
+//! classifier ([`classify`]) so the policy can be unit-tested independently of
+//! the Tauri runtime, then attach the side effects (hand-to-OS-browser, scheme
+//! confirm dialog) in the plugin's handler.
+//!
+//! ## Why a plugin, not a per-window builder hook
+//! `WebviewWindowBuilder::on_navigation` is builder-only; the runtime
+//! `Webview`/`WebviewWindow` types have no setter for it. A plugin is the only
+//! way to attach app-wide navigation policy to the config-declared window
+//! without moving it into a programmatic builder. (UA scrubbing, which *is*
+//! builder-only, is therefore deferred — see TODO.md §5.)
+//!
+//! ## Threat model (CVE-2023-2110 / deep-link hardening)
+//! In-app navigation to remote resources is denied outright: a `http(s)` link
+//! never loads inside the webview, it is handed to the OS default browser via
+//! `tauri-plugin-opener`. Script/file schemes (`javascript:`, `file:`) that
+//! could carry XSS or path-traversal payloads are hard-denied. Non-standard
+//! schemes (`slack://`, custom handlers) get a blocking confirm dialog before
+//! escalation, with a per-scheme "remember" allowlist
+//! ([`crate::config::GlobalConfig::open_schemes`]).
+
+use tauri::plugin::{Builder, TauriPlugin};
+use tauri::{Manager, Url, Webview, Wry};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_opener::OpenerExt;
+
+use crate::AppState;
+
+/// Hosts treated as in-app (local) origins. Navigation to these is always
+/// allowed because it never leaves the application.
+const LOCAL_HOSTS: &[&str] = &["localhost", "127.0.0.1", "0.0.0.0", "[::1]"];
+
+/// The decision returned by [`classify`] for one attempted navigation URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NavDecision {
+    /// Stay in-app: the URL is a local/own-scheme origin (tauri://, dev
+    /// localhost, `jasper-vault://`, `about:blank`). Navigation is allowed.
+    Allow,
+    /// A web/mail/phone URL (`http`, `https`, `mailto`, `tel`, `sms`). Deny
+    /// in-app navigation and hand it to the OS default browser via the opener
+    /// plugin.
+    OpenExternal,
+    /// A non-standard scheme (`slack://`, `obsidian://`, …). Deny in-app
+    /// navigation and surface a confirm dialog; carries the lowercased scheme
+    /// (without `:`) so the handler can check/extend the remember-allowlist.
+    ConfirmScheme(String),
+    /// A dangerous scheme (`javascript:`, `vbscript:`, `file:`, `data:`).
+    /// Hard-deny, no escalation. Defense-in-depth on top of the CSP.
+    Deny,
+}
+
+/// Schemes that must never execute as a top-level navigation, regardless of
+/// CSP. `javascript:`/`vbscript:` are XSS vectors; `file:` is the
+/// CVE-2023-2110 path-traversal vector (all legitimate file access goes
+/// through the token-gated, contained `jasper-vault://` scheme instead);
+/// `data:` top-level navigation can carry HTML/JS (note `data:` is still
+/// permitted for embedded images via the CSP `img-src data:` directive, which
+/// does not route through this navigation handler).
+const DENIED_SCHEMES: &[&str] = &["javascript", "vbscript", "file", "data"];
+
+/// Classify an attempted navigation URL into a [`NavDecision`].
+///
+/// Pure & allocation-light so it can be exhaustively unit-tested without a
+/// Tauri runtime. The plugin handler ([`handle_navigation`]) attaches the
+/// real side effects (opener/dialog) based on this verdict.
+#[doc(hidden)]
+pub fn classify(url: &Url) -> NavDecision {
+    let scheme = url.scheme();
+
+    // Hard-deny dangerous script/file schemes first (defense-in-depth).
+    if DENIED_SCHEMES.contains(&scheme) {
+        return NavDecision::Deny;
+    }
+
+    // Own / in-app schemes: never leave the webview.
+    if scheme == "jasper-vault"
+        || scheme == "about"
+        || scheme == "tauri"
+        || scheme == "chrome"
+        || scheme == "edge"
+        || scheme == "ms-appx-web"
+    {
+        return NavDecision::Allow;
+    }
+
+    // Tauri's local app origin (`https://tauri.localhost` on Windows,
+    // `tauri://localhost` elsewhere) plus dev servers.
+    let host = url.host_str().unwrap_or("");
+    if (scheme == "https" || scheme == "http")
+        && (host == "tauri.localhost" || LOCAL_HOSTS.contains(&host))
+    {
+        return NavDecision::Allow;
+    }
+
+    // Web/comms URLs: route to the OS browser, never load in-app.
+    if matches!(scheme, "http" | "https" | "mailto" | "tel" | "sms") {
+        return NavDecision::OpenExternal;
+    }
+
+    // Any other scheme: ask before escalating to the OS.
+    NavDecision::ConfirmScheme(scheme.to_ascii_lowercase())
+}
+
+/// Plugin handler: map a [`NavDecision`] to navigation permission + side
+/// effects. Returns `true` only for [`NavDecision::Allow`]; every other branch
+/// cancels the in-app navigation and dispatches its side effect (opener or
+/// confirm dialog).
+///
+/// Kept thin — all policy lives in [`classify`]. Reads the per-scheme
+/// remember-allowlist from [`AppState`] (fast path) and, on a confirmed
+/// "always", persists the new scheme via [`crate::save_global`].
+fn handle_navigation(webview: &Webview<Wry>, url: &Url) -> bool {
+    match classify(url) {
+        NavDecision::Allow => true,
+        NavDecision::OpenExternal => {
+            open_external_best_effort(webview, url);
+            false
+        }
+        NavDecision::ConfirmScheme(scheme) => {
+            // Fast path: scheme was previously approved. Otherwise prompt; on
+            // confirm the scheme is persisted for next time. Either way the
+            // decision to hand off to the OS is gated on one of these checks.
+            let approved = scheme_remembered(webview, &scheme)
+                || confirm_scheme(webview, &scheme, url.as_str());
+            if approved {
+                open_external_best_effort(webview, url);
+            }
+            false
+        }
+        NavDecision::Deny => false,
+    }
+}
+
+/// Best-effort hand-off to the OS default browser. Logs on failure; never
+/// panics (the navigation was already cancelled by the caller returning
+/// `false`).
+fn open_external_best_effort(webview: &Webview<Wry>, url: &Url) {
+    let app = webview.app_handle();
+    if let Err(e) = app.opener().open_url(url.as_str(), None::<&str>) {
+        eprintln!("[nav_policy] opener failed for {url}: {e:?}");
+    }
+}
+
+/// Fast path: was this scheme previously approved ("always open")?
+fn scheme_remembered(webview: &Webview<Wry>, scheme: &str) -> bool {
+    webview
+        .state::<AppState>()
+        .config
+        .lock()
+        .map(|g| g.open_schemes.contains(scheme))
+        .unwrap_or(false)
+}
+
+/// Blocking confirm dialog for a non-standard scheme. On "OK" the scheme is
+/// added to the persisted remember-allowlist (best-effort) so future prompts
+/// are skipped. Returns the user's confirm choice.
+fn confirm_scheme(webview: &Webview<Wry>, scheme: &str, url: &str) -> bool {
+    let app = webview.app_handle();
+    let confirmed = app
+        .dialog()
+        .message(format!(
+            "This link ({scheme}://) will open in another application.\n\n{url}\n\n\
+             Only proceed if you trust the source."
+        ))
+        .title("Open external link?")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancel)
+        .blocking_show();
+
+    if confirmed {
+        remember_scheme_best_effort(webview, scheme);
+    }
+    confirmed
+}
+
+/// Persist a newly-approved scheme into the global config's `open_schemes`.
+/// Re-reads the on-disk config (avoiding clobbering concurrent edits), inserts
+/// the scheme, atomically re-saves, then mirrors it into the live
+/// [`AppState`] so the next navigation fast-paths without a reload.
+fn remember_scheme_best_effort(webview: &Webview<Wry>, scheme: &str) {
+    let app = webview.app_handle();
+    let mut cfg = match crate::load_global(app) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("[nav_policy] failed to load config for open_schemes: {e:?}");
+            return;
+        }
+    };
+    if !cfg.open_schemes.insert(scheme.to_string()) {
+        return; // already remembered
+    }
+    if let Err(e) = crate::save_global(app, &cfg) {
+        eprintln!("[nav_policy] failed to persist open_schemes: {e:?}");
+        return;
+    }
+    // Mirror into the live in-memory config so the next navigation fast-paths.
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(mut g) = state.config.lock() {
+            g.open_schemes.insert(scheme.to_string());
+        }
+    }
+}
+
+/// Build the navigation-policy plugin. Register after `.manage(AppState)` so
+/// the handler can read the scheme allowlist out of state.
+pub fn init() -> TauriPlugin<Wry> {
+    Builder::<Wry>::new("jasper-nav-policy")
+        .on_navigation(handle_navigation)
+        .build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn u(s: &str) -> Url {
+        Url::parse(s).unwrap()
+    }
+
+    // ── Allow: own / local schemes ──
+    #[test]
+    fn allow_jasper_vault_scheme() {
+        assert_eq!(
+            classify(&u("jasper-vault://abc123/note.md")),
+            NavDecision::Allow
+        );
+    }
+
+    #[test]
+    fn allow_about_blank() {
+        assert_eq!(classify(&u("about:blank")), NavDecision::Allow);
+    }
+
+    #[test]
+    fn allow_tauri_scheme() {
+        assert_eq!(classify(&u("tauri://localhost")), NavDecision::Allow);
+    }
+
+    #[test]
+    fn allow_tauri_localhost_https() {
+        assert_eq!(
+            classify(&u("https://tauri.localhost/index.html")),
+            NavDecision::Allow
+        );
+    }
+
+    #[test]
+    fn allow_dev_localhost() {
+        assert_eq!(classify(&u("http://localhost:1420/")), NavDecision::Allow);
+        assert_eq!(classify(&u("http://127.0.0.1:1420/")), NavDecision::Allow);
+    }
+
+    // ── Deny: dangerous schemes ──
+    #[test]
+    fn deny_javascript_scheme() {
+        assert_eq!(classify(&u("javascript:alert(1)")), NavDecision::Deny);
+    }
+
+    #[test]
+    fn deny_file_scheme() {
+        assert_eq!(classify(&u("file:///etc/passwd")), NavDecision::Deny);
+    }
+
+    #[test]
+    fn deny_data_top_level_navigation() {
+        assert_eq!(
+            classify(&u("data:text/html,<script>alert(1)</script>")),
+            NavDecision::Deny
+        );
+    }
+
+    // ── OpenExternal: web/comms ──
+    #[test]
+    fn external_http() {
+        assert_eq!(
+            classify(&u("http://example.com/")),
+            NavDecision::OpenExternal
+        );
+    }
+
+    #[test]
+    fn external_https() {
+        assert_eq!(
+            classify(&u("https://example.com/path?q=1")),
+            NavDecision::OpenExternal
+        );
+    }
+
+    #[test]
+    fn external_mailto() {
+        assert_eq!(
+            classify(&u("mailto:foo@bar.com")),
+            NavDecision::OpenExternal
+        );
+    }
+
+    #[test]
+    fn external_tel_sms() {
+        assert_eq!(classify(&u("tel:+155512345")), NavDecision::OpenExternal);
+        assert_eq!(classify(&u("sms:+155512345")), NavDecision::OpenExternal);
+    }
+
+    // ── ConfirmScheme: non-standard ──
+    #[test]
+    fn confirm_custom_scheme_lowercased() {
+        assert_eq!(
+            classify(&u("slack://channel/abc")),
+            NavDecision::ConfirmScheme("slack".into())
+        );
+        assert_eq!(
+            classify(&u("OBSIDIAN://open?vault=x")),
+            NavDecision::ConfirmScheme("obsidian".into())
+        );
+    }
+
+    #[test]
+    fn confirm_ftp_scheme() {
+        assert_eq!(
+            classify(&u("ftp://example.com/file")),
+            NavDecision::ConfirmScheme("ftp".into())
+        );
+    }
+}

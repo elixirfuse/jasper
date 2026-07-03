@@ -25,22 +25,34 @@ function renderSettingsPanel(tab) {
   _applySettingsToPanel();
 }
 
-// Apply stored settings (state.settings) into the rendered panel controls and
-// the live CSS custom properties.  Safe to call before or after the panel is
-// visible; missing controls are silently skipped.
+// Apply the active vault config (state.vaultConfig) into the rendered panel
+// controls and the live CSS custom properties.  Safe to call before or after
+// the panel is visible; missing controls are silently skipped. No-op when no
+// vault is open (state.vaultConfig is null) — the panel then shows its static
+// defaults.
 function _applySettingsToPanel() {
-  const s = state.settings;
-  if (!s) return;
+  const c = state.vaultConfig;
+  if (!c) return;
 
   // Accent color: update the color picker value if the panel is showing it.
   const colorInput = document.getElementById('accent-color-input');
-  if (colorInput) colorInput.value = s.accent_color;
+  if (colorInput) colorInput.value = c.accent_color;
 
   // Font-size slider.
   const slider = $('font-size-slider');
-  if (slider) slider.value = s.font_size;
+  if (slider) slider.value = c.font_size;
 
-  // Vim keymap checkbox (reflects the live toggle, not the JSON settings).
+  // Deleted-files mode select (EH-0009). Unknown/empty coerces to 'system'
+  // (the Rust-side default), so the control never lands on a blank option.
+  const delSelect = $('delete-mode-select');
+  if (delSelect) {
+    const mode = ['system', 'trash', 'permanent'].includes(c.delete_mode)
+      ? c.delete_mode
+      : 'system';
+    delSelect.value = mode;
+  }
+
+  // Vim keymap checkbox (reflects the live toggle, not the JSON config).
   const vimBox = $('setting-vim-mode');
   if (vimBox) vimBox.checked = !!state.vimMode;
 }

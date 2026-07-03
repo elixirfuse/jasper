@@ -8,10 +8,14 @@
 //!
 //! ## Chord format
 //! Canonical chords are lowercase strings: `"mod+n"`, `"mod+shift+f"`,
-//! `"mod+comma"`. `mod` resolves to Cmd on macOS / Ctrl elsewhere at the
+//! `"mod+,"`. `mod` resolves to Cmd on macOS / Ctrl elsewhere at the
 //! *frontend* match site (the Rust side never parses chords — it only stores
-//! and round-trips them). The frontend JS ([`crate`] hotkeys.js) is the
-//! authority on casing; we just preserve whatever strings arrive.
+//! and round-trips them). The frontend JS ([`crate`] hotkeys.js) matches
+//! modifier tokens case-insensitively, so it doesn't matter that this side's
+//! defaults are lowercase while the JS defaults are Title-Case. The terminal
+//! key must still be the literal character/name a `KeyboardEvent.key` would
+//! report (e.g. `","`, not the word `"comma"`), since the frontend never
+//! translates between the two.
 //!
 //! MUST stay in sync with the frontend `DEFAULT_HOTKEYS` in `src/js/hotkeys.js`
 //! so a fresh vault's first merge is a no-op.
@@ -41,7 +45,7 @@ pub fn default_hotkeys() -> HotkeyMap {
     m.insert("create-new-note".to_owned(), vec!["mod+n".to_owned()]);
     m.insert("open-quick-switcher".to_owned(), vec!["mod+o".to_owned()]);
     m.insert("open-command-palette".to_owned(), vec!["mod+p".to_owned()]);
-    m.insert("open-settings".to_owned(), vec!["mod+comma".to_owned()]);
+    m.insert("open-settings".to_owned(), vec!["mod+,".to_owned()]);
     m.insert("toggle-reading-view".to_owned(), vec!["mod+e".to_owned()]);
     m.insert("close-tab".to_owned(), vec!["mod+w".to_owned()]);
     m.insert("search-in-vault".to_owned(), vec!["mod+shift+f".to_owned()]);
@@ -71,21 +75,27 @@ fn read_overrides(root: &Path) -> Result<HotkeyMap, SettingsError> {
         Value::Object(obj) => {
             let mut out = HotkeyMap::new();
             for (k, v) in obj {
-                // Accept either an array of strings or a single string.
-                let chords: Vec<String> = match v {
-                    Value::Array(arr) => arr
-                        .into_iter()
-                        .filter_map(|x| match x {
-                            Value::String(s) if !s.is_empty() => Some(s),
-                            _ => None,
-                        })
-                        .collect(),
-                    Value::String(s) if !s.is_empty() => vec![s],
-                    _ => Vec::new(),
-                };
-                // An explicit empty array clears the binding (drop the key).
-                if !chords.is_empty() {
-                    out.insert(k, chords);
+                match v {
+                    // An array is an explicit override — including an empty
+                    // one (or one that filters down to empty), which is the
+                    // signal "unbind this command". Insert it as-is so that
+                    // signal survives into the merged effective map; only a
+                    // wrong-typed value below is treated as malformed/absent.
+                    Value::Array(arr) => {
+                        let chords: Vec<String> = arr
+                            .into_iter()
+                            .filter_map(|x| match x {
+                                Value::String(s) if !s.is_empty() => Some(s),
+                                _ => None,
+                            })
+                            .collect();
+                        out.insert(k, chords);
+                    }
+                    Value::String(s) if !s.is_empty() => {
+                        out.insert(k, vec![s]);
+                    }
+                    // Malformed (wrong type, or empty string): drop.
+                    _ => {}
                 }
             }
             Ok(out)
@@ -95,21 +105,18 @@ fn read_overrides(root: &Path) -> Result<HotkeyMap, SettingsError> {
     }
 }
 
-/// Merge defaults with on-disk overrides (override wins; an empty-array
-/// override drops the binding). Returns the full effective map. Pure: no
+/// Merge defaults with on-disk overrides (override wins). Returns the full
+/// effective map. An unbound command is kept as a *present* entry with an
+/// empty chord vec (not removed from the map) — that's what lets an explicit
+/// unbind round-trip through [`to_value`]/`get_hotkeys` to the frontend as a
+/// real override, rather than being indistinguishable from "never
+/// customized" once it's absent from the JSON the frontend merges. Pure: no
 /// mutation of `AppState`.
 pub fn load(root: &Path) -> Result<HotkeyMap, SettingsError> {
     let mut merged = default_hotkeys();
     let overrides = read_overrides(root)?;
     for (k, v) in overrides {
-        // An override present as an empty vector means "unbind" — drop the
-        // default. (read_overrides already filters empties, so this branch is
-        // defensive; kept for clarity.)
-        if v.is_empty() {
-            merged.remove(&k);
-        } else {
-            merged.insert(k, v);
-        }
+        merged.insert(k, v);
     }
     Ok(merged)
 }
@@ -139,24 +146,27 @@ pub fn save(root: &Path, effective: &HotkeyMap) -> Result<(), SettingsError> {
 /// Convenience used by the `set_hotkeys` command's deserialization and by tests.
 /// Builds a `HotkeyMap` from a `serde_json::Map<String, Value>` of the shape the
 /// frontend sends (`{ commandId: [chord, ...] }`), tolerating the single-string
-/// shape too. Malformed entries are dropped (never panic).
+/// shape too. An explicit array (even an empty one, or one that filters down to
+/// empty) is preserved as-is — that's the frontend's signal that a command was
+/// deliberately unbound. Only a wrong-typed value is malformed and dropped.
 pub fn from_value(obj: &serde_json::Map<String, Value>) -> HotkeyMap {
     let mut out = HotkeyMap::new();
     for (k, v) in obj {
-        let chords: Vec<String> = match v {
-            Value::Array(arr) => arr
-                .clone()
-                .into_iter()
-                .filter_map(|x| match x {
-                    Value::String(s) if !s.is_empty() => Some(s),
-                    _ => None,
-                })
-                .collect(),
-            Value::String(s) if !s.is_empty() => vec![s.clone()],
-            _ => Vec::new(),
-        };
-        if !chords.is_empty() {
-            out.insert(k.clone(), chords);
+        match v {
+            Value::Array(arr) => {
+                let chords: Vec<String> = arr
+                    .iter()
+                    .filter_map(|x| match x {
+                        Value::String(s) if !s.is_empty() => Some(s.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                out.insert(k.clone(), chords);
+            }
+            Value::String(s) if !s.is_empty() => {
+                out.insert(k.clone(), vec![s.clone()]);
+            }
+            _ => {}
         }
     }
     out
@@ -209,10 +219,7 @@ mod tests {
             m.get("search-in-vault").unwrap(),
             &vec!["mod+shift+f".to_owned()]
         );
-        assert_eq!(
-            m.get("open-settings").unwrap(),
-            &vec!["mod+comma".to_owned()]
-        );
+        assert_eq!(m.get("open-settings").unwrap(), &vec!["mod+,".to_owned()]);
         // Spot-check count so a new command isn't silently forgotten.
         assert_eq!(m.len(), 9, "default command count changed: {m:?}");
     }
@@ -304,17 +311,45 @@ mod tests {
     }
 
     #[test]
-    fn from_value_drops_malformed_entries() {
+    fn from_value_drops_malformed_entries_but_preserves_explicit_unbind() {
         let mut obj = serde_json::Map::new();
         obj.insert("good".into(), json!(["mod+x"]));
         obj.insert("bad-num".into(), json!(42));
-        obj.insert("bad-empty".into(), json!([]));
+        obj.insert("explicit-unbind".into(), json!([]));
         obj.insert("bad-mixed".into(), json!(["mod+y", 7, ""]));
         let m = from_value(&obj);
         assert_eq!(m.get("good").unwrap(), &vec!["mod+x".to_owned()]);
         assert!(!m.contains_key("bad-num"));
-        assert!(!m.contains_key("bad-empty")); // empty → dropped
+        // An explicit empty array is preserved (not dropped) — it's the
+        // frontend's signal that the command was deliberately unbound.
+        assert_eq!(m.get("explicit-unbind").unwrap(), &Vec::<String>::new());
         assert_eq!(m.get("bad-mixed").unwrap(), &vec!["mod+y".to_owned()]);
+    }
+
+    #[test]
+    fn load_then_save_persists_an_explicit_unbind_across_reload() {
+        let dir = unique_dir("unbind");
+        std::fs::create_dir_all(&dir).unwrap();
+        // Unbind a default command (mirrors setHotkey(id, []) on the frontend).
+        let mut effective = default_hotkeys();
+        effective.insert("toggle-bold".to_owned(), Vec::new());
+        save(&dir, &effective).unwrap();
+
+        // On disk: an explicit empty array, not a dropped/absent key.
+        let raw = std::fs::read_to_string(hotkeys_path(&dir)).unwrap();
+        let v: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(v["toggle-bold"], json!([]));
+
+        // Reload: the unbind survives — it must NOT revert to the default.
+        let reloaded = load(&dir).unwrap();
+        assert_eq!(reloaded.get("toggle-bold").unwrap(), &Vec::<String>::new());
+
+        // The effective map serialized for the frontend also carries the
+        // explicit empty array (not an absent key), so `mergeHotkeys()` on
+        // the JS side can tell "unbound" apart from "never customized".
+        let json_out = to_value(&reloaded);
+        assert_eq!(json_out["toggle-bold"], json!([]));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

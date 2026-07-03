@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<!--
+  EH-0006 headless acceptance test — frontend CLI event handlers.
+  Run via Playwright (cli-headless.spec.js).
+
+  Pass criteria (all assertions must print PASS):
+    1. registerCliListener subscribes to cli://open-vault, cli://open-file,
+       cli://search, cli://command.
+    2. cli://open-file with {vault_id, rel_path} calls openFileInEditor(name, rel_path).
+    3. cli://search with {vault_id, query} opens the search panel + seeds the input.
+    4. cli://command with {vault_id, id} dispatches the command id via handleAction.
+    5. cli://open-vault calls api.openVault and re-renders.
+
+  The page loads main.js (which defines registerCliListener) plus the globals it
+  references, stubs window.__TAURI__.event.listen to capture subscriptions, then
+  fires each event through the captured handler.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>EH-0006 Headless Test — CLI Frontend Handlers</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre  { margin: 0; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+
+<!-- Minimal DOM stubs main.js / its callees touch -->
+<div id="left-panel"></div>
+<div id="panel-search" class="panel-view"></div>
+<div id="panel-search-input"></div>
+<div id="file-tree"></div>
+<div id="tab-bar"></div>
+<div id="active-file-title"></div>
+<div id="editor-body"></div>
+<div id="word-count"></div>
+<div id="char-count"></div>
+<div id="toast"></div>
+<button class="header-icon" data-panel="search">search</button>
+
+<div id="output"></div>
+
+<script>
+'use strict';
+
+// ── Test harness ─────────────────────────────────────────
+const results = [];
+let failures  = 0;
+
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label +
+      (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  const summary = document.createElement('pre');
+  summary.style.marginTop = '1em';
+  summary.className = failures === 0 ? 'pass' : 'fail';
+  summary.textContent = failures === 0
+    ? `\nAll ${results.length} assertions passed.`
+    : `\n${failures} of ${results.length} assertions FAILED.`;
+  out.appendChild(summary);
+
+  window.__TEST_RESULT__   = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__  = results;
+}
+
+// ── Stubs for globals main.js references ────────────────
+// Record every call so assertions can verify the handlers routed correctly.
+const _calls = {
+  openFileInEditor: [],
+  handleAction: [],
+  setLeftPanel: [],
+  renderFileTree: 0,
+  renderTabs: 0,
+  showToast: [],
+};
+let VAULT = [];
+const state = {
+  activePanel: 'file-explorer',
+  leftPanelOpen: false,
+  tabs: [],
+  activeTabId: null,
+  settings: { cli: false },
+  vaultConfig: null,
+  hotkeys: {},
+};
+
+function openFileInEditor(name, path, lineNo) { _calls.openFileInEditor.push({ name, path, lineNo }); }
+function handleAction(id, btn) { _calls.handleAction.push({ id, btn }); }
+function setLeftPanel(open) { _calls.setLeftPanel.push(open); }
+function renderFileTree() { _calls.renderFileTree++; }
+function renderTabs() { _calls.renderTabs++; }
+function showToast(msg) { _calls.showToast.push(msg); }
+// Stubs main.js also names (unused by the cli handlers but referenced at load).
+function applySettingsToDom() {}
+function _loadAndApplyVaultConfig() { return Promise.resolve(); }
+function updateWordCount() {}
+function bindEvents() {}
+function renderSettingsPanel() {}
+function registerWatcherListener() {}
+function registerConfigWatcherListener() {}
+function registerHotkeysWatcherListener() {}
+function flushHotkeysNow() {}
+
+const $  = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+
+// ── Stub window.__TAURI__ ───────────────────────────────
+// event.listen captures each subscription by name; invoke(name, payload) replays
+// an event into the handler the listener registered.
+const _listeners = {};
+const _apiCalls = { openVault: [] };
+window.__TAURI__ = {
+  core: {
+    invoke(cmd, args) {
+      // Startup cmds main.js fires on DOMContentLoaded — return benign empties
+      // so its async boot doesn't throw. open_vault is asserted explicitly below.
+      switch (cmd) {
+        case 'list_vaults': return Promise.resolve([]);
+        case 'read_vault_tree': return Promise.resolve([]);
+        case 'get_settings': return Promise.resolve({ cli: false, vault_path: '' });
+        case 'get_vault_config': return Promise.reject({ code: 'NoVault' });
+        case 'open_vault':
+          _apiCalls.openVault.push(args && args.idOrPath);
+          return Promise.resolve([{ kind: 'file', name: 'root.md', rel_path: 'root.md', depth: 0 }]);
+        default: return Promise.resolve(null);
+      }
+    },
+  },
+  event: {
+    listen(name, handler) {
+      _listeners[name] = handler;
+      return Promise.resolve(() => {});
+    },
+  },
+};
+// The api wrapper main.js calls — minimal, routes to the invoke stub.
+const api = {
+  listVaults() { return window.__TAURI__.core.invoke('list_vaults'); },
+  openVault(id) {
+    return window.__TAURI__.core.invoke('open_vault', { idOrPath: id })
+      .then(nodes => { VAULT = nodes.map(n => ({ type: n.kind, name: n.name, rel_path: n.rel_path, depth: n.depth })); return nodes; });
+  },
+  readVaultTree() { return window.__TAURI__.core.invoke('read_vault_tree'); },
+  getSettings() { return window.__TAURI__.core.invoke('get_settings'); },
+};
+</script>
+
+<!-- Load main.js (defines registerCliListener). Its DOMContentLoaded handler
+     won't run because we load it after DOMContentLoaded already fired; we call
+     registerCliListener() explicitly below. -->
+<script src="../js/main.js"></script>
+
+<script>
+'use strict';
+
+async function runTests() {
+  // Register the CLI listener — this subscribes to all four cli:// events.
+  registerCliListener();
+
+  // ── 1. All four cli:// subscriptions are registered ────────────────
+  assert("subscribed to cli://open-vault",   typeof _listeners['cli://open-vault']   === 'function');
+  assert("subscribed to cli://open-file",    typeof _listeners['cli://open-file']    === 'function');
+  assert("subscribed to cli://search",       typeof _listeners['cli://search']       === 'function');
+  assert("subscribed to cli://command",      typeof _listeners['cli://command']      === 'function');
+
+  // ── 2. cli://open-file routes to openFileInEditor ──────────────────
+  _calls.openFileInEditor.length = 0;
+  _listeners['cli://open-file']({ payload: { vault_id: 'v1', rel_path: 'Notes/Welcome.md' } });
+  assert(
+    "cli://open-file calls openFileInEditor with the rel_path",
+    _calls.openFileInEditor.length === 1 &&
+      _calls.openFileInEditor[0].path === 'Notes/Welcome.md' &&
+      _calls.openFileInEditor[0].name === 'Welcome',
+    'calls=' + JSON.stringify(_calls.openFileInEditor)
+  );
+
+  // ── 3. cli://search opens the panel + seeds the input ──────────────
+  _calls.setLeftPanel.length = 0;
+  state.activePanel = 'file-explorer';
+  const searchInput = $('panel-search-input');
+  searchInput.value = '';
+  _listeners['cli://search']({ payload: { vault_id: 'v1', query: 'hello world' } });
+  assert(
+    "cli://search opens the left panel",
+    _calls.setLeftPanel.length === 1 && _calls.setLeftPanel[0] === true,
+    'setLeftPanel=' + JSON.stringify(_calls.setLeftPanel)
+  );
+  assert(
+    "cli://search switches activePanel to 'search'",
+    state.activePanel === 'search',
+    'activePanel=' + state.activePanel
+  );
+  assert(
+    "cli://search seeds the search input with the query",
+    searchInput.value === 'hello world',
+    'input.value=' + JSON.stringify(searchInput.value)
+  );
+
+  // ── 4. cli://command dispatches the command id ─────────────────────
+  _calls.handleAction.length = 0;
+  _listeners['cli://command']({ payload: { vault_id: 'v1', id: 'toggle-bold' } });
+  assert(
+    "cli://command calls handleAction with the id",
+    _calls.handleAction.length === 1 && _calls.handleAction[0].id === 'toggle-bold',
+    'calls=' + JSON.stringify(_calls.handleAction)
+  );
+
+  // ── 5. cli://open-vault calls api.openVault + re-renders ───────────
+  _apiCalls.openVault.length = 0;
+  _calls.renderFileTree = 0;
+  _calls.renderTabs = 0;
+  await _listeners['cli://open-vault']({ payload: 'target-vault-id' });
+  assert(
+    "cli://open-vault calls api.openVault with the id",
+    _apiCalls.openVault.length === 1 && _apiCalls.openVault[0] === 'target-vault-id',
+    'openVault=' + JSON.stringify(_apiCalls.openVault)
+  );
+  assert(
+    "cli://open-vault populates VAULT from the returned tree",
+    VAULT.length === 1 && VAULT[0].rel_path === 'root.md',
+    'VAULT=' + JSON.stringify(VAULT)
+  );
+  assert(
+    "cli://open-vault re-renders the tree + tabs",
+    _calls.renderFileTree >= 1 && _calls.renderTabs >= 1,
+    'renderFileTree=' + _calls.renderFileTree + ' renderTabs=' + _calls.renderTabs
+  );
+
+  printResults();
+}
+
+runTests();
+</script>
+</body>
+</html>

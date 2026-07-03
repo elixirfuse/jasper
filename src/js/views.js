@@ -87,7 +87,20 @@ function wrapSelection(marker) {
     // Detect an existing wrap to toggle off: marker before `from` and after `to`.
     const before = editorState.sliceDoc(Math.max(0, from - marker.length), from);
     const after = editorState.sliceDoc(to, Math.min(editorState.doc.length, to + marker.length));
-    if (before === marker && after === marker) {
+    let isExactWrap = before === marker && after === marker;
+    // A single-char marker ('*' for italic) can false-positive inside a
+    // longer same-character run ('**' bold, '***' bold+italic): e.g.
+    // selecting "bold" in "**bold**" and toggling italic would otherwise
+    // match `before`/`after` against one asterisk of the bold pair and
+    // incorrectly strip it. Guard by checking one character further out
+    // isn't the same character too — if it is, `before`/`after` are just the
+    // tail/head of a longer run, not an exact match for this marker.
+    if (isExactWrap && marker.length === 1) {
+      const outerBefore = editorState.sliceDoc(Math.max(0, from - 2), Math.max(0, from - 1));
+      const outerAfter = editorState.sliceDoc(Math.min(editorState.doc.length, to + 1), Math.min(editorState.doc.length, to + 2));
+      if (outerBefore === marker || outerAfter === marker) isExactWrap = false;
+    }
+    if (isExactWrap) {
       // Unwrap: delete both markers, keep the inner text.
       const insert = selText;
       const newFrom = from - marker.length;
@@ -184,7 +197,7 @@ function renderFileTree() {
       el.innerHTML = `
         <svg class="${chevronClass}" viewBox="0 0 24 24" style="flex-shrink:0;transition:transform 0.15s"><polyline points="9 18 15 12 9 6"/></svg>
         <svg viewBox="0 0 24 24" style="flex-shrink:0"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-        <span>${item.name}</span>
+        <span>${_escapeHtml(item.name)}</span>
       `;
       el.addEventListener('click', () => {
         // Toggle the open flag and re-render so children appear/disappear.
@@ -196,7 +209,7 @@ function renderFileTree() {
         ? `<svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>`
         : `<svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`;
       const displayName = item.name.replace(/\.md$/, '').replace(/\.canvas$/, '');
-      el.innerHTML = `${icon}<span>${displayName}</span>`;
+      el.innerHTML = `${icon}<span>${_escapeHtml(displayName)}</span>`;
 
       el.addEventListener('click', () => {
         $$('.file-item').forEach(e => e.classList.remove('active'));
@@ -682,7 +695,7 @@ function _showReadingView(tab) {
       }
     })
     .catch(err => {
-      rv.innerHTML = `<p class="reading-view-error">Render failed: ${err.message || err.code}</p>`;
+      rv.innerHTML = `<p class="reading-view-error">Render failed: ${_escapeHtml(String(err.message || err.code))}</p>`;
     });
 }
 

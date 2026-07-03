@@ -106,7 +106,89 @@ function registerHotkeysWatcherListener() {
   });
 }
 
+// ── CLI dispatch listener (EH-0006) ──────────────────────
+// Subscribe to `cli://...` events emitted by the single-instance callback /
+// socket daemon. These arrive when a CLI invocation (`jasper file=…`,
+// `jasper search="…"`) targets this running instance. Each handler mirrors the
+// user-facing flow: open-vault switches the active vault, open-file opens an
+// editor tab, search opens the search panel seeded with the query, command
+// dispatches a registered command id. Safe before/after any vault is open.
+function registerCliListener() {
+  const eventApi = window.__TAURI__ && window.__TAURI__.event;
+  if (!eventApi) return;
+
+  // Open a different vault (emitted before open-file/search/command when the
+  // CLI target isn't the currently-active one). Reuses the startup open flow.
+  eventApi.listen('cli://open-vault', async (event) => {
+    const vaultId = event && event.payload;
+    if (typeof vaultId !== 'string') return;
+    try {
+      // Flush any pending debounced hotkey rebind against the OUTGOING vault
+      // before switching — once api.openVault() resolves, the backend's
+      // vault_root/active_hotkeys already point at the new vault, so a save
+      // that fires afterward would silently miss (or misdirect) the rebind.
+      flushHotkeysNow();
+      const nodes = await api.openVault(vaultId);
+      VAULT = nodes.map(n => ({
+        type:     n.kind,
+        name:     n.name,
+        rel_path: n.rel_path,
+        depth:    n.depth,
+        open:     n.kind === 'folder' ? false : undefined,
+      }));
+      await _loadAndApplyVaultConfig();
+      renderFileTree();
+      renderTabs();
+    } catch (err) {
+      showToast(`CLI: open vault failed: ${err.message || err.code || err}`);
+    }
+  });
+
+  // Open a file in the editor. Payload: { vault_id, rel_path }.
+  eventApi.listen('cli://open-file', (event) => {
+    const { rel_path } = (event && event.payload) || {};
+    if (!rel_path) return;
+    const name = rel_path.split('/').pop().replace(/\.md$/, '');
+    openFileInEditor(name, rel_path);
+  });
+
+  // Open the search panel seeded with a query. Payload: { vault_id, query }.
+  eventApi.listen('cli://search', (event) => {
+    const { query } = (event && event.payload) || {};
+    setLeftPanel(true);
+    state.activePanel = 'search';
+    $$('.header-icon[data-panel]').forEach(b => b.classList.remove('active'));
+    const searchBtn = document.querySelector('.header-icon[data-panel="search"]');
+    if (searchBtn) searchBtn.classList.add('active');
+    $$('.panel-view').forEach(v => v.classList.remove('active'));
+    const searchPanel = $('panel-search');
+    if (searchPanel) searchPanel.classList.add('active');
+    const input = $('panel-search-input');
+    if (input) {
+      input.value = query || '';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  });
+
+  // Dispatch a registered command id. Payload: { vault_id, id }.
+  eventApi.listen('cli://command', (event) => {
+    const { id } = (event && event.payload) || {};
+    if (id) handleAction(id, null);
+  });
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
+  // ── Seed the hotkey registry (EH-0016) ─────────────────
+  // Initialise state.hotkeys from DEFAULT_HOTKEYS before any keydown fires
+  // (and before the auto-open below), so global bindings work even on the
+  // no-vault screen. This MUST run before _loadAndApplyVaultConfig() (called
+  // from the auto-open path just below), not after: loadHotkeys() ->
+  // mergeHotkeys() correctly merges a vault's persisted overrides on top of
+  // these defaults, but initHotkeys() unconditionally re-seeds every default
+  // command — calling it afterwards would silently clobber the merge back to
+  // factory defaults on every single-vault auto-open.
+  initHotkeys();
+
   // ── Auto-open a registered vault if exactly one exists (EH-0009) ──
   // On startup the backend reconciles and prunes jasper.json. If a single vault
   // is registered we open it directly (basic convenience; multi-vault UI is a
@@ -163,13 +245,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   bindEvents();
   updateWordCount();
 
-  // ── Seed the hotkey registry (EH-0016) ─────────────────
-  // Initialise state.hotkeys from DEFAULT_HOTKEYS before any keydown fires, so
-  // global bindings work even on the no-vault screen. A vault's overrides are
-  // merged in by loadHotkeys() (called via _loadAndApplyVaultConfig) once a
-  // vault is open.
-  initHotkeys();
-
   // ── Restore Vim keymap setting (EH-0010) ───────────────
   // Read the persisted toggle before any editor mounts so the first edit tab
   // starts in the right mode.
@@ -198,4 +273,5 @@ document.addEventListener('DOMContentLoaded', async () => {
   registerWatcherListener();
   registerConfigWatcherListener();
   registerHotkeysWatcherListener();
+  registerCliListener();
 });

@@ -78,3 +78,6 @@ TODO.md
 # Syn
 .synrepo/
 .syntext/
+
+# Security audit
+.security-audit/

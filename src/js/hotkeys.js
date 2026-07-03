@@ -29,7 +29,7 @@ const DEFAULT_HOTKEYS = {
   'create-new-note':       ['Mod+N'],
   'open-quick-switcher':   ['Mod+O'],
   'open-command-palette':  ['Mod+P'],
-  'open-settings':         ['Mod+Comma'],
+  'open-settings':         ['Mod+,'],
   'toggle-reading-view':   ['Mod+E'],
   'close-tab':             ['Mod+W'],
   'search-in-vault':       ['Mod+Shift+F'],
@@ -103,37 +103,42 @@ function chordToDisplay(chord) {
   const modLabel = isMac ? _MOD_SYM : _MOD_WORD;
   const sep = isMac ? '' : '+';
   const out = [];
-  const parts = chord.split('+');
-  for (const p of parts) {
-    if (p === 'Mod') {
-      out.push(modLabel.mod);
-    } else if (p === 'Shift') {
-      out.push(modLabel.shift);
-    } else if (p === 'Alt') {
-      out.push(modLabel.alt);
-    } else if (p === 'Ctrl') {
-      out.push(modLabel.ctrl);
-    }
-  }
+  // Modifier tokens are matched case-insensitively (see _chordModParts) so
+  // display works the same whether the chord came from JS's Title-Case
+  // defaults or the Rust backend's lowercase defaults/on-disk overrides.
+  const mods = _chordModParts(chord);
+  if (mods.includes('mod')) out.push(modLabel.mod);
+  if (mods.includes('shift')) out.push(modLabel.shift);
+  if (mods.includes('alt')) out.push(modLabel.alt);
+  if (mods.includes('ctrl')) out.push(modLabel.ctrl);
   // Terminal key is always last.
-  const last = parts[parts.length - 1];
-  if (last !== 'Mod' && last !== 'Shift' && last !== 'Alt' && last !== 'Ctrl') {
-    const display = _KEY_DISPLAY[last] || last.toUpperCase();
-    out.push(display);
-  }
+  const last = chord.split('+').pop();
+  const display = _KEY_DISPLAY[last] || last.toUpperCase();
+  out.push(display);
   return out.join(sep);
 }
 
 // ── Matching ────────────────────────────────────────────
+// A chord's modifier tokens ('Mod'/'Shift'/'Alt'), lowercased, from every
+// '+'-separated segment except the last (the terminal key). Matched
+// case-insensitively so a chord compares equally regardless of its source's
+// casing convention — the JS DEFAULT_HOTKEYS table uses Title-Case, but the
+// Rust backend's default/on-disk chords are lowercase, and both flow into
+// state.hotkeys via mergeHotkeys().
+function _chordModParts(chord) {
+  const parts = chord.split('+');
+  return parts.slice(0, -1).map(p => p.toLowerCase());
+}
+
 // Compare a canonical chord against a KeyboardEvent. Returns true if the
 // event's modifier set and terminal key match the chord exactly (a chord
 // with no Shift must NOT match a Shift event, and vice versa).
 function _chordMatchesEvent(chord, event) {
-  const parts = chord.split('+');
-  const wantMod = parts.includes('Mod');
-  const wantShift = parts.includes('Shift');
-  const wantAlt = parts.includes('Alt');
-  const wantKey = _normalizeKey(parts[parts.length - 1]); // terminal, normalized
+  const mods = _chordModParts(chord);
+  const wantMod = mods.includes('mod');
+  const wantShift = mods.includes('shift');
+  const wantAlt = mods.includes('alt');
+  const wantKey = _normalizeKey(chord.split('+').pop()); // terminal, normalized
 
   // Modifier set must match exactly. Mod accepts meta OR ctrl (so a chord
   // bound on macOS Cmd also fires on a Windows Ctrl, and vice versa).
@@ -206,6 +211,7 @@ function mergeHotkeys(overrides) {
   }
   if (overrides && typeof overrides === 'object') {
     for (const id of Object.keys(overrides)) {
+      if (id === '__proto__' || id === 'constructor' || id === 'prototype') continue;
       const v = overrides[id];
       // Normalize to an array of non-empty strings; skip malformed.
       if (Array.isArray(v)) {
@@ -227,13 +233,31 @@ function mergeHotkeys(overrides) {
 // Set one command's chords in the active registry and schedule a debounced
 // flush. No-op outside the Tauri runtime (headless tests mutate state.hotkeys
 // directly and assert on the stubbed save_hotkeys call).
+//
+// An empty array is kept as a *present* entry (not deleted) rather than
+// removing the key: deleting it would make "explicitly unbound" and "never
+// customized" indistinguishable once sent to the backend, and the unbind
+// would silently revert to the default on the next reload (the backend's
+// `save()`/`load()` round-trip an explicit empty array, but can't preserve a
+// key that was never there to begin with).
 function setHotkey(commandId, chords) {
   if (!state.hotkeys) initHotkeys();
-  if (Array.isArray(chords) && chords.length === 0) {
-    delete state.hotkeys[commandId];
-  } else {
-    state.hotkeys[commandId] = (chords || []).slice();
+  const next = (chords || []).slice();
+  // A chord can only belong to one command at a time. If any of the new
+  // chords is already bound to a different command, clear it there first —
+  // otherwise both commands would show the same chord while only one (by
+  // Object.keys insertion order) actually fires, silently orphaning the other.
+  if (next.length) {
+    for (const otherId of Object.keys(state.hotkeys)) {
+      if (otherId === commandId) continue;
+      const otherChords = state.hotkeys[otherId] || [];
+      const remaining = otherChords.filter(c => !next.includes(c));
+      if (remaining.length !== otherChords.length) {
+        state.hotkeys[otherId] = remaining;
+      }
+    }
   }
+  state.hotkeys[commandId] = next;
   _requestSaveHotkeys();
 }
 
@@ -275,13 +299,32 @@ let _hotkeysSaveTimer = null;
 function _requestSaveHotkeys() {
   if (!window.__TAURI__) return;
   clearTimeout(_hotkeysSaveTimer);
-  _hotkeysSaveTimer = setTimeout(() => {
-    // Update Rust's in-memory map first (immediate consistency), then flush.
-    api.setHotkeys(state.hotkeys).catch(err => {
-      console.warn('[hotkeys] setHotkeys failed:', err);
-    });
-    api.saveHotkeys().catch(err => {
-      console.warn('[hotkeys] saveHotkeys failed:', err);
-    });
-  }, HOTKEYS_SAVE_DEBOUNCE_MS);
+  _hotkeysSaveTimer = setTimeout(_flushHotkeysToBackend, HOTKEYS_SAVE_DEBOUNCE_MS);
+}
+
+// Actually perform the set+save round trip. Shared by the debounce timer and
+// flushHotkeysNow() (an immediate, synchronous-with-respect-to-call-order
+// flush used before switching to a different vault).
+function _flushHotkeysToBackend() {
+  // Update Rust's in-memory map first (immediate consistency), then flush.
+  api.setHotkeys(state.hotkeys).catch(err => {
+    console.warn('[hotkeys] setHotkeys failed:', err);
+  });
+  api.saveHotkeys().catch(err => {
+    console.warn('[hotkeys] saveHotkeys failed:', err);
+  });
+}
+
+// Immediately flush any pending debounced hotkeys save against the
+// CURRENTLY active vault, cancelling the timer. Call this before switching to
+// a different vault (e.g. `cli://open-vault`) — otherwise a rebind made in
+// the outgoing vault's debounce window fires only after the switch, when
+// Rust's vault_root/active_hotkeys already point at the new vault, silently
+// losing the rebind (or misdirecting the save at the wrong vault).
+function flushHotkeysNow() {
+  if (!window.__TAURI__) return;
+  if (_hotkeysSaveTimer === null) return;
+  clearTimeout(_hotkeysSaveTimer);
+  _hotkeysSaveTimer = null;
+  _flushHotkeysToBackend();
 }

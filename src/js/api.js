@@ -261,6 +261,20 @@ const api = {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // Toggle just the CLI flag (EH-0006) and spawn/stop the socket daemon to
+  // match. Cheaper than setSettings when only the CLI toggle changed.
+  setCliEnabled(enabled) {
+    return window.__TAURI__.core.invoke('set_cli_enabled', { enabled })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Install a `jasper` launcher on the user's PATH (EH-0006 register-cli).
+  // Resolves to the installed symlink/PATH entry on success.
+  registerCli() {
+    return window.__TAURI__.core.invoke('register_cli')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // ── Per-vault config (EH-0015 §2) ─────────────────────
   // Return the active vault's merged config (appearance + app, app winning).
   // Shape: { accent_color: string, font_size: number, delete_mode: string, ... }.

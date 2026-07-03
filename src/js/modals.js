@@ -14,11 +14,17 @@ function openSettings() {
 }
 
 function closeSettings() {
+  _cancelHotkeyCapture();
   state.settingsOpen = false;
   $('settings-modal').classList.add('hidden');
 }
 
 function renderSettingsPanel(tab) {
+  // Cancel any in-flight hotkey rebind capture: its keydown listener is only
+  // otherwise removed by pressing Escape/Backspace/a key inside the capture
+  // itself, so switching tabs (or re-rendering this one) without doing so
+  // would leave it attached to `document` and hijack the next keystroke.
+  _cancelHotkeyCapture();
   const content = $('settings-content');
   content.innerHTML = SETTINGS_PANELS[tab] || `<div class="empty-state">Panel not yet implemented</div>`;
   // Reflect stored settings into the freshly-rendered controls.
@@ -60,15 +66,31 @@ function _applySettingsToPanel() {
   // Vim keymap checkbox (reflects the live toggle, not the JSON config).
   const vimBox = $('setting-vim-mode');
   if (vimBox) vimBox.checked = !!state.vimMode;
+
+  // CLI enable checkbox (EH-0006): reflects state.settings.cli.
+  const cliBox = $('setting-cli-enabled');
+  if (cliBox) cliBox.checked = !!(state.settings && state.settings.cli);
 }
+
+// Strict #rgb/#rrggbb check — settings.accent_color comes from a per-vault
+// JSON config file that could be hand-edited or synced from elsewhere, and
+// this value flows into a CSS custom property consumed by `background`,
+// which accepts url(...): an unchecked value is a way to make the webview
+// fire an outbound request just by opening a vault.
+const _HEX_COLOR_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 
 // Apply stored settings to the document (CSS vars) — called once on startup
 // so the app looks right before the settings panel is ever opened.
 function applySettingsToDom(settings) {
   if (!settings) return;
-  document.documentElement.style.setProperty('--accent', settings.accent_color);
-  document.documentElement.style.setProperty('--toggle-on', settings.accent_color);
-  document.documentElement.style.setProperty('--font-size', settings.font_size + 'px');
+  if (typeof settings.accent_color === 'string' && _HEX_COLOR_RE.test(settings.accent_color)) {
+    document.documentElement.style.setProperty('--accent', settings.accent_color);
+    document.documentElement.style.setProperty('--toggle-on', settings.accent_color);
+  }
+  const fontSize = Number(settings.font_size);
+  if (Number.isFinite(fontSize) && fontSize >= 10 && fontSize <= 24) {
+    document.documentElement.style.setProperty('--font-size', fontSize + 'px');
+  }
 }
 
 // ── Hotkeys settings panel (EH-0016) ─────────────────────
@@ -89,16 +111,22 @@ function renderHotkeysPanel(filterText) {
     seen.add(id);
     if (filter && !label.toLowerCase().includes(filter) && !id.toLowerCase().includes(filter)) return;
     const chords = (state.hotkeys && state.hotkeys[id]) || [];
+    // `id`/`label` can come from an unknown command id in .jasper/hotkeys.json
+    // (unknown ids pass through mergeHotkeys by design), and the chord display
+    // string is derived from chord text that also isn't validated — none of
+    // this is trusted, so it must be escaped before going into innerHTML.
+    const safeId = _escHtml(id);
+    const safeLabel = _escHtml(label);
     const display = chords.length
-      ? chords.map(chordToDisplay).join(' / ')
+      ? _escHtml(chords.map(chordToDisplay).join(' / '))
       : '<span style="color:var(--text-faint);font-size:12px">Blank</span>';
     rows.push(`
-      <div class="settings-item" style="min-height:36px;padding:6px 0" data-hk-cmd="${id}">
-        <div class="settings-item-label">${label}</div>
+      <div class="settings-item" style="min-height:36px;padding:6px 0" data-hk-cmd="${safeId}">
+        <div class="settings-item-label">${safeLabel}</div>
         <div style="display:flex;align-items:center;gap:8px">
           <kbd class="hk-chord" style="background:var(--active-bg);border:1px solid var(--border);border-radius:3px;padding:2px 6px;font-size:11px;font-family:var(--font-mono)">${display}</kbd>
-          <button class="hk-rebind-btn" data-hk-rebind="${id}" title="Rebind" style="width:20px;height:20px;border-radius:50%;border:1px solid var(--border);color:var(--text-muted);font-size:14px;display:flex;align-items:center;justify-content:center">+</button>
-          ${chords.length ? `<button class="hk-reset-btn" data-hk-reset="${id}" title="Reset to default" style="width:20px;height:20px;border-radius:50%;border:1px solid var(--border);color:var(--text-muted);font-size:11px;display:flex;align-items:center;justify-content:center">↺</button>` : ''}
+          <button class="hk-rebind-btn" data-hk-rebind="${safeId}" title="Rebind" style="width:20px;height:20px;border-radius:50%;border:1px solid var(--border);color:var(--text-muted);font-size:14px;display:flex;align-items:center;justify-content:center">+</button>
+          ${chords.length ? `<button class="hk-reset-btn" data-hk-reset="${safeId}" title="Reset to default" style="width:20px;height:20px;border-radius:50%;border:1px solid var(--border);color:var(--text-muted);font-size:11px;display:flex;align-items:center;justify-content:center">↺</button>` : ''}
         </div>
       </div>`);
   };
@@ -159,10 +187,26 @@ function _bindHotkeysPanel() {
   });
 }
 
+// Teardown for an in-flight hotkey-capture listener, if any. Set by
+// _beginHotkeyCapture, cleared here and by the handler's own completion
+// paths. Exposed so closeSettings()/renderSettingsPanel() can cancel a
+// capture that's dismissed by clicking away rather than a keypress — without
+// this, the capture-phase document listener stays attached forever and
+// hijacks (and silently rebinds onto) the very next keystroke anywhere.
+let _hotkeyCaptureCancel = null;
+
+function _cancelHotkeyCapture() {
+  if (_hotkeyCaptureCancel) {
+    _hotkeyCaptureCancel();
+    _hotkeyCaptureCancel = null;
+  }
+}
+
 // Enter key-capture mode for one command: replace its row's chord with a
 // "Press keys…" affordance and capture the next keydown into a chord. Escape
 // cancels; Backspace clears the binding.
 function _beginHotkeyCapture(commandId) {
+  _cancelHotkeyCapture(); // only one capture can be in flight at a time
   const panel = $('hotkeys-panel');
   if (!panel) return;
   const row = panel.querySelector(`[data-hk-cmd="${commandId}"]`);
@@ -178,25 +222,26 @@ function _beginHotkeyCapture(commandId) {
     e.preventDefault();
     e.stopPropagation();
     if (e.key === 'Escape') {
-      document.removeEventListener('keydown', handler, true);
+      _cancelHotkeyCapture();
       renderHotkeysPanel($('hotkeys-filter') ? $('hotkeys-filter').value : '');
       return;
     }
     if (e.key === 'Backspace') {
       // Clear the binding entirely.
       setHotkey(commandId, []);
-      document.removeEventListener('keydown', handler, true);
+      _cancelHotkeyCapture();
       renderHotkeysPanel($('hotkeys-filter') ? $('hotkeys-filter').value : '');
       return;
     }
     const chord = eventToChord(e);
     if (!chord) return; // bare modifier — keep listening.
     setHotkey(commandId, [chord]);
-    document.removeEventListener('keydown', handler, true);
+    _cancelHotkeyCapture();
     renderHotkeysPanel($('hotkeys-filter') ? $('hotkeys-filter').value : '');
   };
   // Capture phase + true so this fires before any input-targeted handler.
   document.addEventListener('keydown', handler, true);
+  _hotkeyCaptureCancel = () => document.removeEventListener('keydown', handler, true);
 }
 
 // ── Quick Switcher ────────────────────────────────────────
@@ -229,7 +274,7 @@ function renderQuickSwitcherResults(query) {
     const icon = f.name.endsWith('.canvas')
       ? `<svg viewBox="0 0 24 24" width="14" height="14"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>`
       : `<svg viewBox="0 0 24 24" width="14" height="14"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`;
-    return `<div class="qs-item${i === 0 ? ' selected' : ''}" data-file="${f.name}">${icon}<span>${name}</span></div>`;
+    return `<div class="qs-item${i === 0 ? ' selected' : ''}" data-file="${_escHtml(f.name)}">${icon}<span>${_escHtml(name)}</span></div>`;
   }).join('');
 
   results.querySelectorAll('.qs-item').forEach(item => {
@@ -269,12 +314,17 @@ function renderCommandResults(query) {
   results.innerHTML = filtered.map((c, i) => {
     const unimpl = !c.id;
     // Trailing annotation: live chord from the registry for implemented commands
-    // (falls back to the static `shortcut` hint if unbound), "not available" badge
-    // for unimplemented. The registry is the single source of truth for display.
+    // (falls back to the static `shortcut` hint only for commands the registry
+    // doesn't track at all), "not available" badge for unimplemented. The
+    // registry is the single source of truth for display for any command it
+    // knows about — falling back to the static hint for a registry-known
+    // command with no live chords would show a shortcut that no longer works
+    // for a command the user explicitly unbound.
+    const isRegistryCommand = c.id && Object.prototype.hasOwnProperty.call(DEFAULT_HOTKEYS, c.id);
     const liveChords = c.id && state.hotkeys && state.hotkeys[c.id];
     const shortcut = liveChords && liveChords.length
-      ? liveChords.map(chordToDisplay).join(' / ')
-      : c.shortcut;
+      ? _escHtml(liveChords.map(chordToDisplay).join(' / ')) // chord text isn't trusted
+      : isRegistryCommand ? '' : c.shortcut;
     const trailing = shortcut
       ? `<span class="cp-item-shortcut">${shortcut}</span>`
       : unimpl

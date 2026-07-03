@@ -249,6 +249,10 @@ function bindEvents() {
       hideContextMenu();
       return;
     }
+    // Always suppress the native window/tab-close accelerator on Cmd/Ctrl+W,
+    // independent of whatever command 'close-tab' is currently bound to (or
+    // even if it's been unbound) — matches the always-on guard this replaced.
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'w') e.preventDefault();
     const cmd = dispatchCommand(e);
     if (cmd) {
       e.preventDefault();
@@ -285,6 +289,25 @@ function bindEvents() {
     if (e.target.id === 'delete-mode-select') {
       _setVaultConfigKey('delete_mode', e.target.value);
     }
+    // CLI enable toggle (EH-0006): spawn/stop the socket daemon on the backend.
+    if (e.target.id === 'setting-cli-enabled') {
+      if (state.settings) state.settings.cli = e.target.checked;
+      api.setCliEnabled(e.target.checked).catch(err => {
+        showToast(`CLI toggle failed: ${err.message || err.code || err}`);
+      });
+    }
+  });
+
+  // ── Register-CLI button (EH-0006) ─────────────────────
+  // Delegated click so it survives settings-panel re-renders.
+  document.addEventListener('click', e => {
+    const btn = e.target.closest('#setting-register-cli');
+    if (!btn) return;
+    btn.disabled = true;
+    api.registerCli()
+      .then(path => showToast(`CLI registered: ${path}`))
+      .catch(err => showToast(`Register CLI failed: ${err.message || err.code || err}`))
+      .finally(() => { btn.disabled = false; });
   });
 }
 

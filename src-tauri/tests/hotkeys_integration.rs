@@ -21,10 +21,7 @@ fn load_on_fresh_vault_yields_defaults() {
     assert_eq!(m, default_hotkeys());
     // Spot-check a couple of commands so a default-shape drift is caught here,
     // not just in the unit test.
-    assert_eq!(
-        m.get("open-settings").unwrap(),
-        &vec!["mod+comma".to_owned()]
-    );
+    assert_eq!(m.get("open-settings").unwrap(), &vec!["mod+,".to_owned()]);
     assert_eq!(
         m.get("search-in-vault").unwrap(),
         &vec!["mod+shift+f".to_owned()]
@@ -103,12 +100,12 @@ fn from_value_tolerates_frontend_shape_with_single_strings() {
     let mut obj = serde_json::Map::new();
     obj.insert("a".into(), json!(["mod+a"]));
     obj.insert("b".into(), json!("mod+b")); // single-string shape
-    obj.insert("c".into(), json!([])); // empty → dropped (unbound)
+    obj.insert("c".into(), json!([])); // explicit empty array → preserved (unbind signal)
     obj.insert("d".into(), json!(42)); // malformed → dropped
     let m: BTreeMap<String, Vec<String>> = from_value(&obj);
     assert_eq!(m.get("a").unwrap(), &vec!["mod+a".to_owned()]);
     assert_eq!(m.get("b").unwrap(), &vec!["mod+b".to_owned()]);
-    assert!(!m.contains_key("c"));
+    assert_eq!(m.get("c").unwrap(), &Vec::<String>::new());
     assert!(!m.contains_key("d"));
 }
 
@@ -147,5 +144,32 @@ fn external_edit_is_picked_up_by_reload() {
     assert_eq!(
         reloaded.get("close-tab").unwrap(),
         &vec!["mod+shift+w".to_owned()]
+    );
+}
+
+// ── an explicit unbind of a default command survives a vault reopen ──
+// Regression test: unbinding a default command must persist as an on-disk
+// empty-array override, not be silently dropped and revert to default.
+#[test]
+fn unbinding_a_default_command_survives_reopen() {
+    let (_guard, root) = common::build_vault();
+    let mut effective = default_hotkeys();
+    effective.insert("toggle-italic".to_owned(), Vec::new());
+    save(&root, &effective).expect("save");
+
+    let raw = std::fs::read_to_string(root.join(".jasper").join("hotkeys.json")).unwrap();
+    let v: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(
+        v["toggle-italic"],
+        json!([]),
+        "unbind must be written as an explicit empty array: {raw}"
+    );
+
+    // Simulate reopening the vault (or a hot-reload): the unbind must not
+    // revert to the code default.
+    let reopened = load(&root).expect("reopen");
+    assert_eq!(
+        reopened.get("toggle-italic").unwrap(),
+        &Vec::<String>::new()
     );
 }

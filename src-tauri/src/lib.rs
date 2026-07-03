@@ -27,6 +27,8 @@
 //!  - [`metadata`] — content-hash metadata cache (links/backlinks/rewrite)
 //!  - this file    — Tauri shell: `AppState`, watcher, command wrappers
 
+pub mod cli;
+pub mod cli_server;
 mod config;
 mod fsio;
 mod fsio_worker;
@@ -296,11 +298,12 @@ fn start_vault_watcher(
 /// reload instead. Exact-match only — no prefix, so `.jasper/snippets/x.css`
 /// and plugin data files are unaffected.
 ///
-/// `.jasper/hotkeys.json` is intentionally NOT listed here: `vault_config::load`
-/// doesn't read a hotkeys file yet (it's read-only/unimplemented per the
-/// module doc), so treating it as hot-reload-triggering would only cause a
-/// pointless reload+re-emit that changes nothing. Add it back once `load`
-/// actually merges hotkeys data.
+/// `.jasper/hotkeys.json` is intentionally NOT listed here: it has its own
+/// separate hot-reload branch (`hotkeys_dirty`, right below the config-dirty
+/// handling in the watcher closure) with its own echo-suppression, loader
+/// (`hotkeys::load`), and event (`vault://hotkeys-changed`) — folding it into
+/// `is_config_file`/`vault_config::load` instead would require merging two
+/// unrelated file formats into one loader, not a small change.
 #[doc(hidden)]
 pub fn is_config_file(rel: &str) -> bool {
     matches!(rel, ".jasper/app.json" | ".jasper/appearance.json")
@@ -396,6 +399,11 @@ pub struct AppState {
     /// stable for the process lifetime. A request whose first path segment
     /// doesn't match this is rejected with `403` by [`handle_vault_uri`].
     session_token: Mutex<String>,
+    /// CLI socket daemon (EH-0006). Spawned in `.setup` when `GlobalConfig.cli`
+    /// is true (or when the user flips the General→Advanced toggle later via
+    /// [`set_cli_enabled`]). `None` when the daemon is disabled. Owned by state
+    /// so its lifetime is the app's lifetime; dropping it shuts the daemon down.
+    cli_daemon: Mutex<Option<cli_server::CliDaemon>>,
 }
 
 /// Events within this window after an app-write are treated as echoes and dropped.
@@ -436,6 +444,7 @@ impl Default for AppState {
             active_vault_config: Arc::new(Mutex::new(serde_json::Map::new())),
             active_hotkeys: Arc::new(Mutex::new(hotkeys::default_hotkeys())),
             session_token: Mutex::new(new_session_token()),
+            cli_daemon: Mutex::new(None),
         }
     }
 }
@@ -821,6 +830,12 @@ fn close_vault(state: State<AppState>, app: AppHandle) -> Result<(), SettingsErr
         if let Err(e) = flush_vault_config(&state) {
             eprintln!("[close_vault] config flush failed: {e:?}");
         }
+        // Best-effort flush of any pending hotkey rebind (mirrors the config
+        // flush above) — the frontend also debounces hotkey saves, so this
+        // closes the same "pending change lost on close" gap for rebinds.
+        if let Err(e) = flush_hotkeys(&state) {
+            eprintln!("[close_vault] hotkeys flush failed: {e:?}");
+        }
         let mut cfg = state.config.lock().unwrap();
         if let Some(entry) = cfg.vaults.get_mut(&id) {
             entry.open = false;
@@ -1049,7 +1064,52 @@ fn set_settings(
     cfg.frame = settings.frame;
     cfg.cli = settings.cli;
     cfg.vault_path = settings.vault_path;
+    // If the CLI flag flipped, spawn or stop the daemon to match (EH-0006).
+    // A failure to spawn is non-fatal: log and leave `cli_daemon` None so the
+    // toggle still reflects intent on next startup.
+    sync_cli_daemon(&app, cfg.cli);
     save_global(&app, &cfg)
+}
+
+/// Toggle just the CLI flag without rewriting the whole settings object. Spawns
+/// or stops the daemon to match. The General→Advanced checkbox calls this.
+#[tauri::command]
+fn set_cli_enabled(
+    enabled: bool,
+    state: State<AppState>,
+    app: AppHandle,
+) -> Result<(), SettingsError> {
+    {
+        let mut cfg = state.config.lock().unwrap();
+        cfg.cli = enabled;
+        save_global(&app, &cfg)?;
+    }
+    sync_cli_daemon(&app, enabled);
+    Ok(())
+}
+
+/// Bring the running CLI daemon in line with `want_enabled`: spawn if needed,
+/// drop if no longer wanted. Best-effort: a spawn failure is logged. Used by
+/// [`set_settings`], [`set_cli_enabled`], and the `.setup` hook.
+fn sync_cli_daemon(app: &AppHandle, want_enabled: bool) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let mut guard = state.cli_daemon.lock().unwrap();
+    if want_enabled && guard.is_none() {
+        match cli_server::CliDaemon::spawn(app.clone()) {
+            Ok(daemon) => {
+                *guard = Some(daemon);
+                eprintln!("[cli] daemon spawned");
+            }
+            Err(e) => eprintln!("[cli] daemon spawn failed: {e}"),
+        }
+    } else if !want_enabled {
+        // Drop tears the daemon down (bounded-join).
+        if guard.take().is_some() {
+            eprintln!("[cli] daemon stopped");
+        }
+    }
 }
 
 // ── jasper-vault:// resource prefix (EH-0003) ───────────
@@ -1175,16 +1235,25 @@ fn set_hotkeys(
 /// Flush the active hotkey map to `.jasper/hotkeys.json` (overrides-only) via
 /// the serialized mutation worker (FS race protection + watchdog), then echo-
 /// suppress so the watcher's hot-reload treats it as an echo. Errors `NoVault`
-/// if no vault is open. Mirrors [`flush_vault_config`].
+/// if no vault is open.
 #[tauri::command]
 fn save_hotkeys(state: State<AppState>) -> Result<(), VaultError> {
-    let root = clone_root(&state)?;
+    flush_hotkeys(&state)
+}
+
+/// Shared flush body used by [`save_hotkeys`] (debounced frontend flush) and
+/// [`close_vault`] (pre-close flush) — mirrors [`flush_vault_config`]. Without
+/// a close-time flush, a rebind made within the frontend's debounce window
+/// would be silently lost if the vault closes (or the app quits) before the
+/// timer fires.
+fn flush_hotkeys(state: &State<AppState>) -> Result<(), VaultError> {
+    let root = clone_root(state)?;
     let snapshot = state.active_hotkeys.lock().unwrap().clone();
-    run_mutation(&state, move || {
+    run_mutation(state, move || {
         hotkeys::save(&root, &snapshot).map_err(|e| VaultError::Io(e.to_string()))
     })?;
     // Echo-suppress so our own save doesn't trigger a reload.
-    record_write(&state, ".jasper/hotkeys.json");
+    record_write(state, ".jasper/hotkeys.json");
     Ok(())
 }
 
@@ -1635,7 +1704,19 @@ fn handle_vault_uri<R: Runtime>(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+
+    // ── Single-instance lock (EH-0006) ───────────────────────────────────
+    // MUST be the first plugin: a second launch is terminated by this plugin
+    // and its argv/cwd forwarded to the running primary instance via the
+    // callback. Desktop-only (the plugin is a no-op on mobile, but we gate it
+    // explicitly to keep the dependency off mobile builds).
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+        handle_second_instance(app, argv, cwd);
+    }));
+
+    builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())
@@ -1660,6 +1741,15 @@ pub fn run() {
             if let Err(e) = startup_reconcile(app.handle()) {
                 eprintln!("[startup] config reconcile failed: {e:?}");
             }
+            // ── CLI socket daemon (EH-0006) ──
+            // Spawn the socket daemon when the global `cli` flag is set. The
+            // flag was just loaded by `startup_reconcile`; `sync_cli_daemon`
+            // reads it out of `AppState` and spawns if needed. Best-effort.
+            let cli_enabled = app
+                .try_state::<AppState>()
+                .map(|s| s.config.lock().unwrap().cli)
+                .unwrap_or(false);
+            sync_cli_daemon(app.handle(), cli_enabled);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1691,10 +1781,44 @@ pub fn run() {
             list_vaults,
             open_vault,
             close_vault,
-            get_resource_prefix
+            get_resource_prefix,
+            set_cli_enabled,
+            cli_server::register_cli
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+/// Handle a second-instance launch (EH-0006 single-instance callback). The
+/// second instance is already terminated by the plugin; we get its `argv`/`cwd`
+/// here and dispatch them against the running primary instance, then focus the
+/// main window so the user sees the result. Same dispatch funnel the socket
+/// daemon uses, so behavior can't drift between the two entry paths.
+fn handle_second_instance<R: Runtime>(app: &tauri::AppHandle<R>, argv: Vec<String>, cwd: String) {
+    use cli_server::AppEmitter;
+    // Best-effort focus first so the dispatched event lands in a visible window.
+    #[cfg(desktop)]
+    {
+        use tauri::Manager as _;
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.unminimize();
+            let _ = win.set_focus();
+        }
+    }
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let cfg = state.config.lock().unwrap().clone();
+    let active_id = state.active_vault_id.lock().unwrap().clone();
+    // A second-instance launch is never interactive (no TTY), so tty=false.
+    let request = cli::parse_cli_args(&argv, false);
+    let outcome = cli::dispatch_request(&cfg, &request, &cwd, active_id.as_deref());
+    if let cli::DispatchOutcome::Events(events) = outcome {
+        let emitter = AppEmitter::new(app.clone());
+        for (name, payload) in &events {
+            cli::CliEmitter::emit(&emitter, name, payload);
+        }
+    }
 }
 
 /// Startup reconciliation: load `jasper.json`, drop registry entries whose path

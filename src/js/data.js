@@ -14,25 +14,27 @@ let VAULT = [];
 // ── Commands for command palette ────────────────────────
 // Each entry has:
 //   label    – display text shown in the palette
-//   shortcut – optional keyboard hint shown on the right
+//   shortcut – optional keyboard hint shown on the right (a display string; the
+//              live value is derived from state.hotkeys at palette-open time via
+//              chordToDisplay when a bound chord exists)
 //   id       – matches a case in handleAction(); null = not yet implemented
 const COMMANDS = [
   { label: 'Create new note',          shortcut: '⌘N',  id: 'create-new-note' },
   { label: 'Open quick switcher',      shortcut: '⌘O',  id: 'open-quick-switcher' },
   { label: 'Open command palette',     shortcut: '⌘P',  id: 'open-command-palette' },
   { label: 'Open settings',            shortcut: '⌘,',  id: 'open-settings' },
-  { label: 'Close tab',                shortcut: '⌘W',  id: null },
+  { label: 'Close tab',                shortcut: '⌘W',  id: 'close-tab' },
   { label: 'New tab',                  shortcut: '⌘T',  id: 'new-tab' },
   { label: 'Toggle reading view',      shortcut: '⌘E',  id: 'toggle-reading-view' },
   { label: 'Toggle left sidebar',      shortcut: '',    id: 'toggle-left-sidebar' },
   { label: 'Open graph view',          shortcut: '',    id: 'open-graph-view' },
   { label: 'Open today\'s daily note', shortcut: '',    id: 'open-daily-note' },
   { label: 'Create new canvas',        shortcut: '',    id: 'create-canvas' },
-  { label: 'Search in vault',          shortcut: '⌘⇧F', id: null },
+  { label: 'Search in vault',          shortcut: '⌘⇧F', id: 'search-in-vault' },
   { label: 'Open file recovery',       shortcut: '',    id: null },
   { label: 'Export to PDF',            shortcut: '',    id: null },
-  { label: 'Toggle bold',              shortcut: '⌘B',  id: null },
-  { label: 'Toggle italic',            shortcut: '⌘I',  id: null },
+  { label: 'Toggle bold',              shortcut: '⌘B',  id: 'toggle-bold' },
+  { label: 'Toggle italic',            shortcut: '⌘I',  id: 'toggle-italic' },
   { label: 'Insert template',          shortcut: '',    id: null },
   { label: 'Fold all headings',        shortcut: '',    id: null },
   { label: 'Unfold all headings',      shortcut: '',    id: null },
@@ -419,35 +421,10 @@ const SETTINGS_PANELS = {
 
   hotkeys: `
     <div style="display:flex;align-items:center;gap:8px;margin-bottom:16px">
-      <input type="text" placeholder="Filter..." style="flex:1;padding:6px 10px" />
-      <button class="settings-btn">⊞ Filter</button>
+      <input type="text" id="hotkeys-filter" placeholder="Filter..." style="flex:1;padding:6px 10px" />
+      <button class="settings-btn" id="hotkeys-reset-all" title="Restore all hotkeys to their defaults">Reset all</button>
     </div>
-    <div style="font-size:12px;color:var(--text-muted);margin-bottom:12px">Showing 232 hotkeys.</div>
-    ${[
-      ['Add alias', ''],
-      ['Add cursor above', ''],
-      ['Add cursor below', ''],
-      ['Add embed', ''],
-      ['Add file property', '⌘ ; ×'],
-      ['Add internal link', ''],
-      ['Add tag', ''],
-      ['Bold', '⌘ B'],
-      ['Close tab', '⌘ W'],
-      ['Command palette', '⌘ P'],
-      ['Create new note', '⌘ N'],
-      ['Find in current file', '⌘ F'],
-      ['Italic', '⌘ I'],
-      ['Open quick switcher', '⌘ O'],
-      ['Toggle reading view', '⌘ E'],
-    ].map(([cmd, key]) => `
-      <div class="settings-item" style="min-height:36px;padding:6px 0">
-        <div class="settings-item-label">${cmd}</div>
-        <div style="display:flex;align-items:center;gap:8px">
-          ${key ? `<kbd style="background:var(--active-bg);border:1px solid var(--border);border-radius:3px;padding:2px 6px;font-size:11px;font-family:var(--font-mono)">${key}</kbd>` : '<span style="color:var(--text-faint);font-size:12px">Blank</span>'}
-          <button style="width:20px;height:20px;border-radius:50%;border:1px solid var(--border);color:var(--text-muted);font-size:14px;display:flex;align-items:center;justify-content:center">+</button>
-        </div>
-      </div>
-    `).join('')}
+    <div id="hotkeys-panel"><!-- rows rendered dynamically by renderHotkeysPanel() --></div>
   `,
 
   keychain: `
@@ -586,6 +563,11 @@ const state = {
   vaultConfig: null,
   // Vim keymap toggle (EH-0010). Persisted to localStorage['jasper.vim'].
   vimMode: false,
+  // Hotkey registry (EH-0016). Shape: { commandId: [chord, ...] }. Seeded from
+  // DEFAULT_HOTKEYS in hotkeys.js at startup, then merged with per-vault
+  // overrides from .jasper/hotkeys.json when a vault opens. Hot-reloaded by the
+  // `vault://hotkeys-changed` watcher event.
+  hotkeys: {},
 };
 
 // ── DOM refs ────────────────────────────────────────────

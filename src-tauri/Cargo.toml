@@ -2,8 +2,16 @@
 name = "jasper"
 version = "0.1.0"
 description = "A Tauri App"
-authors = ["you"]
+authors = ["whit3rabbit"]
 edition = "2021"
+license = "MIT"
+repository = "https://github.com/whit3rabbit/jasper"
+homepage = "https://github.com/whit3rabbit/jasper"
+# This crate is the internal lib/bin for the Jasper Tauri app (staticlib/
+# cdylib/rlib for Tauri's own build), not a reusable Rust library — it is not
+# meant to be published to crates.io. The app itself ships via GitHub Releases
+# + Homebrew Cask (see .github/workflows/release.yml).
+publish = false
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -39,6 +47,8 @@ getrandom = { version = "0.2", default-features = false }
 # Already resolved transitively (via tauri's url/form_urlencoded stack);
 # declared directly since we call it ourselves.
 percent-encoding = "2"
+tauri-plugin-single-instance = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "macros", "sync"] }
 
 [dev-dependencies]
 tempfile = "3"

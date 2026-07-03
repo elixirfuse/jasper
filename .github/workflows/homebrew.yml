@@ -1,0 +1,157 @@
+name: Update Homebrew Cask
+
+# Fires when a GitHub Release is PUBLISHED (not on the draft created by
+# release.yml — a Cask must point at a publicly downloadable release, and
+# draft-release assets aren't publicly downloadable). Publish the draft from
+# release.yml manually once you've reviewed it; that triggers this.
+#
+# Pushes Casks/jasper.rb to the whit3rabbit/homebrew-tap repo (already
+# published, alongside synrepo/syntext/anyllm-proxy/forge-guardrails-proxy).
+# Override the target via repo variable HOMEBREW_TAP_REPO if it ever moves.
+# Needs one secret: HOMEBREW_TAP_TOKEN, a PAT with `contents: write` on that
+# repo — until it's set, this job no-ops (skips) instead of failing the release.
+env:
+  HOMEBREW_TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO || 'whit3rabbit/homebrew-tap' }}
+
+on:
+  release:
+    types: [published]
+
+jobs:
+  update-cask:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check tap token is configured
+        id: check
+        run: |
+          if [ -z "${{ secrets.HOMEBREW_TAP_TOKEN }}" ]; then
+            echo "Skipping: secrets.HOMEBREW_TAP_TOKEN is not set." >&2
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Resolve release assets and checksums
+        if: steps.check.outputs.configured == 'true'
+        id: assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ github.event.release.tag_name }}"
+          VERSION="${TAG#v}"
+
+          RELEASE_JSON=$(gh api "repos/${{ github.repository }}/releases/tags/$TAG")
+
+          find_asset() {
+            # $1: case-insensitive substring the asset name must contain.
+            echo "$RELEASE_JSON" | jq -r --arg pat "$1" \
+              '.assets[] | select(.name | test($pat; "i")) | "\(.name)|\(.browser_download_url)|\(.digest // "")"' \
+              | head -n1
+          }
+
+          AARCH64_LINE=$(find_asset 'aarch64.*\.dmg$')
+          X64_LINE=$(find_asset '(x64|x86_64).*\.dmg$')
+
+          if [ -z "$AARCH64_LINE" ] || [ -z "$X64_LINE" ]; then
+            echo "Could not find both macOS .dmg assets on release $TAG. Assets present:" >&2
+            echo "$RELEASE_JSON" | jq -r '.assets[].name' >&2
+            exit 1
+          fi
+
+          IFS='|' read -r AARCH64_NAME AARCH64_URL AARCH64_DIGEST <<< "$AARCH64_LINE"
+          IFS='|' read -r X64_NAME X64_URL X64_DIGEST <<< "$X64_LINE"
+
+          # GitHub's `digest` field is `sha256:<hex>`; strip the prefix. Fall
+          # back to downloading + hashing if a digest wasn't populated (older
+          # assets / API edge cases).
+          resolve_sha() {
+            local digest="$1" url="$2" tmp
+            if [[ "$digest" == sha256:* ]]; then
+              echo "${digest#sha256:}"
+              return
+            fi
+            tmp=$(mktemp)
+            curl -sL "$url" -o "$tmp"
+            shasum -a 256 "$tmp" | cut -d' ' -f1
+            rm -f "$tmp"
+          }
+
+          AARCH64_SHA=$(resolve_sha "$AARCH64_DIGEST" "$AARCH64_URL")
+          X64_SHA=$(resolve_sha "$X64_DIGEST" "$X64_URL")
+
+          # Derive the literal arch token tauri-action baked into each filename
+          # (jasper_<version>_<arch>.dmg) instead of assuming "aarch64"/"x64" —
+          # whatever it actually is becomes the Cask's `arch arm:`/`intel:`
+          # value, which the `url` stanza below re-embeds via `#{arch}`.
+          strip_arch_token() {
+            local name="$1" prefix="jasper_${VERSION}_" stripped
+            stripped="${name#"$prefix"}"
+            echo "${stripped%.dmg}"
+          }
+          AARCH64_ARCH=$(strip_arch_token "$AARCH64_NAME")
+          X64_ARCH=$(strip_arch_token "$X64_NAME")
+
+          {
+            echo "version=$VERSION"
+            echo "aarch64_arch=$AARCH64_ARCH"
+            echo "x64_arch=$X64_ARCH"
+            echo "aarch64_sha=$AARCH64_SHA"
+            echo "x64_sha=$X64_SHA"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout Homebrew tap
+        if: steps.check.outputs.configured == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.HOMEBREW_TAP_REPO }}
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+
+      - name: Write Cask formula
+        if: steps.check.outputs.configured == 'true'
+        run: |
+          mkdir -p tap/Casks
+          # The heredoc body is indented to satisfy YAML's block-scalar rules
+          # (content can't be less indented than the block's first line); the
+          # `sed` strips that fixed 10-space prefix back off so the written
+          # Cask file itself starts at column 0, matching Homebrew's style.
+          sed 's/^          //' > tap/Casks/jasper.rb <<'CASKEOF'
+          cask "jasper" do
+            arch arm: "${{ steps.assets.outputs.aarch64_arch }}", intel: "${{ steps.assets.outputs.x64_arch }}"
+
+            version "${{ steps.assets.outputs.version }}"
+            sha256 arm:   "${{ steps.assets.outputs.aarch64_sha }}",
+                   intel: "${{ steps.assets.outputs.x64_sha }}"
+
+            url "https://github.com/${{ github.repository }}/releases/download/v#{version}/jasper_#{version}_#{arch}.dmg"
+            name "Jasper"
+            desc "Local-first Markdown vault editor with wikilinks and a graph view"
+            homepage "https://github.com/${{ github.repository }}"
+
+            depends_on macos: :big_sur
+
+            app "jasper.app"
+
+            zap trash: [
+              "~/Library/Application Support/com.whit3rabbit.jasper",
+              "~/Library/Caches/com.whit3rabbit.jasper",
+              "~/Library/Preferences/com.whit3rabbit.jasper.plist",
+              "~/Library/Saved Application State/com.whit3rabbit.jasper.savedState",
+            ]
+          end
+          CASKEOF
+
+      - name: Commit and push
+        if: steps.check.outputs.configured == 'true'
+        working-directory: tap
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add Casks/jasper.rb
+          if git diff --cached --quiet; then
+            echo "Cask already up to date, nothing to commit."
+            exit 0
+          fi
+          git commit -m "jasper ${{ steps.assets.outputs.version }}"
+          git push

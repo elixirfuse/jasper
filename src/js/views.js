@@ -55,6 +55,60 @@ function toggleVimMode(on) {
   state.tabs.forEach(t => { t.vim = enabled; });
 }
 
+// Close the active tab (EH-0016 ⌘W). Mirrors the tab-close click handler in
+// actions.js: removes the tab, falls back to the last remaining tab, re-renders.
+// No-op if there are no tabs (defensive — the hotkey can fire from any focus).
+function closeActiveTab() {
+  if (!state.tabs.length) return;
+  const closingId = state.activeTabId;
+  state.tabs = state.tabs.filter(t => t.id !== closingId);
+  if (state.tabs.length) {
+    state.activeTabId = state.tabs[state.tabs.length - 1].id;
+  } else {
+    state.activeTabId = null;
+  }
+  renderTabs();
+  renderEditorForActiveTab();
+}
+
+// Wrap (or unwrap) the CM6 selection with a marker pair (EH-0016 ⌘B/⌘I bold/
+// italic). If the selection already has the marker on both sides, it is removed
+// (toggle off). Operates through the live editor handle's CM6 view dispatch; a
+// no-op when no editor is mounted (e.g. reading/graph view).
+function wrapSelection(marker) {
+  if (!editorHandle) return;
+  const view = editorHandle._view && editorHandle._view();
+  if (!view) return;
+  const editorState = view.state;
+  const changes = editorState.changeByRange((range) => {
+    const { from, to } = range;
+    const hasSel = to > from;
+    const selText = editorState.sliceDoc(from, to);
+    // Detect an existing wrap to toggle off: marker before `from` and after `to`.
+    const before = editorState.sliceDoc(Math.max(0, from - marker.length), from);
+    const after = editorState.sliceDoc(to, Math.min(editorState.doc.length, to + marker.length));
+    if (before === marker && after === marker) {
+      // Unwrap: delete both markers, keep the inner text.
+      const insert = selText;
+      const newFrom = from - marker.length;
+      const newTo = to + marker.length;
+      const sel = hasSel
+        ? editorState.selection.constructor.range(newFrom + marker.length, newTo - marker.length)
+        : editorState.selection.constructor.range(newFrom, newFrom);
+      return { changes: { from: newFrom, to: newTo, insert }, range: sel };
+    }
+    // Wrap: insert marker pair around the selection (or at the cursor for an
+    // empty selection, leaving the cursor between the markers).
+    const insert = marker + selText + marker;
+    const sel = hasSel
+      ? editorState.selection.constructor.range(from + marker.length, to + marker.length)
+      : editorState.selection.constructor.range(from + marker.length, from + marker.length);
+    return { changes: { from, to, insert }, range: sel };
+  });
+  view.dispatch(changes);
+  view.focus();
+}
+
 // Debounced-save hook fired by CM6's updateListener on every doc change.
 // Mirrors the old contenteditable onEditorInput path: dirty-flag the active
 // tab, update word count, schedule a debounced write.

@@ -30,6 +30,7 @@
 mod config;
 mod fsio;
 mod fsio_worker;
+pub mod hotkeys;
 pub mod metadata;
 pub mod nav_policy;
 pub mod parse;
@@ -65,6 +66,10 @@ pub use vault_config::{
     split_save as split_save_vault_config, vault_config_path, APPEARANCE_KEYS,
 };
 
+pub use hotkeys::{
+    default_hotkeys, from_value as hotkeys_from_value, to_value as hotkeys_to_value, HotkeyMap,
+};
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -98,6 +103,15 @@ pub struct VaultConfigChangedPayload {
     pub config: serde_json::Map<String, serde_json::Value>,
 }
 
+/// Payload emitted to the frontend when `.jasper/hotkeys.json` changes on disk
+/// (hot-reload, EH-0016). Carries the freshly re-merged hotkey map so the UI can
+/// swap its live registry and refresh the Hotkeys settings panel.
+#[derive(Debug, Clone, Serialize)]
+pub struct VaultHotkeysChangedPayload {
+    /// The re-merged hotkey map (defaults + overrides, overrides winning).
+    pub hotkeys: serde_json::Value,
+}
+
 /// Debouncer type returned by the watcher.
 type WatcherHandle = notify_debouncer_full::Debouncer<
     notify_debouncer_full::notify::RecommendedWatcher,
@@ -117,6 +131,7 @@ fn start_vault_watcher(
     recently_written: Arc<Mutex<Vec<(String, Instant)>>>,
     cache: Arc<Mutex<MetadataCache>>,
     active_config: Arc<Mutex<serde_json::Map<String, serde_json::Value>>>,
+    active_hotkeys: Arc<Mutex<hotkeys::HotkeyMap>>,
 ) -> Option<WatcherHandle> {
     let root_for_cb = Arc::new(root.clone());
     let mut debouncer = match new_debouncer(
@@ -140,8 +155,11 @@ fn start_vault_watcher(
             // partitioning per-vault config files out up-front: they live under
             // `.jasper/` (a hidden path) so [`filter_watcher_batch`] would drop
             // them; they get their own hot-reload path instead (EH-0015 §2).
+            // `hotkeys.json` is partitioned out separately (EH-0016) so it can
+            // reload the hotkey registry + emit its own event.
             let mut raw_batch: Vec<(&'static str, String)> = Vec::new();
             let mut config_dirty = false;
+            let mut hotkeys_dirty = false;
             for ev in events {
                 use notify_debouncer_full::notify::EventKind;
                 let kind: &'static str = match ev.kind {
@@ -156,7 +174,9 @@ fn start_vault_watcher(
                         Ok(rel) => rel.to_string_lossy().replace('\\', "/"),
                         Err(_) => continue, // outside the vault, ignore
                     };
-                    if is_config_file(&rel_path) {
+                    if rel_path == ".jasper/hotkeys.json" {
+                        hotkeys_dirty = true;
+                    } else if is_config_file(&rel_path) {
                         // Tracked separately; a removed/created/modified config
                         // file all mean "the on-disk config changed, reload".
                         config_dirty = true;
@@ -192,6 +212,35 @@ fn start_vault_watcher(
                         }
                         Err(e) => {
                             eprintln!("[watcher] config reload failed: {e:?}");
+                        }
+                    }
+                }
+            }
+            // ── Hotkeys hot-reload (EH-0016) ──
+            // Same shape as the config reload above, but for `.jasper/hotkeys.json`.
+            // Echo-suppress our own save (recorded as `.jasper/hotkeys.json`).
+            if hotkeys_dirty {
+                let is_echo = {
+                    let rw = recently_written.lock().unwrap();
+                    rw.iter().any(|(p, t)| {
+                        p == ".jasper/hotkeys.json" && now.duration_since(*t) < ECHO_WINDOW
+                    })
+                };
+                if !is_echo {
+                    match hotkeys::load(&root_for_cb) {
+                        Ok(merged) => {
+                            let value = hotkeys::to_value(&merged);
+                            {
+                                let mut hk = active_hotkeys.lock().unwrap();
+                                *hk = merged;
+                            }
+                            let payload = VaultHotkeysChangedPayload { hotkeys: value };
+                            if let Err(e) = app.emit("vault://hotkeys-changed", &payload) {
+                                eprintln!("[watcher] hotkeys-changed emit error: {:?}", e);
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("[watcher] hotkeys reload failed: {e:?}");
                         }
                     }
                 }
@@ -336,6 +385,12 @@ pub struct AppState {
     /// source of truth for the active vault's appearance/app settings; disk is
     /// written by the debounced `save_vault_config` command.
     active_vault_config: Arc<Mutex<serde_json::Map<String, serde_json::Value>>>,
+    /// Per-vault hotkey map (EH-0016): the merged defaults+overrides for the
+    /// currently-open vault. Empty (default bindings) until a vault is opened;
+    /// `open_vault_root` loads it. Shared with the watcher thread (hot-reload)
+    /// via Arc. The single in-memory source of truth for the live registry; disk
+    /// is written by the debounced `save_hotkeys` command.
+    active_hotkeys: Arc<Mutex<hotkeys::HotkeyMap>>,
     /// Per-session unguessable token (32 hex) gating the `jasper-vault://`
     /// protocol (EH-0003). Generated once at startup via [`new_session_token`];
     /// stable for the process lifetime. A request whose first path segment
@@ -379,6 +434,7 @@ impl Default for AppState {
             case_insensitive: Mutex::new(false),
             mutator: Mutex::new(None),
             active_vault_config: Arc::new(Mutex::new(serde_json::Map::new())),
+            active_hotkeys: Arc::new(Mutex::new(hotkeys::default_hotkeys())),
             session_token: Mutex::new(new_session_token()),
         }
     }
@@ -546,14 +602,30 @@ fn open_vault_root(
     });
     *state.active_vault_config.lock().unwrap() = new_cfg;
 
+    // Load the per-vault hotkey map (EH-0016): defaults merged with any
+    // `.jasper/hotkeys.json` overrides. A load failure is non-fatal — the
+    // code-side defaults stay in place so keybindings keep working.
+    let new_hk = hotkeys::load(&canonical).unwrap_or_else(|e| {
+        eprintln!("[vault] hotkeys load failed: {e:?}");
+        hotkeys::default_hotkeys()
+    });
+    *state.active_hotkeys.lock().unwrap() = new_hk;
+
     // Retarget the watcher: drop the old one (stops watching previous root)
-    // and spin up a new debounced watcher on the new root, sharing the cache
-    // and the active config (for hot-reload).
+    // and spin up a new debounced watcher on the new root, sharing the cache,
+    // the active config, and the active hotkeys (for hot-reload).
     let rw_arc = Arc::clone(&state.recently_written);
     let cache_arc = Arc::clone(&state.cache);
     let cfg_arc = Arc::clone(&state.active_vault_config);
-    let new_watcher =
-        start_vault_watcher(canonical.clone(), app.clone(), rw_arc, cache_arc, cfg_arc);
+    let hk_arc = Arc::clone(&state.active_hotkeys);
+    let new_watcher = start_vault_watcher(
+        canonical.clone(),
+        app.clone(),
+        rw_arc,
+        cache_arc,
+        cfg_arc,
+        hk_arc,
+    );
     {
         let mut w = state.watcher.lock().unwrap();
         *w = new_watcher; // old watcher dropped here, watch stopped
@@ -1070,6 +1142,52 @@ fn flush_vault_config(state: &State<AppState>) -> Result<(), VaultError> {
     Ok(())
 }
 
+// ── Per-vault hotkeys commands (EH-0016) ────────────────
+/// Return the active vault's merged hotkey map (defaults + overrides, overrides
+/// winning) — the single in-memory source of truth for the live keybinding
+/// registry. Mirrors [`get_vault_config`]: gates on `state.vault_root`, not on
+/// whether the map is empty (a freshly-defaulted map is valid). Returns a JSON
+/// object of shape `{ commandId: [chord, ...] }`.
+#[tauri::command]
+fn get_hotkeys(state: State<AppState>) -> Result<serde_json::Value, VaultError> {
+    if state.vault_root.lock().unwrap().is_none() {
+        return Err(VaultError::NoVault);
+    }
+    Ok(hotkeys::to_value(&state.active_hotkeys.lock().unwrap()))
+}
+
+/// Replace the active in-memory hotkey map **in memory only** (immediate UI
+/// consistency); the frontend follows up with a debounced [`save_hotkeys`] to
+/// flush to disk. `map` is the full effective map (defaults + overrides) of
+/// shape `{ commandId: [chord, ...] }`. Errors `NoVault` if no vault is open.
+#[tauri::command]
+fn set_hotkeys(
+    map: serde_json::Map<String, serde_json::Value>,
+    state: State<AppState>,
+) -> Result<(), VaultError> {
+    if state.vault_root.lock().unwrap().is_none() {
+        return Err(VaultError::NoVault);
+    }
+    *state.active_hotkeys.lock().unwrap() = hotkeys::from_value(&map);
+    Ok(())
+}
+
+/// Flush the active hotkey map to `.jasper/hotkeys.json` (overrides-only) via
+/// the serialized mutation worker (FS race protection + watchdog), then echo-
+/// suppress so the watcher's hot-reload treats it as an echo. Errors `NoVault`
+/// if no vault is open. Mirrors [`flush_vault_config`].
+#[tauri::command]
+fn save_hotkeys(state: State<AppState>) -> Result<(), VaultError> {
+    let root = clone_root(&state)?;
+    let snapshot = state.active_hotkeys.lock().unwrap().clone();
+    run_mutation(&state, move || {
+        hotkeys::save(&root, &snapshot).map_err(|e| VaultError::Io(e.to_string()))
+    })?;
+    // Echo-suppress so our own save doesn't trigger a reload.
+    record_write(&state, ".jasper/hotkeys.json");
+    Ok(())
+}
+
 // ── Search command (EH-0010) ────────────────────────────
 /// Search the open vault with a structured query string.
 ///
@@ -1561,6 +1679,9 @@ pub fn run() {
             get_vault_config,
             set_vault_config,
             save_vault_config,
+            get_hotkeys,
+            set_hotkeys,
+            save_hotkeys,
             search_vault,
             get_backlinks,
             get_graph_edges,

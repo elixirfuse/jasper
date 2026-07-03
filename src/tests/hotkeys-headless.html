@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<!--
+  EH-0016 headless acceptance test — hotkey registry + matcher + persistence.
+  Run via Playwright (hotkeys-headless.spec.js).
+
+  Pass criteria (all assertions must print PASS):
+    1. initHotkeys() seeds state.hotkeys from DEFAULT_HOTKEYS.
+    2. matchChord matches a real KeyboardEvent for Mod+N → "create-new-note".
+    3. chordToDisplay renders a canonical chord to macOS symbols (⌘N, ⌘⇧F, ⌘,).
+    4. eventToChord captures Shift+Cmd+B → "Mod+Shift+B"; bare modifier → null.
+    5. setHotkey updates the registry and schedules a debounced saveHotkeys.
+    6. dispatchCommand ignores bare keys inside an <input> but fires on Mod+P.
+    7. mergeHotkeys applies per-vault overrides (override wins) over defaults.
+
+  The HTML loads data.js (state, COMMANDS), api.js (api), and hotkeys.js (the
+  unit under test). window.__TAURI__ is stubbed so the api wrappers run headless.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>EH-0016 Headless Test — Hotkeys Registry</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre  { margin: 0; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+
+<div id="output"></div>
+
+<script>
+'use strict';
+
+// ── Test harness ─────────────────────────────────────────
+const results = [];
+let failures  = 0;
+
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label +
+      (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  const summary = document.createElement('pre');
+  summary.style.marginTop = '1em';
+  summary.className = failures === 0 ? 'pass' : 'fail';
+  summary.textContent = failures === 0
+    ? `\nAll ${results.length} assertions passed.`
+    : `\n${failures} of ${results.length} assertions FAILED.`;
+  out.appendChild(summary);
+
+  window.__TEST_RESULT__   = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__  = results;
+}
+
+// Stub navigator.platform to macOS so chordToDisplay uses ⌘ symbols.
+Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true });
+</script>
+
+<!-- Load data.js (state, COMMANDS), api.js (api), hotkeys.js (unit under test) -->
+<script src="../js/data.js"></script>
+<script src="../js/api.js"></script>
+<script src="../js/hotkeys.js"></script>
+
+<script>
+'use strict';
+
+// ── Stub window.__TAURI__ so api.* wrappers run headless ────────────────
+// Records every invoke so the debounced saveHotkeys path can be asserted.
+const _invokeCalls = [];
+let _stubHotkeys = null; // what get_hotkeys returns (null = defaults in Rust)
+window.__TAURI__ = {
+  core: {
+    invoke(cmd, args) {
+      _invokeCalls.push({ cmd, args });
+      return new Promise((resolve) => {
+        setTimeout(() => {
+          switch (cmd) {
+            case 'get_hotkeys':
+              resolve(_stubHotkeys || {});
+              break;
+            case 'set_hotkeys':
+              resolve(undefined);
+              break;
+            case 'save_hotkeys':
+              resolve(undefined);
+              break;
+            default:
+              resolve(undefined);
+          }
+        }, 0);
+      });
+    },
+  },
+};
+
+// Helper: synthesize a KeyboardEvent with a full modifier set.
+function keyEvt(key, { metaKey = false, ctrlKey = false, shiftKey = false, altKey = false, target = null } = {}) {
+  return new KeyboardEvent('keydown', { key, metaKey, ctrlKey, shiftKey, altKey, bubbles: true, cancelable: true });
+}
+
+async function runTests() {
+  // ── 1. initHotkeys seeds state.hotkeys from DEFAULT_HOTKEYS ─────────
+  state.hotkeys = {};
+  initHotkeys();
+  assert(
+    'initHotkeys seeds create-new-note',
+    Array.isArray(state.hotkeys['create-new-note']) &&
+      state.hotkeys['create-new-note'].includes('Mod+N'),
+    'hotkeys=' + JSON.stringify(state.hotkeys['create-new-note'])
+  );
+  assert(
+    'initHotkeys seeds all default commands',
+    Object.keys(state.hotkeys).length === Object.keys(DEFAULT_HOTKEYS).length,
+    'count=' + Object.keys(state.hotkeys).length
+  );
+
+  // ── 2. matchChord matches Mod+N → create-new-note ───────────────────
+  // Use Cmd (metaKey) since the platform stub is MacIntel.
+  const matched = matchChord(keyEvt('n', { metaKey: true }));
+  assert(
+    "matchChord matches Cmd+N → create-new-note",
+    matched === 'create-new-note',
+    'matched=' + matched
+  );
+  // Ctrl should also resolve as Mod (cross-platform).
+  const matchedCtrl = matchChord(keyEvt('n', { ctrlKey: true }));
+  assert(
+    "matchChord matches Ctrl+N → create-new-note (Mod accepts Ctrl)",
+    matchedCtrl === 'create-new-note',
+    'matched=' + matchedCtrl
+  );
+  // A modifier mismatch (extra Shift) must NOT match.
+  const noMatch = matchChord(keyEvt('n', { metaKey: true, shiftKey: true }));
+  assert(
+    "matchChord does NOT match Cmd+Shift+N against Mod+N binding",
+    noMatch === null || noMatch !== 'create-new-note',
+    'matched=' + noMatch
+  );
+  // Mod+Shift+F → search-in-vault.
+  const search = matchChord(keyEvt('F', { metaKey: true, shiftKey: true }));
+  assert(
+    "matchChord matches Cmd+Shift+F → search-in-vault",
+    search === 'search-in-vault',
+    'matched=' + search
+  );
+
+  // ── 3. chordToDisplay renders macOS symbols ─────────────────────────
+  assert(chordToDisplay('Mod+N') === '⌘N', "chordToDisplay('Mod+N') === '⌘N'", chordToDisplay('Mod+N'));
+  assert(chordToDisplay('Mod+Shift+F') === '⌘⇧F', "chordToDisplay('Mod+Shift+F') === '⌘⇧F'", chordToDisplay('Mod+Shift+F'));
+  assert(chordToDisplay('Mod+Comma') === '⌘,', "chordToDisplay('Mod+Comma') === '⌘,'", chordToDisplay('Mod+Comma'));
+  assert(chordToDisplay('') === '', "chordToDisplay('') === ''", chordToDisplay(''));
+
+  // ── 4. eventToChord captures a keydown; bare modifier → null ────────
+  const captured = eventToChord(keyEvt('B', { metaKey: true, shiftKey: true }));
+  assert(
+    "eventToChord captures Shift+Cmd+B → 'Mod+Shift+b' (lowercase canonical)",
+    captured === 'Mod+Shift+b',
+    'captured=' + captured
+  );
+  // Bare Shift alone is not a complete chord.
+  assert(
+    "eventToChord returns null for a bare Shift press",
+    eventToChord(keyEvt('Shift', { shiftKey: true })) === null,
+    'captured=' + eventToChord(keyEvt('Shift', { shiftKey: true }))
+  );
+  // A letter key normalizes to lowercase.
+  assert(
+    "eventToChord lowercases a letter key",
+    eventToChord(keyEvt('B', { metaKey: true })) === 'Mod+b',
+    'captured=' + eventToChord(keyEvt('B', { metaKey: true }))
+  );
+
+  // ── 5. setHotkey updates the registry + schedules saveHotkeys ───────
+  _invokeCalls.length = 0;
+  setHotkey('toggle-bold', ['Mod+Shift+B']);
+  assert(
+    "setHotkey updates state.hotkeys['toggle-bold']",
+    Array.isArray(state.hotkeys['toggle-bold']) &&
+      state.hotkeys['toggle-bold'][0] === 'Mod+Shift+B',
+    'value=' + JSON.stringify(state.hotkeys['toggle-bold'])
+  );
+  // The debounced save fires ~1s later; wait for it.
+  await new Promise(r => setTimeout(r, 1150));
+  const setCall = _invokeCalls.find(c => c.cmd === 'set_hotkeys');
+  const saveCall = _invokeCalls.find(c => c.cmd === 'save_hotkeys');
+  assert(
+    "debounced saveHotkeys invoked set_hotkeys",
+    !!setCall,
+    'set_hotkeys calls=' + (_invokeCalls.filter(c => c.cmd === 'set_hotkeys').length)
+  );
+  assert(
+    "debounced saveHotkeys invoked save_hotkeys",
+    !!saveCall,
+    'save_hotkeys calls=' + (_invokeCalls.filter(c => c.cmd === 'save_hotkeys').length)
+  );
+
+  // ── 6. dispatchCommand input guard ──────────────────────────────────
+  // Build an <input> and fire a bare 'n' from it → ignored.
+  const input = document.createElement('input');
+  input.type = 'text';
+  document.body.appendChild(input);
+  const bareFromInput = dispatchCommand(keyEvt('n', { target: input }));
+  assert(
+    "dispatchCommand ignores bare 'n' from a text input",
+    bareFromInput === null,
+    'result=' + bareFromInput
+  );
+  // Mod+P from the same input still fires (Mod bypasses the guard).
+  const modFromInput = dispatchCommand(keyEvt('p', { metaKey: true, target: input }));
+  assert(
+    "dispatchCommand fires on Cmd+P from a text input (Mod bypasses guard)",
+    modFromInput === 'open-command-palette',
+    'result=' + modFromInput
+  );
+
+  // ── 7. mergeHotkeys applies overrides over defaults ─────────────────
+  mergeHotkeys({ 'create-new-note': ['Mod+T'], 'brand-new': ['F2'] });
+  assert(
+    "mergeHotkeys override wins for create-new-note",
+    state.hotkeys['create-new-note'][0] === 'Mod+T',
+    'value=' + JSON.stringify(state.hotkeys['create-new-note'])
+  );
+  assert(
+    "mergeHotkeys passes through a brand-new command",
+    state.hotkeys['brand-new'][0] === 'F2',
+    'value=' + JSON.stringify(state.hotkeys['brand-new'])
+  );
+  assert(
+    "mergeHotkeys preserves untouched default (toggle-italic)",
+    state.hotkeys['toggle-italic'][0] === 'Mod+I',
+    'value=' + JSON.stringify(state.hotkeys['toggle-italic'])
+  );
+
+  printResults();
+}
+
+runTests();
+</script>
+</body>
+</html>

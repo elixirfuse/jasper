@@ -73,10 +73,12 @@ pip install -r requirements.txt
   - `src-tauri/src/main.rs`: Main binary entrypoint.
   - `src-tauri/src/lib.rs`: Tauri builder and command handlers.
   - `src-tauri/src/config.rs`: App config load/save.
-  - `src-tauri/src/vault_config.rs`: Per-vault config load/save.
+  - `src-tauri/src/vault_config.rs`: Per-vault config load/save (`.jasper/{app,appearance}.json`).
+  - `src-tauri/src/hotkeys.rs`: Per-vault hotkey registry load/merge/save (`.jasper/hotkeys.json`).
   - `src-tauri/src/fsio.rs`: Vault filesystem operations (read/write/create/rename/delete).
   - `src-tauri/src/fsio_worker.rs`: Background worker for filesystem/watcher operations.
   - `src-tauri/src/metadata.rs`: File metadata (frontmatter, tags, links) extraction.
+  - `src-tauri/src/nav_policy.rs`: Navigation/egress URL classification (in-app deny, OS-browser redirect, scheme confirm).
   - `src-tauri/src/parse.rs`: Markdown parsing helpers.
   - `src-tauri/src/search.rs`: Search indexing/query logic.
   - `src-tauri/src/security.rs`: Path containment and escape-prevention checks.
@@ -90,7 +92,7 @@ Two-layer strategy: Rust for logic, Playwright for wired flows.
 
 ### Rust (logic layer)
 - Use `cargo test` to run all Rust tests.
-- Integration tests live in `src-tauri/tests/` (`fs_integration.rs`, `fsio_worker_integration.rs`, `metadata_integration.rs`, `search_integration.rs`, `vault_config_integration.rs`, `vault_registry_integration.rs`) and use `tempfile` for isolated, auto-cleaned vault fixtures.
+- Integration tests live in `src-tauri/tests/` (`fs_integration.rs`, `fsio_worker_integration.rs`, `hotkeys_integration.rs`, `metadata_integration.rs`, `nav_policy_integration.rs`, `search_integration.rs`, `vault_config_integration.rs`, `vault_registry_integration.rs`) and use `tempfile` for isolated, auto-cleaned vault fixtures.
 - Shared fixture helper: `src-tauri/tests/common/mod.rs` — call `common::build_vault()` to get a throwaway vault in any integration test.
 - Unit tests (`#[cfg(test)]` blocks in `lib.rs`) cover pure helpers and error branches.
 - Add new integration tests by creating `src-tauri/tests/<name>.rs` and importing `mod common;`.

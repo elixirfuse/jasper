@@ -84,6 +84,28 @@ function registerConfigWatcherListener() {
   });
 }
 
+// ── Per-vault hotkeys-change listener (EH-0016 hot-reload) ──
+// Subscribe to `vault://hotkeys-changed` events emitted by the Rust watcher
+// when `.jasper/hotkeys.json` changes on disk (e.g. external edit, or another
+// tool). The payload carries the re-merged hotkey map; we swap it into the live
+// registry and refresh the Hotkeys settings panel if it's open. Safe before/after
+// any vault is open.
+function registerHotkeysWatcherListener() {
+  const eventApi = window.__TAURI__ && window.__TAURI__.event;
+  if (!eventApi) return;
+
+  eventApi.listen('vault://hotkeys-changed', (event) => {
+    const hk = (event && event.payload && event.payload.hotkeys) || null;
+    if (!hk) return;
+    // mergeHotkeys expects a { commandId: [chord,...] } map; the Rust side
+    // serializes HotkeyMap to that exact shape.
+    mergeHotkeys(hk);
+    if (state.settingsOpen && state.activeSettingsTab === 'hotkeys') {
+      renderHotkeysPanel();
+    }
+  });
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
   // ── Auto-open a registered vault if exactly one exists (EH-0009) ──
   // On startup the backend reconciles and prunes jasper.json. If a single vault
@@ -141,6 +163,13 @@ document.addEventListener('DOMContentLoaded', async () => {
   bindEvents();
   updateWordCount();
 
+  // ── Seed the hotkey registry (EH-0016) ─────────────────
+  // Initialise state.hotkeys from DEFAULT_HOTKEYS before any keydown fires, so
+  // global bindings work even on the no-vault screen. A vault's overrides are
+  // merged in by loadHotkeys() (called via _loadAndApplyVaultConfig) once a
+  // vault is open.
+  initHotkeys();
+
   // ── Restore Vim keymap setting (EH-0010) ───────────────
   // Read the persisted toggle before any editor mounts so the first edit tab
   // starts in the right mode.
@@ -168,4 +197,5 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Register the filesystem-watcher event listeners after initial render.
   registerWatcherListener();
   registerConfigWatcherListener();
+  registerHotkeysWatcherListener();
 });

@@ -23,6 +23,11 @@ function renderSettingsPanel(tab) {
   content.innerHTML = SETTINGS_PANELS[tab] || `<div class="empty-state">Panel not yet implemented</div>`;
   // Reflect stored settings into the freshly-rendered controls.
   _applySettingsToPanel();
+  // The Hotkeys panel is dynamic (bound to the live registry); render its rows.
+  if (tab === 'hotkeys') {
+    renderHotkeysPanel();
+    _bindHotkeysPanel();
+  }
 }
 
 // Apply the active vault config (state.vaultConfig) into the rendered panel
@@ -64,6 +69,134 @@ function applySettingsToDom(settings) {
   document.documentElement.style.setProperty('--accent', settings.accent_color);
   document.documentElement.style.setProperty('--toggle-on', settings.accent_color);
   document.documentElement.style.setProperty('--font-size', settings.font_size + 'px');
+}
+
+// ── Hotkeys settings panel (EH-0016) ─────────────────────
+// Render the live keybinding registry into #hotkeys-panel as a filterable list
+// of rows. Each row shows the command label, its current chord(s) in display
+// form, and a rebind button. Rebinding is handled by _bindHotkeysPanel. Called
+// from renderSettingsPanel('hotkeys') and after a hot-reload / rebind.
+function renderHotkeysPanel(filterText) {
+  const panel = $('hotkeys-panel');
+  if (!panel) return;
+  const filter = (filterText || '').trim().toLowerCase();
+  // Show every bindable command (the registry + any palette command without a
+  // binding yet), so users can bind commands that aren't currently mapped.
+  const seen = new Set();
+  const rows = [];
+  const pushRow = (id, label) => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    if (filter && !label.toLowerCase().includes(filter) && !id.toLowerCase().includes(filter)) return;
+    const chords = (state.hotkeys && state.hotkeys[id]) || [];
+    const display = chords.length
+      ? chords.map(chordToDisplay).join(' / ')
+      : '<span style="color:var(--text-faint);font-size:12px">Blank</span>';
+    rows.push(`
+      <div class="settings-item" style="min-height:36px;padding:6px 0" data-hk-cmd="${id}">
+        <div class="settings-item-label">${label}</div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <kbd class="hk-chord" style="background:var(--active-bg);border:1px solid var(--border);border-radius:3px;padding:2px 6px;font-size:11px;font-family:var(--font-mono)">${display}</kbd>
+          <button class="hk-rebind-btn" data-hk-rebind="${id}" title="Rebind" style="width:20px;height:20px;border-radius:50%;border:1px solid var(--border);color:var(--text-muted);font-size:14px;display:flex;align-items:center;justify-content:center">+</button>
+          ${chords.length ? `<button class="hk-reset-btn" data-hk-reset="${id}" title="Reset to default" style="width:20px;height:20px;border-radius:50%;border:1px solid var(--border);color:var(--text-muted);font-size:11px;display:flex;align-items:center;justify-content:center">↺</button>` : ''}
+        </div>
+      </div>`);
+  };
+  // Bound commands first (from the registry), then any palette commands not yet bound.
+  if (state.hotkeys) {
+    for (const id of Object.keys(state.hotkeys)) {
+      const label = _hotkeyLabel(id) || id;
+      pushRow(id, label);
+    }
+  }
+  for (const c of COMMANDS) {
+    if (c.id) pushRow(c.id, c.label);
+  }
+  panel.innerHTML = rows.length
+    ? rows.join('')
+    : `<div class="empty-state" style="padding:24px;text-align:center;color:var(--text-muted)">No matching hotkeys</div>`;
+}
+
+// Human label for a command id, falling back to the palette label if known.
+function _hotkeyLabel(id) {
+  const c = COMMANDS.find(c => c.id === id);
+  return c ? c.label : '';
+}
+
+// Wire the filter input, per-row rebind/reset buttons, and the global reset.
+// Idempotent: uses delegated listeners on #hotkeys-panel so re-renders don't
+// accumulate handlers. The capture-mode rebind listens for one keydown.
+function _bindHotkeysPanel() {
+  const filterInput = $('hotkeys-filter');
+  if (filterInput && !filterInput.dataset.bound) {
+    filterInput.dataset.bound = '1';
+    filterInput.addEventListener('input', (e) => renderHotkeysPanel(e.target.value));
+  }
+  const resetAllBtn = $('hotkeys-reset-all');
+  if (resetAllBtn && !resetAllBtn.dataset.bound) {
+    resetAllBtn.dataset.bound = '1';
+    resetAllBtn.addEventListener('click', () => {
+      resetAllHotkeys();
+      renderHotkeysPanel(filterInput ? filterInput.value : '');
+    });
+  }
+  const panel = $('hotkeys-panel');
+  if (!panel || panel.dataset.bound) return;
+  panel.dataset.bound = '1';
+
+  // Delegated clicks for per-row rebind / reset.
+  panel.addEventListener('click', (e) => {
+    const rebindBtn = e.target.closest('[data-hk-rebind]');
+    if (rebindBtn) {
+      _beginHotkeyCapture(rebindBtn.dataset.hkRebind);
+      return;
+    }
+    const resetBtn = e.target.closest('[data-hk-reset]');
+    if (resetBtn) {
+      resetHotkey(resetBtn.dataset.hkReset);
+      renderHotkeysPanel(filterInput ? filterInput.value : '');
+    }
+  });
+}
+
+// Enter key-capture mode for one command: replace its row's chord with a
+// "Press keys…" affordance and capture the next keydown into a chord. Escape
+// cancels; Backspace clears the binding.
+function _beginHotkeyCapture(commandId) {
+  const panel = $('hotkeys-panel');
+  if (!panel) return;
+  const row = panel.querySelector(`[data-hk-cmd="${commandId}"]`);
+  if (!row) return;
+  const kbd = row.querySelector('.hk-chord');
+  if (kbd) {
+    kbd.textContent = 'Press keys…';
+    kbd.style.color = 'var(--accent)';
+  }
+  // Focus the document so the next keydown is captured here, not in an input.
+  document.body.focus();
+  const handler = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === 'Escape') {
+      document.removeEventListener('keydown', handler, true);
+      renderHotkeysPanel($('hotkeys-filter') ? $('hotkeys-filter').value : '');
+      return;
+    }
+    if (e.key === 'Backspace') {
+      // Clear the binding entirely.
+      setHotkey(commandId, []);
+      document.removeEventListener('keydown', handler, true);
+      renderHotkeysPanel($('hotkeys-filter') ? $('hotkeys-filter').value : '');
+      return;
+    }
+    const chord = eventToChord(e);
+    if (!chord) return; // bare modifier — keep listening.
+    setHotkey(commandId, [chord]);
+    document.removeEventListener('keydown', handler, true);
+    renderHotkeysPanel($('hotkeys-filter') ? $('hotkeys-filter').value : '');
+  };
+  // Capture phase + true so this fires before any input-targeted handler.
+  document.addEventListener('keydown', handler, true);
 }
 
 // ── Quick Switcher ────────────────────────────────────────
@@ -135,9 +268,15 @@ function renderCommandResults(query) {
 
   results.innerHTML = filtered.map((c, i) => {
     const unimpl = !c.id;
-    // Trailing annotation: shortcut for implemented, "not available" badge for unimplemented.
-    const trailing = c.shortcut
-      ? `<span class="cp-item-shortcut">${c.shortcut}</span>`
+    // Trailing annotation: live chord from the registry for implemented commands
+    // (falls back to the static `shortcut` hint if unbound), "not available" badge
+    // for unimplemented. The registry is the single source of truth for display.
+    const liveChords = c.id && state.hotkeys && state.hotkeys[c.id];
+    const shortcut = liveChords && liveChords.length
+      ? liveChords.map(chordToDisplay).join(' / ')
+      : c.shortcut;
+    const trailing = shortcut
+      ? `<span class="cp-item-shortcut">${shortcut}</span>`
       : unimpl
         ? `<span class="cp-item-badge">not available</span>`
         : '';

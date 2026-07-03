@@ -286,6 +286,30 @@ const api = {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // ── Per-vault hotkeys (EH-0016) ───────────────────────
+  // Return the active vault's merged hotkey map (defaults + overrides, overrides
+  // winning). Shape: { commandId: [chord, ...] }. Rejects with NoVault when no
+  // vault is open.
+  getHotkeys() {
+    return window.__TAURI__.core.invoke('get_hotkeys')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Replace the in-memory hotkey map (immediate UI consistency); pair with a
+  // debounced saveHotkeys() to flush to disk. `map` is the full effective map.
+  setHotkeys(map) {
+    return window.__TAURI__.core.invoke('set_hotkeys', { map })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Flush the active hotkey map to .jasper/hotkeys.json (overrides-only). The
+  // frontend debounces this (1s) on the JS side; call after a burst of
+  // setHotkeys updates (e.g. several rebinds in the settings panel).
+  saveHotkeys() {
+    return window.__TAURI__.core.invoke('save_hotkeys')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // ── Error surface helpers ──────────────────────────────
   // Route a caught VaultError/SettingsError to the appropriate UI surface
   // (toast for transient, dialog for blocking/destructive) and re-throw so

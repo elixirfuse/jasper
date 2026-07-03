@@ -60,6 +60,10 @@ async function _loadAndApplyVaultConfig() {
   } catch (err) {
     console.warn('[vaultConfig] getVaultConfig failed:', err);
   }
+  // Load the per-vault hotkey registry (EH-0016) alongside the config so every
+  // vault-open path picks up its keybindings. Non-fatal on failure: defaults
+  // stay in place.
+  await loadHotkeys();
 }
 
 // ── Search panel (EH-0010) ──────────────────────────────
@@ -230,21 +234,25 @@ function bindEvents() {
   // ── Search panel: debounced live search (EH-0010)
   _bindSearchInput();
 
-  // ── Keyboard shortcuts
+  // ── Keyboard shortcuts (EH-0016)
+  // Single registry-driven matcher replaces the previously-hardcoded if-chain.
+  // The registry lives in hotkeys.js (state.hotkeys); dispatchCommand applies
+  // the input guard (bare keys don't fire from text inputs) and returns the
+  // matched command id, which handleAction dispatches. Escape still closes any
+  // open modal/context-menu regardless of the registry.
   document.addEventListener('keydown', e => {
-    const meta = e.metaKey || e.ctrlKey;
-    if (meta && e.key === ',') { e.preventDefault(); openSettings(); }
-    if (meta && e.key === 'n') { e.preventDefault(); openNewNoteModal(); }
-    if (meta && e.key === 'o') { e.preventDefault(); openQuickSwitcher(); }
-    if (meta && e.key === 'p') { e.preventDefault(); openCommandPalette(); }
-    if (meta && e.key === 'w') { e.preventDefault(); }
-    if (meta && e.key === 'e') { e.preventDefault(); toggleReadingView(); }
     if (e.key === 'Escape') {
       closeSettings();
       closeQuickSwitcher();
       closeCommandPalette();
       closeNewNoteModal();
       hideContextMenu();
+      return;
+    }
+    const cmd = dispatchCommand(e);
+    if (cmd) {
+      e.preventDefault();
+      handleAction(cmd, null);
     }
   });
 
@@ -387,6 +395,32 @@ function handleAction(action, btn) {
       break;
     case 'close-settings':
       closeSettings();
+      break;
+
+    // ── Hotkey-bound commands wired up by §7 (EH-0016)
+    case 'close-tab':
+      closeActiveTab();
+      break;
+
+    case 'search-in-vault':
+      // Open the left panel on the search view (mirrors toggle-panel's body).
+      setLeftPanel(true);
+      state.activePanel = 'search';
+      $$('.header-icon[data-panel]').forEach(b => b.classList.remove('active'));
+      const searchBtn = document.querySelector('.header-icon[data-panel="search"]');
+      if (searchBtn) searchBtn.classList.add('active');
+      $$('.panel-view').forEach(v => v.classList.remove('active'));
+      const searchPanel = $('panel-search');
+      if (searchPanel) searchPanel.classList.add('active');
+      setTimeout(() => $('panel-search-input')?.focus(), 50);
+      break;
+
+    case 'toggle-bold':
+      wrapSelection('**');
+      break;
+
+    case 'toggle-italic':
+      wrapSelection('*');
       break;
 
     // ── New note dialog

@@ -1,0 +1,140 @@
+use super::types::{GlobalConfig, VaultEntry};
+use sha2::{Digest, Sha256};
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Add or dedup a vault by canonical path. Returns the id.
+///
+/// - If a registry entry already points at `canon_path`, its `ts` is bumped
+///   and its existing id is returned (no duplicate created).
+/// - Otherwise a fresh id is assigned and a new entry inserted.
+///
+/// `gen_id` is injected so tests can pass a deterministic generator.
+pub fn upsert_vault_by_path(
+    cfg: &mut GlobalConfig,
+    canon_path: &str,
+    gen_id: impl Fn() -> String,
+) -> String {
+    let ts = now_ms();
+    if let Some(id) = cfg
+        .vaults
+        .iter()
+        .find(|(_, e)| e.path == canon_path)
+        .map(|(id, _)| id.clone())
+    {
+        if let Some(entry) = cfg.vaults.get_mut(&id) {
+            entry.ts = ts;
+        }
+        return id;
+    }
+    let id = gen_id();
+    cfg.vaults.insert(
+        id.clone(),
+        VaultEntry {
+            path: canon_path.to_owned(),
+            ts,
+            open: false,
+        },
+    );
+    id
+}
+
+/// Remove a vault by id, refusing if it is flagged open.
+/// Returns `true` if removed, `false` if absent or open.
+pub fn remove_vault_id(cfg: &mut GlobalConfig, id: &str) -> bool {
+    match cfg.vaults.get(id) {
+        Some(e) if e.open => false,
+        Some(_) => {
+            cfg.vaults.remove(id);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Resolve a registry entry by id (preferred) or exact path. Returns the id
+/// and a clone of the entry, or `None` if nothing matches.
+pub fn resolve_vault(cfg: &GlobalConfig, id_or_path: &str) -> Option<(String, VaultEntry)> {
+    if let Some(entry) = cfg.vaults.get(id_or_path) {
+        return Some((id_or_path.to_owned(), entry.clone()));
+    }
+    cfg.vaults
+        .iter()
+        .find(|(_, e)| e.path == id_or_path)
+        .map(|(id, e)| (id.clone(), e.clone()))
+}
+
+/// Prune registry entries whose path is missing/empty/not-a-dir. Returns the
+/// ids that were pruned. Pure (no IO other than the path existence checks the
+/// caller already controls); window-state file cleanup is the caller's job.
+pub fn prune_missing(cfg: &mut GlobalConfig) -> Vec<String> {
+    let stale: Vec<String> = cfg
+        .vaults
+        .iter()
+        .filter_map(|(id, entry)| {
+            let bad = entry.path.trim().is_empty()
+                || PathBuf::from(&entry.path)
+                    .canonicalize()
+                    .map(|p| !p.is_dir())
+                    .unwrap_or(true);
+            if bad {
+                Some(id.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    for id in &stale {
+        cfg.vaults.remove(id);
+    }
+    stale
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Obsidian uses `Math.random()` (`ct(16)`); we don't pull a RNG crate, so we
+/// fold several entropy sources through SHA-256 (already a dependency) and
+/// take the first 16 hex nibbles. This is an identifier, not a secret — the
+/// goal is collision resistance, which counter + nanos + pid + thread provides
+/// comfortably. The hash gives uniform hex distribution.
+pub fn new_vault_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let pid = std::process::id() as u64;
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tid = thread_id_u64();
+
+    let mut hasher = Sha256::new();
+    hasher.update(nanos.to_le_bytes());
+    hasher.update(pid.to_le_bytes());
+    hasher.update(seq.to_le_bytes());
+    hasher.update(tid.to_le_bytes());
+    let digest = hasher.finalize();
+    // 8 bytes -> 16 hex chars.
+    let bytes: [u8; 8] = digest[..8].try_into().expect("sha256 yields >=8 bytes");
+    format!("{:016x}", u64::from_be_bytes(bytes))
+}
+
+/// Best-effort stable thread discriminator for entropy. Falls back to 0 where
+/// `Thread::id` cannot be hashed (it can't be inspected directly in stable
+/// Rust, so we use the pointer-ish Debug form hashed through FNV).
+fn thread_id_u64() -> u64 {
+    let s = format!("{:?}", std::thread::current().id());
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}

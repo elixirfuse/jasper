@@ -1,0 +1,36 @@
+/* ═══════════════════════════════════════════════════════
+   JASPER UI — word_count.js
+   Word/character count UI helpers.
+   ═══════════════════════════════════════════════════════ */
+
+'use strict';
+
+// ── Word count ────────────────────────────────────────────
+// Counts from the CM6 doc when the editor is mounted, else from the body text.
+function updateWordCount() {
+  let text;
+  const leafId = _activeLeaf().id;
+  const handle = getEditorHandle(leafId);
+  if (handle) {
+    text = handle.getDoc();
+  } else {
+    const body = _leafEl(leafId, 'editor-body');
+    text = body ? (body.innerText || '') : '';
+  }
+  _renderWordCount(text);
+}
+
+// Count from an explicit doc string (used by CM6's onChange, before the handle
+// would be re-read).
+function updateWordCountFromDoc(doc) {
+  _renderWordCount(doc || '');
+}
+
+function _renderWordCount(text) {
+  const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+  const chars = text.length;
+  const wc = $('word-count');
+  const cc = $('char-count');
+  if (wc) wc.textContent = `${words} word${words !== 1 ? 's' : ''}`;
+  if (cc) cc.textContent = `${chars} character${chars !== 1 ? 's' : ''}`;
+}

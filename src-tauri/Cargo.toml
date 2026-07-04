@@ -35,6 +35,12 @@ thiserror = "2"
 notify = "6"
 notify-debouncer-full = "0.3"
 pulldown-cmark = { version = "0.12", default-features = false, features = ["html"] }
+# HTML sanitizer for rendered markdown. pulldown-cmark passes raw HTML
+# blocks/inline HTML through by design (CommonMark spec), so the reading-view
+# render path runs its output through ammonia before returning to the frontend
+# — strips <script>, event-handler attributes, and javascript: URIs while
+# keeping normal markdown-rendered tags + class/data-* attributes (§8 XSS gate).
+ammonia = "4"
 sha2 = "0.10"
 tauri-plugin-dialog = "2.7.1"
 # OS recycle bin (system trash) — EH-0009. Cross-platform, no unsafe.

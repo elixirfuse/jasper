@@ -18,20 +18,31 @@
 //! tauri-plugin-fs API to JS. Smaller attack surface, at the cost of writing
 //! each op ourselves.
 
+/// Command-line argument parsing and dispatch core.
 pub mod cli;
+/// CLI socket daemon, wire framing, and OS-specific integration.
 pub mod cli_server;
+/// Tauri command handlers exposed to the frontend.
 pub mod commands;
 mod config;
 mod fsio;
 mod fsio_worker;
+/// Hotkey registry loading, merging, and saving.
 pub mod hotkeys;
+/// Frontmatter, tags, and link metadata extraction and caching.
 pub mod metadata;
+/// Navigation and link-opening policy rules.
 pub mod nav_policy;
+/// Markdown parsing helper utilities.
 pub mod parse;
 mod protocol;
+/// Search indexing and query evaluation logic.
 pub mod search;
 mod security;
 mod vault_config;
+/// Vault filesystem watcher implementation using `notify-debouncer-full`.
+pub mod watcher;
+/// Workspace tree and state management.
 pub mod workspace;
 
 #[cfg(test)]
@@ -56,6 +67,11 @@ pub use search::{ParsedQuery, SearchHit};
 pub use security::{node_for, rel_of, resolve_in_vault, FileNode};
 
 pub use fsio_worker::{FsioWorker, WATCHDOG as FSIO_WATCHDOG};
+pub(crate) use watcher::start_vault_watcher;
+pub use watcher::{
+    filter_watcher_batch, is_config_file, FsChangedPayload, VaultConfigChangedPayload,
+    VaultHotkeysChangedPayload, VaultWorkspaceChangedPayload, WatcherHandle, ECHO_WINDOW,
+};
 
 pub use vault_config::{
     load as load_vault_config, seed_defaults as seed_vault_defaults,
@@ -77,253 +93,13 @@ pub use commands::{
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use notify_debouncer_full::{
-    new_debouncer, notify::RecursiveMode, notify::Watcher, DebounceEventResult,
-};
-use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, Runtime};
+use tauri::{AppHandle, Manager, Runtime};
 
 // ── jasper-vault:// custom URI protocol (EH-0003) ───────
 /// Scheme name registered with Tauri for serving vault files to the webview.
 pub const VAULT_SCHEME: &str = "jasper-vault";
-
-// ── Watcher ─────────────────────────────────────────────
-/// Payload emitted to the frontend for every debounced FS event.
-#[derive(Debug, Clone, Serialize)]
-pub struct FsChangedPayload {
-    pub kind: &'static str, // "created" | "modified" | "removed" | "renamed" | "other"
-    pub rel_path: String,   // forward-slashed, relative to vault root
-}
-
-/// Payload emitted to the frontend when a per-vault config file changes on disk
-#[derive(Debug, Clone, Serialize)]
-pub struct VaultConfigChangedPayload {
-    /// The re-merged config map (appearance + app, app winning).
-    pub config: serde_json::Map<String, serde_json::Value>,
-}
-
-/// Payload emitted to the frontend when `.jasper/hotkeys.json` changes on disk
-#[derive(Debug, Clone, Serialize)]
-pub struct VaultHotkeysChangedPayload {
-    /// The re-merged hotkey map (defaults + overrides, overrides winning).
-    pub hotkeys: serde_json::Value,
-}
-
-/// Payload emitted to the frontend when `.jasper/workspace.json` changes on disk
-#[derive(Debug, Clone, Serialize)]
-pub struct VaultWorkspaceChangedPayload {
-    /// The freshly loaded workspace document.
-    pub workspace: serde_json::Value,
-}
-
-/// Debouncer type returned by the watcher.
-type WatcherHandle = notify_debouncer_full::Debouncer<
-    notify_debouncer_full::notify::RecommendedWatcher,
-    notify_debouncer_full::FileIdMap,
->;
-
-/// Spawn (or re-spawn) a debounced watcher for `root`.
-pub(crate) fn start_vault_watcher(
-    root: PathBuf,
-    app: AppHandle,
-    recently_written: Arc<Mutex<Vec<(String, Instant)>>>,
-    cache: Arc<Mutex<MetadataCache>>,
-    active_config: Arc<Mutex<serde_json::Map<String, serde_json::Value>>>,
-    active_hotkeys: Arc<Mutex<hotkeys::HotkeyMap>>,
-    active_workspace: Arc<Mutex<workspace::WorkspaceState>>,
-) -> Option<WatcherHandle> {
-    let root_for_cb = Arc::new(root.clone());
-    let mut debouncer = match new_debouncer(
-        Duration::from_millis(400),
-        None,
-        move |res: DebounceEventResult| {
-            let events = match res {
-                Ok(evs) => evs,
-                Err(errs) => {
-                    eprintln!("[watcher] debounce error(s): {:?}", errs);
-                    return;
-                }
-            };
-            let now = Instant::now();
-            // Prune stale echo entries once per batch.
-            {
-                let mut rw = recently_written.lock().unwrap();
-                rw.retain(|(_, t)| now.duration_since(*t) < ECHO_WINDOW);
-            }
-            let mut raw_batch: Vec<(&'static str, String)> = Vec::new();
-            let mut config_dirty = false;
-            let mut hotkeys_dirty = false;
-            let mut workspace_dirty = false;
-            for ev in events {
-                use notify_debouncer_full::notify::EventKind;
-                let kind: &'static str = match ev.kind {
-                    EventKind::Create(_) => "created",
-                    EventKind::Modify(_) => "modified",
-                    EventKind::Remove(_) => "removed",
-                    EventKind::Access(_) => continue,
-                    _ => "other",
-                };
-                for path in &ev.paths {
-                    let rel_path = match path.strip_prefix(&*root_for_cb) {
-                        Ok(rel) => rel.to_string_lossy().replace('\\', "/"),
-                        Err(_) => continue,
-                    };
-                    if rel_path == ".jasper/hotkeys.json" {
-                        hotkeys_dirty = true;
-                    } else if rel_path == ".jasper/workspace.json" {
-                        workspace_dirty = true;
-                    } else if is_config_file(&rel_path) {
-                        config_dirty = true;
-                    } else {
-                        raw_batch.push((kind, rel_path));
-                    }
-                }
-            }
-            if config_dirty {
-                let is_echo = {
-                    let rw = recently_written.lock().unwrap();
-                    rw.iter()
-                        .any(|(p, t)| is_config_file(p) && now.duration_since(*t) < ECHO_WINDOW)
-                };
-                if !is_echo {
-                    match vault_config::load(&root_for_cb) {
-                        Ok(merged) => {
-                            {
-                                let mut ac = active_config.lock().unwrap();
-                                *ac = merged.clone();
-                            }
-                            let payload = VaultConfigChangedPayload { config: merged };
-                            if let Err(e) = app.emit("vault://config-changed", &payload) {
-                                eprintln!("[watcher] config-changed emit error: {:?}", e);
-                            }
-                        }
-                        Err(e) => {
-                            eprintln!("[watcher] config reload failed: {e:?}");
-                        }
-                    }
-                }
-            }
-            if hotkeys_dirty {
-                let is_echo = {
-                    let rw = recently_written.lock().unwrap();
-                    rw.iter().any(|(p, t)| {
-                        p == ".jasper/hotkeys.json" && now.duration_since(*t) < ECHO_WINDOW
-                    })
-                };
-                if !is_echo {
-                    match hotkeys::load(&root_for_cb) {
-                        Ok(merged) => {
-                            let value = hotkeys::to_value(&merged);
-                            {
-                                let mut hk = active_hotkeys.lock().unwrap();
-                                *hk = merged;
-                            }
-                            let payload = VaultHotkeysChangedPayload { hotkeys: value };
-                            if let Err(e) = app.emit("vault://hotkeys-changed", &payload) {
-                                eprintln!("[watcher] hotkeys-changed emit error: {:?}", e);
-                            }
-                        }
-                        Err(e) => {
-                            eprintln!("[watcher] hotkeys reload failed: {e:?}");
-                        }
-                    }
-                }
-            }
-            if workspace_dirty {
-                let is_echo = {
-                    let rw = recently_written.lock().unwrap();
-                    rw.iter().any(|(p, t)| {
-                        p == ".jasper/workspace.json" && now.duration_since(*t) < ECHO_WINDOW
-                    })
-                };
-                if !is_echo {
-                    match workspace::load(&root_for_cb) {
-                        Ok(loaded) => {
-                            let value = workspace::to_value(&loaded);
-                            {
-                                let mut ws = active_workspace.lock().unwrap();
-                                *ws = loaded;
-                            }
-                            let payload = VaultWorkspaceChangedPayload { workspace: value };
-                            if let Err(e) = app.emit("vault://workspace-changed", &payload) {
-                                eprintln!("[watcher] workspace-changed emit error: {:?}", e);
-                            }
-                        }
-                        Err(e) => {
-                            eprintln!("[watcher] workspace reload failed: {e:?}");
-                        }
-                    }
-                }
-            }
-            let rw = recently_written.lock().unwrap();
-            let to_emit = filter_watcher_batch(&raw_batch, &rw, now);
-            drop(rw);
-            for (kind, rel_path) in &to_emit {
-                if rel_path.ends_with(".md") {
-                    let mut c = cache.lock().unwrap();
-                    match *kind {
-                        "removed" => c.remove_path(rel_path),
-                        "created" | "modified" => {
-                            if let Err(e) = c.index_path(&root_for_cb, rel_path) {
-                                eprintln!("[watcher] cache reindex of {rel_path} failed: {e:?}");
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                let payload = FsChangedPayload {
-                    kind,
-                    rel_path: rel_path.clone(),
-                };
-                if let Err(e) = app.emit("vault://changed", &payload) {
-                    eprintln!("[watcher] emit error: {:?}", e);
-                }
-            }
-        },
-    ) {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("[watcher] failed to create debouncer: {:?}", e);
-            return None;
-        }
-    };
-
-    if let Err(e) = debouncer.watcher().watch(&root, RecursiveMode::Recursive) {
-        eprintln!("[watcher] failed to watch {:?}: {:?}", root, e);
-        return None;
-    }
-    Some(debouncer)
-}
-
-// ── Watcher filtering helpers ────────────────────────────
-#[doc(hidden)]
-pub fn is_config_file(rel: &str) -> bool {
-    matches!(rel, ".jasper/app.json" | ".jasper/appearance.json")
-}
-
-#[doc(hidden)]
-pub fn filter_watcher_batch<'a>(
-    batch: &[(&'a str, String)],
-    recently_written: &[(String, Instant)],
-    now: Instant,
-) -> Vec<(&'a str, String)> {
-    batch
-        .iter()
-        .filter(|(_, rel_path)| {
-            let hidden = rel_path.split('/').any(|seg| seg.starts_with('.'));
-            if hidden {
-                return false;
-            }
-            let is_echo = recently_written
-                .iter()
-                .any(|(p, t)| p == rel_path && now.duration_since(*t) < ECHO_WINDOW);
-            !is_echo
-        })
-        .cloned()
-        .collect()
-}
 
 // ── State ───────────────────────────────────────────────
 /// Application state shared across command handlers.
@@ -348,8 +124,6 @@ pub struct AppState {
     /// the webview's JS load and be silently lost.
     pub(crate) pending_cli_events: Mutex<Vec<(&'static str, String)>>,
 }
-
-pub(crate) const ECHO_WINDOW: Duration = Duration::from_secs(2);
 
 pub(crate) fn new_session_token() -> String {
     let mut buf = [0u8; 16];
@@ -383,6 +157,8 @@ impl Default for AppState {
     }
 }
 
+/// The main entrypoint for the Jasper backend application. Initializes the Tauri builder,
+/// registers custom plugins, protocols, state, commands, and starts the event loop.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();

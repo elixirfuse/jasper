@@ -5,7 +5,7 @@ use crate::protocol::{
     ByteRange,
 };
 use std::fs;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::http::header;
 use tauri::http::Response;
 
@@ -328,6 +328,67 @@ fn parse_render_unresolved_wikilink() {
     assert!(
         html.contains("wikilink-unresolved"),
         "expected wikilink-unresolved class; got: {}",
+        html
+    );
+}
+
+// ── XSS sanitization (§8): ammonia must strip raw HTML / handlers / dangerous
+//    URIs from pulldown-cmark output while keeping the wikilink markup the
+//    frontend depends on. Defense-in-depth — DOMPurify also runs frontend-side.
+
+#[test]
+fn parse_render_strips_script_tag() {
+    // pulldown-cmark passes raw HTML through per CommonMark; ammonia must drop it.
+    let md = "Hello\n\n<script>alert(1)</script>\n\nworld";
+    let html = parse::render(md, |_| None);
+    assert!(
+        !html.contains("<script"),
+        "<script> tag survived sanitization; got: {}",
+        html
+    );
+    assert!(
+        !html.contains("alert(1)"),
+        "script body survived sanitization; got: {}",
+        html
+    );
+    assert!(
+        html.contains("Hello") && html.contains("world"),
+        "surrounding markdown text was dropped; got: {}",
+        html
+    );
+}
+
+#[test]
+fn parse_render_strips_event_handler_attribute() {
+    // An <img> with an onerror handler is the classic markdown-XSS payload.
+    let md = "![x](y)\n\n<img src=x onerror=alert(1)>";
+    let html = parse::render(md, |_| None);
+    assert!(
+        !html.contains("onerror"),
+        "onerror handler survived sanitization; got: {}",
+        html
+    );
+    assert!(
+        !html.contains("alert(1)"),
+        "handler body survived sanitization; got: {}",
+        html
+    );
+}
+
+#[test]
+fn parse_render_keeps_wikilink_markup_through_sanitizer() {
+    // Regression guard: the frontend styles broken links via the unresolved
+    // anchor's class + data attr — the sanitizer must not strip them.
+    let md = "[[Missing]]";
+    let html = parse::render(md, |_| None);
+    assert!(
+        html.contains("class=\"wikilink-unresolved\""),
+        "sanitizer stripped wikilink-unresolved class; got: {}",
+        html
+    );
+    assert!(
+        html.contains("data-wikilink=\"Missing\""),
+        "sanitizer stripped data-wikilink attr; got: {}",
         html
     );
 }

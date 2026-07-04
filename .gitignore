@@ -59,7 +59,6 @@ dist-tauri/
 # macOS
 .AppleDouble
 .LSOverride
-Icon?
 ._*
 .Spotlight-V100
 .Trashes
@@ -77,9 +76,9 @@ TODO.md
 
 # Syn
 .synrepo/
+.agent-config-mcp.json
 .syntext/
 
 # Security audit
 .security-audit/
 .mcp.json
-.gitignore

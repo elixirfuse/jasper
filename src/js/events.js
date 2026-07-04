@@ -1,0 +1,174 @@
+/* ═══════════════════════════════════════════════════════
+   JASPER UI — events.js
+   Event wiring: delegated clicks, keyboard shortcuts, and
+   other DOM event bindings.
+   ═══════════════════════════════════════════════════════ */
+
+'use strict';
+
+// ── Event bindings ──────────────────────────────────────
+function bindEvents() {
+  // ── SINGLE delegated click handler for ALL data-action buttons
+  document.addEventListener('click', e => {
+    // Context menu dismiss
+    if (!e.target.closest('.context-menu')) hideContextMenu();
+
+    const btn = e.target.closest('[data-action]');
+    if (!btn) return;
+    const action = btn.dataset.action;
+
+    // Settings nav items handled separately below
+    if (btn.classList.contains('settings-nav-item')) return;
+
+    handleAction(action, btn);
+  });
+
+  // ── Settings nav (needs its own delegation for active state)
+  document.addEventListener('click', e => {
+    const btn = e.target.closest('.settings-nav-item');
+    if (!btn) return;
+    $$('.settings-nav-item').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    state.activeSettingsTab = btn.dataset.tab;
+    renderSettingsPanel(btn.dataset.tab);
+  });
+
+  // ── Tab bar clicks (delegated; scoped to whichever leaf's tab-bar was
+  // clicked — every pane clones its own #workspace-leaf-template, so
+  // .tab-bar is never a globally-unique id).
+  document.addEventListener('click', e => {
+    const tab = e.target.closest('.tab');
+    if (!tab) return;
+    const leafEl = tab.closest('.workspace-leaf');
+    const leafId = leafEl ? leafEl.dataset.leafId : _activeLeaf().id;
+    const leaf = findNodeById(state.workspace.root, leafId);
+    if (!leaf) return;
+    state.workspace.activeLeafId = leafId; // clicking a pane's tabs focuses that pane
+    const closeBtn = e.target.closest('.tab-close');
+    if (closeBtn) {
+      closeTabInLeaf(state.workspace, leafId, tab.dataset.tab);
+      _afterTreeMutation(leafId);
+    } else {
+      leaf.activeTabId = tab.dataset.tab;
+      renderTabs(leafId);
+      renderEditorForActiveTab(leafId);
+    }
+    requestSaveWorkspace();
+  });
+
+  // ── Pane focus tracking (EH-0013): clicking anywhere inside a leaf makes
+  // it the active pane for hotkeys/global commands and the (singular)
+  // footer status bar.
+  document.addEventListener('mousedown', e => {
+    const leafEl = e.target.closest('.workspace-leaf');
+    if (!leafEl) return;
+    const leafId = leafEl.dataset.leafId;
+    if (leafId && leafId !== state.workspace.activeLeafId) {
+      state.workspace.activeLeafId = leafId;
+      updateWordCount();
+      updateBacklinkCount();
+      requestSaveWorkspace();
+    }
+  });
+
+  // ── Modal backdrop clicks
+  $('quick-switcher-modal')?.addEventListener('click', e => {
+    if (e.target === $('quick-switcher-modal')) closeQuickSwitcher();
+  });
+  $('command-palette-modal')?.addEventListener('click', e => {
+    if (e.target === $('command-palette-modal')) closeCommandPalette();
+  });
+  $('new-note-modal')?.addEventListener('click', e => {
+    if (e.target === $('new-note-modal')) closeNewNoteModal();
+  });
+  $('settings-modal')?.addEventListener('click', e => {
+    if (e.target === $('settings-modal')) closeSettings();
+  });
+
+  // ── Input events
+  $('qs-input')?.addEventListener('input', e => renderQuickSwitcherResults(e.target.value));
+  $('cp-input')?.addEventListener('input', e => renderCommandResults(e.target.value));
+  $('new-note-input')?.addEventListener('keydown', e => { if (e.key === 'Enter') confirmNewNote(); });
+  // CM6 editor fires its own onChange (see views.js mountEditor); no
+  // contenteditable input listener is needed.
+
+  // ── Search panel: debounced live search (EH-0010)
+  _bindSearchInput();
+
+  // ── Keyboard shortcuts (EH-0016)
+  // Single registry-driven matcher replaces the previously-hardcoded if-chain.
+  // The registry lives in hotkeys.js (state.hotkeys); dispatchCommand applies
+  // the input guard (bare keys don't fire from text inputs) and returns the
+  // matched command id, which handleAction dispatches. Escape still closes any
+  // open modal/context-menu regardless of the registry.
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') {
+      closeSettings();
+      closeQuickSwitcher();
+      closeCommandPalette();
+      closeNewNoteModal();
+      hideContextMenu();
+      return;
+    }
+    // Always suppress the native window/tab-close accelerator on Cmd/Ctrl+W,
+    // independent of whatever command 'close-tab' is currently bound to (or
+    // even if it's been unbound) — matches the always-on guard this replaced.
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'w') e.preventDefault();
+    const cmd = dispatchCommand(e);
+    if (cmd) {
+      e.preventDefault();
+      handleAction(cmd, null);
+    }
+  });
+
+  // ── Resize handles
+  setupResize();
+  setupSplitResize();
+
+  // ── Tooltips
+  setupTooltips();
+
+  // ── Appearance settings (color/font-size) — apply live + persist
+  // Appearance is per-vault (EH-0015 §2): updates go to state.vaultConfig via
+  // setVaultConfig (Rust memory) and are flushed to disk by a 1s debounced
+  // saveVaultConfig. Live CSS vars are applied immediately.
+  document.addEventListener('change', e => {
+    if (e.target.type === 'color') {
+      document.documentElement.style.setProperty('--accent', e.target.value);
+      document.documentElement.style.setProperty('--toggle-on', e.target.value);
+      _setVaultConfigKey('accent_color', e.target.value);
+    }
+    if (e.target.id === 'font-size-slider') {
+      document.documentElement.style.setProperty('--font-size', e.target.value + 'px');
+      // font_size is stored as a number (matches Rust u32).
+      _setVaultConfigKey('font_size', Number(e.target.value));
+    }
+    // Vim keymap toggle (EH-0010): reconfigure the live CM6 editor + persist.
+    if (e.target.id === 'setting-vim-mode') {
+      toggleVimMode(e.target.checked);
+    }
+    // Deleted-files mode (EH-0009): per-vault, persisted to app.json.
+    if (e.target.id === 'delete-mode-select') {
+      _setVaultConfigKey('delete_mode', e.target.value);
+    }
+    // CLI enable toggle (EH-0006): spawn/stop the socket daemon on the backend.
+    if (e.target.id === 'setting-cli-enabled') {
+      if (state.settings) state.settings.cli = e.target.checked;
+      api.setCliEnabled(e.target.checked).catch(err => {
+        showToast(`CLI toggle failed: ${err.message || err.code || err}`);
+      });
+    }
+  });
+
+  // ── Register-CLI button (EH-0006) ─────────────────────
+  // Delegated click so it survives settings-panel re-renders.
+  document.addEventListener('click', e => {
+    const btn = e.target.closest('#setting-register-cli');
+    if (!btn) return;
+    btn.disabled = true;
+    api.registerCli()
+      .then(path => showToast(`CLI registered: ${path}`))
+      .catch(err => showToast(`Register CLI failed: ${err.message || err.code || err}`))
+      .finally(() => { btn.disabled = false; });
+  });
+}

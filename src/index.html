@@ -396,18 +396,50 @@
   </div>
 
   <!-- Scripts: plain ordered tags share one global scope (no modules yet). -->
-  <!-- vendor cm-editor → api → workspace → data → graph → views → hotkeys → modals → actions → main -->
-  <!-- workspace.js loads before data.js: data.js's initial `state` literal
-       calls createInitialWorkspace() to seed state.workspace. -->
+  <!-- Ordering is load-bearing below, not just cosmetic — a script may call a
+       global defined by an earlier tag. Known constraints, keep this list in
+       sync when adding/reordering tags:
+       - vendor/purify.min.js first: reading_view.js's _sanitizeHtml() calls
+         the global DOMPurify.sanitize() at runtime. (§8 XSS defense-in-depth;
+         backend already ammonia-cleans.)
+       - workspace.js before data.js: data.js's initial `state` literal calls
+         createInitialWorkspace() to seed state.workspace.
+       - settings_panels.js before settings_panels/*.js: each panel file
+         assigns into the SETTINGS_PANELS object settings_panels.js creates.
+       - file_tree.js before reading_view.js/properties.js: both call the
+         shared _escapeHtml() defined in file_tree.js.
+       - api.js before api_settings.js: api_settings.js extends the api
+         object api.js creates. -->
+  <script src="vendor/purify.min.js"></script>
   <script src="vendor/cm-editor.bundle.js"></script>
   <script src="js/api.js"></script>
+  <script src="js/api_settings.js"></script>
   <script src="js/workspace.js"></script>
   <script src="js/data.js"></script>
+  <script src="js/settings_panels.js"></script>
+  <script src="js/settings_panels/general.js"></script>
+  <script src="js/settings_panels/editor.js"></script>
+  <script src="js/settings_panels/files.js"></script>
+  <script src="js/settings_panels/appearance.js"></script>
+  <script src="js/settings_panels/hotkeys.js"></script>
+  <script src="js/settings_panels/keychain.js"></script>
+  <script src="js/settings_panels/core_plugins.js"></script>
+  <script src="js/settings_panels/community_plugins.js"></script>
+  <script src="js/settings_persistence.js"></script>
+  <script src="js/search_ui.js"></script>
+  <script src="js/resize.js"></script>
+  <script src="js/file_tree.js"></script>
+  <script src="js/reading_view.js"></script>
+  <script src="js/properties.js"></script>
+  <script src="js/word_count.js"></script>
+  <script src="js/editor_ui.js"></script>
   <script src="js/graph.js"></script>
   <script src="js/views.js"></script>
   <script src="js/hotkeys.js"></script>
+  <script src="js/settings_ui.js"></script>
   <script src="js/modals.js"></script>
   <script src="js/actions.js"></script>
+  <script src="js/events.js"></script>
   <script src="js/main.js"></script>
 </body>
 </html>

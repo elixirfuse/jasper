@@ -144,6 +144,16 @@ pub fn extract(markdown: &str) -> DocMeta {
 /// and should return either a vault-relative path (used as the `href`) or
 /// `None` to render as unresolvable (still emits an `<a>` with
 /// `data-wikilink` so the frontend can style broken links).
+///
+/// Output is passed through an ammonia `Builder` before return: pulldown-cmark
+/// emits raw HTML blocks/inline HTML verbatim per the CommonMark spec, so a
+/// note containing `<script>` or `onerror=` would otherwise reach the frontend
+/// reading-view `innerHTML` sink unstripped. The builder starts from ammonia's
+/// defaults (drops `<script>`, event-handler attributes, `javascript:` URIs,
+/// keeps normal markdown-rendered tags) and additionally allows the `class`
+/// and `data-*` attribute prefixes so the unresolved-wikilink markup
+/// (`data-wikilink`, `wikilink-unresolved`) the frontend relies on survives.
+/// The frontend additionally runs DOMPurify as defense-in-depth (§8 XSS gate).
 pub fn render(markdown: &str, resolve_wikilink: impl Fn(&str) -> Option<String>) -> String {
     // Pre-process: replace [[wikilinks]] with standard markdown links
     // before feeding to pulldown-cmark. This keeps the AST simple.
@@ -154,7 +164,17 @@ pub fn render(markdown: &str, resolve_wikilink: impl Fn(&str) -> Option<String>)
 
     let mut html_output = String::with_capacity(preprocessed.len() + 128);
     pulldown_cmark::html::push_html(&mut html_output, parser);
-    html_output
+
+    // Sanitize: strip raw HTML / event-handler attributes / dangerous URIs
+    // before the string leaves the backend. This is the primary XSS gate;
+    // the frontend re-sanitizes with DOMPurify as defense-in-depth. We keep
+    // `class` and `data-*` attributes so frontend CSS hooks (broken-link
+    // styling, embed selectors) survive the sanitize pass.
+    ammonia::Builder::default()
+        .add_generic_attributes(&["class"])
+        .add_generic_attribute_prefixes(&["data-"])
+        .clean(&html_output)
+        .to_string()
 }
 
 /// Replace `[[Target]]` and `[[Target|Alias]]` with Markdown links.

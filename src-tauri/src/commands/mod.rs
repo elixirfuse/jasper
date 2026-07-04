@@ -1,7 +1,12 @@
+/// Tauri command handlers for per-vault and global settings configuration.
 pub mod config;
+/// Tauri command handlers for filesystem operations (create, read, write, rename, delete).
 pub mod fs;
+/// Helper utilities used across Tauri command handlers.
 pub mod helpers;
+/// Tauri command handlers for managing the vault registry.
 pub mod registry;
+/// Tauri command handlers for searching and extracting metadata (backlinks, tags).
 pub mod search_meta;
 
 // Re-export helper functions used inside the crate (e.g. in tests.rs)

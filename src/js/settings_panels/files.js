@@ -1,0 +1,83 @@
+/* ═══════════════════════════════════════════════════════
+   JASPER UI — settings_panels/files.js
+   Files settings panel HTML content template.
+   ═══════════════════════════════════════════════════════ */
+
+'use strict';
+
+SETTINGS_PANELS.files = `
+    <div class="settings-item">
+      <div class="settings-item-info">
+        <div class="settings-item-label">Default file to open</div>
+        <div class="settings-item-desc">Choose which file to open when the app starts.</div>
+      </div>
+      <div class="settings-item-control">
+        <select class="settings-select"><option>Last opened</option><option>New tab</option></select>
+      </div>
+    </div>
+    <div class="settings-item">
+      <div class="settings-item-info">
+        <div class="settings-item-label">Default location for new notes</div>
+        <div class="settings-item-desc">Where newly created notes are placed.</div>
+      </div>
+      <div class="settings-item-control">
+        <select class="settings-select"><option>Vault folder</option><option>Current file folder</option><option>Specific folder</option></select>
+      </div>
+    </div>
+    <div class="settings-item">
+      <div class="settings-item-info">
+        <div class="settings-item-label">Default location for new attachments</div>
+        <div class="settings-item-desc">Where newly added attachments are placed.</div>
+      </div>
+      <div class="settings-item-control">
+        <select class="settings-select"><option>Vault folder</option><option>Current file folder</option><option>Specific folder</option></select>
+      </div>
+    </div>
+    <div class="settings-group-heading">Links</div>
+    <div class="settings-item">
+      <div class="settings-item-info">
+        <div class="settings-item-label">New link format</div>
+        <div class="settings-item-desc">What links to insert when auto-generating internal links.</div>
+      </div>
+      <div class="settings-item-control">
+        <select class="settings-select" style="min-width:180px"><option>Shortest path when possible</option><option>Relative path from note</option><option>Absolute path in vault</option></select>
+      </div>
+    </div>
+    <div class="settings-item">
+      <div class="settings-item-info">
+        <div class="settings-item-label">Automatically update internal links</div>
+        <div class="settings-item-desc">Turn off to be prompted to update links after renaming a file.</div>
+      </div>
+      <div class="settings-item-control">
+        <label class="toggle"><input type="checkbox" /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
+      </div>
+    </div>
+    <div class="settings-item">
+      <div class="settings-item-info">
+        <div class="settings-item-label">Use [[Wikilinks]]</div>
+        <div class="settings-item-desc">Auto-generate Wikilinks for [[links]] and ![[images]] instead of Markdown links.</div>
+      </div>
+      <div class="settings-item-control">
+        <label class="toggle"><input type="checkbox" checked /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
+      </div>
+    </div>
+    <div class="settings-group-heading">Trash</div>
+    <div class="settings-item">
+      <div class="settings-item-info">
+        <div class="settings-item-label">Confirm before deleting files</div>
+        <div class="settings-item-desc">Avoid accidentally deleting files.</div>
+      </div>
+      <div class="settings-item-control">
+        <label class="toggle"><input type="checkbox" checked /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
+      </div>
+    </div>
+    <div class="settings-item">
+      <div class="settings-item-info">
+        <div class="settings-item-label">Deleted files</div>
+        <div class="settings-item-desc">What happens to a file after you delete it.</div>
+      </div>
+      <div class="settings-item-control">
+        <select class="settings-select" id="delete-mode-select"><option value="system">Move to system trash</option><option value="trash">Move to .trash folder</option><option value="permanent">Permanently delete</option></select>
+      </div>
+    </div>
+  `;

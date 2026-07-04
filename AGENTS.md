@@ -64,6 +64,8 @@ pip install -r requirements.txt
 - The frontend is located in the `src` directory.
 - Use semantic HTML5, modern vanilla CSS, and clean JavaScript.
 - Avoid JS framework overhead unless explicitly asked.
+- `src/index.html` loads all JS as plain `<script>` tags (no `type="module"`) sharing one global scope. Order is load-bearing: a script may call a global an earlier tag defines. When splitting a file, do not copy-paste a shared helper into multiple new files — one gets silently shadowed by another with no error. Check `src/index.html`'s script-order comment block before adding/reordering tags.
+- `src/vendor/*.js` (e.g. `cm-editor.bundle.js`, `purify.min.js`) must be tracked in git. `cm-editor.bundle.js` is generated via `npm run build:editor`; other vendor files (e.g. `purify.min.js`) are manually vendored with no build step — if referenced from `index.html`, confirm with `git status` that they're committed, not just present on disk.
 
 ### Code Style & Formatting
 - Format Rust code with `cargo fmt`.

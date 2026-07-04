@@ -1,0 +1,108 @@
+use super::types::{GlobalConfig, SettingsError};
+use std::path::{Path, PathBuf};
+use tauri::Manager;
+
+/// Per-vault config directory name. All vault-local config (workspace,
+/// hotkeys, app, appearance, …) lives under `<vault>/.jasper/`.
+pub const VAULT_CONFIG_DIR: &str = ".jasper";
+
+/// Global config file stem (`<app_config_dir>/jasper.json`).
+const GLOBAL_CONFIG_STEM: &str = "jasper";
+/// Legacy config file stem (`<app_config_dir>/settings.json`) — read once for
+/// migration, never written by new code.
+const LEGACY_CONFIG_STEM: &str = "settings";
+
+/// Resolve the app config directory (`<userData>/.../com.whit3rabbit.jasper`
+/// on macOS). Errors surface as [`SettingsError::NoConfigDir`].
+pub(super) fn app_config_dir(app: &tauri::AppHandle) -> Result<PathBuf, SettingsError> {
+    app.path()
+        .app_config_dir()
+        .map_err(|_| SettingsError::NoConfigDir)
+}
+
+/// `<dir>/<stem>.json`.
+fn json_path(dir: &Path, stem: &str) -> PathBuf {
+    dir.join(format!("{stem}.json"))
+}
+
+/// Resolve the global config file path.
+fn global_config_path(app: &tauri::AppHandle) -> Result<PathBuf, SettingsError> {
+    Ok(json_path(&app_config_dir(app)?, GLOBAL_CONFIG_STEM))
+}
+
+/// Atomic write via temp-then-rename so a crash never leaves a half-written
+/// file. Reused by every persist path in this module and by
+/// [`crate::vault_config`] (hence `pub(crate)`).
+pub(crate) fn atomic_write_json(path: &Path, json: &str) -> Result<(), SettingsError> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// Load the global config from `jasper.json`.
+///
+/// Migration: if `jasper.json` is absent but the legacy `settings.json` exists,
+/// its appearance fields are lifted into a fresh `jasper.json` (which is then
+/// persisted) and returned. If neither exists, returns [`GlobalConfig::default`].
+pub fn load_global(app: &tauri::AppHandle) -> Result<GlobalConfig, SettingsError> {
+    let dir = app_config_dir(app)?;
+    let path = json_path(&dir, GLOBAL_CONFIG_STEM);
+
+    if path.exists() {
+        let raw = std::fs::read_to_string(&path)?;
+        // serde(default) per field handles partial / older files.
+        let cfg: GlobalConfig = serde_json::from_str(&raw)?;
+        return Ok(cfg);
+    }
+
+    // ── One-time migration from legacy settings.json ──
+    // Only `vault_path` is lifted here; legacy global appearance values
+    // (`accent_color`/`font_size`) are migrated per-vault by
+    // `vault_config::seed_defaults` when a vault is first opened.
+    let legacy = json_path(&dir, LEGACY_CONFIG_STEM);
+    if legacy.exists() {
+        if let Ok(raw) = std::fs::read_to_string(&legacy) {
+            if let Ok(legacy_v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                let mut cfg = GlobalConfig::default();
+                if let Some(s) = legacy_v.get("vault_path").and_then(|v| v.as_str()) {
+                    cfg.vault_path = s.to_owned();
+                }
+                // Persist the migrated config so subsequent loads skip this path.
+                let _ = save_global_to(&path, &cfg);
+                return Ok(cfg);
+            }
+        }
+    }
+
+    Ok(GlobalConfig::default())
+}
+
+/// Persist the global config to `jasper.json` atomically.
+pub fn save_global(app: &tauri::AppHandle, cfg: &GlobalConfig) -> Result<(), SettingsError> {
+    let path = global_config_path(app)?;
+    save_global_to(&path, cfg)
+}
+
+fn save_global_to(path: &Path, cfg: &GlobalConfig) -> Result<(), SettingsError> {
+    let json = serde_json::to_string_pretty(cfg)?;
+    atomic_write_json(path, &json)
+}
+
+// ── Back-compat load_settings / save_settings ───────────
+/// Read the global config. Returns [`GlobalConfig::default`] if absent.
+///
+/// Kept under the historical `load_settings` name so existing call sites and
+/// the `get_settings` Tauri command stay valid; equivalent to [`load_global`].
+pub fn load_settings(app: &tauri::AppHandle) -> Result<GlobalConfig, SettingsError> {
+    load_global(app)
+}
+
+/// Persist the global config atomically. Historical `save_settings` alias for
+/// [`save_global`].
+pub fn save_settings(app: &tauri::AppHandle, cfg: &GlobalConfig) -> Result<(), SettingsError> {
+    save_global(app, cfg)
+}

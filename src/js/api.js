@@ -261,6 +261,18 @@ const api = {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // Create a new binary attachment (image/audio/video). Byte-array twin of
+  // createNote: same serialized-worker path + containment guard, but skips
+  // the metadata cache (attachments aren't .md). Caller resolves the target
+  // rel via resolveAttachmentPath() first. `bytes` is a Uint8Array; Tauri's
+  // default IPC serializes it as base64-in-JSON (fine for KB-to-low-MB media;
+  // raw ArrayBuffer IPC is the documented escalation path if a future
+  // large-buffer use case needs it). Returns FileNode.
+  createAttachment(rel, bytes) {
+    return window.__TAURI__.core.invoke('create_attachment', { rel, contents: bytes })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // Create a new folder (parent must already exist). Returns FileNode.
   createFolder(rel) {
     return window.__TAURI__.core.invoke('create_folder', { rel })
@@ -355,3 +367,46 @@ const api = {
     return true;
   },
 };
+
+// ── Attachment path resolution (EH-0011 §8) ────────────────
+// Pure helper: combines the per-vault attachment config keys
+// (already in state.vaultConfig from get_vault_config, no new command) with an
+// optional active-note path + a filename to produce a vault-relative target
+// path for api.createAttachment(). Matches the three Obsidian routing modes:
+//   - 'vault'     → <filename> at the vault root
+//   - 'current'   → sibling of the active note (its parent folder)
+//   - 'subfolder' → inside the configured subfolder (default 'attachments'),
+//                   created on demand by the caller before the write
+// Falls back to 'vault' for an unknown/missing location, and to the basename
+// of `filename` if a path sneaks in. Exported globally so the future paste-
+// of-media card can call it without re-reading the config.
+function resolveAttachmentPath(filename, activeNotePath) {
+  const cfg = (typeof state !== 'undefined' && state.vaultConfig) || {};
+  const location = cfg.attachment_default_location || 'vault';
+  const justName = _basenameOf(filename);
+  switch (location) {
+    case 'current': {
+      if (!activeNotePath) return justName;
+      const slash = activeNotePath.lastIndexOf('/');
+      const dir = slash >= 0 ? activeNotePath.slice(0, slash) : '';
+      return dir ? `${dir}/${justName}` : justName;
+    }
+    case 'subfolder': {
+      const sub = cfg.attachment_subfolder_path || 'attachments';
+      return `${sub}/${justName}`;
+    }
+    case 'vault':
+    default:
+      // Unknown location → safe default (vault root).
+      return justName;
+  }
+}
+
+// Filename basename without extension ('a/b.png' → 'b.png'). Internal helper
+// for resolveAttachmentPath; not exported (the editor-facing basename without
+// extension lives in properties.js as _basename, with different semantics).
+function _basenameOf(path) {
+  if (!path) return '';
+  const slash = path.lastIndexOf('/');
+  return slash >= 0 ? path.slice(slash + 1) : path;
+}

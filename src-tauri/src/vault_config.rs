@@ -43,6 +43,22 @@ pub(crate) const DEFAULT_FONT_SIZE: u32 = 16;
 /// Default `delete_mode` — route to the OS recycle bin.
 pub(crate) const DEFAULT_DELETE_MODE: &str = "system";
 
+// ── Attachment storage defaults (EH-0011 §8) ─────────────
+// These back the future binary-media-paste card: the paste flow will read
+// `attachment_default_location` to decide where to drop a Pasted image, and
+// `attachment_subfolder_path` for the subfolder routing. `attachment_file_format`
+// carries a `${date}` placeholder the frontend expands (Obsidian uses the same
+// token, e.g. `Pasted image ${date}.png`). All three live in `app.json`
+// (NOT `appearance.json`) — they're storage, not visual — so they stay out of
+// `APPEARANCE_KEYS` and route through `split_save`'s default app branch.
+/// Default attachment root: `"vault"` (vault root), `"current"` (active note's
+/// folder), or `"subfolder"` (a single configurable folder across the vault).
+pub(crate) const DEFAULT_ATTACHMENT_LOCATION: &str = "vault";
+/// Folder used when `attachment_default_location == "subfolder"`. Vault-relative.
+pub(crate) const DEFAULT_ATTACHMENT_SUBFOLDER: &str = "attachments";
+/// Filename template for new attachments. `${date}` is expanded by the frontend.
+pub(crate) const DEFAULT_ATTACHMENT_FORMAT: &str = "Pasted-${date}.png";
+
 /// Config file stems under `.jasper/`.
 const APPEARANCE_STEM: &str = "appearance";
 const APP_STEM: &str = "app";
@@ -85,6 +101,12 @@ pub fn inject_defaults(map: &mut Map<String, Value>) {
         .or_insert_with(|| Value::Number(DEFAULT_FONT_SIZE.into()));
     map.entry("delete_mode")
         .or_insert_with(|| Value::String(DEFAULT_DELETE_MODE.to_owned()));
+    map.entry("attachment_default_location")
+        .or_insert_with(|| Value::String(DEFAULT_ATTACHMENT_LOCATION.to_owned()));
+    map.entry("attachment_subfolder_path")
+        .or_insert_with(|| Value::String(DEFAULT_ATTACHMENT_SUBFOLDER.to_owned()));
+    map.entry("attachment_file_format")
+        .or_insert_with(|| Value::String(DEFAULT_ATTACHMENT_FORMAT.to_owned()));
 }
 
 /// Load and merge the per-vault config. Reads `appearance.json` then `app.json`
@@ -194,13 +216,65 @@ mod tests {
     }
 
     #[test]
-    fn load_missing_files_yields_defaults() {
+    fn load_missing_files_yield_defaults() {
         let dir = unique_dir("missing");
         std::fs::create_dir_all(&dir).unwrap();
         let cfg = load(&dir).unwrap();
         assert_eq!(cfg["accent_color"], DEFAULT_ACCENT);
         assert_eq!(cfg["font_size"], DEFAULT_FONT_SIZE);
         assert_eq!(cfg["delete_mode"], DEFAULT_DELETE_MODE);
+        assert_eq!(
+            cfg["attachment_default_location"],
+            DEFAULT_ATTACHMENT_LOCATION
+        );
+        assert_eq!(
+            cfg["attachment_subfolder_path"],
+            DEFAULT_ATTACHMENT_SUBFOLDER
+        );
+        assert_eq!(cfg["attachment_file_format"], DEFAULT_ATTACHMENT_FORMAT);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // ── Attachment config (EH-0011 §8) ───────────────────────
+    // The three attachment keys must survive a save→load round-trip AND route
+    // to `app.json` (not `appearance.json`) — they're storage config, not
+    // visual, so `APPEARANCE_KEYS` deliberately excludes them. If they were
+    // ever added to `APPEARANCE_KEYS` by mistake, `split_save` would write
+    // them to `appearance.json` and the assertions below would catch it.
+    #[test]
+    fn attachment_keys_round_trip_through_split_save() {
+        let dir = unique_dir("attach_roundtrip");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut merged = Map::new();
+        merged.insert("accent_color".into(), Value::String("#abcdef".into()));
+        merged.insert(
+            "attachment_default_location".into(),
+            Value::String("subfolder".into()),
+        );
+        merged.insert(
+            "attachment_subfolder_path".into(),
+            Value::String("media".into()),
+        );
+        merged.insert(
+            "attachment_file_format".into(),
+            Value::String("image-${date}.jpg".into()),
+        );
+        split_save(&dir, &merged).unwrap();
+
+        let back = load(&dir).unwrap();
+        assert_eq!(back["attachment_default_location"], "subfolder");
+        assert_eq!(back["attachment_subfolder_path"], "media");
+        assert_eq!(back["attachment_file_format"], "image-${date}.jpg");
+        // The appearance file must NOT carry attachment keys (they're app-side).
+        let appearance = read_object(&dir, "appearance").unwrap();
+        assert!(
+            !appearance.contains_key("attachment_default_location"),
+            "attachment keys must route to app.json, not appearance.json"
+        );
+        let app = read_object(&dir, "app").unwrap();
+        assert_eq!(app["attachment_default_location"], "subfolder");
+        assert_eq!(app["attachment_subfolder_path"], "media");
+        assert_eq!(app["attachment_file_format"], "image-${date}.jpg");
         std::fs::remove_dir_all(&dir).ok();
     }
 

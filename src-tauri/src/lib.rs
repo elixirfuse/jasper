@@ -56,9 +56,9 @@ pub use config::{
     WindowState, VAULT_CONFIG_DIR,
 };
 pub use fsio::{
-    atomic_write, atomic_write_with_mtime, create_folder_at, create_note_at, delete_at,
-    probe_case_insensitive, read_file_at, read_tree, rename_at, stat_at, write_file_at, FileStat,
-    RenameResult, VaultError,
+    atomic_write, atomic_write_bytes, atomic_write_bytes_with_mtime, atomic_write_with_mtime,
+    create_attachment_at, create_folder_at, create_note_at, delete_at, probe_case_insensitive,
+    read_file_at, read_tree, rename_at, stat_at, write_file_at, FileStat, RenameResult, VaultError,
 };
 pub use metadata::{MetadataCache, RewriteReport};
 pub use nav_policy::{classify, NavDecision};
@@ -196,6 +196,7 @@ pub fn run() {
             commands::get_vault_fs_info,
             commands::write_file,
             commands::create_note,
+            commands::create_attachment,
             commands::create_folder,
             commands::rename_entry,
             commands::delete_entry,

@@ -102,6 +102,28 @@ pub fn create_note(
     Ok(node)
 }
 
+/// Create a new binary attachment (image/audio/video bytes). Byte-array twin
+/// of [`create_note`]: same serialized-worker path + watcher-echo suppression,
+/// but skips the metadata-cache reindex — attachments aren't `.md`, so they're
+/// not in the link/tag/graph cache surface and `reindex_after_write` would
+/// early-return on them anyway (kept out for parity clarity, not correctness).
+/// Frontend resolves the attachment folder (root/current/subfolder) per
+/// `attachment_default_location` config and passes the full vault-relative
+/// `rel`; the backend just writes to that path under the containment guard.
+#[tauri::command]
+pub fn create_attachment(
+    rel: String,
+    contents: Vec<u8>,
+    mtime_ms: Option<u128>,
+    state: State<AppState>,
+) -> Result<FileNode, VaultError> {
+    let rel_for_op = rel.clone();
+    let node = mutate_and_record(&state, &rel, move |root| {
+        fsio::create_attachment_at(root, &rel_for_op, &contents, mtime_ms)
+    })?;
+    Ok(node)
+}
+
 /// Create a folder.
 #[tauri::command]
 pub fn create_folder(rel: String, state: State<AppState>) -> Result<FileNode, VaultError> {

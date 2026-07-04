@@ -11,8 +11,8 @@
 mod common;
 
 use jasper_lib::{
-    create_folder_at, create_note_at, delete_at, read_file_at, read_tree, rename_at, stat_at,
-    write_file_at, VaultError,
+    create_attachment_at, create_folder_at, create_note_at, delete_at, read_file_at, read_tree,
+    rename_at, stat_at, write_file_at, VaultError,
 };
 
 // ── create + read round-trip ──────────────────────────────
@@ -193,5 +193,81 @@ fn stat_errors_not_found_for_missing() {
     assert!(
         matches!(r, Err(VaultError::NotFound)),
         "expected NotFound, got {r:?}"
+    );
+}
+
+// ── binary attachment write (EH-0011 §8) ───────────────────
+// create_attachment_at is the byte-array twin of create_note_at: same atomic
+// temp-then-rename + containment guard, same AlreadyExists guard, but writes
+// raw bytes so non-UTF-8 media (PNG/JPG/MP4) survive where the &str note path
+// would reject them. These tests pin the contract the future paste-of-media
+// card depends on.
+
+#[test]
+fn create_attachment_writes_and_reads_back_bytes() {
+    let (_guard, root) = common::build_vault();
+    // Parent dir must pre-exist (same contract as create_note_at).
+    std::fs::create_dir_all(root.join("media")).unwrap();
+    // Bytes that are NOT valid UTF-8 (0xFF 0xFE 0x00 is a BOM-ish sequence that
+    // would fail std::str::from_utf8). If create_attachment_at ever routed
+    // through the &str path, this would either panic or silently corrupt.
+    let bytes: &[u8] = &[0x89, 0x50, 0x4E, 0x47, 0xFF, 0xFE, 0x00, 0x0D];
+    let node = create_attachment_at(&root, "media/img.png", bytes, None).unwrap();
+    assert_eq!(node.rel_path, "media/img.png");
+    assert_eq!(node.kind, "file");
+    let back = std::fs::read(root.join("media/img.png")).unwrap();
+    assert_eq!(back, bytes, "bytes must round-trip exactly");
+}
+
+#[test]
+fn create_attachment_appears_in_tree() {
+    let (_guard, root) = common::build_vault();
+    std::fs::create_dir_all(root.join("attachments")).unwrap();
+    create_attachment_at(&root, "attachments/cat.jpg", &[0xFF, 0xD8, 0xFF], None).unwrap();
+    let tree = read_tree(&root).unwrap();
+    let rels: Vec<&str> = tree.iter().map(|n| n.rel_path.as_str()).collect();
+    assert!(
+        rels.contains(&"attachments/cat.jpg"),
+        "attachment should appear in tree, got {:?}",
+        rels
+    );
+}
+
+#[test]
+fn create_attachment_rejects_existing_path() {
+    let (_guard, root) = common::build_vault();
+    create_attachment_at(&root, "img.png", &[1, 2, 3], None).unwrap();
+    let second = create_attachment_at(&root, "img.png", &[4, 5, 6], None);
+    assert!(
+        matches!(second, Err(VaultError::AlreadyExists)),
+        "expected AlreadyExists on second write, got {:?}",
+        second
+    );
+    // Original bytes untouched.
+    let back = std::fs::read(root.join("img.png")).unwrap();
+    assert_eq!(back, vec![1, 2, 3]);
+}
+
+#[test]
+fn create_attachment_rejects_path_traversal() {
+    let (_guard, root) = common::build_vault();
+    let r = create_attachment_at(&root, "../escape.png", &[0], None);
+    assert!(
+        matches!(r, Err(VaultError::InvalidPath(_))),
+        "expected InvalidPath for traversal, got {:?}",
+        r
+    );
+}
+
+#[test]
+fn create_attachment_restores_explicit_mtime() {
+    let (_guard, root) = common::build_vault();
+    // A fixed past timestamp (2020-01-01T00:00:00Z ≈ 1577836800000 ms).
+    let fixed_ms: u128 = 1_577_836_800_000;
+    create_attachment_at(&root, "dated.png", &[0xAB, 0xCD], Some(fixed_ms)).unwrap();
+    let st = stat_at(&root, "dated.png").unwrap();
+    assert_eq!(
+        st.mtime_ms, fixed_ms,
+        "mtime must be restored to the caller-supplied value"
     );
 }

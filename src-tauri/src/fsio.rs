@@ -204,6 +204,40 @@ pub fn atomic_write_with_mtime(
     contents: &str,
     mtime_ms: Option<u128>,
 ) -> Result<(), VaultError> {
+    // `&str` is also `&[u8]`, but pass `contents.as_bytes()` through the closure
+    // so the bytes-path helper stays the single source of truth for the
+    // temp/rename/mtime sequence (no drift between the two variants).
+    write_via_tmp(target, contents.as_bytes(), mtime_ms)
+}
+
+/// Atomic binary write (no mtime restore). See [`atomic_write_bytes_with_mtime`].
+pub fn atomic_write_bytes(target: &Path, contents: &[u8]) -> Result<(), VaultError> {
+    atomic_write_bytes_with_mtime(target, contents, None)
+}
+
+/// Atomic binary write that optionally restores a specific `mtime_ms`.
+///
+/// Byte-array twin of [`atomic_write_with_mtime`], for attachment media
+/// (image/audio/video bytes) that aren't valid UTF-8 and so can't go through
+/// the `&str` path. Same temp-then-rename + optional mtime-restore sequence;
+/// the temp file starts with `.` so the watcher filters its echo.
+pub fn atomic_write_bytes_with_mtime(
+    target: &Path,
+    contents: &[u8],
+    mtime_ms: Option<u128>,
+) -> Result<(), VaultError> {
+    write_via_tmp(target, contents, mtime_ms)
+}
+
+/// Shared temp-then-rename + optional mtime-restore body for both the string
+/// and bytes atomic-write variants. `contents` is written verbatim; the temp
+/// path sits next to `target` so the rename stays same-filesystem (atomic).
+///
+/// Extracted so the mtime-restore block (Windows `OpenOptions::write` gotcha,
+/// `u64::try_from` range check, `UNIX_EPOCH + Duration`) lives in exactly one
+/// place — a previous version had it copy-pasted between the text and binary
+/// paths, which is how the Windows `File::open` regression slipped in.
+fn write_via_tmp(target: &Path, contents: &[u8], mtime_ms: Option<u128>) -> Result<(), VaultError> {
     let parent = target
         .parent()
         .ok_or_else(|| VaultError::InvalidPath("no parent".into()))?;
@@ -267,6 +301,30 @@ pub fn create_note_at(
         return Err(VaultError::AlreadyExists);
     }
     atomic_write_with_mtime(&abs, contents, mtime_ms)?;
+    node_for(root, &abs)
+}
+
+/// Create a new binary attachment (errors if the path already exists).
+///
+/// Byte-array twin of [`create_note_at`], for attachment media (image/audio/
+/// video) that isn't valid UTF-8 and so can't go through the `&str` note path.
+/// The parent directory MUST already exist — same contract as `create_note_at`;
+/// attachment-folder resolution (root / current-note / subfolder) is the
+/// frontend's job, since it owns the per-vault config (EH-0011 §8). Returns
+/// the new file's node so the caller can refresh the tree.
+///
+/// `mtime_ms`: if `Some`, set that mtime on the new file; `None` leaves now.
+pub fn create_attachment_at(
+    root: &Path,
+    rel: &str,
+    contents: &[u8],
+    mtime_ms: Option<u128>,
+) -> Result<FileNode, VaultError> {
+    let abs = resolve_in_vault(root, rel)?;
+    if abs.exists() {
+        return Err(VaultError::AlreadyExists);
+    }
+    atomic_write_bytes_with_mtime(&abs, contents, mtime_ms)?;
     node_for(root, &abs)
 }
 

@@ -26,8 +26,11 @@ function registerWatcherListener() {
 
     // Conflict detection: if the changed file is open in a dirty tab, warn the
     // user instead of silently overwriting their unsaved edits.
-    if (rel_path && state && state.tabs) {
-      const dirtyTab = state.tabs.find(t => t.path === rel_path && t.dirty);
+    if (rel_path && state && state.workspace) {
+      const dirtyTab = getAllLeafIds(state.workspace.root)
+        .map(id => findNodeById(state.workspace.root, id))
+        .flatMap(leaf => leaf.tabs)
+        .find(t => t.path === rel_path && t.dirty);
       if (dirtyTab) {
         const label = dirtyTab.title || rel_path;
         showToast(`"${label}" was changed externally. Save or discard your edits to sync.`);
@@ -106,6 +109,25 @@ function registerHotkeysWatcherListener() {
   });
 }
 
+// ── Per-vault workspace-change listener (EH-0013 hot-reload) ──
+// Subscribe to `vault://workspace-changed` events emitted by the Rust watcher
+// when `.jasper/workspace.json` changes on disk (e.g. external edit). Swaps
+// the freshly loaded split-tree into state.workspace and rebuilds the DOM.
+// A full renderWorkspaceTree() tears down every live CM6 instance, so an
+// external edit landing mid-drag would visibly interrupt a resize — an
+// acceptable, rare edge case, not worth a cross-file "is dragging" guard for.
+function registerWorkspaceWatcherListener() {
+  const eventApi = window.__TAURI__ && window.__TAURI__.event;
+  if (!eventApi) return;
+
+  eventApi.listen('vault://workspace-changed', (event) => {
+    const doc = (event && event.payload && event.payload.workspace) || null;
+    if (!doc) return;
+    state.workspace = deserializeWorkspace(doc);
+    renderWorkspaceTree();
+  });
+}
+
 // ── CLI dispatch listener (EH-0006) ──────────────────────
 // Subscribe to `cli://...` events emitted by the single-instance callback /
 // socket daemon. These arrive when a CLI invocation (`jasper file=…`,
@@ -113,6 +135,74 @@ function registerHotkeysWatcherListener() {
 // user-facing flow: open-vault switches the active vault, open-file opens an
 // editor tab, search opens the search panel seeded with the query, command
 // dispatches a registered command id. Safe before/after any vault is open.
+//
+// open-vault is async (it awaits a full vault-open round trip); the other
+// three are synchronous verbs that can arrive in the SAME CLI invocation
+// (`jasper vault=Other file=Note.md` emits open-vault then open-file back to
+// back). `_cliVaultSwitchInFlight` tracks the in-progress switch so the verb
+// handlers wait for it instead of racing it and acting against the still-old
+// vault's frontend state.
+let _cliVaultSwitchInFlight = null;
+
+async function _handleCliOpenVault(vaultId) {
+  if (typeof vaultId !== 'string') return;
+  try {
+    // Flush any pending debounced saves against the OUTGOING vault before
+    // switching — once api.openVault() resolves, the backend's
+    // vault_root/active_hotkeys/active_workspace/active_vault_config already
+    // point at the new vault, so a save that fires afterward would silently
+    // miss (or misdirect) the pending change.
+    flushHotkeysNow();
+    flushWorkspaceNow();
+    flushVaultConfigNow();
+    const nodes = await api.openVault(vaultId);
+    VAULT = nodes.map(n => ({
+      type:     n.kind,
+      name:     n.name,
+      rel_path: n.rel_path,
+      depth:    n.depth,
+      open:     n.kind === 'folder' ? false : undefined,
+    }));
+    await _loadAndApplyVaultConfig();
+    renderFileTree();
+    renderTabs();
+  } catch (err) {
+    showToast(`CLI: open vault failed: ${err.message || err.code || err}`);
+  }
+}
+
+// Open a file in the editor. Payload: { vault_id, rel_path }.
+function _handleCliOpenFile(payload) {
+  const { rel_path } = payload || {};
+  if (!rel_path) return;
+  const name = rel_path.split('/').pop().replace(/\.md$/, '');
+  openFileInEditor(name, rel_path);
+}
+
+// Open the search panel seeded with a query. Payload: { vault_id, query }.
+function _handleCliSearch(payload) {
+  const { query } = payload || {};
+  setLeftPanel(true);
+  state.activePanel = 'search';
+  $$('.header-icon[data-panel]').forEach(b => b.classList.remove('active'));
+  const searchBtn = document.querySelector('.header-icon[data-panel="search"]');
+  if (searchBtn) searchBtn.classList.add('active');
+  $$('.panel-view').forEach(v => v.classList.remove('active'));
+  const searchPanel = $('panel-search');
+  if (searchPanel) searchPanel.classList.add('active');
+  const input = $('panel-search-input');
+  if (input) {
+    input.value = query || '';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+}
+
+// Dispatch a registered command id. Payload: { vault_id, id }.
+function _handleCliCommand(payload) {
+  const { id } = payload || {};
+  if (id) handleAction(id, null);
+}
+
 function registerCliListener() {
   const eventApi = window.__TAURI__ && window.__TAURI__.event;
   if (!eventApi) return;
@@ -120,61 +210,57 @@ function registerCliListener() {
   // Open a different vault (emitted before open-file/search/command when the
   // CLI target isn't the currently-active one). Reuses the startup open flow.
   eventApi.listen('cli://open-vault', async (event) => {
-    const vaultId = event && event.payload;
-    if (typeof vaultId !== 'string') return;
-    try {
-      // Flush any pending debounced hotkey rebind against the OUTGOING vault
-      // before switching — once api.openVault() resolves, the backend's
-      // vault_root/active_hotkeys already point at the new vault, so a save
-      // that fires afterward would silently miss (or misdirect) the rebind.
-      flushHotkeysNow();
-      const nodes = await api.openVault(vaultId);
-      VAULT = nodes.map(n => ({
-        type:     n.kind,
-        name:     n.name,
-        rel_path: n.rel_path,
-        depth:    n.depth,
-        open:     n.kind === 'folder' ? false : undefined,
-      }));
-      await _loadAndApplyVaultConfig();
-      renderFileTree();
-      renderTabs();
-    } catch (err) {
-      showToast(`CLI: open vault failed: ${err.message || err.code || err}`);
+    _cliVaultSwitchInFlight = _handleCliOpenVault(event && event.payload);
+    await _cliVaultSwitchInFlight;
+    _cliVaultSwitchInFlight = null;
+  });
+
+  eventApi.listen('cli://open-file', async (event) => {
+    if (_cliVaultSwitchInFlight) await _cliVaultSwitchInFlight;
+    _handleCliOpenFile((event && event.payload) || {});
+  });
+
+  eventApi.listen('cli://search', async (event) => {
+    if (_cliVaultSwitchInFlight) await _cliVaultSwitchInFlight;
+    _handleCliSearch((event && event.payload) || {});
+  });
+
+  eventApi.listen('cli://command', async (event) => {
+    if (_cliVaultSwitchInFlight) await _cliVaultSwitchInFlight;
+    _handleCliCommand((event && event.payload) || {});
+  });
+}
+
+// Replay any CLI request that was resolved from this process's own cold-start
+// argv (see `dispatch_own_argv_on_cold_start` in lib.rs) before this
+// instance's own `cli://...` listeners existed to receive it as a live
+// event. Pull-based specifically to avoid that race: call once, early in
+// startup, after registerCliListener() so an OS single-instance re-launch
+// arriving in this same window still finds a listener. No-op outside the
+// Tauri runtime or when nothing is pending.
+async function _replayPendingCliEvents() {
+  if (!window.__TAURI__) return;
+  let events;
+  try {
+    events = await api.takePendingCliEvents();
+  } catch (err) {
+    return;
+  }
+  for (const [name, payload] of events || []) {
+    let parsed;
+    try { parsed = JSON.parse(payload); } catch (_) { parsed = payload; }
+    if (name === 'cli://open-vault') {
+      _cliVaultSwitchInFlight = _handleCliOpenVault(parsed);
+      await _cliVaultSwitchInFlight;
+      _cliVaultSwitchInFlight = null;
+    } else if (name === 'cli://open-file') {
+      _handleCliOpenFile(parsed || {});
+    } else if (name === 'cli://search') {
+      _handleCliSearch(parsed || {});
+    } else if (name === 'cli://command') {
+      _handleCliCommand(parsed || {});
     }
-  });
-
-  // Open a file in the editor. Payload: { vault_id, rel_path }.
-  eventApi.listen('cli://open-file', (event) => {
-    const { rel_path } = (event && event.payload) || {};
-    if (!rel_path) return;
-    const name = rel_path.split('/').pop().replace(/\.md$/, '');
-    openFileInEditor(name, rel_path);
-  });
-
-  // Open the search panel seeded with a query. Payload: { vault_id, query }.
-  eventApi.listen('cli://search', (event) => {
-    const { query } = (event && event.payload) || {};
-    setLeftPanel(true);
-    state.activePanel = 'search';
-    $$('.header-icon[data-panel]').forEach(b => b.classList.remove('active'));
-    const searchBtn = document.querySelector('.header-icon[data-panel="search"]');
-    if (searchBtn) searchBtn.classList.add('active');
-    $$('.panel-view').forEach(v => v.classList.remove('active'));
-    const searchPanel = $('panel-search');
-    if (searchPanel) searchPanel.classList.add('active');
-    const input = $('panel-search-input');
-    if (input) {
-      input.value = query || '';
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    }
-  });
-
-  // Dispatch a registered command id. Payload: { vault_id, id }.
-  eventApi.listen('cli://command', (event) => {
-    const { id } = (event && event.payload) || {};
-    if (id) handleAction(id, null);
-  });
+  }
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
@@ -240,6 +326,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
+  // Build the workspace split-tree DOM (EH-0013) before renderTabs()/
+  // bindEvents() look up #tab-bar — those elements now live inside the
+  // per-leaf template this clones, not statically in index.html.
+  renderWorkspaceTree();
   renderFileTree();
   renderTabs();
   bindEvents();
@@ -273,5 +363,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   registerWatcherListener();
   registerConfigWatcherListener();
   registerHotkeysWatcherListener();
+  registerWorkspaceWatcherListener();
   registerCliListener();
+  await _replayPendingCliEvents();
 });

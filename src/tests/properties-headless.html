@@ -27,10 +27,15 @@
 </head>
 <body>
 
-<!-- Minimal DOM stubs required by views.js / api.js -->
+<!-- Minimal DOM stubs required by views.js / api.js. The workspace-leaf
+     wrapper + data-role attributes mirror #workspace-leaf-template in
+     index.html (EH-0013): renderPropertiesPanel() looks up its DOM scoped to
+     `.workspace-leaf[data-leaf-id]`, not by global id. -->
 <div id="output"></div>
-<div id="editor-content">
-  <div class="properties-panel hidden" id="properties-panel"></div>
+<div class="workspace-leaf" data-leaf-id="leaf-1">
+  <div data-role="editor-content">
+    <div class="properties-panel hidden" data-role="properties-panel"></div>
+  </div>
 </div>
 
 <script>
@@ -78,10 +83,20 @@ let VAULT = [];
 // Active tab is a real vault-backed markdown file with frontmatter.
 const state = {
   activePanel: 'file-explorer',
-  tabs: [
-    { id: 'note-1', title: 'note', type: 'md', path: 'note.md', dirty: false, content: '' },
-  ],
-  activeTabId: 'note-1',
+  // Workspace split-tree (EH-0013): a single bare-leaf root, mirroring the
+  // real app's shape before any split occurs. See workspace.js.
+  workspace: {
+    root: {
+      kind: 'leaf',
+      id: 'leaf-1',
+      tabs: [
+        { id: 'note-1', title: 'note', type: 'md', path: 'note.md', dirty: false, content: '' },
+      ],
+      activeTabId: 'note-1',
+    },
+    activeLeafId: 'leaf-1',
+    leftSidebar: { collapsed: false },
+  },
 };
 
 const $  = id => document.getElementById(id);
@@ -90,6 +105,9 @@ const $$ = sel => document.querySelectorAll(sel);
 
 <!-- Load api.js (provides the global `api`, incl. api.getFileMetadata) -->
 <script src="../js/api.js"></script>
+
+<!-- Load workspace.js (tree accessors) -->
+<script src="../js/workspace.js"></script>
 
 <!-- Load views.js (provides renderPropertiesPanel, _fillPropertiesPanel) -->
 <script src="../js/views.js"></script>
@@ -134,7 +152,7 @@ window.__TAURI__ = {
   // Allow the async api.getFileMetadata promise to resolve.
   await new Promise(r => setTimeout(r, 60));
 
-  const panel = document.getElementById('properties-panel');
+  const panel = document.querySelector('.properties-panel');
 
   assert(
     'renderPropertiesPanel() calls api.getFileMetadata() (cache as source of truth)',

@@ -27,14 +27,19 @@
 </head>
 <body>
 
-<!-- Minimal DOM stubs required by api.js / views.js -->
+<!-- Minimal DOM stubs required by api.js / views.js. The workspace-leaf
+     wrapper + data-role attributes mirror #workspace-leaf-template in
+     index.html (EH-0013): mountEditor/renderTabs/etc. look up their DOM
+     scoped to `.workspace-leaf[data-leaf-id]`, not by global id. -->
 <div id="file-tree"></div>
-<div id="tab-bar"><button class="tab-new">+</button></div>
-<div id="editor-content"></div>
-<div id="view-graph" class="editor-special hidden"></div>
-<div id="view-canvas" class="editor-special hidden"></div>
-<div id="active-file-title"></div>
-<div class="editor-body" contenteditable="true" id="editor-body"></div>
+<div class="workspace-leaf" data-leaf-id="leaf-1">
+  <div data-role="tab-bar"><button class="tab-new">+</button></div>
+  <div data-role="editor-content"></div>
+  <div data-role="view-graph" class="editor-special hidden"></div>
+  <div data-role="view-canvas" class="editor-special hidden"></div>
+  <div data-role="active-file-title"></div>
+  <div class="editor-body" contenteditable="true" data-role="editor-body"></div>
+</div>
 <div id="word-count"></div>
 <div id="char-count"></div>
 <div id="quick-switcher-modal" class="hidden"></div>
@@ -131,10 +136,20 @@ const state = {
   leftPanelOpen: true,
   settingsOpen: false,
   activeSettingsTab: 'general',
-  tabs: [
-    { id: 'welcome', title: 'Welcome', type: 'md', path: null, dirty: false, content: '' },
-  ],
-  activeTabId: 'welcome',
+  // Workspace split-tree (EH-0013): a single bare-leaf root, mirroring the
+  // real app's shape before any split occurs. See workspace.js.
+  workspace: {
+    root: {
+      kind: 'leaf',
+      id: 'leaf-1',
+      tabs: [
+        { id: 'welcome', title: 'Welcome', type: 'md', path: null, dirty: false, content: '' },
+      ],
+      activeTabId: 'welcome',
+    },
+    activeLeafId: 'leaf-1',
+    leftSidebar: { collapsed: false },
+  },
   settings: { confirm_delete: false, accent_color: '#7c3aed', font_size: 16, vault_path: '' },
 };
 
@@ -145,7 +160,8 @@ const $$ = sel => document.querySelectorAll(sel);
 <!-- Load api.js (provides the global `api`) -->
 <script src="../js/api.js"></script>
 
-<!-- Load views.js (provides renderFileTree, openFileInEditor, saveActiveTab, etc.) -->
+<!-- Load workspace.js (tree accessors) + views.js (renderFileTree, openFileInEditor, saveActiveTab, etc.) -->
+<script src="../js/workspace.js"></script>
 <script src="../js/views.js"></script>
 
 <script>
@@ -244,18 +260,19 @@ async function runTests() {
   openFileInEditor('Projects', 'Projects.md');
 
   // A new tab should exist for Projects.md
-  const projectTab = state.tabs.find(t => t.path === 'Projects.md');
+  const leafAfterOpen = getActiveLeaf(state.workspace);
+  const projectTab = leafAfterOpen.tabs.find(t => t.path === 'Projects.md');
 
   assert(
     'openFileInEditor creates a new tab for Projects.md',
     !!projectTab,
-    'tabs: ' + JSON.stringify(state.tabs.map(t => ({ id: t.id, path: t.path })))
+    'tabs: ' + JSON.stringify(leafAfterOpen.tabs.map(t => ({ id: t.id, path: t.path })))
   );
 
   assert(
     'openFileInEditor makes Projects.md the active tab',
-    state.activeTabId === projectTab.id,
-    'activeTabId=' + state.activeTabId + ' projectTab.id=' + (projectTab && projectTab.id)
+    leafAfterOpen.activeTabId === projectTab.id,
+    'activeTabId=' + leafAfterOpen.activeTabId + ' projectTab.id=' + (projectTab && projectTab.id)
   );
 
   // Wait for the async readFile to resolve and populate tab.content
@@ -282,11 +299,12 @@ async function runTests() {
   const editedContent = MOCK_FILE_CONTENT + '\n\nEdited in smoke test.';
 
   // Directly replicate the onEditorInput side-effects.
+  const activeFileTitleEl = document.querySelector('[data-role="active-file-title"]');
   projectTab.content = editedContent;
   if (!projectTab.dirty) {
     projectTab.dirty = true;
     renderTabs();
-    $('active-file-title').textContent = projectTab.title + ' •';
+    activeFileTitleEl.textContent = projectTab.title + ' •';
   }
 
   assert(
@@ -297,8 +315,8 @@ async function runTests() {
 
   assert(
     'Tab title bar shows dirty indicator (bullet)',
-    $('active-file-title').textContent.includes('•'),
-    'active-file-title text: ' + $('active-file-title').textContent
+    activeFileTitleEl.textContent.includes('•'),
+    'active-file-title text: ' + activeFileTitleEl.textContent
   );
 
   // ── 5. save: saveActiveTab calls writeFile and clears dirty ───────────

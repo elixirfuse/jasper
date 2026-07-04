@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<!--
+  EH-0013 headless acceptance test — workspace split-tree data model.
+  Run via Playwright (workspace-headless.spec.js).
+
+  Pass criteria (all assertions must print PASS):
+    1. createInitialWorkspace seeds a single-leaf root with today's two default tabs.
+    2. splitLeaf (same direction as parent) adds a sibling and re-equalizes sizes.
+    3. splitLeaf (opposite direction) nests a wrapper split.
+    4. closeLeaf on a 2-leaf split collapses back to a bare leaf (no wrapper).
+    5. closeLeaf removing the middle of 3 leaves re-equalizes the remaining 2.
+    6. closeLeaf on the last leaf resets to a fresh single empty leaf.
+    7. serializeWorkspace/deserializeWorkspace round-trips id/title/type/path/pinned
+       and strips dirty/content.
+    8. deserializeWorkspace falls back to a safe single empty leaf on garbage input.
+    9. requestSaveWorkspace's debounce fires set_workspace + save_workspace once,
+       coalescing a burst of mutations.
+    10. Dragging a real .workspace-split-handle element resizes the two
+        neighboring panes proportionally and clamps at MIN_PANE_PERCENT.
+
+  Scenarios 1-8 exercise only the pure data model in workspace.js. 9-10 load
+  api.js/views.js/actions.js too, stub window.__TAURI__, and drive real DOM
+  (renderWorkspaceTree()'s cloned template + setupSplitResize()'s drag handlers).
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>EH-0013 Headless Test — Workspace Split-Tree</title>
+  <!-- Real layout CSS so scenario 10's dragged .workspace-split-handle has a
+       genuine flex-basis-driven size to compute deltas against. -->
+  <link rel="stylesheet" href="../styles/base.css" />
+  <link rel="stylesheet" href="../styles/layout.css" />
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre  { margin: 0; }
+  </style>
+</head>
+<body>
+
+<div id="output"></div>
+
+<!-- Minimal DOM stubs for scenarios 9-10 (mirrors #workspace-leaf-template in
+     index.html, trimmed to what renderWorkspaceTree()/setupSplitResize() need). -->
+<div class="workspace-root-mount" id="workspace-root-mount" style="width:600px;height:400px;position:relative;display:flex;"></div>
+<template id="workspace-leaf-template">
+  <div class="workspace-tabs"><div data-role="tab-bar"><button class="tab-new">+</button></div></div>
+  <div class="workspace-leaf-content">
+    <div class="tab-title-bar"><span data-role="active-file-title"></span></div>
+    <div class="workspace-tab-container">
+      <div data-role="editor-content"><h1 data-role="inline-title"></h1><div class="editor-body" data-role="editor-body"></div></div>
+      <div data-role="view-graph" class="editor-special hidden"></div>
+      <div data-role="view-canvas" class="editor-special hidden"></div>
+    </div>
+  </div>
+</template>
+
+<script>
+'use strict';
+
+// ── Test harness ─────────────────────────────────────────
+const results = [];
+let failures  = 0;
+
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label +
+      (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  const summary = document.createElement('pre');
+  summary.style.marginTop = '1em';
+  summary.className = failures === 0 ? 'pass' : 'fail';
+  summary.textContent = failures === 0
+    ? `\nAll ${results.length} assertions passed.`
+    : `\n${failures} of ${results.length} assertions FAILED.`;
+  out.appendChild(summary);
+
+  window.__TEST_RESULT__   = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__  = results;
+}
+
+// graph.js isn't loaded in this fixture; views.js references this global to
+// stop graph-view animation on tab switch.
+let graphAnimFrame = null;
+
+// ── Shared app globals (mirrors data.js shape; scenarios 9-10 need `state`) ──
+let VAULT = [];
+const state = {
+  activePanel: 'file-explorer',
+  leftPanelOpen: true,
+  workspace: null, // seeded per-scenario below
+};
+const $  = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+
+// ── Stub window.__TAURI__ so api.js / requestSaveWorkspace run headless ────
+const _invokeCalls = [];
+let _stubSavedDoc = null;
+window.__TAURI__ = {
+  core: {
+    invoke(cmd, args) {
+      _invokeCalls.push({ cmd, args });
+      if (cmd === 'set_workspace') { _stubSavedDoc = args.tree; return Promise.resolve(); }
+      if (cmd === 'get_workspace') return Promise.resolve(_stubSavedDoc);
+      return Promise.resolve(null);
+    },
+  },
+  event: { listen() { return Promise.resolve(() => {}); } },
+};
+</script>
+
+<!-- Unit under test: pure data model (1-8), plus api.js/views.js/actions.js
+     for the DOM-driving scenarios (9-10). -->
+<script src="../js/workspace.js"></script>
+<script src="../js/api.js"></script>
+<script src="../js/views.js"></script>
+<script src="../js/actions.js"></script>
+
+<script>
+'use strict';
+
+async function runTests() {
+  // ── 1. createInitialWorkspace seeds a single leaf with the two default tabs ──
+  const ws1 = createInitialWorkspace();
+  assert(
+    'createInitialWorkspace root is a bare leaf',
+    ws1.root.kind === 'leaf',
+    'kind=' + ws1.root.kind
+  );
+  assert(
+    'createInitialWorkspace seeds release-notes + welcome tabs',
+    ws1.root.tabs.length === 2 &&
+      ws1.root.tabs[0].id === 'release-notes' &&
+      ws1.root.tabs[1].id === 'welcome',
+    'tabs=' + JSON.stringify(ws1.root.tabs.map(t => t.id))
+  );
+  assert(
+    'createInitialWorkspace activeLeafId points at the root leaf',
+    ws1.activeLeafId === ws1.root.id,
+    'activeLeafId=' + ws1.activeLeafId + ' root.id=' + ws1.root.id
+  );
+
+  // ── 2. splitLeaf same-direction adds a sibling, re-equalizes sizes ──────
+  const ws2 = createInitialWorkspace();
+  const rootLeafId = ws2.root.id;
+  const newLeafId = splitLeaf(ws2, rootLeafId, 'horizontal');
+  assert(
+    'splitLeaf wraps a bare-leaf root in a horizontal split',
+    ws2.root.kind === 'split' && ws2.root.direction === 'horizontal',
+    'root=' + JSON.stringify({ kind: ws2.root.kind, direction: ws2.root.direction })
+  );
+  assert(
+    'splitLeaf produces 2 children at 50/50',
+    ws2.root.children.length === 2 &&
+      ws2.root.sizes[0] === 50 && ws2.root.sizes[1] === 50,
+    'sizes=' + JSON.stringify(ws2.root.sizes)
+  );
+  assert(
+    'splitLeaf makes the new leaf active',
+    ws2.activeLeafId === newLeafId,
+    'activeLeafId=' + ws2.activeLeafId
+  );
+  assert(
+    'splitLeaf opens the new pane with a fresh empty tab, not a duplicate',
+    ws2.root.children[1].tabs.length === 1 && ws2.root.children[1].tabs[0].type === 'empty',
+    'tabs=' + JSON.stringify(ws2.root.children[1].tabs)
+  );
+
+  // A same-direction second split adds a 3rd sibling, re-equalizing to ~33.33 each.
+  const secondLeafId = splitLeaf(ws2, newLeafId, 'horizontal');
+  assert(
+    'second same-direction split adds a 3rd sibling to one split (no re-nesting)',
+    ws2.root.kind === 'split' && ws2.root.children.length === 3,
+    'children=' + ws2.root.children.length
+  );
+  assert(
+    'sizes re-equalize to 100/3 each after the 3rd sibling joins',
+    ws2.root.sizes.every(s => Math.abs(s - 100 / 3) < 1e-9),
+    'sizes=' + JSON.stringify(ws2.root.sizes)
+  );
+
+  // ── 3. splitLeaf opposite direction nests a wrapper (tree depth 2) ──────
+  const ws3 = createInitialWorkspace();
+  const l1 = ws3.root.id;
+  const l2 = splitLeaf(ws3, l1, 'horizontal'); // root becomes horizontal split [l1, l2]
+  const l3 = splitLeaf(ws3, l2, 'vertical');   // l2's slot becomes a vertical split [l2, l3]
+  assert(
+    'opposite-direction split creates a nested wrapper (depth 2)',
+    ws3.root.kind === 'split' && ws3.root.direction === 'horizontal' &&
+      ws3.root.children[1].kind === 'split' && ws3.root.children[1].direction === 'vertical',
+    'shape=' + JSON.stringify({ rootDir: ws3.root.direction, childKind: ws3.root.children[1].kind })
+  );
+  assert(
+    'findNodeById locates a leaf nested two levels deep',
+    !!findNodeById(ws3.root, l3),
+    'found=' + !!findNodeById(ws3.root, l3)
+  );
+
+  // ── 4. closeLeaf on a 2-leaf split collapses back to a bare leaf ────────
+  const ws4 = createInitialWorkspace();
+  const ws4l1 = ws4.root.id;
+  const ws4l2 = splitLeaf(ws4, ws4l1, 'horizontal');
+  closeLeaf(ws4, ws4l2);
+  assert(
+    'closeLeaf collapses a 2-child split back to a bare leaf (no wrapper remains)',
+    ws4.root.kind === 'leaf' && ws4.root.id === ws4l1,
+    'root=' + JSON.stringify({ kind: ws4.root.kind, id: ws4.root.id })
+  );
+
+  // ── 5. closeLeaf removing the middle of 3 leaves re-equalizes the remaining 2 ──
+  const ws5 = createInitialWorkspace();
+  const ws5l1 = ws5.root.id;
+  const ws5l2 = splitLeaf(ws5, ws5l1, 'horizontal');
+  const ws5l3 = splitLeaf(ws5, ws5l2, 'horizontal');
+  closeLeaf(ws5, ws5l2); // middle of [l1, l2, l3]
+  assert(
+    'closeLeaf on the middle of 3 leaves leaves exactly 2 remaining',
+    ws5.root.kind === 'split' && ws5.root.children.length === 2,
+    'children=' + (ws5.root.children ? ws5.root.children.length : 'n/a')
+  );
+  assert(
+    'remaining 2 leaves are l1 and l3, re-equalized to 50/50',
+    ws5.root.children.map(c => c.id).sort().join(',') === [ws5l1, ws5l3].sort().join(',') &&
+      ws5.root.sizes[0] === 50 && ws5.root.sizes[1] === 50,
+    'children=' + JSON.stringify(ws5.root.children.map(c => c.id)) + ' sizes=' + JSON.stringify(ws5.root.sizes)
+  );
+
+  // ── 6. closeLeaf on the last leaf resets to a fresh single empty leaf ───
+  const ws6 = createInitialWorkspace();
+  closeLeaf(ws6, ws6.root.id);
+  assert(
+    'closeLeaf on the only leaf never leaves zero panes — resets to one empty leaf',
+    ws6.root.kind === 'leaf' && ws6.root.tabs.length === 1 && ws6.root.tabs[0].type === 'empty',
+    'root=' + JSON.stringify(ws6.root)
+  );
+
+  // ── 7. serialize/deserialize round-trip ─────────────────────────────────
+  const ws7 = createInitialWorkspace();
+  ws7.root.tabs[0].dirty = true;
+  ws7.root.tabs[0].content = 'unsaved scratch text';
+  ws7.root.tabs[0].pinned = true;
+  const wire = serializeWorkspace(ws7);
+  assert(
+    'serializeWorkspace strips dirty/content',
+    wire.root.tabs[0].dirty === undefined && wire.root.tabs[0].content === undefined,
+    'tab=' + JSON.stringify(wire.root.tabs[0])
+  );
+  assert(
+    'serializeWorkspace preserves pinned',
+    wire.root.tabs[0].pinned === true,
+    'tab=' + JSON.stringify(wire.root.tabs[0])
+  );
+  const restored = deserializeWorkspace(wire);
+  assert(
+    'deserializeWorkspace round-trips id/title/type',
+    restored.root.tabs[0].id === 'release-notes' &&
+      restored.root.tabs[0].title === 'Release Notes 0.1.0' &&
+      restored.root.tabs[0].type === 'md',
+    'tab=' + JSON.stringify(restored.root.tabs[0])
+  );
+  assert(
+    'deserializeWorkspace round-trips pinned and resets dirty/content to session defaults',
+    restored.root.tabs[0].pinned === true &&
+      restored.root.tabs[0].dirty === false &&
+      restored.root.tabs[0].content === '',
+    'tab=' + JSON.stringify(restored.root.tabs[0])
+  );
+
+  // A split tree round-trips its shape too.
+  const ws7b = createInitialWorkspace();
+  splitLeaf(ws7b, ws7b.root.id, 'vertical');
+  const restoredSplit = deserializeWorkspace(serializeWorkspace(ws7b));
+  assert(
+    'a split tree round-trips its shape (kind/direction/children count)',
+    restoredSplit.root.kind === 'split' &&
+      restoredSplit.root.direction === 'vertical' &&
+      restoredSplit.root.children.length === 2,
+    'root=' + JSON.stringify({ kind: restoredSplit.root.kind, direction: restoredSplit.root.direction })
+  );
+
+  // ── 8. deserializeWorkspace tolerates garbage input ─────────────────────
+  [undefined, null, {}, { root: null }, { root: {} }, { root: { kind: 'bogus' } }, 'not an object'].forEach((garbage, i) => {
+    const safe = deserializeWorkspace(garbage);
+    assert(
+      `deserializeWorkspace(garbage #${i}) falls back to a safe single empty leaf`,
+      safe && safe.root && safe.root.kind === 'leaf' && Array.isArray(safe.root.tabs) && safe.root.tabs.length >= 1,
+      'input=' + JSON.stringify(garbage) + ' result=' + JSON.stringify(safe && safe.root)
+    );
+  });
+
+  // ── 9. requestSaveWorkspace debounces a burst into one set+save round-trip ──
+  state.workspace = createInitialWorkspace();
+  splitLeaf(state.workspace, state.workspace.root.id, 'horizontal');
+  _invokeCalls.length = 0;
+  requestSaveWorkspace();
+  requestSaveWorkspace(); // a second mutation within the debounce window...
+  await new Promise(r => setTimeout(r, 200));
+  assert(
+    'requestSaveWorkspace has not fired yet within the debounce window',
+    _invokeCalls.length === 0,
+    'calls so far=' + _invokeCalls.length
+  );
+  await new Promise(r => setTimeout(r, 1000)); // ...coalesces into one flush
+  const setCalls = _invokeCalls.filter(c => c.cmd === 'set_workspace');
+  const saveCalls = _invokeCalls.filter(c => c.cmd === 'save_workspace');
+  assert(
+    'debounced requestSaveWorkspace invoked set_workspace exactly once',
+    setCalls.length === 1,
+    'set_workspace calls=' + setCalls.length
+  );
+  assert(
+    'debounced requestSaveWorkspace invoked save_workspace exactly once',
+    saveCalls.length === 1,
+    'save_workspace calls=' + saveCalls.length
+  );
+  assert(
+    'the saved document reflects the split (2 leaves)',
+    setCalls[0] && setCalls[0].args.tree.root.kind === 'split' &&
+      setCalls[0].args.tree.root.children.length === 2,
+    'tree=' + JSON.stringify(setCalls[0] && setCalls[0].args.tree.root)
+  );
+
+  // ── 10. dragging a real .workspace-split-handle resizes both neighbors ──
+  state.workspace = createInitialWorkspace();
+  splitLeaf(state.workspace, state.workspace.root.id, 'horizontal');
+  renderWorkspaceTree();
+  setupSplitResize();
+
+  const handle = document.querySelector('.workspace-split-handle');
+  const handleRect = handle.getBoundingClientRect();
+  const mountRect = $('workspace-root-mount').getBoundingClientRect();
+  const startX = handleRect.left + handleRect.width / 2;
+  const startY = handleRect.top + handleRect.height / 2;
+
+  // mousedown must dispatch ON the handle element (not document) so
+  // e.target.closest('.workspace-split-handle') in the real handler resolves
+  // it — event bubbling still reaches the document-level listener.
+  function fireMouse(type, x, y) {
+    const target = type === 'mousedown' ? handle : document;
+    target.dispatchEvent(new MouseEvent(type, { clientX: x, clientY: y, bubbles: true }));
+  }
+  fireMouse('mousedown', startX, startY);
+  fireMouse('mousemove', startX + mountRect.width * 0.2, startY);
+  fireMouse('mouseup', startX + mountRect.width * 0.2, startY);
+
+  const sizesAfterDrag = state.workspace.root.sizes;
+  assert(
+    'dragging the split handle right grows the left pane past 50%',
+    sizesAfterDrag[0] > 55,
+    'sizes=' + JSON.stringify(sizesAfterDrag)
+  );
+  assert(
+    'the two sizes still sum to 100 (nothing lost/gained)',
+    Math.abs(sizesAfterDrag[0] + sizesAfterDrag[1] - 100) < 0.01,
+    'sizes=' + JSON.stringify(sizesAfterDrag)
+  );
+
+  // Dragging far past the container clamps at MIN_PANE_PERCENT, not 0/negative.
+  fireMouse('mousedown', startX, startY);
+  fireMouse('mousemove', startX + mountRect.width * 5, startY); // wildly past the right edge
+  fireMouse('mouseup', startX + mountRect.width * 5, startY);
+  const sizesAfterExtremeDrag = state.workspace.root.sizes;
+  assert(
+    'dragging far past the edge clamps the shrinking pane at MIN_PANE_PERCENT',
+    Math.abs(sizesAfterExtremeDrag[1] - MIN_PANE_PERCENT) < 0.01,
+    'sizes=' + JSON.stringify(sizesAfterExtremeDrag)
+  );
+
+  printResults();
+}
+
+runTests();
+</script>
+</body>
+</html>

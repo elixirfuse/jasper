@@ -70,7 +70,9 @@ function printResults() {
 Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true });
 </script>
 
-<!-- Load data.js (state, COMMANDS), api.js (api), hotkeys.js (unit under test) -->
+<!-- Load workspace.js (createInitialWorkspace, used by data.js's initial state),
+     data.js (state, COMMANDS), api.js (api), hotkeys.js (unit under test) -->
+<script src="../js/workspace.js"></script>
 <script src="../js/data.js"></script>
 <script src="../js/api.js"></script>
 <script src="../js/hotkeys.js"></script>

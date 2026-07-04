@@ -81,3 +81,5 @@ TODO.md
 
 # Security audit
 .security-audit/
+.mcp.json
+.gitignore

@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use tauri::{AppHandle, Emitter, Manager, Runtime};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
 use crate::cli::{self, parse_cli_args, CliEmitter, DispatchOutcome};
 use crate::AppState;
@@ -457,6 +457,20 @@ fn register_cli_for_platform(exe: &std::path::Path) -> Result<String, String> {
         "{} (note: add ~/.local/bin to your PATH if it isn't already)",
         fallback.display()
     ))
+}
+
+/// Drain and return any CLI events resolved from this process's own cold-start
+/// argv (see `dispatch_own_argv_on_cold_start` in lib.rs) — a pull instead of
+/// a push, so it can't race the frontend's listener registration on startup.
+/// Each `(name, payload)` pair mirrors exactly what a live `cli://...` event
+/// carries (payload is the same JSON-encoded string); the frontend parses and
+/// replays them through the same handlers used for the live event listeners.
+#[tauri::command]
+pub fn take_pending_cli_events(state: State<AppState>) -> Vec<(String, String)> {
+    std::mem::take(&mut *state.pending_cli_events.lock().unwrap())
+        .into_iter()
+        .map(|(name, payload)| (name.to_string(), payload))
+        .collect()
 }
 
 #[cfg(windows)]

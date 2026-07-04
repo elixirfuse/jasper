@@ -73,19 +73,9 @@
           </button>
         </div>
 
-        <!-- Tab bar -->
-        <div class="tab-bar" id="tab-bar">
-          <div class="tab" data-tab="release-notes">
-            <span class="tab-title">Release Notes 0.1.0</span>
-          </div>
-          <div class="tab tab-active" data-tab="welcome">
-            <span class="tab-title">Welcome</span>
-            <button class="tab-close" title="Close tab">×</button>
-          </div>
-          <button class="tab-new" title="New tab (Cmd+T)" data-action="new-tab">+</button>
-          <button class="tab-overflow" title="More tabs">˅</button>
-          <button class="tab-split" title="Split view">⊡</button>
-        </div>
+        <!-- Tab bar now lives per-pane inside .workspace-leaf (EH-0013) —
+             see #workspace-leaf-template below — since a split pane needs
+             its own tab strip, not one spanning the whole window. -->
 
         <div class="header-right">
           <button class="header-icon" title="Toggle left sidebar" data-action="toggle-left-sidebar">
@@ -173,72 +163,10 @@
         <!-- Resize handle -->
         <div class="resize-handle" id="resize-handle"></div>
 
-        <!-- Editor area -->
-        <main class="editor-area" id="editor-area">
-
-          <!-- Per-tab header -->
-          <div class="tab-title-bar">
-            <span class="active-file-title" id="active-file-title">Welcome</span>
-            <div class="tab-actions">
-              <button class="tab-action-btn" title="Toggle reading view" data-action="toggle-reading-view">
-                <svg viewBox="0 0 24 24"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
-              </button>
-              <button class="tab-action-btn" title="More options" data-action="open-pane-menu">
-                <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
-              </button>
-            </div>
-          </div>
-
-          <!-- Markdown editor content (default) -->
-          <div class="editor-content" id="editor-content">
-            <!-- Properties panel: frontmatter + tags from the metadata cache.
-                 Populated by renderPropertiesPanel() in views.js; hidden when the
-                 active tab has no frontmatter/tags or is a special view. -->
-            <div class="properties-panel hidden" id="properties-panel" aria-label="Note properties"></div>
-            <h1 class="inline-title" contenteditable="true" data-placeholder="Untitled">Welcome</h1>
-            <div class="editor-body" contenteditable="true" id="editor-body">
-              <p>Welcome to your Jasper vault. Start typing here...</p>
-              <p>This is the Jasper note-taking app UI.</p>
-              <ul>
-                <li>Use the left sidebar to navigate files</li>
-                <li>Click the ribbon icons to trigger actions</li>
-                <li>Open Settings with <kbd>Cmd+,</kbd></li>
-              </ul>
-            </div>
-          </div>
-
-          <!-- Graph view (shown when graph tab is active) -->
-          <div class="editor-special hidden" id="view-graph">
-            <canvas id="graph-canvas"></canvas>
-            <div class="graph-controls">
-              <button class="graph-ctrl-btn" title="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
-              <button class="graph-ctrl-btn" title="Zoom in">+</button>
-              <button class="graph-ctrl-btn" title="Reset zoom"><svg viewBox="0 0 24 24"><polyline points="1 4 1 10 7 10"/><polyline points="23 20 23 14 17 14"/><path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 0 1 3.51 15"/></svg></button>
-              <button class="graph-ctrl-btn" title="Fit to screen"><svg viewBox="0 0 24 24"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg></button>
-              <button class="graph-ctrl-btn" title="Zoom out">−</button>
-            </div>
-          </div>
-
-          <!-- Canvas view (shown when canvas tab is active) -->
-          <div class="editor-special hidden" id="view-canvas">
-            <div class="canvas-empty">
-              <div class="canvas-empty-options">
-                <button class="canvas-add-btn" title="Add blank card">
-                  <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/></svg>
-                  <span>Blank card</span>
-                </button>
-                <button class="canvas-add-btn" title="Add note from file">
-                  <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-                  <span>From note</span>
-                </button>
-                <button class="canvas-add-btn" title="Add media">
-                  <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
-                  <span>Media</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </main>
+        <!-- Workspace split-tree mount (EH-0013): renderWorkspaceTree() in
+             views.js recursively populates this from state.workspace, cloning
+             #workspace-leaf-template per leaf. Empty until first render. -->
+        <div class="workspace-root-mount" id="workspace-root-mount"></div>
       </div>
 
       <!-- Status bar (bottom) -->
@@ -266,6 +194,94 @@
       </footer>
     </div><!-- /.main-content -->
   </div><!-- /.app-window -->
+
+  <!-- ═══════════════════════════════════════════
+       WORKSPACE LEAF TEMPLATE (EH-0013)
+       Cloned once per leaf by renderWorkspaceTree() in views.js. Holds the
+       markup that used to be static inside <main class="editor-area">: the
+       per-pane tab strip, tab title bar, and editor/graph/canvas content
+       hosts. IDs here (#tab-bar, #editor-content, #editor-body, #view-graph,
+       #view-canvas, #active-file-title, #properties-panel) stay globally
+       unique because only one leaf is ever rendered until multi-instance CM6
+       (a later EH-0013 step) makes them leaf-scoped.
+  ═══════════════════════════════════════════ -->
+  <template id="workspace-leaf-template">
+    <div class="workspace-tabs">
+      <div class="tab-bar" data-role="tab-bar">
+        <button class="tab-new" title="New tab (Cmd+T)" data-action="new-tab">+</button>
+        <button class="tab-overflow" title="More tabs">˅</button>
+        <button class="tab-split" title="Split view" data-action="split-right">⊡</button>
+      </div>
+    </div>
+    <div class="workspace-leaf-content">
+      <!-- Per-tab header -->
+      <div class="tab-title-bar">
+        <span class="active-file-title" data-role="active-file-title">Welcome</span>
+        <div class="tab-actions">
+          <button class="tab-action-btn" title="Toggle reading view" data-action="toggle-reading-view">
+            <svg viewBox="0 0 24 24"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+          </button>
+          <button class="tab-action-btn" title="More options" data-action="open-pane-menu">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="workspace-tab-container">
+        <!-- Markdown editor content (default) -->
+        <div class="editor-content" data-role="editor-content">
+          <!-- Properties panel: frontmatter + tags from the metadata cache.
+               Populated by renderPropertiesPanel() in views.js; hidden when the
+               active tab has no frontmatter/tags or is a special view. Per-leaf
+               (not a singular global): each pane can show a different file, so
+               each pane shows that file's own properties. -->
+          <div class="properties-panel hidden" data-role="properties-panel" aria-label="Note properties"></div>
+          <h1 class="inline-title" contenteditable="true" data-placeholder="Untitled" data-role="inline-title">Welcome</h1>
+          <div class="editor-body" contenteditable="true" data-role="editor-body">
+            <p>Welcome to your Jasper vault. Start typing here...</p>
+            <p>This is the Jasper note-taking app UI.</p>
+            <ul>
+              <li>Use the left sidebar to navigate files</li>
+              <li>Click the ribbon icons to trigger actions</li>
+              <li>Open Settings with <kbd>Cmd+,</kbd></li>
+            </ul>
+          </div>
+        </div>
+
+        <!-- Graph view (shown when graph tab is active) -->
+        <div class="editor-special hidden" data-role="view-graph">
+          <canvas id="graph-canvas"></canvas>
+          <div class="graph-controls">
+            <button class="graph-ctrl-btn" title="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
+            <button class="graph-ctrl-btn" title="Zoom in">+</button>
+            <button class="graph-ctrl-btn" title="Reset zoom"><svg viewBox="0 0 24 24"><polyline points="1 4 1 10 7 10"/><polyline points="23 20 23 14 17 14"/><path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 0 1 3.51 15"/></svg></button>
+            <button class="graph-ctrl-btn" title="Fit to screen"><svg viewBox="0 0 24 24"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg></button>
+            <button class="graph-ctrl-btn" title="Zoom out">−</button>
+          </div>
+        </div>
+
+        <!-- Canvas view (shown when canvas tab is active) -->
+        <div class="editor-special hidden" data-role="view-canvas">
+          <div class="canvas-empty">
+            <div class="canvas-empty-options">
+              <button class="canvas-add-btn" title="Add blank card">
+                <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/></svg>
+                <span>Blank card</span>
+              </button>
+              <button class="canvas-add-btn" title="Add note from file">
+                <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                <span>From note</span>
+              </button>
+              <button class="canvas-add-btn" title="Add media">
+                <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+                <span>Media</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </template>
 
   <!-- ═══════════════════════════════════════════
        SETTINGS MODAL
@@ -380,9 +396,12 @@
   </div>
 
   <!-- Scripts: plain ordered tags share one global scope (no modules yet). -->
-  <!-- vendor cm-editor → api → data → graph → views → hotkeys → modals → actions → main -->
+  <!-- vendor cm-editor → api → workspace → data → graph → views → hotkeys → modals → actions → main -->
+  <!-- workspace.js loads before data.js: data.js's initial `state` literal
+       calls createInitialWorkspace() to seed state.workspace. -->
   <script src="vendor/cm-editor.bundle.js"></script>
   <script src="js/api.js"></script>
+  <script src="js/workspace.js"></script>
   <script src="js/data.js"></script>
   <script src="js/graph.js"></script>
   <script src="js/views.js"></script>

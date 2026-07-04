@@ -35,6 +35,9 @@ const DEFAULT_HOTKEYS = {
   'search-in-vault':       ['Mod+Shift+F'],
   'toggle-bold':           ['Mod+B'],
   'toggle-italic':         ['Mod+I'],
+  'split-right':           [],
+  'split-down':            [],
+  'close-pane':            ['Mod+Shift+W'],
 };
 
 // True if the platform treats Cmd as the primary modifier (macOS).

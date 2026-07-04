@@ -26,11 +26,28 @@ let _vaultConfigSaveTimer = null;
 function _requestSaveVaultConfig() {
   if (!window.__TAURI__) return;
   clearTimeout(_vaultConfigSaveTimer);
-  _vaultConfigSaveTimer = setTimeout(() => {
-    api.saveVaultConfig().catch(err => {
-      console.warn('[vaultConfig] saveVaultConfig failed:', err);
-    });
-  }, VAULT_CONFIG_SAVE_DEBOUNCE_MS);
+  _vaultConfigSaveTimer = setTimeout(_flushVaultConfigToBackend, VAULT_CONFIG_SAVE_DEBOUNCE_MS);
+}
+
+function _flushVaultConfigToBackend() {
+  api.saveVaultConfig().catch(err => {
+    console.warn('[vaultConfig] saveVaultConfig failed:', err);
+  });
+}
+
+// Immediately flush any pending debounced vault-config save against the
+// CURRENTLY active vault, cancelling the timer. Call this before switching to
+// a different vault (e.g. `cli://open-vault`) — otherwise a pending
+// appearance/delete-mode change made in the outgoing vault's debounce window
+// fires only after the switch, when Rust's active_vault_config already
+// points at the new vault, silently losing the change (or misdirecting the
+// save at the wrong vault). Mirrors flushHotkeysNow()/flushWorkspaceNow().
+function flushVaultConfigNow() {
+  if (!window.__TAURI__) return;
+  if (_vaultConfigSaveTimer === null) return;
+  clearTimeout(_vaultConfigSaveTimer);
+  _vaultConfigSaveTimer = null;
+  _flushVaultConfigToBackend();
 }
 
 // Update one per-vault config key in Rust memory (immediate UI consistency) and
@@ -64,6 +81,13 @@ async function _loadAndApplyVaultConfig() {
   // vault-open path picks up its keybindings. Non-fatal on failure: defaults
   // stay in place.
   await loadHotkeys();
+  // Load the per-vault workspace split-tree (EH-0013) the same way, then
+  // re-render so a saved multi-pane layout appears immediately on open.
+  // loadWorkspace/requestSaveWorkspace/flushWorkspaceNow live in views.js (not
+  // here) so every fixture that loads views.js to exercise
+  // openFileInEditor/closeActiveTab/setLeftPanel has them available too.
+  await loadWorkspace();
+  renderWorkspaceTree();
 }
 
 // ── Search panel (EH-0010) ──────────────────────────────
@@ -190,23 +214,41 @@ function bindEvents() {
     renderSettingsPanel(btn.dataset.tab);
   });
 
-  // ── Tab bar clicks (delegated)
-  $('tab-bar')?.addEventListener('click', e => {
+  // ── Tab bar clicks (delegated; scoped to whichever leaf's tab-bar was
+  // clicked — every pane clones its own #workspace-leaf-template, so
+  // .tab-bar is never a globally-unique id).
+  document.addEventListener('click', e => {
     const tab = e.target.closest('.tab');
     if (!tab) return;
+    const leafEl = tab.closest('.workspace-leaf');
+    const leafId = leafEl ? leafEl.dataset.leafId : _activeLeaf().id;
+    const leaf = findNodeById(state.workspace.root, leafId);
+    if (!leaf) return;
+    state.workspace.activeLeafId = leafId; // clicking a pane's tabs focuses that pane
     const closeBtn = e.target.closest('.tab-close');
     if (closeBtn) {
-      const tabId = tab.dataset.tab;
-      state.tabs = state.tabs.filter(t => t.id !== tabId);
-      if (state.activeTabId === tabId && state.tabs.length) {
-        state.activeTabId = state.tabs[state.tabs.length - 1].id;
-      }
-      renderTabs();
-      renderEditorForActiveTab();
+      closeTabInLeaf(state.workspace, leafId, tab.dataset.tab);
+      _afterTreeMutation(leafId);
     } else {
-      state.activeTabId = tab.dataset.tab;
-      renderTabs();
-      renderEditorForActiveTab();
+      leaf.activeTabId = tab.dataset.tab;
+      renderTabs(leafId);
+      renderEditorForActiveTab(leafId);
+    }
+    requestSaveWorkspace();
+  });
+
+  // ── Pane focus tracking (EH-0013): clicking anywhere inside a leaf makes
+  // it the active pane for hotkeys/global commands and the (singular)
+  // footer status bar.
+  document.addEventListener('mousedown', e => {
+    const leafEl = e.target.closest('.workspace-leaf');
+    if (!leafEl) return;
+    const leafId = leafEl.dataset.leafId;
+    if (leafId && leafId !== state.workspace.activeLeafId) {
+      state.workspace.activeLeafId = leafId;
+      updateWordCount();
+      updateBacklinkCount();
+      requestSaveWorkspace();
     }
   });
 
@@ -260,8 +302,9 @@ function bindEvents() {
     }
   });
 
-  // ── Resize handle
+  // ── Resize handles
   setupResize();
+  setupSplitResize();
 
   // ── Tooltips
   setupTooltips();
@@ -339,11 +382,13 @@ function handleAction(action, btn) {
     }
 
     case 'new-tab': {
-      const id = 'tab-' + Date.now();
-      state.tabs.push({ id, title: 'New tab', type: 'empty' });
-      state.activeTabId = id;
+      const id = _nextWorkspaceId('tab');
+      const leaf = _activeLeaf();
+      leaf.tabs.push({ id, title: 'New tab', type: 'empty' });
+      leaf.activeTabId = id;
       renderTabs();
       renderEditorForActiveTab();
+      requestSaveWorkspace();
       break;
     }
 
@@ -358,16 +403,18 @@ function handleAction(action, btn) {
 
     case 'open-graph-view': {
       // Graph view opens as a new tab
-      const existing = state.tabs.find(t => t.type === 'graph');
+      const leaf = _activeLeaf();
+      const existing = leaf.tabs.find(t => t.type === 'graph');
       if (existing) {
-        state.activeTabId = existing.id;
+        leaf.activeTabId = existing.id;
       } else {
-        const id = 'tab-graph-' + Date.now();
-        state.tabs.push({ id, title: 'Graph view', type: 'graph', icon: 'graph' });
-        state.activeTabId = id;
+        const id = _nextWorkspaceId('tab-graph');
+        leaf.tabs.push({ id, title: 'Graph view', type: 'graph', icon: 'graph' });
+        leaf.activeTabId = id;
       }
       renderTabs();
       renderEditorForActiveTab();
+      requestSaveWorkspace();
       break;
     }
 
@@ -379,11 +426,13 @@ function handleAction(action, btn) {
         VAULT.push({ type: 'file', name: fileName, depth: 0 });
         renderFileTree();
       }
-      const id = 'tab-canvas-' + Date.now();
-      state.tabs.push({ id, title: name, type: 'canvas', icon: 'canvas' });
-      state.activeTabId = id;
+      const id = _nextWorkspaceId('tab-canvas');
+      const leaf = _activeLeaf();
+      leaf.tabs.push({ id, title: name, type: 'canvas', icon: 'canvas' });
+      leaf.activeTabId = id;
       renderTabs();
       renderEditorForActiveTab();
+      requestSaveWorkspace();
       break;
     }
 
@@ -457,20 +506,73 @@ function handleAction(action, btn) {
     // ── Pane options menu
     case 'open-pane-menu':
       if (btn) {
+        const leafEl = btn.closest('.workspace-leaf');
+        const leafId = leafEl ? leafEl.dataset.leafId : _activeLeaf().id;
+        const leaf = findNodeById(state.workspace.root, leafId);
+        const tabId = leaf ? leaf.activeTabId : null;
+        const activeTab = leaf ? leaf.tabs.find(t => t.id === tabId) : null;
         const r = btn.getBoundingClientRect();
         showContextMenu(r.left, r.bottom + 4, [
-          { label: 'Close' },
-          { label: 'Close others' },
-          { label: 'Close all' },
+          { label: 'Close', action: () => {
+            closeTabInLeaf(state.workspace, leafId, tabId);
+            _afterTreeMutation(leafId);
+            requestSaveWorkspace();
+          } },
+          { label: 'Close others', action: () => {
+            closeOtherTabs(state.workspace, leafId, tabId);
+            renderTabs(leafId);
+            renderEditorForActiveTab(leafId);
+            requestSaveWorkspace();
+          } },
+          { label: 'Close all', action: () => {
+            closeAllTabsInLeaf(state.workspace, leafId);
+            _afterTreeMutation(leafId);
+            requestSaveWorkspace();
+          } },
           null,
-          { label: 'Split right' },
-          { label: 'Split down' },
+          { label: 'Split right', action: () => {
+            splitLeaf(state.workspace, leafId, 'horizontal');
+            renderWorkspaceTree();
+            requestSaveWorkspace();
+          } },
+          { label: 'Split down', action: () => {
+            splitLeaf(state.workspace, leafId, 'vertical');
+            renderWorkspaceTree();
+            requestSaveWorkspace();
+          } },
           null,
-          { label: 'Move to new window' },
-          { label: 'Pin' },
+          { label: 'Move to new window', action: () => showToast('Floating windows are not yet supported.') },
+          {
+            label: activeTab && activeTab.pinned ? 'Unpin' : 'Pin',
+            action: () => { togglePinTab(state.workspace, leafId, tabId); requestSaveWorkspace(); },
+          },
         ]);
       }
       break;
+
+    // ── Split/close-pane commands (EH-0013 §6) — also reachable via the
+    // .tab-split header button and hotkeys (hotkeys.js DEFAULT_HOTKEYS).
+    case 'split-right':
+    case 'split-down': {
+      const leafEl = btn ? btn.closest('.workspace-leaf') : null;
+      const leafId = leafEl ? leafEl.dataset.leafId : _activeLeaf().id;
+      splitLeaf(state.workspace, leafId, action === 'split-right' ? 'horizontal' : 'vertical');
+      renderWorkspaceTree();
+      requestSaveWorkspace();
+      break;
+    }
+
+    case 'close-pane': {
+      const leafId = _activeLeaf().id;
+      closeLeaf(state.workspace, leafId);
+      // closeLeaf always structurally replaces/removes the leaf, so unmount
+      // its CM6 instance unconditionally (unmountEditor is a no-op if there
+      // was none) — otherwise it leaks in editorHandles forever.
+      unmountEditor(leafId);
+      renderWorkspaceTree();
+      requestSaveWorkspace();
+      break;
+    }
   }
 }
 
@@ -499,5 +601,71 @@ function setupResize() {
     dragging = false;
     document.body.style.cursor = '';
     document.body.style.userSelect = '';
+  });
+}
+
+// ── Split-tree resize handles (EH-0013) ──────────────────
+// Separate, generic drag system for .workspace-split-handle elements (unlike
+// setupResize() above, one fixed handle/one fixed panel) — a handle can sit
+// between any two siblings of any .workspace-split, so it resolves the split
+// node + its two neighboring panes from data-split-id/data-index at drag
+// start. Percentage-based (not px): the child count of a split changes over
+// the tree's lifetime, so a size is only ever meaningful as a share of its
+// container. Sizes are mutated directly on state.workspace's tree during the
+// drag, but the DOM is patched directly too (flex-basis on just the two
+// affected panes) — never via renderWorkspaceTree(), which would tear down
+// every live CM6 instance on every mousemove tick.
+function setupSplitResize() {
+  let dragging = null;
+
+  document.addEventListener('mousedown', e => {
+    const handle = e.target.closest('.workspace-split-handle');
+    if (!handle) return;
+    const splitNode = findNodeById(state.workspace.root, handle.dataset.splitId);
+    if (!splitNode || splitNode.kind !== 'split') return;
+    const index = parseInt(handle.dataset.index, 10);
+    const containerEl = handle.parentElement;
+    const paneEls = Array.from(containerEl.children)
+      .filter(el => el.classList.contains('workspace-leaf') || el.classList.contains('workspace-split'));
+    const direction = splitNode.direction;
+    const rect = containerEl.getBoundingClientRect();
+    dragging = {
+      splitNode,
+      index,
+      direction,
+      extent: direction === 'horizontal' ? rect.width : rect.height,
+      startPos: direction === 'horizontal' ? e.clientX : e.clientY,
+      startSizeA: splitNode.sizes[index],
+      total: splitNode.sizes[index] + splitNode.sizes[index + 1],
+      elA: paneEls[index],
+      elB: paneEls[index + 1],
+    };
+    document.body.style.cursor = direction === 'horizontal' ? 'col-resize' : 'row-resize';
+    document.body.style.userSelect = 'none';
+  });
+
+  document.addEventListener('mousemove', e => {
+    if (!dragging) return;
+    const pos = dragging.direction === 'horizontal' ? e.clientX : e.clientY;
+    const deltaPercent = ((pos - dragging.startPos) / dragging.extent) * 100;
+    // Always computed from the drag's fixed starting size (not the running
+    // value), so repeated small moves never accumulate rounding drift.
+    const sizeA = Math.max(
+      MIN_PANE_PERCENT,
+      Math.min(dragging.total - MIN_PANE_PERCENT, dragging.startSizeA + deltaPercent)
+    );
+    const sizeB = dragging.total - sizeA;
+    dragging.splitNode.sizes[dragging.index] = sizeA;
+    dragging.splitNode.sizes[dragging.index + 1] = sizeB;
+    dragging.elA.style.flexBasis = sizeA + '%';
+    dragging.elB.style.flexBasis = sizeB + '%';
+  });
+
+  document.addEventListener('mouseup', () => {
+    if (!dragging) return;
+    dragging = null;
+    document.body.style.cursor = '';
+    document.body.style.userSelect = '';
+    requestSaveWorkspace();
   });
 }

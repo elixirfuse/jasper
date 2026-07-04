@@ -6,41 +6,201 @@
 
 'use strict';
 
-// ── CodeMirror 6 editor handle ───────────────────────────
-// The CM6 editor (EH-0010) is mounted into #editor-body when a vault-backed
-// tab is shown in an edit mode. `editorHandle` is null outside Tauri (headless
-// tests inject a stub or none) or when the active view is reading/graph/canvas.
-let editorHandle = null;
+// ── CodeMirror 6 editor handles (EH-0013: one per visible leaf) ─────────
+// Each pane (leaf) showing an editable markdown tab gets its own live CM6
+// instance, keyed by leaf id. A single shared instance (the old `editorHandle`,
+// reused/reconfigured across tab switches) can't survive real splitting: two
+// panes showing two files must both be simultaneously editable, and pooling
+// would mean only one pane is ever actually live. A leaf has no entry outside
+// Tauri (headless tests inject a stub or none) or when its active view is
+// reading/graph/canvas.
+const editorHandles = new Map();
+function getEditorHandle(leafId) {
+  return editorHandles.get(leafId) || null;
+}
 
-// Mount (or reconfigure) the CM6 editor for `docText` inside #editor-body.
-// Returns the handle. Outside Tauri (no window.JasperEditor) this is a no-op
-// and returns null — headless tests stub JasperEditor themselves.
-function mountEditor(docText) {
-  const host = $('editor-body');
+// ── Workspace tree accessors ─────────────────────────────
+// Thin bindings of workspace.js's pure tree functions to the global `state`,
+// so call sites read `_activeLeaf()`/`_activeTab()` instead of threading
+// `state.workspace` through every function. "Active" means the pane that last
+// had focus (state.workspace.activeLeafId) — the one global commands/hotkeys
+// (⌘B, toggle-reading-view, ...) and the singular status-bar items operate on.
+function _activeLeaf() {
+  return getActiveLeaf(state.workspace);
+}
+function _activeTab() {
+  const leaf = _activeLeaf();
+  return leaf ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
+}
+
+// ── Workspace layout persistence (.jasper/workspace.json, EH-0013) ───────
+// Mirrors hotkeys.js's loadHotkeys/_requestSaveHotkeys/flushHotkeysNow shape.
+// Lives here (not actions.js) so every fixture that loads views.js to
+// exercise openFileInEditor/closeActiveTab/setLeftPanel has it available too.
+// Load the per-vault workspace split-tree from the backend after a vault
+// opens. No-op outside the Tauri runtime. Non-fatal on error: state.workspace
+// keeps whatever it already had (the in-memory default seeded at startup).
+async function loadWorkspace() {
+  if (!window.__TAURI__) return;
+  try {
+    const doc = await api.getWorkspace();
+    state.workspace = deserializeWorkspace(doc);
+    // Apply the restored sidebar state without re-triggering a save of what
+    // was just loaded.
+    setLeftPanel(!state.workspace.leftSidebar.collapsed, { silent: true });
+  } catch (err) {
+    console.warn('[workspace] getWorkspace failed, keeping current layout:', err);
+  }
+}
+
+// Debounced flush to .jasper/workspace.json via the save_workspace command.
+// A burst of splits/resizes/tab-switches coalesces into one atomic write.
+// Skipped silently outside the Tauri runtime or when no vault is open.
+const WORKSPACE_SAVE_DEBOUNCE_MS = 1000;
+let _workspaceSaveTimer = null;
+function requestSaveWorkspace() {
+  if (!window.__TAURI__) return;
+  clearTimeout(_workspaceSaveTimer);
+  _workspaceSaveTimer = setTimeout(_flushWorkspaceToBackend, WORKSPACE_SAVE_DEBOUNCE_MS);
+}
+
+function _flushWorkspaceToBackend() {
+  api.setWorkspace(serializeWorkspace(state.workspace)).catch(err => {
+    console.warn('[workspace] setWorkspace failed:', err);
+  });
+  api.saveWorkspace().catch(err => {
+    console.warn('[workspace] saveWorkspace failed:', err);
+  });
+}
+
+// Immediately flush any pending debounced workspace save against the
+// CURRENTLY active vault, cancelling the timer. Call before switching to a
+// different vault (e.g. `cli://open-vault`) — mirrors flushHotkeysNow()'s
+// reasoning: otherwise a split/resize made in the outgoing vault's debounce
+// window is silently lost or misdirected at the new vault.
+function flushWorkspaceNow() {
+  if (!window.__TAURI__) return;
+  if (_workspaceSaveTimer === null) return;
+  clearTimeout(_workspaceSaveTimer);
+  _workspaceSaveTimer = null;
+  _flushWorkspaceToBackend();
+}
+
+// Find the DOM element with `data-role="role"` inside the given leaf's
+// rendered subtree. Every leaf clones the same #workspace-leaf-template, so
+// its internal roles (tab-bar, editor-content, editor-body, ...) are never
+// globally-unique ids — they must be looked up scoped to one leaf's DOM.
+function _leafEl(leafId, role) {
+  const leafNode = document.querySelector(`.workspace-leaf[data-leaf-id="${CSS.escape(String(leafId))}"]`);
+  return leafNode ? leafNode.querySelector(`[data-role="${role}"]`) : null;
+}
+
+// ── Workspace tree DOM render (EH-0013) ──────────────────
+// Recursively builds the split-tree DOM into #workspace-root-mount from
+// state.workspace, cloning #workspace-leaf-template per leaf. This is a FULL
+// rebuild — call only on tree-SHAPE changes (split, close, hot-reload), never
+// on tab-switch or keystroke: it tears down and reclones every leaf's DOM,
+// which would kill any mounted CM6 instance inside it. renderTabs() and
+// renderEditorForActiveTab() handle the finer-grained per-leaf updates.
+// No-op outside a real DOM (headless unit-test fixtures that build their own
+// minimal stub markup instead of loading index.html).
+function renderWorkspaceTree() {
+  const mount = $('workspace-root-mount');
+  if (!mount) return;
+  mount.innerHTML = '';
+  mount.appendChild(_buildWorkspaceNode(state.workspace.root));
+  // Populate every pane's tab strip + content immediately — essential right
+  // after a split, whose new leaf otherwise shows only the inert template.
+  getAllLeafIds(state.workspace.root).forEach(leafId => {
+    renderTabs(leafId);
+    renderEditorForActiveTab(leafId);
+  });
+}
+
+// After a mutation that MIGHT have closed/replaced a leaf (closeTabInLeaf,
+// closeLeaf), pick the cheapest correct re-render: if `leafId` still exists,
+// only its own tabs/content changed — a targeted re-render suffices. If it's
+// gone (closeLeaf collapsed/removed/replaced it), the tree's *shape* changed
+// and the DOM must be fully rebuilt — and the old leaf's CM6 instance (if
+// any) must be torn down here, since nothing else prunes editorHandles for a
+// leaf id no longer present in the tree.
+function _afterTreeMutation(leafId) {
+  if (findNodeById(state.workspace.root, leafId)) {
+    renderTabs(leafId);
+    renderEditorForActiveTab(leafId);
+  } else {
+    unmountEditor(leafId);
+    renderWorkspaceTree();
+  }
+}
+
+function _buildWorkspaceNode(node) {
+  if (node.kind === 'split') {
+    const el = document.createElement('div');
+    el.className = `workspace-split mod-${node.direction}`;
+    el.dataset.splitId = node.id;
+    node.children.forEach((child, i) => {
+      if (i > 0) {
+        const handle = document.createElement('div');
+        handle.className = 'workspace-split-handle';
+        handle.dataset.splitId = node.id;
+        handle.dataset.index = String(i - 1);
+        el.appendChild(handle);
+      }
+      const childEl = _buildWorkspaceNode(child);
+      childEl.style.flexBasis = node.sizes[i] + '%';
+      el.appendChild(childEl);
+    });
+    return el;
+  }
+  return _buildLeafNode(node);
+}
+
+function _buildLeafNode(node) {
+  const el = document.createElement('div');
+  el.className = 'workspace-leaf';
+  el.dataset.leafId = node.id;
+  const template = $('workspace-leaf-template');
+  if (template && template.content) {
+    el.appendChild(template.content.cloneNode(true));
+  }
+  return el;
+}
+
+// Mount (or reconfigure) the CM6 editor for `docText` inside #editor-body for
+// `leafId`. Returns the handle. Outside Tauri (no window.JasperEditor) this is
+// a no-op and returns null — headless tests stub JasperEditor themselves.
+// NOTE: #editor-body is still a single global id — correct as long as only one
+// leaf is ever visible at a time (true until splitting is wired, EH-0013 step 6).
+function mountEditor(leafId, docText) {
+  const host = _leafEl(leafId, 'editor-body');
   if (!host) return null;
   const CM = window.JasperEditor;
   if (!CM || typeof CM.create !== 'function') return null;
 
-  // Reuse the existing handle across tab switches when possible; tear it down
-  // and recreate only if it was destroyed (e.g. after reading view).
-  if (editorHandle) {
-    editorHandle.setDoc(docText || '');
-    return editorHandle;
+  // Reuse this leaf's existing handle across tab switches when possible; tear
+  // it down and recreate only if it was destroyed (e.g. after reading view).
+  let handle = editorHandles.get(leafId);
+  if (handle) {
+    handle.setDoc(docText || '');
+    return handle;
   }
 
-  editorHandle = CM.create(host, {
+  handle = CM.create(host, {
     initialDoc: docText || '',
-    onChange: (doc) => onEditorDocChange(doc),
+    onChange: (doc) => onEditorDocChange(leafId, doc),
     onLinkClick: (href) => onEditorLinkClick(href),
   });
-  return editorHandle;
+  editorHandles.set(leafId, handle);
+  return handle;
 }
 
-// Tear down the CM6 editor (called when leaving edit mode for reading/graph).
-function unmountEditor() {
-  if (editorHandle) {
-    editorHandle.destroy();
-    editorHandle = null;
+// Tear down `leafId`'s CM6 editor (called when leaving edit mode for reading/graph).
+function unmountEditor(leafId) {
+  const handle = editorHandles.get(leafId);
+  if (handle) {
+    handle.destroy();
+    editorHandles.delete(leafId);
   }
 }
 
@@ -50,25 +210,39 @@ function toggleVimMode(on) {
   const enabled = on != null ? on : !state.vimMode;
   state.vimMode = enabled;
   try { localStorage.setItem('jasper.vim', enabled ? '1' : '0'); } catch (_) {}
-  // Apply to the live editor and stamp every tab so switching tabs keeps it.
-  if (editorHandle) editorHandle.reconfigure({ vim: enabled });
-  state.tabs.forEach(t => { t.vim = enabled; });
+  // Apply to every live editor instance (every open pane), and stamp every
+  // open tab (across every leaf) so switching tabs or opening a new pane
+  // keeps it.
+  editorHandles.forEach(handle => handle.reconfigure({ vim: enabled }));
+  _allTabs().forEach(t => { t.vim = enabled; });
 }
 
-// Close the active tab (EH-0016 ⌘W). Mirrors the tab-close click handler in
-// actions.js: removes the tab, falls back to the last remaining tab, re-renders.
-// No-op if there are no tabs (defensive — the hotkey can fire from any focus).
+// Every tab across every leaf in the workspace tree (used by settings that
+// apply globally, e.g. toggleVimMode, rather than to just the active pane).
+function _allTabs() {
+  return getAllLeafIds(state.workspace.root)
+    .map(id => findNodeById(state.workspace.root, id))
+    .flatMap(leaf => leaf.tabs);
+}
+
+// Close the active tab (EH-0016 ⌘W). Delegates to workspace.js's
+// closeTabInLeaf, which falls back to the last remaining tab in the leaf, or
+// (via closeLeaf) a fresh empty tab if that was the leaf's last one — a leaf
+// is never left with zero tabs. No-op if there are no tabs (defensive — the
+// hotkey can fire from any focus).
 function closeActiveTab() {
-  if (!state.tabs.length) return;
-  const closingId = state.activeTabId;
-  state.tabs = state.tabs.filter(t => t.id !== closingId);
-  if (state.tabs.length) {
-    state.activeTabId = state.tabs[state.tabs.length - 1].id;
-  } else {
-    state.activeTabId = null;
+  const leaf = _activeLeaf();
+  if (!leaf.tabs.length) return;
+  const closedLeafId = leaf.id;
+  closeTabInLeaf(state.workspace, closedLeafId, leaf.activeTabId);
+  // If closing the tab emptied the leaf, closeTabInLeaf/closeLeaf replaces it
+  // with a fresh leaf (new id) — clean up the old leaf's orphaned CM6 instance
+  // so it doesn't leak.
+  if (!findNodeById(state.workspace.root, closedLeafId)) {
+    unmountEditor(closedLeafId);
   }
-  renderTabs();
-  renderEditorForActiveTab();
+  _afterTreeMutation(closedLeafId);
+  requestSaveWorkspace();
 }
 
 // Wrap (or unwrap) the CM6 selection with a marker pair (EH-0016 ⌘B/⌘I bold/
@@ -76,8 +250,9 @@ function closeActiveTab() {
 // (toggle off). Operates through the live editor handle's CM6 view dispatch; a
 // no-op when no editor is mounted (e.g. reading/graph view).
 function wrapSelection(marker) {
-  if (!editorHandle) return;
-  const view = editorHandle._view && editorHandle._view();
+  const handle = getEditorHandle(_activeLeaf().id);
+  if (!handle) return;
+  const view = handle._view && handle._view();
   if (!view) return;
   const editorState = view.state;
   const changes = editorState.changeByRange((range) => {
@@ -124,21 +299,27 @@ function wrapSelection(marker) {
 
 // Debounced-save hook fired by CM6's updateListener on every doc change.
 // Mirrors the old contenteditable onEditorInput path: dirty-flag the active
-// tab, update word count, schedule a debounced write.
-let _editorSaveTimer = null;
+// tab, update word count, schedule a debounced write. One timer per leaf (not
+// a single shared timer) — two panes editing concurrently must not cancel or
+// delay each other's save.
+const editorSaveTimers = new Map();
 const EDITOR_SAVE_DELAY = 500;
-function onEditorDocChange(doc) {
-  const tab = state.tabs.find(t => t.id === state.activeTabId);
+// `leafId` identifies which pane's CM6 instance fired the change (threaded
+// through from mountEditor's onChange closure).
+function onEditorDocChange(leafId, doc) {
+  const leaf = findNodeById(state.workspace.root, leafId);
+  const tab = leaf ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
   if (tab) tab.content = doc;
   updateWordCountFromDoc(doc);
   if (!tab || tab.path == null) return; // only vault-backed files persist
   if (!tab.dirty) {
     tab.dirty = true;
-    renderTabs();
-    $('active-file-title').textContent = tab.title + ' •';
+    renderTabs(leafId);
+    const titleEl = _leafEl(leafId, 'active-file-title');
+    if (titleEl) titleEl.textContent = tab.title + ' •';
   }
-  clearTimeout(_editorSaveTimer);
-  _editorSaveTimer = setTimeout(() => saveActiveTab(tab.id), EDITOR_SAVE_DELAY);
+  clearTimeout(editorSaveTimers.get(leafId));
+  editorSaveTimers.set(leafId, setTimeout(() => saveActiveTab(tab.id, leafId), EDITOR_SAVE_DELAY));
 }
 
 // Click an internal link in the editor: route through openFileInEditor.
@@ -214,7 +395,6 @@ function renderFileTree() {
       el.addEventListener('click', () => {
         $$('.file-item').forEach(e => e.classList.remove('active'));
         el.classList.add('active');
-        $('active-file-title').textContent = displayName;
         openFileInEditor(displayName, item.rel_path);
       });
     }
@@ -222,10 +402,14 @@ function renderFileTree() {
     el.addEventListener('contextmenu', e => {
       e.preventDefault();
       const relPath = item.rel_path;
+      const openName = item.name.replace(/\.md$/, '').replace(/\.canvas$/, '');
+      const isFile = item.type !== 'folder';
       showContextMenu(e.clientX, e.clientY, [
-        { label: 'Open in new tab' },
-        { label: 'Open to the right' },
-        null,
+        ...(isFile ? [
+          { label: 'Open in new tab', action: () => openFileInEditor(openName, relPath, null, { newTab: true }) },
+          { label: 'Open to the right', action: () => openFileInEditor(openName, relPath, null, { splitDirection: 'horizontal' }) },
+          null,
+        ] : []),
         { label: 'Copy path' },
         { label: 'Copy vault relative path' },
         null,
@@ -324,50 +508,67 @@ function renderFileTreePlaceholder(tree) {
 // tab as raw markdown (EH-0006).
 // `lineNo` (1-based) is optional; when provided the editor scrolls to that line
 // after the content is rendered — used by search-result clicks (EH-0010).
-function openFileInEditor(name, path, lineNo) {
-  const existingTab = state.tabs.find(t =>
+// `opts.splitDirection` ('horizontal'|'vertical') opens the file in a fresh
+// pane split off the active leaf (EH-0013 "Open to the right"/"Split down"
+// context-menu entries); `opts.newTab` forces a new tab in the active leaf
+// even if the file is already open there ("Open in new tab"). The
+// existing-tab dedup below is scoped to whichever single leaf this call
+// targets — never a workspace-wide search — so the same file can be open in
+// two panes at once, which is the entire point of "open to the right".
+function openFileInEditor(name, path, lineNo, opts) {
+  opts = opts || {};
+  let leaf = _activeLeaf();
+  if (opts.splitDirection) {
+    const newLeafId = splitLeaf(state.workspace, leaf.id, opts.splitDirection);
+    leaf = findNodeById(state.workspace.root, newLeafId);
+    leaf.tabs = []; // drop splitLeaf's auto-created empty tab; opening the real file below
+    renderWorkspaceTree();
+  }
+  const existingTab = opts.newTab ? null : leaf.tabs.find(t =>
     t.type !== 'graph' && t.type !== 'canvas' &&
     (path ? t.path === path : t.title === name));
   if (existingTab) {
-    state.activeTabId = existingTab.id;
-    renderTabs();
-    renderEditorForActiveTab();
-    if (lineNo && lineNo > 0) _scrollEditorToLine(lineNo);
+    leaf.activeTabId = existingTab.id;
+    renderTabs(leaf.id);
+    renderEditorForActiveTab(leaf.id);
+    if (lineNo && lineNo > 0) _scrollEditorToLine(lineNo, leaf.id);
     updateBacklinkCount();
-    renderPropertiesPanel();
+    renderPropertiesPanel(leaf.id);
+    requestSaveWorkspace();
     return;
   }
 
-  const id = 'tab-' + Date.now();
+  const id = _nextWorkspaceId('tab');
   const tab = { id, title: name, type: 'md', path: path || null, dirty: false, content: '' };
-  state.tabs.push(tab);
-  state.activeTabId = id;
-  renderTabs();
-  renderEditorForActiveTab();
+  leaf.tabs.push(tab);
+  leaf.activeTabId = id;
+  renderTabs(leaf.id);
+  renderEditorForActiveTab(leaf.id);
+  requestSaveWorkspace();
 
   // Load real contents for vault-backed tabs.
   if (path) {
     api.readFile(path)
       .then(text => {
         tab.content = text;
-        if (state.activeTabId === tab.id) {
-          renderEditorForActiveTab();
-          if (lineNo && lineNo > 0) _scrollEditorToLine(lineNo);
+        if (leaf.activeTabId === tab.id) {
+          renderEditorForActiveTab(leaf.id);
+          if (lineNo && lineNo > 0) _scrollEditorToLine(lineNo, leaf.id);
         }
       })
       .catch(err => showToast(`Open failed: ${err.message || err.code}`));
 
     // Refresh the backlink count for the newly-active file (EH-0019).
     updateBacklinkCount();
-    renderPropertiesPanel();
+    renderPropertiesPanel(leaf.id);
   }
 }
 
-// Scroll the editor body to the given 1-based line number.
+// Scroll `leafId`'s editor body to the given 1-based line number.
 // Works by counting text-node newlines in the contenteditable body; when the
 // target line's text node is found it is scrolled into view.
-function _scrollEditorToLine(lineNo) {
-  const body = $('editor-body');
+function _scrollEditorToLine(lineNo, leafId) {
+  const body = _leafEl(leafId, 'editor-body');
   if (!body) return;
   const text = body.innerText || '';
   const lines = text.split('\n');
@@ -417,8 +618,9 @@ function _scrollEditorToLine(lineNo) {
 // Debounced write target (EH-0006). Persists a real-file tab's raw text and
 // clears its dirty flag. On failure the tab stays dirty and an error surfaces.
 // Never re-injects the editor body — doing so mid-typing would reset the caret.
-async function saveActiveTab(tabId) {
-  const tab = state.tabs.find(t => t.id === tabId);
+async function saveActiveTab(tabId, leafId) {
+  const leaf = leafId ? findNodeById(state.workspace.root, leafId) : _activeLeaf();
+  const tab = leaf ? leaf.tabs.find(t => t.id === tabId) : null;
   if (!tab || tab.path == null || !tab.dirty) return;
   const snapshot = tab.content; // body may keep changing while the write is in flight
   try {
@@ -426,9 +628,10 @@ async function saveActiveTab(tabId) {
     // Only clear dirty if no newer edits arrived; otherwise a later debounce saves them.
     if (tab.content === snapshot) {
       tab.dirty = false;
-      renderTabs();
-      if (state.activeTabId === tab.id) {
-        $('active-file-title').textContent = tab.title;
+      renderTabs(leaf.id);
+      if (leaf.activeTabId === tab.id) {
+        const titleEl = _leafEl(leaf.id, 'active-file-title');
+        if (titleEl) titleEl.textContent = tab.title;
       }
     }
   } catch (err) {
@@ -438,22 +641,40 @@ async function saveActiveTab(tabId) {
 }
 
 // ── Left panel toggle ────────────────────────────────────
-function setLeftPanel(open) {
+function setLeftPanel(open, opts) {
+  opts = opts || {};
   state.leftPanelOpen = open;
   $('left-panel').classList.toggle('collapsed', !open);
   const collapseBtn = $('ribbon-collapse-btn');
   if (collapseBtn) collapseBtn.classList.toggle('sidebar-closed', !open);
+  // Mirror into the persisted workspace document (EH-0013) so the sidebar
+  // state survives a restart. `opts.silent` skips the save trigger — used
+  // when applying a just-loaded state, not a fresh user change.
+  if (state.workspace) {
+    state.workspace.leftSidebar = { collapsed: !open };
+    if (!opts.silent) requestSaveWorkspace();
+  }
 }
 
-// ── Render editor area for active tab ───────────────────
-function renderEditorForActiveTab() {
-  const tab = state.tabs.find(t => t.id === state.activeTabId);
-  if (!tab) return;
+// ── Render editor area for a leaf's active tab ───────────
+// Defaults to the focused leaf when called with no argument (existing call
+// sites throughout the app); renderWorkspaceTree() calls this once per leaf
+// explicitly so a freshly-split pane's content is mounted immediately.
+function renderEditorForActiveTab(leafId) {
+  leafId = leafId || _activeLeaf().id;
+  const leaf = findNodeById(state.workspace.root, leafId);
+  const tab = leaf ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
+  if (!leaf || !tab) return;
 
-  const editorContent = $('editor-content');
-  const viewGraph    = $('view-graph');
-  const viewCanvas   = $('view-canvas');
-  const tabTitleBar  = document.querySelector('.tab-title-bar');
+  const editorContent = _leafEl(leafId, 'editor-content');
+  const viewGraph     = _leafEl(leafId, 'view-graph');
+  const viewCanvas    = _leafEl(leafId, 'view-canvas');
+  const titleEl       = _leafEl(leafId, 'active-file-title');
+  const inlineTitleEl = _leafEl(leafId, 'inline-title');
+  // The footer status bar (word/char/backlink counts) is a single global
+  // instance bound to whichever pane last had focus — only refresh it for
+  // that pane, not for every leaf renderWorkspaceTree() happens to iterate.
+  const isFocused = leafId === state.workspace.activeLeafId;
 
   // Hide all special views first
   editorContent?.classList.remove('hidden');
@@ -462,49 +683,50 @@ function renderEditorForActiveTab() {
 
   if (tab.type === 'graph') {
     editorContent?.classList.add('hidden');
-    unmountEditor(); // graph view owns the area
+    unmountEditor(leafId); // graph view owns the area
     viewGraph?.classList.remove('hidden');
-    if (tabTitleBar) tabTitleBar.querySelector('#active-file-title').textContent = 'Graph view';
+    if (titleEl) titleEl.textContent = 'Graph view';
     // Start graph animation
     setTimeout(drawGraph, 50);
   } else if (tab.type === 'canvas') {
     editorContent?.classList.add('hidden');
-    unmountEditor(); // canvas view owns the area
+    unmountEditor(leafId); // canvas view owns the area
     viewCanvas?.classList.remove('hidden');
-    if (tabTitleBar) $('active-file-title').textContent = tab.title;
+    if (titleEl) titleEl.textContent = tab.title;
     // Stop graph animation
     if (graphAnimFrame) { cancelAnimationFrame(graphAnimFrame); graphAnimFrame = null; }
   } else {
     // Normal markdown or empty tab
     if (tab.type === 'empty') {
-      $('active-file-title').textContent = 'New tab';
-      document.querySelector('.inline-title').textContent = '';
-      _exitReadingView();
-      unmountEditor();
+      if (titleEl) titleEl.textContent = 'New tab';
+      if (inlineTitleEl) inlineTitleEl.textContent = '';
+      _exitReadingView(leafId);
+      unmountEditor(leafId);
     } else {
-      $('active-file-title').textContent = tab.title + (tab.dirty ? ' •' : '');
-      document.querySelector('.inline-title').textContent = tab.title;
+      if (titleEl) titleEl.textContent = tab.title + (tab.dirty ? ' •' : '');
+      if (inlineTitleEl) inlineTitleEl.textContent = tab.title;
       if (tab.readingView && tab.path != null) {
-        _showReadingView(tab);
+        _showReadingView(tab, leafId);
       } else {
-        _exitReadingView();
+        _exitReadingView(leafId);
         // Vault-backed tab: mount the CM6 editor with the tab's markdown.
         // Pathless tabs (e.g. Welcome) keep their seeded HTML untouched.
         if (tab.path != null) {
-          mountEditor(tab.content || '');
+          const handle = mountEditor(leafId, tab.content || '');
           // Apply per-tab vim setting if present.
-          if (editorHandle && tab.vim != null) {
-            editorHandle.reconfigure({ vim: tab.vim });
+          if (handle && tab.vim != null) {
+            handle.reconfigure({ vim: tab.vim });
           }
-          updateWordCount();
+          if (isFocused) updateWordCount();
         } else {
           // Pathless tab has no CM6 editor; clear any stale handle.
-          unmountEditor();
+          unmountEditor(leafId);
         }
       }
-      // Refresh backlinks for the now-active file (no-op for non-vault tabs).
-      updateBacklinkCount();
-      renderPropertiesPanel();
+      // Refresh this leaf's own properties panel and (if focused) the
+      // singular backlink count (no-op for non-vault tabs).
+      if (isFocused) updateBacklinkCount();
+      renderPropertiesPanel(leafId);
     }
     // Stop graph animation
     if (graphAnimFrame) { cancelAnimationFrame(graphAnimFrame); graphAnimFrame = null; }
@@ -518,19 +740,26 @@ const TAB_ICONS = {
   md:     `<svg viewBox="0 0 24 24" style="width:12px;height:12px;margin-right:4px"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`,
 };
 
-function renderTabs() {
-  const bar = $('tab-bar');
-  $$('.tab').forEach(t => t.remove());
+// Renders `leafId`'s (default: the focused leaf's) own tab strip from its own
+// tabs — each leaf's .tab-bar is scoped to that leaf, so re-rendering one
+// leaf's tabs must never touch another leaf's tab-bar.
+function renderTabs(leafId) {
+  leafId = leafId || _activeLeaf().id;
+  const leaf = findNodeById(state.workspace.root, leafId);
+  if (!leaf) return;
+  const bar = _leafEl(leafId, 'tab-bar');
+  if (!bar) return;
+  bar.querySelectorAll('.tab').forEach(t => t.remove());
   const newTabBtn = bar.querySelector('.tab-new');
 
-  state.tabs.forEach(tab => {
-    const isActive = tab.id === state.activeTabId;
+  leaf.tabs.forEach(tab => {
+    const isActive = tab.id === leaf.activeTabId;
     const el = document.createElement('div');
     el.className = 'tab' + (isActive ? ' tab-active' : '');
     el.dataset.tab = tab.id;
     const icon = TAB_ICONS[tab.icon] || TAB_ICONS.md;
     el.innerHTML = `
-      ${icon}<span class="tab-title">${tab.title}${tab.dirty ? ' •' : ''}</span>
+      ${icon}<span class="tab-title">${_escapeHtml(tab.title)}${tab.dirty ? ' •' : ''}</span>
       ${isActive ? '<button class="tab-close" title="Close tab">×</button>' : ''}
     `;
     bar.insertBefore(el, newTabBtn);
@@ -541,10 +770,12 @@ function renderTabs() {
 // Counts from the CM6 doc when the editor is mounted, else from the body text.
 function updateWordCount() {
   let text;
-  if (editorHandle) {
-    text = editorHandle.getDoc();
+  const leafId = _activeLeaf().id;
+  const handle = getEditorHandle(leafId);
+  if (handle) {
+    text = handle.getDoc();
   } else {
-    const body = $('editor-body');
+    const body = _leafEl(leafId, 'editor-body');
     text = body ? (body.innerText || '') : '';
   }
   _renderWordCount(text);
@@ -572,7 +803,7 @@ function _renderWordCount(text) {
 function updateBacklinkCount() {
   const el = $('backlink-count');
   if (!el) return;
-  const tab = state.tabs.find(t => t.id === state.activeTabId);
+  const tab = _activeTab();
   // Only real vault files have backlinks; graph/canvas/empty/pathless tabs show none.
   if (!tab || tab.type === 'graph' || tab.type === 'canvas' || tab.type === 'empty' || tab.path == null) {
     el.textContent = '0 backlinks';
@@ -588,15 +819,18 @@ function updateBacklinkCount() {
 }
 
 // ── Properties panel (metadata cache, EH-0019) ─────────────
-// Renders the active vault-backed file's frontmatter (key/value rows) and tag
-// chips into #properties-panel, read from the metadata cache via
-// api.getFileMetadata(). This is the single source of truth shared with
-// backlinks and the graph view, so the panel never re-parses frontmatter.
-// Hidden entirely for non-vault / special / empty tabs and in headless tests.
-function renderPropertiesPanel() {
-  const panel = $('properties-panel');
+// Renders `leafId`'s (default: the focused leaf's) own active tab's
+// frontmatter (key/value rows) and tag chips into that leaf's own
+// .properties-panel, read from the metadata cache via api.getFileMetadata().
+// Per-leaf (not a singular global): each pane can show a different file, so
+// each pane's panel reflects that leaf's own active tab. Hidden entirely for
+// non-vault / special / empty tabs and in headless tests.
+function renderPropertiesPanel(leafId) {
+  leafId = leafId || _activeLeaf().id;
+  const panel = _leafEl(leafId, 'properties-panel');
   if (!panel) return;
-  const tab = state.tabs.find(t => t.id === state.activeTabId);
+  const leaf = findNodeById(state.workspace.root, leafId);
+  const tab = leaf ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
   // Only real vault files carry metadata.
   if (!tab || tab.type === 'graph' || tab.type === 'canvas' || tab.type === 'empty' || tab.path == null) {
     panel.classList.add('hidden');
@@ -662,20 +896,20 @@ function _escapeHtml(s) {
 // Show an inert reading-view div with the rendered HTML for `tab`.
 // Creates the div on first use; subsequent calls just update its innerHTML.
 // The editor body is hidden but kept in the DOM so raw content is preserved.
-function _showReadingView(tab) {
-  const editorBody = $('editor-body');
+function _showReadingView(tab, leafId) {
+  const editorBody = _leafEl(leafId, 'editor-body');
   if (editorBody) editorBody.classList.add('hidden');
   // Reading view renders HTML, not an editable editor — tear down CM6.
-  unmountEditor();
+  unmountEditor(leafId);
 
-  let rv = $('reading-view-body');
-  if (!rv) {
+  const editorContent = _leafEl(leafId, 'editor-content');
+  let rv = editorContent ? editorContent.querySelector('.reading-view-body') : null;
+  if (!rv && editorContent) {
     rv = document.createElement('div');
-    rv.id = 'reading-view-body';
     rv.className = 'reading-view-body';
-    const editorContent = $('editor-content');
-    if (editorContent) editorContent.appendChild(rv);
+    editorContent.appendChild(rv);
   }
+  if (!rv) return;
   rv.classList.remove('hidden');
 
   // Use cached rendered HTML when available; otherwise fetch from backend.
@@ -688,8 +922,9 @@ function _showReadingView(tab) {
   api.renderMarkdown(tab.path)
     .then(html => {
       tab._renderedHtml = html;
-      // Only inject if this tab is still the active reading tab.
-      const activeTab = state.tabs.find(t => t.id === state.activeTabId);
+      // Only inject if this tab is still that leaf's active reading tab.
+      const leaf = findNodeById(state.workspace.root, leafId);
+      const activeTab = leaf ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
       if (activeTab && activeTab.id === tab.id && activeTab.readingView) {
         rv.innerHTML = html;
       }
@@ -699,19 +934,20 @@ function _showReadingView(tab) {
     });
 }
 
-// Restore the normal editable editor body; hide/remove the reading-view overlay.
-function _exitReadingView() {
-  const editorBody = $('editor-body');
+// Restore the normal editable editor body for `leafId`; hide the reading-view overlay.
+function _exitReadingView(leafId) {
+  const editorBody = _leafEl(leafId, 'editor-body');
   if (editorBody) editorBody.classList.remove('hidden');
 
-  const rv = $('reading-view-body');
+  const editorContent = _leafEl(leafId, 'editor-content');
+  const rv = editorContent ? editorContent.querySelector('.reading-view-body') : null;
   if (rv) rv.classList.add('hidden');
 }
 
 // Toggle reading view for the active tab and re-render. Called by the
 // 'Toggle reading view' command (⌘E) in actions.js.
 function toggleReadingView() {
-  const tab = state.tabs.find(t => t.id === state.activeTabId);
+  const tab = _activeTab();
   if (!tab || tab.type === 'graph' || tab.type === 'canvas' || tab.type === 'empty') return;
   if (tab.path == null) return; // pathless tabs (e.g. Welcome) are not vault files
 

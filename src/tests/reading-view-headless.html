@@ -28,14 +28,19 @@
 </head>
 <body>
 
-<!-- Minimal DOM stubs required by views.js -->
+<!-- Minimal DOM stubs required by views.js. The workspace-leaf wrapper +
+     data-role attributes mirror #workspace-leaf-template in index.html
+     (EH-0013): mountEditor/renderTabs/etc. look up their DOM scoped to
+     `.workspace-leaf[data-leaf-id]`, not by global id. -->
 <div id="file-tree"></div>
-<div id="tab-bar"><button class="tab-new">+</button></div>
-<div id="editor-content"></div>
-<div id="view-graph" class="editor-special hidden"></div>
-<div id="view-canvas" class="editor-special hidden"></div>
-<div id="active-file-title"></div>
-<div class="editor-body" contenteditable="true" id="editor-body"></div>
+<div class="workspace-leaf" data-leaf-id="leaf-1">
+  <div data-role="tab-bar"><button class="tab-new">+</button></div>
+  <div data-role="editor-content"></div>
+  <div data-role="view-graph" class="editor-special hidden"></div>
+  <div data-role="view-canvas" class="editor-special hidden"></div>
+  <div data-role="active-file-title"></div>
+  <div class="editor-body" contenteditable="true" data-role="editor-body"></div>
+</div>
 <div id="word-count"></div>
 <div id="char-count"></div>
 
@@ -106,29 +111,39 @@ const state = {
   leftPanelOpen: true,
   settingsOpen: false,
   activeSettingsTab: 'general',
-  tabs: [
-    // Vault-backed markdown tab
-    {
-      id: VAULT_TAB_ID,
-      title: 'TestNote',
-      type: 'md',
-      path: 'TestNote.md',
-      dirty: false,
-      content: '# Hello\n\n[[Welcome]] #tag',
-      readingView: false,
+  // Workspace split-tree (EH-0013): a single bare-leaf root holding both
+  // fixture tabs, mirroring the real app's shape before any split occurs.
+  workspace: {
+    root: {
+      kind: 'leaf',
+      id: 'leaf-1',
+      tabs: [
+        // Vault-backed markdown tab
+        {
+          id: VAULT_TAB_ID,
+          title: 'TestNote',
+          type: 'md',
+          path: 'TestNote.md',
+          dirty: false,
+          content: '# Hello\n\n[[Welcome]] #tag',
+          readingView: false,
+        },
+        // Pathless tab — toggle should be a no-op
+        {
+          id: PATHLESS_TAB_ID,
+          title: 'Welcome',
+          type: 'md',
+          path: null,
+          dirty: false,
+          content: '',
+          readingView: false,
+        },
+      ],
+      activeTabId: VAULT_TAB_ID,
     },
-    // Pathless tab — toggle should be a no-op
-    {
-      id: PATHLESS_TAB_ID,
-      title: 'Welcome',
-      type: 'md',
-      path: null,
-      dirty: false,
-      content: '',
-      readingView: false,
-    },
-  ],
-  activeTabId: VAULT_TAB_ID,
+    activeLeafId: 'leaf-1',
+    leftSidebar: { collapsed: false },
+  },
 };
 
 const $ = id => document.getElementById(id);
@@ -138,7 +153,8 @@ const $$ = sel => document.querySelectorAll(sel);
 <!-- Load api.js (provides the `api` global) -->
 <script src="../js/api.js"></script>
 
-<!-- Load views.js (provides renderEditorForActiveTab, toggleReadingView) -->
+<!-- Load workspace.js (tree accessors) + views.js (renderEditorForActiveTab, toggleReadingView) -->
+<script src="../js/workspace.js"></script>
 <script src="../js/views.js"></script>
 
 <script>
@@ -163,17 +179,17 @@ window.__TAURI__ = {
 
 // ── Helpers ──────────────────────────────────────────────────────────────
 function editorBodyHidden() {
-  const b = $('editor-body');
+  const b = document.querySelector('.editor-body');
   return b && b.classList.contains('hidden');
 }
 
 function readingViewVisible() {
-  const rv = $('reading-view-body');
+  const rv = document.querySelector('.reading-view-body');
   return rv && !rv.classList.contains('hidden');
 }
 
 function readingViewHTML() {
-  const rv = $('reading-view-body');
+  const rv = document.querySelector('.reading-view-body');
   return rv ? rv.innerHTML : null;
 }
 
@@ -181,10 +197,10 @@ function readingViewHTML() {
 async function runTests() {
 
   // ── 1. Toggle ON for a vault-backed tab ──────────────────────────────
-  state.activeTabId = VAULT_TAB_ID;
+  getActiveLeaf(state.workspace).activeTabId = VAULT_TAB_ID;
   toggleReadingView();
 
-  const tab = state.tabs.find(t => t.id === VAULT_TAB_ID);
+  const tab = getActiveLeaf(state.workspace).tabs.find(t => t.id === VAULT_TAB_ID);
   assert(
     'toggleReadingView sets tab.readingView = true',
     tab.readingView === true,
@@ -235,8 +251,8 @@ async function runTests() {
   );
 
   // ── 3. Toggle on pathless tab is a no-op ────────────────────────────
-  state.activeTabId = PATHLESS_TAB_ID;
-  const pathlessTab = state.tabs.find(t => t.id === PATHLESS_TAB_ID);
+  getActiveLeaf(state.workspace).activeTabId = PATHLESS_TAB_ID;
+  const pathlessTab = getActiveLeaf(state.workspace).tabs.find(t => t.id === PATHLESS_TAB_ID);
   toggleReadingView();
 
   assert(

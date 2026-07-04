@@ -275,6 +275,17 @@ const api = {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // Drain any CLI events resolved from this process's own cold-start argv
+  // (a `jasper file=...` invocation that launched the app, before any
+  // frontend listener could exist to receive a live `cli://...` event).
+  // Returns [[name, jsonPayloadString], ...] — same shape a live event
+  // carries, just not yet JSON-parsed. Empty array if there was nothing
+  // pending. Safe to call every startup: a no-op once drained.
+  takePendingCliEvents() {
+    return window.__TAURI__.core.invoke('take_pending_cli_events')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // ── Per-vault config (EH-0015 §2) ─────────────────────
   // Return the active vault's merged config (appearance + app, app winning).
   // Shape: { accent_color: string, font_size: number, delete_mode: string, ... }.
@@ -321,6 +332,30 @@ const api = {
   // setHotkeys updates (e.g. several rebinds in the settings panel).
   saveHotkeys() {
     return window.__TAURI__.core.invoke('save_hotkeys')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // ── Per-vault workspace layout (EH-0013) ──────────────
+  // Return the active vault's workspace split-tree. Rejects with NoVault when
+  // no vault is open.
+  getWorkspace() {
+    return window.__TAURI__.core.invoke('get_workspace')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Replace the in-memory workspace tree (immediate UI consistency); pair
+  // with a debounced saveWorkspace() to flush to disk. `tree` is the full
+  // serialized split-tree document.
+  setWorkspace(tree) {
+    return window.__TAURI__.core.invoke('set_workspace', { tree })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Flush the active workspace tree to .jasper/workspace.json. The frontend
+  // debounces this (1s) on the JS side; call after a burst of setWorkspace
+  // updates (splits, resizes, tab moves).
+  saveWorkspace() {
+    return window.__TAURI__.core.invoke('save_workspace')
       .catch(err => { throw _normaliseError(err); });
   },
 

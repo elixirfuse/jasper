@@ -1,0 +1,755 @@
+use super::*;
+use crate::commands::now_ms;
+use crate::protocol::{
+    build_vault_response, mime_for_ext, parse_byte_range, percent_decode_path, vault_uri_rel_path,
+    ByteRange,
+};
+use std::fs;
+use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::http::header;
+use tauri::http::Response;
+
+// Unique temp dir, no external crates. Caller removes it.
+fn unique_dir(tag: &str) -> PathBuf {
+    // Atomic counter, not just the clock: cargo runs tests in parallel on
+    // one pid, and SystemTime nanos can repeat within a tick — two fixtures
+    // colliding on one dir made the suite flaky. The counter guarantees
+    // every call is unique in-process.
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let uniq = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    std::env::temp_dir().join(format!(
+        "jasper_{}_{}_{}_{}",
+        tag,
+        std::process::id(),
+        uniq,
+        n
+    ))
+}
+
+// Build a small vault fixture; returns its CANONICAL root.
+fn fixture() -> PathBuf {
+    let dir = unique_dir("vault");
+    fs::create_dir_all(dir.join("Notes")).unwrap();
+    fs::write(dir.join("Notes/Welcome.md"), "# hi").unwrap();
+    fs::write(dir.join("root.md"), "x").unwrap();
+    fs::create_dir_all(dir.join(".hidden")).unwrap();
+    fs::write(dir.join(".hidden/secret.md"), "x").unwrap();
+    fs::write(dir.join(".dotfile"), "x").unwrap();
+    dir.canonicalize().unwrap()
+}
+
+#[test]
+fn read_tree_matches_disk_and_skips_hidden() {
+    let root = fixture();
+    let nodes = read_tree(&root).unwrap();
+
+    // Notes (folder), Notes/Welcome.md, root.md — dotfiles excluded.
+    let names: Vec<&str> = nodes.iter().map(|n| n.name.as_str()).collect();
+    assert!(names.contains(&"Notes"));
+    assert!(names.contains(&"Welcome.md"));
+    assert!(names.contains(&"root.md"));
+    assert!(!names.iter().any(|n| n.starts_with('.')));
+    assert_eq!(nodes.len(), 3, "got {:?}", names);
+
+    let notes = nodes.iter().find(|n| n.name == "Notes").unwrap();
+    assert_eq!(notes.kind, "folder");
+    assert_eq!(notes.depth, 0);
+    assert_eq!(notes.rel_path, "Notes");
+
+    let welcome = nodes.iter().find(|n| n.name == "Welcome.md").unwrap();
+    assert_eq!(welcome.kind, "file");
+    assert_eq!(welcome.depth, 1);
+    assert_eq!(welcome.rel_path, "Notes/Welcome.md");
+
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn resolve_rejects_absolute_path() {
+    let root = fixture();
+    let abs = root.join("root.md");
+    let r = resolve_in_vault(&root, abs.to_str().unwrap());
+    assert!(matches!(r, Err(VaultError::InvalidPath(_))), "got {:?}", r);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn resolve_rejects_parent_traversal() {
+    let root = fixture();
+    let r = resolve_in_vault(&root, "../escape.md");
+    assert!(matches!(r, Err(VaultError::InvalidPath(_))), "got {:?}", r);
+    // also the sneaky in-the-middle form
+    let r2 = resolve_in_vault(&root, "Notes/../../escape.md");
+    assert!(
+        matches!(r2, Err(VaultError::InvalidPath(_))),
+        "got {:?}",
+        r2
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn resolve_accepts_normal_in_vault_path() {
+    let root = fixture();
+    let p = resolve_in_vault(&root, "Notes/Welcome.md").unwrap();
+    assert!(p.starts_with(&root));
+    assert!(p.ends_with("Welcome.md"));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn resolve_rejects_symlink_escaping_vault() {
+    let root = fixture();
+    let outside = unique_dir("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("loot.md"), "secret").unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+
+    let r = resolve_in_vault(&root, "link/loot.md");
+    assert!(matches!(r, Err(VaultError::OutsideVault)), "got {:?}", r);
+
+    fs::remove_dir_all(&root).ok();
+    fs::remove_dir_all(&outside).ok();
+}
+
+// ── FS mutations ──
+#[test]
+fn create_note_then_read_roundtrips() {
+    let root = fixture();
+    let node = create_note_at(&root, "new.md", "hello world", None).unwrap();
+    assert_eq!(node.rel_path, "new.md");
+    assert_eq!(node.kind, "file");
+    assert_eq!(read_file_at(&root, "new.md").unwrap(), "hello world");
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn create_note_on_existing_path_errs() {
+    let root = fixture(); // root.md already exists in the fixture
+    let r = create_note_at(&root, "root.md", "x", None);
+    assert!(matches!(r, Err(VaultError::AlreadyExists)), "got {:?}", r);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn create_folder_makes_dir() {
+    let root = fixture();
+    let node = create_folder_at(&root, "Inbox").unwrap();
+    assert_eq!(node.kind, "folder");
+    assert!(root.join("Inbox").is_dir());
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn rename_moves_file_on_disk() {
+    let root = fixture();
+    let res = rename_at(&root, "root.md", "renamed.md").unwrap();
+    assert_eq!(res.old_rel, "root.md");
+    assert_eq!(res.new_rel, "renamed.md");
+    assert!(root.join("renamed.md").exists());
+    assert!(!root.join("root.md").exists());
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn rename_onto_existing_errs() {
+    let root = fixture();
+    fs::write(root.join("taken.md"), "x").unwrap();
+    let r = rename_at(&root, "root.md", "taken.md");
+    assert!(matches!(r, Err(VaultError::AlreadyExists)), "got {:?}", r);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn delete_permanent_removes() {
+    let root = fixture();
+    delete_at(&root, "root.md", "permanent").unwrap();
+    assert!(!root.join("root.md").exists());
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn delete_trash_moves_under_dot_trash() {
+    let root = fixture();
+    delete_at(&root, "root.md", "trash").unwrap();
+    assert!(!root.join("root.md").exists());
+    assert!(root.join(".trash/root.md").exists());
+    let names: Vec<String> = read_tree(&root)
+        .unwrap()
+        .into_iter()
+        .map(|n| n.name)
+        .collect();
+    assert!(!names.iter().any(|n| n == "root.md"));
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn write_file_requires_existing_and_rejects_escape() {
+    let root = fixture();
+    assert!(matches!(
+        write_file_at(&root, "nope.md", "x", None),
+        Err(VaultError::NotFound)
+    ));
+    assert!(matches!(
+        delete_at(&root, "../etc/passwd", "permanent"),
+        Err(VaultError::InvalidPath(_))
+    ));
+    fs::remove_dir_all(&root).ok();
+}
+
+// ── mtime preservation on save (EH-0009 applyWriteOptions parity) ──
+#[test]
+fn write_with_some_mtime_restores_it() {
+    let root = fixture();
+    // root.md exists in the fixture. Pin an unmistakable fixed mtime.
+    let pinned = 1_600_000_000_000u128; // 2020-09-17 in ms
+    write_file_at(&root, "root.md", "pinned", Some(pinned)).unwrap();
+    let st = fsio::stat_at(&root, "root.md").unwrap();
+    assert_eq!(st.mtime_ms, pinned, "mtime should be the pinned value");
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn write_with_none_mtime_uses_now() {
+    let root = fixture();
+    let before = now_ms() as u128;
+    write_file_at(&root, "root.md", "fresh", None).unwrap();
+    let st = fsio::stat_at(&root, "root.md").unwrap();
+    assert!(
+        st.mtime_ms >= before,
+        "None mtime should be ~now: before={before}, got {st:?}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn create_note_with_some_mtime_restores_it() {
+    let root = fixture();
+    let pinned = 1_500_000_000_000u128; // 2017-07-14 in ms
+    create_note_at(&root, "pinned.md", "x", Some(pinned)).unwrap();
+    let st = fsio::stat_at(&root, "pinned.md").unwrap();
+    assert_eq!(st.mtime_ms, pinned);
+    fs::remove_dir_all(&root).ok();
+}
+
+// ── case-insensitivity probe (EH-0009 testInsensitive parity) ──
+#[test]
+fn probe_case_insensitive_cleans_up_and_returns_platform_value() {
+    let root = fixture();
+    let result = fsio::probe_case_insensitive(&root);
+    // macOS/Windows are case-insensitive; Linux (typical ext4) is not.
+    // The contract we assert: the probe file is always removed and the
+    // call never panics, returning the platform-expected value.
+    #[cfg(target_os = "macos")]
+    assert!(result, "macOS APFS should be case-insensitive");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    assert!(!result, "Linux ext4 should be case-sensitive");
+    #[cfg(windows)]
+    assert!(result, "Windows NTFS should be case-insensitive");
+
+    // No probe file left behind (it starts with .JASPERCASETEST-).
+    let leftover: Vec<_> = fs::read_dir(&root)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(".JASPERCASETEST-")
+        })
+        .collect();
+    assert!(
+        leftover.is_empty(),
+        "probe file not cleaned up: {leftover:?}"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+// ── Markdown parse module ──
+#[test]
+fn parse_extract_links_and_tags() {
+    let md = "# Heading\n\nSome text [[Welcome]] and [[Notes/Other|Other]]\n\nA list:\n- item #tag1\n- another #tag2\n\n`[[not-a-link]]` #not-a-tag-in-code\n\n[[Unfinished";
+    let meta = parse::extract(md);
+    assert!(
+        meta.wikilinks.contains(&"Welcome".to_owned()),
+        "expected Welcome in wikilinks; got {:?}",
+        meta.wikilinks
+    );
+    assert!(
+        meta.wikilinks.contains(&"Notes/Other".to_owned()),
+        "expected Notes/Other in wikilinks; got {:?}",
+        meta.wikilinks
+    );
+    assert!(
+        meta.tags.contains(&"tag1".to_owned()),
+        "expected tag1 in tags; got {:?}",
+        meta.tags
+    );
+    assert!(
+        meta.tags.contains(&"tag2".to_owned()),
+        "expected tag2 in tags; got {:?}",
+        meta.tags
+    );
+}
+
+#[test]
+fn parse_render_heading_list_wikilink() {
+    let md = "# Hello\n\n- item one\n- item two\n\n[[Welcome]]";
+    let html = parse::render(md, |target| {
+        if target == "Welcome" {
+            Some("Notes/Welcome.md".to_owned())
+        } else {
+            None
+        }
+    });
+    assert!(html.contains("<h1>"), "expected <h1>; got: {}", html);
+    assert!(html.contains("<li>"), "expected <li>; got: {}", html);
+    assert!(
+        html.contains("href=\"Notes/Welcome.md\""),
+        "expected resolved wikilink href; got: {}",
+        html
+    );
+}
+
+#[test]
+fn parse_render_unresolved_wikilink() {
+    let md = "[[Nonexistent]]";
+    let html = parse::render(md, |_| None);
+    assert!(
+        html.contains("data-wikilink=\"Nonexistent\""),
+        "expected data-wikilink attr for unresolved link; got: {}",
+        html
+    );
+    assert!(
+        html.contains("wikilink-unresolved"),
+        "expected wikilink-unresolved class; got: {}",
+        html
+    );
+}
+
+// ── Watcher batch filtering ──
+#[test]
+fn coalescing_suppresses_echo_paths_in_batch() {
+    let now = Instant::now();
+
+    let expired_time = now
+        .checked_sub(ECHO_WINDOW + Duration::from_millis(100))
+        .unwrap_or(now);
+    let recently_written = vec![
+        ("Notes/app-written.md".to_owned(), now),
+        ("Notes/expired.md".to_owned(), expired_time),
+    ];
+
+    let batch: Vec<(&'static str, String)> = vec![
+        ("modified", "Notes/app-written.md".to_owned()),
+        ("modified", "Notes/app-written.md".to_owned()),
+        ("modified", "Notes/external.md".to_owned()),
+        ("created", ".jasper-tmp-abc".to_owned()),
+        ("modified", "Notes/expired.md".to_owned()),
+    ];
+
+    let emitted = filter_watcher_batch(&batch, &recently_written, now);
+
+    assert!(
+        emitted.iter().all(|(_, p)| p != "Notes/app-written.md"),
+        "fresh echo path should be fully suppressed; got {:?}",
+        emitted
+    );
+    let ext_count = emitted
+        .iter()
+        .filter(|(_, p)| p == "Notes/external.md")
+        .count();
+    assert_eq!(
+        ext_count, 1,
+        "external.md should emit once; got {:?}",
+        emitted
+    );
+    assert!(
+        emitted.iter().all(|(_, p)| !p.starts_with('.')),
+        "hidden path should be dropped; got {:?}",
+        emitted
+    );
+    let expired_count = emitted
+        .iter()
+        .filter(|(_, p)| p == "Notes/expired.md")
+        .count();
+    assert_eq!(
+        expired_count, 1,
+        "expired echo entry should pass through; got {:?}",
+        emitted
+    );
+}
+
+// ── Settings serialisation ──
+#[test]
+fn settings_serialize_round_trip() {
+    let original = Settings {
+        insider: true,
+        vault_path: "/tmp/my_vault".to_owned(),
+        ..Default::default()
+    };
+    let json = serde_json::to_string(&original).expect("serialize");
+    assert!(json.contains("/tmp/my_vault"), "vault_path present: {json}");
+    assert!(json.contains("insider"), "insider flag present: {json}");
+    // Appearance is per-vault now — it must not appear in the global file.
+    assert!(!json.contains("accent_color"), "no appearance: {json}");
+
+    let parsed: Settings = serde_json::from_str(&json).expect("deserialize");
+    assert_eq!(parsed, original);
+}
+
+#[test]
+fn settings_forward_compat_missing_key() {
+    let partial = r##"{"insider": true}"##;
+    let s: Settings = serde_json::from_str(partial).expect("deserialize partial");
+    assert!(s.insider);
+    assert!(!s.update_disabled);
+    assert_eq!(s.vault_path, "");
+}
+
+#[test]
+fn settings_save_load_with_tempfile() {
+    let dir = unique_dir("settings");
+    std::fs::create_dir_all(&dir).unwrap();
+    let settings_file = dir.join("settings.json");
+
+    let settings = Settings {
+        disable_gpu: true,
+        vault_path: "/Users/test/vault".to_owned(),
+        ..Default::default()
+    };
+    let json = serde_json::to_string_pretty(&settings).unwrap();
+    let tmp = settings_file.with_extension("json.tmp");
+    std::fs::write(&tmp, &json).unwrap();
+    std::fs::rename(&tmp, &settings_file).unwrap();
+
+    let raw = std::fs::read_to_string(&settings_file).unwrap();
+    let loaded: Settings = serde_json::from_str(&raw).unwrap();
+    assert_eq!(loaded, settings);
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+// ── Per-vault config file classifier (hot-reload, EH-0015 §2) ──
+#[test]
+fn is_config_file_matches_exact_config_paths() {
+    assert!(is_config_file(".jasper/app.json"));
+    assert!(is_config_file(".jasper/appearance.json"));
+}
+
+#[test]
+fn is_config_file_rejects_non_config_paths() {
+    // Other .jasper files and plugin data are NOT hot-reload targets.
+    assert!(!is_config_file(".jasper/workspace.json"));
+    assert!(!is_config_file(".jasper/community-plugins.json"));
+    assert!(!is_config_file(".jasper/plugins/dataview/data.json"));
+    assert!(!is_config_file(".jasper/snippets/dark.css"));
+    // hotkeys.json is excluded too: vault_config::load doesn't read it yet,
+    // so treating it as hot-reload-triggering would be a pure no-op.
+    assert!(!is_config_file(".jasper/hotkeys.json"));
+    // Regular vault files.
+    assert!(!is_config_file("Notes/Welcome.md"));
+    assert!(!is_config_file("app.json")); // not under .jasper/
+    assert!(!is_config_file(""));
+}
+
+// ═════════════════════════════════════════════════════════════════
+// jasper-vault:// protocol handler (EH-0003)
+// ═════════════════════════════════════════════════════════════════
+//
+// The handler's resolution logic lives in [`build_vault_response`], a pure
+// fn of (uri, range, token, root) → Response, so it tests without a Tauri
+// runtime. These cover the TODO §3 acceptance matrix: token gate,
+// CVE-2023-2110 path-traversal guardrail, 404, and HTTP Range/206.
+
+const TEST_TOKEN: &str = "0123456789abcdef0123456789abcdef";
+
+// Small helper: a canonical temp vault with one image + one text file.
+fn vault_with_image() -> PathBuf {
+    let root = unique_dir("vault_uri");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("pic.png"),
+        b"PNG_BODY_100_BYTES_______________________________",
+    )
+    .unwrap();
+    fs::write(root.join("note.md"), b"# hello").unwrap();
+    // canonicalize so resolve_in_vault's prefix check passes.
+    root.canonicalize().unwrap()
+}
+
+fn status(res: &Response<Vec<u8>>) -> u16 {
+    res.status().as_u16()
+}
+
+#[test]
+fn vault_uri_rel_path_parses_token_and_decodes_path() {
+    let (token, path) = vault_uri_rel_path("jasper-vault://abc/Notes/a%20b.png?mtime=123").unwrap();
+    assert_eq!(token, "abc");
+    assert_eq!(path, "Notes/a b.png"); // %20 decoded, query dropped
+}
+
+#[test]
+fn vault_uri_rel_path_drops_fragment() {
+    let (token, path) = vault_uri_rel_path("jasper-vault://tok/x.md#frag").unwrap();
+    assert_eq!(token, "tok");
+    assert_eq!(path, "x.md");
+}
+
+#[test]
+fn vault_uri_rel_path_rejects_no_path() {
+    // Token but no trailing path segment.
+    assert!(vault_uri_rel_path("jasper-vault://tok").is_none());
+}
+
+#[test]
+fn vault_uri_rel_path_rejects_wrong_scheme() {
+    assert!(vault_uri_rel_path("http://tok/x.png").is_none());
+}
+
+#[test]
+fn build_response_serves_file_on_valid_token() {
+    let root = vault_with_image();
+    let uri = format!("jasper-vault://{TEST_TOKEN}/pic.png");
+    let res = build_vault_response(&uri, None, TEST_TOKEN, &root);
+    assert_eq!(status(&res), 200);
+    assert_eq!(
+        res.headers().get(header::CONTENT_TYPE).unwrap(),
+        "image/png"
+    );
+    // Security headers always present.
+    assert_eq!(
+        res.headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .unwrap(),
+        "*"
+    );
+    assert_eq!(res.headers().get(header::X_FRAME_OPTIONS).unwrap(), "DENY");
+    assert_eq!(res.headers().get(header::ACCEPT_RANGES).unwrap(), "bytes");
+    assert!(!res.body().is_empty());
+}
+
+#[test]
+fn build_response_rejects_wrong_token_with_403() {
+    let root = vault_with_image();
+    let uri = "jasper-vault://WRONGTOKEN/pic.png".to_string();
+    let res = build_vault_response(&uri, None, TEST_TOKEN, &root);
+    assert_eq!(status(&res), 403);
+    // 403 must NOT leak the body / confirm the file exists.
+    assert!(res.body().is_empty());
+}
+
+#[test]
+fn build_response_rejects_traversal_with_400() {
+    // CVE-2023-2110 guardrail: ../ must not escape the vault.
+    let root = vault_with_image();
+    let uri = format!("jasper-vault://{TEST_TOKEN}/../../../etc/passwd");
+    let res = build_vault_response(&uri, None, TEST_TOKEN, &root);
+    assert_eq!(status(&res), 400);
+}
+
+#[test]
+fn build_response_rejects_absolute_path_with_400() {
+    let root = vault_with_image();
+    // An absolute path is not a valid vault-relative component. `%2F`
+    // percent-decodes to '/', so the rel-path becomes `/etc/passwd` — an
+    // absolute path that resolve_in_vault refuses outright (before any FS
+    // touch). This is the CVE-2023-2110 "app://local/<abs>" guardrail.
+    let uri = format!("jasper-vault://{TEST_TOKEN}/%2Fetc%2Fpasswd");
+    let res = build_vault_response(&uri, None, TEST_TOKEN, &root);
+    assert_eq!(status(&res), 400);
+}
+
+#[test]
+fn build_response_404_for_missing_file() {
+    let root = vault_with_image();
+    let uri = format!("jasper-vault://{TEST_TOKEN}/nope.png");
+    let res = build_vault_response(&uri, None, TEST_TOKEN, &root);
+    assert_eq!(status(&res), 404);
+    assert!(res.body().is_empty());
+}
+
+#[test]
+fn build_response_serves_partial_range_206() {
+    // Make a deterministic 100-byte file so range math is exact.
+    let root = unique_dir("vault_range");
+    fs::create_dir_all(&root).unwrap();
+    let body: Vec<u8> = (0..100u8).collect();
+    fs::write(root.join("data.bin"), &body).unwrap();
+    let root = root.canonicalize().unwrap();
+
+    let uri = format!("jasper-vault://{TEST_TOKEN}/data.bin");
+    let res = build_vault_response(&uri, Some("bytes=0-9"), TEST_TOKEN, &root);
+    assert_eq!(status(&res), 206);
+    assert_eq!(
+        res.headers().get(header::CONTENT_RANGE).unwrap(),
+        "bytes 0-9/100"
+    );
+    assert_eq!(res.headers().get(header::CONTENT_LENGTH).unwrap(), "10");
+    assert_eq!(res.body(), &(0..10u8).collect::<Vec<u8>>());
+}
+
+#[test]
+fn build_response_serves_open_ended_range_206() {
+    let root = unique_dir("vault_range2");
+    fs::create_dir_all(&root).unwrap();
+    let body: Vec<u8> = (0..100u8).collect();
+    fs::write(root.join("data.bin"), &body).unwrap();
+    let root = root.canonicalize().unwrap();
+
+    let uri = format!("jasper-vault://{TEST_TOKEN}/data.bin");
+    let res = build_vault_response(&uri, Some("bytes=10-"), TEST_TOKEN, &root);
+    assert_eq!(status(&res), 206);
+    assert_eq!(
+        res.headers().get(header::CONTENT_RANGE).unwrap(),
+        "bytes 10-99/100"
+    );
+    assert_eq!(res.body().len(), 90);
+}
+
+#[test]
+fn build_response_serves_suffix_range_206() {
+    let root = unique_dir("vault_range3");
+    fs::create_dir_all(&root).unwrap();
+    let body: Vec<u8> = (0..100u8).collect();
+    fs::write(root.join("data.bin"), &body).unwrap();
+    let root = root.canonicalize().unwrap();
+
+    let uri = format!("jasper-vault://{TEST_TOKEN}/data.bin");
+    // Last 5 bytes.
+    let res = build_vault_response(&uri, Some("bytes=-5"), TEST_TOKEN, &root);
+    assert_eq!(status(&res), 206);
+    assert_eq!(
+        res.headers().get(header::CONTENT_RANGE).unwrap(),
+        "bytes 95-99/100"
+    );
+    assert_eq!(res.body(), &(95..100u8).collect::<Vec<u8>>());
+}
+
+#[test]
+fn build_response_malformed_range_is_416() {
+    let root = vault_with_image();
+    let uri = format!("jasper-vault://{TEST_TOKEN}/pic.png");
+    let res = build_vault_response(&uri, Some("bytes=abc"), TEST_TOKEN, &root);
+    assert_eq!(status(&res), 416);
+    assert!(res.body().is_empty());
+}
+
+#[test]
+fn build_response_range_past_eof_is_416() {
+    let root = vault_with_image();
+    let uri = format!("jasper-vault://{TEST_TOKEN}/pic.png");
+    // Start beyond the (small) file.
+    let res = build_vault_response(&uri, Some("bytes=999999-"), TEST_TOKEN, &root);
+    assert_eq!(status(&res), 416);
+}
+
+#[test]
+fn build_response_custom_uri_protocol_can_handle_spaces_in_path() {
+    let root = unique_dir("vault_uri_space");
+    fs::create_dir_all(root.join("Sub Folder")).unwrap();
+    fs::write(
+        root.join("Sub Folder/my pic.png"),
+        b"PNG_BODY_100_BYTES_______________________________",
+    )
+    .unwrap();
+    let root = root.canonicalize().unwrap();
+
+    let uri = format!("jasper-vault://{TEST_TOKEN}/Sub%20Folder/my%20pic.png");
+    let res = build_vault_response(&uri, None, TEST_TOKEN, &root);
+    assert_eq!(status(&res), 200);
+    assert_eq!(
+        res.headers().get(header::CONTENT_TYPE).unwrap(),
+        "image/png"
+    );
+    assert!(!res.body().is_empty());
+}
+
+#[test]
+fn build_response_strips_query_and_fragment_before_resolve() {
+    let root = vault_with_image();
+    let uri = format!("jasper-vault://{TEST_TOKEN}/pic.png?mtime=42#x");
+    let res = build_vault_response(&uri, None, TEST_TOKEN, &root);
+    assert_eq!(status(&res), 200);
+}
+
+#[test]
+fn mime_for_ext_covers_common_embeds() {
+    assert_eq!(mime_for_ext("a.png"), "image/png");
+    assert_eq!(mime_for_ext("a.JPG"), "image/jpeg"); // case-insensitive
+    assert_eq!(mime_for_ext("song.mp3"), "audio/mpeg");
+    assert_eq!(mime_for_ext("clip.mp4"), "video/mp4");
+    assert_eq!(mime_for_ext("doc.pdf"), "application/pdf");
+    assert_eq!(mime_for_ext("note.md"), "text/markdown; charset=utf-8");
+    assert_eq!(mime_for_ext("noext"), "application/octet-stream");
+}
+
+#[test]
+fn mime_for_ext_dotless_name_matching_a_known_token_is_not_misidentified() {
+    // A vault-root file with no extension at all must fall through to the
+    // default, even if its bare name happens to equal a known token —
+    // there's no dot, so there's no extension to match on.
+    assert_eq!(mime_for_ext("pdf"), "application/octet-stream");
+    assert_eq!(mime_for_ext("png"), "application/octet-stream");
+    // A dot in a DIRECTORY segment (but not the filename) must not leak
+    // through either.
+    assert_eq!(mime_for_ext("notes.old/pdf"), "application/octet-stream");
+    // A trailing dot with nothing after it has an empty extension.
+    assert_eq!(mime_for_ext("file."), "application/octet-stream");
+}
+
+#[test]
+fn parse_byte_range_closed_interval() {
+    let r = parse_byte_range("bytes=0-9", 100).unwrap();
+    assert_eq!(r, ByteRange { start: 0, end: 9 });
+}
+
+#[test]
+fn parse_byte_range_clamps_end_past_eof() {
+    // RFC 7233: end beyond total is served to EOF, not an error.
+    let r = parse_byte_range("bytes=10-1000", 100).unwrap();
+    assert_eq!(r, ByteRange { start: 10, end: 99 });
+}
+
+#[test]
+fn parse_byte_range_suffix() {
+    let r = parse_byte_range("bytes=-20", 100).unwrap();
+    assert_eq!(r, ByteRange { start: 80, end: 99 });
+}
+
+#[test]
+fn parse_byte_range_rejects_garbage() {
+    assert!(parse_byte_range("bytes=abc", 100).is_none());
+    assert!(parse_byte_range("bytes=-", 100).is_none());
+    assert!(parse_byte_range("items=0-9", 100).is_none()); // wrong unit
+                                                           // start > end
+    assert!(parse_byte_range("bytes=50-40", 100).is_none());
+}
+
+#[test]
+fn percent_decode_path_handles_spaces_and_unicode() {
+    assert_eq!(percent_decode_path("a%20b.png"), "a b.png");
+    assert_eq!(percent_decode_path("caf%C3%A9.md"), "café.md");
+    // Non-% passes through unchanged.
+    assert_eq!(percent_decode_path("plain/note.md"), "plain/note.md");
+    // Incomplete escape is left literal (not an error).
+    assert_eq!(percent_decode_path("a%2"), "a%2");
+}
+
+#[test]
+fn new_session_token_is_32_lowercase_hex_and_unique() {
+    let a = new_session_token();
+    let b = new_session_token();
+    assert_eq!(a.len(), 32, "token must be 32 hex chars");
+    assert!(
+        a.bytes()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+        "token must be lowercase hex: {a}"
+    );
+    assert_ne!(a, b, "consecutive tokens must differ (CSPRNG)");
+}

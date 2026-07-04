@@ -30,14 +30,19 @@
 </head>
 <body>
 
-<!-- Minimal DOM stubs required by views.js -->
+<!-- Minimal DOM stubs required by views.js. The workspace-leaf wrapper +
+     data-role attributes mirror #workspace-leaf-template in index.html
+     (EH-0013): mountEditor/renderTabs/etc. look up their DOM scoped to
+     `.workspace-leaf[data-leaf-id]`, not by global id. -->
 <div id="file-tree"></div>
-<div id="tab-bar"><button class="tab-new">+</button></div>
-<div id="editor-content"></div>
-<div id="view-graph" class="editor-special hidden"></div>
-<div id="view-canvas" class="editor-special hidden"></div>
-<div id="active-file-title"></div>
-<div class="editor-body" id="editor-body"></div>
+<div class="workspace-leaf" data-leaf-id="leaf-1">
+  <div data-role="tab-bar"><button class="tab-new">+</button></div>
+  <div data-role="editor-content"></div>
+  <div data-role="view-graph" class="editor-special hidden"></div>
+  <div data-role="view-canvas" class="editor-special hidden"></div>
+  <div data-role="active-file-title"></div>
+  <div class="editor-body" data-role="editor-body"></div>
+</div>
 <div id="word-count"></div>
 <div id="char-count"></div>
 <div id="quick-switcher-modal" class="hidden"></div>
@@ -125,8 +130,13 @@ const state = {
   leftPanelOpen: true,
   settingsOpen: false,
   activeSettingsTab: 'general',
-  tabs: [],
-  activeTabId: null,
+  // Workspace split-tree (EH-0013): a single bare-leaf root, mirroring the
+  // real app's shape before any split occurs. See workspace.js.
+  workspace: {
+    root: { kind: 'leaf', id: 'leaf-1', tabs: [], activeTabId: null },
+    activeLeafId: 'leaf-1',
+    leftSidebar: { collapsed: false },
+  },
   settings: { accent_color: '#7c3aed', font_size: 16, vault_path: '' },
   vimMode: false,
 };
@@ -135,8 +145,9 @@ const $  = id => document.getElementById(id);
 const $$ = sel => document.querySelectorAll(sel);
 </script>
 
-<!-- Load api.js + views.js (the units under test) -->
+<!-- Load api.js + workspace.js + views.js (the units under test) -->
 <script src="../js/api.js"></script>
+<script src="../js/workspace.js"></script>
 <script src="../js/views.js"></script>
 
 <script>
@@ -205,7 +216,7 @@ function fireEditorChange(newDoc) {
 async function runTests() {
   // ── 1. open vault file → mounts editor with the file doc ────────────
   openFileInEditor('Note', 'Note.md');
-  const tab = state.tabs.find(t => t.path === 'Note.md');
+  const tab = getActiveLeaf(state.workspace).tabs.find(t => t.path === 'Note.md');
   await new Promise(r => setTimeout(r, 30)); // let readFile resolve
 
   // renderEditorForActiveTab is what mounts the editor; call it now that
@@ -215,7 +226,7 @@ async function runTests() {
   assert(
     'openFileInEditor created a vault-backed tab for Note.md',
     !!tab && tab.path === 'Note.md',
-    'tabs: ' + JSON.stringify(state.tabs.map(t => t.path))
+    'tabs: ' + JSON.stringify(getActiveLeaf(state.workspace).tabs.map(t => t.path))
   );
   assert(
     'JasperEditor.create was invoked (CM6 mounted)',

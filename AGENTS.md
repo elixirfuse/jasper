@@ -10,6 +10,7 @@
 ## Commands
 
 ### Tauri & Rust Commands
+Run from `src-tauri/` (that's where `Cargo.toml` lives — running from repo root silently no-ops).
 ```bash
 # Start development server
 cargo tauri dev
@@ -57,6 +58,7 @@ pip install -r requirements.txt
 - The backend is written in Rust using Tauri v2.
 - Avoid introducing unnecessary dependencies.
 - Follow idiomatic Rust patterns and handle errors gracefully.
+- `commands/helpers.rs::run_mutation` must clone a `WorkerHandle` and drop the `state.mutator` guard *before* the blocking `submit_val` call — never hold it across, or a second concurrent mutation waits out the first's full 60s watchdog just to enqueue.
 
 ### Frontend (`src`)
 - The frontend is located in the `src` directory.
@@ -103,6 +105,7 @@ Two-layer strategy: Rust for logic, Playwright for wired flows.
 - Run with `npx playwright test`.
 - Tests live in `src/tests/` as `*.spec.js` files served against a static `python3 -m http.server` on port 8734.
 - Each spec loads a paired `*-headless.html` page that stubs `window.__TAURI__.core.invoke` so tests run fully headless without the Tauri runtime.
+- Fixtures stub only the globals their tested flow touches. Adding a new helper call reachable from a tested path (main.js/actions.js/etc.) needs a matching stub added to every affected `*-headless.html`, or that test fails.
 - The stub sets `window.__TEST_RESULT__ = 'PASS' | 'FAIL'`; the spec asserts on that value.
 - Covers wired flows: open-vault, render-tree, open-file, edit, save, watcher, error states, settings, search, properties, reading-view, graph, vault-registry, smoke-flow.
 - Residual: the same flows against the real Tauri webview (live macOS build) are manual spot-checks only.

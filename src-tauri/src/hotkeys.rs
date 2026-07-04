@@ -51,6 +51,9 @@ pub fn default_hotkeys() -> HotkeyMap {
     m.insert("search-in-vault".to_owned(), vec!["mod+shift+f".to_owned()]);
     m.insert("toggle-bold".to_owned(), vec!["mod+b".to_owned()]);
     m.insert("toggle-italic".to_owned(), vec!["mod+i".to_owned()]);
+    m.insert("split-right".to_owned(), vec![]);
+    m.insert("split-down".to_owned(), vec![]);
+    m.insert("close-pane".to_owned(), vec!["mod+shift+w".to_owned()]);
     m
 }
 
@@ -221,7 +224,7 @@ mod tests {
         );
         assert_eq!(m.get("open-settings").unwrap(), &vec!["mod+,".to_owned()]);
         // Spot-check count so a new command isn't silently forgotten.
-        assert_eq!(m.len(), 9, "default command count changed: {m:?}");
+        assert_eq!(m.len(), 12, "default command count changed: {m:?}");
     }
 
     #[test]

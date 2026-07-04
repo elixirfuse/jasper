@@ -1,0 +1,346 @@
+/* ═══════════════════════════════════════════════════════
+   JASPER UI — workspace.js
+   Workspace split-tree data model (EH-0013): split/leaf nodes, traversal,
+   split/close/resize mutations, and serialize/deserialize for
+   .jasper/workspace.json persistence. Pure functions operating on an
+   explicit workspace object — no global `state` coupling here; wiring
+   `state.workspace` to these functions happens where tabs/panes are
+   actually rendered.
+   ═══════════════════════════════════════════════════════ */
+
+'use strict';
+
+const MIN_PANE_PERCENT = 10;
+
+// Monotonic per-kind counters, not Date.now()-based: rapid successive splits
+// (e.g. a user holding a split hotkey) can land within the same millisecond
+// and Date.now()-derived ids would collide.
+const _idCounters = Object.create(null);
+function _nextWorkspaceId(prefix) {
+  const n = (_idCounters[prefix] || 0) + 1;
+  _idCounters[prefix] = n;
+  return `${prefix}-${n}`;
+}
+
+// ── Constructors ─────────────────────────────────────────
+function createEmptyTab() {
+  return { id: _nextWorkspaceId('tab'), title: 'New tab', type: 'empty', path: null, dirty: false, content: '' };
+}
+
+function createLeaf(tabs, activeTabId) {
+  const leafTabs = tabs && tabs.length ? tabs : [createEmptyTab()];
+  return {
+    kind: 'leaf',
+    id: _nextWorkspaceId('leaf'),
+    tabs: leafTabs,
+    activeTabId: activeTabId != null ? activeTabId : leafTabs[leafTabs.length - 1].id,
+  };
+}
+
+function createSplit(direction, children, sizes) {
+  return {
+    kind: 'split',
+    id: _nextWorkspaceId('split'),
+    direction,
+    children,
+    sizes: sizes || children.map(() => 100 / children.length),
+  };
+}
+
+// Today's seeded pathless tabs (Release Notes/Welcome), used to construct a
+// brand-new workspace when no `.jasper/workspace.json` exists yet.
+function createInitialWorkspace() {
+  const releaseNotes = { id: 'release-notes', title: 'Release Notes 0.1.0', type: 'md', path: null, dirty: false, content: '' };
+  const welcome = { id: 'welcome', title: 'Welcome', type: 'md', path: null, dirty: false, content: '' };
+  const root = createLeaf([releaseNotes, welcome], 'welcome');
+  return { root, activeLeafId: root.id, leftSidebar: { collapsed: false } };
+}
+
+// A single fresh empty leaf — the safe fallback for a corrupt/garbage
+// persisted workspace.json (mirrors the Rust side's WorkspaceState::default_tree).
+function createEmptyWorkspace() {
+  const root = createLeaf([createEmptyTab()], null);
+  return { root, activeLeafId: root.id, leftSidebar: { collapsed: false } };
+}
+
+// ── Traversal ─────────────────────────────────────────────
+function findNodeById(root, id) {
+  if (!root) return null;
+  if (root.id === id) return root;
+  if (root.kind === 'split') {
+    for (const child of root.children) {
+      const found = findNodeById(child, id);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+// Returns the root-to-target chain as an array of {node, parent, index}
+// frames (index = this node's position in parent.children; null for root).
+// Empty array if targetId isn't found.
+function findPath(root, targetId) {
+  const path = [];
+  function walk(node, parent, index) {
+    path.push({ node, parent, index });
+    if (node.id === targetId) return true;
+    if (node.kind === 'split') {
+      for (let i = 0; i < node.children.length; i++) {
+        if (walk(node.children[i], node, i)) return true;
+      }
+    }
+    path.pop();
+    return false;
+  }
+  return walk(root, null, null) ? path : [];
+}
+
+function findFirstLeafId(root) {
+  if (!root) return null;
+  if (root.kind === 'leaf') return root.id;
+  for (const child of root.children) {
+    const id = findFirstLeafId(child);
+    if (id) return id;
+  }
+  return null;
+}
+
+function getAllLeafIds(root) {
+  const ids = [];
+  (function walk(node) {
+    if (node.kind === 'leaf') { ids.push(node.id); return; }
+    node.children.forEach(walk);
+  })(root);
+  return ids;
+}
+
+function getActiveLeaf(workspace) {
+  return findNodeById(workspace.root, workspace.activeLeafId);
+}
+
+// ── Split/close/resize mutations ─────────────────────────
+// Redistribute a split's children evenly (TODO's setDimension(100/children.length)).
+function equalizeSizes(splitNode) {
+  const n = splitNode.children.length;
+  splitNode.sizes = n > 0 ? splitNode.children.map(() => 100 / n) : [];
+}
+
+// Splits `leafId`'s pane in `direction`, opening a fresh empty tab in the new
+// pane (never a duplicate of the source leaf's tabs — two live tab objects
+// sharing one `path` with independently-mutated `dirty`/`content` would race).
+// Returns the new leaf's id.
+function splitLeaf(workspace, leafId, direction) {
+  const path = findPath(workspace.root, leafId);
+  if (!path.length) return null;
+  const frame = path[path.length - 1];
+  const newLeaf = createLeaf([createEmptyTab()], null);
+
+  if (frame.parent && frame.parent.direction === direction) {
+    frame.parent.children.splice(frame.index + 1, 0, newLeaf);
+    equalizeSizes(frame.parent);
+  } else {
+    const wrapper = createSplit(direction, [frame.node, newLeaf], [50, 50]);
+    if (frame.parent) {
+      frame.parent.children[frame.index] = wrapper;
+    } else {
+      workspace.root = wrapper;
+    }
+  }
+  workspace.activeLeafId = newLeaf.id;
+  return newLeaf.id;
+}
+
+// Closes an entire leaf (pane), pruning the tree per TODO's rule: a split
+// with 1 child left collapses into that child; a split with 0 children left
+// is itself removed from its parent (recursively). Closing the last leaf in
+// the whole tree resets to a fresh single empty leaf — the app must never
+// have zero panes.
+function closeLeaf(workspace, leafId) {
+  const path = findPath(workspace.root, leafId);
+  if (!path.length) return;
+  const leafFrame = path[path.length - 1];
+
+  if (!leafFrame.parent) {
+    // The leaf was the entire root.
+    workspace.root = createLeaf([createEmptyTab()], null);
+    workspace.activeLeafId = workspace.root.id;
+    return;
+  }
+
+  leafFrame.parent.children.splice(leafFrame.index, 1);
+  leafFrame.parent.sizes.splice(leafFrame.index, 1);
+
+  // Walk back up the path (closest ancestor first), collapsing/pruning.
+  for (let i = path.length - 2; i >= 0; i--) {
+    const { node: split, parent, index } = path[i];
+    if (split.children.length === 0) {
+      if (parent) {
+        parent.children.splice(index, 1);
+        parent.sizes.splice(index, 1);
+        continue; // keep walking up; this ancestor may now also be empty
+      }
+      workspace.root = createLeaf([createEmptyTab()], null);
+      workspace.activeLeafId = workspace.root.id;
+      return;
+    }
+    if (split.children.length === 1) {
+      const onlyChild = split.children[0];
+      if (parent) {
+        parent.children[index] = onlyChild;
+      } else {
+        workspace.root = onlyChild;
+      }
+    } else {
+      equalizeSizes(split);
+    }
+    break;
+  }
+
+  workspace.activeLeafId = findFirstLeafId(workspace.root);
+}
+
+function closeTabInLeaf(workspace, leafId, tabId) {
+  const leaf = findNodeById(workspace.root, leafId);
+  if (!leaf || leaf.kind !== 'leaf') return;
+  leaf.tabs = leaf.tabs.filter(t => t.id !== tabId);
+  if (leaf.tabs.length === 0) {
+    closeLeaf(workspace, leafId);
+    return;
+  }
+  if (leaf.activeTabId === tabId) {
+    leaf.activeTabId = leaf.tabs[leaf.tabs.length - 1].id;
+  }
+}
+
+function closeOtherTabs(workspace, leafId, keepTabId) {
+  const leaf = findNodeById(workspace.root, leafId);
+  if (!leaf || leaf.kind !== 'leaf') return;
+  leaf.tabs = leaf.tabs.filter(t => t.id === keepTabId);
+  leaf.activeTabId = keepTabId;
+}
+
+function closeAllTabsInLeaf(workspace, leafId) {
+  closeLeaf(workspace, leafId);
+}
+
+function togglePinTab(workspace, leafId, tabId) {
+  const leaf = findNodeById(workspace.root, leafId);
+  if (!leaf || leaf.kind !== 'leaf') return;
+  const tab = leaf.tabs.find(t => t.id === tabId);
+  if (tab) tab.pinned = !tab.pinned;
+}
+
+function moveTabToLeaf(workspace, tabId, fromLeafId, toLeafId, index) {
+  const fromLeaf = findNodeById(workspace.root, fromLeafId);
+  const toLeaf = findNodeById(workspace.root, toLeafId);
+  if (!fromLeaf || !toLeaf || fromLeaf.kind !== 'leaf' || toLeaf.kind !== 'leaf') return;
+  const tabIdx = fromLeaf.tabs.findIndex(t => t.id === tabId);
+  if (tabIdx === -1) return;
+  const [tab] = fromLeaf.tabs.splice(tabIdx, 1);
+  const insertAt = index != null ? index : toLeaf.tabs.length;
+  toLeaf.tabs.splice(insertAt, 0, tab);
+  toLeaf.activeTabId = tab.id;
+
+  if (fromLeaf.tabs.length === 0) {
+    closeLeaf(workspace, fromLeafId);
+    workspace.activeLeafId = toLeafId;
+  } else {
+    if (fromLeaf.activeTabId === tabId) {
+      fromLeaf.activeTabId = fromLeaf.tabs[fromLeaf.tabs.length - 1].id;
+    }
+    workspace.activeLeafId = toLeafId;
+  }
+}
+
+// ── Serialize / deserialize (.jasper/workspace.json wire shape) ──────────
+// Only these fields round-trip to disk; dirty/content/_renderedHtml/vim are
+// session-only editor state, never persisted (matches the Rust WorkspaceTab
+// struct, which doesn't even declare those fields).
+function _serializeTab(tab) {
+  const out = { id: tab.id, title: tab.title, type: tab.type };
+  if (tab.path != null) out.path = tab.path;
+  if (tab.pinned) out.pinned = true;
+  return out;
+}
+
+function _serializeNode(node) {
+  if (node.kind === 'split') {
+    return {
+      kind: 'split',
+      id: node.id,
+      direction: node.direction,
+      children: node.children.map(_serializeNode),
+      sizes: node.sizes,
+    };
+  }
+  return {
+    kind: 'leaf',
+    id: node.id,
+    tabs: node.tabs.map(_serializeTab),
+    activeTabId: node.activeTabId,
+  };
+}
+
+function serializeWorkspace(workspace) {
+  return {
+    root: _serializeNode(workspace.root),
+    activeLeafId: workspace.activeLeafId,
+    leftSidebar: { collapsed: !!(workspace.leftSidebar && workspace.leftSidebar.collapsed) },
+  };
+}
+
+function _deserializeTab(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = typeof raw.id === 'string' && raw.id ? raw.id : _nextWorkspaceId('tab');
+  const type = typeof raw.type === 'string' && raw.type ? raw.type : 'empty';
+  return {
+    id,
+    title: typeof raw.title === 'string' ? raw.title : 'New tab',
+    type,
+    path: typeof raw.path === 'string' ? raw.path : null,
+    pinned: !!raw.pinned,
+    dirty: false,
+    content: '',
+  };
+}
+
+function _deserializeNode(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (raw.kind === 'split') {
+    if (!Array.isArray(raw.children) || raw.children.length === 0) return null;
+    const children = raw.children.map(_deserializeNode).filter(Boolean);
+    if (children.length === 0) return null;
+    const direction = raw.direction === 'vertical' ? 'vertical' : 'horizontal';
+    const sizes = Array.isArray(raw.sizes) && raw.sizes.length === children.length
+      ? raw.sizes
+      : children.map(() => 100 / children.length);
+    return {
+      kind: 'split',
+      id: typeof raw.id === 'string' && raw.id ? raw.id : _nextWorkspaceId('split'),
+      direction,
+      children,
+      sizes,
+    };
+  }
+  // Leaf (or unrecognized kind, defaulted to a leaf so nothing is silently lost).
+  const tabs = Array.isArray(raw.tabs) ? raw.tabs.map(_deserializeTab).filter(Boolean) : [];
+  const leafTabs = tabs.length ? tabs : [createEmptyTab()];
+  const activeTabId = leafTabs.some(t => t.id === raw.activeTabId) ? raw.activeTabId : leafTabs[leafTabs.length - 1].id;
+  return {
+    kind: 'leaf',
+    id: typeof raw.id === 'string' && raw.id ? raw.id : _nextWorkspaceId('leaf'),
+    tabs: leafTabs,
+    activeTabId,
+  };
+}
+
+// Tolerant deserialize: any structurally-wrong or missing input falls back to
+// a single fresh empty leaf rather than throwing — a corrupt workspace.json
+// should never brick opening a vault.
+function deserializeWorkspace(json) {
+  const root = json && _deserializeNode(json.root);
+  if (!root) return createEmptyWorkspace();
+  const activeLeafId = findNodeById(root, json.activeLeafId) ? json.activeLeafId : findFirstLeafId(root);
+  const collapsed = !!(json.leftSidebar && json.leftSidebar.collapsed);
+  return { root, activeLeafId, leftSidebar: { collapsed } };
+}

@@ -25,6 +25,9 @@ const COMMANDS = [
   { label: 'Open settings',            shortcut: '⌘,',  id: 'open-settings' },
   { label: 'Close tab',                shortcut: '⌘W',  id: 'close-tab' },
   { label: 'New tab',                  shortcut: '⌘T',  id: 'new-tab' },
+  { label: 'Split right',              shortcut: '',    id: 'split-right' },
+  { label: 'Split down',               shortcut: '',    id: 'split-down' },
+  { label: 'Close pane',               shortcut: '⌘⇧W', id: 'close-pane' },
   { label: 'Toggle reading view',      shortcut: '⌘E',  id: 'toggle-reading-view' },
   { label: 'Toggle left sidebar',      shortcut: '',    id: 'toggle-left-sidebar' },
   { label: 'Open graph view',          shortcut: '',    id: 'open-graph-view' },
@@ -567,11 +570,12 @@ const state = {
   leftPanelOpen: true,
   settingsOpen: false,
   activeSettingsTab: 'general',
-  tabs: [
-    { id: 'release-notes', title: 'Release Notes 0.1.0', type: 'md' },
-    { id: 'welcome', title: 'Welcome', type: 'md' }
-  ],
-  activeTabId: 'welcome',
+  // Workspace split-tree (EH-0013): panes (leaves), each holding a tab group.
+  // Shape: { root: WorkspaceNode, activeLeafId, leftSidebar }. See workspace.js.
+  // Replaces the old flat `tabs`/`activeTabId` fields — a tab now lives in
+  // whichever leaf's `tabs` array holds it; `getActiveLeaf(state.workspace)`
+  // resolves the currently-focused pane.
+  workspace: createInitialWorkspace(),
   // Loaded from the Rust backend on startup (EH-0009).
   // Shape mirrors the Rust Settings struct: { vault_path, insider, ... } (global flags).
   settings: null,

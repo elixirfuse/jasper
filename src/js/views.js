@@ -35,6 +35,7 @@ async function loadWorkspace() {
     // Apply the restored sidebar state without re-triggering a save of what
     // was just loaded.
     setLeftPanel(!state.workspace.leftSidebar.collapsed, { silent: true });
+    setRightPanel(!state.workspace.rightSidebar.collapsed, { silent: true });
   } catch (err) {
     console.warn('[workspace] getWorkspace failed, keeping current layout:', err);
   }
@@ -198,6 +199,25 @@ function setLeftPanel(open, opts) {
   }
 }
 
+// ── Right panel toggle (EH-0013 §6 right-sidedock) ──────
+// Mirrors setLeftPanel one-for-one: toggles the .collapsed class on
+// #right-panel, mirrors into state.workspace.rightSidebar, debounced save
+// unless `opts.silent`. Kept as a sibling rather than parameterizing
+// setLeftPanel — the left version has 6 existing call sites (actions.js,
+// main.js) and a ribbon-button side-effect (#ribbon-collapse-btn dimming)
+// the right side doesn't share, so parameterizing would churn those sites
+// for no readability gain.
+function setRightPanel(open, opts) {
+  opts = opts || {};
+  state.rightPanelOpen = open;
+  const rightPanel = $('right-panel');
+  if (rightPanel) rightPanel.classList.toggle('collapsed', !open);
+  if (state.workspace) {
+    state.workspace.rightSidebar = { collapsed: !open };
+    if (!opts.silent) requestSaveWorkspace();
+  }
+}
+
 // ── Render editor area for a leaf's active tab ───────────
 // Defaults to the focused leaf when called with no argument (existing call
 // sites throughout the app); renderWorkspaceTree() calls this once per leaf
@@ -268,8 +288,11 @@ function renderEditorForActiveTab(leafId) {
         }
       }
       // Refresh this leaf's own properties panel and (if focused) the
-      // singular backlink count (no-op for non-vault tabs).
-      if (isFocused) updateBacklinkCount();
+      // singular backlink count + backlinks list (no-op for non-vault tabs).
+      if (isFocused) {
+        updateBacklinkCount();
+        renderBacklinksPanel();
+      }
       renderPropertiesPanel(leafId);
     }
     // Leaving the graph tab: cancel the rAF loop AND abort interaction
@@ -343,6 +366,7 @@ function openFileInEditor(name, path, lineNo, opts) {
     renderEditorForActiveTab(leaf.id);
     if (lineNo && lineNo > 0) _scrollEditorToLine(lineNo, leaf.id);
     updateBacklinkCount();
+    renderBacklinksPanel();
     renderPropertiesPanel(leaf.id);
     requestSaveWorkspace();
     return;
@@ -368,8 +392,9 @@ function openFileInEditor(name, path, lineNo, opts) {
       })
       .catch(err => showToast(`Open failed: ${err.message || err.code}`));
 
-    // Refresh the backlink count for the newly-active file (EH-0019).
+    // Refresh the backlink count + backlinks list for the newly-active file (EH-0019).
     updateBacklinkCount();
+    renderBacklinksPanel();
     renderPropertiesPanel(leaf.id);
   }
 }

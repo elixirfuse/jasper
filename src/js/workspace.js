@@ -53,14 +53,16 @@ function createInitialWorkspace() {
   const releaseNotes = { id: 'release-notes', title: 'Release Notes 0.1.0', type: 'md', path: null, dirty: false, content: '' };
   const welcome = { id: 'welcome', title: 'Welcome', type: 'md', path: null, dirty: false, content: '' };
   const root = createLeaf([releaseNotes, welcome], 'welcome');
-  return { root, activeLeafId: root.id, leftSidebar: { collapsed: false } };
+  // rightSidebar defaults collapsed: existing users shouldn't see a new empty
+  // panel appear on first load after this ships. Mirrors the Rust default_tree.
+  return { root, activeLeafId: root.id, leftSidebar: { collapsed: false }, rightSidebar: { collapsed: true } };
 }
 
 // A single fresh empty leaf — the safe fallback for a corrupt/garbage
 // persisted workspace.json (mirrors the Rust side's WorkspaceState::default_tree).
 function createEmptyWorkspace() {
   const root = createLeaf([createEmptyTab()], null);
-  return { root, activeLeafId: root.id, leftSidebar: { collapsed: false } };
+  return { root, activeLeafId: root.id, leftSidebar: { collapsed: false }, rightSidebar: { collapsed: true } };
 }
 
 // ── Traversal ─────────────────────────────────────────────
@@ -286,6 +288,7 @@ function serializeWorkspace(workspace) {
     root: _serializeNode(workspace.root),
     activeLeafId: workspace.activeLeafId,
     leftSidebar: { collapsed: !!(workspace.leftSidebar && workspace.leftSidebar.collapsed) },
+    rightSidebar: { collapsed: !!(workspace.rightSidebar && workspace.rightSidebar.collapsed) },
   };
 }
 
@@ -342,5 +345,10 @@ function deserializeWorkspace(json) {
   if (!root) return createEmptyWorkspace();
   const activeLeafId = findNodeById(root, json.activeLeafId) ? json.activeLeafId : findFirstLeafId(root);
   const collapsed = !!(json.leftSidebar && json.leftSidebar.collapsed);
-  return { root, activeLeafId, leftSidebar: { collapsed } };
+  // rightSidebar defaults to collapsed:false on read when absent — matches the
+  // Rust side's #[serde(default)] and lets an older workspace.json round-trip
+  // without forcing the dock closed. (createInitialWorkspace seeds true; this
+  // path only runs when an explicit doc was loaded.)
+  const rightCollapsed = !!(json.rightSidebar && json.rightSidebar.collapsed);
+  return { root, activeLeafId, leftSidebar: { collapsed }, rightSidebar: { collapsed: rightCollapsed } };
 }

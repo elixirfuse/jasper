@@ -82,9 +82,11 @@ pub enum WorkspaceNode {
     },
 }
 
-/// Left sidebar persistence mirror (collapsed/expanded). The sidebar itself
-/// isn't part of the split tree yet (TODO EH-0013 defers that fold-in); this
-/// just carries today's `leftPanelOpen` boolean through save/load.
+/// Sidebar persistence mirror (collapsed/expanded). Backs BOTH the left and
+/// right sidedocks — `WorkspaceState` carries one `SidebarState` per side
+/// (`left_sidebar`, `right_sidebar`). The sidebar itself isn't part of the
+/// split tree yet (TODO EH-0013 defers that fold-in); this just carries the
+/// per-side open/closed boolean through save/load.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct SidebarState {
     #[serde(default)]
@@ -99,6 +101,13 @@ pub struct WorkspaceState {
     pub active_leaf_id: Option<String>,
     #[serde(default, rename = "leftSidebar")]
     pub left_sidebar: SidebarState,
+    /// Right sidedock (EH-0013 §6). `#[serde(default)]` keeps forward-compat:
+    /// an older `workspace.json` written before this field existed deserialises
+    /// fine (defaulting to `collapsed: false`), and the field serialises
+    /// normally once written. Default-tree seeds `collapsed: true` so the
+    /// right dock stays out of the way until a user opens it.
+    #[serde(default, rename = "rightSidebar")]
+    pub right_sidebar: SidebarState,
 }
 
 impl WorkspaceState {
@@ -113,6 +122,9 @@ impl WorkspaceState {
             },
             active_leaf_id: Some("leaf-1".to_owned()),
             left_sidebar: SidebarState::default(),
+            // Right dock defaults to collapsed: existing users shouldn't see a
+            // new empty panel appear on first load after this ships.
+            right_sidebar: SidebarState { collapsed: true },
         }
     }
 }
@@ -215,6 +227,7 @@ mod tests {
             },
             active_leaf_id: Some("leaf-b".to_owned()),
             left_sidebar: SidebarState { collapsed: true },
+            right_sidebar: SidebarState { collapsed: false },
         }
     }
 
@@ -293,5 +306,61 @@ mod tests {
         let v = to_value(&state);
         let back = from_value(v);
         assert_eq!(back, state);
+    }
+
+    // ── Right sidedock (EH-0013 §6) ───────────────────────────
+    // The right_sidebar field ships collapsed in default_tree (so existing
+    // users see no new panel), but the whole-struct round-trip and the
+    // forward-compat path (older workspace.json with no rightSidebar key)
+    // must both behave correctly.
+
+    #[test]
+    fn default_tree_right_sidebar_is_collapsed() {
+        // Guards the "ships out of the way" contract: default_tree() must seed
+        // the right dock collapsed so first load doesn't show an empty panel.
+        assert!(
+            WorkspaceState::default_tree().right_sidebar.collapsed,
+            "default_tree().right_sidebar must default to collapsed"
+        );
+    }
+
+    #[test]
+    fn load_tolerates_missing_right_sidebar_key() {
+        // Forward-compat: a workspace.json written before this field shipped
+        // has no rightSidebar key. `#[serde(default)]` on the field should
+        // make it deserialize as SidebarState::default() (collapsed: false),
+        // NOT fail the parse and fall back to default_tree (which would
+        // collapse the dock and lose the rest of the layout). This writes a
+        // fixture with leftSidebar but no rightSidebar, then asserts the rest
+        // of the tree survives AND right_sidebar defaults to collapsed:false.
+        let dir = unique_dir("no_right_key");
+        std::fs::create_dir_all(&dir).unwrap();
+        // A valid document with no rightSidebar key (leftSidebar present so
+        // the json isn't trivially empty).
+        write_raw(
+            &dir,
+            r#"{"root":{"kind":"leaf","id":"leaf-x","tabs":[],"activeTabId":null},"activeLeafId":"leaf-x","leftSidebar":{"collapsed":true}}"#,
+        );
+        let loaded = load(&dir).unwrap();
+        // The tree survived (NOT replaced by default_tree's leaf-1).
+        assert_eq!(
+            loaded.root,
+            WorkspaceNode::Leaf {
+                id: "leaf-x".to_owned(),
+                tabs: Vec::new(),
+                active_tab_id: None,
+            },
+            "missing rightSidebar key should NOT reset the whole tree"
+        );
+        // leftSidebar round-tripped.
+        assert!(loaded.left_sidebar.collapsed);
+        // right_sidebar defaulted via serde (collapsed: false), distinct from
+        // default_tree() (collapsed: true) — proves the parse did NOT fall
+        // back to default_tree.
+        assert!(
+            !loaded.right_sidebar.collapsed,
+            "missing rightSidebar should default to collapsed:false, not default_tree"
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

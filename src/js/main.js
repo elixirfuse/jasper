@@ -187,7 +187,10 @@ function _handleCliSearch(payload) {
   $$('.header-icon[data-panel]').forEach(b => b.classList.remove('active'));
   const searchBtn = document.querySelector('.header-icon[data-panel="search"]');
   if (searchBtn) searchBtn.classList.add('active');
-  $$('.panel-view').forEach(v => v.classList.remove('active'));
+  // Scope to #left-panel — bare .panel-view would also strip #panel-right's
+  // .active (EH-0013 §6 right-sidedock), blanking the right dock on every
+  // `jasper search=` CLI dispatch. Matches the toggle-panel fix in actions.js.
+  $$('#left-panel .panel-view').forEach(v => v.classList.remove('active'));
   const searchPanel = $('panel-search');
   if (searchPanel) searchPanel.classList.add('active');
   const input = $('panel-search-input');

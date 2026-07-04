@@ -310,6 +310,40 @@ async function runTests() {
     'root=' + JSON.stringify({ kind: restoredSplit.root.kind, direction: restoredSplit.root.direction })
   );
 
+  // ── 7b. rightSidebar field (EH-0013 §6 right-sidedock) ─────────────────
+  // The field ships collapsed in createInitialWorkspace (existing users see no
+  // new panel), round-trips through serialize/deserialize, and a workspace
+  // with rightSidebar explicitly open survives the wire shape intact.
+  assert(
+    'createInitialWorkspace seeds rightSidebar.collapsed = true',
+    ws1.rightSidebar && ws1.rightSidebar.collapsed === true,
+    'rightSidebar=' + JSON.stringify(ws1.rightSidebar)
+  );
+  const ws7c = createInitialWorkspace();
+  ws7c.rightSidebar = { collapsed: false };
+  const restoredRight = deserializeWorkspace(serializeWorkspace(ws7c));
+  assert(
+    'serialize/deserialize round-trips rightSidebar.collapsed = false',
+    restoredRight.rightSidebar && restoredRight.rightSidebar.collapsed === false,
+    'rightSidebar=' + JSON.stringify(restoredRight.rightSidebar)
+  );
+  // Forward-compat: an older workspace.json with no rightSidebar key should
+  // deserialize to collapsed:false (NOT collapsed:true) — matches the Rust
+  // side's #[serde(default)] and lets an explicit doc round-trip without
+  // forcing the dock closed. createInitialWorkspace seeds true; this path
+  // only runs when an explicit doc was loaded.
+  const legacy = deserializeWorkspace({
+    root: { kind: 'leaf', id: 'leaf-x', tabs: [], activeTabId: null },
+    activeLeafId: 'leaf-x',
+    leftSidebar: { collapsed: true },
+    // no rightSidebar key
+  });
+  assert(
+    'deserializeWorkspace tolerates a missing rightSidebar key (defaults to collapsed:false)',
+    legacy.rightSidebar && legacy.rightSidebar.collapsed === false,
+    'rightSidebar=' + JSON.stringify(legacy.rightSidebar)
+  );
+
   // ── 8. deserializeWorkspace tolerates garbage input ─────────────────────
   [undefined, null, {}, { root: null }, { root: {} }, { root: { kind: 'bogus' } }, 'not an object'].forEach((garbage, i) => {
     const safe = deserializeWorkspace(garbage);

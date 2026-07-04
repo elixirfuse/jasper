@@ -58,7 +58,7 @@ function bindEvents() {
 
   // ── Pane focus tracking (EH-0013): clicking anywhere inside a leaf makes
   // it the active pane for hotkeys/global commands and the (singular)
-  // footer status bar.
+  // footer status bar + right-panel backlinks list.
   document.addEventListener('mousedown', e => {
     const leafEl = e.target.closest('.workspace-leaf');
     if (!leafEl) return;
@@ -67,8 +67,23 @@ function bindEvents() {
       state.workspace.activeLeafId = leafId;
       updateWordCount();
       updateBacklinkCount();
+      renderBacklinksPanel();
       requestSaveWorkspace();
     }
+  });
+
+  // ── Backlink click-to-open (EH-0019 → right-sidedock): clicking a row in
+  // #backlinks-list opens the linking file at the linking line. Delegated on
+  // the list container so re-rendered rows don't need re-binding. Uses the
+  // same openFileInEditor entry point as the file tree / graph / search.
+  $('backlinks-list')?.addEventListener('click', e => {
+    const item = e.target.closest('.backlink-item');
+    if (!item) return;
+    const path = item.dataset.path;
+    if (!path) return;
+    const name = _basename(path);
+    const lineNo = Number(item.dataset.line) || 0;
+    openFileInEditor(name, path, lineNo > 0 ? lineNo : undefined);
   });
 
   // ── Modal backdrop clicks

@@ -81,6 +81,9 @@
           <button class="header-icon" title="Toggle left sidebar" data-action="toggle-left-sidebar">
             <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
           </button>
+          <button class="header-icon" title="Toggle right sidebar" data-action="toggle-right-sidebar">
+            <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg>
+          </button>
         </div>
       </header>
 
@@ -160,13 +163,45 @@
           </div>
         </aside>
 
-        <!-- Resize handle -->
-        <div class="resize-handle" id="resize-handle"></div>
+        <!-- Resize handle (left). data-side drives the drag math in
+             resize.js's _setupSidebarResize — left: drag right grows,
+             right: drag left grows. -->
+        <div class="resize-handle" id="resize-handle" data-side="left"></div>
 
         <!-- Workspace split-tree mount (EH-0013): renderWorkspaceTree() in
              views.js recursively populates this from state.workspace, cloning
              #workspace-leaf-template per leaf. Empty until first render. -->
         <div class="workspace-root-mount" id="workspace-root-mount"></div>
+
+        <!-- Right resize handle + right sidebar (EH-0013 §6 right-sidedock).
+             Collapsed by default — see state.rightPanelOpen and
+             WorkspaceState::default_tree's right_sidebar: collapsed:true.
+             Backlinks is the default (and currently only) view; future views
+             (outline, etc.) mount as #panel-<name> siblings inside this aside,
+             switched by the same .panel-view.active pattern the left sidebar
+             uses. resize.js wires this handle through the same
+             _setupSidebarResize helper as the left, with side='right'. -->
+        <div class="resize-handle" id="right-resize-handle" data-side="right"></div>
+        <aside class="right-panel collapsed" id="right-panel">
+          <!-- Backlinks view (EH-0019 → right-sidedock). Singular global that
+               reflects the active (focused) leaf's file, mirroring the
+               #backlink-count status item and #file-tree — NOT per-leaf.
+               renderBacklinksPanel() in properties.js refreshes it at the same
+               active-leaf-gated hooks as updateBacklinkCount(). -->
+          <div class="panel-view active" id="panel-backlinks">
+            <div class="panel-header">
+              <span class="panel-title">Backlinks</span>
+              <div class="panel-toolbar">
+                <button class="panel-tool" title="Close" data-action="toggle-right-sidebar">
+                  <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                </button>
+              </div>
+            </div>
+            <div class="backlinks-list" id="backlinks-list">
+              <div class="empty-state">Open a note to see backlinks</div>
+            </div>
+          </div>
+        </aside>
       </div>
 
       <!-- Status bar (bottom) -->

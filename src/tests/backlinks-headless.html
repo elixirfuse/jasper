@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<!--
+  EH-0019 backlinks list headless test — right-sidedock panel.
+  Run via Playwright (backlinks-headless.spec.js).
+
+  Pass criteria (all assertions must print PASS):
+    1. renderBacklinksPanel() calls api.getBacklinks() for the active vault
+       file and populates #backlinks-list with one .backlink-item per hit.
+    2. Each row carries data-path (source_path) + data-line (line_no) for the
+       click-to-open delegation in events.js.
+    3. Non-vault tabs (empty/pathless/graph/canvas) show the empty-state and
+       produce no rows.
+    4. Clicking a .backlink-item calls openFileInEditor(name, path, lineNo).
+    5. Snippet text is HTML-escaped (a <script> payload renders as inert text).
+
+  RESIDUAL (manual, macOS runtime-only): the panel refreshes live as the active
+  file changes in the running app.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>EH-0019 Headless Backlinks — right-sidedock list</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre  { margin: 0; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+
+<!-- Minimal DOM stubs. The right-panel structure mirrors index.html:
+     #right-panel > #panel-backlinks > .panel-header + #backlinks-list. -->
+<div id="output"></div>
+<div id="right-panel">
+  <div class="panel-view active" id="panel-backlinks">
+    <div class="panel-header">
+      <span class="panel-title">Backlinks</span>
+    </div>
+    <div class="backlinks-list" id="backlinks-list">
+      <div class="empty-state">Open a note to see backlinks</div>
+    </div>
+  </div>
+</div>
+
+<script>
+'use strict';
+
+// ── Test harness ─────────────────────────────────────────
+const results = [];
+let failures  = 0;
+
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label +
+      (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  const summary = document.createElement('pre');
+  summary.style.marginTop = '1em';
+  summary.className = failures === 0 ? 'pass' : 'fail';
+  summary.textContent = failures === 0
+    ? `\nAll ${results.length} assertions passed.`
+    : `\n${failures} of ${results.length} assertions FAILED.`;
+  out.appendChild(summary);
+
+  window.__TEST_RESULT__   = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__  = results;
+}
+
+// ── Stubs for globals not loaded in headless environment ─
+function updateWordCount() {}
+function updateBacklinkCount() {}
+// openFileInEditor is stubbed AFTER views.js loads in the test block below —
+// declaring it here would be shadowed by views.js's real definition (a later
+// <script> tag's function declaration wins). The test block overrides via
+// assignment so the capture stub actually runs.
+
+// ── Shared app globals ────────────────────────────────────
+// Active tab is a real vault-backed markdown file.
+const state = {
+  activePanel: 'file-explorer',
+  workspace: {
+    root: {
+      kind: 'leaf',
+      id: 'leaf-1',
+      tabs: [
+        { id: 'note-1', title: 'note', type: 'md', path: 'note.md', dirty: false, content: '' },
+      ],
+      activeTabId: 'note-1',
+    },
+    activeLeafId: 'leaf-1',
+    leftSidebar: { collapsed: false },
+  },
+};
+
+const $  = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+
+// views.js references these graph globals (when leaving the graph tab) —
+// stub them so this fixture doesn't need to load all of graph.js.
+let graphAnimFrame = null;
+function _teardownGraph() {}
+</script>
+
+<!-- Load the JS the tested flow touches, in index.html's load order.
+     events.js is intentionally NOT loaded: bindEvents() wires the full app's
+     event surface and would need ~15 function stubs. The #backlinks-list
+     click delegation is wired inline below (verbatim from events.js) so this
+     fixture stays focused on the backlinks flow. -->
+<script src="../js/api.js"></script>
+<script src="../js/workspace.js"></script>
+<script src="../js/settings_persistence.js"></script>
+<script src="../js/search_ui.js"></script>
+<script src="../js/resize.js"></script>
+<script src="../js/file_tree.js"></script>
+<script src="../js/reading_view.js"></script>
+<script src="../js/properties.js"></script>
+<script src="../js/word_count.js"></script>
+<script src="../js/editor_ui.js"></script>
+<script src="../js/views.js"></script>
+
+<script>
+'use strict';
+
+// ── Mock window.__TAURI__ ─────────────────────────────────
+// Captures invocations so assertions can verify get_backlinks was called.
+const _invocations = [];
+
+// BacklinkHit[] the cache would return for note.md. Three hits with varied
+// shapes: nested folder, root-level, and one with a <script> snippet to verify
+// escaping. The script payload is assembled at runtime so the literal closing
+// sequence never appears in this file's source (HTML parser safety).
+const SCRIPT_PAYLOAD = '<' + 'script' + '>alert(1)<' + '/script' + '>';
+const MOCK_BACKLINKS = [
+  { source_path: 'daily/2026-07-04.md', line_no: 7,  link_text: '[[note]]',  snippet: 'Today I worked on [[note]] and shipped it.' },
+  { source_path: 'ideas.md',           line_no: 12, link_text: '[[note]]',  snippet: 'See [[note]] for context.' },
+  { source_path: 'drafts/evil.md',     line_no: 3,  link_text: '[[note]]',  snippet: SCRIPT_PAYLOAD },
+];
+
+window.__TAURI__ = {
+  core: {
+    invoke(cmd, args) {
+      _invocations.push({ cmd, args });
+      if (cmd === 'get_backlinks') return Promise.resolve(MOCK_BACKLINKS);
+      return Promise.reject({ code: 'Unknown', message: 'unexpected command: ' + cmd });
+    },
+  },
+};
+</script>
+
+<script>
+'use strict';
+
+// ── Tests ─────────────────────────────────────────────────
+(async () => {
+
+  // Override openFileInEditor AFTER views.js loaded (a later assignment wins
+  // over the function declaration in views.js). Captures calls so the
+  // click-to-open test can assert args without driving the full workspace-tree
+  // mutation (which would pull in api.readFile and editor mounting).
+  const _openFileCalls = [];
+  openFileInEditor = function(name, path, lineNo) {
+    _openFileCalls.push({ name, path, lineNo });
+  };
+
+  // Wire ONLY the #backlinks-list click delegation (the contract under test).
+  // We don't call events.js's bindEvents() here — it wires the full app's
+  // keydown/change/click surface and would need ~15 more function stubs. The
+  // delegation below is verbatim from events.js's bindEvents(); keeping it in
+  // sync is the price of a focused headless fixture (AGENTS.md: "Fixtures stub
+  // only the globals their tested flow touches").
+  $('backlinks-list').addEventListener('click', e => {
+    const item = e.target.closest('.backlink-item');
+    if (!item) return;
+    const path = item.dataset.path;
+    if (!path) return;
+    const name = _basename(path);
+    const lineNo = Number(item.dataset.line) || 0;
+    openFileInEditor(name, path, lineNo > 0 ? lineNo : undefined);
+  });
+
+  // ─────────────────────────────────────────────────────────
+  // Acceptance 1 & 2: renderBacklinksPanel reads from the cache and fills the
+  // list with one .backlink-item per hit, each carrying data-path/data-line.
+  // ─────────────────────────────────────────────────────────
+  renderBacklinksPanel();
+  // Allow the async api.getBacklinks promise to resolve.
+  await new Promise(r => setTimeout(r, 60));
+
+  const list = $('backlinks-list');
+  const items = list.querySelectorAll('.backlink-item');
+
+  assert(
+    'renderBacklinksPanel() calls api.getBacklinks() (cache as source of truth)',
+    _invocations.some(i => i.cmd === 'get_backlinks'),
+    _invocations.map(i => i.cmd).join(', ') || 'no invocations',
+  );
+
+  assert(
+    'one .backlink-item per hit (3)',
+    items.length === 3,
+    'count=' + items.length,
+  );
+
+  // data-path / data-line round-trip the fixture's source_path/line_no.
+  assert(
+    'first row data-path is the daily note',
+    items[0].dataset.path === 'daily/2026-07-04.md',
+    'data-path=' + items[0].dataset.path,
+  );
+  assert(
+    'first row data-line is 7',
+    items[0].dataset.line === '7',
+    'data-line=' + items[0].dataset.line,
+  );
+  assert(
+    'second row data-path is the root-level ideas note',
+    items[1].dataset.path === 'ideas.md',
+    'data-path=' + items[1].dataset.path,
+  );
+
+  // ─────────────────────────────────────────────────────────
+  // Acceptance 5: snippet text is HTML-escaped. The third hit's snippet is a
+  // <script> payload; it must render as inert text, not a live element.
+  // ─────────────────────────────────────────────────────────
+  const evilSnippet = items[2].querySelector('.backlink-snippet');
+  assert(
+    'evil snippet is escaped (no live <script> element)',
+    evilSnippet.querySelectorAll('script').length === 0,
+    'innerHTML=' + evilSnippet.innerHTML,
+  );
+  assert(
+    'evil snippet text content preserves the payload as text',
+    evilSnippet.textContent.includes('script'),
+    'textContent=' + evilSnippet.textContent,
+  );
+
+  // ─────────────────────────────────────────────────────────
+  // Acceptance 4: clicking a .backlink-item calls openFileInEditor with the
+  // linking file's basename + path + line. The delegation is wired in
+  // events.js (loaded above) on #backlinks-list.
+  // ─────────────────────────────────────────────────────────
+  items[0].click();
+  assert(
+    'clicking first row calls openFileInEditor once',
+    _openFileCalls.length === 1,
+    'calls=' + JSON.stringify(_openFileCalls),
+  );
+  if (_openFileCalls.length === 1) {
+    const c = _openFileCalls[0];
+    assert(
+      'openFileInEditor name is basename without extension ("2026-07-04")',
+      c.name === '2026-07-04',
+      'name=' + c.name,
+    );
+    assert(
+      'openFileInEditor path is the source_path',
+      c.path === 'daily/2026-07-04.md',
+      'path=' + c.path,
+    );
+    assert(
+      'openFileInEditor lineNo is 7',
+      c.lineNo === 7,
+      'lineNo=' + c.lineNo,
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────
+  // Acceptance 3: a non-vault tab (empty/pathless) shows the empty-state and
+  // produces no rows. Switch the active tab to an empty type and re-render.
+  // ─────────────────────────────────────────────────────────
+  state.workspace.root.tabs[0].type = 'empty';
+  state.workspace.root.tabs[0].path = null;
+  renderBacklinksPanel();
+  await new Promise(r => setTimeout(r, 60));
+
+  const emptyItems = list.querySelectorAll('.backlink-item');
+  assert(
+    'non-vault tab shows no .backlink-item rows',
+    emptyItems.length === 0,
+    'count=' + emptyItems.length,
+  );
+  assert(
+    'non-vault tab shows the empty-state',
+    list.querySelector('.empty-state') !== null,
+    'innerHTML=' + list.innerHTML,
+  );
+
+  // ─────────────────────────────────────────────────────────
+  // Acceptance 3b: a vault-backed tab with zero backlinks shows "No backlinks".
+  // ─────────────────────────────────────────────────────────
+  state.workspace.root.tabs[0].type = 'md';
+  state.workspace.root.tabs[0].path = 'note.md';
+  window.__TAURI__.core.invoke = (cmd) =>
+    cmd === 'get_backlinks' ? Promise.resolve([]) : Promise.reject({ code: 'Unknown' });
+
+  renderBacklinksPanel();
+  await new Promise(r => setTimeout(r, 60));
+
+  assert(
+    'vault tab with no backlinks shows "No backlinks" empty-state',
+    list.textContent.includes('No backlinks'),
+    'textContent=' + list.textContent,
+  );
+
+  printResults();
+})();
+</script>
+
+</body>
+</html>

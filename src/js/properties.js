@@ -27,6 +27,57 @@ function updateBacklinkCount() {
     .catch(() => { /* transient; leave the previous count */ });
 }
 
+// ── Backlinks list (metadata cache, EH-0019 → right-sidedock) ──
+// Singular global — populates #backlinks-list inside #right-panel with the
+// active (focused) leaf's backlinks. Mirrors updateBacklinkCount()'s gating
+// exactly (same active-tab resolution, same special-tab guards, same headless
+// no-op) so the two stay in lockstep: the count in the footer and the list in
+// the right dock always describe the same file. Each row carries data-path
+// (source_path) + data-line (line_no) for the click-to-open delegation in
+// events.js. Refreshes silently when the panel is collapsed — CSS just hides
+// the DOM update, so opening the panel later is instant.
+function renderBacklinksPanel() {
+  const list = $('backlinks-list');
+  if (!list) return;
+  const tab = _activeTab();
+  // Same guard as updateBacklinkCount: no backlinks for non-vault/special tabs.
+  if (!tab || tab.type === 'graph' || tab.type === 'canvas' || tab.type === 'empty' || tab.path == null) {
+    list.innerHTML = '<div class="empty-state">Open a note to see backlinks</div>';
+    return;
+  }
+  if (!window.__TAURI__) return; // headless: leave default
+  api.getBacklinks(tab.path)
+    .then(hits => {
+      if (!Array.isArray(hits) || hits.length === 0) {
+        list.innerHTML = '<div class="empty-state">No backlinks</div>';
+        return;
+      }
+      const parts = [];
+      for (const h of hits) {
+        const file = _escapeHtml(_basename(h.source_path));
+        const snippet = _escapeHtml(h.snippet || '');
+        parts.push(
+          `<div class="backlink-item" data-path="${_escapeHtml(h.source_path)}" data-line="${Number(h.line_no) || 0}">` +
+          `<div class="backlink-file">${file}</div>` +
+          (snippet ? `<div class="backlink-snippet">${snippet}</div>` : '') +
+          `</div>`,
+        );
+      }
+      list.innerHTML = parts.join('');
+    })
+    .catch(() => { /* transient; leave the previous list */ });
+}
+
+// Filename helper: basename without extension. 'notes/foo.md' → 'foo'.
+// Used to derive a backlink row's display name from its source_path.
+function _basename(path) {
+  if (!path) return '';
+  const slash = path.lastIndexOf('/');
+  const file = slash >= 0 ? path.slice(slash + 1) : path;
+  const dot = file.lastIndexOf('.');
+  return dot > 0 ? file.slice(0, dot) : file;
+}
+
 // ── Properties panel (metadata cache, EH-0019) ─────────────
 // Renders `leafId`'s (default: the focused leaf's) own active tab's
 // frontmatter (key/value rows) and tag chips into that leaf's own

@@ -6,9 +6,25 @@
 'use strict';
 
 // ── Resize handle ─────────────────────────────────────────
+// Wires BOTH sidebar resize handles (left and right). Each handle sits between
+// the editor area and its side panel; the drag math differs by side — a left
+// handle grows the panel when dragged right (e.clientX − startX positive),
+// a right handle grows it when dragged left (startX − e.clientX positive).
+// Both share one mousedown/mousemove/mouseup lifecycle and the same 150/500
+// px clamp. `data-side` on the handle element is the source of truth the
+// generalization keys on; the panel id is derived from it.
 function setupResize() {
-  const handle = $('resize-handle');
-  const panel  = $('left-panel');
+  _setupSidebarResize('resize-handle', 'left-panel', 'left');
+  _setupSidebarResize('right-resize-handle', 'right-panel', 'right');
+}
+
+// Per-side sidebar resize wiring. `side` ∈ {'left','right'} controls the sign
+// of the delta. Guarded so a headless fixture that renders only #left-panel
+// (or neither) doesn't throw on the missing element.
+function _setupSidebarResize(handleId, panelId, side) {
+  const handle = $(handleId);
+  const panel  = $(panelId);
+  if (!handle || !panel) return;
   let dragging = false, startX, startW;
 
   handle.addEventListener('mousedown', e => {
@@ -21,7 +37,9 @@ function setupResize() {
 
   document.addEventListener('mousemove', e => {
     if (!dragging) return;
-    const newW = Math.max(150, Math.min(500, startW + e.clientX - startX));
+    // Left handle: drag right → grow. Right handle: drag left → grow.
+    const delta = side === 'left' ? (e.clientX - startX) : (startX - e.clientX);
+    const newW = Math.max(150, Math.min(500, startW + delta));
     panel.style.width = newW + 'px';
   });
 

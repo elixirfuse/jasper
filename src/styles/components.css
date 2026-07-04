@@ -332,6 +332,36 @@
   text-align: center;
 }
 
+/* ── Backlinks list (EH-0019 → right-sidedock) ────────── */
+/* Singular global inside #right-panel; mirrors .search-result-item's shape. */
+.backlinks-list {
+  overflow-y: auto;
+  flex: 1;
+}
+.backlink-item {
+  padding: 6px 10px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--border);
+}
+.backlink-item:last-child { border-bottom: none; }
+.backlink-item:hover { background: var(--hover-bg); }
+.backlink-file {
+  color: var(--text);
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.backlink-snippet {
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* ── Search result list (EH-0010) ─────────────────────── */
 .search-results-list {
   overflow-y: auto;

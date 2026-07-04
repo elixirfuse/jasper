@@ -30,6 +30,7 @@ const COMMANDS = [
   { label: 'Close pane',               shortcut: '⌘⇧W', id: 'close-pane' },
   { label: 'Toggle reading view',      shortcut: '⌘E',  id: 'toggle-reading-view' },
   { label: 'Toggle left sidebar',      shortcut: '',    id: 'toggle-left-sidebar' },
+  { label: 'Toggle right sidebar',     shortcut: '',    id: 'toggle-right-sidebar' },
   { label: 'Open graph view',          shortcut: '',    id: 'open-graph-view' },
   { label: 'Open today\'s daily note', shortcut: '',    id: 'open-daily-note' },
   { label: 'Create new canvas',        shortcut: '',    id: 'create-canvas' },
@@ -48,6 +49,7 @@ const COMMANDS = [
 const state = {
   activePanel: 'file-explorer',
   leftPanelOpen: true,
+  rightPanelOpen: false,
   settingsOpen: false,
   activeSettingsTab: 'general',
   // Workspace split-tree (EH-0013): panes (leaves), each holding a tab group.

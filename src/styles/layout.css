@@ -195,6 +195,23 @@
 }
 .left-panel.collapsed { width: 0; }
 
+/* ── RIGHT PANEL (EH-0013 §6 right-sidedock) ──
+   Mirror of .left-panel with border-left (not border-right). The .body-area
+   row lays out children by source order, so this trailing aside + its resize
+   handle slot in after #workspace-root-mount with no layout change. The
+   resize-handle rule (~line 280) is already side-agnostic. */
+.right-panel {
+  width: var(--right-panel-w);
+  background: var(--sidebar-bg);
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  overflow: hidden;
+  transition: width 0.2s ease;
+}
+.right-panel.collapsed { width: 0; }
+
 .panel-view { display: none; flex-direction: column; height: 100%; }
 .panel-view.active { display: flex; }
 

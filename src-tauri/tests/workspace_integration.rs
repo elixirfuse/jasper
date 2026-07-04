@@ -47,6 +47,7 @@ fn two_leaf_split() -> WorkspaceState {
         },
         active_leaf_id: Some("leaf-b".to_owned()),
         left_sidebar: SidebarState { collapsed: true },
+        right_sidebar: SidebarState { collapsed: false },
     }
 }
 

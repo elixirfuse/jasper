@@ -1,0 +1,22 @@
+//! Markdown parser (shared by render, graph, search).
+//!
+//! All markdown parsing lives here so link/tag extraction is a single
+//! implementation shared by: [`render`](crate::parse::render) (reading view),
+//! the graph card (link index), and the search card (tag/section operators).
+
+mod extract;
+mod render;
+
+pub use extract::extract;
+pub use render::render;
+
+/// Links and tags extracted from a markdown document.
+#[derive(Debug, PartialEq)]
+pub struct DocMeta {
+    /// Wikilink targets: the raw text between [[ and ]].
+    /// E.g. `[[Welcome]]` yields `"Welcome"`.
+    pub wikilinks: Vec<String>,
+    /// Tag text without the leading `#`.
+    /// E.g. `#tag` yields `"tag"`.
+    pub tags: Vec<String>,
+}

@@ -30,7 +30,7 @@ function _showGraphTooltip(state, clientX, clientY, node) {
   // enough to tell `Notes/Welcome` from a hypothetical `Daily/Welcome`).
   // `(orphan)` still annotates unlinked notes; `(root)` annotates vault-root
   // files so the bucket name isn't the cryptic `__root` sentinel.
-  const folderLabel = node.folder === '__root' ? 'root' : node.folder + '/';
+  const folderLabel = _folderLabel(node.folder);
   const nameLine = node.degree > 0 ? node.name : (node.name + ' (orphan)');
   tip.textContent = nameLine + '\n' + folderLabel;
   const cRect = state.container.getBoundingClientRect();

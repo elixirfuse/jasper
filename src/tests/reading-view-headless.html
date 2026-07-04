@@ -8,6 +8,9 @@
        reading-view div whose innerHTML matches the mocked render_markdown HTML.
     2. Toggling again hides the reading-view div and un-hides the editor body.
     3. Toggling a pathless tab (e.g. Welcome) is a no-op.
+    4. Media embed srcs are rewritten to jasper-vault://<token>/<relPath>
+       (§3 frontend URL translation) for vault-relative paths only; absolute
+       URLs (http://) are left untouched (security gate).
 
   Exit code semantics for Playwright:
     window.__TEST_RESULT__ === 'PASS'  -> all good
@@ -106,6 +109,8 @@ let VAULT = [];
 
 const VAULT_TAB_ID = 'tab-vault-001';
 const PATHLESS_TAB_ID = 'welcome';
+// Embed test tab — exercises the §3/§8 jasper-vault:// rewrite path.
+const EMBED_TAB_ID = 'tab-embed-001';
 
 const state = {
   activePanel: 'file-explorer',
@@ -137,6 +142,17 @@ const state = {
           path: null,
           dirty: false,
           content: '',
+          readingView: false,
+        },
+        // Embed test tab — `![[photo.png]]` resolves to an <img> the frontend
+        // rewrites to `jasper-vault://test-token/Notes/photo.png`.
+        {
+          id: EMBED_TAB_ID,
+          title: 'Embeds',
+          type: 'md',
+          path: 'Embeds.md',
+          dirty: false,
+          content: '![photo](photo.png)\n\n<audio src="Notes/song.mp3"></audio>',
           readingView: false,
         },
       ],
@@ -175,12 +191,32 @@ const $$ = sel => document.querySelectorAll(sel);
 
 const MOCK_HTML = '<h1>Hello</h1>\n<p><a href="Notes/Welcome.md">Welcome</a> <a href="#" data-wikilink="tag" class="wikilink-unresolved">#tag</a></p>\n';
 
-// ── Mock window.__TAURI__ with render_markdown returning known HTML ──────
+// HTML for the embed test tab — emulates what parse.rs would emit for a note
+// containing `![[photo.png]]` and a raw `<audio src="Notes/song.mp3">` block.
+// The `<img>` carries a vault-relative src that _rewriteMediaSrcs should turn
+// into `jasper-vault://test-token/Notes/photo.png`; the `<audio>` proves the
+// media tags survive both sanitizers (ammonia on the backend, DOMPurify here).
+// The `http://` `<img>` is the security-gate probe: _isVaultRelativePath must
+// refuse it, leaving the absolute URL alone rather than feeding it through
+// getResourceUrl (which would mint a bogus `jasper-vault://…http://…` URL).
+const EMBED_HTML = '<p>embeds:</p>\n<img src="Notes/photo.png" alt="photo">\n<audio src="Notes/song.mp3" controls></audio>\n<img src="http://evil.example/x.png">\n';
+
+// ── Mock window.__TAURI__ with render_markdown + get_resource_prefix ──────
+// get_resource_prefix returns the test token that production AppState would
+// generate at startup. _rewriteMediaSrcs builds `jasper-vault://<token>/<path>`
+// from it, so the rendered <img src> must contain this exact prefix + the
+// vault-relative path.
 window.__TAURI__ = {
   core: {
     invoke(cmd, args) {
       if (cmd === 'render_markdown') {
+        // The embed tab gets EMBED_HTML; every other tab gets the original
+        // MOCK_HTML so the existing 3 assertions are unaffected.
+        if (args && args.rel === 'Embeds.md') return Promise.resolve(EMBED_HTML);
         return Promise.resolve(MOCK_HTML);
+      }
+      if (cmd === 'get_resource_prefix') {
+        return Promise.resolve('jasper-vault://test-token/');
       }
       return Promise.resolve(null);
     }
@@ -273,6 +309,60 @@ async function runTests() {
     pathlessTab.readingView === false,
     'pathlessTab.readingView=' + pathlessTab.readingView
   );
+
+  // ── 4. Media embed src rewrite (§3/§8 frontend URL translation) ─────
+  // The embed tab's mocked render output carries an <img> + <audio> with
+  // vault-relative srcs plus an absolute-URL <img> as a security-gate probe.
+  // _rewriteMediaSrcs should turn the relative srcs into jasper-vault://
+  // URLs and leave the absolute one untouched.
+  getActiveLeaf(state.workspace).activeTabId = EMBED_TAB_ID;
+  const embedTab = getActiveLeaf(state.workspace).tabs.find(t => t.id === EMBED_TAB_ID);
+  toggleReadingView(); // readingView → true
+  // _showReadingView is async (awaits render_markdown then the rewrite).
+  await new Promise(r => setTimeout(r, 60));
+
+  const rv = document.querySelector('.reading-view-body');
+  const imgs = rv ? Array.from(rv.querySelectorAll('img')) : [];
+  const audios = rv ? Array.from(rv.querySelectorAll('audio')) : [];
+
+  // Sanity: DOMPurify + ammonia both let the media tags through.
+  assert(
+    'media embeds survive both sanitizers (1 audio, 2 imgs rendered)',
+    imgs.length === 2 && audios.length === 1,
+    'imgs=' + imgs.length + ' audios=' + audios.length,
+  );
+
+  // The vault-relative <img src="Notes/photo.png"> became jasper-vault://…
+  const relImg = imgs.find(i => (i.getAttribute('src') || '').includes('photo.png'));
+  assert(
+    'vault-relative img src rewritten to jasper-vault://test-token/Notes/photo.png',
+    !!relImg && relImg.getAttribute('src') === 'jasper-vault://test-token/Notes/photo.png',
+    'src=' + (relImg ? relImg.getAttribute('src') : '<no img>'),
+  );
+
+  // The <audio src="Notes/song.mp3"> likewise.
+  const audioSrc = audios.length > 0 ? audios[0].getAttribute('src') : null;
+  assert(
+    'vault-relative audio src rewritten to jasper-vault://test-token/Notes/song.mp3',
+    audioSrc === 'jasper-vault://test-token/Notes/song.mp3',
+    'src=' + audioSrc,
+  );
+
+  // Security gate: the absolute-URL <img src="http://evil.example/x.png">
+  // must NOT be rewritten — _isVaultRelativePath refused it. Either it
+  // survives unchanged (DOMPurify allows http:// img src) or DOMPurify
+  // stripped it entirely; either way it must not contain the jasper-vault
+  // prefix or the test token.
+  const absImg = imgs.find(i => (i.getAttribute('src') || '').includes('evil.example'));
+  const absSrc = absImg ? absImg.getAttribute('src') : null;
+  assert(
+    'absolute-URL img src is NOT rewritten to jasper-vault:// (security gate)',
+    !absSrc || (!absSrc.includes('jasper-vault') && !absSrc.includes('test-token')),
+    'src=' + absSrc,
+  );
+
+  // Toggle the embed tab back off so the suite leaves a clean state.
+  toggleReadingView();
 
   printResults();
 }

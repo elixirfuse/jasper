@@ -17,8 +17,11 @@ function _renderGraphFilters(state) {
 
   // Count notes per folder over the full node set (not activeNodes — hidden
   // folders still need to show their real count, or un-hiding would feel
-  // arbitrary). Folders only appear if they currently have ≥1 file.
-  const counts = {};
+  // arbitrary). Folders only appear if they currently have ≥1 file. Null-proto
+  // (matching _computeFolderColors) so a folder literally named `__proto__` /
+  // `toString` counts as a plain key instead of hitting Object.prototype and
+  // rendering a garbage badge.
+  const counts = Object.create(null);
   for (const n of state.nodes) counts[n.folder] = (counts[n.folder] || 0) + 1;
 
   // Header.
@@ -38,7 +41,7 @@ function _renderGraphFilters(state) {
     const isHidden = state.hiddenFolders.has(folder);
     row.className = 'graph-filter-row' + (isHidden ? ' off' : '');
     row.dataset.folder = folder;
-    const label = folder === '__root' ? 'root' : folder + '/';
+    const label = _folderLabel(folder);
 
     const swatch = document.createElement('span');
     swatch.className = 'graph-filter-swatch';
@@ -136,11 +139,16 @@ function toggleGraphFilters(leafId) {
   // addEventListener isn't on interactionCtl's AbortController).
   setTimeout(() => {
     if (panel.classList.contains('hidden')) return; // closed before this fired
+    // This leaf's own graph container — used to tell THIS leaf's gear from
+    // another split leaf's gear. Only this leaf's gear is "not outside"
+    // (toggleGraphFilters handles that close); another leaf's gear must still
+    // dismiss this popover, or a split leaves two popovers open at once.
+    const myContainer = panel.closest('[data-role="view-graph"]');
     const onDocClick = (ev) => {
-      // Clicks inside the panel or on the gear itself are not "outside".
+      // Clicks inside the panel or on THIS leaf's gear are not "outside".
       if (panel.contains(ev.target)) return;
       const gear = ev.target.closest('[data-action="toggle-graph-filters"]');
-      if (gear) return;
+      if (gear && myContainer && myContainer.contains(gear)) return;
       panel.classList.add('hidden');
       _disarmFiltersDismiss(state);
     };

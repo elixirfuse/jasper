@@ -399,7 +399,10 @@
    differently: absolutely positioned within [data-role="view-graph"] instead
    of viewport-fixed (it tracks the container, not the page), its own
    theme-var colors, tighter padding/font, and a max-width with ellipsis so a
-   long note name can't grow the tooltip past the pane. */
+   long note name can't grow the tooltip past the pane. The graph tooltip is
+   two lines (name + folder, joined with '\n'), so it must OVERRIDE .tooltip's
+   `white-space: nowrap` with `pre-line` — otherwise the newline collapses to a
+   space and both lines jam onto one. */
 .graph-tooltip {
   position: absolute;
   z-index: 5;
@@ -409,6 +412,7 @@
   border-color: var(--border, #3a3a42);
   font-size: 11px;
   font-family: -apple-system, system-ui, sans-serif;
+  white-space: pre-line;
   max-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;

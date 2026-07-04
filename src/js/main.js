@@ -357,6 +357,22 @@ document.addEventListener('DOMContentLoaded', async () => {
     console.warn('[settings] getSettings failed, using defaults:', err);
   }
 
+  // ── Warm the resource-prefix cache (§3 frontend URL translation) ────
+  // Pre-fetch the jasper-vault:// session token so the first reading-view
+  // render doesn't pay a round-trip when rewriting media embed srcs. Failure
+  // is non-fatal: api.getResourceUrl() returns the vault-relative path
+  // unchanged when no prefix is cached, so embeds degrade to a broken-image
+  // icon rather than crashing — and a later getResourcePrefix() call can
+  // still populate the cache. Outside the Tauri runtime this just throws and
+  // is swallowed, matching how getSettings above degrades.
+  try {
+    await api.getResourcePrefix();
+  } catch (err) {
+    if (err && err.code !== 'NoVault') {
+      console.warn('[startup] getResourcePrefix warm-up failed:', err);
+    }
+  }
+
   renderSettingsPanel(state.activeSettingsTab);
 
   // Register the filesystem-watcher event listeners after initial render.

@@ -396,6 +396,233 @@ fn parse_render_keeps_wikilink_markup_through_sanitizer() {
     );
 }
 
+// ── Media embeds (§3/§8): `![[Target]]` resolves to `<img>` via the same
+//    resolver wikilinks use; unresolved targets render a styled placeholder;
+//    code blocks are skipped; and the ammonia config must let `audio`/`video`/
+//    `source` tags + the `jasper-vault` scheme survive sanitization.
+
+#[test]
+fn parse_render_resolves_embed_to_img() {
+    // `![[Welcome]]` with a resolver returning a vault-relative path should
+    // produce an `<img>` whose `src` is that path (the frontend rewrites it to
+    // `jasper-vault://…` after sanitization).
+    let md = "before\n\n![[Welcome]]\n\nafter";
+    let html = parse::render(md, |target| {
+        if target == "Welcome" {
+            Some("Notes/Welcome.md".to_owned())
+        } else {
+            None
+        }
+    });
+    assert!(
+        html.contains("<img"),
+        "expected an <img> for the resolved embed; got: {}",
+        html
+    );
+    assert!(
+        html.contains("src=\"Notes/Welcome.md\""),
+        "expected vault-relative src on the embed img; got: {}",
+        html
+    );
+    assert!(
+        !html.contains("![["),
+        "embed syntax leaked through to output; got: {}",
+        html
+    );
+}
+
+#[test]
+fn parse_render_resolves_embed_with_alias_as_alt() {
+    // `![[Target|Alt]]` — the alias becomes the markdown image's alt text.
+    let md = "![[photo|a nice photo]]";
+    let html = parse::render(md, |_| Some("photo.png".to_owned()));
+    assert!(
+        html.contains("alt=\"a nice photo\""),
+        "expected alias as alt text; got: {}",
+        html
+    );
+    assert!(
+        html.contains("src=\"photo.png\""),
+        "expected resolved src; got: {}",
+        html
+    );
+}
+
+#[test]
+fn parse_render_unresolved_embed_placeholder() {
+    // `![[Missing]]` with no resolution should emit the styled placeholder,
+    // NOT an `<img>` (so a broken embed doesn't render as a broken image icon).
+    let md = "![[Missing]]";
+    let html = parse::render(md, |_| None);
+    assert!(
+        !html.contains("<img"),
+        "unresolved embed rendered an <img>; got: {}",
+        html
+    );
+    assert!(
+        html.contains("class=\"embed-unresolved\""),
+        "expected embed-unresolved class; got: {}",
+        html
+    );
+    assert!(
+        html.contains("data-embed=\"Missing\""),
+        "expected data-embed attr; got: {}",
+        html
+    );
+}
+
+#[test]
+fn parse_render_embed_in_code_block_untouched() {
+    // A `![[foo]]` inside a fenced code block must stay literal — the state
+    // machine skips fenced blocks. Same for inline code spans.
+    let md = "before\n\n```\n![[foo]]\n```\n\nafter `![[bar]]` baz";
+    let html = parse::render(md, |t| Some(format!("{}.png", t)));
+    assert!(
+        !html.contains("<img"),
+        "embed inside code block was rewritten to <img>; got: {}",
+        html
+    );
+    // The literal text must survive (pulldown-cmark emits code verbatim).
+    assert!(
+        html.contains("![[foo]]"),
+        "code-block embed text was dropped; got: {}",
+        html
+    );
+    assert!(
+        html.contains("![[bar]]"),
+        "inline-code embed text was dropped; got: {}",
+        html
+    );
+}
+
+#[test]
+fn parse_render_resolves_path_with_spaces() {
+    // Regression: a resolved path containing a space must still produce an
+    // <img>/<a> with the raw path in src/href. Markdown link syntax couldn't
+    // carry a space without <…> bracketing (which pulldown then percent-encodes,
+    // colliding with the frontend's own encode), so resolved links are emitted
+    // as raw HTML instead. Spaces are the common case (downloaded media, multi-
+    // word note titles), so this was a broken-for-most-files bug.
+    let embed = parse::render("![[My Photo]]", |_| Some("Notes/My Photo.png".to_owned()));
+    assert!(
+        embed.contains("<img") && embed.contains("src=\"Notes/My Photo.png\""),
+        "spaced embed path did not resolve to <img>; got: {}",
+        embed
+    );
+    let link = parse::render("[[My Note]]", |_| Some("Notes/My Note.md".to_owned()));
+    assert!(
+        link.contains("<a") && link.contains("href=\"Notes/My Note.md\""),
+        "spaced wikilink path did not resolve to <a>; got: {}",
+        link
+    );
+}
+
+#[test]
+fn parse_render_alias_cannot_inject_destination() {
+    // Security regression: a crafted alias must NOT be able to break out of the
+    // generated markup and inject an attacker-chosen image/link destination.
+    // `![[real.png|x](https://evil/track.png)]]` previously produced an <img>
+    // whose src was the evil URL. With html-escaped raw-HTML emission the alias
+    // is inert text and the src stays the resolved vault path.
+    let html = parse::render("![[real.png|x](https://evil.example/track.png)]]", |_| {
+        Some("Notes/real.png".to_owned())
+    });
+    // The evil URL may appear as inert alt text, but must NEVER be a live
+    // src/href destination.
+    assert!(
+        !html.contains("src=\"https://evil") && !html.contains("href=\"https://evil"),
+        "alias injected a live external destination; got: {}",
+        html
+    );
+    assert!(
+        html.contains("src=\"Notes/real.png\""),
+        "embed did not keep the resolved vault src; got: {}",
+        html
+    );
+}
+
+#[test]
+fn parse_render_inline_triple_backtick_does_not_swallow_later_links() {
+    // Regression: an inline ```code``` (triple backticks mid-line) must NOT be
+    // treated as a block-fence opener. Previously it wedged the scanner into
+    // fenced mode with no same-line close, so every wikilink/embed after it
+    // silently stopped resolving. A block fence is only recognized at a line
+    // start now.
+    let md = "Use ```code``` inline.\n\n[[MyNote]]";
+    let html = parse::render(md, |_| Some("Notes/MyNote.md".to_owned()));
+    assert!(
+        html.contains("href=\"Notes/MyNote.md\""),
+        "wikilink after an inline triple-backtick failed to resolve; got: {}",
+        html
+    );
+}
+
+#[test]
+fn parse_render_audio_video_tags_survive_sanitizer() {
+    // Raw `<audio>`/`<video>`/`<source>` in a markdown note must survive the
+    // ammonia sanitize pass (they are NOT in ammonia's default tag set). Also
+    // verifies the `jasper-vault` URL scheme survives — defensive insurance
+    // for any raw-HTML `<img src="jasper-vault://…">` block a note contains.
+    let md = "<audio src=\"song.mp3\" controls></audio>\n\
+              <video src=\"clip.mp4\" controls></video>\n\
+              <source src=\"clip.webm\">";
+    let html = parse::render(md, |_| None);
+    assert!(
+        html.contains("<audio"),
+        "audio tag was stripped by sanitizer; got: {}",
+        html
+    );
+    assert!(
+        html.contains("<video"),
+        "video tag was stripped by sanitizer; got: {}",
+        html
+    );
+    assert!(
+        html.contains("<source"),
+        "source tag was stripped by sanitizer; got: {}",
+        html
+    );
+    assert!(
+        html.contains("src=\"song.mp3\""),
+        "audio src was stripped; got: {}",
+        html
+    );
+    // The jasper-vault scheme must survive on any raw img src that uses it.
+    let md2 = "<img src=\"jasper-vault://tok/photo.png\">";
+    let html2 = parse::render(md2, |_| None);
+    assert!(
+        html2.contains("jasper-vault://tok/photo.png"),
+        "jasper-vault scheme was stripped from img src; got: {}",
+        html2
+    );
+}
+
+#[test]
+fn parse_render_embeds_and_wikilinks_coexist() {
+    // Guards the embed-before-wikilink ordering: a note with both an embed and
+    // a wikilink to the same target resolves each correctly (embed → `<img>`,
+    // wikilink → `<a>`). If wikilinks ran first, the embed's `![[X]]` would be
+    // left as `!` + a resolved link, mangling it.
+    let md = "![[photo.png]] and [[photo.png]]";
+    let html = parse::render(md, |t| {
+        if t == "photo.png" {
+            Some("photo.png".to_owned())
+        } else {
+            None
+        }
+    });
+    assert!(
+        html.contains("<img") && html.contains("src=\"photo.png\""),
+        "embed did not resolve to <img>; got: {}",
+        html
+    );
+    assert!(
+        html.contains("<a") && html.contains("href=\"photo.png\""),
+        "wikilink did not resolve to <a>; got: {}",
+        html
+    );
+}
+
 // ── Watcher batch filtering ──
 #[test]
 fn coalescing_suppresses_echo_paths_in_batch() {

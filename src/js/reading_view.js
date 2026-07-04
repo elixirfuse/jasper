@@ -5,6 +5,16 @@
 
 'use strict';
 
+// DOMPurify config: the backend's ammonia allowlist (parse.rs) keeps the
+// media tags embeds need (`audio`, `video`, `source`); the frontend sanitizer
+// must agree, or DOMPurify strips what ammonia allowed and embeds vanish at
+// the innerHTML sink. `img` is in DOMPurify's defaults already; the three
+// media tags are not, so they're added here. ADD_TAGS (vs ALLOWED_TAGS)
+// extends the defaults rather than replacing them — we still want <p>, <h1>,
+// <a>, <table>, etc. Both sanitizers allowing the same tags is the
+// defense-in-depth contract (§8): if one drifts, the other still holds.
+const _DOMPURIFY_MEDIA_CONFIG = { ADD_TAGS: ['audio', 'video', 'source'] };
+
 // ── Reading-view helpers ──────────────────────────────────
 // Show an inert reading-view div with the rendered HTML for `tab`.
 // Creates the div on first use; subsequent calls just update its innerHTML.
@@ -14,7 +24,14 @@
 // this re-sanitizes with DOMPurify right before the innerHTML assignment as
 // defense-in-depth (§8). Cache stores the raw backend HTML so the sanitize
 // pass runs on every inject — never trust a cached, pre-sanitized string.
-function _showReadingView(tab, leafId) {
+//
+// Media embeds (§3/§8): after sanitization, vault-relative `src`/`href`
+// attributes on img/audio/video/source are rewritten to `jasper-vault://`
+// URLs by _rewriteMediaSrcs (async — awaits the prefix cache). The rewrite
+// runs on every inject from the RAW cached HTML, never bakes the rewritten
+// URL back into the cache, so a session-token change or mtime update takes
+// effect on the next toggle.
+async function _showReadingView(tab, leafId) {
   const editorBody = _leafEl(leafId, 'editor-body');
   if (editorBody) editorBody.classList.add('hidden');
   // Reading view renders HTML, not an editable editor — tear down CM6.
@@ -33,23 +50,89 @@ function _showReadingView(tab, leafId) {
   // Use cached rendered HTML when available; otherwise fetch from backend.
   if (tab._renderedHtml != null) {
     rv.innerHTML = _sanitizeHtml(tab._renderedHtml);
+    await _rewriteMediaSrcs(rv);
     return;
   }
 
   rv.innerHTML = '<p class="reading-view-loading">Rendering…</p>';
-  api.renderMarkdown(tab.path)
-    .then(html => {
-      tab._renderedHtml = html;
-      // Only inject if this tab is still that leaf's active reading tab.
-      const leaf = findNodeById(state.workspace.root, leafId);
-      const activeTab = leaf ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
-      if (activeTab && activeTab.id === tab.id && activeTab.readingView) {
-        rv.innerHTML = _sanitizeHtml(html);
-      }
-    })
-    .catch(err => {
-      rv.innerHTML = `<p class="reading-view-error">Render failed: ${_escapeHtml(String(err.message || err.code))}</p>`;
-    });
+  try {
+    const html = await api.renderMarkdown(tab.path);
+    tab._renderedHtml = html;
+    // Only inject if this tab is still that leaf's active reading tab.
+    const leaf = findNodeById(state.workspace.root, leafId);
+    const activeTab = leaf ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
+    if (activeTab && activeTab.id === tab.id && activeTab.readingView) {
+      rv.innerHTML = _sanitizeHtml(html);
+      await _rewriteMediaSrcs(rv);
+    }
+  } catch (err) {
+    rv.innerHTML = `<p class="reading-view-error">Render failed: ${_escapeHtml(String(err.message || err.code))}</p>`;
+  }
+}
+
+// Rewrite every media element's vault-relative `src` (or `href` on <source>)
+// to a `jasper-vault://<token>/<path>` URL the protocol handler will serve.
+// Called after _sanitizeHtml so the rewrite sees only DOMPurify-vetted tags.
+//
+// Security gate: only vault-relative paths are rewritten. Any `src` that
+// carries a scheme (`http://`, `https://`, `data:`, `javascript:`), an
+// absolute path (`/foo`), or parent traversal (`../`) is left untouched —
+// DOMPurify/ammonia already stripped the dangerous ones, and absolute/pathed
+// ones aren't vault files so the protocol handler can't serve them anyway.
+// Leaving them as-is means a legit `https://upload.wikimedia.org/…` hotlink
+// keeps working, and a stripped `javascript:` stays stripped.
+//
+// mtime cache-busting: TODO — the rewrite currently doesn't append `?mtime=`
+// because the reading-view DOM doesn't have per-file mtimes cheaply. The
+// protocol handler ignores unknown query strings, so adding `?mtime=<file's
+// mtime>` later is a strict improvement (forces image refresh when bytes
+// change without a rename); deferred until the file-tree carries mtimes or
+// we add a metadata lookup. The URL still resolves without it.
+async function _rewriteMediaSrcs(container) {
+  if (!container) return;
+  const mediaEls = container.querySelectorAll('img, audio, video, source');
+  if (mediaEls.length === 0) return;
+  // One prefix fetch for the whole batch (the cache makes subsequent calls
+  // sync-fast). Each element's rewrite is independent; if one fails the rest
+  // still get rewritten.
+  for (const el of mediaEls) {
+    // <source> uses `src` per HTML spec; some embedders use `href`. Check
+    // both to be forgiving of how the backend/pulldown-cmark emitted it.
+    const raw = el.getAttribute('src') || el.getAttribute('href');
+    if (!raw || !_isVaultRelativePath(raw)) continue;
+    try {
+      const url = await api.getResourceUrl(raw);
+      if (el.hasAttribute('src')) el.setAttribute('src', url);
+      else el.setAttribute('href', url);
+    } catch (_e) {
+      // getResourceUrl only throws on a backend error (NoVault outside the
+      // runtime). Leave the original vault-relative src in place — degrades
+      // to a broken-image icon, not a crash.
+    }
+  }
+}
+
+// Decide whether `path` is a vault-relative path safe to rewrite to a
+// jasper-vault:// URL. True only for plain relative paths with no scheme,
+// no leading slash, no backslash (Windows path leakage), and no `..`
+// traversal. Matches the protocol handler's containment backstop
+// (security::resolve_in_vault) — but checked here too so we never feed an
+// attacker-controlled absolute/traversal URL through getResourceUrl in the
+// first place (defense-in-depth before the backstop).
+function _isVaultRelativePath(path) {
+  if (typeof path !== 'string' || path.length === 0) return false;
+  // A scheme (`foo://` or `foo:`) means it's absolute — leave it.
+  if (/^[a-z][a-z0-9+.-]*:/i.test(path)) return false;
+  // Absolute path (Unix or Windows) — not vault-relative.
+  if (path.startsWith('/') || path.startsWith('\\')) return false;
+  // Parent traversal anywhere — reject (resolve_in_vault would too).
+  if (path.includes('..')) return false;
+  // A Windows drive-relative `C:\foo` or `C:/foo` — the scheme regex above
+  // catches `C:` only if followed by nothing or `/`; `C:\` slips through
+  // because `\` isn't a scheme separator. Reject any backslash outright: a
+  // vault-relative path is forward-slashed by fsio.rs on every platform.
+  if (path.includes('\\')) return false;
+  return true;
 }
 
 // Defense-in-depth sanitize before innerHTML. DOMPurify is loaded from
@@ -57,9 +140,14 @@ function _showReadingView(tab, leafId) {
 // serve, stripped vendor dir), fall back to escaping the whole string so the
 // reading view degrades to visible-but-inert text rather than an uncaught
 // ReferenceError leaving a blank panel.
+//
+// The media config (ADD_TAGS audio/video/source) is passed on every call so
+// media embeds survive the frontend sanitize pass the same way they survive
+// the backend ammonia pass — both sanitizers must agree on the tag set or
+// one strips what the other allows.
 function _sanitizeHtml(html) {
   if (typeof DOMPurify !== 'undefined' && DOMPurify && DOMPurify.sanitize) {
-    return DOMPurify.sanitize(html);
+    return DOMPurify.sanitize(html, _DOMPURIFY_MEDIA_CONFIG);
   }
   return _escapeHtml(html);
 }

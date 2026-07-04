@@ -22,6 +22,13 @@ function _folderOf(relPath) {
   return idx < 0 ? '__root' : relPath.slice(0, idx);
 }
 
+// Human-readable label for a folder bucket: the '__root' sentinel reads as
+// "root", every other folder as "<name>/". Single source of truth so the
+// legend rows (filters.js) and the node tooltip (tooltip.js) can't drift.
+function _folderLabel(folder) {
+  return folder === '__root' ? 'root' : folder + '/';
+}
+
 // Assign each folder a stable color. `__root` always takes the live `--accent`
 // (read from the DOM so a user-customized accent wins); other folders cycle
 // FOLDER_PALETTE in first-seen order across `files`. Mutates `out` and returns

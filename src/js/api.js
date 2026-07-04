@@ -18,6 +18,13 @@
 
 'use strict';
 
+// Cache of the per-session `jasper-vault://<token>/` resource prefix (§3).
+// Populated on first getResourcePrefix() call; null means "not yet fetched"
+// (or the fetch returned nothing usable). Module-scope is correct: the token
+// is per-app-session, generated at startup, so it never changes for the life
+// of the page — re-fetching per embed would be needless churn.
+let _resourcePrefixCache = null;
+
 // Normalise whatever Tauri surfaces for a rejected invoke into a stable
 // { code, message } shape.  The Rust VaultError serialises as
 // { code: "NoVault"|"NotFound"|..., message: "..." } via serde's internal tag.
@@ -73,6 +80,7 @@ const api = {
   // Open a vault by absolute path; returns Vec<FileNode>.
   // (Native folder-picker dialog is a follow-up: needs tauri-plugin-dialog.)
   setVault(path) {
+    _resourcePrefixCache = null; // token rotates on vault change (see getResourcePrefix)
     return window.__TAURI__.core.invoke('set_vault', { path })
       .catch(err => { throw _normaliseError(err); });
   },
@@ -122,12 +130,14 @@ const api = {
   // Open a vault by id (preferred) or path. Marks it open in the registry and
   // returns the flat file tree (Vec<FileNode>).
   openVault(idOrPath) {
+    _resourcePrefixCache = null; // token rotates on vault change (see getResourcePrefix)
     return window.__TAURI__.core.invoke('open_vault', { idOrPath })
       .catch(err => { throw _normaliseError(err); });
   },
 
   // Close the currently-open vault (marks it closed in the registry).
   closeVault() {
+    _resourcePrefixCache = null; // token rotates on vault close (see getResourcePrefix)
     return window.__TAURI__.core.invoke('close_vault')
       .catch(err => { throw _normaliseError(err); });
   },
@@ -168,11 +178,74 @@ const api = {
   // Rejects with NoVault when no vault is open (the prefix is only meaningful
   // when a vault root can be resolved against).
   //
-  // The getResourceUrl(relPath) helper + ![[embed]] translation lives in the
-  // markdown pipeline (§8); here we expose only the raw prefix.
+  // The first successful call caches the prefix so repeated getResourceUrl()
+  // builds (one per media embed in every rendered reading view) don't each
+  // round-trip to the backend. The backend ROTATES the session token on every
+  // vault open/close (helpers.rs, registry.rs) so stale URLs 403 — so the
+  // cache MUST be invalidated on those transitions. setVault/openVault/
+  // closeVault below each null it out; without that, embeds in a vault opened
+  // after the first would keep minting URLs under the previous vault's token
+  // and 403 until a full page reload.
   getResourcePrefix() {
+    if (_resourcePrefixCache !== null) {
+      return Promise.resolve(_resourcePrefixCache);
+    }
     return window.__TAURI__.core.invoke('get_resource_prefix')
+      .then(prefix => {
+        // Defensive: backend should always return a non-empty string; if it
+        // didn't (older build, mock that returned null), don't poison the cache
+        // — leave it null so a later call can retry.
+        if (typeof prefix === 'string' && prefix.length > 0) {
+          _resourcePrefixCache = prefix;
+        }
+        return prefix;
+      })
       .catch(err => { throw _normaliseError(err); });
+  },
+
+  // ── jasper-vault:// resource URL builder (§3 frontend URL translation) ──
+  // Build a fully-qualified `jasper-vault://<token>/<relPath>?mtime=<mtime>`
+  // URL for a vault-relative media path. Used by reading_view.js's
+  // _rewriteMediaSrcs to swap the backend-emitted vault-relative `src` (e.g.
+  // `src="Notes/photo.png"`) for one the protocol handler will actually serve.
+  //
+  // `relPath` MUST be vault-relative (no scheme, no leading `/`, no `..`) —
+  // callers gate on _isVaultRelativePath before reaching here. We don't
+  // re-check; the protocol handler's resolve_in_vault is the security backstop.
+  //
+  // `mtime` (optional, ms epoch) is appended as `?mtime=` for cache-busting:
+  // when a user replaces an image on disk without renaming it, the new bytes
+  // must reach the rendered <img> rather than a stale cached decode. The
+  // protocol handler ignores unknown query strings (it strips `?…` before
+  // resolving the path), so this is purely a browser-cache key.
+  //
+  // Percent-encoding: each path segment is encodeURIComponent'd individually
+  // (preserving the `/` separators), matching what protocol.rs's
+  // percent_decode_path expects to decode. Encoding the whole path would
+  // turn `/` into `%2F` and break segment-based resolution.
+  //
+  // Returns the original `relPath` unchanged if no prefix could be resolved
+  // (no vault open, or the warm-up fetch failed and we're outside the Tauri
+  // runtime) — embeds then degrade to a broken-image icon rather than crashing
+  // the render, and headless fixtures that don't mock get_resource_prefix
+  // still see the raw vault-relative path in their assertions.
+  async getResourceUrl(relPath, mtime) {
+    const prefix = await this.getResourcePrefix();
+    if (!prefix) return relPath;
+    // Encode each segment exactly once. The src may already be percent-encoded
+    // (pulldown-cmark percent-encodes markdown image URLs, so a plain
+    // `![](Notes/my photo.png)` reaches us as `Notes/my%20photo.png`) or raw
+    // (our own `![[…]]` rewrite emits raw paths). decodeURIComponent-then-
+    // encodeURIComponent normalises both to one encoding; a segment that isn't
+    // valid %-encoding (a literal `%` in a filename) makes decode throw, so we
+    // fall back to encoding the raw segment.
+    const encoded = relPath.split('/').map(seg => {
+      let decoded = seg;
+      try { decoded = decodeURIComponent(seg); } catch (_e) { /* literal %, encode as-is */ }
+      return encodeURIComponent(decoded);
+    }).join('/');
+    const cacheBust = (typeof mtime === 'number' && mtime > 0) ? `?mtime=${mtime}` : '';
+    return `${prefix}${encoded}${cacheBust}`;
   },
 
   // Overwrite an *existing* file (use createNote for new files).

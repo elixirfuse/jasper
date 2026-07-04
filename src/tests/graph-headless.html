@@ -1,21 +1,35 @@
 <!DOCTYPE html>
 <!--
-  EH-0018 headless graph test — edges come from the metadata cache.
+  EH-0018 headless graph test — edges come from the metadata cache, and the
+  simplified Canvas 2D renderer responds to click/hover/zoom/pan.
   Run via Playwright (graph-headless.spec.js).
 
   Pass criteria (all assertions must print PASS):
-    1. drawGraph() calls api.getGraphEdges() (the cache is the single source of
+    1. drawGraph(leafId) resolves the canvas through _leafEl (data-role path)
+       — the legacy getElementById('graph-canvas') only matches the first
+       cloned leaf, so the scoped lookup is what makes the graph render on
+       the real multi-leaf app.
+    2. drawGraph() calls api.getGraphEdges() (the cache is the single source of
        truth for link edges — it must NOT re-derive a link map).
-    2. drawGraph() initialises the canvas and starts the animation loop without
+    3. drawGraph() initialises the canvas and starts the animation loop without
        throwing, even with real edge data.
+    4. _graphNodeAt() hit-tests the live node set (returns the node at a known
+       position; null off in empty space).
+    5. Clicking a node dispatches openFileInEditor(name, path).
+    6. Wheel zooms around the cursor and clamps to [0.2, 4].
+    7. Background drag pans the viewport; the click ending a pan is suppressed.
+    8. _teardownGraph() drops the rAF loop and aborts interaction listeners
+       (a subsequent synthetic click on the canvas must not call
+       openFileInEditor again — the listener is gone).
 
   RESIDUAL (manual, macOS runtime-only): the rendered graph shows real link
-  edges between nodes in the running app.
+  edges between nodes in the running app, and real mouse wheel/drag feels
+  right under the Tauri webview.
 -->
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>EH-0018 Headless Graph — real edges from the cache</title>
+  <title>EH-0018 Headless Graph — real edges + interactions</title>
   <style>
     body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
     .pass { color: #4caf50; }
@@ -26,11 +40,16 @@
 </head>
 <body>
 
-<!-- Minimal DOM stubs required by graph.js / api.js -->
+<!-- Minimal DOM stubs required by graph.js / api.js.
+     The synthetic .workspace-leaf mirrors the real #workspace-leaf-template
+     so the new _leafEl(leafId, role) lookup path is exercised, not just the
+     legacy getElementById fallback. -->
 <div id="output"></div>
-<!-- view-graph must NOT have the hidden class so drawGraph() proceeds. -->
-<div id="view-graph">
-  <canvas id="graph-canvas" width="400" height="300"></canvas>
+<div class="workspace-leaf" data-leaf-id="leaf-test">
+  <!-- view-graph must NOT have the hidden class so drawGraph() proceeds. -->
+  <div data-role="view-graph" id="view-graph">
+    <canvas id="graph-canvas" data-role="graph-canvas" width="400" height="300"></canvas>
+  </div>
 </div>
 
 <script>
@@ -79,12 +98,26 @@ let VAULT = [
 
 const $  = id => document.getElementById(id);
 const $$ = sel => document.querySelectorAll(sel);
+
+// Minimal _leafEl shim matching views.js's lookup, so drawGraph(leafId)'s
+// scoped resolution path runs in this fixture without loading all of views.js.
+function _leafEl(leafId, role) {
+  const leaf = document.querySelector(`.workspace-leaf[data-leaf-id="${CSS.escape(String(leafId))}"]`);
+  return leaf ? leaf.querySelector(`[data-role="${role}"]`) : null;
+}
+
+// Stub of openFileInEditor (defined in views.js) so the click handler can be
+// exercised without loading the full editor wiring. Captures calls for asserts.
+const _openCalls = [];
+function openFileInEditor(name, path) {
+  _openCalls.push({ name, path });
+}
 </script>
 
 <!-- Load api.js (provides the global `api`, incl. api.getGraphEdges) -->
 <script src="../js/api.js"></script>
 
-<!-- Load graph.js (provides drawGraph) -->
+<!-- Load graph.js (provides drawGraph + _graphNodeAt + _teardownGraph) -->
 <script src="../js/graph.js"></script>
 
 <script>
@@ -115,19 +148,66 @@ window.__TAURI__ = {
 <script>
 'use strict';
 
+// ── Helpers for synthetic events ──────────────────────────
+function canvasRect() {
+  return document.getElementById('graph-canvas').getBoundingClientRect();
+}
+function dispatchAt(type, clientX, clientY, opts) {
+  opts = opts || {};
+  // WheelEvent carries deltaY; a plain MouseEvent silently drops it (the
+  // property belongs to WheelEvent's interface), so wheel tests must use the
+  // WheelEvent constructor — every other type uses MouseEvent.
+  let ev;
+  const common = {
+    bubbles: true,
+    cancelable: true,
+    clientX,
+    clientY,
+    button: opts.button != null ? opts.button : 0,
+    buttons: opts.buttons != null ? opts.buttons : 0,
+    view: window,
+  };
+  if (type === 'wheel') {
+    ev = new WheelEvent('wheel', Object.assign({}, common, { deltaY: opts.deltaY != null ? opts.deltaY : 0 }));
+  } else {
+    ev = new MouseEvent(type, common);
+  }
+  document.getElementById('graph-canvas').dispatchEvent(ev);
+  return ev;
+}
+
 // ── Tests ─────────────────────────────────────────────────
 (async () => {
-  // Wait a tick for the async drawGraph() to fetch edges and start the loop.
+  // ── Setup: draw the graph once. drawGraph(leafId) must resolve the canvas
+  // through _leafEl — the whole point of the DOM-lookup fix. If it fell back
+  // to getElementById it would still find this canvas (it has the id too), so
+  // we additionally spy on _leafEl to prove the scoped path was taken.
+  let _leafElCalls = [];
+  const _origLeafEl = window._leafEl;
+  window._leafEl = function (leafId, role) {
+    _leafElCalls.push({ leafId, role });
+    return _origLeafEl.call(this, leafId, role);
+  };
+
   let threw = null;
   try {
-    await drawGraph();
+    await drawGraph('leaf-test');
     // Allow the rAF loop + any microtasks to flush.
     await new Promise(r => setTimeout(r, 60));
   } catch (e) {
     threw = e;
   }
 
-  // Acceptance 1: drawGraph must read edges from the cache via the API — the
+  // Acceptance 1: drawGraph(leafId) resolved the canvas via the scoped
+  // _leafEl(leafId, 'graph-canvas') path (the real-app code path; the legacy
+  // getElementById('graph-canvas') only matches the first-cloned leaf).
+  assert(
+    'drawGraph(leafId) resolves the canvas through _leafEl(leafId, "graph-canvas")',
+    _leafElCalls.some(c => c.leafId === 'leaf-test' && c.role === 'graph-canvas'),
+    _leafElCalls.map(c => `${c.leafId}/${c.role}`).join(', ') || 'no _leafEl calls',
+  );
+
+  // Acceptance 2: drawGraph must read edges from the cache via the API — the
   // cache is the single source of truth, not a re-derived link map.
   assert(
     'drawGraph() calls api.getGraphEdges() (cache as source of truth)',
@@ -135,12 +215,16 @@ window.__TAURI__ = {
     _invocations.map(i => i.cmd).join(', ') || 'no invocations',
   );
 
-  // Acceptance 2: the canvas initialises and the loop starts without throwing.
-  // The presence of a graphAnimFrame handle (non-null) proves the rAF loop began.
+  // Acceptance 3: the canvas initialises and the loop starts without throwing.
+  // The presence of a per-leaf animFrame handle (non-null) proves the rAF
+  // loop began. State is looked up via _graphStateFor (not a bare global) —
+  // graph.js keeps one state entry per leaf so two leaves' graphs can't
+  // collide.
+  const leafState = _graphStateFor('leaf-test');
   assert(
     'drawGraph() initialises the canvas without throwing',
-    threw === null && graphAnimFrame !== null,
-    threw ? String(threw && threw.message || threw) : 'graphAnimFrame=' + graphAnimFrame,
+    threw === null && leafState && leafState.animFrame !== null,
+    threw ? String(threw && threw.message || threw) : 'animFrame=' + (leafState && leafState.animFrame),
   );
 
   // The canvas should have been sized (clientWidth/Height-driven); a width>0
@@ -150,6 +234,134 @@ window.__TAURI__ = {
     'canvas was sized by _renderGraph',
     canvas && canvas.width > 0,
     canvas ? 'width=' + canvas.width : 'no canvas element',
+  );
+
+  // Restore _leafEl (no longer need to spy).
+  window._leafEl = _origLeafEl;
+
+  // ── Acceptance 4: hit-testing. After the initial render, viewport is at
+  // offset=0/scale=1, so world == screen-relative-to-canvas-top-left. Pick a
+  // real node's center, derive its screen coords, and hit-test there.
+  assert('graph built 3 nodes from VAULT', leafState.nodes.length === 3, 'len=' + leafState.nodes.length);
+
+  const target = leafState.nodes[0];
+  const rect = canvasRect();
+  const hitX = rect.left + target.x;
+  const hitY = rect.top + target.y;
+  const hit = _graphNodeAt('leaf-test', hitX, hitY);
+  assert(
+    '_graphNodeAt() returns the node under a known point',
+    hit && hit.path === target.path,
+    hit ? 'hit=' + hit.path : 'null',
+  );
+
+  const miss = _graphNodeAt('leaf-test', rect.left - 50, rect.top - 50);
+  assert(
+    '_graphNodeAt() returns null off-canvas / empty space',
+    miss === null,
+    miss ? 'unexpected hit=' + miss.path : 'null',
+  );
+
+  // ── Acceptance 5: click-to-open. Synthesize a click at the node's screen
+  // position; openFileInEditor must be called with (name, path). No prior drag.
+  _openCalls.length = 0;
+  dispatchAt('click', hitX, hitY);
+  assert(
+    'clicking a node calls openFileInEditor(name, path)',
+    _openCalls.length === 1 && _openCalls[0].name === target.name && _openCalls[0].path === target.path,
+    JSON.stringify(_openCalls),
+  );
+
+  // Clicking empty space must NOT open anything.
+  _openCalls.length = 0;
+  // Far off-canvas (negative of the rect). The click handler short-circuits
+  // when _graphNodeAt returns null.
+  dispatchAt('click', rect.left + 9999, rect.top + 9999);
+  assert(
+    'clicking empty space does not open a file',
+    _openCalls.length === 0,
+    JSON.stringify(_openCalls),
+  );
+
+  // ── Acceptance 6: zoom. Wheel down (deltaY > 0) zooms out; wheel up
+  // (deltaY < 0) zooms in. Zoom should clamp at [0.2, 4].
+  const startScale = leafState.view.scale;
+  dispatchAt('wheel', rect.left + 50, rect.top + 50, { deltaY: -100 });
+  assert(
+    'wheel deltaY<0 zooms in (scale increases)',
+    leafState.view.scale > startScale,
+    'before=' + startScale + ' after=' + leafState.view.scale,
+  );
+
+  // Clamp upper bound: spam wheel-up many times, must never exceed 4.
+  for (let i = 0; i < 60; i++) dispatchAt('wheel', rect.left + 50, rect.top + 50, { deltaY: -100 });
+  assert(
+    'zoom clamps at scale ≤ 4',
+    leafState.view.scale <= 4 + 1e-9,
+    'scale=' + leafState.view.scale,
+  );
+
+  // Clamp lower bound: spam wheel-down many times, must never drop below 0.2.
+  for (let i = 0; i < 200; i++) dispatchAt('wheel', rect.left + 50, rect.top + 50, { deltaY: 100 });
+  assert(
+    'zoom clamps at scale ≥ 0.2',
+    leafState.view.scale >= 0.2 - 1e-9,
+    'scale=' + leafState.view.scale,
+  );
+
+  // Reset viewport for the pan test so deltas are unambiguous.
+  leafState.view.scale = 1;
+  leafState.view.offsetX = 0;
+  leafState.view.offsetY = 0;
+
+  // ── Acceptance 7: pan. mousedown on empty space (no node), drag, mouseup.
+  // The click that follows the mouseup must NOT open a file (didDrag guard).
+  const startX = rect.left + 10, startY = rect.top + 10;
+  // mousedown at a spot with no node under it (corner).
+  dispatchAt('mousedown', startX, startY, { button: 0, buttons: 1 });
+  // mousemove on window (pan handler is attached to window, not canvas).
+  const moveEv = new MouseEvent('mousemove', { bubbles: true, clientX: startX + 10, clientY: startY + 10, view: window });
+  window.dispatchEvent(moveEv);
+  const moveEv2 = new MouseEvent('mousemove', { bubbles: true, clientX: startX + 20, clientY: startY + 20, view: window });
+  window.dispatchEvent(moveEv2);
+  window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: startX + 20, clientY: startY + 20, view: window }));
+  assert(
+    'background drag pans the viewport (offset shifts)',
+    leafState.view.offsetX > 0 && leafState.view.offsetY > 0,
+    'offset=' + leafState.view.offsetX + ',' + leafState.view.offsetY,
+  );
+
+  // The click ending the pan is suppressed: dispatch a click at the pan end
+  // point — even if a node were under it, openFileInEditor must NOT be called
+  // (didDrag was set true by the moves above).
+  _openCalls.length = 0;
+  dispatchAt('click', startX + 20, startY + 20);
+  assert(
+    'click ending a pan-drag is suppressed (no openFileInEditor)',
+    _openCalls.length === 0,
+    JSON.stringify(_openCalls),
+  );
+
+  // ── Acceptance 8: teardown. _teardownGraph(leafId) cancels the rAF loop and
+  // aborts the interaction listeners; a subsequent click on the canvas must
+  // not invoke openFileInEditor (the listener is gone). `leafState` is the
+  // same object graph.js mutates internally (Map lookups return references),
+  // so re-reading its fields after teardown reflects the real state.
+  _teardownGraph('leaf-test');
+  assert(
+    '_teardownGraph(leafId) cancels the rAF loop (animFrame === null)',
+    leafState.animFrame === null,
+    'animFrame=' + leafState.animFrame,
+  );
+
+  _openCalls.length = 0;
+  // Re-derive the target's screen coords in case the rect shifted.
+  const rect2 = canvasRect();
+  dispatchAt('click', rect2.left + target.x, rect2.top + target.y);
+  assert(
+    'after _teardownGraph(), click no longer opens a file (listener removed)',
+    _openCalls.length === 0,
+    JSON.stringify(_openCalls),
   );
 
   printResults();

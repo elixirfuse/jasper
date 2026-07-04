@@ -118,6 +118,9 @@ function bindEvents() {}
 function applySettingsToDom() {}
 function registerWatcherListener() {}
 let graphAnimFrame = null;
+// views.js calls _teardownGraph() when leaving the graph tab; stub it so the
+// fixture doesn't need to load all of graph.js.
+function _teardownGraph() {}
 
 // Stub .inline-title and .tab-title-bar queries used by views.js
 document.querySelector = (function(orig) {

@@ -228,15 +228,17 @@ function renderEditorForActiveTab(leafId) {
     unmountEditor(leafId); // graph view owns the area
     viewGraph?.classList.remove('hidden');
     if (titleEl) titleEl.textContent = 'Graph view';
-    // Start graph animation
-    setTimeout(drawGraph, 50);
+    // Start graph animation. leafId is threaded so drawGraph resolves THIS
+    // leaf's canvas via _leafEl (the template's data-role, not a global id).
+    setTimeout(() => drawGraph(leafId), 50);
   } else if (tab.type === 'canvas') {
     editorContent?.classList.add('hidden');
     unmountEditor(leafId); // canvas view owns the area
     viewCanvas?.classList.remove('hidden');
     if (titleEl) titleEl.textContent = tab.title;
-    // Stop graph animation
-    if (graphAnimFrame) { cancelAnimationFrame(graphAnimFrame); graphAnimFrame = null; }
+    // Leaving the graph tab: cancel the rAF loop AND abort the interaction
+    // listeners (one call drops every handler drawGraph attached).
+    _teardownGraph(leafId);
   } else {
     // Normal markdown or empty tab
     if (tab.type === 'empty') {
@@ -270,8 +272,9 @@ function renderEditorForActiveTab(leafId) {
       if (isFocused) updateBacklinkCount();
       renderPropertiesPanel(leafId);
     }
-    // Stop graph animation
-    if (graphAnimFrame) { cancelAnimationFrame(graphAnimFrame); graphAnimFrame = null; }
+    // Leaving the graph tab: cancel the rAF loop AND abort interaction
+    // listeners (one _teardownGraph() call drops every handler).
+    _teardownGraph(leafId);
   }
 }
 

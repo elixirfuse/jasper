@@ -250,7 +250,14 @@
 
         <!-- Graph view (shown when graph tab is active) -->
         <div class="editor-special hidden" data-role="view-graph">
-          <canvas id="graph-canvas"></canvas>
+          <!-- data-role="graph-canvas" is what drawGraph(leafId) actually
+               resolves through (_leafEl, scoped to this leaf's subtree) —
+               required since every cloned leaf stamps the same bare id below,
+               so a plain getElementById would only ever find the first one.
+               The bare id is kept only for the headless test fixture's direct
+               DOM queries (single-leaf, no _leafEl needed there); graph.js
+               itself never falls back to it. -->
+          <canvas id="graph-canvas" data-role="graph-canvas"></canvas>
           <div class="graph-controls">
             <button class="graph-ctrl-btn" title="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
             <button class="graph-ctrl-btn" title="Zoom in">+</button>
@@ -409,7 +416,13 @@
        - file_tree.js before reading_view.js/properties.js: both call the
          shared _escapeHtml() defined in file_tree.js.
        - api.js before api_settings.js: api_settings.js extends the api
-         object api.js creates. -->
+         object api.js creates.
+       - graph.js before views.js (reversed from what its own code needs):
+         graph.js's drawGraph() calls views.js's _leafEl() global. Safe only
+         because drawGraph is invoked solely via a setTimeout views.js itself
+         schedules (renderEditorForActiveTab), which never fires until every
+         script below has finished loading. Do not call drawGraph()/_leafEl()
+         synchronously from a script that loads before views.js. -->
   <script src="vendor/purify.min.js"></script>
   <script src="vendor/cm-editor.bundle.js"></script>
   <script src="js/api.js"></script>

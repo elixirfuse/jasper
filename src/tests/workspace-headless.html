@@ -91,9 +91,10 @@ function printResults() {
   window.__TEST_DETAILS__  = results;
 }
 
-// graph.js isn't loaded in this fixture; views.js references this global to
+// graph.js isn't loaded in this fixture; views.js references these globals to
 // stop graph-view animation on tab switch.
 let graphAnimFrame = null;
+function _teardownGraph() {}
 
 // ── Shared app globals (mirrors data.js shape; scenarios 9-10 need `state`) ──
 let VAULT = [];

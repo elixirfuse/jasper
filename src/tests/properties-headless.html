@@ -101,6 +101,11 @@ const state = {
 
 const $  = id => document.getElementById(id);
 const $$ = sel => document.querySelectorAll(sel);
+
+// views.js references these graph globals (when leaving the graph tab) —
+// stub them so this fixture doesn't need to load all of graph.js.
+let graphAnimFrame = null;
+function _teardownGraph() {}
 </script>
 
 <!-- Load api.js (provides the global `api`, incl. api.getFileMetadata) -->

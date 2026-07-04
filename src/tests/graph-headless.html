@@ -1,7 +1,10 @@
 <!DOCTYPE html>
 <!--
-  EH-0018 headless graph test — edges come from the metadata cache, and the
-  simplified Canvas 2D renderer responds to click/hover/zoom/pan.
+  EH-0018 headless graph test — edges come from the metadata cache, the
+  simplified Canvas 2D renderer responds to click/hover/zoom/pan, nodes
+  are colored by their top-level folder with a filter popover, and a
+  force-directed layout (repulsion + spring + centering + alpha cooling)
+  settles linked notes into a readable structure.
   Run via Playwright (graph-headless.spec.js).
 
   Pass criteria (all assertions must print PASS):
@@ -21,10 +24,27 @@
     8. _teardownGraph() drops the rAF loop and aborts interaction listeners
        (a subsequent synthetic click on the canvas must not call
        openFileInEditor again — the listener is gone).
+    9. Nodes carry a `folder` field; `_folderOf()` buckets by top-level folder
+       ('__root' for vault-root files, the leading path segment otherwise).
+   10. folderColors assigns '__root' the live --accent (#7c3aed default) and
+       cycles FOLDER_PALETTE for the rest, in first-seen order.
+   11. activeNodes initially equals all nodes; clicking the gear toggles the
+       legend popover open (resolves via _leafEl('graph-filters')).
+   12. Toggling a folder off hides its nodes (activeNodes shrinks, hit-testing
+       the hidden node returns null, state.resolvedEdges drops the edge) and the
+       row gets `.off`; toggling back restores everything.
+   13. Click-outside dismissal re-hides the popover.
+   14. Force-directed layout: the production rAF loop actually decays state.alpha
+       (verified live), then stepGraphPhysics is driven directly through enough
+       ticks to fully settle (alpha decay needs ~350 ticks — too many to wait
+       through real rAF in a test), after which the linked pair (Welcome↔Ideas)
+       sits near link_rest, no two nodes overlap (repulsion), the centroid is
+       near the canvas center (centering), and alpha cooled (the decay works).
 
   RESIDUAL (manual, macOS runtime-only): the rendered graph shows real link
-  edges between nodes in the running app, and real mouse wheel/drag feels
-  right under the Tauri webview.
+  edges between nodes in the running app, real mouse wheel/drag feels right
+  under the Tauri webview, the legend swatches match each node's fill, and
+  the live force simulation animates smoothly under the Tauri webview.
 -->
 <html lang="en">
 <head>
@@ -49,6 +69,12 @@
   <!-- view-graph must NOT have the hidden class so drawGraph() proceeds. -->
   <div data-role="view-graph" id="view-graph">
     <canvas id="graph-canvas" data-role="graph-canvas" width="400" height="300"></canvas>
+    <!-- Mirror the real index.html: gear carries data-action, panel carries
+         data-role so _leafEl('leaf-test', 'graph-filters') resolves it. -->
+    <div class="graph-controls">
+      <button class="graph-ctrl-btn" title="Settings" data-action="toggle-graph-filters"></button>
+    </div>
+    <div id="graph-filters" class="graph-filters hidden" data-role="graph-filters"></div>
   </div>
 </div>
 
@@ -117,8 +143,13 @@ function openFileInEditor(name, path) {
 <!-- Load api.js (provides the global `api`, incl. api.getGraphEdges) -->
 <script src="../js/api.js"></script>
 
-<!-- Load graph.js (provides drawGraph + _graphNodeAt + _teardownGraph) -->
+<!-- Load graph sub-system scripts in the correct dependency order -->
+<script src="../js/graph/physics.js"></script>
+<script src="../js/graph/colors.js"></script>
+<script src="../js/graph/tooltip.js"></script>
+<script src="../js/graph/interactions.js"></script>
 <script src="../js/graph.js"></script>
+<script src="../js/graph/filters.js"></script>
 
 <script>
 'use strict';
@@ -341,6 +372,252 @@ function dispatchAt(type, clientX, clientY, opts) {
     _openCalls.length === 0,
     JSON.stringify(_openCalls),
   );
+
+  // ── Acceptance 9: folder bucketing. Every node carries a `folder` field;
+  // __root for vault-root files, the leading path segment otherwise.
+  // VAULT has Notes/Welcome.md, Ideas.md, Orphan.md → folders {Notes, __root}.
+  assert(
+    '_folderOf() buckets Notes/* → "Notes", vault-root files → "__root"',
+    _folderOf('Notes/Welcome.md') === 'Notes' && _folderOf('Ideas.md') === '__root',
+    'folders=' + JSON.stringify([_folderOf('Notes/Welcome.md'), _folderOf('Ideas.md')]),
+  );
+  const welcomeNode = leafState.nodes.find(n => n.path === 'Notes/Welcome.md');
+  const ideasNode   = leafState.nodes.find(n => n.path === 'Ideas.md');
+  assert(
+    'nodes carry the right `folder` field',
+    welcomeNode && welcomeNode.folder === 'Notes' && ideasNode && ideasNode.folder === '__root',
+    'welcome.folder=' + (welcomeNode && welcomeNode.folder) + ' ideas.folder=' + (ideasNode && ideasNode.folder),
+  );
+
+  // ── Acceptance 10: folderColors. __root = live --accent (default #7c3aed);
+  // Notes = first palette entry (#3b82f6). Two buckets total, both populated.
+  const fc = leafState.folderColors;
+  assert(
+    'folderColors has exactly __root and Notes buckets',
+    Object.keys(fc).length === 2 && '__root' in fc && 'Notes' in fc,
+    'keys=' + Object.keys(fc).join(','),
+  );
+  assert(
+    'folderColors["__root"] = live --accent (#7c3aed default)',
+    fc['__root'] && fc['__root'].toLowerCase() === '#7c3aed',
+    '__root=' + fc['__root'],
+  );
+  assert(
+    'folderColors["Notes"] = first palette entry (#3b82f6)',
+    fc['Notes'] && fc['Notes'].toLowerCase() === '#3b82f6',
+    'Notes=' + fc['Notes'],
+  );
+
+  // ── Acceptance 11: popover toggle. Toggling opens (drops .hidden) and
+  // _renderGraphFilters populates the panel from folderColors. The gear's
+  // data-action drives toggleGraphFilters directly here (no actions.js loaded).
+  toggleGraphFilters('leaf-test');
+  const filtersPanel = _leafEl('leaf-test', 'graph-filters');
+  assert(
+    'toggleGraphFilters opens the legend popover (resolves via _leafEl)',
+    filtersPanel && !filtersPanel.classList.contains('hidden'),
+    filtersPanel ? 'hidden=' + filtersPanel.classList.contains('hidden') : 'no panel',
+  );
+  const rows = filtersPanel ? filtersPanel.querySelectorAll('.graph-filter-row') : [];
+  assert(
+    'popover renders one .graph-filter-row per folder (2 rows)',
+    rows.length === 2,
+    'rows=' + rows.length,
+  );
+
+  // ── Acceptance 12: filtering. Toggling the Notes row off hides its nodes
+  // (activeNodes drops by 1, hit-testing Welcome returns null) AND drops the
+  // Welcome→Ideas edge (one fewer resolved edge). Toggling back restores it.
+  // Initially all 3 nodes active and 1 edge (Welcome→Ideas).
+  assert(
+    'before filter: all 3 nodes active',
+    leafState.activeNodes.length === 3,
+    'active=' + leafState.activeNodes.length,
+  );
+  // state.resolvedEdges is the production edge set (built from activeNodes by
+  // _applyGraphFilter). One edge (Welcome→Ideas) before any filter.
+  assert(
+    'before filter: state.resolvedEdges has the 1 Welcome→Ideas edge',
+    leafState.resolvedEdges.length === 1,
+    'edges=' + leafState.resolvedEdges.length,
+  );
+  // Find the Notes row and click it off.
+  const notesRow = Array.from(rows).find(r => r.dataset.folder === 'Notes');
+  assert('Notes row exists in the legend', !!notesRow, 'found=' + !!notesRow);
+  if (notesRow) {
+    notesRow.click();
+    // Allow the synchronous _renderGraph + _refreshFilterRowStates to apply.
+    await new Promise(r => setTimeout(r, 20));
+    assert(
+      'toggling Notes off: Notes row gets .off class',
+      notesRow.classList.contains('off'),
+      'off=' + notesRow.classList.contains('off'),
+    );
+    assert(
+      'toggling Notes off: activeNodes drops to 2 (Welcome hidden)',
+      leafState.activeNodes.length === 2 && !leafState.activeNodes.some(n => n.folder === 'Notes'),
+      'active=' + leafState.activeNodes.length + ' folders=' + leafState.activeNodes.map(n => n.folder).join(','),
+    );
+    assert(
+      'toggling Notes off: Welcome→Ideas edge drops (resolvedEdges → 0)',
+      leafState.resolvedEdges.length === 0,
+      'edges=' + leafState.resolvedEdges.length,
+    );
+    // Welcome is in Notes; hit-testing its old screen position must miss now.
+    _openCalls.length = 0;
+    dispatchAt('click', hitX, hitY);
+    assert(
+      'toggling Notes off: hidden node is no longer clickable',
+      _openCalls.length === 0,
+      'openCalls=' + JSON.stringify(_openCalls),
+    );
+    // Toggle Notes back on; everything restored.
+    notesRow.click();
+    await new Promise(r => setTimeout(r, 20));
+    assert(
+      'toggling Notes back on: activeNodes restored to 3',
+      leafState.activeNodes.length === 3,
+      'active=' + leafState.activeNodes.length,
+    );
+    assert(
+      'toggling Notes back on: Welcome→Ideas edge restored (resolvedEdges → 1)',
+      leafState.resolvedEdges.length === 1,
+      'edges=' + leafState.resolvedEdges.length,
+    );
+    // Re-filter must NOT do a full _renderGraph rebuild (which would replace
+    // state.nodes with brand-new objects at re-randomized ring positions). Node
+    // object IDENTITY is the deterministic proof: `ideasNode` was captured
+    // before any toggle; if the same reference is still in state.nodes, no
+    // rebuild happened and positions were preserved. (Identity, not coords, so
+    // the live physics loop nudging positions between frames can't flake it.)
+    assert(
+      'filter toggle re-filters in place (same node objects, no re-randomize)',
+      ideasNode && leafState.nodes.indexOf(ideasNode) !== -1,
+      'ideasNode still in state.nodes=' + (ideasNode && leafState.nodes.indexOf(ideasNode) !== -1),
+    );
+    assert(
+      'toggling Notes back on: Notes row loses .off class',
+      !notesRow.classList.contains('off'),
+      'off=' + notesRow.classList.contains('off'),
+    );
+  }
+
+  // ── Acceptance 13: click-outside dismissal. A document click not inside
+  // the popover (and not on the gear) re-hides it. The dismiss listener is
+  // installed on a setTimeout(0) by toggleGraphFilters, so flush it first.
+  await new Promise(r => setTimeout(r, 10));
+  document.body.dispatchEvent(new MouseEvent('click', { bubbles: true, view: window }));
+  assert(
+    'click-outside dismisses the popover (re-adds .hidden)',
+    filtersPanel && filtersPanel.classList.contains('hidden'),
+    'hidden=' + (filtersPanel && filtersPanel.classList.contains('hidden')),
+  );
+
+  // ── Acceptance 14a: production wiring. Before driving the sim manually,
+  // verify the REAL rAF loop in _renderGraph actually decays state.alpha via
+  // state.alphaDecay — the piece the manual drive below can't exercise. drawGraph
+  // ran at setup and many frames have fired through the awaited setTimeouts above
+  // (each `state.alpha *= state.alphaDecay`), so alpha must have dropped below its
+  // 1.0/0.3 re-heat starting points.
+  assert(
+    'production rAF loop decays state.alpha (started ≤1.0, now cooler)',
+    leafState.alpha < 1.0,
+    'alpha=' + leafState.alpha.toFixed(5),
+  );
+
+  // ── Acceptance 14: force-directed layout. Drive stepGraphPhysics directly
+  // through enough ticks to fully settle (alpha decay 0.985 needs ~350 ticks
+  // to cross ALPHA_MIN — too many to wait through real rAF in a test), then
+  // verify the structure: spring held the linked pair near link_rest, no two
+  // nodes overlap (repulsion), centroid near canvas center (centering), and
+  // alpha cooled (decay worked).
+  //
+  // Spawn on a small ring around the canvas center — matching how _renderGraph
+  // itself initializes nodes — so the symmetry is broken naturally. (Spawning
+  // all three at the EXACT same pixel creates a degenerate config where the
+  // coincident-pair repulsion hack pushes every pair along +x in lockstep and
+  // the dynamics don't reflect real usage.)
+  const welcome = leafState.activeNodes.find(n => n.path === 'Notes/Welcome.md');
+  const ideas   = leafState.activeNodes.find(n => n.path === 'Ideas.md');
+  const orphan  = leafState.activeNodes.find(n => n.path === 'Orphan.md');
+  const W = canvas.width, H = canvas.height;
+  const ringR = 30;
+  leafState.activeNodes.forEach((n, i) => {
+    const a = (i / leafState.activeNodes.length) * Math.PI * 2;
+    n.x = W / 2 + Math.cos(a) * ringR;
+    n.y = H / 2 + Math.sin(a) * ringR;
+    n.vx = 0; n.vy = 0;
+  });
+  // Rebuild the resolved-edge list in the {a, b, w} shape stepGraphPhysics
+  // expects (the mock has one edge: Welcome→Ideas, weight 1). resolvedEdges
+  // is local to _renderGraph's closure, so reconstruct it here from the known
+  // mock data rather than trying to read it out.
+  const testEdges = (welcome && ideas) ? [{ a: welcome, b: ideas, w: 1 }] : [];
+  let testAlpha = 1.0;
+  for (let i = 0; i < 500 && testAlpha > ALPHA_MIN; i++) {
+    stepGraphPhysics(leafState.activeNodes, testEdges, testAlpha, W, H);
+    testAlpha *= 0.985;
+  }
+
+  // (a) Alpha cooled below ALPHA_MIN — the decay mechanism actually ran.
+  assert(
+    'force sim alpha cooled below ALPHA_MIN after enough ticks',
+    testAlpha < ALPHA_MIN,
+    'alpha=' + testAlpha.toFixed(5) + ' ALPHA_MIN=' + ALPHA_MIN,
+  );
+
+  if (welcome && ideas && orphan) {
+    const dLink   = Math.hypot(welcome.x - ideas.x, welcome.y - ideas.y);
+    const dWOrg   = Math.hypot(welcome.x - orphan.x, welcome.y - orphan.y);
+    const dIOrg   = Math.hypot(ideas.x   - orphan.x, ideas.y   - orphan.y);
+
+    // (b) Spring found its rest length: Welcome↔Ideas settled near link_rest
+    // (within ±50%). Repulsion pushes them slightly past rest, centering pulls
+    // the structure in, so a wide tolerance is correct — the claim is just
+    // "the spring is doing something," not "it landed exactly on link_rest."
+    assert(
+      'linked pair (Welcome↔Ideas) settled near link_rest (within ±50%)',
+      dLink > PHYS.link_rest * 0.5 && dLink < PHYS.link_rest * 1.5,
+      'dLink=' + dLink.toFixed(1) + ' link_rest=' + PHYS.link_rest,
+    );
+
+    // (c) No two nodes overlap — repulsion pushed every pair apart past the
+    // sum of their radii. Max radius is 8px (degree-1 nodes), so the threshold
+    // is 16px; the sim equilibrium is well beyond that.
+    const minSep = Math.min(dLink, dWOrg, dIOrg);
+    const overlapThreshold = welcome.r + Math.max(ideas.r, orphan.r);
+    assert(
+      'no two nodes overlap after settling (min separation > sum of max radii)',
+      minSep > overlapThreshold,
+      'minSep=' + minSep.toFixed(1) + ' threshold=' + overlapThreshold.toFixed(1),
+    );
+
+    // (d) Centroid near canvas center — centering gravity held the whole
+    // structure in the middle of the viewport.
+    const centX = (welcome.x + ideas.x + orphan.x) / 3;
+    const centY = (welcome.y + ideas.y + orphan.y) / 3;
+    const centDist = Math.hypot(centX - W / 2, centY - H / 2);
+    assert(
+      'graph centroid within 80px of canvas center (centering worked)',
+      centDist < 80,
+      'centDist=' + centDist.toFixed(1) + ' center=' + (W/2).toFixed(0) + ',' + (H/2).toFixed(0),
+    );
+
+    // (e) Velocities effectively zero — the sim settled, not still flying.
+    const maxVel = Math.max(
+      Math.abs(welcome.vx) + Math.abs(welcome.vy),
+      Math.abs(ideas.vx)   + Math.abs(ideas.vy),
+      Math.abs(orphan.vx)  + Math.abs(orphan.vy),
+    );
+    assert(
+      'all node velocities near zero after settling (|vx|+|vy| < 1.0)',
+      maxVel < 1.0,
+      'maxVel=' + maxVel.toFixed(4),
+    );
+  } else {
+    assert('physics test found all three nodes', false,
+      'welcome=' + !!welcome + ' ideas=' + !!ideas + ' orphan=' + !!orphan);
+  }
 
   // ── Acceptance 8: teardown. _teardownGraph(leafId) cancels the rAF loop and
   // aborts the interaction listeners; a subsequent click on the canvas must

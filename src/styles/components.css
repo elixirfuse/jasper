@@ -436,6 +436,75 @@
 .graph-ctrl-btn:hover { background: var(--hover-bg); color: var(--text); }
 .graph-ctrl-btn svg { width: 13px; height: 13px; }
 
+/* ── Folder-color legend / filter popover (§12 directory-based coloring) ──
+   Anchored under the gear in .graph-controls. Same visual idiom as
+   .context-menu (var-driven, rounded, shadowed, .hidden toggle), but
+   absolutely positioned within [data-role="view-graph"] (not fixed) and
+   z-index'd below the context menu (200 vs 300) since it's leaf-scoped. */
+.graph-filters {
+  position: absolute;
+  top: 44px;
+  right: 8px;
+  background: var(--modal-bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+  padding: 6px;
+  z-index: 200;
+  min-width: 180px;
+  font-family: -apple-system, system-ui, sans-serif;
+}
+.graph-filters.hidden { display: none; }
+
+.graph-filters-header {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding: 2px 8px 6px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 4px;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.graph-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: var(--font-size-sm);
+  color: var(--text);
+}
+.graph-filter-row:hover { background: var(--hover-bg); }
+/* `.off` is the filtering-out affordance: row dims but stays legible so the
+   user can see what they hid and click it back. */
+.graph-filter-row.off { opacity: 0.4; }
+
+.graph-filter-swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  flex-shrink: 0;
+  /* Subtle outline so a swatch against a same-colored row background still
+     reads (matches the canvas node stroke idiom). */
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.15);
+}
+
+.graph-filter-name {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.graph-filter-count {
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
 /* ═══════════════════════════════════════════════════════
    CANVAS VIEW (as editor tab)
    ═══════════════════════════════════════════════════════ */

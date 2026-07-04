@@ -32,6 +32,15 @@ function handleAction(action, btn) {
       break;
     }
 
+    // ── Graph folder-color legend / filter popover (§12 directory-based coloring)
+    // Wired to the gear button in .graph-controls. toggleGraphFilters resolves
+    // the active leaf's panel via _leafEl (multi-leaf safe) and is a no-op if
+    // that leaf has no graph state (defensive — the gear is only visible while
+    // a graph tab is active).
+    case 'toggle-graph-filters':
+      toggleGraphFilters(_activeLeaf().id);
+      break;
+
     case 'new-tab': {
       const id = _nextWorkspaceId('tab');
       const leaf = _activeLeaf();

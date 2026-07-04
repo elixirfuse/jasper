@@ -12,8 +12,10 @@
    - Drag the background → pan (offset). Drag also suppresses the click that
      ends it so a panning gesture never opens a note.
    - Hover a node → cursor:pointer + a positioned DOM tooltip with the name.
-   - Drift physics still run in world coords; the viewport is a pure camera
-     transform layered on top via ctx.translate/scale.
+   - Force-directed layout (graph/physics.js): repulsion between all node
+     pairs, spring attraction along edges, gentle centering gravity, alpha
+     cooling. Runs in world coords; the viewport is a pure camera transform
+     layered on top via ctx.translate/scale.
 
    Per-leaf state (EH-0018 multi-leaf fix): splitLeaf() lets two leaves each
    show an active Graph tab at once, so every piece of render/interaction
@@ -43,6 +45,35 @@ function _newGraphLeafState() {
     tooltip: null,
     animFrame: null,
     interactionCtl: null,
+    // Force-sim cooling (graph/physics.js). alpha starts hot (1.0) on each
+    // _renderGraph rebuild and decays toward ALPHA_MIN each tick; once below
+    // ALPHA_MIN the rAF loop skips physics and just redraws. A full rebuild
+    // (resize/re-enter) resets it to 1.0; a folder-filter toggle re-heats it
+    // gently (to ~0.3 in filters.js) so it re-settles without snapping positions.
+    alpha: 1.0,
+    alphaDecay: 0.985,
+    // ── Folder coloring + filter (§12 directory-based coloring) ──
+    // Per-leaf so two graph tabs can each carry their own filter set. `folderColors`
+    // maps folder → css color; recomputed from VAULT on each `_renderGraph` rebuild,
+    // so the assignment is stable across re-renders within a session (same file
+    // order → same color). `hiddenFolders` is the set the user toggled off via the
+    // legend popover; it persists for the life of this leaf's graph tab. `activeNodes`
+    // is the filtered subset actually drawn (and the only set `_graphNodeAt`
+    // hit-tests), so a folder hidden by the filter can't be clicked open.
+    folderColors: {},
+    hiddenFolders: new Set(),
+    activeNodes: [],
+    // Edges resolved to node pairs over the ACTIVE set. Lives on state (not a
+    // frame() closure local) so a folder-filter toggle can swap it in place and
+    // the already-running rAF loop picks it up without a full node rebuild.
+    resolvedEdges: [],
+    // The popover DOM (one per leaf) so toggling reuses the same node. Rebuilt
+    // from the live folderColors/hiddenFolders on each open — never goes stale.
+    filtersPanel: null,
+    // Cleanup for the document-level click-outside dismiss listener armed by
+    // toggleGraphFilters, so _teardownGraph / a close can remove it (raw
+    // addEventListener, not on interactionCtl's AbortController).
+    filtersDismiss: null,
   };
 }
 
@@ -99,10 +130,39 @@ async function drawGraph(leafId) {
   _attachGraphInteractions(leafId, state);
 }
 
+/// Recompute the active (filtered) node set + resolved edge pairs from the
+/// current `state.nodes` and `state.hiddenFolders`. Hidden folders drop their
+/// nodes from `activeNodes` (the only set drawn/hit-tested/simulated) AND from
+/// edge resolution, so a hidden folder takes its links with it. `state.nodes`
+/// keeps the full positioned set, so a filter toggle re-filters in place —
+/// without re-randomizing positions (that only happens on a full _renderGraph
+/// rebuild: initial draw, resize, re-enter). An edge is kept only if both
+/// endpoints are visible AND unfiltered; dangling targets have no node and drop.
+function _applyGraphFilter(state) {
+  state.activeNodes = state.nodes.filter(n => !state.hiddenFolders.has(n.folder));
+  const byPath = {};
+  for (const n of state.activeNodes) byPath[n.path] = n;
+  const resolved = [];
+  for (const e of graphEdges) {
+    const a = byPath[e.source];
+    const b = byPath[e.target];
+    if (a && b && a !== b) resolved.push({ a, b, w: e.weight || 1 });
+  }
+  state.resolvedEdges = resolved;
+}
+
 /// Synchronous canvas render using the current `graphEdges`. The animation
 /// loop lives here; it is cancelled by `_teardownGraph(leafId)` / a fresh
 /// `drawGraph(leafId)` call when leaving/re-entering that leaf's graph tab.
 function _renderGraph(state, canvas, container) {
+  // Cancel any prior rAF chain before building a new one. Without this, a
+  // filter-toggle / resize / re-draw call into _renderGraph spawns a SECOND
+  // concurrent frame loop that double-applies physics — the old one was never
+  // stopped. drawGraph() already does this on entry, but _renderGraph is also
+  // called directly from graph/filters.js's row-click handler and from this
+  // function's own re-entrancy path, so guard here too (idempotent + cheap).
+  if (state.animFrame) { cancelAnimationFrame(state.animFrame); state.animFrame = null; }
+
   canvas.width  = container.clientWidth;
   canvas.height = container.clientHeight;
   const ctx = canvas.getContext('2d');
@@ -127,10 +187,14 @@ function _renderGraph(state, canvas, container) {
     return {
       x: W / 2 + Math.cos(angle) * r + (Math.random() - 0.5) * 40,
       y: H / 2 + Math.sin(angle) * r + (Math.random() - 0.5) * 40,
-      vx: (Math.random() - 0.5) * 0.3,
-      vy: (Math.random() - 0.5) * 0.3,
+      // Nodes start at rest; the force sim (graph/physics.js) imparts velocity
+      // from repulsion/spring/centering on the first tick. Drift velocity is
+      // gone — linked notes now actually cluster instead of wandering randomly.
+      vx: 0,
+      vy: 0,
       name: f.name.replace('.md', '').replace('.canvas', ''),
       path: f.rel_path,
+      folder: _folderOf(f.rel_path), // drives the fillStyle decision + legend
       degree: d, // read directly by the tooltip's orphan check — no parallel map
       // 6–14 px depending on degree; unlinked notes stay small.
       r: 6 + Math.min(8, d * 2),
@@ -138,20 +202,22 @@ function _renderGraph(state, canvas, container) {
   });
   state.nodes = nodes;
 
-  // path -> node lookup so we can resolve edge endpoints to rendered nodes.
-  // Local to this render pass only; nothing outside `frame()` needs it.
-  const byPath = {};
-  for (const n of nodes) byPath[n.path] = n;
+  // Folder → color. Recomputed each rebuild from the same VAULT order, so the
+  // assignment is stable within a session (a folder keeps its color across
+  // re-renders). Wiping + refilling rather than merging means a renamed/
+  // deleted folder can't leave a stale color entry behind. Null-proto so a
+  // folder named after an Object.prototype member (`toString`, `__proto__`)
+  // stores/reads as a plain key.
+  state.folderColors = _computeFolderColors(files, Object.create(null));
 
-  // Pre-resolve edges to node pairs once (not every frame). An edge is kept
-  // only if both endpoints are visible files; edges to unresolved/dangling
-  // targets have no node and are dropped, matching what the cache resolved.
-  const resolvedEdges = [];
-  for (const e of graphEdges) {
-    const a = byPath[e.source];
-    const b = byPath[e.target];
-    if (a && b && a !== b) resolvedEdges.push({ a, b, w: e.weight || 1 });
-  }
+  // Re-heat the force sim: nodes were just re-spawned on a ring, so let the
+  // layout re-settle from scratch. This is the FULL-rebuild path (initial draw,
+  // resize, re-enter). A folder-filter toggle does NOT come through here — it
+  // calls _applyGraphFilter directly to keep the settled positions.
+  state.alpha = 1.0;
+
+  // Resolve the active node set + edge pairs from the freshly-built nodes.
+  _applyGraphFilter(state);
 
   function frame() {
     ctx.clearRect(0, 0, W, H);
@@ -163,33 +229,42 @@ function _renderGraph(state, canvas, container) {
     ctx.translate(state.view.offsetX, state.view.offsetY);
     ctx.scale(state.view.scale, state.view.scale);
 
-    // Update positions (gentle drift) in world coords.
-    nodes.forEach(n => {
-      n.x += n.vx;
-      n.y += n.vy;
-      if (n.x < 20 || n.x > W - 20) n.vx *= -1;
-      if (n.y < 20 || n.y > H - 20) n.vy *= -1;
-    });
+    // Advance the force-directed sim (graph/physics.js) while it's still hot.
+    // Once alpha cools below ALPHA_MIN the sim is settled — skip physics but
+    // keep the redraw loop alive so pan/zoom stay responsive without paying
+    // O(n²) repulsion cost every frame on a still graph.
+    if (state.alpha > ALPHA_MIN) {
+      stepGraphPhysics(state.activeNodes, state.resolvedEdges, state.alpha, W, H);
+      state.alpha *= state.alphaDecay;
+    }
 
-    // Draw real edges (from the metadata cache).
-    for (const { a, b, w } of resolvedEdges) {
+    // Draw real edges (from the metadata cache). Edge color tracks the SOURCE
+    // node's folder, so a hub in `Notes/` reads as purple-to-its-folder even
+    // when the link spans folders. Alpha scales with weight (multi-link
+    // = stronger) and is dampened overall so edges never outshout nodes.
+    for (const { a, b, w } of state.resolvedEdges) {
       ctx.beginPath();
       ctx.moveTo(a.x, a.y);
       ctx.lineTo(b.x, b.y);
-      // Stronger edges read as slightly brighter / thicker.
-      ctx.strokeStyle = w > 1 ? 'rgba(124,58,237,0.5)' : 'rgba(124,58,237,0.28)';
+      ctx.strokeStyle = _withAlpha(state.folderColors[a.folder] || '#7c3aed', w > 1 ? 0.5 : 0.28);
       ctx.lineWidth = w > 1 ? 1.5 : 1;
       ctx.stroke();
     }
 
-    // Draw nodes.
-    nodes.forEach(n => {
+    // Draw the active (filtered) set only. Hidden folders' nodes aren't drawn,
+    // aren't hit-tested (_graphNodeAt reads activeNodes), and don't get edges
+    // (resolvedEdges was built from the active set). Color comes from the
+    // node's folder; linked notes use the folder color at full strength,
+    // orphans use it at reduced alpha so the folder grouping still reads but
+    // an unlinked note doesn't compete with its hub neighbours visually.
+    state.activeNodes.forEach(n => {
+      const base = state.folderColors[n.folder] || '#7c3aed';
+      const linked = n.degree > 0;
       ctx.beginPath();
       ctx.arc(n.x, n.y, n.r, 0, Math.PI * 2);
-      const linked = n.degree > 0;
-      ctx.fillStyle = linked ? '#7c3aed' : '#5b5b7a';
+      ctx.fillStyle = linked ? base : _withAlpha(base, 0.4);
       ctx.fill();
-      ctx.strokeStyle = linked ? '#9d6af5' : '#7c7c9a';
+      ctx.strokeStyle = linked ? _lighten(base) : _withAlpha(base, 0.65);
       ctx.lineWidth = 1.5;
       ctx.stroke();
 
@@ -206,188 +281,6 @@ function _renderGraph(state, canvas, container) {
   state.animFrame = requestAnimationFrame(frame);
 }
 
-// ── Viewport math (world ↔ screen) ────────────────────────
-// world = (screen - offset) / scale. Both helpers accept client-space
-// coordinates (page-relative from getBoundingClientRect's left/top).
-function _worldFromScreen(state, sx, sy) {
-  const rect = state.canvas ? state.canvas.getBoundingClientRect() : { left: 0, top: 0 };
-  const x = sx - rect.left - state.view.offsetX;
-  const y = sy - rect.top - state.view.offsetY;
-  const s = state.view.scale || 1;
-  return { x: x / s, y: y / s };
-}
-
-/// Hit-test `leafId`'s live node set at the given client coordinates. Returns
-/// the topmost node (last drawn = topmost) whose circle contains the point, or
-/// null. Hit radius is bumped to ≥ 8px so small unlinked notes are still
-/// grabbable — matches Obsidian's forgiving click area.
-/// Exposed (no underscore-prefixed obscurity) so the headless fixture can drive
-/// it directly with synthetic coordinates instead of dispatching real events.
-function _graphNodeAt(leafId, clientX, clientY) {
-  const state = _graphStateFor(leafId);
-  if (!state || state.nodes.length === 0) return null;
-  const { x, y } = _worldFromScreen(state, clientX, clientY);
-  // Iterate in reverse so the last-drawn (topmost) node wins a tie.
-  for (let i = state.nodes.length - 1; i >= 0; i--) {
-    const n = state.nodes[i];
-    const hr = Math.max(n.r, 8);
-    const dx = x - n.x, dy = y - n.y;
-    if (dx * dx + dy * dy <= hr * hr) return n;
-  }
-  return null;
-}
-
-// ── Interaction handlers ──────────────────────────────────
-// All attached in drawGraph against a single AbortController's signal so
-// _teardownGraph can drop every listener with one abort() call — no
-// per-listener removeEventListener bookkeeping, no orphan handlers leaking
-// across tab switches.
-function _attachGraphInteractions(leafId, state) {
-  // Drop any previous controller (e.g. drawGraph re-invoked without teardown).
-  if (state.interactionCtl) { state.interactionCtl.abort(); }
-  const ctl = new AbortController();
-  state.interactionCtl = ctl;
-  const canvas = state.canvas;
-  const container = state.container;
-  if (!canvas || !container) return;
-  const signal = ctl.signal;
-
-  // Pan state. `didDrag` suppresses the click that ends a pan-drag so a
-  // panning gesture never opens a note.
-  let panning = false;
-  let didDrag = false;
-  let lastX = 0, lastY = 0;
-
-  canvas.addEventListener('mousedown', (ev) => {
-    // Pan on background drag (button 0 with no node under cursor) or middle
-    // mouse (button 1) regardless of what's under the cursor.
-    const overNode = ev.button === 0 ? _graphNodeAt(leafId, ev.clientX, ev.clientY) : null;
-    if (ev.button === 1 || (ev.button === 0 && !overNode)) {
-      panning = true;
-      didDrag = false;
-      lastX = ev.clientX;
-      lastY = ev.clientY;
-      canvas.style.cursor = 'grabbing';
-      ev.preventDefault();
-    }
-  }, { signal });
-
-  // Pan continuation lives on window (not canvas) so a pan continues even
-  // when the cursor leaves the canvas bounds mid-drag, matching native pan
-  // feel. Hover/tooltip logic is NOT handled here (see the canvas-scoped
-  // mousemove below) so app-wide mouse movement doesn't pay a hit-test cost
-  // while this listener is registered.
-  window.addEventListener('mousemove', (ev) => {
-    if (!panning) return;
-    const dx = ev.clientX - lastX;
-    const dy = ev.clientY - lastY;
-    if (Math.abs(dx) + Math.abs(dy) > 2) didDrag = true;
-    state.view.offsetX += dx;
-    state.view.offsetY += dy;
-    lastX = ev.clientX;
-    lastY = ev.clientY;
-  }, { signal });
-
-  window.addEventListener('mouseup', () => {
-    if (panning) {
-      panning = false;
-      // Restore a hover-appropriate cursor (will be re-derived on next move).
-      canvas.style.cursor = 'grab';
-      // If mouseup lands outside the canvas, no click event follows to
-      // consume didDrag via the click handler below — clear it a tick later
-      // (after any same-gesture click has already fired synchronously) so a
-      // later, unrelated click on this canvas isn't spuriously swallowed.
-      setTimeout(() => { didDrag = false; }, 0);
-    }
-  }, { signal });
-
-  // Hover: cursor + tooltip. Scoped to the canvas itself (not window) so the
-  // hit-test only runs while the pointer is actually over the graph.
-  canvas.addEventListener('mousemove', (ev) => {
-    if (panning) return;
-    const node = _graphNodeAt(leafId, ev.clientX, ev.clientY);
-    canvas.style.cursor = node ? 'pointer' : 'grab';
-    if (node) _showGraphTooltip(state, ev.clientX, ev.clientY, node);
-    else _hideGraphTooltip(state);
-  }, { signal });
-
-  canvas.addEventListener('click', (ev) => {
-    // Suppress the click that ends a pan-drag.
-    if (didDrag) { didDrag = false; return; }
-    const node = _graphNodeAt(leafId, ev.clientX, ev.clientY);
-    if (!node) return;
-    // openFileInEditor is defined in views.js (loaded before graph.js). The
-    // `typeof` guard keeps headless fixtures that don't load views.js from
-    // throwing — they stub openFileInEditor themselves when testing this path.
-    if (typeof openFileInEditor === 'function') {
-      openFileInEditor(node.name, node.path);
-    }
-  }, { signal });
-
-  canvas.addEventListener('wheel', (ev) => {
-    ev.preventDefault();
-    const rect = canvas.getBoundingClientRect();
-    // Cursor position in canvas-local screen coords (pre-zoom).
-    const cx = ev.clientX - rect.left;
-    const cy = ev.clientY - rect.top;
-    // Zoom factor: wheel up (deltaY < 0) zooms in.
-    const factor = ev.deltaY < 0 ? 1.1 : 1 / 1.1;
-    const newScale = Math.max(0.2, Math.min(4, state.view.scale * factor));
-    // Keep the world point under the cursor fixed: solve the offset so that
-    // (cx - offsetX') / newScale == (cx - offsetX) / oldScale, same for Y.
-    const oldScale = state.view.scale;
-    state.view.offsetX = cx - (cx - state.view.offsetX) * (newScale / oldScale);
-    state.view.offsetY = cy - (cy - state.view.offsetY) * (newScale / oldScale);
-    state.view.scale = newScale;
-  }, { signal, passive: false });
-
-  canvas.addEventListener('mouseleave', () => {
-    _hideGraphTooltip(state);
-    if (!panning) canvas.style.cursor = '';
-  }, { signal });
-}
-
-// Lazily create the single .graph-tooltip div inside this leaf's graph
-// container. Reused across moves; hidden when the cursor leaves a node.
-// Classed `tooltip graph-tooltip` so it inherits the shared tooltip chrome
-// (border, radius, padding, color, pointer-events, hidden toggle) from
-// components.css's `.tooltip` rule instead of restating it.
-function _ensureGraphTooltip(state) {
-  if (state.tooltip && state.tooltip.isConnected) return state.tooltip;
-  const tip = document.createElement('div');
-  tip.className = 'tooltip graph-tooltip hidden';
-  // pointer-events:none is set in CSS too; restated here so the tooltip can
-  // never intercept a click even if the stylesheet hasn't loaded.
-  tip.style.pointerEvents = 'none';
-  state.container.appendChild(tip);
-  state.tooltip = tip;
-  return tip;
-}
-
-function _showGraphTooltip(state, clientX, clientY, node) {
-  if (!state.container) return;
-  const tip = _ensureGraphTooltip(state);
-  tip.textContent = node.degree > 0 ? node.name : (node.name + ' (orphan)');
-  const cRect = state.container.getBoundingClientRect();
-  // Position relative to the container; clamp inside its bounds.
-  let left = clientX - cRect.left + 12;
-  let top  = clientY - cRect.top  + 12;
-  // Rough tooltip size estimate to keep it on-screen.
-  const estW = tip.offsetWidth || 120;
-  const estH = tip.offsetHeight || 24;
-  if (left + estW > cRect.width)  left = cRect.width  - estW - 4;
-  if (top  + estH > cRect.height) top  = cRect.height - estH - 4;
-  left = Math.max(4, left);
-  top  = Math.max(4, top);
-  tip.style.left = left + 'px';
-  tip.style.top  = top + 'px';
-  tip.classList.remove('hidden');
-}
-
-function _hideGraphTooltip(state) {
-  if (state.tooltip) state.tooltip.classList.add('hidden');
-}
-
 /// Tear down `leafId`'s graph tab: cancel its rAF loop, abort its interaction
 /// listeners (one AbortController.abort() removes every addEventListener call
 /// in _attachGraphInteractions), and drop its tooltip. Called by views.js from
@@ -400,11 +293,12 @@ function _teardownGraph(leafId) {
   if (state.interactionCtl) { state.interactionCtl.abort(); state.interactionCtl = null; }
   if (state.tooltip && state.tooltip.isConnected) state.tooltip.remove();
   state.tooltip = null;
+  // Hide the filters popover if it's open — it references this leaf's canvas
+  // and would be orphaned once the tab switches away. Also drop the armed
+  // document click-outside listener so it doesn't survive teardown holding a
+  // ref to the now-detached panel.
+  if (state.filtersPanel) state.filtersPanel.classList.add('hidden');
+  if (state.filtersDismiss) { state.filtersDismiss(); state.filtersDismiss = null; }
   state.canvas = null;
   state.container = null;
 }
-
-// _leafEl is defined in views.js (loaded AFTER this file) — safe here only
-// because drawGraph's sole caller (views.js's renderEditorForActiveTab)
-// invokes it via setTimeout, deferred until every script has finished
-// loading. See src/index.html's script-order comment block.

@@ -14,6 +14,7 @@
 //! the same isolation strategy `FsioWorker` uses (its own `std::thread`).
 
 use crate::AppState;
+#[cfg(unix)]
 use std::path::PathBuf;
 use tauri::{Runtime, State};
 

@@ -34,6 +34,7 @@ fn socket_path_for_platform() -> PathBuf {
 
 /// `~/.jasper-cli.sock` resolved from `$HOME`. Falls back to a literal `~`
 /// (the daemon will surface a clear bind error if HOME is unset).
+#[cfg(not(windows))]
 fn home_dir_path(name: &str) -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| "~".to_owned());
     PathBuf::from(home).join(name)

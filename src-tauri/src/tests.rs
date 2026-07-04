@@ -221,8 +221,11 @@ fn write_with_none_mtime_uses_now() {
     let before = now_ms() as u128;
     write_file_at(&root, "root.md", "fresh", None).unwrap();
     let st = fsio::stat_at(&root, "root.md").unwrap();
+    // Filesystem mtime resolution can truncate a few ms below the wall
+    // clock read `before` took right before the write; a small tolerance
+    // absorbs that without masking an actually-stale mtime.
     assert!(
-        st.mtime_ms >= before,
+        st.mtime_ms + 50 >= before,
         "None mtime should be ~now: before={before}, got {st:?}"
     );
     fs::remove_dir_all(&root).ok();

@@ -16,11 +16,16 @@ mod common;
 use std::sync::{Arc, Mutex};
 
 use jasper_lib::cli::{self, CliEmitter, CliRequest, DispatchOutcome};
-use jasper_lib::cli_server::{read_header, WireHeader};
+#[cfg(unix)]
+use jasper_lib::cli_server::read_header;
+use jasper_lib::cli_server::WireHeader;
 use jasper_lib::{GlobalConfig, VaultEntry};
 
 // ── Wire framing over a real Unix socket ────────────────
+// Windows uses named pipes for the CLI transport (see cli_server::paths),
+// so these three exercise the Unix-only code path and don't apply there.
 
+#[cfg(unix)]
 #[tokio::test]
 async fn read_header_over_real_unix_socket() {
     use tokio::net::UnixListener;
@@ -60,6 +65,7 @@ async fn read_header_over_real_unix_socket() {
     server.await.unwrap();
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn read_header_handles_trailing_bytes_after_newline() {
     // The card notes trailing bytes after the header newline are "unshifted";
@@ -91,6 +97,7 @@ async fn read_header_handles_trailing_bytes_after_newline() {
 
 // ── Handshake timeout (5s, shortened via direct timeout) ──
 
+#[cfg(unix)]
 #[tokio::test]
 async fn handshake_timeout_when_no_header_sent() {
     use tokio::net::UnixListener;

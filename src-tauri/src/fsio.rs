@@ -218,7 +218,9 @@ pub fn atomic_write_with_mtime(
         let ms = u64::try_from(ms)
             .map_err(|_| VaultError::InvalidPath("mtime_ms out of range".into()))?;
         let time = UNIX_EPOCH + std::time::Duration::from_millis(ms);
-        let file = std::fs::File::open(target)?;
+        // Windows requires write access on the handle to set file times;
+        // a read-only `File::open` fails with "Access is denied" (os error 5).
+        let file = std::fs::OpenOptions::new().write(true).open(target)?;
         file.set_modified(time)?;
     }
     Ok(())

@@ -6,6 +6,7 @@
 
 - For searching codebase use `st` like you would ripgrep or `rg`. If index is stale run `st index` and then search.
 - Try to keep code lines under 400. Split tests if it gets too long. Only split code/refactor if logical refactoring is needed.
+- `.gitignore` has no macOS `Icon?` marker-file pattern by design: it previously matched `src-tauri/icons/` case-insensitively on macOS git (`core.ignorecase=true` default), silently excluding all icon assets from every commit and breaking `tauri::generate_context!()` in CI. Don't reintroduce single-char-wildcard globs (`Icon?`, etc.) without checking for directory-name collisions.
 
 ## Commands
 
@@ -41,6 +42,14 @@ npm run test
 # Run Playwright tests in headed mode
 npm run test:headed
 ```
+
+### Local CI Verification (act)
+```bash
+# Full image required — default act image lacks node, breaks JS-based actions (Swatinem/rust-cache, setup-node cache)
+act -j rust --container-architecture linux/amd64 -P ubuntu-22.04=catthehacker/ubuntu:full-22.04
+act -j frontend --container-architecture linux/amd64 -P ubuntu-latest=catthehacker/ubuntu:full-22.04
+```
+`act` only emulates Linux — `macos-latest`/`windows-latest` matrix entries still run on the Linux image. A green `act` run does not confirm those platforms; only a real push does.
 
 ### Python Commands (if applicable)
 ```bash

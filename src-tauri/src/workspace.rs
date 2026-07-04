@@ -101,13 +101,22 @@ pub struct WorkspaceState {
     pub active_leaf_id: Option<String>,
     #[serde(default, rename = "leftSidebar")]
     pub left_sidebar: SidebarState,
-    /// Right sidedock (EH-0013 §6). `#[serde(default)]` keeps forward-compat:
+    /// Right sidedock (EH-0013 §6). A field-specific default of `collapsed:
+    /// true` (NOT `SidebarState::default()`, which is `collapsed: false`) keeps
+    /// forward-compat AND honours the "existing users see no new panel" intent:
     /// an older `workspace.json` written before this field existed deserialises
-    /// fine (defaulting to `collapsed: false`), and the field serialises
-    /// normally once written. Default-tree seeds `collapsed: true` so the
-    /// right dock stays out of the way until a user opens it.
-    #[serde(default, rename = "rightSidebar")]
+    /// fine, defaulting the missing key to collapsed so the dock stays out of
+    /// the way. Only an explicit `{"collapsed": false}` opens it.
+    #[serde(default = "right_sidebar_default", rename = "rightSidebar")]
     pub right_sidebar: SidebarState,
+}
+
+/// serde default for [`WorkspaceState::right_sidebar`]: collapsed, so a legacy
+/// `workspace.json` with no `rightSidebar` key doesn't pop the new empty dock
+/// open on first load after upgrade. `SidebarState::default()` can't be used
+/// (it's `collapsed: false`, which `left_sidebar` needs to stay open by default).
+fn right_sidebar_default() -> SidebarState {
+    SidebarState { collapsed: true }
 }
 
 impl WorkspaceState {
@@ -327,12 +336,13 @@ mod tests {
     #[test]
     fn load_tolerates_missing_right_sidebar_key() {
         // Forward-compat: a workspace.json written before this field shipped
-        // has no rightSidebar key. `#[serde(default)]` on the field should
-        // make it deserialize as SidebarState::default() (collapsed: false),
-        // NOT fail the parse and fall back to default_tree (which would
-        // collapse the dock and lose the rest of the layout). This writes a
-        // fixture with leftSidebar but no rightSidebar, then asserts the rest
-        // of the tree survives AND right_sidebar defaults to collapsed:false.
+        // has no rightSidebar key. The field-specific `#[serde(default =
+        // "right_sidebar_default")]` should fill it with collapsed:true so the
+        // new dock stays CLOSED for existing users (they never see a surprise
+        // empty panel), WITHOUT failing the parse and falling back to
+        // default_tree (which would also lose the rest of the layout). This
+        // writes a fixture with leftSidebar but no rightSidebar, then asserts
+        // the rest of the tree survives AND right_sidebar defaults collapsed.
         let dir = unique_dir("no_right_key");
         std::fs::create_dir_all(&dir).unwrap();
         // A valid document with no rightSidebar key (leftSidebar present so
@@ -354,12 +364,13 @@ mod tests {
         );
         // leftSidebar round-tripped.
         assert!(loaded.left_sidebar.collapsed);
-        // right_sidebar defaulted via serde (collapsed: false), distinct from
-        // default_tree() (collapsed: true) — proves the parse did NOT fall
-        // back to default_tree.
+        // right_sidebar defaulted collapsed via the field-specific serde
+        // default — existing users keep the dock closed on upgrade. The tree
+        // survived above, which already proves the parse did NOT fall back to
+        // default_tree.
         assert!(
-            !loaded.right_sidebar.collapsed,
-            "missing rightSidebar should default to collapsed:false, not default_tree"
+            loaded.right_sidebar.collapsed,
+            "missing rightSidebar should default to collapsed:true so existing users see no new panel"
         );
         std::fs::remove_dir_all(&dir).ok();
     }

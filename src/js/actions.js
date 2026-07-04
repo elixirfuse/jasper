@@ -29,7 +29,7 @@ function handleAction(action, btn) {
         state.activePanel = panel;
         $$('.header-icon[data-panel]').forEach(b => b.classList.remove('active'));
         btn.classList.add('active');
-        // Scope to #left-panel: #panel-right (EH-0013 §6 right-sidedock) is
+        // Scope to #left-panel: #panel-backlinks (EH-0013 §6 right-sidedock) is
         // also a .panel-view, and a global selector would blank it by stealing
         // its .active class every time a left-panel tab button is clicked.
         $$('#left-panel .panel-view').forEach(v => v.classList.remove('active'));
@@ -149,7 +149,7 @@ function handleAction(action, btn) {
       const searchBtn = document.querySelector('.header-icon[data-panel="search"]');
       if (searchBtn) searchBtn.classList.add('active');
       // Scope to #left-panel — see toggle-panel for why the bare .panel-view
-      // selector would now clobber #panel-right's .active.
+      // selector would now clobber #panel-backlinks's .active.
       $$('#left-panel .panel-view').forEach(v => v.classList.remove('active'));
       const searchPanel = $('panel-search');
       if (searchPanel) searchPanel.classList.add('active');

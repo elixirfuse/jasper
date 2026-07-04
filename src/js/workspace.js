@@ -345,10 +345,10 @@ function deserializeWorkspace(json) {
   if (!root) return createEmptyWorkspace();
   const activeLeafId = findNodeById(root, json.activeLeafId) ? json.activeLeafId : findFirstLeafId(root);
   const collapsed = !!(json.leftSidebar && json.leftSidebar.collapsed);
-  // rightSidebar defaults to collapsed:false on read when absent — matches the
-  // Rust side's #[serde(default)] and lets an older workspace.json round-trip
-  // without forcing the dock closed. (createInitialWorkspace seeds true; this
-  // path only runs when an explicit doc was loaded.)
-  const rightCollapsed = !!(json.rightSidebar && json.rightSidebar.collapsed);
+  // rightSidebar defaults to collapsed:true when the key is ABSENT — matches
+  // the Rust side's field-specific serde default (right_sidebar_default) so a
+  // legacy workspace.json written before this field existed keeps the new dock
+  // closed for existing users. Only an explicit {collapsed:false} opens it.
+  const rightCollapsed = json.rightSidebar ? !!json.rightSidebar.collapsed : true;
   return { root, activeLeafId, leftSidebar: { collapsed }, rightSidebar: { collapsed: rightCollapsed } };
 }

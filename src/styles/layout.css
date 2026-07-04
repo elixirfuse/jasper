@@ -193,7 +193,11 @@
   overflow: hidden;
   transition: width 0.2s ease;
 }
-.left-panel.collapsed { width: 0; }
+/* !important so a collapse always wins over the inline width resize.js writes
+   during a drag (inline style outranks a plain class rule) — without it, a
+   resized panel can't be collapsed by its toggle. Reopening restores the
+   dragged inline width, so the resize is still remembered. */
+.left-panel.collapsed { width: 0 !important; }
 
 /* ── RIGHT PANEL (EH-0013 §6 right-sidedock) ──
    Mirror of .left-panel with border-left (not border-right). The .body-area
@@ -210,7 +214,16 @@
   overflow: hidden;
   transition: width 0.2s ease;
 }
-.right-panel.collapsed { width: 0; }
+.right-panel.collapsed { width: 0 !important; } /* see .left-panel.collapsed */
+
+/* Hide a side panel's resize handle while that panel is collapsed. The handle
+   is a body-area SIBLING of the panel (not a child), so a collapsed panel would
+   otherwise leave a phantom 4px draggable strip at the window edge — most
+   visible on the right dock, which ships collapsed by default. Dragging that
+   strip would force-open the width:0 dock via inline width and desync the
+   toggle state. `:has()` is supported in the Tauri WebKit webview. */
+.body-area:has(#left-panel.collapsed) #resize-handle,
+.body-area:has(#right-panel.collapsed) #right-resize-handle { display: none; }
 
 .panel-view { display: none; flex-direction: column; height: 100%; }
 .panel-view.active { display: flex; }

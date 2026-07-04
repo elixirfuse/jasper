@@ -36,10 +36,17 @@ function updateBacklinkCount() {
 // (source_path) + data-line (line_no) for the click-to-open delegation in
 // events.js. Refreshes silently when the panel is collapsed — CSS just hides
 // the DOM update, so opening the panel later is instant.
+// Monotonic request token: rapid file switches fire overlapping getBacklinks
+// calls, and without this a slow response for an old file could resolve LAST
+// and overwrite the list (whose rows are clickable) with the wrong file's
+// backlinks. Each render bumps the token; a resolving promise is dropped unless
+// it's still the latest.
+let _backlinksReqSeq = 0;
 function renderBacklinksPanel() {
   const list = $('backlinks-list');
   if (!list) return;
   const tab = _activeTab();
+  const seq = ++_backlinksReqSeq;
   // Same guard as updateBacklinkCount: no backlinks for non-vault/special tabs.
   if (!tab || tab.type === 'graph' || tab.type === 'canvas' || tab.type === 'empty' || tab.path == null) {
     list.innerHTML = '<div class="empty-state">Open a note to see backlinks</div>';
@@ -48,6 +55,7 @@ function renderBacklinksPanel() {
   if (!window.__TAURI__) return; // headless: leave default
   api.getBacklinks(tab.path)
     .then(hits => {
+      if (seq !== _backlinksReqSeq) return; // superseded by a newer render
       if (!Array.isArray(hits) || hits.length === 0) {
         list.innerHTML = '<div class="empty-state">No backlinks</div>';
         return;

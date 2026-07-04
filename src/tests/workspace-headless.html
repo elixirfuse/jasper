@@ -328,10 +328,10 @@ async function runTests() {
     'rightSidebar=' + JSON.stringify(restoredRight.rightSidebar)
   );
   // Forward-compat: an older workspace.json with no rightSidebar key should
-  // deserialize to collapsed:false (NOT collapsed:true) — matches the Rust
-  // side's #[serde(default)] and lets an explicit doc round-trip without
-  // forcing the dock closed. createInitialWorkspace seeds true; this path
-  // only runs when an explicit doc was loaded.
+  // deserialize to collapsed:true — matches the Rust side's field-specific
+  // serde default (right_sidebar_default), so existing users whose file
+  // predates this field keep the new dock CLOSED on upgrade (no surprise empty
+  // panel). Only an explicit {collapsed:false} opens it.
   const legacy = deserializeWorkspace({
     root: { kind: 'leaf', id: 'leaf-x', tabs: [], activeTabId: null },
     activeLeafId: 'leaf-x',
@@ -339,8 +339,8 @@ async function runTests() {
     // no rightSidebar key
   });
   assert(
-    'deserializeWorkspace tolerates a missing rightSidebar key (defaults to collapsed:false)',
-    legacy.rightSidebar && legacy.rightSidebar.collapsed === false,
+    'deserializeWorkspace defaults a missing rightSidebar key to collapsed:true (existing users see no new panel)',
+    legacy.rightSidebar && legacy.rightSidebar.collapsed === true,
     'rightSidebar=' + JSON.stringify(legacy.rightSidebar)
   );
 

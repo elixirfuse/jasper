@@ -13,6 +13,10 @@
     5. A simulated `vault://config-changed` event (hot-reload) updates state.vaultConfig
        and re-applies the appearance CSS vars.
     6. _persistSettings() is a no-op when state.settings is null (no crash).
+    7. Attachment panel: _applySettingsToPanel populates location/subfolder/format;
+       unknown location coerces to 'vault'; subfolder row shows/hides correctly;
+       change events on each control call setVaultConfig with the right key/value
+       (EH-0011 §8 attachment routing).
 
   The test stubs window.__TAURI__.core.invoke so the api wrappers run headless.
   RESIDUAL (manual, macOS runtime-only): change accent/font in the real app, restart,
@@ -348,6 +352,107 @@ async function runTests() {
     '_persistSettings with null settings does not throw',
     noCrash,
     'threw an exception'
+  );
+
+  // ── 7. Attachment settings panel wiring (EH-0011 §8) ───────────────
+  // Render the real files panel template into #settings-content, populate
+  // from a seeded state.vaultConfig, then drive change events and assert the
+  // _setVaultConfigKey path updates state + invokes set_vault_config.
+  const content = document.getElementById('settings-content');
+  content.innerHTML = SETTINGS_PANELS.files;
+
+  state.vaultConfig = {
+    accent_color: '#7c3aed', font_size: 16, delete_mode: 'system',
+    attachment_default_location: 'subfolder',
+    attachment_subfolder_path: 'media',
+    attachment_file_format: 'image-${date}.jpg',
+  };
+  _applySettingsToPanel();
+
+  const locSelect = document.getElementById('attachment-location-select');
+  const subInput = document.getElementById('attachment-subfolder-input');
+  const fmtInput = document.getElementById('attachment-format-input');
+  const subRow = document.getElementById('attachment-subfolder-row');
+
+  assert(
+    '_applySettingsToPanel populates attachment-location-select from config',
+    !!locSelect && locSelect.value === 'subfolder',
+    'locSelect.value=' + JSON.stringify(locSelect && locSelect.value)
+  );
+  assert(
+    '_applySettingsToPanel populates subfolder path input',
+    !!subInput && subInput.value === 'media',
+    'subInput.value=' + JSON.stringify(subInput && subInput.value)
+  );
+  assert(
+    '_applySettingsToPanel populates format input',
+    !!fmtInput && fmtInput.value === 'image-${date}.jpg',
+    'fmtInput.value=' + JSON.stringify(fmtInput && fmtInput.value)
+  );
+  assert(
+    'subfolder row is visible when location is subfolder',
+    !!subRow && subRow.style.display !== 'none',
+    'subRow.style.display=' + JSON.stringify(subRow && subRow.style.display)
+  );
+
+  // Unknown/empty location coerces to 'vault' so the select never lands blank.
+  state.vaultConfig.attachment_default_location = 'bogus';
+  _applySettingsToPanel();
+  assert(
+    'unknown attachment_default_location coerces to vault in the select',
+    locSelect.value === 'vault',
+    'locSelect.value=' + JSON.stringify(locSelect.value)
+  );
+  assert(
+    'subfolder row hides when location is not subfolder',
+    subRow.style.display === 'none',
+    'subRow.style.display=' + JSON.stringify(subRow.style.display)
+  );
+
+  // Change event on the location select → _setVaultConfigKey + row toggle.
+  // bindEvents() was called in section 3; the delegated listener is live.
+  setVaultConfigCalls = [];
+  locSelect.value = 'current';
+  locSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  await new Promise(r => setTimeout(r, 30));
+
+  assert(
+    'location-select change calls setVaultConfig("attachment_default_location", "current")',
+    setVaultConfigCalls.length === 1 &&
+      setVaultConfigCalls[0].key === 'attachment_default_location' &&
+      setVaultConfigCalls[0].value === 'current',
+    'calls=' + JSON.stringify(setVaultConfigCalls)
+  );
+  assert(
+    'location-select change updates state.vaultConfig in memory',
+    state.vaultConfig.attachment_default_location === 'current',
+    'attachment_default_location=' + state.vaultConfig.attachment_default_location
+  );
+
+  // Subfolder path input change → _setVaultConfigKey.
+  setVaultConfigCalls = [];
+  subInput.value = 'assets';
+  subInput.dispatchEvent(new Event('change', { bubbles: true }));
+  await new Promise(r => setTimeout(r, 30));
+  assert(
+    'subfolder-input change calls setVaultConfig("attachment_subfolder_path", v)',
+    setVaultConfigCalls.length === 1 &&
+      setVaultConfigCalls[0].key === 'attachment_subfolder_path' &&
+      setVaultConfigCalls[0].value === 'assets',
+    'calls=' + JSON.stringify(setVaultConfigCalls)
+  );
+
+  // Format input change → _setVaultConfigKey.
+  setVaultConfigCalls = [];
+  fmtInput.value = 'clip-${date}.png';
+  fmtInput.dispatchEvent(new Event('change', { bubbles: true }));
+  await new Promise(r => setTimeout(r, 30));
+  assert(
+    'format-input change calls setVaultConfig("attachment_file_format", v)',
+    setVaultConfigCalls.length === 1 &&
+      setVaultConfigCalls[0].key === 'attachment_file_format' &&
+      setVaultConfigCalls[0].value === 'clip-${date}.png',
+    'calls=' + JSON.stringify(setVaultConfigCalls)
   );
 
   printResults();

@@ -27,10 +27,32 @@ SETTINGS_PANELS.files = `
     <div class="settings-item">
       <div class="settings-item-info">
         <div class="settings-item-label">Default location for new attachments</div>
-        <div class="settings-item-desc">Where newly added attachments are placed.</div>
+        <div class="settings-item-desc">Where newly added attachments (pasted images, dragged files) are placed.</div>
       </div>
       <div class="settings-item-control">
-        <select class="settings-select"><option>Vault folder</option><option>Current file folder</option><option>Specific folder</option></select>
+        <select class="settings-select" id="attachment-location-select">
+          <option value="vault">Vault folder</option>
+          <option value="current">Current file folder</option>
+          <option value="subfolder">Specific folder</option>
+        </select>
+      </div>
+    </div>
+    <div class="settings-item" id="attachment-subfolder-row" style="display:none">
+      <div class="settings-item-info">
+        <div class="settings-item-label">Subfolder name</div>
+        <div class="settings-item-desc">Vault-relative path used when location is "Specific folder".</div>
+      </div>
+      <div class="settings-item-control">
+        <input type="text" id="attachment-subfolder-input" placeholder="attachments" style="padding:6px 10px" />
+      </div>
+    </div>
+    <div class="settings-item">
+      <div class="settings-item-info">
+        <div class="settings-item-label">Attachment filename format</div>
+        <div class="settings-item-desc">Template for new attachment names. <code>\${date}</code> expands to the paste timestamp.</div>
+      </div>
+      <div class="settings-item-control">
+        <input type="text" id="attachment-format-input" placeholder="Pasted-\${date}.png" style="padding:6px 10px" />
       </div>
     </div>
     <div class="settings-group-heading">Links</div>

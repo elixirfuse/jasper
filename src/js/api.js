@@ -265,9 +265,14 @@ const api = {
   // createNote: same serialized-worker path + containment guard, but skips
   // the metadata cache (attachments aren't .md). Caller resolves the target
   // rel via resolveAttachmentPath() first. `bytes` is a Uint8Array; Tauri's
-  // default IPC serializes it as base64-in-JSON (fine for KB-to-low-MB media;
-  // raw ArrayBuffer IPC is the documented escalation path if a future
-  // large-buffer use case needs it). Returns FileNode.
+  // default IPC serializes it as a JSON number-array (~3-4× bandwidth bloat,
+  // fine for KB-to-low-MB screenshots where file-write latency dominates).
+  // Raw ArrayBuffer IPC is the documented escalation path if a future
+  // large-buffer use case needs it — note that in Tauri v2 a raw
+  // `application/octet-stream` body is mutually exclusive with named command
+  // args, so it would need a parallel `tauri::ipc::Request`-based command
+  // that smuggles `rel`/`mtime` through headers, not a tweak to this command.
+  // Returns FileNode.
   createAttachment(rel, bytes) {
     return window.__TAURI__.core.invoke('create_attachment', { rel, contents: bytes })
       .catch(err => { throw _normaliseError(err); });

@@ -69,6 +69,25 @@ function _applySettingsToPanel() {
   // CLI enable checkbox (EH-0006): reflects state.settings.cli.
   const cliBox = $('setting-cli-enabled');
   if (cliBox) cliBox.checked = !!(state.settings && state.settings.cli);
+
+  // Attachment routing (EH-0011 §8). Unknown/empty location coerces to
+  // 'vault' (the Rust-side default), so the control never lands on a blank
+  // option — same defensive pattern as delete-mode-select above.
+  const locSelect = $('attachment-location-select');
+  if (locSelect) {
+    const loc = ['vault', 'current', 'subfolder'].includes(c.attachment_default_location)
+      ? c.attachment_default_location
+      : 'vault';
+    locSelect.value = loc;
+  }
+  const subInput = $('attachment-subfolder-input');
+  if (subInput) subInput.value = c.attachment_subfolder_path || 'attachments';
+  const fmtInput = $('attachment-format-input');
+  if (fmtInput) fmtInput.value = c.attachment_file_format || 'Pasted-${date}.png';
+  // Show the subfolder row only when location is 'subfolder'. Done after the
+  // select is populated so the visibility matches the resolved value.
+  const subRow = $('attachment-subfolder-row');
+  if (subRow) subRow.style.display = (locSelect && locSelect.value === 'subfolder') ? '' : 'none';
 }
 
 // Strict #rgb/#rrggbb check — settings.accent_color comes from a per-vault

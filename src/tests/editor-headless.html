@@ -7,14 +7,17 @@
   captured, so we can assert that an edit flows through to api.write_file
   without needing the real CodeMirror bundle (heavy) in the headless harness.
 
-  Pass criteria (all assertions must print PASS):
+Pass criteria (all assertions must print PASS):
     1. openFileInEditor for a vault file mounts the fake editor with the file's doc.
     2. Firing the editor onChange dirties the tab and schedules a debounced save.
     3. saveActiveTab calls api.write_file with the edited content.
     4. toggleVimMode reconfigures the editor handle and persists to localStorage.
-    5. toggleReadingView unmounts the editor (handle.destroy called).
+    5. onPaste(image) → create_attachment + ![[…]] wikilink insert (vault root).
+    6. onPaste(image, subfolder config) → create_folder then create_attachment.
+    7. turndown bundle converts HTML→Markdown (h1/strong, GFM tables).
+    8. toggleReadingView unmounts the editor (handle.destroy called).
 
-  RESIDUAL (manual, macOS runtime-only): the real CM6 bundle against the Tauri webview.
+RESIDUAL (manual, macOS runtime-only): the real CM6 bundle against the Tauri webview.
 -->
 <html lang="en">
 <head>
@@ -139,6 +142,16 @@ const state = {
     leftSidebar: { collapsed: false },
   },
   settings: { accent_color: '#7c3aed', font_size: 16, vault_path: '' },
+  // vaultConfig mirrors what vault_config::load would inject on the real app:
+  // the three attachment keys the paste path reads. Default location is
+  // 'vault' (matches DEFAULT_ATTACHMENT_LOCATION) so pasted attachments land
+  // at the vault root in the first sub-case; the subfolder sub-case mutates
+  // this to 'subfolder' inline.
+  vaultConfig: {
+    attachment_default_location: 'vault',
+    attachment_subfolder_path: 'attachments',
+    attachment_file_format: 'Pasted-${date}.png',
+  },
   vimMode: false,
 };
 
@@ -151,6 +164,12 @@ const $$ = sel => document.querySelectorAll(sel);
 <!-- DOMPurify: _showReadingView() calls DOMPurify.sanitize() before innerHTML,
      so the global must exist before reading_view.js runs. -->
 <script src="../vendor/purify.min.js"></script>
+<!-- turndown-gfm bundle: the paste listener (cm-editor.js) calls
+     window.JasperTurndown.htmlToMarkdown() when an HTML payload arrives. The
+     real bundle is loaded here so the HTML-paste assertion exercises the actual
+     converter rather than a stub. (Mirrors how reading-view-headless.html
+     loads the real DOMPurify instead of stubbing it.) -->
+<script src="../vendor/turndown-gfm.bundle.js"></script>
 <script src="../js/workspace.js"></script>
 <script src="../js/settings_persistence.js"></script>
 <script src="../js/search_ui.js"></script>
@@ -168,6 +187,8 @@ const $$ = sel => document.querySelectorAll(sel);
 // ── Mock __TAURI__ ────────────────────────────────────────
 const _invocations = [];
 const _writeInvocations = [];
+const _attachmentInvocations = []; // create_attachment {rel, contents}
+const _folderInvocations = [];     // create_folder {rel}
 const MOCK_CONTENT = '# Note\n\nInitial body.';
 
 window.__TAURI__ = {
@@ -182,6 +203,14 @@ window.__TAURI__ = {
         _writeInvocations.push({ rel: args && args.rel, contents: args && args.contents });
         return Promise.resolve(null);
       }
+      if (cmd === 'create_attachment') {
+        _attachmentInvocations.push({ rel: args && args.rel, contents: args && args.contents });
+        return Promise.resolve({ kind: 'file', name: (args && args.rel) || '', rel_path: (args && args.rel) || '' });
+      }
+      if (cmd === 'create_folder') {
+        _folderInvocations.push({ rel: args && args.rel });
+        return Promise.resolve({ kind: 'folder', name: (args && args.rel) || '', rel_path: (args && args.rel) || '' });
+      }
       if (cmd === 'get_backlinks') return Promise.resolve([]);
       return Promise.resolve(null);
     }
@@ -190,12 +219,15 @@ window.__TAURI__ = {
 };
 
 // ── Fake JasperEditor ────────────────────────────────────
-// Captures the onChange/onLinkClick callbacks and records reconfigure/destroy
-// calls so assertions can verify the CM6 wiring without the real bundle.
+// Captures the onChange/onLinkClick/onPaste callbacks and records
+// reconfigure/destroy calls so assertions can verify the CM6 wiring without
+// the real bundle. onPaste is captured (not invoked) so the test can drive it
+// with a synthetic payload and assert on what handleEditorPaste did next.
 const _editor = {
   created: 0,
   onChange: null,
   onLinkClick: null,
+  onPaste: null,
   doc: '',
   reconfigureCalls: [],
   destroyed: 0,
@@ -206,14 +238,38 @@ window.JasperEditor = {
     _editor.created++;
     _editor.onChange = opts.onChange;
     _editor.onLinkClick = opts.onLinkClick;
+    _editor.onPaste = opts.onPaste;
     _editor.doc = opts.initialDoc || '';
+    // A fake CM6 view whose dispatch records changesets so the paste test can
+    // assert on what got inserted at the caret. Only the slices of `state`
+    // the paste path reads are modeled (selection.main.from/to, doc.length).
+    const _fakeState = {
+      doc: { length: _editor.doc.length },
+      selection: { main: { from: _editor.doc.length, to: _editor.doc.length } },
+    };
+    const _dispatches = [];
+    _editor.dispatches = _dispatches;
     _editor.handle = {
       getDoc: () => _editor.doc,
-      setDoc: (t) => { _editor.doc = t; },
+      setDoc: (t) => { _editor.doc = t; _fakeState.doc.length = _editor.doc.length; },
       reconfigure: (cfg) => { _editor.reconfigureCalls.push(cfg); },
       focus: () => {},
       destroy: () => { _editor.destroyed++; _editor.handle = null; },
-      _view: () => null,
+      _view: () => ({
+        state: _fakeState,
+        dispatch(tx) {
+          _dispatches.push(tx);
+          // Apply the inserted text to the fake doc so subsequent inserts stack.
+          if (tx && tx.changes && typeof tx.changes.insert === 'string') {
+            const at = typeof tx.changes.from === 'number' ? tx.changes.from : _fakeState.doc.length;
+            _editor.doc = _editor.doc.slice(0, at) + tx.changes.insert + _editor.doc.slice(at + (tx.changes.to || at) - at);
+            _fakeState.doc.length = _editor.doc.length;
+            // Move the caret to the end of the inserted text.
+            _fakeState.selection.main.from = at + tx.changes.insert.length;
+            _fakeState.selection.main.to = at + tx.changes.insert.length;
+          }
+        },
+      }),
     };
     return _editor.handle;
   },
@@ -307,7 +363,151 @@ async function runTests() {
     'state.vimMode=' + state.vimMode
   );
 
-  // ── 5. reading view unmounts the editor ─────────────────────────────
+  // ── 6. paste image → create_attachment + ![[…]] insert ─────────────
+  // Simulate the CM6 wrapper firing onPaste for an image payload. The fake
+  // JasperEditor captured the onPaste callback at create() time; we drive it
+  // directly with a synthetic {kind:'image', ...} payload (the same shape the
+  // real wrapper's _handleImagePaste builds) and assert on what
+  // handleEditorPaste did next: invoked create_attachment with the right
+  // vault-relative rel, and dispatched a ![[…]] insert onto the view.
+  const imgBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]); // fake PNG header
+  const fakeView = _editor.handle._view();
+  const attachBefore = _attachmentInvocations.length;
+  const dispatchBefore = _editor.dispatches.length;
+  _editor.onPaste({
+    kind: 'image',
+    filename: 'Pasted-20260704153000.jpg',
+    bytes: imgBytes,
+    view: fakeView,
+  });
+  // handleEditorPaste is async (awaits create_attachment); let it resolve.
+  await new Promise(r => setTimeout(r, 30));
+
+  assert(
+    'image paste invoked create_attachment exactly once',
+    _attachmentInvocations.length === attachBefore + 1,
+    'create_attachment before=' + attachBefore + ' after=' + _attachmentInvocations.length
+  );
+  assert(
+    'create_attachment received the vault-relative rel (default location = vault)',
+    _attachmentInvocations.length > 0 &&
+      _attachmentInvocations[_attachmentInvocations.length - 1].rel === 'Pasted-20260704153000.jpg',
+    'rel=' + JSON.stringify(_attachmentInvocations.length > 0 ? _attachmentInvocations[_attachmentInvocations.length - 1].rel : null)
+  );
+  assert(
+    'create_attachment received the pasted byte array',
+    _attachmentInvocations.length > 0 &&
+      _attachmentInvocations[_attachmentInvocations.length - 1].contents === imgBytes,
+    'contents is the same Uint8Array reference'
+  );
+  assert(
+    'image paste inserted exactly one ![[…]] wikilink via view.dispatch',
+    _editor.dispatches.length === dispatchBefore + 1,
+    'dispatches before=' + dispatchBefore + ' after=' + _editor.dispatches.length
+  );
+  assert(
+    'the inserted text is ![[Pasted-20260704153000.jpg]]',
+    _editor.dispatches.length > 0 &&
+      _editor.dispatches[_editor.dispatches.length - 1].changes.insert === '![[Pasted-20260704153000.jpg]]',
+    'insert=' + JSON.stringify(_editor.dispatches.length > 0 ? _editor.dispatches[_editor.dispatches.length - 1].changes.insert : null)
+  );
+
+  // ── 6b. subfolder location → create_folder then create_attachment ──
+  // Flip the config to 'subfolder' and paste again: the wiring layer must
+  // ensure the subfolder exists (create_folder) before writing the file.
+  state.vaultConfig.attachment_default_location = 'subfolder';
+  const folderBefore = _folderInvocations.length;
+  _editor.onPaste({
+    kind: 'image',
+    filename: 'Pasted-20260704153001.png',
+    bytes: imgBytes,
+    view: fakeView,
+  });
+  await new Promise(r => setTimeout(r, 30));
+  state.vaultConfig.attachment_default_location = 'vault'; // restore
+
+  assert(
+    'subfolder paste invoked create_folder for the configured subfolder',
+    _folderInvocations.length === folderBefore + 1 &&
+      _folderInvocations[_folderInvocations.length - 1].rel === 'attachments',
+    'create_folder invocations=' + JSON.stringify(_folderInvocations)
+  );
+  assert(
+    'subfolder paste wrote the attachment under attachments/<name>',
+    _attachmentInvocations.length > 0 &&
+      _attachmentInvocations[_attachmentInvocations.length - 1].rel === 'attachments/Pasted-20260704153001.png',
+    'rel=' + JSON.stringify(_attachmentInvocations[_attachmentInvocations.length - 1].rel)
+  );
+
+  // ── 6c. paste HTML → wrapper converts to Markdown and inserts ──────
+  // The wrapper owns HTML→Markdown; the wiring layer is a no-op for
+  // kind:'html'. We exercise the real turndown bundle here (loaded above)
+  // through JasperTurndown.htmlToMarkdown, the same global the wrapper calls.
+  const td = window.JasperTurndown;
+  assert(
+    'JasperTurndown bundle is loaded (window.JasperTurndown.htmlToMarkdown exists)',
+    !!(td && typeof td.htmlToMarkdown === 'function'),
+    'typeof htmlToMarkdown=' + (td ? typeof td.htmlToMarkdown : 'no bundle')
+  );
+  if (td && typeof td.htmlToMarkdown === 'function') {
+    const md = td.htmlToMarkdown('<h1>Title</h1><p>Hello <strong>world</strong>.</p>');
+    assert(
+      'turndown converts <h1>+<strong> to Markdown (# Title + **world**)',
+      /#\s*Title/.test(md) && /\*\*world\*\*/.test(md),
+      'md=' + JSON.stringify(md)
+    );
+    const tbl = td.htmlToMarkdown('<table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>');
+    assert(
+      'GFM plugin converts <table> to a Markdown table (| pipes)',
+      tbl.indexOf('|') >= 0 && tbl.indexOf('---') >= 0,
+      'table md=' + JSON.stringify(tbl)
+    );
+  }
+
+  // ── 6d. drag-and-drop image → handleEditorPaste with preserved basename ─
+  // The CM6 wrapper's drop handler builds the SAME {kind:'image', ...} payload
+  // the paste path does, but with a different filename policy: a real dropped
+  // File (e.g. dragged from Finder) keeps its user-chosen basename rather than
+  // going through the `Pasted-${date}.png` template. The fake CM6 here doesn't
+  // run domEventHandlers, so we drive handleEditorPaste directly with a
+  // drop-shaped payload — same integration as the paste sub-case, different
+  // filename — to confirm the wiring layer handles both naming sources.
+  // NOTE: the drop-naming pure helpers (_resolveDropFilename / _mimeToExt /
+  // _expandAttachmentFilename) live in the real cm-editor bundle, which this
+  // fixture does NOT load (it uses the fake JasperEditor above), so they have
+  // no automated coverage here — their basename-vs-template branch is a manual
+  // (macOS runtime) check only.
+  const dropBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0]); // fake JPEG header
+  const dropView = _editor.handle._view();
+  const attachBefore2 = _attachmentInvocations.length;
+  const dispatchBefore2 = _editor.dispatches.length;
+  _editor.onPaste({
+    kind: 'image',
+    filename: 'screenshot-2026.png', // preserved basename from a Finder drag
+    bytes: dropBytes,
+    view: dropView,
+  });
+  await new Promise(r => setTimeout(r, 30));
+
+  assert(
+    'drop-style paste (preserved basename) invoked create_attachment once',
+    _attachmentInvocations.length === attachBefore2 + 1,
+    'create_attachment before=' + attachBefore2 + ' after=' + _attachmentInvocations.length
+  );
+  assert(
+    'create_attachment received the preserved basename rel (vault root)',
+    _attachmentInvocations.length > 0 &&
+      _attachmentInvocations[_attachmentInvocations.length - 1].rel === 'screenshot-2026.png',
+    'rel=' + JSON.stringify(_attachmentInvocations[_attachmentInvocations.length - 1].rel)
+  );
+  assert(
+    'drop-style paste inserted ![[screenshot-2026.png]] at the caret',
+    _editor.dispatches.length > 0 &&
+      _editor.dispatches[_editor.dispatches.length - 1].changes.insert === '![[screenshot-2026.png]]',
+    'insert=' + JSON.stringify(_editor.dispatches[_editor.dispatches.length - 1].changes.insert)
+  );
+
+  // ── 7. reading view unmounts the editor ─────────────────────────────
   const destroyedBefore = _editor.destroyed;
   toggleReadingView(); // reading ON
   await new Promise(r => setTimeout(r, 20));

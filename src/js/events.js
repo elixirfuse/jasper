@@ -166,6 +166,22 @@ function bindEvents() {
     if (e.target.id === 'delete-mode-select') {
       _setVaultConfigKey('delete_mode', e.target.value);
     }
+    // Attachment routing (EH-0011 §8): per-vault, persisted to app.json. The
+    // paste/drop handlers read state.vaultConfig synchronously, so a change
+    // here takes effect on the next paste without a reload. The subfolder row
+    // is shown/hidden here too so the panel reacts instantly; the populate
+    // side (_applySettingsToPanel) handles it on panel open.
+    if (e.target.id === 'attachment-location-select') {
+      _setVaultConfigKey('attachment_default_location', e.target.value);
+      const subRow = document.getElementById('attachment-subfolder-row');
+      if (subRow) subRow.style.display = e.target.value === 'subfolder' ? '' : 'none';
+    }
+    if (e.target.id === 'attachment-subfolder-input') {
+      _setVaultConfigKey('attachment_subfolder_path', e.target.value);
+    }
+    if (e.target.id === 'attachment-format-input') {
+      _setVaultConfigKey('attachment_file_format', e.target.value);
+    }
     // CLI enable toggle (EH-0006): spawn/stop the socket daemon on the backend.
     if (e.target.id === 'setting-cli-enabled') {
       if (state.settings) state.settings.cli = e.target.checked;

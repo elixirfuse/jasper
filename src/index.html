@@ -454,6 +454,10 @@
        - vendor/purify.min.js first: reading_view.js's _sanitizeHtml() calls
          the global DOMPurify.sanitize() at runtime. (§8 XSS defense-in-depth;
          backend already ammonia-cleans.)
+       - vendor/turndown-gfm.bundle.js after cm-editor.bundle.js: cm-editor's
+         paste handler calls window.JasperTurndown.htmlToMarkdown() at paste
+         time (not load time), but the symbol must exist by then. Lazily
+         constructed inside the bundle, so no cost until the first HTML paste.
        - workspace.js before data.js: data.js's initial `state` literal calls
          createInitialWorkspace() to seed state.workspace.
        - settings_panels.js before settings_panels/*.js: each panel file
@@ -481,6 +485,7 @@
          sub-system scripts. -->
   <script src="vendor/purify.min.js"></script>
   <script src="vendor/cm-editor.bundle.js"></script>
+  <script src="vendor/turndown-gfm.bundle.js"></script>
   <script src="js/api.js"></script>
   <script src="js/api_settings.js"></script>
   <script src="js/workspace.js"></script>

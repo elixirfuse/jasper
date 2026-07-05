@@ -42,6 +42,7 @@ function mountEditor(leafId, docText) {
     initialDoc: docText || '',
     onChange: (doc) => onEditorDocChange(leafId, doc),
     onLinkClick: (href) => onEditorLinkClick(href),
+    onPaste: (payload) => handleEditorPaste(leafId, payload),
   });
   editorHandles.set(leafId, handle);
   return handle;
@@ -157,6 +158,72 @@ function onEditorLinkClick(href) {
   if (file) {
     const displayName = file.name.replace(/\.(md|canvas)$/i, '');
     openFileInEditor(displayName, file.rel_path);
+  }
+}
+
+// Paste handler (EH-0011 §8). The CM6 wrapper hands us two kinds of payloads:
+//   - { kind: 'image', filename, bytes, view }  → write bytes to the vault
+//     attachment store via api.createAttachment (resolving the folder per
+//     `attachment_default_location`), then insert `![[filename]]` at the caret.
+//   - { kind: 'html', ... }  → no-op here; the wrapper already converted the
+//     HTML to Markdown and inserted it directly (synchronous paste contract).
+//
+// Image handling is async (blob read + IPC write). The wrapper has already
+// preventDefault'd the DOM event by the time we're called, so the editor
+// buffer is stable while we work; we only insert the wikilink after the write
+// succeeds, so a failed write never leaves an orphan `![[…]]` pointing at a
+// file that doesn't exist.
+async function handleEditorPaste(leafId, payload) {
+  if (!payload || payload.kind !== 'image') return;
+  const { filename, bytes, view } = payload;
+
+  // Resolve the active note's path the same way onEditorDocChange does — via
+  // the leaf's active tab — so resolveAttachmentPath's 'current' mode (sibling
+  // of the active note) lands the attachment next to the right file even in a
+  // split pane.
+  const leaf = findNodeById(state.workspace.root, leafId);
+  const tab = leaf ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
+  const activeNotePath = tab && tab.path != null ? tab.path : null;
+
+  const rel = resolveAttachmentPath(filename, activeNotePath);
+
+  // 'subfolder' mode: ensure the configured subfolder exists before the write.
+  // create_folder_at returns AlreadyExists for a present dir, which is the
+  // happy path here — swallow it. Any other error aborts the paste cleanly.
+  const cfg = (state && state.vaultConfig) || {};
+  if (cfg.attachment_default_location === 'subfolder') {
+    const sub = cfg.attachment_subfolder_path || 'attachments';
+    try {
+      await api.createFolder(sub);
+    } catch (err) {
+      if (!err || err.code !== 'AlreadyExists') {
+        showToast(`Attachment folder could not be created: ${err.message || err.code}`);
+        return;
+      }
+    }
+  }
+
+  try {
+    await api.createAttachment(rel, bytes);
+  } catch (err) {
+    showToast(`Attachment paste failed: ${err.message || err.code}`);
+    return;
+  }
+
+  // Insert the embed at the current caret. `view` is the live CM6 EditorView
+  // the wrapper passed in; dispatching a changeset here is the same pattern
+  // wrapSelection() uses. The wikilink target is the bare filename (Obsidian
+  // resolves embeds by basename), even though the on-disk path may be deeper.
+  // Wikilink target is the bare basename (api.js's _basenameOf, already global,
+  // keeps the extension — the shape embeds resolve by).
+  const justName = _basenameOf(filename);
+  const insert = `![[${justName}]]`;
+  if (view && typeof view.dispatch === 'function') {
+    const sel = view.state.selection.main;
+    view.dispatch({
+      changes: { from: sel.from, to: sel.to, insert },
+      selection: { anchor: sel.from + insert.length },
+    });
   }
 }
 

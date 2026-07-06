@@ -6,8 +6,8 @@ use sha2::{Digest, Sha256};
 
 use super::parser::{hex_encode, parse_one};
 use super::resolver::resolve_target;
+use crate::fsio::collect_md_files;
 use crate::fsio::VaultError;
-use crate::search::collect_md_files;
 
 /// File fingerprint: enough to detect a content change without re-parsing.
 #[derive(Debug, Clone, PartialEq)]

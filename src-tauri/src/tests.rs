@@ -328,13 +328,13 @@ fn extract_frontmatter_requires_exact_fences() {
     // #23: a `----` thematic break must NOT be read as a frontmatter fence.
     let real = "---\nstatus: active\n---\nbody";
     assert_eq!(
-        crate::search::extract_frontmatter(real).and_then(|m| m.get("status").cloned()),
+        crate::parse::extract_frontmatter(real).and_then(|m| m.get("status").cloned()),
         Some("active".to_owned())
     );
     // Opener is a thematic break, not `---`.
-    assert!(crate::search::extract_frontmatter("----\nstatus: active\n----\nbody").is_none());
+    assert!(crate::parse::extract_frontmatter("----\nstatus: active\n----\nbody").is_none());
     // No closing `---` line at all.
-    assert!(crate::search::extract_frontmatter("---\nstatus: active\nbody").is_none());
+    assert!(crate::parse::extract_frontmatter("---\nstatus: active\nbody").is_none());
 }
 
 #[test]

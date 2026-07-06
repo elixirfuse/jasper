@@ -13,6 +13,5 @@
 mod engine;
 mod query;
 
-pub(crate) use engine::{collect_all_files, collect_md_files, extract_frontmatter};
 pub use engine::{search_vault, SearchHit};
 pub use query::{parse_query, ParsedQuery, PropertyPredicate};

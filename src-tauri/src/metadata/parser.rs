@@ -1,6 +1,6 @@
 use crate::parse::extract as extract_meta;
+use crate::parse::extract_frontmatter;
 use crate::parse::scanner::{scan, Span};
-use crate::search::extract_frontmatter;
 
 use super::{FileMetadata, LinkRef};
 

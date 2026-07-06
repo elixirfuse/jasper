@@ -4,6 +4,11 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 use super::query::ParsedQuery;
+// `collect_md_files` (vault walk) and `extract_frontmatter` (markdown parsing)
+// live in their proper lower layers now, so metadata no longer imports from
+// search; search imports them for its own use.
+use crate::fsio::collect_md_files;
+use crate::parse::extract_frontmatter;
 
 /// A single search result hit.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -48,61 +53,6 @@ pub fn search_vault(root: &Path, query: &ParsedQuery) -> Vec<SearchHit> {
     });
 
     hits
-}
-
-/// Walk root, collect .md file paths, skip hidden segments.
-pub(crate) fn collect_md_files(root: &Path) -> Vec<std::path::PathBuf> {
-    use walkdir::WalkDir;
-    WalkDir::new(root)
-        .sort_by_file_name()
-        .into_iter()
-        .filter_entry(|e| {
-            e.depth() == 0
-                || e.file_name()
-                    .to_str()
-                    .map(|s| !s.starts_with('.'))
-                    .unwrap_or(false)
-        })
-        .filter_map(|e| e.ok())
-        .filter(|e| {
-            e.file_type().is_file()
-                && e.path()
-                    .extension()
-                    .and_then(|x| x.to_str())
-                    .map(|x| x.eq_ignore_ascii_case("md"))
-                    .unwrap_or(false)
-        })
-        .map(|e| e.path().to_path_buf())
-        .collect()
-}
-
-/// Every non-hidden file under `root` as a vault-relative forward-slashed path
-/// (all extensions, not just `.md`). Wikilink/embed resolution passes this to
-/// `resolve_target` so `![[image.png]]` and `[[MyCanvas]]` resolve against
-/// attachments and canvases — Obsidian resolves links against the whole vault,
-/// not only notes. Kept separate from `collect_md_files` (the link-graph and
-/// search surface stay `.md`-only).
-pub(crate) fn collect_all_files(root: &Path) -> Vec<String> {
-    use walkdir::WalkDir;
-    WalkDir::new(root)
-        .sort_by_file_name()
-        .into_iter()
-        .filter_entry(|e| {
-            e.depth() == 0
-                || e.file_name()
-                    .to_str()
-                    .map(|s| !s.starts_with('.'))
-                    .unwrap_or(false)
-        })
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_file())
-        .filter_map(|e| {
-            e.path()
-                .strip_prefix(root)
-                .ok()
-                .map(|r| r.to_string_lossy().replace('\\', "/"))
-        })
-        .collect()
 }
 
 /// Is `line` an ATX heading? 1-6 leading `#` followed by a space/tab or the
@@ -293,54 +243,6 @@ fn scan_file(abs_path: &Path, rel_path: &str, query: &ParsedQuery) -> Vec<Search
     }
 
     hits
-}
-
-/// Extract leading `---`-fenced frontmatter and parse the simple top-level
-/// `key: value` subset — enough for the `[key]` / `[key:value]` search
-/// operators and the metadata cache. Nested maps and list values are ignored.
-/// Hand-rolled to avoid the unmaintained `serde_yaml` crate; the property
-/// operators only ever do string key-exists / key-equals checks, so the full
-/// YAML model is overkill.
-pub(crate) fn extract_frontmatter(
-    content: &str,
-) -> Option<std::collections::HashMap<String, String>> {
-    let body = content.trim_start();
-    let mut lines = body.lines();
-    if lines.next()? != "---" {
-        return None;
-    }
-    let mut block = String::new();
-    let mut closed = false;
-    for line in lines {
-        if line == "---" {
-            closed = true;
-            break;
-        }
-        block.push_str(line);
-        block.push('\n');
-    }
-    if !closed {
-        return None;
-    }
-
-    let mut map = std::collections::HashMap::new();
-    for line in block.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with('-') {
-            continue; // blank, comment, or list item
-        }
-        let Some((key, val)) = line.split_once(':') else {
-            continue;
-        };
-        let key = key.trim();
-        if key.is_empty() {
-            continue;
-        }
-        // Strip one layer of surrounding quotes if present.
-        let val = val.trim().trim_matches('"').trim_matches('\'').trim();
-        map.insert(key.to_owned(), val.to_owned());
-    }
-    Some(map)
 }
 
 #[cfg(test)]

@@ -51,7 +51,7 @@ pub fn search_vault(query: String, state: State<AppState>) -> Result<Vec<SearchH
 #[tauri::command]
 pub fn render_markdown(rel: String, state: State<AppState>) -> Result<String, VaultError> {
     let markdown = with_root(&state, |root| crate::fsio::read_file_at(root, &rel))?;
-    let vault_files = with_root(&state, |root| Ok(search::collect_all_files(root)))?;
+    let vault_files = with_root(&state, |root| Ok(crate::fsio::collect_all_files(root)))?;
     let html = parse::render(&markdown, |target| {
         metadata::resolve_target(target, &vault_files)
     });
@@ -72,7 +72,7 @@ pub fn resolve_wikilink(
     // Resolve against the whole vault (notes + canvases + attachments), not the
     // `.md`-only cache, so a `[[MyCanvas]]` click opens the canvas instead of
     // no-oping. Same file set `render_markdown` uses, so click and render agree.
-    let vault_files = with_root(&state, |root| Ok(search::collect_all_files(root)))?;
+    let vault_files = with_root(&state, |root| Ok(crate::fsio::collect_all_files(root)))?;
     Ok(metadata::resolve_target(&target, &vault_files))
 }
 

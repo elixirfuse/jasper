@@ -74,6 +74,54 @@ fn skip_frontmatter(s: &str) -> &str {
     s
 }
 
+/// Extract leading `---`-fenced frontmatter and parse the simple top-level
+/// `key: value` subset — enough for the `[key]` / `[key:value]` search
+/// operators and the metadata cache. Nested maps and list values are ignored.
+/// Hand-rolled to avoid the unmaintained `serde_yaml` crate; the property
+/// operators only ever do string key-exists / key-equals checks, so the full
+/// YAML model is overkill.
+pub(crate) fn extract_frontmatter(
+    content: &str,
+) -> Option<std::collections::HashMap<String, String>> {
+    let body = content.trim_start();
+    let mut lines = body.lines();
+    if lines.next()? != "---" {
+        return None;
+    }
+    let mut block = String::new();
+    let mut closed = false;
+    for line in lines {
+        if line == "---" {
+            closed = true;
+            break;
+        }
+        block.push_str(line);
+        block.push('\n');
+    }
+    if !closed {
+        return None;
+    }
+
+    let mut map = std::collections::HashMap::new();
+    for line in block.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with('-') {
+            continue; // blank, comment, or list item
+        }
+        let Some((key, val)) = line.split_once(':') else {
+            continue;
+        };
+        let key = key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        // Strip one layer of surrounding quotes if present.
+        let val = val.trim().trim_matches('"').trim_matches('\'').trim();
+        map.insert(key.to_owned(), val.to_owned());
+    }
+    Some(map)
+}
+
 #[cfg(test)]
 mod tests {
     use super::extract;

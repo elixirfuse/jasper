@@ -10,6 +10,8 @@ mod render;
 pub mod scanner;
 
 pub use extract::extract;
+/// Frontmatter key/value parser (shared by search operators and metadata).
+pub(crate) use extract::extract_frontmatter;
 pub use render::render;
 
 /// Links and tags extracted from a markdown document.

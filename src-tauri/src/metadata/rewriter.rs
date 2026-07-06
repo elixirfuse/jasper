@@ -2,8 +2,8 @@ use std::path::Path;
 
 use super::resolver::strip_link_suffix;
 use crate::fsio::atomic_write;
+use crate::fsio::collect_md_files;
 use crate::parse::scanner::{scan, Span};
-use crate::search::collect_md_files;
 
 /// Result of a [`rewrite_links`] pass.
 #[derive(Debug, Clone, PartialEq)]

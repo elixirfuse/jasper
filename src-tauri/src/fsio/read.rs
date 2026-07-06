@@ -143,3 +143,57 @@ pub fn read_file_at(root: &Path, rel: &str) -> Result<String, VaultError> {
         _ => VaultError::Io(e.to_string()),
     })
 }
+
+/// Walk `root`, collect `.md` file paths, skipping hidden segments. The
+/// metadata cache and search both build their file set from this.
+pub fn collect_md_files(root: &Path) -> Vec<std::path::PathBuf> {
+    WalkDir::new(root)
+        .sort_by_file_name()
+        .into_iter()
+        .filter_entry(|e| {
+            e.depth() == 0
+                || e.file_name()
+                    .to_str()
+                    .map(|s| !s.starts_with('.'))
+                    .unwrap_or(false)
+        })
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_type().is_file()
+                && e.path()
+                    .extension()
+                    .and_then(|x| x.to_str())
+                    .map(|x| x.eq_ignore_ascii_case("md"))
+                    .unwrap_or(false)
+        })
+        .map(|e| e.path().to_path_buf())
+        .collect()
+}
+
+/// Every non-hidden file under `root` as a vault-relative forward-slashed path
+/// (all extensions, not just `.md`). Wikilink/embed resolution passes this to
+/// `resolve_target` so `![[image.png]]` and `[[MyCanvas]]` resolve against
+/// attachments and canvases — Obsidian resolves links against the whole vault,
+/// not only notes. Kept separate from `collect_md_files` (the link-graph and
+/// search surface stay `.md`-only).
+pub fn collect_all_files(root: &Path) -> Vec<String> {
+    WalkDir::new(root)
+        .sort_by_file_name()
+        .into_iter()
+        .filter_entry(|e| {
+            e.depth() == 0
+                || e.file_name()
+                    .to_str()
+                    .map(|s| !s.starts_with('.'))
+                    .unwrap_or(false)
+        })
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file())
+        .filter_map(|e| {
+            e.path()
+                .strip_prefix(root)
+                .ok()
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+        })
+        .collect()
+}

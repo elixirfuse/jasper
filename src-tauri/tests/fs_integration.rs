@@ -196,12 +196,12 @@ fn stat_errors_not_found_for_missing() {
     );
 }
 
-// ── binary attachment write (EH-0011 §8) ───────────────────
+// ── binary attachment write ────────────────────────────────
 // create_attachment_at is the byte-array twin of create_note_at: same atomic
 // temp-then-rename + containment guard, same AlreadyExists guard, but writes
 // raw bytes so non-UTF-8 media (PNG/JPG/MP4) survive where the &str note path
-// would reject them. These tests pin the contract the future paste-of-media
-// card depends on.
+// would reject them. These tests pin the contract the media-paste feature
+// depends on.
 
 #[test]
 fn create_attachment_writes_and_reads_back_bytes() {
@@ -234,18 +234,28 @@ fn create_attachment_appears_in_tree() {
 }
 
 #[test]
-fn create_attachment_rejects_existing_path() {
+fn create_attachment_auto_suffixes_on_clash() {
     let (_guard, root) = common::build_vault();
-    create_attachment_at(&root, "img.png", &[1, 2, 3], None).unwrap();
-    let second = create_attachment_at(&root, "img.png", &[4, 5, 6], None);
-    assert!(
-        matches!(second, Err(VaultError::AlreadyExists)),
-        "expected AlreadyExists on second write, got {:?}",
-        second
+    let first = create_attachment_at(&root, "img.png", &[1, 2, 3], None).unwrap();
+    assert_eq!(first.rel_path, "img.png");
+    // A machine-generated paste name that clashes must NOT error — it suffixes
+    // to a fresh name (atomic O_EXCL claim, so this also holds for two
+    // same-millisecond pastes) and the second file gets its own bytes.
+    let second = create_attachment_at(&root, "img.png", &[4, 5, 6], None).unwrap();
+    assert_eq!(second.rel_path, "img-2.png");
+    // A third clash suffixes again.
+    let third = create_attachment_at(&root, "img.png", &[7, 8, 9], None).unwrap();
+    assert_eq!(third.rel_path, "img-3.png");
+    // Original bytes untouched; each suffixed file holds its own bytes.
+    assert_eq!(std::fs::read(root.join("img.png")).unwrap(), vec![1, 2, 3]);
+    assert_eq!(
+        std::fs::read(root.join("img-2.png")).unwrap(),
+        vec![4, 5, 6]
     );
-    // Original bytes untouched.
-    let back = std::fs::read(root.join("img.png")).unwrap();
-    assert_eq!(back, vec![1, 2, 3]);
+    assert_eq!(
+        std::fs::read(root.join("img-3.png")).unwrap(),
+        vec![7, 8, 9]
+    );
 }
 
 #[test]

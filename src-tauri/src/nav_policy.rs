@@ -1,4 +1,4 @@
-//! Navigation & egress policy (EH-0008 open-url guard).
+//! Navigation & egress policy (external URL redirection and scheme protection).
 //!
 //! Tauri v2's `plugin::Builder::on_navigation` hook fires for *every* webview
 //! — including the config-declared `main` window — and returning `false`
@@ -121,13 +121,15 @@ fn handle_navigation(webview: &Webview<Wry>, url: &Url) -> bool {
             false
         }
         NavDecision::ConfirmScheme(scheme) => {
-            // Fast path: scheme was previously approved. Otherwise prompt; on
-            // confirm the scheme is persisted for next time. Either way the
-            // decision to hand off to the OS is gated on one of these checks.
-            let approved = scheme_remembered(webview, &scheme)
-                || confirm_scheme(webview, &scheme, url.as_str());
-            if approved {
+            // Fast path: scheme already approved → hand off immediately.
+            // Otherwise DENY the in-app navigation now and ask asynchronously —
+            // `on_navigation` runs on the webview/main thread, where a blocking
+            // dialog can deadlock or panic on some platforms. The confirm/open
+            // happens in the dialog callback instead (EH review #9).
+            if scheme_remembered(webview, &scheme) {
                 open_external_best_effort(webview, url);
+            } else {
+                prompt_scheme_async(webview, &scheme, url);
             }
             false
         }
@@ -155,12 +157,19 @@ fn scheme_remembered(webview: &Webview<Wry>, scheme: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Blocking confirm dialog for a non-standard scheme. On "OK" the scheme is
-/// added to the persisted remember-allowlist (best-effort) so future prompts
-/// are skipped. Returns the user's confirm choice.
-fn confirm_scheme(webview: &Webview<Wry>, scheme: &str, url: &str) -> bool {
-    let app = webview.app_handle();
-    let confirmed = app
+/// Non-blocking confirm dialog for a non-standard scheme. Shown from the
+/// navigation handler AFTER the navigation has already been cancelled, so it
+/// must not block the webview/main thread. On "OK" the scheme is remembered
+/// (best-effort) and the URL is handed to the OS browser — both inside the
+/// callback, off the navigation path (EH review #9).
+fn prompt_scheme_async(webview: &Webview<Wry>, scheme: &str, url: &Url) {
+    // Clone owned copies into the 'static callback (Webview/Url/String are all
+    // Send + 'static; Webview is a cheap Arc handle).
+    let webview = webview.clone();
+    let scheme = scheme.to_string();
+    let url = url.clone();
+    webview
+        .app_handle()
         .dialog()
         .message(format!(
             "This link ({scheme}://) will open in another application.\n\n{url}\n\n\
@@ -169,39 +178,37 @@ fn confirm_scheme(webview: &Webview<Wry>, scheme: &str, url: &str) -> bool {
         .title("Open external link?")
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancel)
-        .blocking_show();
-
-    if confirmed {
-        remember_scheme_best_effort(webview, scheme);
-    }
-    confirmed
+        .show(move |confirmed| {
+            if confirmed {
+                remember_scheme_best_effort(&webview, &scheme);
+                open_external_best_effort(&webview, &url);
+            }
+        });
 }
 
 /// Persist a newly-approved scheme into the global config's `open_schemes`.
-/// Re-reads the on-disk config (avoiding clobbering concurrent edits), inserts
-/// the scheme, atomically re-saves, then mirrors it into the live
-/// [`AppState`] so the next navigation fast-paths without a reload.
+/// Mutates the in-memory [`AppState`] config under its lock (the single source
+/// of truth), then persists it — avoiding the load→modify→save race with other
+/// config writers (#34).
 fn remember_scheme_best_effort(webview: &Webview<Wry>, scheme: &str) {
     let app = webview.app_handle();
-    let mut cfg = match crate::load_global(app) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("[nav_policy] failed to load config for open_schemes: {e:?}");
-            return;
-        }
-    };
-    if !cfg.open_schemes.insert(scheme.to_string()) {
-        return; // already remembered
-    }
-    if let Err(e) = crate::save_global(app, &cfg) {
-        eprintln!("[nav_policy] failed to persist open_schemes: {e:?}");
+    let Some(state) = app.try_state::<AppState>() else {
         return;
-    }
-    // Mirror into the live in-memory config so the next navigation fast-paths.
-    if let Some(state) = app.try_state::<AppState>() {
-        if let Ok(mut g) = state.config.lock() {
-            g.open_schemes.insert(scheme.to_string());
+    };
+    // Mutate the in-memory config under its lock (single source of truth),
+    // then persist the snapshot.
+    let cfg_snapshot = {
+        let mut g = match state.config.lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        if !g.open_schemes.insert(scheme.to_string()) {
+            return; // already remembered
         }
+        g.clone()
+    };
+    if let Err(e) = crate::save_global(app, &cfg_snapshot) {
+        eprintln!("[nav_policy] failed to persist open_schemes: {e:?}");
     }
 }
 

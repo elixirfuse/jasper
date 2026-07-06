@@ -50,40 +50,35 @@ pub fn dispatch_request(
             let mut events: Vec<(&'static str, String)> = Vec::new();
             // If the target vault isn't already active, open it first.
             if active_id != Some(vault_id.as_str()) {
-                events.push(("cli://open-vault", format!("\"{vault_id}\"")));
+                let p = serde_json::json!(vault_id).to_string();
+                events.push(("cli://open-vault", p));
             }
             match request {
                 CliRequest::OpenFile { rel_path, .. } => {
-                    events.push((
-                        "cli://open-file",
-                        format!(
-                            "{{\"vault_id\":\"{}\",\"rel_path\":\"{}\"}}",
-                            vault_id,
-                            json_escape(rel_path)
-                        ),
-                    ));
-                    events // open-vault (maybe) + open-file
+                    let p = serde_json::json!({
+                        "vault_id": vault_id,
+                        "rel_path": rel_path,
+                    })
+                    .to_string();
+                    events.push(("cli://open-file", p));
+                    events
                 }
                 CliRequest::Search { query, .. } => {
-                    events.push((
-                        "cli://search",
-                        format!(
-                            "{{\"vault_id\":\"{}\",\"query\":\"{}\"}}",
-                            vault_id,
-                            json_escape(query)
-                        ),
-                    ));
+                    let p = serde_json::json!({
+                        "vault_id": vault_id,
+                        "query": query,
+                    })
+                    .to_string();
+                    events.push(("cli://search", p));
                     events
                 }
                 CliRequest::Command { id, .. } => {
-                    events.push((
-                        "cli://command",
-                        format!(
-                            "{{\"vault_id\":\"{}\",\"id\":\"{}\"}}",
-                            vault_id,
-                            json_escape(id)
-                        ),
-                    ));
+                    let p = serde_json::json!({
+                        "vault_id": vault_id,
+                        "id": id,
+                    })
+                    .to_string();
+                    events.push(("cli://command", p));
                     events
                 }
                 // Unreachable: matched by the guard above.
@@ -92,25 +87,6 @@ pub fn dispatch_request(
             .into()
         }
     }
-}
-
-/// Minimal JSON string escaper for the few payloads dispatch builds by hand.
-/// Avoids pulling serde_json into the hot path for two-field objects; the
-/// payloads are simple enough that hand-escaping is clear and stays auditable.
-fn json_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 impl From<Vec<(&'static str, String)>> for DispatchOutcome {
@@ -199,13 +175,5 @@ mod tests {
             DispatchOutcome::Message(m) => assert!(m.contains("not yet supported")),
             _ => panic!("expected Message"),
         }
-    }
-
-    #[test]
-    fn json_escape_handles_quotes_and_control() {
-        assert_eq!(json_escape("a\"b"), "a\\\"b");
-        assert_eq!(json_escape("a\\b"), "a\\\\b");
-        assert_eq!(json_escape("a\nb"), "a\\nb");
-        assert_eq!(json_escape("plain"), "plain");
     }
 }

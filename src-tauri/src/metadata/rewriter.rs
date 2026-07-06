@@ -2,6 +2,7 @@ use std::path::Path;
 
 use super::resolver::strip_link_suffix;
 use crate::fsio::atomic_write;
+use crate::parse::scanner::{scan, Span};
 use crate::search::collect_md_files;
 
 /// Result of a [`rewrite_links`] pass.
@@ -24,31 +25,82 @@ pub enum RewriteError {
     Io(String),
 }
 
-/// Rewrite `[[old]]`-style wikilinks across the vault after a rename.
+/// Rewrite `[[…]]`-style wikilinks across the vault after a rename, matching
+/// Obsidian's behaviour (#6b):
 ///
-/// For every `.md` file that references the renamed file's stem, replace
-/// `[[Old…]]` (and `[[Old|alias]]`, `[[Old#heading]]`) with the new stem, then
-/// atomic-write. Returns the count of links touched. Skips code spans/fences,
-/// matching [`extract`](crate::parse::extract).
+/// - **File rename** (`Folder/Note.md` → `Folder/Renamed.md`): rewrite both the
+///   stem-form link `[[Note]]` → `[[Renamed]]` AND the path-form link
+///   `[[Folder/Note]]` → `[[Folder/Renamed]]` (with aliases / `#heading` /
+///   `^block` / `![[embed]]` preserved).
+/// - **Folder rename** (`Folder` → `Archive`): rewrite the folder prefix of
+///   path-form links, `[[Folder/Note]]` → `[[Archive/Note]]`, without touching a
+///   stem-form `[[Folder]]` that happens to name a *note*.
+///
+/// Skips code spans/fences via the shared scanner. Matching is
+/// case-insensitive, matching [`resolve_target`](super::resolver::resolve_target).
 pub fn rewrite_links(
     root: &Path,
     old_rel: &str,
     new_rel: &str,
 ) -> Result<RewriteReport, RewriteError> {
-    let old_stem = Path::new(old_rel)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("");
-    let new_stem = Path::new(new_rel)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("");
-    if old_stem.is_empty() {
-        return Ok(RewriteReport {
-            links_touched: 0,
-            touched_files: Vec::new(),
-        });
-    }
+    // A markdown file carries the `.md` extension; a folder does not. That tells
+    // a file rename (stem + path-form) apart from a folder rename (prefix-form).
+    // Maps a link's bare target to its replacement (or `None` to leave it).
+    type Matcher = Box<dyn Fn(&str) -> Option<String>>;
+    let is_md_file = has_md_ext(old_rel);
+    let matcher: Matcher = if is_md_file {
+        let old_stem = Path::new(old_rel)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
+        if old_stem.is_empty() {
+            return Ok(RewriteReport {
+                links_touched: 0,
+                touched_files: Vec::new(),
+            });
+        }
+        let new_stem = Path::new(new_rel)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
+        let old_stem_l = old_stem.to_lowercase();
+        // Path-form links carry no extension: `[[Folder/Note]]` resolves to
+        // `Folder/Note.md`, so compare against the rel path minus `.md`.
+        let old_path_l = strip_md_ext(old_rel).to_lowercase();
+        let new_path = strip_md_ext(new_rel).to_string();
+        Box::new(move |bare| {
+            let bl = bare.to_lowercase();
+            if bl == old_stem_l {
+                Some(new_stem.clone())
+            } else if bl == old_path_l {
+                Some(new_path.clone())
+            } else {
+                None
+            }
+        })
+    } else {
+        if old_rel.is_empty() {
+            return Ok(RewriteReport {
+                links_touched: 0,
+                touched_files: Vec::new(),
+            });
+        }
+        // Folder rename: rewrite path-form links under the `old_rel/` prefix.
+        let old_len = old_rel.len();
+        let prefix_l = format!("{}/", old_rel.to_lowercase());
+        let new_rel = new_rel.to_string();
+        Box::new(move |bare| {
+            if bare.to_lowercase().starts_with(&prefix_l) {
+                // Preserve everything from the `/` onward verbatim (the prefix
+                // is ASCII path text, so the byte offset is exact).
+                Some(format!("{}{}", new_rel, &bare[old_len..]))
+            } else {
+                None
+            }
+        })
+    };
 
     let mut links_touched = 0usize;
     let mut touched_files = Vec::new();
@@ -57,7 +109,7 @@ pub fn rewrite_links(
             Ok(c) => c,
             Err(_) => continue,
         };
-        let (rewritten, count) = rewrite_text(&content, old_stem, new_stem);
+        let (rewritten, count) = rewrite_text_with(&content, &matcher);
         if count == 0 {
             continue;
         }
@@ -75,86 +127,95 @@ pub fn rewrite_links(
     })
 }
 
-/// Rewrite `[[old…]]` → `[[new…]]` in `text`, preserving aliases/headings/blocks.
-/// Skips fenced and inline code. Returns the new text and the count touched.
-pub(crate) fn rewrite_text(text: &str, old_stem: &str, new_stem: &str) -> (String, usize) {
-    let old_lower = old_stem.to_lowercase();
-    let bytes = text.as_bytes();
-    let mut out = String::with_capacity(text.len());
-    let mut i = 0;
-    let mut count = 0;
-    let mut in_inline_code = false;
-    let mut in_fenced = false;
+/// Whether `rel` names a markdown file (case-insensitive `.md` extension).
+fn has_md_ext(rel: &str) -> bool {
+    Path::new(rel)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("md"))
+        .unwrap_or(false)
+}
 
-    while i < bytes.len() {
-        // Fenced code blocks. Marker bytes are always ASCII, so byte
-        // comparison is safe; `i` only ever lands on a char boundary (every
-        // branch below advances by a whole char's `len_utf8()`), so `bytes[i]`
-        // is never a continuation byte of a multi-byte character.
-        if !in_inline_code
-            && i + 2 < bytes.len()
-            && ((bytes[i] == b'`' && bytes[i + 1] == b'`' && bytes[i + 2] == b'`')
-                || (bytes[i] == b'~' && bytes[i + 1] == b'~' && bytes[i + 2] == b'~'))
-        {
-            in_fenced = !in_fenced;
-            out.push_str(&text[i..i + 3]);
-            i += 3;
-            continue;
+/// `rel` with a trailing case-insensitive `.md` removed (the path-form a
+/// wikilink uses: `Folder/Note.md` → `Folder/Note`).
+fn strip_md_ext(rel: &str) -> &str {
+    if rel.len() >= 3 && rel[rel.len() - 3..].eq_ignore_ascii_case(".md") {
+        &rel[..rel.len() - 3]
+    } else {
+        rel
+    }
+}
+
+/// Rewrite `[[old…]]` / `![[old…]]` → new stem in `text`, preserving
+/// aliases/headings/blocks/embeds. Code (inline + fenced) is skipped via the
+/// shared [`scanner`](crate::parse::scanner). Returns the new text and the
+/// count touched.
+/// Stem-only rewrite helper. Production renames go through [`rewrite_links`]
+/// (which builds a richer file/folder matcher); this thin wrapper is retained
+/// for the focused unit tests of the scanner/suffix/case behaviour.
+#[cfg(test)]
+pub(crate) fn rewrite_text(text: &str, old_stem: &str, new_stem: &str) -> (String, usize) {
+    // Unicode lowercase on BOTH sides so a non-ASCII stem matches a non-ASCII
+    // link (the old `eq_ignore_ascii_case` folded only 0-127, disagreeing with
+    // the resolver which uses `to_lowercase`).
+    let old_lower = old_stem.to_lowercase();
+    rewrite_text_with(text, |bare| {
+        if bare.to_lowercase() == old_lower {
+            Some(new_stem.to_string())
+        } else {
+            None
         }
-        if in_fenced {
-            let ch = text[i..].chars().next().expect("i is within bounds");
-            out.push(ch);
-            i += ch.len_utf8();
-            continue;
-        }
-        if bytes[i] == b'`' {
-            in_inline_code = !in_inline_code;
-            out.push('`');
-            i += 1;
-            continue;
-        }
-        if in_inline_code {
-            let ch = text[i..].chars().next().expect("i is within bounds");
-            out.push(ch);
-            i += ch.len_utf8();
-            continue;
-        }
-        // [[wikilink]] detection.
-        if i + 1 < bytes.len() && bytes[i] == b'[' && bytes[i + 1] == b'[' {
-            let start = i + 2;
-            if let Some(rel) = text[start..].find("]]") {
-                let inner = &text[start..start + rel];
-                let (target, rest) = if let Some(pipe) = inner.find('|') {
-                    (&inner[..pipe], &inner[pipe..])
-                } else {
-                    (inner, "")
-                };
-                // Split the bare stem from #heading/^block suffix. `strip_link_suffix`
-                // handles both delimiters correctly (a naive chained split_once
-                // loses the intermediate result).
-                let bare = strip_link_suffix(target);
-                if bare.eq_ignore_ascii_case(&old_lower) {
-                    // Rebuild [[<new_stem><suffix><rest>]], preserving heading/block/alias.
-                    let suffix = &target[bare.len()..];
-                    out.push_str("[[");
-                    out.push_str(new_stem);
-                    out.push_str(suffix);
-                    out.push_str(rest);
-                    out.push_str("]]");
-                    count += 1;
-                } else {
-                    out.push_str("[[");
-                    out.push_str(inner);
-                    out.push_str("]]");
-                }
-                i = start + rel + 2;
-                continue;
+    })
+}
+
+/// Generic link rewriter: for each `[[…]]`/`![[…]]` link, `replace(bare)` (the
+/// bare target with alias/#heading/^block stripped) returns `Some(new_bare)` to
+/// rewrite, preserving the suffix/alias/embed marker, or `None` to leave it. The
+/// code-skip is the shared [`scanner`](crate::parse::scanner). Backs both the
+/// stem-form and path-form rewrites a rename needs (#6b).
+pub(crate) fn rewrite_text_with(
+    text: &str,
+    replace: impl Fn(&str) -> Option<String>,
+) -> (String, usize) {
+    let mut out = String::with_capacity(text.len());
+    let mut count = 0;
+
+    scan(text, |span| match span {
+        Span::Text(t) => out.push_str(t),
+        // Tags overlap Text and are already emitted through it — ignore.
+        Span::Tag { .. } => {}
+        Span::Link(link) => {
+            // Split alias (`|…`); keep `rest` (with its leading `|`) verbatim.
+            let (target, rest) = match link.inner.find('|') {
+                Some(pipe) => (&link.inner[..pipe], &link.inner[pipe..]),
+                None => (link.inner, ""),
+            };
+            let bare = strip_link_suffix(target);
+            if let Some(new_bare) = replace(bare) {
+                let opener = if link.is_embed { "![[" } else { "[[" };
+                out.push_str(opener);
+                out.push_str(&new_bare);
+                out.push_str(suffix_after_bare(target, bare));
+                out.push_str(rest);
+                out.push_str("]]");
+                count += 1;
+            } else {
+                // Unchanged link: emit its exact source (brackets included).
+                out.push_str(&text[link.range]);
             }
         }
-        let ch = text[i..].chars().next().expect("i is within bounds");
-        out.push(ch);
-        i += ch.len_utf8();
-    }
+    });
 
     (out, count)
+}
+
+/// The `#heading` / `^block` suffix that follows the bare stem inside a link
+/// target. `bare` is a subslice of `target` (returned by `strip_link_suffix`,
+/// which trims), so its byte offset within `target` is exact — recovering the
+/// suffix as the tail after it. The old code used `&target[bare.len()..]`,
+/// which was wrong whenever `bare` did not start at offset 0 (e.g. leading
+/// whitespace: `[[ Old#sec]]` sliced mid-token into garbage).
+fn suffix_after_bare<'a>(target: &'a str, bare: &'a str) -> &'a str {
+    let offset = bare.as_ptr() as usize - target.as_ptr() as usize;
+    &target[offset + bare.len()..]
 }

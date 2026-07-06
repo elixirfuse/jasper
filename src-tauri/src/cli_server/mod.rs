@@ -66,15 +66,14 @@ pub fn register_cli<R: Runtime>(_app: tauri::AppHandle<R>) -> Result<String, Str
 
 #[cfg(unix)]
 fn register_cli_for_platform(exe: &std::path::Path) -> Result<String, String> {
-    use std::os::unix::fs::symlink;
     // Try /usr/local/bin first (system-wide, may need sudo on modern macOS).
     let primary = PathBuf::from("/usr/local/bin/jasper");
     // create_dir_all is a no-op if the dir exists; we only proceed if the dir
     // is at least creatable (i.e. writable, roughly).
     if std::fs::create_dir_all("/usr/local/bin").is_ok() {
-        // Check writability by attempting to (re)create the symlink.
-        let _ = std::fs::remove_file(&primary);
-        if symlink(exe, &primary).is_ok() {
+        if let Err(e) = install_symlink(exe, &primary) {
+            eprintln!("[register_cli] /usr/local/bin symlink failed: {e}");
+        } else {
             return Ok(primary.to_string_lossy().into_owned());
         }
     }
@@ -83,12 +82,54 @@ fn register_cli_for_platform(exe: &std::path::Path) -> Result<String, String> {
     let fallback = PathBuf::from(&home).join(".local/bin/jasper");
     std::fs::create_dir_all(fallback.parent().unwrap())
         .map_err(|e| format!("create ~/.local/bin: {e}"))?;
-    let _ = std::fs::remove_file(&fallback);
-    symlink(exe, &fallback).map_err(|e| format!("symlink {fallback:?}: {e}"))?;
+    install_symlink(exe, &fallback)?;
     Ok(format!(
         "{} (note: add ~/.local/bin to your PATH if it isn't already)",
         fallback.display()
     ))
+}
+
+/// Replace `target` with a symlink to `exe`. Refuses to delete an existing
+/// non-symlink file (e.g. a Homebrew-managed binary) to avoid data loss (#35).
+#[cfg(unix)]
+fn install_symlink(exe: &std::path::Path, target: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::fs::symlink;
+    if target.exists() {
+        let meta = target
+            .symlink_metadata()
+            .map_err(|e| format!("stat {target:?}: {e}"))?;
+        if !meta.is_symlink() {
+            return Err(format!(
+                "{target:?} already exists and is not a symlink — refusing to replace it.\n\
+                 Remove or rename it manually if you want Jasper to take this path."
+            ));
+        }
+        // Existing symlink: check it points at a Jasper binary before replacing.
+        match std::fs::read_link(target) {
+            Ok(old) => {
+                let is_jasper = old
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n == "jasper" || n.starts_with("jasper"))
+                    .unwrap_or(false);
+                if !is_jasper {
+                    return Err(format!(
+                        "{target:?} is a symlink pointing at {old:?}, not a Jasper binary.\n\
+                         Remove it manually if you want Jasper to take this path."
+                    ));
+                }
+            }
+            Err(e) => {
+                return Err(format!("read_link {target:?}: {e}"));
+            }
+        }
+    }
+    // Remove the existing symlink (or stale file we already validated).
+    if target.exists() {
+        let _ = std::fs::remove_file(target);
+    }
+    symlink(exe, target).map_err(|e| format!("symlink {target:?}: {e}"))?;
+    Ok(())
 }
 
 /// Drain and return any CLI events resolved from this process's own cold-start

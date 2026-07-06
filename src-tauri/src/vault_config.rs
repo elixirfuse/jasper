@@ -43,14 +43,13 @@ pub(crate) const DEFAULT_FONT_SIZE: u32 = 16;
 /// Default `delete_mode` — route to the OS recycle bin.
 pub(crate) const DEFAULT_DELETE_MODE: &str = "system";
 
-// ── Attachment storage defaults (EH-0011 §8) ─────────────
-// These back the future binary-media-paste card: the paste flow will read
-// `attachment_default_location` to decide where to drop a Pasted image, and
-// `attachment_subfolder_path` for the subfolder routing. `attachment_file_format`
-// carries a `${date}` placeholder the frontend expands (Obsidian uses the same
-// token, e.g. `Pasted image ${date}.png`). All three live in `app.json`
-// (NOT `appearance.json`) — they're storage, not visual — so they stay out of
-// `APPEARANCE_KEYS` and route through `split_save`'s default app branch.
+// ── Attachment storage defaults ──────────────────────────
+// These support binary media pasting: the paste/drop flow will read
+// `attachment_default_location` to decide where to store a pasted image/file, and
+// `attachment_subfolder_path` for subfolder routing. `attachment_file_format`
+// carries a `${date}` placeholder the frontend expands. All three live in `app.json`
+// (NOT `appearance.json`) because they are storage settings, not visual ones,
+// so they stay out of `APPEARANCE_KEYS` and route through `split_save`'s app branch.
 /// Default attachment root: `"vault"` (vault root), `"current"` (active note's
 /// folder), or `"subfolder"` (a single configurable folder across the vault).
 pub(crate) const DEFAULT_ATTACHMENT_LOCATION: &str = "vault";
@@ -122,7 +121,117 @@ pub fn load(root: &Path) -> Result<Map<String, Value>, SettingsError> {
         merged.insert(k, v);
     }
     inject_defaults(&mut merged);
+    validate_config(&mut merged);
     Ok(merged)
+}
+
+/// Validate & sanitize a merged per-vault config map. Each known key whose
+/// value fails its type/range check is reset to its default with a warning
+/// on stderr — this turns a hostile or corrupted `.jasper/*.json` from a
+/// synced vault into a harmless, safe-to-use config instead of silently
+/// shipping arbitrary values to the frontend (CSS injection, type-coercion
+/// vulnerabilities). Unknown keys pass through unmodified for forward-compat.
+pub fn validate_config(merged: &mut Map<String, Value>) {
+    // accent_color: must be a hex color string (#rgb, #rrggbb, #rrggbbaa).
+    if let Some(v) = merged.get("accent_color") {
+        let ok = v.as_str().is_some_and(|s| {
+            s.len() >= 4
+                && s.len() <= 9
+                && s.starts_with('#')
+                && s[1..].chars().all(|c| c.is_ascii_hexdigit())
+        });
+        if !ok {
+            eprintln!("[vault_config] invalid accent_color, using default");
+            merged.insert(
+                "accent_color".into(),
+                Value::String(DEFAULT_ACCENT.to_owned()),
+            );
+        }
+    }
+    // font_size: must be an integer in 8..=72.
+    if let Some(v) = merged.get("font_size") {
+        let ok = v
+            .as_u64()
+            .map(|n| (8..=72).contains(&(n as u32)))
+            .unwrap_or(false);
+        if !ok {
+            eprintln!("[vault_config] invalid font_size, using default");
+            merged.insert("font_size".into(), Value::Number(DEFAULT_FONT_SIZE.into()));
+        }
+    }
+    // delete_mode: must be one of the three known strings.
+    if let Some(v) = merged.get("delete_mode") {
+        let ok = v
+            .as_str()
+            .map(|s| matches!(s, "permanent" | "trash" | "system"))
+            .unwrap_or(false);
+        if !ok {
+            eprintln!("[vault_config] invalid delete_mode, using default");
+            merged.insert(
+                "delete_mode".into(),
+                Value::String(DEFAULT_DELETE_MODE.to_owned()),
+            );
+        }
+    }
+    // attachment_default_location: one of the three known storage modes.
+    if let Some(v) = merged.get("attachment_default_location") {
+        let ok = v
+            .as_str()
+            .map(|s| matches!(s, "vault" | "current" | "subfolder"))
+            .unwrap_or(false);
+        if !ok {
+            eprintln!("[vault_config] invalid attachment_default_location, using default");
+            merged.insert(
+                "attachment_default_location".into(),
+                Value::String(DEFAULT_ATTACHMENT_LOCATION.to_owned()),
+            );
+        }
+    }
+    // attachment_subfolder_path: a safe vault-relative folder — no traversal,
+    // no absolute/backslash paths, no empty segments, bounded length. The
+    // backend `resolve_in_vault` is the hard backstop; this rejects a hostile
+    // synced value early and keeps the frontend from building nonsense paths.
+    if let Some(v) = merged.get("attachment_subfolder_path") {
+        let ok = v.as_str().map(is_safe_subfolder).unwrap_or(false);
+        if !ok {
+            eprintln!("[vault_config] invalid attachment_subfolder_path, using default");
+            merged.insert(
+                "attachment_subfolder_path".into(),
+                Value::String(DEFAULT_ATTACHMENT_SUBFOLDER.to_owned()),
+            );
+        }
+    }
+    // attachment_file_format: non-empty, bounded, single path segment (no `/`,
+    // `\\`, or `..`) — it names a file, not a path.
+    if let Some(v) = merged.get("attachment_file_format") {
+        let ok = v
+            .as_str()
+            .map(|s| {
+                !s.is_empty()
+                    && s.len() <= 128
+                    && !s.contains('/')
+                    && !s.contains('\\')
+                    && !s.contains("..")
+            })
+            .unwrap_or(false);
+        if !ok {
+            eprintln!("[vault_config] invalid attachment_file_format, using default");
+            merged.insert(
+                "attachment_file_format".into(),
+                Value::String(DEFAULT_ATTACHMENT_FORMAT.to_owned()),
+            );
+        }
+    }
+}
+
+/// A safe `attachment_subfolder_path`: non-empty, bounded, forward-slashed,
+/// no absolute prefix, no `..` traversal, no empty/backslash segments.
+fn is_safe_subfolder(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 255
+        && !s.starts_with('/')
+        && !s.contains('\\')
+        && !s.split('/').any(|c| c.is_empty() || c == "..")
 }
 
 /// Partition the merged map and write `appearance.json` + `app.json`
@@ -184,228 +293,4 @@ pub fn seed_defaults(
         }
     }
     write_object(root, APPEARANCE_STEM, &appearance)
-}
-
-// ── Tests ───────────────────────────────────────────────
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    // Unique temp dir; caller removes it. Keeps the suite parallel-safe.
-    fn unique_dir(tag: &str) -> PathBuf {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let uniq = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        std::env::temp_dir().join(format!(
-            "jasper_vc_{tag}_{}_{}_{}",
-            std::process::id(),
-            uniq,
-            n
-        ))
-    }
-
-    fn write_raw(root: &Path, name: &str, json: &str) {
-        let path = vault_config_path(root, name);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, json).unwrap();
-    }
-
-    #[test]
-    fn load_missing_files_yield_defaults() {
-        let dir = unique_dir("missing");
-        std::fs::create_dir_all(&dir).unwrap();
-        let cfg = load(&dir).unwrap();
-        assert_eq!(cfg["accent_color"], DEFAULT_ACCENT);
-        assert_eq!(cfg["font_size"], DEFAULT_FONT_SIZE);
-        assert_eq!(cfg["delete_mode"], DEFAULT_DELETE_MODE);
-        assert_eq!(
-            cfg["attachment_default_location"],
-            DEFAULT_ATTACHMENT_LOCATION
-        );
-        assert_eq!(
-            cfg["attachment_subfolder_path"],
-            DEFAULT_ATTACHMENT_SUBFOLDER
-        );
-        assert_eq!(cfg["attachment_file_format"], DEFAULT_ATTACHMENT_FORMAT);
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    // ── Attachment config (EH-0011 §8) ───────────────────────
-    // The three attachment keys must survive a save→load round-trip AND route
-    // to `app.json` (not `appearance.json`) — they're storage config, not
-    // visual, so `APPEARANCE_KEYS` deliberately excludes them. If they were
-    // ever added to `APPEARANCE_KEYS` by mistake, `split_save` would write
-    // them to `appearance.json` and the assertions below would catch it.
-    #[test]
-    fn attachment_keys_round_trip_through_split_save() {
-        let dir = unique_dir("attach_roundtrip");
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut merged = Map::new();
-        merged.insert("accent_color".into(), Value::String("#abcdef".into()));
-        merged.insert(
-            "attachment_default_location".into(),
-            Value::String("subfolder".into()),
-        );
-        merged.insert(
-            "attachment_subfolder_path".into(),
-            Value::String("media".into()),
-        );
-        merged.insert(
-            "attachment_file_format".into(),
-            Value::String("image-${date}.jpg".into()),
-        );
-        split_save(&dir, &merged).unwrap();
-
-        let back = load(&dir).unwrap();
-        assert_eq!(back["attachment_default_location"], "subfolder");
-        assert_eq!(back["attachment_subfolder_path"], "media");
-        assert_eq!(back["attachment_file_format"], "image-${date}.jpg");
-        // The appearance file must NOT carry attachment keys (they're app-side).
-        let appearance = read_object(&dir, "appearance").unwrap();
-        assert!(
-            !appearance.contains_key("attachment_default_location"),
-            "attachment keys must route to app.json, not appearance.json"
-        );
-        let app = read_object(&dir, "app").unwrap();
-        assert_eq!(app["attachment_default_location"], "subfolder");
-        assert_eq!(app["attachment_subfolder_path"], "media");
-        assert_eq!(app["attachment_file_format"], "image-${date}.jpg");
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn load_merges_with_app_winning() {
-        let dir = unique_dir("merge");
-        std::fs::create_dir_all(&dir).unwrap();
-        // Both define accent_color; app must win.
-        write_raw(
-            &dir,
-            "appearance",
-            "{\"accent_color\":\"#aaaaaa\",\"font_size\":20}",
-        );
-        write_raw(
-            &dir,
-            "app",
-            "{\"accent_color\":\"#bbbbbb\",\"delete_mode\":\"trash\"}",
-        );
-        let cfg = load(&dir).unwrap();
-        assert_eq!(cfg["accent_color"], "#bbbbbb", "app must win");
-        assert_eq!(cfg["font_size"], 20, "appearance-only key preserved");
-        assert_eq!(cfg["delete_mode"], "trash", "app-only key preserved");
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn load_treats_non_object_file_as_empty() {
-        let dir = unique_dir("nonobj");
-        std::fs::create_dir_all(&dir).unwrap();
-        write_raw(&dir, "appearance", r#"[1,2,3]"#);
-        let cfg = load(&dir).unwrap();
-        // Non-object appearance.json → {} → all defaults.
-        assert_eq!(cfg["accent_color"], DEFAULT_ACCENT);
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn split_save_routes_appearance_keys_to_appearance_json() {
-        let dir = unique_dir("split");
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut merged = Map::new();
-        merged.insert("accent_color".into(), Value::String("#abcdef".into()));
-        merged.insert("font_size".into(), Value::Number(18.into()));
-        merged.insert("delete_mode".into(), Value::String("permanent".into()));
-        merged.insert("spellcheck".into(), Value::Bool(true));
-        split_save(&dir, &merged).unwrap();
-
-        let app = read_object(&dir, "app").unwrap();
-        let appearance = read_object(&dir, "appearance").unwrap();
-        assert_eq!(appearance.len(), 2);
-        assert_eq!(appearance["accent_color"], "#abcdef");
-        assert_eq!(appearance["font_size"], 18);
-        assert!(!appearance.contains_key("delete_mode"));
-        assert_eq!(app.len(), 2);
-        assert_eq!(app["delete_mode"], "permanent");
-        assert_eq!(app["spellcheck"], true);
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn split_save_creates_jasper_dir_if_absent() {
-        let dir = unique_dir("mkdir");
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut merged = Map::new();
-        merged.insert("accent_color".into(), Value::String("#000000".into()));
-        split_save(&dir, &merged).unwrap();
-        assert!(vault_config_path(&dir, "appearance").exists());
-        assert!(vault_config_path(&dir, "app").exists());
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn save_then_load_round_trips() {
-        let dir = unique_dir("roundtrip");
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut merged = Map::new();
-        merged.insert("accent_color".into(), Value::String("#112233".into()));
-        merged.insert("font_size".into(), Value::Number(22.into()));
-        merged.insert("delete_mode".into(), Value::String("trash".into()));
-        merged.insert("line_numbers".into(), Value::Bool(true));
-        split_save(&dir, &merged).unwrap();
-
-        let back = load(&dir).unwrap();
-        assert_eq!(back["accent_color"], "#112233");
-        assert_eq!(back["font_size"], 22);
-        assert_eq!(back["delete_mode"], "trash");
-        assert_eq!(back["line_numbers"], true);
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn seed_defaults_is_idempotent_and_writes_once() {
-        let dir = unique_dir("seed");
-        std::fs::create_dir_all(&dir).unwrap();
-        seed_defaults(&dir, None).unwrap();
-        assert!(vault_config_path(&dir, "appearance").exists());
-        // Second call must NOT overwrite (idempotent).
-        write_raw(&dir, "appearance", "{\"accent_color\":\"#ffffff\"}");
-        seed_defaults(&dir, None).unwrap();
-        let app = read_object(&dir, "appearance").unwrap();
-        assert_eq!(app["accent_color"], "#ffffff", "seed must not clobber");
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn seed_defaults_lifts_legacy_global_values() {
-        let dir = unique_dir("seedlegacy");
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut legacy = Map::new();
-        legacy.insert("accent_color".into(), Value::String("#999999".into()));
-        legacy.insert("font_size".into(), Value::Number(14.into()));
-        seed_defaults(&dir, Some(&legacy)).unwrap();
-        let app = read_object(&dir, "appearance").unwrap();
-        assert_eq!(app["accent_color"], "#999999");
-        assert_eq!(app["font_size"], 14);
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn external_edit_is_picked_up_by_reload() {
-        // load() re-reads from disk every call, so an external edit (the
-        // watcher hot-reload path) is reflected without restart.
-        let dir = unique_dir("reload");
-        std::fs::create_dir_all(&dir).unwrap();
-        let first = load(&dir).unwrap();
-        assert_eq!(first["accent_color"], DEFAULT_ACCENT);
-
-        // Simulate an external edit to appearance.json.
-        write_raw(&dir, "appearance", "{\"accent_color\":\"#feed00\"}");
-        let second = load(&dir).unwrap();
-        assert_eq!(second["accent_color"], "#feed00");
-        std::fs::remove_dir_all(&dir).ok();
-    }
 }

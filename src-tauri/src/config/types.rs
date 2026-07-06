@@ -30,6 +30,10 @@ pub struct VaultEntry {
     pub open: bool,
 }
 
+fn default_locale() -> String {
+    "auto".to_string()
+}
+
 /// Typed global configuration stored as `jasper.json` in the app config dir.
 ///
 /// `#[serde(default)]` on every field means missing/older/partial files still
@@ -37,6 +41,10 @@ pub struct VaultEntry {
 /// config that yields all defaults.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct GlobalConfig {
+    /// Active interface locale (L10n).
+    #[serde(default = "default_locale")]
+    pub locale: String,
+
     /// Vault registry: `vaultId` (16 hex) -> entry.
     #[serde(default)]
     pub vaults: BTreeMap<String, VaultEntry>,

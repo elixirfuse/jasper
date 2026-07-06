@@ -14,6 +14,10 @@ use jasper_lib::workspace::{
 };
 use serde_json::json;
 
+fn empty_map() -> serde_json::Map<String, serde_json::Value> {
+    serde_json::Map::new()
+}
+
 fn two_leaf_split() -> WorkspaceState {
     WorkspaceState {
         root: WorkspaceNode::Split {
@@ -28,8 +32,10 @@ fn two_leaf_split() -> WorkspaceState {
                         tab_type: "md".to_owned(),
                         path: Some("Notes.md".to_owned()),
                         pinned: false,
+                        extra: empty_map(),
                     }],
                     active_tab_id: Some("tab-a".to_owned()),
+                    extra: empty_map(),
                 },
                 WorkspaceNode::Leaf {
                     id: "leaf-b".to_owned(),
@@ -39,15 +45,25 @@ fn two_leaf_split() -> WorkspaceState {
                         tab_type: "empty".to_owned(),
                         path: None,
                         pinned: true,
+                        extra: empty_map(),
                     }],
                     active_tab_id: Some("tab-b".to_owned()),
+                    extra: empty_map(),
                 },
             ],
             sizes: vec![50.0, 50.0],
+            extra: empty_map(),
         },
         active_leaf_id: Some("leaf-b".to_owned()),
-        left_sidebar: SidebarState { collapsed: true },
-        right_sidebar: SidebarState { collapsed: false },
+        left_sidebar: SidebarState {
+            collapsed: true,
+            extra: empty_map(),
+        },
+        right_sidebar: SidebarState {
+            collapsed: false,
+            extra: empty_map(),
+        },
+        extra: empty_map(),
     }
 }
 
@@ -139,4 +155,36 @@ fn external_edit_is_picked_up_by_reload() {
 
     let reloaded = load(&root).expect("reload");
     assert_eq!(reloaded, rewritten);
+}
+
+// ── right sidebar defaults collapsed in default tree ──
+#[test]
+fn default_tree_right_sidebar_is_collapsed() {
+    assert!(WorkspaceState::default_tree().right_sidebar.collapsed);
+}
+
+// ── load tolerates missing rightSidebar key and defaults to collapsed ──
+#[test]
+fn load_tolerates_missing_right_sidebar_key() {
+    let (_guard, root) = common::build_vault();
+    let path = root.join(".jasper").join("workspace.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        r#"{"root":{"kind":"leaf","id":"leaf-x","tabs":[],"activeTabId":null},"activeLeafId":"leaf-x","leftSidebar":{"collapsed":true}}"#,
+    )
+    .unwrap();
+
+    let loaded = load(&root).expect("load");
+    assert_eq!(
+        loaded.root,
+        WorkspaceNode::Leaf {
+            id: "leaf-x".to_owned(),
+            tabs: Vec::new(),
+            active_tab_id: None,
+            extra: serde_json::Map::new(),
+        }
+    );
+    assert!(loaded.left_sidebar.collapsed);
+    assert!(loaded.right_sidebar.collapsed);
 }

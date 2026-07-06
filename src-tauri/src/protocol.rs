@@ -165,11 +165,20 @@ pub(crate) fn build_vault_response(
     token: &str,
     root: &Path,
 ) -> Response<Vec<u8>> {
-    // Standard security headers applied to every response (TODO §3).
+    // Standard security headers applied to every response.
+    // - CORS: reflect the app's own webview origin — the wildcard was
+    //   unnecessarily permissive for a desktop app protocol handler.
+    // - CSP sandbox neuters script in SVG/PDF documents loaded as top-level
+    //   navigation (a malicious SVG could otherwise read its own URL containing
+    //   the session token, then fetch arbitrary vault files).
+    // - nosniff prevents MIME-type confusion attacks on user-controlled content.
+    // - Accept-Ranges allows media seeking (range-request chaining is §3).
     fn security_headers(b: ResponseBuilder) -> ResponseBuilder {
-        b.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        b.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "tauri://localhost")
             .header(header::X_FRAME_OPTIONS, "DENY")
             .header(header::ACCEPT_RANGES, "bytes")
+            .header("Content-Security-Policy", "sandbox")
+            .header("X-Content-Type-Options", "nosniff")
     }
 
     let empty = |status: StatusCode| {
@@ -184,7 +193,7 @@ pub(crate) fn build_vault_response(
         Some(v) => v,
         None => return empty(StatusCode::BAD_REQUEST),
     };
-    if req_token != token {
+    if !constant_time_eq(req_token.as_bytes(), token.as_bytes()) {
         // Access-control failure: do NOT echo the token or reveal why.
         return empty(StatusCode::FORBIDDEN);
     }
@@ -196,30 +205,43 @@ pub(crate) fn build_vault_response(
         Err(_) => return empty(StatusCode::BAD_REQUEST),
     };
 
-    // 3. Read the file. Missing/unreadable → 404 (no path leak in the body).
-    let data = match std::fs::read(&abs) {
-        Ok(d) => d,
+    // 3. Stat the file for its size. Reject files over 100 MB with 413.
+    //    Missing/unreadable → 404 (no path leak in the body). We deliberately
+    //    do NOT read the whole file here: a ranged request seeks and reads only
+    //    its span (step 4), so seeking through a multi-GB video doesn't re-read
+    //    the entire file into memory on every Range request (EH review #15).
+    const MAX_PROTOCOL_FILE_SIZE: u64 = 100 * 1024 * 1024;
+    let total = match std::fs::metadata(&abs) {
+        Ok(m) => m.len(),
         Err(_) => return empty(StatusCode::NOT_FOUND),
     };
-    let total = data.len() as u64;
+    if total > MAX_PROTOCOL_FILE_SIZE {
+        return security_headers(ResponseBuilder::new())
+            .status(StatusCode::PAYLOAD_TOO_LARGE)
+            .body(Vec::new())
+            .unwrap();
+    }
     let mime = mime_for_ext(&rel);
 
-    // 4. Range handling (TODO §3, EH-0003 §3). No Range → full 200.
+    // 4. Range handling (TODO §3, EH-0003 §3): seek + read only the requested
+    //    span. No Range → full 200.
     if let Some(range_str) = range_header {
         match parse_byte_range(range_str, total) {
             Some(r) => {
-                let start = r.start as usize;
-                let end = r.end as usize; // inclusive
-                                          // Slice is non-empty: parse_byte_range rejects start>end.
-                let slice = data[start..=end].to_vec();
-                let len = slice.len();
+                // Non-empty and in-bounds: parse_byte_range rejects start>end
+                // and clamps end to total-1.
+                let len = (r.end - r.start + 1) as usize;
+                let slice = match read_span(&abs, r.start, len) {
+                    Ok(s) => s,
+                    Err(_) => return empty(StatusCode::NOT_FOUND),
+                };
                 return security_headers(ResponseBuilder::new())
                     .status(StatusCode::PARTIAL_CONTENT)
                     .header(
                         header::CONTENT_RANGE,
                         format!("bytes {}-{}/{}", r.start, r.end, total),
                     )
-                    .header(header::CONTENT_LENGTH, len.to_string())
+                    .header(header::CONTENT_LENGTH, slice.len().to_string())
                     .header(header::CONTENT_TYPE, mime)
                     .body(slice)
                     .unwrap();
@@ -235,14 +257,43 @@ pub(crate) fn build_vault_response(
         }
     }
 
-    // 5. Full file (200).
-    let len = data.len();
+    // 5. Full file (200) — a non-ranged request wants the whole body anyway.
+    let data = match std::fs::read(&abs) {
+        Ok(d) => d,
+        Err(_) => return empty(StatusCode::NOT_FOUND),
+    };
     security_headers(ResponseBuilder::new())
         .status(StatusCode::OK)
-        .header(header::CONTENT_LENGTH, len.to_string())
+        .header(header::CONTENT_LENGTH, data.len().to_string())
         .header(header::CONTENT_TYPE, mime)
         .body(data)
         .unwrap()
+}
+
+/// Read exactly `len` bytes starting at byte offset `start` from `path` without
+/// loading the whole file. Backs HTTP Range responses so seeking a large media
+/// file reads only the requested span (EH review #15).
+fn read_span(path: &Path, start: u64, len: usize) -> std::io::Result<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    file.seek(SeekFrom::Start(start))?;
+    let mut buf = vec![0u8; len];
+    file.read_exact(&mut buf)?;
+    Ok(buf)
+}
+
+/// Constant-time byte equality for the session-token check, so a timing side
+/// channel can't recover the token byte by byte. Tokens are fixed length, so
+/// the early length-mismatch return leaks nothing useful (EH review #13).
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 /// The Tauri-registered handler. Bridges the Tauri `Request`/`Response` types
@@ -261,15 +312,11 @@ pub(crate) fn handle_vault_uri<R: Runtime>(
             .unwrap();
     };
 
-    // Snapshot the token + root under their locks (cheap, short hold).
-    let (token, root) = {
-        let token = state.session_token.lock().unwrap().clone();
-        let root = state.vault_root.lock().unwrap().clone();
-        (token, root)
-    };
-
-    let Some(root) = root else {
-        // No vault open: 503 (transient — frontend isn't loading media then).
+    // Read root + token from the single identity lock. Reading them together
+    // is the whole point of bundling (#12): the pair is always coherent — never
+    // a freshly-rotated token paired with the previous vault's root. `None`
+    // means no vault open → 503 (transient — frontend isn't loading media then).
+    let Some((root, token)) = state.root_and_token() else {
         return ResponseBuilder::new()
             .status(StatusCode::SERVICE_UNAVAILABLE)
             .body(Vec::new())

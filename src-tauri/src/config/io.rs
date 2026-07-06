@@ -33,13 +33,38 @@ fn global_config_path(app: &tauri::AppHandle) -> Result<PathBuf, SettingsError> 
 /// Atomic write via temp-then-rename so a crash never leaves a half-written
 /// file. Reused by every persist path in this module and by
 /// [`crate::vault_config`] (hence `pub(crate)`).
+///
+/// The temp file gets a nanosecond-suffix name so two concurrent writers never
+/// share the same temp file even when targeting the same destination (#34).
 pub(crate) fn atomic_write_json(path: &Path, json: &str) -> Result<(), SettingsError> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json)?;
-    std::fs::rename(&tmp, path)?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("tmp");
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|e| format!(".{e}"))
+        .unwrap_or_default();
+    let tmp = if let Some(parent) = path.parent() {
+        parent.join(format!(".{stem}.{nanos}.tmp{ext}"))
+    } else {
+        std::path::PathBuf::from(format!(".{stem}.{nanos}.tmp{ext}"))
+    };
+    // Open with create_new (O_EXCL) so any pre-existing file or symlink at the
+    // temp path fails — a symlink placed by an attacker cannot redirect the write.
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)?;
+    std::io::Write::write_all(&mut f, json.as_bytes())?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp); // best-effort: don't litter the config dir
+    })?;
     Ok(())
 }
 

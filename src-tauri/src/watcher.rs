@@ -85,9 +85,14 @@ pub(crate) fn start_vault_watcher(
             let mut hotkeys_dirty = false;
             let mut workspace_dirty = false;
             for ev in events {
+                use notify_debouncer_full::notify::event::ModifyKind;
                 use notify_debouncer_full::notify::EventKind;
                 let kind: &'static str = match ev.kind {
                     EventKind::Create(_) => "created",
+                    // #29: Match renames explicitly — they were falling into the
+                    // generic Modify(_) arm and surfacing as "modified", which
+                    // contradicted FsChangedPayload's documented "renamed" kind.
+                    EventKind::Modify(ModifyKind::Name(_)) => "renamed",
                     EventKind::Modify(_) => "modified",
                     EventKind::Remove(_) => "removed",
                     EventKind::Access(_) => continue,

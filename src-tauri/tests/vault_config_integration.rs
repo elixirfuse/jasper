@@ -160,3 +160,42 @@ fn delete_mode_defaults_when_only_appearance_exists() {
     let cfg = load_vault_config(&root).expect("load");
     assert_eq!(cfg["delete_mode"], "system", "delete_mode default injected");
 }
+
+// ── non-object JSON file in appearance.json is treated as empty ──
+#[test]
+fn load_treats_non_object_file_as_empty() {
+    let (_guard, root) = common::build_vault();
+    let path = root.join(".jasper").join("appearance.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, "[1, 2, 3]").unwrap();
+
+    let cfg = load_vault_config(&root).expect("load");
+    assert_eq!(cfg["accent_color"], "#7c3aed");
+}
+
+// ── attachment keys round-trip and route to app.json ──
+#[test]
+fn attachment_keys_round_trip_through_split_save() {
+    let (_guard, root) = common::build_vault();
+    let mut merged = Map::new();
+    merged.insert("accent_color".into(), json!("#abcdef"));
+    merged.insert("attachment_default_location".into(), json!("subfolder"));
+    merged.insert("attachment_subfolder_path".into(), json!("media"));
+    merged.insert("attachment_file_format".into(), json!("image-${date}.jpg"));
+
+    split_save_vault_config(&root, &merged).expect("split_save");
+
+    let back = load_vault_config(&root).expect("load");
+    assert_eq!(back["attachment_default_location"], "subfolder");
+    assert_eq!(back["attachment_subfolder_path"], "media");
+    assert_eq!(back["attachment_file_format"], "image-${date}.jpg");
+
+    let app_path = root.join(".jasper/appearance.json");
+    let app_raw: Value = serde_json::from_str(&std::fs::read_to_string(app_path).unwrap()).unwrap();
+    assert!(app_raw.get("attachment_default_location").is_none());
+
+    let main_path = root.join(".jasper/app.json");
+    let main_raw: Value =
+        serde_json::from_str(&std::fs::read_to_string(main_path).unwrap()).unwrap();
+    assert_eq!(main_raw["attachment_default_location"], "subfolder");
+}

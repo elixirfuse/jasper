@@ -13,21 +13,23 @@ pub(crate) fn with_root<T>(
     state: &State<AppState>,
     f: impl FnOnce(&Path) -> Result<T, VaultError>,
 ) -> Result<T, VaultError> {
-    let guard = state.vault_root.lock().unwrap();
-    let root = guard.as_ref().ok_or(VaultError::NoVault)?;
-    f(root)
+    let root = state.vault_root().ok_or(VaultError::NoVault)?;
+    f(&root)
 }
 
-/// Helper to clone the current vault root under its lock.
+/// Helper to clone the current vault root.
 pub(crate) fn clone_root(state: &State<AppState>) -> Result<PathBuf, VaultError> {
-    let guard = state.vault_root.lock().unwrap();
-    guard.as_ref().cloned().ok_or(VaultError::NoVault)
+    state.vault_root().ok_or(VaultError::NoVault)
 }
 
 /// Log a file write to suppress the subsequent watcher echo.
+/// Prunes stale entries (older than [`crate::ECHO_WINDOW`]) before pushing so
+/// the vector is self-bounding even when the watcher fails to spawn (#30).
 pub(crate) fn record_write(state: &State<AppState>, rel: &str) {
     let mut rw = state.recently_written.lock().unwrap();
-    rw.push((rel.to_owned(), Instant::now()));
+    let now = Instant::now();
+    rw.retain(|(_, t)| now.duration_since(*t) < crate::ECHO_WINDOW);
+    rw.push((rel.to_owned(), now));
 }
 
 /// Serialize a filesystem mutation through the worker.
@@ -54,6 +56,13 @@ where
 }
 
 /// Serialize a mutation and record a watcher-echo suppression log.
+///
+/// The echo-suppression entry is written BEFORE the mutation is submitted (#38):
+/// the 400ms-debounced watcher event fires relative to the write itself, not our
+/// completion time. A slow mutation whose link-rewrite pass takes >~2s would
+/// otherwise emit watcher events before the suppression entry existed, causing
+/// spurious frontend refreshes. A false suppression for a failed op is harmless
+/// (nothing changed on disk).
 pub(crate) fn mutate_and_record<T, F>(
     state: &State<AppState>,
     rel: &str,
@@ -65,8 +74,8 @@ where
 {
     let root = clone_root(state)?;
     let rel_str = rel.to_owned();
-    let res = run_mutation(state, move || f(&root))?;
     record_write(state, &rel_str);
+    let res = run_mutation(state, move || f(&root))?;
     Ok(res)
 }
 
@@ -77,7 +86,9 @@ pub(crate) fn with_cache<T>(
 ) -> Result<T, VaultError> {
     let root = clone_root(state)?;
     let cache = Arc::clone(&state.cache);
-    let mut guard = cache.lock().unwrap();
+    // Poison-tolerant (#11): one panicked handler holding this lock shouldn't
+    // turn every later cache read into a panic for the rest of the session.
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
     if guard.files.is_empty() {
         // A failed build is non-fatal: fall through with the empty cache so
         // `f` sees no links rather than erroring the whole command (matches
@@ -97,7 +108,7 @@ pub(crate) fn open_vault_root(
     path: &str,
     state: &State<AppState>,
     app: &AppHandle,
-) -> Result<(PathBuf, Vec<FileNode>), VaultError> {
+) -> Result<(PathBuf, Vec<FileNode>, bool), VaultError> {
     let canonical = PathBuf::from(path).canonicalize()?;
     if !canonical.is_dir() {
         return Err(VaultError::InvalidPath("not a directory".into()));
@@ -182,19 +193,21 @@ pub(crate) fn open_vault_root(
     );
     {
         let mut w = state.watcher.lock().unwrap();
+        if new_watcher.is_none() {
+            eprintln!(
+                "[vault] watcher failed to start for {} — filesystem events will not be surfaced",
+                canonical.display()
+            );
+        }
         *w = new_watcher; // old watcher dropped here, watch stopped
     }
 
     // Probe case-insensitivity once (cheap, self-cleaning) so later cards and
     // the get_vault_fs_info command can expose it. Best-effort → false.
+    // Returned to the caller, which publishes it in the atomic identity swap
+    // (the session token is minted there too); until that publish, no vault
+    // identity is visible, so a stale jasper-vault:// URL 503s.
     let insensitive = fsio::probe_case_insensitive(&canonical);
-    *state.case_insensitive.lock().unwrap() = insensitive;
-
-    // Rotate the jasper-vault:// session token so any resource URL minted
-    // while a DIFFERENT vault was open (still embedded in a not-yet-torn-down
-    // view) is rejected (403) by the protocol handler instead of silently
-    // resolving against this new vault's files under the old token.
-    *state.session_token.lock().unwrap() = crate::new_session_token();
 
     // (Re)spawn the per-vault mutation worker. Dropping the previous one joins
     // its thread, ensuring in-flight mutations from the prior vault drain and
@@ -204,7 +217,7 @@ pub(crate) fn open_vault_root(
         *m = Some(crate::FsioWorker::spawn());
     }
 
-    Ok((canonical, tree))
+    Ok((canonical, tree, insensitive))
 }
 
 /// Best-effort one-time lift of pre-card global appearance values

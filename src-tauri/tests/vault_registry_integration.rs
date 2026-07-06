@@ -121,14 +121,18 @@ fn resolve_by_id_and_by_path() {
 fn prune_drops_missing_paths_keeps_existing() {
     let (_guard, live_root) = common::build_vault();
     let live = live_root.to_string_lossy().into_owned();
-    let ghost = "/this/path/should/not/exist/xyz".to_owned();
+    // Create a temp dir, insert its canonical path, then delete the dir.
+    // The parent still exists (temp dir itself), so prune_missing must
+    // detect it as genuinely gone.
+    let ghost_dir = live_root.join("ghost-vault");
+    std::fs::create_dir_all(&ghost_dir).unwrap();
+    let ghost_canonical = ghost_dir.canonicalize().unwrap();
+    let ghost = ghost_canonical.to_string_lossy().into_owned();
+    std::fs::remove_dir_all(&ghost_dir).unwrap();
 
     let mut cfg = GlobalConfig::default();
     let gen = counter_gen();
     let live_id = upsert_vault_by_path(&mut cfg, &live, &gen);
-    // insert a ghost entry directly (upsert would refuse the nonexistent path
-    // because it trusts the caller passed a canonical path — emulate a stale
-    // entry left over from a moved/removed directory).
     cfg.vaults.insert(
         new_vault_id(),
         jasper_lib::VaultEntry {

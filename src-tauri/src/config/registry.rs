@@ -64,19 +64,43 @@ pub fn resolve_vault(cfg: &GlobalConfig, id_or_path: &str) -> Option<(String, Va
         .map(|(id, e)| (id.clone(), e.clone()))
 }
 
-/// Prune registry entries whose path is missing/empty/not-a-dir. Returns the
-/// ids that were pruned. Pure (no IO other than the path existence checks the
-/// caller already controls); window-state file cleanup is the caller's job.
+/// Prune registry entries whose path is genuinely gone (parent directory
+/// exists and is reachable, but the vault entry itself is missing or not a
+/// directory). When canonicalization fails because the parent is also
+/// unreachable (NAS not mounted, drive asleep, cloud folder not hydrated),
+/// the entry is preserved — the user can still see it in the registry and
+/// explicit removal remains their decision.
+///
+/// Returns the ids pruned. Window-state file cleanup is the caller's job.
 pub fn prune_missing(cfg: &mut GlobalConfig) -> Vec<String> {
     let stale: Vec<String> = cfg
         .vaults
         .iter()
         .filter_map(|(id, entry)| {
-            let bad = entry.path.trim().is_empty()
-                || PathBuf::from(&entry.path)
-                    .canonicalize()
-                    .map(|p| !p.is_dir())
-                    .unwrap_or(true);
+            let path = entry.path.trim();
+            if path.is_empty() {
+                return Some(id.clone());
+            }
+            let pb = PathBuf::from(path);
+            // Only prune when we can confirm the path is genuinely gone — not
+            // when the volume/mount is simply unreachable at this moment.
+            let bad = match pb.canonicalize() {
+                Ok(p) => !p.is_dir(), // exists but not a directory → prune
+                Err(e) => {
+                    // canonicalize failed. Distinguish "path deleted" (parent
+                    // still reachable) from "volume unmounted" (parent also
+                    // unreachable). If the parent doesn't exist either, the
+                    // whole mount is likely offline — keep the entry.
+                    let parent_unreachable = pb.parent().is_some_and(|parent| !parent.exists());
+                    if parent_unreachable {
+                        false // volume likely unmounted — keep
+                    } else if e.kind() == std::io::ErrorKind::NotFound {
+                        true // parent exists, path doesn't — genuinely deleted
+                    } else {
+                        false // I/O error (permissions, etc.) — keep
+                    }
+                }
+            };
             if bad {
                 Some(id.clone())
             } else {

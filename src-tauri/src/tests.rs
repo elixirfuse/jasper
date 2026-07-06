@@ -301,6 +301,43 @@ fn parse_extract_links_and_tags() {
 }
 
 #[test]
+fn parse_extract_rejects_loose_tags() {
+    // #18: `#` must be at a word boundary and the tag must have a non-digit.
+    let md = "ok #real and mid-word abc#nope and url http://x.com#frag and numeric #123 end";
+    let meta = parse::extract(md);
+    assert!(meta.tags.contains(&"real".to_owned()), "{:?}", meta.tags);
+    assert!(
+        !meta.tags.iter().any(|t| t == "nope"),
+        "mid-word tag leaked: {:?}",
+        meta.tags
+    );
+    assert!(
+        !meta.tags.iter().any(|t| t == "frag"),
+        "url fragment became a tag: {:?}",
+        meta.tags
+    );
+    assert!(
+        !meta.tags.iter().any(|t| t == "123"),
+        "numeric-only tag leaked: {:?}",
+        meta.tags
+    );
+}
+
+#[test]
+fn extract_frontmatter_requires_exact_fences() {
+    // #23: a `----` thematic break must NOT be read as a frontmatter fence.
+    let real = "---\nstatus: active\n---\nbody";
+    assert_eq!(
+        crate::search::extract_frontmatter(real).and_then(|m| m.get("status").cloned()),
+        Some("active".to_owned())
+    );
+    // Opener is a thematic break, not `---`.
+    assert!(crate::search::extract_frontmatter("----\nstatus: active\n----\nbody").is_none());
+    // No closing `---` line at all.
+    assert!(crate::search::extract_frontmatter("---\nstatus: active\nbody").is_none());
+}
+
+#[test]
 fn parse_render_heading_list_wikilink() {
     let md = "# Hello\n\n- item one\n- item two\n\n[[Welcome]]";
     let html = parse::render(md, |target| {
@@ -818,10 +855,19 @@ fn build_response_serves_file_on_valid_token() {
         res.headers()
             .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
             .unwrap(),
-        "*"
+        "tauri://localhost"
     );
     assert_eq!(res.headers().get(header::X_FRAME_OPTIONS).unwrap(), "DENY");
     assert_eq!(res.headers().get(header::ACCEPT_RANGES).unwrap(), "bytes");
+    // #33: CSP sandbox + nosniff on every response.
+    assert_eq!(
+        res.headers().get("Content-Security-Policy").unwrap(),
+        "sandbox"
+    );
+    assert_eq!(
+        res.headers().get("X-Content-Type-Options").unwrap(),
+        "nosniff"
+    );
     assert!(!res.body().is_empty());
 }
 

@@ -102,20 +102,33 @@ use tauri::{AppHandle, Manager, Runtime};
 pub const VAULT_SCHEME: &str = "jasper-vault";
 
 // ── State ───────────────────────────────────────────────
+/// The coherence-critical identity of the currently-open vault. Bundled so it
+/// swaps atomically — see [`AppState::identity`].
+#[derive(Debug, Clone)]
+pub(crate) struct VaultIdentity {
+    pub(crate) root: PathBuf,
+    pub(crate) token: String,
+    pub(crate) id: String,
+    pub(crate) case_insensitive: bool,
+}
+
 /// Application state shared across command handlers.
 pub struct AppState {
-    pub(crate) vault_root: Mutex<Option<PathBuf>>,
+    /// Identity of the open vault (root, session token, registry id,
+    /// case-insensitivity) behind ONE lock, so a vault switch is a single
+    /// atomic publish — the protocol handler can never observe a new session
+    /// token paired with the previous vault's root (EH review #12). Published
+    /// as the LAST step of opening, after the data fields below
+    /// (cache/mutator/watcher/active_*) are warm; cleared on teardown.
+    pub(crate) identity: Mutex<Option<VaultIdentity>>,
     pub(crate) watcher: Mutex<Option<WatcherHandle>>,
     pub(crate) recently_written: Arc<Mutex<Vec<(String, Instant)>>>,
     pub(crate) cache: Arc<Mutex<MetadataCache>>,
     pub(crate) config: Mutex<GlobalConfig>,
-    pub(crate) active_vault_id: Mutex<Option<String>>,
-    pub(crate) case_insensitive: Mutex<bool>,
     pub(crate) mutator: Mutex<Option<FsioWorker>>,
     pub(crate) active_vault_config: Arc<Mutex<serde_json::Map<String, serde_json::Value>>>,
     pub(crate) active_hotkeys: Arc<Mutex<hotkeys::HotkeyMap>>,
     pub(crate) active_workspace: Arc<Mutex<workspace::WorkspaceState>>,
-    pub(crate) session_token: Mutex<String>,
     pub(crate) cli_daemon: Mutex<Option<cli_server::CliDaemon>>,
     /// CLI events resolved from this process's OWN argv on a cold start
     /// (before any frontend listener could exist to receive a live emit).
@@ -139,21 +152,68 @@ pub(crate) fn new_session_token() -> String {
 impl Default for AppState {
     fn default() -> Self {
         Self {
-            vault_root: Mutex::new(None),
+            identity: Mutex::new(None),
             watcher: Mutex::new(None),
             recently_written: Arc::new(Mutex::new(Vec::new())),
             cache: Arc::new(Mutex::new(MetadataCache::default())),
             config: Mutex::new(GlobalConfig::default()),
-            active_vault_id: Mutex::new(None),
-            case_insensitive: Mutex::new(false),
             mutator: Mutex::new(None),
             active_vault_config: Arc::new(Mutex::new(serde_json::Map::new())),
             active_hotkeys: Arc::new(Mutex::new(hotkeys::default_hotkeys())),
             active_workspace: Arc::new(Mutex::new(workspace::WorkspaceState::default_tree())),
-            session_token: Mutex::new(new_session_token()),
             cli_daemon: Mutex::new(None),
             pending_cli_events: Mutex::new(Vec::new()),
         }
+    }
+}
+
+impl AppState {
+    /// Poison-tolerant lock on [`identity`](Self::identity): a panic elsewhere
+    /// shouldn't turn every vault-state read into a cascade of panics (EH
+    /// review #11) — recover the inner value instead.
+    fn identity_guard(&self) -> std::sync::MutexGuard<'_, Option<VaultIdentity>> {
+        self.identity.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Vault root, or `None` when no vault is open.
+    pub(crate) fn vault_root(&self) -> Option<PathBuf> {
+        self.identity_guard().as_ref().map(|i| i.root.clone())
+    }
+
+    /// Registry id of the open vault, or `None`.
+    pub(crate) fn active_vault_id(&self) -> Option<String> {
+        self.identity_guard().as_ref().map(|i| i.id.clone())
+    }
+
+    /// `jasper-vault://` session token of the open vault, or `None`.
+    pub(crate) fn session_token(&self) -> Option<String> {
+        self.identity_guard().as_ref().map(|i| i.token.clone())
+    }
+
+    /// Root + token together — the protocol handler needs both coherently, and
+    /// reading them from one lock is the whole point of bundling (#12).
+    pub(crate) fn root_and_token(&self) -> Option<(PathBuf, String)> {
+        self.identity_guard()
+            .as_ref()
+            .map(|i| (i.root.clone(), i.token.clone()))
+    }
+
+    /// Whether the open vault's filesystem is case-insensitive (false if none).
+    pub(crate) fn case_insensitive(&self) -> bool {
+        self.identity_guard()
+            .as_ref()
+            .map(|i| i.case_insensitive)
+            .unwrap_or(false)
+    }
+
+    /// Publish a freshly-opened vault's identity in one atomic swap.
+    pub(crate) fn publish_identity(&self, identity: VaultIdentity) {
+        *self.identity_guard() = Some(identity);
+    }
+
+    /// Clear identity on teardown; a lingering `jasper-vault://` URL then 503s.
+    pub(crate) fn clear_identity(&self) {
+        *self.identity_guard() = None;
     }
 }
 
@@ -206,6 +266,7 @@ pub fn run() {
             commands::get_vault_config,
             commands::set_vault_config,
             commands::save_vault_config,
+            commands::get_default_hotkeys,
             commands::get_hotkeys,
             commands::set_hotkeys,
             commands::save_hotkeys,
@@ -213,6 +274,7 @@ pub fn run() {
             commands::set_workspace,
             commands::save_workspace,
             commands::search_vault,
+            commands::resolve_wikilink,
             commands::get_backlinks,
             commands::get_graph_edges,
             commands::get_file_metadata,
@@ -252,7 +314,7 @@ fn handle_second_instance<R: Runtime>(app: &tauri::AppHandle<R>, argv: Vec<Strin
     if !cfg.cli {
         return;
     }
-    let active_id = state.active_vault_id.lock().unwrap().clone();
+    let active_id = state.active_vault_id();
     let request = cli::parse_cli_args(&argv, false);
     let outcome = cli::dispatch_request(&cfg, &request, &cwd, active_id.as_deref());
     match outcome {
@@ -278,7 +340,16 @@ fn handle_second_instance<R: Runtime>(app: &tauri::AppHandle<R>, argv: Vec<Strin
 /// race that load and be silently dropped. The frontend pulls this once,
 /// early in its own startup, via `cli_server::take_pending_cli_events`.
 fn dispatch_own_argv_on_cold_start(app: &AppHandle) {
-    let argv: Vec<String> = std::env::args().collect();
+    // #21: macOS Finder cold-starts pass a `-psn_0_<n>` process-serial-number
+    // argument (and other launchers may inject `-`-prefixed junk);
+    // `parse_cli_args` would treat it as a bare command id and queue a spurious
+    // `cli://command` event. Drop `-`-prefixed tokens, keeping argv[0] (the
+    // binary path).
+    let argv: Vec<String> = std::env::args()
+        .enumerate()
+        .filter(|(i, a)| *i == 0 || !a.starts_with('-'))
+        .map(|(_, a)| a)
+        .collect();
     // Only a real invocation (more than just the binary path) is worth
     // resolving; a bare double-click/launcher-icon start has nothing to do.
     if argv.len() < 2 {

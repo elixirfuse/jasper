@@ -25,38 +25,60 @@ pub enum FramingError {
     HandshakeTimeout,
 }
 
-/// Read the JSON header line from a connection. Reads byte-by-byte until the
-/// first `\n`, then deserializes. The card's "unshift trailing bytes back onto
-/// the stream" matters only for interactive stdin passthrough (deferred), so
-/// here trailing bytes are simply discarded with a documented note.
+/// Read the JSON header line from a connection. Reads byte-by-byte from a
+/// buffered reader until the first `\n` (or EOF), with a 64 KiB size guard
+/// checked before every byte pushed so a misbehaving client can't exhaust
+/// memory. Trailing bytes after the newline are intentionally discarded.
 pub async fn read_header<R>(reader: &mut R) -> Result<WireHeader, FramingError>
 where
     R: tokio::io::AsyncRead + Unpin,
 {
-    use tokio::io::AsyncReadExt;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let mut buf = BufReader::new(reader);
     let mut line = Vec::new();
-    let mut byte = [0u8; 1];
     loop {
-        let n = reader.read(&mut byte).await.map_err(FramingError::Io)?;
-        if n == 0 {
-            // EOF before newline.
-            if line.is_empty() {
-                return Err(FramingError::Eof);
+        let available = match buf.fill_buf().await {
+            Ok([]) => {
+                // EOF. Tolerate a header sent without a trailing newline;
+                // only treat empty-on-entry as a protocol error.
+                if line.is_empty() {
+                    return Err(FramingError::Eof);
+                }
+                break;
             }
-            break; // tolerate a header sent without a trailing newline
-        }
-        if byte[0] == b'\n' {
-            break;
-        }
-        line.push(byte[0]);
-        // Bound the header at 64 KiB so a misbehaving client can't exhaust memory.
-        if line.len() > 64 * 1024 {
+            Ok(b) => b,
+            Err(e) => return Err(FramingError::Io(e)),
+        };
+        // Bound BEFORE consuming any bytes — a misbehaving client that keeps
+        // sending without `\n` must trigger HeaderTooLarge, not grow `line`
+        // unboundedly (#48).
+        if line.len() + available.len() > 64 * 1024 {
+            // Scan this chunk for a newline. If one is within the bound, the
+            // line ends here; otherwise we'd exceed it.
+            if let Some(nl) = available.iter().position(|&b| b == b'\n') {
+                if line.len() + nl <= 64 * 1024 {
+                    line.extend_from_slice(&available[..=nl]);
+                    buf.consume(nl + 1);
+                    break;
+                }
+            }
             return Err(FramingError::HeaderTooLarge);
         }
+        // Scan for newline in this chunk. If found, consume up to and including
+        // it and stop; otherwise buffer the whole chunk and continue.
+        if let Some(nl) = available.iter().position(|&b| b == b'\n') {
+            line.extend_from_slice(&available[..=nl]);
+            buf.consume(nl + 1);
+            break;
+        }
+        let len = available.len();
+        line.extend_from_slice(available);
+        buf.consume(len);
     }
-    // Trailing bytes after the newline are intentionally discarded: the
-    // non-interactive path doesn't read stdin beyond the header. (When the
-    // interactive TUI lands, this becomes a buffered-reader unshift.)
+    // Strip the trailing newline if present (always present unless EOF).
+    if line.ends_with(b"\n") {
+        line.pop();
+    }
     let s = std::str::from_utf8(&line).map_err(|_| FramingError::NonUtf8)?;
     serde_json::from_str::<WireHeader>(s).map_err(|e| FramingError::InvalidJson(e.to_string()))
 }

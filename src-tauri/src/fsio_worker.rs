@@ -36,10 +36,12 @@ use crate::fsio::VaultError;
 /// failed to the caller (the underlying fs op may still complete late).
 pub const WATCHDOG: Duration = Duration::from_secs(60);
 
-/// A single serialized mutation: a type-erased closure + its reply channel.
+/// A single serialized mutation: a type-erased closure, a reply channel, and
+/// a "started" signal so the caller knows when this job began executing (#36).
 struct Job {
     run: Box<dyn FnOnce() -> Result<(), VaultError> + Send + 'static>,
     reply: mpsc::Sender<Result<(), VaultError>>,
+    started: mpsc::Sender<()>,
 }
 
 /// Cheap, `Clone`-able handle to a running worker's submission channel.
@@ -59,18 +61,31 @@ pub struct WorkerHandle {
 impl WorkerHandle {
     /// Submit a mutation (returning `()`) and block until it completes or the
     /// watchdog fires. Jobs run strictly in submission order.
+    ///
+    /// The watchdog clock starts when the job *begins executing* (after the
+    /// worker signals it has started), not at submission time (#36). This
+    /// confines a timeout to the actually-slow job instead of poisoning every
+    /// mutation queued behind it.
     pub fn submit<F>(&self, run: F) -> Result<(), VaultError>
     where
         F: FnOnce() -> Result<(), VaultError> + Send + 'static,
     {
         let (reply_tx, reply_rx) = mpsc::channel();
+        let (started_tx, started_rx) = mpsc::channel();
         let job = Job {
             run: Box::new(run),
             reply: reply_tx,
+            started: started_tx,
         };
         self.tx
             .send(job)
             .map_err(|_| VaultError::Io("mutation worker dropped job".into()))?;
+        // Wait for the worker to dequeue this job and signal it started
+        // (bounded by queue depth × execution time of jobs ahead).
+        if started_rx.recv().is_err() {
+            return Err(VaultError::Io("mutation worker disconnected".into()));
+        }
+        // Now start the watchdog clock — only actual execution time counts.
         match reply_rx.recv_timeout(self.watchdog) {
             Ok(result) => result,
             Err(RecvTimeoutError::Timeout) => Err(VaultError::Io(
@@ -138,6 +153,9 @@ impl FsioWorker {
                 // would fail for the rest of the session with a generic
                 // "mutation worker dropped job" error and no recovery.
                 for job in rx {
+                    // Signal the submitter that this job has started executing
+                    // so it only counts execution time against the watchdog (#36).
+                    let _ = job.started.send(());
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job.run))
                         .unwrap_or_else(|payload| {
                             let msg = payload

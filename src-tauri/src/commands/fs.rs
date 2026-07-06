@@ -6,11 +6,18 @@ use super::helpers::{clone_root, mutate_and_record, record_write, run_mutation, 
 use crate::{fsio, metadata, AppState, FileNode, FileStat, VaultError};
 
 /// Extended rename result carrying the count of `[[wikilinks]]` rewritten.
+/// When link rewriting fails partway, the rename itself has already landed on
+/// disk — `link_rewrite_error` carries the failure while the rename result is
+/// still reported so the frontend can tell the user the truth instead of
+/// retrying and hitting `AlreadyExists`.
 #[derive(Debug, Serialize, PartialEq)]
 pub struct RenameResultWithLinks {
     pub old_rel: String,
     pub new_rel: String,
     pub links_rewritten: usize,
+    /// Non-empty when the rename succeeded on disk but link rewriting failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link_rewrite_error: Option<String>,
 }
 
 /// Internal result of a serialized rename + link-rewrite pass.
@@ -19,6 +26,8 @@ pub(super) struct RenameOutcome {
     pub(super) new_rel: String,
     pub(super) links_touched: usize,
     pub(super) refs: Vec<String>,
+    /// Non-fatal error from the link-rewrite pass (rename already landed).
+    pub(super) rewrite_err: Option<String>,
 }
 
 /// Vault-wide filesystem info surfaced to the frontend: whether the open
@@ -31,9 +40,8 @@ pub struct VaultFsInfo {
 /// Re-read the currently open vault's tree.
 #[tauri::command]
 pub fn read_vault_tree(state: State<AppState>) -> Result<Vec<FileNode>, VaultError> {
-    let guard = state.vault_root.lock().unwrap();
-    let root = guard.as_ref().ok_or(VaultError::NoVault)?;
-    fsio::read_tree(root)
+    let root = state.vault_root().ok_or(VaultError::NoVault)?;
+    fsio::read_tree(&root)
 }
 
 /// Read a file's contents.
@@ -52,7 +60,7 @@ pub fn get_file_stat(rel: String, state: State<AppState>) -> Result<FileStat, Va
 #[tauri::command]
 pub fn get_vault_fs_info(state: State<AppState>) -> VaultFsInfo {
     VaultFsInfo {
-        case_insensitive: *state.case_insensitive.lock().unwrap(),
+        case_insensitive: state.case_insensitive(),
     }
 }
 
@@ -67,7 +75,11 @@ fn reindex_after_write(state: &State<AppState>, rel: &str) {
     let Ok(root) = clone_root(state) else {
         return;
     };
-    let _ = state.cache.lock().unwrap().index_path(&root, rel);
+    let _ = state
+        .cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .index_path(&root, rel);
 }
 
 /// Write/overwrite a file.
@@ -110,16 +122,44 @@ pub fn create_note(
 /// Frontend resolves the attachment folder (root/current/subfolder) per
 /// `attachment_default_location` config and passes the full vault-relative
 /// `rel`; the backend just writes to that path under the containment guard.
+///
+/// #14: the bytes arrive as a RAW IPC body (not a JSON int-array, which
+/// serializes a multi-MB paste into a huge, slow JSON string). `rel` rides in a
+/// percent-encoded `rel` header so a unicode filename survives the ASCII-only
+/// header; it is percent-decoded here with the same helper the protocol handler
+/// uses. mtime is intentionally not preserved for a freshly pasted attachment.
 #[tauri::command]
 pub fn create_attachment(
-    rel: String,
-    contents: Vec<u8>,
-    mtime_ms: Option<u128>,
+    request: tauri::ipc::Request<'_>,
     state: State<AppState>,
 ) -> Result<FileNode, VaultError> {
+    let contents = match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => bytes.clone(),
+        tauri::ipc::InvokeBody::Json(_) => {
+            return Err(VaultError::InvalidPath(
+                "create_attachment expects a raw byte body".into(),
+            ))
+        }
+    };
+    // Cap attachment size: the bytes are buffered whole (JS ArrayBuffer + this
+    // Vec) across IPC, so an unbounded paste is an OOM/UI-freeze vector. 100 MB
+    // matches the media-serving cap in `build_vault_response`.
+    const MAX_ATTACHMENT_SIZE: usize = 100 * 1024 * 1024;
+    if contents.len() > MAX_ATTACHMENT_SIZE {
+        return Err(VaultError::InvalidPath(format!(
+            "attachment too large: {} bytes (max {MAX_ATTACHMENT_SIZE})",
+            contents.len()
+        )));
+    }
+    let rel_encoded = request
+        .headers()
+        .get("rel")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| VaultError::InvalidPath("create_attachment missing rel header".into()))?;
+    let rel = crate::protocol::percent_decode_path(rel_encoded);
     let rel_for_op = rel.clone();
     let node = mutate_and_record(&state, &rel, move |root| {
-        fsio::create_attachment_at(root, &rel_for_op, &contents, mtime_ms)
+        fsio::create_attachment_at(root, &rel_for_op, &contents, None)
     })?;
     Ok(node)
 }
@@ -147,36 +187,33 @@ pub fn rename_entry(
     let from_for_worker = from.clone();
     let to_for_worker = to.clone();
 
+    // #38: Record echo-suppression writes BEFORE submitting the mutation so
+    // the watcher sees them when the 400ms-debounced event fires. A false
+    // suppression for a failed op is harmless. Previously these were after
+    // run_mutation, which missed slow rename+rewrite jobs (>~2s).
+    record_write(&state, &from);
+    record_write(&state, &to);
+
     let outcome = run_mutation(&state, move || {
         let res = fsio::rename_at(&root, &from_for_worker, &to_for_worker)?;
-        let (links_touched, refs) = if do_rewrite {
-            // `rewrite_links` reports exactly which files it rewrote as it
-            // rewrites them; re-scanning for the old stem afterwards (as this
-            // used to) would always come back empty, since every matching
-            // file's content has already been rewritten to the new stem by
-            // the time a re-scan could run.
-            let report = metadata::rewrite_links(&root, &res.old_rel, &res.new_rel).map_err(
-                |e| match e {
-                    metadata::RewriteError::Io(m) => VaultError::Io(m),
-                },
-            )?;
-            (report.links_touched, report.touched_files)
+        let (links_touched, refs, rewrite_err) = if do_rewrite {
+            match metadata::rewrite_links(&root, &res.old_rel, &res.new_rel) {
+                Ok(report) => (report.links_touched, report.touched_files, None),
+                Err(e) => (0, Vec::new(), Some(format!("link rewrite failed: {e:?}"))),
+            }
         } else {
-            (0, Vec::new())
+            (0, Vec::new(), None)
         };
         Ok::<_, VaultError>(RenameOutcome {
             old_rel: res.old_rel,
             new_rel: res.new_rel,
             links_touched,
             refs,
+            rewrite_err,
         })
     })?;
-
-    record_write(&state, &from);
-    record_write(&state, &to);
     {
-        let still_same_vault =
-            state.vault_root.lock().unwrap().as_deref() == Some(reindex_root.as_path());
+        let still_same_vault = state.vault_root().as_deref() == Some(reindex_root.as_path());
         if still_same_vault {
             let cache = Arc::clone(&state.cache);
             // Re-key the renamed file's own cache entry (content unchanged,
@@ -185,11 +222,11 @@ pub fn rename_entry(
             // full-vault reopen.
             cache
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .rename_path(&outcome.old_rel, &outcome.new_rel);
             for rel in &outcome.refs {
                 record_write(&state, rel);
-                let mut c = cache.lock().unwrap();
+                let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
                 let _ = c.index_path(&reindex_root, rel);
             }
         } else {
@@ -203,6 +240,7 @@ pub fn rename_entry(
         old_rel: outcome.old_rel,
         new_rel: outcome.new_rel,
         links_rewritten: outcome.links_touched,
+        link_rewrite_error: outcome.rewrite_err,
     })
 }
 

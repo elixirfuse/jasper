@@ -1,17 +1,9 @@
-//! Full-text vault search with structured operators.
-//!
-//! Query syntax (all combinable in one query string):
-//!   `path:Folder`     — file's vault-relative path contains "Folder"
-//!   `file:name`       — file basename contains "name"
-//!   `tag:#foo`        — file contains the tag "foo" (# optional)
-//!   `line:42`         — match only line 42
-//!   `section:Heading` — match only lines under that heading
-//!   `[key]`           — frontmatter YAML key exists (any truthy value)
-//!   `[key:value]`     — frontmatter key equals value (string comparison)
-//!   bare terms        — matched as case-insensitive substrings in content
+//! Core search matching and execution engine.
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+
+use super::query::ParsedQuery;
 
 /// A single search result hit.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -26,113 +18,11 @@ pub struct SearchHit {
     pub matched_operator: String,
 }
 
-/// Parsed representation of a search query.
-#[derive(Debug, Default, PartialEq)]
-pub struct ParsedQuery {
-    /// Plain content terms (case-insensitive substring match).
-    pub terms: Vec<String>,
-    /// path: operator — vault-relative path must contain this substring.
-    pub path: Option<String>,
-    /// file: operator — file basename must contain this substring.
-    pub file: Option<String>,
-    /// tag: operator — file must contain this tag (without #).
-    pub tag: Option<String>,
-    /// line: operator — match only this 1-based line number.
-    pub line: Option<usize>,
-    /// section: operator — restrict matches to lines under this heading.
-    pub section: Option<String>,
-    /// [key] or [key:value] frontmatter property predicates.
-    pub properties: Vec<PropertyPredicate>,
-}
-
-/// A [key] or [key:value] frontmatter predicate.
-#[derive(Debug, PartialEq)]
-pub struct PropertyPredicate {
-    pub key: String,
-    /// None means "key must exist"; Some(v) means "key must equal v".
-    pub value: Option<String>,
-}
-
-/// Parse a raw query string into a [`ParsedQuery`].
-///
-/// Tokens are whitespace-split. Quoted strings (double-quotes) are preserved
-/// as a single term/value. Operator tokens have the form `op:value` or `[key]`/`[key:value]`.
-pub fn parse_query(raw: &str) -> ParsedQuery {
-    let mut q = ParsedQuery::default();
-    // Tokenize: respect double-quoted spans.
-    let tokens = tokenize(raw);
-    for tok in tokens {
-        if tok.starts_with('[') && tok.ends_with(']') {
-            // [key] or [key:value]
-            let inner = &tok[1..tok.len() - 1];
-            if let Some(colon) = inner.find(':') {
-                q.properties.push(PropertyPredicate {
-                    key: inner[..colon].trim().to_lowercase(),
-                    value: Some(inner[colon + 1..].trim().to_owned()),
-                });
-            } else {
-                q.properties.push(PropertyPredicate {
-                    key: inner.trim().to_lowercase(),
-                    value: None,
-                });
-            }
-        } else if let Some(rest) = tok.strip_prefix("path:") {
-            q.path = Some(rest.to_owned());
-        } else if let Some(rest) = tok.strip_prefix("file:") {
-            q.file = Some(rest.to_owned());
-        } else if let Some(rest) = tok.strip_prefix("tag:") {
-            // strip leading # if provided
-            let tag = rest.strip_prefix('#').unwrap_or(rest);
-            q.tag = Some(tag.to_owned());
-        } else if let Some(rest) = tok.strip_prefix("line:") {
-            if let Ok(n) = rest.parse::<usize>() {
-                q.line = Some(n);
-            }
-        } else if let Some(rest) = tok.strip_prefix("section:") {
-            q.section = Some(rest.to_owned());
-        } else if !tok.is_empty() {
-            q.terms.push(tok.to_lowercase());
-        }
-    }
-    q
-}
-
-/// Split `s` into whitespace-separated tokens, respecting double-quoted spans.
-fn tokenize(s: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut in_quotes = false;
-
-    for ch in s.chars() {
-        match ch {
-            '"' => {
-                in_quotes = !in_quotes;
-                // Don't include the quote char itself.
-            }
-            c if c.is_whitespace() && !in_quotes => {
-                if !current.is_empty() {
-                    tokens.push(current.clone());
-                    current.clear();
-                }
-            }
-            c => current.push(c),
-        }
-    }
-    if !current.is_empty() {
-        tokens.push(current);
-    }
-    tokens
-}
-
 /// Search `root` vault using the given [`ParsedQuery`], returning ranked hits.
 ///
 /// Each `.md` file is scored; non-`.md` files are included only for
 /// path/file filter matches (no content scan).
-//
-// Sequential scan — vault search is I/O-bound over local files and fast enough
-// for typical vaults. Re-add rayon (`.par_iter()`) only if a real large vault
-// measures slow.
-//
+///
 /// Ranking: hits from structured operators (tag, section, property) rank above
 /// bare-term hits. Within a tier, order is stable (filesystem walk order).
 pub fn search_vault(root: &Path, query: &ParsedQuery) -> Vec<SearchHit> {
@@ -184,6 +74,47 @@ pub(crate) fn collect_md_files(root: &Path) -> Vec<std::path::PathBuf> {
         })
         .map(|e| e.path().to_path_buf())
         .collect()
+}
+
+/// Every non-hidden file under `root` as a vault-relative forward-slashed path
+/// (all extensions, not just `.md`). Wikilink/embed resolution passes this to
+/// `resolve_target` so `![[image.png]]` and `[[MyCanvas]]` resolve against
+/// attachments and canvases — Obsidian resolves links against the whole vault,
+/// not only notes. Kept separate from `collect_md_files` (the link-graph and
+/// search surface stay `.md`-only).
+pub(crate) fn collect_all_files(root: &Path) -> Vec<String> {
+    use walkdir::WalkDir;
+    WalkDir::new(root)
+        .sort_by_file_name()
+        .into_iter()
+        .filter_entry(|e| {
+            e.depth() == 0
+                || e.file_name()
+                    .to_str()
+                    .map(|s| !s.starts_with('.'))
+                    .unwrap_or(false)
+        })
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file())
+        .filter_map(|e| {
+            e.path()
+                .strip_prefix(root)
+                .ok()
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+        })
+        .collect()
+}
+
+/// Is `line` an ATX heading? 1-6 leading `#` followed by a space/tab or the
+/// line end. `#tag notes` (no space, 1 hash but immediately a letter) is not a
+/// heading; `####### x` (7 hashes) is not either.
+fn is_atx_heading(line: &str) -> bool {
+    let hashes = line.chars().take_while(|&c| c == '#').count();
+    if !(1..=6).contains(&hashes) {
+        return false;
+    }
+    // `#` is one byte, so the char count equals the byte offset.
+    matches!(line[hashes..].chars().next(), None | Some(' ') | Some('\t'))
 }
 
 /// Scan one file against the query; return all hits.
@@ -279,12 +210,22 @@ fn scan_file(abs_path: &Path, rel_path: &str, query: &ParsedQuery) -> Vec<Search
         // Track current section heading.
         let mut current_section: Option<String> = None;
         let section_filter = query.section.as_ref().map(|s| s.to_lowercase());
+        // #20: track fenced code so a `# comment` inside a code block isn't
+        // mistaken for a section heading. (Term matching still runs inside code
+        // blocks — searching code content is intentional, matching Obsidian.)
+        let mut in_fence = false;
 
         for (idx, line_text) in lines.iter().enumerate() {
             let line_no = idx + 1; // 1-based
 
-            // Update section tracker.
-            if line_text.starts_with('#') {
+            let ls = line_text.trim_start();
+            if ls.starts_with("```") || ls.starts_with("~~~") {
+                in_fence = !in_fence;
+            }
+
+            // Update section tracker. #20: an ATX heading is 1-6 `#` followed by
+            // a space (or line end); `#tag notes` is NOT a heading.
+            if !in_fence && is_atx_heading(line_text) {
                 let heading = line_text.trim_start_matches('#').trim().to_owned();
                 current_section = Some(heading);
             }
@@ -364,9 +305,23 @@ pub(crate) fn extract_frontmatter(
     content: &str,
 ) -> Option<std::collections::HashMap<String, String>> {
     let body = content.trim_start();
-    let after = body.strip_prefix("---")?;
-    let end = after.find("\n---")?;
-    let block = &after[..end];
+    let mut lines = body.lines();
+    if lines.next()? != "---" {
+        return None;
+    }
+    let mut block = String::new();
+    let mut closed = false;
+    for line in lines {
+        if line == "---" {
+            closed = true;
+            break;
+        }
+        block.push_str(line);
+        block.push('\n');
+    }
+    if !closed {
+        return None;
+    }
 
     let mut map = std::collections::HashMap::new();
     for line in block.lines() {
@@ -386,4 +341,20 @@ pub(crate) fn extract_frontmatter(
         map.insert(key.to_owned(), val.to_owned());
     }
     Some(map)
+}
+
+#[cfg(test)]
+mod heading_tests {
+    use super::is_atx_heading;
+
+    #[test]
+    fn atx_heading_requires_hash_space() {
+        assert!(is_atx_heading("# Title"));
+        assert!(is_atx_heading("### Deep"));
+        assert!(is_atx_heading("#")); // empty ATX heading
+        assert!(!is_atx_heading("#tag notes"));
+        assert!(!is_atx_heading("#tag"));
+        assert!(!is_atx_heading("####### too many"));
+        assert!(!is_atx_heading("no hash"));
+    }
 }

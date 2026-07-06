@@ -27,15 +27,16 @@ pub fn set_settings(
         cfg.frame = settings.frame;
         cfg.cli = settings.cli;
         cfg.vault_path = settings.vault_path;
+        cfg.locale = settings.locale;
         (cfg.cli, cfg.clone())
     };
-    // sync_cli_daemon can block for up to ~2s tearing down the CLI daemon
-    // (CliDaemon::drop's bounded thread-join) — must run with state.config
-    // already unlocked, or every other command needing that lock (get_settings,
-    // list_vaults, add_vault, open_vault, close_vault, ...) stalls for up to
-    // 2s behind it. Mirrors set_cli_enabled below.
+    // #41: Persist first, then sync the daemon. If save_global fails, the
+    // running daemon state doesn't diverge from on-disk config. The config lock
+    // is already dropped so sync_cli_daemon's bounded thread-join doesn't
+    // block other commands.
+    save_global(&app, &cfg_snapshot)?;
     sync_cli_daemon(&app, cli);
-    save_global(&app, &cfg_snapshot)
+    Ok(())
 }
 
 /// Toggle just the CLI flag.
@@ -57,13 +58,7 @@ pub fn set_cli_enabled(
 /// Return the URL prefix the frontend prepends to vault-relative media paths.
 #[tauri::command]
 pub fn get_resource_prefix(state: State<AppState>) -> Result<String, VaultError> {
-    {
-        let guard = state.vault_root.lock().unwrap();
-        if guard.is_none() {
-            return Err(VaultError::NoVault);
-        }
-    }
-    let token = state.session_token.lock().unwrap().clone();
+    let token = state.session_token().ok_or(VaultError::NoVault)?;
     Ok(format!("{VAULT_SCHEME}://{token}/"))
 }
 
@@ -72,7 +67,7 @@ pub fn get_resource_prefix(state: State<AppState>) -> Result<String, VaultError>
 pub fn get_vault_config(
     state: State<AppState>,
 ) -> Result<serde_json::Map<String, serde_json::Value>, VaultError> {
-    if state.vault_root.lock().unwrap().is_none() {
+    if state.vault_root().is_none() {
         return Err(VaultError::NoVault);
     }
     Ok(state.active_vault_config.lock().unwrap().clone())
@@ -85,7 +80,7 @@ pub fn set_vault_config(
     value: serde_json::Value,
     state: State<AppState>,
 ) -> Result<(), VaultError> {
-    if state.vault_root.lock().unwrap().is_none() {
+    if state.vault_root().is_none() {
         return Err(VaultError::NoVault);
     }
     state.active_vault_config.lock().unwrap().insert(key, value);
@@ -98,10 +93,19 @@ pub fn save_vault_config(state: State<AppState>) -> Result<(), VaultError> {
     flush_vault_config(&state)
 }
 
+/// Return the factory-default hotkey map (no vault required). The frontend
+/// fetches this at startup as the single source of truth for defaults, so the
+/// JS side no longer hand-maintains a parallel `DEFAULT_HOTKEYS` table that
+/// could silently drift from `hotkeys::default_hotkeys()`.
+#[tauri::command]
+pub fn get_default_hotkeys() -> serde_json::Value {
+    hotkeys::to_value(&hotkeys::default_hotkeys())
+}
+
 /// Return the active vault's merged hotkey map.
 #[tauri::command]
 pub fn get_hotkeys(state: State<AppState>) -> Result<serde_json::Value, VaultError> {
-    if state.vault_root.lock().unwrap().is_none() {
+    if state.vault_root().is_none() {
         return Err(VaultError::NoVault);
     }
     Ok(hotkeys::to_value(&state.active_hotkeys.lock().unwrap()))
@@ -113,7 +117,7 @@ pub fn set_hotkeys(
     map: serde_json::Map<String, serde_json::Value>,
     state: State<AppState>,
 ) -> Result<(), VaultError> {
-    if state.vault_root.lock().unwrap().is_none() {
+    if state.vault_root().is_none() {
         return Err(VaultError::NoVault);
     }
     *state.active_hotkeys.lock().unwrap() = hotkeys::from_value(&map);
@@ -129,7 +133,7 @@ pub fn save_hotkeys(state: State<AppState>) -> Result<(), VaultError> {
 /// Return the active vault's workspace split-tree.
 #[tauri::command]
 pub fn get_workspace(state: State<AppState>) -> Result<serde_json::Value, VaultError> {
-    if state.vault_root.lock().unwrap().is_none() {
+    if state.vault_root().is_none() {
         return Err(VaultError::NoVault);
     }
     Ok(workspace::to_value(&state.active_workspace.lock().unwrap()))
@@ -138,7 +142,7 @@ pub fn get_workspace(state: State<AppState>) -> Result<serde_json::Value, VaultE
 /// Replace the active in-memory workspace tree.
 #[tauri::command]
 pub fn set_workspace(tree: serde_json::Value, state: State<AppState>) -> Result<(), VaultError> {
-    if state.vault_root.lock().unwrap().is_none() {
+    if state.vault_root().is_none() {
         return Err(VaultError::NoVault);
     }
     *state.active_workspace.lock().unwrap() = workspace::from_value(tree);

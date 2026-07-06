@@ -1,183 +1,8 @@
-//! Vault filesystem operations.
-//!
-//! Pure `_at(root, ..)` helpers that funnel every path through
-//! [`resolve_in_vault`](crate::security::resolve_in_vault) so a
-//! frontend-supplied path can never escape the vault. Each public op has a
-//! matching thin `#[tauri::command]` wrapper in [`lib`](crate).
-
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
-use walkdir::{DirEntry, WalkDir};
-
+use super::{RenameResult, VaultError};
 use crate::security::{node_for, rel_of, resolve_in_vault, FileNode};
-
-/// File stat: filesystem timestamps + size, mirroring Obsidian's
-/// `gu(stat) = { ctime: birthtimeMs, mtime: mtimeMs, size }`.
-///
-/// `ctime_ms` is the **creation/birth** time (not inode-change time) — falls
-/// back to `mtime_ms` on filesystems without birthtime support (ext4 without
-/// birthtime, some network mounts). `mtime_ms` is the modification time. Both
-/// are epoch milliseconds; `size` is bytes.
-#[derive(Debug, Clone, Serialize, PartialEq)]
-pub struct FileStat {
-    pub size: u64,
-    pub mtime_ms: u128,
-    pub ctime_ms: u128,
-}
-
-/// Stat a vault-relative path. Resolves through the same containment guard as
-/// every other op, then reads `modified()`/`created()`/`len()`. `ctime_ms`
-/// falls back to `mtime_ms` when the platform exposes no birthtime.
-pub fn stat_at(root: &Path, rel: &str) -> Result<FileStat, VaultError> {
-    let abs = resolve_in_vault(root, rel)?;
-    let meta = std::fs::metadata(&abs).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => VaultError::NotFound,
-        _ => VaultError::Io(e.to_string()),
-    })?;
-    let size = meta.len();
-    let mtime_ms = system_time_to_ms(meta.modified().ok());
-    // `created()` is unavailable on some platforms/filesystems — fall back to
-    // mtime so callers always get a sensible creation timestamp.
-    let ctime_ms = match meta.created() {
-        Ok(t) => system_time_to_ms(Some(t)),
-        Err(_) => mtime_ms,
-    };
-    Ok(FileStat {
-        size,
-        mtime_ms,
-        ctime_ms,
-    })
-}
-
-/// Convert an optional `SystemTime` to epoch milliseconds. `None` → 0.
-fn system_time_to_ms(t: Option<SystemTime>) -> u128 {
-    t.and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_millis())
-        .unwrap_or(0)
-}
-
-/// Probe whether the filesystem at `root` is case-insensitive.
-///
-/// Mirrors Obsidian's `testInsensitive()`: writes a temp file with an
-/// upper-case marker name, then checks whether the lower-cased path also
-/// resolves to a file on disk (true on macOS APFS / Windows NTFS; false on
-/// Linux ext4). The probe file always starts with `.` so the vault watcher
-/// filters its echo, and is removed before returning. Best-effort: any IO
-/// failure defaults to `false` (treat as case-sensitive — the safe default,
-/// since a false `false` only causes redundant case-strict checks).
-pub fn probe_case_insensitive(root: &Path) -> bool {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let probe = root.join(format!(".JASPERCASETEST-{nanos}"));
-    let lower = probe.to_string_lossy().to_lowercase();
-
-    // Write the upper-case probe; bail to false on any error (cleanup best-effort).
-    if std::fs::write(&probe, b"x").is_err() {
-        let _ = std::fs::remove_file(&probe);
-        return false;
-    }
-    // If the lowercased path exists, the FS is case-insensitive.
-    let insensitive = Path::new(&lower).exists();
-    let _ = std::fs::remove_file(&probe);
-    insensitive
-}
-
-/// Errors from vault operations.
-///
-/// Serializable so the frontend receives a structured `{ code, message }`
-/// instead of a panic string.
-#[derive(Debug, thiserror::Error, Serialize)]
-#[serde(tag = "code", content = "message")]
-pub enum VaultError {
-    #[error("no vault is open")]
-    NoVault,
-    #[error("path escapes the vault")]
-    OutsideVault,
-    #[error("invalid path: {0}")]
-    InvalidPath(String),
-    #[error("not found")]
-    NotFound,
-    #[error("already exists")]
-    AlreadyExists,
-    #[error("io error: {0}")]
-    Io(String),
-}
-
-impl From<std::io::Error> for VaultError {
-    fn from(e: std::io::Error) -> Self {
-        VaultError::Io(e.to_string())
-    }
-}
-
-/// Result of a rename/move: the old and new vault-relative paths.
-#[derive(Debug, Serialize, PartialEq)]
-pub struct RenameResult {
-    pub old_rel: String,
-    pub new_rel: String,
-}
-
-/// Hidden-entry test: dotfiles and `.trash` are excluded from the tree.
-fn is_hidden(entry: &DirEntry) -> bool {
-    entry
-        .file_name()
-        .to_str()
-        .map(|s| s.starts_with('.') || s == ".trash")
-        .unwrap_or(false)
-}
-
-/// Walk `root` (already canonical) and return a flat, sorted node list.
-///
-/// Hidden entries (dotfiles, `.trash`) and their subtrees are skipped.
-pub fn read_tree(root: &Path) -> Result<Vec<FileNode>, VaultError> {
-    let mut nodes = Vec::new();
-
-    let walker = WalkDir::new(root)
-        .sort_by_file_name()
-        .into_iter()
-        // depth 0 is the root itself — never filter it out, only its descendants.
-        .filter_entry(|e| e.depth() == 0 || !is_hidden(e));
-
-    for entry in walker {
-        // walkdir::Error::to_string() includes the absolute path in its message
-        // ("IO error for operation on /abs/path: …"), which we must not leak.
-        // Extract just the underlying io::Error description instead.
-        let entry = entry.map_err(|e| {
-            let msg = e
-                .io_error()
-                .map(|io| io.to_string())
-                .unwrap_or_else(|| "directory walk error".to_owned());
-            VaultError::Io(msg)
-        })?;
-        if entry.depth() == 0 {
-            continue; // skip the root node itself
-        }
-        let rel = entry
-            .path()
-            .strip_prefix(root)
-            .map_err(|_| VaultError::OutsideVault)?;
-        nodes.push(FileNode {
-            kind: if entry.file_type().is_dir() {
-                "folder"
-            } else {
-                "file"
-            },
-            name: entry.file_name().to_string_lossy().to_string(),
-            rel_path: rel.to_string_lossy().replace('\\', "/"),
-            depth: entry.depth() - 1,
-        });
-    }
-    Ok(nodes)
-}
-
-// ── FS mutations ───────────────────────────────────────
-// Used for both rename and move (same fs operation). The link-rewrite
-// implication (`[[wikilinks]]`) is handled by the metadata cache
-// (`metadata::rewrite_links`); here we just return old+new rel so the caller
-// can report it.
 
 /// Write temp-then-rename so a crash never leaves a half-written file.
 pub fn atomic_write(target: &Path, contents: &str) -> Result<(), VaultError> {
@@ -246,8 +71,16 @@ fn write_via_tmp(target: &Path, contents: &[u8], mtime_ms: Option<u128>) -> Resu
         .map_err(|e| VaultError::Io(e.to_string()))?
         .as_nanos();
     let tmp = parent.join(format!(".jasper-tmp-{nanos}"));
-    std::fs::write(&tmp, contents)?;
-    std::fs::rename(&tmp, target)?;
+    // Open with create_new (O_EXCL) so any pre-existing file or symlink at the
+    // temp path fails — a symlink placed by an attacker cannot redirect the write.
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)?;
+    std::io::Write::write_all(&mut f, contents)?;
+    std::fs::rename(&tmp, target).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp); // best-effort: don't litter the vault
+    })?;
     if let Some(ms) = mtime_ms {
         let ms = u64::try_from(ms)
             .map_err(|_| VaultError::InvalidPath("mtime_ms out of range".into()))?;
@@ -258,15 +91,6 @@ fn write_via_tmp(target: &Path, contents: &[u8], mtime_ms: Option<u128>) -> Resu
         file.set_modified(time)?;
     }
     Ok(())
-}
-
-/// Read a vault-relative file's text contents.
-pub fn read_file_at(root: &Path, rel: &str) -> Result<String, VaultError> {
-    let abs = resolve_in_vault(root, rel)?;
-    std::fs::read_to_string(&abs).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => VaultError::NotFound,
-        _ => VaultError::Io(e.to_string()),
-    })
 }
 
 /// Overwrite an *existing* vault-relative file (use [`create_note_at`] for new).
@@ -304,14 +128,56 @@ pub fn create_note_at(
     node_for(root, &abs)
 }
 
-/// Create a new binary attachment (errors if the path already exists).
+/// Atomically claim a collision-free path near `desired`: try `desired`, then
+/// `stem-2.ext`, `stem-3.ext`, … using `create_new` (O_EXCL) so two concurrent
+/// writers can never claim the same name (closes the check-then-write TOCTOU).
+/// Returns the claimed (now-existing, empty) path — the caller writes real bytes
+/// over it. Bounded to avoid an unbounded loop on a pathological directory.
+fn reserve_unique_path(desired: &Path) -> Result<PathBuf, VaultError> {
+    let parent = desired.parent().unwrap_or_else(|| Path::new("."));
+    let stem = desired
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("attachment");
+    let ext = desired.extension().and_then(|s| s.to_str());
+    for n in 1..=9999u32 {
+        let candidate = if n == 1 {
+            desired.to_path_buf()
+        } else {
+            let name = match ext {
+                Some(e) => format!("{stem}-{n}.{e}"),
+                None => format!("{stem}-{n}"),
+            };
+            parent.join(name)
+        };
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(_) => return Ok(candidate),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(VaultError::AlreadyExists)
+}
+
+/// Create a new binary attachment, auto-suffixing to dodge collisions.
 ///
 /// Byte-array twin of [`create_note_at`], for attachment media (image/audio/
 /// video) that isn't valid UTF-8 and so can't go through the `&str` note path.
 /// The parent directory MUST already exist — same contract as `create_note_at`;
 /// attachment-folder resolution (root / current-note / subfolder) is the
-/// frontend's job, since it owns the per-vault config (EH-0011 §8). Returns
-/// the new file's node so the caller can refresh the tree.
+/// frontend's job, since it owns the per-vault configuration.
+///
+/// Unlike notes/folders (which error on a name clash so the user's explicit
+/// name is honored), a paste/drop name is machine-generated, so a clash is
+/// resolved by suffixing (`Pasted-…-2.png`) rather than failing. The claim is
+/// atomic (`create_new`), so two same-millisecond pastes each get their own
+/// file instead of one hitting `AlreadyExists`. Returns the new file's node —
+/// its `rel_path` is the FINAL (possibly suffixed) name the caller must use for
+/// the wikilink.
 ///
 /// `mtime_ms`: if `Some`, set that mtime on the new file; `None` leaves now.
 pub fn create_attachment_at(
@@ -320,11 +186,19 @@ pub fn create_attachment_at(
     contents: &[u8],
     mtime_ms: Option<u128>,
 ) -> Result<FileNode, VaultError> {
-    let abs = resolve_in_vault(root, rel)?;
-    if abs.exists() {
-        return Err(VaultError::AlreadyExists);
+    // Create the (validated, containment-checked) parent chain first so a
+    // nested `attachment_subfolder_path` like `assets/images` works — otherwise
+    // `resolve_in_vault` fails canonicalizing a not-yet-existing parent, and the
+    // paste aborts. This is the write primitive's job, not each frontend caller's.
+    crate::security::ensure_parent_dirs(root, rel)?;
+    // Containment-check the requested path; siblings in the same parent (the
+    // suffixed candidates) are equally contained, so we reserve from `abs`.
+    let requested = resolve_in_vault(root, rel)?;
+    let abs = reserve_unique_path(&requested)?;
+    if let Err(e) = atomic_write_bytes_with_mtime(&abs, contents, mtime_ms) {
+        let _ = std::fs::remove_file(&abs); // don't leave an empty reservation behind
+        return Err(e);
     }
-    atomic_write_bytes_with_mtime(&abs, contents, mtime_ms)?;
     node_for(root, &abs)
 }
 
@@ -342,6 +216,12 @@ pub fn create_folder_at(root: &Path, rel: &str) -> Result<FileNode, VaultError> 
 ///
 /// The link-rewrite implication (`[[wikilinks]]`) is NOT handled here — it
 /// belongs to the metadata cache; we just return old+new rel so it can later.
+///
+/// #26: On case-insensitive filesystems (macOS APFS, Windows NTFS), a case-only
+/// rename (e.g. `foo.md` → `Foo.md`) would trip the `to_abs.exists()` check
+/// because it's the same file. We detect this by comparing canonicalized paths
+/// and proceed through a two-step rename so the casing change succeeds on every
+/// platform.
 pub fn rename_at(root: &Path, from: &str, to: &str) -> Result<RenameResult, VaultError> {
     let from_abs = resolve_in_vault(root, from)?;
     if !from_abs.exists() {
@@ -349,7 +229,28 @@ pub fn rename_at(root: &Path, from: &str, to: &str) -> Result<RenameResult, Vaul
     }
     let to_abs = resolve_in_vault(root, to)?;
     if to_abs.exists() {
-        return Err(VaultError::AlreadyExists);
+        // #26: Case-only rename detection — compare canonicalized paths.
+        let same_file = from_abs
+            .canonicalize()
+            .ok()
+            .zip(to_abs.canonicalize().ok())
+            .map(|(a, b)| a == b)
+            .unwrap_or(false);
+        if !same_file {
+            return Err(VaultError::AlreadyExists);
+        }
+        // Two-step rename through a temp name so the casing change succeeds.
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| VaultError::Io(e.to_string()))?
+            .as_nanos();
+        let tmp = to_abs.with_file_name(format!("jasper-rename-{nanos}.tmp"));
+        std::fs::rename(&from_abs, &tmp)?;
+        std::fs::rename(&tmp, &to_abs)?;
+        return Ok(RenameResult {
+            old_rel: rel_of(root, &from_abs)?,
+            new_rel: rel_of(root, &to_abs)?,
+        });
     }
     std::fs::rename(&from_abs, &to_abs)?;
     Ok(RenameResult {

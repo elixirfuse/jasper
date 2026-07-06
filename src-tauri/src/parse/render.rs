@@ -65,13 +65,15 @@ pub fn render(markdown: &str, resolve_wikilink: impl Fn(&str) -> Option<String>)
         .to_string()
 }
 
-/// Single-pass rewrite of `![[embed]]` and `[[wikilink]]` syntax to HTML,
-/// skipping fenced/inline code. One scan handles both forms: at each position
-/// an `![[` opens an embed and a bare `[[` opens a wikilink, and the embed arm
-/// is checked first so the leading `!` is consumed before the `[[` arm can see
-/// it. This removes the previous two-pass (embeds-then-wikilinks) design and,
-/// with it, the duplicated code-skip state machine that had already drifted
-/// once into disagreeing about "what counts as in code".
+/// Rewrite `![[embed]]` and `[[wikilink]]` syntax to HTML, skipping fenced and
+/// inline code, by driving the ONE shared code-skip scanner
+/// ([`crate::parse::scanner::scan`]) instead of a private state machine. This
+/// used to be a 5th hand-maintained copy of that scanner (the module doc on
+/// `scanner.rs` still warns about drift); routing it through `scan` means a
+/// fence/boundary fix can never again land in the extractor but miss the
+/// renderer. `Text` spans (which include inline/fenced code and the bytes of
+/// any `#tag`) pass through verbatim; each `Link` span is rewritten by
+/// [`emit_link`].
 ///
 /// Resolved targets are emitted as raw HTML (`<img>` / `<a>`) with every
 /// interpolated value html-escaped, NOT as markdown `![alt](href)` /
@@ -85,150 +87,34 @@ pub fn render(markdown: &str, resolve_wikilink: impl Fn(&str) -> Option<String>)
 /// alias into markdown alt/link text let a crafted alias like
 /// `![[real.png|x](https://evil/track)]]` break out and inject an
 /// attacker-chosen destination; html-escaping the alias makes it inert text.
-/// Unresolved targets keep their styled `embed-unresolved` /
-/// `wikilink-unresolved` placeholders (already raw HTML, already escaped).
 fn preprocess_links(s: &str, resolve: &impl Fn(&str) -> Option<String>) -> String {
-    // Byte-index scan over `s`. `i` advances one BYTE per step, but we never
-    // push a raw byte onto `out` — instead we push whole `&s[a..b]` slices,
-    // which Rust requires to land on UTF-8 char boundaries. This holds because
-    // every multi-byte UTF-8 sequence has its continuation bytes with the high
-    // bit set (≥ 0x80), so they never match any of the ASCII delimiters
-    // (`!`, `[`, `]`, `` ` ``, `~`, `\n`) this scanner keys on — meaning `i`
-    // only ever stops at ASCII char boundaries, which are always valid UTF-8
-    // boundaries. Slicing `s` between any two such stops is always safe.
-    let bytes = s.as_bytes();
-    let len = bytes.len();
+    use crate::parse::scanner::{scan, Span};
     let mut out = String::with_capacity(s.len() + 64);
-    let mut i = 0;
-    let mut in_inline_code = false;
-    let mut in_fenced_code = false;
-    // Fence char of the currently-open block fence (b'`' or b'~'); only
-    // meaningful while `in_fenced_code` is true. Kept across loop iterations
-    // so the close-detection arm matches the same char the opener used.
-    let mut fence_char = 0u8;
-
-    while i < len {
-        // Inside a fenced block, copy line-by-line and watch for the matching
-        // close fence at a line start; everything else (including literal
-        // `![[embeds]]` / `[[wikilinks]]`) passes through verbatim.
-        if in_fenced_code {
-            let line_end = {
-                let mut j = i;
-                while j < len && bytes[j] != b'\n' {
-                    j += 1;
-                }
-                j
-            };
-            let is_close = line_end - i >= 3
-                && bytes[i] == fence_char
-                && bytes[i + 1] == fence_char
-                && bytes[i + 2] == fence_char;
-            let mut after = line_end;
-            if after < len && bytes[after] == b'\n' {
-                after += 1;
-            }
-            out.push_str(&s[i..after]);
-            i = after;
-            if is_close {
-                in_fenced_code = false;
-            }
-            continue;
-        }
-
-        // Fenced code block opener (``` or ~~~) — only at a LINE START. A
-        // triple-backtick mid-line is inline code (handled below), not a block
-        // fence; without this guard an inline ```code``` would flip the scanner
-        // into fenced mode with no same-line close and silently stop rewriting
-        // the rest of the document.
-        let at_line_start = i == 0 || bytes[i - 1] == b'\n';
-        if at_line_start
-            && !in_inline_code
-            && i + 2 < len
-            && ((bytes[i] == b'`' && bytes[i + 1] == b'`' && bytes[i + 2] == b'`')
-                || (bytes[i] == b'~' && bytes[i + 1] == b'~' && bytes[i + 2] == b'~'))
-        {
-            fence_char = bytes[i];
-            in_fenced_code = true;
-            // Emit the opening fence line verbatim (fence + any info string).
-            let mut j = i + 3;
-            while j < len && bytes[j] != b'\n' {
-                j += 1;
-            }
-            if j < len && bytes[j] == b'\n' {
-                j += 1;
-            }
-            out.push_str(&s[i..j]);
-            i = j;
-            continue;
-        }
-
-        // Inline code span toggle.
-        if bytes[i] == b'`' {
-            in_inline_code = !in_inline_code;
-            out.push('`');
-            i += 1;
-            continue;
-        }
-        if in_inline_code {
-            let next = next_char_boundary(s, i);
-            out.push_str(&s[i..next]);
-            i = next;
-            continue;
-        }
-
-        // `![[Target]]` embed — checked before the bare `[[` arm so the leading
-        // `!` is consumed here.
-        if i + 2 < len && bytes[i] == b'!' && bytes[i + 1] == b'[' && bytes[i + 2] == b'[' {
-            if let Some(consumed) = rewrite_link(s, i + 3, resolve, true, &mut out) {
-                i = consumed;
-                continue;
-            }
-            // No closing `]]` — emit the `![[` literally and continue past it.
-            out.push_str("![[");
-            i += 3;
-            continue;
-        }
-
-        // `[[Target]]` wikilink.
-        if i + 1 < len && bytes[i] == b'[' && bytes[i + 1] == b'[' {
-            if let Some(consumed) = rewrite_link(s, i + 2, resolve, false, &mut out) {
-                i = consumed;
-                continue;
-            }
-            out.push_str("[[");
-            i += 2;
-            continue;
-        }
-
-        // Default: advance one UTF-8 char and copy it through.
-        let next = next_char_boundary(s, i);
-        out.push_str(&s[i..next]);
-        i = next;
-    }
-
+    scan(s, |span| match span {
+        Span::Text(t) => out.push_str(t),
+        // `#tag` bytes are also delivered inside the surrounding `Text`, so the
+        // non-consuming Tag annotation is ignored here — tags render verbatim.
+        Span::Tag { .. } => {}
+        Span::Link(link) => emit_link(link.inner, link.is_embed, &s[link.range], resolve, &mut out),
+    });
     out
 }
 
-/// Rewrite one `[[…]]` / `![[…]]` body whose inner text starts at `inner_start`
-/// (the byte just past the opening brackets). `is_embed` selects `<img>` vs
-/// `<a>`. On a valid `…]]` close, appends the rewritten HTML (or the literal
-/// source for an empty target) to `out` and returns the byte index just past
-/// the closing `]]`. Returns `None` when there is no closing `]]`, so the
-/// caller can emit the opener literally.
-///
-/// Every interpolated value (`href`, `alias`, `target`) is html-escaped, so a
-/// space or paren in a path — or a `]`/`(` in a crafted alias — can neither
-/// break the markup nor inject an attacker-chosen destination.
-fn rewrite_link(
-    s: &str,
-    inner_start: usize,
-    resolve: &impl Fn(&str) -> Option<String>,
+/// Emit the HTML for one scanned `[[…]]` / `![[…]]` span. `inner` is the text
+/// between the brackets, `is_embed` selects `<img>` vs `<a>`, and `raw` is the
+/// whole matched source (`![[…]]` / `[[…]]`) used to pass an empty-target link
+/// through verbatim. Every interpolated value (`href`, `alias`, `target`) is
+/// html-escaped, so a space or paren in a path — or a `]`/`(` in a crafted
+/// alias — can neither break the markup nor inject an attacker-chosen
+/// destination. Unresolved targets keep their styled `embed-unresolved` /
+/// `wikilink-unresolved` placeholders.
+fn emit_link(
+    inner: &str,
     is_embed: bool,
+    raw: &str,
+    resolve: &impl Fn(&str) -> Option<String>,
     out: &mut String,
-) -> Option<usize> {
-    let close = s[inner_start..].find("]]")?;
-    let end = inner_start + close + 2;
-    let inner = &s[inner_start..inner_start + close];
+) {
     // Split alias (after the first `|`); `[[Target|Alias]]`.
     let (target, alias) = match inner.find('|') {
         Some(pipe) => (&inner[..pipe], &inner[pipe + 1..]),
@@ -237,11 +123,9 @@ fn rewrite_link(
     let target = target.trim();
     let alias = alias.trim();
     if target.is_empty() {
-        // `[[]]` / `![[|x]]` — not a valid link; emit the source verbatim,
-        // including the opening brackets the caller has not emitted yet.
-        out.push_str(if is_embed { "![[" } else { "[[" });
-        out.push_str(&s[inner_start..end]);
-        return Some(end);
+        // `[[]]` / `![[|x]]` — not a valid link; emit the source verbatim.
+        out.push_str(raw);
+        return;
     }
     match resolve(target) {
         Some(href) => {
@@ -276,18 +160,6 @@ fn rewrite_link(
                 ));
             }
         }
-    }
-    Some(end)
-}
-
-/// Advance `i` to the next UTF-8 character boundary in `s`. `i` must already
-/// be on a char boundary. Used by `preprocess_links` to step over multibyte
-/// characters one codepoint at a time without pushing raw bytes onto `out`.
-fn next_char_boundary(s: &str, i: usize) -> usize {
-    // s[i..] is a valid str slice; its first char's UTF-8 length advances us.
-    match s[i..].chars().next() {
-        Some(c) => i + c.len_utf8(),
-        None => i,
     }
 }
 

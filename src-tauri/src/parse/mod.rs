@@ -6,6 +6,8 @@
 
 mod extract;
 mod render;
+/// Wikilink and tag scanner.
+pub mod scanner;
 
 pub use extract::extract;
 pub use render::render;

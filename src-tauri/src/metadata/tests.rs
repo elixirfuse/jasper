@@ -52,6 +52,174 @@ fn backlinks_for_target() {
 }
 
 #[test]
+fn backlinks_one_hit_per_link_to_target() {
+    // Regression (#1): the source file links to BOTH [[Ideas]] and [[Other]].
+    // The old code pushed a hit for every link in the file once the file
+    // referenced the target at all, so Ideas.md came back with two hits — one
+    // carrying link_text "Other" and the wrong line. Exactly one hit expected,
+    // with the correct text and line.
+    let root = fixture();
+    let cache = MetadataCache::build(&root).unwrap();
+    let bl = cache.backlinks("Ideas.md");
+    assert_eq!(bl.len(), 1, "exactly one backlink to Ideas.md; got {bl:?}");
+    assert_eq!(bl[0].source_path, "Notes/Welcome.md");
+    assert_eq!(
+        bl[0].link_text, "Ideas",
+        "wrong link attributed; got {bl:?}"
+    );
+    assert_eq!(bl[0].line_no, 3, "line of the [[Ideas]] link; got {bl:?}");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn meta_map_does_not_leak_on_reindex() {
+    // Regression (#2): every content change inserts a new hash-keyed `meta`
+    // entry; without a sweep, editing a file repeatedly grows `meta` unbounded.
+    // After several reindexes `meta` must hold only live content hashes.
+    let root = fixture();
+    let mut cache = MetadataCache::build(&root).unwrap();
+    // Distinct lengths so the mtime/size short-circuit never fires.
+    for body in ["v1", "v22", "v333", "v4444"] {
+        std::fs::write(root.join("Ideas.md"), body).unwrap();
+        cache.index_path(&root, "Ideas.md").unwrap();
+    }
+    assert_eq!(
+        cache.meta.len(),
+        cache.files.len(),
+        "orphan metadata leaked: meta={} files={}",
+        cache.meta.len(),
+        cache.files.len()
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn incremental_reindex_matches_full_rebuild() {
+    // #16: editing an existing file's content recomputes only that source's
+    // edges — the result must be identical to a full rebuild of the same disk
+    // state (correctness guard for the incremental path).
+    let root = fixture();
+    let mut cache = MetadataCache::build(&root).unwrap();
+    std::fs::write(
+        root.join("Notes/Welcome.md"),
+        "now links [[root]] not ideas",
+    )
+    .unwrap();
+    cache.index_path(&root, "Notes/Welcome.md").unwrap();
+    let full = MetadataCache::build(&root).unwrap();
+    assert_eq!(cache.resolved, full.resolved, "resolved maps diverge");
+    assert_eq!(cache.unresolved, full.unresolved, "unresolved maps diverge");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn index_path_short_circuits_unchanged_file() {
+    // #17: an unchanged file (same mtime+size) must not re-hash/re-parse or
+    // mutate the cache. Reindexing is a no-op on the fingerprint.
+    let root = fixture();
+    let mut cache = MetadataCache::build(&root).unwrap();
+    let before = cache.files.get("Ideas.md").unwrap().clone();
+    let meta_len = cache.meta.len();
+    cache.index_path(&root, "Ideas.md").unwrap();
+    assert_eq!(cache.files.get("Ideas.md").unwrap(), &before);
+    assert_eq!(cache.meta.len(), meta_len);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn resolve_target_duplicate_stem_is_deterministic() {
+    // #19: with duplicate stems, resolution must be order-independent. Shortest
+    // path wins (Obsidian's closest-to-root rule), regardless of input order.
+    let a = "Notes/Welcome.md".to_string();
+    let b = "Archive/Sub/Welcome.md".to_string();
+    let forward = vec![a.clone(), b.clone()];
+    let reverse = vec![b, a.clone()];
+    assert_eq!(resolve_target("Welcome", &forward), Some(a.clone()));
+    assert_eq!(resolve_target("Welcome", &reverse), Some(a));
+}
+
+#[test]
+fn resolve_target_matches_basename_with_extension() {
+    // A1: an embed target carrying an extension (a pasted image) resolves to the
+    // attachment by basename, so `![[Pasted-1.png]]` renders as an <img> instead
+    // of an `embed-unresolved` span.
+    let files = vec![
+        "attachments/Pasted-1.png".to_string(),
+        "Notes/Welcome.md".to_string(),
+    ];
+    assert_eq!(
+        resolve_target("Pasted-1.png", &files),
+        Some("attachments/Pasted-1.png".to_string())
+    );
+}
+
+#[test]
+fn resolve_target_prefers_shallower_not_shorter_string() {
+    // A5: duplicate stems tiebreak on path DEPTH (closest to root), not byte
+    // length. `Projects/x.md` (depth 1, 13 bytes) must beat `a/b/x.md`
+    // (depth 2, 8 bytes) — the old `a.len()` tiebreak picked the deeper file.
+    let deep = "a/b/x.md".to_string();
+    let shallow = "Projects/x.md".to_string();
+    assert_eq!(
+        resolve_target("x", &[deep.clone(), shallow.clone()]),
+        Some(shallow.clone())
+    );
+    // Order-independent.
+    assert_eq!(resolve_target("x", &[shallow.clone(), deep]), Some(shallow));
+}
+
+#[test]
+fn backlink_index_incremental_matches_full_rebuild() {
+    // H1: the reverse backlink index must stay correct after an incremental
+    // edit. When Welcome stops linking [[Ideas]], Ideas.md's backlinks must drop
+    // it — identical to a full rebuild of the same disk state.
+    let root = fixture();
+    let mut cache = MetadataCache::build(&root).unwrap();
+    assert!(!cache.backlinks("Ideas.md").is_empty());
+    std::fs::write(
+        root.join("Notes/Welcome.md"),
+        "now links [[root]] not ideas",
+    )
+    .unwrap();
+    cache.index_path(&root, "Notes/Welcome.md").unwrap();
+    let full = MetadataCache::build(&root).unwrap();
+    assert_eq!(
+        cache.backlinks("Ideas.md"),
+        full.backlinks("Ideas.md"),
+        "incremental reverse index diverged from full rebuild"
+    );
+    assert!(
+        cache.backlinks("Ideas.md").is_empty(),
+        "Welcome no longer links Ideas, so Ideas has no backlinks"
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn rename_path_rekeys_folder_children() {
+    // #6a: renaming a folder must re-key every child cache entry under the old
+    // prefix, not just an exact-path match. Otherwise children stay keyed under
+    // the old path until the next full-vault reopen.
+    let root = fixture();
+    let mut cache = MetadataCache::build(&root).unwrap();
+    assert!(cache.files.contains_key("Notes/Welcome.md"));
+    cache.rename_path("Notes", "Archive");
+    assert!(
+        !cache.files.contains_key("Notes/Welcome.md"),
+        "old folder key survived: {:?}",
+        cache.files.keys().collect::<Vec<_>>()
+    );
+    assert!(
+        cache.files.contains_key("Archive/Welcome.md"),
+        "child not re-keyed under new folder: {:?}",
+        cache.files.keys().collect::<Vec<_>>()
+    );
+    // Non-folder siblings are untouched.
+    assert!(cache.files.contains_key("Ideas.md"));
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
 fn resolve_target_strips_suffix() {
     let files = vec!["Notes/Welcome.md".to_string()];
     assert_eq!(
@@ -102,6 +270,61 @@ fn rewrite_text_preserves_non_ascii_content() {
 }
 
 #[test]
+fn rewrite_text_leading_space_preserves_suffix() {
+    // Regression (#3): `strip_link_suffix` trims, so the old `&target[bare.len()..]`
+    // slice started mid-token for a leading-space target, producing garbage like
+    // `[[Newd#sec]]`. Must yield `[[New#sec]]`.
+    let (out, count) = rewrite_text("see [[ Old#sec]]", "Old", "New");
+    assert_eq!(count, 1, "{out}");
+    assert!(out.contains("[[New#sec]]"), "got {out}");
+    assert!(!out.contains("Newd"), "suffix slice corrupted: {out}");
+}
+
+#[test]
+fn rewrite_text_matches_non_ascii_uppercase() {
+    // Regression (#4): `eq_ignore_ascii_case` folds only 0-127, so an uppercase
+    // non-ASCII link (`[[CAFÉ]]`) did not match stem `Café` even though the
+    // resolver (Unicode `to_lowercase`) considers them the same note.
+    let (out, count) = rewrite_text("[[CAFÉ]]", "Café", "Coffee");
+    assert_eq!(count, 1, "non-ASCII uppercase link must match; got {out}");
+    assert!(out.contains("[[Coffee]]"), "{out}");
+}
+
+#[test]
+fn rewrite_text_embed_is_rewritten() {
+    // `![[embed]]` must rewrite the stem and keep the embed `!`.
+    let (out, count) = rewrite_text("![[Old]] and [[Old]]", "Old", "New");
+    assert_eq!(count, 2, "{out}");
+    assert!(out.starts_with("![[New]]"), "{out}");
+    assert!(out.contains("and [[New]]"), "{out}");
+}
+
+#[test]
+fn rewrite_text_inline_triple_backtick_does_not_swallow_links() {
+    // Regression (#5): a mid-line ` ```code``` ` used to flip the scanner into
+    // fenced mode with no same-line close, silently stopping rewrites for the
+    // rest of the document. The link after it must still rewrite.
+    let (out, count) = rewrite_text("[[Old]] ```code``` [[Old]]", "Old", "New");
+    assert_eq!(count, 2, "link after inline fence was swallowed: {out}");
+    assert!(out.starts_with("[[New]]"), "{out}");
+    assert!(out.ends_with("[[New]]"), "{out}");
+    assert!(out.contains("```code```"), "inline code mangled: {out}");
+}
+
+#[test]
+fn parse_one_inline_triple_backtick_does_not_swallow_links() {
+    // Same regression (#5) for the line-numbered scanner feeding the cache.
+    let md = "line1 [[A]]\n[[B]] ```x``` [[C]]\n";
+    let parsed = super::parser::parse_one(md);
+    let targets: Vec<&str> = parsed.links.iter().map(|l| l.link.as_str()).collect();
+    assert_eq!(targets, vec!["A", "B", "C"], "got {targets:?}");
+    // Line numbers survive: A on line 1, B and C on line 2.
+    assert_eq!(parsed.links[0].line, 1);
+    assert_eq!(parsed.links[1].line, 2);
+    assert_eq!(parsed.links[2].line, 2);
+}
+
+#[test]
 fn rewrite_text_skips_code_spans() {
     let text = "real [[Old]]\n\ncode: `[[Old]]` and:\n\n```\n[[Old]]\n```\n";
     let (out, count) = rewrite_text(text, "Old", "New");
@@ -119,6 +342,55 @@ fn rewrite_links_rewrites_on_disk() {
     let content = std::fs::read_to_string(root.join("Notes/Welcome.md")).unwrap();
     assert!(content.contains("[[Concepts]]"), "{content}");
     assert!(!content.contains("[[Ideas]]"), "{content}");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn rewrite_links_file_rename_updates_stem_and_path_form() {
+    // #6b: a file rename rewrites BOTH `[[Welcome]]` (stem) and the path-form
+    // `[[Notes/Welcome]]` link, matching Obsidian.
+    let root = fixture();
+    std::fs::write(
+        root.join("root.md"),
+        "see [[Notes/Welcome]] and [[Welcome]]",
+    )
+    .unwrap();
+    let report = rewrite_links(&root, "Notes/Welcome.md", "Notes/Renamed.md").unwrap();
+    let content = std::fs::read_to_string(root.join("root.md")).unwrap();
+    assert!(
+        content.contains("[[Notes/Renamed]]"),
+        "path-form link not rewritten: {content}"
+    );
+    assert!(
+        content.contains("[[Renamed]]"),
+        "stem-form link not rewritten: {content}"
+    );
+    assert_eq!(report.links_touched, 2);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn rewrite_links_folder_rename_updates_prefix_only() {
+    // #6b: a folder rename rewrites the folder prefix of path-form links
+    // (`[[Notes/Welcome]]` → `[[Archive/Welcome]]`) but must NOT touch a
+    // stem-form `[[Welcome]]` (which points at a note, not the folder).
+    let root = fixture();
+    std::fs::write(
+        root.join("root.md"),
+        "see [[Notes/Welcome]] and [[Welcome]]",
+    )
+    .unwrap();
+    let report = rewrite_links(&root, "Notes", "Archive").unwrap();
+    let content = std::fs::read_to_string(root.join("root.md")).unwrap();
+    assert!(
+        content.contains("[[Archive/Welcome]]"),
+        "folder prefix not rewritten: {content}"
+    );
+    assert!(
+        content.contains("[[Welcome]]"),
+        "stem-form link wrongly rewritten by folder rename: {content}"
+    );
+    assert_eq!(report.links_touched, 1);
     std::fs::remove_dir_all(&root).ok();
 }
 

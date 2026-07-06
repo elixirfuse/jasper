@@ -105,8 +105,24 @@ async fn daemon_main<R: Runtime>(
     use tokio::net::UnixListener;
 
     let path = socket_path();
-    // Unlink a stale socket before binding (card EH-0006).
-    let _ = std::fs::remove_file(&path);
+    // #40: Check liveness before unlinking — try connecting first. Only unlink
+    // if the connect fails (ECONNREFUSED = truly stale). A connect that succeeds
+    // means another instance is still serving, and we should not steal its socket.
+    if path.exists() {
+        match tokio::net::UnixStream::connect(&path).await {
+            Ok(_) => {
+                eprintln!(
+                    "[cli] socket {:?} is live — another instance may be running. Refusing to bind.",
+                    path
+                );
+                return;
+            }
+            Err(_) => {
+                // Connection failed: socket is stale — safe to unlink.
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -117,17 +133,34 @@ async fn daemon_main<R: Runtime>(
             return;
         }
     };
+    // #10: Restrict the socket to the owner (0600). Created with the process
+    // umask by default, so on a shared/multi-user host another local user could
+    // otherwise connect and drive the app. chmod immediately after bind.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)) {
+            eprintln!("[cli] chmod socket {:?} to 0600 failed: {e:?}", path);
+        }
+    }
     eprintln!("[cli] daemon listening on {:?}", path);
 
+    // Cap concurrent connections: a misbehaving local process shouldn't be
+    // able to exhaust the app's tokio task budget by flooding the socket.
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(16));
+
     tokio::select! {
-        // Accept loop: each connection spawns a task.
+        // Accept loop: each connection acquires a semaphore permit before
+        // spawning; when all permits are held, new connections queue in the
+        // OS TCP backlog until one completes.
         _ = async {
             loop {
                 match listener.accept().await {
                     Ok((stream, _peer)) => {
+                        let permit = semaphore.clone().acquire_owned().await;
                         let app = app.clone();
                         let emitter = Arc::clone(&emitter);
                         tokio::spawn(async move {
+                            let _permit = permit; // hold until handler returns
                             handle_connection(stream, app, emitter).await;
                         });
                     }
@@ -158,18 +191,31 @@ async fn daemon_main<R: Runtime>(
     use tokio::net::windows::named_pipe::ServerOptions;
     let pipe_name = socket_path().to_string_lossy().into_owned();
     eprintln!("[cli] daemon listening on {pipe_name}");
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(16));
+    // #10: The FIRST server instance must claim the pipe name exclusively
+    // (`first_pipe_instance(true)`); a create failure then means another
+    // process already owns the name — refuse to run rather than squat behind
+    // it. Subsequent instances (one per accepted connection) use `false`.
+    let mut first_instance = true;
     loop {
         let server = match ServerOptions::new()
-            .first_pipe_instance(false)
+            .first_pipe_instance(first_instance)
             .create(&pipe_name)
         {
             Ok(s) => s,
             Err(e) => {
+                if first_instance {
+                    eprintln!(
+                        "[cli] pipe {pipe_name} already owned (another instance running?): {e:?}"
+                    );
+                    return;
+                }
                 eprintln!("[cli] pipe create failed: {e:?}");
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 continue;
             }
         };
+        first_instance = false;
         // Race connect against shutdown.
         tokio::select! {
             res = server.connect() => {
@@ -177,9 +223,13 @@ async fn daemon_main<R: Runtime>(
                     eprintln!("[cli] pipe connect failed: {e:?}");
                     continue;
                 }
+                let permit = semaphore.clone().acquire_owned().await;
                 let app = app.clone();
                 let emitter = Arc::clone(&emitter);
-                tokio::spawn(async move { handle_connection(server, app, emitter).await; });
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    handle_connection(server, app, emitter).await;
+                });
             }
             _ = &mut shutdown => {
                 eprintln!("[cli] daemon shutting down");
@@ -218,10 +268,13 @@ where
     };
 
     // Gate: refuse when the global `cli` flag is off (card EH-0006 @1850).
-    let cli_enabled = app
-        .try_state::<AppState>()
-        .map(|s| s.config.lock().unwrap().cli)
-        .unwrap_or(false);
+    let cli_enabled = match app.try_state::<AppState>() {
+        Some(s) => match s.config.lock() {
+            Ok(g) => g.cli,
+            Err(_) => false,
+        },
+        None => false,
+    };
     if !cli_enabled {
         let _ = stream
             .write_all(b"Command line interface is not enabled. Turn it on in Settings > General > Advanced.\n")
@@ -236,8 +289,20 @@ where
             let _ = stream.write_all(b"error: app state unavailable\n").await;
             return;
         };
-        let cfg = state.config.lock().unwrap().clone();
-        let active_id = state.active_vault_id.lock().unwrap().clone();
+        // #44: Handle poisoned mutexes (std Mutex on tokio runtime — a panicked
+        // main-thread handler could poison these). Return an error to the caller
+        // rather than panicking the connection handler. Guards are dropped before
+        // any await so the future stays Send.
+        let maybe_cfg = state.config.lock().ok().map(|g| g.clone());
+        if maybe_cfg.is_none() {
+            let _ = stream.write_all(b"error: config unavailable\n").await;
+            return;
+        }
+        let cfg = maybe_cfg.unwrap();
+        // `active_vault_id()` is poison-tolerant (recovers the inner value), so
+        // there's no separate "state unavailable" branch — `None` just means no
+        // vault is open, which `dispatch_request` handles.
+        let active_id = state.active_vault_id();
         let request = parse_cli_args(&header.argv, header.tty);
         cli::dispatch_request(&cfg, &request, &header.cwd, active_id.as_deref())
     };

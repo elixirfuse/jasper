@@ -28,8 +28,9 @@ function _requestSaveVaultConfig() {
   _vaultConfigSaveTimer = setTimeout(_flushVaultConfigToBackend, VAULT_CONFIG_SAVE_DEBOUNCE_MS);
 }
 
+// Returns the save promise so quit/vault-switch callers can await it.
 function _flushVaultConfigToBackend() {
-  api.saveVaultConfig().catch(err => {
+  return api.saveVaultConfig().catch(err => {
     console.warn('[vaultConfig] saveVaultConfig failed:', err);
   });
 }
@@ -42,11 +43,11 @@ function _flushVaultConfigToBackend() {
 // points at the new vault, silently losing the change (or misdirecting the
 // save at the wrong vault). Mirrors flushHotkeysNow()/flushWorkspaceNow().
 function flushVaultConfigNow() {
-  if (!window.__TAURI__) return;
-  if (_vaultConfigSaveTimer === null) return;
+  if (!window.__TAURI__) return Promise.resolve();
+  if (_vaultConfigSaveTimer === null) return Promise.resolve();
   clearTimeout(_vaultConfigSaveTimer);
   _vaultConfigSaveTimer = null;
-  _flushVaultConfigToBackend();
+  return _flushVaultConfigToBackend();
 }
 
 // Update one per-vault config key in Rust memory (immediate UI consistency) and
@@ -82,9 +83,9 @@ async function _loadAndApplyVaultConfig() {
   await loadHotkeys();
   // Load the per-vault workspace split-tree (EH-0013) the same way, then
   // re-render so a saved multi-pane layout appears immediately on open.
-  // loadWorkspace/requestSaveWorkspace/flushWorkspaceNow live in views.js (not
-  // here) so every fixture that loads views.js to exercise
-  // openFileInEditor/closeActiveTab/setLeftPanel has them available too.
+  // loadWorkspace/requestSaveWorkspace/flushWorkspaceNow live in
+  // workspace_persistence.js (loaded before this file) so every fixture that
+  // loads it to exercise openFileInEditor/closeActiveTab/setLeftPanel has them.
   await loadWorkspace();
   renderWorkspaceTree();
 }

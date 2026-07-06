@@ -89,17 +89,27 @@ function handleAction(action, btn) {
       const date = new Date().toISOString().slice(0,10);
       const name = `Canvas ${date}`;
       const fileName = name + '.canvas';
-      if (!VAULT.find(f => f.name === fileName)) {
-        VAULT.push({ type: 'file', name: fileName, depth: 0 });
-        renderFileTree();
-      }
-      const id = _nextWorkspaceId('tab-canvas');
-      const leaf = _activeLeaf();
-      leaf.tabs.push({ id, title: name, type: 'canvas', icon: 'canvas' });
-      leaf.activeTabId = id;
-      renderTabs();
-      renderEditorForActiveTab();
-      requestSaveWorkspace();
+      // Create the .canvas file on disk (backend accepts non-.md), then open a
+      // canvas tab backed by its real rel_path — never an in-memory shell.
+      const openCanvas = (relPath) => {
+        const id = _nextWorkspaceId('tab-canvas');
+        const leaf = _activeLeaf();
+        leaf.tabs.push({ id, title: name, type: 'canvas', icon: 'canvas', path: relPath });
+        leaf.activeTabId = id;
+        renderTabs();
+        renderEditorForActiveTab();
+        requestSaveWorkspace();
+      };
+      api.createNote(fileName, '')
+        .then(node => {
+          VAULT.push({ type: 'file', name: fileName, depth: 0, rel_path: node.rel_path });
+          renderFileTree();
+          openCanvas(node.rel_path);
+        })
+        .catch(e => {
+          if (e && e.code === 'AlreadyExists') openCanvas(fileName);
+          else showToast(`Create failed: ${e && (e.message || e.code) || e}`);
+        });
       break;
     }
 
@@ -107,11 +117,7 @@ function handleAction(action, btn) {
       const today = new Date().toISOString().slice(0,10);
       const noteName = `Daily Note ${today}.md`;
       const displayName = `Daily Note ${today}`;
-      if (!VAULT.find(f => f.name === noteName)) {
-        VAULT.push({ type: 'file', name: noteName, depth: 0 });
-        renderFileTree();
-      }
-      openFileInEditor(displayName);
+      createAndOpenNote(noteName, displayName);
       break;
     }
 
@@ -119,9 +125,11 @@ function handleAction(action, btn) {
       openCommandPalette();
       break;
 
-    case 'show-toast':
-      showToast(btn?.dataset?.msg || 'Action triggered');
+    case 'show-toast': {
+      const msgKey = btn?.dataset?.msg;
+      showToast(msgKey ? I18n.t(msgKey) : 'Action triggered');
       break;
+    }
 
     // ── Reading view toggle
     case 'toggle-reading-view':
@@ -238,9 +246,24 @@ function handleAction(action, btn) {
       // its CM6 instance unconditionally (unmountEditor is a no-op if there
       // was none) — otherwise it leaks in editorHandles forever.
       unmountEditor(leafId);
+      disposeGraphLeaf(leafId); // drop any graph state for the closed pane
       renderWorkspaceTree();
       requestSaveWorkspace();
       break;
     }
+
+    // ── Error / confirm-delete dialog buttons (moved off inline onclick so a
+    //    strict CSP with script-src 'self' can drop 'unsafe-inline').
+    case 'close-error-dialog':
+      closeErrorDialog();
+      break;
+
+    case 'confirm-delete-cancel':
+      confirmDeleteCancel();
+      break;
+
+    case 'confirm-delete-accept':
+      confirmDeleteAccept();
+      break;
   }
 }

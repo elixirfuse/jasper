@@ -74,6 +74,11 @@ function _newGraphLeafState() {
     // toggleGraphFilters, so _teardownGraph / a close can remove it (raw
     // addEventListener, not on interactionCtl's AbortController).
     filtersDismiss: null,
+    // ResizeObserver on this leaf's container. Without it, W/H captured
+    // at render time go stale after a split-drag / window resize, so physics
+    // centering and click hit-testing use the old dimensions. Per-leaf so two
+    // graph tabs each track their own pane; disconnected in _teardownGraph.
+    resizeObs: null,
   };
 }
 
@@ -166,7 +171,27 @@ function _renderGraph(state, canvas, container) {
   canvas.width  = container.clientWidth;
   canvas.height = container.clientHeight;
   const ctx = canvas.getContext('2d');
-  const W = canvas.width, H = canvas.height;
+  // `let` (not `const`): the ResizeObserver below reassigns these and frame()
+  // closes over them, so a resize re-sizes physics + hit-testing in place.
+  let W = canvas.width, H = canvas.height;
+
+  // Keep W/H (and the canvas backing store) in sync with the container. A prior
+  // observer from an earlier _renderGraph call on this leaf must be dropped
+  // first, or resizes fan out to multiple stale callbacks. The initial fire has
+  // the size we just set, so it's a cheap no-op guarded by the equality check.
+  if (state.resizeObs) { state.resizeObs.disconnect(); state.resizeObs = null; }
+  if (typeof ResizeObserver !== 'undefined') {
+    state.resizeObs = new ResizeObserver(() => {
+      const nw = container.clientWidth, nh = container.clientHeight;
+      if (!nw || !nh || (nw === W && nh === H)) return; // no real change
+      canvas.width = nw; canvas.height = nh;
+      W = nw; H = nh;
+      // Re-heat so centering gravity re-settles the (kept) positions to the new
+      // frame without snapping them; mirrors the filter-toggle re-heat.
+      state.alpha = Math.max(state.alpha, 0.5);
+    });
+    state.resizeObs.observe(container);
+  }
 
   // Build nodes from vault files — but only those that are real markdown files.
   // `.canvas` files are kept too (they can be linked), everything else is noise.
@@ -290,6 +315,7 @@ function _teardownGraph(leafId) {
   const state = graphState.get(leafId);
   if (!state) return;
   if (state.animFrame) { cancelAnimationFrame(state.animFrame); state.animFrame = null; }
+  if (state.resizeObs) { state.resizeObs.disconnect(); state.resizeObs = null; }
   if (state.interactionCtl) { state.interactionCtl.abort(); state.interactionCtl = null; }
   if (state.tooltip && state.tooltip.isConnected) state.tooltip.remove();
   state.tooltip = null;
@@ -301,4 +327,16 @@ function _teardownGraph(leafId) {
   if (state.filtersDismiss) { state.filtersDismiss(); state.filtersDismiss = null; }
   state.canvas = null;
   state.container = null;
+}
+
+/// Fully dispose a leaf's graph state on LEAF REMOVAL (pane close / tree
+/// collapse): tear down the live rAF + listeners, then drop the Map entry so a
+/// closed pane doesn't leak its node array / folder colors / filter state for
+/// the session (leaf ids are monotonic and never reused). Distinct from the
+/// bare _teardownGraph used on tab-type switches, which intentionally keeps the
+/// entry so returning to the graph on the same leaf preserves camera/filters.
+/// No-op if the leaf never drew a graph.
+function disposeGraphLeaf(leafId) {
+  _teardownGraph(leafId);
+  graphState.delete(leafId);
 }

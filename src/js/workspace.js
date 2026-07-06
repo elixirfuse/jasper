@@ -204,6 +204,10 @@ function closeLeaf(workspace, leafId) {
 function closeTabInLeaf(workspace, leafId, tabId) {
   const leaf = findNodeById(workspace.root, leafId);
   if (!leaf || leaf.kind !== 'leaf') return;
+  // Flush a pending debounced save before removing the tab, or the queued
+  // write fires against a tab that no longer exists and the last edit is lost.
+  // (defined in editor_ui.js; guard since workspace.js loads earlier.)
+  if (typeof flushPendingSave === 'function') flushPendingSave(leafId);
   leaf.tabs = leaf.tabs.filter(t => t.id !== tabId);
   if (leaf.tabs.length === 0) {
     closeLeaf(workspace, leafId);

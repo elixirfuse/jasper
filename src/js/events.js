@@ -125,6 +125,17 @@ function bindEvents() {
       hideContextMenu();
       return;
     }
+    // Allow keyboard confirmation along tree scopes and custom interactive elements
+    if (e.key === 'Enter' || e.key === ' ') {
+      const activeEl = document.activeElement;
+      if (activeEl && (activeEl.closest('.tab') || activeEl.closest('.file-item') || activeEl.closest('[data-action]:not(button)'))) {
+        if (activeEl.tagName !== 'INPUT' && activeEl.tagName !== 'TEXTAREA' && !activeEl.isContentEditable) {
+          e.preventDefault();
+          activeEl.click();
+          return;
+        }
+      }
+    }
     // Always suppress the native window/tab-close accelerator on Cmd/Ctrl+W,
     // independent of whatever command 'close-tab' is currently bound to (or
     // even if it's been unbound) — matches the always-on guard this replaced.
@@ -166,7 +177,7 @@ function bindEvents() {
     if (e.target.id === 'delete-mode-select') {
       _setVaultConfigKey('delete_mode', e.target.value);
     }
-    // Attachment routing (EH-0011 §8): per-vault, persisted to app.json. The
+    // Attachment routing: per-vault, persisted to app.json. The
     // paste/drop handlers read state.vaultConfig synchronously, so a change
     // here takes effect on the next paste without a reload. The subfolder row
     // is shown/hidden here too so the panel reacts instantly; the populate
@@ -177,7 +188,20 @@ function bindEvents() {
       if (subRow) subRow.style.display = e.target.value === 'subfolder' ? '' : 'none';
     }
     if (e.target.id === 'attachment-subfolder-input') {
-      _setVaultConfigKey('attachment_subfolder_path', e.target.value);
+      const v = e.target.value;
+      // Defense in depth (finding #3): the backend containment guard
+      // (resolve_in_vault) already refuses these, but reject a traversal /
+      // absolute / backslash subfolder at input time so the value never reaches
+      // the paste path and the user gets an immediate reason instead of a silent
+      // OutsideVault on the next paste.
+      const bad = /(^|[/\\])\.\.([/\\]|$)/.test(v) || v.startsWith('/') || v.includes('\\');
+      if (bad) {
+        e.target.setCustomValidity('Subfolder must be a relative path inside the vault (no "..", leading "/", or "\\").');
+        e.target.reportValidity();
+      } else {
+        e.target.setCustomValidity('');
+        _setVaultConfigKey('attachment_subfolder_path', v);
+      }
     }
     if (e.target.id === 'attachment-format-input') {
       _setVaultConfigKey('attachment_file_format', e.target.value);
@@ -188,6 +212,14 @@ function bindEvents() {
       api.setCliEnabled(e.target.checked).catch(err => {
         showToast(`CLI toggle failed: ${err.message || err.code || err}`);
       });
+    }
+    // Locale select (L10n): save to state.settings.locale, persist, set attribute, and call translateDOMTree.
+    if (e.target.id === 'setting-locale') {
+      if (!state.settings) state.settings = {};
+      state.settings.locale = e.target.value;
+      _persistSettings();
+      I18n.init(e.target.value);
+      translateDOMTree(document.body);
     }
   });
 

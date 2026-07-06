@@ -36,14 +36,16 @@ function renderQuickSwitcherResults(query) {
     const icon = f.name.endsWith('.canvas')
       ? `<svg viewBox="0 0 24 24" width="14" height="14"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>`
       : `<svg viewBox="0 0 24 24" width="14" height="14"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`;
-    return `<div class="qs-item${i === 0 ? ' selected' : ''}" data-file="${_escHtml(f.name)}">${icon}<span>${_escHtml(name)}</span></div>`;
+    return `<div class="qs-item${i === 0 ? ' selected' : ''}" data-file="${_escapeHtml(f.name)}" data-path="${_escapeHtml(f.rel_path || '')}">${icon}<span>${_escapeHtml(name)}</span></div>`;
   }).join('');
 
   results.querySelectorAll('.qs-item').forEach(item => {
     item.addEventListener('click', () => {
       const fname = item.dataset.file;
       const displayName = fname.replace('.md','').replace('.canvas','');
-      openFileInEditor(displayName);
+      // Pass rel_path so the tab is vault-backed (loads content, saves edits);
+      // without it openFileInEditor creates a pathless shell.
+      openFileInEditor(displayName, item.dataset.path || undefined);
       closeQuickSwitcher();
     });
   });
@@ -85,7 +87,7 @@ function renderCommandResults(query) {
     const isRegistryCommand = c.id && Object.prototype.hasOwnProperty.call(DEFAULT_HOTKEYS, c.id);
     const liveChords = c.id && state.hotkeys && state.hotkeys[c.id];
     const shortcut = liveChords && liveChords.length
-      ? _escHtml(liveChords.map(chordToDisplay).join(' / ')) // chord text isn't trusted
+      ? _escapeHtml(liveChords.map(chordToDisplay).join(' / ')) // chord text isn't trusted
       : isRegistryCommand ? '' : c.shortcut;
     const trailing = shortcut
       ? `<span class="cp-item-shortcut">${shortcut}</span>`
@@ -125,16 +127,34 @@ function closeNewNoteModal() {
   $('new-note-modal').classList.add('hidden');
 }
 
-function confirmNewNote() {
+async function confirmNewNote() {
   const input = $('new-note-input');
   let name = input.value.trim();
   if (!name) return;
   if (!name.endsWith('.md')) name += '.md';
-  VAULT.push({ type: 'file', name, depth: 0 });
-  renderFileTree();
   closeNewNoteModal();
-  openFileInEditor(name.replace('.md',''));
-  showToast(`Created: ${name}`);
+  await createAndOpenNote(name, name.replace('.md',''));
+}
+
+// Create a root-level file on disk (via the backend) then open it by its real
+// rel_path. Shared by the new-note dialog, daily-note, and canvas actions so a
+// tab has a valid backing path from the start, ensuring files survive the next tree refresh.
+// `content` seeds a new file; an existing file is opened as-is.
+async function createAndOpenNote(name, displayName, content = '') {
+  const rel = name; // root-level: rel_path == name
+  try {
+    const node = await api.createNote(rel, content);
+    VAULT.push({ type: 'file', name, depth: 0, rel_path: node.rel_path });
+    renderFileTree();
+    openFileInEditor(displayName, node.rel_path);
+    showToast(`Created: ${name}`);
+  } catch (e) {
+    if (e && e.code === 'AlreadyExists') {
+      openFileInEditor(displayName, rel); // already on disk — just open it
+    } else {
+      showToast(`Create failed: ${e && (e.message || e.code) || e}`);
+    }
+  }
 }
 
 // ── Toast ─────────────────────────────────────────────────
@@ -200,6 +220,24 @@ let _confirmDeleteResolve = null;
 function showConfirmDeleteDialog(name) {
   const label = $('confirm-delete-name');
   if (label) label.textContent = name;
+
+  const msgEl = document.querySelector('#confirm-delete-dialog .confirm-dialog-message');
+  const subEl = document.querySelector('#confirm-delete-dialog .confirm-dialog-sub');
+  
+  if (msgEl) {
+    msgEl.innerHTML = I18n.t('dialog.confirm_delete', { name: `<strong id="confirm-delete-name">${_escapeHtml(name)}</strong>` });
+  }
+  if (subEl) {
+    const mode = (state.vaultConfig && state.vaultConfig.delete_mode) || 'trash';
+    if (mode === 'permanent') {
+      subEl.setAttribute('data-i18n-text', 'dialog.confirm_delete_sub_permanent');
+      subEl.textContent = I18n.t('dialog.confirm_delete_sub_permanent');
+    } else {
+      subEl.setAttribute('data-i18n-text', 'dialog.confirm_delete_sub_trash');
+      subEl.textContent = I18n.t('dialog.confirm_delete_sub_trash');
+    }
+  }
+
   $('confirm-delete-dialog')?.classList.remove('hidden');
   return new Promise(resolve => {
     _confirmDeleteResolve = resolve;

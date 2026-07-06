@@ -5,6 +5,20 @@
 
 'use strict';
 
+// Monotonic guard against stale async responses. Rapid tab/file switches fire
+// overlapping getBacklinks/getFileMetadata calls; without a guard a slow
+// response for an old file can resolve LAST and overwrite the panel with the
+// wrong file's data. Each call bumps a per-guard counter and returns a check()
+// that's true only if no newer call has started since. One guard instance per
+// distinct async render (count, backlinks list, properties).
+function _seqGuard() {
+  let n = 0;
+  return () => { const mine = ++n; return () => mine === n; };
+}
+const _backlinkCountSeq = _seqGuard();
+const _backlinksListSeq = _seqGuard();
+const _propertiesSeq = _seqGuard();
+
 // ── Backlink count (metadata cache, EH-0019) ───────────────
 // Live backlink count for the active vault-backed file. Falls back to "0" and
 // is hidden entirely for pathless/special tabs. Outside the Tauri runtime
@@ -15,14 +29,17 @@ function updateBacklinkCount() {
   const tab = _activeTab();
   // Only real vault files have backlinks; graph/canvas/empty/pathless tabs show none.
   if (!tab || tab.type === 'graph' || tab.type === 'canvas' || tab.type === 'empty' || tab.path == null) {
-    el.textContent = '0 backlinks';
+    el.textContent = I18n.t('status.backlinks', { count: 0 });
     return;
   }
   if (!window.__TAURI__) return; // headless: leave default
-  api.getBacklinks(tab.path)
+  const isCurrent = _backlinkCountSeq();
+  // Count-only: skip the backend's per-source snippet file reads.
+  api.getBacklinks(tab.path, false)
     .then(hits => {
+      if (!isCurrent()) return; // superseded by a newer file switch
       const n = Array.isArray(hits) ? hits.length : 0;
-      el.textContent = `${n} backlink${n !== 1 ? 's' : ''}`;
+      el.textContent = I18n.t('status.backlinks', { count: n });
     })
     .catch(() => { /* transient; leave the previous count */ });
 }
@@ -41,23 +58,22 @@ function updateBacklinkCount() {
 // and overwrite the list (whose rows are clickable) with the wrong file's
 // backlinks. Each render bumps the token; a resolving promise is dropped unless
 // it's still the latest.
-let _backlinksReqSeq = 0;
 function renderBacklinksPanel() {
   const list = $('backlinks-list');
   if (!list) return;
   const tab = _activeTab();
-  const seq = ++_backlinksReqSeq;
+  const isCurrent = _backlinksListSeq();
   // Same guard as updateBacklinkCount: no backlinks for non-vault/special tabs.
   if (!tab || tab.type === 'graph' || tab.type === 'canvas' || tab.type === 'empty' || tab.path == null) {
-    list.innerHTML = '<div class="empty-state">Open a note to see backlinks</div>';
+    list.innerHTML = `<div class="empty-state" data-i18n-text="backlinks.open_note_prompt">${I18n.t('backlinks.open_note_prompt')}</div>`;
     return;
   }
   if (!window.__TAURI__) return; // headless: leave default
   api.getBacklinks(tab.path)
     .then(hits => {
-      if (seq !== _backlinksReqSeq) return; // superseded by a newer render
+      if (!isCurrent()) return; // superseded by a newer render
       if (!Array.isArray(hits) || hits.length === 0) {
-        list.innerHTML = '<div class="empty-state">No backlinks</div>';
+        list.innerHTML = `<div class="empty-state" data-i18n-text="backlinks.no_backlinks">${I18n.t('backlinks.no_backlinks')}</div>`;
         return;
       }
       const parts = [];
@@ -106,8 +122,10 @@ function renderPropertiesPanel(leafId) {
     return;
   }
   if (!window.__TAURI__) { panel.classList.add('hidden'); return; } // headless
+  const isCurrent = _propertiesSeq();
   api.getFileMetadata(tab.path)
     .then(meta => {
+      if (!isCurrent()) return; // superseded by a newer file switch on this leaf
       _fillPropertiesPanel(panel, meta || {});
     })
     .catch(() => { /* transient: leave the panel as-is */ });

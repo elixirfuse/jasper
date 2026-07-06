@@ -19,7 +19,20 @@ function renderSearchResults(hitsOrMsg) {
   if (typeof hitsOrMsg === 'string') {
     container.innerHTML = '';
     container.className = 'empty-state';
-    container.textContent = hitsOrMsg;
+    
+    const keyMap = {
+      'Type to search': 'search.type_to_search',
+      'No results': 'search.no_results',
+      'Search requires the Tauri runtime.': 'search.requires_tauri'
+    };
+    const key = keyMap[hitsOrMsg];
+    if (key) {
+      container.setAttribute('data-i18n-text', key);
+      container.textContent = I18n.t(key);
+    } else {
+      container.removeAttribute('data-i18n-text');
+      container.textContent = hitsOrMsg;
+    }
     return;
   }
 
@@ -27,7 +40,8 @@ function renderSearchResults(hitsOrMsg) {
   if (hits.length === 0) {
     container.innerHTML = '';
     container.className = 'empty-state';
-    container.textContent = 'No results';
+    container.setAttribute('data-i18n-text', 'search.no_results');
+    container.textContent = I18n.t('search.no_results');
     return;
   }
 
@@ -45,21 +59,16 @@ function renderSearchResults(hitsOrMsg) {
     const dir   = parts.length > 1 ? parts.slice(0, -1).join('/') : '';
 
     el.innerHTML =
-      `<div class="sr-file">${_escHtml(fname)}` +
-      (dir ? `<span class="sr-dir"> ${_escHtml(dir)}</span>` : '') +
+      `<div class="sr-file">${_escapeHtml(fname)}` +
+      (dir ? `<span class="sr-dir"> ${_escapeHtml(dir)}</span>` : '') +
       `</div>` +
-      (hit.snippet ? `<div class="sr-snippet">${_escHtml(hit.snippet)}</div>` : '');
+      (hit.snippet ? `<div class="sr-snippet">${_escapeHtml(hit.snippet)}</div>` : '');
 
     el.addEventListener('click', () => {
       openFileInEditor(fname, hit.rel_path, hit.line_no);
     });
     container.appendChild(el);
   });
-}
-
-// Minimal HTML entity escaping for untrusted vault text.
-function _escHtml(str) {
-  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 // Bind the search panel input and wire debounced backend calls.

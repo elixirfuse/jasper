@@ -18,6 +18,9 @@ const FOLDER_PALETTE = [
 // share the '__root' bucket. rel_path is built forward-slashed and vault-relative
 // in fsio.rs, so a simple split is correct — no platform path handling here.
 function _folderOf(relPath) {
+  // Defensive: a stray in-memory VAULT entry (created before it hits disk)
+  // has no rel_path; bucket it as root rather than throwing the render loop.
+  if (!relPath) return '__root';
   const idx = relPath.indexOf('/');
   return idx < 0 ? '__root' : relPath.slice(0, idx);
 }

@@ -20,24 +20,17 @@
 // cross-platform. Other modifiers: Shift, Alt. The terminal key
 // is the raw KeyboardEvent.key (case-normalized below).
 
-// Default bindings. Seeds the 6 live shortcuts that were previously
-// hardcoded in actions.js plus the 4 dead palette stubs this card
-// wires up. MUST stay in sync with Rust `hotkeys::DEFAULT_HOTKEYS`
-// (src-tauri/src/hotkeys.rs) so a fresh vault's hotkeys.json merges
-// cleanly with these.
-const DEFAULT_HOTKEYS = {
-  'create-new-note':       ['Mod+N'],
-  'open-quick-switcher':   ['Mod+O'],
-  'open-command-palette':  ['Mod+P'],
-  'open-settings':         ['Mod+,'],
-  'toggle-reading-view':   ['Mod+E'],
-  'close-tab':             ['Mod+W'],
-  'search-in-vault':       ['Mod+Shift+F'],
-  'toggle-bold':           ['Mod+B'],
-  'toggle-italic':         ['Mod+I'],
-  'split-right':           [],
-  'split-down':            [],
-  'close-pane':            ['Mod+Shift+W'],
+// Default bindings. The authoritative table lives in Rust
+// (`hotkeys::default_hotkeys()`); initHotkeys() fetches it at startup via
+// api.getDefaultHotkeys() and overwrites this object, so there is no longer a
+// hand-maintained JS copy that can drift from the backend. This literal is only
+// an emergency fallback for the pre-fetch window and non-Tauri contexts
+// (headless): the three most essential globals, in the backend's lowercase
+// chord convention (matching/display are case-insensitive).
+let DEFAULT_HOTKEYS = {
+  'create-new-note':      ['mod+n'],
+  'open-quick-switcher':  ['mod+o'],
+  'open-command-palette': ['mod+p'],
 };
 
 // True if the platform treats Cmd as the primary modifier (macOS).
@@ -194,13 +187,32 @@ function dispatchCommand(event) {
 }
 
 // ── Registry mutation ───────────────────────────────────
-// Seed state.hotkeys from DEFAULT_HOTKEYS (called once at startup, before
-// any vault is open so global keybindings work even on the no-vault screen).
-function initHotkeys() {
+// Copy the current DEFAULT_HOTKEYS table into state.hotkeys. Synchronous so the
+// non-async callers (setHotkey, resetAllHotkeys) can use it.
+function _seedHotkeysFromDefaults() {
   if (!state.hotkeys) state.hotkeys = {};
   for (const id of Object.keys(DEFAULT_HOTKEYS)) {
     state.hotkeys[id] = DEFAULT_HOTKEYS[id].slice();
   }
+}
+
+// Seed state.hotkeys at startup, before any vault is open so global keybindings
+// work even on the no-vault screen. Fetches the authoritative default map from
+// Rust (single source of truth) and replaces the fallback DEFAULT_HOTKEYS with
+// it; on failure (non-Tauri / headless) the emergency fallback stays. Async —
+// callers must await so the full default set is in place before first render.
+async function initHotkeys() {
+  if (window.__TAURI__) {
+    try {
+      const defs = await api.getDefaultHotkeys();
+      if (defs && typeof defs === 'object' && Object.keys(defs).length) {
+        DEFAULT_HOTKEYS = defs;
+      }
+    } catch (err) {
+      console.warn('[hotkeys] getDefaultHotkeys failed, using fallback:', err);
+    }
+  }
+  _seedHotkeysFromDefaults();
 }
 
 // Merge a per-vault override map from .jasper/hotkeys.json on top of
@@ -244,17 +256,22 @@ function mergeHotkeys(overrides) {
 // `save()`/`load()` round-trip an explicit empty array, but can't preserve a
 // key that was never there to begin with).
 function setHotkey(commandId, chords) {
-  if (!state.hotkeys) initHotkeys();
+  if (!state.hotkeys) _seedHotkeysFromDefaults();
   const next = (chords || []).slice();
   // A chord can only belong to one command at a time. If any of the new
   // chords is already bound to a different command, clear it there first —
   // otherwise both commands would show the same chord while only one (by
   // Object.keys insertion order) actually fires, silently orphaning the other.
   if (next.length) {
+    // Compare case-insensitively: defaults now come from Rust in lowercase
+    // ("mod+n") while user-captured chords are Title-Case ("Mod+N"), and the
+    // matcher treats them as equal — so the conflict check must too, or the
+    // same chord in two cases would evade dedup and silently double-bind.
+    const nextLower = next.map(c => c.toLowerCase());
     for (const otherId of Object.keys(state.hotkeys)) {
       if (otherId === commandId) continue;
       const otherChords = state.hotkeys[otherId] || [];
-      const remaining = otherChords.filter(c => !next.includes(c));
+      const remaining = otherChords.filter(c => !nextLower.includes(c.toLowerCase()));
       if (remaining.length !== otherChords.length) {
         state.hotkeys[otherId] = remaining;
       }
@@ -273,9 +290,7 @@ function resetHotkey(commandId) {
 // Restore every command to its default.
 function resetAllHotkeys() {
   state.hotkeys = {};
-  for (const id of Object.keys(DEFAULT_HOTKEYS)) {
-    state.hotkeys[id] = DEFAULT_HOTKEYS[id].slice();
-  }
+  _seedHotkeysFromDefaults();
   _requestSaveHotkeys();
 }
 
@@ -308,14 +323,20 @@ function _requestSaveHotkeys() {
 // Actually perform the set+save round trip. Shared by the debounce timer and
 // flushHotkeysNow() (an immediate, synchronous-with-respect-to-call-order
 // flush used before switching to a different vault).
+// Returns a promise resolving when both round trips settle, so callers that
+// must not lose the write (vault switch, app quit) can await it. Both invokes
+// are dispatched in the same tick (unchanged fire order); only awaitability is
+// added.
 function _flushHotkeysToBackend() {
   // Update Rust's in-memory map first (immediate consistency), then flush.
-  api.setHotkeys(state.hotkeys).catch(err => {
-    console.warn('[hotkeys] setHotkeys failed:', err);
-  });
-  api.saveHotkeys().catch(err => {
-    console.warn('[hotkeys] saveHotkeys failed:', err);
-  });
+  return Promise.all([
+    api.setHotkeys(state.hotkeys).catch(err => {
+      console.warn('[hotkeys] setHotkeys failed:', err);
+    }),
+    api.saveHotkeys().catch(err => {
+      console.warn('[hotkeys] saveHotkeys failed:', err);
+    }),
+  ]);
 }
 
 // Immediately flush any pending debounced hotkeys save against the
@@ -325,9 +346,9 @@ function _flushHotkeysToBackend() {
 // Rust's vault_root/active_hotkeys already point at the new vault, silently
 // losing the rebind (or misdirecting the save at the wrong vault).
 function flushHotkeysNow() {
-  if (!window.__TAURI__) return;
-  if (_hotkeysSaveTimer === null) return;
+  if (!window.__TAURI__) return Promise.resolve();
+  if (_hotkeysSaveTimer === null) return Promise.resolve();
   clearTimeout(_hotkeysSaveTimer);
   _hotkeysSaveTimer = null;
-  _flushHotkeysToBackend();
+  return _flushHotkeysToBackend();
 }

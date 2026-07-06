@@ -16,6 +16,12 @@ import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { tags as t } from "@lezer/highlight";
 import { vim, getCM } from "@replit/codemirror-vim";
+import {
+  _handleImagePaste,
+  _handleImageDrop,
+  _hasFileFlavor,
+  _handleHtmlPaste
+} from "./paste-handler.js";
 
 // ── Theme ───────────────────────────────────────────────
 // A minimal dark theme via EditorView.theme + a HighlightStyle for markdown.
@@ -84,7 +90,7 @@ function baseExtensions({ onChange, onPaste }) {
         onChange(update.state.doc.toString());
       }
     }),
-    // Paste interception (EH-0011 §8). Returns true when the event is consumed
+    // Paste interception. Returns true when the event is consumed
     // (CM6 then skips its own plain-text insert); false lets the default
     // browser/CM6 paste run. The handler stays FS-agnostic: image bytes are
     // handed to `onPaste` for the wiring layer to write+insert, and HTML is
@@ -99,25 +105,27 @@ function baseExtensions({ onChange, onPaste }) {
         // (A wrong `typeof cd.getItems` check here made this whole handler dead.)
         if (!cd || !cd.items) return false;
         const items = cd.items;
-        // Scan for an image first (richer content wins over a text/html
-        // shadow most apps also place on the clipboard alongside a pasted
-        // screenshot). One paste = one attachment, matching Obsidian.
-        let imgItem = null;
+        // Collect ALL image items (a multi-image clipboard embeds every one,
+        // matching Obsidian) plus any text/html shadow the source also placed
+        // on the clipboard. Images win over the html shadow.
+        const imgItems = [];
         let htmlItem = null;
         for (let i = 0; i < items.length; i++) {
           const it = items[i];
-          if (!imgItem && it.kind === "file" && typeof it.type === "string" && it.type.startsWith("image/")) {
-            imgItem = it;
+          if (it.kind === "file" && typeof it.type === "string" && it.type.startsWith("image/")) {
+            imgItems.push(it);
           } else if (!htmlItem && it.kind === "string" && it.type === "text/html") {
             htmlItem = it;
           }
         }
-        // Only claim the paste if we actually committed to handling the image
+        // Only claim the paste if we actually committed to handling an image
         // (onPaste wired + a readable blob). Otherwise fall through so the
         // html/plain-text path still runs instead of the paste vanishing.
-        if (imgItem && _handleImagePaste(imgItem, view, event, onPaste)) {
-          return true;
+        let handledImage = false;
+        for (const imgItem of imgItems) {
+          if (_handleImagePaste(imgItem, view, event, onPaste)) handledImage = true;
         }
+        if (handledImage) return true;
         if (htmlItem) {
           const html = cd.getData("text/html");
           if (html && html.trim()) {
@@ -128,7 +136,7 @@ function baseExtensions({ onChange, onPaste }) {
         // Plain-text paste (or unsupported file kinds) → default CM6 paste.
         return false;
       },
-      // Drag-and-drop of image files (EH-0011 §8). Browsers navigate to a
+      // Drag-and-drop of image files. Browsers navigate to a
       // dropped file's file:// URL by default, so dragover AND drop must both
       // preventDefault() for us to receive the drop. The dragover guard is
       // scoped to Files-flavor drags only — so CM6's internal text-selection
@@ -146,185 +154,17 @@ function baseExtensions({ onChange, onPaste }) {
         // ANY file drop (before the image check) so a non-image file can't fall
         // through to the browser navigating the webview to its file:// URL.
         event.preventDefault();
-        const file = dt.files[0]; // one attachment per drop, mirroring paste
-        if (!file.type || !file.type.startsWith("image/")) return true;
-        _handleImageDrop(file, view, onPaste);
+        // Embed every dropped image (Obsidian drops all of them); non-image
+        // files are consumed (preventDefault above) but not inserted.
+        for (const file of Array.from(dt.files)) {
+          if (file.type && file.type.startsWith("image/")) {
+            _handleImageDrop(file, view, onPaste);
+          }
+        }
         return true;
       },
     }),
   ];
-}
-
-// Paste handler: image item → write via the wiring layer's onPaste callback.
-// The wrapper never touches the FS; it just hands the bytes + a derived
-// filename to the host. Reads the blob asynchronously; preventDefault fires
-// before the await so the browser doesn't insert its own placeholder.
-// Returns true once it commits to handling the image (preventDefault fired,
-// blob read scheduled); false if it can't (no onPaste / unreadable item) so the
-// caller can fall through instead of swallowing the paste.
-function _handleImagePaste(imgItem, view, event, onPaste) {
-  // Sync bail-outs BEFORE preventDefault, so a paste we won't handle isn't
-  // suppressed with nothing inserted.
-  if (typeof onPaste !== "function") return false;
-  const blob = imgItem.getAsFile();
-  if (!blob) return false;
-  event.preventDefault();
-  const mimeExt = _mimeToExt(imgItem.type);
-  // Pull the format template from the wiring layer's host config (read off
-  // the global `state.vaultConfig`, the same place resolveAttachmentPath
-  // reads — the wiring layer is loaded before the editor mounts, so `state`
-  // is guaranteed to exist by the time a paste fires).
-  const fmt = (typeof state !== "undefined" && state.vaultConfig && state.vaultConfig.attachment_file_format) || "Pasted-${date}.png";
-  const dateStamp = _formatPasteDate(new Date());
-  const filename = _expandAttachmentFilename(fmt, mimeExt, dateStamp);
-  blob.arrayBuffer().then((buf) => {
-    const bytes = new Uint8Array(buf);
-    try {
-      onPaste({ kind: "image", filename, bytes, view });
-    } catch (_) {
-      // Don't let a host-callback throw surface to the user; the editor
-      // state is unchanged (preventDefault already fired, no insert here).
-    }
-  }).catch(() => {}); // a blob-read rejection must not become an unhandled rejection
-  return true;
-}
-
-// Drop handler: image File → write via the same onPaste callback the paste
-// path uses. The wiring layer's `handleEditorPaste` is shape-agnostic — the
-// same {kind:'image', filename, bytes, view} payload lands regardless of
-// whether the source was a clipboard paste or a drag-and-drop. The naming
-// differs: a dropped *file* (e.g. dragged from Finder) usually carries a
-// meaningful name the user chose, so we preserve its basename and only swap
-// the extension if the MIME disagrees with the on-disk ext. A dropped blob
-// without a name (rare for OS file drags, common for some browser-internal
-// drags) falls back to the `attachment_file_format` template, like paste.
-function _handleImageDrop(file, view, onPaste) {
-  if (typeof onPaste !== "function") return;
-  const mimeExt = _mimeToExt(file.type);
-  const dateStamp = _formatPasteDate(new Date());
-  const filename = _resolveDropFilename(file.name, file.type, mimeExt, dateStamp);
-  file.arrayBuffer().then((buf) => {
-    const bytes = new Uint8Array(buf);
-    try {
-      onPaste({ kind: "image", filename, bytes, view });
-    } catch (_) {
-      // See _handleImagePaste: editor state is unchanged on callback throw.
-    }
-  }).catch(() => {}); // a blob-read rejection must not become an unhandled rejection
-}
-
-// Resolve a dropped file's on-disk filename. Pure helper (extracted so the
-// editor-headless fixture can exercise the naming branch directly, the same
-// way the paste test drives _mimeToExt/_expandAttachmentFilename). When the
-// dropped file has a real image-extension name, preserve the basename and
-// only adjust the extension to match the MIME; otherwise fall back to the
-// configured format template, exactly like a clipboard paste.
-function _resolveDropFilename(fileLabel, mime, mimeExt, dateStamp) {
-  const fmt = (typeof state !== "undefined" && state.vaultConfig && state.vaultConfig.attachment_file_format) || "Pasted-${date}.png";
-  // Recognize a real, image-extension-bearing filename in the dropped File's
-  // .name (or .label on some platforms). If present, keep the user's stem.
-  if (fileLabel && /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(fileLabel)) {
-    const stem = fileLabel.replace(/\.[^.]+$/, "");
-    return _expandAttachmentFilename(stem, mimeExt, dateStamp);
-  }
-  return _expandAttachmentFilename(fmt, mimeExt, dateStamp);
-}
-
-// True when a DataTransfer carries a Files flavor (an OS file drag). Used by
-// the dragover handler to decide whether to allow the drop without breaking
-// CM6's internal text-selection drag (text/plain flavor).
-function _hasFileFlavor(dt) {
-  try {
-    const types = dt.types || (dt.getData ? ["Files"] : []);
-    return Array.from(types).includes("Files");
-  } catch (_) {
-    return false;
-  }
-}
-
-// Paste handler: HTML item → convert to Markdown and insert at the caret.
-// Stays inside the wrapper (no FS, no async write) so the synchronous paste
-// contract is preserved — the converted markdown lands in the buffer before
-// the paste event returns to the browser.
-function _handleHtmlPaste(html, view, event) {
-  event.preventDefault();
-  let md = "";
-  if (typeof window !== "undefined" && window.JasperTurndown && typeof window.JasperTurndown.htmlToMarkdown === "function") {
-    try {
-      md = window.JasperTurndown.htmlToMarkdown(html);
-    } catch (_) {
-      md = "";
-    }
-  }
-  if (!md) {
-    // No converter available or conversion returned nothing useful → fall
-    // back to the clipboard's plain-text flavor and insert that directly so
-    // the user still sees their pasted content (just without rich formatting).
-    const text = (event.clipboardData && event.clipboardData.getData("text/plain")) || "";
-    _insertAtSelection(view, text || html);
-    return;
-  }
-  _insertAtSelection(view, md);
-}
-
-// Insert `text` at the current selection, replacing the selected range and
-// moving the caret to the end of the inserted text. Mirrors the dispatch
-// shape used by wrapSelection() in editor_ui.js.
-function _insertAtSelection(view, text) {
-  const sel = view.state.selection.main;
-  view.dispatch({
-    changes: { from: sel.from, to: sel.to, insert: text || "" },
-    selection: { anchor: sel.from + (text ? text.length : 0) },
-  });
-}
-
-// Map an image MIME type to a file extension. Falls back to the template's
-// own extension (passed in by the caller as part of `attachment_file_format`)
-// when the MIME is unknown — handled by the caller passing the *current* ext
-// through. We return the bare extension without a dot; _expandAttachmentFilename
-// swaps it in.
-function _mimeToExt(mime) {
-  switch ((mime || "").toLowerCase()) {
-    case "image/png": return "png";
-    case "image/jpeg":
-    case "image/jpg": return "jpg";
-    case "image/gif": return "gif";
-    case "image/webp": return "webp";
-    case "image/svg+xml": return "svg";
-    case "image/bmp": return "bmp";
-    default: return null;
-  }
-}
-
-// Expand `attachment_file_format` (e.g. "Pasted-${date}.png") into a concrete
-// filename: substitute `${date}` with `dateStamp` (YYYYMMDDHHmmss) and, if
-// `ext` (without dot) is non-null, swap the template's extension for it so a
-// JPEG paste doesn't get saved as `Pasted-….png`. Keeps the template's stem
-// verbatim (Obsidian preserves custom stems the same way).
-function _expandAttachmentFilename(format, ext, dateStamp) {
-  let name = String(format || "Pasted-${date}.png").replace(/\$\{date\}/g, dateStamp);
-  if (ext) {
-    // Replace the trailing extension if present; if the template has none,
-    // append `.ext`. Guard against a name ending in a literal dot.
-    const dot = name.lastIndexOf(".");
-    if (dot >= 0 && dot > name.lastIndexOf("/")) name = name.slice(0, dot) + "." + ext;
-    else name = name.replace(/\.$/, "") + "." + ext;
-  }
-  return name;
-}
-
-// Format a Date as YYYYMMDDHHmmss (matches Obsidian's Pasted-image token).
-// Local time, not UTC — users expect the stamp to read "now" in their zone.
-function _formatPasteDate(d) {
-  const p = (n) => String(n).padStart(2, "0");
-  return (
-    d.getFullYear() +
-    p(d.getMonth() + 1) +
-    p(d.getDate()) +
-    p(d.getHours()) +
-    p(d.getMinutes()) +
-    p(d.getSeconds())
-  );
 }
 
 /**
@@ -340,7 +180,7 @@ function _formatPasteDate(d) {
  */
 function create(parentEl, opts) {
   if (!parentEl) throw new Error("JasperEditor.create: parentEl is required");
-  const { initialDoc = "", onChange, onLinkClick, onPaste } = opts || {};
+  const { initialDoc = "", onChange, onLinkClick, onPaste, vim: vimOn = false } = opts || {};
 
   // Clear any previous editor content (e.g. re-mounting a tab).
   parentEl.innerHTML = "";
@@ -349,8 +189,8 @@ function create(parentEl, opts) {
     doc: initialDoc,
     extensions: [
       ...baseExtensions({ onChange, onPaste }),
-      modeCompartment.of([]),    // default: source mode (raw markdown)
-      vimCompartment.of([]),     // default: vim off
+      modeCompartment.of([]),                 // default: source mode (raw markdown)
+      vimCompartment.of(vimOn ? vim() : []),  // seed from caller so tabs opened while vim is on start in vim
     ],
   });
 
@@ -401,6 +241,20 @@ function create(parentEl, opts) {
     },
     /** Focus the editor. */
     focus() {
+      view.focus();
+    },
+    /**
+     * Scroll to (and place the caret at the start of) a 1-based line number.
+     * CM6 virtualizes off-screen lines, so callers must go through this rather
+     * than walking DOM text nodes. Clamps out-of-range line numbers.
+     */
+    scrollToLine(lineNo) {
+      const n = Math.max(1, Math.min(lineNo | 0, view.state.doc.lines));
+      const line = view.state.doc.line(n);
+      view.dispatch({
+        selection: { anchor: line.from },
+        effects: EditorView.scrollIntoView(line.from, { y: "center" }),
+      });
       view.focus();
     },
     /** Tear down the CM view (frees DOM + listeners). */

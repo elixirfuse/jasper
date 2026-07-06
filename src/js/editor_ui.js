@@ -32,14 +32,23 @@ function mountEditor(leafId, docText) {
 
   // Reuse this leaf's existing handle across tab switches when possible; tear
   // it down and recreate only if it was destroyed (e.g. after reading view).
+  // A full workspace rebuild (renderWorkspaceTree: mount.innerHTML='' + reclone)
+  // detaches the cached CM6 view.dom from the live host, so reusing it would
+  // setDoc into an orphaned node and leave the visible pane blank. Only reuse
+  // when the view is still connected to THIS host; otherwise destroy + recreate.
   let handle = editorHandles.get(leafId);
-  if (handle) {
+  if (handle && host.contains(handle._view().dom)) {
     handle.setDoc(docText || '');
     return handle;
+  }
+  if (handle) {
+    handle.destroy();
+    editorHandles.delete(leafId);
   }
 
   handle = CM.create(host, {
     initialDoc: docText || '',
+    vim: state.vimMode,
     onChange: (doc) => onEditorDocChange(leafId, doc),
     onLinkClick: (href) => onEditorLinkClick(href),
     onPaste: (payload) => handleEditorPaste(leafId, payload),
@@ -48,13 +57,48 @@ function mountEditor(leafId, docText) {
   return handle;
 }
 
+// Immediately flush every pending debounced editor write, cancelling all
+// per-leaf timers. Unlike the vault-config/hotkey/workspace flushes, editor
+// saves have no timer→payload map — the timeout closes over its own (tab,leaf).
+// So walk the live workspace and save each leaf's active tab (saveActiveTab
+// no-ops on clean/pathless tabs). Called on app quit so a change typed inside
+// the 500ms debounce window isn't lost. Returns a promise resolving when all
+// in-flight writes settle.
+function flushEditorSavesNow() {
+  editorSaveTimers.forEach(t => clearTimeout(t));
+  editorSaveTimers.clear();
+  if (!window.__TAURI__) return Promise.resolve();
+  const saves = [];
+  const walk = (node) => {
+    if (!node) return;
+    if (node.tabs) { if (node.activeTabId) saves.push(saveActiveTab(node.activeTabId, node.id)); }
+    if (node.children) node.children.forEach(walk);
+  };
+  walk(state.workspace && state.workspace.root);
+  return Promise.all(saves);
+}
+
 // Tear down `leafId`'s CM6 editor (called when leaving edit mode for reading/graph).
 function unmountEditor(leafId) {
+  flushPendingSave(leafId); // don't lose a sub-500ms edit when leaving edit mode
   const handle = editorHandles.get(leafId);
   if (handle) {
     handle.destroy();
     editorHandles.delete(leafId);
   }
+}
+
+// Fire any pending debounced save for `leafId` immediately. Called before a tab
+// is closed or an editor unmounts — otherwise the queued setTimeout fires after
+// the tab is gone, saveActiveTab finds no tab, and the last ~500ms of edits are
+// dropped silently. Must run while the closing tab is still the active tab.
+function flushPendingSave(leafId) {
+  const t = editorSaveTimers.get(leafId);
+  if (!t) return;
+  clearTimeout(t);
+  editorSaveTimers.delete(leafId);
+  const leaf = findNodeById(state.workspace.root, leafId);
+  if (leaf && leaf.activeTabId) saveActiveTab(leaf.activeTabId, leafId);
 }
 
 // Toggle Vim keymap for the active (and future) edit tabs. Persisted to
@@ -148,20 +192,48 @@ function onEditorDocChange(leafId, doc) {
 }
 
 // Click an internal link in the editor: route through openFileInEditor.
-function onEditorLinkClick(href) {
-  // data-wikilink holds the raw target text; resolve to a vault file by stem.
+// Resolution goes through the backend (api.resolveWikilink), the same
+// cache-backed resolver that feeds backlinks/graph — so a clicked link opens
+// exactly what the backend thinks it points at (strips #heading/^block/|alias,
+// honors exact rel-path, single source of truth). The local stem scan is a
+// fallback ONLY for headless (no Tauri) or a transient IPC failure; when the
+// backend authoritatively returns null (no match), we respect that and no-op
+// rather than second-guessing it with the weaker scan.
+async function onEditorLinkClick(href) {
   const target = href;
+  let rel;
+  if (window.__TAURI__) {
+    try {
+      rel = await api.resolveWikilink(target); // null = backend found no match
+    } catch (_) {
+      rel = _resolveWikilinkLocal(target); // IPC failed: degrade, don't drop the click
+    }
+  } else {
+    rel = _resolveWikilinkLocal(target); // headless
+  }
+  if (rel == null) return;
+  openFileInEditor(_linkDisplayName(rel), rel);
+}
+
+// Basename of a vault-relative path, extension stripped — the tab display name.
+function _linkDisplayName(rel) {
+  const base = rel.slice(rel.lastIndexOf('/') + 1);
+  return base.replace(/\.(md|canvas)$/i, '');
+}
+
+// Old linear stem scan over VAULT. Fallback resolver for the headless/no-Tauri
+// path (and transient IPC failure). Weaker than the backend (no suffix strip,
+// no exact-path match), which is exactly why it isn't used when the backend can
+// answer.
+function _resolveWikilinkLocal(target) {
   const file = VAULT.find(f => {
     const stem = f.name.replace(/\.(md|canvas)$/i, '');
     return stem.toLowerCase() === target.toLowerCase();
   });
-  if (file) {
-    const displayName = file.name.replace(/\.(md|canvas)$/i, '');
-    openFileInEditor(displayName, file.rel_path);
-  }
+  return file ? file.rel_path : null;
 }
 
-// Paste handler (EH-0011 §8). The CM6 wrapper hands us two kinds of payloads:
+// Paste handler. The CM6 wrapper hands us two kinds of payloads:
 //   - { kind: 'image', filename, bytes, view }  → write bytes to the vault
 //     attachment store via api.createAttachment (resolving the folder per
 //     `attachment_default_location`), then insert `![[filename]]` at the caret.
@@ -177,6 +249,13 @@ async function handleEditorPaste(leafId, payload) {
   if (!payload || payload.kind !== 'image') return;
   const { filename, bytes, view } = payload;
 
+  // Guard oversize attachments before the IPC round-trip (the backend caps at
+  // 100 MB too); a huge paste would otherwise buffer whole on both sides.
+  if (bytes && bytes.length > 100 * 1024 * 1024) {
+    showToast('Image too large to attach (max 100 MB)');
+    return;
+  }
+
   // Resolve the active note's path the same way onEditorDocChange does — via
   // the leaf's active tab — so resolveAttachmentPath's 'current' mode (sibling
   // of the active note) lands the attachment next to the right file even in a
@@ -187,24 +266,12 @@ async function handleEditorPaste(leafId, payload) {
 
   const rel = resolveAttachmentPath(filename, activeNotePath);
 
-  // 'subfolder' mode: ensure the configured subfolder exists before the write.
-  // create_folder_at returns AlreadyExists for a present dir, which is the
-  // happy path here — swallow it. Any other error aborts the paste cleanly.
-  const cfg = (state && state.vaultConfig) || {};
-  if (cfg.attachment_default_location === 'subfolder') {
-    const sub = cfg.attachment_subfolder_path || 'attachments';
-    try {
-      await api.createFolder(sub);
-    } catch (err) {
-      if (!err || err.code !== 'AlreadyExists') {
-        showToast(`Attachment folder could not be created: ${err.message || err.code}`);
-        return;
-      }
-    }
-  }
+  // No subfolder pre-create needed: create_attachment now create_dir_all's the
+  // (containment-checked) parent, so a nested `assets/images` subfolder works.
 
+  let node;
   try {
-    await api.createAttachment(rel, bytes);
+    node = await api.createAttachment(rel, bytes);
   } catch (err) {
     showToast(`Attachment paste failed: ${err.message || err.code}`);
     return;
@@ -212,70 +279,40 @@ async function handleEditorPaste(leafId, payload) {
 
   // Insert the embed at the current caret. `view` is the live CM6 EditorView
   // the wrapper passed in; dispatching a changeset here is the same pattern
-  // wrapSelection() uses. The wikilink target is the bare filename (Obsidian
+  // wrapSelection() uses. The wikilink target is the bare basename (Obsidian
   // resolves embeds by basename), even though the on-disk path may be deeper.
-  // Wikilink target is the bare basename (api.js's _basenameOf, already global,
-  // keeps the extension — the shape embeds resolve by).
-  const justName = _basenameOf(filename);
+  // Use the RETURNED node's rel_path, not the requested filename: the backend
+  // auto-suffixes on a name clash (Pasted-…-2.png), so the embed must point at
+  // the name that actually landed on disk, not the one we asked for.
+  const justName = _basenameOf((node && node.rel_path) || rel);
   const insert = `![[${justName}]]`;
-  if (view && typeof view.dispatch === 'function') {
+  // The write above is async; the leaf's editor may have been torn down while
+  // we waited (tab closed, reading-view toggle, workspace re-render). A CM6
+  // view whose DOM is detached — or already destroyed — throws on dispatch or
+  // writes into an orphaned node, so re-check liveness and swallow a late fail.
+  const live = view && view.dom && view.dom.isConnected && typeof view.dispatch === 'function';
+  if (!live) {
+    showToast(`Attachment saved as ${justName}; editor closed before the link was inserted`);
+    return;
+  }
+  try {
     const sel = view.state.selection.main;
     view.dispatch({
       changes: { from: sel.from, to: sel.to, insert },
       selection: { anchor: sel.from + insert.length },
     });
+  } catch (_e) {
+    showToast(`Attachment saved as ${justName}; editor closed before the link was inserted`);
   }
 }
 
-// Scroll `leafId`'s editor body to the given 1-based line number.
-// Works by counting text-node newlines in the contenteditable body; when the
-// target line's text node is found it is scrolled into view.
+// Scroll `leafId`'s editor to the given 1-based line number. CM6 virtualizes
+// off-screen lines, so the old text-node walk found nothing for long docs;
+// route through the CM handle's scrollToLine instead (search-result / backlink
+// jump-to-line). No-op when no editor is mounted (reading/graph view).
 function _scrollEditorToLine(lineNo, leafId) {
-  const body = _leafEl(leafId, 'editor-body');
-  if (!body) return;
-  const text = body.innerText || '';
-  const lines = text.split('\n');
-  if (lineNo > lines.length) return;
-
-  // Sum character offsets up to the target line to find the approximate
-  // vertical position. We use a Range to locate the character and call
-  // scrollIntoView on the nearest element ancestor.
-  let charOffset = 0;
-  for (let i = 0; i < lineNo - 1; i++) {
-    charOffset += lines[i].length + 1; // +1 for the '\n'
-  }
-
-  // Walk text nodes to find where charOffset lands.
-  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
-  let remaining = charOffset;
-  let targetNode = null;
-  let targetOffset = 0;
-  let node;
-  while ((node = walker.nextNode())) {
-    if (remaining <= node.textContent.length) {
-      targetNode = node;
-      targetOffset = remaining;
-      break;
-    }
-    remaining -= node.textContent.length;
-  }
-
-  if (!targetNode) return;
-
-  try {
-    const range = document.createRange();
-    range.setStart(targetNode, targetOffset);
-    range.collapse(true);
-    const sel = window.getSelection();
-    sel.removeAllRanges();
-    sel.addRange(range);
-
-    // Scroll the selection into view.
-    const el = targetNode.parentElement || body;
-    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
-  } catch (_) {
-    // Ignore range errors (e.g. offset out of bounds on edge cases).
-  }
+  const handle = editorHandles.get(leafId);
+  if (handle && handle.scrollToLine) handle.scrollToLine(lineNo);
 }
 
 // Debounced write target (EH-0006). Persists a real-file tab's raw text and

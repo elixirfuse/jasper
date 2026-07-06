@@ -33,6 +33,7 @@ function renderSettingsPanel(tab) {
     renderHotkeysPanel();
     _bindHotkeysPanel();
   }
+  translateDOMTree(content);
 }
 
 // Apply the active vault config (state.vaultConfig) into the rendered panel
@@ -70,7 +71,13 @@ function _applySettingsToPanel() {
   const cliBox = $('setting-cli-enabled');
   if (cliBox) cliBox.checked = !!(state.settings && state.settings.cli);
 
-  // Attachment routing (EH-0011 §8). Unknown/empty location coerces to
+  // Locale select: reflects state.settings.locale.
+  const localeSelect = $('setting-locale');
+  if (localeSelect) {
+    localeSelect.value = (state.settings && state.settings.locale) || 'auto';
+  }
+
+  // Attachment routing. Unknown/empty location coerces to
   // 'vault' (the Rust-side default), so the control never lands on a blank
   // option — same defensive pattern as delete-mode-select above.
   const locSelect = $('attachment-location-select');
@@ -133,10 +140,10 @@ function renderHotkeysPanel(filterText) {
     // (unknown ids pass through mergeHotkeys by design), and the chord display
     // string is derived from chord text that also isn't validated — none of
     // this is trusted, so it must be escaped before going into innerHTML.
-    const safeId = _escHtml(id);
-    const safeLabel = _escHtml(label);
+    const safeId = _escapeHtml(id);
+    const safeLabel = _escapeHtml(label);
     const display = chords.length
-      ? _escHtml(chords.map(chordToDisplay).join(' / '))
+      ? _escapeHtml(chords.map(chordToDisplay).join(' / '))
       : '<span style="color:var(--text-faint);font-size:12px">Blank</span>';
     rows.push(`
       <div class="settings-item" style="min-height:36px;padding:6px 0" data-hk-cmd="${safeId}">
@@ -227,7 +234,9 @@ function _beginHotkeyCapture(commandId) {
   _cancelHotkeyCapture(); // only one capture can be in flight at a time
   const panel = $('hotkeys-panel');
   if (!panel) return;
-  const row = panel.querySelector(`[data-hk-cmd="${commandId}"]`);
+  // CSS.escape: commandId can be a hand-edited hotkeys.json id (mergeHotkeys
+  // passes unknown ids through), so a quote/bracket would break the selector.
+  const row = panel.querySelector(`[data-hk-cmd="${CSS.escape(commandId)}"]`);
   if (!row) return;
   const kbd = row.querySelector('.hk-chord');
   if (kbd) {

@@ -12,13 +12,16 @@
 // should be hidden.
 function isNodeVisible(index) {
   const item = VAULT[index];
-  // Walk backwards; any ancestor folder that is closed hides this node.
-  for (let i = index - 1; i >= 0; i--) {
-    const ancestor = VAULT[i];
-    if (ancestor.depth < item.depth && ancestor.type === 'folder') {
-      // This is the nearest ancestor folder at the relevant depth.
-      if (ancestor.open === false) return false;
-      // Keep checking further ancestors.
+  // Walk backwards up the *real* ancestor chain: the nearest node shallower
+  // than our current threshold is the parent, then its parent, and so on.
+  // Narrowing `threshold` each step is what keeps an unrelated closed folder
+  // at the same depth (a sibling's subtree) from being mistaken for an ancestor.
+  let threshold = item.depth;
+  for (let i = index - 1; i >= 0 && threshold > 0; i--) {
+    const a = VAULT[i];
+    if (a.depth < threshold) {
+      if (a.type === 'folder' && a.open === false) return false;
+      threshold = a.depth;
     }
   }
   return true;
@@ -41,6 +44,9 @@ function renderFileTree() {
     const el = document.createElement('div');
     el.className = `file-item depth-${item.depth}`;
     el.style.paddingLeft = `${8 + item.depth * 16}px`;
+    el.setAttribute('role', 'treeitem');
+    el.setAttribute('tabindex', '0');
+    el.setAttribute('aria-selected', 'false');
 
     if (item.type === 'folder') {
       // Chevron rotates when folder is open.
@@ -51,6 +57,12 @@ function renderFileTree() {
         <span>${_escapeHtml(item.name)}</span>
       `;
       el.addEventListener('click', () => {
+        $$('.file-item').forEach(e => {
+          e.classList.remove('active');
+          e.setAttribute('aria-selected', 'false');
+        });
+        el.classList.add('active');
+        el.setAttribute('aria-selected', 'true');
         // Toggle the open flag and re-render so children appear/disappear.
         item.open = !item.open;
         renderFileTree();
@@ -63,8 +75,12 @@ function renderFileTree() {
       el.innerHTML = `${icon}<span>${_escapeHtml(displayName)}</span>`;
 
       el.addEventListener('click', () => {
-        $$('.file-item').forEach(e => e.classList.remove('active'));
+        $$('.file-item').forEach(e => {
+          e.classList.remove('active');
+          e.setAttribute('aria-selected', 'false');
+        });
         el.classList.add('active');
+        el.setAttribute('aria-selected', 'true');
         openFileInEditor(displayName, item.rel_path);
       });
     }
@@ -87,7 +103,13 @@ function renderFileTree() {
           label: 'Rename',
           action: () => startRename(item, relPath, el),
         },
-        { label: 'Delete', danger: true },
+        {
+          label: 'Delete',
+          danger: true,
+          action: () => api.deleteEntryConfirmed(relPath)
+            .then(ok => { if (ok) reloadVaultTree(); })
+            .catch(err => showToast(`Delete failed: ${err.message || err.code}`)),
+        },
         null,
         { label: 'Reveal in Finder' },
       ]);
@@ -171,11 +193,15 @@ function renderFileTreePlaceholder(tree) {
   tree.appendChild(wrapper);
 }
 
-// Helper escape
+// Shared HTML-entity escaper for untrusted vault text (filenames, frontmatter,
+// hotkey ids/chords). Escapes quotes too — callers inject it into double-quoted
+// attributes (data-file, data-hk-cmd, etc.), so & < > " ' must all be neutralized
+// to prevent attribute-breakout injection. Do not reintroduce a weaker escaper.
 function _escapeHtml(s) {
   return String(s)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }

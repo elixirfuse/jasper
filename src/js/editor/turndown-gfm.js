@@ -3,7 +3,7 @@
 // Used by the CM6 paste handler (cm-editor.js) to translate pasted HTML
 // (e.g. a rich selection copied from a browser) into clean Markdown before
 // inserting it into the editor buffer. GFM rules add strikethrough, tables,
-// and task-list handling on top of turndown's base rules (EH-0011 §8).
+// and task-list handling on top of turndown's base rules.
 //
 // Bundled by esbuild into src/vendor/turndown-gfm.bundle.js (build-free at
 // runtime). Exposes a single global `JasperTurndown` with one method,

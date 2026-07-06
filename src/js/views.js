@@ -20,59 +20,6 @@ function _activeTab() {
   return leaf ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
 }
 
-// ── Workspace layout persistence (.jasper/workspace.json, EH-0013) ───────
-// Mirrors hotkeys.js's loadHotkeys/_requestSaveHotkeys/flushHotkeysNow shape.
-// Lives here (not actions.js) so every fixture that loads views.js to
-// exercise openFileInEditor/closeActiveTab/setLeftPanel has it available too.
-// Load the per-vault workspace split-tree from the backend after a vault
-// opens. No-op outside the Tauri runtime. Non-fatal on error: state.workspace
-// keeps whatever it already had (the in-memory default seeded at startup).
-async function loadWorkspace() {
-  if (!window.__TAURI__) return;
-  try {
-    const doc = await api.getWorkspace();
-    state.workspace = deserializeWorkspace(doc);
-    // Apply the restored sidebar state without re-triggering a save of what
-    // was just loaded.
-    setLeftPanel(!state.workspace.leftSidebar.collapsed, { silent: true });
-    setRightPanel(!state.workspace.rightSidebar.collapsed, { silent: true });
-  } catch (err) {
-    console.warn('[workspace] getWorkspace failed, keeping current layout:', err);
-  }
-}
-
-// Debounced flush to .jasper/workspace.json via the save_workspace command.
-// A burst of splits/resizes/tab-switches coalesces into one atomic write.
-// Skipped silently outside the Tauri runtime or when no vault is open.
-const WORKSPACE_SAVE_DEBOUNCE_MS = 1000;
-let _workspaceSaveTimer = null;
-function requestSaveWorkspace() {
-  if (!window.__TAURI__) return;
-  clearTimeout(_workspaceSaveTimer);
-  _workspaceSaveTimer = setTimeout(_flushWorkspaceToBackend, WORKSPACE_SAVE_DEBOUNCE_MS);
-}
-
-function _flushWorkspaceToBackend() {
-  api.setWorkspace(serializeWorkspace(state.workspace)).catch(err => {
-    console.warn('[workspace] setWorkspace failed:', err);
-  });
-  api.saveWorkspace().catch(err => {
-    console.warn('[workspace] saveWorkspace failed:', err);
-  });
-}
-
-// Immediately flush any pending debounced workspace save against the
-// CURRENTLY active vault, cancelling the timer. Call before switching to a
-// different vault (e.g. `cli://open-vault`) — mirrors flushHotkeysNow()'s
-// reasoning: otherwise a split/resize made in the outgoing vault's debounce
-// window is silently lost or misdirected at the new vault.
-function flushWorkspaceNow() {
-  if (!window.__TAURI__) return;
-  if (_workspaceSaveTimer === null) return;
-  clearTimeout(_workspaceSaveTimer);
-  _workspaceSaveTimer = null;
-  _flushWorkspaceToBackend();
-}
 
 // Find the DOM element with `data-role="role"` inside the given leaf's
 // rendered subtree. Every leaf clones the same #workspace-leaf-template, so
@@ -118,6 +65,7 @@ function _afterTreeMutation(leafId) {
     renderEditorForActiveTab(leafId);
   } else {
     unmountEditor(leafId);
+    disposeGraphLeaf(leafId); // drop any graph state for the vanished leaf
     renderWorkspaceTree();
   }
 }
@@ -178,6 +126,7 @@ function closeActiveTab() {
   // so it doesn't leak.
   if (!findNodeById(state.workspace.root, closedLeafId)) {
     unmountEditor(closedLeafId);
+    disposeGraphLeaf(closedLeafId); // drop any graph state for the replaced leaf
   }
   _afterTreeMutation(closedLeafId);
   requestSaveWorkspace();
@@ -187,7 +136,11 @@ function closeActiveTab() {
 function setLeftPanel(open, opts) {
   opts = opts || {};
   state.leftPanelOpen = open;
-  $('left-panel').classList.toggle('collapsed', !open);
+  const leftPanel = $('left-panel');
+  if (leftPanel) {
+    leftPanel.classList.toggle('collapsed', !open);
+    leftPanel.setAttribute('aria-hidden', (!open).toString());
+  }
   const collapseBtn = $('ribbon-collapse-btn');
   if (collapseBtn) collapseBtn.classList.toggle('sidebar-closed', !open);
   // Mirror into the persisted workspace document (EH-0013) so the sidebar
@@ -211,7 +164,10 @@ function setRightPanel(open, opts) {
   opts = opts || {};
   state.rightPanelOpen = open;
   const rightPanel = $('right-panel');
-  if (rightPanel) rightPanel.classList.toggle('collapsed', !open);
+  if (rightPanel) {
+    rightPanel.classList.toggle('collapsed', !open);
+    rightPanel.setAttribute('aria-hidden', (!open).toString());
+  }
   if (state.workspace) {
     state.workspace.rightSidebar = { collapsed: !open };
     if (!opts.silent) requestSaveWorkspace();
@@ -262,13 +218,19 @@ function renderEditorForActiveTab(leafId) {
   } else {
     // Normal markdown or empty tab
     if (tab.type === 'empty') {
-      if (titleEl) titleEl.textContent = 'New tab';
+      if (titleEl) titleEl.textContent = I18n.t('tabs.new_tab');
       if (inlineTitleEl) inlineTitleEl.textContent = '';
       _exitReadingView(leafId);
       unmountEditor(leafId);
     } else {
-      if (titleEl) titleEl.textContent = tab.title + (tab.dirty ? ' •' : '');
-      if (inlineTitleEl) inlineTitleEl.textContent = tab.title;
+      let displayTitle = tab.title;
+      if (tab.title === 'New tab') {
+        displayTitle = I18n.t('tabs.new_tab');
+      } else if (tab.title === 'Welcome') {
+        displayTitle = I18n.t('tabs.welcome');
+      }
+      if (titleEl) titleEl.textContent = displayTitle + (tab.dirty ? ' •' : '');
+      if (inlineTitleEl) inlineTitleEl.textContent = displayTitle;
       if (tab.readingView && tab.path != null) {
         _showReadingView(tab, leafId);
       } else {
@@ -325,9 +287,20 @@ function renderTabs(leafId) {
     const el = document.createElement('div');
     el.className = 'tab' + (isActive ? ' tab-active' : '');
     el.dataset.tab = tab.id;
+    el.setAttribute('role', 'tab');
+    el.setAttribute('tabindex', '0');
+    el.setAttribute('aria-selected', isActive ? 'true' : 'false');
+    
+    let displayTitle = tab.title;
+    if (tab.title === 'New tab') {
+      displayTitle = I18n.t('tabs.new_tab');
+    } else if (tab.title === 'Welcome') {
+      displayTitle = I18n.t('tabs.welcome');
+    }
+    
     const icon = TAB_ICONS[tab.icon] || TAB_ICONS.md;
     el.innerHTML = `
-      ${icon}<span class="tab-title">${_escapeHtml(tab.title)}${tab.dirty ? ' •' : ''}</span>
+      ${icon}<span class="tab-title">${_escapeHtml(displayTitle)}${tab.dirty ? ' •' : ''}</span>
       ${isActive ? '<button class="tab-close" title="Close tab">×</button>' : ''}
     `;
     bar.insertBefore(el, newTabBtn);

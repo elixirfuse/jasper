@@ -80,6 +80,15 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // Factory-default hotkey map (no vault required). Fetched once at startup so
+  // the JS side doesn't hand-maintain a parallel default table. Shape:
+  // { commandId: [chord, ...] } with lowercase chords (matching/display are
+  // case-insensitive, so this is display-safe).
+  getDefaultHotkeys() {
+    return window.__TAURI__.core.invoke('get_default_hotkeys')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // Replace the in-memory hotkey map (immediate UI consistency); pair with a
   // debounced saveHotkeys() to flush to disk. `map` is the full effective map.
   setHotkeys(map) {

@@ -51,6 +51,13 @@ async function _showReadingView(tab, leafId) {
   if (tab._renderedHtml != null) {
     rv.innerHTML = _sanitizeHtml(tab._renderedHtml);
     await _rewriteMediaSrcs(rv);
+    // Post-processor sweep (§8 line 328): runs after sanitize + media-src
+    // rewrite, on every inject from the RAW cached HTML — same contract as
+    // _rewriteMediaSrcs. The registry gates on selectors; reading views with
+    // no ```mermaid fence skip mermaid.js entirely (zero load cost).
+    // Skip if the pane was detached during the media-src await (tab switch),
+    // mirroring the fresh-fetch path's active-tab re-check below.
+    if (rv.isConnected) await runPostProcessors(rv);
     return;
   }
 
@@ -64,6 +71,10 @@ async function _showReadingView(tab, leafId) {
     if (activeTab && activeTab.id === tab.id && activeTab.readingView) {
       rv.innerHTML = _sanitizeHtml(html);
       await _rewriteMediaSrcs(rv);
+      // Post-processor sweep (§8 line 328) — fresh-fetch path. See the cached
+      // path above for the rationale; both inject sites must run it so a
+      // cache hit and a cache miss both render diagrams.
+      await runPostProcessors(rv);
     }
   } catch (err) {
     rv.innerHTML = `<p class="reading-view-error">Render failed: ${_escapeHtml(String(err.message || err.code))}</p>`;

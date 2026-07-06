@@ -36,10 +36,18 @@ SETTINGS_PANELS.general = `
     <div class="settings-item">
       <div class="settings-item-info">
         <div class="settings-item-label">Language</div>
-        <div class="settings-item-desc">Change the display language. Requires a restart to take effect.</div>
+        <div class="settings-item-desc">Change the display language.</div>
       </div>
       <div class="settings-item-control">
-        <select class="settings-select"><option>English</option><option>Español</option><option>Français</option><option>Deutsch</option><option>日本語</option><option>中文</option></select>
+        <select class="settings-select" id="setting-locale">
+          <option value="auto">System Default</option>
+          <option value="en">English</option>
+          <option value="es">Español</option>
+          <option value="zh">中文</option>
+          <option value="fr">Français</option>
+          <option value="de">Deutsch</option>
+          <option value="ja">日本語</option>
+        </select>
       </div>
     </div>
     <div class="settings-group-heading">Account</div>

@@ -24,7 +24,7 @@ const COMMANDS = [
   { label: 'Open command palette',     shortcut: '⌘P',  id: 'open-command-palette' },
   { label: 'Open settings',            shortcut: '⌘,',  id: 'open-settings' },
   { label: 'Close tab',                shortcut: '⌘W',  id: 'close-tab' },
-  { label: 'New tab',                  shortcut: '⌘T',  id: 'new-tab' },
+  { label: 'New tab',                  shortcut: '',    id: 'new-tab' },
   { label: 'Split right',              shortcut: '',    id: 'split-right' },
   { label: 'Split down',               shortcut: '',    id: 'split-down' },
   { label: 'Close pane',               shortcut: '⌘⇧W', id: 'close-pane' },

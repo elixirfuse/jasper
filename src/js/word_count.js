@@ -31,6 +31,6 @@ function _renderWordCount(text) {
   const chars = text.length;
   const wc = $('word-count');
   const cc = $('char-count');
-  if (wc) wc.textContent = `${words} word${words !== 1 ? 's' : ''}`;
-  if (cc) cc.textContent = `${chars} character${chars !== 1 ? 's' : ''}`;
+  if (wc) wc.textContent = I18n.t('status.words', { count: words });
+  if (cc) cc.textContent = I18n.t('status.characters', { count: chars });
 }

@@ -1,0 +1,185 @@
+/* ═══════════════════════════════════════════════════════
+   JASPER UI — api_io.js
+   Tauri command wrappers for file I/O, search, backlinks, graph, and metadata.
+   ═══════════════════════════════════════════════════════ */
+
+'use strict';
+
+Object.assign(api, {
+  // Re-read the currently open vault's flat file tree; returns Vec<FileNode>.
+  readVaultTree() {
+    return window.__TAURI__.core.invoke('read_vault_tree')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Read a file's text contents by vault-relative path.
+  readFile(rel) {
+    return window.__TAURI__.core.invoke('read_file', { rel })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // File stat for a vault-relative path: { size, mtime_ms, ctime_ms }.
+  getFileStat(rel) {
+    return window.__TAURI__.core.invoke('get_file_stat', { rel })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Vault-wide filesystem info: { case_insensitive }.
+  getVaultFsInfo() {
+    return window.__TAURI__.core.invoke('get_vault_fs_info')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // ── jasper-vault:// resource prefix (EH-0003) ──────────
+  // Return the URL prefix the frontend prepends to vault-relative media paths
+  // to build jasper-vault:// resource URLs.
+  getResourcePrefix() {
+    if (this._resourcePrefixCache !== null) {
+      return Promise.resolve(this._resourcePrefixCache);
+    }
+    return window.__TAURI__.core.invoke('get_resource_prefix')
+      .then(prefix => {
+        if (typeof prefix === 'string' && prefix.length > 0) {
+          this._resourcePrefixCache = prefix;
+        }
+        return prefix;
+      })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // ── jasper-vault:// resource URL builder (§3 frontend URL translation) ──
+  // Build a fully-qualified `jasper-vault://<token>/<relPath>?mtime=<mtime>`
+  // URL for a vault-relative media path.
+  async getResourceUrl(relPath, mtime) {
+    const prefix = await this.getResourcePrefix();
+    if (!prefix) return relPath;
+    const encoded = relPath.split('/').map(seg => {
+      let decoded = seg;
+      try { decoded = decodeURIComponent(seg); } catch (_e) { }
+      return encodeURIComponent(decoded);
+    }).join('/');
+    const cacheBust = (typeof mtime === 'number' && mtime > 0) ? `?mtime=${mtime}` : '';
+    return `${prefix}${encoded}${cacheBust}`;
+  },
+
+  // Overwrite an *existing* file.
+  writeFile(rel, contents) {
+    return window.__TAURI__.core.invoke('write_file', { rel, contents })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Create a new note; errors if the path already exists. Returns FileNode.
+  createNote(rel, contents = '') {
+    return window.__TAURI__.core.invoke('create_note', { rel, contents })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Create a new binary attachment (image/audio/video).
+  //
+  // Sends the bytes as a RAW IPC body rather than a JSON field: a 5 MB paste
+  // as a JSON int-array serializes to ~20 MB of text and parses slowly
+  // (EH review #14). `rel` rides along in a header, percent-encoded so a
+  // unicode filename survives the ASCII-only header (the backend
+  // percent-decodes it).
+  createAttachment(rel, bytes) {
+    const body = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    return window.__TAURI__.core.invoke('create_attachment', body, {
+      headers: { rel: encodeURIComponent(rel) },
+    }).catch(err => { throw _normaliseError(err); });
+  },
+
+  // Create a new folder (parent must already exist). Returns FileNode.
+  createFolder(rel) {
+    return window.__TAURI__.core.invoke('create_folder', { rel })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Rename or move an entry within the vault.
+  renameEntry(from, to, updateLinks = true) {
+    return window.__TAURI__.core.invoke('rename_entry', { from, to, updateLinks })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Resolve a raw [[wikilink]] target to a vault-relative path.
+  resolveWikilink(target) {
+    return window.__TAURI__.core.invoke('resolve_wikilink', { target })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Returns BacklinkHit[] for the given file. Pass wantSnippets=false for the
+  // count-only path (the badge) so the backend skips reading source files.
+  getBacklinks(rel, wantSnippets = true) {
+    return window.__TAURI__.core.invoke('get_backlinks', { rel, wantSnippets })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Returns every resolved link edge in the vault.
+  getGraphEdges() {
+    return window.__TAURI__.core.invoke('get_graph_edges')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Returns the parsed metadata for one file from the cache.
+  getFileMetadata(rel) {
+    return window.__TAURI__.core.invoke('get_file_metadata', { rel })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // mode: "trash" | "permanent"
+  deleteEntry(rel, mode = 'trash') {
+    return window.__TAURI__.core.invoke('delete_entry', { rel, mode })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Read `rel` and return sanitized HTML with resolved wikilinks.
+  renderMarkdown(rel) {
+    return window.__TAURI__.core.invoke('render_markdown', { rel })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Returns up to 200 ranked SearchHit objects for the given query string.
+  searchVault(query) {
+    return window.__TAURI__.core.invoke('search_vault', { query })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Delete with optional confirmation gate.
+  async deleteEntryConfirmed(rel, mode = null, confirmNeeded = true) {
+    const effectiveMode = mode || (state.vaultConfig && state.vaultConfig.delete_mode) || 'trash';
+    if (confirmNeeded) {
+      const confirmed = await showConfirmDeleteDialog(rel);
+      if (!confirmed) return false;
+    }
+    await this.deleteEntry(rel, effectiveMode);
+    return true;
+  },
+});
+
+// Attachment path resolution helper.
+function resolveAttachmentPath(filename, activeNotePath) {
+  const cfg = (typeof state !== 'undefined' && state.vaultConfig) || {};
+  const location = cfg.attachment_default_location || 'vault';
+  const justName = _basenameOf(filename);
+  switch (location) {
+    case 'current': {
+      if (!activeNotePath) return justName;
+      const slash = activeNotePath.lastIndexOf('/');
+      const dir = slash >= 0 ? activeNotePath.slice(0, slash) : '';
+      return dir ? `${dir}/${justName}` : justName;
+    }
+    case 'subfolder': {
+      const sub = cfg.attachment_subfolder_path || 'attachments';
+      return `${sub}/${justName}`;
+    }
+    case 'vault':
+    default:
+      return justName;
+  }
+}
+
+// Filename basename without extension.
+function _basenameOf(path) {
+  if (!path) return '';
+  const slash = path.lastIndexOf('/');
+  return slash >= 0 ? path.slice(slash + 1) : path;
+}

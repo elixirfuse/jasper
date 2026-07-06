@@ -17,7 +17,17 @@ Pass criteria (all assertions must print PASS):
     7. turndown bundle converts HTML→Markdown (h1/strong, GFM tables).
     8. toggleReadingView unmounts the editor (handle.destroy called).
 
-RESIDUAL (manual, macOS runtime-only): the real CM6 bundle against the Tauri webview.
+RESIDUAL (manual, macOS runtime-only):
+  - The real CM6 bundle against the Tauri webview.
+  - Editor-side code-fence syntax highlighting (EH-0010 §8 line 334): the
+    real bundle now passes CODE_LANGUAGES (js/css/html grammars) into
+    markdown() and colors nested tokens via the code-tag entries in
+    jasperHighlightStyle. This fixture stubs JasperEditor, so the wiring
+    has no headless assertion — confirm ```js/```css/```html fences color
+    in the live editor on macOS. (The reading-view sibling IS headless-
+    tested with the real @lezer grammars in reading-view-headless.html
+    section 7, because that view's bundle is small enough to load; the
+    editor bundle is ~643 KB and the project stubs it by design.)
 -->
 <html lang="en">
 <head>

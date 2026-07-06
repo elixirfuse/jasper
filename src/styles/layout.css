@@ -495,6 +495,53 @@
   padding: 1px 5px;
   font-size: 13px;
 }
+/* Fenced code blocks (```lang). The <pre><code> gets a language-X class
+   from pulldown-cmark; the highlight post-processor (§8 line 333) wraps
+   token runs in <span class="tok-*"> via @lezer/highlight's
+   classHighlighter. Inline `<code>` above keeps its hover-bg pill; fenced
+   <pre><code> is a full-width block so it overrides background/padding. */
+.reading-view-body pre {
+  background: var(--sidebar-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 12px;
+  overflow-x: auto;
+  margin: 8px 0;
+}
+.reading-view-body pre code {
+  background: transparent;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  /* Token spans inherit mono font from <code>; color comes from tok-* below. */
+}
+/* @lezer/highlight classHighlighter token colors. Reads the app's CSS
+   vars so the palette follows --accent and the text-muted family; adding
+   a theme system later just means overriding these vars. The class set is
+   the canonical, stable one classHighlighter emits (tok-keyword …). */
+.reading-view-body .tok-keyword   { color: var(--accent); }
+.reading-view-body .tok-atom,
+.reading-view-body .tok-bool      { color: var(--accent); }
+.reading-view-body .tok-string,
+.reading-view-body .tok-string2   { color: var(--link); }
+.reading-view-body .tok-number    { color: var(--link); }
+.reading-view-body .tok-comment   { color: var(--text-faint); font-style: italic; }
+.reading-view-body .tok-variableName,
+.reading-view-body .tok-propertyName { color: var(--text); }
+.reading-view-body .tok-definition { color: var(--text); font-weight: 600; }
+.reading-view-body .tok-typeName,
+.reading-view-body .tok-namespace { color: var(--accent-hover); }
+.reading-view-body .tok-operator,
+.reading-view-body .tok-punctuation { color: var(--text-muted); }
+.reading-view-body .tok-heading,
+.reading-view-body .tok-link,
+.reading-view-body .tok-url       { color: var(--link); }
+.reading-view-body .tok-emphasis  { font-style: italic; }
+.reading-view-body .tok-strong    { font-weight: 700; }
+.reading-view-body .tok-deleted   { color: var(--warning); }
+.reading-view-body .tok-inserted  { color: var(--link); }
+.reading-view-body .tok-invalid   { color: var(--warning); }
 .reading-view-body a { color: var(--link); text-decoration: none; }
 .reading-view-body a:hover { text-decoration: underline; }
 .reading-view-body blockquote {

@@ -18,6 +18,12 @@
        calls mermaid.run (registry selector gate = lazy-load gate).
     6. Registry unit checks: registerPostProcessor sorts by ascending
        sortOrder and silently rejects duplicate names.
+    7. Highlight post-processor (§8 line 333): a ```js fence gets its tokens
+       wrapped in <span class="tok-*"> via the real @lezer/javascript grammar
+       + classHighlighter; a ```python fence (no grammar installed) is left
+       as plain text (graceful skip); the ```mermaid fence is NOT touched by
+       highlight (selector excludes language-mermaid). Re-toggling the same
+       tab doesn't double-wrap (idempotency guard).
 
   Exit code semantics for Playwright:
     window.__TEST_RESULT__ === 'PASS'  -> all good
@@ -123,6 +129,11 @@ const EMBED_TAB_ID = 'tab-embed-001';
 // registry's mermaid processor must transform the mermaid <code> into an
 // <svg> and leave the js <code> untouched.
 const MERMAID_TAB_ID = 'tab-mermaid-001';
+// Highlight test tab — exercises the §8 line 333 code-fence syntax highlighter.
+// render_markdown returns a ```js fence (real Lezer JS grammar highlights it),
+// a ```python fence (no Python grammar installed → graceful skip, plain text),
+// and a ```mermaid fence (must be claimed by mermaid.js, NOT by highlight).
+const HIGHLIGHT_TAB_ID = 'tab-highlight-001';
 
 const state = {
   activePanel: 'file-explorer',
@@ -180,6 +191,19 @@ const state = {
           content: '```mermaid\ngraph LR\nA-->B\n```\n\n```js\nvar x = 1;\n```',
           readingView: false,
         },
+        // Highlight test tab — three fences (js/python/mermaid). The highlight
+        // post-processor should wrap js tokens in tok-* spans, skip python
+        // (no grammar), and skip mermaid (claimed by mermaid.js). See
+        // HIGHLIGHT_HTML below.
+        {
+          id: HIGHLIGHT_TAB_ID,
+          title: 'Snippets',
+          type: 'md',
+          path: 'Snippets.md',
+          dirty: false,
+          content: '```js\nconst x = 1;\n```\n\n```python\nprint(1)\n```\n\n```mermaid\ngraph LR\nA-->B\n```',
+          readingView: false,
+        },
       ],
       activeTabId: VAULT_TAB_ID,
     },
@@ -215,6 +239,15 @@ const $$ = sel => document.querySelectorAll(sel);
      registers into at load time via registerPostProcessor(). -->
 <script src="../js/postprocessors.js"></script>
 <script src="../js/postprocessors/mermaid.js"></script>
+<!-- Highlight (§8 line 333): load the REAL grammar bundle up front so
+     window.__JasperHighlight is present, then the eager stub registers the
+     processor. This mirrors how the mermaid test pre-installs window.mermaid:
+     _ensureHighlightLoaded() hits its already-loaded fast path instead of
+     injecting the bundle (whose relative src wouldn't resolve from src/tests/),
+     so assertions still exercise the ACTUAL @lezer grammars + classHighlighter.
+     Browser-only (Lezer references browser globals at init); not Node-eval'able. -->
+<script src="../vendor/highlight.bundle.js"></script>
+<script src="../js/postprocessors/highlight.js"></script>
 <script src="../js/reading_view.js"></script>
 <script src="../js/properties.js"></script>
 <script src="../js/word_count.js"></script>
@@ -243,6 +276,21 @@ const EMBED_HTML = '<p>embeds:</p>\n<img src="Notes/photo.png" alt="photo">\n<au
 // backend sanitize. The mermaid post-processor must transform the
 // language-mermaid <code> and leave the language-js <code> alone.
 const MERMAID_HTML = '<pre><code class="language-mermaid">graph LR\nA--&gt;B</code></pre>\n<pre><code class="language-js">var x = 1;</code></pre>\n';
+
+// HTML for the highlight test tab — three fences:
+//   - language-js: real @lezer/javascript grammar must wrap tokens (const,
+//     if, function calls, numbers) in <span class="tok-*">.
+//   - language-python: no Python grammar in the bundle's table → graceful
+//     skip, the <code> keeps plain textContent with zero tok-* spans.
+//   - language-mermaid: claimed by mermaid.js (the stub turns it into an
+//     <svg>); highlight's selector + the explicit classList guard both
+//     skip it, so no tok-* spans appear inside it either.
+// The `&quot;hi&quot;` inside the js fence proves the highlighter handles
+// pre-escaped entities: textContent reads it back as `"hi"`, the parser
+// sees the real source, and each output slice is re-escaped before
+// wrapping — so the re-inserted spans carry valid entity text, not raw
+// quotes that could break the innerHTML parse.
+const HIGHLIGHT_HTML = '<pre><code class="language-js">const x = 1;\nif (true) { f(&quot;hi&quot;); }</code></pre>\n<pre><code class="language-python">print(1)\n</code></pre>\n<pre><code class="language-mermaid">graph LR\nA--&gt;B</code></pre>\n';
 
 // ── Mermaid stub (§8 line 328) ───────────────────────────────────────────
 // The headless fixture doesn't load the real 3MB mermaid.min.js bundle; it
@@ -288,6 +336,7 @@ window.__TAURI__ = {
         // assertions are unaffected.
         if (args && args.rel === 'Embeds.md') return Promise.resolve(EMBED_HTML);
         if (args && args.rel === 'Diagram.md') return Promise.resolve(MERMAID_HTML);
+        if (args && args.rel === 'Snippets.md') return Promise.resolve(HIGHLIGHT_HTML);
         return Promise.resolve(MOCK_HTML);
       }
       if (cmd === 'get_resource_prefix') {
@@ -511,6 +560,108 @@ async function runTests() {
 
   toggleReadingView(); // leave TestNote in a clean state
 
+  // ── 7. Highlight post-processor (§8 line 333) ───────────────────────
+  // The highlight tab's mocked render output carries three fences:
+  //   - language-js: the real @lezer/javascript grammar must classify tokens
+  //     (const → tok-keyword, the number 1 → tok-number, "hi" → tok-string,
+  //     etc.) and wrap them in <span class="tok-*"> inside the <code>.
+  //   - language-python: no Python grammar is in the bundle's table, so the
+  //     processor skips it — the <code> keeps plain text, zero tok-* spans.
+  //   - language-mermaid: claimed by mermaid.js (the stub swaps it for an
+  //     <svg>); highlight's selector excludes language-mermaid AND the
+  //     explicit classList guard skips it, so it has no tok-* spans either.
+  // Both mermaid and highlight are still registered at this point (the
+  // registry reset in section 6 hasn't run yet), so runPostProcessors runs
+  // both sweeps over the highlight tab's container — exactly the production
+  // shape where the two coexist.
+  getActiveLeaf(state.workspace).activeTabId = HIGHLIGHT_TAB_ID;
+  const highlightTab = getActiveLeaf(state.workspace).tabs.find(t => t.id === HIGHLIGHT_TAB_ID);
+  toggleReadingView(); // readingView → true
+  // _showReadingView awaits render_markdown → _rewriteMediaSrcs →
+  // runPostProcessors (mermaid stub is sync-fast; highlight is sync inside
+  // the async wrapper). One macrotask tick covers the chain.
+  await new Promise(r => setTimeout(r, 60));
+
+  const rvHl = document.querySelector('.reading-view-body');
+  const jsCode    = rvHl ? rvHl.querySelector('code.language-js')    : null;
+  const pyCode    = rvHl ? rvHl.querySelector('code.language-python'): null;
+  const mmCode    = rvHl ? rvHl.querySelector('code.language-mermaid'): null;
+  const jsTokens  = jsCode ? jsCode.querySelectorAll('span[class*="tok-"]') : [];
+  const pyTokens = pyCode ? pyCode.querySelectorAll('span[class*="tok-"]') : [];
+  // The mermaid stub already replaced the mermaid <code>'s parent <pre>
+  // content with an <svg>; querySelector('code.language-mermaid') should
+  // return null (the <code> was removed). If the stub left the <code> in
+  // place, assert it has no tok-* spans (highlight skipped it).
+  const mmTokens  = mmCode ? mmCode.querySelectorAll('span[class*="tok-"]') : [];
+
+  assert(
+    'highlight wraps js fence tokens in tok-* spans',
+    jsTokens.length >= 3,
+    'js tok-* spans=' + jsTokens.length,
+  );
+
+  // Sanity: at least one of the expected token classes actually appears —
+  // guards against a future classHighlighter change that emits a different
+  // class set while still producing "some" spans.
+  const jsClassSet = new Set(Array.from(jsTokens).map(s => s.className).join(' ').split(' '));
+  assert(
+    'js fence produced at least one recognizable token class (tok-keyword/number/string)',
+    ['tok-keyword', 'tok-number', 'tok-string', 'tok-atom', 'tok-bool'].some(c => jsClassSet.has(c)),
+    'classes=' + Array.from(jsClassSet).filter(c => c.startsWith('tok-')).join(','),
+  );
+
+  assert(
+    'highlight skips unknown language (python) — no tok-* spans',
+    pyTokens.length === 0,
+    'python tok-* spans=' + pyTokens.length,
+  );
+
+  assert(
+    'highlight does not touch the mermaid fence (claimed by mermaid.js)',
+    mmTokens.length === 0,
+    'mermaid tok-* spans=' + mmTokens.length,
+  );
+
+  // The js fence's text survives the highlight round-trip safely:
+  // textContent decodes the backend's &quot; → ", the Lezer parser sees the
+  // real source, and the highlighter re-escapes each slice via _escapeHtml
+  // before wrapping. The security-critical property is that no raw `<`/`>`/`&`
+  // (which WOULD break HTML parsing or inject tags) appears unescaped in the
+  // final innerHTML. Quotes round-trip as literal `"` in text-content
+  // position (HTML doesn't require escaping `"` outside attributes), so the
+  // tok-string span legitimately reads "hi" — that's correct, not a bug.
+  // Here we assert the token spans are intact (the string token survives) and
+  // the structure parses cleanly (no stray unescaped angle brackets leaked
+  // from a hypothetical `2 < 3` comparison into tag position).
+  const jsHtml = jsCode ? jsCode.innerHTML : '';
+  const jsText = jsCode ? jsCode.textContent : '';
+  assert(
+    'js fence round-trips through the highlighter without losing token text',
+    jsText.replace(/\s+/g, ' ').trim() === 'const x = 1; if (true) { f("hi"); }' &&
+      jsHtml.includes('tok-string'),
+    'js textContent=' + JSON.stringify(jsText),
+  );
+
+  // ── 7b. Idempotency: re-toggling doesn't double-wrap ─────────────────
+  // Toggling reading view off→on re-runs runPostProcessors on a fresh
+  // sanitize inject. The cache stores RAW backend HTML, so the re-injected
+  // <code> has no pre-existing tok-* spans — but if a future change ever
+  // caches the post-processor output, the guard in _highlightNode (skip if
+  // a tok-* descendant exists) prevents double-wrapping. Toggle twice and
+  // confirm the span count is stable.
+  toggleReadingView(); // off
+  toggleReadingView(); // on again
+  await new Promise(r => setTimeout(r, 60));
+  const jsCodeAfter = document.querySelector('.reading-view-body code.language-js');
+  const jsTokensAfter = jsCodeAfter ? jsCodeAfter.querySelectorAll('span[class*="tok-"]').length : 0;
+  assert(
+    're-toggling the highlight tab does not double-wrap (idempotent)',
+    jsTokensAfter === jsTokens.length,
+    'before=' + jsTokens.length + ' after=' + jsTokensAfter,
+  );
+
+  toggleReadingView(); // leave the highlight tab in a clean state
+
   // ── 6. Registry unit checks (sortOrder + duplicate-name rejection) ────
   // _resetPostProcessors clears the registry so the headless fixture can
   // register fresh stubs without mermaid.js's at-load registration
@@ -541,13 +692,19 @@ async function runTests() {
     'order=' + order.join(','),
   );
 
-  // Re-register mermaid so the file leaves the registry in the same shape
-  // the production app would have it — defensive in case a future test in
-  // this same page re-runs runTests().
+  // Re-register mermaid + highlight so the file leaves the registry in the
+  // same shape the production app would have it — defensive in case a future
+  // test in this same page re-runs runTests().
   registerPostProcessor({
     name: 'mermaid',
     selector: 'pre > code.language-mermaid',
     sortOrder: 100,
+    run: () => Promise.resolve(),
+  });
+  registerPostProcessor({
+    name: 'highlight',
+    selector: 'pre > code[class*="language-"]',
+    sortOrder: 50,
     run: () => Promise.resolve(),
   });
 

@@ -491,6 +491,14 @@
          async toggle handler that never fires until every script below has
          finished loading, so the load order is safe in practice; placing
          them right before reading_view.js keeps the locality.
+       - postprocessors/highlight.js after postprocessors/mermaid.js: same
+         registry-at-load contract as mermaid.js (calls registerPostProcessor()
+         at load). Like mermaid, the heavy part is NOT loaded here: the
+         ESM-only @lezer/* grammars live in vendor/highlight.bundle.js (built
+         from highlight-grammars.js via `npm run build:highlight`), which the
+         stub injects into <head> on first non-mermaid code fence and exposes
+         on window.__JasperHighlight. Users who never open a code fence pay
+         zero grammar-parse cost on app boot.
        - vendor/mermaid.min.js is NOT a static tag here: postprocessors/mermaid.js
          injects it into <head> on first ```mermaid fence encounter, so users
          who never open a mermaid diagram pay zero parse cost on app boot. -->
@@ -520,6 +528,7 @@
   <script src="js/file_tree.js"></script>
   <script src="js/postprocessors.js"></script>
   <script src="js/postprocessors/mermaid.js"></script>
+  <script src="js/postprocessors/highlight.js"></script>
   <script src="js/reading_view.js"></script>
   <script src="js/properties.js"></script>
   <script src="js/word_count.js"></script>

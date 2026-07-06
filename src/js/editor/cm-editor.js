@@ -13,7 +13,18 @@ import { EditorState, Compartment } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers, highlightActiveLine, drawSelection } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
+// Nested code-fence highlighting (EH-0010 §8 line 334): the three grammars
+// below are statically imported so esbuild bundles them into the editor
+// bundle — no runtime fetch. The editor and the reading-view highlighter
+// (postprocessors/highlight.js) thus share the exact same grammar set and
+// language table, so a ```js fence colors identically in both views.
+// `@codemirror/language-data` (the auto-detect table that lazy-loads
+// grammars over the network) is deliberately NOT used: it fetches at
+// runtime, which is wrong for an offline-first desktop app.
+import { javascript } from "@codemirror/lang-javascript";
+import { css } from "@codemirror/lang-css";
+import { html } from "@codemirror/lang-html";
+import { HighlightStyle, syntaxHighlighting, LanguageDescription } from "@codemirror/language";
 import { tags as t } from "@lezer/highlight";
 import { vim, getCM } from "@replit/codemirror-vim";
 import {
@@ -58,6 +69,26 @@ const jasperHighlightStyle = HighlightStyle.define([
   { tag: t.strong, fontWeight: "700" },
   { tag: t.quote, color: "var(--text-muted, #999)" },
   { tag: t.monospace, fontFamily: "var(--font-mono, monospace)" },
+  // ── Nested code-fence tokens (EH-0010 §8 line 334) ────────────────────
+  // Same tag→color mapping as the reading-view tok-* rules in layout.css,
+  // so a ```js fence renders identically in the editor and the reading
+  // view. CM6's markdown mode parses each fenced block with the matching
+  // Lezer grammar (see CODE_LANGUAGES below) and emits these tags; without
+  // entries here the nested tokens would be parsed-but-uncolored.
+  { tag: t.keyword, color: "var(--accent, #7c3aed)" },
+  { tag: [t.atom, t.bool], color: "var(--accent, #7c3aed)" },
+  { tag: t.number, color: "var(--link, #7c3aed)" },
+  { tag: [t.string, t.special(t.string)], color: "var(--link, #7c3aed)" },
+  { tag: t.comment, color: "var(--text-faint, #999)", fontStyle: "italic" },
+  // --text (canonical var, base.css), NOT --text-normal (undefined; the
+  // heading rules above only work via its hardcoded fallback). layout.css's
+  // tok-* rules use --text, so referencing the same var keeps the editor and
+  // reading view identical even if a theme later overrides --text.
+  { tag: [t.variableName, t.propertyName], color: "var(--text, #dcddde)" },
+  { tag: [t.function(t.variableName), t.definition(t.variableName)], color: "var(--text, #dcddde)", fontWeight: "600" },
+  { tag: [t.typeName, t.namespace], color: "var(--accent-hover, #7c3aed)" },
+  { tag: [t.operator, t.punctuation], color: "var(--text-muted, #999)" },
+  { tag: t.invalid, color: "var(--warning, #f44336)" },
 ]);
 
 // Compartments for runtime reconfiguration (EH-0010):
@@ -65,6 +96,34 @@ const jasperHighlightStyle = HighlightStyle.define([
 //   vimCompartment:  vim() | [] (vim keymap on/off)
 const modeCompartment = new Compartment();
 const vimCompartment = new Compartment();
+
+// ── Nested code-fence languages (EH-0010 §8 line 334) ──────────────────
+// LanguageDescription entries the markdown() extension consults to pick a
+// Lezer grammar for each ```info-string fence. `load` returns the already-
+// imported LanguageSupport, so enabling a language is synchronous-ish (the
+// import is bundled, no network). The alias tables mirror the reading-view
+// highlighter (postprocessors/highlight.js `_PARSERS`) exactly, so the two
+// views agree on which info strings colorize — e.g. ```ts routes to the JS
+// grammar, ```svg to the HTML grammar. Unknown info strings (python, rust,
+// sql, …) simply don't match a description and fall back to plain text,
+// same graceful skip as the reading view.
+const CODE_LANGUAGES = [
+  LanguageDescription.of({
+    name: "JavaScript",
+    alias: ["javascript", "js", "jsx", "typescript", "ts", "tsx", "json"],
+    load: () => Promise.resolve(javascript()),
+  }),
+  LanguageDescription.of({
+    name: "CSS",
+    alias: ["css", "scss", "less"],
+    load: () => Promise.resolve(css()),
+  }),
+  LanguageDescription.of({
+    name: "HTML",
+    alias: ["html", "htm", "xml", "svg", "vue"],
+    load: () => Promise.resolve(html()),
+  }),
+];
 
 // Base extensions shared by both edit modes.
 function baseExtensions({ onChange, onPaste }) {
@@ -81,9 +140,11 @@ function baseExtensions({ onChange, onPaste }) {
       ...historyKeymap,
       ...defaultKeymap,
     ]),
-    // markdown() provides the Lezer grammar; `codeLanguages` enables fenced
-    // code-block highlighting for nested languages when available.
-    markdown({ base: markdownLanguage, codeLanguages: [] }),
+    // markdown() provides the Lezer grammar; `codeLanguages` routes each
+    // ```info-string fence to its matching grammar (CODE_LANGUAGES above),
+    // whose tokens are then colored by the code-tag entries in
+    // jasperHighlightStyle. Previously `[]`, which left fenced code plain.
+    markdown({ base: markdownLanguage, codeLanguages: CODE_LANGUAGES }),
     // Fire the app's debounced-save + word-count path on every doc change.
     EditorView.updateListener.of((update) => {
       if (update.docChanged && typeof onChange === "function") {

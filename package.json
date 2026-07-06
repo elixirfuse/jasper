@@ -7,15 +7,22 @@
     "test": "playwright test",
     "test:headed": "playwright test --headed",
     "build:editor": "esbuild src/js/editor/cm-editor.js --bundle --format=iife --global-name=JasperEditor --outfile=src/vendor/cm-editor.bundle.js --minify",
-    "build:turndown": "esbuild src/js/editor/turndown-gfm.js --bundle --format=iife --global-name=JasperTurndown --outfile=src/vendor/turndown-gfm.bundle.js --minify"
+    "build:turndown": "esbuild src/js/editor/turndown-gfm.js --bundle --format=iife --global-name=JasperTurndown --outfile=src/vendor/turndown-gfm.bundle.js --minify",
+    "build:highlight": "esbuild src/js/postprocessors/highlight-grammars.js --bundle --format=iife --outfile=src/vendor/highlight.bundle.js --minify"
   },
   "devDependencies": {
     "@codemirror/commands": "^6.8.0",
+    "@codemirror/lang-css": "^6.3.0",
+    "@codemirror/lang-html": "^6.4.0",
+    "@codemirror/lang-javascript": "^6.2.0",
     "@codemirror/lang-markdown": "^6.3.0",
     "@codemirror/language": "^6.10.0",
     "@codemirror/state": "^6.4.0",
     "@codemirror/view": "^6.34.0",
+    "@lezer/css": "^6.3.0",
     "@lezer/highlight": "^1.2.0",
+    "@lezer/html": "^6.4.0",
+    "@lezer/javascript": "^6.2.0",
     "@playwright/test": "^1.44.0",
     "@replit/codemirror-vim": "^6.2.0",
     "esbuild": "^0.25.12",

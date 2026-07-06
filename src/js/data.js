@@ -11,6 +11,30 @@
 // 'open' is a UI-only expand flag added on load; not persisted.
 let VAULT = [];
 
+// Map a backend FileNode ({ kind, name, rel_path, depth }) to the in-memory
+// VAULT node shape. `openFolders` is a Set of folder rel_paths to render
+// expanded; pass null (or omit) to render every folder collapsed. Single
+// source of truth for this transform — it was open-coded at ~6 call sites
+// (file_tree, listeners, main) that had to stay in sync with the Rust schema.
+function toVaultNode(n, openFolders) {
+  return {
+    type: n.kind,
+    name: n.name,
+    rel_path: n.rel_path,
+    depth: n.depth,
+    open: n.kind === 'folder' ? (openFolders ? openFolders.has(n.rel_path) : false) : undefined,
+  };
+}
+
+// UI display name for a note/canvas path: basename with the note extension
+// stripped ('Notes/Welcome.md' → 'Welcome'). Non-note extensions are kept, so
+// an attachment shows its full name. Shared by tab titles and CLI open-file.
+function displayName(path) {
+  if (!path) return '';
+  const base = path.slice(path.lastIndexOf('/') + 1);
+  return base.replace(/\.(md|canvas)$/i, '');
+}
+
 // ── Commands for command palette ────────────────────────
 // Each entry has:
 //   label    – display text shown in the palette

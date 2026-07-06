@@ -149,10 +149,7 @@ async function startRename(item, relPath, el) {
     // Refresh the tree from the backend (paths/links may have changed).
     const nodes = await api.readVaultTree();
     const openFolders = new Set(VAULT.filter(n => n.type === 'folder' && n.open).map(n => n.rel_path));
-    VAULT = nodes.map(n => ({
-      type: n.kind, name: n.name, rel_path: n.rel_path, depth: n.depth,
-      open: n.kind === 'folder' ? openFolders.has(n.rel_path) : undefined,
-    }));
+    VAULT = nodes.map(n => toVaultNode(n, openFolders));
     renderFileTree();
     updateBacklinkCount();
     renderPropertiesPanel();
@@ -173,13 +170,7 @@ function renderFileTreePlaceholder(tree) {
     try {
       const nodes = await api.selectVault();
       if (!nodes) return; // user cancelled
-      VAULT = nodes.map(n => ({
-        type:     n.kind,
-        name:     n.name,
-        rel_path: n.rel_path,
-        depth:    n.depth,
-        open:     n.kind === 'folder' ? false : undefined,
-      }));
+      VAULT = nodes.map(n => toVaultNode(n, null));
       // Load the per-vault config (EH-0015 §2) so appearance/delete-mode
       // controls apply and persist for this session — without this, this
       // being the only vault-open path besides startup auto-open, every

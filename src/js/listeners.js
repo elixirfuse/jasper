@@ -38,13 +38,7 @@ async function reloadVaultTree() {
 
   try {
     const nodes = await api.readVaultTree();
-    VAULT = nodes.map(n => ({
-      type:     n.kind,
-      name:     n.name,
-      rel_path: n.rel_path,
-      depth:    n.depth,
-      open:     n.kind === 'folder' ? openFolders.has(n.rel_path) : undefined,
-    }));
+    VAULT = nodes.map(n => toVaultNode(n, openFolders));
   } catch (err) {
     if (err.code !== 'NoVault') {
       console.error('[watcher] readVaultTree failed after change event:', err);
@@ -106,13 +100,7 @@ async function _handleCliOpenVault(vaultId) {
     flushWorkspaceNow();
     flushVaultConfigNow();
     const nodes = await api.openVault(vaultId);
-    VAULT = nodes.map(n => ({
-      type:     n.kind,
-      name:     n.name,
-      rel_path: n.rel_path,
-      depth:    n.depth,
-      open:     n.kind === 'folder' ? false : undefined,
-    }));
+    VAULT = nodes.map(n => toVaultNode(n, null));
     await _loadAndApplyVaultConfig();
     renderFileTree();
     renderTabs();
@@ -124,8 +112,7 @@ async function _handleCliOpenVault(vaultId) {
 function _handleCliOpenFile(payload) {
   const { rel_path } = payload || {};
   if (!rel_path) return;
-  const name = rel_path.split('/').pop().replace(/\.md$/, '');
-  openFileInEditor(name, rel_path);
+  openFileInEditor(displayName(rel_path), rel_path);
 }
 
 function _handleCliSearch(payload) {
@@ -150,31 +137,37 @@ function _handleCliCommand(payload) {
   if (id) handleAction(id, null);
 }
 
+// cli:// verb routing — ONE dispatch table shared by the live listener and the
+// cold-start replay, so both route identically AND both get the vault-switch
+// in-flight gating (the replay path previously open-coded the chain without it).
+const _CLI_HANDLERS = {
+  'cli://open-file': (p) => _handleCliOpenFile(p || {}),
+  'cli://search':    (p) => _handleCliSearch(p || {}),
+  'cli://command':   (p) => _handleCliCommand(p || {}),
+};
+
+// open-vault is special: it publishes the vault-switch promise the other verbs
+// await first, so an open-file arriving mid-switch lands in the new vault.
+async function _dispatchCliEvent(name, payload) {
+  if (name === 'cli://open-vault') {
+    _cliVaultSwitchInFlight = _handleCliOpenVault(payload);
+    await _cliVaultSwitchInFlight;
+    _cliVaultSwitchInFlight = null;
+    return;
+  }
+  const handler = _CLI_HANDLERS[name];
+  if (!handler) return;
+  if (_cliVaultSwitchInFlight) await _cliVaultSwitchInFlight;
+  handler(payload);
+}
+
 // Subscribe to `cli://...` events.
 function registerCliListener() {
   const eventApi = window.__TAURI__ && window.__TAURI__.event;
   if (!eventApi) return;
-
-  eventApi.listen('cli://open-vault', async (event) => {
-    _cliVaultSwitchInFlight = _handleCliOpenVault(event && event.payload);
-    await _cliVaultSwitchInFlight;
-    _cliVaultSwitchInFlight = null;
-  });
-
-  eventApi.listen('cli://open-file', async (event) => {
-    if (_cliVaultSwitchInFlight) await _cliVaultSwitchInFlight;
-    _handleCliOpenFile((event && event.payload) || {});
-  });
-
-  eventApi.listen('cli://search', async (event) => {
-    if (_cliVaultSwitchInFlight) await _cliVaultSwitchInFlight;
-    _handleCliSearch((event && event.payload) || {});
-  });
-
-  eventApi.listen('cli://command', async (event) => {
-    if (_cliVaultSwitchInFlight) await _cliVaultSwitchInFlight;
-    _handleCliCommand((event && event.payload) || {});
-  });
+  for (const name of ['cli://open-vault', ...Object.keys(_CLI_HANDLERS)]) {
+    eventApi.listen(name, (event) => _dispatchCliEvent(name, event && event.payload));
+  }
 }
 
 // Replay any pending CLI events resolved from cold-start argv.
@@ -189,17 +182,7 @@ async function _replayPendingCliEvents() {
   for (const [name, payload] of events || []) {
     let parsed;
     try { parsed = JSON.parse(payload); } catch (_) { parsed = payload; }
-    if (name === 'cli://open-vault') {
-      _cliVaultSwitchInFlight = _handleCliOpenVault(parsed);
-      await _cliVaultSwitchInFlight;
-      _cliVaultSwitchInFlight = null;
-    } else if (name === 'cli://open-file') {
-      _handleCliOpenFile(parsed || {});
-    } else if (name === 'cli://search') {
-      _handleCliSearch(parsed || {});
-    } else if (name === 'cli://command') {
-      _handleCliCommand(parsed || {});
-    }
+    await _dispatchCliEvent(name, parsed);
   }
 }
 

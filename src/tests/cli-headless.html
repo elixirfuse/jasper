@@ -90,6 +90,18 @@ const _calls = {
   showToast: [],
 };
 let VAULT = [];
+// data.js helpers used by the code under test (mirrors src/js/data.js).
+function toVaultNode(n, openFolders) {
+  return {
+    type: n.kind, name: n.name, rel_path: n.rel_path, depth: n.depth,
+    open: n.kind === 'folder' ? (openFolders ? openFolders.has(n.rel_path) : false) : undefined,
+  };
+}
+function displayName(path) {
+  if (!path) return '';
+  const base = path.slice(path.lastIndexOf('/') + 1);
+  return base.replace(/\.(md|canvas)$/i, '');
+}
 const state = {
   activePanel: 'file-explorer',
   leftPanelOpen: false,

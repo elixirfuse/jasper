@@ -9,6 +9,21 @@ const _DEFAULT_ATTACHMENT_FORMAT = "Pasted-${date}.png";
 // to plain text, bounding worst-case paste latency.
 const _MAX_HTML_PASTE_BYTES = 2 * 1024 * 1024;
 
+// Single source of truth for image MIME → file extension. `_mimeToExt` reads it
+// (with a subtype fallback for unlisted image types); the known-extension set
+// for keeping a dropped file's original name is derived from its values, so the
+// two never drift.
+const _IMAGE_EXT_BY_MIME = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/jpg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+  "image/svg+xml": "svg",
+  "image/bmp": "bmp",
+};
+const _IMAGE_EXTS = new Set([...Object.values(_IMAGE_EXT_BY_MIME), "jpeg"]);
+
 /** Configured attachment filename template, or the default. */
 function _attachmentFormat() {
   return (
@@ -27,10 +42,10 @@ function _attachmentFormat() {
  * @returns {string} The resolved filename.
  */
 export function _resolveDropFilename(fileLabel, mimeExt, dateStamp) {
-  if (fileLabel && /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(fileLabel)) {
+  const origExt = fileLabel && (fileLabel.match(/\.([^.]+)$/) || [])[1];
+  if (origExt && _IMAGE_EXTS.has(origExt.toLowerCase())) {
     const stem = fileLabel.replace(/\.[^.]+$/, "");
-    const orig = (fileLabel.match(/\.([^.]+)$/) || [])[1];
-    const ext = mimeExt || (orig && orig.toLowerCase()) || "png";
+    const ext = mimeExt || origExt.toLowerCase();
     return _expandAttachmentFilename(stem, ext, dateStamp);
   }
   return _expandAttachmentFilename(_attachmentFormat(), mimeExt, dateStamp);
@@ -101,26 +116,16 @@ export function _insertAtSelection(view, text) {
  */
 export function _mimeToExt(mime) {
   const m = (mime || "").toLowerCase();
-  switch (m) {
-    case "image/png": return "png";
-    case "image/jpeg":
-    case "image/jpg": return "jpg";
-    case "image/gif": return "gif";
-    case "image/webp": return "webp";
-    case "image/svg+xml": return "svg";
-    case "image/bmp": return "bmp";
-    default: {
-      // Unknown but still an image (avif, heic, tiff, …): derive the extension
-      // from the MIME subtype so the bytes aren't mislabeled `.png`. Strip any
-      // `+suffix` (e.g. svg+xml) and keep only safe filename characters.
-      const sub = /^image\/([a-z0-9.+-]+)/.exec(m);
-      if (sub) {
-        const ext = sub[1].split("+")[0].replace(/[^a-z0-9]/g, "");
-        if (ext) return ext;
-      }
-      return null;
-    }
+  if (_IMAGE_EXT_BY_MIME[m]) return _IMAGE_EXT_BY_MIME[m];
+  // Unknown but still an image (avif, heic, tiff, …): derive the extension from
+  // the MIME subtype so the bytes aren't mislabeled `.png`. Strip any `+suffix`
+  // (e.g. svg+xml) and keep only safe filename characters.
+  const sub = /^image\/([a-z0-9.+-]+)/.exec(m);
+  if (sub) {
+    const ext = sub[1].split("+")[0].replace(/[^a-z0-9]/g, "");
+    if (ext) return ext;
   }
+  return null;
 }
 
 /**

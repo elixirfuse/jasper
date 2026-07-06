@@ -212,13 +212,7 @@ async function onEditorLinkClick(href) {
     rel = _resolveWikilinkLocal(target); // headless
   }
   if (rel == null) return;
-  openFileInEditor(_linkDisplayName(rel), rel);
-}
-
-// Basename of a vault-relative path, extension stripped — the tab display name.
-function _linkDisplayName(rel) {
-  const base = rel.slice(rel.lastIndexOf('/') + 1);
-  return base.replace(/\.(md|canvas)$/i, '');
+  openFileInEditor(displayName(rel), rel);
 }
 
 // Old linear stem scan over VAULT. Fallback resolver for the headless/no-Tauri

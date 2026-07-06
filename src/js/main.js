@@ -29,13 +29,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const vaults = await api.listVaults();
     if (vaults && vaults.length === 1) {
       const nodes = await api.openVault(vaults[0].id);
-      VAULT = nodes.map(n => ({
-        type:     n.kind,
-        name:     n.name,
-        rel_path: n.rel_path,
-        depth:    n.depth,
-        open:     n.kind === 'folder' ? false : undefined,
-      }));
+      VAULT = nodes.map(n => toVaultNode(n, null));
       // Load the per-vault config (EH-0015 §2) and apply appearance immediately
       // so the first paint of an auto-opened vault uses its accent/font.
       await _loadAndApplyVaultConfig();

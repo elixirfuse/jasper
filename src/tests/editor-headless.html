@@ -161,6 +161,9 @@ const $$ = sel => document.querySelectorAll(sel);
 
 <!-- Load api.js + workspace.js + views.js (the units under test) -->
 <script src="../js/api.js"></script>
+  <script src="../js/translations.js"></script>
+  <script src="../js/l10n.js"></script>
+<script src="../js/api_io.js"></script>
 <!-- DOMPurify: _showReadingView() calls DOMPurify.sanitize() before innerHTML,
      so the global must exist before reading_view.js runs. -->
 <script src="../vendor/purify.min.js"></script>
@@ -171,6 +174,7 @@ const $$ = sel => document.querySelectorAll(sel);
      loads the real DOMPurify instead of stubbing it.) -->
 <script src="../vendor/turndown-gfm.bundle.js"></script>
 <script src="../js/workspace.js"></script>
+<script src="../js/workspace_persistence.js"></script>
 <script src="../js/settings_persistence.js"></script>
 <script src="../js/search_ui.js"></script>
 <script src="../js/resize.js"></script>
@@ -193,7 +197,7 @@ const MOCK_CONTENT = '# Note\n\nInitial body.';
 
 window.__TAURI__ = {
   core: {
-    invoke(cmd, args) {
+    invoke(cmd, args, options) {
       _invocations.push({ cmd, args });
       if (cmd === 'read_vault_tree') return Promise.resolve([
         { kind: 'file', name: 'Note.md', rel_path: 'Note.md', depth: 0 },
@@ -204,8 +208,12 @@ window.__TAURI__ = {
         return Promise.resolve(null);
       }
       if (cmd === 'create_attachment') {
-        _attachmentInvocations.push({ rel: args && args.rel, contents: args && args.contents });
-        return Promise.resolve({ kind: 'file', name: (args && args.rel) || '', rel_path: (args && args.rel) || '' });
+        // #14: raw body → `args` is the byte array; `rel` rides in a
+        // percent-encoded header (mirrors api_io.createAttachment).
+        const relHdr = options && options.headers && options.headers.rel;
+        const rel = relHdr != null ? decodeURIComponent(relHdr) : (args && args.rel);
+        _attachmentInvocations.push({ rel, contents: args });
+        return Promise.resolve({ kind: 'file', name: rel || '', rel_path: rel || '' });
       }
       if (cmd === 'create_folder') {
         _folderInvocations.push({ rel: args && args.rel });
@@ -249,6 +257,11 @@ window.JasperEditor = {
     };
     const _dispatches = [];
     _editor.dispatches = _dispatches;
+    // Real CM6 appends view.dom into parentEl; mirror that so mountEditor's
+    // reuse guard (host.contains(handle._view().dom)) sees a connected view and
+    // reuses the handle across tab switches instead of destroy+recreate.
+    const _viewDom = document.createElement('div');
+    parentEl.appendChild(_viewDom);
     _editor.handle = {
       getDoc: () => _editor.doc,
       setDoc: (t) => { _editor.doc = t; _fakeState.doc.length = _editor.doc.length; },
@@ -256,6 +269,7 @@ window.JasperEditor = {
       focus: () => {},
       destroy: () => { _editor.destroyed++; _editor.handle = null; },
       _view: () => ({
+        dom: _viewDom,
         state: _fakeState,
         dispatch(tx) {
           _dispatches.push(tx);
@@ -412,9 +426,11 @@ async function runTests() {
     'insert=' + JSON.stringify(_editor.dispatches.length > 0 ? _editor.dispatches[_editor.dispatches.length - 1].changes.insert : null)
   );
 
-  // ── 6b. subfolder location → create_folder then create_attachment ──
-  // Flip the config to 'subfolder' and paste again: the wiring layer must
-  // ensure the subfolder exists (create_folder) before writing the file.
+  // ── 6b. subfolder location → create_attachment writes under the subfolder ──
+  // Flip the config to 'subfolder' and paste again. The wiring layer NO LONGER
+  // pre-creates the folder: create_attachment now create_dir_all's its own
+  // (containment-checked) parent, so a nested subfolder works with no separate
+  // create_folder call. The attachment rel must carry the subfolder prefix.
   state.vaultConfig.attachment_default_location = 'subfolder';
   const folderBefore = _folderInvocations.length;
   _editor.onPaste({
@@ -427,9 +443,8 @@ async function runTests() {
   state.vaultConfig.attachment_default_location = 'vault'; // restore
 
   assert(
-    'subfolder paste invoked create_folder for the configured subfolder',
-    _folderInvocations.length === folderBefore + 1 &&
-      _folderInvocations[_folderInvocations.length - 1].rel === 'attachments',
+    'subfolder paste does NOT call create_folder (backend mkdir -p owns it)',
+    _folderInvocations.length === folderBefore,
     'create_folder invocations=' + JSON.stringify(_folderInvocations)
   );
   assert(

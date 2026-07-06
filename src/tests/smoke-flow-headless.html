@@ -162,10 +162,14 @@ const $$ = sel => document.querySelectorAll(sel);
 
 <!-- Load api.js (provides the global `api`) -->
 <script src="../js/api.js"></script>
+<script src="../js/api_io.js"></script>
 <script src="../js/api_settings.js"></script>
+  <script src="../js/translations.js"></script>
+  <script src="../js/l10n.js"></script>
 
 <!-- Load workspace.js (tree accessors) + views.js (renderFileTree, openFileInEditor, saveActiveTab, etc.) -->
 <script src="../js/workspace.js"></script>
+<script src="../js/workspace_persistence.js"></script>
 <script src="../js/settings_panels.js"></script>
 <script src="../js/settings_panels/general.js"></script>
 <script src="../js/settings_panels/editor.js"></script>
@@ -184,6 +188,11 @@ const $$ = sel => document.querySelectorAll(sel);
 <script src="../js/word_count.js"></script>
 <script src="../js/editor_ui.js"></script>
 <script src="../js/views.js"></script>
+<!-- modals.js (createAndOpenNote, renderQuickSwitcherResults) + actions.js
+     (open-daily-note) — loaded after views.js so their real showToast/
+     showContextMenu override the inline stubs above. -->
+<script src="../js/modals.js"></script>
+<script src="../js/actions.js"></script>
 
 <script>
 'use strict';
@@ -203,6 +212,9 @@ const MOCK_FILE_CONTENT = '# Hello from vault\n\nThis is a mock note.';
 // Track writeFile calls so we can assert on them.
 const _writeInvocations = [];
 
+// Files the mock backend treats as already on disk (create_note collision).
+const _existingOnDisk = new Set(['Existing.md']);
+
 window.__TAURI__ = {
   core: {
     invoke(cmd, args) {
@@ -219,6 +231,16 @@ window.__TAURI__ = {
       if (cmd === 'write_file') {
         _writeInvocations.push({ rel: args && args.rel, contents: args && args.contents });
         return Promise.resolve(null);
+      }
+      if (cmd === 'create_note') {
+        const rel = args && args.rel;
+        // 'Existing.md' is pre-seeded on disk → mirror the backend's collision.
+        if (_existingOnDisk.has(rel)) {
+          return Promise.reject({ code: 'AlreadyExists', message: 'exists' });
+        }
+        _existingOnDisk.add(rel);
+        const name = rel.split('/').pop();
+        return Promise.resolve({ kind: 'file', name, rel_path: rel, depth: 0 });
       }
       if (cmd === 'get_settings') {
         return Promise.resolve({ accent_color: '#7c3aed', font_size: 16, vault_path: '' });
@@ -372,6 +394,75 @@ async function runTests() {
     projectTab.dirty === false,
     'tab.dirty=' + projectTab.dirty
   );
+
+  // ── 6. isNodeVisible: a file under an OPEN folder stays visible even when
+  //      an earlier CLOSED sibling folder precedes it. ──────────────────────
+  const savedVault = VAULT;
+  VAULT = [
+    { type: 'folder', name: 'A',    depth: 0, open: false }, // 0 closed
+    { type: 'file',   name: 'a1',   depth: 1 },              // 1 under closed A
+    { type: 'folder', name: 'B',    depth: 0, open: true },  // 2 open
+    { type: 'file',   name: 'b1',   depth: 1 },              // 3 under open B
+    { type: 'folder', name: 'sub',  depth: 1, open: true },  // 4 open, under B
+    { type: 'file',   name: 'deep', depth: 2 },              // 5 under B/sub
+    { type: 'folder', name: 'C',    depth: 0, open: true },  // 6 open
+    { type: 'folder', name: 'Csub', depth: 1, open: false }, // 7 closed, under C
+    { type: 'file',   name: 'hid',  depth: 2 },              // 8 under closed Csub
+  ];
+  assert('isNodeVisible hides a child of a closed folder (a1)', isNodeVisible(1) === false);
+  assert('isNodeVisible keeps a child of an open folder despite an earlier closed sibling (b1)', isNodeVisible(3) === true);
+  assert('isNodeVisible keeps a deep child when every ancestor is open (deep)', isNodeVisible(5) === true);
+  assert('isNodeVisible hides a deep child under a closed nested folder (hid)', isNodeVisible(8) === false);
+  VAULT = savedVault;
+
+  // ── 7. create-by-path: createAndOpenNote writes to disk then opens a
+  //      path-backed tab; an existing file opens without a duplicate. ──────
+  const createsBefore = _invocations.filter(i => i.cmd === 'create_note').length;
+  await createAndOpenNote('Fresh.md', 'Fresh');
+  const createsAfter = _invocations.filter(i => i.cmd === 'create_note').length;
+  assert(
+    'createAndOpenNote invokes create_note for a new file',
+    createsAfter === createsBefore + 1 &&
+      _invocations[_invocations.length - 1].args.rel === 'Fresh.md',
+    'create_note calls ' + createsBefore + '->' + createsAfter
+  );
+  const freshTab = getActiveLeaf(state.workspace).tabs.find(t => t.path === 'Fresh.md');
+  assert('createAndOpenNote opens a path-backed tab (not a pathless shell)', !!freshTab, 'freshTab=' + JSON.stringify(freshTab));
+  assert('created note is pushed to VAULT with its rel_path', VAULT.some(f => f.rel_path === 'Fresh.md'));
+
+  // Existing file → create_note rejects AlreadyExists → open it, no duplicate.
+  const vaultLenBefore = VAULT.length;
+  await createAndOpenNote('Existing.md', 'Existing');
+  const existingTab = getActiveLeaf(state.workspace).tabs.find(t => t.path === 'Existing.md');
+  assert('createAndOpenNote opens an already-existing file by path', !!existingTab, 'existingTab=' + JSON.stringify(existingTab));
+  assert('an AlreadyExists create does not duplicate the VAULT entry', VAULT.length === vaultLenBefore, 'len ' + vaultLenBefore + '->' + VAULT.length);
+
+  // open-daily-note action creates today's note on disk too.
+  const dailyBefore = _invocations.filter(i => i.cmd === 'create_note').length;
+  handleAction('open-daily-note', null);
+  await new Promise(r => setTimeout(r, 10));
+  const dailyCall = _invocations.filter(i => i.cmd === 'create_note').pop();
+  assert(
+    'open-daily-note invokes create_note for a Daily Note file',
+    _invocations.filter(i => i.cmd === 'create_note').length === dailyBefore + 1 &&
+      /^Daily Note .*\.md$/.test(dailyCall.args.rel),
+    'daily rel=' + (dailyCall && dailyCall.args.rel)
+  );
+
+  // ── 8. quick switcher passes rel_path so the tab is vault-backed. ────────
+  renderQuickSwitcherResults('Welcome');
+  const qsItems = $('qs-results').querySelectorAll('.qs-item');
+  assert('quick switcher renders a data-path for Welcome', qsItems.length === 1 && qsItems[0].dataset.path === 'Welcome.md', 'path=' + (qsItems[0] && qsItems[0].dataset.path));
+  const readsBeforeQs = _invocations.filter(i => i.cmd === 'read_file').length;
+  qsItems[0].click();
+  await new Promise(r => setTimeout(r, 10));
+  const readsAfterQs = _invocations.filter(i => i.cmd === 'read_file').length;
+  assert(
+    'clicking a quick-switcher result opens the file by path (read_file invoked)',
+    readsAfterQs === readsBeforeQs + 1,
+    'read_file ' + readsBeforeQs + '->' + readsAfterQs
+  );
+  assert('quick-switcher-opened tab is vault-backed (has a path)', !!getActiveLeaf(state.workspace).tabs.find(t => t.path === 'Welcome.md'));
 
   printResults();
 }

@@ -76,6 +76,8 @@ Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: 
 <script src="../js/data.js"></script>
 <script src="../js/api.js"></script>
 <script src="../js/api_settings.js"></script>
+  <script src="../js/translations.js"></script>
+  <script src="../js/l10n.js"></script>
 <script src="../js/hotkeys.js"></script>
 
 <script>
@@ -92,6 +94,23 @@ window.__TAURI__ = {
       return new Promise((resolve) => {
         setTimeout(() => {
           switch (cmd) {
+            case 'get_default_hotkeys':
+              // Mirror Rust hotkeys::default_hotkeys() (lowercase chords).
+              resolve({
+                'create-new-note': ['mod+n'],
+                'open-quick-switcher': ['mod+o'],
+                'open-command-palette': ['mod+p'],
+                'open-settings': ['mod+,'],
+                'toggle-reading-view': ['mod+e'],
+                'close-tab': ['mod+w'],
+                'search-in-vault': ['mod+shift+f'],
+                'toggle-bold': ['mod+b'],
+                'toggle-italic': ['mod+i'],
+                'split-right': [],
+                'split-down': [],
+                'close-pane': ['mod+shift+w'],
+              });
+              break;
             case 'get_hotkeys':
               resolve(_stubHotkeys || {});
               break;
@@ -118,16 +137,17 @@ function keyEvt(key, { metaKey = false, ctrlKey = false, shiftKey = false, altKe
 async function runTests() {
   // ── 1. initHotkeys seeds state.hotkeys from DEFAULT_HOTKEYS ─────────
   state.hotkeys = {};
-  initHotkeys();
+  await initHotkeys(); // async: fetches the authoritative default map from Rust
   assert(
     'initHotkeys seeds create-new-note',
     Array.isArray(state.hotkeys['create-new-note']) &&
-      state.hotkeys['create-new-note'].includes('Mod+N'),
+      state.hotkeys['create-new-note'].some(c => c.toLowerCase() === 'mod+n'),
     'hotkeys=' + JSON.stringify(state.hotkeys['create-new-note'])
   );
   assert(
-    'initHotkeys seeds all default commands',
-    Object.keys(state.hotkeys).length === Object.keys(DEFAULT_HOTKEYS).length,
+    'initHotkeys replaced DEFAULT_HOTKEYS with the Rust map (12 commands)',
+    Object.keys(state.hotkeys).length === Object.keys(DEFAULT_HOTKEYS).length &&
+      Object.keys(DEFAULT_HOTKEYS).length === 12,
     'count=' + Object.keys(state.hotkeys).length
   );
 
@@ -244,7 +264,7 @@ async function runTests() {
   );
   assert(
     "mergeHotkeys preserves untouched default (toggle-italic)",
-    state.hotkeys['toggle-italic'][0] === 'Mod+I',
+    state.hotkeys['toggle-italic'][0].toLowerCase() === 'mod+i',
     'value=' + JSON.stringify(state.hotkeys['toggle-italic'])
   );
 
@@ -292,7 +312,7 @@ async function runTests() {
   // deleted key) — required for the unbind to round-trip through
   // set_hotkeys/save_hotkeys as an explicit override rather than being
   // silently indistinguishable from "never customized".
-  initHotkeys();
+  await initHotkeys();
   setHotkey('toggle-italic', []);
   assert(
     "setHotkey([]) keeps the key present with an empty array",
@@ -304,7 +324,7 @@ async function runTests() {
 
   // ── 11. setHotkey clears a conflicting chord from whichever other command
   // previously held it, so two commands never silently share one binding.
-  initHotkeys();
+  await initHotkeys();
   setHotkey('toggle-italic', ['Mod+N']); // 'Mod+N' is create-new-note's default
   assert(
     "setHotkey clears the chord from the previous owner on conflict",

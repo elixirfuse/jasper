@@ -8,7 +8,81 @@
 
 
 
+// ── Floating-window boot detection (EH-0002) ─────────────
+// A window spawned by commands/window.rs::open_floating_leaf carries a
+// "floating-<n>" label instead of the main window's default label. Detect it
+// and take a much smaller boot path: mount the single handed-off leaf
+// standalone (no file tree, no sidebars, no vault auto-open — the vault is
+// already open in the shared backend process the main window started).
+// Returns true if this window took the floating path (caller should skip the
+// normal main-window boot sequence entirely); false to fall through — e.g.
+// outside the Tauri runtime (headless/dev-browser boot), or the main window.
+async function _bootFloatingWindow() {
+  const winApi = window.__TAURI__ && window.__TAURI__.window;
+  if (!winApi || typeof winApi.getCurrentWindow !== 'function') return false;
+  const label = winApi.getCurrentWindow().label;
+  if (!label || !label.startsWith('floating-')) return false;
+
+  state.isFloatingWindow = true;
+
+  // Hotkeys still need seeding for in-pane commands (save, toggle-bold, ...).
+  await initHotkeys();
+
+  let subtree = null;
+  try {
+    subtree = await api.takeFloatingSubtree(label);
+  } catch (err) {
+    console.warn('[floating] takeFloatingSubtree failed:', err);
+  }
+  const leaf = subtree && typeof subtree === 'object' ? _deserializeNode(subtree) : null;
+  // A missing/corrupt subtree (backend restarted, double-boot, ...) falls
+  // back to a single fresh empty leaf rather than a blank/broken window.
+  state.workspace = leaf
+    ? { root: leaf, activeLeafId: leaf.id, leftSidebar: { collapsed: true }, rightSidebar: { collapsed: true }, floatingWindows: [] }
+    : createEmptyWorkspace();
+
+  // Apply the vault's appearance + hotkey overrides directly — deliberately
+  // NOT _loadAndApplyVaultConfig(), which also calls loadWorkspace() and would
+  // overwrite state.workspace above with the vault's full multi-pane layout.
+  try {
+    const cfg = await api.getVaultConfig();
+    state.vaultConfig = cfg;
+    applySettingsToDom(cfg);
+  } catch (err) {
+    console.warn('[floating] getVaultConfig failed:', err);
+  }
+  await loadHotkeys();
+
+  try {
+    const s = await api.getSettings();
+    state.settings = s;
+  } catch (err) {
+    console.warn('[floating] getSettings failed, using defaults:', err);
+  }
+  I18n.init((state.settings && state.settings.locale) || 'auto');
+
+  setLeftPanel(false, { silent: true });
+  setRightPanel(false, { silent: true });
+  renderWorkspaceTree();
+  bindEvents();
+  updateWordCount();
+  translateDOMTree(document.body);
+
+  // Config/hotkey hot-reload keeps this window's appearance in sync with the
+  // main window. The vault-tree and workspace watchers are deliberately not
+  // registered here: there's no file tree to refresh, and the workspace
+  // watcher would overwrite this window's single-leaf state.workspace with
+  // the vault's full layout the next time the main window saves it.
+  registerConfigWatcherListener();
+  registerHotkeysWatcherListener();
+  registerCloseFlush();
+
+  return true;
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
+  if (await _bootFloatingWindow()) return;
+
   // ── Seed the hotkey registry (EH-0016) ─────────────────
   // Initialise state.hotkeys from DEFAULT_HOTKEYS before any keydown fires
   // (and before the auto-open below), so global bindings work even on the

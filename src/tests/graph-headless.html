@@ -168,11 +168,22 @@ const MOCK_EDGES = [
   { source: 'Notes/Welcome.md', target: 'Ideas.md', weight: 1 },
 ];
 
+// §12 tag coloring: mock get_file_tags response. Welcome is tagged #todo
+// (primary), Ideas shares #todo (so both collapse to the same tag bucket after
+// lowercasing), Orphan has no tags (the folder-fallback path). Tags come back
+// verbatim (no '#', original case) the way the Rust cache stores them.
+const MOCK_FILE_TAGS = [
+  { path: 'Notes/Welcome.md', tags: ['Todo', 'Project'] },
+  { path: 'Ideas.md',         tags: ['todo'] },
+  { path: 'Orphan.md',        tags: [] },
+];
+
 window.__TAURI__ = {
   core: {
     invoke(cmd, args) {
       _invocations.push({ cmd, args });
       if (cmd === 'get_graph_edges') return Promise.resolve(MOCK_EDGES);
+      if (cmd === 'get_file_tags') return Promise.resolve(MOCK_FILE_TAGS);
       return Promise.reject({ code: 'Unknown', message: 'unexpected command: ' + cmd });
     },
   },
@@ -444,8 +455,9 @@ function dispatchAt(type, clientX, clientY, opts) {
     leafState.resolvedEdges.length === 1,
     'edges=' + leafState.resolvedEdges.length,
   );
-  // Find the Notes row and click it off.
-  const notesRow = Array.from(rows).find(r => r.dataset.folder === 'Notes');
+  // Find the Notes row and click it off. (Refactored to dataset.key + kind so
+  // the same row shape serves folder + tag modes — see _appendFilterRow.)
+  const notesRow = Array.from(rows).find(r => r.dataset.key === 'Notes' && r.dataset.kind === 'folder');
   assert('Notes row exists in the legend', !!notesRow, 'found=' + !!notesRow);
   if (notesRow) {
     notesRow.click();
@@ -621,6 +633,160 @@ function dispatchAt(type, clientX, clientY, opts) {
     assert('physics test found all three nodes', false,
       'welcome=' + !!welcome + ' ideas=' + !!ideas + ' orphan=' + !!orphan);
   }
+
+  // ── Acceptance 15: §12 tag coloring. drawGraph fetched get_file_tags
+  // alongside the edges; the per-leaf fileTags map + tagColors palette must be
+  // populated, and _primaryTagOf lowercases the first tag (Todo→todo) so
+  // Welcome and Ideas collapse into one tag bucket while Orphan stays null.
+  assert(
+    'drawGraph called get_file_tags (cache is the tag source of truth)',
+    _invocations.some(i => i.cmd === 'get_file_tags'),
+    'cmds=' + _invocations.map(i => i.cmd).join(','),
+  );
+  assert(
+    '_primaryTagOf([Todo,Project]) === "todo" (first tag, lowercased)',
+    _primaryTagOf(['Todo', 'Project']) === 'todo',
+    'got=' + _primaryTagOf(['Todo', 'Project']),
+  );
+  assert(
+    '_primaryTagOf([]) === null (tagless → folder fallback path)',
+    _primaryTagOf([]) === null,
+    'got=' + _primaryTagOf([]),
+  );
+  const welcomeTagged = leafState.nodes.find(n => n.path === 'Notes/Welcome.md');
+  const orphanTagless = leafState.nodes.find(n => n.path === 'Orphan.md');
+  assert(
+    'Welcome node carries tag "todo" (primary of [Todo,Project])',
+    welcomeTagged && welcomeTagged.tag === 'todo',
+    'tag=' + (welcomeTagged && welcomeTagged.tag),
+  );
+  assert(
+    'Orphan node carries tag null (no tags → folder fallback)',
+    orphanTagless && orphanTagless.tag === null,
+    'tag=' + (orphanTagless && orphanTagless.tag),
+  );
+  // tagColors has exactly one bucket: both Welcome (Todo) and Ideas (todo)
+  // lowercased to "todo", so the palette assigns it one color.
+  assert(
+    'tagColors has exactly the "todo" bucket (Todo+todo collapsed)',
+    Object.keys(leafState.tagColors).length === 1 && 'todo' in leafState.tagColors,
+    'keys=' + Object.keys(leafState.tagColors).join(','),
+  );
+  assert(
+    'tagColors["todo"] is the first TAG_PALETTE entry (#eab308)',
+    leafState.tagColors.todo && leafState.tagColors.todo.toLowerCase() === '#eab308',
+    'todo=' + leafState.tagColors.todo,
+  );
+
+  // ── Acceptance 16: _nodeColor under tag mode. In FOLDER mode (default) every
+  // node colors by folder; switching colorMode='tag' recolors tagged nodes to
+  // their tag color and leaves tagless nodes on their folder fallback. Verified
+  // through the pure _nodeColor helper so the assertion doesn't depend on
+  // reading canvas pixel data (which jsdom/canvas mocks can't honor).
+  const origMode = leafState.colorMode;
+  leafState.colorMode = 'folder';
+  const welcomeFolderColor = _nodeColor(leafState, welcomeTagged);
+  const orphanFolderColor  = _nodeColor(leafState, orphanTagless);
+  assert(
+    'folder mode: Welcome color = its folder color (Notes = #3b82f6)',
+    welcomeFolderColor.toLowerCase() === '#3b82f6',
+    'got=' + welcomeFolderColor,
+  );
+  leafState.colorMode = 'tag';
+  const welcomeTagColor = _nodeColor(leafState, welcomeTagged);
+  const orphanTagColor  = _nodeColor(leafState, orphanTagless);
+  assert(
+    'tag mode: tagged Welcome color = tag color (todo = #eab308)',
+    welcomeTagColor.toLowerCase() === '#eab308',
+    'got=' + welcomeTagColor,
+  );
+  assert(
+    'tag mode: tagless Orphan falls back to its folder color (#7c3aed = __root accent)',
+    orphanTagColor.toLowerCase() === '#7c3aed',
+    'got=' + orphanTagColor,
+  );
+  leafState.colorMode = origMode; // restore for subsequent assertions
+
+  // ── Acceptance 17: popover mode toggle. Reopening the popover + clicking the
+  // Tag pill switches colorMode to 'tag' and re-renders rows from tagColors.
+  toggleGraphFilters('leaf-test'); // open
+  await new Promise(r => setTimeout(r, 10));
+  const panel2 = _leafEl('leaf-test', 'graph-filters');
+  const modeBtns = panel2 ? panel2.querySelectorAll('.graph-filters-mode-btn') : [];
+  assert(
+    'popover renders the Color-by toggle (2 mode buttons: Folder, Tag)',
+    modeBtns.length === 2,
+    'btns=' + modeBtns.length,
+  );
+  const folderPill = modeBtns[0], tagPill = modeBtns[1];
+  assert(
+    'default mode is folder (Folder pill active, Tag pill not)',
+    folderPill.classList.contains('active') && !tagPill.classList.contains('active'),
+    'folderActive=' + folderPill.classList.contains('active') + ' tagActive=' + tagPill.classList.contains('active'),
+  );
+  tagPill.click();
+  await new Promise(r => setTimeout(r, 10));
+  assert(
+    'clicking Tag pill switches colorMode to "tag"',
+    leafState.colorMode === 'tag',
+    'mode=' + leafState.colorMode,
+  );
+  // _setColorMode rebuilds the panel (innerHTML = ''), so the old pill refs
+  // are detached. Re-query the fresh pills from the live DOM.
+  const modeBtnsAfter = panel2.querySelectorAll('.graph-filters-mode-btn');
+  const folderPillAfter = modeBtnsAfter[0], tagPillAfter = modeBtnsAfter[1];
+  assert(
+    'after switch: Tag pill active, Folder pill not',
+    !folderPillAfter.classList.contains('active') && tagPillAfter.classList.contains('active'),
+    'folderActive=' + folderPillAfter.classList.contains('active') + ' tagActive=' + tagPillAfter.classList.contains('active'),
+  );
+  const tagRows = panel2.querySelectorAll('.graph-filter-row');
+  assert(
+    'tag mode renders one row per tag bucket (1 row: todo)',
+    tagRows.length === 1,
+    'rows=' + tagRows.length,
+  );
+  const todoRow = tagRows[0];
+  assert(
+    'tag row carries dataset.key="todo" + dataset.kind="tag"',
+    todoRow.dataset.key === 'todo' && todoRow.dataset.kind === 'tag',
+    'key=' + todoRow.dataset.key + ' kind=' + todoRow.dataset.kind,
+  );
+  // Toggling the todo row off hides BOTH Welcome and Ideas (both are tagged
+  // todo), so only Orphan (tagless) stays active. Folder-fallback nodes are
+  // never hidden by the tag filter.
+  assert(
+    'before tag filter: 3 nodes active',
+    leafState.activeNodes.length === 3,
+    'active=' + leafState.activeNodes.length,
+  );
+  todoRow.click();
+  await new Promise(r => setTimeout(r, 10));
+  assert(
+    'toggling "todo" off hides both tagged nodes (only Orphan stays active)',
+    leafState.activeNodes.length === 1 && leafState.activeNodes[0].path === 'Orphan.md',
+    'active=' + leafState.activeNodes.map(n => n.path).join(','),
+  );
+  assert(
+    'todo row gained .off after toggle',
+    todoRow.classList.contains('off'),
+    'off=' + todoRow.classList.contains('off'),
+  );
+  // Toggle back + restore folder mode so teardown + any later asserts see the
+  // default state. Re-query the pills: _setColorMode rebuilt the panel on the
+  // tag switch above, so the original folderPill ref is detached (clicking it
+  // would no-op). todoRow is still valid (row toggles don't rebuild the panel).
+  todoRow.click();
+  const folderPillFresh = panel2.querySelectorAll('.graph-filters-mode-btn')[0];
+  folderPillFresh.click();
+  await new Promise(r => setTimeout(r, 10));
+  assert(
+    'mode round-trips back to folder (Folder pill active again)',
+    leafState.colorMode === 'folder',
+    'mode=' + leafState.colorMode,
+  );
+  // Close the popover so the teardown path below is clean.
+  toggleGraphFilters('leaf-test');
 
   // ── Acceptance 8: teardown. _teardownGraph(leafId) cancels the rAF loop and
   // aborts the interaction listeners; a subsequent click on the canvas must

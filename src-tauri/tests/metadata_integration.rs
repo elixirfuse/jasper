@@ -201,6 +201,62 @@ fn graph_edges_flattens_resolved_links() {
 }
 
 #[test]
+fn file_tags_returns_per_file_tags_verbatim() {
+    // §12 graph tag-coloring: the cache is the single source of truth for the
+    // graph's tag coloring, the same way it is for edge coloring. The command
+    // (get_file_tags) is a thin wrapper over this method, so exercising the
+    // cache path here guarantees tags are reachable + verbatim (no `#` prefix,
+    // case preserved) + untagged files appear with an empty vec (the frontend's
+    // folder-fallback decision needs to see them, not skip them).
+    let dir = tempfile::TempDir::new().expect("create temp vault dir");
+    let root = dir.path();
+    std::fs::write(
+        root.join("a.md"),
+        "# A\n\nBody #Todo and #Project\n", // two tags, original case
+    )
+    .unwrap();
+    std::fs::write(root.join("b.md"), "# B plain, no tags\n").unwrap();
+    std::fs::write(root.join("c.md"), "# C\n\nshares #todo\n").unwrap();
+    let canonical = root.canonicalize().expect("canonicalize vault root");
+    let cache = MetadataCache::build(&canonical).unwrap();
+
+    let mut pairs = cache.file_tags();
+    pairs.sort_by(|a, b| a.0.cmp(&b.0));
+    let as_map: std::collections::HashMap<&str, &Vec<String>> =
+        pairs.iter().map(|(p, t)| (p.as_str(), t)).collect();
+
+    // a.md keeps BOTH tags verbatim — no `#`, case preserved (Todo/todo as written).
+    let a = as_map.get("a.md").expect("a.md indexed");
+    assert_eq!(
+        **a,
+        vec!["Todo".to_string(), "Project".to_string()],
+        "a.md tags should be verbatim [Todo, Project]; got {a:?}"
+    );
+
+    // b.md is untagged → empty vec, NOT skipped (the graph's folder-fallback
+    // decision needs to see the file).
+    let b = as_map.get("b.md").expect("b.md indexed");
+    assert!(b.is_empty(), "b.md should have an empty tag vec; got {b:?}");
+
+    // c.md carries its single tag, case preserved (matches the a.md `Todo`
+    // only after the frontend lowercases — the raw store keeps them distinct).
+    let c = as_map.get("c.md").expect("c.md indexed");
+    assert_eq!(
+        **c,
+        vec!["todo".to_string()],
+        "c.md tags should be [todo]; got {c:?}"
+    );
+
+    // Output is sorted by path (stable across runs / cache rebuilds).
+    let paths: Vec<&str> = pairs.iter().map(|(p, _)| p.as_str()).collect();
+    assert_eq!(
+        paths,
+        vec!["a.md", "b.md", "c.md"],
+        "file_tags should be path-sorted"
+    );
+}
+
+#[test]
 fn frontmatter_is_parsed_and_exposed_on_file_metadata() {
     // The properties panel reads frontmatter from the cache via the
     // get_file_metadata command. This test exercises the underlying cache path

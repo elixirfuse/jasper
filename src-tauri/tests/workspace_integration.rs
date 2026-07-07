@@ -9,8 +9,8 @@
 mod common;
 
 use jasper_lib::workspace::{
-    from_value, load, save, to_value, SidebarState, SplitDirection, WorkspaceNode, WorkspaceState,
-    WorkspaceTab,
+    from_value, load, save, to_value, FloatingWindow, SidebarState, SplitDirection, WorkspaceNode,
+    WorkspaceState, WorkspaceTab,
 };
 use serde_json::json;
 
@@ -61,6 +61,31 @@ fn two_leaf_split() -> WorkspaceState {
         },
         right_sidebar: SidebarState {
             collapsed: false,
+            extra: empty_map(),
+        },
+        floating_windows: Vec::new(),
+        extra: empty_map(),
+    }
+}
+
+fn one_floating_window() -> FloatingWindow {
+    FloatingWindow {
+        x: 10.0,
+        y: 20.0,
+        width: 640.0,
+        height: 480.0,
+        maximized: false,
+        tree: WorkspaceNode::Leaf {
+            id: "leaf-float".to_owned(),
+            tabs: vec![WorkspaceTab {
+                id: "tab-float".to_owned(),
+                title: "Floating note".to_owned(),
+                tab_type: "md".to_owned(),
+                path: Some("Floating.md".to_owned()),
+                pinned: false,
+                extra: empty_map(),
+            }],
+            active_tab_id: Some("tab-float".to_owned()),
             extra: empty_map(),
         },
         extra: empty_map(),
@@ -187,4 +212,33 @@ fn load_tolerates_missing_right_sidebar_key() {
     );
     assert!(loaded.left_sidebar.collapsed);
     assert!(loaded.right_sidebar.collapsed);
+}
+
+// ── floating_windows: missing key on disk defaults to empty (upgrade path) ──
+#[test]
+fn load_tolerates_missing_floating_windows_key_defaults_empty() {
+    let (_guard, root) = common::build_vault();
+    let path = root.join(".jasper").join("workspace.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        r#"{"root":{"kind":"leaf","id":"leaf-x","tabs":[],"activeTabId":null},"activeLeafId":"leaf-x"}"#,
+    )
+    .unwrap();
+
+    let loaded = load(&root).expect("load");
+    assert_eq!(loaded.floating_windows, Vec::new());
+}
+
+// ── floating_windows: save -> load round-trips a FloatingWindow unchanged ──
+#[test]
+fn save_then_load_round_trips_a_floating_window() {
+    let (_guard, root) = common::build_vault();
+    let mut original = two_leaf_split();
+    original.floating_windows = vec![one_floating_window()];
+
+    save(&root, &original).expect("save");
+    let loaded = load(&root).expect("load");
+    assert_eq!(loaded, original);
+    assert_eq!(loaded.floating_windows.len(), 1);
 }

@@ -143,6 +143,16 @@ const api = {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // ── Multi-window (EH-0002) ─────────────────────────────
+  // Consume the single-leaf subtree `open_floating_leaf` stashed for this
+  // window's label. Called once by a floating window's own boot sequence
+  // (main.js); the backend removes the entry on read, so calling this twice
+  // for the same label returns null the second time.
+  takeFloatingSubtree(label) {
+    return window.__TAURI__.core.invoke('take_floating_subtree', { label })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // ── Error surface helpers ──────────────────────────────
   // Route a caught VaultError/SettingsError to the appropriate UI surface
   // (toast for transient, dialog for blocking/destructive) and re-throw so

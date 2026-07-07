@@ -278,6 +278,7 @@ pub fn run() {
             commands::get_backlinks,
             commands::get_graph_edges,
             commands::get_file_metadata,
+            commands::get_file_tags,
             commands::add_vault,
             commands::remove_vault,
             commands::list_vaults,
@@ -285,6 +286,8 @@ pub fn run() {
             commands::close_vault,
             commands::get_resource_prefix,
             commands::set_cli_enabled,
+            commands::open_floating_leaf,
+            commands::take_floating_subtree,
             cli_server::register_cli,
             cli_server::take_pending_cli_events
         ])

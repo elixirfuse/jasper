@@ -97,6 +97,12 @@ const state = {
   // overrides from .jasper/hotkeys.json when a vault opens. Hot-reloaded by the
   // `vault://hotkeys-changed` watcher event.
   hotkeys: {},
+  // True only in a floating window spawned by open_floating_leaf() (EH-0002):
+  // state.workspace holds the single handed-off leaf, not the vault's
+  // persisted multi-pane layout. Guards requestSaveWorkspace/flushWorkspaceNow
+  // (workspace_persistence.js) so a floating window never clobbers
+  // workspace.json with its single-leaf view of the world.
+  isFloatingWindow: false,
 };
 
 // ── DOM refs ────────────────────────────────────────────

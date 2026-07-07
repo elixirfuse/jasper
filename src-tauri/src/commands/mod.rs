@@ -8,6 +8,8 @@ pub mod helpers;
 pub mod registry;
 /// Tauri command handlers for searching and extracting metadata (backlinks, tags).
 pub mod search_meta;
+/// Tauri command handlers for spawning detached floating windows (EH-0002).
+pub mod window;
 
 // Re-export helper functions used inside the crate (e.g. in tests.rs)
 #[cfg(test)]
@@ -19,3 +21,4 @@ pub use config::*;
 pub use fs::*;
 pub use registry::*;
 pub use search_meta::*;
+pub use window::*;

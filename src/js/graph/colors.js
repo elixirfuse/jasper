@@ -1,6 +1,7 @@
 /* ═══════════════════════════════════════════════════════
    JASPER UI — colors.js
-   Folder coloring + accent helpers for the graph view (§12 directory-based coloring).
+   Folder + tag coloring and accent helpers for the graph view
+   (§12 directory-based coloring + tag coloring).
    ═══════════════════════════════════════════════════════ */
 
 'use strict';
@@ -12,6 +13,16 @@
 const FOLDER_PALETTE = [
   '#3b82f6', '#10b981', '#f59e0b', '#ef4444',
   '#8b5cf6', '#06b6d4', '#ec4899', '#84cc16',
+];
+
+// Distinct palette for tag buckets (§12 tag coloring). Offset hues from
+// FOLDER_PALETTE so a user toggling Folder↔Tag mode sees the recolor as a real
+// change rather than a near-identical shuffle — and so a note that happens to
+// share a folder bucket with its tag bucket doesn't render the same in both
+// modes (which would make the toggle feel broken).
+const TAG_PALETTE = [
+  '#eab308', '#d946ef', '#14b8a6', '#f97316',
+  '#6366f1', '#22c55e', '#ef4444', '#0ea5e9',
 ];
 
 // Top-level folder of a vault-relative path. Files at the vault root (no `/`)
@@ -47,6 +58,48 @@ function _computeFolderColors(files, out) {
     if (seen.has(folder)) continue;
     seen.add(folder);
     out[folder] = folder === '__root' ? accent : FOLDER_PALETTE[paletteIdx++ % FOLDER_PALETTE.length];
+  }
+  return out;
+}
+
+// ── Tag coloring (§12 tag coloring) ──────────────────────────────────────
+// A note's primary tag is its FIRST tag, lowercased for grouping — so `#Todo`
+// and `#todo` collapse into one bucket (same case-insensitive-collapse rationale
+// as hotkey chords in AGENTS.md). A note with no tags returns null, and the
+// graph falls back to the folder color for it (so untagged notes still group
+// by folder instead of going grey). `tags` is the verbatim Vec<String> from the
+// cache (no '#'), already lowercased once here so callers never re-process.
+function _primaryTagOf(tags) {
+  if (!tags || !tags.length) return null;
+  const t = tags[0];
+  return typeof t === 'string' && t.length ? t.toLowerCase() : null;
+}
+
+// Human-readable label for a tag bucket: '#tag'. The '#​' prefix is added here
+// (not stored in the cache) so the legend rows + tooltip read as tags. Mirrors
+// _folderLabel's "single source of truth" contract for folder buckets.
+function _tagLabel(tag) {
+  return '#' + tag;
+}
+
+// Assign each distinct tag a stable color, cycling TAG_PALETTE in first-seen
+// order over `fileTagsMap` (path -> tags[]). Mirrors _computeFolderColors
+// exactly: same Set-based first-seen walk, same null-proto `out` map, same
+// "wiped + refilled each rebuild so a renamed/deleted tag can't leave a stale
+// color entry behind" contract. Only the primary tag (tags[0]) of each file
+// seeds the walk — secondary tags don't get a color bucket, matching the
+// "first tag wins" coloring decision in graph.js's _nodeColor.
+function _computeTagColors(fileTagsMap, out) {
+  let paletteIdx = 0;
+  const seen = new Set();
+  // fileTagsMap insertion order tracks the path-sorted get_file_tags response,
+  // so the palette assignment is stable within a session (same file order →
+  // same colors) — the same stability property _computeFolderColors has.
+  for (const path in fileTagsMap) {
+    const tag = _primaryTagOf(fileTagsMap[path]);
+    if (tag === null || seen.has(tag)) continue;
+    seen.add(tag);
+    out[tag] = TAG_PALETTE[paletteIdx++ % TAG_PALETTE.length];
   }
   return out;
 }

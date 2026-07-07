@@ -119,6 +119,15 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // Returns every (path, tags) pair for indexed .md files — one batched fetch
+  // for the graph's tag-coloring mode (§12), instead of N get_file_metadata
+  // round-trips. Tags come back verbatim (no '#', case preserved); the graph
+  // lowercases for grouping.
+  getFileTags() {
+    return window.__TAURI__.core.invoke('get_file_tags')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // Returns the parsed metadata for one file from the cache.
   getFileMetadata(rel) {
     return window.__TAURI__.core.invoke('get_file_metadata', { rel })

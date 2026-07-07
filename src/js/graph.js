@@ -62,6 +62,18 @@ function _newGraphLeafState() {
     // hit-tests), so a folder hidden by the filter can't be clicked open.
     folderColors: {},
     hiddenFolders: new Set(),
+    // ── Tag coloring + filter (§12 tag coloring) ──
+    // `fileTags` (path → tags[]) is the batched get_file_tags response, fetched
+    // alongside edges in drawGraph. `tagColors` maps primary-tag → color (the
+    // palette assignment mirrors folderColors). `hiddenTags` is the tag-mode
+    // equivalent of hiddenFolders. `colorMode` ('folder'|'tag') selects which
+    // dimension drives the fillStyle + the filter popover rows; it defaults to
+    // 'folder' so existing users see no change on first open. Per-leaf so two
+    // graph tabs can each sit in their own mode.
+    fileTags: {},
+    tagColors: {},
+    hiddenTags: new Set(),
+    colorMode: 'folder',
     activeNodes: [],
     // Edges resolved to node pairs over the ACTIVE set. Lives on state (not a
     // frame() closure local) so a folder-filter toggle can swap it in place and
@@ -130,21 +142,48 @@ async function drawGraph(leafId) {
     } catch (_e) {
       graphEdges = []; // transient; draw with whatever we last had (now none)
     }
+    // Batched tag fetch (§12): one round-trip populates this leaf's fileTags
+    // map, consumed by _renderGraph's tag-coloring pass. A failure is non-fatal
+    // — tag mode just renders every node via the folder fallback (no tags to
+    // color by). Fetched per drawGraph so a watcher add/rename is reflected on
+    // the next graph open, same cadence as the edge fetch above.
+    if (api.getFileTags) {
+      try {
+        const rows = await api.getFileTags();
+        const map = Object.create(null);
+        if (Array.isArray(rows)) {
+          for (const r of rows) if (r && r.path) map[r.path] = r.tags || [];
+        }
+        state.fileTags = map;
+      } catch (_e) {
+        state.fileTags = {}; // tag mode falls back to folder colors
+      }
+    }
   }
   _renderGraph(state, canvas, container);
   _attachGraphInteractions(leafId, state);
 }
 
 /// Recompute the active (filtered) node set + resolved edge pairs from the
-/// current `state.nodes` and `state.hiddenFolders`. Hidden folders drop their
-/// nodes from `activeNodes` (the only set drawn/hit-tested/simulated) AND from
-/// edge resolution, so a hidden folder takes its links with it. `state.nodes`
+/// current `state.nodes` and the active color mode's hidden set. A node is
+/// hidden when its bucket in the ACTIVE mode is toggled off (folder mode →
+/// `hiddenFolders`, tag mode → `hiddenTags`; a tagless node's bucket is null
+/// and is never hidden by the tag filter). Hidden nodes drop from
+/// `activeNodes` (the only set drawn/hit-tested/simulated) AND from edge
+/// resolution, so a hidden bucket takes its links with it. `state.nodes`
 /// keeps the full positioned set, so a filter toggle re-filters in place —
 /// without re-randomizing positions (that only happens on a full _renderGraph
 /// rebuild: initial draw, resize, re-enter). An edge is kept only if both
 /// endpoints are visible AND unfiltered; dangling targets have no node and drop.
 function _applyGraphFilter(state) {
-  state.activeNodes = state.nodes.filter(n => !state.hiddenFolders.has(n.folder));
+  const hidden = state.colorMode === 'tag' ? state.hiddenTags : state.hiddenFolders;
+  const bucketOf = state.colorMode === 'tag'
+    ? (n => n.tag)              // tagless → null bucket, never hidden
+    : (n => n.folder);
+  state.activeNodes = state.nodes.filter(n => {
+    const b = bucketOf(n);
+    return b === null || !hidden.has(b);
+  });
   const byPath = {};
   for (const n of state.activeNodes) byPath[n.path] = n;
   const resolved = [];
@@ -154,6 +193,19 @@ function _applyGraphFilter(state) {
     if (a && b && a !== b) resolved.push({ a, b, w: e.weight || 1 });
   }
   state.resolvedEdges = resolved;
+}
+
+/// The base fill color for a node under the active color mode (§12). Tag mode:
+/// a tagged node takes its tag color, a tagless node falls back to its folder
+/// color (so untagged notes still group by folder, not go grey). Folder mode:
+/// always the folder color (the pre-tag-coloring behavior). Isolated here so
+/// the node fill, node stroke (via _lighten), and tooltip all agree on one
+/// color per node — drift here would split a node's fill from its ring.
+function _nodeColor(state, n) {
+  if (state.colorMode === 'tag' && n.tag && state.tagColors[n.tag]) {
+    return state.tagColors[n.tag];
+  }
+  return state.folderColors[n.folder] || '#7c3aed';
 }
 
 /// Synchronous canvas render using the current `graphEdges`. The animation
@@ -220,6 +272,10 @@ function _renderGraph(state, canvas, container) {
       name: f.name.replace('.md', '').replace('.canvas', ''),
       path: f.rel_path,
       folder: _folderOf(f.rel_path), // drives the fillStyle decision + legend
+      // Primary tag (first, lowercased) for tag-coloring mode (§12). null for
+      // tagless notes — _nodeColor then falls back to the folder color so an
+      // untagged note still groups visually instead of going grey.
+      tag: _primaryTagOf(state.fileTags[f.rel_path]),
       degree: d, // read directly by the tooltip's orphan check — no parallel map
       // 6–14 px depending on degree; unlinked notes stay small.
       r: 6 + Math.min(8, d * 2),
@@ -234,6 +290,10 @@ function _renderGraph(state, canvas, container) {
   // folder named after an Object.prototype member (`toString`, `__proto__`)
   // stores/reads as a plain key.
   state.folderColors = _computeFolderColors(files, Object.create(null));
+  // Tag → color (§12), same stability contract as folderColors. Computed from
+  // the fileTags map (not VAULT) since only `.md` files carry tags; an
+  // attachment's tags entry is absent and it simply has no tag bucket.
+  state.tagColors = _computeTagColors(state.fileTags, Object.create(null));
 
   // Re-heat the force sim: nodes were just re-spawned on a ring, so let the
   // layout re-settle from scratch. This is the FULL-rebuild path (initial draw,
@@ -264,26 +324,27 @@ function _renderGraph(state, canvas, container) {
     }
 
     // Draw real edges (from the metadata cache). Edge color tracks the SOURCE
-    // node's folder, so a hub in `Notes/` reads as purple-to-its-folder even
-    // when the link spans folders. Alpha scales with weight (multi-link
-    // = stronger) and is dampened overall so edges never outshout nodes.
+    // node's color under the active mode (folder or tag, via _nodeColor), so a
+    // hub in `Notes/` reads as purple-to-its-bucket even when the link spans
+    // buckets. Alpha scales with weight (multi-link = stronger) and is dampened
+    // overall so edges never outshout nodes.
     for (const { a, b, w } of state.resolvedEdges) {
       ctx.beginPath();
       ctx.moveTo(a.x, a.y);
       ctx.lineTo(b.x, b.y);
-      ctx.strokeStyle = _withAlpha(state.folderColors[a.folder] || '#7c3aed', w > 1 ? 0.5 : 0.28);
+      ctx.strokeStyle = _withAlpha(_nodeColor(state, a), w > 1 ? 0.5 : 0.28);
       ctx.lineWidth = w > 1 ? 1.5 : 1;
       ctx.stroke();
     }
 
-    // Draw the active (filtered) set only. Hidden folders' nodes aren't drawn,
+    // Draw the active (filtered) set only. Hidden buckets' nodes aren't drawn,
     // aren't hit-tested (_graphNodeAt reads activeNodes), and don't get edges
-    // (resolvedEdges was built from the active set). Color comes from the
-    // node's folder; linked notes use the folder color at full strength,
-    // orphans use it at reduced alpha so the folder grouping still reads but
-    // an unlinked note doesn't compete with its hub neighbours visually.
+    // (resolvedEdges was built from the active set). Color comes from
+    // _nodeColor (folder or tag under the active mode); linked notes use it at
+    // full strength, orphans use it at reduced alpha so the bucket grouping
+    // still reads but an unlinked note doesn't compete with its hub neighbours.
     state.activeNodes.forEach(n => {
-      const base = state.folderColors[n.folder] || '#7c3aed';
+      const base = _nodeColor(state, n);
       const linked = n.degree > 0;
       ctx.beginPath();
       ctx.arc(n.x, n.y, n.r, 0, Math.PI * 2);

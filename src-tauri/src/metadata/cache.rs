@@ -343,6 +343,29 @@ impl MetadataCache {
             .map_or(0, |v| v.len())
     }
 
+    /// Every `(path, tags)` pair for indexed `.md` files, for graph tag-coloring
+    /// (§12). Walks `files -> hash -> meta` the same way [`graph_edges`](Self::graph_edges)
+    /// walks `resolved`, so the two views of the cache can't drift. Tags come back
+    /// verbatim from [`FileMetadata::tags`] — no `#` prefix, case preserved as
+    /// written in the note — so the frontend can lowercase for grouping without
+    /// losing the original spelling for display. Untagged notes get an empty vec
+    /// (not a skip), so the graph's folder-fallback decision sees them.
+    ///
+    /// O(files), sorted by path for stable output.
+    pub fn file_tags(&self) -> Vec<(String, Vec<String>)> {
+        let mut out: Vec<(String, Vec<String>)> = self
+            .files
+            .iter()
+            .filter_map(|(path, fm)| {
+                self.meta
+                    .get(&fm.hash)
+                    .map(|md| (path.clone(), md.tags.clone()))
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
     /// All resolved graph edges as `(source, target, weight)` triples, derived
     /// from [`MetadataCache::resolved`]. This is the single source of truth the
     /// graph view reads from instead of re-deriving a link map. `weight` is the

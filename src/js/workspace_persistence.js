@@ -22,8 +22,11 @@ async function loadWorkspace() {
 }
 
 // Debounced flush to .jasper/workspace.json.
+// No-op in a floating window (EH-0002): state.workspace there holds only the
+// single handed-off leaf, and saving it would overwrite the vault's real
+// multi-pane layout with that one leaf.
 function requestSaveWorkspace() {
-  if (!window.__TAURI__) return;
+  if (!window.__TAURI__ || state.isFloatingWindow) return;
   clearTimeout(_workspaceSaveTimer);
   _workspaceSaveTimer = setTimeout(_flushWorkspaceToBackend, WORKSPACE_SAVE_DEBOUNCE_MS);
 }
@@ -41,8 +44,10 @@ function _flushWorkspaceToBackend() {
 }
 
 // Immediately flush any pending debounced workspace save.
+// Same floating-window guard as requestSaveWorkspace — also reachable
+// directly from registerCloseFlush()'s quit-time flush.
 function flushWorkspaceNow() {
-  if (!window.__TAURI__) return Promise.resolve();
+  if (!window.__TAURI__ || state.isFloatingWindow) return Promise.resolve();
   if (_workspaceSaveTimer === null) return Promise.resolve();
   clearTimeout(_workspaceSaveTimer);
   _workspaceSaveTimer = null;

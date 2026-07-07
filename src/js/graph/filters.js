@@ -1,90 +1,155 @@
 /* ═══════════════════════════════════════════════════════
    JASPER UI — filters.js
-   Folder-color legend / filter popover for the graph view
-   (§12 directory-based coloring).
+   Folder/tag color legend + filter popover for the graph view
+   (§12 directory-based coloring + tag coloring).
    ═══════════════════════════════════════════════════════ */
 
 'use strict';
 
-// Rebuild the popover from the live `folderColors` / `hiddenFolders`. Called
-// on every open so the legend never goes stale after a vault change. One row
-// per folder, in first-seen order (so the legend ordering matches the palette
-// assignment order, which is what the user reads as "Folder 1 = blue, ...").
+// Rebuild the popover from the live color maps + hidden sets under the active
+// mode. Called on every open (and on a mode switch) so the legend never goes
+// stale after a vault change. Renders a Color-by toggle header (Folder / Tag),
+// then one row per bucket in first-seen order, so the legend ordering matches
+// the palette assignment order the user reads as "bucket 1 = blue, ...".
 function _renderGraphFilters(state) {
   const panel = state.filtersPanel;
   if (!panel) return;
   panel.innerHTML = '';
 
-  // Count notes per folder over the full node set (not activeNodes — hidden
-  // folders still need to show their real count, or un-hiding would feel
-  // arbitrary). Folders only appear if they currently have ≥1 file. Null-proto
-  // (matching _computeFolderColors) so a folder literally named `__proto__` /
-  // `toString` counts as a plain key instead of hitting Object.prototype and
-  // rendering a garbage badge.
-  const counts = Object.create(null);
-  for (const n of state.nodes) counts[n.folder] = (counts[n.folder] || 0) + 1;
+  // ── Mode toggle header ──
+  // Two pill buttons; the active one carries .active (styled via --accent in
+  // components.css) + aria-pressed for a11y. Clicking switches the mode, which
+  // re-colors every node (via _nodeColor reading colorMode) AND re-filters
+  // (active set switches to the new mode's hidden buckets) — all in place over
+  // the settled positions, no full _renderGraph.
+  const modeRow = document.createElement('div');
+  modeRow.className = 'graph-filters-mode';
+  const folderBtn = _modeButton(I18n.t('graph.mode_folder'), state.colorMode === 'folder');
+  const tagBtn = _modeButton(I18n.t('graph.mode_tag'), state.colorMode === 'tag');
+  modeRow.appendChild(folderBtn);
+  modeRow.appendChild(tagBtn);
+  panel.appendChild(modeRow);
 
-  // Header.
-  const header = document.createElement('div');
-  header.className = 'graph-filters-header';
-  header.textContent = 'Color by folder';
-  panel.appendChild(header);
+  folderBtn.addEventListener('click', () => _setColorMode(state, 'folder'));
+  tagBtn.addEventListener('click', () => _setColorMode(state, 'tag'));
 
-  // One row per folder, in the same order folderColors was assigned (Object
-  // insertion order for string keys is preserved by the spec, and
-  // _computeFolderColors walks VAULT in first-seen order, so this matches the
-  // palette assignment order deterministically).
-  Object.keys(state.folderColors).forEach(folder => {
-    const count = counts[folder] || 0;
-    if (count === 0) return;
-    const row = document.createElement('div');
-    const isHidden = state.hiddenFolders.has(folder);
-    row.className = 'graph-filter-row' + (isHidden ? ' off' : '');
-    row.dataset.folder = folder;
-    const label = _folderLabel(folder);
-
-    const swatch = document.createElement('span');
-    swatch.className = 'graph-filter-swatch';
-    swatch.style.background = state.folderColors[folder];
-
-    const name = document.createElement('span');
-    name.className = 'graph-filter-name';
-    name.textContent = label;
-
-    const badge = document.createElement('span');
-    badge.className = 'graph-filter-count';
-    badge.textContent = String(count);
-
-    row.appendChild(swatch);
-    row.appendChild(name);
-    row.appendChild(badge);
-
-    // Toggle on click. The document click-outside listener installed by
-    // toggleGraphFilters() filters through panel.contains(ev.target), so an
-    // in-panel click won't dismiss the popover — no stopPropagation needed.
-    row.addEventListener('click', () => {
-      if (state.hiddenFolders.has(folder)) state.hiddenFolders.delete(folder);
-      else state.hiddenFolders.add(folder);
-      // Re-filter IN PLACE over the existing positioned nodes — no full
-      // _renderGraph (which would re-randomize every node's position and reset
-      // the layout). The running rAF loop reads state.activeNodes/resolvedEdges,
-      // so this swap is picked up on the next frame. Gently re-heat the sim so
-      // it re-settles the changed spring set without snapping positions.
-      _applyGraphFilter(state);
-      state.alpha = Math.max(state.alpha, 0.3);
-      _refreshFilterRowStates(state);
+  // ── Bucket rows for the active mode ──
+  // Count notes per bucket over the FULL node set (not activeNodes — hidden
+  // buckets still need to show their real count, or un-hiding would feel
+  // arbitrary). Null-proto (matching _computeFolderColors/_computeTagColors) so
+  // a bucket literally named `__proto__`/`toString` counts as a plain key.
+  if (state.colorMode === 'tag') {
+    const counts = Object.create(null);
+    for (const n of state.nodes) {
+      if (n.tag == null) continue; // tagless nodes fall back to folder, no row
+      counts[n.tag] = (counts[n.tag] || 0) + 1;
+    }
+    Object.keys(state.tagColors).forEach(tag => {
+      const count = counts[tag] || 0;
+      if (count === 0) return; // tag vanished from the vault; don't show a 0 row
+      _appendFilterRow(panel, state, tag, _tagLabel(tag), state.tagColors[tag],
+        count, state.hiddenTags, 'tag');
     });
-    panel.appendChild(row);
-  });
+    // Footnote when there are zero tags in the vault — otherwise tag mode just
+    // shows the toggle + empty space, which reads as broken. Folder mode never
+    // needs this (every vault has ≥1 folder bucket).
+    if (!panel.querySelector('.graph-filter-row')) {
+      const empty = document.createElement('div');
+      empty.className = 'graph-filters-empty';
+      empty.textContent = I18n.t('graph.no_tags');
+      panel.appendChild(empty);
+    }
+  } else {
+    const counts = Object.create(null);
+    for (const n of state.nodes) counts[n.folder] = (counts[n.folder] || 0) + 1;
+    Object.keys(state.folderColors).forEach(folder => {
+      const count = counts[folder] || 0;
+      if (count === 0) return;
+      _appendFilterRow(panel, state, folder, _folderLabel(folder),
+        state.folderColors[folder], count, state.hiddenFolders, 'folder');
+    });
+  }
 }
 
-// Flip the `.off` class on existing rows to match the current hiddenFolders
-// set, without rebuilding the panel. Used after a toggle so click focus and
-// scroll position survive.
+// Build one Color-by pill button. `active` drives the .active class + the
+// aria-pressed attribute (both convey the same state for CSS + screen readers).
+function _modeButton(label, active) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'graph-filters-mode-btn' + (active ? ' active' : '');
+  btn.textContent = label;
+  btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  return btn;
+}
+
+// Switch the active color mode. Re-filters in place (the active node set swaps
+// to the new mode's hidden buckets), re-heats the sim gently so it re-settles
+// the changed spring set without snapping positions, and re-renders the popover
+// so the rows swap to the new mode's buckets. No full _renderGraph — settled
+// positions survive the toggle.
+function _setColorMode(state, mode) {
+  if (state.colorMode === mode) return; // already there; avoid needless re-heat
+  state.colorMode = mode;
+  _applyGraphFilter(state);
+  state.alpha = Math.max(state.alpha, 0.3);
+  _renderGraphFilters(state);
+}
+
+// Append one bucket row (folder or tag). Shared so the two modes render
+// identically — only the label, color, count, and which hidden-set it toggles
+// differ. `bucketKind` is 'folder'|'tag' and drives which dataset key + hidden
+// set the click handler touches.
+function _appendFilterRow(panel, state, key, label, color, count, hiddenSet, bucketKind) {
+  const row = document.createElement('div');
+  const isHidden = hiddenSet.has(key);
+  row.className = 'graph-filter-row' + (isHidden ? ' off' : '');
+  row.dataset.key = key;
+  row.dataset.kind = bucketKind;
+
+  const swatch = document.createElement('span');
+  swatch.className = 'graph-filter-swatch';
+  swatch.style.background = color;
+
+  const name = document.createElement('span');
+  name.className = 'graph-filter-name';
+  name.textContent = label;
+
+  const badge = document.createElement('span');
+  badge.className = 'graph-filter-count';
+  badge.textContent = String(count);
+
+  row.appendChild(swatch);
+  row.appendChild(name);
+  row.appendChild(badge);
+
+  // Toggle on click. The document click-outside listener installed by
+  // toggleGraphFilters() filters through panel.contains(ev.target), so an
+  // in-panel click won't dismiss the popover — no stopPropagation needed.
+  row.addEventListener('click', () => {
+    if (hiddenSet.has(key)) hiddenSet.delete(key);
+    else hiddenSet.add(key);
+    // Re-filter IN PLACE over the existing positioned nodes — no full
+    // _renderGraph (which would re-randomize every node's position and reset
+    // the layout). The running rAF loop reads state.activeNodes/resolvedEdges,
+    // so this swap is picked up on the next frame. Gently re-heat the sim so
+    // it re-settles the changed spring set without snapping positions.
+    _applyGraphFilter(state);
+    state.alpha = Math.max(state.alpha, 0.3);
+    _refreshFilterRowStates(state);
+  });
+  panel.appendChild(row);
+}
+
+// Flip the `.off` class on existing rows to match the current hidden set under
+// the active mode, without rebuilding the panel. Used after a toggle so click
+// focus and scroll position survive. Reads each row's dataset.key + the mode's
+// hidden set so a row rendered under one mode isn't compared against the other
+// mode's set.
 function _refreshFilterRowStates(state) {
   if (!state.filtersPanel) return;
+  const hidden = state.colorMode === 'tag' ? state.hiddenTags : state.hiddenFolders;
   state.filtersPanel.querySelectorAll('.graph-filter-row').forEach(row => {
-    row.classList.toggle('off', state.hiddenFolders.has(row.dataset.folder));
+    row.classList.toggle('off', hidden.has(row.dataset.key));
   });
 }
 

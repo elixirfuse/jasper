@@ -11,7 +11,8 @@
     5. closeLeaf removing the middle of 3 leaves re-equalizes the remaining 2.
     6. closeLeaf on the last leaf resets to a fresh single empty leaf.
     7. serializeWorkspace/deserializeWorkspace round-trips id/title/type/path/pinned
-       and strips dirty/content.
+       and strips dirty/content, incl. rightSidebar and floatingWindows (EH-0001:
+       round-trips an entry unchanged, defaults to [] when the key is absent).
     8. deserializeWorkspace falls back to a safe single empty leaf on garbage input.
     9. requestSaveWorkspace's debounce fires set_workspace + save_workspace once,
        coalescing a burst of mutations.
@@ -346,6 +347,61 @@ async function runTests() {
     'deserializeWorkspace defaults a missing rightSidebar key to collapsed:true (existing users see no new panel)',
     legacy.rightSidebar && legacy.rightSidebar.collapsed === true,
     'rightSidebar=' + JSON.stringify(legacy.rightSidebar)
+  );
+
+  // ── 7d. floatingWindows field (EH-0001 multi-window foundation) ────────
+  // createInitialWorkspace/createEmptyWorkspace seed floatingWindows: [], and
+  // an entry round-trips through serialize/deserialize unchanged. Absent key
+  // (pre-EH-0001 workspace.json) deserializes to [] — mirrors the Rust side's
+  // #[serde(default)].
+  assert(
+    'createInitialWorkspace seeds floatingWindows as an empty array',
+    Array.isArray(ws1.floatingWindows) && ws1.floatingWindows.length === 0,
+    'floatingWindows=' + JSON.stringify(ws1.floatingWindows)
+  );
+  assert(
+    'createEmptyWorkspace seeds floatingWindows as an empty array',
+    Array.isArray(createEmptyWorkspace().floatingWindows) && createEmptyWorkspace().floatingWindows.length === 0,
+    'floatingWindows=' + JSON.stringify(createEmptyWorkspace().floatingWindows)
+  );
+
+  const ws7d = createInitialWorkspace();
+  ws7d.floatingWindows = [
+    {
+      x: 10,
+      y: 20,
+      width: 640,
+      height: 480,
+      maximized: false,
+      tree: createLeaf([{ id: 'tab-float', title: 'Floating note', type: 'md', path: 'Floating.md', dirty: false, content: '' }], 'tab-float'),
+    },
+  ];
+  const restoredFloating = deserializeWorkspace(serializeWorkspace(ws7d));
+  assert(
+    'a floatingWindows entry round-trips through serialize/deserialize unchanged',
+    restoredFloating.floatingWindows.length === 1 &&
+      restoredFloating.floatingWindows[0].x === 10 &&
+      restoredFloating.floatingWindows[0].y === 20 &&
+      restoredFloating.floatingWindows[0].width === 640 &&
+      restoredFloating.floatingWindows[0].height === 480 &&
+      restoredFloating.floatingWindows[0].maximized === false &&
+      restoredFloating.floatingWindows[0].tree.kind === 'leaf' &&
+      restoredFloating.floatingWindows[0].tree.tabs[0].id === 'tab-float' &&
+      restoredFloating.floatingWindows[0].tree.tabs[0].path === 'Floating.md',
+    'floatingWindows=' + JSON.stringify(restoredFloating.floatingWindows)
+  );
+  // Absent key (pre-EH-0001 workspace.json) deserializes to [].
+  const legacyNoFloating = deserializeWorkspace({
+    root: { kind: 'leaf', id: 'leaf-y', tabs: [], activeTabId: null },
+    activeLeafId: 'leaf-y',
+    leftSidebar: { collapsed: true },
+    rightSidebar: { collapsed: true },
+    // no floatingWindows key
+  });
+  assert(
+    'deserializeWorkspace defaults a missing floatingWindows key to []',
+    Array.isArray(legacyNoFloating.floatingWindows) && legacyNoFloating.floatingWindows.length === 0,
+    'floatingWindows=' + JSON.stringify(legacyNoFloating.floatingWindows)
   );
 
   // ── 8. deserializeWorkspace tolerates garbage input ─────────────────────

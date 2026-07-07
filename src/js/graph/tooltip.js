@@ -25,14 +25,17 @@ function _ensureGraphTooltip(state) {
 function _showGraphTooltip(state, clientX, clientY, node) {
   if (!state.container) return;
   const tip = _ensureGraphTooltip(state);
-  // Two-line tooltip: note name on top, folder on the second line so the
-  // folder coloring is legible at a glance (the canvas swatch alone isn't
-  // enough to tell `Notes/Welcome` from a hypothetical `Daily/Welcome`).
-  // `(orphan)` still annotates unlinked notes; `(root)` annotates vault-root
-  // files so the bucket name isn't the cryptic `__root` sentinel.
-  const folderLabel = _folderLabel(node.folder);
+  // Two-line tooltip: note name on top, the active bucket on the second line
+  // so the coloring is legible at a glance (the canvas swatch alone isn't
+  // enough to tell `Notes/Welcome` from a hypothetical `Daily/Welcome`, or
+  // `#todo` from `#project`). In tag mode a tagged node shows its tag; a
+  // tagless node falls back to its folder label so the folder-fallback color
+  // is legible too. `(orphan)` still annotates unlinked notes.
+  const bucketLabel = state.colorMode === 'tag' && node.tag
+    ? _tagLabel(node.tag)
+    : _folderLabel(node.folder);
   const nameLine = node.degree > 0 ? node.name : (node.name + ' (orphan)');
-  tip.textContent = nameLine + '\n' + folderLabel;
+  tip.textContent = nameLine + '\n' + bucketLabel;
   const cRect = state.container.getBoundingClientRect();
   // Position relative to the container; clamp inside its bounds.
   let left = clientX - cRect.left + 12;

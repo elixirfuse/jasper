@@ -20,6 +20,16 @@ pub struct LinkRefView {
     pub line_no: usize,
 }
 
+/// One file's tags, surfaced to the frontend for graph tag-coloring (§12).
+/// `tags` is verbatim from the cache: no `#` prefix, case preserved; the
+/// frontend lowercases for grouping. Untagged files carry an empty vec so the
+/// graph's folder-fallback decision sees them.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct FileTagsView {
+    pub path: String,
+    pub tags: Vec<String>,
+}
+
 /// A file's parsed metadata, surfaced to the frontend for the properties panel.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct FileMetadataView {
@@ -129,6 +139,21 @@ pub fn get_graph_edges(state: State<AppState>) -> Result<Vec<GraphEdge>, VaultEr
                 target,
                 weight,
             })
+            .collect())
+    })
+}
+
+/// Return every `(path, tags)` pair for indexed `.md` files, for graph
+/// tag-coloring (§12). One batched fetch instead of N `get_file_metadata`
+/// round-trips — the graph needs every file's tags at once to assign a stable
+/// palette. Tags come back verbatim (no `#`, case preserved); the frontend
+/// lowercases for grouping.
+#[tauri::command]
+pub fn get_file_tags(state: State<AppState>) -> Result<Vec<FileTagsView>, VaultError> {
+    with_cache(&state, |c| {
+        Ok(c.file_tags()
+            .into_iter()
+            .map(|(path, tags)| FileTagsView { path, tags })
             .collect())
     })
 }

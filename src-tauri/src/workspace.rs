@@ -106,6 +106,26 @@ pub struct SidebarState {
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
+/// A detached, OS-level floating window (multi-window foundation, EH-0001).
+/// `tree` is a single-leaf subtree (never a `Split`) — a floating window
+/// hosts exactly one pane. Absent from older `workspace.json` documents;
+/// `WorkspaceState::floating_windows` defaults to `[]` so those upgrade
+/// cleanly with no windows spawned. Pure schema only: no window is actually
+/// created/moved by this struct, that's later multi-window dependents' job.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FloatingWindow {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    #[serde(default)]
+    pub maximized: bool,
+    pub tree: WorkspaceNode,
+    /// Preserve unknown keys through round-trip (#31).
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
 /// The full persisted workspace document (`.jasper/workspace.json`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WorkspaceState {
@@ -122,6 +142,10 @@ pub struct WorkspaceState {
     /// the way. Only an explicit `{"collapsed": false}` opens it.
     #[serde(default = "right_sidebar_default", rename = "rightSidebar")]
     pub right_sidebar: SidebarState,
+    /// Detached OS-level windows (EH-0001). Defaults to empty so a
+    /// pre-multi-window `workspace.json` upgrades with no floating windows.
+    #[serde(default, rename = "floatingWindows")]
+    pub floating_windows: Vec<FloatingWindow>,
     /// Preserve unknown top-level keys through round-trip (#31).
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -157,6 +181,7 @@ impl WorkspaceState {
                 collapsed: true,
                 extra: serde_json::Map::new(),
             },
+            floating_windows: Vec::new(),
             extra: serde_json::Map::new(),
         }
     }

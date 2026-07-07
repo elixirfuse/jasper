@@ -55,14 +55,16 @@ function createInitialWorkspace() {
   const root = createLeaf([releaseNotes, welcome], 'welcome');
   // rightSidebar defaults collapsed: existing users shouldn't see a new empty
   // panel appear on first load after this ships. Mirrors the Rust default_tree.
-  return { root, activeLeafId: root.id, leftSidebar: { collapsed: false }, rightSidebar: { collapsed: true } };
+  // floatingWindows starts empty — no detached OS-level windows on a brand-new
+  // workspace (EH-0001 schema only; window spawning is a later dependent).
+  return { root, activeLeafId: root.id, leftSidebar: { collapsed: false }, rightSidebar: { collapsed: true }, floatingWindows: [] };
 }
 
 // A single fresh empty leaf — the safe fallback for a corrupt/garbage
 // persisted workspace.json (mirrors the Rust side's WorkspaceState::default_tree).
 function createEmptyWorkspace() {
   const root = createLeaf([createEmptyTab()], null);
-  return { root, activeLeafId: root.id, leftSidebar: { collapsed: false }, rightSidebar: { collapsed: true } };
+  return { root, activeLeafId: root.id, leftSidebar: { collapsed: false }, rightSidebar: { collapsed: true }, floatingWindows: [] };
 }
 
 // ── Traversal ─────────────────────────────────────────────
@@ -287,12 +289,27 @@ function _serializeNode(node) {
   };
 }
 
+// Mirrors Rust `FloatingWindow` (x, y, width, height, maximized, tree). `tree`
+// is a single-leaf subtree (never a split) — a floating window hosts exactly
+// one pane. Pure schema only; no window is actually spawned here (EH-0001).
+function _serializeFloatingWindow(fw) {
+  return {
+    x: fw.x,
+    y: fw.y,
+    width: fw.width,
+    height: fw.height,
+    maximized: !!fw.maximized,
+    tree: _serializeNode(fw.tree),
+  };
+}
+
 function serializeWorkspace(workspace) {
   return {
     root: _serializeNode(workspace.root),
     activeLeafId: workspace.activeLeafId,
     leftSidebar: { collapsed: !!(workspace.leftSidebar && workspace.leftSidebar.collapsed) },
     rightSidebar: { collapsed: !!(workspace.rightSidebar && workspace.rightSidebar.collapsed) },
+    floatingWindows: Array.isArray(workspace.floatingWindows) ? workspace.floatingWindows.map(_serializeFloatingWindow) : [],
   };
 }
 
@@ -341,6 +358,24 @@ function _deserializeNode(raw) {
   };
 }
 
+// Tolerant: a malformed entry (bad geometry or unparseable tree) is dropped
+// rather than bricking the whole load — mirrors deserializeWorkspace's
+// corrupt-input tolerance.
+function _deserializeFloatingWindow(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const tree = _deserializeNode(raw.tree);
+  if (!tree) return null;
+  const num = (v, fallback) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
+  return {
+    x: num(raw.x, 0),
+    y: num(raw.y, 0),
+    width: num(raw.width, 640),
+    height: num(raw.height, 480),
+    maximized: !!raw.maximized,
+    tree,
+  };
+}
+
 // Tolerant deserialize: any structurally-wrong or missing input falls back to
 // a single fresh empty leaf rather than throwing — a corrupt workspace.json
 // should never brick opening a vault.
@@ -354,5 +389,11 @@ function deserializeWorkspace(json) {
   // legacy workspace.json written before this field existed keeps the new dock
   // closed for existing users. Only an explicit {collapsed:false} opens it.
   const rightCollapsed = json.rightSidebar ? !!json.rightSidebar.collapsed : true;
-  return { root, activeLeafId, leftSidebar: { collapsed }, rightSidebar: { collapsed: rightCollapsed } };
+  // floatingWindows defaults to [] when the key is ABSENT — matches the Rust
+  // side's #[serde(default)] so a pre-multi-window workspace.json upgrades
+  // with no detached windows spawned.
+  const floatingWindows = Array.isArray(json.floatingWindows)
+    ? json.floatingWindows.map(_deserializeFloatingWindow).filter(Boolean)
+    : [];
+  return { root, activeLeafId, leftSidebar: { collapsed }, rightSidebar: { collapsed: rightCollapsed }, floatingWindows };
 }

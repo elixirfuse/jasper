@@ -172,3 +172,25 @@ Two-layer strategy: Rust for logic, Playwright for wired flows.
 | Rust tests | FS ops (create/read/write/delete/rename), path-escape security, tree filtering, search/parse logic, error variants |
 | Playwright | UI wiring: vault open -> tree render -> tab open -> edit -> save, watcher events, error display, settings persistence |
 | Manual (macOS) | Real Tauri webview invoke path, native file-picker, OS-level watcher behavior |
+
+## 2026-07-07: Eatahorse run — Phase 1 multi-window foundation
+
+Board: `.eatahorse-decompose-the-remaining-phase-1-work-in-` (goal: decompose remaining Phase 1 work from `TODO.md` §1-7; see `reference/FEATURE_MAP.md` and `reference/feature-map/cards/EH-*.md` for the per-feature source cards this board's cards cite).
+
+**Completed** (uncommitted in working tree as of this writeback — review/commit separately):
+- EH-0001: `floating_windows: Vec<FloatingWindow>` added to `WorkspaceState` (`src-tauri/src/workspace.rs`) with `#[serde(default)]`, mirrored in `src/js/workspace.js` (`createInitialWorkspace`/`createEmptyWorkspace`/`serializeWorkspace`/`deserializeWorkspace`). Pure schema, no spawning. Round-trip + missing-key tests added on both sides (`workspace_integration.rs`, `workspace-headless.html`).
+- EH-0002: `open_floating_leaf` Tauri command (new `src-tauri/src/commands/window.rs`, registered in `lib.rs`) spawns a second `WebviewWindow` carrying a single-leaf subtree; `core:webview:allow-create-webview-window` granted in `capabilities/default.json`; `src/js/main.js` detects a boot-time `floating-*` window label, calls `takeFloatingSubtree`, and mounts a standalone single-leaf workspace.
+
+**Remaining backlog (11 cards, all still `backlog`, none blocked)**: EH-0003 (view-type registry refactor, no multi-window dependency — cleanest standalone pickup), EH-0004/0005/0006/0007 (multi-window dependents — pop-out wiring, cold-start reopen, starter-window fallback, orphan-partition scan; all depend on EH-0001+EH-0002 landing first), EH-0008 (types.json split module), EH-0009/0010/0011 (TUI state machine + completions + reverse-search, sequential dependency chain), EH-0012 (Windows PATH installer), EH-0013 (security residuals — verify-and-close as no-ops, no new code expected).
+
+**Board invariants this run honored (keep honoring on rerun)**:
+- Sequenced EH-0001 → EH-0002 before touching any of their dependents (EH-0004/0005/0006/0007) — the schema (card 1) had to exist before the spawn command (card 2) could persist/restore a floating window entry.
+- Every acceptance criterion was checked against real evidence (`cargo build`/`cargo test`, `st` greps, Playwright) before marking a card done, not assumed from the diff.
+- Dual-serialization rule enforced for the workspace.json schema change: both Rust and JS, both test layers, matching missing-key defaults.
+- No new dependency added; no auth/crypto/CI file touched.
+- Iteration cap (10) was reached with 2/13 cards done and 0 blocked — this was a scope/time limit, not a correctness or dependency wall. A rerun can safely continue with EH-0003 or EH-0004+ next without re-deriving the sequencing above.
+
+## 2026-07-07: Manual verification residuals (from Eatahorse run)
+
+Live-runtime spot-checks a human must still perform (headless sandbox cannot exercise these):
+- **EH-0002** (`open_floating_leaf`): in `cargo tauri dev`, invoke `open_floating_leaf` and visually confirm a second `WebviewWindow` opens rendering the handed single-leaf subtree standalone. Headless-verifiable pieces (build compiles, command registered, capability granted, `floating-*` label detection wired in `main.js`) were already confirmed; only the live GUI roundtrip is outstanding.

@@ -1,0 +1,124 @@
+//! Multi-window foundation (EH-0001/EH-0002): spawn OS-level floating windows
+//! that each host a single detached workspace leaf, "popped out" of the main
+//! window's split tree.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+use serde_json::Value;
+use tauri::{AppHandle, WebviewUrl, WebviewWindowBuilder};
+
+/// Monotonic counter backing floating-window labels. Only needs to be unique
+/// within this process run — labels don't need to survive a restart, since a
+/// fresh boot re-derives every window from `WorkspaceState::floating_windows`.
+static WINDOW_COUNTER: AtomicU32 = AtomicU32::new(0);
+
+/// Single-leaf subtrees handed to freshly-spawned floating windows, keyed by
+/// window label. A new floating window fetches (and consumes) its entry once
+/// its own boot sequence starts — see the frontend detection bite. Kept as
+/// process-lifetime storage rather than `AppState`: a floating window's
+/// subtree here is transient boot-handoff data, not persisted vault state
+/// (the persisted copy lives in `WorkspaceState::floating_windows`).
+fn floating_subtrees() -> &'static Mutex<HashMap<String, Value>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<String, Value>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Spawn a detached OS-level window hosting a single workspace leaf.
+///
+/// `subtree` is the single-leaf `WorkspaceNode` (as JSON) the new window
+/// should mount standalone; `x`/`y`/`width`/`height`/`maximized` mirror
+/// `FloatingWindow`'s persisted bounds (`workspace.rs`). Returns the new
+/// window's label so the caller can track/target it later (e.g. to persist
+/// its live bounds back into `WorkspaceState::floating_windows`).
+///
+/// Width/height are clamped to a sane minimum so a corrupt or zeroed saved
+/// bound can't spawn an invisible sliver window with no on-screen way to
+/// resize it back.
+#[tauri::command]
+pub fn open_floating_leaf(
+    subtree: Value,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    maximized: bool,
+    app: AppHandle,
+) -> Result<String, String> {
+    let n = WINDOW_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let label = format!("floating-{n}");
+
+    // Stash the subtree before the window is built so it's already available
+    // the instant the new window's own boot sequence asks for it.
+    floating_subtrees()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(label.clone(), subtree);
+
+    let width = width.max(320.0);
+    let height = height.max(240.0);
+
+    let window = match WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("index.html".into()))
+        .title("Jasper")
+        .position(x, y)
+        .inner_size(width, height)
+        .build()
+    {
+        Ok(w) => w,
+        Err(e) => {
+            // Build failed: drop the stashed subtree so it can't leak — nothing
+            // will ever consume it now that the window won't boot.
+            floating_subtrees()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&label);
+            return Err(e.to_string());
+        }
+    };
+
+    // A saved position from a since-disconnected monitor would place the window
+    // off every current screen with no on-screen way to drag it back. If the
+    // requested top-left isn't on any monitor, center it on the primary screen.
+    if !position_on_monitor(&window, x, y) {
+        let _ = window.center();
+    }
+
+    if maximized {
+        let _ = window.maximize();
+    }
+
+    Ok(label)
+}
+
+/// True if logical `(x, y)` falls inside any currently-connected monitor.
+/// Bounds are compared in logical coordinates to match the logical position
+/// passed to [`WebviewWindowBuilder::position`]. If the monitor list can't be
+/// read, trusts the caller's bounds (returns true) rather than second-guessing.
+fn position_on_monitor(window: &tauri::WebviewWindow, x: f64, y: f64) -> bool {
+    let monitors = match window.available_monitors() {
+        Ok(m) if !m.is_empty() => m,
+        _ => return true, // can't enumerate → don't override the caller
+    };
+    monitors.iter().any(|m| {
+        let scale = m.scale_factor();
+        let pos = m.position().to_logical::<f64>(scale);
+        let size = m.size().to_logical::<f64>(scale);
+        x >= pos.x && x < pos.x + size.width && y >= pos.y && y < pos.y + size.height
+    })
+}
+
+/// Consume the single-leaf subtree stashed for `label` by [`open_floating_leaf`].
+///
+/// Called by the floating window's own boot sequence once it detects (via
+/// its window label) that it's a floating leaf, not the main window. Removes
+/// the entry on read: a floating window only ever asks for its subtree once
+/// per boot, and leaving stale entries around would leak memory across a
+/// long-running session that opens/closes many floating windows.
+#[tauri::command]
+pub fn take_floating_subtree(label: String) -> Option<Value> {
+    floating_subtrees()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&label)
+}

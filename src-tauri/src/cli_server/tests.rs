@@ -23,6 +23,25 @@ fn wire_header_defaults_missing_fields() {
     assert_eq!(h.cwd, "");
 }
 
+#[test]
+fn path_needs_entry_detects_presence_and_absence() {
+    let path = r"C:\Windows\System32;C:\Program Files\Jasper;C:\Users\me\bin";
+    // Already present (exact match) -> no entry needed.
+    assert!(!path_needs_entry(path, r"C:\Program Files\Jasper"));
+    // Case-insensitive match (Windows paths are case-insensitive).
+    assert!(!path_needs_entry(path, r"c:\program files\jasper"));
+    // Trailing separator on either side is tolerated.
+    assert!(!path_needs_entry(path, r"C:\Program Files\Jasper\"));
+    assert!(!path_needs_entry(
+        r"C:\Windows\System32;C:\Program Files\Jasper\",
+        r"C:\Program Files\Jasper"
+    ));
+    // Not present -> needs the entry added.
+    assert!(path_needs_entry(path, r"C:\Program Files\OtherApp"));
+    // Empty PATH always needs the entry.
+    assert!(path_needs_entry("", r"C:\Program Files\Jasper"));
+}
+
 #[cfg(unix)]
 #[test]
 fn socket_path_is_under_home_or_xdg() {
@@ -45,9 +64,22 @@ fn socket_path_is_under_home_or_xdg() {
 async fn read_header_parses_one_line() {
     let payload = b"{\"argv\":[\"jasper\",\"file=x.md\"],\"tty\":false,\"cwd\":\"/tmp\"}\n";
     let mut cursor = std::io::Cursor::new(payload.to_vec());
-    let h = read_header(&mut cursor).await.unwrap();
+    let (h, trailing) = read_header(&mut cursor).await.unwrap();
     assert_eq!(h.argv, vec!["jasper".to_owned(), "file=x.md".into()]);
     assert_eq!(h.cwd, "/tmp");
+    assert!(trailing.is_empty());
+}
+
+#[tokio::test]
+async fn read_header_returns_trailing_bytes_sent_with_header() {
+    // A client sending header + first keystrokes in one write (interactive
+    // TUI, EH-0009) must get those bytes back, not have them silently
+    // swallowed by the internal BufReader.
+    let payload = b"{\"argv\":[\"jasper\"],\"tty\":true,\"cwd\":\"/tmp\"}\nhi";
+    let mut cursor = std::io::Cursor::new(payload.to_vec());
+    let (h, trailing) = read_header(&mut cursor).await.unwrap();
+    assert!(h.tty);
+    assert_eq!(trailing, b"hi");
 }
 
 #[tokio::test]

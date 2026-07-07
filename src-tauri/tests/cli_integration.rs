@@ -37,7 +37,7 @@ async fn read_header_over_real_unix_socket() {
     // Spawn the acceptor: read one header, echo back the parsed argv.
     let server = tokio::spawn(async move {
         let (mut sock, _) = listener.accept().await.unwrap();
-        let header = read_header(&mut sock).await.unwrap();
+        let (header, _trailing) = read_header(&mut sock).await.unwrap();
         // Echo a confirmation line so the client can synchronize.
         use tokio::io::AsyncWriteExt;
         let _ = sock
@@ -68,9 +68,11 @@ async fn read_header_over_real_unix_socket() {
 #[cfg(unix)]
 #[tokio::test]
 async fn read_header_handles_trailing_bytes_after_newline() {
-    // The card notes trailing bytes after the header newline are "unshifted";
-    // for the non-interactive path we discard them. This test pins that
-    // contract: extra bytes after the header don't break parsing.
+    // EH-0009: `read_header` hands back bytes sent past the header's newline
+    // (the interactive TUI's "unshift" input) instead of silently dropping
+    // them. Non-interactive callers (like the daemon's one-shot dispatch
+    // path) simply don't use the returned bytes — that's how they're
+    // effectively "discarded" today, not because `read_header` drops them.
     use tokio::net::UnixListener;
     let dir = tempfile::TempDir::new().unwrap();
     let sock_path = dir.path().join("cli2.sock");
@@ -78,13 +80,14 @@ async fn read_header_handles_trailing_bytes_after_newline() {
 
     let server = tokio::spawn(async move {
         let (mut sock, _) = listener.accept().await.unwrap();
-        let header = read_header(&mut sock).await.unwrap();
+        let (header, trailing) = read_header(&mut sock).await.unwrap();
         assert_eq!(header.argv, vec!["jasper".to_owned(), "search=x".into()]);
+        assert_eq!(trailing, b"EXTRA_BYTES_PASSTHROUGH\n");
     });
 
     use tokio::io::AsyncWriteExt;
     let mut sock = tokio::net::UnixStream::connect(&sock_path).await.unwrap();
-    // Header line + trailing garbage that should be ignored.
+    // Header line + trailing bytes that arrived in the same write.
     sock.write_all(b"{\"argv\":[\"jasper\",\"search=x\"]}\nEXTRA_BYTES_PASSTHROUGH\n")
         .await
         .unwrap();

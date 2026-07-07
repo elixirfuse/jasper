@@ -501,7 +501,11 @@
          zero grammar-parse cost on app boot.
        - vendor/mermaid.min.js is NOT a static tag here: postprocessors/mermaid.js
          injects it into <head> on first ```mermaid fence encounter, so users
-         who never open a mermaid diagram pay zero parse cost on app boot. -->
+         who never open a mermaid diagram pay zero parse cost on app boot.
+       - view_registry.js before views.js: views.js calls registerView()/
+         getView() (EH-0003 dynamic view-type dispatch) both at load time
+         (registering the built-in markdown/empty/graph/canvas views) and at
+         render time. -->
   <script src="vendor/purify.min.js"></script>
   <script src="vendor/cm-editor.bundle.js"></script>
   <script src="vendor/turndown-gfm.bundle.js"></script>
@@ -539,6 +543,7 @@
   <script src="js/graph/interactions.js"></script>
   <script src="js/graph.js"></script>
   <script src="js/graph/filters.js"></script>
+  <script src="js/view_registry.js"></script>
   <script src="js/views.js"></script>
   <script src="js/hotkeys.js"></script>
   <script src="js/settings_ui.js"></script>

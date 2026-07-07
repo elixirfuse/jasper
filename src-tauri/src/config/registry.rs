@@ -115,6 +115,35 @@ pub fn prune_missing(cfg: &mut GlobalConfig) -> Vec<String> {
     stale
 }
 
+// EH-0007 (orphan-partition scan, TODO.md §1): confirmed N/A, no prune needed.
+// `open_floating_leaf` (commands/window.rs) builds each floating window with
+// `WebviewWindowBuilder::new(...)` and never calls `.data_directory(...)`.
+// Per `tauri::webview::WebviewBuilder::data_directory` (tauri 2.11.3), that
+// field defaults to `None`, so every window — main or floating — shares the
+// single default webview data directory. Unlike Electron's `partition`
+// option (which materializes a distinct `Partitions/<name>` dir per
+// `BrowserWindow`), Tauri creates no per-window storage to orphan. There is
+// nothing under `<userData>/Partitions/` for a prune pass to reap.
+
+/// True when the app should show the Starter Window (vault picker/creator)
+/// on launch instead of reopening straight into a vault: the registry is
+/// empty, or no entry in it is flagged `open: true`. Pure predicate so the
+/// cold-start branch in `lib.rs` stays testable without a live window.
+pub fn should_show_starter(cfg: &GlobalConfig) -> bool {
+    cfg.vaults.is_empty() || !cfg.vaults.values().any(|e| e.open)
+}
+
+/// Return the ids of vaults flagged `open: true` in the registry — the set
+/// due for cold-start reopen. Order is unspecified (registry storage is a
+/// map); the caller sorts/orders if display order matters.
+pub fn vaults_due_for_reopen(cfg: &GlobalConfig) -> Vec<String> {
+    cfg.vaults
+        .iter()
+        .filter(|(_, entry)| entry.open)
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

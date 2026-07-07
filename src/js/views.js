@@ -132,6 +132,48 @@ function closeActiveTab() {
   requestSaveWorkspace();
 }
 
+// Pop `leafId`'s pane out into its own OS-level window (EH-0004, dependent on
+// EH-0001's schema + EH-0002's spawn command). Extracts the leaf's own
+// subtree (a leaf is never split, so the subtree is just the leaf node
+// itself), asks the backend to spawn a window for it, and ONLY on confirmed
+// spawn prunes the leaf out of this window's tree the same way closeLeaf does
+// (collapsing/removing empty splits, falling back to a fresh empty leaf if it
+// was the last pane) and records the new floating window in
+// state.workspace.floatingWindows so it persists across restarts. Spawn must be
+// awaited before any local teardown: a failed spawn must leave the pane exactly
+// as it was (no orphaned window, no phantom persisted entry re-spawned every
+// boot). No-op if leafId doesn't resolve to a real leaf (defensive — same guard
+// style as closeTabInLeaf/closeOtherTabs).
+async function popOutLeaf(leafId) {
+  const leaf = findNodeById(state.workspace.root, leafId);
+  if (!leaf || leaf.kind !== 'leaf') return;
+
+  // Cascade each successive pop-out's default position so repeated pop-outs
+  // don't spawn exactly on top of one another; the user can still drag/resize.
+  const n = state.workspace.floatingWindows.length;
+  const bounds = { x: 80 + n * 24, y: 80 + n * 24, width: 640, height: 480, maximized: false };
+  // Detached clone taken BEFORE closeLeaf mutates the live `leaf` — this is the
+  // subtree both the backend and the persisted floatingWindows entry get.
+  const snapshot = _serializeNode(leaf);
+
+  try {
+    await api.openFloatingLeaf(snapshot, bounds);
+  } catch (err) {
+    showToast(`Pop-out failed: ${err.message || err.code}`);
+    return; // leaf stays put, nothing torn down, nothing persisted
+  }
+
+  // Spawn confirmed — now safe to tear down this window's live view state
+  // (mirrors closeActiveTab's cleanup so no CM6/graph handle leaks), prune the
+  // leaf, and persist the new floating window.
+  unmountEditor(leafId);
+  disposeGraphLeaf(leafId);
+  closeLeaf(state.workspace, leafId);
+  state.workspace.floatingWindows.push(Object.assign({ tree: snapshot }, bounds));
+  _afterTreeMutation(leafId);
+  requestSaveWorkspace();
+}
+
 // ── Left panel toggle ────────────────────────────────────
 function setLeftPanel(open, opts) {
   opts = opts || {};
@@ -187,80 +229,35 @@ function renderEditorForActiveTab(leafId) {
   const editorContent = _leafEl(leafId, 'editor-content');
   const viewGraph     = _leafEl(leafId, 'view-graph');
   const viewCanvas    = _leafEl(leafId, 'view-canvas');
-  const titleEl       = _leafEl(leafId, 'active-file-title');
-  const inlineTitleEl = _leafEl(leafId, 'inline-title');
-  // The footer status bar (word/char/backlink counts) is a single global
-  // instance bound to whichever pane last had focus — only refresh it for
-  // that pane, not for every leaf renderWorkspaceTree() happens to iterate.
-  const isFocused = leafId === state.workspace.activeLeafId;
 
-  // Hide all special views first
+  // Hide all special views first; whichever registered view owns this tab's
+  // type re-shows its own region from inside mount() below.
   editorContent?.classList.remove('hidden');
   viewGraph?.classList.add('hidden');
   viewCanvas?.classList.add('hidden');
 
-  if (tab.type === 'graph') {
-    editorContent?.classList.add('hidden');
-    unmountEditor(leafId); // graph view owns the area
-    viewGraph?.classList.remove('hidden');
-    if (titleEl) titleEl.textContent = 'Graph view';
-    // Start graph animation. leafId is threaded so drawGraph resolves THIS
-    // leaf's canvas via _leafEl (the template's data-role, not a global id).
-    setTimeout(() => drawGraph(leafId), 50);
-  } else if (tab.type === 'canvas') {
-    editorContent?.classList.add('hidden');
-    unmountEditor(leafId); // canvas view owns the area
-    viewCanvas?.classList.remove('hidden');
-    if (titleEl) titleEl.textContent = tab.title;
-    // Leaving the graph tab: cancel the rAF loop AND abort the interaction
-    // listeners (one call drops every handler drawGraph attached).
-    _teardownGraph(leafId);
-  } else {
-    // Normal markdown or empty tab
-    if (tab.type === 'empty') {
-      if (titleEl) titleEl.textContent = I18n.t('tabs.new_tab');
-      if (inlineTitleEl) inlineTitleEl.textContent = '';
-      _exitReadingView(leafId);
-      unmountEditor(leafId);
-    } else {
-      let displayTitle = tab.title;
-      if (tab.title === 'New tab') {
-        displayTitle = I18n.t('tabs.new_tab');
-      } else if (tab.title === 'Welcome') {
-        displayTitle = I18n.t('tabs.welcome');
-      }
-      if (titleEl) titleEl.textContent = displayTitle + (tab.dirty ? ' •' : '');
-      if (inlineTitleEl) inlineTitleEl.textContent = displayTitle;
-      if (tab.readingView && tab.path != null) {
-        _showReadingView(tab, leafId);
-      } else {
-        _exitReadingView(leafId);
-        // Vault-backed tab: mount the CM6 editor with the tab's markdown.
-        // Pathless tabs (e.g. Welcome) keep their seeded HTML untouched.
-        if (tab.path != null) {
-          const handle = mountEditor(leafId, tab.content || '');
-          // Apply per-tab vim setting if present.
-          if (handle && tab.vim != null) {
-            handle.reconfigure({ vim: tab.vim });
-          }
-          if (isFocused) updateWordCount();
-        } else {
-          // Pathless tab has no CM6 editor; clear any stale handle.
-          unmountEditor(leafId);
-        }
-      }
-      // Refresh this leaf's own properties panel and (if focused) the
-      // singular backlink count + backlinks list (no-op for non-vault tabs).
-      if (isFocused) {
-        updateBacklinkCount();
-        renderBacklinksPanel();
-      }
-      renderPropertiesPanel(leafId);
-    }
-    // Leaving the graph tab: cancel the rAF loop AND abort interaction
-    // listeners (one _teardownGraph() call drops every handler).
-    _teardownGraph(leafId);
+  // Registry dispatch (EH-0003): every built-in tab.type ('md'/'empty'/
+  // 'graph'/'canvas') is registered below via registerView(). An
+  // unregistered type is a programming error, not a state to paper over —
+  // getView() returning null here means nothing mounts for this tab.
+  const view = getView(tab.type);
+  if (view && typeof view.mount === 'function') {
+    view.mount(leafId, tab);
   }
+}
+
+// Shared tail for the 'md' and 'empty' view mounts (EH-0003): refresh this
+// leaf's own properties panel and, if this leaf is the focused pane, the
+// singular backlink count + backlinks list (no-op for non-vault tabs); then
+// cancel any graph rAF loop and interaction listeners left over from a
+// previous graph tab in this leaf.
+function _finishTextViewMount(leafId, isFocused) {
+  if (isFocused) {
+    updateBacklinkCount();
+    renderBacklinksPanel();
+  }
+  renderPropertiesPanel(leafId);
+  _teardownGraph(leafId);
 }
 
 // ── Tab rendering ────────────────────────────────────────
@@ -269,6 +266,95 @@ const TAB_ICONS = {
   canvas: `<svg viewBox="0 0 24 24" style="width:12px;height:12px;margin-right:4px"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>`,
   md:     `<svg viewBox="0 0 24 24" style="width:12px;height:12px;margin-right:4px"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`,
 };
+
+// ── Built-in view registrations (EH-0003) ────────────────
+// Registers the pre-existing graph/canvas/md/empty behaviors through the
+// registry defined in view_registry.js, so renderEditorForActiveTab()'s
+// dispatch above has a real table to look up instead of falling through to
+// nothing. Pure move of the old if/else bodies — no behavior change.
+registerView('graph', {
+  mount(leafId, tab) {
+    const viewGraph     = _leafEl(leafId, 'view-graph');
+    const editorContent = _leafEl(leafId, 'editor-content');
+    const titleEl       = _leafEl(leafId, 'active-file-title');
+    editorContent?.classList.add('hidden');
+    unmountEditor(leafId); // graph view owns the area
+    viewGraph?.classList.remove('hidden');
+    if (titleEl) titleEl.textContent = 'Graph view';
+    // Start graph animation. leafId is threaded so drawGraph resolves THIS
+    // leaf's canvas via _leafEl (the template's data-role, not a global id).
+    setTimeout(() => drawGraph(leafId), 50);
+  },
+  icon: TAB_ICONS.graph,
+});
+
+registerView('canvas', {
+  mount(leafId, tab) {
+    const viewCanvas    = _leafEl(leafId, 'view-canvas');
+    const editorContent = _leafEl(leafId, 'editor-content');
+    const titleEl       = _leafEl(leafId, 'active-file-title');
+    editorContent?.classList.add('hidden');
+    unmountEditor(leafId); // canvas view owns the area
+    viewCanvas?.classList.remove('hidden');
+    if (titleEl) titleEl.textContent = tab.title;
+    // Leaving the graph tab: cancel the rAF loop AND abort the interaction
+    // listeners (one call drops every handler drawGraph attached).
+    _teardownGraph(leafId);
+  },
+  icon: TAB_ICONS.canvas,
+});
+
+registerView('empty', {
+  mount(leafId, tab) {
+    const titleEl       = _leafEl(leafId, 'active-file-title');
+    const inlineTitleEl = _leafEl(leafId, 'inline-title');
+    // The footer status bar (word/char/backlink counts) is a single global
+    // instance bound to whichever pane last had focus.
+    const isFocused = leafId === state.workspace.activeLeafId;
+    if (titleEl) titleEl.textContent = I18n.t('tabs.new_tab');
+    if (inlineTitleEl) inlineTitleEl.textContent = '';
+    _exitReadingView(leafId);
+    unmountEditor(leafId);
+    _finishTextViewMount(leafId, isFocused);
+  },
+  icon: TAB_ICONS.md,
+});
+
+registerView('md', {
+  mount(leafId, tab) {
+    const titleEl       = _leafEl(leafId, 'active-file-title');
+    const inlineTitleEl = _leafEl(leafId, 'inline-title');
+    const isFocused = leafId === state.workspace.activeLeafId;
+    let displayTitle = tab.title;
+    if (tab.title === 'New tab') {
+      displayTitle = I18n.t('tabs.new_tab');
+    } else if (tab.title === 'Welcome') {
+      displayTitle = I18n.t('tabs.welcome');
+    }
+    if (titleEl) titleEl.textContent = displayTitle + (tab.dirty ? ' •' : '');
+    if (inlineTitleEl) inlineTitleEl.textContent = displayTitle;
+    if (tab.readingView && tab.path != null) {
+      _showReadingView(tab, leafId);
+    } else {
+      _exitReadingView(leafId);
+      // Vault-backed tab: mount the CM6 editor with the tab's markdown.
+      // Pathless tabs (e.g. Welcome) keep their seeded HTML untouched.
+      if (tab.path != null) {
+        const handle = mountEditor(leafId, tab.content || '');
+        // Apply per-tab vim setting if present.
+        if (handle && tab.vim != null) {
+          handle.reconfigure({ vim: tab.vim });
+        }
+        if (isFocused) updateWordCount();
+      } else {
+        // Pathless tab has no CM6 editor; clear any stale handle.
+        unmountEditor(leafId);
+      }
+    }
+    _finishTextViewMount(leafId, isFocused);
+  },
+  icon: TAB_ICONS.md,
+});
 
 // Renders `leafId`'s (default: the focused leaf's) own tab strip from its own
 // tabs — each leaf's .tab-bar is scoped to that leaf, so re-rendering one
@@ -298,7 +384,12 @@ function renderTabs(leafId) {
       displayTitle = I18n.t('tabs.welcome');
     }
     
-    const icon = TAB_ICONS[tab.icon] || TAB_ICONS.md;
+    // Registry dispatch (EH-0003): a registered view type's own icon wins;
+    // tab.icon happens to equal tab.type for today's built-ins (graph/canvas
+    // tabs set icon: 'graph'/'canvas'), so this fallback chain is unchanged
+    // for them until they're moved into registered entries.
+    const registeredView = getView(tab.type);
+    const icon = (registeredView && registeredView.icon) || TAB_ICONS[tab.icon] || TAB_ICONS.md;
     el.innerHTML = `
       ${icon}<span class="tab-title">${_escapeHtml(displayTitle)}${tab.dirty ? ' •' : ''}</span>
       ${isActive ? '<button class="tab-close" title="Close tab">×</button>' : ''}

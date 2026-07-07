@@ -18,8 +18,13 @@
        coalescing a burst of mutations.
     10. Dragging a real .workspace-split-handle element resizes the two
         neighboring panes proportionally and clamps at MIN_PANE_PERCENT.
+    11. popOutLeaf(leafId) (EH-0004) calls the stubbed open_floating_leaf
+        invoke once, removes that leaf from state.workspace.root, and
+        appends exactly one floatingWindows entry carrying its subtree.
+    12. loadWorkspace() (EH-0004 re-spawn) calls open_floating_leaf once per
+        persisted floatingWindows entry returned by get_workspace.
 
-  Scenarios 1-8 exercise only the pure data model in workspace.js. 9-10 load
+  Scenarios 1-8 exercise only the pure data model in workspace.js. 9-11 load
   api.js/views.js/actions.js too, stub window.__TAURI__, and drive real DOM
   (renderWorkspaceTree()'s cloned template + setupSplitResize()'s drag handlers).
 -->
@@ -93,9 +98,16 @@ function printResults() {
 }
 
 // graph.js isn't loaded in this fixture; views.js references these globals to
-// stop graph-view animation on tab switch.
+// stop graph-view animation on tab switch, and popOutLeaf/closeActiveTab call
+// disposeGraphLeaf to drop any graph state for a leaf leaving the tree.
 let graphAnimFrame = null;
 function _teardownGraph() {}
+// Count calls so scenario 11's failure-rollback can assert teardown did NOT run
+// when the spawn was rejected before any local mutation.
+let _disposeGraphCalls = 0;
+function disposeGraphLeaf(_leafId) { _disposeGraphCalls++; }
+// popOutLeaf's catch calls showToast; not loaded in this fixture, so stub it.
+function showToast(_msg) {}
 
 // ── Shared app globals (mirrors data.js shape; scenarios 9-10 need `state`) ──
 let VAULT = [];
@@ -110,12 +122,21 @@ const $$ = sel => document.querySelectorAll(sel);
 // ── Stub window.__TAURI__ so api.js / requestSaveWorkspace run headless ────
 const _invokeCalls = [];
 let _stubSavedDoc = null;
+// When set, the next open_floating_leaf invoke rejects (one-shot) — lets
+// scenario 11 exercise popOutLeaf's spawn-failure rollback path.
+let _failFloatingOnce = false;
 window.__TAURI__ = {
   core: {
     invoke(cmd, args) {
       _invokeCalls.push({ cmd, args });
       if (cmd === 'set_workspace') { _stubSavedDoc = args.tree; return Promise.resolve(); }
       if (cmd === 'get_workspace') return Promise.resolve(_stubSavedDoc);
+      // EH-0004: stub for api.openFloatingLeaf (popOutLeaf) — pretend the
+      // backend spawned a window and handed back its label.
+      if (cmd === 'open_floating_leaf') {
+        if (_failFloatingOnce) { _failFloatingOnce = false; return Promise.reject(new Error('spawn failed')); }
+        return Promise.resolve('floating-test-window');
+      }
       return Promise.resolve(null);
     },
   },
@@ -149,6 +170,7 @@ window.__TAURI__ = {
 <script src="../js/properties.js"></script>
 <script src="../js/word_count.js"></script>
 <script src="../js/editor_ui.js"></script>
+<script src="../js/view_registry.js"></script>
 <script src="../js/views.js"></script>
 <script src="../js/actions.js"></script>
 <script src="../js/events.js"></script>
@@ -490,6 +512,92 @@ async function runTests() {
     'dragging far past the edge clamps the shrinking pane at MIN_PANE_PERCENT',
     Math.abs(sizesAfterExtremeDrag[1] - MIN_PANE_PERCENT) < 0.01,
     'sizes=' + JSON.stringify(sizesAfterExtremeDrag)
+  );
+
+  // ── 11. popOutLeaf (EH-0004) extracts a leaf into floatingWindows ───────
+  state.workspace = createInitialWorkspace();
+  const w11l1 = state.workspace.root.id;
+  const w11l2 = splitLeaf(state.workspace, w11l1, 'horizontal');
+  const w11liveLeaf = findNodeById(state.workspace.root, w11l2); // live node ref
+  _invokeCalls.length = 0;
+  await popOutLeaf(w11l2);
+  assert(
+    'popOutLeaf calls the stubbed open_floating_leaf invoke exactly once',
+    _invokeCalls.filter(c => c.cmd === 'open_floating_leaf').length === 1,
+    'calls=' + JSON.stringify(_invokeCalls.map(c => c.cmd))
+  );
+  assert(
+    'popOutLeaf removes the popped leaf from the tree, collapsing back to a bare leaf',
+    state.workspace.root.kind === 'leaf' && state.workspace.root.id === w11l1,
+    'root=' + JSON.stringify({ kind: state.workspace.root.kind, id: state.workspace.root.id })
+  );
+  assert(
+    "popOutLeaf appends exactly one floatingWindows entry carrying the popped leaf's subtree",
+    state.workspace.floatingWindows.length === 1 &&
+      state.workspace.floatingWindows[0].tree.id === w11l2,
+    'floatingWindows=' + JSON.stringify(state.workspace.floatingWindows)
+  );
+  assert(
+    'popOutLeaf stores a serialized clone, not the live leaf reference',
+    state.workspace.floatingWindows[0].tree !== w11liveLeaf,
+    'entry.tree===liveLeaf? ' + (state.workspace.floatingWindows[0].tree === w11liveLeaf)
+  );
+
+  // ── 11b. popOutLeaf rolls back cleanly when the spawn is rejected ────────
+  state.workspace = createInitialWorkspace();
+  const w11bRoot = state.workspace.root.id;
+  const w11bPop = splitLeaf(state.workspace, w11bRoot, 'horizontal');
+  _invokeCalls.length = 0;
+  _disposeGraphCalls = 0;
+  _failFloatingOnce = true;
+  await popOutLeaf(w11bPop);
+  assert(
+    'popOutLeaf leaves the popped leaf in the tree when the spawn fails',
+    !!findNodeById(state.workspace.root, w11bPop),
+    'still present=' + !!findNodeById(state.workspace.root, w11bPop)
+  );
+  assert(
+    'popOutLeaf persists no floatingWindows entry when the spawn fails',
+    state.workspace.floatingWindows.length === 0,
+    'floatingWindows=' + JSON.stringify(state.workspace.floatingWindows)
+  );
+  assert(
+    'popOutLeaf does not tear down graph state when the spawn fails',
+    _disposeGraphCalls === 0,
+    'disposeGraphLeaf calls=' + _disposeGraphCalls
+  );
+
+  // ── 11c. openFloatingLeaf forwards a persisted 0 dimension verbatim ──────
+  // Number.isFinite guard (not `||`) so a stored width/height of 0 is not
+  // silently clobbered back to the default — matches _deserializeFloatingWindow.
+  _invokeCalls.length = 0;
+  await api.openFloatingLeaf({ kind: 'leaf', tabs: [] }, { x: 0, y: 0, width: 0, height: 0, maximized: false });
+  const w11cArgs = _invokeCalls.find(c => c.cmd === 'open_floating_leaf').args;
+  assert(
+    'openFloatingLeaf forwards width:0/height:0 unchanged (no ||-clobber)',
+    w11cArgs.width === 0 && w11cArgs.height === 0,
+    'args=' + JSON.stringify({ width: w11cArgs.width, height: w11cArgs.height })
+  );
+
+  // ── 12. loadWorkspace() re-spawns persisted floating windows (EH-0004) ──
+  const w12tree = createLeaf(
+    [{ id: 'tab-restore', title: 'Restored note', type: 'md', path: 'Restored.md', dirty: false, content: '' }],
+    'tab-restore'
+  );
+  _stubSavedDoc = serializeWorkspace({
+    root: createLeaf([], null),
+    activeLeafId: null,
+    leftSidebar: { collapsed: true },
+    rightSidebar: { collapsed: true },
+    floatingWindows: [{ x: 10, y: 20, width: 640, height: 480, maximized: false, tree: w12tree }],
+  });
+  _invokeCalls.length = 0;
+  await loadWorkspace();
+  const respawnCalls = _invokeCalls.filter(c => c.cmd === 'open_floating_leaf');
+  assert(
+    'loadWorkspace re-spawns exactly one persisted floating window via open_floating_leaf',
+    respawnCalls.length === 1 && respawnCalls[0].args.subtree.tabs[0].id === 'tab-restore',
+    'calls=' + JSON.stringify(respawnCalls)
   );
 
   printResults();

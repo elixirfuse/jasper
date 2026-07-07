@@ -153,6 +153,26 @@ const api = {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // Spawn a detached OS-level window hosting a single leaf's subtree
+  // (EH-0002/EH-0004). `bounds` mirrors the persisted FloatingWindow shape
+  // (x, y, width, height, maximized); missing fields fall back to a sane
+  // default window size/position. Returns the new window's label.
+  openFloatingLeaf(subtree, bounds) {
+    bounds = bounds || {};
+    // Finite-guard, not `||`: a persisted width/height of 0 is preserved by
+    // _deserializeFloatingWindow (Number.isFinite) and must not be clobbered
+    // back to the default here — keep both sides' zero semantics in sync.
+    const num = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
+    return window.__TAURI__.core.invoke('open_floating_leaf', {
+      subtree,
+      x: num(bounds.x, 0),
+      y: num(bounds.y, 0),
+      width: num(bounds.width, 640),
+      height: num(bounds.height, 480),
+      maximized: !!bounds.maximized,
+    }).catch(err => { throw _normaliseError(err); });
+  },
+
   // ── Error surface helpers ──────────────────────────────
   // Route a caught VaultError/SettingsError to the appropriate UI surface
   // (toast for transient, dialog for blocking/destructive) and re-throw so

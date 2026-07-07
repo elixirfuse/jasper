@@ -16,6 +16,8 @@ Pass criteria (all assertions must print PASS):
     6. onPaste(image, subfolder config) → create_folder then create_attachment.
     7. turndown bundle converts HTML→Markdown (h1/strong, GFM tables).
     8. toggleReadingView unmounts the editor (handle.destroy called).
+    9. registerView('x', ...) then opening a type-'x' tab calls that view's
+       mount() (EH-0003 registry dispatch, not a hardcoded tab.type branch).
 
 RESIDUAL (manual, macOS runtime-only):
   - The real CM6 bundle against the Tauri webview.
@@ -193,6 +195,7 @@ const $$ = sel => document.querySelectorAll(sel);
 <script src="../js/properties.js"></script>
 <script src="../js/word_count.js"></script>
 <script src="../js/editor_ui.js"></script>
+<script src="../js/view_registry.js"></script>
 <script src="../js/views.js"></script>
 
 <script>
@@ -540,6 +543,29 @@ async function runTests() {
     'Toggle to reading view destroyed the CM6 editor',
     _editor.destroyed > destroyedBefore,
     'destroyed before=' + destroyedBefore + ' after=' + _editor.destroyed
+  );
+
+  // ── 8. registry dispatch (EH-0003) ──────────────────────────────────
+  // registerView('x', ...) followed by opening a type-'x' tab must route
+  // through the registry's mount(), not a hardcoded branch — proves
+  // renderEditorForActiveTab() dispatches on the table, not tab.type checks.
+  const mountCalls = [];
+  registerView('x', {
+    mount(leafId, tab) { mountCalls.push({ leafId, tab }); },
+    unmount() {},
+    icon: '<span class="custom-icon">X</span>',
+  });
+  const leaf = getActiveLeaf(state.workspace);
+  const customTab = { id: 'tab-custom-x', type: 'x', path: null, title: 'Custom' };
+  leaf.tabs.push(customTab);
+  leaf.activeTabId = customTab.id;
+
+  renderEditorForActiveTab();
+
+  assert(
+    "registerView('x', ...) then opening a type-'x' tab calls that view's mount()",
+    mountCalls.length === 1 && mountCalls[0].leafId === 'leaf-1' && mountCalls[0].tab === customTab,
+    'mountCalls=' + JSON.stringify(mountCalls.map(c => ({ leafId: c.leafId, tabId: c.tab && c.tab.id })))
   );
 
   printResults();

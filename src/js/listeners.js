@@ -88,7 +88,14 @@ function registerWorkspaceWatcherListener() {
   eventApi.listen('vault://workspace-changed', (event) => {
     const doc = (event && event.payload && event.payload.workspace) || null;
     if (!doc) return;
+    // Floating windows are per-device session state, not synced layout: this
+    // window's live children (spawned at boot or via popOutLeaf) must survive a
+    // hot-reload of workspace.json from another device. Keep the live list;
+    // never adopt the disk doc's floatingWindows (would orphan live windows and
+    // clone another machine's layout onto this one).
+    const localFloating = state.workspace.floatingWindows;
     state.workspace = deserializeWorkspace(doc);
+    state.workspace.floatingWindows = localFloating;
     renderWorkspaceTree();
   });
 }

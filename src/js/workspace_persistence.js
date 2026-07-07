@@ -16,9 +16,25 @@ async function loadWorkspace() {
     state.workspace = deserializeWorkspace(doc);
     setLeftPanel(!state.workspace.leftSidebar.collapsed, { silent: true });
     setRightPanel(!state.workspace.rightSidebar.collapsed, { silent: true });
+    _respawnFloatingWindows();
   } catch (err) {
     console.warn('[workspace] getWorkspace failed, keeping current layout:', err);
   }
+}
+
+// Re-spawn every floating window persisted from the last session (EH-0004).
+// Each entry IS the bounds shape popOutLeaf recorded (x/y/width/height/
+// maximized) plus its leaf `tree`, so it can be handed straight back to
+// api.openFloatingLeaf unchanged. Only reached from the main window's boot
+// path (_bootFloatingWindow never calls loadWorkspace), so a floating window
+// never re-spawns its own siblings. Per-window failure is non-fatal and
+// doesn't block the rest — one dead window shouldn't strand the others.
+function _respawnFloatingWindows() {
+  (state.workspace.floatingWindows || []).forEach(fw => {
+    api.openFloatingLeaf(fw.tree, fw).catch(err => {
+      console.warn('[workspace] re-spawn floating window failed:', err);
+    });
+  });
 }
 
 // Debounced flush to .jasper/workspace.json.

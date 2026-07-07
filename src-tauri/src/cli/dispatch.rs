@@ -36,9 +36,15 @@ pub fn dispatch_request(
     active_id: Option<&str>,
 ) -> DispatchOutcome {
     match request {
-        CliRequest::Interactive => {
-            DispatchOutcome::Message("interactive TUI mode is not yet supported".to_owned())
-        }
+        // The socket daemon intercepts `CliRequest::Interactive` before it
+        // reaches this function (EH-0009: the TUI loop is I/O-bound — reading
+        // raw keystrokes off the socket — so it can't be expressed as a pure
+        // `DispatchOutcome`). This arm is an unreachable-in-practice fallback
+        // for any other caller (e.g. the single-instance relaunch path, which
+        // always passes `tty=false` and so never produces `Interactive`).
+        CliRequest::Interactive => DispatchOutcome::Message(
+            "interactive TUI mode is handled by the daemon's connection loop".to_owned(),
+        ),
         CliRequest::None => DispatchOutcome::Message("no command".to_owned()),
         CliRequest::OpenFile { .. } | CliRequest::Search { .. } | CliRequest::Command { .. } => {
             let Some((vault_id, _entry)) = resolve_target_vault(cfg, request, cwd, active_id)
@@ -169,10 +175,12 @@ mod tests {
 
     #[test]
     fn dispatch_interactive_is_message() {
+        // The daemon intercepts `Interactive` before this function in normal
+        // operation (EH-0009); this only covers the fallback arm.
         let cfg = cfg_with_vaults(&["/v/a"]);
         let out = dispatch_request(&cfg, &CliRequest::Interactive, "", None);
         match out {
-            DispatchOutcome::Message(m) => assert!(m.contains("not yet supported")),
+            DispatchOutcome::Message(m) => assert!(m.contains("daemon's connection loop")),
             _ => panic!("expected Message"),
         }
     }

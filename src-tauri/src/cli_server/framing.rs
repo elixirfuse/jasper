@@ -28,8 +28,16 @@ pub enum FramingError {
 /// Read the JSON header line from a connection. Reads byte-by-byte from a
 /// buffered reader until the first `\n` (or EOF), with a 64 KiB size guard
 /// checked before every byte pushed so a misbehaving client can't exhaust
-/// memory. Trailing bytes after the newline are intentionally discarded.
-pub async fn read_header<R>(reader: &mut R) -> Result<WireHeader, FramingError>
+/// memory.
+///
+/// Returns the parsed header plus any bytes the internal `BufReader` already
+/// pulled off the wire past the header's newline (e.g. the client's first
+/// keystrokes, sent in the same write as the header for an interactive
+/// session). Those bytes live in `BufReader`'s private buffer and would
+/// otherwise vanish silently when it's dropped at the end of this function —
+/// the caller (EH-0009's TUI loop) must feed them back in as the first chunk
+/// of terminal input before reading any more off the raw stream.
+pub async fn read_header<R>(reader: &mut R) -> Result<(WireHeader, Vec<u8>), FramingError>
 where
     R: tokio::io::AsyncRead + Unpin,
 {
@@ -80,7 +88,12 @@ where
         line.pop();
     }
     let s = std::str::from_utf8(&line).map_err(|_| FramingError::NonUtf8)?;
-    serde_json::from_str::<WireHeader>(s).map_err(|e| FramingError::InvalidJson(e.to_string()))
+    let header = serde_json::from_str::<WireHeader>(s)
+        .map_err(|e| FramingError::InvalidJson(e.to_string()))?;
+    // Whatever's left in the BufReader's internal buffer arrived on the wire
+    // already but hasn't been handed to the caller yet.
+    let trailing = buf.buffer().to_vec();
+    Ok((header, trailing))
 }
 
 /// Human-readable summary of a [`FramingError`] for the error reply.

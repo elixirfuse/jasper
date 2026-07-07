@@ -22,6 +22,6 @@ mod args;
 mod dispatch;
 mod resolution;
 
-pub use args::{parse_cli_args, CliRequest, VaultArg};
+pub use args::{parse_cli_args, split_line, CliRequest, VaultArg};
 pub use dispatch::{dispatch_request, CliEmitter, DispatchOutcome};
 pub use resolution::{resolve_target_vault, resolve_vault_by_basename, resolve_vault_containing};

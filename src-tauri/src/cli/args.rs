@@ -59,6 +59,35 @@ fn split_kv(tok: &str) -> Option<(&str, &str)> {
     tok.split_once('=')
 }
 
+/// Split a raw line (e.g. one submitted inside the interactive TUI, EH-0009)
+/// into whitespace-separated tokens, treating a double-quoted span as a
+/// single token so `search="multi word"` survives intact for [`tokenize`]'s
+/// `strip_quotes` to unwrap. Unlike a shell, this doesn't support escaping a
+/// quote inside a quoted span — matching the rest of this module's "no shell,
+/// just enough quoting for `key="value with spaces"`" scope. An unterminated
+/// trailing quote is tolerated: everything after it becomes part of the token.
+pub fn split_line(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    for c in line.chars() {
+        if c == '"' {
+            cur.push(c);
+            in_quotes = !in_quotes;
+        } else if c.is_whitespace() && !in_quotes {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+        } else {
+            cur.push(c);
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
 /// Parse CLI argv (including argv[0]) into a [`CliRequest`]. Pure: no IO, no
 /// state. `tty` selects between [`CliRequest::Interactive`] (tty, no args) and
 /// [`CliRequest::None`] (no tty, no args). Recognized verbs are matched in
@@ -217,6 +246,18 @@ mod tests {
     #[test]
     fn parse_vault_only_is_none() {
         assert_eq!(parse_cli_args(&argv(&["vault=x"]), false), CliRequest::None);
+    }
+
+    #[test]
+    fn split_line_respects_quotes() {
+        let toks = split_line(r#"search="multi word" vault=x"#);
+        assert_eq!(toks, vec!["search=\"multi word\"", "vault=x"]);
+    }
+
+    #[test]
+    fn split_line_collapses_whitespace() {
+        let toks = split_line("  toggle-bold   ");
+        assert_eq!(toks, vec!["toggle-bold"]);
     }
 
     #[test]

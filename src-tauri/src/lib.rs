@@ -39,6 +39,7 @@ mod protocol;
 /// Search indexing and query evaluation logic.
 pub mod search;
 mod security;
+mod types_config;
 mod vault_config;
 /// Vault filesystem watcher implementation using `notify-debouncer-full`.
 pub mod watcher;
@@ -52,8 +53,8 @@ mod tests;
 pub use config::{
     delete_window_state, load_global, load_settings, load_window_state, new_vault_id,
     prune_missing, remove_vault_id, resolve_vault, save_global, save_settings, save_window_state,
-    upsert_vault_by_path, FrameStyle, GlobalConfig, Settings, SettingsError, VaultEntry,
-    WindowState, VAULT_CONFIG_DIR,
+    should_show_starter, upsert_vault_by_path, vaults_due_for_reopen, FrameStyle, GlobalConfig,
+    Settings, SettingsError, VaultEntry, WindowState, VAULT_CONFIG_DIR,
 };
 pub use fsio::{
     atomic_write, atomic_write_bytes, atomic_write_bytes_with_mtime, atomic_write_with_mtime,
@@ -78,6 +79,8 @@ pub use vault_config::{
     split_save as split_save_vault_config, vault_config_path, APPEARANCE_KEYS,
 };
 
+pub use types_config::{load as load_types_config, save as save_types_config, types_config_path};
+
 pub use hotkeys::{
     default_hotkeys, from_value as hotkeys_from_value, to_value as hotkeys_to_value, HotkeyMap,
 };
@@ -95,7 +98,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
 
 // ── jasper-vault:// custom URI protocol (EH-0003) ───────
 /// Scheme name registered with Tauri for serving vault files to the webview.
@@ -238,6 +241,21 @@ pub fn run() {
             if let Err(e) = startup_reconcile(app.handle()) {
                 eprintln!("[startup] config reconcile failed: {e:?}");
             }
+            // EH-0006: the default "main" window ships `visible: false` (see
+            // tauri.conf.json) precisely so this branch decides, once, which
+            // window the user actually sees on cold start — never both.
+            // EH-0005 (cold-start vault reopen) shares this branch: it will
+            // extend the `else` arm to reopen `vaults_due_for_reopen` before
+            // showing "main".
+            let show_starter = app
+                .try_state::<AppState>()
+                .map(|s| should_show_starter(&s.config.lock().unwrap()))
+                .unwrap_or(false);
+            if show_starter {
+                spawn_starter_window(app.handle());
+            } else if let Some(main) = app.get_webview_window("main") {
+                let _ = main.show();
+            }
             let cli_enabled = app
                 .try_state::<AppState>()
                 .map(|s| s.config.lock().unwrap().cli)
@@ -293,6 +311,31 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+/// Spawn the singleton Starter Window (EH-0006): a small, non-resizable
+/// vault picker/creator shown instead of the full "main" window when
+/// [`should_show_starter`] is true. Reuses the existing frontend (loads
+/// `index.html` exactly like "main") — with no vault open, `file_tree.js`'s
+/// "No vault open" placeholder already drives the pick-or-create flow via
+/// `selectVault()`; no separate picker page exists or is needed.
+///
+/// Guards against a duplicate spawn (the "starter" label already existing)
+/// even though `.setup()` only runs once per process, in case a future
+/// caller re-enters this path.
+fn spawn_starter_window(app: &AppHandle) {
+    if app.get_webview_window("starter").is_some() {
+        return;
+    }
+    let result = WebviewWindowBuilder::new(app, "starter", WebviewUrl::App("index.html".into()))
+        .title("Jasper")
+        .inner_size(800.0, 650.0)
+        .resizable(false)
+        .center()
+        .build();
+    if let Err(e) = result {
+        eprintln!("[startup] failed to spawn starter window: {e:?}");
+    }
 }
 
 fn handle_second_instance<R: Runtime>(app: &tauri::AppHandle<R>, argv: Vec<String>, cwd: String) {

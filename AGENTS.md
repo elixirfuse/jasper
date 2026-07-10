@@ -107,8 +107,8 @@ pip install -r requirements.txt
 - Avoid JS framework overhead unless explicitly asked.
 - **Centralized Localization (L10n)**:
   - Do not hardcode user-facing strings in HTML or JavaScript.
-  - Register all new strings/keys in the `TRANSLATIONS` map inside `js/l10n.js`.
-  - When adding strings, they **must** be translated to all supported major languages: English (`en`), Spanish (`es`), Chinese (`zh`), French (`fr`), German (`de`), and Japanese (`ja`). Stick with these big/major languages first.
+  - Register all new strings/keys in the `TRANSLATIONS` map inside `src/js/translations.js`.
+  - When adding new user-facing strings/keys, they **must** be synchronized and translated across all 13 supported languages: English (`en`), Spanish (`es`), Chinese (`zh`), French (`fr`), German (`de`), Japanese (`ja`), Korean (`ko`), Portuguese (`pt`), Russian (`ru`), Italian (`it`), Turkish (`tr`), Polish (`pl`), and Hindi (`hi`).
   - Automatic system/keyboard locale detection must be supported via the `'auto'` setting using `navigator.language`, but users must retain the option to override this manually under Settings -> General -> Language.
   - In HTML layout/elements, annotate with `data-i18n-text`, `data-i18n-title`, or `data-i18n-placeholder` and run `translateDOMTree(parent)` to compile changes.
   - In JavaScript code, retrieve translated strings via `I18n.t("key", { variables })`.

@@ -102,7 +102,11 @@ const RESERVED_DOS_NAMES: &[&str] = &[
 /// extension), NTFS Alternate Data Stream separators (`:`), and trailing
 /// dots or spaces (which Windows silently strips, creating unmanageable
 /// files). All checks apply cross-platform so synced vaults stay safe.
-fn validate_component_name(comp: &std::ffi::OsStr) -> Result<(), VaultError> {
+///
+/// `pub(crate)` so `create_vault` can validate a new vault's folder name with
+/// the same rules — a vault folder is itself a path component that must stay
+/// portable across synced platforms.
+pub(crate) fn validate_component_name(comp: &std::ffi::OsStr) -> Result<(), VaultError> {
     let Some(s) = comp.to_str() else {
         return Ok(()); // non-UTF-8 names are OS-specific and can't be named
                        // from the frontend — but aren't inherently dangerous.

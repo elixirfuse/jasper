@@ -324,6 +324,39 @@ fn parse_extract_rejects_loose_tags() {
 }
 
 #[test]
+fn parse_extract_nested_tags() {
+    // #57: `/` is allowed for nested tags matching Obsidian (EH-0019).
+    let md = "#todo/high and #status/active/wip";
+    let meta = parse::extract(md);
+    assert!(
+        meta.tags.contains(&"todo/high".to_owned()),
+        "nested tag todo/high missing: {:?}",
+        meta.tags
+    );
+    assert!(
+        meta.tags.contains(&"status/active/wip".to_owned()),
+        "deeply nested tag missing: {:?}",
+        meta.tags
+    );
+    // #123/abc has a letter, so it IS a valid nested tag.
+    let mixed = "#123/abc";
+    let meta2 = parse::extract(mixed);
+    assert!(
+        meta2.tags.contains(&"123/abc".to_owned()),
+        "mixed nested tag should be valid: {:?}",
+        meta2.tags
+    );
+    // #123/456 is all digits and slashes — no letter/hyphen/underscore.
+    let numbers = "#123/456";
+    let meta3 = parse::extract(numbers);
+    assert!(
+        meta3.tags.is_empty(),
+        "numeric-only nested tag should be rejected: {:?}",
+        meta3.tags
+    );
+}
+
+#[test]
 fn extract_frontmatter_requires_exact_fences() {
     // #23: a `----` thematic break must NOT be read as a frontmatter fence.
     let real = "---\nstatus: active\n---\nbody";
@@ -335,6 +368,41 @@ fn extract_frontmatter_requires_exact_fences() {
     assert!(crate::parse::extract_frontmatter("----\nstatus: active\n----\nbody").is_none());
     // No closing `---` line at all.
     assert!(crate::parse::extract_frontmatter("---\nstatus: active\nbody").is_none());
+}
+
+#[test]
+fn extract_frontmatter_list_tags_flow_style() {
+    // #57: YAML flow-style list `tags: [one, two]`.
+    let fm = crate::parse::extract_frontmatter("---\ntags: [active, todo/high, draft]\n---\n")
+        .expect("should parse");
+    let tags = fm.get("tags").expect("tags key missing");
+    assert!(tags.contains("active"), "{tags}");
+    assert!(tags.contains("todo/high"), "{tags}");
+    assert!(tags.contains("draft"), "{tags}");
+}
+
+#[test]
+fn extract_frontmatter_list_tags_block_style() {
+    // #57: YAML block-style list for tags.
+    let md = "---\ntitle: Test\ntags:\n  - active\n  - todo/high\n  - draft\n---\n";
+    let fm = crate::parse::extract_frontmatter(md).expect("should parse");
+    assert_eq!(fm.get("title"), Some(&"Test".to_owned()));
+    let tags = fm.get("tags").expect("tags key missing");
+    assert!(tags.contains("active"), "{tags}");
+    assert!(tags.contains("todo/high"), "{tags}");
+    assert!(tags.contains("draft"), "{tags}");
+}
+
+#[test]
+fn extract_frontmatter_list_aliases() {
+    // #57: aliases key parsed as list.
+    let fm = crate::parse::extract_frontmatter(
+        "---\ntitle: Note\naliases: [Alias One, Alias Two]\n---\n",
+    )
+    .expect("should parse");
+    let aliases = fm.get("aliases").expect("aliases missing");
+    assert!(aliases.contains("Alias One"));
+    assert!(aliases.contains("Alias Two"));
 }
 
 #[test]

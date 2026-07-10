@@ -86,6 +86,11 @@ pub struct PluginManifest {
     /// manifest.json is unaffected.
     #[serde(default)]
     pub dir: String,
+    /// Catch-all for unknown fields. Preserves forward-compat: a newer
+    /// Obsidian/Jasper manifest key not in this struct round-trips through
+    /// serde instead of being silently dropped on deserialize.
+    #[serde(flatten)]
+    pub extra: std::collections::HashMap<String, serde_json::Value>,
 }
 
 /// A manifest paired with the absolute directory it was discovered in

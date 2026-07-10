@@ -123,6 +123,112 @@ pub fn add_vault(
     })
 }
 
+/// Seed content for a freshly-created vault so it isn't empty on first open —
+/// mirrors the built-in Welcome shown on first run.
+const WELCOME_NOTE: &str = "# Welcome\n\nWelcome to your Jasper vault. Start typing here...\n\nThis is the Jasper note-taking app UI.\n\n- Use the left sidebar to navigate files\n- Click the ribbon icons to trigger actions\n- Open Settings with `Cmd+,`\n";
+
+/// Validate + create a new vault directory `name` under `parent`, seeded with a
+/// Welcome note. This is the pure filesystem/validation core of [`create_vault`]
+/// (no `AppHandle`/`State`), factored out so the security-relevant paths (name
+/// validation, nesting, atomic-exclusive create) are unit-testable. `existing`
+/// is the set of already-registered vault paths, used to reject a nested vault.
+/// Returns the created directory path.
+pub(crate) fn prepare_new_vault_dir<'a>(
+    parent: &str,
+    name: &str,
+    existing: impl IntoIterator<Item = &'a str>,
+) -> Result<PathBuf, VaultError> {
+    // Validate the folder name: a single component, no separators/traversal, and
+    // the same Windows filename hazards resolve_in_vault rejects (reserved DOS
+    // names, ADS `:`, trailing dot/space) so a synced vault stays portable.
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(VaultError::InvalidPath("vault name is empty".into()));
+    }
+    if trimmed.contains('/') || trimmed.contains('\\') || trimmed == "." || trimmed == ".." {
+        return Err(VaultError::InvalidPath("invalid vault name".into()));
+    }
+    crate::security::validate_component_name(std::ffi::OsStr::new(trimmed))?;
+
+    let parent_canon = PathBuf::from(parent)
+        .canonicalize()
+        .map_err(|e| VaultError::Io(e.to_string()))?;
+    if !parent_canon.is_dir() {
+        return Err(VaultError::InvalidPath("parent is not a directory".into()));
+    }
+    let child = parent_canon.join(trimmed);
+
+    // #43 nesting guard: refuse a new vault inside (or containing) a registered
+    // one — overlapping watcher scopes / `.jasper/` dirs would be indexed as
+    // content. Mirrors add_vault's loop.
+    for existing in existing {
+        let existing = PathBuf::from(existing);
+        if child.starts_with(&existing) || existing.starts_with(&child) {
+            return Err(VaultError::InvalidPath(format!(
+                "cannot create a vault nested with another vault: {existing:?}"
+            )));
+        }
+    }
+
+    // create_dir is atomic-exclusive: if anything already exists at `child`
+    // (file, dir, or symlink) it fails with AlreadyExists — race-free, no TOCTOU
+    // exists()-then-create window.
+    std::fs::create_dir(&child).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            VaultError::AlreadyExists
+        } else {
+            VaultError::Io(e.to_string())
+        }
+    })?;
+    std::fs::write(child.join("Welcome.md"), WELCOME_NOTE)
+        .map_err(|e| VaultError::Io(e.to_string()))?;
+    Ok(child)
+}
+
+/// Create a brand-new vault: make a fresh directory `name` under `parent`, seed
+/// a Welcome note, register it, and open it. The counterpart to [`add_vault`],
+/// which only registers an *existing* directory.
+#[tauri::command]
+pub fn create_vault(
+    parent: String,
+    name: String,
+    state: State<AppState>,
+    app: AppHandle,
+) -> Result<Vec<FileNode>, VaultError> {
+    // Snapshot existing paths under the lock, then drop it before touching the
+    // filesystem (never hold the config guard across fs/open work).
+    let existing: Vec<String> = {
+        let cfg = state.config.lock().unwrap();
+        cfg.vaults.values().map(|e| e.path.clone()).collect()
+    };
+    let child = prepare_new_vault_dir(&parent, &name, existing.iter().map(String::as_str))?;
+    let canon_str = child.to_string_lossy().into_owned();
+
+    // Same open sequence as open_vault: teardown any current vault, open the new
+    // root, flag+persist, publish identity LAST once data is warm (#12).
+    teardown_current_vault(&state, &app);
+    let (canonical, tree, case_insensitive) = open_vault_root(&canon_str, &state, &app)?;
+    let id = {
+        let mut cfg = state.config.lock().unwrap();
+        let id = config::upsert_vault_by_path(&mut cfg, &canon_str, new_vault_id);
+        if let Some(entry) = cfg.vaults.get_mut(&id) {
+            entry.open = true;
+            entry.ts = now_ms();
+        }
+        if let Err(e) = save_global(&app, &cfg) {
+            eprintln!("[create_vault] persist failed: {e:?}");
+        }
+        id
+    };
+    state.publish_identity(crate::VaultIdentity {
+        root: canonical,
+        token: crate::new_session_token(),
+        id,
+        case_insensitive,
+    });
+    Ok(tree)
+}
+
 /// Remove a vault from the registry by id.
 #[tauri::command]
 pub fn remove_vault(
@@ -293,4 +399,79 @@ pub fn close_vault(state: State<AppState>, app: AppHandle) -> Result<(), Setting
     // All flushes succeeded — safe to tear down.
     teardown_current_vault(&state, &app);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    // Covers the pure create-vault core: the security-relevant paths (name
+    // validation, nesting, atomic-exclusive create) plus the Welcome seed.
+    #[test]
+    fn create_vault_dir_mkdirs_and_seeds_welcome() {
+        let parent = tempdir().unwrap();
+        let p = parent.path().to_string_lossy().into_owned();
+
+        let child = prepare_new_vault_dir(&p, "My Vault", std::iter::empty()).unwrap();
+        assert!(child.is_dir(), "vault dir created");
+        let welcome = child.join("Welcome.md");
+        assert!(welcome.is_file(), "Welcome.md seeded");
+        let body = std::fs::read_to_string(&welcome).unwrap();
+        assert!(body.starts_with("# Welcome"), "seed body written");
+    }
+
+    #[test]
+    fn create_vault_dir_rejects_duplicate_name() {
+        let parent = tempdir().unwrap();
+        let p = parent.path().to_string_lossy().into_owned();
+        prepare_new_vault_dir(&p, "Dup", std::iter::empty()).unwrap();
+        // Second create with the same name hits the atomic-exclusive create.
+        assert!(matches!(
+            prepare_new_vault_dir(&p, "Dup", std::iter::empty()),
+            Err(VaultError::AlreadyExists)
+        ));
+    }
+
+    #[test]
+    fn create_vault_dir_rejects_invalid_names() {
+        let parent = tempdir().unwrap();
+        let p = parent.path().to_string_lossy().into_owned();
+        for bad in [
+            "",
+            "  ",
+            "..",
+            ".",
+            "a/b",
+            "a\\b",
+            "CON",
+            "NUL.md",
+            "trailing.",
+            "ads:x",
+        ] {
+            assert!(
+                matches!(
+                    prepare_new_vault_dir(&p, bad, std::iter::empty()),
+                    Err(VaultError::InvalidPath(_))
+                ),
+                "name {bad:?} should be rejected as InvalidPath"
+            );
+        }
+    }
+
+    #[test]
+    fn create_vault_dir_rejects_nested_vault() {
+        let parent = tempdir().unwrap();
+        let p = parent
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        // An existing vault at the parent itself: creating a child inside it is
+        // nesting and must be refused.
+        let err = prepare_new_vault_dir(&p, "inner", std::iter::once(p.as_str()));
+        assert!(matches!(err, Err(VaultError::InvalidPath(_))));
+        assert!(!parent.path().join("inner").exists(), "no dir left behind");
+    }
 }

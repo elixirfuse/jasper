@@ -88,36 +88,87 @@ pub(crate) fn extract_frontmatter(
     if lines.next()? != "---" {
         return None;
     }
-    let mut block = String::new();
+    let mut block_lines: Vec<&str> = Vec::new();
     let mut closed = false;
-    for line in lines {
+    for line in &mut lines {
         if line == "---" {
             closed = true;
             break;
         }
-        block.push_str(line);
-        block.push('\n');
+        block_lines.push(line);
     }
     if !closed {
         return None;
     }
 
     let mut map = std::collections::HashMap::new();
-    for line in block.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with('-') {
-            continue; // blank, comment, or list item
+    let mut i = 0usize;
+    while i < block_lines.len() {
+        let line = block_lines[i].trim();
+        if line.is_empty() || line.starts_with('#') {
+            i += 1;
+            continue;
+        }
+        // Skip list items that aren't consumed by a parent list key.
+        if line.starts_with('-') {
+            i += 1;
+            continue;
         }
         let Some((key, val)) = line.split_once(':') else {
+            i += 1;
             continue;
         };
         let key = key.trim();
         if key.is_empty() {
+            i += 1;
             continue;
         }
-        // Strip one layer of surrounding quotes if present.
-        let val = val.trim().trim_matches('"').trim_matches('\'').trim();
+        let val = val.trim();
+
+        // Flow-style list: `tags: [one, two, three]` or `tags: ["one", "two"]`
+        if (val.starts_with('[') && val.ends_with(']')) || val.is_empty() {
+            let is_list_key = matches!(key, "tags" | "aliases" | "cssclasses");
+            let mut items: Vec<String> = Vec::new();
+
+            // Collect flow-style items: `[a, b, c]`.
+            if val.starts_with('[') && val.ends_with(']') {
+                let inner = &val[1..val.len() - 1];
+                for item in inner.split(',') {
+                    let item = item.trim().trim_matches('"').trim_matches('\'').trim();
+                    if !item.is_empty() {
+                        items.push(item.to_owned());
+                    }
+                }
+            }
+
+            // Collect block-style items: following indented `- item` lines.
+            if is_list_key {
+                i += 1;
+                while i < block_lines.len() {
+                    let next = block_lines[i].trim();
+                    if next.starts_with("- ") || next.starts_with("-\t") {
+                        let item = next[1..].trim().trim_matches('"').trim_matches('\'').trim();
+                        if !item.is_empty() {
+                            items.push(item.to_owned());
+                        }
+                        i += 1;
+                    } else if next.is_empty() || next.starts_with('#') {
+                        i += 1;
+                        continue;
+                    } else {
+                        break;
+                    }
+                }
+                // Store as comma-joined string so callers can split.
+                map.insert(key.to_owned(), items.join(", "));
+                continue;
+            }
+        }
+
+        // Simple key: value — strip one layer of surrounding quotes.
+        let val = val.trim_matches('"').trim_matches('\'').trim();
         map.insert(key.to_owned(), val.to_owned());
+        i += 1;
     }
     Some(map)
 }

@@ -322,6 +322,7 @@ pub fn run() {
             commands::get_file_metadata,
             commands::get_file_tags,
             commands::add_vault,
+            commands::create_vault,
             commands::remove_vault,
             commands::list_vaults,
             commands::open_vault,

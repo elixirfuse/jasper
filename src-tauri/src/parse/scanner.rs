@@ -191,6 +191,9 @@ pub fn scan<F: FnMut(Span)>(s: &str, mut f: F) {
         // #18: require a word boundary before the `#` (so `abc#def` and a URL
         // fragment `x.com#frag` are not tags), and at least one non-digit in the
         // name (so `#123` is not a tag), matching Obsidian.
+        // #57: `/` is allowed for nested tags (`#todo/high`, `#status/active`),
+        // matching Obsidian's tag parser (EH-0019). A tag component before or
+        // after `/` must still contain at least one non-digit in the aggregate.
         if b == b'#' {
             let boundary_ok = i == 0 || {
                 let p = bytes[i - 1];
@@ -203,8 +206,10 @@ pub fn scan<F: FnMut(Span)>(s: &str, mut f: F) {
                 let mut consumed = 0usize;
                 let mut has_non_digit = false;
                 for c in rest.chars() {
-                    if c.is_alphanumeric() || c == '-' || c == '_' {
-                        if !c.is_numeric() {
+                    if c.is_alphanumeric() || c == '-' || c == '_' || c == '/' {
+                        // A tag must contain at least one letter, hyphen, or
+                        // underscore — digits and slashes alone don't count.
+                        if c.is_alphabetic() || c == '-' || c == '_' {
                             has_non_digit = true;
                         }
                         consumed += c.len_utf8();

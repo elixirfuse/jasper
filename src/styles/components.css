@@ -874,3 +874,111 @@
   padding: 1px 8px;
   font-size: var(--font-size-xs);
 }
+
+/* ── Vault manager ──────────────────────────────────────── */
+/* Single-column layout: overrides .modal's row flex (used for settings). */
+.vault-manager {
+  flex-direction: column;
+  width: 460px;
+  max-width: 90vw;
+  padding: 24px;
+  gap: 16px;
+}
+.vault-manager h2 {
+  margin: 0;
+  font-size: 18px;
+}
+.vault-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 45vh;
+  overflow-y: auto;
+}
+.vault-empty {
+  color: var(--text-muted);
+  font-size: 13px;
+  padding: 12px 4px;
+}
+.vault-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.vault-row:hover {
+  background: var(--hover-bg);
+}
+.vault-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.vault-row-name {
+  font-weight: 500;
+  color: var(--text);
+}
+.vault-row-path {
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vault-open-badge {
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 400;
+  margin-left: 6px;
+}
+.vault-row-remove {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  font-size: 16px;
+  line-height: 1;
+  color: var(--text-muted);
+  border-radius: 4px;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  opacity: 0;
+}
+.vault-row:hover .vault-row-remove { opacity: 1; }
+.vault-row-remove:hover { background: var(--active-bg); color: var(--text); }
+.vault-manager-actions {
+  display: flex;
+  gap: 8px;
+}
+.vault-create-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.vault-field-label {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 4px;
+}
+.vault-create-form input {
+  width: 100%;
+  box-sizing: border-box;
+}
+.vault-field-row {
+  display: flex;
+  gap: 8px;
+}
+.vault-field-row input { flex: 1; }
+.vault-create-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+/* The bottom-left vault-name status item is now a switcher trigger. */
+.vault-name[data-action] { cursor: pointer; }
+.vault-name[data-action]:hover { color: var(--text); }

@@ -27,8 +27,12 @@ function bindEvents() {
   document.addEventListener('click', e => {
     const btn = e.target.closest('.settings-nav-item');
     if (!btn) return;
-    $$('.settings-nav-item').forEach(b => b.classList.remove('active'));
+    $$('.settings-nav-item').forEach(b => {
+      b.classList.remove('active');
+      b.setAttribute('aria-selected', 'false');
+    });
     btn.classList.add('active');
+    btn.setAttribute('aria-selected', 'true');
     state.activeSettingsTab = btn.dataset.tab;
     renderSettingsPanel(btn.dataset.tab);
   });

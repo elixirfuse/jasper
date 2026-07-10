@@ -278,14 +278,14 @@ function renderHotkeysPanel(filterText) {
     const safeLabel = _escapeHtml(label);
     const display = chords.length
       ? _escapeHtml(chords.map(chordToDisplay).join(' / '))
-      : '<span style="color:var(--text-faint);font-size:12px">Blank</span>';
+      : `<span style="color:var(--text-faint);font-size:12px" data-i18n-text="settings.hotkeys.blank">${I18n.t("settings.hotkeys.blank")}</span>`;
     rows.push(`
       <div class="settings-item" style="min-height:36px;padding:6px 0" data-hk-cmd="${safeId}">
         <div class="settings-item-label">${safeLabel}</div>
         <div style="display:flex;align-items:center;gap:8px">
           <kbd class="hk-chord" style="background:var(--active-bg);border:1px solid var(--border);border-radius:3px;padding:2px 6px;font-size:11px;font-family:var(--font-mono)">${display}</kbd>
-          <button class="hk-rebind-btn" data-hk-rebind="${safeId}" title="Rebind" style="width:20px;height:20px;border-radius:50%;border:1px solid var(--border);color:var(--text-muted);font-size:14px;display:flex;align-items:center;justify-content:center">+</button>
-          ${chords.length ? `<button class="hk-reset-btn" data-hk-reset="${safeId}" title="Reset to default" style="width:20px;height:20px;border-radius:50%;border:1px solid var(--border);color:var(--text-muted);font-size:11px;display:flex;align-items:center;justify-content:center">↺</button>` : ''}
+          <button class="hk-rebind-btn" data-hk-rebind="${safeId}" title="Rebind" data-i18n-title="settings.hotkeys.rebind_title" data-i18n-aria-label="settings.hotkeys.rebind_title" style="width:20px;height:20px;border-radius:50%;border:1px solid var(--border);color:var(--text-muted);font-size:14px;display:flex;align-items:center;justify-content:center">+</button>
+          ${chords.length ? `<button class="hk-reset-btn" data-hk-reset="${safeId}" title="Reset to default" data-i18n-title="settings.hotkeys.reset_title" data-i18n-aria-label="settings.hotkeys.reset_title" style="width:20px;height:20px;border-radius:50%;border:1px solid var(--border);color:var(--text-muted);font-size:11px;display:flex;align-items:center;justify-content:center">↺</button>` : ''}
         </div>
       </div>`);
   };
@@ -297,17 +297,22 @@ function renderHotkeysPanel(filterText) {
     }
   }
   for (const c of COMMANDS) {
-    if (c.id) pushRow(c.id, c.label);
+    if (c.id) {
+      const label = _hotkeyLabel(c.id) || c.label;
+      pushRow(c.id, label);
+    }
   }
   panel.innerHTML = rows.length
     ? rows.join('')
-    : `<div class="empty-state" style="padding:24px;text-align:center;color:var(--text-muted)">No matching hotkeys</div>`;
+    : `<div class="empty-state" style="padding:24px;text-align:center;color:var(--text-muted)" data-i18n-text="settings.hotkeys.no_matching">${I18n.t("settings.hotkeys.no_matching")}</div>`;
 }
 
 // Human label for a command id, falling back to the palette label if known.
 function _hotkeyLabel(id) {
   const c = COMMANDS.find(c => c.id === id);
-  return c ? c.label : '';
+  if (!c) return '';
+  const translatedLabel = I18n.t("commands." + id);
+  return (translatedLabel && translatedLabel !== "commands." + id) ? translatedLabel : c.label;
 }
 
 // Wire the filter input, per-row rebind/reset buttons, and the global reset.
@@ -439,6 +444,19 @@ async function _initCorePluginsPanel() {
 // Read community plugin enabled ids from disk, sync checkboxes, and wire
 // change handlers so toggling a plugin persists the full enabled-ids list.
 async function _initCommunityPluginsPanel() {
+  const currentDesc = $('setting-community-current-desc');
+  if (currentDesc) {
+    currentDesc.textContent = I18n.t('settings.community_plugins.current_desc', { count: INSTALLED_PLUGIN_ENTRIES.length });
+  }
+  for (const entry of INSTALLED_PLUGIN_ENTRIES) {
+    const verEl = document.getElementById(`setting-community-plugin-${entry.id}-ver`);
+    if (verEl) {
+      const verText = I18n.t('settings.community_plugins.version_label', { ver: entry.ver });
+      const authorText = entry.author ? ' · ' + I18n.t('settings.community_plugins.by_author', { author: entry.author }) : '';
+      verEl.textContent = verText + authorText;
+    }
+  }
+
   if (!window.__TAURI__) return; // headless test env — leave static defaults
   let enabledIds;
   try {

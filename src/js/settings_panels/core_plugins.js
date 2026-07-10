@@ -50,7 +50,7 @@ const CORE_PLUGIN_ENTRIES = [
 // correct before the async getCorePlugins() call resolves. Each toggle
 // carries data-plugin-id so _initCorePluginsPanel() can find and wire it.
 SETTINGS_PANELS['core-plugins'] = `
-    <input type="text" placeholder="Search plugins..." style="width:100%;margin-bottom:16px;padding:6px 10px" />
+    <input type="text" placeholder="Search plugins..." data-i18n-placeholder="settings.core_plugins.search_placeholder" style="width:100%;margin-bottom:16px;padding:6px 10px" />
     ${CORE_PLUGIN_ENTRIES.map(e => {
       // Shipped defaults from Rust CORE_PLUGIN_DEFAULTS — keep in sync.
       const defaultsOn = [
@@ -62,11 +62,11 @@ SETTINGS_PANELS['core-plugins'] = `
       return `
       <div class="settings-item">
         <div class="settings-item-info">
-          <div class="settings-item-label">${e.name}</div>
-          <div class="settings-item-desc">${e.desc}</div>
+          <div class="settings-item-label" id="setting-core-plugin-${e.id}-lbl" data-i18n-text="settings.core_plugins.plugin_name.${e.id}">${e.name}</div>
+          <div class="settings-item-desc" id="setting-core-plugin-${e.id}-desc" data-i18n-text="settings.core_plugins.plugin_desc.${e.id}">${e.desc}</div>
         </div>
         <div class="settings-item-control">
-          <label class="toggle"><input type="checkbox" data-plugin-id="${e.id}" ${checked} /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
+          <label class="toggle"><input type="checkbox" data-plugin-id="${e.id}" aria-labelledby="setting-core-plugin-${e.id}-lbl" aria-describedby="setting-core-plugin-${e.id}-desc" ${checked} /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
         </div>
       </div>`;
     }).join('')}

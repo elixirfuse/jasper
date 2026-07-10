@@ -172,6 +172,13 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Compile Language Layer across initial Static Strings
   translateDOMTree(document.body);
 
+  // No vault open on boot: surface the vault manager as the primary UI
+  // (non-dismissable — there is nothing to fall back to). The empty-state
+  // placeholder still renders behind it as the fallback surface.
+  if (VAULT.length === 0 && typeof openVaultManager === 'function') {
+    openVaultManager({ dismissable: false });
+  }
+
   // ── Restore Vim keymap setting (EH-0010) ───────────────
   // Read the persisted toggle before any editor mounts so the first edit tab
   // starts in the right mode.

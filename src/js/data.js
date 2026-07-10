@@ -63,7 +63,7 @@ const COMMANDS = [
   { label: 'Export to PDF',            shortcut: '',    id: null },
   { label: 'Toggle bold',              shortcut: '⌘B',  id: 'toggle-bold' },
   { label: 'Toggle italic',            shortcut: '⌘I',  id: 'toggle-italic' },
-  { label: 'Insert template',          shortcut: '',    id: null },
+
   { label: 'Fold all headings',        shortcut: '',    id: null },
   { label: 'Unfold all headings',      shortcut: '',    id: null },
   { label: 'Sort by modified time',    shortcut: '',    id: null },
@@ -103,6 +103,12 @@ const state = {
   // (workspace_persistence.js) so a floating window never clobbers
   // workspace.json with its single-leaf view of the world.
   isFloatingWindow: false,
+  // File tree UI state: sort mode ('alpha' | 'alpha-desc') and auto-reveal toggle.
+  treeSortMode: 'alpha',
+  autoReveal: false,
+  // In-memory bookmarks: Set of vault-relative paths. No persistence yet;
+  // cleared when the vault is closed.
+  bookmarks: new Set(),
 };
 
 // ── DOM refs ────────────────────────────────────────────

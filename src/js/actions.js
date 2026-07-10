@@ -9,6 +9,29 @@
 function handleAction(action, btn) {
   switch (action) {
 
+    // ── Vault manager (list/open/create/remove vaults)
+    case 'open-vault-manager':
+      openVaultManager({ dismissable: true });
+      break;
+    case 'close-vault-manager':
+      closeVaultManager();
+      break;
+    case 'vault-create':
+      _showVaultCreateForm();
+      break;
+    case 'vault-create-cancel':
+      _hideVaultCreateForm();
+      break;
+    case 'vault-create-browse':
+      _vaultManagerBrowse();
+      break;
+    case 'vault-create-confirm':
+      _vaultManagerCreateConfirm();
+      break;
+    case 'vault-open-folder':
+      _vaultManagerOpenFolder();
+      break;
+
     // ── Sidebar / panel toggles
     case 'toggle-left-sidebar':
       setLeftPanel(!state.leftPanelOpen);
@@ -125,13 +148,72 @@ function handleAction(action, btn) {
       openCommandPalette();
       break;
 
-    case 'show-toast': {
-      const msgKey = btn?.dataset?.msg;
-      showToast(msgKey ? I18n.t(msgKey) : 'Action triggered');
+    // ── File explorer panel tools
+    case 'new-note-panel':
+      openNewNoteModal();
+      break;
+
+    case 'new-folder-panel': {
+      const name = window.prompt(I18n.t('panel_tool.new_folder_prompt') || 'Folder name:');
+      if (!name || !name.trim()) break;
+      api.createFolder(name.trim())
+        .then(() => reloadVaultTree())
+        .catch(err => showToast(`Create folder failed: ${err.message || err.code}`));
       break;
     }
 
-    // ── Reading view toggle
+    case 'cycle-sort-order': {
+      state.treeSortMode = state.treeSortMode === 'alpha' ? 'alpha-desc' : 'alpha';
+      VAULT.sort((a, b) => {
+        const cmp = a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+        return state.treeSortMode === 'alpha-desc' ? -cmp : cmp;
+      });
+      renderFileTree();
+      break;
+    }
+
+    case 'toggle-auto-reveal': {
+      state.autoReveal = !state.autoReveal;
+      if (state.autoReveal) {
+        // Expand folders to reveal the active file
+        _revealActiveFileInTree();
+      }
+      break;
+    }
+
+    case 'expand-all-folders': {
+      VAULT.forEach(n => { if (n.type === 'folder') n.open = true; });
+      renderFileTree();
+      break;
+    }
+
+    // ── Bookmarks panel tools
+    case 'toggle-bookmark': {
+      const leaf = _activeLeaf();
+      if (!leaf) break;
+      const activeTab = leaf.tabs.find(t => t.id === leaf.activeTabId);
+      if (!activeTab || !activeTab.path) {
+        showToast(I18n.t('bookmarks.no_file_open') || 'No file is open.');
+        break;
+      }
+      if (state.bookmarks.has(activeTab.path)) {
+        state.bookmarks.delete(activeTab.path);
+      } else {
+        state.bookmarks.add(activeTab.path);
+      }
+      break;
+    }
+
+    case 'close-bookmarks-panel': {
+      state.activePanel = 'file-explorer';
+      $$('.header-icon[data-panel]').forEach(b => b.classList.remove('active'));
+      const filesBtn = document.querySelector('.header-icon[data-panel="file-explorer"]');
+      if (filesBtn) filesBtn.classList.add('active');
+      $$('#left-panel .panel-view').forEach(v => v.classList.remove('active'));
+      const panelEl = $('panel-file-explorer');
+      if (panelEl) panelEl.classList.add('active');
+      break;
+    }
     case 'toggle-reading-view':
       toggleReadingView();
       break;

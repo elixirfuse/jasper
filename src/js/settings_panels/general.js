@@ -6,10 +6,10 @@
 'use strict';
 
 SETTINGS_PANELS.general = `
-    <div class="settings-group-heading">App</div>
+    <div class="settings-group-heading" data-i18n-text="settings.general.app_section">App</div>
     <div class="settings-item">
       <div class="settings-item-info">
-        <div class="settings-item-label">App version</div>
+        <div class="settings-item-label" data-i18n-text="settings.general.app_version">App version</div>
       </div>
       <div class="settings-item-control">
         <span style="color:var(--text-muted);font-size:13px">0.1.0</span>
@@ -17,7 +17,7 @@ SETTINGS_PANELS.general = `
     </div>
     <div class="settings-item">
       <div class="settings-item-info">
-        <div class="settings-item-label">Installer version</div>
+        <div class="settings-item-label" data-i18n-text="settings.general.installer_version">Installer version</div>
       </div>
       <div class="settings-item-control">
         <span style="color:var(--text-muted);font-size:13px">0.1.0</span>
@@ -25,48 +25,55 @@ SETTINGS_PANELS.general = `
     </div>
     <div class="settings-item">
       <div class="settings-item-info">
-        <div class="settings-item-label">Automatic updates</div>
-        <div class="settings-item-desc">Automatically update Jasper when a new version is available</div>
+        <div class="settings-item-label" id="setting-general-auto-update-lbl" data-i18n-text="settings.general.auto_update">Automatic updates</div>
+        <div class="settings-item-desc" id="setting-general-auto-update-desc" data-i18n-text="settings.general.auto_update_desc">Automatically update Jasper when a new version is available</div>
       </div>
       <div class="settings-item-control">
-        <label class="toggle"><input type="checkbox" id="setting-auto-update" checked /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
+        <label class="toggle"><input type="checkbox" id="setting-auto-update" aria-labelledby="setting-general-auto-update-lbl" aria-describedby="setting-general-auto-update-desc" checked /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
       </div>
     </div>
-    <div class="settings-group-heading">Language</div>
+    <div class="settings-group-heading" data-i18n-text="settings.general.lang_section">Language</div>
     <div class="settings-item">
       <div class="settings-item-info">
-        <div class="settings-item-label">Language</div>
-        <div class="settings-item-desc">Change the display language.</div>
+        <div class="settings-item-label" id="setting-general-lang-lbl" data-i18n-text="settings.general.lang_label">Language</div>
+        <div class="settings-item-desc" id="setting-general-lang-desc" data-i18n-text="settings.general.lang_desc">Change the display language.</div>
       </div>
       <div class="settings-item-control">
-        <select class="settings-select" id="setting-locale">
-          <option value="auto">System Default</option>
+        <select class="settings-select" id="setting-locale" aria-labelledby="setting-general-lang-lbl" aria-describedby="setting-general-lang-desc">
+          <option value="auto" data-i18n-text="settings.general.lang_system">System Default</option>
           <option value="en">English</option>
           <option value="es">Español</option>
           <option value="zh">中文</option>
           <option value="fr">Français</option>
           <option value="de">Deutsch</option>
           <option value="ja">日本語</option>
+          <option value="ko">한국어</option>
+          <option value="pt">Português</option>
+          <option value="ru">Русский</option>
+          <option value="it">Italiano</option>
+          <option value="tr">Türkçe</option>
+          <option value="pl">Polski</option>
+          <option value="hi">हिन्दी</option>
         </select>
       </div>
     </div>
-    <div class="settings-group-heading">Advanced</div>
+    <div class="settings-group-heading" data-i18n-text="settings.general.advanced_section">Advanced</div>
     <div class="settings-item">
       <div class="settings-item-info">
-        <div class="settings-item-label">Command line interface (CLI)</div>
-        <div class="settings-item-desc">Run a local socket so the <code>jasper</code> command can open files, search, and run commands in this instance.</div>
+        <div class="settings-item-label" id="setting-general-cli-lbl" data-i18n-text="settings.general.cli">Command line interface (CLI)</div>
+        <div class="settings-item-desc" id="setting-general-cli-desc" data-i18n-text="settings.general.cli_desc">Run a local socket so the <code>jasper</code> command can open files, search, and run commands in this instance.</div>
       </div>
       <div class="settings-item-control">
-        <label class="toggle"><input type="checkbox" id="setting-cli-enabled" /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
+        <label class="toggle"><input type="checkbox" id="setting-cli-enabled" aria-labelledby="setting-general-cli-lbl" aria-describedby="setting-general-cli-desc" /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
       </div>
     </div>
     <div class="settings-item">
       <div class="settings-item-info">
-        <div class="settings-item-label">Register CLI on PATH</div>
-        <div class="settings-item-desc">Install a <code>jasper</code> launcher on your PATH (symlink on macOS/Linux) so it can be run from any terminal.</div>
+        <div class="settings-item-label" id="setting-general-reg-cli-lbl" data-i18n-text="settings.general.register_cli">Register CLI on PATH</div>
+        <div class="settings-item-desc" id="setting-general-reg-cli-desc" data-i18n-text="settings.general.register_cli_desc">Install a <code>jasper</code> launcher on your PATH (symlink on macOS/Linux) so it can be run from any terminal.</div>
       </div>
       <div class="settings-item-control">
-        <button class="settings-btn" id="setting-register-cli">Register</button>
+        <button class="settings-btn" id="setting-register-cli" data-i18n-text="settings.general.register_btn" aria-labelledby="setting-general-reg-cli-lbl" aria-describedby="setting-general-reg-cli-desc">Register</button>
       </div>
     </div>
   `;

@@ -8,109 +8,113 @@
 SETTINGS_PANELS.files = `
     <div class="settings-item">
       <div class="settings-item-info">
-        <div class="settings-item-label">Default file to open</div>
-        <div class="settings-item-desc">Choose which file to open when the app starts.</div>
+        <div class="settings-item-label" id="setting-files-default-file-lbl" data-i18n-text="settings.files.default_file_label">Default file to open</div>
+        <div class="settings-item-desc" id="setting-files-default-file-desc" data-i18n-text="settings.files.default_file_desc">Choose which file to open when the app starts.</div>
       </div>
       <div class="settings-item-control">
-        <select class="settings-select" id="setting-default-file">
-          <option value="last">Last opened</option>
-          <option value="new_tab">New tab</option>
+        <select class="settings-select" id="setting-default-file" aria-labelledby="setting-files-default-file-lbl" aria-describedby="setting-files-default-file-desc">
+          <option value="last" data-i18n-text="settings.files.default_file_last">Last opened</option>
+          <option value="new_tab" data-i18n-text="settings.files.default_file_new">New tab</option>
         </select>
       </div>
     </div>
     <div class="settings-item">
       <div class="settings-item-info">
-        <div class="settings-item-label">Default location for new notes</div>
-        <div class="settings-item-desc">Where newly created notes are placed.</div>
+        <div class="settings-item-label" id="setting-files-note-location-lbl" data-i18n-text="settings.files.note_location_label">Default location for new notes</div>
+        <div class="settings-item-desc" id="setting-files-note-location-desc" data-i18n-text="settings.files.note_location_desc">Where newly created notes are placed.</div>
       </div>
       <div class="settings-item-control">
-        <select class="settings-select" id="setting-note-location">
-          <option value="vault">Vault folder</option>
-          <option value="current">Current file folder</option>
-          <option value="specific">Specific folder</option>
+        <select class="settings-select" id="setting-note-location" aria-labelledby="setting-files-note-location-lbl" aria-describedby="setting-files-note-location-desc">
+          <option value="vault" data-i18n-text="settings.files.loc_vault">Vault folder</option>
+          <option value="current" data-i18n-text="settings.files.loc_current">Current file folder</option>
+          <option value="specific" data-i18n-text="settings.files.loc_specific">Specific folder</option>
         </select>
       </div>
     </div>
     <div class="settings-item">
       <div class="settings-item-info">
-        <div class="settings-item-label">Default location for new attachments</div>
-        <div class="settings-item-desc">Where newly added attachments (pasted images, dragged files) are placed.</div>
+        <div class="settings-item-label" id="setting-files-attachment-loc-lbl" data-i18n-text="settings.files.attachment_location_label">Default location for new attachments</div>
+        <div class="settings-item-desc" id="setting-files-attachment-loc-desc" data-i18n-text="settings.files.attachment_location_desc">Where newly added attachments (pasted images, dragged files) are placed.</div>
       </div>
       <div class="settings-item-control">
-        <select class="settings-select" id="attachment-location-select">
-          <option value="vault">Vault folder</option>
-          <option value="current">Current file folder</option>
-          <option value="subfolder">Specific folder</option>
+        <select class="settings-select" id="attachment-location-select" aria-labelledby="setting-files-attachment-loc-lbl" aria-describedby="setting-files-attachment-loc-desc">
+          <option value="vault" data-i18n-text="settings.files.loc_vault">Vault folder</option>
+          <option value="current" data-i18n-text="settings.files.loc_current">Current file folder</option>
+          <option value="subfolder" data-i18n-text="settings.files.loc_specific">Specific folder</option>
         </select>
       </div>
     </div>
     <div class="settings-item" id="attachment-subfolder-row" style="display:none">
       <div class="settings-item-info">
-        <div class="settings-item-label">Subfolder name</div>
-        <div class="settings-item-desc">Vault-relative path used when location is "Specific folder".</div>
+        <div class="settings-item-label" id="setting-files-subfolder-lbl" data-i18n-text="settings.files.subfolder_label">Subfolder name</div>
+        <div class="settings-item-desc" id="setting-files-subfolder-desc" data-i18n-text="settings.files.subfolder_desc">Vault-relative path used when location is "Specific folder".</div>
       </div>
       <div class="settings-item-control">
-        <input type="text" id="attachment-subfolder-input" placeholder="attachments" style="padding:6px 10px" />
+        <input type="text" id="attachment-subfolder-input" aria-labelledby="setting-files-subfolder-lbl" aria-describedby="setting-files-subfolder-desc" placeholder="attachments" data-i18n-placeholder="settings.files.subfolder_label" style="padding:6px 10px" />
       </div>
     </div>
     <div class="settings-item">
       <div class="settings-item-info">
-        <div class="settings-item-label">Attachment filename format</div>
-        <div class="settings-item-desc">Template for new attachment names. <code>\${date}</code> expands to the paste timestamp.</div>
+        <div class="settings-item-label" id="setting-files-attachment-format-lbl" data-i18n-text="settings.files.attachment_format_label">Attachment filename format</div>
+        <div class="settings-item-desc" id="setting-files-attachment-format-desc" data-i18n-text="settings.files.attachment_format_desc">Template for new attachment names. <code>\${date}</code> expands to the paste timestamp.</div>
       </div>
       <div class="settings-item-control">
-        <input type="text" id="attachment-format-input" placeholder="Pasted-\${date}.png" style="padding:6px 10px" />
+        <input type="text" id="attachment-format-input" aria-labelledby="setting-files-attachment-format-lbl" aria-describedby="setting-files-attachment-format-desc" placeholder="Pasted-\${date}.png" style="padding:6px 10px" />
       </div>
     </div>
-    <div class="settings-group-heading">Links</div>
+    <div class="settings-group-heading" data-i18n-text="settings.files.links_section">Links</div>
     <div class="settings-item">
       <div class="settings-item-info">
-        <div class="settings-item-label">New link format</div>
-        <div class="settings-item-desc">What links to insert when auto-generating internal links.</div>
+        <div class="settings-item-label" id="setting-files-link-format-lbl" data-i18n-text="settings.files.link_format_label">New link format</div>
+        <div class="settings-item-desc" id="setting-files-link-format-desc" data-i18n-text="settings.files.link_format_desc">What links to insert when auto-generating internal links.</div>
       </div>
       <div class="settings-item-control">
-        <select class="settings-select" id="setting-link-format" style="min-width:180px">
-          <option value="shortest">Shortest path when possible</option>
-          <option value="relative">Relative path from note</option>
-          <option value="absolute">Absolute path in vault</option>
+        <select class="settings-select" id="setting-link-format" aria-labelledby="setting-files-link-format-lbl" aria-describedby="setting-files-link-format-desc" style="min-width:180px">
+          <option value="shortest" data-i18n-text="settings.files.link_shortest">Shortest path when possible</option>
+          <option value="relative" data-i18n-text="settings.files.link_relative">Relative path from note</option>
+          <option value="absolute" data-i18n-text="settings.files.link_absolute">Absolute path in vault</option>
         </select>
       </div>
     </div>
     <div class="settings-item">
       <div class="settings-item-info">
-        <div class="settings-item-label">Automatically update internal links</div>
-        <div class="settings-item-desc">Turn off to be prompted to update links after renaming a file.</div>
+        <div class="settings-item-label" id="setting-files-auto-update-links-lbl" data-i18n-text="settings.files.auto_update_links_label">Automatically update internal links</div>
+        <div class="settings-item-desc" id="setting-files-auto-update-links-desc" data-i18n-text="settings.files.auto_update_links_desc">Turn off to be prompted to update links after renaming a file.</div>
       </div>
       <div class="settings-item-control">
-        <label class="toggle"><input type="checkbox" id="setting-auto-update-links" /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
+        <label class="toggle"><input type="checkbox" id="setting-auto-update-links" aria-labelledby="setting-files-auto-update-links-lbl" aria-describedby="setting-files-auto-update-links-desc" /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
       </div>
     </div>
     <div class="settings-item">
       <div class="settings-item-info">
-        <div class="settings-item-label">Use [[Wikilinks]]</div>
-        <div class="settings-item-desc">Auto-generate Wikilinks for [[links]] and ![[images]] instead of Markdown links.</div>
+        <div class="settings-item-label" id="setting-files-use-wikilinks-lbl" data-i18n-text="settings.files.use_wikilinks_label">Use [[Wikilinks]]</div>
+        <div class="settings-item-desc" id="setting-files-use-wikilinks-desc" data-i18n-text="settings.files.use_wikilinks_desc">Auto-generate Wikilinks for [[links]] and ![[images]] instead of Markdown links.</div>
       </div>
       <div class="settings-item-control">
-        <label class="toggle"><input type="checkbox" id="setting-use-wikilinks" checked /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
+        <label class="toggle"><input type="checkbox" id="setting-use-wikilinks" aria-labelledby="setting-files-use-wikilinks-lbl" aria-describedby="setting-files-use-wikilinks-desc" checked /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
       </div>
     </div>
-    <div class="settings-group-heading">Trash</div>
+    <div class="settings-group-heading" data-i18n-text="settings.files.trash_section">Trash</div>
     <div class="settings-item">
       <div class="settings-item-info">
-        <div class="settings-item-label">Confirm before deleting files</div>
-        <div class="settings-item-desc">Avoid accidentally deleting files.</div>
+        <div class="settings-item-label" id="setting-files-confirm-delete-lbl" data-i18n-text="settings.files.confirm_delete_label">Confirm before deleting files</div>
+        <div class="settings-item-desc" id="setting-files-confirm-delete-desc" data-i18n-text="settings.files.confirm_delete_desc">Avoid accidentally deleting files.</div>
       </div>
       <div class="settings-item-control">
-        <label class="toggle"><input type="checkbox" id="setting-confirm-delete" checked /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
+        <label class="toggle"><input type="checkbox" id="setting-confirm-delete" aria-labelledby="setting-files-confirm-delete-lbl" aria-describedby="setting-files-confirm-delete-desc" checked /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
       </div>
     </div>
     <div class="settings-item">
       <div class="settings-item-info">
-        <div class="settings-item-label">Deleted files</div>
-        <div class="settings-item-desc">What happens to a file after you delete it.</div>
+        <div class="settings-item-label" id="setting-files-delete-mode-lbl" data-i18n-text="settings.files.delete_mode_label">Deleted files</div>
+        <div class="settings-item-desc" id="setting-files-delete-mode-desc" data-i18n-text="settings.files.delete_mode_desc">What happens to a file after you delete it.</div>
       </div>
       <div class="settings-item-control">
-        <select class="settings-select" id="delete-mode-select"><option value="system">Move to system trash</option><option value="trash">Move to .trash folder</option><option value="permanent">Permanently delete</option></select>
+        <select class="settings-select" id="delete-mode-select" aria-labelledby="setting-files-delete-mode-lbl" aria-describedby="setting-files-delete-mode-desc">
+          <option value="system" data-i18n-text="settings.files.delete_system">Move to system trash</option>
+          <option value="trash" data-i18n-text="settings.files.delete_trash">Move to .trash folder</option>
+          <option value="permanent" data-i18n-text="settings.files.delete_permanent">Permanently delete</option>
+        </select>
       </div>
     </div>
   `;

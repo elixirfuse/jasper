@@ -106,28 +106,22 @@ async function _loadOnePlugin(id, dir, app) {
       return;
     }
 
-    // 4. Instantiate BEFORE injecting CSS so a throwing constructor never
-    //    leaves an orphaned <style id="plugin-css-{id}"> behind: on a throw
-    //    the instance never enters _loadedPlugins, so the catch below can't
-    //    reach _unloadOnePlugin/_removePluginCss. Injecting only after a
-    //    successful `new` keeps the style tag's lifetime tied to a tracked
-    //    instance (and a reloadPlugins cycle unloads first, which removes it).
+    // 4. Instantiate. On success, CSS is injected by Plugin.loadCSS()
+    //    which registers style removal so the unload chain handles cleanup.
     const instance = new PluginClass(app, {
       ...manifest,
       id,
       dir,
     });
 
-    // 5. Inject styles.css if it exists (now that instantiation succeeded).
-    await _injectPluginCss(id, dir);
+    // 5. Load CSS (inside Plugin.register() so it auto-removes on unload).
+    await instance.loadCSS();
 
     _loadedPlugins.set(id, instance);
 
     try {
-      const result = instance.load();
-      if (result && typeof result.then === 'function') {
-        await result;
-      }
+      // Plugin.load() is async — it awaits onload(), then loads children.
+      await instance.load();
       console.log(`[plugins] loaded: ${id} (${manifest?.name || id})`);
     } catch (err) {
       console.error(`[plugins] ${id}: onload() threw`, err);
@@ -147,14 +141,13 @@ async function _unloadOnePlugin(id) {
   if (!instance) return;
   _loadedPlugins.delete(id);
 
+  // Plugin.unload() handles CSS removal via its register() chain
+  // (loadCSS registers the style-removal teardown).
   try {
     instance.unload();
   } catch (err) {
     console.error(`[plugins] ${id}: onunload() threw`, err);
   }
-
-  // Remove injected CSS.
-  _removePluginCss(id);
 
   console.log(`[plugins] unloaded: ${id}`);
 }
@@ -179,7 +172,85 @@ function _evalPlugin(code, id, pluginDir) {
     if (name === 'obsidian') {
       return window.__obsidianModule;
     }
-    // Future: add support for other modules (e.g. @codemirror/*).
+    // CodeMirror 6 module stubs — these are the five packages Obsidian
+    // ships to plugins (EH-0014 bite 1). Real implementations would
+    // require the CM6 bundles to be loaded; stubs prevent crashes for
+    // plugins that reference these.
+    if (name === '@codemirror/view') {
+      return (window.CodeMirrorViewModule ||= {
+        EditorView: class EditorView {
+          constructor(config) { this.state = config.state; this.dom = document.createElement('div'); }
+          destroy() {}
+        },
+        keymap: {},
+        placeholder: () => [],
+        drawSelection: () => [],
+        highlightActiveLine: () => [],
+        highlightSpecialChars: () => [],
+        rectangularSelection: () => [],
+        crosshairCursor: () => [],
+        ViewPlugin: { define: () => ({}) },
+        Decoration: { replace: () => ({}), mark: () => ({}), widget: () => ({}) },
+        WidgetType: class WidgetType { constructor() {} toDOM() { return document.createElement('span'); } },
+      });
+    }
+    if (name === '@codemirror/state') {
+      return (window.CodeMirrorStateModule ||= {
+        EditorState: { create: () => ({ doc: { toString: () => '' } }) },
+        StateField: { define: () => ({}) },
+        StateEffect: { define: () => ({}) },
+        RangeSet: { of: () => ({}) },
+        RangeSetBuilder: class RangeSetBuilder { add() {} finish() { return {}; } },
+        Text: { of: (s) => ({ toString: () => s, length: s.length }) },
+        EditorSelection: { cursor: () => ({}) },
+        Transaction: {},
+        Annotation: { define: () => ({}) },
+      });
+    }
+    if (name === '@codemirror/language') {
+      return (window.CodeMirrorLanguageModule ||= {
+        syntaxTree: () => null,
+        syntaxHighlighting: () => [],
+        foldGutter: () => [],
+        indentOnInput: () => [],
+        bracketMatching: () => [],
+        foldService: () => [],
+        LanguageSupport: class LanguageSupport {},
+        StreamLanguage: { define: () => ({}) },
+      });
+    }
+    if (name === '@codemirror/commands') {
+      return (window.CodeMirrorCommandsModule ||= {
+        history: () => [],
+        historyKeymap: [],
+        indentMore: {},
+        indentLess: {},
+      });
+    }
+    // Lezer parser stubs (Obsidian ships these to plugins).
+    if (name === '@lezer/common') {
+      return (window.LezerCommonModule ||= {
+        NodeType: { define: () => ({}) },
+        NodeSet: class NodeSet {},
+        Tree: class Tree {},
+        TreeCursor: class TreeCursor {},
+        Input: class Input {},
+        parseMixed: () => ({}),
+      });
+    }
+    if (name === '@lezer/lr') {
+      return (window.LezerLrModule ||= {
+        LRParser: class LRParser {},
+        ContextTracker: class ContextTracker {},
+      });
+    }
+    if (name === '@lezer/highlight') {
+      return (window.LezerHighlightModule ||= {
+        HighlightStyle: { define: () => ({}) },
+        tags: {},
+        classHighlightStyle: () => ({}),
+      });
+    }
     throw new Error(`[plugins] ${id}: require('${name}') is not supported`);
   };
 
@@ -204,28 +275,6 @@ function _evalPlugin(code, id, pluginDir) {
   }
 }
 
-// ── CSS injection ───────────────────────────────────────────────────────
-
-async function _injectPluginCss(id, dir) {
-  try {
-    const css = await _readPluginFile(dir, 'styles.css');
-    if (!css) return;
-
-    const style = document.createElement('style');
-    style.id = `plugin-css-${id}`;
-    style.textContent = css;
-    document.head.appendChild(style);
-  } catch (err) {
-    // CSS is optional — a missing or broken styles.css is not an error.
-    console.warn(`[plugins] ${id}: styles.css failed to load`, err);
-  }
-}
-
-function _removePluginCss(id) {
-  const el = document.getElementById(`plugin-css-${id}`);
-  if (el) el.remove();
-}
-
 // ── File I/O ─────────────────────────────────────────────────────────────
 
 // Reads a text file from the plugin directory via the Tauri backend.
@@ -246,6 +295,12 @@ async function _readPluginFile(dir, filename) {
     // files like styles.css.
     return null;
   }
+}
+
+// Wire the file reader into plugins.js so Plugin.loadCSS(), loadData(),
+// and saveData() can use the Tauri-backed reader.
+if (typeof window.__setPluginFileReader === 'function') {
+  window.__setPluginFileReader(_readPluginFile);
 }
 
 // ── Plugin command hooks (called by Jasper's hotkey/command system) ────

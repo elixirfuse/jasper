@@ -163,31 +163,33 @@ function renderFileTreePlaceholder(tree) {
   const wrapper = document.createElement('div');
   wrapper.className = 'file-tree-empty';
   wrapper.innerHTML = `
-    <p style="margin:0 0 10px;">No vault open</p>
-    <button class="open-vault-btn" type="button">Open vault</button>
+    <p style="margin:0 0 10px;" data-i18n-text="vault.none_open">No vault open</p>
+    <button class="open-vault-btn" type="button" data-i18n-text="vault.manage">Manage vaults</button>
   `;
-  wrapper.querySelector('.open-vault-btn').addEventListener('click', async () => {
-    try {
-      const nodes = await api.selectVault();
-      if (!nodes) return; // user cancelled
-      // Tear down the previous vault's plugins before opening the new one
-      // (no-op when none are loaded; mirrors the CLI switch path).
-      try { await _shutdownPlugins(); } catch (e) { console.error('[plugins] shutdown failed:', e); }
-      VAULT = nodes.map(n => toVaultNode(n, null));
-      // Load the per-vault config (EH-0015 §2) so appearance/delete-mode
-      // controls apply and persist for this session — without this, this
-      // being the only vault-open path besides startup auto-open, every
-      // change made after opening a vault this way would silently no-op.
-      await _loadAndApplyVaultConfig();
-      // Boot this vault's plugins (mirrors cold-start ordering: open ->
-      // config -> plugins). _bootPlugins swallows its own errors internally.
-      await _bootPlugins();
-    } catch (err) {
-      console.error('selectVault failed:', err);
-    }
-    renderFileTree();
+  // Route through the vault manager (list/create/open) rather than the raw
+  // folder picker — it's the single entry point for every vault action now.
+  wrapper.querySelector('.open-vault-btn').addEventListener('click', () => {
+    openVaultManager({ dismissable: false });
   });
+  translateDOMTree(wrapper);
   tree.appendChild(wrapper);
+}
+
+// Apply a freshly-opened vault's file tree (from openVault/createVault/
+// selectVault) to the UI: tear down the old vault's plugins, swap VAULT, load
+// the per-vault config, boot plugins, re-render. Shared by the placeholder,
+// the vault manager, and cold-start so the open ceremony lives in one place.
+async function _applyOpenedVault(nodes) {
+  // Tear down the previous vault's plugins before opening the new one
+  // (no-op when none are loaded; mirrors the CLI switch path).
+  try { await _shutdownPlugins(); } catch (e) { console.error('[plugins] shutdown failed:', e); }
+  VAULT = nodes.map(n => toVaultNode(n, null));
+  // Load the per-vault config (EH-0015 §2) so appearance/delete-mode controls
+  // apply and persist for this session.
+  await _loadAndApplyVaultConfig();
+  // Boot this vault's plugins (open -> config -> plugins ordering).
+  await _bootPlugins();
+  renderFileTree();
 }
 
 // Shared HTML-entity escaper for untrusted vault text (filenames, frontmatter,
@@ -201,4 +203,28 @@ function _escapeHtml(s) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+// ── Auto-reveal: expand folder ancestors of the active file ──
+// Called when the auto-reveal toggle is turned on and on every tab switch.
+// Walks up from the active file's path, opening every ancestor folder, then
+// re-renders the tree so the active file is visible and highlighted.
+function _revealActiveFileInTree() {
+  const leaf = _activeLeaf();
+  if (!leaf) return;
+  const activeTab = leaf.tabs.find(t => t.id === leaf.activeTabId);
+  if (!activeTab || !activeTab.path) return;
+  const activePath = activeTab.path;
+
+  // Open every ancestor folder of the active path.
+  let changed = false;
+  for (const node of VAULT) {
+    if (node.type !== 'folder') continue;
+    // A folder is an ancestor if the active path starts with "folderPath/"
+    const prefix = node.rel_path + '/';
+    if (activePath === node.rel_path || activePath.startsWith(prefix)) {
+      if (!node.open) { node.open = true; changed = true; }
+    }
+  }
+  if (changed) renderFileTree();
 }

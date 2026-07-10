@@ -115,6 +115,29 @@ const api = {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // Create a brand-new vault: mkdir `name` under `parent`, seed Welcome.md,
+  // register and open it. Returns the flat file tree (Vec<FileNode>), same
+  // shape as openVault. Rejects a duplicate name (AlreadyExists) or an invalid
+  // name (InvalidPath).
+  createVault(parent, name) {
+    this._resourcePrefixCache = null; // token rotates on vault change (see getResourcePrefix)
+    return window.__TAURI__.core.invoke('create_vault', { parent, name })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Prompt for a parent folder via the native OS dialog (used by the vault
+  // manager's "Create new vault" flow). Falls back to window.prompt when the
+  // Tauri dialog plugin is unavailable (headless tests inject their own stub).
+  async pickFolder() {
+    const dialog = window.__TAURI__ && window.__TAURI__.dialog;
+    if (dialog && typeof dialog.open === 'function') {
+      const p = await dialog.open({ directory: true, multiple: false });
+      return p && String(p).trim() ? String(p).trim() : null;
+    }
+    const p = window.prompt('Enter the parent folder path:');
+    return p && String(p).trim() ? String(p).trim() : null;
+  },
+
   // Remove a vault from the registry by id. Returns true if removed, false if
   // absent or currently open (open vaults can't be removed).
   removeVault(id) {

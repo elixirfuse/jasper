@@ -467,7 +467,7 @@ function renderTabs(leafId) {
     const icon = (registeredView && registeredView.icon) || TAB_ICONS[tab.icon] || TAB_ICONS.md;
     el.innerHTML = `
       ${icon}<span class="tab-title">${_escapeHtml(displayTitle)}${tab.dirty ? ' •' : ''}</span>
-      ${isActive ? '<button class="tab-close" title="Close tab">×</button>' : ''}
+      ${isActive ? `<button class="tab-close" title="${I18n.t("commands.close-tab")}" data-i18n-title="commands.close-tab" data-i18n-aria-label="commands.close-tab">×</button>` : ''}
     `;
     bar.insertBefore(el, newTabBtn);
   });

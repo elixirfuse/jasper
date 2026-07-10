@@ -32,46 +32,46 @@ const INSTALLED_PLUGIN_ENTRIES = [
 SETTINGS_PANELS['community-plugins'] = `
     <div class="settings-item">
       <div class="settings-item-info">
-        <div class="settings-item-label">Restricted mode</div>
-        <div class="settings-item-desc">Restricted mode is off. Turn on to disable community plugins.</div>
+        <div class="settings-item-label" id="setting-community-restricted-lbl" data-i18n-text="settings.community_plugins.restricted_label">Restricted mode</div>
+        <div class="settings-item-desc" id="setting-community-restricted-desc" data-i18n-text="settings.community_plugins.restricted_desc">Restricted mode is off. Turn on to disable community plugins.</div>
       </div>
       <div class="settings-item-control">
-        <button class="settings-btn">Turn on and reload</button>
+        <button class="settings-btn" data-i18n-text="settings.community_plugins.restricted_btn" aria-labelledby="setting-community-restricted-lbl" aria-describedby="setting-community-restricted-desc">Turn on and reload</button>
       </div>
     </div>
     <div class="settings-item">
       <div class="settings-item-info">
-        <div class="settings-item-label">Community plugins</div>
-        <div class="settings-item-desc">Browse and install community plugins made by our amazing community.</div>
+        <div class="settings-item-label" id="setting-community-plugins-lbl" data-i18n-text="settings.community_plugins.community_label">Community plugins</div>
+        <div class="settings-item-desc" id="setting-community-plugins-desc" data-i18n-text="settings.community_plugins.community_desc">Browse and install community plugins made by our amazing community.</div>
       </div>
       <div class="settings-item-control">
-        <button class="settings-btn primary">Browse</button>
+        <button class="settings-btn primary" data-i18n-text="settings.community_plugins.browse_btn" aria-labelledby="setting-community-plugins-lbl" aria-describedby="setting-community-plugins-desc">Browse</button>
       </div>
     </div>
     <div class="settings-item">
       <div class="settings-item-info">
-        <div class="settings-item-label">Current plugins</div>
-        <div class="settings-item-desc">You currently have ${INSTALLED_PLUGIN_ENTRIES.length} plugins installed.</div>
+        <div class="settings-item-label" id="setting-community-current-lbl" data-i18n-text="settings.community_plugins.current_label">Current plugins</div>
+        <div class="settings-item-desc" id="setting-community-current-desc">You currently have ${INSTALLED_PLUGIN_ENTRIES.length} plugins installed.</div>
       </div>
       <div class="settings-item-control">
-        <button class="settings-btn">Check for updates</button>
+        <button class="settings-btn" data-i18n-text="settings.community_plugins.updates_btn" aria-labelledby="setting-community-current-lbl" aria-describedby="setting-community-current-desc">Check for updates</button>
       </div>
     </div>
-    <div class="settings-group-heading">Installed plugins</div>
-    <input type="text" placeholder="Search installed plugins..." style="width:100%;margin-bottom:12px;padding:6px 10px" />
+    <div class="settings-group-heading" data-i18n-text="settings.community_plugins.installed_heading">Installed plugins</div>
+    <input type="text" placeholder="Search installed plugins..." data-i18n-placeholder="settings.community_plugins.search_placeholder" style="width:100%;margin-bottom:12px;padding:6px 10px" />
     ${INSTALLED_PLUGIN_ENTRIES.map(({ id, name, ver, author, desc }) => `
       <div class="settings-item" style="align-items:flex-start;padding:12px 0">
         <div class="settings-item-info">
-          <div class="settings-item-label">${name}</div>
-          <div class="settings-item-desc">Version: ${ver}${author ? ' · By ' + author : ''}</div>
-          <div class="settings-item-desc">${desc}</div>
+          <div class="settings-item-label" id="setting-community-plugin-${id}-lbl">${name}</div>
+          <div class="settings-item-desc" id="setting-community-plugin-${id}-ver">Version: ${ver}${author ? ' · By ' + author : ''}</div>
+          <div class="settings-item-desc" id="setting-community-plugin-${id}-desc">${desc}</div>
         </div>
         <div class="settings-item-control" style="display:flex;align-items:center;gap:4px;margin-top:4px">
-          <button title="Options" style="width:22px;height:22px;border-radius:3px;border:1px solid var(--border)">⚙</button>
-          <button title="Pin to ribbon" style="width:22px;height:22px;border-radius:3px;border:1px solid var(--border)">+</button>
-          <button title="Favorite" style="width:22px;height:22px;border-radius:3px;border:1px solid var(--border)">♥</button>
-          <button title="Uninstall" style="width:22px;height:22px;border-radius:3px;border:1px solid var(--border);color:var(--warning)">🗑</button>
-          <label class="toggle" style="margin-left:4px"><input type="checkbox" data-plugin-id="${id}" checked /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
+          <button title="Options" data-i18n-title="settings.community_plugins.opt_title" aria-labelledby="setting-community-plugin-${id}-lbl" style="width:22px;height:22px;border-radius:3px;border:1px solid var(--border)">⚙</button>
+          <button title="Pin to ribbon" data-i18n-title="settings.community_plugins.pin_title" aria-labelledby="setting-community-plugin-${id}-lbl" style="width:22px;height:22px;border-radius:3px;border:1px solid var(--border)">+</button>
+          <button title="Favorite" data-i18n-title="settings.community_plugins.fav_title" aria-labelledby="setting-community-plugin-${id}-lbl" style="width:22px;height:22px;border-radius:3px;border:1px solid var(--border)">♥</button>
+          <button title="Uninstall" data-i18n-title="settings.community_plugins.un_title" aria-labelledby="setting-community-plugin-${id}-lbl" style="width:22px;height:22px;border-radius:3px;border:1px solid var(--border);color:var(--warning)">🗑</button>
+          <label class="toggle" style="margin-left:4px"><input type="checkbox" data-plugin-id="${id}" aria-labelledby="setting-community-plugin-${id}-lbl" aria-describedby="setting-community-plugin-${id}-desc" checked /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
         </div>
       </div>
     `).join('')}

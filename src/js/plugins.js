@@ -49,13 +49,19 @@ class Component {
   // load() twice without an intervening unload() is a no-op, matching
   // Obsidian (addChild() calls this on an already-loaded parent's children
   // without double-firing onload()).
+  //
+  // Obsidian's Component.load() is synchronous (onload is called but not
+  // awaited — async onload is only awaited by Plugin.load()).
   load() {
     if (this._loaded) return;
     this._loaded = true;
-    // Return onload()'s value so a caller (plugin_loader's `await result`)
-    // can await an async onload(). Without the return the loader always sees
-    // undefined and never awaits.
-    return this.onload();
+    this.onload();
+    // Load all children that were added before this component finished
+    // loading (Plugin.load() also loads children, but that's the Plugin
+    // override — Component.load() handles the base case).
+    for (const child of this._children.slice()) {
+      child.load();
+    }
   }
 
   // Reverses load(): recurses into children, drains queued teardown
@@ -93,20 +99,32 @@ class Component {
     if (typeof callback === 'function') this._events.push(callback);
   }
 
-  // Tracks an EventRef so it auto-unsubscribes on unload(). Accepted shapes
-  // (defensive, since the Events/Vault/Workspace emitter classes this
-  // pairs with are follow-on work): an object exposing offref(), or an
-  // {e, offref} pair where e.offref(ref) is the real Obsidian shape.
+  // Tracks an EventRef so it auto-unsubscribes on unload(). Obsidian's
+  // shape: eventRef = { e: emitter, offref(eventRef) }. Jasper's Events
+  // class matches this via the `ctx`-carrying listener entries.
   registerEvent(eventRef) {
+    if (!eventRef) return eventRef;
     this.register(() => {
-      if (!eventRef) return;
-      if (typeof eventRef.offref === 'function') {
-        eventRef.offref();
-      } else if (eventRef.e && typeof eventRef.e.offref === 'function') {
+      if (eventRef.e && typeof eventRef.e.offref === 'function') {
+        // Obsidian shape: emitter.offref(eventRef)
         eventRef.e.offref(eventRef);
+      } else if (typeof eventRef.offref === 'function') {
+        // Plain shape: eventRef.offref()
+        eventRef.offref();
       }
     });
     return eventRef;
+  }
+
+  // Tracks a scope-registered callback so it auto-unregisters on unload().
+  // Obsidian shape: eventRef = { scope, unregister(eventRef) }.
+  registerScopeEvent(eventRef) {
+    if (!eventRef) return;
+    this.register(() => {
+      if (eventRef.scope && typeof eventRef.scope.unregister === 'function') {
+        eventRef.scope.unregister(eventRef);
+      }
+    });
   }
 
   // addEventListener + auto removeEventListener on unload().
@@ -154,7 +172,58 @@ class Plugin extends Component {
     super();
     this.app = app;
     this.manifest = manifest;
+    // Tracks the last mtime of data.json so onConfigFileChange callbacks
+    // (watched by Jasper when the plugin root dir changes) can dedupe.
+    this._lastDataModifiedTime = 0;
+    // Set by the loader when the user explicitly disables the plugin
+    // (vs. unload during vault close).
+    this._userDisabled = false;
   }
+
+  // Override Component.load() to await onload() before loading children,
+  // matching Obsidian's async Plugin.load().
+  async load() {
+    if (this._loaded) return;
+    this._loaded = true;
+    await this.onload();
+    for (const child of this._children.slice()) {
+      child.load();
+    }
+  }
+
+  // Auto-load <pluginDir>/styles.css into a <style id="plugin-css-<id>">,
+  // removed on unload. Called by the loader after successful instantiation.
+  // Matches Obsidian (EH-0014 bite 2, method #19).
+  async loadCSS() {
+    if (!this.manifest?.dir) return;
+    try {
+      const css = await _readPluginFile(this.manifest.dir, 'styles.css');
+      if (!css) return;
+      const style = document.createElement('style');
+      style.id = `plugin-css-${this.manifest.id}`;
+      style.textContent = css;
+      // Insert before customCss.styleEl to let themes override plugin CSS.
+      const customCssEl = document.getElementById('app-theme-style');
+      if (customCssEl && customCssEl.parentNode) {
+        customCssEl.parentNode.insertBefore(style, customCssEl);
+      } else {
+        document.head.appendChild(style);
+      }
+      this.register(() => style.remove());
+    } catch (_) {
+      // styles.css is optional — a missing file is not an error.
+    }
+  }
+
+  // Called by the settings panel when the user toggles the plugin ON.
+  // Plugins override this to re-run setup that was torn down by
+  // onUserDisable(). Default no-op.
+  onUserEnable() {}
+
+  // Called by the settings panel before the user toggles the plugin OFF.
+  // Plugins override this to persist state or show a confirm dialog.
+  // Default no-op.
+  onUserDisable() {}
 
   // --- UI registration surface -------------------------------------
   // Each of these is namespaced with manifest.id (matching Obsidian) and
@@ -226,11 +295,77 @@ class Plugin extends Component {
     return postProcessor;
   }
 
+  // Registers a CodeMirror 6 extension on all editor views.
+  // Matches Obsidian (EH-0014 bite 2, method #15).
+  registerEditorExtension(ext) {
+    this.app?.workspace?.registerEditorExtension?.(ext);
+    this.register(() => this.app?.workspace?.unregisterEditorExtension?.(ext));
+  }
+
+  // Registers an editor suggest provider for autocomplete in the editor.
+  // Matches Obsidian (EH-0014 bite 2, method #16).
+  registerEditorSuggest(suggest) {
+    this.app?.workspace?.editorSuggest?.addSuggest?.(suggest);
+    this.register(() => this.app?.workspace?.editorSuggest?.removeSuggest?.(suggest));
+  }
+
+  // Registers a hover link source that populates the page-preview on hover.
+  // Matches Obsidian (EH-0014 bite 2, method #17).
+  registerHoverLinkSource(source, displayText) {
+    this.app?.workspace?.hoverLinkSources?.push?.({ source, displayText });
+    this.register(() => {
+      const list = this.app?.workspace?.hoverLinkSources;
+      if (!list) return;
+      const idx = list.findIndex(e => e.source === source);
+      if (idx !== -1) list.splice(idx, 1);
+    });
+  }
+
+  // Registers a handler for obsidian:// protocol links.
+  // Matches Obsidian (EH-0014 bite 2, method #17).
+  registerObsidianProtocolHandler(action, handler) {
+    this.app?.protocolHandlers?.set?.(action, handler);
+    this.register(() => this.app?.protocolHandlers?.delete?.(action));
+  }
+
+  // Registers a CLI command handler for the CLI/TUI daemon.
+  // Matches Obsidian (EH-0014 bite 2, method #17).
+  registerCliHandler(command, handler, completion, condition) {
+    this.app?.cli?.registerHandler?.(command, handler, completion, condition);
+    this.register(() => this.app?.cli?.unregisterHandler?.(command, condition));
+  }
+
+  // Registers a view constructor for .base database views.
+  // Matches Obsidian (EH-0014 bite 2, method #17).
+  registerBasesView(ctor) {
+    this.app?.viewRegistry?.registerBasesView?.(ctor);
+    this.register(() => this.app?.viewRegistry?.unregisterBasesView?.(ctor));
+  }
+
+  // Registers a CodeMirror lifecycle callback. This is a no-op shim; real
+  // CM6 integration is managed through registerEditorExtension().
+  // Matches Obsidian (EH-0014 bite 2, method #17).
+  registerCodeMirror(_cb) {
+    // No-op: Obsidian deprecated this in favor of registerEditorExtension.
+  }
+
+  // Registers a global function accessible from the console.
+  // Matches Obsidian (EH-0014 bite 2, method #17).
+  registerGlobalFunc(name, fn) {
+    window[name] = fn;
+    this.register(() => { delete window[name]; });
+  }
+
+  // Registers an instance-scoped function on the plugin instance.
+  // Matches Obsidian (EH-0014 bite 2, method #17).
+  registerInstanceFunc(name, fn) {
+    this[name] = fn;
+    this.register(() => { delete this[name]; });
+  }
+
   // --- Persistence ---------------------------------------------------
-  // Reads/writes <pluginDir>/data.json via the Tauri backend once
-  // plugins.rs exposes read/write commands (follow-on bite). Until then
-  // this resolves to null/void rather than throwing, so a plugin author
-  // calling loadData() during onload() doesn't crash the loader.
+  // Reads/writes <pluginDir>/data.json via the Tauri backend.
+  // Mirrors Obsidian's app.vault.readPluginData / writePluginData.
 
   async loadData() {
     if (!this.manifest?.dir) return null;
@@ -256,3 +391,22 @@ class Plugin extends Component {
     }
   }
 }
+
+// ── Internal helper ─────────────────────────────────────────────────────
+
+// Default file reader for Plugin.loadCSS(). plugin_loader.js overrides this
+// with its Tauri-backed version (`read_plugin_file` command). The default
+// resolves null so headless tests and early-load windows don't error.
+let __pluginFileReader = null;
+async function _readPluginFile(dir, filename) {
+  if (__pluginFileReader) return __pluginFileReader(dir, filename);
+  return null;
+}
+
+// ── Attach to window ────────────────────────────────────────────────────
+
+window.Component = Component;
+window.Plugin = Plugin;
+// Expose the reader setter so plugin_loader.js can wire the Tauri-backed
+// reader once it initializes (it loads after plugins.js in index.html).
+window.__setPluginFileReader = function (reader) { __pluginFileReader = reader; };

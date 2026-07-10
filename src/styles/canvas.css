@@ -1,0 +1,19 @@
+/* ═══════════════════════════════════════════════════════
+   JASPER UI — canvas.css
+   .canvas (JSONCanvas) view styling — EH-0007 first vertical slice.
+
+   The `.canvas-empty` placeholder (blank-card/from-note/media buttons) lives
+   in components.css's "CANVAS VIEW (as editor tab)" section — it predates
+   this slice. This file owns only the live scene: the <canvas
+   data-role="canvas-scene"> element canvas.js's mountCanvasScene/
+   drawCanvasScene draw JSONCanvas nodes/edges into, and its pan/zoom cursor
+   states (mirrors #graph-canvas in components.css).
+   ═══════════════════════════════════════════════════════ */
+
+.canvas-scene {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: grab;
+}
+.canvas-scene:active { cursor: grabbing; }

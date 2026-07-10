@@ -398,6 +398,58 @@ fn parse_render_strips_script_tag() {
     );
 }
 
+// ── MathJax lazy-load hook (§8): pulldown-cmark's ENABLE_MATH must be on so
+//    `$...$`/`$$...$$` become `<span class="math math-inline/-display">TEX</span>`
+//    (delimiters stripped) instead of passing `$` through as plain text — that
+//    span is the frontend mathjax.js postprocessor's lazy-load selector gate.
+//    The `class` attribute survives ammonia unstripped (see render()'s doc
+//    comment: `class` is a generic allowed attribute with no value allowlist).
+
+#[test]
+fn parse_render_math_inline_emits_span_with_class() {
+    let html = parse::render("Energy is $E=mc^2$ today.", |_| None);
+    assert!(
+        html.contains(r#"class="math math-inline""#),
+        "inline math span/class missing; got: {}",
+        html
+    );
+    assert!(
+        html.contains("E=mc^2"),
+        "raw TeX source missing from span; got: {}",
+        html
+    );
+    // The `$` delimiters themselves are stripped by pulldown-cmark's emitter.
+    assert!(
+        !html.contains('$'),
+        "`$` delimiter leaked into rendered HTML; got: {}",
+        html
+    );
+}
+
+#[test]
+fn parse_render_math_display_emits_span_with_class() {
+    let html = parse::render("$$\\sum_{i=0}^n i$$", |_| None);
+    assert!(
+        html.contains(r#"class="math math-display""#),
+        "display math span/class missing; got: {}",
+        html
+    );
+}
+
+#[test]
+fn parse_render_no_math_emits_no_math_span() {
+    // Lazy-load gate sanity: a note with a literal `$` but no paired math
+    // delimiter must NOT emit a `.math` span, or the frontend postprocessor's
+    // selector-based lazy-load would fire (and load mathjax.min.js) for every
+    // note mentioning a price.
+    let html = parse::render("This costs $5, not math.", |_| None);
+    assert!(
+        !html.contains("class=\"math"),
+        "unpaired `$` incorrectly produced a math span; got: {}",
+        html
+    );
+}
+
 #[test]
 fn parse_render_strips_event_handler_attribute() {
     // An <img> with an onerror handler is the classic markdown-XSS payload.

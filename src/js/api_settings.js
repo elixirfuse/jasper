@@ -71,6 +71,14 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // List every font family installed on the host OS (EH-0005 / TODO.md §16),
+  // deduped and sorted. Backs the Appearance settings font-family dropdown.
+  // No vault needs to be open.
+  listSystemFonts() {
+    return window.__TAURI__.core.invoke('list_system_fonts')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // ── Per-vault hotkeys (EH-0016) ───────────────────────
   // Return the active vault's merged hotkey map (defaults + overrides, overrides
   // winning). Shape: { commandId: [chord, ...] }. Rejects with NoVault when no
@@ -125,6 +133,71 @@ Object.assign(api, {
   // updates (splits, resizes, tab moves).
   saveWorkspace() {
     return window.__TAURI__.core.invoke('save_workspace')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // ── Per-vault frontmatter property-type registry (EH-0006/EH-0015) ───
+  // Return the active vault's `.jasper/types.json` map (property name ->
+  // widget-type string, e.g. { "Author": "text" }). Empty map if never
+  // saved. Rejects with NoVault when no vault is open.
+  getTypesConfig() {
+    return window.__TAURI__.core.invoke('load_types_config')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Replace the in-memory types registry IN MEMORY (immediate UI
+  // consistency); pair with a debounced saveTypesConfig() to flush to disk.
+  // `map` is the full property->widget-type map.
+  setTypesConfig(map) {
+    return window.__TAURI__.core.invoke('set_types_config', { map })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Flush the active types registry to .jasper/types.json. The frontend
+  // debounces this (1s) on the JS side; call after a burst of
+  // setTypesConfig updates.
+  saveTypesConfig() {
+    return window.__TAURI__.core.invoke('save_types_config')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // ── Plugin enable-state persistence (TODO.md §11) ────
+  // Return the active vault's core plugin states (id -> enabled bool).
+  // Defaults are injected for any missing keys. Rejects with NoVault when
+  // no vault is open.
+  getCorePlugins() {
+    return window.__TAURI__.core.invoke('get_core_plugins')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Persist the full core plugin enable-state map to
+  // .jasper/core-plugins.json.
+  setCorePlugins(states) {
+    return window.__TAURI__.core.invoke('set_core_plugins', { states })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Return the active vault's community plugin enabled ids (a string
+  // array). Rejects with NoVault when no vault is open.
+  getCommunityPlugins() {
+    return window.__TAURI__.core.invoke('get_community_plugins')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Persist the community plugin enabled-ids list to
+  // .jasper/community-plugins.json.
+  setCommunityPlugins(ids) {
+    return window.__TAURI__.core.invoke('set_community_plugins', { ids })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Scan <vaultRoot>/.jasper/plugins/*/manifest.json and return every
+  // well-formed plugin manifest ({ id, dir, name, version, ... }). Backs the
+  // boot loader's enabled-set resolution in _bootPlugins(). The Rust command
+  // takes no args (vault root comes from AppState); rejects with NoVault when
+  // no vault is open.
+  listPlugins() {
+    return window.__TAURI__.core.invoke('list_plugins')
       .catch(err => { throw _normaliseError(err); });
   },
 });

@@ -110,6 +110,14 @@ pub fn get_backlinks(
             if hit.line_no == 0 {
                 continue;
             }
+            // A draft-overlay hit already carries its snippet captured from the
+            // unsaved buffer (#8). Its `line_no` is in the draft's coordinate
+            // space, so re-reading disk at that line would yield a wrong/blank
+            // preview (or read a file that doesn't exist yet). Trust the
+            // overlay's snippet and skip the disk read for this hit.
+            if !hit.snippet.is_empty() {
+                continue;
+            }
             let lines = file_lines
                 .entry(hit.source_path.clone())
                 .or_insert_with(|| {
@@ -126,6 +134,45 @@ pub fn get_backlinks(
         Ok(())
     })?;
     Ok(hits)
+}
+
+/// Overlay an unsaved editor buffer's `[[wikilink]]`s into the metadata
+/// cache's SEPARATE draft store, so `get_backlinks` reflects a draft edit
+/// before it's saved to disk (TODO.md §9, EH-0012). `rel` need not exist on
+/// disk yet.
+///
+/// Writes only the draft store — never the on-disk `resolved`/
+/// `backlink_index` — so the graph view (`get_graph_edges`, which reads only
+/// on-disk truth) never serves phantom draft edges, while the backlinks read
+/// path merges the draft at read time. A real save (`index_path`/
+/// `recompute_source`) supersedes the draft with on-disk truth. The frontend
+/// should call this with the active editor's current buffer before it
+/// re-fetches backlinks for any target.
+#[tauri::command]
+pub fn overlay_draft_links(
+    rel: String,
+    content: String,
+    state: State<AppState>,
+) -> Result<(), VaultError> {
+    with_cache(&state, |c| {
+        c.overlay_draft(&rel, &content);
+        Ok(())
+    })
+}
+
+/// Clear every draft overlay from the cache's separate draft store.
+///
+/// Because overlays no longer mutate the on-disk link maps (the #A fix),
+/// clearing is a wipe of the draft store only — no per-source rebuild needed.
+/// The frontend calls this before each backlinks batch and re-pushes only the
+/// still-dirty tabs, so a discarded/closed draft's links vanish on the next
+/// read (Finding 5).
+#[tauri::command]
+pub fn clear_draft_overlays(state: State<AppState>) -> Result<(), VaultError> {
+    with_cache(&state, |c| {
+        c.clear_draft_overlays();
+        Ok(())
+    })
 }
 
 /// Return every resolved link edge in the vault.

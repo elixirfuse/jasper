@@ -112,6 +112,9 @@ const $$ = sel => document.querySelectorAll(sel);
 // stub them so this fixture doesn't need to load all of graph.js.
 let graphAnimFrame = null;
 function _teardownGraph() {}
+// canvas.js isn't loaded in this fixture; views.js's _finishTextViewMount
+// (leaving a canvas tab for 'md'/'empty') calls disposeCanvasLeaf (EH-0007).
+function disposeCanvasLeaf(_leafId) {}
 </script>
 
 <!-- Load the JS the tested flow touches, in index.html's load order.

@@ -66,6 +66,7 @@ function _afterTreeMutation(leafId) {
   } else {
     unmountEditor(leafId);
     disposeGraphLeaf(leafId); // drop any graph state for the vanished leaf
+    disposeCanvasLeaf(leafId); // drop any canvas state for the vanished leaf
     renderWorkspaceTree();
   }
 }
@@ -127,6 +128,7 @@ function closeActiveTab() {
   if (!findNodeById(state.workspace.root, closedLeafId)) {
     unmountEditor(closedLeafId);
     disposeGraphLeaf(closedLeafId); // drop any graph state for the replaced leaf
+    disposeCanvasLeaf(closedLeafId); // drop any canvas state for the replaced leaf
   }
   _afterTreeMutation(closedLeafId);
   requestSaveWorkspace();
@@ -168,6 +170,7 @@ async function popOutLeaf(leafId) {
   // leaf, and persist the new floating window.
   unmountEditor(leafId);
   disposeGraphLeaf(leafId);
+  disposeCanvasLeaf(leafId);
   closeLeaf(state.workspace, leafId);
   state.workspace.floatingWindows.push(Object.assign({ tree: snapshot }, bounds));
   _afterTreeMutation(leafId);
@@ -229,12 +232,14 @@ function renderEditorForActiveTab(leafId) {
   const editorContent = _leafEl(leafId, 'editor-content');
   const viewGraph     = _leafEl(leafId, 'view-graph');
   const viewCanvas    = _leafEl(leafId, 'view-canvas');
+  const viewBase      = _leafEl(leafId, 'view-base');
 
   // Hide all special views first; whichever registered view owns this tab's
   // type re-shows its own region from inside mount() below.
   editorContent?.classList.remove('hidden');
   viewGraph?.classList.add('hidden');
   viewCanvas?.classList.add('hidden');
+  viewBase?.classList.add('hidden');
 
   // Registry dispatch (EH-0003): every built-in tab.type ('md'/'empty'/
   // 'graph'/'canvas') is registered below via registerView(). An
@@ -258,6 +263,7 @@ function _finishTextViewMount(leafId, isFocused) {
   }
   renderPropertiesPanel(leafId);
   _teardownGraph(leafId);
+  disposeCanvasLeaf(leafId);
 }
 
 // ── Tab rendering ────────────────────────────────────────
@@ -265,6 +271,7 @@ const TAB_ICONS = {
   graph:  `<svg viewBox="0 0 24 24" style="width:12px;height:12px;margin-right:4px"><circle cx="12" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><line x1="12" y1="7" x2="5" y2="17"/><line x1="12" y1="7" x2="19" y2="17"/></svg>`,
   canvas: `<svg viewBox="0 0 24 24" style="width:12px;height:12px;margin-right:4px"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>`,
   md:     `<svg viewBox="0 0 24 24" style="width:12px;height:12px;margin-right:4px"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`,
+  base:   `<svg viewBox="0 0 24 24" style="width:12px;height:12px;margin-right:4px"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="9" x2="9" y2="21"/></svg>`,
 };
 
 // ── Built-in view registrations (EH-0003) ────────────────
@@ -281,6 +288,10 @@ registerView('graph', {
     unmountEditor(leafId); // graph view owns the area
     viewGraph?.classList.remove('hidden');
     if (titleEl) titleEl.textContent = 'Graph view';
+    // Leaving a canvas tab in this leaf: drop its interaction listeners +
+    // per-leaf state (mirrors the _teardownGraph call the canvas view makes
+    // in the opposite direction below).
+    disposeCanvasLeaf(leafId);
     // Start graph animation. leafId is threaded so drawGraph resolves THIS
     // leaf's canvas via _leafEl (the template's data-role, not a global id).
     setTimeout(() => drawGraph(leafId), 50);
@@ -300,8 +311,72 @@ registerView('canvas', {
     // Leaving the graph tab: cancel the rAF loop AND abort the interaction
     // listeners (one call drops every handler drawGraph attached).
     _teardownGraph(leafId);
+    _loadCanvasTab(leafId, tab);
   },
   icon: TAB_ICONS.canvas,
+});
+
+// Parses `tab`'s file content (reading it first via api.readFile if not yet
+// cached on the tab — mirrors openFileInEditor's load-then-render pattern for
+// 'md' tabs, split out here since canvas tabs skip that path entirely, see
+// openFileInEditor) into a JSONCanvas model (canvas.js's parseCanvasFile) and
+// mounts it onto this leaf's <canvas data-role="canvas-scene"> via
+// mountCanvasScene. An empty file (a brand-new canvas from the 'create-canvas'
+// ribbon action, which writes '') or a parse failure both fall back to the
+// canvas-empty placeholder rather than a blank scene; a parse failure on
+// non-empty content additionally toasts, since that's a real problem (bad
+// JSON) rather than "nothing here yet".
+function _loadCanvasTab(leafId, tab) {
+  const render = () => {
+    // Re-resolve the leaf/active tab: the async api.readFile below can
+    // resolve after the user switched tabs/leaves or closed this one.
+    const leaf = findNodeById(state.workspace.root, leafId);
+    const activeTab = leaf ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
+    if (!activeTab || activeTab.id !== tab.id || activeTab.type !== 'canvas') return;
+
+    const canvasEl    = _leafEl(leafId, 'canvas-scene');
+    const canvasEmpty = _leafEl(leafId, 'canvas-empty');
+    const container   = _leafEl(leafId, 'view-canvas');
+
+    let model = { nodes: [], edges: [] };
+    const text = tab.content || '';
+    if (text.trim().length > 0) {
+      try {
+        model = parseCanvasFile(text);
+      } catch (err) {
+        showToast(`Canvas parse failed: ${err.message}`);
+      }
+    }
+
+    const empty = model.nodes.length === 0;
+    canvasEmpty?.classList.toggle('hidden', !empty);
+    canvasEl?.classList.toggle('hidden', empty);
+    if (!empty) mountCanvasScene(leafId, canvasEl, container, model);
+  };
+
+  if (tab.content != null) { render(); return; }
+  if (!tab.path) { render(); return; }
+  api.readFile(tab.path)
+    .then(text => { tab.content = text; render(); })
+    .catch(err => { tab.content = ''; showToast(`Open failed: ${err.message || err.code}`); render(); });
+}
+
+registerView('base', {
+  mount(leafId, tab) {
+    const viewBase       = _leafEl(leafId, 'view-base');
+    const editorContent  = _leafEl(leafId, 'editor-content');
+    const titleEl        = _leafEl(leafId, 'active-file-title');
+    editorContent?.classList.add('hidden');
+    unmountEditor(leafId); // base view owns the area
+    viewBase?.classList.remove('hidden');
+    if (titleEl) titleEl.textContent = tab.title;
+    // Leaving a graph/canvas tab in this leaf: drop their per-leaf state
+    // (mirrors the teardown calls the other special views make).
+    _teardownGraph(leafId);
+    disposeCanvasLeaf(leafId);
+    _loadBaseTab(leafId, tab);
+  },
+  icon: TAB_ICONS.base,
 });
 
 registerView('empty', {
@@ -421,8 +496,20 @@ function openFileInEditor(name, path, lineNo, opts) {
     leaf.tabs = []; // drop splitLeaf's auto-created empty tab; opening the real file below
     renderWorkspaceTree();
   }
+  // A vault-backed .canvas file opens as a 'canvas' tab (JSONCanvas view),
+  // not 'md' — its content is JSON, not prose to edit in CM6. Likewise a
+  // .base file opens as a 'base' tab (query_base-backed table view, EH-0008)
+  // rather than raw YAML in CM6.
+  const isCanvas = typeof path === 'string' && path.endsWith('.canvas');
+  const isBase = typeof path === 'string' && path.endsWith('.base');
+
+  // 'graph' tabs are excluded from path/title matching (they carry no
+  // `path`, so they'd only ever match by title, which risks a false
+  // positive against a same-named note); 'canvas'/'base' tabs match by path
+  // like 'md' tabs do, so reopening the same file reuses its tab instead of
+  // piling up duplicates.
   const existingTab = opts.newTab ? null : leaf.tabs.find(t =>
-    t.type !== 'graph' && t.type !== 'canvas' &&
+    t.type !== 'graph' &&
     (path ? t.path === path : t.title === name));
   if (existingTab) {
     leaf.activeTabId = existingTab.id;
@@ -437,24 +524,35 @@ function openFileInEditor(name, path, lineNo, opts) {
   }
 
   const id = _nextWorkspaceId('tab');
-  const tab = { id, title: name, type: 'md', path: path || null, dirty: false, content: '' };
+  const tab = isCanvas
+    ? { id, title: name, type: 'canvas', icon: 'canvas', path: path || null, dirty: false, content: null }
+    : isBase
+      ? { id, title: name, type: 'base', icon: 'base', path: path || null, dirty: false, content: null }
+      : { id, title: name, type: 'md', path: path || null, dirty: false, content: '' };
   leaf.tabs.push(tab);
   leaf.activeTabId = id;
   renderTabs(leaf.id);
   renderEditorForActiveTab(leaf.id);
   requestSaveWorkspace();
 
-  // Load real contents for vault-backed tabs.
+  // Load real contents for vault-backed tabs. Canvas tabs load + parse their
+  // own content inside registerView('canvas').mount (_loadCanvasTab), fired
+  // by renderEditorForActiveTab above — reading it again here would race a
+  // second api.readFile against that one for no reason. Base tabs likewise
+  // query their own rows inside registerView('base').mount (_loadBaseTab),
+  // which calls query_base directly rather than reading raw file text.
   if (path) {
-    api.readFile(path)
-      .then(text => {
-        tab.content = text;
-        if (leaf.activeTabId === tab.id) {
-          renderEditorForActiveTab(leaf.id);
-          if (lineNo && lineNo > 0) _scrollEditorToLine(lineNo, leaf.id);
-        }
-      })
-      .catch(err => showToast(`Open failed: ${err.message || err.code}`));
+    if (!isCanvas && !isBase) {
+      api.readFile(path)
+        .then(text => {
+          tab.content = text;
+          if (leaf.activeTabId === tab.id) {
+            renderEditorForActiveTab(leaf.id);
+            if (lineNo && lineNo > 0) _scrollEditorToLine(lineNo, leaf.id);
+          }
+        })
+        .catch(err => showToast(`Open failed: ${err.message || err.code}`));
+    }
 
     // Refresh the backlink count + backlinks list for the newly-active file (EH-0019).
     updateBacklinkCount();

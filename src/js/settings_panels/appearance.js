@@ -65,6 +65,17 @@ SETTINGS_PANELS.appearance = `
     <div class="settings-group-heading">Font</div>
     <div class="settings-item">
       <div class="settings-item-info">
+        <div class="settings-item-label" data-i18n-text="settings.appearance.font_family_label">Font family</div>
+        <div class="settings-item-desc" data-i18n-text="settings.appearance.font_family_desc">Choose the font used for editing and reading views.</div>
+      </div>
+      <div class="settings-item-control">
+        <select class="settings-select" id="font-family-select">
+          <option value="" data-i18n-text="settings.appearance.font_family_default">System default</option>
+        </select>
+      </div>
+    </div>
+    <div class="settings-item">
+      <div class="settings-item-info">
         <div class="settings-item-label">Font size</div>
         <div class="settings-item-desc">Font size in pixels that affects editing and reading views.</div>
       </div>

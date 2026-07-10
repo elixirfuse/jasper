@@ -5,6 +5,9 @@
 //! frontend-supplied path can never escape the vault. Each public op has a
 //! matching thin `#[tauri::command]` wrapper in [`lib`](crate).
 
+/// Platform-gated filesystem birthtime (creation time) write. Private: only
+/// `write` (the save path) needs it; see `btime::set_birthtime`.
+mod btime;
 /// Vault filesystem read operations.
 pub mod read;
 /// Vault filesystem write operations.
@@ -48,11 +51,19 @@ pub enum VaultError {
     AlreadyExists,
     #[error("io error: {0}")]
     Io(String),
+    #[error("bases: {0}")]
+    Bases(String),
 }
 
 impl From<std::io::Error> for VaultError {
     fn from(e: std::io::Error) -> Self {
         VaultError::Io(e.to_string())
+    }
+}
+
+impl From<crate::bases::BaseParseError> for VaultError {
+    fn from(e: crate::bases::BaseParseError) -> Self {
+        VaultError::Bases(e.to_string())
     }
 }
 

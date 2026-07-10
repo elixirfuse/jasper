@@ -87,6 +87,14 @@ pub struct GlobalConfig {
     /// since the legacy file itself is intentionally never deleted.
     #[serde(default)]
     pub legacy_appearance_migrated: bool,
+
+    /// Sync account session (EH-0009 REST handshake), if the user has
+    /// signed in. `None` means signed out. This is a *session* token
+    /// (server-revocable) — the sync passphrase and any key derived from it
+    /// are never persisted here or anywhere else on disk.
+    #[cfg(feature = "sync")]
+    #[serde(default)]
+    pub sync_account: Option<crate::sync::rest::AccountSession>,
 }
 
 /// Backwards-compatibility alias. Historical code (and integration tests) refer

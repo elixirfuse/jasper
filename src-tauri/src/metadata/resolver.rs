@@ -15,13 +15,20 @@ use std::path::Path;
 /// Duplicate matches within a tier are broken deterministically by fewest path
 /// components (closest to root), then lexicographically — matching Obsidian and
 /// avoiding the HashMap-iteration order-dependence a first-match had.
-pub fn resolve_target(raw_target: &str, file_paths: &[String]) -> Option<String> {
+pub fn resolve_target<S: AsRef<str>>(raw_target: &str, file_paths: &[S]) -> Option<String> {
     let stripped = strip_link_suffix(raw_target);
     let target_lower = stripped.to_lowercase();
 
     // 1. Exact rel-path match.
-    if let Some(exact) = file_paths.iter().find(|p| p.to_lowercase() == target_lower) {
-        return Some(exact.clone());
+    if let Some(exact) = file_paths.iter().find_map(|p| {
+        let s = p.as_ref();
+        if s.to_lowercase() == target_lower {
+            Some(s)
+        } else {
+            None
+        }
+    }) {
+        return Some(exact.to_owned());
     }
     // 2. Basename (extension included) — resolves media/attachment embeds.
     if let Some(hit) = pick_closest_to_root(file_paths, |rel| {
@@ -46,15 +53,21 @@ fn basename(rel: &str) -> &str {
 
 /// Among candidates matching `pred`, pick the one closest to the vault root
 /// (fewest `/`-separated components), breaking ties lexicographically.
-fn pick_closest_to_root<F: Fn(&str) -> bool>(file_paths: &[String], pred: F) -> Option<String> {
+fn pick_closest_to_root<S: AsRef<str>, F: Fn(&str) -> bool>(
+    file_paths: &[S],
+    pred: F,
+) -> Option<String> {
     file_paths
         .iter()
-        .filter(|rel| pred(rel))
+        .filter_map(|p| {
+            let s = p.as_ref();
+            pred(s).then_some(s)
+        })
         .min_by(|a, b| {
             let depth = |s: &str| s.bytes().filter(|&b| b == b'/').count();
             depth(a).cmp(&depth(b)).then_with(|| a.cmp(b))
         })
-        .cloned()
+        .map(|s| s.to_owned())
 }
 
 /// Strip `#heading`, `^block`, and `|alias` suffixes from a wikilink target.

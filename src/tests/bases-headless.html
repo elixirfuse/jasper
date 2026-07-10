@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<!--
+  EH-0008 bases-view headless test — frontend consumer of the backend
+  query_base command (bases_view.js's _loadBaseTab / _renderBaseTable).
+  Run via Playwright (bases-headless.spec.js).
+
+  Pass criteria (all assertions must print PASS):
+    1. _loadBaseTab() calls api.queryBase() with the active .base tab's path.
+    2. A non-empty query_base response renders a <table> with a leading
+       "Name" column plus one <th> per response column, and one row per
+       response row (name cell + one <td> per column, from frontmatter).
+    3. A row click opens the matched file (openFileInEditor called with the
+       row's basename + path).
+    4. A zero-row response shows the empty state (base-empty un-hidden,
+       base-table-container hidden) instead of a stray empty table.
+    5. A rejected query_base call shows the error state (base-empty
+       un-hidden with the error message baked in, not a blank pane).
+    6. A stale response (tab switched away before queryBase resolves) is
+       discarded — _loadBaseTab's isStillActive() guard prevents painting
+       into a pane that has moved on.
+
+  RESIDUAL (manual, macOS runtime-only): opening a real .base file in
+  cargo tauri dev renders a live filtered table view end-to-end.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>EH-0008 Headless Bases — query_base render + empty/error states</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre  { margin: 0; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+
+<!-- Minimal DOM stub required by views.js's _leafEl / bases_view.js. Mirrors
+     the data-role="view-base" markup in index.html (§ data-role="base-table-
+     container" / "base-empty"), scoped under .workspace-leaf[data-leaf-id]
+     the same way every leaf-scoped lookup in this codebase works. -->
+<div id="output"></div>
+<div class="workspace-leaf" data-leaf-id="leaf-1">
+  <div data-role="view-base">
+    <div class="base-table-container" data-role="base-table-container"></div>
+    <div class="base-empty hidden" data-role="base-empty"></div>
+  </div>
+</div>
+
+<script>
+'use strict';
+
+// ── Test harness ─────────────────────────────────────────
+const results = [];
+let failures  = 0;
+
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label +
+      (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  const summary = document.createElement('pre');
+  summary.style.marginTop = '1em';
+  summary.className = failures === 0 ? 'pass' : 'fail';
+  summary.textContent = failures === 0
+    ? `\nAll ${results.length} assertions passed.`
+    : `\n${failures} of ${results.length} assertions FAILED.`;
+  out.appendChild(summary);
+
+  window.__TEST_RESULT__   = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__  = results;
+}
+
+// ── Stubs for globals not loaded in this fixture ─────────
+// bases_view.js's row-click handler calls openFileInEditor (views.js's real
+// implementation needs the full editor stack) — capture calls instead.
+const openFileCalls = [];
+function openFileInEditor(name, path) { openFileCalls.push({ name, path }); }
+
+// _leafEl is views.js's leaf-scoped data-role lookup (verbatim copy — pulling
+// in all of views.js would drag in the view registry, graph, and canvas
+// stacks this fixture doesn't need). Scoped to `.workspace-leaf[data-leaf-id]`
+// exactly like the real implementation.
+function _leafEl(leafId, role) {
+  const leafNode = document.querySelector(`.workspace-leaf[data-leaf-id="${CSS.escape(String(leafId))}"]`);
+  return leafNode ? leafNode.querySelector(`[data-role="${role}"]`) : null;
+}
+
+// ── Shared app globals ────────────────────────────────────
+// Hand-rolled workspace state (same pattern as properties-headless.html):
+// a single bare leaf holding one '.base' tab.
+const state = {
+  workspace: {
+    root: {
+      kind: 'leaf',
+      id: 'leaf-1',
+      tabs: [
+        { id: 'tab-1', title: 'db', type: 'base', path: 'Notes/db.base', dirty: false, content: '' },
+      ],
+      activeTabId: 'tab-1',
+    },
+    activeLeafId: 'leaf-1',
+    leftSidebar: { collapsed: false },
+  },
+};
+const TAB = state.workspace.root.tabs[0];
+</script>
+
+<script src="../js/api.js"></script>
+  <script src="../js/translations.js"></script>
+  <script src="../js/l10n.js"></script>
+<script src="../js/api_io.js"></script>
+<script src="../js/workspace.js"></script>
+<script src="../js/bases_view.js"></script>
+
+<script>
+'use strict';
+
+// ── Mock window.__TAURI__ ─────────────────────────────────
+// Captures invocations so assertions can verify query_base was called with
+// the tab's path. `_invokeImpl` is swapped between assertions to exercise
+// the success/empty/error paths without reloading the page.
+const _invocations = [];
+let _invokeImpl = () => Promise.reject({ code: 'Unknown', message: 'no impl set' });
+
+window.__TAURI__ = {
+  core: {
+    invoke(cmd, args) {
+      _invocations.push({ cmd, args });
+      if (cmd === 'query_base') return _invokeImpl(args);
+      return Promise.reject({ code: 'Unknown', message: 'unexpected command: ' + cmd });
+    },
+  },
+};
+
+const FIXTURE_RESULT = {
+  view_name: 'Table',
+  columns: ['status', 'priority'],
+  rows: [
+    { path: 'Notes/alpha.md', frontmatter: { status: 'done', priority: 'high' } },
+    { path: 'Notes/beta.md',  frontmatter: { status: 'todo', priority: 'low' } },
+  ],
+};
+</script>
+
+<script>
+'use strict';
+
+(async () => {
+  const container = document.querySelector('[data-role="base-table-container"]');
+  const empty     = document.querySelector('[data-role="base-empty"]');
+
+  // ─────────────────────────────────────────────────────────
+  // Acceptance 1 & 2: a non-empty response renders a table with the right
+  // columns/rows, and queryBase was called with the tab's path.
+  // ─────────────────────────────────────────────────────────
+  _invokeImpl = () => Promise.resolve(FIXTURE_RESULT);
+  _loadBaseTab('leaf-1', TAB);
+  await new Promise(r => setTimeout(r, 60));
+
+  assert(
+    '_loadBaseTab() calls query_base with the active tab\'s path',
+    _invocations.some(i => i.cmd === 'query_base' && i.args && i.args.rel === 'Notes/db.base'),
+    _invocations.map(i => i.cmd + ':' + JSON.stringify(i.args)).join(', '),
+  );
+
+  const table = container.querySelector('table.base-table');
+  assert('a non-empty response renders a <table>', !!table, container.innerHTML);
+  assert('table-container is un-hidden; empty state is hidden',
+    !container.classList.contains('hidden') && empty.classList.contains('hidden'),
+    `container.className=${container.className} empty.className=${empty.className}`);
+
+  const headerCells = table ? Array.from(table.querySelectorAll('thead th')).map(th => th.textContent) : [];
+  assert(
+    'header row is "Name" + one <th> per response column',
+    headerCells.length === 3 && headerCells[0] === I18n.t('bases.column_name')
+      && headerCells[1] === 'status' && headerCells[2] === 'priority',
+    JSON.stringify(headerCells),
+  );
+
+  const bodyRows = table ? Array.from(table.querySelectorAll('tbody tr')) : [];
+  assert('one <tr> per response row', bodyRows.length === 2, 'rows=' + bodyRows.length);
+
+  const firstCells = bodyRows[0] ? Array.from(bodyRows[0].querySelectorAll('td')).map(td => td.textContent) : [];
+  assert(
+    'row cells are basename + frontmatter values in column order',
+    firstCells.length === 3 && firstCells[0] === 'alpha.md' && firstCells[1] === 'done' && firstCells[2] === 'high',
+    JSON.stringify(firstCells),
+  );
+
+  // ─────────────────────────────────────────────────────────
+  // Acceptance 3: clicking a row opens the matched file.
+  // ─────────────────────────────────────────────────────────
+  bodyRows[1].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  assert(
+    'row click opens the matched file (basename + full path)',
+    openFileCalls.length === 1 && openFileCalls[0].name === 'beta.md' && openFileCalls[0].path === 'Notes/beta.md',
+    JSON.stringify(openFileCalls),
+  );
+
+  // ─────────────────────────────────────────────────────────
+  // Acceptance 4: a zero-row response shows the empty state, not a stray
+  // empty table.
+  // ─────────────────────────────────────────────────────────
+  _invokeImpl = () => Promise.resolve({ view_name: 'Table', columns: [], rows: [] });
+  _loadBaseTab('leaf-1', TAB);
+  await new Promise(r => setTimeout(r, 60));
+
+  assert(
+    'zero-row response shows the empty state (container hidden, empty un-hidden)',
+    container.classList.contains('hidden') && !empty.classList.contains('hidden'),
+    `container.className=${container.className} empty.className=${empty.className}`,
+  );
+  assert(
+    'empty state message is the localized "no results" string',
+    empty.textContent === I18n.t('bases.no_results'),
+    empty.textContent,
+  );
+
+  // ─────────────────────────────────────────────────────────
+  // Acceptance 5: a rejected query_base call shows the error state with the
+  // backend's message baked in.
+  // ─────────────────────────────────────────────────────────
+  _invokeImpl = () => Promise.reject({ code: 'Bases', message: 'bad indentation at line 3' });
+  _loadBaseTab('leaf-1', TAB);
+  await new Promise(r => setTimeout(r, 60));
+
+  assert(
+    'a rejected query_base call shows the error state (empty un-hidden, container hidden)',
+    container.classList.contains('hidden') && !empty.classList.contains('hidden'),
+    `container.className=${container.className} empty.className=${empty.className}`,
+  );
+  assert(
+    'error message includes the backend-reported message',
+    empty.textContent.includes('bad indentation at line 3'),
+    empty.textContent,
+  );
+
+  // ─────────────────────────────────────────────────────────
+  // Acceptance 6: a stale response (tab switched away before queryBase
+  // resolves) is discarded by the isStillActive() guard.
+  // ─────────────────────────────────────────────────────────
+  let resolveStale;
+  _invokeImpl = () => new Promise(r => { resolveStale = r; });
+  // Reset to a known state before triggering the stale load.
+  empty.textContent = '';
+  empty.classList.add('hidden');
+  container.classList.remove('hidden');
+  container.innerHTML = '';
+  _loadBaseTab('leaf-1', TAB);
+
+  // Switch the active tab away before the pending queryBase call resolves.
+  const OTHER_TAB = { id: 'tab-2', title: 'other', type: 'md', path: 'other.md', dirty: false, content: '' };
+  state.workspace.root.tabs.push(OTHER_TAB);
+  state.workspace.root.activeTabId = 'tab-2';
+
+  resolveStale(FIXTURE_RESULT);
+  await new Promise(r => setTimeout(r, 60));
+
+  // _loadBaseTab's isStillActive() guard makes the .then() callback return
+  // before calling _renderBaseTable, so the pane is left showing whatever it
+  // had at call time ("Loading...") — never repainted with the stale result
+  // or flipped to the empty state.
+  assert(
+    'a stale resolve after switching tabs does not paint the old pane',
+    !container.querySelector('table.base-table') && empty.classList.contains('hidden'),
+    'container.innerHTML=' + container.innerHTML + ' empty.className=' + empty.className,
+  );
+
+  printResults();
+})();
+</script>
+
+</body>
+</html>

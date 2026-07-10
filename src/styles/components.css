@@ -601,6 +601,44 @@
 .canvas-add-btn svg { width: 24px; height: 24px; }
 
 /* ═══════════════════════════════════════════════════════
+   BASES TABLE VIEW (as editor tab, EH-0008)
+   ═══════════════════════════════════════════════════════ */
+/* Override .editor-special's dark full-bleed canvas/graph defaults — this
+   view scrolls a table of theme-colored text, not a canvas. */
+[data-role="view-base"] {
+  overflow: auto;
+  background: var(--bg);
+  padding: 8px 16px;
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+}
+.base-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.base-table th,
+.base-table td {
+  text-align: left;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 320px;
+}
+.base-table th {
+  color: var(--text-muted);
+  font-weight: 600;
+  position: sticky;
+  top: 0;
+  background: var(--bg);
+}
+.base-table-name { color: var(--text); font-weight: 500; }
+.base-table-row { cursor: pointer; }
+.base-table-row:hover { background: var(--hover-bg); }
+.base-empty { padding: 16px; }
+
+/* ═══════════════════════════════════════════════════════
    QUICK SWITCHER / COMMAND PALETTE
    ═══════════════════════════════════════════════════════ */
 .quick-switcher {

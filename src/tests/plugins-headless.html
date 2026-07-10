@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<!--
+  EH-0003 headless acceptance test — Component/Plugin base classes (plugins.js).
+  Run via Playwright (plugins-headless.spec.js).
+
+  Pass criteria (all assertions must print PASS):
+    1. load() runs onload() once and is idempotent (a second load() no-ops).
+    2. unload() drains register()-queued teardown callbacks in REVERSE
+       (LIFO) order, then calls onunload() — the acceptance criterion this
+       fixture exists to prove.
+    3. unload() unloads addChild() children in reverse order, before its
+       own onunload() fires.
+    4. unload() is idempotent (a second unload() does not re-run teardown
+       or onunload()).
+    5. registerDomEvent()'s auto-removeEventListener runs as part of that
+       same reverse-order teardown drain.
+    6. A throwing teardown/onunload/child.unload() does not stop later
+       teardown callbacks from still running (each is wrapped in try/catch).
+
+  RESIDUAL (manual, live-app only): enabling a real plugin folder in
+  cargo tauri dev and confirming its onload() actually fires end-to-end
+  through the discovery scan (src-tauri/src/plugins.rs) + eval loader —
+  the loader itself is explicit follow-on work per the EH-0003 card, so
+  there is nothing wired yet for that path to drive headlessly.
+
+  The HTML loads plugins.js (the unit under test) standalone — Component/
+  Plugin have no dependency on data.js/api.js/window.__TAURI__ for the
+  lifecycle behavior under test (Plugin.loadData/saveData do touch
+  window.__TAURI__, but are out of scope for this fixture).
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>EH-0003 Headless Test — Plugin System Component Lifecycle</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre  { margin: 0; }
+  </style>
+</head>
+<body>
+
+<div id="output"></div>
+
+<script>
+'use strict';
+
+// ── Test harness ─────────────────────────────────────────
+const results = [];
+let failures  = 0;
+
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label +
+      (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  const summary = document.createElement('pre');
+  summary.style.marginTop = '1em';
+  summary.className = failures === 0 ? 'pass' : 'fail';
+  summary.textContent = failures === 0
+    ? `\nAll ${results.length} assertions passed.`
+    : `\n${failures} of ${results.length} assertions FAILED.`;
+  out.appendChild(summary);
+
+  window.__TEST_RESULT__   = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__  = results;
+}
+</script>
+
+<!-- Unit under test -->
+<script src="../js/plugins.js"></script>
+
+<script>
+'use strict';
+
+function runTests() {
+  // ── 1. load() runs onload() once; idempotent ────────────────────────
+  {
+    let onloadCalls = 0;
+    class C extends Component {
+      onload() { onloadCalls++; }
+    }
+    const c = new C();
+    c.load();
+    c.load(); // second call must no-op
+    assert(
+      'load() runs onload() exactly once across two calls',
+      onloadCalls === 1,
+      'onloadCalls=' + onloadCalls
+    );
+  }
+
+  // ── 2. unload() drains register() teardowns in REVERSE order ────────
+  {
+    const order = [];
+    const c = new Component();
+    c.register(() => order.push('a'));
+    c.register(() => order.push('b'));
+    c.register(() => order.push('c'));
+    c.load();
+    c.unload();
+    assert(
+      "unload() drains register()-queued callbacks LIFO (['c','b','a'])",
+      JSON.stringify(order) === JSON.stringify(['c', 'b', 'a']),
+      'order=' + JSON.stringify(order)
+    );
+  }
+
+  // onunload() itself must fire strictly AFTER every queued teardown, so a
+  // plugin's onunload() can safely assume its own register()ed cleanup
+  // already ran.
+  {
+    const order = [];
+    class C extends Component {
+      onunload() { order.push('onunload'); }
+    }
+    const c = new C();
+    c.register(() => order.push('teardown-1'));
+    c.register(() => order.push('teardown-2'));
+    c.load();
+    c.unload();
+    assert(
+      'onunload() fires after all queued teardowns drain',
+      JSON.stringify(order) === JSON.stringify(['teardown-2', 'teardown-1', 'onunload']),
+      'order=' + JSON.stringify(order)
+    );
+  }
+
+  // ── 3. addChild() children unload in reverse order, before own teardown ──
+  {
+    const order = [];
+    const parent = new Component();
+    class Child extends Component {
+      constructor(name) { super(); this.name = name; }
+      onunload() { order.push(this.name); }
+    }
+    const child1 = new Child('child1');
+    const child2 = new Child('child2');
+    parent.register(() => order.push('parent-teardown'));
+    // Load the parent BEFORE adding children — addChild() only auto-loads
+    // a child when the parent is already loaded (the real-world pattern:
+    // a plugin's onload() calls addChild() after load() has already set
+    // this._loaded = true, per the load() doc comment).
+    parent.load();
+    parent.addChild(child1);
+    parent.addChild(child2);
+    assert(
+      'addChild() loads an already-loaded parent\'s children immediately',
+      child1._loaded === true && child2._loaded === true,
+      'child1._loaded=' + child1._loaded + ' child2._loaded=' + child2._loaded
+    );
+    parent.unload();
+    assert(
+      "unload() unloads children LIFO (['child2','child1']) before its own teardown",
+      JSON.stringify(order) === JSON.stringify(['child2', 'child1', 'parent-teardown']),
+      'order=' + JSON.stringify(order)
+    );
+    assert(
+      'unload() also marks children as unloaded',
+      child1._loaded === false && child2._loaded === false,
+      'child1._loaded=' + child1._loaded + ' child2._loaded=' + child2._loaded
+    );
+  }
+
+  // ── 4. unload() is idempotent ────────────────────────────────────────
+  {
+    let teardownCalls = 0;
+    let onunloadCalls = 0;
+    class C extends Component {
+      onunload() { onunloadCalls++; }
+    }
+    const c = new C();
+    c.register(() => teardownCalls++);
+    c.load();
+    c.unload();
+    c.unload(); // second call must no-op
+    assert(
+      'unload() teardown callback runs exactly once across two unload() calls',
+      teardownCalls === 1,
+      'teardownCalls=' + teardownCalls
+    );
+    assert(
+      'unload() onunload() runs exactly once across two unload() calls',
+      onunloadCalls === 1,
+      'onunloadCalls=' + onunloadCalls
+    );
+  }
+
+  // ── 5. registerDomEvent()'s auto-removeEventListener is part of the
+  // same reverse-order drain as plain register() callbacks ───────────────
+  {
+    const order = [];
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    const handler = () => {};
+    const c = new Component();
+    c.register(() => order.push('plain-1'));
+    c.registerDomEvent(el, 'click', handler);
+    c.register(() => order.push('plain-2'));
+    c.load();
+
+    // Confirm the listener is actually attached before unload.
+    let firedBeforeUnload = false;
+    el.addEventListener('click', () => { firedBeforeUnload = true; }, { once: true });
+    // (separate listener just to observe the click bubbles; real assertion
+    // is on removal below via a fresh dispatch after unload)
+
+    const origRemove = el.removeEventListener.bind(el);
+    let removeCalledAt = -1;
+    el.removeEventListener = function (...args) {
+      removeCalledAt = order.length;
+      order.push('dom-removeEventListener');
+      return origRemove(...args);
+    };
+
+    c.unload();
+    assert(
+      'registerDomEvent teardown (removeEventListener) runs in LIFO position between the two register() calls',
+      JSON.stringify(order) === JSON.stringify(['plain-2', 'dom-removeEventListener', 'plain-1']),
+      'order=' + JSON.stringify(order)
+    );
+  }
+
+  // ── 6. A throwing teardown does not stop later (earlier-registered)
+  // teardowns from still running — unload() wraps each in try/catch ───────
+  {
+    const order = [];
+    const c = new Component();
+    c.register(() => order.push('first'));
+    c.register(() => { throw new Error('boom'); });
+    c.register(() => order.push('last-registered-runs-first'));
+    c.load();
+    let threw = false;
+    try {
+      c.unload();
+    } catch (err) {
+      threw = true;
+    }
+    assert(
+      'unload() does not propagate a teardown exception to the caller',
+      threw === false,
+      'threw=' + threw
+    );
+    assert(
+      'unload() still runs teardowns registered before the throwing one',
+      JSON.stringify(order) === JSON.stringify(['last-registered-runs-first', 'first']),
+      'order=' + JSON.stringify(order)
+    );
+  }
+
+  printResults();
+}
+
+runTests();
+</script>
+</body>
+</html>

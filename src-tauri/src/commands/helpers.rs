@@ -4,8 +4,8 @@ use std::time::Instant;
 use tauri::{AppHandle, Manager, State};
 
 use crate::{
-    fsio, hotkeys, metadata, save_global, start_vault_watcher, vault_config, workspace, AppState,
-    FileNode, VaultError,
+    fsio, hotkeys, metadata, save_global, start_vault_watcher, types_config, vault_config,
+    workspace, AppState, FileNode, VaultError,
 };
 
 /// Lock the vault root and run a closure against it; `NoVault` if none open.
@@ -173,6 +173,15 @@ pub(crate) fn open_vault_root(
     });
     *state.active_workspace.lock().unwrap() = new_ws;
 
+    // Load the per-vault frontmatter property-type registry (EH-0006/EH-0015):
+    // `.jasper/types.json`, or an empty map if none was ever saved. A load
+    // failure is non-fatal — the vault still opens with an empty registry.
+    let new_types = types_config::load(&canonical).unwrap_or_else(|e| {
+        eprintln!("[vault] types config load failed: {e:?}");
+        serde_json::Map::new()
+    });
+    *state.active_types_config.lock().unwrap() = new_types;
+
     // Retarget the watcher: drop the old one (stops watching previous root)
     // and spin up a new debounced watcher on the new root, sharing the cache,
     // the active config, the active hotkeys, and the active workspace (for
@@ -255,11 +264,11 @@ fn legacy_appearance_map(app: &AppHandle) -> Option<serde_json::Map<String, serd
 pub(crate) fn flush_vault_config(state: &State<AppState>) -> Result<(), VaultError> {
     let root = clone_root(state)?;
     let snapshot = state.active_vault_config.lock().unwrap().clone();
+    record_write(state, ".jasper/appearance.json");
+    record_write(state, ".jasper/app.json");
     run_mutation(state, move || {
         vault_config::split_save(&root, &snapshot).map_err(|e| VaultError::Io(e.to_string()))
     })?;
-    record_write(state, ".jasper/appearance.json");
-    record_write(state, ".jasper/app.json");
     Ok(())
 }
 
@@ -267,10 +276,10 @@ pub(crate) fn flush_vault_config(state: &State<AppState>) -> Result<(), VaultErr
 pub(crate) fn flush_hotkeys(state: &State<AppState>) -> Result<(), VaultError> {
     let root = clone_root(state)?;
     let snapshot = state.active_hotkeys.lock().unwrap().clone();
+    record_write(state, ".jasper/hotkeys.json");
     run_mutation(state, move || {
         hotkeys::save(&root, &snapshot).map_err(|e| VaultError::Io(e.to_string()))
     })?;
-    record_write(state, ".jasper/hotkeys.json");
     Ok(())
 }
 
@@ -278,10 +287,24 @@ pub(crate) fn flush_hotkeys(state: &State<AppState>) -> Result<(), VaultError> {
 pub(crate) fn flush_workspace(state: &State<AppState>) -> Result<(), VaultError> {
     let root = clone_root(state)?;
     let snapshot = state.active_workspace.lock().unwrap().clone();
+    record_write(state, ".jasper/workspace.json");
     run_mutation(state, move || {
         workspace::save(&root, &snapshot).map_err(|e| VaultError::Io(e.to_string()))
     })?;
-    record_write(state, ".jasper/workspace.json");
+    Ok(())
+}
+
+/// Shared flush body used by [`save_types_config`] and [`close_vault`].
+///
+/// [`save_types_config`]: crate::commands::save_types_config
+/// [`close_vault`]: crate::commands::close_vault
+pub(crate) fn flush_types_config(state: &State<AppState>) -> Result<(), VaultError> {
+    let root = clone_root(state)?;
+    let snapshot = state.active_types_config.lock().unwrap().clone();
+    record_write(state, ".jasper/types.json");
+    run_mutation(state, move || {
+        types_config::save(&root, &snapshot).map_err(|e| VaultError::Io(e.to_string()))
+    })?;
     Ok(())
 }
 

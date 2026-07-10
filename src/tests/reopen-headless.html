@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<!--
+  EH-0001 headless acceptance test — cold-start vault reopen selection.
+  Run via Playwright (reopen-headless.spec.js).
+
+  Pass criteria (all assertions must print PASS):
+    1. pickBootVault reopens the vault flagged open:true.
+    2. With more than one open:true (corrupt registry), it picks the newest ts
+       and returns exactly ONE vault (multi-vault reopen is deferred, ADR-0001).
+    3. With none flagged open but exactly one registered, it falls back to that
+       single vault (pre-existing convenience).
+    4. With none flagged open and several registered, it returns null.
+    5. Empty / non-array input returns null.
+
+  pickBootVault is pure (boot_select.js), so this loads that file alone — no
+  Tauri invoke stub needed.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>EH-0001 Headless Test — Cold-start Vault Reopen</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre  { margin: 0; }
+  </style>
+</head>
+<body>
+<div id="output"></div>
+
+<script src="../js/boot_select.js"></script>
+
+<script>
+'use strict';
+
+const results = [];
+let failures  = 0;
+
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+
+function finish() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label +
+      (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  window.__TEST_RESULT__   = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__  = results;
+}
+
+(function run() {
+  // 1. Reopens the single open:true vault, even when others are registered.
+  const r1 = pickBootVault([
+    { id: 'a', path: '/a', ts: 100, open: false },
+    { id: 'b', path: '/b', ts: 200, open: true },
+    { id: 'c', path: '/c', ts: 300, open: false },
+  ]);
+  assert('picks the open:true vault regardless of registry size',
+    r1 && r1.id === 'b', JSON.stringify(r1));
+
+  // 2. More than one open:true -> newest ts, exactly one.
+  const r2 = pickBootVault([
+    { id: 'a', path: '/a', ts: 500, open: true },
+    { id: 'b', path: '/b', ts: 900, open: true },
+    { id: 'c', path: '/c', ts: 700, open: true },
+  ]);
+  assert('multiple open:true -> newest ts wins (single vault)',
+    r2 && r2.id === 'b', JSON.stringify(r2));
+
+  // 3. None open, exactly one registered -> fall back to it.
+  const r3 = pickBootVault([{ id: 'only', path: '/only', ts: 1, open: false }]);
+  assert('none open + single registered -> falls back to the one vault',
+    r3 && r3.id === 'only', JSON.stringify(r3));
+
+  // 4. None open, several registered -> null (show placeholder/picker).
+  const r4 = pickBootVault([
+    { id: 'a', path: '/a', ts: 1, open: false },
+    { id: 'b', path: '/b', ts: 2, open: false },
+  ]);
+  assert('none open + multiple registered -> null', r4 === null, JSON.stringify(r4));
+
+  // 5. Empty / garbage input -> null.
+  assert('empty array -> null', pickBootVault([]) === null);
+  assert('non-array -> null', pickBootVault(undefined) === null);
+
+  finish();
+})();
+</script>
+</body>
+</html>

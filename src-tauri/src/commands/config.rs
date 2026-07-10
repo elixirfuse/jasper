@@ -1,6 +1,6 @@
 use tauri::{AppHandle, State};
 
-use super::helpers::{flush_hotkeys, flush_vault_config, flush_workspace};
+use super::helpers::{flush_hotkeys, flush_types_config, flush_vault_config, flush_workspace};
 use crate::{
     hotkeys, save_global, sync_cli_daemon, workspace, AppState, Settings, SettingsError,
     VaultError, VAULT_SCHEME,
@@ -153,4 +153,35 @@ pub fn set_workspace(tree: serde_json::Value, state: State<AppState>) -> Result<
 #[tauri::command]
 pub fn save_workspace(state: State<AppState>) -> Result<(), VaultError> {
     flush_workspace(&state)
+}
+
+/// Return the active vault's frontmatter property->widget-type registry
+/// (`.jasper/types.json`, EH-0006/EH-0015), loaded into memory at vault-open.
+#[tauri::command]
+pub fn load_types_config(
+    state: State<AppState>,
+) -> Result<serde_json::Map<String, serde_json::Value>, VaultError> {
+    if state.vault_root().is_none() {
+        return Err(VaultError::NoVault);
+    }
+    Ok(state.active_types_config.lock().unwrap().clone())
+}
+
+/// Replace the active in-memory types registry.
+#[tauri::command]
+pub fn set_types_config(
+    map: serde_json::Map<String, serde_json::Value>,
+    state: State<AppState>,
+) -> Result<(), VaultError> {
+    if state.vault_root().is_none() {
+        return Err(VaultError::NoVault);
+    }
+    *state.active_types_config.lock().unwrap() = map;
+    Ok(())
+}
+
+/// Flush the active types registry to disk.
+#[tauri::command]
+pub fn save_types_config(state: State<AppState>) -> Result<(), VaultError> {
+    flush_types_config(&state)
 }

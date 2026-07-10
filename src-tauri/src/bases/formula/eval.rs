@@ -1,0 +1,410 @@
+//! Tree-walking evaluator: [`Expr`] + [`FormulaContext`] -> [`Value`].
+//! [`FormulaContext::get_formula_value`] is the memoized/cycle-detecting
+//! entry point for `formula.<name>` lookups (deep-dive card's
+//! `aY.getFormulaValue`); [`eval_formula`] is the plain parse+eval helper
+//! for a one-off expression string (a filter leaf, a summary expression).
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use crate::bases::BaseParseError;
+
+use super::ast::{BinOp, Expr, UnOp, Value};
+use super::parse::parse_formula;
+
+/// Mirrors [`super::parse::MAX_NESTING_DEPTH`] — the evaluator walks the
+/// AST recursively, so a deeply-nested expression (e.g. 100k `!`/`(` chains)
+/// would also stack-overflow without a cap.
+const MAX_NESTING_DEPTH: usize = 128;
+
+/// Maximum precision for the `toFixed` method — an attacker-controlled
+/// `.base` formula could request `toFixed(999999)` and allocate ~1 GB.
+const MAX_TOFIXED_DIGITS: usize = 100;
+
+/// Maximum digit count for the `round` method. `10f64.powi(digits)` overflows
+/// to inf past a small bound, and inf/inf is NaN; f64 carries ~15-17
+/// significant digits, so 15 is the meaningful ceiling.
+const MAX_ROUND_DIGITS: i32 = 15;
+
+enum CacheSlot {
+    /// Sentinel written before evaluating a named formula — a re-entrant
+    /// lookup of the same name (directly or transitively) hits this and
+    /// errors instead of recursing forever. Mirrors the deep-dive card's
+    /// `aY.getFormulaValue`: `cache[name] = rY` (a fresh `Symbol()`) written
+    /// BEFORE `formulas[name].getValue(ctx)` runs.
+    InProgress,
+    Done(Value),
+}
+
+/// Per-query evaluation context: one file's frontmatter + the schema's
+/// named `formulas` map, plus the memoization cache `formula.*` lookups
+/// share across an evaluation.
+pub struct FormulaContext<'a> {
+    pub frontmatter: &'a HashMap<String, String>,
+    pub formulas: &'a HashMap<String, String>,
+    cache: RefCell<HashMap<String, CacheSlot>>,
+}
+
+impl<'a> FormulaContext<'a> {
+    pub fn new(
+        frontmatter: &'a HashMap<String, String>,
+        formulas: &'a HashMap<String, String>,
+    ) -> Self {
+        Self {
+            frontmatter,
+            formulas,
+            cache: RefCell::new(HashMap::new()),
+        }
+    }
+
+    /// Resolve `formula.<name>`: parse + evaluate `formulas[name]` once,
+    /// memoizing the result; a formula that references itself (directly or
+    /// through a chain of other formulas) is a [`BaseParseError::Formula`],
+    /// never an infinite loop. An undefined formula name resolves to
+    /// [`Value::Null`] (matches `oY.getByIdentifier`'s fallback: an unknown
+    /// identifier is a missing property, not a hard error).
+    pub fn get_formula_value(&self, name: &str) -> Result<Value, BaseParseError> {
+        if let Some(slot) = self.cache.borrow().get(name) {
+            return match slot {
+                CacheSlot::InProgress => Err(BaseParseError::Formula(format!(
+                    "formula '{name}' has a circular reference (it depends on itself, directly or through other formulas)"
+                ))),
+                CacheSlot::Done(v) => Ok(v.clone()),
+            };
+        }
+        let Some(text) = self.formulas.get(name) else {
+            return Ok(Value::Null);
+        };
+        self.cache
+            .borrow_mut()
+            .insert(name.to_string(), CacheSlot::InProgress);
+        match parse_formula(text).and_then(|expr| eval_expr(&expr, self)) {
+            Ok(v) => {
+                self.cache
+                    .borrow_mut()
+                    .insert(name.to_string(), CacheSlot::Done(v.clone()));
+                Ok(v)
+            }
+            Err(e) => {
+                // Clear the sentinel rather than leave it: a caller
+                // evaluating a *different* row/context with the same
+                // formula name should get a fresh attempt, not a stale
+                // "circular reference" for what was really a parse/eval
+                // error the first time.
+                self.cache.borrow_mut().remove(name);
+                Err(e)
+            }
+        }
+    }
+}
+
+/// Parse and evaluate a formula expression string against `ctx`.
+pub fn eval_formula(text: &str, ctx: &FormulaContext) -> Result<Value, BaseParseError> {
+    let expr = parse_formula(text)?;
+    eval_expr(&expr, ctx)
+}
+
+fn frontmatter_value(ctx: &FormulaContext, field: &str) -> Value {
+    match ctx.frontmatter.get(field) {
+        Some(v) => Value::Str(v.clone()),
+        None => Value::Null,
+    }
+}
+
+fn resolve_ident(name: &str, ctx: &FormulaContext) -> Result<Value, BaseParseError> {
+    match name {
+        // A bare namespace name with no property access isn't itself a
+        // usable value; `note.x`/`file.x`/`formula.x`/`this.x` (handled in
+        // `eval_property`) are the real accessors.
+        "note" | "file" | "formula" | "this" => Ok(Value::Null),
+        // Bare identifier == implicit `note.<name>` (case-sensitive; the
+        // deep-dive card's `note.getInsensitive` case-folding is a
+        // follow-on refinement — filter.rs's property lookup is likewise
+        // case-sensitive today).
+        _ => Ok(frontmatter_value(ctx, name)),
+    }
+}
+
+fn eval_property(base: &Expr, field: &str, ctx: &FormulaContext) -> Result<Value, BaseParseError> {
+    if let Expr::Ident(name) = base {
+        match name.as_str() {
+            "note" | "this" => return Ok(frontmatter_value(ctx, field)),
+            "formula" => return ctx.get_formula_value(field),
+            // `file.*` implicit properties (name/path/ctime/mtime/tags/…)
+            // need vault metadata this evaluator has no handle to yet.
+            "file" => return Ok(Value::Null),
+            _ => {}
+        }
+    }
+    Err(BaseParseError::Formula(format!(
+        "property access '.{field}' is only supported on note./file./formula./this identifiers"
+    )))
+}
+
+fn arg_str(args: &[Value], i: usize) -> Result<String, BaseParseError> {
+    args.get(i)
+        .map(Value::display_string)
+        .ok_or_else(|| BaseParseError::Formula(format!("method call missing argument {i}")))
+}
+
+fn arg_num(args: &[Value], i: usize) -> Result<f64, BaseParseError> {
+    args.get(i)
+        .ok_or_else(|| BaseParseError::Formula(format!("method call missing argument {i}")))?
+        .as_number()
+}
+
+/// Type methods this evaluator supports — the subset the deep-dive card's
+/// evidence table (EH-0028) names with observed semantics. An unrecognized
+/// `(type, method)` pair is a [`BaseParseError::Formula`], never a silent
+/// no-op.
+fn call_method(base: &Value, method: &str, args: &[Value]) -> Result<Value, BaseParseError> {
+    match (base, method) {
+        (Value::Str(s), "isEmpty") => Ok(Value::Bool(s.is_empty())),
+        (Value::Str(s), "contains") => {
+            let needle = arg_str(args, 0)?;
+            // Case-SENSITIVE substring match, consistent with the filter-leaf
+            // `Contains` operator (filter.rs), which uses plain `str::contains`.
+            Ok(Value::Bool(!needle.is_empty() && s.contains(&needle)))
+        }
+        (Value::Str(s), "startsWith") => Ok(Value::Bool(s.starts_with(&arg_str(args, 0)?))),
+        (Value::Str(s), "endsWith") => Ok(Value::Bool(s.ends_with(&arg_str(args, 0)?))),
+        (Value::Str(s), "lower") => Ok(Value::Str(s.to_lowercase())),
+        (Value::Str(s), "upper") => Ok(Value::Str(s.to_uppercase())),
+        (Value::List(items), "isEmpty") => Ok(Value::Bool(items.is_empty())),
+        (Value::List(items), "contains") => {
+            let needle = args.first().cloned().unwrap_or(Value::Null);
+            Ok(Value::Bool(items.contains(&needle)))
+        }
+        (Value::Number(n), "round") => {
+            let raw = if args.is_empty() {
+                0.0
+            } else {
+                arg_num(args, 0)?
+            };
+            // Cap the digit count: `10f64.powi(digits)` overflows to inf past
+            // a small bound, and inf/inf is NaN. f64 carries ~15-17
+            // significant digits, so 15 is the meaningful ceiling.
+            let digits = (raw as i32).min(MAX_ROUND_DIGITS);
+            let factor = 10f64.powi(digits);
+            Ok(Value::Number((n * factor).round() / factor))
+        }
+        (Value::Number(n), "toFixed") => {
+            let raw = arg_num(args, 0)?;
+            if raw < 0.0 {
+                return Err(BaseParseError::Formula(
+                    "toFixed precision must be non-negative".to_string(),
+                ));
+            }
+            let digits = (raw as usize).min(MAX_TOFIXED_DIGITS);
+            Ok(Value::Str(format!("{n:.digits$}")))
+        }
+        (Value::Null, "isEmpty") => Ok(Value::Bool(true)),
+        _ => Err(BaseParseError::Formula(format!(
+            "unsupported method '{method}' for this value type"
+        ))),
+    }
+}
+
+/// Global functions this evaluator supports (`if`/`min`/`max`/`list`/
+/// `number`) — the pure, context-free subset of the deep-dive card's
+/// global-function list. `now`/`today`/`date`/`random`/`link`/`duration`/
+/// `image`/`icon`/`file`/`html`/`escapeHTML` need clock/vault/render access
+/// this evaluator isn't wired to and are follow-on scope.
+fn call_global(name: &str, args: &[Value]) -> Result<Value, BaseParseError> {
+    match name {
+        "if" => {
+            if args.len() != 3 {
+                return Err(BaseParseError::Formula(
+                    "if() takes exactly 3 arguments (condition, then, else)".to_string(),
+                ));
+            }
+            Ok(if args[0].is_truthy() {
+                args[1].clone()
+            } else {
+                args[2].clone()
+            })
+        }
+        "min" | "max" => {
+            if args.is_empty() {
+                return Err(BaseParseError::Formula(format!(
+                    "{name}() needs at least one argument"
+                )));
+            }
+            let mut nums = args.iter().map(Value::as_number);
+            let mut best = nums.next().expect("checked non-empty above")?;
+            for n in nums {
+                let n = n?;
+                if (name == "min" && n < best) || (name == "max" && n > best) {
+                    best = n;
+                }
+            }
+            Ok(Value::Number(best))
+        }
+        "list" => Ok(Value::List(args.to_vec())),
+        "number" => {
+            let v = args.first().ok_or_else(|| {
+                BaseParseError::Formula("number() needs one argument".to_string())
+            })?;
+            Ok(Value::Number(v.as_number()?))
+        }
+        other => Err(BaseParseError::Formula(format!(
+            "unsupported global function '{other}' (now/today/date/random/link/duration/image/icon/file/html/escapeHTML are follow-on scope)"
+        ))),
+    }
+}
+
+fn index_value(base: &Value, idx: &Value) -> Result<Value, BaseParseError> {
+    match base {
+        Value::List(items) => {
+            let n = idx.as_number()?;
+            // A non-finite index (NaN/inf) is out of range -> Null, NOT
+            // items[0]: `NaN as i64` saturates to 0, which would silently
+            // return the first element.
+            if !n.is_finite() {
+                return Ok(Value::Null);
+            }
+            let i = n as i64;
+            if i < 0 || i as usize >= items.len() {
+                return Ok(Value::Null);
+            }
+            Ok(items[i as usize].clone())
+        }
+        _ => Err(BaseParseError::Formula(
+            "index access '[...]' is only supported on lists".to_string(),
+        )),
+    }
+}
+
+/// Loose equality: exact match first, else fall back to comparing display
+/// strings (so `1 == "1"` and `true == "true"` behave like the deep-dive
+/// card's `gW.looseEquals` cross-type fallback, without pulling in the full
+/// per-type-pair table).
+fn loose_eq(a: &Value, b: &Value) -> bool {
+    a == b || a.display_string() == b.display_string()
+}
+
+fn compare(a: &Value, b: &Value) -> Result<std::cmp::Ordering, BaseParseError> {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => x
+            .partial_cmp(y)
+            .ok_or_else(|| BaseParseError::Formula("cannot compare NaN".to_string())),
+        _ => Ok(a.display_string().cmp(&b.display_string())),
+    }
+}
+
+fn eval_binary_depth(
+    op: BinOp,
+    lhs: &Expr,
+    rhs: &Expr,
+    ctx: &FormulaContext,
+    depth: usize,
+) -> Result<Value, BaseParseError> {
+    // `&&`/`||` short-circuit: the right side is only evaluated when needed.
+    if op == BinOp::And {
+        return Ok(Value::Bool(
+            eval_expr_depth(lhs, ctx, depth)?.is_truthy()
+                && eval_expr_depth(rhs, ctx, depth)?.is_truthy(),
+        ));
+    }
+    if op == BinOp::Or {
+        return Ok(Value::Bool(
+            eval_expr_depth(lhs, ctx, depth)?.is_truthy()
+                || eval_expr_depth(rhs, ctx, depth)?.is_truthy(),
+        ));
+    }
+    let l = eval_expr_depth(lhs, ctx, depth)?;
+    let r = eval_expr_depth(rhs, ctx, depth)?;
+    Ok(match op {
+        BinOp::Add => {
+            if let (Value::Number(a), Value::Number(b)) = (&l, &r) {
+                Value::Number(a + b)
+            } else {
+                // "typed" per the deep-dive card's arithmetic table: `+` on
+                // anything involving a non-number is string concatenation.
+                Value::Str(format!("{}{}", l.display_string(), r.display_string()))
+            }
+        }
+        BinOp::Sub => Value::Number(l.as_number()? - r.as_number()?),
+        BinOp::Mul => Value::Number(l.as_number()? * r.as_number()?),
+        BinOp::Div => {
+            let denom = r.as_number()?;
+            if denom == 0.0 {
+                return Err(BaseParseError::Formula("division by zero".to_string()));
+            }
+            Value::Number(l.as_number()? / denom)
+        }
+        BinOp::Mod => {
+            let denom = r.as_number()?;
+            if denom == 0.0 {
+                return Err(BaseParseError::Formula("modulo by zero".to_string()));
+            }
+            Value::Number(l.as_number()? % denom)
+        }
+        BinOp::Eq => Value::Bool(loose_eq(&l, &r)),
+        BinOp::Ne => Value::Bool(!loose_eq(&l, &r)),
+        BinOp::Lt => Value::Bool(compare(&l, &r)? == std::cmp::Ordering::Less),
+        BinOp::Le => Value::Bool(compare(&l, &r)? != std::cmp::Ordering::Greater),
+        BinOp::Gt => Value::Bool(compare(&l, &r)? == std::cmp::Ordering::Greater),
+        BinOp::Ge => Value::Bool(compare(&l, &r)? != std::cmp::Ordering::Less),
+        BinOp::And | BinOp::Or => unreachable!("handled above via short-circuit"),
+    })
+}
+
+fn eval_expr(expr: &Expr, ctx: &FormulaContext) -> Result<Value, BaseParseError> {
+    eval_expr_depth(expr, ctx, 0)
+}
+
+fn eval_expr_depth(
+    expr: &Expr,
+    ctx: &FormulaContext,
+    depth: usize,
+) -> Result<Value, BaseParseError> {
+    if depth > MAX_NESTING_DEPTH {
+        return Err(BaseParseError::Formula(
+            "maximum nesting depth exceeded".to_string(),
+        ));
+    }
+    let d = depth + 1;
+    match expr {
+        Expr::Null => Ok(Value::Null),
+        Expr::Bool(b) => Ok(Value::Bool(*b)),
+        Expr::Number(n) => Ok(Value::Number(*n)),
+        Expr::Str(s) => Ok(Value::Str(s.clone())),
+        Expr::List(items) => Ok(Value::List(
+            items
+                .iter()
+                .map(|e| eval_expr_depth(e, ctx, d))
+                .collect::<Result<_, _>>()?,
+        )),
+        Expr::Ident(name) => resolve_ident(name, ctx),
+        Expr::Property(base, field) => eval_property(base, field, ctx),
+        Expr::MethodCall(base, method, args) => {
+            let base_val = eval_expr_depth(base, ctx, d)?;
+            let arg_vals = args
+                .iter()
+                .map(|a| eval_expr_depth(a, ctx, d))
+                .collect::<Result<Vec<_>, _>>()?;
+            call_method(&base_val, method, &arg_vals)
+        }
+        Expr::FnCall(name, args) => {
+            let arg_vals = args
+                .iter()
+                .map(|a| eval_expr_depth(a, ctx, d))
+                .collect::<Result<Vec<_>, _>>()?;
+            call_global(name, &arg_vals)
+        }
+        Expr::Index(base, idx) => {
+            let base_val = eval_expr_depth(base, ctx, d)?;
+            let idx_val = eval_expr_depth(idx, ctx, d)?;
+            index_value(&base_val, &idx_val)
+        }
+        Expr::Unary(op, inner) => {
+            let v = eval_expr_depth(inner, ctx, d)?;
+            Ok(match op {
+                UnOp::Not => Value::Bool(!v.is_truthy()),
+                UnOp::Neg => Value::Number(-v.as_number()?),
+            })
+        }
+        Expr::Binary(op, lhs, rhs) => eval_binary_depth(*op, lhs, rhs, ctx, d),
+    }
+}

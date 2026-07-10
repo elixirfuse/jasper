@@ -30,7 +30,19 @@ pub fn render(markdown: &str, resolve_wikilink: impl Fn(&str) -> Option<String>)
     // before handing off to pulldown-cmark (see `preprocess_links`).
     let preprocessed = preprocess_links(markdown, &resolve_wikilink);
 
-    let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
+    // ENABLE_MATH (§8 MathJax): turns `$...$`/`$$...$$` into
+    // `<span class="math math-inline">`/`<span class="math math-display">`
+    // (delimiters stripped, raw TeX left as the span's text content) instead
+    // of passing the `$` literally through as plain text. This is the ONLY
+    // server-side hook math rendering needs — the frontend's mathjax.js
+    // postprocessor gates on the `.math` selector and does the actual TeX
+    // typeset client-side. `class` is already a generic allowed attribute
+    // below with no value allowlist, so `math`/`math-inline`/`math-display`
+    // survive ammonia unstripped; `span` is one of ammonia's default tags.
+    let opts = Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TABLES
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_MATH;
     let parser = Parser::new_ext(&preprocessed, opts);
 
     let mut html_output = String::with_capacity(preprocessed.len() + 128);

@@ -66,12 +66,19 @@ const TRANSLATIONS = {
     "settings.tab_keychain": "Keychain",
     "settings.tab_core_plugins": "Core plugins",
     "settings.tab_community_plugins": "Community plugins",
+    "settings.appearance.font_family_label": "Font family",
+    "settings.appearance.font_family_desc": "Choose the font used for editing and reading views.",
+    "settings.appearance.font_family_default": "System default",
     "toast.advanced_tables": "Advanced Tables Toolbar",
     "toast.templater": "Templater opened",
     "toast.insert_template": "Insert template...",
     "canvas.add_blank_card": "Blank card",
     "canvas.add_from_note": "From note",
-    "canvas.add_media": "Media"
+    "canvas.add_media": "Media",
+    "bases.loading": "Loading...",
+    "bases.no_results": "No matching notes.",
+    "bases.parse_error": "Couldn't load this base: ${message}",
+    "bases.column_name": "Name"
   },
   "es": {
     "ribbon.create_note": "Crear nueva nota",
@@ -137,12 +144,19 @@ const TRANSLATIONS = {
     "settings.tab_keychain": "Llavero",
     "settings.tab_core_plugins": "Complementos principales",
     "settings.tab_community_plugins": "Complementos de la comunidad",
+    "settings.appearance.font_family_label": "Familia de fuentes",
+    "settings.appearance.font_family_desc": "Elige la fuente utilizada en las vistas de edición y lectura.",
+    "settings.appearance.font_family_default": "Predeterminado del sistema",
     "toast.advanced_tables": "Barra de herramientas de tablas avanzadas abierta",
     "toast.templater": "Templater abierto",
     "toast.insert_template": "Insertar plantilla...",
     "canvas.add_blank_card": "Tarjeta en blanco",
     "canvas.add_from_note": "Desde nota",
-    "canvas.add_media": "Multimedia"
+    "canvas.add_media": "Multimedia",
+    "bases.loading": "Cargando...",
+    "bases.no_results": "No hay notas coincidentes.",
+    "bases.parse_error": "No se pudo cargar esta base: ${message}",
+    "bases.column_name": "Nombre"
   },
   "zh": {
     "ribbon.create_note": "新建笔记",
@@ -208,12 +222,19 @@ const TRANSLATIONS = {
     "settings.tab_keychain": "钥匙串",
     "settings.tab_core_plugins": "核心插件",
     "settings.tab_community_plugins": "第三方插件",
+    "settings.appearance.font_family_label": "字体系列",
+    "settings.appearance.font_family_desc": "选择编辑和阅读视图使用的字体。",
+    "settings.appearance.font_family_default": "系统默认",
     "toast.advanced_tables": "高级表格工具栏已开启",
     "toast.templater": "模板管理器已开启",
     "toast.insert_template": "正在插入模板...",
     "canvas.add_blank_card": "新建空白卡片",
     "canvas.add_from_note": "添加现有笔记",
-    "canvas.add_media": "添加媒体"
+    "canvas.add_media": "添加媒体",
+    "bases.loading": "加载中...",
+    "bases.no_results": "没有匹配的笔记。",
+    "bases.parse_error": "无法加载此数据库视图：${message}",
+    "bases.column_name": "名称"
   },
   "fr": {
     "ribbon.create_note": "Créer une note",
@@ -279,12 +300,19 @@ const TRANSLATIONS = {
     "settings.tab_keychain": "Trousseau",
     "settings.tab_core_plugins": "Extensions de base",
     "settings.tab_community_plugins": "Extensions de la communauté",
+    "settings.appearance.font_family_label": "Police de caractères",
+    "settings.appearance.font_family_desc": "Choisissez la police utilisée dans les vues d'édition et de lecture.",
+    "settings.appearance.font_family_default": "Police du système",
     "toast.advanced_tables": "Barre d'outils de tableaux avancés ouverte",
     "toast.templater": "Templater ouvert",
     "toast.insert_template": "Insérer un modèle...",
     "canvas.add_blank_card": "Carte vierge",
     "canvas.add_from_note": "Depuis la note",
-    "canvas.add_media": "Média"
+    "canvas.add_media": "Média",
+    "bases.loading": "Chargement...",
+    "bases.no_results": "Aucune note correspondante.",
+    "bases.parse_error": "Impossible de charger cette base : ${message}",
+    "bases.column_name": "Nom"
   },
   "de": {
     "ribbon.create_note": "Neue Notiz erstellen",
@@ -350,12 +378,19 @@ const TRANSLATIONS = {
     "settings.tab_keychain": "Schlüsselbund",
     "settings.tab_core_plugins": "Kern-Plugins",
     "settings.tab_community_plugins": "Community-Plugins",
+    "settings.appearance.font_family_label": "Schriftart",
+    "settings.appearance.font_family_desc": "Wählen Sie die Schriftart für die Bearbeitungs- und Leseansicht.",
+    "settings.appearance.font_family_default": "Systemstandard",
     "toast.advanced_tables": "Erweiterte Tabellen-Symbolleiste geöffnet",
     "toast.templater": "Templater geöffnet",
     "toast.insert_template": "Vorlage einfügen...",
     "canvas.add_blank_card": "Leere Karte",
     "canvas.add_from_note": "Aus Notiz",
-    "canvas.add_media": "Medien"
+    "canvas.add_media": "Medien",
+    "bases.loading": "Wird geladen...",
+    "bases.no_results": "Keine passenden Notizen.",
+    "bases.parse_error": "Diese Base konnte nicht geladen werden: ${message}",
+    "bases.column_name": "Name"
   },
   "ja": {
     "ribbon.create_note": "新規ノート作成",
@@ -421,11 +456,18 @@ const TRANSLATIONS = {
     "settings.tab_keychain": "キーチェーン",
     "settings.tab_core_plugins": "コアプラグイン",
     "settings.tab_community_plugins": "コミュニティプラグイン",
+    "settings.appearance.font_family_label": "フォントファミリー",
+    "settings.appearance.font_family_desc": "編集ビューと閲覧ビューで使用するフォントを選択します。",
+    "settings.appearance.font_family_default": "システムのデフォルト",
     "toast.advanced_tables": "拡張テーブルツールバーが開きました",
     "toast.templater": "Templaterが開きました",
     "toast.insert_template": "テンプレートを挿入中...",
     "canvas.add_blank_card": "空白のカード",
     "canvas.add_from_note": "ノートから追加",
-    "canvas.add_media": "メディア"
+    "canvas.add_media": "メディア",
+    "bases.loading": "読み込み中...",
+    "bases.no_results": "一致するノートがありません。",
+    "bases.parse_error": "このベースを読み込めませんでした: ${message}",
+    "bases.column_name": "名前"
   }
 };

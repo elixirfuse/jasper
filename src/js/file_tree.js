@@ -170,12 +170,18 @@ function renderFileTreePlaceholder(tree) {
     try {
       const nodes = await api.selectVault();
       if (!nodes) return; // user cancelled
+      // Tear down the previous vault's plugins before opening the new one
+      // (no-op when none are loaded; mirrors the CLI switch path).
+      try { await _shutdownPlugins(); } catch (e) { console.error('[plugins] shutdown failed:', e); }
       VAULT = nodes.map(n => toVaultNode(n, null));
       // Load the per-vault config (EH-0015 §2) so appearance/delete-mode
       // controls apply and persist for this session — without this, this
       // being the only vault-open path besides startup auto-open, every
       // change made after opening a vault this way would silently no-op.
       await _loadAndApplyVaultConfig();
+      // Boot this vault's plugins (mirrors cold-start ordering: open ->
+      // config -> plugins). _bootPlugins swallows its own errors internally.
+      await _bootPlugins();
     } catch (err) {
       console.error('selectVault failed:', err);
     }

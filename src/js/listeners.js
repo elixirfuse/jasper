@@ -106,9 +106,21 @@ async function _handleCliOpenVault(vaultId) {
     flushHotkeysNow();
     flushWorkspaceNow();
     flushVaultConfigNow();
+    // Tear down the OLD vault's plugins before switching context so a pending
+    // onload/onunload doesn't run against the new vault's App state. Mirrors
+    // the cold-start ordering (open -> config -> boot) in reverse on the way
+    // out. _shutdownPlugins is internally guarded and a no-op when nothing is
+    // loaded, but wrap it so a plugin unload throwing can't abort the switch.
+    try { await _shutdownPlugins(); } catch (e) { console.warn('[cli] shutdown plugins failed:', e); }
     const nodes = await api.openVault(vaultId);
     VAULT = nodes.map(n => toVaultNode(n, null));
     await _loadAndApplyVaultConfig();
+    // Boot the NEW vault's plugins after the vault is open and per-vault config
+    // is loaded (same ordering as the cold-start reopen in main.js). Failure
+    // here is non-fatal: _bootPlugins is internally try/catch-guarded, this is
+    // belt-and-suspenders so a plugin load error never surfaces as an
+    // "open vault failed" toast.
+    try { await _bootPlugins(); } catch (e) { console.warn('[cli] boot plugins failed:', e); }
     renderFileTree();
     renderTabs();
   } catch (err) {
@@ -201,6 +213,7 @@ async function _flushAllPendingSaves() {
       flushHotkeysNow(),
       flushWorkspaceNow(),
       flushVaultConfigNow(),
+      _shutdownPlugins(),
     ]);
   } catch (err) {
     console.warn('[quit] flush failed:', err);

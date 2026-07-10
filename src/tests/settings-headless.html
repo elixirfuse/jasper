@@ -191,6 +191,15 @@ let setVaultConfigCalls = [];
 let saveVaultConfigCalls = 0;
 let _stubConfig = { accent_color: '#7c3aed', font_size: 16, delete_mode: 'system' };
 
+// EH-0006: stub for the types.json property->widget registry commands
+// (load_types_config/set_types_config/save_types_config). The on-disk file
+// wraps this map in a { "types": {...} } envelope (see types_config.rs);
+// the Rust commands already unwrap/rewrap it, so the JS-visible shape here
+// is the bare map.
+let setTypesConfigCalls = [];
+let saveTypesConfigCalls = 0;
+let _stubTypesConfig = { Author: 'text' };
+
 window.__TAURI__ = {
   core: {
     invoke(cmd, args) {
@@ -207,6 +216,18 @@ window.__TAURI__ = {
               break;
             case 'save_vault_config':
               saveVaultConfigCalls++;
+              resolve(undefined);
+              break;
+            case 'load_types_config':
+              resolve({ ..._stubTypesConfig });
+              break;
+            case 'set_types_config':
+              setTypesConfigCalls.push(args.map);
+              _stubTypesConfig = { ...args.map };
+              resolve(undefined);
+              break;
+            case 'save_types_config':
+              saveTypesConfigCalls++;
               resolve(undefined);
               break;
             default:
@@ -455,6 +476,43 @@ async function runTests() {
       setVaultConfigCalls[0].key === 'attachment_file_format' &&
       setVaultConfigCalls[0].value === 'clip-${date}.png',
     'calls=' + JSON.stringify(setVaultConfigCalls)
+  );
+
+  // ── 8. Types.json property-widget registry round-trip (EH-0006) ─────
+  // getTypesConfig -> load_types_config
+  const loadedTypes = await api.getTypesConfig();
+  assert(
+    'getTypesConfig() resolves the stubbed types map',
+    JSON.stringify(loadedTypes) === JSON.stringify({ Author: 'text' }),
+    'loadedTypes=' + JSON.stringify(loadedTypes)
+  );
+
+  // setTypesConfig -> set_types_config, with the bare (unwrapped) map as the
+  // wire shape (Rust wraps/unwraps the { "types": {...} } envelope).
+  setTypesConfigCalls = [];
+  const newTypes = { Author: 'text', 'Due Date': 'date' };
+  await api.setTypesConfig(newTypes);
+  assert(
+    'setTypesConfig(map) calls set_types_config with the bare map',
+    setTypesConfigCalls.length === 1 &&
+      JSON.stringify(setTypesConfigCalls[0]) === JSON.stringify(newTypes),
+    'calls=' + JSON.stringify(setTypesConfigCalls)
+  );
+
+  const reloadedTypes = await api.getTypesConfig();
+  assert(
+    'getTypesConfig() reflects the in-memory update after setTypesConfig',
+    JSON.stringify(reloadedTypes) === JSON.stringify(newTypes),
+    'reloadedTypes=' + JSON.stringify(reloadedTypes)
+  );
+
+  // saveTypesConfig -> save_types_config
+  saveTypesConfigCalls = 0;
+  await api.saveTypesConfig();
+  assert(
+    'saveTypesConfig() calls save_types_config exactly once',
+    saveTypesConfigCalls === 1,
+    'saveTypesConfigCalls=' + saveTypesConfigCalls
   );
 
   printResults();

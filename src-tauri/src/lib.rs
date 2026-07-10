@@ -18,6 +18,8 @@
 //! tauri-plugin-fs API to JS. Smaller attack surface, at the cost of writing
 //! each op ourselves.
 
+/// Bases (`.base`) database view schema parsing (TODO.md §14).
+pub mod bases;
 /// Command-line argument parsing and dispatch core.
 pub mod cli;
 /// CLI socket daemon, wire framing, and OS-specific integration.
@@ -35,10 +37,15 @@ pub mod metadata;
 pub mod nav_policy;
 /// Markdown parsing helper utilities.
 pub mod parse;
+/// Plugin discovery and manifest validation (EH-0003).
+pub mod plugins;
 mod protocol;
 /// Search indexing and query evaluation logic.
 pub mod search;
 mod security;
+/// Encrypted sync engine E2E crypto pipeline (EH-0009, TODO.md §15).
+#[cfg(feature = "sync")]
+pub mod sync;
 mod types_config;
 mod vault_config;
 /// Vault filesystem watcher implementation using `notify-debouncer-full`.
@@ -132,6 +139,9 @@ pub struct AppState {
     pub(crate) active_vault_config: Arc<Mutex<serde_json::Map<String, serde_json::Value>>>,
     pub(crate) active_hotkeys: Arc<Mutex<hotkeys::HotkeyMap>>,
     pub(crate) active_workspace: Arc<Mutex<workspace::WorkspaceState>>,
+    /// Active vault's frontmatter property->widget-type registry
+    /// (`.jasper/types.json`), loaded during `open_vault_root` (EH-0006).
+    pub(crate) active_types_config: Arc<Mutex<serde_json::Map<String, serde_json::Value>>>,
     pub(crate) cli_daemon: Mutex<Option<cli_server::CliDaemon>>,
     /// CLI events resolved from this process's OWN argv on a cold start
     /// (before any frontend listener could exist to receive a live emit).
@@ -164,6 +174,7 @@ impl Default for AppState {
             active_vault_config: Arc::new(Mutex::new(serde_json::Map::new())),
             active_hotkeys: Arc::new(Mutex::new(hotkeys::default_hotkeys())),
             active_workspace: Arc::new(Mutex::new(workspace::WorkspaceState::default_tree())),
+            active_types_config: Arc::new(Mutex::new(serde_json::Map::new())),
             cli_daemon: Mutex::new(None),
             pending_cli_events: Mutex::new(Vec::new()),
         }
@@ -234,6 +245,10 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        // Self-updater (EH-0010): the plugin's `check()`/`download_and_install()`
+        // always minisign-verify against `plugins.updater.pubkey`
+        // (tauri.conf.json) before install — see commands/updater.rs.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::default())
         .plugin(nav_policy::init())
         .register_uri_scheme_protocol(VAULT_SCHEME, protocol::handle_vault_uri)
@@ -291,9 +306,14 @@ pub fn run() {
             commands::get_workspace,
             commands::set_workspace,
             commands::save_workspace,
+            commands::load_types_config,
+            commands::set_types_config,
+            commands::save_types_config,
             commands::search_vault,
             commands::resolve_wikilink,
             commands::get_backlinks,
+            commands::overlay_draft_links,
+            commands::clear_draft_overlays,
             commands::get_graph_edges,
             commands::get_file_metadata,
             commands::get_file_tags,
@@ -306,6 +326,16 @@ pub fn run() {
             commands::set_cli_enabled,
             commands::open_floating_leaf,
             commands::take_floating_subtree,
+            commands::list_plugins,
+            commands::get_core_plugins,
+            commands::set_core_plugins,
+            commands::get_community_plugins,
+            commands::set_community_plugins,
+            commands::read_plugin_file,
+            commands::query_base,
+            commands::list_system_fonts,
+            commands::check_for_update,
+            commands::install_update,
             cli_server::register_cli,
             cli_server::take_pending_cli_events
         ])

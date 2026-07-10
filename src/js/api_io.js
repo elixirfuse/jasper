@@ -113,6 +113,15 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // Overlay an unsaved editor buffer's [[wikilinks]] into the metadata
+  // cache's link maps for `rel`, so a subsequent getBacklinks() call sees a
+  // draft edit before it's saved to disk (EH-0012). `rel` need not exist on
+  // disk yet (a brand-new unsaved file can still contribute outgoing links).
+  overlayDraftLinks(rel, content) {
+    return window.__TAURI__.core.invoke('overlay_draft_links', { rel, content })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // Returns every resolved link edge in the vault.
   getGraphEdges() {
     return window.__TAURI__.core.invoke('get_graph_edges')
@@ -149,6 +158,14 @@ Object.assign(api, {
   // Returns up to 200 ranked SearchHit objects for the given query string.
   searchVault(query) {
     return window.__TAURI__.core.invoke('search_vault', { query })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Parse a `.base` file at `rel` and evaluate its selected view's filters.
+  // `view` selects by name (undefined falls back to the file's first view,
+  // matching the backend's default). Returns { view_name, columns, rows }.
+  queryBase(rel, view) {
+    return window.__TAURI__.core.invoke('query_base', { rel, view: view || null })
       .catch(err => { throw _normaliseError(err); });
   },
 

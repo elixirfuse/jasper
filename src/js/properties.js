@@ -19,6 +19,43 @@ const _backlinkCountSeq = _seqGuard();
 const _backlinksListSeq = _seqGuard();
 const _propertiesSeq = _seqGuard();
 
+// ── Draft-overlay push (metadata cache, EH-0012) ────────────
+// Walks every leaf (all panes, not just the focused one — a split can have
+// note A's unsaved edit live in one pane while note B's backlinks panel is
+// open in another) and pushes each dirty, vault-backed tab's live CM6 buffer
+// into the backend's overlay_draft_links cache before any backlinks read.
+// This is fire-and-forget from the caller's perspective (errors — e.g. no
+// editor handle yet, IPC hiccup — are swallowed so a stale/missing overlay
+// never blocks the backlinks fetch that follows); it only ever ADDS
+// freshness, never removes it, so a failed push just falls back to the
+// last-known-good overlay or on-disk truth. No-op outside Tauri.
+function _pushDirtyDraftOverlays() {
+  if (!window.__TAURI__) return Promise.resolve();
+  // Clear ALL prior draft overlays FIRST, then re-push only the still-dirty
+  // tabs below. Overlays live in the SHARED backend cache; nothing evicts them
+  // when a draft is discarded/closed without saving, so a never-saved note's
+  // phantom [[wikilinks]] would poison backlinks + graph edges for the rest of
+  // the session (Finding 5). Clear-then-reapply evicts them: a tab that is no
+  // longer dirty simply isn't re-pushed, so its overlay stays gone. (Called via
+  // raw invoke rather than an api_io wrapper to keep the change inside this
+  // owned file; an api.clearDraftOverlays() wrapper would be equivalent.)
+  return window.__TAURI__.core.invoke('clear_draft_overlays')
+    .catch(() => {})
+    .then(() => {
+      const leafIds = getAllLeafIds(state.workspace.root);
+      const pushes = [];
+      for (const leafId of leafIds) {
+        const leaf = findNodeById(state.workspace.root, leafId);
+        const tab = leaf ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
+        if (!tab || !tab.dirty || tab.path == null) continue;
+        const handle = getEditorHandle(leafId);
+        if (!handle || typeof handle.getDoc !== 'function') continue;
+        pushes.push(api.overlayDraftLinks(tab.path, handle.getDoc()).catch(() => {}));
+      }
+      return Promise.all(pushes);
+    });
+}
+
 // ── Backlink count (metadata cache, EH-0019) ───────────────
 // Live backlink count for the active vault-backed file. Falls back to "0" and
 // is hidden entirely for pathless/special tabs. Outside the Tauri runtime
@@ -35,7 +72,8 @@ function updateBacklinkCount() {
   if (!window.__TAURI__) return; // headless: leave default
   const isCurrent = _backlinkCountSeq();
   // Count-only: skip the backend's per-source snippet file reads.
-  api.getBacklinks(tab.path, false)
+  _pushDirtyDraftOverlays()
+    .then(() => api.getBacklinks(tab.path, false))
     .then(hits => {
       if (!isCurrent()) return; // superseded by a newer file switch
       const n = Array.isArray(hits) ? hits.length : 0;
@@ -69,7 +107,8 @@ function renderBacklinksPanel() {
     return;
   }
   if (!window.__TAURI__) return; // headless: leave default
-  api.getBacklinks(tab.path)
+  _pushDirtyDraftOverlays()
+    .then(() => api.getBacklinks(tab.path))
     .then(hits => {
       if (!isCurrent()) return; // superseded by a newer render
       if (!Array.isArray(hits) || hits.length === 0) {

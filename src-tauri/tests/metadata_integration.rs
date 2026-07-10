@@ -302,3 +302,44 @@ fn frontmatter_is_parsed_and_exposed_on_file_metadata() {
         "missing file should have no cache entry"
     );
 }
+
+#[test]
+fn overlay_draft_surfaces_unsaved_link_in_backlinks_without_disk_write() {
+    // EH-0012 (TODO.md §9): a [[wikilink]] typed into an unsaved editor buffer
+    // must show up in the target's backlinks() before the buffer is saved.
+    // overlay_draft() is the cache-side half of that: it derives link maps
+    // from in-memory `content` for `source`, never touching disk.
+    let (_guard, root) = build_linked_vault();
+    let mut cache = MetadataCache::build(&root).unwrap();
+
+    // Precondition: Ideas.md has no backlink from a brand-new, unsaved file.
+    assert!(
+        !cache
+            .backlinks("Ideas.md")
+            .iter()
+            .any(|b| b.source_path == "Draft.md"),
+        "Draft.md must not backlink Ideas.md before any overlay"
+    );
+
+    // Overlay an unsaved draft for a path that doesn't exist on disk yet.
+    cache.overlay_draft("Draft.md", "Unsaved thoughts linking to [[Ideas]].");
+    assert!(
+        !root.join("Draft.md").exists(),
+        "overlay_draft must not write anything to disk"
+    );
+
+    let bl = cache.backlinks("Ideas.md");
+    assert!(
+        bl.iter().any(|b| b.source_path == "Draft.md"),
+        "Ideas.md should show the draft's unsaved backlink; got {bl:?}"
+    );
+
+    // Re-overlaying with a changed buffer (link removed) drops the stale
+    // backlink rather than accumulating duplicates.
+    cache.overlay_draft("Draft.md", "No links here anymore.");
+    let bl_after = cache.backlinks("Ideas.md");
+    assert!(
+        !bl_after.iter().any(|b| b.source_path == "Draft.md"),
+        "stale draft backlink should be gone after re-overlay; got {bl_after:?}"
+    );
+}

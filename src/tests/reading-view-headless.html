@@ -24,6 +24,19 @@
        as plain text (graceful skip); the ```mermaid fence is NOT touched by
        highlight (selector excludes language-mermaid). Re-toggling the same
        tab doesn't double-wrap (idempotency guard).
+    8. MathJax post-processor (EH-0002): a note with `.math.math-inline`/
+       `.math.math-display` spans (what render.rs's ENABLE_MATH emits) gets a
+       rendered <mjx-container> marker appended per span once the (faked)
+       vendor/mathjax.min.js bundle "loads"; a tab with no math spans never
+       calls MathJax.typesetPromise (lazy-load gate); the bundle <script> is
+       injected into <head> exactly once even across repeated toggles
+       (load-promise coalescing).
+    9. PDF post-processor (EH-0004): an `<img src="…pdf">` (what a resolved
+       `![[sample.pdf]]` embed renders as — parse/render.rs has no per-
+       extension branch) gets replaced with a <canvas class="pdf-embed-
+       canvas"> once the STUBBED tests/vendor/pdfjs.min.mjs "loads" and its
+       fake getDocument/getPage/render chain resolves; a tab with no PDF
+       embed never calls the stub's getDocument (lazy-load gate).
 
   Exit code semantics for Playwright:
     window.__TEST_RESULT__ === 'PASS'  -> all good
@@ -107,6 +120,9 @@ function renderFileTree() {}
 function registerWatcherListener() {}
 let graphAnimFrame = null;
 function _teardownGraph() {}
+// canvas.js isn't loaded in this fixture; views.js's _finishTextViewMount
+// (leaving a canvas tab for 'md'/'empty') calls disposeCanvasLeaf (EH-0007).
+function disposeCanvasLeaf(_leafId) {}
 
 // Stub .inline-title query (views.js sets .textContent on it)
 document.querySelector = (function(orig) {
@@ -134,6 +150,15 @@ const MERMAID_TAB_ID = 'tab-mermaid-001';
 // a ```python fence (no Python grammar installed → graceful skip, plain text),
 // and a ```mermaid fence (must be claimed by mermaid.js, NOT by highlight).
 const HIGHLIGHT_TAB_ID = 'tab-highlight-001';
+// MathJax test tab (EH-0002) — render_markdown returns `.math.math-inline`/
+// `.math.math-display` spans (what render.rs's ENABLE_MATH flag emits for
+// `$...$`/`$$...$$`). See MATH_HTML below.
+const MATH_TAB_ID = 'tab-math-001';
+// PDF test tab (EH-0004) — render_markdown returns an `<img src="…pdf">`
+// (parse/render.rs::emit_link has no per-extension branch, so a resolved
+// `![[sample.pdf]]` embed reaches the DOM the same way any other resolved
+// embed does — see PDF_HTML below).
+const PDF_TAB_ID = 'tab-pdf-001';
 
 const state = {
   activePanel: 'file-explorer',
@@ -204,6 +229,29 @@ const state = {
           content: '```js\nconst x = 1;\n```\n\n```python\nprint(1)\n```\n\n```mermaid\ngraph LR\nA-->B\n```',
           readingView: false,
         },
+        // MathJax test tab (EH-0002) — render_markdown returns two `.math`
+        // spans (inline + display). See MATH_HTML below.
+        {
+          id: MATH_TAB_ID,
+          title: 'Formulas',
+          type: 'md',
+          path: 'Formulas.md',
+          dirty: false,
+          content: 'Inline $E=mc^2$ and display $$a^2+b^2=c^2$$',
+          readingView: false,
+        },
+        // PDF test tab (EH-0004) — render_markdown returns an <img src="…pdf">
+        // (see PDF_HTML below). The pdf.js post-processor should replace it
+        // with a <canvas class="pdf-embed-canvas">.
+        {
+          id: PDF_TAB_ID,
+          title: 'Handout',
+          type: 'md',
+          path: 'Handout.md',
+          dirty: false,
+          content: '![[sample.pdf]]',
+          readingView: false,
+        },
       ],
       activeTabId: VAULT_TAB_ID,
     },
@@ -248,6 +296,16 @@ const $$ = sel => document.querySelectorAll(sel);
      Browser-only (Lezer references browser globals at init); not Node-eval'able. -->
 <script src="../vendor/highlight.bundle.js"></script>
 <script src="../js/postprocessors/highlight.js"></script>
+<!-- MathJax (§8, EH-0002): register the processor stub; the headless fixture
+     pre-installs window.MathJax (below) so _ensureMathJaxLoaded()'s fast path
+     resolves without injecting the real ~3MB vendor/mathjax.min.js bundle. -->
+<script src="../js/postprocessors/mathjax.js"></script>
+<!-- PDF.js (EH-0004): registers the processor stub. Its dynamic
+     import('vendor/pdfjs.min.mjs') resolves against document.baseURI (this
+     page's own URL), landing on tests/vendor/pdfjs.min.mjs — a lightweight
+     headless-test-only stub of the real vendor bundle (see that file's doc
+     comment), NOT the real ~450KB src/vendor/pdfjs.min.mjs. -->
+<script src="../js/postprocessors/pdf.js"></script>
 <script src="../js/reading_view.js"></script>
 <script src="../js/properties.js"></script>
 <script src="../js/word_count.js"></script>
@@ -293,6 +351,20 @@ const MERMAID_HTML = '<pre><code class="language-mermaid">graph LR\nA--&gt;B</co
 // quotes that could break the innerHTML parse.
 const HIGHLIGHT_HTML = '<pre><code class="language-js">const x = 1;\nif (true) { f(&quot;hi&quot;); }</code></pre>\n<pre><code class="language-python">print(1)\n</code></pre>\n<pre><code class="language-mermaid">graph LR\nA--&gt;B</code></pre>\n';
 
+// HTML for the MathJax test tab (EH-0002) — emulates what render.rs's
+// pulldown-cmark ENABLE_MATH flag emits for `Inline $E=mc^2$ and display
+// $$a^2+b^2=c^2$$`: the `$`/`$$` delimiters are stripped, leaving raw TeX
+// inside `.math.math-inline`/`.math.math-display` spans.
+const MATH_HTML = '<p>Inline <span class="math math-inline">E=mc^2</span> and display <span class="math math-display">a^2+b^2=c^2</span></p>\n';
+
+// HTML for the PDF test tab (EH-0004) — emulates what parse.rs would emit
+// for a note containing `![[sample.pdf]]`: parse/render.rs::emit_link has
+// no per-extension branch, so a resolved embed of ANY type (image, media,
+// or — as here — a PDF) reaches the DOM as a plain `<img src="…">`. The
+// pdf.js post-processor's selector (`img[src$=".pdf" i]`) is what turns
+// this specific case into a rendered <canvas>.
+const PDF_HTML = '<p>handout:</p>\n<img src="Notes/sample.pdf" alt="sample.pdf">\n';
+
 // ── Mermaid stub (§8 line 328) ───────────────────────────────────────────
 // The headless fixture doesn't load the real 3MB mermaid.min.js bundle; it
 // installs a fake `window.mermaid` so the post-processor's lazy-load fast
@@ -323,6 +395,63 @@ window.mermaid = {
   },
 };
 
+// ── MathJax stub (EH-0002) ───────────────────────────────────────────────
+// Unlike the mermaid stub above (which pre-installs window.mermaid,
+// short-circuiting _ensureMermaidLoaded's fast path so the real bundle's
+// <script>-injection path is never exercised here), this test drives the
+// ACTUAL script-injection path in mathjax.js's _ensureMathJaxLoaded(): it
+// intercepts document.head.appendChild to catch the
+// `<script src="vendor/mathjax.min.js">` element, counts injections, and
+// synchronously fires onload with a fake `window.MathJax.typesetPromise`
+// standing in for the real (vendored, multi-MB) bundle's self-init. This
+// proves the lazy-load-once contract actually coalesces repeated calls onto
+// a single <script> tag, not just that a stub object happened to already be
+// present — the real bundle load + rendering path is a manual spot-check
+// (see the residual note in this card's Notes section).
+let _mathJaxScriptInjections = 0;
+let _mathJaxTypesetCalls = 0;
+const _origHeadAppendChild = document.head.appendChild.bind(document.head);
+document.head.appendChild = function (node) {
+  if (node && node.tagName === 'SCRIPT' && node.src && node.src.indexOf('vendor/mathjax.min.js') !== -1) {
+    _mathJaxScriptInjections++;
+    // Simulate the vendored self-initializing IIFE finishing execution: it
+    // reads window.MathJax (already assigned by _ensureMathJaxLoaded as its
+    // config, per the module's ordering contract) and populates the
+    // convenience API. Stand in with a fake typesetPromise that proves
+    // _processMathJax actually ran, mirroring the mermaid stub's synthetic
+    // <svg data-test="mermaid"> marker above.
+    window.MathJax.typesetPromise = function (nodes) {
+      _mathJaxTypesetCalls++;
+      for (const n of nodes) {
+        const marker = document.createElement('mjx-container');
+        marker.setAttribute('data-test', 'mathjax');
+        // Simulate a FAILED §8 macro lockdown: pretend `\href{javascript:…}`
+        // slipped through and MathJax emitted a live anchor + inline handler,
+        // with obfuscated control chars in the scheme. _neutralizeMathJaxOutput
+        // (called by _processMathJax after this resolves) must strip these.
+        const bad = document.createElement('a');
+        bad.setAttribute('data-test', 'mj-bad');
+        bad.setAttribute('href', 'java\tscript:alert(1)');
+        bad.setAttribute('onclick', 'alert(1)');
+        marker.appendChild(bad);
+        // A legitimate https link must SURVIVE the sweep.
+        const ok = document.createElement('a');
+        ok.setAttribute('data-test', 'mj-ok');
+        ok.setAttribute('href', 'https://example.com/');
+        marker.appendChild(ok);
+        n.appendChild(marker);
+      }
+      return Promise.resolve();
+    };
+    // Fire onload asynchronously, same timing as a real <script> load.
+    setTimeout(function () {
+      if (node.onload) node.onload();
+    }, 0);
+    return node; // don't actually attach to <head> — nothing to fetch anyway
+  }
+  return _origHeadAppendChild(node);
+};
+
 // ── Mock window.__TAURI__ with render_markdown + get_resource_prefix ──────
 // get_resource_prefix returns the test token that production AppState would
 // generate at startup. _rewriteMediaSrcs builds `jasper-vault://<token>/<path>`
@@ -338,6 +467,8 @@ window.__TAURI__ = {
         if (args && args.rel === 'Embeds.md') return Promise.resolve(EMBED_HTML);
         if (args && args.rel === 'Diagram.md') return Promise.resolve(MERMAID_HTML);
         if (args && args.rel === 'Snippets.md') return Promise.resolve(HIGHLIGHT_HTML);
+        if (args && args.rel === 'Formulas.md') return Promise.resolve(MATH_HTML);
+        if (args && args.rel === 'Handout.md') return Promise.resolve(PDF_HTML);
         return Promise.resolve(MOCK_HTML);
       }
       if (cmd === 'get_resource_prefix') {
@@ -663,6 +794,184 @@ async function runTests() {
 
   toggleReadingView(); // leave the highlight tab in a clean state
 
+  // ── 8. MathJax post-processor (EH-0002) ──────────────────────────────
+  // The math tab's mocked render output carries one `.math.math-inline`
+  // span and one `.math.math-display` span (see MATH_HTML above). The
+  // registry's mathjax entry should call the (faked) bundle's
+  // typesetPromise once for the batch, and the stub's onload handler
+  // appends a synthetic <mjx-container data-test="mathjax"> marker inside
+  // each matched span, proving _processMathJax actually ran.
+  //
+  // First, confirm the negative: every prior tab in this suite (TestNote,
+  // Welcome, Embeds, Diagram, Snippets — none contain a .math span) has
+  // toggled reading view on/off without ever injecting the MathJax bundle.
+  assert(
+    'the mathjax bundle is NOT injected for notes with no math (checked before any math tab is touched)',
+    _mathJaxScriptInjections === 0,
+    'script injections=' + _mathJaxScriptInjections,
+  );
+
+  getActiveLeaf(state.workspace).activeTabId = MATH_TAB_ID;
+  const mathTab = getActiveLeaf(state.workspace).tabs.find(t => t.id === MATH_TAB_ID);
+  toggleReadingView(); // readingView → true
+  // _showReadingView awaits render_markdown → _rewriteMediaSrcs →
+  // runPostProcessors, which awaits _ensureMathJaxLoaded's <script>
+  // injection (the stub above fires onload via a 0ms setTimeout) before
+  // calling typesetPromise. Two macrotask ticks cover that chain.
+  await new Promise(r => setTimeout(r, 80));
+
+  const rvMath = document.querySelector('.reading-view-body');
+  const mathMarkers = rvMath ? rvMath.querySelectorAll('mjx-container[data-test="mathjax"]') : [];
+  const mathSpans = rvMath ? rvMath.querySelectorAll('.math.math-inline, .math.math-display') : [];
+
+  assert(
+    'mathjax post-processor rendered a marker node for each .math span',
+    mathMarkers.length === 2 && mathSpans.length === 2,
+    'markers=' + mathMarkers.length + ' spans=' + mathSpans.length,
+  );
+
+  assert(
+    'MathJax.typesetPromise was called exactly once for the batch',
+    _mathJaxTypesetCalls === 1,
+    'typeset calls=' + _mathJaxTypesetCalls,
+  );
+
+  assert(
+    'the vendor/mathjax.min.js bundle <script> was injected exactly once',
+    _mathJaxScriptInjections === 1,
+    'script injections=' + _mathJaxScriptInjections,
+  );
+
+  // ── 8a. Post-typeset injection sweep (security regression, §8 lockdown) ─
+  // The stub's typesetPromise injects a poisoned <a href="java\tscript:…"
+  // onclick> (simulating a FAILED macro lockdown) plus a legit https anchor
+  // into each rendered span. _neutralizeMathJaxOutput (called by
+  // _processMathJax after typeset resolves) must strip the js-scheme href and
+  // the on* handler while leaving the https link intact — MathJax output
+  // bypasses DOMPurify, so this sweep is the only thing standing between
+  // untrusted note TeX and a live anchor in the tauri://localhost origin.
+  const mjBad = rvMath ? rvMath.querySelectorAll('a[data-test="mj-bad"]') : [];
+  const mjOk = rvMath ? rvMath.querySelectorAll('a[data-test="mj-ok"]') : [];
+  let sweptClean = mjBad.length === 2 && mjOk.length === 2;
+  mjBad.forEach(function (a) {
+    if (a.hasAttribute('href') || a.hasAttribute('onclick')) sweptClean = false;
+  });
+  mjOk.forEach(function (a) {
+    if (a.getAttribute('href') !== 'https://example.com/') sweptClean = false;
+  });
+  assert(
+    'MathJax output sweep strips javascript:/on* from typeset nodes, keeps safe https links',
+    sweptClean,
+    'bad=' + mjBad.length + ' ok=' + mjOk.length +
+      ' badHref=' + (mjBad[0] && mjBad[0].getAttribute('href')) +
+      ' badOnclick=' + (mjBad[0] && mjBad[0].getAttribute('onclick')),
+  );
+
+  // ── 8b. Lazy-load gate: a tab with no math never calls typesetPromise ──
+  // Toggling the plain TestNote tab (MOCK_HTML has no .math span) must NOT
+  // call MathJax.typesetPromise — the registry's selector gate skips the
+  // processor entirely when querySelectorAll returns 0 matches, so even
+  // though window.MathJax.typesetPromise is already installed (from the
+  // math tab above), it's never invoked again.
+  toggleReadingView(); // turn the math tab off
+  _mathJaxTypesetCalls = 0;
+  getActiveLeaf(state.workspace).activeTabId = VAULT_TAB_ID;
+  toggleReadingView(); // TestNote reading view ON
+  await new Promise(r => setTimeout(r, 50));
+
+  assert(
+    'a tab with no math spans never calls MathJax.typesetPromise (lazy-load gate)',
+    _mathJaxTypesetCalls === 0,
+    'typeset calls=' + _mathJaxTypesetCalls,
+  );
+
+  toggleReadingView(); // leave TestNote in a clean state
+
+  // ── 8c. Bundle stays injected exactly once across repeat toggles ─────
+  // Re-toggling the math tab on again must reuse the already-resolved
+  // load promise's fast path (window.MathJax.typesetPromise already
+  // present) rather than injecting a second <script> tag.
+  getActiveLeaf(state.workspace).activeTabId = MATH_TAB_ID;
+  toggleReadingView(); // math tab ON again
+  await new Promise(r => setTimeout(r, 60));
+
+  assert(
+    'repeated toggles of the math tab do not re-inject the bundle',
+    _mathJaxScriptInjections === 1,
+    'script injections=' + _mathJaxScriptInjections,
+  );
+
+  toggleReadingView(); // leave the math tab in a clean state
+
+  // ── 9. PDF post-processor (EH-0004) ──────────────────────────────────
+  // The PDF tab's mocked render output carries a single <img src="…pdf">
+  // (see PDF_HTML above — parse/render.rs has no per-extension branch, so a
+  // resolved `![[sample.pdf]]` embed reaches the DOM the same generic way
+  // any other resolved embed does). The pdf.js post-processor's selector
+  // (img[src$=".pdf" i]) should match it, dynamically import the STUBBED
+  // tests/vendor/pdfjs.min.mjs (see that file's doc comment — NOT the real
+  // vendor bundle), drive the fake getDocument/getPage/render chain, and
+  // replace the <img> with a <canvas class="pdf-embed-canvas">.
+  window.__pdfStub = { getDocumentCalls: 0, lastUrl: null };
+  getActiveLeaf(state.workspace).activeTabId = PDF_TAB_ID;
+  const pdfTab = getActiveLeaf(state.workspace).tabs.find(t => t.id === PDF_TAB_ID);
+  toggleReadingView(); // readingView → true
+  // _showReadingView awaits render_markdown → _rewriteMediaSrcs →
+  // runPostProcessors, which awaits the dynamic import() of the stub module
+  // plus the fake getDocument/getPage/render promise chain. A couple of
+  // macrotask ticks covers that chain (dynamic import() resolution is a
+  // microtask, but module fetch/compile can take a tick or two even for a
+  // small stub file served over the local http server).
+  await new Promise(r => setTimeout(r, 150));
+
+  const rvPdf = document.querySelector('.reading-view-body');
+  const pdfCanvas = rvPdf ? rvPdf.querySelector('canvas.pdf-embed-canvas') : null;
+  const leftoverPdfImgs = rvPdf ? rvPdf.querySelectorAll('img[src$=".pdf" i]') : [];
+
+  assert(
+    'pdf post-processor replaced the <img> with a <canvas class="pdf-embed-canvas">',
+    !!pdfCanvas,
+    'canvas found=' + !!pdfCanvas,
+  );
+
+  assert(
+    'no leftover img[src$=".pdf"] after the transform',
+    leftoverPdfImgs.length === 0,
+    'leftover pdf <img> count=' + leftoverPdfImgs.length,
+  );
+
+  assert(
+    'pdf post-processor actually drove the stubbed pdfjs render chain (page.render reached)',
+    !!pdfCanvas && pdfCanvas.getAttribute('data-test-pdf-rendered') === 'true',
+    'data-test-pdf-rendered=' + (pdfCanvas ? pdfCanvas.getAttribute('data-test-pdf-rendered') : '<no canvas>'),
+  );
+
+  assert(
+    'the stub getDocument() was called exactly once, with the (rewritten) pdf src',
+    window.__pdfStub.getDocumentCalls === 1 && (window.__pdfStub.lastUrl || '').indexOf('sample.pdf') !== -1,
+    'calls=' + window.__pdfStub.getDocumentCalls + ' lastUrl=' + window.__pdfStub.lastUrl,
+  );
+
+  toggleReadingView(); // leave the PDF tab in a clean state
+
+  // ── 9b. Lazy-load gate: a tab with no PDF embed never calls getDocument ──
+  // Toggling the plain TestNote tab (MOCK_HTML has no img[src$=".pdf"]) must
+  // NOT call the stub's getDocument — the registry's selector gate skips the
+  // pdf processor entirely (and therefore never even imports the stub
+  // module) when querySelectorAll returns 0 matches for that tab's markup.
+  window.__pdfStub.getDocumentCalls = 0;
+  getActiveLeaf(state.workspace).activeTabId = VAULT_TAB_ID;
+  toggleReadingView(); // TestNote reading view ON
+  await new Promise(r => setTimeout(r, 50));
+
+  assert(
+    'a tab with no pdf embed never calls the stub getDocument (lazy-load gate)',
+    window.__pdfStub.getDocumentCalls === 0,
+    'calls=' + window.__pdfStub.getDocumentCalls,
+  );
+
+  toggleReadingView(); // leave TestNote in a clean state
+
   // ── 6. Registry unit checks (sortOrder + duplicate-name rejection) ────
   // _resetPostProcessors clears the registry so the headless fixture can
   // register fresh stubs without mermaid.js's at-load registration
@@ -693,9 +1002,9 @@ async function runTests() {
     'order=' + order.join(','),
   );
 
-  // Re-register mermaid + highlight so the file leaves the registry in the
-  // same shape the production app would have it — defensive in case a future
-  // test in this same page re-runs runTests().
+  // Re-register mermaid + highlight + mathjax so the file leaves the
+  // registry in the same shape the production app would have it —
+  // defensive in case a future test in this same page re-runs runTests().
   registerPostProcessor({
     name: 'mermaid',
     selector: 'pre > code.language-mermaid',
@@ -706,6 +1015,18 @@ async function runTests() {
     name: 'highlight',
     selector: 'pre > code[class*="language-"]',
     sortOrder: 50,
+    run: () => Promise.resolve(),
+  });
+  registerPostProcessor({
+    name: 'mathjax',
+    selector: '.math.math-inline, .math.math-display',
+    sortOrder: 100,
+    run: () => Promise.resolve(),
+  });
+  registerPostProcessor({
+    name: 'pdf',
+    selector: 'img[src$=".pdf" i]',
+    sortOrder: 100,
     run: () => Promise.resolve(),
   });
 

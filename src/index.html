@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="styles/base.css" />
   <link rel="stylesheet" href="styles/layout.css" />
   <link rel="stylesheet" href="styles/components.css" />
+  <link rel="stylesheet" href="styles/canvas.css" />
 </head>
 <body class="theme-dark">
 
@@ -312,9 +313,14 @@
           <div id="graph-filters" class="graph-filters hidden" data-role="graph-filters"></div>
         </div>
 
-        <!-- Canvas view (shown when canvas tab is active) -->
+        <!-- Canvas view (shown when canvas tab is active). views.js's
+             registerView('canvas', ...) toggles between canvas-scene (a
+             populated JSONCanvas) and canvas-empty (no nodes yet) via
+             _loadCanvasTab; canvas.js's mountCanvasScene draws into
+             canvas-scene under views.js's data-role lookup. -->
         <div class="editor-special hidden" data-role="view-canvas">
-          <div class="canvas-empty">
+          <canvas class="canvas-scene hidden" data-role="canvas-scene"></canvas>
+          <div class="canvas-empty" data-role="canvas-empty">
             <div class="canvas-empty-options">
               <button class="canvas-add-btn" title="Add blank card" data-i18n-title="canvas.add_blank_card">
                 <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/></svg>
@@ -330,6 +336,16 @@
               </button>
             </div>
           </div>
+        </div>
+
+        <!-- Bases table view (shown when a .base tab is active). views.js's
+             registerView('base', ...) calls bases_view.js's _loadBaseTab,
+             which invokes the query_base command and renders the matched
+             rows as a table into base-table-container, or shows base-empty
+             when the view yields no rows / the file fails to parse. -->
+        <div class="editor-special hidden" data-role="view-base">
+          <div class="base-table-container" data-role="base-table-container"></div>
+          <div class="base-empty hidden" data-role="base-empty"></div>
         </div>
       </div>
     </div>
@@ -502,6 +518,22 @@
        - vendor/mermaid.min.js is NOT a static tag here: postprocessors/mermaid.js
          injects it into <head> on first ```mermaid fence encounter, so users
          who never open a mermaid diagram pay zero parse cost on app boot.
+       - postprocessors/mathjax.js after postprocessors/highlight.js: same
+         registry-at-load contract as mermaid.js/highlight.js (calls
+         registerPostProcessor() at load). Like mermaid, the heavy part is
+         NOT loaded here: vendor/mathjax.min.js is injected into <head> on
+         first `.math.math-inline`/`.math.math-display` span encounter, so
+         users who never open a note with math pay zero parse cost on app
+         boot.
+       - postprocessors/pdf.js after postprocessors/mathjax.js: same
+         registry-at-load contract (calls registerPostProcessor() at load).
+         The heavy part is NOT loaded here either: vendor/pdfjs.min.mjs +
+         pdfjs.worker.min.mjs are dynamically import()'d on first
+         `img[src$=".pdf"]` embed encounter, so users who never embed a PDF
+         pay zero load cost on app boot. Unlike mermaid/highlight/mathjax
+         (classic-script IIFE bundles injected via a <script> tag), the
+         vendored pdfjs files are real ES modules, hence dynamic import()
+         instead of a <script src> injection — see pdf.js's doc comment.
        - view_registry.js before views.js: views.js calls registerView()/
          getView() (EH-0003 dynamic view-type dispatch) both at load time
          (registering the built-in markdown/empty/graph/canvas views) and at
@@ -524,6 +556,9 @@
   <script src="js/settings_panels/appearance.js"></script>
   <script src="js/settings_panels/hotkeys.js"></script>
   <script src="js/settings_panels/keychain.js"></script>
+  <script src="js/plugins.js"></script>
+  <script src="js/obsidian.js"></script>
+  <script src="js/plugin_loader.js"></script>
   <script src="js/settings_panels/core_plugins.js"></script>
   <script src="js/settings_panels/community_plugins.js"></script>
   <script src="js/settings_persistence.js"></script>
@@ -533,16 +568,23 @@
   <script src="js/postprocessors.js"></script>
   <script src="js/postprocessors/mermaid.js"></script>
   <script src="js/postprocessors/highlight.js"></script>
+  <script src="js/postprocessors/mathjax.js"></script>
+  <script src="js/postprocessors/pdf.js"></script>
   <script src="js/reading_view.js"></script>
   <script src="js/properties.js"></script>
   <script src="js/word_count.js"></script>
   <script src="js/editor_ui.js"></script>
+  <script src="js/canvas/camera.js"></script>
   <script src="js/graph/physics.js"></script>
   <script src="js/graph/colors.js"></script>
   <script src="js/graph/tooltip.js"></script>
   <script src="js/graph/interactions.js"></script>
   <script src="js/graph.js"></script>
   <script src="js/graph/filters.js"></script>
+  <script src="js/canvas/interactions.js"></script>
+  <script src="js/canvas/render.js"></script>
+  <script src="js/canvas.js"></script>
+  <script src="js/bases_view.js"></script>
   <script src="js/view_registry.js"></script>
   <script src="js/views.js"></script>
   <script src="js/hotkeys.js"></script>
@@ -551,6 +593,7 @@
   <script src="js/actions.js"></script>
   <script src="js/events.js"></script>
   <script src="js/listeners.js"></script>
+  <script src="js/boot_select.js"></script>
   <script src="js/main.js"></script>
 </body>
 </html>

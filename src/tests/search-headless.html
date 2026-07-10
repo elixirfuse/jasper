@@ -139,6 +139,9 @@ function bindEvents() {}
 
 let graphAnimFrame = null;
 function _teardownGraph() {}
+// canvas.js isn't loaded in this fixture; views.js's _finishTextViewMount
+// (leaving a canvas tab for 'md'/'empty') calls disposeCanvasLeaf (EH-0007).
+function disposeCanvasLeaf(_leafId) {}
 
 // Stub querySelector for selectors views.js relies on
 document.querySelector = (function(orig) {

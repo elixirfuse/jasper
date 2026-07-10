@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<!--
+  EH-0007 headless canvas test — JSONCanvas parsing + first-slice
+  render/pan/zoom for the .canvas view (canvas.js, canvas/render.js,
+  canvas/interactions.js).
+  Run via Playwright (canvas-headless.spec.js).
+
+  Pass criteria (all assertions must print PASS):
+    1. parseCanvasFile() parses a fixture .canvas JSON into the expected
+       node/edge counts (3 nodes: text/file/group; 1 resolvable edge).
+    2. A node with an unrecognized/missing `type` is dropped, not fatal to
+       the rest of the parse.
+    3. An edge referencing a nonexistent fromNode/toNode ("dangling edge") is
+       dropped rather than crashing a renderer that looks up its endpoints.
+    4. Invalid JSON (`parseCanvasFile('{not json')`) throws CanvasParseError
+       without leaving the caller's try/catch, i.e. it's a normal throw, not
+       an uncaught exception.
+    5. A root value that isn't a JSON object (array/string/number) also
+       throws CanvasParseError.
+    6. A structurally-valid empty document (`{}`) parses to zero nodes/edges
+       without throwing (the "brand-new canvas" case from create-canvas).
+    7. mountCanvasScene() stores the parsed model in per-leaf state
+       (_canvasStateFor) and draws a frame without throwing.
+    8. Wheel zooms around the cursor and clamps to [0.1, 4] (mirrors
+       graph/interactions.js's clamp behavior).
+    9. Background drag pans the viewport (view.offsetX/offsetY shift).
+   10. disposeCanvasLeaf() aborts the interaction listeners (a subsequent
+       wheel event no longer changes scale) and drops the leaf's state.
+
+  RESIDUAL (manual, macOS runtime-only): opening a real .canvas file in
+  cargo tauri dev renders its nodes/edges and pan/zoom feels right under the
+  Tauri webview's real mouse/wheel input.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>EH-0007 Headless Canvas — parse + render + pan/zoom</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre  { margin: 0; }
+  </style>
+</head>
+<body>
+
+<div id="output"></div>
+<!-- Scene host: canvas.js's mountCanvasScene sizes the <canvas> to this
+     container's clientWidth/clientHeight, mirroring the real
+     data-role="view-canvas" / data-role="canvas-scene" pairing in
+     index.html. -->
+<div id="canvas-container" style="width:400px;height:300px;"></div>
+
+<script>
+'use strict';
+
+// ── Test harness ─────────────────────────────────────────
+const results = [];
+let failures  = 0;
+
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label +
+      (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  const summary = document.createElement('pre');
+  summary.style.marginTop = '1em';
+  summary.className = failures === 0 ? 'pass' : 'fail';
+  summary.textContent = failures === 0
+    ? `\nAll ${results.length} assertions passed.`
+    : `\n${failures} of ${results.length} assertions FAILED.`;
+  out.appendChild(summary);
+
+  window.__TEST_RESULT__   = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__  = results;
+}
+</script>
+
+<!-- Load the canvas sub-system in the same dependency order as index.html:
+     camera.js then interactions.js and render.js before canvas.js. -->
+<script src="../js/canvas/camera.js"></script>
+<script src="../js/canvas/interactions.js"></script>
+<script src="../js/canvas/render.js"></script>
+<script src="../js/canvas.js"></script>
+
+<script>
+'use strict';
+
+// ── Fixture: a small but representative JSONCanvas document ─
+// 3 valid nodes (text, file, group) + 1 malformed node (unknown type,
+// dropped) + 2 edges: one resolvable (text->file) and one dangling
+// (references a node id that doesn't exist, dropped).
+const FIXTURE_CANVAS = JSON.stringify({
+  nodes: [
+    { id: 'n1', type: 'text', x: 0, y: 0, width: 200, height: 80, text: 'Hello canvas' },
+    { id: 'n2', type: 'file', x: 300, y: 0, width: 200, height: 80, file: 'Notes/Idea.md' },
+    { id: 'n3', type: 'group', x: -50, y: -50, width: 600, height: 300, label: 'Group A' },
+    { id: 'n4', type: 'unknown-future-type', x: 0, y: 0 },
+  ],
+  edges: [
+    { id: 'e1', fromNode: 'n1', toNode: 'n2', toEnd: 'arrow' },
+    { id: 'e2', fromNode: 'n1', toNode: 'does-not-exist' },
+  ],
+});
+
+(async () => {
+  // ── Acceptance 1: fixture parses into the expected node/edge counts.
+  // 3 valid nodes (n1 text, n2 file, n3 group); n4 (unknown type) dropped.
+  const model = parseCanvasFile(FIXTURE_CANVAS);
+  assert(
+    'fixture parses into 3 nodes (unknown-type node dropped)',
+    model.nodes.length === 3,
+    'nodes=' + model.nodes.length,
+  );
+  assert(
+    'node ids/types round-trip correctly',
+    model.nodes.map(n => n.id).sort().join(',') === 'n1,n2,n3'
+      && model.nodes.find(n => n.id === 'n1').type === 'text'
+      && model.nodes.find(n => n.id === 'n2').type === 'file'
+      && model.nodes.find(n => n.id === 'n3').type === 'group',
+    JSON.stringify(model.nodes.map(n => ({ id: n.id, type: n.type }))),
+  );
+
+  // ── Acceptance 3: dangling edge (e2 -> 'does-not-exist') dropped; only
+  // the resolvable e1 (n1->n2) survives.
+  assert(
+    'dangling edge dropped; only the resolvable edge survives',
+    model.edges.length === 1 && model.edges[0].id === 'e1',
+    'edges=' + JSON.stringify(model.edges.map(e => e.id)),
+  );
+  assert(
+    'surviving edge carries its fromNode/toNode + toEnd',
+    model.edges[0].fromNode === 'n1' && model.edges[0].toNode === 'n2' && model.edges[0].toEnd === 'arrow',
+    JSON.stringify(model.edges[0]),
+  );
+
+  // ── Acceptance 4: invalid JSON throws CanvasParseError, not an uncaught
+  // exception — the caller's try/catch must see it.
+  let caught = null;
+  try {
+    parseCanvasFile('{not json');
+  } catch (err) {
+    caught = err;
+  }
+  assert(
+    'invalid JSON throws CanvasParseError (catchable)',
+    caught instanceof Error && caught.name === 'CanvasParseError',
+    caught ? `${caught.name}: ${caught.message}` : 'did not throw',
+  );
+
+  // ── Acceptance 5: non-object roots (array/string/number) all throw
+  // CanvasParseError rather than silently producing a garbage model.
+  for (const badRoot of ['[]', '"just a string"', '42']) {
+    let rootCaught = null;
+    try {
+      parseCanvasFile(badRoot);
+    } catch (err) {
+      rootCaught = err;
+    }
+    assert(
+      `non-object root (${badRoot}) throws CanvasParseError`,
+      rootCaught instanceof Error && rootCaught.name === 'CanvasParseError',
+      rootCaught ? `${rootCaught.name}: ${rootCaught.message}` : 'did not throw',
+    );
+  }
+
+  // ── Acceptance 6: a structurally-valid empty document parses cleanly to
+  // zero nodes/edges (the brand-new canvas from create-canvas's '' write,
+  // JSON.parse('{}') style) without throwing.
+  let emptyModel = null, emptyThrew = null;
+  try {
+    emptyModel = parseCanvasFile('{}');
+  } catch (err) {
+    emptyThrew = err;
+  }
+  assert(
+    'empty document ({}) parses to 0 nodes/0 edges without throwing',
+    emptyThrew === null && emptyModel && emptyModel.nodes.length === 0 && emptyModel.edges.length === 0,
+    emptyThrew ? String(emptyThrew) : JSON.stringify(emptyModel),
+  );
+
+  // ── Acceptance 7: mountCanvasScene stores the model in per-leaf state and
+  // draws a frame without throwing.
+  const canvasEl = document.createElement('canvas');
+  const container = document.getElementById('canvas-container');
+  container.appendChild(canvasEl);
+
+  let mountThrew = null;
+  try {
+    mountCanvasScene('leaf-test', canvasEl, container, model);
+  } catch (err) {
+    mountThrew = err;
+  }
+  const leafState = _canvasStateFor('leaf-test');
+  assert(
+    'mountCanvasScene() mounts without throwing and stores per-leaf state',
+    mountThrew === null && leafState && leafState.model.nodes.length === 3,
+    mountThrew ? String(mountThrew) : 'nodes=' + (leafState && leafState.model.nodes.length),
+  );
+  assert(
+    'mountCanvasScene() sizes the canvas to its container',
+    canvasEl.width === container.clientWidth && canvasEl.height === container.clientHeight,
+    `canvas=${canvasEl.width}x${canvasEl.height} container=${container.clientWidth}x${container.clientHeight}`,
+  );
+
+  // ── Helpers for synthetic pointer/wheel events ─────────────
+  function dispatchAt(type, clientX, clientY, opts) {
+    opts = opts || {};
+    let ev;
+    const common = {
+      bubbles: true, cancelable: true, clientX, clientY,
+      button: opts.button != null ? opts.button : 0,
+      buttons: opts.buttons != null ? opts.buttons : 0,
+      view: window,
+    };
+    if (type === 'wheel') {
+      ev = new WheelEvent('wheel', Object.assign({}, common, { deltaY: opts.deltaY != null ? opts.deltaY : 0 }));
+    } else {
+      ev = new MouseEvent(type, common);
+    }
+    canvasEl.dispatchEvent(ev);
+    return ev;
+  }
+
+  // ── Acceptance 8: wheel zooms around the cursor and clamps to [0.1, 4].
+  const rect = canvasEl.getBoundingClientRect();
+  const startScale = leafState.view.scale;
+  dispatchAt('wheel', rect.left + 50, rect.top + 50, { deltaY: -100 });
+  assert(
+    'wheel deltaY<0 zooms in (scale increases)',
+    leafState.view.scale > startScale,
+    'before=' + startScale + ' after=' + leafState.view.scale,
+  );
+  for (let i = 0; i < 80; i++) dispatchAt('wheel', rect.left + 50, rect.top + 50, { deltaY: -100 });
+  assert('zoom clamps at scale <= 4', leafState.view.scale <= 4 + 1e-9, 'scale=' + leafState.view.scale);
+  for (let i = 0; i < 200; i++) dispatchAt('wheel', rect.left + 50, rect.top + 50, { deltaY: 100 });
+  assert('zoom clamps at scale >= 0.1', leafState.view.scale >= 0.1 - 1e-9, 'scale=' + leafState.view.scale);
+
+  // Reset viewport for the pan test so deltas are unambiguous.
+  leafState.view.scale = 1;
+  leafState.view.offsetX = 0;
+  leafState.view.offsetY = 0;
+
+  // ── Acceptance 9: background-drag pan shifts the viewport offset.
+  // Start the drag on genuinely empty world space (350,290): outside n1
+  // [0,200]x[0,80], n2 [300,500]x[0,80], and n3 [-50,550]x[-50,250]. A point
+  // inside a node starts a node-drag (not a pan) now that _nodeAt hit-tests
+  // state.model.nodes correctly — keep this point off every node.
+  const startX = rect.left + 350, startY = rect.top + 290;
+  dispatchAt('mousedown', startX, startY, { button: 0, buttons: 1 });
+  window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: startX + 10, clientY: startY + 10, view: window }));
+  window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: startX + 20, clientY: startY + 20, view: window }));
+  window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: startX + 20, clientY: startY + 20, view: window }));
+  assert(
+    'background drag pans the viewport (offset shifts)',
+    leafState.view.offsetX > 0 && leafState.view.offsetY > 0,
+    'offset=' + leafState.view.offsetX + ',' + leafState.view.offsetY,
+  );
+
+  // ── Acceptance 10: disposeCanvasLeaf aborts interactions + drops state.
+  disposeCanvasLeaf('leaf-test');
+  assert(
+    'disposeCanvasLeaf() drops the per-leaf state (_canvasStateFor -> null)',
+    _canvasStateFor('leaf-test') === null,
+    'state=' + JSON.stringify(_canvasStateFor('leaf-test')),
+  );
+  dispatchAt('wheel', rect.left + 50, rect.top + 50, { deltaY: -100 });
+  // No live state to mutate post-dispose; re-fetching must stay null (proves
+  // the listener no longer fires into a resurrected entry).
+  assert(
+    'after dispose, a stray wheel event does not resurrect leaf state',
+    _canvasStateFor('leaf-test') === null,
+    'state=' + JSON.stringify(_canvasStateFor('leaf-test')),
+  );
+
+  printResults();
+})();
+</script>
+
+</body>
+</html>

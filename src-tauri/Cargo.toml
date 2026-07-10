@@ -54,10 +54,62 @@ getrandom = { version = "0.2", default-features = false }
 # declared directly since we call it ourselves.
 percent-encoding = "2"
 tauri-plugin-single-instance = "2"
+# Self-updater (EH-0010, TODO.md §17). Verifies downloaded update packages
+# against the minisign pubkey configured in tauri.conf.json's
+# `plugins.updater.pubkey` before installing — refuses to apply on signature
+# mismatch. Pre-approved for this card only per the board's per-card
+# dependency allowlist.
+tauri-plugin-updater = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "macros", "sync"] }
+# Native OS font enumeration for the Appearance settings font picker
+# (EH-0005/TODO §16). Default features pull in the per-platform system font
+# database (CoreText/DirectWrite/fontconfig) — no rasterization/freetype.
+font-kit = "0.14"
+# Encrypted sync engine E2E crypto pipeline (EH-0009, TODO.md §15): scrypt
+# derives a key from the user's sync passphrase, hkdf expands it into
+# per-purpose subkeys, aes-gcm authenticate-encrypts note chunks before they
+# leave the device, and tokio-tungstenite carries the WebSocket op protocol
+# to the sync server. Pre-approved for this card only — see the board's
+# per-card dependency allowlist; do not reuse for unrelated features without
+# separate sign-off.
+#
+# Gated behind the off-by-default `sync` feature (see [features] below): the
+# §15 sync engine has no runtime caller yet (no WebSocket transport, no sign-in
+# UI), so these four crypto/net crates would otherwise ship in every release
+# binary for zero benefit. `--features sync` re-enables them once the transport
+# slice lands.
+aes-gcm = { version = "0.11.0", optional = true }
+hkdf = { version = "0.13.0", optional = true }
+scrypt = { version = "0.12.0", optional = true }
+tokio-tungstenite = { version = "0.29.0", optional = true }
+# hkdf 0.13 requires a `digest` 0.11 hash impl; the sha2 0.10 above (used
+# elsewhere for content hashing, digest 0.10) is not compatible with it.
+# scrypt already pulls sha2 0.11 in transitively, so this adds no new crate
+# to the dependency tree — it just makes that already-resolved version
+# directly nameable for `Hkdf<Sha256>` in sync.rs, without touching the
+# existing sha2 0.10 call sites.
+sha2_hkdf = { package = "sha2", version = "0.11", optional = true }
+# Zeroize derived key material on drop (2026-07-09 hardening pass).
+zeroize = { version = "1", optional = true, features = ["zeroize_derive"] }
+
+[features]
+# Encrypted sync engine (TODO.md §15, EH-0022/0024/0027). Off by default —
+# the module is forward scaffolding (crypto + REST handshake shapes) with no
+# wired caller yet; keeping it out of default builds drops the four crypto/net
+# deps from the shipped binary. Enable with `cargo build --features sync` when
+# wiring the WebSocket transport / sign-in flow.
+sync = ["dep:aes-gcm", "dep:hkdf", "dep:scrypt", "dep:tokio-tungstenite", "dep:sha2_hkdf", "dep:zeroize"]
 
 [dev-dependencies]
 tempfile = "3"
+# EH-0010 bite 4: proves a tampered/mismatched update package is rejected by
+# minisign signature verification (tests/updater_integrity.rs). Both crates
+# are already resolved in Cargo.lock as transitive deps of
+# tauri-plugin-updater 2.10.1 (which pins these exact versions) — this adds
+# no new crate to the dependency tree, it just makes the already-resolved
+# versions directly nameable in a test, mirroring the sha2_hkdf pattern above.
+minisign-verify = "0.2"
+base64 = "0.22"
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 #

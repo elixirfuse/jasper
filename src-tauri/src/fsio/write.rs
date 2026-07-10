@@ -17,9 +17,13 @@ pub fn atomic_write(target: &Path, contents: &str) -> Result<(), VaultError> {
 /// mtime back after the rename; `None` leaves it as the OS default (now). The
 /// temp file always starts with `.` so the vault watcher filters its echo.
 ///
-/// Birthtime (`ctime`) cannot be set portably from Rust (no stable std API;
-/// macOS needs a native binding), so only mtime round-trips here — matching
-/// what's actually achievable cross-platform.
+/// Birthtime (`ctime`) cannot be set portably from a single stable std API
+/// (macOS needs a native binding — see [`super::btime`]), but the
+/// temp-then-rename technique below always produces a brand-new inode, which
+/// would otherwise silently reset an *existing* file's birthtime to "now" on
+/// every save. `write_via_tmp` captures the target's original birthtime (if
+/// it already exists) before the swap and restores it afterward on platforms
+/// [`super::btime::set_birthtime`] supports; it's a no-op elsewhere.
 ///
 /// `mtime_ms` is caller-supplied (ultimately IPC-controlled) so it is range
 /// checked via `u64::try_from` before use — an out-of-range value errors
@@ -66,6 +70,13 @@ fn write_via_tmp(target: &Path, contents: &[u8], mtime_ms: Option<u128>) -> Resu
     let parent = target
         .parent()
         .ok_or_else(|| VaultError::InvalidPath("no parent".into()))?;
+    // Capture the target's original birthtime BEFORE the temp+rename swap,
+    // since that swap always produces a brand-new inode (see doc comment
+    // above). `None` for a new file (nothing to preserve) or a platform/FS
+    // that doesn't expose `created()`.
+    let original_btime = std::fs::metadata(target)
+        .ok()
+        .and_then(|m| m.created().ok());
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|e| VaultError::Io(e.to_string()))?
@@ -81,6 +92,11 @@ fn write_via_tmp(target: &Path, contents: &[u8], mtime_ms: Option<u128>) -> Resu
     std::fs::rename(&tmp, target).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp); // best-effort: don't litter the vault
     })?;
+    if let Some(btime) = original_btime {
+        // Best-effort: an unsupported platform/filesystem must not fail the
+        // save just because it can't restore birthtime.
+        let _ = super::btime::set_birthtime(target, btime);
+    }
     if let Some(ms) = mtime_ms {
         let ms = u64::try_from(ms)
             .map_err(|_| VaultError::InvalidPath("mtime_ms out of range".into()))?;

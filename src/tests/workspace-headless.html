@@ -106,6 +106,9 @@ function _teardownGraph() {}
 // when the spawn was rejected before any local mutation.
 let _disposeGraphCalls = 0;
 function disposeGraphLeaf(_leafId) { _disposeGraphCalls++; }
+// canvas.js isn't loaded in this fixture either; views.js calls disposeCanvasLeaf
+// at the same call sites as disposeGraphLeaf (EH-0007) — stub it too.
+function disposeCanvasLeaf(_leafId) {}
 // popOutLeaf's catch calls showToast; not loaded in this fixture, so stub it.
 function showToast(_msg) {}
 

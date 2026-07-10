@@ -2,7 +2,9 @@ use serde::Serialize;
 use std::path::PathBuf;
 use tauri::{AppHandle, State};
 
-use super::helpers::{flush_hotkeys, flush_vault_config, flush_workspace, now_ms, open_vault_root};
+use super::helpers::{
+    flush_hotkeys, flush_types_config, flush_vault_config, flush_workspace, now_ms, open_vault_root,
+};
 use crate::{
     config, delete_window_state, fsio, new_vault_id, save_global, AppState, FileNode,
     SettingsError, VaultEntry, VaultError,
@@ -231,6 +233,9 @@ fn teardown_current_vault(state: &State<AppState>, app: &AppHandle) {
     if let Err(e) = flush_workspace(state) {
         eprintln!("[teardown] workspace flush failed: {e:?}");
     }
+    if let Err(e) = flush_types_config(state) {
+        eprintln!("[teardown] types config flush failed: {e:?}");
+    }
     let mut cfg = state.config.lock().unwrap();
     if let Some(entry) = cfg.vaults.get_mut(&id) {
         entry.open = false;
@@ -245,6 +250,7 @@ fn teardown_current_vault(state: &State<AppState>, app: &AppHandle) {
     // (no vault open) instead of resolving against whatever opens next.
     state.clear_identity();
     *state.active_vault_config.lock().unwrap() = serde_json::Map::new();
+    *state.active_types_config.lock().unwrap() = serde_json::Map::new();
     *state.watcher.lock().unwrap() = None;
     *state.mutator.lock().unwrap() = None;
 }
@@ -272,6 +278,9 @@ pub fn close_vault(state: State<AppState>, app: AppHandle) -> Result<(), Setting
     }
     if let Err(e) = flush_workspace(&state) {
         errors.push(format!("workspace: {e}"));
+    }
+    if let Err(e) = flush_types_config(&state) {
+        errors.push(format!("types config: {e}"));
     }
 
     if !errors.is_empty() {

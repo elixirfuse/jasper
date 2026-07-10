@@ -6,14 +6,9 @@
 'use strict';
 
 // ── Viewport math (world ↔ screen) ────────────────────────
-// world = (screen - offset) / scale. Both helpers accept client-space
-// coordinates (page-relative from getBoundingClientRect's left/top).
+// Delegates to _Camera (canvas/camera.js), the shared helper.
 function _worldFromScreen(state, sx, sy) {
-  const rect = state.canvas ? state.canvas.getBoundingClientRect() : { left: 0, top: 0 };
-  const x = sx - rect.left - state.view.offsetX;
-  const y = sy - rect.top - state.view.offsetY;
-  const s = state.view.scale || 1;
-  return { x: x / s, y: y / s };
+  return _Camera.worldFromScreen(state.view, state.canvas, sx, sy);
 }
 
 /// Hit-test `leafId`'s live node set at the given client coordinates. Returns
@@ -127,19 +122,7 @@ function _attachGraphInteractions(leafId, state) {
 
   canvas.addEventListener('wheel', (ev) => {
     ev.preventDefault();
-    const rect = canvas.getBoundingClientRect();
-    // Cursor position in canvas-local screen coords (pre-zoom).
-    const cx = ev.clientX - rect.left;
-    const cy = ev.clientY - rect.top;
-    // Zoom factor: wheel up (deltaY < 0) zooms in.
-    const factor = ev.deltaY < 0 ? 1.1 : 1 / 1.1;
-    const newScale = Math.max(0.2, Math.min(4, state.view.scale * factor));
-    // Keep the world point under the cursor fixed: solve the offset so that
-    // (cx - offsetX') / newScale == (cx - offsetX) / oldScale, same for Y.
-    const oldScale = state.view.scale;
-    state.view.offsetX = cx - (cx - state.view.offsetX) * (newScale / oldScale);
-    state.view.offsetY = cy - (cy - state.view.offsetY) * (newScale / oldScale);
-    state.view.scale = newScale;
+    _Camera.applyWheelZoom(state.view, canvas, ev);
   }, { signal, passive: false });
 
   canvas.addEventListener('mouseleave', () => {

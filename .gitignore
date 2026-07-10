@@ -82,3 +82,6 @@ TODO.md
 # Security audit
 .security-audit/
 .mcp.json
+
+# docs
+docs/adr/*

@@ -113,6 +113,24 @@ fn frame_style_serializes_lowercase() {
     assert_eq!(f, FrameStyle::Custom);
 }
 
+#[cfg(feature = "sync")]
+#[test]
+fn sync_account_defaults_to_none_and_round_trips_when_set() {
+    let cfg: GlobalConfig = serde_json::from_str("{}").expect("deserialize {}");
+    assert!(cfg.sync_account.is_none(), "signed-out by default");
+
+    let mut with_session = cfg.clone();
+    with_session.sync_account = Some(crate::sync::rest::AccountSession {
+        token: "tok123".into(),
+        email: "a@b.com".into(),
+        name: "A".into(),
+        license: "pro".into(),
+    });
+    let json = serde_json::to_string(&with_session).unwrap();
+    let back: GlobalConfig = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.sync_account, with_session.sync_account);
+}
+
 #[test]
 fn back_compat_settings_alias_is_global_config() {
     // The historical `Settings` name must still construct/serialize as the

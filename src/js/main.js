@@ -94,19 +94,24 @@ document.addEventListener('DOMContentLoaded', async () => {
   // factory defaults on every single-vault auto-open.
   await initHotkeys();
 
-  // ── Auto-open a registered vault if exactly one exists (EH-0009) ──
-  // On startup the backend reconciles and prunes jasper.json. If a single vault
-  // is registered we open it directly (basic convenience; multi-vault UI is a
-  // later card). Errors here are non-fatal — we fall through to the readVaultTree
-  // path which shows the "Open vault" placeholder when no vault is open.
+  // ── Cold-start reopen of the last-active vault (EH-0001, single-vault) ──
+  // On startup the backend reconciles and prunes jasper.json. pickBootVault
+  // (boot_select.js) chooses the single vault to reopen: the one flagged
+  // `open: true` (the last-active — see ADR-0001), else the sole registered
+  // vault as a convenience. Multi-different-vault reopen is deferred. Errors
+  // here are non-fatal — we fall through to the readVaultTree path which shows
+  // the "Open vault" placeholder when no vault is open.
   try {
     const vaults = await api.listVaults();
-    if (vaults && vaults.length === 1) {
-      const nodes = await api.openVault(vaults[0].id);
+    const target = pickBootVault(vaults);
+    if (target) {
+      const nodes = await api.openVault(target.id);
       VAULT = nodes.map(n => toVaultNode(n, null));
       // Load the per-vault config (EH-0015 §2) and apply appearance immediately
       // so the first paint of an auto-opened vault uses its accent/font.
       await _loadAndApplyVaultConfig();
+      // Load enabled plugins after the vault is fully open and config is loaded.
+      await _bootPlugins();
     }
   } catch (err) {
     // NoVault/NotFound/NotFound are benign on first launch; log others quietly.
@@ -203,3 +208,73 @@ document.addEventListener('DOMContentLoaded', async () => {
   registerCloseFlush();
   await _replayPendingCliEvents();
 });
+
+// ── Plugin boot / shutdown (TODO.md §11) ──────────────────────────────────
+
+// Load every plugin enabled in core + community enable-state. Called after
+// vault open + config load. Safe to call multiple times (idempotent per
+// plugin). Outside the Tauri runtime this is a no-op.
+async function _bootPlugins() {
+  if (typeof window._loadPlugins !== 'function') return; // loader not loaded
+
+  // Create the App singleton for plugin use.
+  if (!window.__pluginApp) {
+    window.__pluginApp = new window.__obsidianModule.App();
+  }
+  const app = window.__pluginApp;
+
+  // Sync App state from Jasper's current context.
+  const vaultName = (state.settings?.vault_path || '').split('/').pop() || '';
+  const fileList = VAULT.map(n => n.rel_path);
+  try {
+    const prefix = await api.getResourcePrefix();
+    app._syncFromJasper(vaultName, fileList, prefix || '', '');
+  } catch (_) {
+    app._syncFromJasper(vaultName, fileList, '', '');
+  }
+
+  // Read core + community enable-state and collect enabled plugin dirs.
+  let coreStates = {};
+  let communityIds = [];
+  let installedPlugins = [];
+  try {
+    [coreStates, communityIds, installedPlugins] = await Promise.all([
+      api.getCorePlugins(),
+      api.getCommunityPlugins(),
+      api.listPlugins(),
+    ]);
+  } catch (err) {
+    console.warn('[plugins] failed to read enable-state, skipping plugin load:', err);
+    return;
+  }
+
+  // Build the list of enabled plugin dirs from the manifest scan.
+  const enabledDirs = [];
+  for (const p of installedPlugins) {
+    const enabled = coreStates[p.id] === true || communityIds.includes(p.id);
+    if (enabled) {
+      enabledDirs.push({ id: p.id, dir: p.dir });
+    }
+  }
+
+  if (enabledDirs.length === 0) return;
+
+  try {
+    await window._loadPlugins(enabledDirs, app);
+  } catch (err) {
+    console.error('[plugins] _bootPlugins failed:', err);
+  }
+}
+
+// Unload all loaded plugins. Called on vault close or when the user
+// changes enable-state. Idempotent.
+async function _shutdownPlugins() {
+  if (typeof window._unloadAllPlugins !== 'function') return;
+  const app = window.__pluginApp;
+  if (!app) return;
+  try {
+    await window._unloadAllPlugins(app);
+  } catch (err) {
+    console.error('[plugins] _shutdownPlugins failed:', err);
+  }
+}

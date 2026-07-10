@@ -1,0 +1,12 @@
+//! Encrypted sync engine (EH-0009, TODO.md §15): client-side E2E crypto
+//! pipeline plus the account/vault REST handshake client. The WebSocket op
+//! protocol and 3-way merge are explicit follow-on bites, not implemented
+//! here — see the EH-0009 card for the full slice plan.
+
+/// Passphrase key derivation (scrypt -> HKDF) and AES-256-GCM note-chunk
+/// encrypt/decrypt.
+pub mod crypto;
+/// Account sign-in / deep-link token capture / subscription & vault REST
+/// handshake client (request building + response parsing behind a
+/// pluggable transport — no live network I/O yet, see module docs).
+pub mod rest;

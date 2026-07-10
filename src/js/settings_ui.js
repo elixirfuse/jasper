@@ -33,7 +33,85 @@ function renderSettingsPanel(tab) {
     renderHotkeysPanel();
     _bindHotkeysPanel();
   }
+  // Appearance panel's font-family dropdown is populated from the real list
+  // of OS-installed fonts (EH-0005), fetched async so it never blocks the
+  // panel from opening.
+  if (tab === 'appearance') {
+    _populateFontFamilySelect();
+  }
+  // Plugin panels are dynamic: read enable-state from disk, sync checkboxes,
+  // and persist toggles back through the API (TODO.md §11).
+  if (tab === 'core-plugins') {
+    _initCorePluginsPanel();
+  }
+  if (tab === 'community-plugins') {
+    _initCommunityPluginsPanel();
+  }
   translateDOMTree(content);
+}
+
+// Fetch the host OS's installed font families (api.listSystemFonts) and
+// populate #font-family-select with them, keeping the "System default"
+// placeholder option first. No-op outside the Tauri runtime (headless
+// tests) or if the panel isn't showing (select missing) or the query fails
+// — the dropdown then just shows the placeholder, same as before this
+// existed. Family names are untrusted OS data on principle, so they go
+// through the shared escaper (_escapeHtml, file_tree.js) before innerHTML.
+async function _populateFontFamilySelect() {
+  const select = $('font-family-select');
+  if (!select || !window.__TAURI__) return;
+  try {
+    const families = await api.listSystemFonts();
+    const options = families.map(
+      f => `<option value="${_escapeHtml(f)}">${_escapeHtml(f)}</option>`
+    );
+    select.innerHTML = select.querySelector('option[value=""]').outerHTML + options.join('');
+  } catch (err) {
+    console.warn('[settings] listSystemFonts failed:', err);
+  }
+  // Reflect the stored choice into the control (if that family is installed;
+  // a family synced from another machine may not be, in which case the select
+  // stays on "System default" while applySettingsToDom still applies the
+  // stored value on load — a benign display-only mismatch), and wire live
+  // apply + debounced persist through the SAME per-vault config path every
+  // other appearance control uses (_setVaultConfigKey -> setVaultConfig +
+  // debounced saveVaultConfig). `onchange =` (not addEventListener) keeps this
+  // idempotent across panel re-opens instead of stacking duplicate handlers.
+  select.value = (state.vaultConfig && state.vaultConfig.font_family) || '';
+  select.onchange = () => {
+    _applyFontFamily(select.value);
+    _setVaultConfigKey('font_family', select.value);
+  };
+}
+
+// Font-family names arrive from a per-vault JSON config that may be synced or
+// hand-edited, and the value flows into a CSS custom property consumed by
+// `font-family: var(...)`. Restrict to Unicode letters/numbers plus the safe
+// punctuation/space real family names use, so a hostile value can't smuggle
+// CSS-breaking tokens — same defensive stance as accent_color's hex check.
+// ASCII-only was wrong: listSystemFonts legitimately returns CJK/Cyrillic/
+// Arabic/accented-Latin family names. Anything else is treated as "System
+// default". The `u` flag is required for \p{L}/\p{N}.
+const _FONT_FAMILY_RE = /^[\p{L}\p{N} _.\-()'"]{1,100}$/u;
+
+// Apply a chosen text font family to both the editor (`--font-text`,
+// cm-editor.js) and the reading view (`--font-editor`, layout.css), or clear
+// both back to the stylesheet defaults when the value is empty/invalid
+// ("System default"). Shared by the live change handler and applySettingsToDom
+// (startup / vault-open restore).
+function _applyFontFamily(value) {
+  const root = document.documentElement;
+  if (typeof value === 'string' && _FONT_FAMILY_RE.test(value)) {
+    // Quote the name so a multi-word family is a single CSS string token. The
+    // regex permits `"` in the value, so escape any embedded quote before
+    // wrapping (CSS string escape `\"`) — a name can't break out of the quotes.
+    const css = '"' + value.replace(/"/g, '\\"') + '"';
+    root.style.setProperty('--font-text', css);
+    root.style.setProperty('--font-editor', css);
+  } else {
+    root.style.removeProperty('--font-text');
+    root.style.removeProperty('--font-editor');
+  }
 }
 
 // Apply the active vault config (state.vaultConfig) into the rendered panel
@@ -116,6 +194,9 @@ function applySettingsToDom(settings) {
   if (Number.isFinite(fontSize) && fontSize >= 10 && fontSize <= 24) {
     document.documentElement.style.setProperty('--font-size', fontSize + 'px');
   }
+  // Text font family (EH-0005): restore the saved choice on startup / vault
+  // open. Absent or invalid reverts to the stylesheet's own font vars.
+  _applyFontFamily(settings.font_family);
 }
 
 // ── Hotkeys settings panel (EH-0016) ─────────────────────
@@ -269,4 +350,65 @@ function _beginHotkeyCapture(commandId) {
   // Capture phase + true so this fires before any input-targeted handler.
   document.addEventListener('keydown', handler, true);
   _hotkeyCaptureCancel = () => document.removeEventListener('keydown', handler, true);
+}
+
+// ── Plugin enable-state panel init (TODO.md §11) ───────────────────────────
+
+// Read core plugin states from disk, sync checkboxes, and wire change
+// handlers so toggling a plugin persists the full map immediately. The
+// static HTML's checked defaults are the Rust shipped defaults (so a
+// first-open panel looks correct before the async call resolves).
+async function _initCorePluginsPanel() {
+  if (!window.__TAURI__) return; // headless test env — leave static defaults
+  let states;
+  try {
+    states = await api.getCorePlugins();
+  } catch (err) {
+    console.warn('[settings] getCorePlugins failed, using shipped defaults', err);
+    return;
+  }
+  const toggles = document.querySelectorAll('#settings-content input[data-plugin-id]');
+  for (const cb of toggles) {
+    const id = cb.getAttribute('data-plugin-id');
+    if (!id) continue;
+    cb.checked = !!states[id];
+    cb.addEventListener('change', () => {
+      // Update the in-memory map and persist immediately (no debounce —
+      // a toggle is an explicit user action, not a burst).
+      states[id] = cb.checked;
+      api.setCorePlugins(states).catch(err => {
+        console.error('[settings] setCorePlugins failed', err);
+      });
+    });
+  }
+}
+
+// Read community plugin enabled ids from disk, sync checkboxes, and wire
+// change handlers so toggling a plugin persists the full enabled-ids list.
+async function _initCommunityPluginsPanel() {
+  if (!window.__TAURI__) return; // headless test env — leave static defaults
+  let enabledIds;
+  try {
+    enabledIds = await api.getCommunityPlugins();
+  } catch (err) {
+    console.warn('[settings] getCommunityPlugins failed, using static defaults', err);
+    return;
+  }
+  const toggles = document.querySelectorAll('#settings-content input[data-plugin-id]');
+  const enabledSet = new Set(enabledIds);
+  for (const cb of toggles) {
+    const id = cb.getAttribute('data-plugin-id');
+    if (!id) continue;
+    cb.checked = enabledSet.has(id);
+    cb.addEventListener('change', () => {
+      if (cb.checked) {
+        enabledSet.add(id);
+      } else {
+        enabledSet.delete(id);
+      }
+      api.setCommunityPlugins(Array.from(enabledSet)).catch(err => {
+        console.error('[settings] setCommunityPlugins failed', err);
+      });
+    });
+  }
 }

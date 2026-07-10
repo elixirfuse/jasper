@@ -81,11 +81,12 @@ function printResults() {
 
 <!-- Unit under test -->
 <script src="../js/plugins.js"></script>
+<script src="../js/obsidian.js"></script>
 
 <script>
 'use strict';
 
-function runTests() {
+async function runTests() {
   // ── 1. load() runs onload() once; idempotent ────────────────────────
   {
     let onloadCalls = 0;
@@ -259,6 +260,232 @@ function runTests() {
       'order=' + JSON.stringify(order)
     );
   }
+
+  // ── 7. registerScopeEvent auto-unregisters on unload ───────────────
+  {
+    let unregistered = false;
+    const mockScope = {
+      unregister(ref) {
+        unregistered = true;
+      },
+    };
+    const c = new Component();
+    c.registerScopeEvent({ scope: mockScope });
+    c.load();
+    assert(
+      'registerScopeEvent does not fire before unload',
+      unregistered === false,
+      'unregistered=' + unregistered
+    );
+    c.unload();
+    assert(
+      'registerScopeEvent fires scope.unregister on unload',
+      unregistered === true,
+      'unregistered=' + unregistered
+    );
+  }
+
+  // ── 8. registerScopeEvent no-ops on null input ─────────────────────
+  {
+    // Must not throw.
+    const c = new Component();
+    c.registerScopeEvent(null);
+    c.registerScopeEvent(undefined);
+    c.load();
+    c.unload();
+    assert('registerScopeEvent(null) does not throw', true);
+  }
+
+  // ── 9. registerEvent with Obsidian shape (e.offref(ref)) ──────────
+  {
+    let offrefCalledWith = null;
+    const emitter = {
+      offref(ref) {
+        offrefCalledWith = ref;
+      },
+    };
+    const eventRef = { e: emitter, foo: 'bar' };
+    const c = new Component();
+    c.registerEvent(eventRef);
+    c.load();
+    c.unload();
+    assert(
+      'registerEvent calls e.offref(eventRef) on unload',
+      offrefCalledWith === eventRef,
+      'offrefCalledWith === eventRef: ' + (offrefCalledWith === eventRef)
+    );
+  }
+
+  // ── 10. Plugin.load() is async and awaits onload() ─────────────────
+  async function testAsyncLoad() {
+    const order = [];
+    class AsyncPlugin extends Plugin {
+      async onload() {
+        order.push('onload-start');
+        await new Promise(r => setTimeout(r, 10));
+        order.push('onload-end');
+      }
+    }
+    const app = new App();
+    const p = new AsyncPlugin(app, { id: 'test-plugin', dir: '/tmp/test' });
+    await p.load();
+    assert(
+      'Plugin.load() awaits onload() before returning',
+      JSON.stringify(order) === JSON.stringify(['onload-start', 'onload-end']),
+      'order=' + JSON.stringify(order)
+    );
+    assert('Plugin._loaded is true after async load()', p._loaded === true);
+    p.unload();
+  }
+
+  // ── 11. New Plugin registration methods exist and are callable ─────
+  {
+    const app = new App();
+    const p = new Plugin(app, { id: 'test', dir: '/tmp/test' });
+
+    // These should not throw.
+    const methods = [
+      () => p.registerEditorExtension({}),
+      () => p.registerEditorSuggest({}),
+      () => p.registerHoverLinkSource('test', 'Test'),
+      () => p.registerObsidianProtocolHandler('test', () => {}),
+      () => p.registerCliHandler('test', () => {}, () => [], () => true),
+      () => p.registerBasesView(class {}),
+      () => p.registerCodeMirror(() => {}),
+      () => p.registerGlobalFunc('_testFn', () => 42),
+      () => p.registerInstanceFunc('testFn', () => 42),
+    ];
+    let threw = false;
+    for (const m of methods) {
+      try { m(); } catch (e) { threw = true; console.error(e); }
+    }
+    assert(
+      'New Plugin registration methods do not throw',
+      threw === false,
+      'threw=' + threw
+    );
+
+    // registerGlobalFunc should set window[name].
+    assert('registerGlobalFunc sets window._testFn', typeof window._testFn === 'function');
+    assert('registerInstanceFunc sets instance.testFn', typeof p.testFn === 'function');
+
+    // On unload, globals should be cleaned up.
+    p.load();
+    p.unload();
+    assert('unload cleans up window._testFn', typeof window._testFn === 'undefined');
+    assert('unload cleans up instance.testFn', typeof p.testFn === 'undefined');
+  }
+
+  // ── 12. obsidian.js module exports exist ───────────────────────────
+  {
+    const m = window.__obsidianModule;
+    const requiredExports = [
+      'Component', 'Plugin', 'App', 'Vault', 'Events',
+      'TAbstractFile', 'TFile', 'TFolder', 'FileSystemAdapter',
+      'Setting', 'SettingTab', 'PluginSettingTab',
+      'Modal', 'FuzzySuggestModal', 'SuggestModal', 'Menu',
+      'MarkdownRenderer', 'MarkdownPreviewRenderer',
+      'getFrontMatterInfo', 'parseFrontMatterEntries',
+      'prepareFuzzySearch', 'sortSearchResults',
+      'Keymap', 'Scope',
+      'Notice', 'Platform',
+      'normalizePath', 'requestUrl', 'request', 'debounce',
+      'addIcon', 'getIcon', 'setIcon',
+      'Pos', 'Loc',
+    ];
+    let missing = [];
+    for (const key of requiredExports) {
+      if (!(key in m)) missing.push(key);
+    }
+    assert(
+      'obsidian module exports all required keys',
+      missing.length === 0,
+      'missing=' + JSON.stringify(missing)
+    );
+  }
+
+  // ── 13. getFrontMatterInfo detects frontmatter ─────────────────────
+  {
+    assert(
+      'getFrontMatterInfo detects valid frontmatter',
+      getFrontMatterInfo('---\ntitle: Test\n---\n\nContent').exists === true
+    );
+    assert(
+      'getFrontMatterInfo returns exists=false for no frontmatter',
+      getFrontMatterInfo('# Hello\n\nWorld').exists === false
+    );
+    assert(
+      'getFrontMatterInfo returns exists=false for empty string',
+      getFrontMatterInfo('').exists === false
+    );
+  }
+
+  // ── 14. prepareFuzzySearch finds matches ───────────────────────────
+  {
+    const search = prepareFuzzySearch('test');
+    const result = search('this is a test string');
+    assert('prepareFuzzySearch finds a match', result !== null && result.matched === true);
+
+    const noMatch = search('nothing here');
+    assert('prepareFuzzySearch returns null for no match', noMatch === null);
+  }
+
+  // ── 15. Metadata cache stubs exist on App ──────────────────────────
+  {
+    const app = new App();
+    assert('app.metadataCache exists', app.metadataCache != null);
+    assert('app.metadataCache.getCache does not throw',
+      app.metadataCache.getCache('test.md') === null);
+    assert('app.metadataCache.getFileCache accepts string',
+      app.metadataCache.getFileCache('test.md') == null);
+    assert('app.metadataCache.getFileCache accepts TFile',
+      app.metadataCache.getFileCache(new TFile(app.vault, 'test.md')) == null);
+    assert('app.metadataCache.getFirstLinkpathDest returns null for unknown link',
+      app.metadataCache.getFirstLinkpathDest('unknown', 'source.md') == null);
+
+    // getBacklinksForFile returns { data: {} } for unknown file.
+    const backlinks = app.metadataCache.getBacklinksForFile('test.md');
+    assert('getBacklinksForFile returns { data }',
+      backlinks && typeof backlinks.data === 'object');
+
+    assert('app.fileManager exists', app.fileManager != null);
+
+    // Workspace enhancements.
+    assert('app.workspace.getLeavesOfType exists',
+      typeof app.workspace.getLeavesOfType === 'function');
+    assert('app.workspace.getRightLeaf exists',
+      typeof app.workspace.getRightLeaf === 'function');
+    assert('app.workspace.getLeaf exists',
+      typeof app.workspace.getLeaf === 'function');
+    assert('app.workspace.onLayoutReady queues callbacks',
+      typeof app.workspace.onLayoutReady === 'function');
+    assert('app.workspace.registerEditorExtension exists',
+      typeof app.workspace.registerEditorExtension === 'function');
+    assert('app.workspace.editorSuggest exists',
+      app.workspace.editorSuggest != null);
+    assert('app.vault.configDir is set',
+      app.vault.configDir === '.jasper');
+
+    // Flush layout-ready callbacks.
+    let flushed = false;
+    app.workspace.onLayoutReady(() => { flushed = true; });
+    assert('onLayoutReady queues before flush', flushed === false);
+    app.workspace._flushLayoutReady();
+    assert('_flushLayoutReady fires queued callbacks', flushed === true);
+  }
+
+  // ── 16. addIcon / getIcon / setIcon ────────────────────────────────
+  {
+    addIcon('test-icon', '<svg>test</svg>');
+    assert('getIcon returns registered SVG', getIcon('test-icon') === '<svg>test</svg>');
+    assert('getIcon returns empty for unknown id', getIcon('unknown') === '');
+
+    const parent = document.createElement('div');
+    setIcon(parent, 'test-icon');
+    assert('setIcon sets innerHTML', parent.innerHTML === '<svg>test</svg>');
+  }
+
+  await testAsyncLoad();
 
   printResults();
 }

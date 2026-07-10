@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<!--
+  Vault-manager headless acceptance test — modal wiring (list/open/create/remove).
+  Run via Playwright (vault-manager-headless.spec.js).
+
+  Pass criteria (all assertions must print PASS):
+    1. openVaultManager() renders one .vault-row per listVaults() entry.
+    2. Clicking a row's open area invokes open_vault with that id and applies the tree.
+    3. The create sub-form's confirm invokes create_vault with { parent, name }.
+    4. A row's remove button invokes remove_vault with that id and re-renders the list.
+    5. openVaultManager({ dismissable:false }) hides the close button.
+
+  The real OS dialog and the Tauri command bodies are covered manually under
+  macOS; here we stub invoke + dialog.open and assert the wiring.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Headless Test — Vault Manager</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre  { margin: 0; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+<div id="output"></div>
+<div id="toast"></div>
+
+<!-- Modal markup copied from index.html (kept in sync manually). -->
+<div class="modal-overlay hidden" id="vault-manager-modal" role="dialog" aria-modal="true" aria-labelledby="vault-manager-title">
+  <div class="modal vault-manager">
+    <button class="modal-close" id="vault-manager-close" data-action="close-vault-manager" title="Close">×</button>
+    <h2 id="vault-manager-title" data-i18n-text="vault.manager_title">Vaults</h2>
+    <div class="vault-list" id="vault-list"></div>
+    <div class="vault-create-form hidden" id="vault-create-form">
+      <label class="vault-field-label" data-i18n-text="vault.name_label">Vault name</label>
+      <input type="text" id="vault-create-name" data-i18n-placeholder="vault.name_placeholder" autocomplete="off" />
+      <label class="vault-field-label" data-i18n-text="vault.location_label">Location</label>
+      <div class="vault-field-row">
+        <input type="text" id="vault-create-parent" readonly data-i18n-placeholder="vault.location_placeholder" />
+        <button class="settings-btn" data-action="vault-create-browse" data-i18n-text="vault.browse">Browse</button>
+      </div>
+      <div class="vault-create-actions">
+        <button class="settings-btn" data-action="vault-create-cancel" data-i18n-text="generic.cancel">Cancel</button>
+        <button class="settings-btn primary" data-action="vault-create-confirm" data-i18n-text="generic.create">Create</button>
+      </div>
+    </div>
+    <div class="vault-manager-actions" id="vault-manager-actions">
+      <button class="settings-btn primary" data-action="vault-create" data-i18n-text="vault.create_new">Create new vault</button>
+      <button class="settings-btn" data-action="vault-open-folder" data-i18n-text="vault.open_folder">Open folder as vault</button>
+    </div>
+  </div>
+</div>
+
+<script>
+'use strict';
+
+// ── Test harness ─────────────────────────────────────────
+const results = [];
+let failures  = 0;
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+function finish() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label +
+      (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  const summary = document.createElement('pre');
+  summary.style.marginTop = '1em';
+  summary.className = failures === 0 ? 'pass' : 'fail';
+  summary.textContent = failures === 0
+    ? `\nAll ${results.length} assertions passed.`
+    : `\n${failures} of ${results.length} assertions FAILED.`;
+  out.appendChild(summary);
+  window.__TEST_RESULT__   = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__  = results;
+}
+
+// ── Globals modals.js expects from sibling files ─────────
+function $(id) { return document.getElementById(id); }
+function _escapeHtml(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+// showToast is the real one from modals.js (writes to #toast); read it there.
+
+// _applyOpenedVault (file_tree.js) — record the tree it was handed.
+let appliedTrees = [];
+async function _applyOpenedVault(nodes) { appliedTrees.push(nodes); return; }
+
+// ── Tauri stub ───────────────────────────────────────────
+const invokeLog = [];
+const mockVaults = new Map(); // id -> { path, ts, open }
+const TREE = [
+  { kind: 'folder', name: 'Notes', rel_path: 'Notes', depth: 0 },
+  { kind: 'file',   name: 'a.md',  rel_path: 'a.md',  depth: 0 },
+];
+function resetMock() {
+  invokeLog.length = 0;
+  appliedTrees = [];
+  const t = document.getElementById('toast');
+  if (t) t.textContent = '';
+}
+
+window.__TAURI__ = {
+  core: {
+    invoke(cmd, args) {
+      invokeLog.push({ cmd, args: args || {} });
+      switch (cmd) {
+        case 'list_vaults':
+          return Promise.resolve(
+            Array.from(mockVaults.entries()).map(([id, v]) => ({
+              id, path: v.path, ts: v.ts, open: v.open,
+            }))
+          );
+        case 'open_vault': {
+          const e = mockVaults.get(args.idOrPath);
+          if (!e) return Promise.reject({ code: 'NotFound', message: 'not found' });
+          e.open = true;
+          return Promise.resolve(TREE);
+        }
+        case 'create_vault':
+          return Promise.resolve(TREE);
+        case 'add_vault':
+          return Promise.resolve({ id: 'idAdded', path: args.path });
+        case 'remove_vault': {
+          const e = mockVaults.get(args.id);
+          if (!e || e.open) return Promise.resolve(false);
+          mockVaults.delete(args.id);
+          return Promise.resolve(true);
+        }
+        default:
+          return Promise.resolve(null);
+      }
+    },
+  },
+  dialog: { open: () => Promise.resolve('/picked/parent') },
+};
+</script>
+
+<!-- Modules under test -->
+<script src="../js/api.js"></script>
+<script src="../js/translations.js"></script>
+<script src="../js/l10n.js"></script>
+<script src="../js/modals.js"></script>
+
+<script>
+'use strict';
+
+(async function run() {
+  I18n.init('en');
+
+  // ── 1. openVaultManager renders one row per listVaults entry ──────────────
+  try {
+    resetMock();
+    mockVaults.clear();
+    mockVaults.set('idA', { path: '/vaults/Alpha', ts: 2, open: false });
+    mockVaults.set('idB', { path: '/vaults/Beta',  ts: 1, open: true  });
+
+    openVaultManager({ dismissable: true });
+    // renderVaultManagerList is async (awaits listVaults) — let it settle.
+    await new Promise(r => setTimeout(r, 30));
+
+    assert('modal is shown', !$('vault-manager-modal').classList.contains('hidden'));
+    const rows = document.querySelectorAll('#vault-list .vault-row');
+    assert('one row per registered vault', rows.length === 2, 'rows=' + rows.length);
+    assert('list_vaults was invoked', invokeLog.some(c => c.cmd === 'list_vaults'));
+    // Newest ts first (Alpha ts=2 before Beta ts=1).
+    assert('rows sorted by ts desc',
+      rows[0].dataset.id === 'idA' && rows[1].dataset.id === 'idB',
+      rows[0].dataset.id + ',' + rows[1].dataset.id);
+    // Display name is the path basename, HTML-escaped.
+    assert('row shows basename', rows[0].querySelector('.vault-row-name').textContent.includes('Alpha'));
+  } catch (e) {
+    assert('scenario 1 threw: ' + (e && e.message), false);
+  }
+
+  // ── 2. Clicking a row opens that vault ────────────────────────────────────
+  try {
+    resetMock();
+    const row = document.querySelector('#vault-list .vault-row[data-id="idA"]');
+    row.querySelector('[data-role="open"]').click();
+    await new Promise(r => setTimeout(r, 30));
+
+    const openCalls = invokeLog.filter(c => c.cmd === 'open_vault');
+    assert('row click invokes open_vault once', openCalls.length === 1, 'n=' + openCalls.length);
+    assert('open_vault carries the row id', openCalls[0] && openCalls[0].args.idOrPath === 'idA');
+    assert('opened tree applied to UI', appliedTrees.length === 1 && appliedTrees[0].length === 2);
+    assert('modal closes after open', $('vault-manager-modal').classList.contains('hidden'));
+  } catch (e) {
+    assert('scenario 2 threw: ' + (e && e.message), false);
+  }
+
+  // ── 3. Create sub-form confirm invokes create_vault { parent, name } ──────
+  try {
+    resetMock();
+    openVaultManager({ dismissable: true });
+    await new Promise(r => setTimeout(r, 30));
+    _showVaultCreateForm();
+    assert('create form revealed', !$('vault-create-form').classList.contains('hidden'));
+
+    $('vault-create-name').value = 'Gamma';
+    $('vault-create-parent').value = '/home/me';
+    await _vaultManagerCreateConfirm();
+    await new Promise(r => setTimeout(r, 10));
+
+    const createCalls = invokeLog.filter(c => c.cmd === 'create_vault');
+    assert('confirm invokes create_vault once', createCalls.length === 1, 'n=' + createCalls.length);
+    assert('create_vault carries { parent, name }',
+      createCalls[0] && createCalls[0].args.parent === '/home/me' && createCalls[0].args.name === 'Gamma',
+      JSON.stringify(createCalls[0] && createCalls[0].args));
+    assert('created tree applied to UI', appliedTrees.length === 1);
+  } catch (e) {
+    assert('scenario 3 threw: ' + (e && e.message), false);
+  }
+
+  // ── 3b. Create confirm with a blank name calls nothing, toasts ────────────
+  try {
+    resetMock();
+    $('vault-create-name').value = '   ';
+    $('vault-create-parent').value = '/home/me';
+    await _vaultManagerCreateConfirm();
+    assert('blank name does not invoke create_vault',
+      !invokeLog.some(c => c.cmd === 'create_vault'));
+    assert('blank name surfaces a toast', ($('toast').textContent || '').length > 0);
+  } catch (e) {
+    assert('scenario 3b threw: ' + (e && e.message), false);
+  }
+
+  // ── 4. Remove button invokes remove_vault and re-renders ──────────────────
+  try {
+    resetMock();
+    mockVaults.clear();
+    mockVaults.set('idA', { path: '/vaults/Alpha', ts: 2, open: false });
+    mockVaults.set('idB', { path: '/vaults/Beta',  ts: 1, open: false });
+    openVaultManager({ dismissable: true });
+    await new Promise(r => setTimeout(r, 30));
+
+    const row = document.querySelector('#vault-list .vault-row[data-id="idA"]');
+    row.querySelector('[data-role="remove"]').click();
+    await new Promise(r => setTimeout(r, 30));
+
+    const rmCalls = invokeLog.filter(c => c.cmd === 'remove_vault');
+    assert('remove invokes remove_vault with id', rmCalls.length === 1 && rmCalls[0].args.id === 'idA');
+    const rows = document.querySelectorAll('#vault-list .vault-row');
+    assert('list re-rendered without the removed vault', rows.length === 1 && rows[0].dataset.id === 'idB',
+      'rows=' + rows.length);
+  } catch (e) {
+    assert('scenario 4 threw: ' + (e && e.message), false);
+  }
+
+  // ── 5. Non-dismissable open hides the close button ────────────────────────
+  try {
+    resetMock();
+    openVaultManager({ dismissable: false });
+    await new Promise(r => setTimeout(r, 30));
+    assert('close button hidden when non-dismissable', $('vault-manager-close').style.display === 'none');
+    // closeVaultManager() (no force) is a no-op while non-dismissable.
+    closeVaultManager();
+    assert('non-dismissable modal stays open on plain close',
+      !$('vault-manager-modal').classList.contains('hidden'));
+    // force=true closes it (cleanup).
+    closeVaultManager(true);
+    assert('force close hides the modal', $('vault-manager-modal').classList.contains('hidden'));
+  } catch (e) {
+    assert('scenario 5 threw: ' + (e && e.message), false);
+  }
+
+  finish();
+})();
+</script>
+</body>
+</html>

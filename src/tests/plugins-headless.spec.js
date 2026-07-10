@@ -21,8 +21,12 @@ const { test, expect } = require('@playwright/test');
 test.describe('EH-0003 plugin system — headless acceptance', () => {
   test('Component load/unload lifecycle, reverse-order teardown, addChild, idempotence', async ({ page }) => {
     const consoleErrors = [];
+    const pageErrors = [];
     page.on('console', msg => {
       if (msg.type() === 'error') consoleErrors.push(msg.text());
+    });
+    page.on('pageerror', err => {
+      pageErrors.push(err.message);
     });
 
     await page.goto('/tests/plugins-headless.html');
@@ -41,8 +45,9 @@ test.describe('EH-0003 plugin system — headless acceptance', () => {
       console.log(`  ${prefix}  ${d.label}${d.detail ? '\n         ' + d.detail : ''}`);
     }
 
-    if (consoleErrors.length > 0) {
+    if (consoleErrors.length > 0 || pageErrors.length > 0) {
       console.log('  Console errors:', consoleErrors);
+      console.log('  Page errors:', pageErrors);
     }
 
     expect(result, `${failures} assertion(s) failed`).toBe('PASS');

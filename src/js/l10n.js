@@ -51,4 +51,10 @@ function translateDOMTree(containerEl = document.body) {
     const key = el.dataset.i18nPlaceholder;
     el.setAttribute("placeholder", I18n.t(key));
   });
+
+  // Translate aria-labels
+  containerEl.querySelectorAll("[data-i18n-aria-label]").forEach(el => {
+    const key = el.dataset.i18nAriaLabel;
+    el.setAttribute("aria-label", I18n.t(key));
+  });
 }

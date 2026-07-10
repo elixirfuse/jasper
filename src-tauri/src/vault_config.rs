@@ -57,6 +57,12 @@ pub(crate) const DEFAULT_ATTACHMENT_LOCATION: &str = "vault";
 pub(crate) const DEFAULT_ATTACHMENT_SUBFOLDER: &str = "attachments";
 /// Filename template for new attachments. `${date}` is expanded by the frontend.
 pub(crate) const DEFAULT_ATTACHMENT_FORMAT: &str = "Pasted-${date}.png";
+/// Default template folder location (empty = none configured).
+pub(crate) const DEFAULT_TEMPLATE_FOLDER: &str = "";
+/// Default date format for template {{date}} substitution.
+pub(crate) const DEFAULT_DATE_FORMAT: &str = "YYYY-MM-DD";
+/// Default time format for template {{time}} substitution.
+pub(crate) const DEFAULT_TIME_FORMAT: &str = "HH:mm";
 
 /// Config file stems under `.jasper/`.
 const APPEARANCE_STEM: &str = "appearance";
@@ -161,6 +167,14 @@ pub fn inject_defaults(map: &mut Map<String, Value>) {
         .or_insert_with(|| Value::Bool(true));
     map.entry("show_tab_title_bar")
         .or_insert_with(|| Value::Bool(true));
+
+    // ── Templates (app.json) ──
+    map.entry("template_folder_location")
+        .or_insert_with(|| Value::String(DEFAULT_TEMPLATE_FOLDER.to_owned()));
+    map.entry("template_date_format")
+        .or_insert_with(|| Value::String(DEFAULT_DATE_FORMAT.to_owned()));
+    map.entry("template_time_format")
+        .or_insert_with(|| Value::String(DEFAULT_TIME_FORMAT.to_owned()));
 }
 
 /// Load and merge the per-vault config. Reads `appearance.json` then `app.json`
@@ -274,6 +288,41 @@ pub fn validate_config(merged: &mut Map<String, Value>) {
             merged.insert(
                 "attachment_file_format".into(),
                 Value::String(DEFAULT_ATTACHMENT_FORMAT.to_owned()),
+            );
+        }
+    }
+    // template_folder_location: empty string (none) or safe subfolder path.
+    if let Some(v) = merged.get("template_folder_location") {
+        let ok = v
+            .as_str()
+            .map(|s| s.is_empty() || is_safe_subfolder(s))
+            .unwrap_or(false);
+        if !ok {
+            eprintln!("[vault_config] invalid template_folder_location, using default");
+            merged.insert(
+                "template_folder_location".into(),
+                Value::String(DEFAULT_TEMPLATE_FOLDER.to_owned()),
+            );
+        }
+    }
+    // template_date_format / template_time_format: non-empty, bounded string.
+    if let Some(v) = merged.get("template_date_format") {
+        let ok = v.as_str().map(|s| !s.is_empty() && s.len() <= 64).unwrap_or(false);
+        if !ok {
+            eprintln!("[vault_config] invalid template_date_format, using default");
+            merged.insert(
+                "template_date_format".into(),
+                Value::String(DEFAULT_DATE_FORMAT.to_owned()),
+            );
+        }
+    }
+    if let Some(v) = merged.get("template_time_format") {
+        let ok = v.as_str().map(|s| !s.is_empty() && s.len() <= 64).unwrap_or(false);
+        if !ok {
+            eprintln!("[vault_config] invalid template_time_format, using default");
+            merged.insert(
+                "template_time_format".into(),
+                Value::String(DEFAULT_TIME_FORMAT.to_owned()),
             );
         }
     }

@@ -87,8 +87,36 @@ function handleAction(action, btn) {
       openNewNoteModal();
       break;
 
-    case 'open-quick-switcher':
-      openQuickSwitcher();
+    case 'create-base': {
+      const date = new Date().toISOString().slice(0,10);
+      const name = `Base ${date}`;
+      const fileName = name + '.base';
+      const defaultContent = 'views:\n  - name: "Table"\n    type: table\n    order:\n      - file.name\n';
+      api.createNote(fileName, defaultContent)
+        .then(node => {
+          VAULT.push({ type: 'file', name: fileName, depth: 0, rel_path: node.rel_path });
+          renderFileTree();
+          // Open the .base file as a base view tab
+          const leaf = _activeLeaf();
+          const id = _nextWorkspaceId('tab-base');
+          leaf.tabs.push({ id, title: name, type: 'base', icon: 'base', path: node.rel_path });
+          leaf.activeTabId = id;
+          renderTabs();
+          renderEditorForActiveTab();
+          requestSaveWorkspace();
+        })
+        .catch(e => {
+          showToast(`Create base failed: ${e && (e.message || e.code) || e}`);
+        });
+      break;
+    }
+
+    case 'insert-template':
+      openTemplatePicker();
+      break;
+
+    case 'toggle-advanced-tables':
+      toggleAdvancedTablesPanel();
       break;
 
     case 'open-graph-view': {

@@ -260,6 +260,24 @@ function moveTabToLeaf(workspace, tabId, fromLeafId, toLeafId, index) {
   }
 }
 
+// Same-leaf reorder (drag a tab left/right within its own strip). Kept separate
+// from moveTabToLeaf: that helper computes its insert index against the
+// post-splice array WITHOUT the from<toIndex decrement, and its
+// "last tab out → closeLeaf" branch is wrong semantics for a same-leaf move.
+// `toIndex` is a position in the ORIGINAL tabs array (0..len).
+function reorderTabInLeaf(workspace, leafId, tabId, toIndex) {
+  const leaf = findNodeById(workspace.root, leafId);
+  if (!leaf || leaf.kind !== 'leaf') return;
+  const from = leaf.tabs.findIndex(t => t.id === tabId);
+  if (from === -1) return;
+  const [tab] = leaf.tabs.splice(from, 1);
+  let idx = toIndex;
+  if (from < idx) idx--; // removal shifted every trailing tab left by one
+  idx = Math.max(0, Math.min(idx, leaf.tabs.length));
+  leaf.tabs.splice(idx, 0, tab);
+  leaf.activeTabId = tabId;
+}
+
 // ── Serialize / deserialize (.jasper/workspace.json wire shape) ──────────
 // Only these fields round-trip to disk; dirty/content/_renderedHtml/vim are
 // session-only editor state, never persisted (matches the Rust WorkspaceTab

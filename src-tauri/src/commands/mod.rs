@@ -14,6 +14,8 @@ pub mod plugins;
 pub mod registry;
 /// Tauri command handlers for searching and extracting metadata (backlinks, tags).
 pub mod search_meta;
+/// Tauri command handlers for the template system (substitution, listing).
+pub mod templates;
 /// Tauri command handlers for the self-updater check/install flow (EH-0010).
 pub mod updater;
 /// Tauri command handlers for spawning detached floating windows (EH-0002).
@@ -32,5 +34,6 @@ pub use fs::*;
 pub use plugins::*;
 pub use registry::*;
 pub use search_meta::*;
+pub use templates::*;
 pub use updater::*;
 pub use window::*;

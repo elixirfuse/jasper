@@ -341,6 +341,8 @@ pub fn run() {
             commands::list_system_fonts,
             commands::check_for_update,
             commands::install_update,
+            commands::expand_template,
+            commands::list_template_files,
             cli_server::register_cli,
             cli_server::take_pending_cli_events
         ])

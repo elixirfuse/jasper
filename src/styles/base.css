@@ -33,6 +33,10 @@
   --header-h:        40px;
   --status-bar-h:    24px;
   --title-bar-h:     40px;
+  /* Left inset reserved for the macOS overlay-titlebar traffic lights.
+     0 by default (Win/Linux, floating windows); widened only when the body
+     carries BOTH .platform-mac and .titlebar-overlay (see below). */
+  --traffic-light-inset: 0px;
 
   /* Fonts */
   --font-ui:         -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;

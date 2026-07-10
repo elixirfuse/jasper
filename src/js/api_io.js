@@ -169,6 +169,20 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // ── Template system (EH-0020) ─────────────────────────
+  // Expand a template file: substitute {{title}}/{{date}}/{{time}} and
+  // return body + optional frontmatter entries.
+  expandTemplate(rel, title, atCursorStart) {
+    return window.__TAURI__.core.invoke('expand_template', { rel, title, atCursorStart })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // List .md files in the configured template folder.
+  listTemplateFiles() {
+    return window.__TAURI__.core.invoke('list_template_files')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // Delete with optional confirmation gate.
   async deleteEntryConfirmed(rel, mode = null, confirmNeeded = true) {
     const effectiveMode = mode || (state.vaultConfig && state.vaultConfig.delete_mode) || 'trash';

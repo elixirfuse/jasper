@@ -72,6 +72,11 @@
 }
 
 /* ── HEADER BAR ── */
+/* macOS overlay titlebar: reserve room on the left for the traffic lights.
+   Gated on BOTH classes so floating windows (which keep a native titlebar and
+   only ever get .platform-mac) never inset. */
+body.platform-mac.titlebar-overlay { --traffic-light-inset: 78px; }
+
 .header-bar {
   height: var(--header-h);
   background: var(--sidebar-bg);
@@ -80,7 +85,7 @@
   justify-content: space-between;
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
-  padding-left: 8px;
+  padding-left: calc(8px + var(--traffic-light-inset));
   gap: 4px;
   -webkit-app-region: drag;
 }
@@ -112,11 +117,15 @@
   display: flex;
   align-items: center;
   height: var(--tab-bar-h);
-  overflow: hidden;
+  overflow-x: auto;
+  overflow-y: hidden;
   gap: 2px;
   padding: 0 4px;
   -webkit-app-region: no-drag;
+  /* Hide scrollbar until hover — keeps the tab bar clean */
+  scrollbar-width: none;
 }
+.tab-bar::-webkit-scrollbar { display: none; }
 
 .tab {
   display: flex;
@@ -145,6 +154,10 @@
 }
 
 .tab-title { overflow: hidden; text-overflow: ellipsis; }
+
+/* Drag-to-reorder feedback */
+.tab-dragging { opacity: 0.4; }
+.tab.tab-drop-before { box-shadow: inset 2px 0 0 var(--accent); }
 
 .tab-close {
   color: var(--text-muted);
@@ -215,6 +228,66 @@
   transition: width 0.2s ease;
 }
 .right-panel.collapsed { width: 0 !important; } /* see .left-panel.collapsed */
+
+/* ── Right-panel tab header (EH-XXXX right-sidebar multi-view) ──
+   Mirrors the left panel's header-bar tab pattern. Each .right-panel-tab
+   shows its matching #panel-<name> view inside the right sidebar. */
+.right-panel-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 4px 0;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.right-panel-tab {
+  width: 28px;
+  height: 28px;
+  border-radius: 4px;
+  color: var(--text-muted);
+  padding: 4px;
+  transition: color 0.15s, background 0.15s;
+}
+.right-panel-tab:hover { color: var(--text); background: var(--hover-bg); }
+.right-panel-tab.active { color: var(--accent); background: var(--active-bg); }
+.right-panel-tab svg { width: 16px; height: 16px; }
+
+/* ── Advanced Tables toolbar panel ── */
+.advanced-tables-content {
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+}
+.advanced-tables-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.advanced-tables-label {
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: 0 4px;
+}
+.advanced-tables-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+.advanced-tables-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 4px;
+  color: var(--text-muted);
+  padding: 5px;
+  transition: color 0.15s, background 0.15s;
+}
+.advanced-tables-btn:hover { color: var(--text); background: var(--hover-bg); }
+.advanced-tables-btn svg { width: 16px; height: 16px; }
 
 /* Hide a side panel's resize handle while that panel is collapsed. The handle
    is a body-area SIBLING of the panel (not a child), so a collapsed panel would
@@ -360,8 +433,36 @@
 
 .workspace-tabs {
   display: flex;
+  align-items: center;
+  padding-right: 4px;
   border-bottom: 1px solid var(--border);
 }
+.workspace-tabs > .tab-actions { flex-shrink: 0; }
+
+/* ── Header-hosted tab strip (unsplit workspace only) ── */
+.header-tabs {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 4px;
+  -webkit-app-region: drag; /* empty strip area still drags the window */
+}
+/* Empty tab-strip area drags the window (overrides the global .tab-bar no-drag);
+   the interactive children below opt back out. */
+.header-tabs .tab-bar { flex: 1; min-width: 0; -webkit-app-region: drag; }
+.header-tabs .tab-actions { flex-shrink: 0; }
+/* Interactive children must not be a drag region, or clicks/drags are eaten. */
+.header-tabs .tab,
+.header-tabs .tab-new,
+.header-tabs .tab-split,
+.header-tabs .tab-close,
+.header-tabs .tab-action-btn,
+.header-tabs .tab-actions { -webkit-app-region: no-drag; }
+
+/* Split ⇄ unsplit visibility toggle (body class set in renderWorkspaceTree). */
+body:not(.layout-unsplit) #header-tabs { display: none; }
+body.layout-unsplit .workspace-leaf > .workspace-tabs { display: none; }
 
 .workspace-leaf-content {
   flex: 1;
@@ -379,9 +480,11 @@
   min-height: 0;
 }
 
-/* Tab title bar (per-tab header) */
+/* Tab title bar (per-tab header): redundant now that the tab strip shows the
+   title + view actions. Kept in the DOM (active-file-title is still written)
+   but hidden. */
 .tab-title-bar {
-  display: flex;
+  display: none;
   align-items: center;
   justify-content: space-between;
   height: 36px;

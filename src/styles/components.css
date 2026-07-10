@@ -728,6 +728,51 @@
 }
 
 /* ═══════════════════════════════════════════════════════
+   TEMPLATE PICKER
+   ═══════════════════════════════════════════════════════ */
+.template-picker-modal {
+  background: var(--modal-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 40px rgba(0,0,0,0.6);
+  width: 380px;
+  max-height: 400px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  animation: fadeIn 0.1s ease;
+}
+.template-picker-modal h3 {
+  padding: 12px 16px 8px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+.template-picker-list {
+  overflow-y: auto;
+  max-height: 280px;
+  padding: 4px 8px;
+}
+.template-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 8px 12px;
+  border-radius: 5px;
+  font-size: var(--font-size-sm);
+  color: var(--text);
+  margin-bottom: 2px;
+  transition: background 0.1s;
+}
+.template-item:hover { background: var(--active-bg); }
+.template-picker-actions {
+  padding: 8px 16px 12px;
+  display: flex;
+  justify-content: flex-end;
+  border-top: 1px solid var(--border);
+}
+
+/* ═══════════════════════════════════════════════════════
    NEW NOTE MODAL
    ═══════════════════════════════════════════════════════ */
 .new-note-dialog {

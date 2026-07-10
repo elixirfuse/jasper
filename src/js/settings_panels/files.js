@@ -62,6 +62,16 @@ SETTINGS_PANELS.files = `
         <input type="text" id="attachment-format-input" aria-labelledby="setting-files-attachment-format-lbl" aria-describedby="setting-files-attachment-format-desc" placeholder="Pasted-\${date}.png" style="padding:6px 10px" />
       </div>
     </div>
+    <div class="settings-group-heading" data-i18n-text="settings.files.templates_section">Templates</div>
+    <div class="settings-item">
+      <div class="settings-item-info">
+        <div class="settings-item-label" id="setting-files-template-folder-lbl" data-i18n-text="settings.files.template_folder_label">Template folder location</div>
+        <div class="settings-item-desc" id="setting-files-template-folder-desc" data-i18n-text="settings.files.template_folder_desc">Files in this folder will be available as templates. Leave empty to disable.</div>
+      </div>
+      <div class="settings-item-control">
+        <input type="text" id="template-folder-input" aria-labelledby="setting-files-template-folder-lbl" aria-describedby="setting-files-template-folder-desc" placeholder="templates" data-i18n-placeholder="settings.files.template_folder_label" style="padding:6px 10px" />
+      </div>
+    </div>
     <div class="settings-group-heading" data-i18n-text="settings.files.links_section">Links</div>
     <div class="settings-item">
       <div class="settings-item-info">

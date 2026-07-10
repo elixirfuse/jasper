@@ -14,7 +14,11 @@
         "title": "jasper",
         "width": 1200,
         "height": 800,
-        "visible": false
+        "resizable": true,
+        "visible": false,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": { "x": 12, "y": 14 }
       }
     ],
     "security": {

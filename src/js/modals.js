@@ -269,15 +269,40 @@ function confirmDeleteCancel() {
 }
 
 // ── Tooltip ───────────────────────────────────────────────
+// Custom tooltip that replaces native browser tooltips. The browser shows its
+// own native tooltip for any element with a `title` attribute, which clashes
+// with our custom one (double tooltip) and can clip off-screen near the left
+// edge. We temporarily strip `title` on hover so only our custom tooltip
+// appears, and restore it on mouseout so screen readers / aria still see it.
 function setupTooltips() {
   const tip = $('tooltip');
   let timer;
+  let _activeEl = null;
+
+  function _restoreTitle() {
+    if (!_activeEl) return;
+    const saved = _activeEl.getAttribute('data-tooltip-title');
+    if (saved) {
+      _activeEl.setAttribute('title', saved);
+      _activeEl.removeAttribute('data-tooltip-title');
+    }
+    _activeEl = null;
+  }
 
   document.addEventListener('mouseover', e => {
     const el = e.target.closest('[title]');
+    // If the cursor moved directly from one [title] element to another
+    // (no mouseout in between), restore the old element's title first.
+    if (!el || el !== _activeEl) _restoreTitle();
     if (!el) return;
     const title = el.getAttribute('title');
     if (!title) return;
+
+    // Suppress the native browser tooltip by removing the title attribute
+    // while our custom tooltip is showing.
+    el.setAttribute('data-tooltip-title', title);
+    el.removeAttribute('title');
+    _activeEl = el;
 
     timer = setTimeout(() => {
       tip.textContent = title;
@@ -288,9 +313,10 @@ function setupTooltips() {
     }, 600);
   });
 
-  document.addEventListener('mouseout', () => {
+  document.addEventListener('mouseout', e => {
     clearTimeout(timer);
     tip.classList.add('hidden');
+    _restoreTitle();
   });
 }
 

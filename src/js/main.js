@@ -80,8 +80,24 @@ async function _bootFloatingWindow() {
   return true;
 }
 
+// Tag <body> with the OS so macOS-only chrome (the overlay-titlebar traffic
+// light inset) can be gated in CSS. No tauri-plugin-os dependency — the
+// webview's navigator is enough for a coarse platform check.
+function _detectPlatform() {
+  const isMac = /Mac|iPhone|iPad/.test(navigator.platform || '')
+    || /Macintosh/.test(navigator.userAgent || '');
+  if (isMac) document.body.classList.add('platform-mac');
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
+  _detectPlatform();
   if (await _bootFloatingWindow()) return;
+
+  // Overlay titlebar applies to the MAIN window only (tauri.conf.json sets
+  // titleBarStyle:Overlay for it). Floating windows return above and keep a
+  // native titlebar, so they must never get the traffic-light inset — which is
+  // why the inset is gated on BOTH .platform-mac AND .titlebar-overlay in CSS.
+  document.body.classList.add('titlebar-overlay');
 
   // ── Seed the hotkey registry (EH-0016) ─────────────────
   // Initialise state.hotkeys from DEFAULT_HOTKEYS before any keydown fires

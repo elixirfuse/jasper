@@ -214,6 +214,10 @@ function _applySettingsToPanel() {
   // select is populated so the visibility matches the resolved value.
   const subRow = $('attachment-subfolder-row');
   if (subRow) subRow.style.display = (locSelect && locSelect.value === 'subfolder') ? '' : 'none';
+
+  // Template folder location
+  const templateFolderInput = $('template-folder-input');
+  if (templateFolderInput) templateFolderInput.value = c.template_folder_location || '';
 }
 
 // Strict #rgb/#rrggbb check — settings.accent_color comes from a per-vault

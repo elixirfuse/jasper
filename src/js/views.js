@@ -30,6 +30,20 @@ function _leafEl(leafId, role) {
   return leafNode ? leafNode.querySelector(`[data-role="${role}"]`) : null;
 }
 
+// Resolve the tab-bar element that should host `leafId`'s tabs. When the
+// workspace is unsplit (root is a single leaf) the root leaf's tabs render into
+// the window-level #header-tabs strip (Obsidian-style); every other case (split
+// panes, headless fixtures without #header-tabs) falls back to the leaf-scoped
+// strip. body.layout-unsplit hides whichever strip isn't in use.
+function _tabBarEl(leafId) {
+  const ws = state.workspace;
+  if (ws && ws.root && ws.root.kind === 'leaf' && ws.root.id === leafId) {
+    const hb = document.querySelector('#header-tabs [data-role="tab-bar"]');
+    if (hb) return hb;
+  }
+  return _leafEl(leafId, 'tab-bar');
+}
+
 // ── Workspace tree DOM render (EH-0013) ──────────────────
 // Recursively builds the split-tree DOM into #workspace-root-mount from
 // state.workspace, cloning #workspace-leaf-template per leaf. This is a FULL
@@ -44,6 +58,15 @@ function renderWorkspaceTree() {
   if (!mount) return;
   mount.innerHTML = '';
   mount.appendChild(_buildWorkspaceNode(state.workspace.root));
+  // Drive the header-vs-pane tab-strip visibility (see #header-tabs CSS).
+  const unsplit = state.workspace.root.kind === 'leaf';
+  document.body.classList.toggle('layout-unsplit', unsplit);
+  // When split, nothing renders into #header-tabs — clear any tabs it held from
+  // a prior unsplit render so they don't linger (hidden) in the DOM.
+  if (!unsplit) {
+    const hb = document.querySelector('#header-tabs [data-role="tab-bar"]');
+    if (hb) hb.querySelectorAll('.tab').forEach(t => t.remove());
+  }
   // Populate every pane's tab strip + content immediately — essential right
   // after a split, whose new leaf otherwise shows only the inert template.
   getAllLeafIds(state.workspace.root).forEach(leafId => {
@@ -216,6 +239,47 @@ function setRightPanel(open, opts) {
   if (state.workspace) {
     state.workspace.rightSidebar = { collapsed: !open };
     if (!opts.silent) requestSaveWorkspace();
+  }
+}
+
+// ── Right-panel tab switching ────────────────────────────
+// Mirrors the left panel's toggle-panel pattern: clicking a
+// .right-panel-tab shows its matching #panel-<name> and activates
+// that tab, hiding the others.
+
+function switchRightPanelView(viewName) {
+  // Update tab active states
+  for (const tab of document.querySelectorAll('.right-panel-tab')) {
+    const target = tab.dataset.rightPanel;
+    tab.classList.toggle('active', target === viewName);
+  }
+  // Show/hide panel views
+  for (const pv of document.querySelectorAll('#right-panel .panel-view')) {
+    const match = pv.id.replace('panel-', '');
+    pv.classList.toggle('active', match === viewName);
+  }
+}
+
+// ── Advanced Tables panel toggle ─────────────────────────
+// Opens the right sidebar and switches it to the Advanced Tables view.
+// If the right sidebar is already open on Advanced Tables, closes it.
+// If open on a different view, switches to Advanced Tables.
+
+function toggleAdvancedTablesPanel() {
+  const rightPanel = $('right-panel');
+  if (!rightPanel) return;
+
+  const isCollapsed = rightPanel.classList.contains('collapsed');
+  const advancedTab = document.querySelector('[data-right-panel="advanced-tables"]');
+  const isAdvancedActive = advancedTab && advancedTab.classList.contains('active');
+
+  if (!isCollapsed && isAdvancedActive) {
+    // Already showing Advanced Tables — close the sidebar
+    setRightPanel(false);
+  } else {
+    // Open sidebar + switch to Advanced Tables view
+    if (isCollapsed) setRightPanel(true);
+    switchRightPanelView('advanced-tables');
   }
 }
 
@@ -438,7 +502,7 @@ function renderTabs(leafId) {
   leafId = leafId || _activeLeaf().id;
   const leaf = findNodeById(state.workspace.root, leafId);
   if (!leaf) return;
-  const bar = _leafEl(leafId, 'tab-bar');
+  const bar = _tabBarEl(leafId);
   if (!bar) return;
   bar.querySelectorAll('.tab').forEach(t => t.remove());
   const newTabBtn = bar.querySelector('.tab-new');
@@ -448,6 +512,7 @@ function renderTabs(leafId) {
     const el = document.createElement('div');
     el.className = 'tab' + (isActive ? ' tab-active' : '');
     el.dataset.tab = tab.id;
+    el.draggable = true;
     el.setAttribute('role', 'tab');
     el.setAttribute('tabindex', '0');
     el.setAttribute('aria-selected', isActive ? 'true' : 'false');

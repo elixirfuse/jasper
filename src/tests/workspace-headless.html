@@ -49,6 +49,12 @@
 
 <!-- Minimal DOM stubs for scenarios 9-10 (mirrors #workspace-leaf-template in
      index.html, trimmed to what renderWorkspaceTree()/setupSplitResize() need). -->
+<!-- Window-level tab strip (scenario 15: unsplit hoist). -->
+<header class="header-bar">
+  <div class="header-tabs" id="header-tabs">
+    <div class="tab-bar" data-role="tab-bar"><button class="tab-new">+</button></div>
+  </div>
+</header>
 <div class="workspace-root-mount" id="workspace-root-mount" style="width:600px;height:400px;position:relative;display:flex;"></div>
 <template id="workspace-leaf-template">
   <div class="workspace-tabs"><div data-role="tab-bar"><button class="tab-new">+</button></div></div>
@@ -602,6 +608,87 @@ async function runTests() {
     respawnCalls.length === 1 && respawnCalls[0].args.subtree.tabs[0].id === 'tab-restore',
     'calls=' + JSON.stringify(respawnCalls)
   );
+
+  // ── 13. reorderTabInLeaf: same-leaf drag reorder (splice-shift correctness) ──
+  const l13 = createLeaf(
+    [{ id: 'A', title: 'A', type: 'md' }, { id: 'B', title: 'B', type: 'md' }, { id: 'C', title: 'C', type: 'md' }],
+    'A'
+  );
+  const ws13 = { root: l13, activeLeafId: l13.id, leftSidebar: { collapsed: false }, rightSidebar: { collapsed: false }, floatingWindows: [] };
+  reorderTabInLeaf(ws13, l13.id, 'A', 2); // move A to the far right
+  assert(
+    'reorderTabInLeaf A->2 gives [B,A,C] (from<idx decrement)',
+    l13.tabs.map(t => t.id).join(',') === 'B,A,C' && l13.activeTabId === 'A',
+    'order=' + l13.tabs.map(t => t.id).join(',')
+  );
+  reorderTabInLeaf(ws13, l13.id, 'C', 0); // move C to the front
+  assert(
+    'reorderTabInLeaf C->0 gives [C,B,A]',
+    l13.tabs.map(t => t.id).join(',') === 'C,B,A',
+    'order=' + l13.tabs.map(t => t.id).join(',')
+  );
+  const l13b = createLeaf([{ id: 'X', title: 'X', type: 'md' }], 'X');
+  const ws13b = { root: l13b, activeLeafId: l13b.id, leftSidebar: { collapsed: false }, rightSidebar: { collapsed: false }, floatingWindows: [] };
+  reorderTabInLeaf(ws13b, l13b.id, 'X', 0);
+  assert(
+    'reorderTabInLeaf on a single-tab leaf is a no-op (no closeLeaf)',
+    ws13b.root.kind === 'leaf' && ws13b.root.tabs.length === 1 && ws13b.root.tabs[0].id === 'X'
+  );
+
+  // ── 14. moveTabToLeaf across panes: insert order + source-collapse ──
+  const s14 = createLeaf([{ id: 'only', title: 'Only', type: 'md' }], 'only');
+  const d14 = createLeaf([{ id: 'd1', title: 'D1', type: 'md' }], 'd1');
+  const ws14 = { root: createSplit('vertical', [s14, d14], [50, 50]), activeLeafId: s14.id, leftSidebar: { collapsed: false }, rightSidebar: { collapsed: false }, floatingWindows: [] };
+  moveTabToLeaf(ws14, 'only', s14.id, d14.id, 0);
+  assert(
+    'moveTabToLeaf inserts at index 0 of destination -> [only,d1]',
+    d14.tabs.map(t => t.id).join(',') === 'only,d1' && d14.activeTabId === 'only',
+    'dest=' + d14.tabs.map(t => t.id).join(',')
+  );
+  assert(
+    'moving source last tab collapses source leaf and focuses destination',
+    findNodeById(ws14.root, s14.id) === null && ws14.activeLeafId === d14.id
+  );
+
+  // ── 15. Unsplit workspace hoists the root leaf's tabs into #header-tabs ──
+  state.workspace = { root: createLeaf(
+    [{ id: 'h1', title: 'H1', type: 'md' }, { id: 'h2', title: 'H2', type: 'md' }],
+    'h1'
+  ), activeLeafId: null, leftSidebar: { collapsed: false }, rightSidebar: { collapsed: false }, floatingWindows: [] };
+  state.workspace.activeLeafId = state.workspace.root.id;
+  renderWorkspaceTree();
+  const headerTabs = document.querySelectorAll('#header-tabs .tab');
+  const paneTabs = document.querySelectorAll('#workspace-root-mount .workspace-leaf > .workspace-tabs [data-role="tab-bar"] .tab');
+  assert(
+    'unsplit: root leaf tabs render into #header-tabs, not the pane strip',
+    headerTabs.length === 2 && paneTabs.length === 0 && document.body.classList.contains('layout-unsplit'),
+    'header=' + headerTabs.length + ' pane=' + paneTabs.length + ' unsplit=' + document.body.classList.contains('layout-unsplit')
+  );
+  // Split it: header strip empties, per-pane strips take over, class drops.
+  const splitLeafId = splitLeaf(state.workspace, state.workspace.root.id, 'vertical');
+  renderWorkspaceTree();
+  assert(
+    'split: #header-tabs is cleared and body.layout-unsplit is gone',
+    document.querySelectorAll('#header-tabs .tab').length === 0 && !document.body.classList.contains('layout-unsplit'),
+    'header=' + document.querySelectorAll('#header-tabs .tab').length + ' splitLeaf=' + splitLeafId
+  );
+
+  // ── 16. _dropIndex: pointer-X to insertion index (pure DOM measurement) ──
+  const bar16 = document.createElement('div');
+  bar16.setAttribute('data-role', 'tab-bar');
+  bar16.style.cssText = 'display:flex;position:absolute;top:0;left:0;';
+  for (let i = 0; i < 3; i++) {
+    const d = document.createElement('div');
+    d.className = 'tab';
+    d.style.cssText = 'width:100px;height:20px;flex-shrink:0;';
+    bar16.appendChild(d);
+  }
+  document.body.appendChild(bar16);
+  const r16 = [...bar16.querySelectorAll('.tab')].map(t => t.getBoundingClientRect());
+  assert('_dropIndex left of first midpoint -> 0', _dropIndex(bar16, r16[0].left + 1) === 0);
+  assert('_dropIndex start of 2nd tab -> 1', _dropIndex(bar16, r16[1].left + 1) === 1);
+  assert('_dropIndex past last tab -> N', _dropIndex(bar16, r16[2].right + 50) === 3);
+  document.body.removeChild(bar16);
 
   printResults();
 }

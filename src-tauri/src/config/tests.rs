@@ -124,7 +124,7 @@ fn sync_account_defaults_to_none_and_round_trips_when_set() {
         token: "tok123".into(),
         email: "a@b.com".into(),
         name: "A".into(),
-        license: "pro".into(),
+
     });
     let json = serde_json::to_string(&with_session).unwrap();
     let back: GlobalConfig = serde_json::from_str(&json).unwrap();

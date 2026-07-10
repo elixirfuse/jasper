@@ -120,6 +120,24 @@ function _applyFontFamily(value) {
 // vault is open (state.vaultConfig is null) — the panel then shows its static
 // defaults.
 function _applySettingsToPanel() {
+  // ── Global flags (jasper.json) — always reflected, vault or no vault ──
+  const s = state.settings;
+  const cliBox = $('setting-cli-enabled');
+  if (cliBox) cliBox.checked = !!(s && s.cli);
+  const localeSelect = $('setting-locale');
+  if (localeSelect) localeSelect.value = (s && s.locale) || 'auto';
+  if (s) {
+    const autoUp = $('setting-auto-update');
+    if (autoUp) autoUp.checked = !s.update_disabled;
+    const gpu = $('setting-gpu');
+    if (gpu) gpu.checked = !s.disable_gpu;
+    const frame = $('setting-frame');
+    if (frame) frame.checked = s.frame !== 'custom';
+    const schemeSelect = $('setting-color-scheme');
+    if (schemeSelect) schemeSelect.value = s.theme || 'system';
+  }
+
+  // ── Per-vault config — only when a vault is open ──
   const c = state.vaultConfig;
   if (!c) return;
 
@@ -145,15 +163,38 @@ function _applySettingsToPanel() {
   const vimBox = $('setting-vim-mode');
   if (vimBox) vimBox.checked = !!state.vimMode;
 
-  // CLI enable checkbox (EH-0006): reflects state.settings.cli.
-  const cliBox = $('setting-cli-enabled');
-  if (cliBox) cliBox.checked = !!(state.settings && state.settings.cli);
+  // Show ribbon (per-vault, stored in app.json).
+  const ribbon = $('toggle-ribbon-setting');
+  if (ribbon) ribbon.checked = c.show_ribbon !== false;
 
-  // Locale select: reflects state.settings.locale.
-  const localeSelect = $('setting-locale');
-  if (localeSelect) {
-    localeSelect.value = (state.settings && state.settings.locale) || 'auto';
-  }
+  // ── Editor settings ──
+  _reflectToggle('setting-always-focus-tabs', c.always_focus_new_tabs);
+  _reflectSelect('setting-default-view', c.default_view_mode);
+  _reflectSelect('setting-edit-mode', c.default_edit_mode);
+  _reflectToggle('setting-show-edit-status', c.show_edit_mode_status);
+  _reflectToggle('setting-readable-lines', c.readable_line_length);
+  _reflectToggle('setting-strict-breaks', c.strict_line_breaks);
+  _reflectSelect('setting-properties-display', c.properties_display);
+  _reflectToggle('setting-fold-heading', c.fold_heading);
+  _reflectToggle('setting-fold-indent', c.fold_indent);
+  _reflectToggle('setting-line-numbers', c.show_line_numbers);
+  _reflectToggle('setting-indent-guides', c.show_indentation_guides);
+  _reflectToggle('setting-spellcheck', c.spellcheck);
+  _reflectToggle('setting-auto-pair', c.auto_pair_brackets);
+  _reflectToggle('setting-smart-lists', c.smart_indent_lists);
+  _reflectToggle('setting-paste-html', c.paste_html_to_markdown);
+
+  // ── Files settings ──
+  _reflectSelect('setting-default-file', c.default_file_mode);
+  _reflectSelect('setting-note-location', c.default_note_location);
+  _reflectSelect('setting-link-format', c.new_link_format);
+  _reflectToggle('setting-auto-update-links', c.auto_update_links);
+  _reflectToggle('setting-use-wikilinks', c.use_wikilinks);
+  _reflectToggle('setting-confirm-delete', c.confirm_delete);
+
+  // ── Appearance settings ──
+  _reflectToggle('setting-inline-title', c.show_inline_title);
+  _reflectToggle('setting-tab-title-bar', c.show_tab_title_bar);
 
   // Attachment routing. Unknown/empty location coerces to
   // 'vault' (the Rust-side default), so the control never lands on a blank
@@ -181,6 +222,18 @@ function _applySettingsToPanel() {
 // which accepts url(...): an unchecked value is a way to make the webview
 // fire an outbound request just by opening a vault.
 const _HEX_COLOR_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+
+// Reflect a vault-config boolean into a checkbox control. Defaults to false.
+function _reflectToggle(id, value) {
+  const el = document.getElementById(id);
+  if (el) el.checked = value === true;
+}
+
+// Reflect a vault-config string into a select control (matched by value attribute).
+function _reflectSelect(id, value) {
+  const el = document.getElementById(id);
+  if (el && typeof value === 'string') el.value = value;
+}
 
 // Apply stored settings to the document (CSS vars) — called once on startup
 // so the app looks right before the settings panel is ever opened.

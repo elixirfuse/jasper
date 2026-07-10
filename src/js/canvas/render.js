@@ -170,6 +170,16 @@ function _drawCanvasEdge(ctx, from, to, e) {
   ctx.stroke();
   if (e.toEnd === 'arrow') _drawArrowhead(ctx, c2, p2, stroke);
   if (e.fromEnd === 'arrow') _drawArrowhead(ctx, c1, p1, stroke);
+  // Edge label: draw text at the midpoint of the bezier.
+  if (e.label) {
+    const mx = (p1.x + p2.x + c1.x + c2.x) / 4;
+    const my = (p1.y + p2.y + c1.y + c2.y) / 4;
+    ctx.fillStyle = 'rgba(220,221,222,0.8)';
+    ctx.font = '11px -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(e.label, mx, my);
+  }
   ctx.restore();
 }
 

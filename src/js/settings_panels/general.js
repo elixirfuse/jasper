@@ -29,7 +29,7 @@ SETTINGS_PANELS.general = `
         <div class="settings-item-desc">Automatically update Jasper when a new version is available</div>
       </div>
       <div class="settings-item-control">
-        <label class="toggle"><input type="checkbox" checked /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
+        <label class="toggle"><input type="checkbox" id="setting-auto-update" checked /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
       </div>
     </div>
     <div class="settings-group-heading">Language</div>
@@ -48,28 +48,6 @@ SETTINGS_PANELS.general = `
           <option value="de">Deutsch</option>
           <option value="ja">日本語</option>
         </select>
-      </div>
-    </div>
-    <div class="settings-group-heading">Account</div>
-    <div class="settings-item">
-      <div class="settings-item-info">
-        <div class="settings-item-label">Jasper account</div>
-        <div class="settings-item-desc">Log in or sign up for a Jasper account</div>
-      </div>
-      <div class="settings-item-control" style="display:flex;gap:8px">
-        <button class="settings-btn">Log in</button>
-        <button class="settings-btn">Sign up</button>
-      </div>
-    </div>
-    <div class="settings-group-heading">Commercial license</div>
-    <div class="settings-item">
-      <div class="settings-item-info">
-        <div class="settings-item-label">Commercial license</div>
-        <div class="settings-item-desc">Activate or purchase a commercial license</div>
-      </div>
-      <div class="settings-item-control" style="display:flex;gap:8px">
-        <button class="settings-btn">Activate</button>
-        <button class="settings-btn primary">Purchase</button>
       </div>
     </div>
     <div class="settings-group-heading">Advanced</div>

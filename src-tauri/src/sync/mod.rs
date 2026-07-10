@@ -10,3 +10,8 @@ pub mod crypto;
 /// handshake client (request building + response parsing behind a
 /// pluggable transport — no live network I/O yet, see module docs).
 pub mod rest;
+/// Concrete HTTP transport (ureq) + session-token persistence (2026-07-10).
+pub mod transport;
+/// WebSocket op protocol (pull/push/delta framing) + delta reconciliation
+/// utilities (2026-07-10).
+pub mod ws;

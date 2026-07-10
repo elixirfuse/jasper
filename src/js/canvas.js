@@ -321,6 +321,31 @@ function drawCanvasScene(state) {
   ctx.restore();
 }
 
+// ── HD PNG Export ───────────────────────────────────────────
+// Renders the current viewport at 2x resolution to an offscreen canvas,
+// then triggers a download.
+function exportCanvasPng(leafId, filename) {
+  const state = _canvasStateFor(leafId);
+  if (!state || !state.canvas) return;
+  const src = state.canvas;
+  const scale = 2;
+  const w = src.width * scale;
+  const h = src.height * scale;
+  const offscreen = document.createElement('canvas');
+  offscreen.width = w;
+  offscreen.height = h;
+  const ctx = offscreen.getContext('2d');
+  if (!ctx) return;
+  ctx.scale(scale, scale);
+  ctx.drawImage(src, 0, 0);
+  const a = document.createElement('a');
+  a.download = filename || 'canvas.png';
+  a.href = offscreen.toDataURL('image/png');
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+
 // ── Undo / Redo ────────────────────────────────────────────
 // Each canvas leaf maintains independent undo/redo stacks. Mutations
 // (node drag, resize, delete, create) push the pre-mutation snapshot

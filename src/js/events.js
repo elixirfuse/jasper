@@ -221,6 +221,65 @@ function bindEvents() {
       I18n.init(e.target.value);
       translateDOMTree(document.body);
     }
+    // Global flags persisted to jasper.json via setSettings.
+    if (e.target.id === 'setting-auto-update') {
+      if (!state.settings) state.settings = {};
+      state.settings.update_disabled = !e.target.checked;
+      _persistSettings();
+    }
+    if (e.target.id === 'setting-gpu') {
+      if (!state.settings) state.settings = {};
+      state.settings.disable_gpu = !e.target.checked;
+      _persistSettings();
+    }
+    if (e.target.id === 'setting-frame') {
+      if (!state.settings) state.settings = {};
+      state.settings.frame = e.target.checked ? 'native' : 'custom';
+      _persistSettings();
+    }
+    // Show ribbon toggle: per-vault, persisted to app.json.
+    if (e.target.id === 'toggle-ribbon-setting') {
+      _setVaultConfigKey('show_ribbon', e.target.checked);
+    }
+
+    // ── Per-vault editor / files / appearance settings (app.json) ──
+    // Explicit mapping from control id to vault config key, since the frontend
+    // id (kebab-case label shorthand) doesn't always match the backend key.
+    const EDITOR_CONFIG_MAP = {
+      'setting-always-focus-tabs': 'always_focus_new_tabs',
+      'setting-default-view':      'default_view_mode',
+      'setting-edit-mode':         'default_edit_mode',
+      'setting-show-edit-status':  'show_edit_mode_status',
+      'setting-readable-lines':    'readable_line_length',
+      'setting-strict-breaks':     'strict_line_breaks',
+      'setting-properties-display':'properties_display',
+      'setting-fold-heading':      'fold_heading',
+      'setting-fold-indent':       'fold_indent',
+      'setting-line-numbers':      'show_line_numbers',
+      'setting-indent-guides':     'show_indentation_guides',
+      'setting-spellcheck':        'spellcheck',
+      'setting-auto-pair':         'auto_pair_brackets',
+      'setting-smart-lists':       'smart_indent_lists',
+      'setting-paste-html':        'paste_html_to_markdown',
+      'setting-default-file':      'default_file_mode',
+      'setting-note-location':     'default_note_location',
+      'setting-link-format':       'new_link_format',
+      'setting-auto-update-links': 'auto_update_links',
+      'setting-use-wikilinks':     'use_wikilinks',
+      'setting-confirm-delete':    'confirm_delete',
+      'setting-inline-title':      'show_inline_title',
+      'setting-tab-title-bar':     'show_tab_title_bar',
+    };
+    const configKey = EDITOR_CONFIG_MAP[e.target.id];
+    if (configKey) {
+      _setVaultConfigKey(configKey, e.target.type === 'checkbox' ? e.target.checked : e.target.value);
+    }
+    // Base color scheme: global setting (light/dark/system), not per-vault.
+    if (e.target.id === 'setting-color-scheme') {
+      if (!state.settings) state.settings = {};
+      state.settings.theme = e.target.value;
+      _persistSettings();
+    }
   });
 
   // ── Register-CLI button (EH-0006) ─────────────────────

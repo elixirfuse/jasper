@@ -152,6 +152,25 @@ function _attachCanvasInteractions(leafId, state, redraw) {
     }
   }, { signal });
 
+  // ── Double-click: create a new text node ─────────────────────
+  canvas.addEventListener('dblclick', (ev) => {
+    const node = _nodeAt(ev.clientX, ev.clientY);
+    if (node) return; // double-click on existing node is a no-op
+    const world = _Camera.worldFromScreen(state.view, canvas, ev.clientX, ev.clientY);
+    const id = 'n' + Date.now().toString(36);
+    const newNode = {
+      id,
+      type: 'text',
+      x: world.x - 125, y: world.y - 30,
+      width: 250, height: 60,
+      text: '',
+      color: null,
+    };
+    if (typeof _canvasSnapshot === 'function') _canvasSnapshot(state);
+    state.model.nodes.push(newNode);
+    redraw(state);
+  }, { signal });
+
   // ── Wheel zoom via shared helper ──────────────────────────────
 
   canvas.addEventListener('wheel', (ev) => {

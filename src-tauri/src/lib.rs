@@ -309,6 +309,10 @@ pub fn run() {
             commands::load_types_config,
             commands::set_types_config,
             commands::save_types_config,
+            #[cfg(feature = "sync")]
+            commands::save_sync_session,
+            #[cfg(feature = "sync")]
+            commands::get_sync_session,
             commands::search_vault,
             commands::resolve_wikilink,
             commands::get_backlinks,

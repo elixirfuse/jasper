@@ -29,7 +29,7 @@ impl Value {
         }
     }
 
-    pub(super) fn display_string(&self) -> String {
+    pub fn display_string(&self) -> String {
         match self {
             Value::Null => String::new(),
             Value::Bool(b) => b.to_string(),

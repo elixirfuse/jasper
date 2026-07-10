@@ -28,6 +28,7 @@ pub fn set_settings(
         cfg.cli = settings.cli;
         cfg.vault_path = settings.vault_path;
         cfg.locale = settings.locale;
+        cfg.theme = settings.theme;
         (cfg.cli, cfg.clone())
     };
     // #41: Persist first, then sync the daemon. If save_global fails, the
@@ -184,4 +185,30 @@ pub fn set_types_config(
 #[tauri::command]
 pub fn save_types_config(state: State<AppState>) -> Result<(), VaultError> {
     flush_types_config(&state)
+}
+
+// ── Sync session persistence (TODO.md §15, feature-gated) ────────────
+
+/// Persist (or clear) the sync account session in global config and flush
+/// to disk. `session` is `null` to sign out.
+#[cfg(feature = "sync")]
+#[tauri::command]
+pub fn save_sync_session(
+    app: AppHandle,
+    session: Option<crate::sync::rest::AccountSession>,
+    state: State<AppState>,
+) -> Result<(), SettingsError> {
+    let mut cfg = state.config.lock().unwrap().clone();
+    crate::sync::transport::SyncSessionStore::store(&mut cfg, session);
+    crate::config::save_global(&app, &cfg)
+}
+
+/// Return the currently-stored sync account session, if any.
+#[cfg(feature = "sync")]
+#[tauri::command]
+pub fn get_sync_session(
+    state: State<AppState>,
+) -> Result<Option<crate::sync::rest::AccountSession>, SettingsError> {
+    let cfg = state.config.lock().unwrap();
+    Ok(crate::sync::transport::SyncSessionStore::load(&cfg))
 }

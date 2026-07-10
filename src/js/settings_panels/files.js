@@ -12,7 +12,10 @@ SETTINGS_PANELS.files = `
         <div class="settings-item-desc">Choose which file to open when the app starts.</div>
       </div>
       <div class="settings-item-control">
-        <select class="settings-select"><option>Last opened</option><option>New tab</option></select>
+        <select class="settings-select" id="setting-default-file">
+          <option value="last">Last opened</option>
+          <option value="new_tab">New tab</option>
+        </select>
       </div>
     </div>
     <div class="settings-item">
@@ -21,7 +24,11 @@ SETTINGS_PANELS.files = `
         <div class="settings-item-desc">Where newly created notes are placed.</div>
       </div>
       <div class="settings-item-control">
-        <select class="settings-select"><option>Vault folder</option><option>Current file folder</option><option>Specific folder</option></select>
+        <select class="settings-select" id="setting-note-location">
+          <option value="vault">Vault folder</option>
+          <option value="current">Current file folder</option>
+          <option value="specific">Specific folder</option>
+        </select>
       </div>
     </div>
     <div class="settings-item">
@@ -62,7 +69,11 @@ SETTINGS_PANELS.files = `
         <div class="settings-item-desc">What links to insert when auto-generating internal links.</div>
       </div>
       <div class="settings-item-control">
-        <select class="settings-select" style="min-width:180px"><option>Shortest path when possible</option><option>Relative path from note</option><option>Absolute path in vault</option></select>
+        <select class="settings-select" id="setting-link-format" style="min-width:180px">
+          <option value="shortest">Shortest path when possible</option>
+          <option value="relative">Relative path from note</option>
+          <option value="absolute">Absolute path in vault</option>
+        </select>
       </div>
     </div>
     <div class="settings-item">
@@ -71,7 +82,7 @@ SETTINGS_PANELS.files = `
         <div class="settings-item-desc">Turn off to be prompted to update links after renaming a file.</div>
       </div>
       <div class="settings-item-control">
-        <label class="toggle"><input type="checkbox" /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
+        <label class="toggle"><input type="checkbox" id="setting-auto-update-links" /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
       </div>
     </div>
     <div class="settings-item">
@@ -80,7 +91,7 @@ SETTINGS_PANELS.files = `
         <div class="settings-item-desc">Auto-generate Wikilinks for [[links]] and ![[images]] instead of Markdown links.</div>
       </div>
       <div class="settings-item-control">
-        <label class="toggle"><input type="checkbox" checked /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
+        <label class="toggle"><input type="checkbox" id="setting-use-wikilinks" checked /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
       </div>
     </div>
     <div class="settings-group-heading">Trash</div>
@@ -90,7 +101,7 @@ SETTINGS_PANELS.files = `
         <div class="settings-item-desc">Avoid accidentally deleting files.</div>
       </div>
       <div class="settings-item-control">
-        <label class="toggle"><input type="checkbox" checked /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
+        <label class="toggle"><input type="checkbox" id="setting-confirm-delete" checked /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
       </div>
     </div>
     <div class="settings-item">

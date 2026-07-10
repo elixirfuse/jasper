@@ -12,7 +12,11 @@ SETTINGS_PANELS.appearance = `
         <div class="settings-item-desc">Choose Jasper's default color scheme.</div>
       </div>
       <div class="settings-item-control">
-        <select class="settings-select"><option>Adapt to system</option><option>Light</option><option>Dark</option></select>
+        <select class="settings-select" id="setting-color-scheme">
+          <option value="system">Adapt to system</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
       </div>
     </div>
     <div class="settings-item">
@@ -41,7 +45,7 @@ SETTINGS_PANELS.appearance = `
         <div class="settings-item-desc">Display the filename as an editable title inline with the file contents.</div>
       </div>
       <div class="settings-item-control">
-        <label class="toggle"><input type="checkbox" checked /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
+        <label class="toggle"><input type="checkbox" id="setting-inline-title" checked /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
       </div>
     </div>
     <div class="settings-item">
@@ -50,7 +54,7 @@ SETTINGS_PANELS.appearance = `
         <div class="settings-item-desc">Display the header at the top of every tab.</div>
       </div>
       <div class="settings-item-control">
-        <label class="toggle"><input type="checkbox" checked /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
+        <label class="toggle"><input type="checkbox" id="setting-tab-title-bar" checked /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
       </div>
     </div>
     <div class="settings-item">
@@ -90,7 +94,7 @@ SETTINGS_PANELS.appearance = `
         <div class="settings-item-desc">Menus throughout the app will match the operating system.</div>
       </div>
       <div class="settings-item-control">
-        <label class="toggle"><input type="checkbox" checked /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
+        <label class="toggle"><input type="checkbox" id="setting-frame" checked /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
       </div>
     </div>
     <div class="settings-item">
@@ -99,7 +103,7 @@ SETTINGS_PANELS.appearance = `
         <div class="settings-item-desc">Turns on Hardware Acceleration, which uses your GPU to make Jasper smoother.</div>
       </div>
       <div class="settings-item-control">
-        <label class="toggle"><input type="checkbox" checked /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
+        <label class="toggle"><input type="checkbox" id="setting-gpu" checked /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
       </div>
     </div>
   `;

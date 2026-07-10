@@ -78,8 +78,7 @@ pub struct AccountSession {
     pub email: String,
     #[serde(default)]
     pub name: String,
-    #[serde(default)]
-    pub license: String,
+
 }
 
 /// One vault entry from `/vault/list`.
@@ -136,11 +135,7 @@ fn parse_account_session(body: &str) -> Result<AccountSession, SyncRestError> {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned(),
-        license: v
-            .get("license")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
+
     })
 }
 
@@ -390,7 +385,7 @@ mod tests {
     #[test]
     fn sign_in_parses_account_session() {
         let transport = MockTransport::new(
-            r#"{"token":"tok123","email":"a@b.com","name":"A","license":"pro"}"#,
+            r#"{"token":"tok123","email":"a@b.com","name":"A"}"#,
         );
         let session = sign_in(&transport, "a@b.com", "hunter2", None).unwrap();
         assert_eq!(
@@ -399,7 +394,7 @@ mod tests {
                 token: "tok123".into(),
                 email: "a@b.com".into(),
                 name: "A".into(),
-                license: "pro".into(),
+
             }
         );
         assert_eq!(transport.received.borrow().len(), 1);
@@ -447,7 +442,7 @@ mod tests {
     #[test]
     fn exchange_deep_link_token_round_trips_through_authtoken_endpoint() {
         let transport =
-            MockTransport::new(r#"{"token":"long-lived","email":"","name":"","license":""}"#);
+            MockTransport::new(r#"{"token":"long-lived","email":"","name":""}"#);
         let session = exchange_deep_link_token(&transport, "short-lived").unwrap();
         assert_eq!(session.token, "long-lived");
         let sent = transport.received.borrow();

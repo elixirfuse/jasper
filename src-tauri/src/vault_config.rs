@@ -106,6 +106,62 @@ pub fn inject_defaults(map: &mut Map<String, Value>) {
         .or_insert_with(|| Value::String(DEFAULT_ATTACHMENT_SUBFOLDER.to_owned()));
     map.entry("attachment_file_format")
         .or_insert_with(|| Value::String(DEFAULT_ATTACHMENT_FORMAT.to_owned()));
+    map.entry("show_ribbon")
+        .or_insert_with(|| Value::Bool(true));
+    map.entry("font_family")
+        .or_insert_with(|| Value::String(String::new()));
+
+    // ── Editor settings (app.json) ──
+    map.entry("always_focus_new_tabs")
+        .or_insert_with(|| Value::Bool(true));
+    map.entry("default_view_mode")
+        .or_insert_with(|| Value::String("editing".into()));
+    map.entry("default_edit_mode")
+        .or_insert_with(|| Value::String("live_preview".into()));
+    map.entry("show_edit_mode_status")
+        .or_insert_with(|| Value::Bool(true));
+    map.entry("readable_line_length")
+        .or_insert_with(|| Value::Bool(true));
+    map.entry("strict_line_breaks")
+        .or_insert_with(|| Value::Bool(false));
+    map.entry("properties_display")
+        .or_insert_with(|| Value::String("visible".into()));
+    map.entry("fold_heading")
+        .or_insert_with(|| Value::Bool(true));
+    map.entry("fold_indent")
+        .or_insert_with(|| Value::Bool(true));
+    map.entry("show_line_numbers")
+        .or_insert_with(|| Value::Bool(false));
+    map.entry("show_indentation_guides")
+        .or_insert_with(|| Value::Bool(true));
+    map.entry("spellcheck")
+        .or_insert_with(|| Value::Bool(true));
+    map.entry("auto_pair_brackets")
+        .or_insert_with(|| Value::Bool(true));
+    map.entry("smart_indent_lists")
+        .or_insert_with(|| Value::Bool(true));
+    map.entry("paste_html_to_markdown")
+        .or_insert_with(|| Value::Bool(true));
+
+    // ── Files settings (app.json) ──
+    map.entry("default_file_mode")
+        .or_insert_with(|| Value::String("last".into()));
+    map.entry("default_note_location")
+        .or_insert_with(|| Value::String("vault".into()));
+    map.entry("new_link_format")
+        .or_insert_with(|| Value::String("shortest".into()));
+    map.entry("auto_update_links")
+        .or_insert_with(|| Value::Bool(false));
+    map.entry("use_wikilinks")
+        .or_insert_with(|| Value::Bool(true));
+    map.entry("confirm_delete")
+        .or_insert_with(|| Value::Bool(true));
+
+    // ── Appearance settings (app.json) ──
+    map.entry("show_inline_title")
+        .or_insert_with(|| Value::Bool(true));
+    map.entry("show_tab_title_bar")
+        .or_insert_with(|| Value::Bool(true));
 }
 
 /// Load and merge the per-vault config. Reads `appearance.json` then `app.json`

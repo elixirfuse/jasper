@@ -34,6 +34,10 @@ fn default_locale() -> String {
     "auto".to_string()
 }
 
+fn default_theme() -> String {
+    "system".to_string()
+}
+
 /// Typed global configuration stored as `jasper.json` in the app config dir.
 ///
 /// `#[serde(default)]` on every field means missing/older/partial files still
@@ -70,6 +74,10 @@ pub struct GlobalConfig {
     /// Whether the CLI local-socket daemon should run (EH-0006, not yet wired).
     #[serde(default)]
     pub cli: bool,
+
+    /// Color scheme preference: "system" (adapt to OS), "light", or "dark".
+    #[serde(default = "default_theme")]
+    pub theme: String,
 
     /// User-approved external URL schemes (EH-0008 open-url guard). When the
     /// navigation policy hits a non-http(s)/jasper scheme, it shows a confirm

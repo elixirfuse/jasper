@@ -134,8 +134,7 @@ pub fn inject_defaults(map: &mut Map<String, Value>) {
         .or_insert_with(|| Value::Bool(false));
     map.entry("show_indentation_guides")
         .or_insert_with(|| Value::Bool(true));
-    map.entry("spellcheck")
-        .or_insert_with(|| Value::Bool(true));
+    map.entry("spellcheck").or_insert_with(|| Value::Bool(true));
     map.entry("auto_pair_brackets")
         .or_insert_with(|| Value::Bool(true));
     map.entry("smart_indent_lists")

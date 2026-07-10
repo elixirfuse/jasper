@@ -33,9 +33,9 @@
 //! [`super::crypto::encrypt_chunk`] — nonce-prefixed AES-256-GCM ciphertext.
 //! The server never sees plaintext.
 
+use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
@@ -87,9 +87,7 @@ enum ClientMessage {
         items: Vec<SyncItem>,
     },
     #[serde(rename = "ack")]
-    Ack {
-        versions: Vec<u64>,
-    },
+    Ack { versions: Vec<u64> },
 }
 
 /// One message received from the server over the WebSocket.
@@ -104,14 +102,9 @@ pub enum ServerMessage {
         more: bool,
     },
     #[serde(rename = "ack")]
-    Ack {
-        versions: Vec<u64>,
-        version: u64,
-    },
+    Ack { versions: Vec<u64>, version: u64 },
     #[serde(rename = "error")]
-    Error {
-        message: String,
-    },
+    Error { message: String },
 }
 
 // ── WebSocket client ──────────────────────────────────────────────────
@@ -202,17 +195,14 @@ impl SyncWsClient {
     // ── I/O helpers ──────────────────────────────────────────────
 
     async fn send_json(&mut self, msg: &impl Serialize) -> Result<(), SyncWsError> {
-        let text =
-            serde_json::to_string(msg).map_err(|e| SyncWsError::Serialize(e.to_string()))?;
+        let text = serde_json::to_string(msg).map_err(|e| SyncWsError::Serialize(e.to_string()))?;
         self.ws
             .send(Message::Text(text.into()))
             .await
             .map_err(|e| SyncWsError::Protocol(e.to_string()))
     }
 
-    async fn recv_json<T: for<'de> Deserialize<'de>>(
-        &mut self,
-    ) -> Result<T, SyncWsError> {
+    async fn recv_json<T: for<'de> Deserialize<'de>>(&mut self) -> Result<T, SyncWsError> {
         loop {
             let msg = self
                 .ws
@@ -294,11 +284,7 @@ pub enum MergeResult {
 /// `local` is our version, `remote` is the server's version. Uses `diffy`
 /// to merge the two diffs (base→local and base→remote). If both sides
 /// changed the same region, the result includes conflict markers.
-pub fn merge_three_way(
-    base: &str,
-    local: &str,
-    remote: &str,
-) -> MergeResult {
+pub fn merge_three_way(base: &str, local: &str, remote: &str) -> MergeResult {
     match diffy::merge(base, local, remote) {
         Ok(merged_text) => {
             // Check if the result has conflict markers.
@@ -386,7 +372,10 @@ mod merge_tests {
         let local = "original\n";
         let remote = "modified remotely\n";
         let result = merge_three_way(base, local, remote);
-        assert_eq!(result, MergeResult::Clean("modified remotely\n".to_string()));
+        assert_eq!(
+            result,
+            MergeResult::Clean("modified remotely\n".to_string())
+        );
     }
 
     #[test]

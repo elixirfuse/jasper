@@ -94,12 +94,14 @@ mod tests {
             token: "tok-123".to_string(),
             email: "a@b.com".to_string(),
             name: "Test".to_string(),
-
         };
 
         SyncSessionStore::store(&mut cfg, Some(session.clone()));
         let loaded = SyncSessionStore::load(&cfg);
-        assert_eq!(loaded.as_ref().map(|s| &s.token), Some(&"tok-123".to_string()));
+        assert_eq!(
+            loaded.as_ref().map(|s| &s.token),
+            Some(&"tok-123".to_string())
+        );
 
         SyncSessionStore::store(&mut cfg, None);
         assert!(cfg.sync_account.is_none());

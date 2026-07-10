@@ -243,10 +243,10 @@ fn apply_sort(rows: &mut [BaseQueryRow], sort: &[SortSpec]) {
     }
     rows.sort_by(|a, b| {
         for spec in sort {
-            let va = resolve_property_value(&spec.property, &a.path, &a.frontmatter)
-                .unwrap_or_default();
-            let vb = resolve_property_value(&spec.property, &b.path, &b.frontmatter)
-                .unwrap_or_default();
+            let va =
+                resolve_property_value(&spec.property, &a.path, &a.frontmatter).unwrap_or_default();
+            let vb =
+                resolve_property_value(&spec.property, &b.path, &b.frontmatter).unwrap_or_default();
             let ord = va.cmp(&vb);
             if ord != std::cmp::Ordering::Equal {
                 return if spec.direction.to_uppercase() == "DESC" {
@@ -291,7 +291,11 @@ fn group_and_summarise(
     let desc = gb.direction.to_uppercase() == "DESC";
     groups.sort_by(|a, b| {
         let ord = a.key.cmp(&b.key);
-        if desc { ord.reverse() } else { ord }
+        if desc {
+            ord.reverse()
+        } else {
+            ord
+        }
     });
     // Compute summaries per group.
     for group in &mut groups {
@@ -335,8 +339,8 @@ fn eval_summary_expr(
             let col = col.trim();
             let mut nums: Vec<f64> = Vec::new();
             for row in rows {
-                let val = resolve_property_value(col, &row.path, &row.frontmatter)
-                    .unwrap_or_default();
+                let val =
+                    resolve_property_value(col, &row.path, &row.frontmatter).unwrap_or_default();
                 if let Ok(n) = val.parse::<f64>() {
                     nums.push(n);
                 }

@@ -38,6 +38,7 @@ function renderSettingsPanel(tab) {
   // panel from opening.
   if (tab === 'appearance') {
     _populateFontFamilySelect();
+    if (typeof _initThemesControl === 'function') _initThemesControl();
   }
   // Plugin panels are dynamic: read enable-state from disk, sync checkboxes,
   // and persist toggles back through the API (TODO.md §11).
@@ -254,6 +255,12 @@ function applySettingsToDom(settings) {
   // Text font family (EH-0005): restore the saved choice on startup / vault
   // open. Absent or invalid reverts to the stylesheet's own font vars.
   _applyFontFamily(settings.font_family);
+
+  // Theme + color scheme are GLOBAL (state.settings), not part of the per-vault
+  // `settings` arg — but this runs on boot and every vault-open, so re-assert
+  // them here too. Both read state.settings and no-op if it isn't ready yet.
+  if (typeof applyTheme === 'function') applyTheme();
+  if (typeof applyColorScheme === 'function') applyColorScheme();
 }
 
 // ── Hotkeys settings panel (EH-0016) ─────────────────────

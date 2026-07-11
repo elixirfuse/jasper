@@ -29,6 +29,7 @@ pub fn set_settings(
         cfg.vault_path = settings.vault_path;
         cfg.locale = settings.locale;
         cfg.theme = settings.theme;
+        cfg.css_theme = settings.css_theme;
         (cfg.cli, cfg.clone())
     };
     // #41: Persist first, then sync the daemon. If save_global fails, the

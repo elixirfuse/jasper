@@ -38,6 +38,10 @@ fn default_theme() -> String {
     "system".to_string()
 }
 
+fn default_css_theme() -> String {
+    "shadcn".to_string()
+}
+
 /// Typed global configuration stored as `jasper.json` in the app config dir.
 ///
 /// `#[serde(default)]` on every field means missing/older/partial files still
@@ -78,6 +82,14 @@ pub struct GlobalConfig {
     /// Color scheme preference: "system" (adapt to OS), "light", or "dark".
     #[serde(default = "default_theme")]
     pub theme: String,
+
+    /// Named base theme (Obsidian's `cssTheme` axis, orthogonal to `theme`):
+    /// "shadcn" (default) or "obsidian" for the built-ins, or a community
+    /// theme folder name. Field-specific default so an existing config that
+    /// predates this key upgrades to "shadcn", not "" (a bare `#[serde(default)]`
+    /// would give the empty string and blank the palette).
+    #[serde(default = "default_css_theme")]
+    pub css_theme: String,
 
     /// User-approved external URL schemes (EH-0008 open-url guard). When the
     /// navigation policy hits a non-http(s)/jasper scheme, it shows a confirm
@@ -206,6 +218,22 @@ mod trusted_plugins_tests {
         let json = serde_json::to_string(&cfg).unwrap();
         let back: GlobalConfig = serde_json::from_str(&json).unwrap();
         assert!(is_trusted(&back, "vaultA", "com.example.plugin"));
+    }
+
+    #[test]
+    fn css_theme_defaults_to_shadcn_and_round_trips() {
+        // A config predating the css_theme key must upgrade to "shadcn"
+        // (field-specific default), not "" — a blank would blank the palette.
+        let cfg: GlobalConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(cfg.css_theme, "shadcn");
+        // An explicit value survives a serialize→deserialize cycle.
+        let c = GlobalConfig {
+            css_theme: "obsidian".to_string(),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&c).unwrap();
+        let back: GlobalConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.css_theme, "obsidian");
     }
 }
 

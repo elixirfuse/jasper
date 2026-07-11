@@ -90,6 +90,7 @@ pub(crate) fn start_vault_watcher(
             let mut config_dirty = false;
             let mut hotkeys_dirty = false;
             let mut workspace_dirty = false;
+            let mut themes_dirty = false;
             for ev in events {
                 use notify_debouncer_full::notify::event::ModifyKind;
                 use notify_debouncer_full::notify::EventKind;
@@ -113,6 +114,12 @@ pub(crate) fn start_vault_watcher(
                         hotkeys_dirty = true;
                     } else if rel_path == ".jasper/workspace.json" {
                         workspace_dirty = true;
+                    } else if rel_path.starts_with(".jasper/themes/") {
+                        // Community theme add/edit/remove. Handled here in the
+                        // pre-filter because filter_watcher_batch drops every
+                        // `.`-prefixed path, so a `.jasper/themes/` event is
+                        // invisible to the generic batch path below.
+                        themes_dirty = true;
                     } else if is_config_file(&rel_path) {
                         config_dirty = true;
                     } else {
@@ -197,6 +204,15 @@ pub(crate) fn start_vault_watcher(
                             eprintln!("[watcher] workspace reload failed: {e:?}");
                         }
                     }
+                }
+            }
+            if themes_dirty {
+                // No echo suppression: the backend never writes theme files
+                // (only the user / editor does), so a re-emit is always a real
+                // external change. The frontend re-scans + re-applies. Payload
+                // is empty — the frontend calls list_themes itself.
+                if let Err(e) = app.emit("vault://themes-changed", ()) {
+                    eprintln!("[watcher] themes-changed emit error: {:?}", e);
                 }
             }
             let rw = recently_written.lock().unwrap_or_else(|e| e.into_inner());

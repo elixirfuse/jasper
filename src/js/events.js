@@ -485,6 +485,7 @@ function bindEvents() {
       if (!state.settings) state.settings = {};
       state.settings.theme = e.target.value;
       _persistSettings();
+      if (typeof applyColorScheme === 'function') applyColorScheme();
     }
   });
 

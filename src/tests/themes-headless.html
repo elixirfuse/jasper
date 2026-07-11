@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<!--
+  Theme system Phase C headless acceptance test.
+  Run via Playwright (themes-headless.spec.js).
+
+  Pass criteria (all assertions must print PASS):
+    1. applyTheme() sets document.documentElement.dataset.theme for a built-in.
+    2. applyColorScheme() sets .theme-dark/.theme-light on BOTH <html> and <body>.
+    3. _initThemesControl() populates #setting-theme-select with the built-ins
+       (shadcn, obsidian) plus the stubbed community theme, and reflects the
+       active css_theme; the Manage button is wired to api.openThemesFolder.
+    4. Selecting a community theme injects <style id="jasper-theme-css"> with the
+       stubbed CSS and flags body.theme-community.
+    5. A community theme whose theme.css references a remote resource is rejected
+       by the JS mirror guard: no <style> injected, falls back to shadcn.
+
+  Stubs window.__TAURI__.core.invoke for list_themes/read_theme_css/
+  open_themes_folder so the api wrappers run headless.
+-->
+<html lang="en" data-theme="shadcn" class="theme-dark">
+<head>
+  <meta charset="UTF-8" />
+  <title>Theme System Headless Test</title>
+</head>
+<body class="theme-dark">
+<div id="output"></div>
+
+<script>
+'use strict';
+const results = [];
+let failures = 0;
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+function printResults() {
+  window.__TEST_RESULT__   = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__  = results;
+}
+
+// ── Minimal globals themes.js depends on ──
+const state = { settings: null, settingsOpen: false, activeSettingsTab: 'appearance' };
+function _escapeHtml(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+const I18n = { t: (key) => key }; // returns the key → themes.js falls back to raw name
+let toasts = [];
+function showToast(msg) { toasts.push(msg); }
+let persistCalls = 0;
+function _persistSettings() { persistCalls++; }
+
+// ── Stub invoke ──
+let openFolderCalls = 0;
+const COMMUNITY = [{ name: 'my-theme', dir: '/vault/.jasper/themes/my-theme' }];
+const CSS_BY_DIR = {
+  '/vault/.jasper/themes/my-theme': 'body{--background-primary:#101010}',
+  '/vault/.jasper/themes/evil-theme': '@import url(https://evil.example/x.css);',
+};
+window.__TAURI__ = {
+  core: {
+    invoke(cmd, args) {
+      return new Promise((resolve, reject) => setTimeout(() => {
+        switch (cmd) {
+          case 'list_themes': resolve(COMMUNITY.slice()); break;
+          case 'read_theme_css': resolve(CSS_BY_DIR[args.dir] || ''); break;
+          case 'open_themes_folder': openFolderCalls++; resolve(undefined); break;
+          default: reject({ code: 'Unknown', message: 'unhandled ' + cmd });
+        }
+      }, 0));
+    },
+  },
+};
+</script>
+
+<script src="../js/api.js"></script>
+<script src="../js/api_settings.js"></script>
+<script src="../js/themes.js"></script>
+
+<script>
+'use strict';
+async function runTests() {
+  const root = document.documentElement;
+
+  // ── 1. Built-in named theme ──
+  state.settings = { css_theme: 'obsidian', theme: 'dark' };
+  await applyTheme();
+  assert('applyTheme sets data-theme for a built-in',
+    root.dataset.theme === 'obsidian', 'dataset.theme=' + root.dataset.theme);
+  assert('built-in theme injects no <style>',
+    !document.getElementById('jasper-theme-css'), 'style present unexpectedly');
+
+  // ── 2. Color scheme on both <html> and <body> ──
+  state.settings.theme = 'light';
+  applyColorScheme();
+  assert('light scheme sets .theme-light on <html>', root.classList.contains('theme-light'));
+  assert('light scheme sets .theme-light on <body>', document.body.classList.contains('theme-light'));
+  assert('light scheme clears .theme-dark on <html>', !root.classList.contains('theme-dark'));
+  state.settings.theme = 'dark';
+  applyColorScheme();
+  assert('dark scheme flips back to .theme-dark on <body>',
+    document.body.classList.contains('theme-dark') && !document.body.classList.contains('theme-light'));
+
+  // ── 3. Themes control populates + wires Manage ──
+  const sel = document.createElement('select'); sel.id = 'setting-theme-select';
+  const btn = document.createElement('button'); btn.id = 'setting-theme-manage';
+  document.body.appendChild(sel); document.body.appendChild(btn);
+  state.settings.css_theme = 'shadcn';
+  await _initThemesControl();
+  const optVals = Array.from(sel.options).map(o => o.value);
+  assert('select lists built-ins + community',
+    optVals.join(',') === 'shadcn,obsidian,my-theme', 'options=' + optVals.join(','));
+  assert('select reflects active css_theme', sel.value === 'shadcn', 'value=' + sel.value);
+  btn.onclick(); // Manage
+  await new Promise(r => setTimeout(r, 10));
+  assert('Manage button calls open_themes_folder', openFolderCalls === 1, 'calls=' + openFolderCalls);
+
+  // Selecting via the control persists + applies.
+  sel.value = 'my-theme';
+  persistCalls = 0;
+  sel.onchange();
+  await new Promise(r => setTimeout(r, 20));
+  assert('onchange persists css_theme', state.settings.css_theme === 'my-theme' && persistCalls === 1,
+    'css_theme=' + state.settings.css_theme + ' persist=' + persistCalls);
+
+  // ── 4. Community theme injects <style> + flags body.theme-community ──
+  state.settings.css_theme = 'my-theme';
+  await applyTheme();
+  const styleEl = document.getElementById('jasper-theme-css');
+  assert('community theme injects <style id=jasper-theme-css>', !!styleEl,
+    'style present=' + !!styleEl);
+  assert('injected CSS matches the stubbed theme.css',
+    styleEl && styleEl.textContent.includes('--background-primary:#101010'),
+    'text=' + (styleEl && styleEl.textContent));
+  assert('community theme flags body.theme-community',
+    document.body.classList.contains('theme-community'));
+  assert('community theme keeps data-theme=shadcn baseline', root.dataset.theme === 'shadcn',
+    'dataset.theme=' + root.dataset.theme);
+
+  // ── 5. Remote-referencing theme.css is rejected (JS mirror guard) ──
+  COMMUNITY.push({ name: 'evil-theme', dir: '/vault/.jasper/themes/evil-theme' });
+  state.settings.css_theme = 'evil-theme';
+  await applyTheme();
+  assert('remote-referencing theme is NOT injected',
+    !document.getElementById('jasper-theme-css'), 'style still present');
+  assert('rejected theme falls back to shadcn built-in + no community flag',
+    root.dataset.theme === 'shadcn' && !document.body.classList.contains('theme-community'),
+    'dataset.theme=' + root.dataset.theme);
+
+  printResults();
+}
+runTests();
+</script>
+</body>
+</html>

@@ -7,23 +7,54 @@
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
 :root {
-  /* Colors */
-  --bg:              #1e1e1e;
-  --sidebar-bg:      #1a1a1a;
-  --modal-bg:        #202020;
-  --panel-bg:        #252525;
-  --hover-bg:        #2a2a2a;
-  --active-bg:       #333333;
-  --border:          #333333;
-  --text:            #dcddde;
-  --text-muted:      #888888;
-  --text-faint:      #555555;
-  --accent:          #7c3aed;
+  /* ── shadcn/ui design tokens (default theme, dark scale, OKLCH) ──
+     Jasper is dark-only, so shadcn's .dark palette lives directly in :root.
+     --accent stays Jasper's user-configurable BRAND color (injected at runtime
+     by settings_ui.js / events.js) — it fills shadcn's --primary role, so we
+     keep the name and deliberately do NOT declare shadcn's own muted "--accent"
+     surface (Jasper uses --hover-bg / --active-bg for that). */
+  --radius:                   0.625rem;
+
+  --background:               oklch(0.145 0 0);
+  --foreground:               oklch(0.985 0 0);
+  --card:                     oklch(0.205 0 0);
+  --card-foreground:          oklch(0.985 0 0);
+  --popover:                  oklch(0.205 0 0);
+  --popover-foreground:       oklch(0.985 0 0);
+  --primary:                  var(--accent);
+  --primary-foreground:       oklch(0.205 0 0);
+  --secondary:                oklch(0.269 0 0);
+  --secondary-foreground:     oklch(0.985 0 0);
+  --muted:                    oklch(0.269 0 0);
+  --muted-foreground:         oklch(0.708 0 0);
+  --destructive:              oklch(0.704 0.191 22.216);
+  --input:                    oklch(1 0 0 / 15%);
+  --ring:                     oklch(0.556 0 0);
+
+  --sidebar:                  oklch(0.205 0 0);
+  --sidebar-foreground:       oklch(0.985 0 0);
+  --sidebar-accent:           oklch(0.269 0 0);
+  --sidebar-accent-foreground: oklch(0.985 0 0);
+  --sidebar-border:           oklch(1 0 0 / 10%);
+
+  /* ── Jasper legacy tokens, re-pointed onto the shadcn scale so existing
+     components adopt the palette with no per-rule edits. ── */
+  --bg:              var(--background);
+  --sidebar-bg:      var(--sidebar);
+  --modal-bg:        var(--popover);
+  --panel-bg:        var(--card);
+  --hover-bg:        var(--secondary);
+  --active-bg:       oklch(0.32 0 0);
+  --border:          oklch(1 0 0 / 10%);
+  --text:            var(--foreground);
+  --text-muted:      var(--muted-foreground);
+  --text-faint:      oklch(0.5 0 0);
+  --accent:          #7c3aed;   /* brand; overridden at runtime from accent_color */
   --accent-hover:    #6d28d9;
   --link:            #4488cc;
-  --toggle-on:       #7c3aed;
-  --toggle-off:      #555555;
-  --warning:         #e05555;
+  --toggle-on:       var(--accent);
+  --toggle-off:      oklch(0.4 0 0);
+  --warning:         var(--destructive);
 
   /* Sizes */
   --ribbon-width:    44px;
@@ -92,12 +123,12 @@ input, textarea {
   font-size: var(--font-size);
   color: var(--text);
   background: var(--hover-bg);
-  border: 1px solid var(--border);
-  border-radius: 4px;
+  border: 1px solid var(--input);
+  border-radius: var(--radius);
   outline: none;
   padding: 4px 8px;
 }
-input:focus, textarea:focus { border-color: var(--accent); }
+input:focus, textarea:focus { border-color: var(--ring); }
 
 kbd {
   background: var(--active-bg);

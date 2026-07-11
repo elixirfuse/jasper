@@ -59,6 +59,9 @@ async function _bootFloatingWindow() {
   } catch (err) {
     console.warn('[floating] getSettings failed, using defaults:', err);
   }
+  // Apply the global theme + color scheme now that state.settings is loaded.
+  if (typeof applyTheme === 'function') applyTheme();
+  if (typeof applyColorScheme === 'function') applyColorScheme();
   I18n.init((state.settings && state.settings.locale) || 'auto');
 
   setLeftPanel(false, { silent: true });
@@ -75,6 +78,7 @@ async function _bootFloatingWindow() {
   // the vault's full layout the next time the main window saves it.
   registerConfigWatcherListener();
   registerHotkeysWatcherListener();
+  registerThemesWatcherListener();
   registerCloseFlush();
 
   return true;
@@ -176,6 +180,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     console.warn('[settings] getSettings failed, using defaults:', err);
   }
 
+  // Apply the global theme (data-theme) + color scheme (.theme-dark/.theme-light)
+  // now that state.settings is loaded, so the app reflects the saved choice
+  // before the settings panel is ever opened.
+  if (typeof applyTheme === 'function') applyTheme();
+  if (typeof applyColorScheme === 'function') applyColorScheme();
+
   // Initialize Localization State immediately following settings lookup
   I18n.init((state.settings && state.settings.locale) || 'auto');
 
@@ -230,6 +240,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   registerConfigWatcherListener();
   registerHotkeysWatcherListener();
   registerWorkspaceWatcherListener();
+  registerThemesWatcherListener();
   registerCliListener();
   registerCloseFlush();
   await _replayPendingCliEvents();

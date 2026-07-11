@@ -34,8 +34,8 @@ SETTINGS_PANELS.appearance = `
         <div class="settings-item-desc" id="setting-appearance-themes-desc" data-i18n-text="settings.appearance.themes_desc">Manage installed themes and browse community themes.</div>
       </div>
       <div class="settings-item-control" style="display:flex;gap:8px;align-items:center">
-        <select class="settings-select" aria-labelledby="setting-appearance-themes-lbl" aria-describedby="setting-appearance-themes-desc"><option data-i18n-text="settings.appearance.themes_default">Default</option></select>
-        <button class="settings-btn primary" data-i18n-text="settings.appearance.manage_btn" aria-labelledby="setting-appearance-themes-lbl">Manage</button>
+        <select class="settings-select" id="setting-theme-select" aria-labelledby="setting-appearance-themes-lbl" aria-describedby="setting-appearance-themes-desc"></select>
+        <button class="settings-btn primary" id="setting-theme-manage" data-i18n-text="settings.appearance.manage_btn" aria-labelledby="setting-appearance-themes-lbl">Manage</button>
       </div>
     </div>
     <div class="settings-group-heading" data-i18n-text="settings.appearance.interface_section">Interface</div>

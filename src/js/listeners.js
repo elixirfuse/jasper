@@ -99,6 +99,24 @@ function registerConfigWatcherListener() {
   });
 }
 
+// Subscribe to `vault://themes-changed` events (community theme add/edit/remove
+// under .jasper/themes/). Refresh the Themes control if the Appearance panel is
+// open, and re-apply so an edit to the active community theme's CSS hot-reloads.
+function registerThemesWatcherListener() {
+  const eventApi = window.__TAURI__ && window.__TAURI__.event;
+  if (!eventApi) return;
+
+  eventApi.listen('vault://themes-changed', () => {
+    if (typeof _initThemesControl === 'function'
+        && state.settingsOpen && state.activeSettingsTab === 'appearance') {
+      _initThemesControl();
+    }
+    // applyTheme re-scans the community list and re-injects when the active
+    // css_theme is a community theme; a cheap no-op for built-ins.
+    if (typeof applyTheme === 'function') applyTheme();
+  });
+}
+
 // Subscribe to `vault://hotkeys-changed` events.
 function registerHotkeysWatcherListener() {
   const eventApi = window.__TAURI__ && window.__TAURI__.event;

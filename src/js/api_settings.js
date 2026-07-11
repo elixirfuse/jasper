@@ -219,4 +219,30 @@ Object.assign(api, {
     return window.__TAURI__.core.invoke('trust_plugin', { vaultId, pluginId })
       .catch(err => { throw _normaliseError(err); });
   },
+
+  // ── Community themes (theme system Phase C) ───────────
+  // Scan <vaultRoot>/.jasper/themes/*/manifest.json and return every
+  // well-formed theme manifest ({ name, dir, version, minAppVersion, author }).
+  // Malformed / name≠folder themes are skipped by the backend. Rejects with
+  // NoVault when no vault is open.
+  listThemes() {
+    return window.__TAURI__.core.invoke('list_themes')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Read a community theme's theme.css. `dir` is the absolute theme folder
+  // (from listThemes). The backend size-caps the read and REJECTS the whole
+  // file if it references a remote resource (@import / off-origin url()) —
+  // defense in depth over the CSP. Rejects with InvalidPath in that case.
+  readThemeCss(dir) {
+    return window.__TAURI__.core.invoke('read_theme_css', { dir })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Open <vaultRoot>/.jasper/themes/ in the OS file manager (Manage button).
+  // Creates the folder if absent. Rejects with NoVault when no vault is open.
+  openThemesFolder() {
+    return window.__TAURI__.core.invoke('open_themes_folder')
+      .catch(err => { throw _normaliseError(err); });
+  },
 });

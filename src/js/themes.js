@@ -1,0 +1,214 @@
+/* ═══════════════════════════════════════════════════════
+   JASPER UI — themes.js
+   Obsidian-style two-axis theming control plane.
+
+   Two orthogonal axes, both applied on <html> (document.documentElement):
+   - Named theme  → data-theme="shadcn" | "obsidian" | <community folder name>
+                    (global setting state.settings.css_theme)
+   - Color scheme → class .theme-dark / .theme-light
+                    (global setting state.settings.theme: system|light|dark)
+
+   The raw CSS palette lives in styles/themes.css keyed by those selectors; the
+   semantic alias layer (base.css :root) is stable. See themes.css header.
+
+   Community themes: the CSS is fetched from .jasper/themes/<name>/theme.css and
+   injected as <style id="jasper-theme-css">. Community CSS uses Obsidian's
+   variable names, so we also flag <html class="theme-community"> to activate an
+   Obsidian→Jasper compatibility alias layer (themes.css). Named theme stays
+   data-theme="shadcn" (neutral token baseline) under the injected CSS.
+
+   Both apply functions read the GLOBAL state.settings (not the per-vault config
+   passed to applySettingsToDom). They no-op safely before state.settings exists.
+   ═══════════════════════════════════════════════════════ */
+
+'use strict';
+
+// Built-in named themes. A css_theme value outside this set is treated as a
+// community theme (must match a scanned .jasper/themes/ folder).
+const BUILTIN_THEMES = ['shadcn', 'obsidian'];
+
+// Community theme folder names are user/synced input that becomes a data-theme
+// value, an option value, and (escaped) option text. Validate shape before use.
+const _THEME_NAME_RE = /^[a-z0-9][a-z0-9 _-]{0,63}$/i;
+
+// OS color-scheme media query, queried once. Null when matchMedia is
+// unavailable (some test contexts) — callers guard on it.
+const _mql = (typeof window !== 'undefined' && window.matchMedia)
+  ? window.matchMedia('(prefers-color-scheme: dark)')
+  : null;
+let _schemeListenerBound = false;
+
+// Cache of the last scan: [{ name, dir }, ...]. Populated by _ensureCommunityList.
+let _communityThemes = [];
+
+// Refresh _communityThemes from the backend scan. No-op / keeps the cache
+// outside the Tauri runtime or when no vault is open.
+async function _ensureCommunityList() {
+  if (typeof api === 'undefined' || !api.listThemes || !window.__TAURI__) return _communityThemes;
+  try {
+    const list = await api.listThemes();
+    _communityThemes = Array.isArray(list)
+      ? list.map(t => ({ name: t.name, dir: t.dir }))
+      : [];
+  } catch (_) {
+    // NoVault or scan error: leave the cache as-is.
+  }
+  return _communityThemes;
+}
+
+// JS mirror of the Rust remote-reference guard (themes.rs::contains_remote_reference).
+// Belt-and-suspenders: the backend already rejects such files, but re-check
+// before injecting in case CSS reaches this path another way.
+function _containsRemoteRef(css) {
+  const l = String(css).toLowerCase();
+  if (l.includes('@import')) return true;
+  return /url\(\s*['"]?\s*(https?:|\/\/)/i.test(l);
+}
+
+// Remove the injected community-theme <style>, if present.
+function _removeInjectedThemeCss() {
+  const el = document.getElementById('jasper-theme-css');
+  if (el) el.remove();
+}
+
+// Inject a community theme's theme.css. Returns true on success. On any error
+// (read failure, remote-reference rejection) toasts and falls back to no CSS.
+async function _injectThemeCss(dir, name) {
+  try {
+    const css = await api.readThemeCss(dir);
+    if (_containsRemoteRef(css)) {
+      _removeInjectedThemeCss();
+      if (typeof showToast === 'function') {
+        showToast(I18n.t('settings.appearance.theme_load_error', { name }));
+      }
+      return false;
+    }
+    let el = document.getElementById('jasper-theme-css');
+    if (!el) {
+      el = document.createElement('style');
+      el.id = 'jasper-theme-css';
+      document.head.appendChild(el);
+    }
+    el.textContent = css;
+    return true;
+  } catch (_) {
+    _removeInjectedThemeCss();
+    if (typeof showToast === 'function') {
+      showToast(I18n.t('settings.appearance.theme_load_error', { name }));
+    }
+    return false;
+  }
+}
+
+// Apply the named theme (state.settings.css_theme) to <html>. Built-ins set the
+// data-theme attribute; a community theme keeps data-theme="shadcn" (neutral
+// token baseline), adds .theme-community (activates the Obsidian compat alias
+// layer), and injects its CSS. Unknown/absent → the shadcn default.
+async function applyTheme() {
+  const t = (typeof state !== 'undefined' && state.settings && state.settings.css_theme) || 'shadcn';
+  const root = document.documentElement;
+
+  // .theme-community activates the Obsidian→Jasper compat alias layer; it lives
+  // on <body> (where community CSS sets its Obsidian vars, so the aliases can
+  // read them via the cascade). Toggle it on both for symmetry with the scheme
+  // class, but the compat CSS is scoped to body.theme-community.
+  const setCommunity = on => {
+    root.classList.toggle('theme-community', on);
+    if (document.body) document.body.classList.toggle('theme-community', on);
+  };
+
+  if (BUILTIN_THEMES.includes(t)) {
+    root.dataset.theme = t;
+    setCommunity(false);
+    _removeInjectedThemeCss();
+    return;
+  }
+
+  // Community theme path.
+  const fallBackToDefault = () => {
+    root.dataset.theme = 'shadcn';
+    setCommunity(false);
+    _removeInjectedThemeCss();
+  };
+  if (!_THEME_NAME_RE.test(t)) { fallBackToDefault(); return; }
+  await _ensureCommunityList();
+  const found = _communityThemes.find(x => x.name === t);
+  if (!found) { fallBackToDefault(); return; }
+
+  root.dataset.theme = 'shadcn'; // neutral token baseline under community CSS
+  const ok = await _injectThemeCss(found.dir, t);
+  setCommunity(ok);
+}
+
+// Apply the color scheme (state.settings.theme) to <html>. 'system' follows the
+// OS via matchMedia and re-applies live while still in system mode.
+function applyColorScheme() {
+  const pref = (typeof state !== 'undefined' && state.settings && state.settings.theme) || 'system';
+  const dark = pref === 'dark' || (pref === 'system' && !!(_mql && _mql.matches));
+  // Set on BOTH <html> (built-in :root[data-theme] selectors) and <body>
+  // (Obsidian community themes scope their selectors to body.theme-dark).
+  for (const el of [document.documentElement, document.body]) {
+    if (!el) continue;
+    el.classList.toggle('theme-dark', dark);
+    el.classList.toggle('theme-light', !dark);
+  }
+
+  if (_mql && !_schemeListenerBound) {
+    _schemeListenerBound = true;
+    _mql.addEventListener('change', () => {
+      const p = (state.settings && state.settings.theme) || 'system';
+      if (p === 'system') applyColorScheme();
+    });
+  }
+}
+
+// Localized display name for a built-in theme; falls back to the raw name.
+function _themeDisplayName(name) {
+  const key = 'settings.appearance.theme_name_' + name;
+  const t = (typeof I18n !== 'undefined' && I18n.t) ? I18n.t(key) : name;
+  return (t && t !== key) ? t : name;
+}
+
+// Populate + wire the Themes <select> (#setting-theme-select) and the Manage
+// button. Called from renderSettingsPanel('appearance'). Idempotent across
+// panel re-opens (assigns .onchange/.onclick). Built-ins first, then scanned
+// community themes.
+async function _initThemesControl() {
+  const select = document.getElementById('setting-theme-select');
+  if (!select) return;
+  const current = (state.settings && state.settings.css_theme) || 'shadcn';
+
+  await _ensureCommunityList();
+
+  let html = '';
+  for (const name of BUILTIN_THEMES) {
+    html += `<option value="${_escapeHtml(name)}">${_escapeHtml(_themeDisplayName(name))}</option>`;
+  }
+  for (const t of _communityThemes) {
+    // Community names are untrusted: validate shape, escape into the DOM.
+    if (!_THEME_NAME_RE.test(t.name)) continue;
+    html += `<option value="${_escapeHtml(t.name)}">${_escapeHtml(t.name)}</option>`;
+  }
+  select.innerHTML = html;
+
+  const known = BUILTIN_THEMES.includes(current) || _communityThemes.some(t => t.name === current);
+  select.value = known ? current : 'shadcn';
+
+  select.onchange = () => {
+    const v = select.value;
+    if (!state.settings) state.settings = {};
+    state.settings.css_theme = v;
+    if (typeof _persistSettings === 'function') _persistSettings();
+    applyTheme();
+  };
+
+  const manage = document.getElementById('setting-theme-manage');
+  if (manage) {
+    manage.onclick = () => {
+      if (typeof api === 'undefined' || !api.openThemesFolder) return;
+      api.openThemesFolder().catch(e => {
+        if (typeof showToast === 'function') showToast(String(e.message || e));
+      });
+    };
+  }
+}

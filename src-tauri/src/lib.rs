@@ -46,6 +46,8 @@ mod security;
 /// Encrypted sync engine E2E crypto pipeline (EH-0009, TODO.md §15).
 #[cfg(feature = "sync")]
 pub mod sync;
+/// Community theme discovery, manifest validation, and CSS remote-ref guard.
+pub mod themes;
 mod types_config;
 mod vault_config;
 /// Vault filesystem watcher implementation using `notify-debouncer-full`.
@@ -357,6 +359,9 @@ pub fn run() {
             commands::read_plugin_file,
             commands::is_plugin_trusted,
             commands::trust_plugin,
+            commands::list_themes,
+            commands::read_theme_css,
+            commands::open_themes_folder,
             commands::query_base,
             commands::list_system_fonts,
             commands::check_for_update,

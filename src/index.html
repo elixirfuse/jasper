@@ -1,10 +1,16 @@
 <!DOCTYPE html>
-<html lang="en">
+<!-- data-theme (named theme) + .theme-dark/.theme-light (color scheme) are the
+     theme control plane, managed by src/js/themes.js. data-theme lives on
+     <html>; the scheme class is set on BOTH <html> (built-in :root[data-theme]
+     selectors) and <body> (so Obsidian community-theme selectors, which target
+     body, match). Seeded here so the first paint uses the shadcn-dark default. -->
+<html lang="en" data-theme="shadcn" class="theme-dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Jasper</title>
   <link rel="stylesheet" href="styles/base.css" />
+  <link rel="stylesheet" href="styles/themes.css" />
   <link rel="stylesheet" href="styles/layout.css" />
   <link rel="stylesheet" href="styles/components.css" />
   <link rel="stylesheet" href="styles/canvas.css" />
@@ -709,6 +715,7 @@
   <script src="js/view_registry.js"></script>
   <script src="js/views.js"></script>
   <script src="js/hotkeys.js"></script>
+  <script src="js/themes.js"></script>
   <script src="js/settings_ui.js"></script>
   <script src="js/modals.js"></script>
   <script src="js/actions.js"></script>

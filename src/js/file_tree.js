@@ -180,6 +180,17 @@ function renderFileTreePlaceholder(tree) {
 // the per-vault config, boot plugins, re-render. Shared by the placeholder,
 // the vault manager, and cold-start so the open ceremony lives in one place.
 async function _applyOpenedVault(nodes) {
+  // Flush every pending debounced write against the OUTGOING vault before the
+  // VAULT swap below — otherwise a rebind / layout change / sub-500ms edit made
+  // just before switching is dropped, or worse, flushed after the switch when
+  // the backend's active_hotkeys/active_vault_config already point at the new
+  // vault (misdirected write). The CLI switch path (_handleCliOpenVault) does
+  // the same; this is the choke point for every UI open (vault manager, folder
+  // picker, create). Guarded typeof: listeners.js loads after this file.
+  if (typeof flushAllDebouncedSaves === 'function') await flushAllDebouncedSaves();
+  // Bookmarks are per-vault in-memory paths (data.js) with no cross-vault
+  // meaning — clear them so previous-vault paths don't linger after the switch.
+  if (state.bookmarks && typeof state.bookmarks.clear === 'function') state.bookmarks.clear();
   // Tear down the previous vault's plugins before opening the new one
   // (no-op when none are loaded; mirrors the CLI switch path).
   try { await _shutdownPlugins(); } catch (e) { console.error('[plugins] shutdown failed:', e); }

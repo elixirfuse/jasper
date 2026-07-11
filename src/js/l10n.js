@@ -25,7 +25,13 @@ const I18n = {
     let template = dict[key] || key;
     
     Object.keys(variables).forEach(v => {
-      template = template.replace(new RegExp(`\\\$\\{${v}\\}`, 'g'), variables[v]);
+      // split/join, not String.replace: replace() expands the regex engine's
+      // special patterns ($& matched text, $` before, $' after) inside the
+      // interpolated value. A user filename containing "$&" (reachable via the
+      // confirm-delete dialog) would corrupt the rendered text and is a latent
+      // injection primitive. Array.join does no $-substitution, so this is
+      // literal on both the needle and the replacement.
+      template = template.split("${" + v + "}").join(variables[v]);
     });
     return template;
   }

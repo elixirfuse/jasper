@@ -96,6 +96,18 @@ pub struct GlobalConfig {
     #[serde(default)]
     pub legacy_appearance_migrated: bool,
 
+    /// Per-device trust store for community plugins (EH-0003 consent model).
+    /// Keyed by vault id → set of trusted plugin ids. Lives in the global
+    /// `jasper.json` (per-device, NOT synced with the vault), so a synced
+    /// `.jasper/community-plugins.json` enable-state file alone cannot
+    /// trigger plugin code execution — the plugin id must ALSO appear here,
+    /// recorded by an explicit per-device user action (Settings → Community
+    /// Plugins toggle, or a trust prompt). Core plugins (bundled) are exempt
+    /// from this check. `#[serde(default)]` keeps old configs round-tripping
+    /// cleanly: a missing key reads as an empty map (default-deny).
+    #[serde(default)]
+    pub trusted_plugins: BTreeMap<String, BTreeSet<String>>,
+
     /// Sync account session (EH-0009 REST handshake), if the user has
     /// signed in. `None` means signed out. This is a *session* token
     /// (server-revocable) — the sync passphrase and any key derived from it
@@ -131,6 +143,69 @@ impl From<std::io::Error> for SettingsError {
 impl From<serde_json::Error> for SettingsError {
     fn from(e: serde_json::Error) -> Self {
         SettingsError::Json(e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod trusted_plugins_tests {
+    use super::*;
+
+    // Mirror the trust predicate/mutation the `is_plugin_trusted` /
+    // `trust_plugin` commands (commands/plugins.rs) run against the config, so
+    // the default-deny + per-vault-scoping consent semantics are covered
+    // without a Tauri `State`/`AppHandle` harness.
+    fn is_trusted(cfg: &GlobalConfig, vault: &str, plugin: &str) -> bool {
+        cfg.trusted_plugins
+            .get(vault)
+            .is_some_and(|s| s.contains(plugin))
+    }
+    fn trust(cfg: &mut GlobalConfig, vault: &str, plugin: &str) {
+        cfg.trusted_plugins
+            .entry(vault.to_string())
+            .or_default()
+            .insert(plugin.to_string());
+    }
+
+    #[test]
+    fn default_denies_untrusted_plugin() {
+        let cfg = GlobalConfig::default();
+        assert!(!is_trusted(&cfg, "vaultA", "com.example.plugin"));
+    }
+
+    #[test]
+    fn trust_then_allows_only_that_plugin() {
+        let mut cfg = GlobalConfig::default();
+        trust(&mut cfg, "vaultA", "com.example.plugin");
+        assert!(is_trusted(&cfg, "vaultA", "com.example.plugin"));
+        // A different plugin in the same vault is still denied.
+        assert!(!is_trusted(&cfg, "vaultA", "com.other.plugin"));
+    }
+
+    #[test]
+    fn trust_is_scoped_per_vault() {
+        // Trusting a plugin in vaultA must NOT grant it in vaultB — the whole
+        // point of keying the store by vault id.
+        let mut cfg = GlobalConfig::default();
+        trust(&mut cfg, "vaultA", "com.example.plugin");
+        assert!(!is_trusted(&cfg, "vaultB", "com.example.plugin"));
+    }
+
+    #[test]
+    fn missing_key_deserializes_to_empty_map() {
+        // An older config with no `trusted_plugins` key must round-trip as
+        // default-deny (empty map), not fail to parse.
+        let cfg: GlobalConfig = serde_json::from_str("{}").unwrap();
+        assert!(cfg.trusted_plugins.is_empty());
+        assert!(!is_trusted(&cfg, "vaultA", "com.example.plugin"));
+    }
+
+    #[test]
+    fn trust_survives_serde_round_trip() {
+        let mut cfg = GlobalConfig::default();
+        trust(&mut cfg, "vaultA", "com.example.plugin");
+        let json = serde_json::to_string(&cfg).unwrap();
+        let back: GlobalConfig = serde_json::from_str(&json).unwrap();
+        assert!(is_trusted(&back, "vaultA", "com.example.plugin"));
     }
 }
 

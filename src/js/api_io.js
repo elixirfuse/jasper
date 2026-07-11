@@ -68,6 +68,27 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // Read a vault-relative file's raw bytes (binary twin of readFile). Returns
+  // a Uint8Array. Size-capped at 100 MB on the backend. Backs the Obsidian
+  // shim's Vault.readBinary so plugin binary reads go through the same
+  // containment + cap as every other file read.
+  readFileBinary(rel) {
+    return window.__TAURI__.core.invoke('read_file_binary', { rel })
+      .then(bytes => bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes))
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Overwrite an *existing* file with raw bytes (binary twin of writeFile).
+  // Sends the bytes as a RAW IPC body (not a JSON int-array) plus a
+  // percent-encoded `rel` header — same contract as createAttachment, but
+  // overwrites instead of creating-new-with-suffix. Size-capped at 100 MB.
+  writeFileBinary(rel, bytes) {
+    const body = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    return window.__TAURI__.core.invoke('write_file_binary', body, {
+      headers: { rel: encodeURIComponent(rel) },
+    }).catch(err => { throw _normaliseError(err); });
+  },
+
   // Create a new note; errors if the path already exists. Returns FileNode.
   createNote(rel, contents = '') {
     return window.__TAURI__.core.invoke('create_note', { rel, contents })

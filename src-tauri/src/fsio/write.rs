@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::{RenameResult, VaultError};
+use super::{RenameResult, VaultError, MAX_BINARY_FILE_SIZE};
 use crate::security::{node_for, rel_of, resolve_in_vault, FileNode};
 
 /// Write temp-then-rename so a crash never leaves a half-written file.
@@ -124,6 +124,25 @@ pub fn write_file_at(
         return Err(VaultError::NotFound); // write is save-over-existing; use create_note for new
     }
     atomic_write_with_mtime(&abs, contents, mtime_ms)
+}
+
+/// Overwrite an *existing* vault-relative file with raw bytes (binary twin of
+/// [`write_file_at`]). Rejects payloads larger than [`MAX_BINARY_FILE_SIZE`].
+/// Backs the `write_file_binary` command / Obsidian `Vault.modifyBinary` shim.
+/// Overwrites only — a missing target is [`VaultError::NotFound`] (use the
+/// attachment-create path for new files).
+pub fn write_file_binary_at(root: &Path, rel: &str, contents: &[u8]) -> Result<(), VaultError> {
+    if contents.len() as u64 > MAX_BINARY_FILE_SIZE {
+        return Err(VaultError::InvalidPath(format!(
+            "binary write too large: {} bytes (max {MAX_BINARY_FILE_SIZE})",
+            contents.len()
+        )));
+    }
+    let abs = resolve_in_vault(root, rel)?;
+    if !abs.exists() {
+        return Err(VaultError::NotFound);
+    }
+    super::atomic_write_bytes(&abs, contents)
 }
 
 /// Create a new note (errors if the path already exists). Returns its node.

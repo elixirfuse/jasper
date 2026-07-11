@@ -118,8 +118,16 @@ function getAllLeafIds(root) {
   return ids;
 }
 
+// Resolve the focused leaf. activeLeafId can be transiently dangling during
+// pane-close mutations (deserializeWorkspace repairs it on load, but a mid-op
+// tick may not); fall back to the first leaf so the many bare `_activeLeaf().id`
+// call sites never throw on a null. Returns null only for a leaf-less tree.
 function getActiveLeaf(workspace) {
-  return findNodeById(workspace.root, workspace.activeLeafId);
+  if (!workspace || !workspace.root) return null;
+  const leaf = findNodeById(workspace.root, workspace.activeLeafId);
+  if (leaf) return leaf;
+  const firstId = findFirstLeafId(workspace.root);
+  return firstId ? findNodeById(workspace.root, firstId) : null;
 }
 
 // ── Split/close/resize mutations ─────────────────────────
@@ -210,6 +218,8 @@ function closeTabInLeaf(workspace, leafId, tabId) {
   // write fires against a tab that no longer exists and the last edit is lost.
   // (defined in editor_ui.js; guard since workspace.js loads earlier.)
   if (typeof flushPendingSave === 'function') flushPendingSave(leafId);
+  // Same for a pending canvas save (defined in canvas.js, also loads later).
+  if (typeof flushCanvasSave === 'function') flushCanvasSave(leafId);
   leaf.tabs = leaf.tabs.filter(t => t.id !== tabId);
   if (leaf.tabs.length === 0) {
     closeLeaf(workspace, leafId);
@@ -244,6 +254,13 @@ function moveTabToLeaf(workspace, tabId, fromLeafId, toLeafId, index) {
   if (!fromLeaf || !toLeaf || fromLeaf.kind !== 'leaf' || toLeaf.kind !== 'leaf') return;
   const tabIdx = fromLeaf.tabs.findIndex(t => t.id === tabId);
   if (tabIdx === -1) return;
+  // Flush any pending debounced save on the SOURCE leaf before moving the tab.
+  // The editor/canvas save timer closes over fromLeafId; if this is the last
+  // tab out, closeLeaf removes fromLeafId from the tree, so the orphaned timer
+  // later resolves findNodeById(fromLeafId)->null and the last ~500ms of edits
+  // vanish. Mirrors closeTabInLeaf. (defined later in editor_ui.js/canvas.js.)
+  if (typeof flushPendingSave === 'function') flushPendingSave(fromLeafId);
+  if (typeof flushCanvasSave === 'function') flushCanvasSave(fromLeafId);
   const [tab] = fromLeaf.tabs.splice(tabIdx, 1);
   const insertAt = index != null ? index : toLeaf.tabs.length;
   toLeaf.tabs.splice(insertAt, 0, tab);

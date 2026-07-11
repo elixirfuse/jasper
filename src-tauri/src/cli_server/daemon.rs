@@ -128,6 +128,13 @@ async fn daemon_main<R: Runtime>(
     }
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
+        // NOTE: we deliberately do NOT chmod the parent dir. The socket path is
+        // $HOME/.jasper-cli.sock (macOS) or $XDG_RUNTIME_DIR/.jasper-cli.sock
+        // (Linux) — parent is the user's home / runtime dir, which we don't own
+        // the permission policy for (forcing $HOME to 0700 would be overreach).
+        // The 0600 socket-file mode below is the actual control: connecting to a
+        // Unix socket requires write permission on the socket file, so 0600
+        // restricts connect() to the owner regardless of parent dir mode.
     }
     let listener = match UnixListener::bind(&path) {
         Ok(l) => l,

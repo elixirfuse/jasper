@@ -22,6 +22,36 @@
 
 'use strict';
 
+// Scrub a plugin's styles.css before injecting it as a <style> tag. Plugin CSS
+// is untrusted (a synced/attacker-writable vault can plant it), and CSS is an
+// exfil + spoof surface: url()/@import to a remote host leaks the fact-of-load
+// (and referer) to that host, and can even beacon on hover via background-image.
+// Neutralize the two remote-fetch vectors:
+//   - @import rules (whole rule dropped)
+//   - url(...) values whose target is remote (http:, https:, protocol-relative //)
+// Local references (data:, jasper-vault:, relative, #fragments) are kept so
+// plugins can still ship bundled assets.
+// ponytail: regex scrub, not a real CSS parser. It errs safe (a url() it can't
+// classify is neutralized) and can't be fooled by CSS comments hiding a scheme
+// because comments are stripped first. Upgrade to a tokenizing parser only if a
+// real plugin needs richer url() support than this allows.
+function _sanitizePluginCss(css) {
+  if (typeof css !== 'string') return '';
+  // Strip comments first so `/* */`-obfuscated schemes can't slip through.
+  let out = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  // Drop @import rules entirely (both @import "x"; and @import url(x);).
+  out = out.replace(/@import\b[^;]*;/gi, '/* @import removed by plugin CSS sanitizer */');
+  // Neutralize remote url(...) targets. Keep local/data/jasper-vault refs.
+  out = out.replace(/url\(\s*(['"]?)([^'")]*)\1\s*\)/gi, (match, quote, target) => {
+    const t = (target || '').trim();
+    if (/^(https?:)?\/\//i.test(t) || /^[a-z][a-z0-9+.-]*:/i.test(t) && !/^(data|jasper-vault):/i.test(t)) {
+      return "url('')"; // remote or unknown scheme — drop it
+    }
+    return match; // data:, jasper-vault:, relative, #fragment — keep
+  });
+  return out;
+}
+
 // Component: the base lifecycle/teardown primitive every Plugin (and any
 // child component a plugin creates) extends. Mirrors Obsidian's Component
 // 1:1 — see EH-0014 card notes "Bite 2" for the observed method list.
@@ -201,7 +231,7 @@ class Plugin extends Component {
       if (!css) return;
       const style = document.createElement('style');
       style.id = `plugin-css-${this.manifest.id}`;
-      style.textContent = css;
+      style.textContent = _sanitizePluginCss(css);
       // Insert before customCss.styleEl to let themes override plugin CSS.
       const customCssEl = document.getElementById('app-theme-style');
       if (customCssEl && customCssEl.parentNode) {

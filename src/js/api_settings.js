@@ -200,4 +200,23 @@ Object.assign(api, {
     return window.__TAURI__.core.invoke('list_plugins')
       .catch(err => { throw _normaliseError(err); });
   },
+
+  // ── Per-device plugin consent (EH-0003 consent gate) ──
+  // Whether `pluginId` is per-device trusted for `vaultId`. The trust store
+  // lives in the global jasper.json (per-device, NOT synced), so a synced
+  // .jasper/community-plugins.json enable-state alone cannot trigger a load.
+  // _bootPlugins (main.js) checks this before evaluating a community plugin's
+  // main.js. Returns false when untrusted (default-deny).
+  isPluginTrusted(vaultId, pluginId) {
+    return window.__TAURI__.core.invoke('is_plugin_trusted', { vaultId, pluginId })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Record per-device trust for `pluginId` under `vaultId`, persisting to
+  // jasper.json. Called when the user explicitly enables a community plugin
+  // in Settings (an intentional per-device action). Idempotent.
+  trustPlugin(vaultId, pluginId) {
+    return window.__TAURI__.core.invoke('trust_plugin', { vaultId, pluginId })
+      .catch(err => { throw _normaliseError(err); });
+  },
 });

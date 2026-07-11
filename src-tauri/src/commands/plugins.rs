@@ -12,14 +12,14 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use super::helpers::with_root;
 use crate::plugins::{
     load_community_plugins, load_core_plugins, save_community_plugins, save_core_plugins,
     scan_plugins, PluginManifest,
 };
-use crate::{AppState, VaultError};
+use crate::{save_global, AppState, SettingsError, VaultError};
 
 /// List every well-formed plugin manifest found under
 /// `<vaultRoot>/.jasper/plugins/`. `NoVault` if no vault is open. A
@@ -141,6 +141,52 @@ fn resolve_plugin_file(root: &Path, dir: &str, filename: &str) -> Result<PathBuf
         .map_err(|_| VaultError::OutsideVault)?;
     let rel_str = rel_dir.join(filename).to_string_lossy().replace('\\', "/");
     crate::security::resolve_in_vault(root, &rel_str)
+}
+
+// ── Per-device plugin consent (EH-0003 consent gate) ─────────────────────
+//
+// Community plugins (user-installed under `.jasper/plugins/`) require
+// per-device trust recorded in the global `jasper.json`'s `trusted_plugins`
+// map (vault id → set of trusted plugin ids) before their `main.js` is
+// evaluated. This closes the synced-vault RCE path: a writable synced
+// folder can plant + enable a plugin in `.jasper/community-plugins.json`,
+// but `_bootPlugins` (main.js) checks `is_plugin_trusted` before loading,
+// so an untrusted plugin is skipped. Core plugins (bundled) are exempt.
+// `trust_plugin` is called when the user explicitly enables a community
+// plugin in Settings (an intentional per-device action).
+
+/// Whether `plugin_id` is per-device trusted for `vault_id`. Returns false
+/// when the vault or plugin is absent from the trust store (default-deny).
+#[tauri::command]
+pub fn is_plugin_trusted(state: State<AppState>, vault_id: String, plugin_id: String) -> bool {
+    let cfg = state.config.lock().unwrap();
+    cfg.trusted_plugins
+        .get(&vault_id)
+        .is_some_and(|set| set.contains(&plugin_id))
+}
+
+/// Record per-device trust for `plugin_id` under `vault_id`, then persist the
+/// global config. Idempotent — trusting an already-trusted plugin is a no-op.
+#[tauri::command]
+pub fn trust_plugin(
+    app: AppHandle,
+    state: State<AppState>,
+    vault_id: String,
+    plugin_id: String,
+) -> Result<(), SettingsError> {
+    // Mirror set_cli_enabled (commands/config.rs:50-54): mutate under the
+    // lock, clone for the snapshot, then save_global. save_global is
+    // synchronous (no .await) so the guard crossing it is safe.
+    let cfg_snapshot = {
+        let mut cfg = state.config.lock().unwrap();
+        cfg.trusted_plugins
+            .entry(vault_id)
+            .or_default()
+            .insert(plugin_id);
+        cfg.clone()
+    };
+    save_global(&app, &cfg_snapshot)?;
+    Ok(())
 }
 
 #[cfg(test)]

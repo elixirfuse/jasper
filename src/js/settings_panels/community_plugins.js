@@ -36,7 +36,7 @@ SETTINGS_PANELS['community-plugins'] = `
         <div class="settings-item-desc" id="setting-community-restricted-desc" data-i18n-text="settings.community_plugins.restricted_desc">Restricted mode is off. Turn on to disable community plugins.</div>
       </div>
       <div class="settings-item-control">
-        <button class="settings-btn" data-i18n-text="settings.community_plugins.restricted_btn" aria-labelledby="setting-community-restricted-lbl" aria-describedby="setting-community-restricted-desc">Turn on and reload</button>
+        <button class="settings-btn" id="setting-community-restricted-btn" data-i18n-text="settings.community_plugins.restricted_btn" aria-labelledby="setting-community-restricted-lbl" aria-describedby="setting-community-restricted-desc">Turn on and reload</button>
       </div>
     </div>
     <div class="settings-item">

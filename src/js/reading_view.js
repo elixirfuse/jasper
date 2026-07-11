@@ -13,7 +13,15 @@
 // extends the defaults rather than replacing them — we still want <p>, <h1>,
 // <a>, <table>, etc. Both sanitizers allowing the same tags is the
 // defense-in-depth contract (§8): if one drifts, the other still holds.
-const _DOMPURIFY_MEDIA_CONFIG = { ADD_TAGS: ['audio', 'video', 'source'] };
+const _DOMPURIFY_MEDIA_CONFIG = {
+  ADD_TAGS: ['audio', 'video', 'source'],
+  // Forbid autoplay so a synced note can't auto-play media on open. DOMPurify
+  // already strips on* event handlers by default; this adds the one media
+  // attribute that is both dangerous (noise/autoplay) and otherwise permitted.
+  // Keeps the "both sanitizers agree" contract explicit about attributes, not
+  // just tags (§8 defense-in-depth).
+  FORBID_ATTR: ['autoplay'],
+};
 
 // ── Reading-view helpers ──────────────────────────────────
 // Show an inert reading-view div with the rendered HTML for `tab`.
@@ -136,8 +144,12 @@ function _isVaultRelativePath(path) {
   if (/^[a-z][a-z0-9+.-]*:/i.test(path)) return false;
   // Absolute path (Unix or Windows) — not vault-relative.
   if (path.startsWith('/') || path.startsWith('\\')) return false;
-  // Parent traversal anywhere — reject (resolve_in_vault would too).
-  if (path.includes('..')) return false;
+  // Parent traversal segment — reject (resolve_in_vault would too).
+  // Segment-wise check (not a substring `includes`): a legit filename like
+  // `v1..final.png` (double-dot inside a leaf name) must NOT be rejected —
+  // only an actual `..` path segment is a traversal. Safety is unchanged
+  // since the backend's resolve_in_vault still backstops this.
+  if (path.split('/').includes('..')) return false;
   // A Windows drive-relative `C:\foo` or `C:/foo` — the scheme regex above
   // catches `C:` only if followed by nothing or `/`; `C:\` slips through
   // because `\` isn't a scheme separator. Reject any backslash outright: a

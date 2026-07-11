@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 use walkdir::{DirEntry, WalkDir};
 
-use super::{FileStat, VaultError, MAX_TEXT_FILE_SIZE};
+use super::{FileStat, VaultError, MAX_BINARY_FILE_SIZE, MAX_TEXT_FILE_SIZE};
 use crate::security::{resolve_in_vault, FileNode};
 
 /// Stat a vault-relative path. Resolves through the same containment guard as
@@ -179,6 +179,28 @@ pub fn read_file_at(root: &Path, rel: &str) -> Result<String, VaultError> {
         )));
     }
     std::fs::read_to_string(&abs).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => VaultError::NotFound,
+        _ => VaultError::Io(e.to_string()),
+    })
+}
+
+/// Read a vault-relative file's raw bytes (binary twin of [`read_file_at`]).
+/// Rejects files larger than [`MAX_BINARY_FILE_SIZE`] to bound memory. Backs
+/// the `read_file_binary` command / Obsidian `Vault.readBinary` shim, so
+/// plugin binary reads share the same containment + cap as text reads.
+pub fn read_file_binary_at(root: &Path, rel: &str) -> Result<Vec<u8>, VaultError> {
+    let abs = resolve_in_vault(root, rel)?;
+    let meta = std::fs::metadata(&abs).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => VaultError::NotFound,
+        _ => VaultError::Io(e.to_string()),
+    })?;
+    if meta.len() > MAX_BINARY_FILE_SIZE {
+        return Err(VaultError::Io(format!(
+            "file too large for binary read ({} bytes, max {MAX_BINARY_FILE_SIZE})",
+            meta.len()
+        )));
+    }
+    std::fs::read(&abs).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => VaultError::NotFound,
         _ => VaultError::Io(e.to_string()),
     })

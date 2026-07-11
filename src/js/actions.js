@@ -84,7 +84,10 @@ function handleAction(action, btn) {
 
     // ── Ribbon actions
     case 'create-new-note':
-      openNewNoteModal();
+      // Obsidian-style: make an Untitled note immediately and focus its title
+      // for inline rename (no up-front name prompt). openNewNoteModal remains
+      // for now but is unused. ponytail: remove the modal in a later pass.
+      createUntitledNote();
       break;
 
     case 'create-base': {
@@ -170,6 +173,22 @@ function handleAction(action, btn) {
       break;
     }
 
+    case 'export-canvas-png': {
+      // Export the focused leaf's canvas viewport to a PNG. No-op (with a hint)
+      // when the active tab isn't a canvas.
+      const leaf = _activeLeaf();
+      const tab = leaf && leaf.tabs.find(t => t.id === leaf.activeTabId);
+      if (!tab || tab.type !== 'canvas') {
+        showToast(I18n.t('canvas.export_needs_canvas'));
+        break;
+      }
+      if (typeof exportCanvasPng === 'function') {
+        const base = (tab.title || 'canvas').replace(/\.canvas$/i, '');
+        exportCanvasPng(leaf.id, base + '.png');
+      }
+      break;
+    }
+
     case 'open-daily-note': {
       const today = new Date().toISOString().slice(0,10);
       const noteName = `Daily Note ${today}.md`;
@@ -184,7 +203,7 @@ function handleAction(action, btn) {
 
     // ── File explorer panel tools
     case 'new-note-panel':
-      openNewNoteModal();
+      createUntitledNote();
       break;
 
     case 'new-folder-panel': {

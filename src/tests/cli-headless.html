@@ -230,12 +230,22 @@ async function runTests() {
     'input.value=' + JSON.stringify(searchInput.value)
   );
 
-  // ── 4. cli://command dispatches the command id ─────────────────────
+  // ── 4. cli://command dispatches ONLY allowlisted command ids ───────
+  // Allowlisted navigation/view command flows through to handleAction.
+  _calls.handleAction.length = 0;
+  _listeners['cli://command']({ payload: { vault_id: 'v1', id: 'toggle-reading-view' } });
+  assert(
+    "cli://command calls handleAction with an allowlisted id",
+    _calls.handleAction.length === 1 && _calls.handleAction[0].id === 'toggle-reading-view',
+    'calls=' + JSON.stringify(_calls.handleAction)
+  );
+  // A non-allowlisted id (e.g. a formatting/destructive command from an
+  // untrusted local socket) is DROPPED — the CLI command surface is default-deny.
   _calls.handleAction.length = 0;
   _listeners['cli://command']({ payload: { vault_id: 'v1', id: 'toggle-bold' } });
   assert(
-    "cli://command calls handleAction with the id",
-    _calls.handleAction.length === 1 && _calls.handleAction[0].id === 'toggle-bold',
+    "cli://command drops a non-allowlisted id",
+    _calls.handleAction.length === 0,
     'calls=' + JSON.stringify(_calls.handleAction)
   );
 

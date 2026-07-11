@@ -78,3 +78,8 @@ pub struct RenameResult {
 /// accidentally-dropped large binary (media file, archive) shouldn't OOM
 /// the app when opened as a note or searched.
 pub const MAX_TEXT_FILE_SIZE: u64 = 10 * 1024 * 1024; // 10 MB
+
+/// Files larger than this are rejected by binary read/write operations
+/// (attachments, media). Higher than the text cap because legitimate media
+/// can be large; streaming is the proper fix for anything bigger (TODO).
+pub const MAX_BINARY_FILE_SIZE: u64 = 100 * 1024 * 1024; // 100 MB

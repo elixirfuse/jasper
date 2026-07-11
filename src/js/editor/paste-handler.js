@@ -90,7 +90,20 @@ export function _handleHtmlPaste(html, view, event) {
   }
   if (!md) {
     const text = (event.clipboardData && event.clipboardData.getData("text/plain")) || "";
-    _insertAtSelection(view, text || html);
+    const fallback = text || html;
+    // Bound the fallback insert: the turndown pass was skipped (oversize) so
+    // the raw text/html lands in the buffer in one dispatch. Truncate to the
+    // same cap that gate the turndown pass, or a multi-MB string freezes the
+    // UI thread in the CM6 transaction that follows.
+    if (fallback.length > _MAX_HTML_PASTE_BYTES) {
+      const truncated = fallback.slice(0, _MAX_HTML_PASTE_BYTES);
+      _insertAtSelection(view, truncated);
+      if (typeof showToast === "function") {
+        showToast(`Paste truncated to ${_MAX_HTML_PASTE_BYTES} characters`);
+      }
+      return;
+    }
+    _insertAtSelection(view, fallback);
     return;
   }
   _insertAtSelection(view, md);

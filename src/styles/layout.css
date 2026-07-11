@@ -76,6 +76,10 @@
    Gated on BOTH classes so floating windows (which keep a native titlebar and
    only ever get .platform-mac) never inset. */
 body.platform-mac.titlebar-overlay { --traffic-light-inset: 78px; }
+/* Ribbon is the leftmost column, flush under the overlay traffic lights
+   (trafficLightPosition y:14). Drop its first icon below that band so it does
+   not collide, and so its vertical center lines up with the header-left icons. */
+body.platform-mac.titlebar-overlay .ribbon { padding-top: calc(8px + var(--header-h)); }
 
 .header-bar {
   height: var(--header-h);
@@ -463,6 +467,11 @@ body.platform-mac.titlebar-overlay { --traffic-light-inset: 78px; }
 /* Split ⇄ unsplit visibility toggle (body class set in renderWorkspaceTree). */
 body:not(.layout-unsplit) #header-tabs { display: none; }
 body.layout-unsplit .workspace-leaf > .workspace-tabs { display: none; }
+/* When split, tabs move into each pane's own strip and the header keeps only
+   the icons. Drop the header's divider so it + the pane tab strips read as one
+   fixed top region instead of two stacked bars (the per-pane strips carry the
+   divider). Header height never changes, so nothing "jumps". */
+body:not(.layout-unsplit) .header-bar { border-bottom: none; }
 
 .workspace-leaf-content {
   flex: 1;
@@ -513,6 +522,34 @@ body.layout-unsplit .workspace-leaf > .workspace-tabs { display: none; }
   padding: 40px max(48px, calc(50% - 340px));
   user-select: text;
 }
+
+/* Empty-tab ("New tab") action menu — Obsidian-style centered links that
+   replace the editor body/title while a pane has no file open. */
+.editor-content.has-empty-menu {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.editor-content.has-empty-menu > .inline-title,
+.editor-content.has-empty-menu > .editor-body,
+.editor-content.has-empty-menu > .properties-panel { display: none; }
+.empty-tab-menu {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+}
+.empty-tab-action {
+  background: none;
+  border: none;
+  color: var(--accent);
+  font-size: 15px;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 4px;
+}
+.empty-tab-action:hover { background: var(--hover-bg); }
+.empty-tab-shortcut { color: var(--text-muted); }
 
 .inline-title {
   font-family: var(--font-editor);

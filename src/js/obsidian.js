@@ -152,33 +152,46 @@ class Vault extends Events {
       .filter(p => !p.endsWith('/'))
       .map(p => new TFile(this, p));
   }
+  // NOTE: every Vault mutation routes through the `api.*` wrappers
+  // (api_io.js) — NOT raw invokeApi. Two parallel invoke surfaces (the shim
+  // calling invoke('rename_file', ...) while the real wrapper calls
+  // invoke('rename_entry', ...)) is how the original shim ended up calling
+  // non-existent commands (rename_file, delete_trash, read_binary,
+  // write_binary) and sending wrong arg names (content vs contents). Routing
+  // through api.* gives one source of truth for command names and arg shapes.
+  // The `options.mtime` param is intentionally dropped: the api wrappers
+  // don't accept it, and birthtime/mtime is handled separately on the backend
+  // (EH-0011's set_modified path). Passing it through here would re-introduce
+  // the arg-shape divergence the wrapper consolidation fixed.
   async create(path, data, options) {
-    await invokeApi('create_note', { rel: path, content: data, mtime_ms: options?.mtime });
+    await api.createNote(path, data);
     return new TFile(this, path);
   }
   async createBinary(path, data, options) {
-    await invokeApi('create_attachment', { rel: path, bytes: Array.from(new Uint8Array(data)), mtime_ms: options?.mtime });
+    // Raw IPC body (not a JSON int-array) — api.createAttachment sends the
+    // bytes as a raw body + percent-encoded rel header, avoiding the ~4×
+    // serialization blowup Array.from(bytes) would impose on a multi-MB write.
+    await api.createAttachment(path, new Uint8Array(data));
     return new TFile(this, path);
   }
   async createFolder(path) {
-    await invokeApi('create_folder', { rel: path });
+    await api.createFolder(path);
     const dir = path.endsWith('/') ? path : path + '/';
     return new TFolder(this, dir);
   }
   async read(file) {
-    return await invokeApi('read_file', { rel: file.path });
+    return await api.readFile(file.path);
   }
   async readBinary(file) {
-    const bytes = await invokeApi('read_binary', { rel: file.path });
-    return new Uint8Array(bytes).buffer;
+    const bytes = await api.readFileBinary(file.path);
+    return bytes.buffer;
   }
   cachedRead(file) { return this.read(file); }
   async modify(file, data, options) {
-    await invokeApi('write_file', { rel: file.path, content: data, mtime_ms: options?.mtime });
+    await api.writeFile(file.path, data);
   }
   async modifyBinary(file, data, options) {
-    const bytes = Array.from(new Uint8Array(data));
-    await invokeApi('write_binary', { rel: file.path, bytes, mtime_ms: options?.mtime });
+    await api.writeFileBinary(file.path, new Uint8Array(data));
   }
   async append(file, data, options) {
     const existing = await this.read(file);
@@ -191,14 +204,13 @@ class Vault extends Events {
     return result;
   }
   async delete(file, permanent) {
-    const cmd = permanent ? 'delete_permanent' : 'delete_trash';
-    await invokeApi(cmd, { rel: file.path, system: false });
+    await api.deleteEntry(file.path, permanent ? 'permanent' : 'trash');
   }
   async trash(file, system) {
-    await invokeApi('delete_trash', { rel: file.path, system: !!system });
+    await api.deleteEntry(file.path, 'trash');
   }
   async rename(file, newPath) {
-    await invokeApi('rename_file', { rel: file.path, new_rel: newPath });
+    await api.renameEntry(file.path, newPath, true);
   }
   async copy(file) {
     const data = await this.read(file);
@@ -729,12 +741,30 @@ function normalizePath(path) {
   return p;
 }
 
+// Plugin network access: requestUrl gives a plugin raw fetch(). It is governed
+// by the webview's CSP `connect-src` directive in tauri.conf.json — a host not
+// listed there will fail silently from the plugin's perspective. This is the
+// documented policy (see plugin_loader.js's security-model comment): we do NOT
+// proxy or allow-list here; tightening network access is a CSP change. On
+// failure we log a diagnosable message so a plugin dev isn't left guessing why
+// a fetch returned no response. Combined with the consent gate (#1), a plugin
+// must be per-device trusted before its code (and thus requestUrl) runs at all.
 async function requestUrl(opts) {
-  const resp = await fetch(opts.url, {
-    method: opts.method || 'GET',
-    headers: opts.headers || {},
-    body: opts.body || undefined,
-  });
+  let resp;
+  try {
+    resp = await fetch(opts.url, {
+      method: opts.method || 'GET',
+      headers: opts.headers || {},
+      body: opts.body || undefined,
+    });
+  } catch (err) {
+    console.warn(
+      `[plugins] requestUrl to ${opts.url} failed — plugin network access is ` +
+      `governed by CSP connect-src in tauri.conf.json`,
+      err
+    );
+    throw err;
+  }
   const text = await resp.text();
   let json;
   try { json = JSON.parse(text); } catch (_) { json = null; }
@@ -1025,15 +1055,6 @@ function setIcon(parentEl, iconId) {
   } else {
     parentEl.empty?.();
   }
-}
-
-// ── Helper ──────────────────────────────────────────────────────────────
-
-function invokeApi(cmd, args) {
-  if (typeof window.__TAURI__?.core?.invoke === 'function') {
-    return window.__TAURI__.core.invoke(cmd, args);
-  }
-  return Promise.reject(new Error('Tauri invoke not available'));
 }
 
 // ── Exported module object ──────────────────────────────────────────────

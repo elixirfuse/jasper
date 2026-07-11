@@ -173,6 +173,52 @@ pub fn create_folder(rel: String, state: State<AppState>) -> Result<FileNode, Va
     })
 }
 
+/// Read a vault-relative file's raw bytes (binary twin of [`read_file`]).
+/// Returns `Vec<u8>` which Tauri serializes as a raw IPC body (not a JSON
+/// int-array) — avoids the ~4× serialization blowup a JSON byte array would
+/// impose on a multi-MB read. Size-capped at 100 MB (matching the
+/// attachment/media cap) to bound memory; larger files need streaming.
+///
+/// Backs the Obsidian shim's `Vault.readBinary` (obsidian.js) so plugins
+/// reading non-text attachments go through the same containment + cap as
+/// every other file read, instead of a non-existent `read_binary` command.
+#[tauri::command]
+pub fn read_file_binary(rel: String, state: State<AppState>) -> Result<Vec<u8>, VaultError> {
+    with_root(&state, |root| fsio::read_file_binary_at(root, &rel))
+}
+
+/// Overwrite an existing file with raw bytes (binary twin of [`write_file`]),
+/// for the Obsidian shim's `Vault.modifyBinary`. Takes a RAW IPC body (not a
+/// JSON int-array) plus a percent-encoded `rel` header — same contract as
+/// [`create_attachment`], but overwrites instead of creating-new-with-suffix.
+/// Size-capped at 100 MB to match the attachment write path.
+#[tauri::command]
+pub fn write_file_binary(
+    request: tauri::ipc::Request<'_>,
+    state: State<AppState>,
+) -> Result<(), VaultError> {
+    let contents = match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => bytes.clone(),
+        tauri::ipc::InvokeBody::Json(_) => {
+            return Err(VaultError::InvalidPath(
+                "write_file_binary expects a raw byte body".into(),
+            ))
+        }
+    };
+    let rel_encoded = request
+        .headers()
+        .get("rel")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| VaultError::InvalidPath("write_file_binary missing rel header".into()))?;
+    let rel = crate::protocol::percent_decode_path(rel_encoded);
+    let rel_for_op = rel.clone();
+    // Core does the size cap + containment + exists-gate + atomic write.
+    mutate_and_record(&state, &rel, move |root| {
+        fsio::write_file_binary_at(root, &rel_for_op, &contents)
+    })?;
+    Ok(())
+}
+
 /// Rename or move an entry.
 #[tauri::command]
 pub fn rename_entry(

@@ -690,6 +690,45 @@ async function runTests() {
   assert('_dropIndex past last tab -> N', _dropIndex(bar16, r16[2].right + 50) === 3);
   document.body.removeChild(bar16);
 
+  // ── 17. Empty-tab action menu offers the three Obsidian actions. ──
+  const _probe = document.createElement('div');
+  _probe.innerHTML = _emptyTabMenuHTML();
+  const _acts = [..._probe.querySelectorAll('.empty-tab-action')].map(b => b.dataset.action);
+  assert(
+    'empty-tab menu offers create-new-note / open-quick-switcher / close-tab',
+    _acts.length === 3 && _acts[0] === 'create-new-note' &&
+      _acts[1] === 'open-quick-switcher' && _acts[2] === 'close-tab',
+    'actions=' + JSON.stringify(_acts)
+  );
+
+  // ── 18. Committing an inline-title edit renames the backing file. ──
+  // Drives the no-backend branch (window.__TAURI__ removed) so the test asserts
+  // the pure name computation: extension preserved, folder preserved, tab synced.
+  async function _renameCase(path, typed, expectPath) {
+    const leafEl = document.createElement('div');
+    leafEl.className = 'workspace-leaf';
+    leafEl.dataset.leafId = 'rn-leaf';
+    leafEl.innerHTML = '<div class="workspace-tabs"><div data-role="tab-bar">' +
+      '<button class="tab-new">+</button></div></div>' +
+      '<h1 data-role="inline-title"></h1>';
+    document.body.appendChild(leafEl);
+    const tab = { id: 'rn-tab', title: path.split('/').pop().replace(/\.md$/, ''), type: 'md', path };
+    state.workspace = { root: { kind: 'leaf', id: 'rn-leaf', tabs: [tab], activeTabId: 'rn-tab' }, activeLeafId: 'rn-leaf' };
+    const titleEl = leafEl.querySelector('[data-role="inline-title"]');
+    titleEl.textContent = typed;
+    const savedTauri = window.__TAURI__;
+    delete window.__TAURI__;
+    await _commitInlineTitleRename(titleEl);
+    window.__TAURI__ = savedTauri;
+    const ok = tab.path === expectPath && titleEl.textContent === typed;
+    document.body.removeChild(leafEl);
+    return { ok, path: tab.path, title: tab.title };
+  }
+  const rn1 = await _renameCase('Untitled.md', 'Meeting', 'Meeting.md');
+  assert('rename: root note keeps .md extension', rn1.ok, 'path=' + rn1.path + ' title=' + rn1.title);
+  const rn2 = await _renameCase('notes/Old.md', 'New', 'notes/New.md');
+  assert('rename: sub-folder path is preserved', rn2.ok, 'path=' + rn2.path + ' title=' + rn2.title);
+
   printResults();
 }
 

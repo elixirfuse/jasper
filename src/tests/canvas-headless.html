@@ -284,6 +284,46 @@ const FIXTURE_CANVAS = JSON.stringify({
     'state=' + JSON.stringify(_canvasStateFor('leaf-test')),
   );
 
+  // ── Acceptance 11: canvas persistence (data-loss fix). A mutation
+  // schedules a debounced save; flushing it writes the serialized model via
+  // api.writeFile and clears tab.dirty. Stub the globals the save path reads
+  // (state/findNodeById/renderTabs/api/showToast) that live in
+  // data.js/workspace.js/views.js/api_io.js, not loaded in this fixture.
+  {
+    const writes = [];
+    window.api = { writeFile: (path, data) => { writes.push({ path, data }); return Promise.resolve(); } };
+    window.renderTabs = () => {};
+    window.showToast = () => {};
+    const tab = { id: 'ctab', type: 'canvas', path: 'Board.canvas', dirty: false };
+    const leaf = { id: 'save-leaf', kind: 'leaf', tabs: [tab], activeTabId: 'ctab' };
+    window.state = { workspace: { root: leaf } };
+    window.findNodeById = (node, id) => (node && node.id === id ? node : null);
+
+    // Mount a scene so CANVAS_STATE has an entry for this leaf to serialize.
+    const c2 = document.createElement('canvas');
+    container.appendChild(c2);
+    mountCanvasScene('save-leaf', c2, container, parseCanvasFile(FIXTURE_CANVAS));
+
+    scheduleCanvasSave('save-leaf'); // as canvas/interactions.js does post-mutation
+    assert('scheduleCanvasSave() marks the active canvas tab dirty', tab.dirty === true, 'dirty=' + tab.dirty);
+
+    flushCanvasSave('save-leaf'); // cancels the 500ms timer + saves immediately
+    await Promise.resolve(); await Promise.resolve(); // let the async writeFile settle
+
+    assert('flushCanvasSave() wrote exactly one canvas file', writes.length === 1, 'writes=' + writes.length);
+    const wrote = writes[0] || {};
+    let reparsed = {};
+    try { reparsed = JSON.parse(wrote.data); } catch (_) { /* leave empty → assertion fails */ }
+    assert(
+      'written payload is the serialized model (path + 3 nodes/1 edge)',
+      wrote.path === 'Board.canvas' && reparsed.nodes && reparsed.nodes.length === 3 && reparsed.edges.length === 1,
+      JSON.stringify({ path: wrote.path, nodes: reparsed.nodes && reparsed.nodes.length, edges: reparsed.edges && reparsed.edges.length }),
+    );
+    assert('tab.dirty cleared after a successful save', tab.dirty === false, 'dirty=' + tab.dirty);
+
+    disposeCanvasLeaf('save-leaf');
+  }
+
   printResults();
 })();
 </script>

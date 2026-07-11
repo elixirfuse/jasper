@@ -16,18 +16,44 @@ function registerWatcherListener() {
     const { rel_path } = event.payload || {};
 
     if (rel_path && state && state.workspace) {
-      const dirtyTab = getAllLeafIds(state.workspace.root)
+      const matching = getAllLeafIds(state.workspace.root)
         .map(id => findNodeById(state.workspace.root, id))
-        .flatMap(leaf => leaf.tabs)
-        .find(t => t.path === rel_path && t.dirty);
-      if (dirtyTab) {
-        const label = dirtyTab.title || rel_path;
+        .flatMap(leaf => (leaf.tabs || []).map(t => ({ leaf, t })))
+        .filter(({ t }) => t.path === rel_path);
+      const dirty = matching.find(({ t }) => t.dirty);
+      if (dirty) {
+        // Never clobber unsaved edits — toast and let the user resolve.
+        const label = dirty.t.title || rel_path;
         showToast(`"${label}" was changed externally. Save or discard your edits to sync.`);
+      }
+      // Refresh every CLEAN open tab pointing at the changed file: its cached
+      // tab.content / reading-view HTML are now stale relative to disk. The md
+      // view mounts straight from tab.content (no re-read), so we must re-read
+      // here rather than null it out. Dirty tabs are handled by the toast.
+      for (const { leaf, t } of matching) {
+        if (!t.dirty) _refreshCleanTabFromDisk(leaf, t);
       }
     }
 
     await reloadVaultTree();
   });
+}
+
+// Re-read a clean open tab's content from disk after an external change and,
+// if it's the visible active tab, re-render it. Async read is re-validated on
+// resolve (the user may have edited/closed/switched the tab meanwhile).
+function _refreshCleanTabFromDisk(leaf, tab) {
+  if (!tab.path) return;
+  api.readFile(tab.path).then(text => {
+    const live = (leaf.tabs || []).find(x => x.id === tab.id);
+    if (!live || live.dirty || live.path !== tab.path) return;
+    if (live.content === text) return; // unchanged (e.g. our own echoed write)
+    live.content = text;
+    live._renderedHtml = null;
+    if (leaf.activeTabId === live.id && typeof renderEditorForActiveTab === 'function') {
+      renderEditorForActiveTab(leaf.id);
+    }
+  }).catch(() => { /* deleted/unreadable — reloadVaultTree drops it from the tree */ });
 }
 
 // Re-read the vault tree from the backend and rebuild VAULT, preserving open folders.
@@ -47,6 +73,14 @@ async function reloadVaultTree() {
   }
 
   renderFileTree();
+
+  // Keep the plugin App's file view in sync with the tree. Without this,
+  // app._fileList retains its boot-time snapshot and vault.getMarkdownFiles()
+  // etc. drift the moment the watcher fires. Folders carry a trailing '/'
+  // marker (see _vaultPluginFileList).
+  if (window.__pluginApp && typeof _vaultPluginFileList === 'function') {
+    window.__pluginApp._fileList = _vaultPluginFileList();
+  }
 }
 
 // Subscribe to `vault://config-changed` events.
@@ -103,9 +137,14 @@ function registerWorkspaceWatcherListener() {
 async function _handleCliOpenVault(vaultId) {
   if (typeof vaultId !== 'string') return;
   try {
-    flushHotkeysNow();
-    flushWorkspaceNow();
-    flushVaultConfigNow();
+    // Flush ALL pending debounced writes (editor + canvas + the three config
+    // debounces) against the OLD vault before switching — the previous
+    // hotkeys/workspace-only flush left editor/canvas edits to misdirect onto
+    // the new vault (or get dropped). Shared with the UI switch path.
+    await flushAllDebouncedSaves();
+    // Clear per-vault in-memory bookmarks (see _applyOpenedVault) so
+    // previous-vault paths don't linger after the switch.
+    if (state.bookmarks && typeof state.bookmarks.clear === 'function') state.bookmarks.clear();
     // Tear down the OLD vault's plugins before switching context so a pending
     // onload/onunload doesn't run against the new vault's App state. Mirrors
     // the cold-start ordering (open -> config -> boot) in reverse on the way
@@ -113,6 +152,7 @@ async function _handleCliOpenVault(vaultId) {
     // loaded, but wrap it so a plugin unload throwing can't abort the switch.
     try { await _shutdownPlugins(); } catch (e) { console.warn('[cli] shutdown plugins failed:', e); }
     const nodes = await api.openVault(vaultId);
+    state.activeVaultId = vaultId;
     VAULT = nodes.map(n => toVaultNode(n, null));
     await _loadAndApplyVaultConfig();
     // Boot the NEW vault's plugins after the vault is open and per-vault config
@@ -151,9 +191,37 @@ function _handleCliSearch(payload) {
   }
 }
 
+// Command ids the CLI socket is allowed to invoke. DEFAULT-DENY: any local
+// process that can reach the socket can send a cli://command, so this is a
+// trust boundary — only navigation / search / view-toggle commands are exposed.
+// Destructive or file-mutating actions (delete, close-pane, rename, etc.) are
+// intentionally absent; open-file / open-vault / search have their own dedicated
+// verbs and don't go through here. Keep this list conservative; a new command
+// added elsewhere is denied here until explicitly listed.
+const _CLI_ALLOWED_COMMANDS = new Set([
+  'open-quick-switcher',
+  'open-command-palette',
+  'open-settings',
+  'toggle-reading-view',
+  'toggle-left-sidebar',
+  'toggle-right-sidebar',
+  'open-graph-view',
+  'search-in-vault',
+  'open-daily-note',
+  'create-new-note',
+  'new-tab',
+  'split-right',
+  'split-down',
+]);
+
 function _handleCliCommand(payload) {
   const { id } = payload || {};
-  if (id) handleAction(id, null);
+  if (!id) return;
+  if (!_CLI_ALLOWED_COMMANDS.has(id)) {
+    console.warn(`[cli] blocked non-allowlisted command id: ${id}`);
+    return;
+  }
+  handleAction(id, null);
 }
 
 // cli:// verb routing — ONE dispatch table shared by the live listener and the
@@ -205,25 +273,40 @@ async function _replayPendingCliEvents() {
   }
 }
 
-// Flush every pending debounced write before the window closes.
-async function _flushAllPendingSaves() {
+// Flush every pending debounced write (editor, canvas, hotkeys, workspace,
+// vault-config) — the ONE place that knows the full set. Awaited before any
+// vault switch (so the OLD vault's config debounces land against the OLD
+// vault, not the incoming one) AND at window close. Does NOT tear down
+// plugins: vault switch orchestrates its own shutdown→boot, and quit adds
+// shutdown via _flushAllPendingSaves below.
+async function flushAllDebouncedSaves() {
   try {
     await Promise.all([
       flushEditorSavesNow(),
+      flushAllCanvasSavesNow(),
       flushHotkeysNow(),
       flushWorkspaceNow(),
       flushVaultConfigNow(),
-      _shutdownPlugins(),
     ]);
   } catch (err) {
-    console.warn('[quit] flush failed:', err);
+    console.warn('[flush] debounced save flush failed:', err);
   }
+}
+
+// Flush every pending write before the window closes, plus tear down plugins.
+async function _flushAllPendingSaves() {
+  await flushAllDebouncedSaves();
+  try { await _shutdownPlugins(); } catch (err) { console.warn('[quit] plugin shutdown failed:', err); }
 }
 
 // Wire the appWindow onCloseRequested handler.
 function registerCloseFlush() {
   const winApi = window.__TAURI__ && window.__TAURI__.window;
   if (!winApi || typeof winApi.getCurrentWindow !== 'function') {
+    // Fallback ONLY for the non-Tauri (browser/headless) path. The real flush
+    // is the awaited onCloseRequested handler below; this beforeunload is
+    // fire-and-forget (async flush may not settle before unload). Keep the
+    // Tauri path — don't "simplify" by collapsing to beforeunload alone.
     window.addEventListener('beforeunload', () => { _flushAllPendingSaves(); });
     return;
   }

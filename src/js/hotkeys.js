@@ -68,6 +68,12 @@ function eventToChord(event) {
   if (lower === 'shift' || lower === 'control' || lower === 'alt' || lower === 'meta') {
     return null;
   }
+  // '+' is the chord separator, so a literal '+' terminal key can't round-trip
+  // ("Mod++".split('+') loses the terminal). Reject it at capture rather than
+  // storing an un-matchable chord — the user can bind '=' (same physical key).
+  if (key === '+') {
+    return null;
+  }
   const parts = [];
   // Mod = primary platform modifier (Cmd on macOS, Ctrl elsewhere). We
   // record whichever of meta/ctrl fired so the chord round-trips on the
@@ -190,7 +196,12 @@ function dispatchCommand(event) {
 // Copy the current DEFAULT_HOTKEYS table into state.hotkeys. Synchronous so the
 // non-async callers (setHotkey, resetAllHotkeys) can use it.
 function _seedHotkeysFromDefaults() {
-  if (!state.hotkeys) state.hotkeys = {};
+  // Object.create(null): the merged map is populated from a hand-editable,
+  // synced .jasper/hotkeys.json. A "__proto__" key is already filtered in
+  // mergeHotkeys (line ~229), but a null-prototype object eliminates the
+  // entire prototype-pollution class at the root — mirrors graph.js's
+  // fileTags/folderColors maps (graph.js:153,292). Both layers stay.
+  if (!state.hotkeys) state.hotkeys = Object.create(null);
   for (const id of Object.keys(DEFAULT_HOTKEYS)) {
     state.hotkeys[id] = DEFAULT_HOTKEYS[id].slice();
   }
@@ -220,7 +231,11 @@ async function initHotkeys() {
 // future/disabled commands survive a round-trip). Called after a vault
 // opens (loadHotkeys) and on hot-reload (vault://hotkeys-changed).
 function mergeHotkeys(overrides) {
-  const merged = {};
+  // Object.create(null): null-prototype so a "__proto__" key from a synced
+  // .jasper/hotkeys.json stores as a plain key, not a prototype rewire.
+  // Defense-in-depth alongside the explicit __proto__/constructor/prototype
+  // filter below (which also handles the delete-on-empty-array case).
+  const merged = Object.create(null);
   for (const id of Object.keys(DEFAULT_HOTKEYS)) {
     merged[id] = DEFAULT_HOTKEYS[id].slice();
   }
@@ -289,7 +304,7 @@ function resetHotkey(commandId) {
 
 // Restore every command to its default.
 function resetAllHotkeys() {
-  state.hotkeys = {};
+  state.hotkeys = Object.create(null);
   _seedHotkeysFromDefaults();
   _requestSaveHotkeys();
 }

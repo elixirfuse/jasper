@@ -60,9 +60,13 @@ function mountEditor(leafId, docText) {
 // Immediately flush every pending debounced editor write, cancelling all
 // per-leaf timers. Unlike the vault-config/hotkey/workspace flushes, editor
 // saves have no timer→payload map — the timeout closes over its own (tab,leaf).
-// So walk the live workspace and save each leaf's active tab (saveActiveTab
-// no-ops on clean/pathless tabs). Called on app quit so a change typed inside
-// the 500ms debounce window isn't lost. Returns a promise resolving when all
+// So walk the live workspace and save EVERY dirty file tab, not just each
+// leaf's active one: a user can edit tab A then switch to tab B within the
+// 500ms debounce window; A stays dirty with a live timer, and clearing the
+// timer here (above) without saving A would silently drop that edit. Canvas
+// tabs are saved by flushAllCanvasSavesNow; skip them so we don't writeFile
+// their JSON through the markdown path. saveActiveTab no-ops on clean tabs.
+// Called on app quit / vault switch. Returns a promise resolving when all
 // in-flight writes settle.
 function flushEditorSavesNow() {
   editorSaveTimers.forEach(t => clearTimeout(t));
@@ -71,7 +75,11 @@ function flushEditorSavesNow() {
   const saves = [];
   const walk = (node) => {
     if (!node) return;
-    if (node.tabs) { if (node.activeTabId) saves.push(saveActiveTab(node.activeTabId, node.id)); }
+    if (node.tabs) {
+      for (const t of node.tabs) {
+        if (t.dirty && t.path && t.type !== 'canvas') saves.push(saveActiveTab(t.id, node.id));
+      }
+    }
     if (node.children) node.children.forEach(walk);
   };
   walk(state.workspace && state.workspace.root);
@@ -124,6 +132,10 @@ function wrapSelection(marker) {
   const view = handle._view && handle._view();
   if (!view) return;
   const editorState = view.state;
+  // Prefer the named EditorSelection factory exported from the CM6 bundle;
+  // fall back to reaching through the live selection's constructor if an older
+  // bundle / headless stub doesn't expose it.
+  const ES = (window.JasperEditor && window.JasperEditor.EditorSelection) || editorState.selection.constructor;
   const changes = editorState.changeByRange((range) => {
     const { from, to } = range;
     const hasSel = to > from;
@@ -150,16 +162,16 @@ function wrapSelection(marker) {
       const newFrom = from - marker.length;
       const newTo = to + marker.length;
       const sel = hasSel
-        ? editorState.selection.constructor.range(newFrom + marker.length, newTo - marker.length)
-        : editorState.selection.constructor.range(newFrom, newFrom);
+        ? ES.range(newFrom + marker.length, newTo - marker.length)
+        : ES.range(newFrom, newFrom);
       return { changes: { from: newFrom, to: newTo, insert }, range: sel };
     }
     // Wrap: insert marker pair around the selection (or at the cursor for an
     // empty selection, leaving the cursor between the markers).
     const insert = marker + selText + marker;
     const sel = hasSel
-      ? editorState.selection.constructor.range(from + marker.length, to + marker.length)
-      : editorState.selection.constructor.range(from + marker.length, from + marker.length);
+      ? ES.range(from + marker.length, to + marker.length)
+      : ES.range(from + marker.length, from + marker.length);
     return { changes: { from, to, insert }, range: sel };
   });
   view.dispatch(changes);

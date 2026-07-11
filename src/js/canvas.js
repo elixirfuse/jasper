@@ -274,6 +274,111 @@ function disposeCanvasLeaf(leafId) {
   CANVAS_STATE.delete(leafId);
 }
 
+// ── Persistence (mirrors editor_ui.js's debounced save) ─────────────────
+//
+// Canvas interactions (node drag, resize, double-click create) mutate
+// state.model in place but, unlike the editor, had NO write-back path to the
+// .canvas file — closing the tab silently dropped every edit. This block
+// mirrors editor_ui.js's editorSaveTimers pattern: a per-leaf 500ms debounced
+// serialize + writeFile after each mutation, plus flush hooks on tab close
+// (flushCanvasSave) and app quit (flushAllCanvasSavesNow) so a change inside
+// the debounce window is never lost.
+//
+// `state` here is the module-level workspace state (data.js), NOT the canvas
+// CANVAS_STATE entry — naming collision is unfortunate but matches the rest
+// of the codebase (editor_ui.js uses the same shadowing).
+
+const canvasSaveTimers = new Map();
+const CANVAS_SAVE_DELAY = 500;
+
+// Serialize the in-memory {nodes, edges} model back to a JSONCanvas JSON
+// string for writing to the .canvas file. Preserves only the spec fields the
+// normalizer kept (parseCanvasFile/_normalizeCanvasNode), so round-tripping
+// doesn't accumulate unknown/forward-compat fields the parse silently dropped.
+function serializeCanvasModel(canvasState) {
+  return JSON.stringify({
+    nodes: canvasState.model.nodes || [],
+    edges: canvasState.model.edges || [],
+  });
+}
+
+// Schedule a debounced save for `leafId`'s active canvas tab. Sets tab.dirty
+// so the tab title shows the unsaved marker, then debounces
+// saveActiveCanvasTab — mirroring editor_ui.js's onEditorDocChange. Called
+// from canvas/interactions.js after each mutation (drag/resize/create).
+function scheduleCanvasSave(leafId) {
+  const leaf = findNodeById(state.workspace.root, leafId);
+  const tab = leaf ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
+  if (!tab || tab.path == null) return; // only vault-backed canvas files persist
+  if (!tab.dirty) {
+    tab.dirty = true;
+    renderTabs(leafId);
+  }
+  clearTimeout(canvasSaveTimers.get(leafId));
+  canvasSaveTimers.set(leafId, setTimeout(() => saveActiveCanvasTab(tab.id, leafId), CANVAS_SAVE_DELAY));
+}
+
+// Debounced write target — mirrors editor_ui.js's saveActiveTab. Persists the
+// canvas model and clears dirty. On failure the tab stays dirty and an error
+// surfaces (so a retry on the next mutation or quit-flush can pick it up).
+async function saveActiveCanvasTab(tabId, leafId) {
+  const leaf = leafId ? findNodeById(state.workspace.root, leafId) : null;
+  const tab = leaf ? leaf.tabs.find(t => t.id === tabId) : null;
+  if (!tab || tab.path == null || !tab.dirty) return;
+  const canvasState = CANVAS_STATE.get(leafId);
+  if (!canvasState) return;
+  const snapshot = serializeCanvasModel(canvasState);
+  try {
+    await api.writeFile(tab.path, snapshot);
+    // Only clear dirty if no newer mutation arrived; otherwise a later
+    // debounce saves the newer state.
+    if (serializeCanvasModel(canvasState) === snapshot) {
+      tab.dirty = false;
+      renderTabs(leaf.id);
+    }
+  } catch (err) {
+    // Keep dirty=true so the next debounce / quit-flush retries.
+    showToast(`Canvas save failed: ${err.message || err.code}`);
+  }
+}
+
+// Flush a pending debounced canvas save for `leafId` immediately. Called from
+// closeTabInLeaf (workspace.js) before the tab is removed — otherwise the
+// queued setTimeout fires after the tab is gone and the last edit is lost.
+// Mirrors editor_ui.js's flushPendingSave.
+function flushCanvasSave(leafId) {
+  const t = canvasSaveTimers.get(leafId);
+  if (!t) return;
+  clearTimeout(t);
+  canvasSaveTimers.delete(leafId);
+  const leaf = findNodeById(state.workspace.root, leafId);
+  if (leaf && leaf.activeTabId) saveActiveCanvasTab(leaf.activeTabId, leafId);
+}
+
+// Immediately flush every pending debounced canvas write, cancelling all
+// per-leaf timers. Walks the live workspace and saves EVERY dirty canvas tab,
+// not just each leaf's active one: switching canvas tabs within the debounce
+// window leaves the previous tab dirty with a live timer, and clearing timers
+// here without saving it would drop that edit (mirrors flushEditorSavesNow).
+// Called on app quit / vault switch. Mirrors editor_ui.js's flushEditorSavesNow.
+function flushAllCanvasSavesNow() {
+  canvasSaveTimers.forEach(t => clearTimeout(t));
+  canvasSaveTimers.clear();
+  if (!window.__TAURI__) return Promise.resolve();
+  const saves = [];
+  const walk = (node) => {
+    if (!node) return;
+    if (node.tabs) {
+      for (const tab of node.tabs) {
+        if (tab.type === 'canvas' && tab.dirty) saves.push(saveActiveCanvasTab(tab.id, node.id));
+      }
+    }
+    if (node.children) node.children.forEach(walk);
+  };
+  walk(state.workspace && state.workspace.root);
+  return Promise.all(saves);
+}
+
 function _resizeCanvasToContainer(state) {
   const canvas = state.canvas, container = state.container;
   if (!canvas || !container) return;
@@ -354,21 +459,32 @@ function exportCanvasPng(leafId, filename) {
 
 const MAX_UNDO_DEPTH = 50;
 
-// Snapshot the current nodes + edges arrays (shallow clone of objects)
-// so undo can restore exact positions. Called by interactions.js before
-// any mutation starts (on mousedown).
-function _canvasSnapshot(state) {
-  state._undoStack ||= [];
-  state._redoStack ||= [];
-  // Deep-ish clone: clone each node/edge object so mutations don't
-  // retroactively corrupt the undo snapshot.
+// Clone the current nodes + edges arrays (shallow clone of each object) so undo
+// can restore exact positions. Returns the snapshot WITHOUT pushing it — the
+// caller captures a pre-mutation snapshot at gesture start and only commits it
+// (via _canvasPushSnapshot) once the gesture actually mutates something, so a
+// bare click/pan doesn't pollute the undo stack.
+function _canvasCaptureSnapshot(state) {
   const nodes = (state.model.nodes || []).map(n => ({ ...n }));
   const edges = (state.model.edges || []).map(e => ({ ...e }));
-  state._undoStack.push({ nodes, edges });
-  // Cap the stack.
+  return { nodes, edges };
+}
+
+// Push a captured snapshot onto the undo stack, cap it, and clear redo (a new
+// mutation invalidates the redo chain).
+function _canvasPushSnapshot(state, snapshot) {
+  state._undoStack ||= [];
+  state._redoStack ||= [];
+  state._undoStack.push(snapshot);
   while (state._undoStack.length > MAX_UNDO_DEPTH) state._undoStack.shift();
-  // Clear redo — a new mutation invalidates the redo chain.
   state._redoStack.length = 0;
+}
+
+// Capture-and-commit in one step. Use ONLY when the caller knows a mutation is
+// happening right now (e.g. dblclick-create) — for drag/resize gestures capture
+// at start and push at end (didDrag) instead, so no-op clicks don't snapshot.
+function _canvasSnapshot(state) {
+  _canvasPushSnapshot(state, _canvasCaptureSnapshot(state));
 }
 
 // Pop the latest snapshot from the undo stack (or the redo stack) and
@@ -377,13 +493,18 @@ function _canvasSnapshot(state) {
 function _canvasUndo(leafId) {
   const state = _canvasStateFor(leafId);
   if (!state) return;
+  if (!state._undoStack || state._undoStack.length === 0) return;
   _canvasSwapStack(state, '_undoStack', '_redoStack');
+  // Restored model differs from disk — persist it (debounced).
+  if (typeof scheduleCanvasSave === 'function') scheduleCanvasSave(leafId);
 }
 
 function _canvasRedo(leafId) {
   const state = _canvasStateFor(leafId);
   if (!state) return;
+  if (!state._redoStack || state._redoStack.length === 0) return;
   _canvasSwapStack(state, '_redoStack', '_undoStack');
+  if (typeof scheduleCanvasSave === 'function') scheduleCanvasSave(leafId);
 }
 
 function _canvasSwapStack(state, fromKey, toKey) {

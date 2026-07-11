@@ -142,6 +142,38 @@ async function confirmNewNote() {
   await createAndOpenNote(name, name.replace('.md',''));
 }
 
+// First free root-level "Untitled.md", "Untitled 1.md", … (case-insensitive,
+// matching the backend's containment checks). Bounded loop with a timestamp
+// fallback so it can never spin forever.
+function _uniqueUntitledName() {
+  const taken = new Set(VAULT.filter(n => n.type === 'file').map(n => n.name.toLowerCase()));
+  if (!taken.has('untitled.md')) return 'Untitled.md';
+  for (let i = 1; i < 1000; i++) {
+    const n = `Untitled ${i}.md`;
+    if (!taken.has(n.toLowerCase())) return n;
+  }
+  return `Untitled ${Date.now()}.md`;
+}
+
+// Obsidian-style new note: create an Untitled file, open it, then focus its
+// inline title so typing a name renames the file (see _commitInlineTitleRename).
+async function createUntitledNote() {
+  const name = _uniqueUntitledName();
+  await createAndOpenNote(name, name.replace(/\.md$/, ''));
+  const leafId = _activeLeaf().id;
+  const el = _leafEl(leafId, 'inline-title');
+  if (!el) return;
+  // Defer: openFileInEditor -> renderEditorForActiveTab just wrote the title.
+  setTimeout(() => {
+    el.focus();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }, 60);
+}
+
 // Create a root-level file on disk (via the backend) then open it by its real
 // rel_path. Shared by the new-note dialog, daily-note, and canvas actions so a
 // tab has a valid backing path from the start, ensuring files survive the next tree refresh.

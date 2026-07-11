@@ -56,12 +56,14 @@ function _attachCanvasInteractions(leafId, state, redraw) {
     const node = (ev.button === 0) ? _nodeAt(ev.clientX, ev.clientY) : null;
     const world = _Camera.worldFromScreen(state.view, canvas, ev.clientX, ev.clientY);
 
-    // Snapshot for undo BEFORE any mutation starts.
-    if (typeof _canvasSnapshot === 'function') _canvasSnapshot(state);
+    // Capture the pre-mutation state for undo, but DON'T push it yet — only a
+    // gesture that actually moves/resizes (didDrag at mouseup) is a mutation.
+    // A bare click/pan must not pollute the undo stack.
+    const preSnapshot = (typeof _canvasCaptureSnapshot === 'function') ? _canvasCaptureSnapshot(state) : null;
 
     if (node && _resizeHandleAt(node, world.x, world.y)) {
       // Resize handle drag.
-      drag = { kind: 'resize', node, startX: ev.clientX, startY: ev.clientY, origW: node.width || 250, origH: node.height || 60 };
+      drag = { kind: 'resize', node, startX: ev.clientX, startY: ev.clientY, origW: node.width || 250, origH: node.height || 60, pre: preSnapshot };
       didDrag = false;
       canvas.style.cursor = 'nwse-resize';
       ev.preventDefault();
@@ -74,12 +76,12 @@ function _attachCanvasInteractions(leafId, state, redraw) {
       // selected nodes; otherwise start a single-node drag.
       const sel = state._selection;
       if (sel && sel.has(node)) {
-        drag = { kind: 'multi', nodeIds: new Set(sel), origPositions: new Map() };
+        drag = { kind: 'multi', nodeIds: new Set(sel), origPositions: new Map(), pre: preSnapshot };
         for (const n of sel) drag.origPositions.set(n, { x: n.x, y: n.y });
       } else {
         // Start fresh single-node selection + drag.
         state._selection = new Set([node]);
-        drag = { kind: 'single', node, origX: node.x, origY: node.y };
+        drag = { kind: 'single', node, origX: node.x, origY: node.y, pre: preSnapshot };
       }
       drag.startX = ev.clientX;
       drag.startY = ev.clientY;
@@ -140,6 +142,15 @@ function _attachCanvasInteractions(leafId, state, redraw) {
   window.addEventListener('mouseup', () => {
     if (drag) {
       canvas.style.cursor = drag.kind === 'resize' ? '' : 'grab';
+      // A mutation happened only if the pointer actually moved (didDrag) AND
+      // this gesture had a pre-snapshot (resize/single/multi — pan carries
+      // none). Commit the pre-snapshot to the undo stack and persist. A bare
+      // click or a pan reaches here with didDrag false or no pre → no undo
+      // entry, no save.
+      if (didDrag && drag.pre) {
+        if (typeof _canvasPushSnapshot === 'function') _canvasPushSnapshot(state, drag.pre);
+        if (typeof scheduleCanvasSave === 'function') scheduleCanvasSave(leafId);
+      }
       drag = null;
     }
   }, { signal });
@@ -169,6 +180,25 @@ function _attachCanvasInteractions(leafId, state, redraw) {
     if (typeof _canvasSnapshot === 'function') _canvasSnapshot(state);
     state.model.nodes.push(newNode);
     redraw(state);
+  }, { signal });
+
+  // ── Undo / redo (canvas-scoped) ───────────────────────────────
+  // Cmd/Ctrl+Z and Cmd/Ctrl+Shift+Z, but ONLY when this leaf is the focused
+  // pane (a canvas view mounts no CM6 editor, so this doesn't fight the
+  // editor's own undo). Use the global _activeLeaf() accessor — the `state`
+  // param here is the canvas CANVAS_STATE entry, not the app state, and the
+  // app-state `const state` isn't on window. AbortController drops this on
+  // leaf teardown.
+  window.addEventListener('keydown', (ev) => {
+    if (typeof _activeLeaf !== 'function' || _activeLeaf()?.id !== leafId) return;
+    const mod = ev.metaKey || ev.ctrlKey;
+    if (!mod || (ev.key || '').toLowerCase() !== 'z') return;
+    ev.preventDefault();
+    if (ev.shiftKey) {
+      if (typeof _canvasRedo === 'function') _canvasRedo(leafId);
+    } else if (typeof _canvasUndo === 'function') {
+      _canvasUndo(leafId);
+    }
   }, { signal });
 
   // ── Wheel zoom via shared helper ──────────────────────────────

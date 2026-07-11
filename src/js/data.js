@@ -58,6 +58,7 @@ const COMMANDS = [
   { label: 'Open graph view',          shortcut: '',    id: 'open-graph-view' },
   { label: 'Open today\'s daily note', shortcut: '',    id: 'open-daily-note' },
   { label: 'Create new canvas',        shortcut: '',    id: 'create-canvas' },
+  { label: 'Export canvas to PNG',     shortcut: '',    id: 'export-canvas-png' },
   { label: 'Search in vault',          shortcut: '⌘⇧F', id: 'search-in-vault' },
   { label: 'Open file recovery',       shortcut: '',    id: null },
   { label: 'Export to PDF',            shortcut: '',    id: null },
@@ -90,6 +91,11 @@ const state = {
   // `vault://config-changed` watcher event. null when no vault is open.
   // Shape: { accent_color: string, font_size: number, delete_mode: string, ... }.
   vaultConfig: null,
+  // The 16-hex id of the currently-open vault (from the registry), or null
+  // when no vault is open. Set in main.js after api.openVault succeeds. Used
+  // as the key for the per-device plugin trust store (api.isPluginTrusted /
+  // api.trustPlugin) so consent is scoped per vault, not global.
+  activeVaultId: null,
   // Vim keymap toggle (EH-0010). Persisted to localStorage['jasper.vim'].
   vimMode: false,
   // Hotkey registry (EH-0016). Shape: { commandId: [chord, ...] }. Seeded from

@@ -307,7 +307,10 @@ pub fn validate_config(merged: &mut Map<String, Value>) {
     }
     // template_date_format / template_time_format: non-empty, bounded string.
     if let Some(v) = merged.get("template_date_format") {
-        let ok = v.as_str().map(|s| !s.is_empty() && s.len() <= 64).unwrap_or(false);
+        let ok = v
+            .as_str()
+            .map(|s| !s.is_empty() && s.len() <= 64)
+            .unwrap_or(false);
         if !ok {
             eprintln!("[vault_config] invalid template_date_format, using default");
             merged.insert(
@@ -317,7 +320,10 @@ pub fn validate_config(merged: &mut Map<String, Value>) {
         }
     }
     if let Some(v) = merged.get("template_time_format") {
-        let ok = v.as_str().map(|s| !s.is_empty() && s.len() <= 64).unwrap_or(false);
+        let ok = v
+            .as_str()
+            .map(|s| !s.is_empty() && s.len() <= 64)
+            .unwrap_or(false);
         if !ok {
             eprintln!("[vault_config] invalid template_time_format, using default");
             merged.insert(

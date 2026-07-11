@@ -5,14 +5,33 @@
    Obsidian API shim (obsidian.js), instantiates the Plugin subclass,
    calls onload(), and manages teardown on vault close.
 
-   Security model (2026-07-09 hardening):
-   - Only plugins the user explicitly enabled in Settings are loaded.
-     Community plugins from synced enable-state are NEVER auto-loaded
-     without per-device user consent.
+   Security model (consent gate, 2026-07-10):
+   - Core plugins (bundled with Jasper) load from .jasper/core-plugins.json
+     enable-state without an extra trust prompt — they ship with the app.
+   - Community plugins (user-installed under .jasper/plugins/) require
+     PER-DEVICE trust recorded in the global app config (jasper.json's
+     trusted_plugins map, keyed by vault id → trusted plugin ids). The
+     synced .jasper/community-plugins.json enable-state alone does NOT
+     trigger a load: _bootPlugins (main.js) checks is_plugin_trusted
+     before evaluating a community plugin's main.js. A plugin not yet
+     trusted is skipped with a notice pointing to Settings → Community
+     Plugins to review and trust it. This closes the synced-vault RCE
+     path where a writable synced folder could plant + enable a plugin.
+   - Plugin network access (requestUrl) is governed by CSP connect-src
+     in tauri.conf.json — see obsidian.js's requestUrl doc comment.
    - The eval context inherits the webview origin (tauri://localhost)
      which already has full IPC access — plugin code runs at the same
      privilege level as Jasper's own frontend code. This is the same
      trust model as Obsidian Desktop.
+   - CSP TRADEOFF: script-src carries 'unsafe-eval' (tauri.conf.json) SOLELY
+     so this loader's indirect eval of consented plugin code can run. It does
+     NOT weaken the defense against untrusted VAULT CONTENT: rendered notes
+     never reach eval — they go through the reading-view double-sanitize
+     (DOMPurify) path, which is unchanged. script-src keeps 'unsafe-inline'
+     OFF (no inline <script>/on*= handlers). The only code that eval runs is
+     a community plugin the user has explicitly trusted per-device (gate above)
+     or a bundled core plugin. If the plugin system is ever removed, drop
+     'unsafe-eval' from the CSP with it.
    - Plugin CSS (styles.css) is injected as a <style> tag scoped to
      the plugin's id so it can be removed on unload.
    ═══════════════════════════════════════════════════════ */
@@ -322,11 +341,80 @@ function unregisterPluginCommand(id) {
   }
 }
 
+// Pure consent-gate selector (extracted from main.js _bootPlugins so the
+// security invariant is headless-testable). Partitions the installed plugins
+// into `enabledDirs` (load these) and `untrustedIds` (community plugins
+// enabled in the synced .jasper/community-plugins.json but NOT per-device
+// trusted — skip + notify the user). Core plugins bypass the gate (bundled,
+// not synced user code). `isTrusted(vaultId, id) => Promise<bool>` is the
+// per-device trust-store check (api.isPluginTrusted, resolving false when no
+// vault is open or not running under Tauri). This is the RCE gate: a writable
+// synced folder can enable a community plugin, but it stays un-loaded until an
+// explicit per-device trust action.
+async function _selectEnabledPlugins(installedPlugins, coreStates, communityIds, vaultId, isTrusted) {
+  const enabledDirs = [];
+  const untrustedIds = [];
+  const communitySet = new Set(communityIds || []);
+  for (const p of installedPlugins || []) {
+    if (coreStates && coreStates[p.id] === true) {
+      enabledDirs.push({ id: p.id, dir: p.dir });
+    } else if (communitySet.has(p.id)) {
+      let trusted = false;
+      if (vaultId) {
+        try {
+          trusted = await isTrusted(vaultId, p.id);
+        } catch (err) {
+          console.warn(`[plugins] trust check failed for ${p.id}, skipping:`, err);
+        }
+      }
+      if (trusted) enabledDirs.push({ id: p.id, dir: p.dir });
+      else untrustedIds.push(p.id);
+    }
+  }
+  return { enabledDirs, untrustedIds };
+}
+
 // ── Attach to window ────────────────────────────────────────────────────
 
 window._loadPlugins = loadPlugins;
+window._selectEnabledPlugins = _selectEnabledPlugins;
 window._unloadAllPlugins = unloadAllPlugins;
 window._reloadPlugins = reloadPlugins;
 window._loadedPluginIds = () => [..._loadedPlugins.keys()];
 window.registerPluginCommand = registerPluginCommand;
 window.unregisterPluginCommand = unregisterPluginCommand;
+
+// ── App-shim hook stubs ─────────────────────────────────────────────────
+// The Obsidian shim (obsidian.js) reads several window.* hooks under
+// `typeof === 'function'` guards (registerCommand, _getLeavesOfType,
+// _renderMarkdown, etc.). Until a real implementation is wired, these
+// explicit no-op stubs ensure plugin calls produce a predictable no-op PLUS
+// a console.warn breadcrumb (instead of a silent no-op that hides the gap).
+// Each guard (`if (typeof window.X !== 'function')`) means a future real
+// implementation assigned elsewhere takes precedence — these only fill holes.
+
+function _definePluginStub(name, fallback, fn) {
+  if (typeof window[name] === 'function') return; // real impl already wired
+  window[name] = function (...args) {
+    console.warn(`[plugins] ${name} is a stub — not yet wired to a real implementation`);
+    return typeof fn === 'function' ? fn(...args) : fallback;
+  };
+}
+
+_definePluginStub('registerCommand', undefined, (cmd) => {
+  // No-op: the command is already tracked in App.commands._map (obsidian.js).
+  // A real impl would add it to the hotkey/command-palette registry.
+});
+_definePluginStub('unregisterCommand', undefined, () => {});
+_definePluginStub('_getLeavesOfType', []);
+_definePluginStub('_getRightLeaf', null);
+_definePluginStub('_getLeaf', null);
+_definePluginStub('_iterateRootLeaves', undefined, () => {});
+_definePluginStub('_iterateAllLeaves', undefined, () => {});
+_definePluginStub('_getActiveFile', null);
+_definePluginStub('_getActiveViewOfType', null);
+_definePluginStub('_metadataGetCache', null);
+_definePluginStub('_metadataResolveLink', null);
+_definePluginStub('_metadataGetBacklinks', { data: {} });
+_definePluginStub('_renderMarkdown', null);
+_definePluginStub('registerView', undefined, () => {});

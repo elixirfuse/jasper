@@ -9,7 +9,7 @@
 // Bundled by esbuild into src/vendor/cm-editor.bundle.js (build-free at
 // runtime). Exposes a single global `JasperEditor`.
 
-import { EditorState, Compartment } from "@codemirror/state";
+import { EditorState, EditorSelection, Compartment } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers, highlightActiveLine, drawSelection } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
@@ -338,5 +338,8 @@ function livePreviewExt(mode) {
 
 // Public surface (the IIFE bundle sets global-name=JasperEditor, so these
 // become window.JasperEditor.create etc.).
-export { create, getCM };
-export default { create, getCM };
+// EditorSelection is re-exported so callers (editor_ui.js wrapSelection) can
+// build ranges via a named factory instead of reaching through a live
+// selection's .constructor (an undocumented CM6 internal).
+export { create, getCM, EditorSelection };
+export default { create, getCM, EditorSelection };

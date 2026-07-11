@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<!--
+  Plugin consent-gate headless test (Critical #1, 2026-07-10) — the pure
+  _selectEnabledPlugins partition (plugin_loader.js) that _bootPlugins
+  (main.js) uses to decide which plugins may load.
+  Run via Playwright (plugin-consent-headless.spec.js).
+
+  Security invariant under test (the synced-vault RCE gate): a community
+  plugin merely ENABLED in the synced .jasper/community-plugins.json must NOT
+  be loaded unless it is ALSO per-device trusted (jasper.json trusted_plugins,
+  checked via api.isPluginTrusted). Core plugins (bundled) bypass the gate.
+
+  Pass criteria (all assertions must print PASS):
+    1. A core-enabled plugin loads (enabledDirs) with no trust check.
+    2. A community plugin enabled AND trusted loads.
+    3. A community plugin enabled but NOT trusted is skipped (untrustedIds),
+       NOT loaded — the RCE gate.
+    4. A community plugin that is not enabled at all is neither loaded nor
+       reported untrusted.
+    5. With no active vault id, an enabled community plugin is treated as
+       untrusted (isTrusted not consulted) — default-deny.
+    6. If the trust check throws, the plugin is skipped (fail-closed), not
+       loaded.
+
+  RESIDUAL (manual, live-app only): first-boot of a vault whose synced
+  community-plugins.json enables an untrusted plugin shows the skip notice
+  and does not execute the plugin's main.js.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Plugin consent gate — _selectEnabledPlugins</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre  { margin: 0; }
+  </style>
+</head>
+<body>
+
+<div id="output"></div>
+
+<script>
+'use strict';
+const results = [];
+let failures = 0;
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label +
+      (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  const summary = document.createElement('pre');
+  summary.style.marginTop = '1em';
+  summary.className = failures === 0 ? 'pass' : 'fail';
+  summary.textContent = failures === 0
+    ? `\nAll ${results.length} assertions passed.`
+    : `\n${failures} of ${results.length} assertions FAILED.`;
+  out.appendChild(summary);
+  window.__TEST_RESULT__   = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__  = results;
+}
+</script>
+
+<!-- Load the gate under test standalone. plugin_loader.js only defines
+     functions + wires window stubs at load (no boot/vault side effects). -->
+<script src="../js/plugin_loader.js"></script>
+
+<script>
+'use strict';
+(async () => {
+  assert('_selectEnabledPlugins is exposed on window', typeof window._selectEnabledPlugins === 'function');
+
+  const installed = [
+    { id: 'core.tags', dir: '/v/.jasper/plugins/core.tags' },
+    { id: 'com.trusted', dir: '/v/.jasper/plugins/com.trusted' },
+    { id: 'com.untrusted', dir: '/v/.jasper/plugins/com.untrusted' },
+    { id: 'com.disabled', dir: '/v/.jasper/plugins/com.disabled' },
+  ];
+  const coreStates = { 'core.tags': true };
+  const communityIds = ['com.trusted', 'com.untrusted']; // com.disabled NOT enabled
+  const trustedSet = new Set(['com.trusted']);
+  const isTrusted = (vid, id) => Promise.resolve(trustedSet.has(id));
+
+  const ids = arr => arr.map(x => x.id).sort();
+
+  // ── Acceptances 1-4: full gate with a vault id.
+  const r = await window._selectEnabledPlugins(installed, coreStates, communityIds, 'vaultA', isTrusted);
+  assert('core-enabled plugin loads without a trust check',
+    ids(r.enabledDirs).includes('core.tags'), 'enabled=' + JSON.stringify(ids(r.enabledDirs)));
+  assert('community + trusted plugin loads',
+    ids(r.enabledDirs).includes('com.trusted'), 'enabled=' + JSON.stringify(ids(r.enabledDirs)));
+  assert('community + UNTRUSTED plugin is skipped, not loaded (RCE gate)',
+    !ids(r.enabledDirs).includes('com.untrusted') && r.untrustedIds.includes('com.untrusted'),
+    'enabled=' + JSON.stringify(ids(r.enabledDirs)) + ' untrusted=' + JSON.stringify(r.untrustedIds));
+  assert('not-enabled community plugin is neither loaded nor reported untrusted',
+    !ids(r.enabledDirs).includes('com.disabled') && !r.untrustedIds.includes('com.disabled'),
+    'enabled=' + JSON.stringify(ids(r.enabledDirs)) + ' untrusted=' + JSON.stringify(r.untrustedIds));
+
+  // ── Acceptance 5: no vault id → enabled community plugins are default-denied
+  // (isTrusted must NOT even be consulted).
+  let consulted = false;
+  const spyTrust = (vid, id) => { consulted = true; return Promise.resolve(true); };
+  const rNoVault = await window._selectEnabledPlugins(installed, coreStates, communityIds, null, spyTrust);
+  assert('no vault id: enabled community plugins are skipped (default-deny)',
+    !ids(rNoVault.enabledDirs).includes('com.trusted')
+      && rNoVault.untrustedIds.includes('com.trusted')
+      && rNoVault.untrustedIds.includes('com.untrusted'),
+    'enabled=' + JSON.stringify(ids(rNoVault.enabledDirs)) + ' untrusted=' + JSON.stringify(rNoVault.untrustedIds));
+  assert('no vault id: the trust check is not consulted', consulted === false);
+  // core still loads regardless of vault id
+  assert('no vault id: core plugin still loads',
+    ids(rNoVault.enabledDirs).includes('core.tags'), 'enabled=' + JSON.stringify(ids(rNoVault.enabledDirs)));
+
+  // ── Acceptance 6: a throwing trust check fails closed (plugin skipped).
+  const throwingTrust = () => Promise.reject(new Error('trust store unreachable'));
+  const rThrow = await window._selectEnabledPlugins(
+    [{ id: 'com.trusted', dir: '/v/x' }], {}, ['com.trusted'], 'vaultA', throwingTrust);
+  assert('trust check throwing → plugin skipped (fail-closed)',
+    rThrow.enabledDirs.length === 0 && rThrow.untrustedIds.includes('com.trusted'),
+    'enabled=' + JSON.stringify(rThrow.enabledDirs) + ' untrusted=' + JSON.stringify(rThrow.untrustedIds));
+
+  printResults();
+})();
+</script>
+
+</body>
+</html>

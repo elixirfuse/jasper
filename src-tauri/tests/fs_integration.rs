@@ -11,8 +11,9 @@
 mod common;
 
 use jasper_lib::{
-    create_attachment_at, create_folder_at, create_note_at, delete_at, read_file_at, read_tree,
-    rename_at, stat_at, write_file_at, VaultError,
+    create_attachment_at, create_folder_at, create_note_at, delete_at, read_file_at,
+    read_file_binary_at, read_tree, rename_at, stat_at, write_file_at, write_file_binary_at,
+    VaultError,
 };
 
 // ── create + read round-trip ──────────────────────────────
@@ -281,3 +282,49 @@ fn create_attachment_restores_explicit_mtime() {
         "mtime must be restored to the caller-supplied value"
     );
 }
+
+// ── binary read/write (Obsidian shim backing) ─────────────
+
+#[test]
+fn binary_write_then_read_round_trips() {
+    let (_guard, root) = common::build_vault();
+    // Non-UTF-8 bytes so we know we're on the binary path, not text.
+    let bytes = [0x00u8, 0xFF, 0x89, 0x50, 0x4E, 0x47];
+    create_attachment_at(&root, "img.png", &[0x00], None).unwrap();
+    write_file_binary_at(&root, "img.png", &bytes).unwrap();
+    let back = read_file_binary_at(&root, "img.png").unwrap();
+    assert_eq!(back, bytes);
+}
+
+#[test]
+fn binary_write_rejects_missing_file() {
+    let (_guard, root) = common::build_vault();
+    // Overwrite-only: a non-existent target is NotFound (use create for new).
+    let r = write_file_binary_at(&root, "nope.bin", &[1, 2, 3]);
+    assert!(matches!(r, Err(VaultError::NotFound)), "got {:?}", r);
+}
+
+#[test]
+fn binary_read_rejects_missing_file() {
+    let (_guard, root) = common::build_vault();
+    let r = read_file_binary_at(&root, "nope.bin");
+    assert!(matches!(r, Err(VaultError::NotFound)), "got {:?}", r);
+}
+
+#[test]
+fn binary_read_rejects_traversal() {
+    let (_guard, root) = common::build_vault();
+    let r = read_file_binary_at(&root, "../escape.bin");
+    assert!(matches!(r, Err(VaultError::InvalidPath(_))), "got {:?}", r);
+}
+
+#[test]
+fn binary_write_rejects_traversal() {
+    let (_guard, root) = common::build_vault();
+    let r = write_file_binary_at(&root, "../escape.bin", &[0]);
+    assert!(matches!(r, Err(VaultError::InvalidPath(_))), "got {:?}", r);
+}
+
+// Size-cap (MAX_BINARY_FILE_SIZE = 100 MB) is a trivial `len > CONST` guard on
+// both paths; not exercised here because it needs a >100 MB allocation, which
+// is wasteful for CI. The read cap shares the same constant and pattern.

@@ -64,6 +64,10 @@ dist-tauri/
 .Trashes
 __MACOSX
 
+# AI things
+.zcode/
+.ralph/
+
 # Tools / Logs
 repomix-output.xml
 *.log

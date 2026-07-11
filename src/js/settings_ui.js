@@ -478,12 +478,43 @@ async function _initCommunityPluginsPanel() {
     cb.addEventListener('change', () => {
       if (cb.checked) {
         enabledSet.add(id);
+        // Consent gate: enabling a community plugin records per-device trust
+        // (jasper.json, keyed by vault id) so its main.js is permitted to load
+        // on the next vault open. Without this, the enable-state in the synced
+        // .jasper/community-plugins.json is set but _bootPlugins skips it as
+        // untrusted — the toggle would appear to do nothing until the user
+        // also trusts it. Recording trust here makes enable == trust, matching
+        // Obsidian's "turn on a plugin = trust it for this device" UX.
+        if (state.activeVaultId) {
+          api.trustPlugin(state.activeVaultId, id).catch(err => {
+            console.error('[settings] trustPlugin failed for', id, err);
+          });
+        }
       } else {
         enabledSet.delete(id);
       }
       api.setCommunityPlugins(Array.from(enabledSet)).catch(err => {
         console.error('[settings] setCommunityPlugins failed', err);
       });
+    });
+  }
+
+  // "Restricted mode" — disable every community plugin and reload so none load
+  // on the next boot. Matches the reset-all-hotkeys button's immediate-action
+  // pattern (no separate confirm modal; the button label is the affordance).
+  // Clearing the enabled-ids list is the real gate: _bootPlugins only attempts
+  // plugins present in community-plugins.json, so an empty list disables all
+  // regardless of the per-device trust store.
+  const restrictedBtn = $('setting-community-restricted-btn');
+  if (restrictedBtn && !restrictedBtn.dataset.bound) {
+    restrictedBtn.dataset.bound = '1';
+    restrictedBtn.addEventListener('click', async () => {
+      try {
+        await api.setCommunityPlugins([]);
+        window.location.reload();
+      } catch (err) {
+        console.error('[settings] restricted mode failed', err);
+      }
     });
   }
 }

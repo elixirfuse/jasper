@@ -66,7 +66,8 @@ pub use config::{
 pub use fsio::{
     atomic_write, atomic_write_bytes, atomic_write_bytes_with_mtime, atomic_write_with_mtime,
     create_attachment_at, create_folder_at, create_note_at, delete_at, probe_case_insensitive,
-    read_file_at, read_tree, rename_at, stat_at, write_file_at, FileStat, RenameResult, VaultError,
+    read_file_at, read_file_binary_at, read_tree, rename_at, stat_at, write_file_at,
+    write_file_binary_at, FileStat, RenameResult, VaultError,
 };
 pub use metadata::{MetadataCache, RewriteReport};
 pub use nav_policy::{classify, NavDecision};
@@ -303,6 +304,8 @@ pub fn run() {
             commands::create_folder,
             commands::rename_entry,
             commands::delete_entry,
+            commands::read_file_binary,
+            commands::write_file_binary,
             commands::render_markdown,
             commands::get_settings,
             commands::set_settings,
@@ -347,6 +350,8 @@ pub fn run() {
             commands::get_community_plugins,
             commands::set_community_plugins,
             commands::read_plugin_file,
+            commands::is_plugin_trusted,
+            commands::trust_plugin,
             commands::query_base,
             commands::list_system_fonts,
             commands::check_for_update,

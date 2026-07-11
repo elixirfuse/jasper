@@ -122,12 +122,15 @@ document.addEventListener('DOMContentLoaded', async () => {
     const target = pickBootVault(vaults);
     if (target) {
       const nodes = await api.openVault(target.id);
+      state.activeVaultId = target.id;
       VAULT = nodes.map(n => toVaultNode(n, null));
       // Load the per-vault config (EH-0015 §2) and apply appearance immediately
       // so the first paint of an auto-opened vault uses its accent/font.
       await _loadAndApplyVaultConfig();
       // Load enabled plugins after the vault is fully open and config is loaded.
-      await _bootPlugins();
+      // Pass target.path so the plugin App gets the real vault name — settings
+      // (state.settings.vault_path) aren't fetched until later in init.
+      await _bootPlugins(target.path);
     }
   } catch (err) {
     // NoVault/NotFound/NotFound are benign on first launch; log others quietly.
@@ -237,7 +240,19 @@ document.addEventListener('DOMContentLoaded', async () => {
 // Load every plugin enabled in core + community enable-state. Called after
 // vault open + config load. Safe to call multiple times (idempotent per
 // plugin). Outside the Tauri runtime this is a no-op.
-async function _bootPlugins() {
+// Build the plugin App's file list from VAULT. Folders MUST carry a trailing
+// '/' — the obsidian.js shim (getRoot/getAllFiles/getFolderByPath) uses that
+// suffix as its folder marker, and rel_path never carries one, so a bare
+// VAULT.map(n => n.rel_path) makes every folder look like a file. Shared by
+// _bootPlugins (boot) and reloadVaultTree (watcher re-sync).
+function _vaultPluginFileList() {
+  return VAULT.map(n => (n.type === 'folder' ? n.rel_path + '/' : n.rel_path));
+}
+
+// `vaultPathHint` lets the cold-start auto-open path pass the vault path
+// directly: at that point state.settings hasn't been fetched yet (it's loaded
+// later in init), so state.settings?.vault_path would yield an empty vault name.
+async function _bootPlugins(vaultPathHint) {
   if (typeof window._loadPlugins !== 'function') return; // loader not loaded
 
   // Create the App singleton for plugin use.
@@ -247,8 +262,8 @@ async function _bootPlugins() {
   const app = window.__pluginApp;
 
   // Sync App state from Jasper's current context.
-  const vaultName = (state.settings?.vault_path || '').split('/').pop() || '';
-  const fileList = VAULT.map(n => n.rel_path);
+  const vaultName = (vaultPathHint || state.settings?.vault_path || '').split('/').pop() || '';
+  const fileList = _vaultPluginFileList();
   try {
     const prefix = await api.getResourcePrefix();
     app._syncFromJasper(vaultName, fileList, prefix || '', '');
@@ -271,12 +286,31 @@ async function _bootPlugins() {
     return;
   }
 
-  // Build the list of enabled plugin dirs from the manifest scan.
-  const enabledDirs = [];
-  for (const p of installedPlugins) {
-    const enabled = coreStates[p.id] === true || communityIds.includes(p.id);
-    if (enabled) {
-      enabledDirs.push({ id: p.id, dir: p.dir });
+  // Build the list of enabled plugin dirs from the manifest scan, applying
+  // the consent gate: core plugins (bundled with Jasper) load from
+  // core-plugins.json without an extra trust prompt. Community plugins
+  // (user-installed, synced) require per-device trust recorded in the global
+  // jasper.json (api.isPluginTrusted, keyed by vault id) before their main.js
+  // is evaluated — a synced .jasper/community-plugins.json enable-state alone
+  // must NOT trigger code execution. Untrusted community plugins are skipped
+  // with a notice so the user knows to review them in Settings.
+  // Consent gate lives in the pure _selectEnabledPlugins (plugin_loader.js) so
+  // the RCE-relevant partition is headless-testable. isTrusted resolves false
+  // outside Tauri so a non-Tauri context never loads community plugins.
+  const { enabledDirs, untrustedIds } = await window._selectEnabledPlugins(
+    installedPlugins,
+    coreStates,
+    communityIds,
+    state.activeVaultId,
+    (vid, id) => (window.__TAURI__ ? api.isPluginTrusted(vid, id) : Promise.resolve(false)),
+  );
+
+  if (untrustedIds.length > 0) {
+    const msg = I18n.t('notice.untrusted_plugins_skipped', { count: untrustedIds.length });
+    if (typeof showToast === 'function') {
+      showToast(msg);
+    } else {
+      console.warn('[plugins]', msg, untrustedIds);
     }
   }
 

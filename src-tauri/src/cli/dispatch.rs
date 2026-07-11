@@ -4,6 +4,27 @@ use super::args::CliRequest;
 use super::resolution::resolve_target_vault;
 use crate::config::GlobalConfig;
 
+/// Command ids a `jasper command=<id>` CLI call is allowed to invoke. Any local
+/// process reaching the socket can send one, so this is a trust boundary:
+/// default-deny, only navigation / search / view-toggle commands. Destructive or
+/// file-mutating actions are intentionally absent. Mirror of the JS
+/// `_CLI_ALLOWED_COMMANDS` set (src/js/listeners.js) — keep both in sync.
+const CLI_ALLOWED_COMMANDS: &[&str] = &[
+    "open-quick-switcher",
+    "open-command-palette",
+    "open-settings",
+    "toggle-reading-view",
+    "toggle-left-sidebar",
+    "toggle-right-sidebar",
+    "open-graph-view",
+    "search-in-vault",
+    "open-daily-note",
+    "create-new-note",
+    "new-tab",
+    "split-right",
+    "split-down",
+];
+
 /// Outcome of a dispatch: either one or more events to emit, or a message to
 /// write back to the CLI caller. The `events` carry the event name + a JSON
 /// payload (already-serialized string) so the daemon/single-instance callback
@@ -79,12 +100,21 @@ pub fn dispatch_request(
                     events
                 }
                 CliRequest::Command { id, .. } => {
-                    let p = serde_json::json!({
-                        "vault_id": vault_id,
-                        "id": id,
-                    })
-                    .to_string();
-                    events.push(("cli://command", p));
+                    // Defense-in-depth: the JS handler (_handleCliCommand,
+                    // listeners.js) is the authoritative allowlist, but reject
+                    // non-allowlisted ids here too so a blocked command never
+                    // even reaches the webview. Keep this list in sync with the
+                    // JS _CLI_ALLOWED_COMMANDS set.
+                    if CLI_ALLOWED_COMMANDS.contains(&id.as_str()) {
+                        let p = serde_json::json!({
+                            "vault_id": vault_id,
+                            "id": id,
+                        })
+                        .to_string();
+                        events.push(("cli://command", p));
+                    } else {
+                        eprintln!("[cli] blocked non-allowlisted command id: {id}");
+                    }
                     events
                 }
                 // Unreachable: matched by the guard above.
@@ -171,6 +201,46 @@ mod tests {
         };
         let out = dispatch_request(&cfg, &req, "/unrelated", None);
         assert!(matches!(out, DispatchOutcome::Message(_)));
+    }
+
+    #[test]
+    fn dispatch_command_allowlisted_id_emits_event() {
+        let cfg = cfg_with_vaults(&["/v/a"]);
+        let id = cfg.vaults.keys().next().unwrap().clone();
+        let req = CliRequest::Command {
+            vault: Some(id.clone()),
+            id: "toggle-reading-view".into(),
+        };
+        let out = dispatch_request(&cfg, &req, "", Some(&id));
+        match out {
+            DispatchOutcome::Events(ev) => {
+                assert_eq!(ev.len(), 1);
+                assert_eq!(ev[0].0, "cli://command");
+                assert!(ev[0].1.contains("\"id\":\"toggle-reading-view\""));
+            }
+            _ => panic!("expected Events"),
+        }
+    }
+
+    #[test]
+    fn dispatch_command_non_allowlisted_id_is_dropped() {
+        let cfg = cfg_with_vaults(&["/v/a"]);
+        let id = cfg.vaults.keys().next().unwrap().clone();
+        // A destructive/unknown id must NOT produce a cli://command event.
+        let req = CliRequest::Command {
+            vault: Some(id.clone()),
+            id: "delete-file".into(),
+        };
+        let out = dispatch_request(&cfg, &req, "", Some(&id));
+        match out {
+            DispatchOutcome::Events(ev) => {
+                assert!(
+                    !ev.iter().any(|(name, _)| *name == "cli://command"),
+                    "non-allowlisted command id must be dropped"
+                );
+            }
+            _ => panic!("expected Events"),
+        }
     }
 
     #[test]

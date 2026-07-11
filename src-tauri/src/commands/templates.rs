@@ -169,9 +169,7 @@ pub fn substitute_template_vars(
 /// Supports: YYYY, YY, MM, DD, HH, mm, ss. All other characters pass through.
 fn format_time(t: std::time::SystemTime, fmt: &str) -> String {
     // Convert SystemTime to UTC datetime components
-    let dur = t
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
+    let dur = t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     let secs = dur.as_secs();
 
     // Days since Unix epoch
@@ -255,7 +253,10 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 
 /// Read the template folder and date/time format from per-vault config.
 fn template_config(state: &State<AppState>) -> (String, String, String) {
-    let guard = state.active_vault_config.lock().unwrap_or_else(|e| e.into_inner());
+    let guard = state
+        .active_vault_config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let folder = guard
         .get("template_folder_location")
         .and_then(|v| v.as_str())
@@ -330,7 +331,10 @@ pub struct TemplateEntry {
 #[tauri::command]
 pub fn list_template_files(state: State<AppState>) -> Result<Vec<TemplateEntry>, VaultError> {
     with_root(&state, |root| {
-        let guard = state.active_vault_config.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = state
+            .active_vault_config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let folder = guard
             .get("template_folder_location")
             .and_then(|v| v.as_str())
@@ -353,7 +357,11 @@ pub fn list_template_files(state: State<AppState>) -> Result<Vec<TemplateEntry>,
 
         let mut templates: Vec<TemplateEntry> = nodes
             .iter()
-            .filter(|n| n.kind == "file" && n.rel_path.starts_with(&folder_prefix) && n.name.ends_with(".md"))
+            .filter(|n| {
+                n.kind == "file"
+                    && n.rel_path.starts_with(&folder_prefix)
+                    && n.name.ends_with(".md")
+            })
             .map(|n| {
                 let name = n
                     .rel_path
@@ -398,12 +406,8 @@ mod tests {
 
     #[test]
     fn substitute_date_with_custom_format() {
-        let result = substitute_template_vars(
-            "{{date:YYYY}} {{date:MM-DD}}",
-            "t",
-            "YYYY-MM-DD",
-            "HH:mm",
-        );
+        let result =
+            substitute_template_vars("{{date:YYYY}} {{date:MM-DD}}", "t", "YYYY-MM-DD", "HH:mm");
         // Should produce something like "2026 07-10"
         let parts: Vec<&str> = result.split_whitespace().collect();
         assert_eq!(parts.len(), 2);
@@ -413,12 +417,7 @@ mod tests {
 
     #[test]
     fn substitute_time_with_custom_format() {
-        let result = substitute_template_vars(
-            "{{time:HH:mm:ss}}",
-            "t",
-            "YYYY-MM-DD",
-            "HH:mm",
-        );
+        let result = substitute_template_vars("{{time:HH:mm:ss}}", "t", "YYYY-MM-DD", "HH:mm");
         // Should look like "HH:MM:SS"
         let parts: Vec<&str> = result.split(':').collect();
         assert_eq!(parts.len(), 3);
@@ -429,9 +428,10 @@ mod tests {
 
     #[test]
     fn format_time_tokens() {
-        let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(
-            2026 * 365 * 86400 + 6 * 30 * 86400 + 10 * 86400 + 13 * 3600 + 45 * 60 + 30,
-        );
+        let t = std::time::UNIX_EPOCH
+            + std::time::Duration::from_secs(
+                2026 * 365 * 86400 + 6 * 30 * 86400 + 10 * 86400 + 13 * 3600 + 45 * 60 + 30,
+            );
         // Just check tokens don't panic and produce non-empty output
         let fmt = "YYYY-MM-DD HH:mm:ss";
         let out = format_time(t, fmt);

@@ -305,6 +305,13 @@ function renderEditorForActiveTab(leafId) {
   viewCanvas?.classList.add('hidden');
   viewBase?.classList.add('hidden');
 
+  // The empty-tab action menu belongs only to the 'empty' view; clear it here
+  // so every other view starts clean (the 'empty' mount re-adds it).
+  if (editorContent) {
+    editorContent.classList.remove('has-empty-menu');
+    editorContent.querySelector('.empty-tab-menu')?.remove();
+  }
+
   // Registry dispatch (EH-0003): every built-in tab.type ('md'/'empty'/
   // 'graph'/'canvas') is registered below via registerView(). An
   // unregistered type is a programming error, not a state to paper over —
@@ -443,6 +450,23 @@ registerView('base', {
   icon: TAB_ICONS.base,
 });
 
+// Obsidian-style action menu shown in an empty ("New tab") pane. Buttons carry
+// data-action so the global delegated handler (events.js) dispatches them; the
+// shortcut hints are display-only and adapt ⌘/Ctrl to the platform.
+function _emptyTabMenuHTML() {
+  const mac = document.body.classList.contains('platform-mac');
+  const chord = (key) => mac ? '⌘' + key : 'Ctrl+' + key;
+  const rows = [
+    { action: 'create-new-note',     label: I18n.t('empty_tab.create_note'), sc: chord('N') },
+    { action: 'open-quick-switcher', label: I18n.t('empty_tab.go_to_file'),  sc: chord('O') },
+    { action: 'close-tab',           label: I18n.t('empty_tab.close'),       sc: '' },
+  ];
+  return rows.map(r =>
+    `<button class="empty-tab-action" data-action="${r.action}">${_escapeHtml(r.label)}` +
+    `${r.sc ? ` <span class="empty-tab-shortcut">(${r.sc})</span>` : ''}</button>`
+  ).join('');
+}
+
 registerView('empty', {
   mount(leafId, tab) {
     const titleEl       = _leafEl(leafId, 'active-file-title');
@@ -454,6 +478,19 @@ registerView('empty', {
     if (inlineTitleEl) inlineTitleEl.textContent = '';
     _exitReadingView(leafId);
     unmountEditor(leafId);
+    // Render the centered action menu (Create note / Go to file / Close). The
+    // renderEditorForActiveTab prologue removed any prior menu; re-add here.
+    const editorContent = _leafEl(leafId, 'editor-content');
+    if (editorContent) {
+      editorContent.classList.add('has-empty-menu');
+      let menu = editorContent.querySelector('.empty-tab-menu');
+      if (!menu) {
+        menu = document.createElement('div');
+        menu.className = 'empty-tab-menu';
+        editorContent.appendChild(menu);
+      }
+      menu.innerHTML = _emptyTabMenuHTML();
+    }
     _finishTextViewMount(leafId, isFocused);
   },
   icon: TAB_ICONS.md,

@@ -27,6 +27,57 @@ function _clearTabDropMarkers() {
 }
 
 // ── Event bindings ──────────────────────────────────────
+// Commit an inline-title edit: rename the active tab's backing file to the
+// typed name. Only path-backed markdown tabs rename (pathless Welcome/empty
+// titles are inert). Reverts the DOM text on no-op, cancel, or failure.
+async function _commitInlineTitleRename(el) {
+  const leafEl = el.closest('.workspace-leaf');
+  const leafId = leafEl ? leafEl.dataset.leafId : _activeLeaf().id;
+  const leaf = findNodeById(state.workspace.root, leafId);
+  const tab = leaf ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
+  if (!tab || tab.path == null || tab.type !== 'md') return;
+
+  const cancelled = el.dataset.revert === '1';
+  delete el.dataset.revert;
+  const typed = el.textContent.replace(/[\r\n\t]+/g, ' ').trim();
+  if (cancelled || !typed || typed === tab.title) { el.textContent = tab.title; return; }
+
+  const oldRel = tab.path;
+  const ext = (oldRel.match(/\.[^/]+$/) || ['.md'])[0];
+  let base = typed;
+  if (base.toLowerCase().endsWith(ext.toLowerCase())) base = base.slice(0, -ext.length);
+  const slash = oldRel.lastIndexOf('/');
+  const dir = slash >= 0 ? oldRel.slice(0, slash + 1) : '';
+  const newRel = dir + base + ext;
+  if (!base || newRel === oldRel) { el.textContent = tab.title; return; }
+
+  if (!window.__TAURI__) { // headless: reflect locally, no backend
+    tab.title = base; tab.path = newRel; el.textContent = base; renderTabs(leafId);
+    return;
+  }
+  try {
+    const res = await api.renameEntry(oldRel, newRel, true);
+    tab.title = base;
+    tab.path = newRel;
+    el.textContent = base;
+    if (res && res.link_rewrite_error) {
+      showToast(`Renamed, but link update failed: ${res.link_rewrite_error}`);
+    } else if (res && res.links_rewritten > 0) {
+      showToast(`Renamed and updated ${res.links_rewritten} link${res.links_rewritten !== 1 ? 's' : ''}.`);
+    }
+    // Refresh the tree from the backend (paths/links changed), then the tabs.
+    const nodes = await api.readVaultTree();
+    const openFolders = new Set(VAULT.filter(n => n.type === 'folder' && n.open).map(n => n.rel_path));
+    VAULT = nodes.map(n => toVaultNode(n, openFolders));
+    renderFileTree();
+    renderTabs(leafId);
+    requestSaveWorkspace();
+  } catch (err) {
+    showToast(`Rename failed: ${err.message || err.code}`);
+    el.textContent = tab.title; // revert
+  }
+}
+
 function bindEvents() {
   // ── SINGLE delegated click handler for ALL data-action buttons
   document.addEventListener('click', e => {
@@ -78,6 +129,67 @@ function bindEvents() {
       renderEditorForActiveTab(leafId);
     }
     requestSaveWorkspace();
+  });
+
+  // ── Ribbon tooltips (delegated). The ribbon is the leftmost column flush
+  // against the window edge, so native `title` tooltips render clipped off the
+  // left. Show a custom tooltip positioned to the RIGHT of the icon instead.
+  // ponytail: ribbon-only — header icons are inset ~86px and don't clip.
+  let _ribbonTip = null;      // the shared .tooltip element (lazy)
+  let _ribbonTipEl = null;    // icon currently owning the tooltip
+  const _showRibbonTip = (icon) => {
+    if (_ribbonTipEl === icon) return;
+    _hideRibbonTip();
+    const label = icon.getAttribute('title');
+    if (!label) return;
+    icon.dataset.tipStash = label;
+    icon.setAttribute('title', ''); // suppress the native tooltip
+    if (!_ribbonTip) {
+      _ribbonTip = document.createElement('div');
+      _ribbonTip.className = 'tooltip';
+      document.body.appendChild(_ribbonTip);
+    }
+    _ribbonTip.textContent = label;
+    _ribbonTip.classList.remove('hidden');
+    const r = icon.getBoundingClientRect();
+    _ribbonTip.style.left = (r.right + 8) + 'px';
+    _ribbonTip.style.top = Math.max(4, r.top + (r.height - _ribbonTip.offsetHeight) / 2) + 'px';
+    _ribbonTipEl = icon;
+  };
+  function _hideRibbonTip() {
+    if (_ribbonTip) _ribbonTip.classList.add('hidden');
+    if (_ribbonTipEl) {
+      // Restore title so l10n re-translation on language change still works.
+      if (_ribbonTipEl.dataset.tipStash != null) {
+        _ribbonTipEl.setAttribute('title', _ribbonTipEl.dataset.tipStash);
+        delete _ribbonTipEl.dataset.tipStash;
+      }
+      _ribbonTipEl = null;
+    }
+  }
+  document.addEventListener('mouseover', e => {
+    const icon = e.target.closest && e.target.closest('#ribbon .ribbon-icon');
+    if (icon) _showRibbonTip(icon);
+    else if (_ribbonTipEl && !(e.target.closest && e.target.closest('#ribbon'))) _hideRibbonTip();
+  });
+  document.addEventListener('mouseout', e => {
+    const icon = e.target.closest && e.target.closest('#ribbon .ribbon-icon');
+    // relatedTarget is where the pointer went; only hide when leaving the icon.
+    if (icon && !(e.relatedTarget && icon.contains(e.relatedTarget))) _hideRibbonTip();
+  });
+
+  // ── Inline title rename (Obsidian-style). The h1.inline-title is
+  // contenteditable; Enter or blur commits the edit and renames the backing
+  // file. focusout (not blur) is used because blur doesn't bubble to document.
+  document.addEventListener('keydown', e => {
+    const el = e.target.closest && e.target.closest('[data-role="inline-title"]');
+    if (!el) return;
+    if (e.key === 'Enter') { e.preventDefault(); el.blur(); }
+    else if (e.key === 'Escape') { e.preventDefault(); el.dataset.revert = '1'; el.blur(); }
+  });
+  document.addEventListener('focusout', e => {
+    const el = e.target.closest && e.target.closest('[data-role="inline-title"]');
+    if (el) _commitInlineTitleRename(el);
   });
 
   // ── Tab drag-to-reorder (delegated). Reorders within a pane and moves tabs

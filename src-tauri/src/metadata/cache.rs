@@ -380,6 +380,19 @@ impl MetadataCache {
         self.recompute_links();
     }
 
+    /// Drop a path WITHOUT recomputing links. Bulk callers (a folder delete that
+    /// purges many entries) should loop this then call [`recompute_links`] ONCE
+    /// afterward, mirroring the `index_path_no_recompute` + single-recompute
+    /// pattern in [`build`]. Calling `remove_path` in a loop instead runs the
+    /// O(total links) recompute + meta orphan-sweep per deleted file (O(N) full
+    /// recomputes for an N-file folder) — correct but wasteful.
+    ///
+    /// [`recompute_links`]: Self::recompute_links
+    /// [`build`]: Self::build
+    pub fn remove_path_no_recompute(&mut self, rel: &str) {
+        self.files.remove(rel);
+    }
+
     /// Re-key a path after a rename (content unchanged, just the path moves).
     ///
     /// Handles both a file rename (exact key) and a folder rename: renaming a
@@ -412,7 +425,7 @@ impl MetadataCache {
     /// Recompute the resolved/unresolved link maps from the parsed metadata.
     ///
     /// Must be called whenever `files`/`meta` change. O(total links).
-    fn recompute_links(&mut self) {
+    pub(crate) fn recompute_links(&mut self) {
         self.resolved.clear();
         self.unresolved.clear();
         self.backlink_index.clear();
@@ -615,6 +628,68 @@ mod tests {
             c.draft_overlaid.len() <= 512,
             "draft_overlaid must be capped, got {}",
             c.draft_overlaid.len()
+        );
+    }
+
+    #[test]
+    fn bulk_remove_no_recompute_then_one_recompute_sweeps_meta_and_backlinks() {
+        // F4: a folder delete purges many entries via remove_path_no_recompute
+        // then ONE recompute_links. Assert the deleted files' meta hashes are
+        // swept (no orphan leak) and their backlink edges are gone.
+        let mut c = MetadataCache::default();
+        // folder/a.md links [[folder/b.md]]; both live under folder/.
+        c.files.insert(
+            "folder/a.md".to_string(),
+            FileMeta {
+                mtime: 0,
+                size: 0,
+                hash: "ha".to_string(),
+            },
+        );
+        c.files.insert(
+            "folder/b.md".to_string(),
+            FileMeta {
+                mtime: 0,
+                size: 0,
+                hash: "hb".to_string(),
+            },
+        );
+        c.meta.insert(
+            "ha".to_string(),
+            FileMetadata {
+                links: vec![LinkRef {
+                    link: "folder/b.md".to_string(),
+                    display: "b".to_string(),
+                    line: 1,
+                }],
+                ..Default::default()
+            },
+        );
+        c.meta.insert("hb".to_string(), FileMetadata::default());
+        c.recompute_links();
+        assert!(
+            c.backlinks("folder/b.md")
+                .iter()
+                .any(|b| b.source_path == "folder/a.md"),
+            "precondition: a.md should back-link b.md"
+        );
+
+        // Purge the folder the way delete_entry does: no per-file recompute,
+        // one recompute at the end.
+        for p in ["folder/a.md", "folder/b.md"] {
+            c.remove_path_no_recompute(p);
+        }
+        c.recompute_links();
+
+        assert!(c.files.is_empty(), "files must be empty after purge");
+        assert!(
+            c.meta.is_empty(),
+            "recompute_links must sweep orphaned meta hashes, got {:?}",
+            c.meta.keys().collect::<Vec<_>>()
+        );
+        assert!(
+            c.backlinks("folder/b.md").is_empty(),
+            "deleted source's backlink edge must be gone"
         );
     }
 

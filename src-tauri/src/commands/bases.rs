@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use serde::Serialize;
 use tauri::State;
 
-use super::helpers::{with_cache, with_root};
+use super::helpers::{with_cache_read, with_root};
 use crate::bases::filter::{compile_filter_node, eval_compiled};
 use crate::bases::formula::FormulaContext;
 use crate::bases::{parse_base, resolve_property_value, FilterNode, GroupBy, SortSpec};
@@ -95,7 +95,7 @@ pub fn query_base(
         None => None,
     };
 
-    let mut rows = with_cache(&state, |cache| {
+    let mut rows = with_cache_read(&state, |cache| {
         let empty: HashMap<String, String> = HashMap::new();
         let mut out = Vec::new();
         for (path, file_meta) in &cache.files {

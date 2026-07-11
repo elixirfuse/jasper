@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use notify_debouncer_full::{
@@ -63,7 +63,7 @@ pub(crate) fn start_vault_watcher(
     root: PathBuf,
     app: AppHandle,
     recently_written: Arc<Mutex<Vec<(String, Instant)>>>,
-    cache: Arc<Mutex<MetadataCache>>,
+    cache: Arc<RwLock<MetadataCache>>,
     active_config: Arc<Mutex<serde_json::Map<String, serde_json::Value>>>,
     active_hotkeys: Arc<Mutex<hotkeys::HotkeyMap>>,
     active_workspace: Arc<Mutex<workspace::WorkspaceState>>,
@@ -130,7 +130,8 @@ pub(crate) fn start_vault_watcher(
                     match vault_config::load(&root_for_cb) {
                         Ok(merged) => {
                             {
-                                let mut ac = active_config.lock().unwrap_or_else(|e| e.into_inner());
+                                let mut ac =
+                                    active_config.lock().unwrap_or_else(|e| e.into_inner());
                                 *ac = merged.clone();
                             }
                             let payload = VaultConfigChangedPayload { config: merged };
@@ -156,7 +157,8 @@ pub(crate) fn start_vault_watcher(
                         Ok(merged) => {
                             let value = hotkeys::to_value(&merged);
                             {
-                                let mut hk = active_hotkeys.lock().unwrap_or_else(|e| e.into_inner());
+                                let mut hk =
+                                    active_hotkeys.lock().unwrap_or_else(|e| e.into_inner());
                                 *hk = merged;
                             }
                             let payload = VaultHotkeysChangedPayload { hotkeys: value };
@@ -182,7 +184,8 @@ pub(crate) fn start_vault_watcher(
                         Ok(loaded) => {
                             let value = workspace::to_value(&loaded);
                             {
-                                let mut ws = active_workspace.lock().unwrap_or_else(|e| e.into_inner());
+                                let mut ws =
+                                    active_workspace.lock().unwrap_or_else(|e| e.into_inner());
                                 *ws = loaded;
                             }
                             let payload = VaultWorkspaceChangedPayload { workspace: value };
@@ -213,7 +216,7 @@ pub(crate) fn start_vault_watcher(
                 let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     match MetadataCache::build(&root_for_cb) {
                         Ok(fresh) => {
-                            *cache.lock().unwrap_or_else(|e| e.into_inner()) = fresh;
+                            *cache.write().unwrap_or_else(|e| e.into_inner()) = fresh;
                         }
                         Err(e) => eprintln!("[watcher] bulk cache rebuild failed: {e:?}"),
                     }
@@ -230,7 +233,7 @@ pub(crate) fn start_vault_watcher(
                     // (deep nesting, etc. on a synced/attacker-written file) must
                     // not unwind out of this callback and kill file watching.
                     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut c = cache.write().unwrap_or_else(|e| e.into_inner());
                         match *kind {
                             "removed" => c.remove_path(rel_path),
                             "created" | "modified" => {

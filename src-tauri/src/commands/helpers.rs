@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Instant;
 use tauri::{AppHandle, Manager, State};
 
@@ -79,7 +79,21 @@ where
     Ok(res)
 }
 
-/// Run a closure against the metadata cache. Builds the cache lazily if empty.
+/// Build the metadata cache for `root`, falling back to an empty cache on
+/// failure. A failed build is non-fatal: callers fall through with an empty
+/// cache so `f` sees no links rather than erroring the whole command (matches
+/// the original `get_backlinks` behaviour; the watcher warms it on next reindex).
+fn build_cache_or_default(root: &Path) -> metadata::MetadataCache {
+    metadata::MetadataCache::build(root).unwrap_or_else(|e| {
+        eprintln!("[cache] lazy rebuild failed: {e:?}");
+        metadata::MetadataCache::default()
+    })
+}
+
+/// Run a closure against the metadata cache with a WRITE guard, building it
+/// lazily if empty. Use for consumers that mutate the cache (draft overlays,
+/// index/remove). Read-only consumers should use [`with_cache_read`] so they
+/// take a shared guard and don't serialize against each other or the watcher.
 pub(crate) fn with_cache<T>(
     state: &State<AppState>,
     f: impl FnOnce(&mut metadata::MetadataCache) -> Result<T, VaultError>,
@@ -87,24 +101,52 @@ pub(crate) fn with_cache<T>(
     let root = clone_root(state)?;
     let cache = Arc::clone(&state.cache);
     // Poison-tolerant (#11): one panicked handler holding this lock shouldn't
-    // turn every later cache read into a panic for the rest of the session.
-    // ponytail: read-only callers (query_base) still take this EXCLUSIVE Mutex
-    // for the whole per-file eval+clone, contending with the watcher reindex;
-    // migrate the cache to RwLock only if that contention shows up in profiling
-    // (the #9 watcher rebuild-threshold removes the dominant bulk-change case).
-    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    // turn every later cache access into a panic for the rest of the session.
+    let mut guard = cache.write().unwrap_or_else(|e| e.into_inner());
     if guard.files.is_empty() {
-        // A failed build is non-fatal: fall through with the empty cache so
-        // `f` sees no links rather than erroring the whole command (matches
-        // the original `get_backlinks` behaviour, and the watcher will warm
-        // the cache on the next reindex regardless).
-        let new_cache = metadata::MetadataCache::build(&root).unwrap_or_else(|e| {
-            eprintln!("[cache] lazy rebuild failed: {e:?}");
-            metadata::MetadataCache::default()
-        });
-        *guard = new_cache;
+        *guard = build_cache_or_default(&root);
     }
     f(&mut guard)
+}
+
+/// Run a closure against the metadata cache with a shared READ guard (F10).
+/// Read-only consumers (`query_base`, `get_backlinks`, graph/tag reads) take
+/// this instead of [`with_cache`] so they no longer serialize against each
+/// other or the watcher reindex — only writers block.
+///
+/// The lazy build-if-empty still needs exclusive access, so this does a
+/// double-checked init: take the read guard; only if the cache is empty, drop
+/// it, take the write guard, re-check `is_empty()` (a racing reader may already
+/// have built it), build, then re-acquire the read guard.
+pub(crate) fn with_cache_read<T>(
+    state: &State<AppState>,
+    f: impl FnOnce(&metadata::MetadataCache) -> Result<T, VaultError>,
+) -> Result<T, VaultError> {
+    let root = clone_root(state)?;
+    read_or_build_cache(&state.cache, &root, f)
+}
+
+/// Shared read-guard + double-checked lazy build, split out from
+/// [`with_cache_read`] so it can be unit-tested without a Tauri `State`.
+fn read_or_build_cache<T>(
+    cache: &RwLock<metadata::MetadataCache>,
+    root: &Path,
+    f: impl FnOnce(&metadata::MetadataCache) -> Result<T, VaultError>,
+) -> Result<T, VaultError> {
+    {
+        let guard = cache.read().unwrap_or_else(|e| e.into_inner());
+        if !guard.files.is_empty() {
+            return f(&guard);
+        }
+    }
+    {
+        let mut w = cache.write().unwrap_or_else(|e| e.into_inner());
+        if w.files.is_empty() {
+            *w = build_cache_or_default(root);
+        }
+    }
+    let guard = cache.read().unwrap_or_else(|e| e.into_inner());
+    f(&guard)
 }
 
 /// Main logic for resolving and warming up state for a newly-opened vault.
@@ -125,7 +167,7 @@ pub(crate) fn open_vault_root(
         eprintln!("[vault] metadata cache build failed: {e:?}");
         metadata::MetadataCache::default()
     });
-    *state.cache.lock().unwrap() = new_cache;
+    *state.cache.write().unwrap_or_else(|e| e.into_inner()) = new_cache;
 
     // Load the per-vault config (EH-0015 §2): seed `.jasper/appearance.json`
     // with defaults on first open (lifting any legacy global accent/font for a
@@ -317,4 +359,37 @@ pub(crate) fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_or_build_warms_empty_cache_under_read_path() {
+        // F10: with_cache_read serves reads under a shared guard but must still
+        // lazily build a cold (empty) cache via the double-checked write path.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("A.md"), "see [[B]]\n").unwrap();
+        std::fs::write(root.join("B.md"), "hi\n").unwrap();
+
+        let cache = RwLock::new(metadata::MetadataCache::default());
+        assert!(cache.read().unwrap().files.is_empty());
+
+        // First read on an empty cache builds it under the read path.
+        let n = read_or_build_cache(&cache, &root, |c| Ok(c.files.len())).unwrap();
+        assert_eq!(n, 2, "read path should have built the 2-file cache");
+        assert!(
+            !cache.read().unwrap().files.is_empty(),
+            "cache stays warm after the lazy build"
+        );
+
+        // Second read hits the fast path (already warm) and resolves links.
+        let has_bl = read_or_build_cache(&cache, &root, |c| {
+            Ok(c.backlinks("B.md").iter().any(|b| b.source_path == "A.md"))
+        })
+        .unwrap();
+        assert!(has_bl, "warm cache resolves the A->B backlink");
+    }
 }

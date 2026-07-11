@@ -77,7 +77,7 @@ fn reindex_after_write(state: &State<AppState>, rel: &str) {
     };
     let _ = state
         .cache
-        .lock()
+        .write()
         .unwrap_or_else(|e| e.into_inner())
         .index_path(&root, rel);
 }
@@ -267,12 +267,12 @@ pub fn rename_entry(
             // under the new path instead of only refreshing on the next
             // full-vault reopen.
             cache
-                .lock()
+                .write()
                 .unwrap_or_else(|e| e.into_inner())
                 .rename_path(&outcome.old_rel, &outcome.new_rel);
             for rel in &outcome.refs {
                 record_write(&state, rel);
-                let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+                let mut c = cache.write().unwrap_or_else(|e| e.into_inner());
                 let _ = c.index_path(&reindex_root, rel);
             }
         } else {
@@ -302,7 +302,7 @@ pub fn delete_entry(rel: String, mode: String, state: State<AppState>) -> Result
     // linger in the cache indefinitely (worse than merely stale: the files no
     // longer exist to ever refresh the entry).
     {
-        let mut cache = state.cache.lock().unwrap();
+        let mut cache = state.cache.write().unwrap_or_else(|e| e.into_inner());
         let prefix = format!("{rel}/");
         let stale: Vec<String> = cache
             .files
@@ -310,9 +310,13 @@ pub fn delete_entry(rel: String, mode: String, state: State<AppState>) -> Result
             .filter(|p| **p == rel || p.starts_with(&prefix))
             .cloned()
             .collect();
+        // Purge without recompute per file, then recompute ONCE (F4): looping
+        // remove_path would run the O(total links) recompute + meta orphan-sweep
+        // for every deleted entry — O(N) full recomputes for an N-file folder.
         for p in stale {
-            cache.remove_path(&p);
+            cache.remove_path_no_recompute(&p);
         }
+        cache.recompute_links();
     }
     Ok(())
 }

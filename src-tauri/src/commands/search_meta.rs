@@ -1,7 +1,7 @@
 use serde::Serialize;
 use tauri::State;
 
-use super::helpers::{with_cache, with_root};
+use super::helpers::{with_cache, with_cache_read, with_root};
 use crate::{metadata, parse, search, AppState, SearchHit, VaultError};
 
 /// One resolved link edge in the vault graph.
@@ -97,7 +97,7 @@ pub fn get_backlinks(
     want_snippets: Option<bool>,
     state: State<AppState>,
 ) -> Result<Vec<metadata::BacklinkHit>, VaultError> {
-    let mut hits = with_cache(&state, |c| Ok(c.backlinks(&rel)))?;
+    let mut hits = with_cache_read(&state, |c| Ok(c.backlinks(&rel)))?;
     // The count badge (updateBacklinkCount) only needs `.length`, so it passes
     // `want_snippets: false` to skip the per-source file reads below entirely.
     if want_snippets == Some(false) {
@@ -178,7 +178,7 @@ pub fn clear_draft_overlays(state: State<AppState>) -> Result<(), VaultError> {
 /// Return every resolved link edge in the vault.
 #[tauri::command]
 pub fn get_graph_edges(state: State<AppState>) -> Result<Vec<GraphEdge>, VaultError> {
-    with_cache(&state, |c| {
+    with_cache_read(&state, |c| {
         Ok(c.graph_edges()
             .into_iter()
             .map(|(source, target, weight)| GraphEdge {
@@ -197,7 +197,7 @@ pub fn get_graph_edges(state: State<AppState>) -> Result<Vec<GraphEdge>, VaultEr
 /// lowercases for grouping.
 #[tauri::command]
 pub fn get_file_tags(state: State<AppState>) -> Result<Vec<FileTagsView>, VaultError> {
-    with_cache(&state, |c| {
+    with_cache_read(&state, |c| {
         Ok(c.file_tags()
             .into_iter()
             .map(|(path, tags)| FileTagsView { path, tags })
@@ -211,7 +211,7 @@ pub fn get_file_metadata(
     rel: String,
     state: State<AppState>,
 ) -> Result<FileMetadataView, VaultError> {
-    with_cache(&state, |c| {
+    with_cache_read(&state, |c| {
         let Some(file_meta) = c.files.get(&rel) else {
             return Ok(FileMetadataView {
                 tags: Vec::new(),

@@ -103,7 +103,7 @@ pub use commands::{
 };
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
 use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
@@ -134,7 +134,12 @@ pub struct AppState {
     pub(crate) identity: Mutex<Option<VaultIdentity>>,
     pub(crate) watcher: Mutex<Option<WatcherHandle>>,
     pub(crate) recently_written: Arc<Mutex<Vec<(String, Instant)>>>,
-    pub(crate) cache: Arc<Mutex<MetadataCache>>,
+    /// `RwLock` (not `Mutex`): read-only consumers (`query_base`,
+    /// `get_backlinks`, graph/tag reads) take a shared read guard via
+    /// `with_cache_read` so they no longer serialize against each other or the
+    /// watcher reindex; writers (`index_path`/`remove_path`/`build`/draft
+    /// overlays) take the write guard via `with_cache` (F10).
+    pub(crate) cache: Arc<RwLock<MetadataCache>>,
     pub(crate) config: Mutex<GlobalConfig>,
     pub(crate) mutator: Mutex<Option<FsioWorker>>,
     pub(crate) active_vault_config: Arc<Mutex<serde_json::Map<String, serde_json::Value>>>,
@@ -169,7 +174,7 @@ impl Default for AppState {
             identity: Mutex::new(None),
             watcher: Mutex::new(None),
             recently_written: Arc::new(Mutex::new(Vec::new())),
-            cache: Arc::new(Mutex::new(MetadataCache::default())),
+            cache: Arc::new(RwLock::new(MetadataCache::default())),
             config: Mutex::new(GlobalConfig::default()),
             mutator: Mutex::new(None),
             active_vault_config: Arc::new(Mutex::new(serde_json::Map::new())),

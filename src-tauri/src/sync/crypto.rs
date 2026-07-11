@@ -162,6 +162,14 @@ pub fn generate_salt() -> Result<[u8; SALT_LEN], SyncCryptoError> {
 /// Returns a [`ZeroizedKey`] so the raw scrypt key material (the root of all
 /// subkeys) is zeroized on drop rather than lingering on a caller's stack,
 /// matching the module's zeroize-hygiene guarantee.
+///
+/// Passphrase-zeroize contract (F13c): `passphrase` is a **borrow** — this fn
+/// reads its bytes but cannot scrub the caller's backing storage (a function
+/// taking `&str` has no ownership to zeroize). The owner is responsible for
+/// wrapping the passphrase in `Zeroizing<String>` / `secrecy::SecretString` and
+/// scrubbing it after sign-in. When the sync sign-in caller lands, wire that
+/// there — do NOT change this signature to `Zeroizing<String>` before a caller
+/// exists (the borrow is correct; the residual is purely at the owning site).
 pub fn derive_raw_key(passphrase: &str, salt: &[u8]) -> Result<ZeroizedKey, SyncCryptoError> {
     let params = Params::new(SCRYPT_LOG_N, SCRYPT_R, SCRYPT_P)
         .map_err(|e| SyncCryptoError::KeyDerivation(e.to_string()))?;

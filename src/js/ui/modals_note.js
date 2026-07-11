@@ -1,0 +1,80 @@
+/* ═══════════════════════════════════════════════════════
+   JASPER UI — modals_note.js
+   New note dialog and untitled note helpers.
+   ═══════════════════════════════════════════════════════ */
+
+'use strict';
+
+// ── New Note Modal ────────────────────────────────────────
+function openNewNoteModal() {
+  $('new-note-modal').classList.remove('hidden');
+  const input = $('new-note-input');
+  input.value = '';
+  setTimeout(() => input.focus(), 50);
+}
+
+function closeNewNoteModal() {
+  $('new-note-modal').classList.add('hidden');
+}
+
+async function confirmNewNote() {
+  const input = $('new-note-input');
+  let name = input.value.trim();
+  if (!name) return;
+  if (!name.endsWith('.md')) name += '.md';
+  closeNewNoteModal();
+  await createAndOpenNote(name, name.replace('.md',''));
+}
+
+// First free root-level "Untitled.md", "Untitled 1.md", … (case-insensitive,
+// matching the backend's containment checks). Bounded loop with a timestamp
+// fallback so it can never spin forever.
+function _uniqueUntitledName() {
+  const taken = new Set(VAULT.filter(n => n.type === 'file').map(n => n.name.toLowerCase()));
+  if (!taken.has('untitled.md')) return 'Untitled.md';
+  for (let i = 1; i < 1000; i++) {
+    const n = `Untitled ${i}.md`;
+    if (!taken.has(n.toLowerCase())) return n;
+  }
+  return `Untitled ${Date.now()}.md`;
+}
+
+// Obsidian-style new note: create an Untitled file, open it, then focus its
+// inline title so typing a name renames the file (see _commitInlineTitleRename).
+async function createUntitledNote() {
+  const name = _uniqueUntitledName();
+  await createAndOpenNote(name, name.replace(/\.md$/, ''));
+  const leafId = _activeLeaf().id;
+  const el = _leafEl(leafId, 'inline-title');
+  if (!el) return;
+  // Defer: openFileInEditor -> renderEditorForActiveTab just wrote the title.
+  setTimeout(() => {
+    el.focus();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }, 60);
+}
+
+// Create a root-level file on disk (via the backend) then open it by its real
+// rel_path. Shared by the new-note dialog, daily-note, and canvas actions so a
+// tab has a valid backing path from the start, ensuring files survive the next tree refresh.
+// `content` seeds a new file; an existing file is opened as-is.
+async function createAndOpenNote(name, displayName, content = '') {
+  const rel = name; // root-level: rel_path == name
+  try {
+    const node = await api.createNote(rel, content);
+    VAULT.push({ type: 'file', name, depth: 0, rel_path: node.rel_path });
+    renderFileTree();
+    openFileInEditor(displayName, node.rel_path);
+    showToast(`Created: ${name}`);
+  } catch (e) {
+    if (e && e.code === 'AlreadyExists') {
+      openFileInEditor(displayName, rel); // already on disk — just open it
+    } else {
+      showToast(`Create failed: ${e && (e.message || e.code) || e}`);
+    }
+  }
+}

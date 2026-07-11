@@ -79,9 +79,18 @@ function printResults() {
 }
 </script>
 
-<!-- Unit under test -->
-<script src="../js/plugins.js"></script>
-<script src="../js/obsidian.js"></script>
+<script src="../js/plugins/plugins.js"></script>
+<script src="../js/obsidian/events.js"></script>
+<script src="../js/obsidian/files.js"></script>
+<script src="../js/obsidian/app.js"></script>
+<script src="../js/obsidian/settings.js"></script>
+<script src="../js/obsidian/markdown.js"></script>
+<!-- DOMPurify: setIcon() sanitizes plugin SVG at the innerHTML sink before
+     injection, so the global must exist before ui.js's setIcon runs. -->
+<script src="../vendor/purify.min.js"></script>
+<script src="../js/obsidian/ui.js"></script>
+<script src="../js/obsidian/hotkeys.js"></script>
+<script src="../js/obsidian/obsidian.js"></script>
 
 <script>
 'use strict';
@@ -482,7 +491,11 @@ async function runTests() {
 
     const parent = document.createElement('div');
     setIcon(parent, 'test-icon');
-    assert('setIcon sets innerHTML', parent.innerHTML === '<svg>test</svg>');
+    // setIcon sanitizes the registered SVG through DOMPurify (SVG profile)
+    // before the innerHTML sink, so the <svg> element survives while any
+    // hostile markup would be stripped. Exact bytes are DOMPurify-defined, so
+    // assert the element is present rather than string-equal.
+    assert('setIcon sets innerHTML (sanitized)', parent.querySelector('svg') !== null);
   }
 
   await testAsyncLoad();

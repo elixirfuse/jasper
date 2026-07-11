@@ -1,0 +1,98 @@
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Runtime};
+
+use crate::cli::CliEmitter;
+
+/// Socket connection handling, listener loop, and message parsing for CLI clients.
+pub mod connection;
+/// Interactive terminal session loop (REPL) processing inputs and rendering outputs.
+pub mod interactive;
+
+/// Handshake timeout: a connection that doesn't send the JSON header within this
+/// window is dropped (prevents stale/abandoned connections from locking a slot).
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Emit events to the frontend via a real `AppHandle`. The daemon holds an
+/// `Arc<AppEmitter<R>>` so the tokio task can emit without borrowing the handle.
+pub struct AppEmitter<R: Runtime> {
+    app: AppHandle<R>,
+}
+
+impl<R: Runtime> AppEmitter<R> {
+    /// Creates a new `AppEmitter` wrapping the given Tauri `AppHandle`.
+    pub fn new(app: AppHandle<R>) -> Self {
+        Self { app }
+    }
+}
+
+impl<R: Runtime> CliEmitter for AppEmitter<R> {
+    fn emit(&self, name: &str, payload: &str) {
+        // The dispatch payloads are JSON strings; re-parse to emit as a real
+        // JSON value so the frontend gets an object, not a string-of-JSON.
+        let value: serde_json::Value =
+            serde_json::from_str(payload).unwrap_or(serde_json::Value::String(payload.to_owned()));
+        if let Err(e) = self.app.emit(name, value) {
+            eprintln!("[cli] emit {name} failed: {e:?}");
+        }
+    }
+}
+
+/// Owns the daemon's OS thread + private tokio runtime. Dropping it shuts the
+/// daemon down (bounded join, mirroring `FsioWorker::Drop`).
+pub struct CliDaemon {
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+impl CliDaemon {
+    /// Spawn the daemon. Returns `Err` with a human-readable message if the
+    /// socket can't be bound (e.g. the path is unwritable). Non-fatal: the
+    /// caller logs and continues without a daemon.
+    pub fn spawn<R: Runtime>(app: AppHandle<R>) -> Result<Self, String> {
+        let emitter = Arc::new(AppEmitter::new(app.clone()));
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+
+        let join = std::thread::Builder::new()
+            .name("jasper-cli-daemon".into())
+            .spawn(move || {
+                let runtime = match tokio::runtime::Builder::new_multi_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(rt) => rt,
+                    Err(e) => {
+                        eprintln!("[cli] tokio runtime build failed: {e:?}");
+                        return;
+                    }
+                };
+                runtime.block_on(connection::daemon_main(app, emitter, shutdown_rx));
+            })
+            .map_err(|e| format!("spawn cli daemon thread: {e}"))?;
+
+        Ok(Self {
+            shutdown: Some(shutdown_tx),
+            join: Some(join),
+        })
+    }
+}
+
+impl Drop for CliDaemon {
+    fn drop(&mut self) {
+        // Signal the daemon's accept loop to exit, then bounded-join the thread.
+        if let Some(tx) = self.shutdown.take() {
+            let _ = tx.send(());
+        }
+        if let Some(join) = self.join.take() {
+            // Bounded wait: a wedged accept loop shouldn't hang app shutdown.
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let _ = std::thread::Builder::new()
+                .name("jasper-cli-daemon-join".into())
+                .spawn(move || {
+                    let _ = join.join();
+                    let _ = done_tx.send(());
+                });
+            let _ = done_rx.recv_timeout(Duration::from_secs(2));
+        }
+    }
+}

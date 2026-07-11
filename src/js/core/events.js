@@ -1,0 +1,234 @@
+/* ═══════════════════════════════════════════════════════
+   JASPER UI — events.js
+   Event wiring: delegated clicks, keyboard shortcuts, and
+   other DOM event bindings.
+   ═══════════════════════════════════════════════════════ */
+
+'use strict';
+
+function bindEvents() {
+  // Call helper event binders from split events modules
+  bindTabDragEvents();
+  bindInlineTitleEvents();
+  bindSettingsEvents();
+
+  // ── SINGLE delegated click handler for ALL data-action buttons
+  document.addEventListener('click', e => {
+    // Context menu dismiss
+    if (!e.target.closest('.context-menu')) hideContextMenu();
+
+    const btn = e.target.closest('[data-action]');
+    if (!btn) return;
+    const action = btn.dataset.action;
+
+    // Settings nav items handled separately below
+    if (btn.classList.contains('settings-nav-item')) return;
+
+    handleAction(action, btn);
+  });
+
+  // ── Settings nav (needs its own delegation for active state)
+  document.addEventListener('click', e => {
+    const btn = e.target.closest('.settings-nav-item');
+    if (!btn) return;
+    $$('.settings-nav-item').forEach(b => {
+      b.classList.remove('active');
+      b.setAttribute('aria-selected', 'false');
+    });
+    btn.classList.add('active');
+    btn.setAttribute('aria-selected', 'true');
+    state.activeSettingsTab = btn.dataset.tab;
+    renderSettingsPanel(btn.dataset.tab);
+  });
+
+  // ── Tab bar clicks (delegated; scoped to whichever leaf's tab-bar was
+  // clicked — every pane clones its own #workspace-leaf-template, so
+  // .tab-bar is never a globally-unique id).
+  document.addEventListener('click', e => {
+    const tab = e.target.closest('.tab');
+    if (!tab) return;
+    const leafEl = tab.closest('.workspace-leaf');
+    const leafId = leafEl ? leafEl.dataset.leafId : _activeLeaf().id;
+    const leaf = findNodeById(state.workspace.root, leafId);
+    if (!leaf) return;
+    state.workspace.activeLeafId = leafId; // clicking a pane's tabs focuses that pane
+    const closeBtn = e.target.closest('.tab-close');
+    if (closeBtn) {
+      closeTabInLeaf(state.workspace, leafId, tab.dataset.tab);
+      _afterTreeMutation(leafId);
+    } else {
+      leaf.activeTabId = tab.dataset.tab;
+      renderTabs(leafId);
+      renderEditorForActiveTab(leafId);
+    }
+    requestSaveWorkspace();
+  });
+
+  // ── Ribbon tooltips (delegated). The ribbon is the leftmost column flush
+  // against the window edge, so native `title` tooltips render clipped off the
+  // left. Show a custom tooltip positioned to the RIGHT of the icon instead.
+  // ponytail: ribbon-only — header icons are inset ~86px and don't clip.
+  let _ribbonTip = null;      // the shared .tooltip element (lazy)
+  let _ribbonTipEl = null;    // icon currently owning the tooltip
+  const _showRibbonTip = (icon) => {
+    if (_ribbonTipEl === icon) return;
+    _hideRibbonTip();
+    const label = icon.getAttribute('title');
+    if (!label) return;
+    icon.dataset.tipStash = label;
+    icon.setAttribute('title', ''); // suppress the native tooltip
+    if (!_ribbonTip) {
+      _ribbonTip = document.createElement('div');
+      _ribbonTip.className = 'tooltip';
+      document.body.appendChild(_ribbonTip);
+    }
+    _ribbonTip.textContent = label;
+    _ribbonTip.classList.remove('hidden');
+    const r = icon.getBoundingClientRect();
+    _ribbonTip.style.left = (r.right + 8) + 'px';
+    _ribbonTip.style.top = Math.max(4, r.top + (r.height - _ribbonTip.offsetHeight) / 2) + 'px';
+    _ribbonTipEl = icon;
+  };
+  function _hideRibbonTip() {
+    if (_ribbonTip) _ribbonTip.classList.add('hidden');
+    if (_ribbonTipEl) {
+      // Restore title so l10n re-translation on language change still works.
+      if (_ribbonTipEl.dataset.tipStash != null) {
+        _ribbonTipEl.setAttribute('title', _ribbonTipEl.dataset.tipStash);
+        delete _ribbonTipEl.dataset.tipStash;
+      }
+      _ribbonTipEl = null;
+    }
+  }
+  document.addEventListener('mouseover', e => {
+    const icon = e.target.closest && e.target.closest('#ribbon .ribbon-icon');
+    if (icon) _showRibbonTip(icon);
+    else if (_ribbonTipEl && !(e.target.closest && e.target.closest('#ribbon'))) _hideRibbonTip();
+  });
+  document.addEventListener('mouseout', e => {
+    const icon = e.target.closest && e.target.closest('#ribbon .ribbon-icon');
+    // relatedTarget is where the pointer went; only hide when leaving the icon.
+    if (icon && !(e.relatedTarget && icon.contains(e.relatedTarget))) _hideRibbonTip();
+  });
+
+  // ── Pane focus tracking (EH-0013): clicking anywhere inside a leaf makes
+  // it the active pane for hotkeys/global commands and the (singular)
+  // footer status bar + right-panel backlinks list.
+  document.addEventListener('mousedown', e => {
+    const leafEl = e.target.closest('.workspace-leaf');
+    if (!leafEl) return;
+    const leafId = leafEl.dataset.leafId;
+    if (leafId && leafId !== state.workspace.activeLeafId) {
+      state.workspace.activeLeafId = leafId;
+      updateWordCount();
+      updateBacklinkCount();
+      renderBacklinksPanel();
+      requestSaveWorkspace();
+    }
+  });
+
+  // ── Backlink click-to-open (EH-0019 → right-sidedock): clicking a row in
+  // #backlinks-list opens the linking file at the linking line. Delegated on
+  // the list container so re-rendered rows don't need re-binding. Uses the
+  // same openFileInEditor entry point as the file tree / graph / search.
+  $('backlinks-list')?.addEventListener('click', e => {
+    const item = e.target.closest('.backlink-item');
+    if (!item) return;
+    const path = item.dataset.path;
+    if (!path) return;
+    const name = _basename(path);
+    const lineNo = Number(item.dataset.line) || 0;
+    openFileInEditor(name, path, lineNo > 0 ? lineNo : undefined);
+  });
+
+  // ── Modal backdrop clicks
+  $('quick-switcher-modal')?.addEventListener('click', e => {
+    if (e.target === $('quick-switcher-modal')) closeQuickSwitcher();
+  });
+  $('command-palette-modal')?.addEventListener('click', e => {
+    if (e.target === $('command-palette-modal')) closeCommandPalette();
+  });
+  $('new-note-modal')?.addEventListener('click', e => {
+    if (e.target === $('new-note-modal')) closeNewNoteModal();
+  });
+  $('settings-modal')?.addEventListener('click', e => {
+    if (e.target === $('settings-modal')) closeSettings();
+  });
+
+  // ── Input events
+  $('qs-input')?.addEventListener('input', e => renderQuickSwitcherResults(e.target.value));
+  $('cp-input')?.addEventListener('input', e => renderCommandResults(e.target.value));
+  $('new-note-input')?.addEventListener('keydown', e => { if (e.key === 'Enter') confirmNewNote(); });
+
+  // ── Search panel: debounced live search (EH-0010)
+  _bindSearchInput();
+
+  // ── Keyboard shortcuts (EH-0016)
+  // Single registry-driven matcher replaces the previously-hardcoded if-chain.
+  // The registry lives in hotkeys.js (state.hotkeys); dispatchCommand applies
+  // the input guard (bare keys don't fire from text inputs) and returns the
+  // matched command id, which handleAction dispatches. Escape still closes any
+  // open modal/context-menu regardless of the registry.
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') {
+      closeSettings();
+      closeQuickSwitcher();
+      closeCommandPalette();
+      closeNewNoteModal();
+      hideContextMenu();
+      return;
+    }
+    // Allow keyboard confirmation along tree scopes and custom interactive elements
+    if (e.key === 'Enter' || e.key === ' ') {
+      const activeEl = document.activeElement;
+      if (activeEl && (activeEl.closest('.tab') || activeEl.closest('.file-item') || activeEl.closest('[data-action]:not(button)'))) {
+        if (activeEl.tagName !== 'INPUT' && activeEl.tagName !== 'TEXTAREA' && !activeEl.isContentEditable) {
+          e.preventDefault();
+          activeEl.click();
+          return;
+        }
+      }
+    }
+    // Always suppress the native window/tab-close accelerator on Cmd/Ctrl+W,
+    // independent of whatever command 'close-tab' is currently bound to (or
+    // even if it's been unbound) — matches the always-on guard this replaced.
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'w') e.preventDefault();
+    const cmd = dispatchCommand(e);
+    if (cmd) {
+      e.preventDefault();
+      handleAction(cmd, null);
+    }
+  });
+
+  // ── Resize handles
+  setupResize();
+  setupSplitResize();
+
+  // ── Tooltips
+  setupTooltips();
+
+  // ── Right-panel tab switching ──────────────────────────
+  // Clicking a .right-panel-tab shows its matching panel view and
+  // activates that tab, mirroring the left panel's toggle-panel pattern.
+  document.addEventListener('click', e => {
+    const tab = e.target.closest('.right-panel-tab');
+    if (!tab) return;
+    const viewName = tab.dataset.rightPanel;
+    if (!viewName) return;
+    // Ensure the right panel is open
+    if ($('right-panel') && $('right-panel').classList.contains('collapsed')) {
+      setRightPanel(true);
+    }
+    switchRightPanelView(viewName);
+  });
+
+  // ── Advanced Tables toolbar actions ────────────────────
+  // Clicking a [data-table-action] button in the advanced-tables panel
+  // operates on the table at the cursor in the active editor leaf.
+  document.addEventListener('click', e => {
+    const btn = e.target.closest('[data-table-action]');
+    if (!btn) return;
+    const action = btn.dataset.tableAction;
+    _handleTableAction(action);
+  });
+}

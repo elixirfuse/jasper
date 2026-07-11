@@ -155,14 +155,14 @@ window.__TAURI__ = {
 
 <!-- Unit under test: pure data model (1-8), plus api.js/views.js/actions.js
      for the DOM-driving scenarios (9-10). -->
-<script src="../js/workspace.js"></script>
-<script src="../js/workspace_persistence.js"></script>
-<script src="../js/api.js"></script>
-<script src="../js/api_io.js"></script>
-<script src="../js/api_settings.js"></script>
-  <script src="../js/translations.js"></script>
-  <script src="../js/l10n.js"></script>
-<script src="../js/settings_panels.js"></script>
+<script src="../js/workspace/workspace.js"></script>
+<script src="../js/workspace/workspace_persistence.js"></script>
+<script src="../js/api/api.js"></script>
+<script src="../js/api/api_io.js"></script>
+<script src="../js/api/api_settings.js"></script>
+  <script src="../js/translations/translations.js"></script>
+  <script src="../js/core/l10n.js"></script>
+<script src="../js/settings_panels/settings_panels.js"></script>
 <script src="../js/settings_panels/general.js"></script>
 <script src="../js/settings_panels/editor.js"></script>
 <script src="../js/settings_panels/files.js"></script>
@@ -171,18 +171,23 @@ window.__TAURI__ = {
 <script src="../js/settings_panels/keychain.js"></script>
 <script src="../js/settings_panels/core_plugins.js"></script>
 <script src="../js/settings_panels/community_plugins.js"></script>
-<script src="../js/settings_persistence.js"></script>
-<script src="../js/search_ui.js"></script>
-<script src="../js/resize.js"></script>
-<script src="../js/file_tree.js"></script>
-<script src="../js/reading_view.js"></script>
-<script src="../js/properties.js"></script>
-<script src="../js/word_count.js"></script>
-<script src="../js/editor_ui.js"></script>
-<script src="../js/view_registry.js"></script>
-<script src="../js/views.js"></script>
-<script src="../js/actions.js"></script>
-<script src="../js/events.js"></script>
+<script src="../js/settings_panels/settings_persistence.js"></script>
+<script src="../js/ui/search_ui.js"></script>
+<script src="../js/workspace/resize.js"></script>
+<script src="../js/ui/file_tree.js"></script>
+<script src="../js/editor/reading_view.js"></script>
+<script src="../js/ui/properties.js"></script>
+<script src="../js/ui/word_count.js"></script>
+<script src="../js/editor/editor_ui.js"></script>
+<script src="../js/workspace/view_registry.js"></script>
+<script src="../js/workspace/panels_ui.js"></script>
+<script src="../js/workspace/views.js"></script>
+<script src="../js/workspace/view_mounts.js"></script>
+<script src="../js/ui/actions.js"></script>
+<script src="../js/core/events_tab_drag.js"></script>
+<script src="../js/core/events_inline_title.js"></script>
+<script src="../js/core/events_settings.js"></script>
+<script src="../js/core/events.js"></script>
 
 <script>
 'use strict';

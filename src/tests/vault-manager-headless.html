@@ -87,14 +87,14 @@ function finish() {
   window.__TEST_DETAILS__  = results;
 }
 
-// ── Globals modals.js expects from sibling files ─────────
+// ── Globals modals_*.js expects from sibling files ─────────
 function $(id) { return document.getElementById(id); }
 function _escapeHtml(s) {
   return String(s == null ? '' : s)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
-// showToast is the real one from modals.js (writes to #toast); read it there.
+// showToast is the real one from modals_common.js (writes to #toast); read it there.
 
 // _applyOpenedVault (file_tree.js) — record the tree it was handed.
 let appliedTrees = [];
@@ -151,10 +151,13 @@ window.__TAURI__ = {
 </script>
 
 <!-- Modules under test -->
-<script src="../js/api.js"></script>
-<script src="../js/translations.js"></script>
-<script src="../js/l10n.js"></script>
-<script src="../js/modals.js"></script>
+<script src="../js/api/api.js"></script>
+<script src="../js/translations/translations.js"></script>
+<script src="../js/core/l10n.js"></script>
+<script src="../js/ui/modals_common.js"></script>
+<script src="../js/ui/modals_switcher.js"></script>
+<script src="../js/ui/modals_note.js"></script>
+<script src="../js/ui/modals_vault.js"></script>
 
 <script>
 'use strict';

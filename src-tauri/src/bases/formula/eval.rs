@@ -46,6 +46,7 @@ pub struct FormulaContext<'a> {
 }
 
 impl<'a> FormulaContext<'a> {
+    /// Creates a new `FormulaContext` with the given frontmatter properties and named formulas.
     pub fn new(
         frontmatter: &'a HashMap<String, String>,
         formulas: &'a HashMap<String, String>,

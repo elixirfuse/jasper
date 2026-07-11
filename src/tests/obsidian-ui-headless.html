@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>obsidian shim setIcon sanitize — headless</title>
+</head>
+<body>
+<div id="host"></div>
+
+<!-- DOMPurify: setIcon() sanitizes plugin SVG before innerHTML, so the global
+     must exist before ui.js runs (mirrors index.html load order). -->
+<script src="../vendor/purify.min.js"></script>
+<!-- ui.js defines addIcon/getIcon/setIcon as classic-script globals. It is
+     self-contained at load time (only class/const/function declarations). -->
+<script src="../js/obsidian/ui.js"></script>
+
+<script>
+'use strict';
+// Assert that setIcon (the plugin-facing SVG innerHTML sink) neutralizes
+// hostile markup a plugin might forward from untrusted vault text, and does
+// not over-strip a legitimate icon. Sets window.__TEST_RESULT__.
+(function () {
+  const details = [];
+  let failures = 0;
+  function check(label, pass, detail) {
+    if (!pass) failures++;
+    details.push({ label, pass, detail: pass ? '' : (detail || '') });
+  }
+
+  const host = document.getElementById('host');
+
+  // 1. Hostile SVG: <script> + onload must not survive the sink.
+  window.__XSS__ = undefined;
+  addIcon('evil', '<svg onload="window.__XSS__=1"><script>window.__XSS__=1<\/script><path d="M0 0"/></svg>');
+  const evilEl = document.createElement('div');
+  host.appendChild(evilEl);
+  setIcon(evilEl, 'evil');
+
+  check('no <script> survives', evilEl.querySelector('script') === null, evilEl.innerHTML);
+  const svgNode = evilEl.querySelector('svg');
+  check('no onload attribute survives',
+    !svgNode || !svgNode.hasAttribute('onload'),
+    svgNode ? svgNode.outerHTML : '(no svg)');
+  check('inline handler did not execute', window.__XSS__ === undefined, String(window.__XSS__));
+
+  // 2. Benign icon still renders — sanitize must not over-strip valid SVG.
+  addIcon('good', '<svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/></svg>');
+  const goodEl = document.createElement('div');
+  host.appendChild(goodEl);
+  setIcon(goodEl, 'good');
+  check('benign <path> renders', goodEl.querySelector('path') !== null, goodEl.innerHTML);
+
+  // 3. Unknown icon id does not throw (the empty?.() branch is a no-op here —
+  // Obsidian's HTMLElement.empty() extension isn't polyfilled in the shim).
+  let threw = false;
+  try { setIcon(document.createElement('div'), 'does-not-exist'); } catch (e) { threw = true; }
+  check('unknown id does not throw', !threw);
+
+  window.__TEST_DETAILS__ = details;
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+})();
+</script>
+</body>
+</html>

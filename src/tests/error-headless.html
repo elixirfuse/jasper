@@ -31,7 +31,7 @@
 </head>
 <body>
 
-<!-- Minimal DOM stubs required by api.js / modals.js -->
+<!-- Minimal DOM stubs required by api.js / modals_*.js -->
 <div id="file-tree"></div>
 <div id="tab-bar"></div>
 <div id="editor-content"></div>
@@ -109,8 +109,8 @@ function printResults() {
 const _toasts = [];
 const _errorDialogs = [];
 
-// Override showToast so we can capture calls before modals.js redefines it.
-// modals.js will redefine showToast — that is fine; our spy wraps the DOM element.
+// Override showToast so we can capture calls before modals_common.js redefines it.
+// modals_common.js will redefine showToast — that is fine; our spy wraps the DOM element.
 function showToast(msg) { _toasts.push(msg); }
 function showErrorDialog(msg) { _errorDialogs.push(msg); }
 function closeErrorDialog() {}
@@ -167,19 +167,22 @@ const $$ = sel => document.querySelectorAll(sel);
 </script>
 
 <!-- Load api.js (provides the global `api`) -->
-<script src="../js/api.js"></script>
-  <script src="../js/translations.js"></script>
-  <script src="../js/l10n.js"></script>
-<script src="../js/api_io.js"></script>
+<script src="../js/api/api.js"></script>
+  <script src="../js/translations/translations.js"></script>
+  <script src="../js/core/l10n.js"></script>
+<script src="../js/api/api_io.js"></script>
 
-<!-- Load modals.js (provides showToast, showConfirmDeleteDialog, etc.) -->
-<script src="../js/modals.js"></script>
+<!-- Load modals_*.js (provides showToast, showConfirmDeleteDialog, etc.) -->
+<script src="../js/ui/modals_common.js"></script>
+<script src="../js/ui/modals_switcher.js"></script>
+<script src="../js/ui/modals_note.js"></script>
+<script src="../js/ui/modals_vault.js"></script>
 
 <script>
 'use strict';
 
-// After modals.js loaded, wrap showToast so our spy array stays current.
-// modals.js defines its own showToast that writes to the DOM; we wrap it.
+// After modals_common.js loaded, wrap showToast so our spy array stays current.
+// modals_common.js defines its own showToast that writes to the DOM; we wrap it.
 const _originalShowToast = (typeof showToast === 'function') ? showToast : null;
 window.showToast = function(msg) {
   _toasts.push(msg);

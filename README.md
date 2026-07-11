@@ -1,6 +1,8 @@
 # Jasper
 
-Jasper is a Tauri v2 desktop application built with a **Rust** backend and a **Vanilla HTML/CSS/JS** frontend.
+Jasper is a note taking application similar to obsidian. It is a Tauri v2 desktop application built with a **Rust** backend and a **Vanilla HTML/CSS/JS** frontend.
+
+For a more feature reach alternative, check out: https://lokusmd.com/ instead.
 
 ## Project Structure
 

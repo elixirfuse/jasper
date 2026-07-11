@@ -1,0 +1,13 @@
+mod manifest;
+mod state;
+
+#[cfg(test)]
+mod tests;
+
+pub use manifest::{
+    load_manifest, plugins_dir, scan_plugins, DiscoveredPlugin, PluginManifest, PluginManifestError,
+};
+pub use state::{
+    community_plugins_path, core_plugins_path, load_community_plugins, load_core_plugins,
+    save_community_plugins, save_core_plugins, CORE_PLUGIN_DEFAULTS,
+};

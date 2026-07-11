@@ -46,18 +46,11 @@ pub fn search_vault(query: String, state: State<AppState>) -> Result<Vec<SearchH
     with_root(&state, |root| Ok(search::search_vault(root, &parsed)))
 }
 
-/// Read, render to sanitized HTML, and return markdown file.
+/// Reads a markdown file, renders it to sanitized HTML, and returns the result.
 ///
-/// Resolves `[[wikilink]]`/`![[embed]]` targets against the WHOLE vault file
-/// set (attachments + canvases + notes), not just the `.md` metadata cache, so
-/// a pasted image embed `![[Pasted-1.png]]` resolves to its attachment and
-/// renders as an `<img>` — Obsidian resolves links against every vault file.
-/// Containment is still enforced downstream (the frontend only rewrites vault-
-/// relative `src`s and the protocol handler re-checks the path), so widening
-/// the resolution set adds no escape.
-// ponytail: walks the vault per render (reading-view toggle is user-speed, not
-// a hot path); upgrade to a cache-maintained all-files index if it shows up in
-// profiling on very large vaults.
+/// Resolves `[[wikilink]]`/`![[embed]]` targets against all vault files
+/// (attachments, canvases, notes) rather than just the markdown metadata cache.
+/// Walks the vault directory per render to resolve targets.
 #[tauri::command]
 pub fn render_markdown(rel: String, state: State<AppState>) -> Result<String, VaultError> {
     let markdown = with_root(&state, |root| crate::fsio::read_file_at(root, &rel))?;

@@ -29,6 +29,7 @@ impl Value {
         }
     }
 
+    /// Formats the value as a user-facing display string.
     pub fn display_string(&self) -> String {
         match self {
             Value::Null => String::new(),
@@ -64,26 +65,43 @@ impl Value {
     }
 }
 
+/// Unary operators supported in formula expressions.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum UnOp {
+    /// Logical NOT (`!`)
     Not,
+    /// Numeric negation (`-`)
     Neg,
 }
 
+/// Binary operators supported in formula expressions.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum BinOp {
+    /// Addition or string concatenation (`+`)
     Add,
+    /// Subtraction (`-`)
     Sub,
+    /// Multiplication (`*`)
     Mul,
+    /// Division (`/`)
     Div,
+    /// Modulo (`%`)
     Mod,
+    /// Equality (`==`)
     Eq,
+    /// Inequality (`!=`)
     Ne,
+    /// Less than (`<`)
     Lt,
+    /// Less than or equal to (`<=`)
     Le,
+    /// Greater than (`>`)
     Gt,
+    /// Greater than or equal to (`>=`)
     Ge,
+    /// Logical AND (`&&`)
     And,
+    /// Logical OR (`||`)
     Or,
 }
 

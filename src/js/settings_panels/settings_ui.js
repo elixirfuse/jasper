@@ -1,0 +1,264 @@
+/* ═══════════════════════════════════════════════════════
+   JASPER UI — settings_ui.js
+   Settings modal rendering and appearance panels orchestration.
+   ═══════════════════════════════════════════════════════ */
+
+'use strict';
+
+// ── Settings ─────────────────────────────────────────────
+function openSettings() {
+  state.settingsOpen = true;
+  $('settings-modal').classList.remove('hidden');
+  renderSettingsPanel(state.activeSettingsTab);
+}
+
+function closeSettings() {
+  _cancelHotkeyCapture();
+  state.settingsOpen = false;
+  $('settings-modal').classList.add('hidden');
+}
+
+function renderSettingsPanel(tab) {
+  // Cancel any in-flight hotkey rebind capture: its keydown listener is only
+  // otherwise removed by pressing Escape/Backspace/a key inside the capture
+  // itself, so switching tabs (or re-rendering this one) without doing so
+  // would leave it attached to `document` and hijack the next keystroke.
+  _cancelHotkeyCapture();
+  const content = $('settings-content');
+  content.innerHTML = SETTINGS_PANELS[tab] || `<div class="empty-state">Panel not yet implemented</div>`;
+  // Reflect stored settings into the freshly-rendered controls.
+  _applySettingsToPanel();
+  // The Hotkeys panel is dynamic (bound to the live registry); render its rows.
+  if (tab === 'hotkeys') {
+    renderHotkeysPanel();
+    _bindHotkeysPanel();
+  }
+  // Appearance panel's font-family dropdown is populated from the real list
+  // of OS-installed fonts (EH-0005), fetched async so it never blocks the
+  // panel from opening.
+  if (tab === 'appearance') {
+    _populateFontFamilySelect();
+    if (typeof _initThemesControl === 'function') _initThemesControl();
+  }
+  // Plugin panels are dynamic: read enable-state from disk, sync checkboxes,
+  // and persist toggles back through the API (TODO.md §11).
+  if (tab === 'core-plugins') {
+    _initCorePluginsPanel();
+  }
+  if (tab === 'community-plugins') {
+    _initCommunityPluginsPanel();
+  }
+  translateDOMTree(content);
+}
+
+// Fetch the host OS's installed font families (api.listSystemFonts) and
+// populate #font-family-select with them, keeping the "System default"
+// placeholder option first. No-op outside the Tauri runtime (headless
+// tests) or if the panel isn't showing (select missing) or the query fails
+// — the dropdown then just shows the placeholder, same as before this
+// existed. Family names are untrusted OS data on principle, so they go
+// through the shared escaper (_escapeHtml, file_tree.js) before innerHTML.
+async function _populateFontFamilySelect() {
+  const select = $('font-family-select');
+  if (!select || !window.__TAURI__) return;
+  try {
+    const families = await api.listSystemFonts();
+    const options = families.map(
+      f => `<option value="${_escapeHtml(f)}">${_escapeHtml(f)}</option>`
+    );
+    select.innerHTML = select.querySelector('option[value=""]').outerHTML + options.join('');
+  } catch (err) {
+    console.warn('[settings] listSystemFonts failed:', err);
+  }
+  // Reflect the stored choice into the control (if that family is installed;
+  // a family synced from another machine may not be, in which case the select
+  // stays on "System default" while applySettingsToDom still applies the
+  // stored value on load — a benign display-only mismatch), and wire live
+  // apply + debounced persist through the SAME per-vault config path every
+  // other appearance control uses (_setVaultConfigKey -> setVaultConfig +
+  // debounced saveVaultConfig). `onchange =` (not addEventListener) keeps this
+  // idempotent across panel re-opens instead of stacking duplicate handlers.
+  select.value = (state.vaultConfig && state.vaultConfig.font_family) || '';
+  select.onchange = () => {
+    _applyFontFamily(select.value);
+    _setVaultConfigKey('font_family', select.value);
+  };
+}
+
+// Font-family names arrive from a per-vault JSON config that may be synced or
+// hand-edited, and the value flows into a CSS custom property consumed by
+// `font-family: var(...)`. Restrict to Unicode letters/numbers plus the safe
+// punctuation/space real family names use, so a hostile value can't smuggle
+// CSS-breaking tokens — same defensive stance as accent_color's hex check.
+// ASCII-only was wrong: listSystemFonts legitimately returns CJK/Cyrillic/
+// Arabic/accented-Latin family names. Anything else is treated as "System
+// default". The `u` flag is required for \p{L}/\p{N}.
+const _FONT_FAMILY_RE = /^[\p{L}\p{N} _.\-()'"]{1,100}$/u;
+
+// Apply a chosen text font family to both the editor (`--font-text`,
+// cm-editor.js) and the reading view (`--font-editor`, layout.css), or clear
+// both back to the stylesheet defaults when the value is empty/invalid
+// ("System default"). Shared by the live change handler and applySettingsToDom
+// (startup / vault-open restore).
+function _applyFontFamily(value) {
+  const root = document.documentElement;
+  if (typeof value === 'string' && _FONT_FAMILY_RE.test(value)) {
+    // Quote the name so a multi-word family is a single CSS string token. The
+    // regex permits `"` in the value, so escape any embedded quote before
+    // wrapping (CSS string escape `\"`) — a name can't break out of the quotes.
+    const css = '"' + value.replace(/"/g, '\\"') + '"';
+    root.style.setProperty('--font-text', css);
+    root.style.setProperty('--font-editor', css);
+  } else {
+    root.style.removeProperty('--font-text');
+    root.style.removeProperty('--font-editor');
+  }
+}
+
+// Apply the active vault config (state.vaultConfig) into the rendered panel
+// controls and the live CSS custom properties.  Safe to call before or after
+// the panel is visible; missing controls are silently skipped. No-op when no
+// vault is open (state.vaultConfig is null) — the panel then shows its static
+// defaults.
+function _applySettingsToPanel() {
+  // ── Global flags (jasper.json) — always reflected, vault or no vault ──
+  const s = state.settings;
+  const cliBox = $('setting-cli-enabled');
+  if (cliBox) cliBox.checked = !!(s && s.cli);
+  const localeSelect = $('setting-locale');
+  if (localeSelect) localeSelect.value = (s && s.locale) || 'auto';
+  if (s) {
+    const autoUp = $('setting-auto-update');
+    if (autoUp) autoUp.checked = !s.update_disabled;
+    const gpu = $('setting-gpu');
+    if (gpu) gpu.checked = !s.disable_gpu;
+    const frame = $('setting-frame');
+    if (frame) frame.checked = s.frame !== 'custom';
+    const schemeSelect = $('setting-color-scheme');
+    if (schemeSelect) schemeSelect.value = s.theme || 'system';
+  }
+
+  // ── Per-vault config — only when a vault is open ──
+  const c = state.vaultConfig;
+  if (!c) return;
+
+  // Accent color: update the color picker value if the panel is showing it.
+  const colorInput = document.getElementById('accent-color-input');
+  if (colorInput) colorInput.value = c.accent_color;
+
+  // Font-size slider.
+  const slider = $('font-size-slider');
+  if (slider) slider.value = c.font_size;
+
+  // Deleted-files mode select (EH-0009). Unknown/empty coerces to 'system'
+  // (the Rust-side default), so the control never lands on a blank option.
+  const delSelect = $('delete-mode-select');
+  if (delSelect) {
+    const mode = ['system', 'trash', 'permanent'].includes(c.delete_mode)
+      ? c.delete_mode
+      : 'system';
+    delSelect.value = mode;
+  }
+
+  // Vim keymap checkbox (reflects the live toggle, not the JSON config).
+  const vimBox = $('setting-vim-mode');
+  if (vimBox) vimBox.checked = !!state.vimMode;
+
+  // Show ribbon (per-vault, stored in app.json).
+  const ribbon = $('toggle-ribbon-setting');
+  if (ribbon) ribbon.checked = c.show_ribbon !== false;
+
+  // ── Editor settings ──
+  _reflectToggle('setting-always-focus-tabs', c.always_focus_new_tabs);
+  _reflectSelect('setting-default-view', c.default_view_mode);
+  _reflectSelect('setting-edit-mode', c.default_edit_mode);
+  _reflectToggle('setting-show-edit-status', c.show_edit_mode_status);
+  _reflectToggle('setting-readable-lines', c.readable_line_length);
+  _reflectToggle('setting-strict-breaks', c.strict_line_breaks);
+  _reflectSelect('setting-properties-display', c.properties_display);
+  _reflectToggle('setting-fold-heading', c.fold_heading);
+  _reflectToggle('setting-fold-indent', c.fold_indent);
+  _reflectToggle('setting-line-numbers', c.show_line_numbers);
+  _reflectToggle('setting-indent-guides', c.show_indentation_guides);
+  _reflectToggle('setting-spellcheck', c.spellcheck);
+  _reflectToggle('setting-auto-pair', c.auto_pair_brackets);
+  _reflectToggle('setting-smart-lists', c.smart_indent_lists);
+  _reflectToggle('setting-paste-html', c.paste_html_to_markdown);
+
+  // ── Files settings ──
+  _reflectSelect('setting-default-file', c.default_file_mode);
+  _reflectSelect('setting-note-location', c.default_note_location);
+  _reflectSelect('setting-link-format', c.new_link_format);
+  _reflectToggle('setting-auto-update-links', c.auto_update_links);
+  _reflectToggle('setting-use-wikilinks', c.use_wikilinks);
+  _reflectToggle('setting-confirm-delete', c.confirm_delete);
+
+  // ── Appearance settings ──
+  _reflectToggle('setting-inline-title', c.show_inline_title);
+  _reflectToggle('setting-tab-title-bar', c.show_tab_title_bar);
+
+  // Attachment routing. Unknown/empty location coerces to
+  // 'vault' (the Rust-side default), so the control never lands on a blank
+  // option — same defensive pattern as delete-mode-select above.
+  const locSelect = $('attachment-location-select');
+  if (locSelect) {
+    const loc = ['vault', 'current', 'subfolder'].includes(c.attachment_default_location)
+      ? c.attachment_default_location
+      : 'vault';
+    locSelect.value = loc;
+  }
+  const subInput = $('attachment-subfolder-input');
+  if (subInput) subInput.value = c.attachment_subfolder_path || 'attachments';
+  const fmtInput = $('attachment-format-input');
+  if (fmtInput) fmtInput.value = c.attachment_file_format || 'Pasted-${date}.png';
+  // Show the subfolder row only when location is 'subfolder'. Done after the
+  // select is populated so the visibility matches the resolved value.
+  const subRow = $('attachment-subfolder-row');
+  if (subRow) subRow.style.display = (locSelect && locSelect.value === 'subfolder') ? '' : 'none';
+
+  // Template folder location
+  const templateFolderInput = $('template-folder-input');
+  if (templateFolderInput) templateFolderInput.value = c.template_folder_location || '';
+}
+
+// Strict #rgb/#rrggbb check — settings.accent_color comes from a per-vault
+// JSON config file that could be hand-edited or synced from elsewhere, and
+// this value flows into a CSS custom property consumed by `background`,
+// which accepts url(...): an unchecked value is a way to make the webview
+// fire an outbound request just by opening a vault.
+const _HEX_COLOR_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+
+// Reflect a vault-config boolean into a checkbox control. Defaults to false.
+function _reflectToggle(id, value) {
+  const el = document.getElementById(id);
+  if (el) el.checked = value === true;
+}
+
+// Reflect a vault-config string into a select control (matched by value attribute).
+function _reflectSelect(id, value) {
+  const el = document.getElementById(id);
+  if (el && typeof value === 'string') el.value = value;
+}
+
+// Apply stored settings to the document (CSS vars) — called once on startup
+// so the app looks right before the settings panel is ever opened.
+function applySettingsToDom(settings) {
+  if (!settings) return;
+  if (typeof settings.accent_color === 'string' && _HEX_COLOR_RE.test(settings.accent_color)) {
+    document.documentElement.style.setProperty('--accent', settings.accent_color);
+    document.documentElement.style.setProperty('--toggle-on', settings.accent_color);
+  }
+  const fontSize = Number(settings.font_size);
+  if (Number.isFinite(fontSize) && fontSize >= 10 && fontSize <= 24) {
+    document.documentElement.style.setProperty('--font-size', fontSize + 'px');
+  }
+  // Text font family (EH-0005): restore the saved choice on startup / vault
+  // open. Absent or invalid reverts to the stylesheet's own font vars.
+  _applyFontFamily(settings.font_family);
+
+  // Theme + color scheme are GLOBAL (state.settings), not part of the per-vault
+  // `settings` arg — but this runs on boot and every vault-open, so re-assert
+  // them here too. Both read state.settings and no-op if it isn't ready yet.
+  if (typeof applyTheme === 'function') applyTheme();
+  if (typeof applyColorScheme === 'function') applyColorScheme();
+}

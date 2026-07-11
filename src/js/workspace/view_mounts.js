@@ -1,0 +1,200 @@
+/* ═══════════════════════════════════════════════════════
+   JASPER UI — view_mounts.js
+   Built-in view registrations and tab icon mappings.
+   ═══════════════════════════════════════════════════════ */
+
+'use strict';
+
+const TAB_ICONS = {
+  graph:  `<svg viewBox="0 0 24 24" style="width:12px;height:12px;margin-right:4px"><circle cx="12" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><line x1="12" y1="7" x2="5" y2="17"/><line x1="12" y1="7" x2="19" y2="17"/></svg>`,
+  canvas: `<svg viewBox="0 0 24 24" style="width:12px;height:12px;margin-right:4px"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>`,
+  md:     `<svg viewBox="0 0 24 24" style="width:12px;height:12px;margin-right:4px"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`,
+  base:   `<svg viewBox="0 0 24 24" style="width:12px;height:12px;margin-right:4px"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="9" x2="9" y2="21"/></svg>`,
+};
+
+// ── Built-in view registrations (EH-0003) ────────────────
+// Registers the pre-existing graph/canvas/md/empty behaviors through the
+// registry defined in view_registry.js, so renderEditorForActiveTab()'s
+// dispatch has a real table to look up instead of falling through to
+// nothing. Pure move of the old if/else bodies — no behavior change.
+registerView('graph', {
+  mount(leafId, tab) {
+    const viewGraph     = _leafEl(leafId, 'view-graph');
+    const editorContent = _leafEl(leafId, 'editor-content');
+    const titleEl       = _leafEl(leafId, 'active-file-title');
+    editorContent?.classList.add('hidden');
+    unmountEditor(leafId); // graph view owns the area
+    viewGraph?.classList.remove('hidden');
+    if (titleEl) titleEl.textContent = 'Graph view';
+    // Leaving a canvas tab in this leaf: drop its interaction listeners +
+    // per-leaf state (mirrors the _teardownGraph call the canvas view makes
+    // in the opposite direction below).
+    disposeCanvasLeaf(leafId);
+    // Start graph animation. leafId is threaded so drawGraph resolves THIS
+    // leaf's canvas via _leafEl (the template's data-role, not a global id).
+    setTimeout(() => drawGraph(leafId), 50);
+  },
+  icon: TAB_ICONS.graph,
+});
+
+registerView('canvas', {
+  mount(leafId, tab) {
+    const viewCanvas    = _leafEl(leafId, 'view-canvas');
+    const editorContent = _leafEl(leafId, 'editor-content');
+    const titleEl       = _leafEl(leafId, 'active-file-title');
+    editorContent?.classList.add('hidden');
+    unmountEditor(leafId); // canvas view owns the area
+    viewCanvas?.classList.remove('hidden');
+    if (titleEl) titleEl.textContent = tab.title;
+    // Leaving the graph tab: cancel the rAF loop AND abort the interaction
+    // listeners (one call drops every handler drawGraph attached).
+    _teardownGraph(leafId);
+    _loadCanvasTab(leafId, tab);
+  },
+  icon: TAB_ICONS.canvas,
+});
+
+// Parses `tab`'s file content (reading it first via api.readFile if not yet
+// cached on the tab — mirrors openFileInEditor's load-then-render pattern for
+// 'md' tabs, split out here since canvas tabs skip that path entirely, see
+// openFileInEditor) into a JSONCanvas model (canvas.js's parseCanvasFile) and
+// mounts it onto this leaf's <canvas data-role="canvas-scene"> via
+// mountCanvasScene. An empty file (a brand-new canvas from the 'create-canvas'
+// ribbon action, which writes '') or a parse failure both fall back to the
+// canvas-empty placeholder rather than a blank scene; a parse failure on
+// non-empty content additionally toasts, since that's a real problem (bad
+// JSON) rather than "nothing here yet".
+function _loadCanvasTab(leafId, tab) {
+  const render = () => {
+    // Re-resolve the leaf/active tab: the async api.readFile below can
+    // resolve after the user switched tabs/leaves or closed this one.
+    const leaf = findNodeById(state.workspace.root, leafId);
+    const activeTab = leaf ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
+    if (!activeTab || activeTab.id !== tab.id || activeTab.type !== 'canvas') return;
+
+    const canvasEl    = _leafEl(leafId, 'canvas-scene');
+    const canvasEmpty = _leafEl(leafId, 'canvas-empty');
+    const container   = _leafEl(leafId, 'view-canvas');
+
+    let model = { nodes: [], edges: [] };
+    const text = tab.content || '';
+    if (text.trim().length > 0) {
+      try {
+        model = parseCanvasFile(text);
+      } catch (err) {
+        showToast(`Canvas parse failed: ${err.message}`);
+      }
+    }
+
+    const empty = model.nodes.length === 0;
+    canvasEmpty?.classList.toggle('hidden', !empty);
+    canvasEl?.classList.toggle('hidden', empty);
+    if (!empty) mountCanvasScene(leafId, canvasEl, container, model);
+  };
+
+  if (tab.content != null) { render(); return; }
+  if (!tab.path) { render(); return; }
+  api.readFile(tab.path)
+    .then(text => { tab.content = text; render(); })
+    .catch(err => { tab.content = ''; showToast(`Open failed: ${err.message || err.code}`); render(); });
+}
+
+registerView('base', {
+  mount(leafId, tab) {
+    const viewBase       = _leafEl(leafId, 'view-base');
+    const editorContent  = _leafEl(leafId, 'editor-content');
+    const titleEl        = _leafEl(leafId, 'active-file-title');
+    editorContent?.classList.add('hidden');
+    unmountEditor(leafId); // base view owns the area
+    viewBase?.classList.remove('hidden');
+    if (titleEl) titleEl.textContent = tab.title;
+    // Leaving a graph/canvas tab in this leaf: drop their per-leaf state
+    // (mirrors the teardown calls the other special views make).
+    _teardownGraph(leafId);
+    disposeCanvasLeaf(leafId);
+    _loadBaseTab(leafId, tab);
+  },
+  icon: TAB_ICONS.base,
+});
+
+// Obsidian-style action menu shown in an empty ("New tab") pane. Buttons carry
+// data-action so the global delegated handler (events.js) dispatches them; the
+// shortcut hints are display-only and adapt ⌘/Ctrl to the platform.
+function _emptyTabMenuHTML() {
+  const mac = document.body.classList.contains('platform-mac');
+  const chord = (key) => mac ? '⌘' + key : 'Ctrl+' + key;
+  const rows = [
+    { action: 'create-new-note',     label: I18n.t('empty_tab.create_note'), sc: chord('N') },
+    { action: 'open-quick-switcher', label: I18n.t('empty_tab.go_to_file'),  sc: chord('O') },
+    { action: 'close-tab',           label: I18n.t('empty_tab.close'),       sc: '' },
+  ];
+  return rows.map(r =>
+    `<button class="empty-tab-action" data-action="${r.action}">${_escapeHtml(r.label)}` +
+    `${r.sc ? ` <span class="empty-tab-shortcut">(${r.sc})</span>` : ''}</button>`
+  ).join('');
+}
+
+registerView('empty', {
+  mount(leafId, tab) {
+    const titleEl       = _leafEl(leafId, 'active-file-title');
+    const inlineTitleEl = _leafEl(leafId, 'inline-title');
+    // The footer status bar (word/char/backlink counts) is a single global
+    // instance bound to whichever pane last had focus.
+    const isFocused = leafId === state.workspace.activeLeafId;
+    if (titleEl) titleEl.textContent = I18n.t('tabs.new_tab');
+    if (inlineTitleEl) inlineTitleEl.textContent = '';
+    _exitReadingView(leafId);
+    unmountEditor(leafId);
+    // Render the centered action menu (Create note / Go to file / Close). The
+    // renderEditorForActiveTab prologue removed any prior menu; re-add here.
+    const editorContent = _leafEl(leafId, 'editor-content');
+    if (editorContent) {
+      editorContent.classList.add('has-empty-menu');
+      let menu = editorContent.querySelector('.empty-tab-menu');
+      if (!menu) {
+        menu = document.createElement('div');
+        menu.className = 'empty-tab-menu';
+        editorContent.appendChild(menu);
+      }
+      menu.innerHTML = _emptyTabMenuHTML();
+    }
+    _finishTextViewMount(leafId, isFocused);
+  },
+  icon: TAB_ICONS.md,
+});
+
+registerView('md', {
+  mount(leafId, tab) {
+    const titleEl       = _leafEl(leafId, 'active-file-title');
+    const inlineTitleEl = _leafEl(leafId, 'inline-title');
+    const isFocused = leafId === state.workspace.activeLeafId;
+    let displayTitle = tab.title;
+    if (tab.title === 'New tab') {
+      displayTitle = I18n.t('tabs.new_tab');
+    } else if (tab.title === 'Welcome') {
+      displayTitle = I18n.t('tabs.welcome');
+    }
+    if (titleEl) titleEl.textContent = displayTitle + (tab.dirty ? ' •' : '');
+    if (inlineTitleEl) inlineTitleEl.textContent = displayTitle;
+    if (tab.readingView && tab.path != null) {
+      _showReadingView(tab, leafId);
+    } else {
+      _exitReadingView(leafId);
+      // Vault-backed tab: mount the CM6 editor with the tab's markdown.
+      // Pathless tabs (e.g. Welcome) keep their seeded HTML untouched.
+      if (tab.path != null) {
+        const handle = mountEditor(leafId, tab.content || '');
+        // Apply per-tab vim setting if present.
+        if (handle && tab.vim != null) {
+          handle.reconfigure({ vim: tab.vim });
+        }
+        if (isFocused) updateWordCount();
+      } else {
+        // Pathless tab has no CM6 editor; clear any stale handle.
+        unmountEditor(leafId);
+      }
+    }
+    _finishTextViewMount(leafId, isFocused);
+  },
+  icon: TAB_ICONS.md,
+});

@@ -132,21 +132,27 @@ function _addRow(view, position) {
   const lines = doc.split('\n');
   let currentLine = view.state.doc.lineAt(pos).number - 1;
 
-  // position: 'before' inserts above current row, 'after' inserts below
+  // position: 'before' inserts above current row, 'after' inserts below.
+  // Both clamp to below the separator so we never split header/separator.
   let insertLine;
   if (position === 'before') {
     insertLine = Math.max(table.startLine + 2, currentLine); // never above separator
     if (insertLine <= table.startLine + 1) insertLine = table.startLine + 2;
   } else {
-    insertLine = Math.min(table.endLine, currentLine + 1);
+    insertLine = Math.max(currentLine + 1, table.startLine + 2);
   }
 
+  const docLen = view.state.doc.length;
   let offset = 0;
-  for (let i = 0; i < insertLine; i++) offset += lines[i].length + 1;
+  for (let i = 0; i < insertLine && i < lines.length; i++) offset += lines[i].length + 1;
 
-  view.dispatch({
-    changes: { from: offset, insert: newRow + '\n' }
-  });
+  if (offset > docLen) {
+    // Inserting after the last line, which has no trailing newline: append the
+    // row on a fresh line at EOF instead of overrunning the document.
+    view.dispatch({ changes: { from: docLen, insert: '\n' + newRow } });
+  } else {
+    view.dispatch({ changes: { from: offset, insert: newRow + '\n' } });
+  }
 
   return true;
 }
@@ -370,11 +376,14 @@ function _sortRows(view, direction) {
 // ── Column detection from cursor position ───────────────
 
 function _cursorColumn(lineText, colPos) {
-  if (!lineText.startsWith('|')) return 0;
+  // _findTableAtCursor detects table lines with .trim(), so tolerate leading
+  // indentation here too — otherwise an indented table always resolves to
+  // column 0 and column ops (add/delete/sort/align) hit the wrong column.
+  const lead = lineText.length - lineText.trimStart().length;
+  if (lineText[lead] !== '|') return 0;
   let col = 0;
   let inCell = false;
-  // Skip leading |
-  for (let i = 0; i < Math.min(colPos, lineText.length); i++) {
+  for (let i = lead; i < Math.min(colPos, lineText.length); i++) {
     if (lineText[i] === '|' && !inCell) {
       inCell = true;
     } else if (lineText[i] === '|' && inCell) {

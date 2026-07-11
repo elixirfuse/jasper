@@ -189,42 +189,46 @@ fn format_time(t: std::time::SystemTime, fmt: &str) -> String {
     let mut out = String::with_capacity(fmt.len() + 8);
     let chars: Vec<char> = fmt.chars().collect();
     let mut i = 0;
+    // Match tokens against the CHAR slice, never `&fmt[i..]` byte slices: `i`
+    // counts chars, so byte-indexing panics on any multi-byte format string
+    // (e.g. `YYYY年MM月`, common in CJK locales).
     while i < chars.len() {
-        if i + 4 <= chars.len() && &fmt[i..i + 4] == "YYYY" {
+        let four: String = chars[i..(i + 4).min(chars.len())].iter().collect();
+        if four == "YYYY" {
             out.push_str(&format!("{:04}", year));
             i += 4;
-        } else if i + 2 <= chars.len() {
-            let two = &fmt[i..i + 2];
-            match two {
-                "YY" => {
-                    out.push_str(&format!("{:02}", year % 100));
-                    i += 2;
-                }
-                "MM" => {
-                    out.push_str(&format!("{:02}", month));
-                    i += 2;
-                }
-                "DD" => {
-                    out.push_str(&format!("{:02}", day));
-                    i += 2;
-                }
-                "HH" => {
-                    out.push_str(&format!("{:02}", hours));
-                    i += 2;
-                }
-                "mm" => {
-                    out.push_str(&format!("{:02}", minutes));
-                    i += 2;
-                }
-                "ss" => {
-                    out.push_str(&format!("{:02}", seconds));
-                    i += 2;
-                }
-                _ => {
-                    out.push(chars[i]);
-                    i += 1;
-                }
+            continue;
+        }
+        let two: String = chars[i..(i + 2).min(chars.len())].iter().collect();
+        let matched = match two.as_str() {
+            "YY" => {
+                out.push_str(&format!("{:02}", year % 100));
+                true
             }
+            "MM" => {
+                out.push_str(&format!("{:02}", month));
+                true
+            }
+            "DD" => {
+                out.push_str(&format!("{:02}", day));
+                true
+            }
+            "HH" => {
+                out.push_str(&format!("{:02}", hours));
+                true
+            }
+            "mm" => {
+                out.push_str(&format!("{:02}", minutes));
+                true
+            }
+            "ss" => {
+                out.push_str(&format!("{:02}", seconds));
+                true
+            }
+            _ => false,
+        };
+        if matched {
+            i += 2;
         } else {
             out.push(chars[i]);
             i += 1;
@@ -338,8 +342,9 @@ pub fn list_template_files(state: State<AppState>) -> Result<Vec<TemplateEntry>,
             return Ok(Vec::new());
         }
 
-        // Read the vault tree and filter for .md files under the template folder.
-        let nodes = fsio::read_tree(root)?;
+        // Walk only the template folder (not the whole vault) and filter for
+        // .md files. A missing/misconfigured folder yields an empty list.
+        let nodes = fsio::read_tree_under(root, &folder).unwrap_or_default();
         let folder_prefix = if folder.ends_with('/') {
             folder.clone()
         } else {
@@ -433,6 +438,15 @@ mod tests {
         assert_eq!(out.len(), 19); // "YYYY-MM-DD HH:mm:ss" → 19 chars
         assert!(out.chars().nth(4) == Some('-'));
         assert!(out.chars().nth(7) == Some('-'));
+    }
+
+    #[test]
+    fn format_time_non_ascii_does_not_panic() {
+        let t = std::time::UNIX_EPOCH;
+        // Multi-byte chars before/around ASCII tokens must not byte-slice-panic.
+        let out = format_time(t, "YYYY年MM月DD日 HH时mm分");
+        assert!(out.contains('年') && out.contains('月') && out.contains('日'));
+        assert!(out.starts_with("1970"));
     }
 
     #[test]

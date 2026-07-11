@@ -98,14 +98,15 @@ async function _insertTemplate(templatePath, activeTab, activeLeaf) {
   // Determine the title for {{title}} substitution (basename without .md).
   const title = (activeTab.title || '').replace(/\.md$/, '') || 'Untitled';
 
-  // Check if the cursor is at the very beginning of the document.
+  // Only replace the whole document when it is EMPTY (new/blank note): the
+  // template's frontmatter then stays inline. Gating on cursor-at-0 instead
+  // would wipe an existing note whenever its cursor happened to sit at the top.
   const handle = getEditorHandle(activeLeaf.id);
   let atCursorStart = false;
   if (handle && handle._view) {
     const view = handle._view();
     if (view) {
-      const sel = view.state.selection.main;
-      atCursorStart = (sel.from === 0 && sel.to === 0);
+      atCursorStart = (view.state.doc.length === 0);
     }
   }
 
@@ -159,63 +160,38 @@ async function _insertTemplate(templatePath, activeTab, activeLeaf) {
 }
 
 // ── Frontmatter merge helper ───────────────────────────
-// Merges template frontmatter entries into the active note's metadata.
-// New keys are set; existing keys are left untouched (template values are
-// defaults, not overrides). The properties panel is refreshed after the
-// merge is written to disk.
+// Merges template frontmatter entries into the active note. New keys are added;
+// existing keys are left untouched (template values are defaults, not
+// overrides). Operates on the LIVE editor buffer — never re-reads disk, which
+// is stale until the debounced autosave runs and would otherwise clobber the
+// body we just inserted. _injectFrontmatterIntoContent already skips keys the
+// buffer's frontmatter already has, so the merge is additive-only.
 
-async function _mergeTemplateFrontmatter(entries, activeTab, activeLeaf) {
+function _mergeTemplateFrontmatter(entries, activeTab, activeLeaf) {
   if (!activeTab.path) return;
 
-  let meta;
-  try {
-    meta = await api.getFileMetadata(activeTab.path);
-  } catch (_) {
-    return; // If metadata can't be read, skip the merge silently.
-  }
+  const handle = getEditorHandle(activeLeaf.id);
+  if (!handle || !handle._view) return;
+  const view = handle._view();
+  if (!view || !view.dom || !view.dom.isConnected) return;
 
-  const existing = (meta && meta.frontmatter) || {};
-  let changed = false;
+  const fm = {};
+  for (const entry of entries) fm[entry.key] = entry.value;
 
-  for (const entry of entries) {
-    // Don't overwrite existing keys — template provides defaults.
-    if (!(entry.key in existing)) {
-      existing[entry.key] = entry.value;
-      changed = true;
-    }
-  }
+  const current = view.state.doc.toString();
+  const updated = _injectFrontmatterIntoContent(current, fm);
+  if (!updated) return; // no new keys to add
 
-  if (!changed) return;
-
-  // Reconstruct the note content with updated frontmatter.
-  // Read the current on-disk content (the editor buffer may have unsaved
-  // changes, but frontmatter should match disk since we only merge new keys).
-  let raw;
-  try {
-    raw = await api.readFile(activeTab.path);
-  } catch (_) {
-    return;
-  }
-
-  const updated = _injectFrontmatterIntoContent(raw, existing);
-  if (!updated) return;
-
-  // Write the updated content back and refresh the editor buffer.
-  try {
-    await api.writeFile(activeTab.path, updated);
-  } catch (err) {
-    // Non-fatal: template body was already inserted.
-    console.warn('[templates] Failed to write merged frontmatter:', err);
-    return;
-  }
-
-  // Reload the editor buffer so the frontmatter change is visible.
-  if (activeTab.id === activeLeaf.activeTabId) {
-    activeTab.content = updated;
-    activeTab.dirty = false;
-    const handle = getEditorHandle(activeLeaf.id);
-    if (handle) handle.setDoc(updated);
-  }
+  // Dispatch as a normal editor edit so the frontmatter is added on top of the
+  // inserted body and the change flows through the standard dirty→autosave
+  // path. Shift the cursor by the number of characters prepended.
+  const sel = view.state.selection.main;
+  const delta = updated.length - current.length;
+  view.dispatch({
+    changes: { from: 0, to: view.state.doc.length, insert: updated },
+    selection: { anchor: Math.min(Math.max(sel.anchor + delta, 0), updated.length) },
+  });
+  activeTab.content = updated;
 
   // Refresh the properties panel.
   if (typeof renderPropertiesPanel === 'function') {

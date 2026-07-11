@@ -123,6 +123,46 @@ pub fn read_tree(root: &Path) -> Result<Vec<FileNode>, VaultError> {
     Ok(nodes)
 }
 
+/// Walk only the subtree at vault-relative `subdir`, returning nodes with the
+/// same vault-relative `rel_path` shape as [`read_tree`]. Used by callers that
+/// need one folder (e.g. the template picker) instead of the whole vault, so
+/// they don't pay an O(vault) walk. A missing `subdir` yields an empty list
+/// (the walker's not-found error is skipped, matching read_tree's tolerance).
+pub fn read_tree_under(root: &Path, subdir: &str) -> Result<Vec<FileNode>, VaultError> {
+    let base = resolve_in_vault(root, subdir)?;
+    let mut nodes = Vec::new();
+
+    let walker = WalkDir::new(&base)
+        .sort_by_file_name()
+        .into_iter()
+        .filter_entry(|e| e.depth() == 0 || !is_hidden(e));
+
+    for entry in walker {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(_) => continue, // unreadable/missing subtree → skip, like read_tree
+        };
+        if entry.depth() == 0 {
+            continue; // the subdir itself
+        }
+        let rel = entry
+            .path()
+            .strip_prefix(root)
+            .map_err(|_| VaultError::OutsideVault)?;
+        nodes.push(FileNode {
+            kind: if entry.file_type().is_dir() {
+                "folder"
+            } else {
+                "file"
+            },
+            name: entry.file_name().to_string_lossy().to_string(),
+            rel_path: rel.to_string_lossy().replace('\\', "/"),
+            depth: entry.depth() - 1,
+        });
+    }
+    Ok(nodes)
+}
+
 /// Read a vault-relative file's text contents. Rejects files larger than
 /// [`MAX_TEXT_FILE_SIZE`] to prevent OOM from an accidental binary drop.
 pub fn read_file_at(root: &Path, rel: &str) -> Result<String, VaultError> {

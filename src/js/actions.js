@@ -111,6 +111,12 @@ function handleAction(action, btn) {
       break;
     }
 
+    case 'open-quick-switcher':
+      // Still bound to mod+o (hotkeys.js) and listed in the command palette
+      // (data.js) even though the ribbon button was replaced — keep the handler.
+      openQuickSwitcher();
+      break;
+
     case 'insert-template':
       openTemplatePicker();
       break;

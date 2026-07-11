@@ -62,7 +62,7 @@
     <div class="main-content">
 
       <!-- Header bar (top) -->
-      <header class="header-bar">
+      <header class="header-bar" data-tauri-drag-region>
         <div class="header-left">
           <button class="header-icon active" title="Files" data-panel="file-explorer" data-action="toggle-panel" data-i18n-title="header.files">
             <svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
@@ -81,8 +81,8 @@
              .workspace-tabs. When split, this is hidden and each pane shows its
              own strip. Controls have no .workspace-leaf ancestor, so their
              data-action handlers fall back to the active leaf. -->
-        <div class="header-tabs" id="header-tabs">
-          <div class="tab-bar" data-role="tab-bar" role="tablist" aria-label="Note tabs">
+        <div class="header-tabs" id="header-tabs" data-tauri-drag-region>
+          <div class="tab-bar" data-role="tab-bar" role="tablist" aria-label="Note tabs" data-tauri-drag-region>
             <button class="tab-new" title="New tab (Cmd+T)" data-action="new-tab" data-i18n-title="tabs.new_tab">+</button>
             <button class="tab-split" title="Split view" data-action="split-right" data-i18n-title="tabs.split_view">⊡</button>
           </div>

@@ -91,14 +91,12 @@ body.platform-mac.titlebar-overlay .ribbon { padding-top: calc(8px + var(--heade
   flex-shrink: 0;
   padding-left: calc(8px + var(--traffic-light-inset));
   gap: 4px;
-  -webkit-app-region: drag;
 }
 
 .header-left, .header-right {
   display: flex;
   align-items: center;
   gap: 2px;
-  -webkit-app-region: no-drag;
   flex-shrink: 0;
 }
 
@@ -125,7 +123,6 @@ body.platform-mac.titlebar-overlay .ribbon { padding-top: calc(8px + var(--heade
   overflow-y: hidden;
   gap: 2px;
   padding: 0 4px;
-  -webkit-app-region: no-drag;
   /* Hide scrollbar until hover — keeps the tab bar clean */
   scrollbar-width: none;
 }
@@ -450,19 +447,13 @@ body.platform-mac.titlebar-overlay .ribbon { padding-top: calc(8px + var(--heade
   align-items: center;
   min-width: 0;
   gap: 4px;
-  -webkit-app-region: drag; /* empty strip area still drags the window */
 }
-/* Empty tab-strip area drags the window (overrides the global .tab-bar no-drag);
-   the interactive children below opt back out. */
-.header-tabs .tab-bar { flex: 1; min-width: 0; -webkit-app-region: drag; }
+/* Drag region is the data-tauri-drag-region attr on #header-tabs and its
+   .tab-bar (in index.html); empty strip area drags the window. Interactive
+   children (tabs, buttons) are separate elements, so a mousedown targets them,
+   not the drag-region container, and does not start a drag. */
+.header-tabs .tab-bar { flex: 1; min-width: 0; }
 .header-tabs .tab-actions { flex-shrink: 0; }
-/* Interactive children must not be a drag region, or clicks/drags are eaten. */
-.header-tabs .tab,
-.header-tabs .tab-new,
-.header-tabs .tab-split,
-.header-tabs .tab-close,
-.header-tabs .tab-action-btn,
-.header-tabs .tab-actions { -webkit-app-region: no-drag; }
 
 /* Split ⇄ unsplit visibility toggle (body class set in renderWorkspaceTree). */
 body:not(.layout-unsplit) #header-tabs { display: none; }

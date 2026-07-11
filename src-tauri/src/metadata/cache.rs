@@ -226,6 +226,24 @@ impl MetadataCache {
     /// snippet is captured from the buffer so `get_backlinks` skips the
     /// (wrong/blank) disk re-read for an overlaid source (#8).
     pub fn overlay_draft(&mut self, source: &str, content: &str) {
+        // #5 backstop: the draft maps are bounded only by the frontend calling
+        // clear_draft_overlays before each batch. A caller that forgets could
+        // grow them unboundedly. 512 is far above any real open-editor count, so
+        // refusing new sources past the cap is safe insurance (an existing
+        // overlaid source is still allowed to re-push).
+        // ponytail: skip-past-cap backstop; per-source LRU only if a real workflow exceeds it.
+        const MAX_DRAFT_SOURCES: usize = 512;
+        if !self.draft_overlaid.contains(source) && self.draft_overlaid.len() >= MAX_DRAFT_SOURCES {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            static WARNED: AtomicBool = AtomicBool::new(false);
+            if !WARNED.swap(true, Ordering::Relaxed) {
+                eprintln!(
+                    "[metadata] draft overlay cap ({MAX_DRAFT_SOURCES}) reached; \
+                     ignoring new source '{source}' (frontend likely skipped clear_draft_overlays)"
+                );
+            }
+            return;
+        }
         let parsed = parse_one(content);
         // Drop this source's prior draft hits before re-deriving, so a re-push
         // with a changed buffer replaces rather than accumulates.
@@ -582,6 +600,21 @@ mod tests {
         assert!(
             c.draft_overlaid.is_empty(),
             "clear_draft_overlays must empty the overlaid-source set"
+        );
+    }
+
+    #[test]
+    fn overlay_draft_caps_distinct_sources() {
+        // #5: a frontend that never calls clear_draft_overlays must not grow the
+        // draft maps unboundedly. Past the cap, new sources are ignored.
+        let mut c = cache_with_ideas();
+        for i in 0..1000 {
+            c.overlay_draft(&format!("Draft{i}.md"), "linking to [[Ideas]]\n");
+        }
+        assert!(
+            c.draft_overlaid.len() <= 512,
+            "draft_overlaid must be capped, got {}",
+            c.draft_overlaid.len()
         );
     }
 

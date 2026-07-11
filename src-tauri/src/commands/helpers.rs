@@ -88,6 +88,10 @@ pub(crate) fn with_cache<T>(
     let cache = Arc::clone(&state.cache);
     // Poison-tolerant (#11): one panicked handler holding this lock shouldn't
     // turn every later cache read into a panic for the rest of the session.
+    // ponytail: read-only callers (query_base) still take this EXCLUSIVE Mutex
+    // for the whole per-file eval+clone, contending with the watcher reindex;
+    // migrate the cache to RwLock only if that contention shows up in profiling
+    // (the #9 watcher rebuild-threshold removes the dominant bulk-change case).
     let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
     if guard.files.is_empty() {
         // A failed build is non-fatal: fall through with the empty cache so

@@ -203,11 +203,17 @@ impl SyncWsClient {
     }
 
     async fn recv_json<T: for<'de> Deserialize<'de>>(&mut self) -> Result<T, SyncWsError> {
+        // Bound each read: a silently-dead peer (TCP half-open, no FIN) would
+        // otherwise block on `next().await` forever. Without our own read
+        // deadline there's no keepalive to notice the connection is gone.
+        const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
         loop {
-            let msg = self
-                .ws
-                .next()
+            let next = tokio::time::timeout(READ_TIMEOUT, self.ws.next())
                 .await
+                .map_err(|_| {
+                    SyncWsError::Protocol("read timeout: no message from server".to_string())
+                })?;
+            let msg = next
                 .ok_or(SyncWsError::Closed)?
                 .map_err(|e| SyncWsError::Protocol(e.to_string()))?;
             match msg {

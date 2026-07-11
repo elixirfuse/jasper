@@ -65,7 +65,7 @@ use scrypt::Params;
 // crate at 0.11, declared under a distinct Cargo name purely to resolve
 // this version mismatch (see Cargo.toml comment).
 use sha2_hkdf::Sha256;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// log2(N) for scrypt's CPU/memory cost parameter. `N = 32768`, matching
 /// the value observed in Obsidian Sync's key derivation (EH-0024 notes).
@@ -165,10 +165,14 @@ pub fn generate_salt() -> Result<[u8; SALT_LEN], SyncCryptoError> {
 pub fn derive_raw_key(passphrase: &str, salt: &[u8]) -> Result<ZeroizedKey, SyncCryptoError> {
     let params = Params::new(SCRYPT_LOG_N, SCRYPT_R, SCRYPT_P)
         .map_err(|e| SyncCryptoError::KeyDerivation(e.to_string()))?;
-    let mut raw_key = [0u8; KEY_LEN];
-    scrypt::scrypt(passphrase.as_bytes(), salt, &params, &mut raw_key)
+    // Derive INTO a Zeroizing buffer so the intermediate stack copy is scrubbed
+    // on drop. Moving a plain `[u8; N]` into `ZeroizedKey::new` is a memcpy that
+    // leaves the source array un-scrubbed; keeping the buffer inside `Zeroizing`
+    // the whole time closes that gap (#13).
+    let mut raw_key = Zeroizing::new([0u8; KEY_LEN]);
+    scrypt::scrypt(passphrase.as_bytes(), salt, &params, &mut *raw_key)
         .map_err(|e| SyncCryptoError::KeyDerivation(e.to_string()))?;
-    Ok(ZeroizedKey::new(raw_key))
+    Ok(ZeroizedKey::new(*raw_key))
 }
 
 /// Expands the raw scrypt key into the dedicated AES-256-GCM content key
@@ -177,10 +181,10 @@ pub fn derive_raw_key(passphrase: &str, salt: &[u8]) -> Result<ZeroizedKey, Sync
 /// that zeroizes the key material on drop.
 fn derive_content_key(raw_key: &ZeroizedKey) -> Result<ZeroizedKey, SyncCryptoError> {
     let hk = Hkdf::<Sha256>::new(None, raw_key.as_bytes());
-    let mut subkey = [0u8; KEY_LEN];
-    hk.expand(HKDF_INFO_CONTENT, &mut subkey)
+    let mut subkey = Zeroizing::new([0u8; KEY_LEN]);
+    hk.expand(HKDF_INFO_CONTENT, &mut *subkey)
         .map_err(|e| SyncCryptoError::SubkeyExpansion(e.to_string()))?;
-    Ok(ZeroizedKey::new(subkey))
+    Ok(ZeroizedKey::new(*subkey))
 }
 
 /// Derives a per-file subkey from the content key, scoping encryption to
@@ -203,19 +207,25 @@ pub fn derive_file_key(
     let mut info = Vec::with_capacity(HKDF_INFO_FILE_KEY_PREFIX.len() + file_id.len());
     info.extend_from_slice(HKDF_INFO_FILE_KEY_PREFIX);
     info.extend_from_slice(file_id.as_bytes());
-    let mut subkey = [0u8; KEY_LEN];
-    hk.expand(&info, &mut subkey)
+    let mut subkey = Zeroizing::new([0u8; KEY_LEN]);
+    hk.expand(&info, &mut *subkey)
         .map_err(|e| SyncCryptoError::SubkeyExpansion(e.to_string()))?;
-    Ok(ZeroizedKey::new(subkey))
+    Ok(ZeroizedKey::new(*subkey))
 }
 
 /// Derives the vault-access `keyhash` sent (never the raw key itself) to the
 /// server so it can verify the caller holds the right passphrase without
 /// ever seeing it. See [`crate::sync::rest::build_vault_access_request`].
-pub fn derive_key_hash(raw_key: &[u8; KEY_LEN]) -> Result<[u8; KEY_LEN], SyncCryptoError> {
+pub fn derive_key_hash(
+    raw_key: &[u8; KEY_LEN],
+) -> Result<Zeroizing<[u8; KEY_LEN]>, SyncCryptoError> {
     let hk = Hkdf::<Sha256>::new(None, raw_key);
-    let mut subkey = [0u8; KEY_LEN];
-    hk.expand(HKDF_INFO_KEYHASH, &mut subkey)
+    // The keyhash is a bearer credential (sent to the server to prove passphrase
+    // possession), so wrap it so the caller's copy is scrubbed on drop rather
+    // than left on the stack — the one derived value that previously had no
+    // zeroize wrapper (#13).
+    let mut subkey = Zeroizing::new([0u8; KEY_LEN]);
+    hk.expand(HKDF_INFO_KEYHASH, &mut *subkey)
         .map_err(|e| SyncCryptoError::SubkeyExpansion(e.to_string()))?;
     Ok(subkey)
 }
@@ -423,11 +433,11 @@ mod tests {
 
         let hash1 = derive_key_hash(raw_key.as_bytes()).unwrap();
         let hash2 = derive_key_hash(raw_key.as_bytes()).unwrap();
-        assert_eq!(hash1, hash2, "keyhash derivation must be deterministic");
+        assert_eq!(*hash1, *hash2, "keyhash derivation must be deterministic");
 
         let content_key = derive_content_key(&raw_key).unwrap();
         assert_ne!(
-            hash1,
+            *hash1,
             *content_key.as_bytes(),
             "keyhash and content key must be distinct subkeys"
         );

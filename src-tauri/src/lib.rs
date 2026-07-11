@@ -252,6 +252,16 @@ pub fn run() {
         .manage(AppState::default())
         .plugin(nav_policy::init())
         .register_uri_scheme_protocol(VAULT_SCHEME, protocol::handle_vault_uri)
+        // Backstop cleanup for process-lifetime per-window maps: a closed window
+        // must drop its stashed floating-subtree (#1) and pending-update handle
+        // (#2), which are otherwise never removed and leak for the process run.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                let label = window.label();
+                commands::window::forget_floating_subtree(label);
+                commands::updater::forget_pending_update(label);
+            }
+        })
         .setup(|app| {
             if let Err(e) = startup_reconcile(app.handle()) {
                 eprintln!("[startup] config reconcile failed: {e:?}");

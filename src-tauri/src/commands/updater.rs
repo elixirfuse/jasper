@@ -39,6 +39,17 @@ fn pending_update() -> &'static Mutex<HashMap<String, Update>> {
     SLOT.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Drop a window's stashed `Update` handle when the window closes. A window that
+/// checks for an update then closes without installing (and without a later
+/// `None`-returning re-check) would otherwise leak the handle for the process
+/// lifetime. Called from the global `WindowEvent::Destroyed` handler in `lib.rs`.
+pub fn forget_pending_update(label: &str) {
+    pending_update()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(label);
+}
+
 /// Metadata about an available update, handed to the frontend so it can
 /// show a "update available" prompt before the (potentially large) package
 /// is downloaded.

@@ -38,7 +38,9 @@ use super::{regex_lite, resolve_property_value, unquote, BaseParseError, FilterN
 pub enum FilterOp {
     IsEmpty,
     Contains(String),
-    Matches(String),
+    /// Compiled regex pattern, parsed once at [`compile_filter_node`] time and
+    /// reused per file — no process-lifetime pattern cache (see `regex_lite`).
+    Matches(regex_lite::ParsedPattern),
     Eq(String),
     Ne(String),
     Gt(String),
@@ -156,10 +158,12 @@ pub fn parse_filter_expr(raw: &str) -> Result<FilterExpr, BaseParseError> {
     }
     if let Some((prop, arg)) = strip_dot_call_arg(s, "matches") {
         let pattern = unquote(arg);
-        regex_lite::validate(&pattern)?;
+        // Compile once here (validates length + syntax); the parsed pattern is
+        // stored in the leaf and reused per file, then dropped with the query.
+        let compiled = regex_lite::compile(&pattern)?;
         return Ok(FilterExpr {
             property: normalize_property(prop),
-            op: FilterOp::Matches(pattern),
+            op: FilterOp::Matches(compiled),
         });
     }
 
@@ -199,7 +203,7 @@ pub fn eval_filter_expr(
         FilterOp::IsEmpty => value.map(|v| v.trim().is_empty()).unwrap_or(true),
         FilterOp::Contains(needle) => value.map(|v| v.contains(needle.as_str())).unwrap_or(false),
         FilterOp::Matches(pattern) => match value {
-            Some(v) => regex_lite::is_match(pattern, v)?,
+            Some(v) => pattern.is_match(v)?,
             None => false,
         },
         FilterOp::Eq(lit) => value == Some(lit.as_str()),

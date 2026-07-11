@@ -230,7 +230,17 @@ pub(crate) fn build_vault_response(
             Some(r) => {
                 // Non-empty and in-bounds: parse_byte_range rejects start>end
                 // and clamps end to total-1.
-                let len = (r.end - r.start + 1) as usize;
+                //
+                // #11: the requested length is CLIENT-controlled — `bytes=0-`
+                // on a 100 MB file asks for the whole 100 MB in one buffer.
+                // Serve at most MAX_RANGE_CHUNK per 206 and report the
+                // actually-served end; browsers chain the next range for media
+                // natively, so playback stays correct while worst-case memory
+                // is bounded to MAX_RANGE_CHUNK × concurrent requests.
+                // ponytail: fixed 16 MB chunk; only revisit if a client needs bigger single reads.
+                const MAX_RANGE_CHUNK: u64 = 16 * 1024 * 1024;
+                let served_end = r.end.min(r.start + MAX_RANGE_CHUNK - 1);
+                let len = (served_end - r.start + 1) as usize;
                 let slice = match read_span(&abs, r.start, len) {
                     Ok(s) => s,
                     Err(_) => return empty(StatusCode::NOT_FOUND),
@@ -239,7 +249,7 @@ pub(crate) fn build_vault_response(
                     .status(StatusCode::PARTIAL_CONTENT)
                     .header(
                         header::CONTENT_RANGE,
-                        format!("bytes {}-{}/{}", r.start, r.end, total),
+                        format!("bytes {}-{}/{}", r.start, served_end, total),
                     )
                     .header(header::CONTENT_LENGTH, slice.len().to_string())
                     .header(header::CONTENT_TYPE, mime)

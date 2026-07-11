@@ -12,9 +12,6 @@
 //! construct is a parse error (surfaced as [`super::BaseParseError::Filter`]),
 //! never a silently-wrong match.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
-
 use super::BaseParseError;
 
 /// Backtracking-step budget: a `matches(...)` pattern comes from an untrusted
@@ -273,13 +270,24 @@ fn strip_anchors(pattern: &str) -> (&str, bool, bool) {
 }
 
 /// A fully-parsed pattern: the atoms of each top-level alternative plus the
-/// start/end anchor flags. Built once from the pattern text and reused across
-/// many `is_match` calls so the `query_base` path (one `is_match` per file)
-/// parses the constant pattern ONCE instead of N times.
-struct ParsedPattern {
+/// start/end anchor flags. Built once from the pattern text (via
+/// [`compile`]) and stored inside the compiled filter leaf, so the
+/// `query_base` path (one match per file) parses the constant pattern ONCE and
+/// the parsed form is dropped when the query's compiled filter is dropped —
+/// query-scoped lifetime, no process-lifetime global cache.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParsedPattern {
     alts: Vec<Vec<Atom>>,
     anchored_start: bool,
     anchored_end: bool,
+}
+
+impl ParsedPattern {
+    /// Whether `text` contains a match for this pattern (`^`/`$` anchor to the
+    /// string start/end when present; otherwise a substring search).
+    pub fn is_match(&self, text: &str) -> Result<bool, BaseParseError> {
+        match_parsed(self, text)
+    }
 }
 
 fn parse_pattern(pattern: &str) -> Result<ParsedPattern, BaseParseError> {
@@ -295,45 +303,30 @@ fn parse_pattern(pattern: &str) -> Result<ParsedPattern, BaseParseError> {
     })
 }
 
-thread_local! {
-    /// Cache of parsed patterns keyed by pattern text. `is_match` is called
-    /// once per file in the `query_base` path with the SAME constant pattern;
-    /// without a cache the pattern is re-parsed N times. Patterns are few and
-    /// small (bounded by `MAX_PATTERN_LEN` and the number of distinct
-    /// `matches(...)` leaves across loaded `.base` files), so the cache is
-    /// unbounded — a non-issue for a single-user desktop app.
-    static PATTERN_CACHE: RefCell<HashMap<String, ParsedPattern>> =
-        RefCell::new(HashMap::new());
-}
-
-/// Validate that `pattern` parses under this engine's supported subset,
-/// without running a match. Used at `.base` filter parse time so a malformed
-/// `matches(...)` pattern fails fast instead of erroring on first eval.
-pub fn validate(pattern: &str) -> Result<(), BaseParseError> {
+/// Compile `pattern` into a reusable [`ParsedPattern`], rejecting patterns
+/// longer than [`MAX_PATTERN_LEN`] (each atom is a recursion frame in
+/// `match_atoms`, so an unbounded pattern is a stack-overflow vector). The
+/// caller stores the result in the compiled filter leaf and reuses it across
+/// every file in a query — parse once, match per file, dropped with the query.
+/// This replaces the old process-lifetime `thread_local` pattern cache, which
+/// grew unbounded on untrusted `.base` input (one copy per command thread).
+pub fn compile(pattern: &str) -> Result<ParsedPattern, BaseParseError> {
     if pattern.len() > MAX_PATTERN_LEN {
         return Err(BaseParseError::Filter(format!(
             "regex pattern too long ({} bytes, max {MAX_PATTERN_LEN})",
             pattern.len()
         )));
     }
-    parse_pattern(pattern)?;
-    Ok(())
+    parse_pattern(pattern)
 }
 
-/// Whether `text` contains a match for `pattern` anywhere (`^`/`$` anchor to
-/// the string start/end when present; otherwise a substring search). Parses
-/// `pattern` once and caches it; repeated calls with the same pattern (the
-/// `query_base` per-file path) reuse the cached atoms.
+/// Convenience one-off: compile `pattern` then match `text`. Test-only — the
+/// per-file `query_base` path uses a pre-[`compile`]d [`ParsedPattern`] (no
+/// re-parse per file), and `.base` parse-time validation goes through
+/// [`compile`] directly.
+#[cfg(test)]
 pub fn is_match(pattern: &str, text: &str) -> Result<bool, BaseParseError> {
-    PATTERN_CACHE.with(|c| {
-        let mut cache = c.borrow_mut();
-        if !cache.contains_key(pattern) {
-            let parsed = parse_pattern(pattern)?;
-            cache.insert(pattern.to_string(), parsed);
-        }
-        let parsed = cache.get(pattern).expect("present or just inserted");
-        match_parsed(parsed, text)
-    })
+    compile(pattern)?.is_match(text)
 }
 
 fn match_parsed(parsed: &ParsedPattern, text: &str) -> Result<bool, BaseParseError> {
@@ -430,8 +423,8 @@ mod tests {
     }
 
     #[test]
-    fn overlong_pattern_is_rejected_by_validate() {
+    fn overlong_pattern_is_rejected_by_compile() {
         let pat = "a".repeat(MAX_PATTERN_LEN + 1);
-        assert!(validate(&pat).is_err());
+        assert!(compile(&pat).is_err());
     }
 }

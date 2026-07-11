@@ -310,7 +310,7 @@ pub fn build_vault_access_request(
         body: json!({
             "token": session_token,
             "vault_uid": vault_id,
-            "keyhash": hex_encode(&key_hash),
+            "keyhash": hex_encode(&key_hash[..]),
             "host": host,
             "encryption_version": encryption_version,
         }),

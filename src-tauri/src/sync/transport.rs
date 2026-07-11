@@ -23,7 +23,17 @@ impl SyncHttpTransport for UreqTransport {
         let body_str = serde_json::to_string(&request.body)
             .map_err(|e| SyncRestError::Transport(e.to_string()))?;
 
-        let resp = ureq::post(&request.url)
+        // Timeouts are mandatory: this runs inside spawn_blocking, so a hung or
+        // slow-loris sync server would otherwise pin a blocking-pool thread
+        // indefinitely (and every retry pins another). Cap connect + overall
+        // request time so a dead peer fails fast instead of leaking threads.
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(30))
+            .build();
+
+        let resp = agent
+            .post(&request.url)
             .set("Content-Type", "application/json; charset=utf-8")
             .set("Accept", "application/json")
             .set("User-Agent", concat!("Jasper/", env!("CARGO_PKG_VERSION")))

@@ -122,3 +122,14 @@ pub fn take_floating_subtree(label: String) -> Option<Value> {
         .unwrap_or_else(|e| e.into_inner())
         .remove(&label)
 }
+
+/// Backstop cleanup for a window that closed without ever consuming its stashed
+/// subtree (JS boot error, immediate user close, webview crash). Called from
+/// the global `WindowEvent::Destroyed` handler in `lib.rs`. Without it the
+/// stashed value would live for the whole process run — see `floating_subtrees`.
+pub fn forget_floating_subtree(label: &str) {
+    floating_subtrees()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(label);
+}

@@ -16,6 +16,12 @@ use crate::workspace;
 /// The duration window during which local file writes are ignored (echo filtering).
 pub const ECHO_WINDOW: Duration = Duration::from_secs(2);
 
+/// Above this many `.md` events in a single debounced batch, do ONE full cache
+/// rebuild under a single lock instead of N per-file index cycles (a git
+/// checkout / sync client can dump hundreds of writes at once). See the #9 fix
+/// in the callback.
+const WATCHER_REBUILD_THRESHOLD: usize = 200;
+
 /// Payload emitted to the frontend for every debounced FS event.
 #[derive(Debug, Clone, Serialize)]
 pub struct FsChangedPayload {
@@ -77,7 +83,7 @@ pub(crate) fn start_vault_watcher(
             let now = Instant::now();
             // Prune stale echo entries once per batch.
             {
-                let mut rw = recently_written.lock().unwrap();
+                let mut rw = recently_written.lock().unwrap_or_else(|e| e.into_inner());
                 rw.retain(|(_, t)| now.duration_since(*t) < ECHO_WINDOW);
             }
             let mut raw_batch: Vec<(&'static str, String)> = Vec::new();
@@ -116,7 +122,7 @@ pub(crate) fn start_vault_watcher(
             }
             if config_dirty {
                 let is_echo = {
-                    let rw = recently_written.lock().unwrap();
+                    let rw = recently_written.lock().unwrap_or_else(|e| e.into_inner());
                     rw.iter()
                         .any(|(p, t)| is_config_file(p) && now.duration_since(*t) < ECHO_WINDOW)
                 };
@@ -124,7 +130,7 @@ pub(crate) fn start_vault_watcher(
                     match vault_config::load(&root_for_cb) {
                         Ok(merged) => {
                             {
-                                let mut ac = active_config.lock().unwrap();
+                                let mut ac = active_config.lock().unwrap_or_else(|e| e.into_inner());
                                 *ac = merged.clone();
                             }
                             let payload = VaultConfigChangedPayload { config: merged };
@@ -140,7 +146,7 @@ pub(crate) fn start_vault_watcher(
             }
             if hotkeys_dirty {
                 let is_echo = {
-                    let rw = recently_written.lock().unwrap();
+                    let rw = recently_written.lock().unwrap_or_else(|e| e.into_inner());
                     rw.iter().any(|(p, t)| {
                         p == ".jasper/hotkeys.json" && now.duration_since(*t) < ECHO_WINDOW
                     })
@@ -150,7 +156,7 @@ pub(crate) fn start_vault_watcher(
                         Ok(merged) => {
                             let value = hotkeys::to_value(&merged);
                             {
-                                let mut hk = active_hotkeys.lock().unwrap();
+                                let mut hk = active_hotkeys.lock().unwrap_or_else(|e| e.into_inner());
                                 *hk = merged;
                             }
                             let payload = VaultHotkeysChangedPayload { hotkeys: value };
@@ -166,7 +172,7 @@ pub(crate) fn start_vault_watcher(
             }
             if workspace_dirty {
                 let is_echo = {
-                    let rw = recently_written.lock().unwrap();
+                    let rw = recently_written.lock().unwrap_or_else(|e| e.into_inner());
                     rw.iter().any(|(p, t)| {
                         p == ".jasper/workspace.json" && now.duration_since(*t) < ECHO_WINDOW
                     })
@@ -176,7 +182,7 @@ pub(crate) fn start_vault_watcher(
                         Ok(loaded) => {
                             let value = workspace::to_value(&loaded);
                             {
-                                let mut ws = active_workspace.lock().unwrap();
+                                let mut ws = active_workspace.lock().unwrap_or_else(|e| e.into_inner());
                                 *ws = loaded;
                             }
                             let payload = VaultWorkspaceChangedPayload { workspace: value };
@@ -190,22 +196,61 @@ pub(crate) fn start_vault_watcher(
                     }
                 }
             }
-            let rw = recently_written.lock().unwrap();
+            let rw = recently_written.lock().unwrap_or_else(|e| e.into_inner());
             let to_emit = filter_watcher_batch(&raw_batch, &rw, now);
             drop(rw);
-            for (kind, rel_path) in &to_emit {
-                if rel_path.ends_with(".md") {
-                    let mut c = cache.lock().unwrap();
-                    match *kind {
-                        "removed" => c.remove_path(rel_path),
-                        "created" | "modified" => {
-                            if let Err(e) = c.index_path(&root_for_cb, rel_path) {
-                                eprintln!("[watcher] cache reindex of {rel_path} failed: {e:?}");
-                            }
+
+            // #9: a bulk external change (git checkout, sync client writing
+            // hundreds of files) can flood one batch. Reindexing file-by-file
+            // serializes N lock+read cycles against every backlinks/graph/bases
+            // command; above a threshold do ONE full rebuild under a single lock.
+            // ponytail: fixed threshold; make adaptive only if bulk-change latency shows up.
+            let md_count = to_emit.iter().filter(|(_, p)| p.ends_with(".md")).count();
+            if md_count > WATCHER_REBUILD_THRESHOLD {
+                // #8: catch_unwind so a parse panic on one attacker-written file
+                // can't unwind out of the debouncer callback and silently kill
+                // watching for the rest of the session.
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    match MetadataCache::build(&root_for_cb) {
+                        Ok(fresh) => {
+                            *cache.lock().unwrap_or_else(|e| e.into_inner()) = fresh;
                         }
-                        _ => {}
+                        Err(e) => eprintln!("[watcher] bulk cache rebuild failed: {e:?}"),
+                    }
+                }));
+                if res.is_err() {
+                    eprintln!("[watcher] panic during bulk cache rebuild; watcher stays alive");
+                }
+            } else {
+                for (kind, rel_path) in &to_emit {
+                    if !rel_path.ends_with(".md") {
+                        continue;
+                    }
+                    // #8: same catch_unwind guard — a panic in index_path/parse
+                    // (deep nesting, etc. on a synced/attacker-written file) must
+                    // not unwind out of this callback and kill file watching.
+                    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+                        match *kind {
+                            "removed" => c.remove_path(rel_path),
+                            "created" | "modified" => {
+                                if let Err(e) = c.index_path(&root_for_cb, rel_path) {
+                                    eprintln!(
+                                        "[watcher] cache reindex of {rel_path} failed: {e:?}"
+                                    );
+                                }
+                            }
+                            _ => {}
+                        }
+                    }));
+                    if res.is_err() {
+                        eprintln!("[watcher] panic reindexing {rel_path}; watcher stays alive");
                     }
                 }
+            }
+
+            // Emit per-file change events regardless of which reindex path ran.
+            for (kind, rel_path) in &to_emit {
                 let payload = FsChangedPayload {
                     kind,
                     rel_path: rel_path.clone(),

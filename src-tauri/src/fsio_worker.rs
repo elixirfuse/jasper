@@ -226,19 +226,33 @@ impl Drop for FsioWorker {
             // holding `AppState::mutator` locked (see `run_mutation`/vault
             // switching in lib.rs), freezing the whole app.
             //
-            // Bound the wait to the watchdog: forward the join onto a
-            // detached thread and wait for it here with a timeout. If the
-            // worker thread is genuinely wedged, that forwarding thread (and
-            // the wedged worker) leak harmlessly instead of blocking us.
+            // Bound the wait: forward the join onto a detached thread and wait
+            // for it here with a timeout. If the worker thread is genuinely
+            // wedged, that forwarding thread (and the wedged worker) leak
+            // harmlessly instead of blocking us.
             let (done_tx, done_rx) = mpsc::channel();
-            let watchdog = self.watchdog;
+            // ponytail: cap Drop shutdown at a short grace, NOT the full 60s job
+            // watchdog — a vault switch holds AppState::mutator across this Drop,
+            // so waiting the whole watchdog would freeze the UI on every switch
+            // past a wedged worker. The leak is unavoidable (no way to kill a
+            // running thread); this only bounds how long WE block. Upgrade path:
+            // a cancellable job runtime if wedged network vaults become common.
+            const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+            let cap = self.watchdog.min(SHUTDOWN_GRACE);
             let _ = std::thread::Builder::new()
                 .name("jasper-fsio-worker-join".into())
                 .spawn(move || {
                     let _ = join.join();
                     let _ = done_tx.send(());
                 });
-            let _ = done_rx.recv_timeout(watchdog);
+            if done_rx.recv_timeout(cap).is_err() {
+                // Make the leak visible instead of silent: a wedged worker means
+                // its captured closure, root, and all queued jobs stay alive.
+                eprintln!(
+                    "[fsio-worker] worker did not shut down within {cap:?}; leaking it \
+                     (a job is likely wedged on a stalled/network-mounted vault)"
+                );
+            }
         }
     }
 }

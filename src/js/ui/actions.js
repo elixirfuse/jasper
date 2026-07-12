@@ -82,6 +82,12 @@ function handleAction(action, btn) {
       break;
     }
 
+    // Tab-bar overflow indicator (L3 EH-0006): show a menu of tabs currently
+    // hidden by the scroll viewport so they stay reachable without a hard clip.
+    case 'tab-overflow':
+      _showTabOverflowMenu(_activeLeaf().id, btn);
+      break;
+
     // ── Ribbon actions
     case 'create-new-note':
       // Obsidian-style: make an Untitled note immediately and focus its title

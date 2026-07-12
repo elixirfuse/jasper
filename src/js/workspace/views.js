@@ -258,6 +258,15 @@ function _finishTextViewMount(leafId, isFocused) {
 
 
 
+// Resolve the display title for a tab, i18n-aware. Both renderTabs and
+// _showTabOverflowMenu need the same "New tab"/"Welcome" -> localized key
+// mapping — extracted here to keep them in sync.
+function _tabDisplayTitle(tab) {
+  if (tab.title === 'New tab') return I18n.t('tabs.new_tab');
+  if (tab.title === 'Welcome') return I18n.t('tabs.welcome');
+  return tab.title;
+}
+
 // Renders `leafId`'s (default: the focused leaf's) own tab strip from its own
 // tabs — each leaf's .tab-bar is scoped to that leaf, so re-rendering one
 // leaf's tabs must never touch another leaf's tab-bar.
@@ -267,7 +276,7 @@ function renderTabs(leafId) {
   if (!leaf) return;
   const bar = _tabBarEl(leafId);
   if (!bar) return;
-  bar.querySelectorAll('.tab').forEach(t => t.remove());
+  bar.querySelectorAll('.tab, .tab-overflow').forEach(t => t.remove());
   const newTabBtn = bar.querySelector('.tab-new');
 
   leaf.tabs.forEach(tab => {
@@ -280,12 +289,7 @@ function renderTabs(leafId) {
     el.setAttribute('tabindex', '0');
     el.setAttribute('aria-selected', isActive ? 'true' : 'false');
     
-    let displayTitle = tab.title;
-    if (tab.title === 'New tab') {
-      displayTitle = I18n.t('tabs.new_tab');
-    } else if (tab.title === 'Welcome') {
-      displayTitle = I18n.t('tabs.welcome');
-    }
+    const displayTitle = _tabDisplayTitle(tab);
     
     // Registry dispatch (EH-0003): a registered view type's own icon wins;
     // tab.icon happens to equal tab.type for today's built-ins (graph/canvas
@@ -299,6 +303,64 @@ function renderTabs(leafId) {
     `;
     bar.insertBefore(el, newTabBtn);
   });
+
+  // Tab-bar overflow (L3 EH-0006): .tab-bar has overflow-x:auto with its
+  // scrollbar hidden (see layout.css), so tabs beyond the strip's visible
+  // width hard-clip with no affordance. Insert a .tab-overflow indicator,
+  // scoped to THIS leaf's own bar, whenever its content overflows — never a
+  // module-level singleton, since split panes each have their own strip.
+  // The click affordance (menu of hidden tabs) lands in a follow-up bite.
+  if (bar.scrollWidth > bar.clientWidth) {
+    const overflowBtn = document.createElement('button');
+    overflowBtn.className = 'tab-overflow';
+    overflowBtn.type = 'button';
+    overflowBtn.dataset.action = 'tab-overflow';
+    overflowBtn.textContent = '⋯';
+    const moreTabs = I18n.t('tabs.more_tabs');
+    overflowBtn.title = moreTabs;
+    overflowBtn.setAttribute('aria-label', moreTabs);
+    overflowBtn.setAttribute('data-i18n-title', 'tabs.more_tabs');
+    overflowBtn.setAttribute('data-i18n-aria-label', 'tabs.more_tabs');
+    bar.insertBefore(overflowBtn, newTabBtn);
+  }
+}
+
+// Click affordance for the .tab-overflow indicator inserted above: lists every
+// tab in `leafId` that isn't fully within the tab-bar's current scroll
+// viewport (not just tabs past the end — a mid-scroll bar can also hide tabs
+// off the LEFT edge) and lets the user jump straight to one. Reuses the
+// existing context-menu widget (modals_common.js) rather than a bespoke
+// dropdown.
+function _showTabOverflowMenu(leafId, anchorEl) {
+  const leaf = findNodeById(state.workspace.root, leafId);
+  const bar = _tabBarEl(leafId);
+  if (!leaf || !bar) return;
+  const visibleLeft = bar.scrollLeft;
+  const visibleRight = bar.scrollLeft + bar.clientWidth;
+  const items = [];
+  bar.querySelectorAll('.tab').forEach(el => {
+    const tabId = el.dataset.tab;
+    const tab = leaf.tabs.find(t => t.id === tabId);
+    if (!tab) return;
+    const fullyVisible = el.offsetLeft >= visibleLeft && (el.offsetLeft + el.offsetWidth) <= visibleRight;
+    if (fullyVisible) return;
+    const title = _tabDisplayTitle(tab);
+    items.push({
+      label: _escapeHtml(title) + (tab.dirty ? ' •' : ''),
+      action: () => {
+        leaf.activeTabId = tab.id;
+        renderTabs(leafId);
+        renderEditorForActiveTab(leafId);
+        requestSaveWorkspace();
+        const refreshedBar = _tabBarEl(leafId);
+        const tabEl = refreshedBar && refreshedBar.querySelector(`.tab[data-tab="${CSS.escape(tab.id)}"]`);
+        if (tabEl) tabEl.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+      }
+    });
+  });
+  if (!items.length) return;
+  const rect = anchorEl.getBoundingClientRect();
+  showContextMenu(rect.left, rect.bottom + 4, items);
 }
 
 // ── Open file in editor ──────────────────────────────────

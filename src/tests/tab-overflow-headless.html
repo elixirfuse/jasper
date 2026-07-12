@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<!--
+  EH-0006 headless acceptance test — tab-bar overflow handling (L3).
+
+  Pass criteria (all assertions must print PASS):
+    1. Opening enough tabs to overflow a fixed-width leaf's tab-bar creates
+       a single .tab-overflow indicator (renderTabs, views.js).
+    2. A tab-bar that does NOT overflow renders zero .tab-overflow elements.
+    3. Clicking the .tab-overflow indicator opens a working affordance (the
+       real context-menu widget from modals_common.js) listing every tab
+       hidden by the current scroll position.
+    4. Clicking a hidden-tab menu item activates that tab (leaf.activeTabId
+       updates) and scrolls it into view.
+    5. The .tab-overflow button carries a real, translated title/aria-label
+       (tabs.more_tabs), not a hardcoded string.
+
+  RESIDUAL (manual, macOS runtime-only): open many tabs in `cargo tauri dev`
+  and confirm there's no hard clip against the sidebar edge and the overflow
+  control visually reveals hidden tabs.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>EH-0006 Headless — tab-bar overflow handling</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre  { margin: 0; }
+    .hidden { display: none; }
+
+    /* Minimal layout so the real browser layout engine actually overflows
+       the strip — mirrors layout.css's overflow-x:auto/flex-shrink:0 shape
+       without depending on the full stylesheet. */
+    .workspace-leaf { width: 220px; }
+    [data-role="tab-bar"] {
+      display: flex;
+      width: 220px;
+      overflow-x: auto;
+      white-space: nowrap;
+    }
+    .tab { display: inline-flex; flex-shrink: 0; width: 90px; }
+    .tab-new, .tab-overflow { display: inline-flex; flex-shrink: 0; width: 24px; }
+  </style>
+</head>
+<body>
+
+<div class="workspace-leaf" data-leaf-id="leaf-1">
+  <div data-role="tab-bar"><button class="tab-new">+</button></div>
+  <div data-role="editor-content"></div>
+  <div data-role="view-graph" class="editor-special hidden"></div>
+  <div data-role="view-canvas" class="editor-special hidden"></div>
+  <div data-role="active-file-title"></div>
+  <div class="editor-body" contenteditable="true" data-role="editor-body"></div>
+</div>
+<div id="word-count"></div>
+<div id="char-count"></div>
+<div id="toast"></div>
+<div id="context-menu" class="hidden"></div>
+<div id="tooltip" class="hidden"></div>
+
+<div id="output"></div>
+
+<script>
+'use strict';
+
+// ── Test harness ─────────────────────────────────────────
+const results = [];
+let failures  = 0;
+
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label +
+      (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  const summary = document.createElement('pre');
+  summary.style.marginTop = '1em';
+  summary.className = failures === 0 ? 'pass' : 'fail';
+  summary.textContent = failures === 0
+    ? `\nAll ${results.length} assertions passed.`
+    : `\n${failures} of ${results.length} assertions FAILED.`;
+  out.appendChild(summary);
+
+  window.__TEST_RESULT__   = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__  = results;
+}
+
+// ── Stubs for globals not loaded in this headless page ───────────────────
+function bindEvents() {}
+function applySettingsToDom() {}
+function registerWatcherListener() {}
+let graphAnimFrame = null;
+function _teardownGraph() {}
+function disposeCanvasLeaf(_leafId) {}
+// reading_view.js isn't loaded in this fixture; view_mounts.js's 'md'
+// unmount() calls _exitReadingView when leaving a tab that was in reading
+// mode (EH-0006 test never enters reading view, so this is a pure no-op).
+function _exitReadingView(_leafId) {}
+// word_count.js isn't loaded in this fixture; renderEditorForActiveTab calls
+// updateWordCount() after mounting a tab's content — irrelevant to overflow
+// behavior, so a no-op stub keeps the fixture minimal.
+function updateWordCount() {}
+// properties.js isn't loaded in this fixture; renderEditorForActiveTab
+// refreshes the backlinks-count badge after mounting — irrelevant here.
+function updateBacklinkCount() {}
+function renderBacklinksPanel() {}
+function renderPropertiesPanel(_leafId) {}
+
+// Stub .inline-title/.tab-title-bar queries used by views.js (mirrors
+// smoke-flow-headless.html's pattern).
+document.querySelector = (function(orig) {
+  return function(sel) {
+    if (sel === '.inline-title') return document.createElement('span');
+    if (sel === '.tab-title-bar') return null;
+    return orig.call(document, sel);
+  };
+})(document.querySelector.bind(document));
+
+const $  = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+
+// ── Shared app globals (mirrors data.js shape) ───────────────────────────
+let VAULT = [];
+
+function _makeState() {
+  return {
+    activePanel: 'file-explorer',
+    leftPanelOpen: true,
+    settingsOpen: false,
+    activeSettingsTab: 'general',
+    workspace: {
+      root: { kind: 'leaf', id: 'leaf-1', tabs: [], activeTabId: null },
+      activeLeafId: 'leaf-1',
+      leftSidebar: { collapsed: false },
+    },
+    settings: { confirm_delete: false, accent_color: '#7c3aed', font_size: 16, vault_path: '' },
+  };
+}
+let state = _makeState();
+
+window.__TAURI__ = {
+  core: { invoke() { return Promise.resolve(null); } },
+  event: { listen() { return Promise.resolve(() => {}); } },
+};
+</script>
+
+<!-- Real modules under test, in the same load-bearing order as index.html /
+     smoke-flow-headless.html: workspace.js before views.js, view_registry.js
+     before views.js, modals_common.js (real showContextMenu) after views.js. -->
+<script src="../js/translations/translations.js"></script>
+<script src="../js/core/l10n.js"></script>
+<script src="../js/workspace/workspace.js"></script>
+<script src="../js/workspace/workspace_persistence.js"></script>
+<script src="../js/ui/file_tree.js"></script>
+<script src="../js/editor/editor_ui.js"></script>
+<script src="../js/workspace/view_registry.js"></script>
+<script src="../js/workspace/views.js"></script>
+<script src="../js/workspace/view_mounts.js"></script>
+<script src="../js/ui/modals_common.js"></script>
+
+<script>
+'use strict';
+
+function _makeTabs(n) {
+  const tabs = [];
+  for (let i = 0; i < n; i++) {
+    tabs.push({ id: 'tab-' + i, title: 'Note ' + i, type: 'md', path: 'Note' + i + '.md', dirty: false });
+  }
+  return tabs;
+}
+
+async function runTests() {
+
+  // ── 1. Overflowing tab-bar creates exactly one .tab-overflow ──────────
+  state = _makeState();
+  state.workspace.root.tabs = _makeTabs(8); // 8 * 90px = 720px vs. 220px strip
+  state.workspace.root.activeTabId = 'tab-0';
+
+  renderTabs('leaf-1');
+
+  const bar = document.querySelector('.workspace-leaf[data-leaf-id="leaf-1"] [data-role="tab-bar"]');
+  const overflowEls = bar.querySelectorAll('.tab-overflow');
+
+  assert(
+    'overflowing tab-bar creates exactly one .tab-overflow indicator',
+    overflowEls.length === 1,
+    'count=' + overflowEls.length + ' scrollWidth=' + bar.scrollWidth + ' clientWidth=' + bar.clientWidth
+  );
+
+  const overflowBtn = overflowEls[0];
+  assert(
+    'overflow indicator has a translated, non-empty title (tabs.more_tabs)',
+    !!overflowBtn && overflowBtn.title === I18n.t('tabs.more_tabs') && overflowBtn.title.length > 0,
+    'title=' + (overflowBtn && overflowBtn.title)
+  );
+  assert(
+    'overflow indicator carries data-i18n-title for language-switch re-translation',
+    overflowBtn.getAttribute('data-i18n-title') === 'tabs.more_tabs'
+  );
+
+  // ── 2. A non-overflowing tab-bar renders zero .tab-overflow elements ──
+  state = _makeState();
+  state.workspace.root.tabs = _makeTabs(1);
+  state.workspace.root.activeTabId = 'tab-0';
+  renderTabs('leaf-1');
+  const bar2 = document.querySelector('.workspace-leaf[data-leaf-id="leaf-1"] [data-role="tab-bar"]');
+  assert(
+    'a single tab does not create a .tab-overflow indicator',
+    bar2.querySelectorAll('.tab-overflow').length === 0
+  );
+
+  // ── 3/4. Clicking the overflow indicator lists hidden tabs; clicking one
+  // activates it and scrolls it into view ────────────────────────────────
+  state = _makeState();
+  state.workspace.root.tabs = _makeTabs(8);
+  state.workspace.root.activeTabId = 'tab-0';
+  renderTabs('leaf-1');
+  const bar3 = document.querySelector('.workspace-leaf[data-leaf-id="leaf-1"] [data-role="tab-bar"]');
+  const overflowBtn3 = bar3.querySelector('.tab-overflow');
+
+  _showTabOverflowMenu('leaf-1', overflowBtn3);
+
+  const menu = document.getElementById('context-menu');
+  const menuItems = menu.querySelectorAll('.context-menu-item');
+  assert(
+    'overflow menu lists at least one hidden tab',
+    menuItems.length > 0,
+    'menuItems.length=' + menuItems.length
+  );
+  assert(
+    'overflow menu is visible (not .hidden) after being shown',
+    !menu.classList.contains('hidden')
+  );
+
+  // Click the LAST hidden-tab menu item (the tab furthest offscreen — most
+  // certain to actually be hidden rather than merely partially clipped).
+  const lastItem = menuItems[menuItems.length - 1];
+  const clickedLabel = lastItem.textContent;
+  lastItem.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+
+  const leafAfter = state.workspace.root;
+  const activeTab = leafAfter.tabs.find(t => t.id === leafAfter.activeTabId);
+  assert(
+    'clicking a hidden-tab menu item activates that tab',
+    !!activeTab && clickedLabel.includes(activeTab.title),
+    'activeTabId=' + leafAfter.activeTabId + ' clickedLabel=' + clickedLabel
+  );
+  assert(
+    'the context menu is dismissed after picking an item',
+    menu.classList.contains('hidden')
+  );
+
+  printResults();
+}
+
+runTests().catch(err => {
+  assert('runTests completed without throwing', false, String(err && err.stack || err));
+  printResults();
+});
+</script>
+
+</body>
+</html>

@@ -156,8 +156,30 @@ function setupTooltips() {
       tip.textContent = title;
       tip.classList.remove('hidden');
       const r = el.getBoundingClientRect();
-      tip.style.left = r.left + r.width / 2 - tip.offsetWidth / 2 + 'px';
-      tip.style.top  = r.bottom + 6 + 'px';
+      const EDGE_MARGIN = 8;
+      // Extra inward nudge applied on top of the edge margin so a clamped
+      // tooltip clears the rail/edge instead of sitting flush against it
+      // (e.g. left-rail icons whose tooltip would otherwise touch the rail).
+      const EDGE_NUDGE = 4;
+      // Batch all layout reads before any writes to avoid forced reflow
+      // (writing style.left then reading offsetHeight triggers synchronous
+      // layout).
+      const tipWidth = tip.offsetWidth;
+      const tipHeight = tip.offsetHeight;
+      const rawLeft = r.left + r.width / 2 - tipWidth / 2;
+      const maxLeft = window.innerWidth - tipWidth - EDGE_MARGIN;
+      let left = Math.min(Math.max(rawLeft, EDGE_MARGIN), Math.max(maxLeft, EDGE_MARGIN));
+      if (left !== rawLeft) {
+        left += rawLeft < left ? EDGE_NUDGE : -EDGE_NUDGE;
+        left = Math.min(Math.max(left, EDGE_MARGIN), Math.max(maxLeft, EDGE_MARGIN));
+      }
+      tip.style.left = left + 'px';
+      // Flip above the element when there isn't room below (e.g. bottom toolbar
+      // icons), otherwise the tooltip would render off the bottom of the window.
+      const top = r.bottom + tipHeight + 6 > window.innerHeight
+        ? r.top - tipHeight - 6
+        : r.bottom + 6;
+      tip.style.top = Math.max(top, 8) + 'px';
     }, 600);
   });
 

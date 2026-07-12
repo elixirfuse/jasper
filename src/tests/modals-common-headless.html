@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<!--
+  EH-0005 headless acceptance test — shared #tooltip positioner viewport clamp.
+
+  Run via Playwright (modals-common-headless.spec.js).
+
+  Pass criteria (all assertions must print PASS):
+    1. A trigger element near the viewport RIGHT edge (with a long title that
+       would overflow past window.innerWidth if centered naively) produces a
+       tooltip whose left + offsetWidth <= innerWidth and left >= 0.
+    2. A trigger element near the viewport LEFT edge (e.g. a left-rail icon)
+       produces a tooltip whose left >= 0 (never negative / off-screen).
+    3. A trigger element near the BOTTOM edge flips the tooltip above the
+       element (top < element's top) instead of clipping off the window.
+    4. The native browser tooltip is suppressed (title removed while hovering,
+       restored on mouseout).
+
+  The HTML loads data.js ($ helper) and modals_common.js (setupTooltips, the
+  unit under test) so the test drives real hover events against a real #tooltip
+  element and real getBoundingClientRect()/offsetWidth measurements.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>EH-0005 Headless Test — Tooltip Positioner</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; margin: 0; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre  { margin: 0; }
+    .hidden { display: none; }
+    #tooltip {
+      position: fixed;
+      white-space: nowrap;
+      padding: 4px 8px;
+      background: #000;
+      color: #fff;
+      font-size: 12px;
+      z-index: 9999;
+    }
+    #output { position: absolute; top: 0; left: 0; right: 0; }
+  </style>
+</head>
+<body>
+
+<div id="tooltip" class="hidden"></div>
+<div id="output"></div>
+
+<script>
+'use strict';
+
+// ── Test harness ─────────────────────────────────────────
+const results = [];
+let failures  = 0;
+
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label +
+      (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  const summary = document.createElement('pre');
+  summary.style.marginTop = '1em';
+  summary.className = failures === 0 ? 'pass' : 'fail';
+  summary.textContent = failures === 0
+    ? `\nAll ${results.length} assertions passed.`
+    : `\n${failures} of ${results.length} assertions FAILED.`;
+  out.appendChild(summary);
+
+  window.__TEST_RESULT__   = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__  = results;
+}
+</script>
+
+<!-- Load workspace.js (createInitialWorkspace, needed by data.js's initial state),
+     data.js ($ helper), and modals_common.js (setupTooltips, unit under test). -->
+<script src="../js/workspace/workspace.js"></script>
+<script src="../js/core/data.js"></script>
+<script src="../js/ui/modals_common.js"></script>
+
+<script>
+'use strict';
+
+function hoverAndWait(el, ms) {
+  el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, cancelable: true }));
+  return new Promise(r => setTimeout(r, ms));
+}
+
+function mouseOut(el) {
+  el.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, cancelable: true }));
+}
+
+async function runTests() {
+  setupTooltips();
+  const tip = document.getElementById('tooltip');
+
+  // ── 1. Trigger near the RIGHT edge with a long title ────────────────
+  const rightEl = document.createElement('button');
+  rightEl.textContent = 'R';
+  rightEl.title = 'Toggle right sidebar and show extra panel content here';
+  rightEl.style.position = 'fixed';
+  rightEl.style.top = '100px';
+  rightEl.style.left = (window.innerWidth - 30) + 'px';
+  rightEl.style.width = '24px';
+  rightEl.style.height = '24px';
+  document.body.appendChild(rightEl);
+
+  await hoverAndWait(rightEl, 700);
+  const rightLeft = parseFloat(tip.style.left);
+  assert(
+    'right-edge tooltip: left + offsetWidth <= innerWidth',
+    rightLeft + tip.offsetWidth <= window.innerWidth,
+    `left=${rightLeft} offsetWidth=${tip.offsetWidth} innerWidth=${window.innerWidth}`
+  );
+  assert(
+    'right-edge tooltip: left >= 0',
+    rightLeft >= 0,
+    `left=${rightLeft}`
+  );
+  assert(
+    'right-edge hover suppresses the native title attribute',
+    !rightEl.hasAttribute('title') && rightEl.getAttribute('data-tooltip-title') === 'Toggle right sidebar and show extra panel content here',
+    `title=${rightEl.getAttribute('title')}`
+  );
+  mouseOut(rightEl);
+  assert(
+    'mouseout restores the native title attribute',
+    rightEl.getAttribute('title') === 'Toggle right sidebar and show extra panel content here' &&
+      !rightEl.hasAttribute('data-tooltip-title'),
+    `title=${rightEl.getAttribute('title')}`
+  );
+
+  // ── 2. Trigger near the LEFT edge (e.g. left-rail icon) ─────────────
+  const leftEl = document.createElement('button');
+  leftEl.textContent = 'L';
+  leftEl.title = 'Toggle left sidebar';
+  leftEl.style.position = 'fixed';
+  leftEl.style.top = '150px';
+  leftEl.style.left = '4px';
+  leftEl.style.width = '24px';
+  leftEl.style.height = '24px';
+  document.body.appendChild(leftEl);
+
+  await hoverAndWait(leftEl, 700);
+  const leftLeft = parseFloat(tip.style.left);
+  assert(
+    'left-edge tooltip: left >= 0 (never clips off-screen)',
+    leftLeft >= 0,
+    `left=${leftLeft}`
+  );
+  assert(
+    'left-edge tooltip: left + offsetWidth <= innerWidth',
+    leftLeft + tip.offsetWidth <= window.innerWidth,
+    `left=${leftLeft} offsetWidth=${tip.offsetWidth} innerWidth=${window.innerWidth}`
+  );
+  mouseOut(leftEl);
+
+  // ── 3. Trigger near the BOTTOM edge flips the tooltip above ─────────
+  const bottomEl = document.createElement('button');
+  bottomEl.textContent = 'B';
+  bottomEl.title = 'Bottom toolbar action';
+  bottomEl.style.position = 'fixed';
+  bottomEl.style.top = (window.innerHeight - 30) + 'px';
+  bottomEl.style.left = '400px';
+  bottomEl.style.width = '24px';
+  bottomEl.style.height = '24px';
+  document.body.appendChild(bottomEl);
+
+  const bottomRect = bottomEl.getBoundingClientRect();
+  await hoverAndWait(bottomEl, 700);
+  const bottomTop = parseFloat(tip.style.top);
+  assert(
+    'bottom-edge tooltip flips above the element (top < element top)',
+    bottomTop < bottomRect.top,
+    `tipTop=${bottomTop} elTop=${bottomRect.top}`
+  );
+  assert(
+    'bottom-edge tooltip does not clip off the top of the window',
+    bottomTop >= 0,
+    `tipTop=${bottomTop}`
+  );
+  mouseOut(bottomEl);
+
+  // ── 4. Status-right icon (EH-0009 acceptance): mouseover on a
+  // status-right icon (mirroring src/index.html's footer.status-bar
+  // .status-right markup) shows the shared #tooltip with that icon's
+  // title text. Proves the document-wide delegation in setupTooltips()
+  // actually covers status-bar icons, not just toolbar/rail buttons.
+  const statusRight = document.createElement('div');
+  statusRight.className = 'status-right';
+  const statusBtn = document.createElement('button');
+  statusBtn.className = 'status-btn';
+  statusBtn.title = 'Sync';
+  statusBtn.style.position = 'fixed';
+  statusBtn.style.top = (window.innerHeight - 24) + 'px';
+  statusBtn.style.left = '500px';
+  statusBtn.style.width = '20px';
+  statusBtn.style.height = '20px';
+  statusRight.appendChild(statusBtn);
+  document.body.appendChild(statusRight);
+
+  await hoverAndWait(statusBtn, 700);
+  assert(
+    'status-right icon mouseover shows #tooltip (not hidden)',
+    !tip.classList.contains('hidden'),
+    `classList=${tip.className}`
+  );
+  assert(
+    'status-right icon tooltip text matches the title attribute',
+    tip.textContent === 'Sync',
+    `tooltip text="${tip.textContent}"`
+  );
+  mouseOut(statusBtn);
+
+  printResults();
+}
+
+runTests();
+</script>
+</body>
+</html>

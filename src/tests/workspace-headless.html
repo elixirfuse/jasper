@@ -734,6 +734,34 @@ async function runTests() {
   const rn2 = await _renameCase('notes/Old.md', 'New', 'notes/New.md');
   assert('rename: sub-folder path is preserved', rn2.ok, 'path=' + rn2.path + ' title=' + rn2.title);
 
+  // ── 19. EH-0003 B3: a focusout that carries no actual title edit (e.g. one
+  // triggered purely by a right-click blurring the inline-title behind an
+  // opening context menu) must not fire rename_entry, even with a live
+  // window.__TAURI__ backend attached. Guards `typed === tab.title` in
+  // _commitInlineTitleRename (events_inline_title.js) before the backend branch.
+  {
+    const leafEl = document.createElement('div');
+    leafEl.className = 'workspace-leaf';
+    leafEl.dataset.leafId = 'noop-leaf';
+    leafEl.innerHTML = '<div class="workspace-tabs"><div data-role="tab-bar">' +
+      '<button class="tab-new">+</button></div></div>' +
+      '<h1 data-role="inline-title"></h1>';
+    document.body.appendChild(leafEl);
+    const tab = { id: 'noop-tab', title: 'Existing', type: 'md', path: 'Existing.md' };
+    state.workspace = { root: { kind: 'leaf', id: 'noop-leaf', tabs: [tab], activeTabId: 'noop-tab' }, activeLeafId: 'noop-leaf' };
+    const titleEl = leafEl.querySelector('[data-role="inline-title"]');
+    titleEl.textContent = tab.title; // no edit — matches the focus-loss-only case
+    const before = _invokeCalls.length;
+    await _commitInlineTitleRename(titleEl); // window.__TAURI__ is live here
+    const fired = _invokeCalls.slice(before).some(c => c.cmd === 'rename_entry');
+    document.body.removeChild(leafEl);
+    assert(
+      'focusout with no title change does not invoke rename_entry',
+      !fired && tab.path === 'Existing.md',
+      'fired=' + fired + ' path=' + tab.path
+    );
+  }
+
   printResults();
 }
 

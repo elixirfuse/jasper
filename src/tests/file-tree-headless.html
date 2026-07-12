@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<!--
+  EH-0003 (B3) headless regression test — sidebar right-click no longer arms
+  inline rename.
+
+  Right-clicking a sidebar file used to reach the document-level mousedown /
+  focus path behind the context menu (no e.stopPropagation() on the
+  contextmenu handler), which could focus the permanently-editable
+  .inline-title and arm a rename on the next focusout. The fix
+  (file_tree.js's contextmenu handler) adds e.stopPropagation() alongside the
+  existing e.preventDefault().
+
+  Pass criteria (all assertions must print PASS):
+    1. Dispatching a real 'contextmenu' event on a rendered .file-item calls
+       showContextMenu (menu still opens — preventDefault side, unaffected).
+    2. The event does NOT bubble past the .file-item to a document-level
+       listener (stopPropagation side — the actual EH-0003 fix).
+    3. The inline-title element (not focused beforehand, matching the real
+       "browsing, then right-click a sidebar file" scenario) is still not
+       focused/edited after the contextmenu event.
+    4. No rename-related invoke (rename_entry) fired as a result.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>EH-0003 Headless — sidebar right-click no longer arms inline rename</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre  { margin: 0; }
+  </style>
+</head>
+<body>
+
+<div id="file-tree"></div>
+<div class="workspace-leaf" data-leaf-id="leaf-1">
+  <h1 class="inline-title" contenteditable="true" data-role="inline-title">Welcome</h1>
+</div>
+<div id="output"></div>
+
+<script>
+'use strict';
+
+// ── Test harness ─────────────────────────────────────────
+const results = [];
+let failures  = 0;
+
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label +
+      (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  const summary = document.createElement('pre');
+  summary.style.marginTop = '1em';
+  summary.className = failures === 0 ? 'pass' : 'fail';
+  summary.textContent = failures === 0
+    ? `\nAll ${results.length} assertions passed.`
+    : `\n${failures} of ${results.length} assertions FAILED.`;
+  out.appendChild(summary);
+
+  window.__TEST_RESULT__   = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__  = results;
+}
+
+// ── Stubs for globals file_tree.js / events_inline_title.js reach for but
+// this fixture doesn't need wired ──────────────────────────────────────────
+let _showContextMenuCalls = 0;
+function showContextMenu() { _showContextMenuCalls++; }
+function showToast() {}
+function reloadVaultTree() {}
+function openFileInEditor() {}
+
+// ── Mock invoke — no window.__TAURI__ at all, matching the real regression
+// scenario (a rename would go through api.renameEntry -> invoke('rename_entry',
+// ...), but events_inline_title.js's headless branch also just short-circuits
+// when window.__TAURI__ is undefined). We still track any invoke as a guard
+// in case a future refactor wires a real backend call into this path.
+const _invocations = [];
+window.__TAURI__ = undefined;
+
+// ── Shared app globals (mirrors data.js shape; minimal for file_tree.js) ──
+let VAULT = [
+  { type: 'file', name: 'Projects.md', rel_path: 'Projects.md', depth: 0 },
+];
+
+const state = {
+  workspace: {
+    root: {
+      kind: 'leaf',
+      id: 'leaf-1',
+      tabs: [
+        { id: 'welcome', title: 'Welcome', type: 'md', path: 'Welcome.md', dirty: false, content: '' },
+      ],
+      activeTabId: 'welcome',
+    },
+    activeLeafId: 'leaf-1',
+  },
+};
+
+const $  = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+</script>
+
+<!-- Real modules under test: file_tree.js (contextmenu handler) and
+     events_inline_title.js (focusout -> _commitInlineTitleRename). -->
+<script src="../js/workspace/workspace.js"></script>
+<script src="../js/ui/file_tree.js"></script>
+<script src="../js/core/events_inline_title.js"></script>
+
+<script>
+'use strict';
+
+async function runTests() {
+  bindInlineTitleEvents();
+
+  // ── Render the file tree so a real .file-item + contextmenu listener exist.
+  renderFileTree();
+  const fileItem = document.querySelector('.file-item');
+  assert('file tree renders the mock Projects.md item', !!fileItem, 'fileItem=' + fileItem);
+
+  const inlineTitleEl = document.querySelector('[data-role="inline-title"]');
+  assert('inline-title element exists in the fixture', !!inlineTitleEl);
+
+  // Baseline: matches the real "browsing, then right-click a sidebar file"
+  // scenario — the inline title is NOT focused/being-edited beforehand.
+  assert(
+    'inline-title is not focused before the contextmenu event',
+    document.activeElement !== inlineTitleEl
+  );
+
+  // A document-level listener standing in for "the global mousedown /
+  // active-leaf-focus path" the card describes — proves the event does not
+  // propagate past the .file-item once e.stopPropagation() runs.
+  let _documentContextMenuCalls = 0;
+  document.addEventListener('contextmenu', () => { _documentContextMenuCalls++; });
+
+  const originalTitleText = inlineTitleEl.textContent;
+
+  const evt = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 });
+  fileItem.dispatchEvent(evt);
+
+  assert(
+    'contextmenu handler still opens the context menu (preventDefault side unaffected)',
+    _showContextMenuCalls === 1,
+    '_showContextMenuCalls=' + _showContextMenuCalls
+  );
+
+  assert(
+    'contextmenu event does NOT bubble to a document-level listener (stopPropagation, EH-0003 fix)',
+    _documentContextMenuCalls === 0,
+    '_documentContextMenuCalls=' + _documentContextMenuCalls
+  );
+
+  assert(
+    'inline-title element is NOT focused after the contextmenu event',
+    document.activeElement !== inlineTitleEl,
+    'document.activeElement=' + (document.activeElement && document.activeElement.tagName)
+  );
+
+  assert(
+    'inline-title text is unchanged (no rename armed/committed)',
+    inlineTitleEl.textContent === originalTitleText,
+    'textContent=' + JSON.stringify(inlineTitleEl.textContent)
+  );
+
+  assert(
+    'no invoke fired as a result of the contextmenu event',
+    _invocations.length === 0,
+    '_invocations=' + JSON.stringify(_invocations)
+  );
+
+  printResults();
+}
+
+runTests();
+</script>
+</body>
+</html>

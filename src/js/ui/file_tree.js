@@ -87,6 +87,11 @@ function renderFileTree() {
 
     el.addEventListener('contextmenu', e => {
       e.preventDefault();
+      // Stop the right-button mousedown from reaching the global mousedown /
+      // active-leaf-focus path (events.js), which would otherwise focus the
+      // permanently-editable inline title behind the menu and arm a rename
+      // on the next focusout (EH-0003).
+      e.stopPropagation();
       const relPath = item.rel_path;
       const openName = item.name.replace(/\.md$/, '').replace(/\.canvas$/, '');
       const isFile = item.type !== 'folder';

@@ -9,9 +9,18 @@
     3. openFileInEditor() creates a new tab and calls api.readFile.
     4. Simulating editor input sets tab.dirty = true and schedules a save.
     5. saveActiveTab() calls api.writeFile with the updated content and clears dirty.
+    6. open-daily-note invokes create_note, activates the new Daily Note tab
+       (activeTabId matches, not left on the prior file), and fires
+       renderEditorForActiveTab for it (EH-0001 board regression coverage).
+    7. EH-0011 (silent file creation gets no rename affordance): open-daily-note
+       focuses the inline title for rename only on a genuinely-new note (not on
+       reopening today's existing one); create-base/create-canvas invoke the
+       prompt-based startRename affordance instead of the md-only inline path.
 
   RESIDUAL (manual, macOS runtime-only): the same smoke flow against the real
-  Tauri webview shows a real vault file's on-disk content.
+  Tauri webview shows a real vault file's on-disk content, and that a genuine
+  rename opportunity appears (not a silently-named file) for a base/canvas/
+  daily note created in cargo tauri dev.
 -->
 <html lang="en">
 <head>
@@ -190,6 +199,7 @@ const $$ = sel => document.querySelectorAll(sel);
 <script src="../js/ui/properties.js"></script>
 <script src="../js/ui/word_count.js"></script>
 <script src="../js/editor/editor_ui.js"></script>
+<script src="../js/workspace/bases_view.js"></script>
 <script src="../js/workspace/view_registry.js"></script>
 <script src="../js/workspace/panels_ui.js"></script>
 <script src="../js/workspace/views.js"></script>
@@ -446,10 +456,30 @@ async function runTests() {
   assert('createAndOpenNote opens an already-existing file by path', !!existingTab, 'existingTab=' + JSON.stringify(existingTab));
   assert('an AlreadyExists create does not duplicate the VAULT entry', VAULT.length === vaultLenBefore, 'len ' + vaultLenBefore + '->' + VAULT.length);
 
-  // open-daily-note action creates today's note on disk too.
+  // open-daily-note action creates today's note on disk too, and — unlike
+  // create-base/create-canvas which set activeTabId inline — used to delegate
+  // activation entirely to openFileInEditor's async-callback timing (EH-0001
+  // board investigation). Spy on renderEditorForActiveTab to confirm it fires
+  // for the daily tab, not just that create_note was invoked. Also spy on
+  // _focusInlineTitleForRename (EH-0011 bite 1) to confirm the rename
+  // affordance is armed for a genuinely-new daily note.
   const dailyBefore = _invocations.filter(i => i.cmd === 'create_note').length;
+  let _renderEditorCalls = 0;
+  const _origRenderEditorForActiveTab = renderEditorForActiveTab;
+  renderEditorForActiveTab = function (...args) {
+    _renderEditorCalls++;
+    return _origRenderEditorForActiveTab.apply(this, args);
+  };
+  let _focusInlineTitleCalls = [];
+  const _origFocusInlineTitleForRename = _focusInlineTitleForRename;
+  _focusInlineTitleForRename = function (...args) {
+    _focusInlineTitleCalls.push(args);
+    return _origFocusInlineTitleForRename.apply(this, args);
+  };
   handleAction('open-daily-note', null);
-  await new Promise(r => setTimeout(r, 10));
+  await new Promise(r => setTimeout(r, 80)); // > the 60ms setTimeout inside _focusInlineTitleForRename
+  renderEditorForActiveTab = _origRenderEditorForActiveTab;
+  _focusInlineTitleForRename = _origFocusInlineTitleForRename;
   const dailyCall = _invocations.filter(i => i.cmd === 'create_note').pop();
   assert(
     'open-daily-note invokes create_note for a Daily Note file',
@@ -457,6 +487,71 @@ async function runTests() {
       /^Daily Note .*\.md$/.test(dailyCall.args.rel),
     'daily rel=' + (dailyCall && dailyCall.args.rel)
   );
+  const dailyLeaf = getActiveLeaf(state.workspace);
+  const dailyTab = dailyLeaf.tabs.find(t => t.path === dailyCall.args.rel);
+  assert(
+    "open-daily-note's target leaf activeTabId equals the new Daily Note tab id",
+    !!dailyTab && dailyLeaf.activeTabId === dailyTab.id,
+    'activeTabId=' + dailyLeaf.activeTabId + ' dailyTab=' + JSON.stringify(dailyTab && { id: dailyTab.id, path: dailyTab.path })
+  );
+  assert(
+    'open-daily-note triggers renderEditorForActiveTab for the new tab',
+    _renderEditorCalls > 0,
+    'renderEditorForActiveTab calls=' + _renderEditorCalls
+  );
+  assert(
+    'open-daily-note (EH-0011 bite 1) focuses the inline title for rename on a genuinely-new note',
+    _focusInlineTitleCalls.length === 1,
+    '_focusInlineTitleForRename calls=' + _focusInlineTitleCalls.length
+  );
+
+  // Reopening the SAME daily note (already on disk) must NOT re-arm the
+  // rename affordance — only genuine creation does (EH-0011 bite 1 caveat).
+  _focusInlineTitleCalls = [];
+  const _origFocusInlineTitleForRename2 = _focusInlineTitleForRename;
+  _focusInlineTitleForRename = function (...args) {
+    _focusInlineTitleCalls.push(args);
+    return _origFocusInlineTitleForRename2.apply(this, args);
+  };
+  handleAction('open-daily-note', null);
+  await new Promise(r => setTimeout(r, 80));
+  _focusInlineTitleForRename = _origFocusInlineTitleForRename2;
+  assert(
+    'reopening an existing daily note does not re-trigger the rename affordance',
+    _focusInlineTitleCalls.length === 0,
+    '_focusInlineTitleForRename calls=' + _focusInlineTitleCalls.length
+  );
+
+  // ── 7b. create-base / create-canvas (EH-0011 bite 2): non-md tabs can't
+  //      use the inline-title path, so creation must invoke the prompt-based
+  //      startRename affordance instead of silently naming the file. ────────
+  let _startRenameCalls = [];
+  const _origStartRename = startRename;
+  startRename = function (...args) {
+    _startRenameCalls.push(args);
+    // Don't call through to the real implementation — it calls
+    // window.prompt/api.renameEntry, which this fixture doesn't need to
+    // exercise; we only assert the rename affordance was invoked.
+  };
+
+  handleAction('create-base', null);
+  await new Promise(r => setTimeout(r, 10));
+  assert(
+    'create-base (EH-0011 bite 2) triggers the prompt-based startRename affordance',
+    _startRenameCalls.length === 1 && /^Base .*\.base$/.test(_startRenameCalls[0][1]),
+    'startRename calls=' + _startRenameCalls.length + ' relPath=' + (_startRenameCalls[0] && _startRenameCalls[0][1])
+  );
+
+  _startRenameCalls = [];
+  handleAction('create-canvas', null);
+  await new Promise(r => setTimeout(r, 10));
+  assert(
+    'create-canvas (EH-0011 bite 2) triggers the prompt-based startRename affordance',
+    _startRenameCalls.length === 1 && /^Canvas .*\.canvas$/.test(_startRenameCalls[0][1]),
+    'startRename calls=' + _startRenameCalls.length + ' relPath=' + (_startRenameCalls[0] && _startRenameCalls[0][1])
+  );
+
+  startRename = _origStartRename;
 
   // ── 8. quick switcher passes rel_path so the tab is vault-backed. ────────
   renderQuickSwitcherResults('Welcome');

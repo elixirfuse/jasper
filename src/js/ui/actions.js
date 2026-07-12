@@ -113,6 +113,10 @@ function handleAction(action, btn) {
           renderTabs();
           renderEditorForActiveTab();
           requestSaveWorkspace();
+          // EH-0011 bite 2: base tabs can't use the md-only inline-title rename
+          // path (_commitInlineTitleRename early-returns for non-md tabs), so
+          // offer the prompt-based rename affordance instead of a silent name.
+          startRename({ type: 'file', name: fileName, rel_path: node.rel_path }, node.rel_path, null);
         })
         .catch(e => {
           showToast(`Create base failed: ${e && (e.message || e.code) || e}`);
@@ -171,6 +175,11 @@ function handleAction(action, btn) {
           VAULT.push({ type: 'file', name: fileName, depth: 0, rel_path: node.rel_path });
           renderFileTree();
           openCanvas(node.rel_path);
+          // EH-0011 bite 2: canvas tabs can't use the md-only inline-title
+          // rename path, so offer the prompt-based rename affordance instead
+          // of a silent name. Only on genuine creation — not the AlreadyExists
+          // reopen branch below, which must not hijack an existing canvas.
+          startRename({ type: 'file', name: fileName, rel_path: node.rel_path }, node.rel_path, null);
         })
         .catch(e => {
           if (e && e.code === 'AlreadyExists') openCanvas(fileName);
@@ -219,7 +228,12 @@ function handleAction(action, btn) {
       const today = new Date().toISOString().slice(0,10);
       const noteName = `Daily Note ${today}.md`;
       const displayName = `Daily Note ${today}`;
-      createAndOpenNote(noteName, displayName);
+      // EH-0011 bite 1: only focus the inline title for rename when the note
+      // was actually just created — reopening today's existing daily note
+      // must not hijack the cursor into a rename.
+      createAndOpenNote(noteName, displayName).then(created => {
+        if (created) _focusInlineTitleForRename(_activeLeaf().id);
+      });
       break;
     }
 

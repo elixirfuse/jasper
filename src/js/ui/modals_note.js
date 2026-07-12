@@ -44,7 +44,15 @@ function _uniqueUntitledName() {
 async function createUntitledNote() {
   const name = _uniqueUntitledName();
   await createAndOpenNote(name, name.replace(/\.md$/, ''));
-  const leafId = _activeLeaf().id;
+  _focusInlineTitleForRename(_activeLeaf().id);
+}
+
+// Shared post-create rename affordance for .md tabs (EH-0011 bite 1): select
+// the inline title so the very next keystroke replaces it. Used by both
+// createUntitledNote and the daily-note flow (open-daily-note in actions.js),
+// which only calls this when the note was actually newly created — not when
+// reopening today's existing daily note.
+function _focusInlineTitleForRename(leafId) {
   const el = _leafEl(leafId, 'inline-title');
   if (!el) return;
   // Defer: openFileInEditor -> renderEditorForActiveTab just wrote the title.
@@ -62,6 +70,9 @@ async function createUntitledNote() {
 // rel_path. Shared by the new-note dialog, daily-note, and canvas actions so a
 // tab has a valid backing path from the start, ensuring files survive the next tree refresh.
 // `content` seeds a new file; an existing file is opened as-is.
+// Returns true when a new file was created on disk, false when it already
+// existed (or the create failed) — callers use this to gate rename affordances
+// (EH-0011) to genuinely new files, not re-opens of an existing note.
 async function createAndOpenNote(name, displayName, content = '') {
   const rel = name; // root-level: rel_path == name
   try {
@@ -70,11 +81,13 @@ async function createAndOpenNote(name, displayName, content = '') {
     renderFileTree();
     openFileInEditor(displayName, node.rel_path);
     showToast(`Created: ${name}`);
+    return true;
   } catch (e) {
     if (e && e.code === 'AlreadyExists') {
       openFileInEditor(displayName, rel); // already on disk — just open it
     } else {
       showToast(`Create failed: ${e && (e.message || e.code) || e}`);
     }
+    return false;
   }
 }

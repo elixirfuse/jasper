@@ -126,8 +126,12 @@ async function drawGraph(leafId) {
   if (!container || container.classList.contains('hidden')) return;
 
   // Reselecting an already-live graph tab (same canvas, loop still running):
-  // skip the edge re-fetch and node re-randomization below, nothing changed.
-  if (state.canvas === canvas && state.animFrame) return;
+  // hide the loading overlay (mount callback showed it) and skip the edge
+  // re-fetch and node re-randomization below — nothing changed.
+  if (state.canvas === canvas && state.animFrame) {
+    _leafEl(leafId, 'graph-loading')?.classList.add('hidden');
+    return;
+  }
 
   if (state.animFrame) { cancelAnimationFrame(state.animFrame); state.animFrame = null; }
   state.canvas = canvas;
@@ -160,6 +164,10 @@ async function drawGraph(leafId) {
       }
     }
   }
+  // The fetch above (if any) has resolved: hide the loading overlay mount()
+  // showed (view_mounts.js), so the canvas reads as "rendered" the instant
+  // real nodes are drawn rather than staying indistinguishable from empty.
+  _leafEl(leafId, 'graph-loading')?.classList.add('hidden');
   _renderGraph(state, canvas, container);
   _attachGraphInteractions(leafId, state);
 }

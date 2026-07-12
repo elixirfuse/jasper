@@ -40,6 +40,10 @@
        through real rAF in a test), after which the linked pair (Welcome↔Ideas)
        sits near link_rest, no two nodes overlap (repulsion), the centroid is
        near the canvas center (centering), and alpha cooled (the decay works).
+   18. Label collision avoidance (EH-0007): two active nodes forced onto the
+       same point (identical label bboxes) must not both get a label drawn —
+       ctx.fillText is spied on for one production frame and must fire fewer
+       times than there are active nodes.
 
   RESIDUAL (manual, macOS runtime-only): the rendered graph shows real link
   edges between nodes in the running app, real mouse wheel/drag feels right
@@ -69,6 +73,12 @@
   <!-- view-graph must NOT have the hidden class so drawGraph() proceeds. -->
   <div data-role="view-graph" id="view-graph">
     <canvas id="graph-canvas" data-role="graph-canvas" width="400" height="300"></canvas>
+    <!-- EH-0014: mirrors index.html's graph-loading node — shown by the graph
+         mount() (view_mounts.js) before drawGraph's async edge/tag fetch
+         resolves. Starts visible (no .hidden) here to simulate that
+         just-mounted state, since view_mounts.js isn't loaded in this
+         fixture (only graph.js is exercised directly). -->
+    <div class="graph-loading" data-role="graph-loading">Loading...</div>
     <!-- Mirror the real index.html: gear carries data-action, panel carries
          data-role so _leafEl('leaf-test', 'graph-filters') resolves it. -->
     <div class="graph-controls">
@@ -236,13 +246,34 @@ function dispatchAt(type, clientX, clientY, opts) {
   };
 
   let threw = null;
+  // EH-0014: graph-loading node lookup, captured before drawGraph runs.
+  const graphLoadingEl = _leafEl('leaf-test', 'graph-loading');
   try {
-    await drawGraph('leaf-test');
+    const drawPromise = drawGraph('leaf-test');
+    // Check synchronously right after calling drawGraph(), before awaiting
+    // it: drawGraph only hides graph-loading AFTER its internal edge/tag
+    // fetch resolves (see graph.js's async function body), so the node must
+    // still be visible at this exact synchronous point — proving a
+    // still-fetching graph reads as "working", not identical to empty/broken.
+    assert(
+      'graph-loading is visible immediately after drawGraph() is called (fetch still pending)',
+      graphLoadingEl && !graphLoadingEl.classList.contains('hidden'),
+      graphLoadingEl ? 'hidden=' + graphLoadingEl.classList.contains('hidden') : 'no element',
+    );
+    await drawPromise;
     // Allow the rAF loop + any microtasks to flush.
     await new Promise(r => setTimeout(r, 60));
   } catch (e) {
     threw = e;
   }
+
+  // EH-0014: once drawGraph's fetch resolves and _renderGraph runs, the
+  // loading overlay must be hidden again.
+  assert(
+    'graph-loading is hidden once drawGraph resolves and _renderGraph runs',
+    graphLoadingEl && graphLoadingEl.classList.contains('hidden'),
+    graphLoadingEl ? 'hidden=' + graphLoadingEl.classList.contains('hidden') : 'no element',
+  );
 
   // Acceptance 1: drawGraph(leafId) resolved the canvas via the scoped
   // _leafEl(leafId, 'graph-canvas') path (the real-app code path; the legacy
@@ -788,6 +819,61 @@ function dispatchAt(type, clientX, clientY, opts) {
   );
   // Close the popover so the teardown path below is clean.
   toggleGraphFilters('leaf-test');
+
+  // ── Acceptance 18 (EH-0007): label collision avoidance. Force two active
+  // nodes onto the exact same point so their label bounding boxes are
+  // identical (guaranteed overlap). Two things must be neutralized first or
+  // the physics pass (which runs BEFORE the label pass within the very same
+  // frame — see graph.js's frame()) immediately separates the coincident
+  // pair via the degenerate coincident-pair repulsion path, hiding the very
+  // overlap we're testing: (1) freeze physics this tick via alpha=0 (0 *
+  // alphaDecay stays 0, so the freeze holds across ticks); (2) disconnect
+  // the ResizeObserver, whose callback does `state.alpha = Math.max(alpha,
+  // 0.5)` (graph.js:243) and can re-heat alpha from an incidental container
+  // resize caused by this fixture's earlier popover toggles. Then spy on
+  // ctx.fillText for exactly one production frame (resolving on that frame's
+  // one-shot ctx.clearRect call, which fires synchronously before the label
+  // pass in the same tick) and assert it drew fewer labels than there are
+  // active nodes.
+  {
+    const ctx2 = canvas.getContext('2d');
+    const origFillText  = ctx2.fillText;
+    const origClearRect = ctx2.clearRect;
+    let fillTextCalls = 0;
+    ctx2.fillText = function (...args) {
+      fillTextCalls++;
+      return origFillText.apply(this, args);
+    };
+    const framePromise = new Promise(resolve => {
+      ctx2.clearRect = function (...args) {
+        ctx2.clearRect = origClearRect; // one-shot: only arm for the next frame
+        resolve();
+        return origClearRect.apply(this, args);
+      };
+    });
+
+    if (leafState.resizeObs) leafState.resizeObs.disconnect();
+    const savedAlpha = leafState.alpha;
+    leafState.alpha = 0;
+
+    const cn0 = leafState.activeNodes[0];
+    const cn1 = leafState.activeNodes[1];
+    cn0.x = cn1.x;
+    cn0.y = cn1.y;
+
+    await framePromise;
+
+    ctx2.fillText = origFillText;
+    leafState.alpha = savedAlpha;
+
+    assert(
+      'label collision: overlapping labels drawn fewer times than active node count (one skipped)',
+      fillTextCalls > 0 && fillTextCalls === leafState.activeNodes.length - 1,
+      'fillTextCalls=' + fillTextCalls + ' activeNodes=' + leafState.activeNodes.length +
+        ' n0=' + cn0.name + '(r=' + cn0.r + ',deg=' + cn0.degree + ') n1=' + cn1.name +
+        '(r=' + cn1.r + ',deg=' + cn1.degree + ') pos=' + cn0.x + ',' + cn0.y,
+    );
+  }
 
   // ── Acceptance 8: teardown. _teardownGraph(leafId) cancels the rAF loop and
   // aborts the interaction listeners; a subsequent click on the canvas must

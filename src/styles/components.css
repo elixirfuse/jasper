@@ -422,6 +422,31 @@
 }
 #graph-canvas:active { cursor: grabbing; }
 
+/* Shared loading-state styles (EH-0014): both .graph-loading and
+   .canvas-loading display centered text over a dark background while
+   the view's async content fetch is in flight. View-specific differences
+   (positioning model, exact background shade) live in their own blocks. */
+.graph-loading,
+.canvas-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+}
+
+/* Shown by the graph mount (view_mounts.js) while drawGraph's async edge/tag
+   fetch is in flight; graph.js hides it once real nodes are drawn (EH-0014).
+   #graph-canvas stays visible underneath the whole time (unlike the canvas
+   view's scene/empty/loading siblings), so this overlays it absolutely
+   rather than swapping in as an alternate sibling. */
+.graph-loading {
+  position: absolute;
+  inset: 0;
+  background: #0d0d0d;
+  z-index: 5;
+}
+
 /* Tooltip shown when hovering a graph node (graph.js _showGraphTooltip).
    The element carries both "tooltip graph-tooltip" classes — .tooltip
    supplies the shared chrome (border-radius, pointer-events, white-space,
@@ -575,6 +600,16 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  height: 100%;
+  background: #111;
+}
+/* Shown by _loadCanvasTab (view_mounts.js) while the tab's content is still
+   being read/parsed, so a canvas mid-load reads as "working" rather than
+   the "nothing here yet" canvas-add-btn menu (EH-0014). Text-only (no
+   action buttons) is the visual distinction from .canvas-empty. Shared
+   layout (flex, font, color) comes from the .graph-loading, .canvas-loading
+   group above; only per-view differences are set here. */
+.canvas-loading {
   height: 100%;
   background: #111;
 }

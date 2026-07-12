@@ -389,6 +389,11 @@
                DOM queries (single-leaf, no _leafEl needed there); graph.js
                itself never falls back to it. -->
           <canvas id="graph-canvas" data-role="graph-canvas"></canvas>
+          <!-- Shown by the graph mount (view_mounts.js) until drawGraph's
+               async edge/tag fetch resolves and real nodes are drawn, so a
+               still-fetching graph reads as "working" rather than
+               indistinguishable from a genuinely empty vault (EH-0014). -->
+          <div class="graph-loading hidden" data-role="graph-loading" data-i18n-text="bases.loading">Loading...</div>
           <div class="graph-controls">
             <!-- data-action routes through actions.js's central handleAction
                  switch — the only graph-ctrl-btn wired up today; the other

@@ -22,10 +22,16 @@ registerView('graph', {
     const viewGraph     = _leafEl(leafId, 'view-graph');
     const editorContent = _leafEl(leafId, 'editor-content');
     const titleEl       = _leafEl(leafId, 'active-file-title');
+    const graphLoading  = _leafEl(leafId, 'graph-loading');
     editorContent?.classList.add('hidden');
     unmountEditor(leafId); // graph view owns the area
     viewGraph?.classList.remove('hidden');
     if (titleEl) titleEl.textContent = 'Graph view';
+    // Show a loading overlay over the canvas until drawGraph's async
+    // edge/tag fetch resolves and real nodes are drawn (EH-0014, mirrors
+    // canvas-loading) — graph.js hides it once _renderGraph runs, so a
+    // still-fetching graph doesn't read identically to an empty vault.
+    graphLoading?.classList.remove('hidden');
     // Leaving a canvas tab in this leaf: drop its interaction listeners +
     // per-leaf state (mirrors the _teardownGraph call the canvas view makes
     // in the opposite direction below).
@@ -63,7 +69,11 @@ registerView('canvas', {
 // ribbon action, which writes '') or a parse failure both fall back to the
 // canvas-empty placeholder rather than a blank scene; a parse failure on
 // non-empty content additionally toasts, since that's a real problem (bad
-// JSON) rather than "nothing here yet".
+// JSON) rather than "nothing here yet". While content isn't cached yet (the
+// api.readFile branch below), canvas-loading is shown instead of
+// canvas-empty so a still-loading canvas is visibly distinct from a
+// genuinely-empty one (EH-0014) — otherwise "nothing rendered yet" and
+// "nothing here" look identical.
 function _loadCanvasTab(leafId, tab) {
   const render = () => {
     // Re-resolve the leaf/active tab: the async api.readFile below can
@@ -72,9 +82,12 @@ function _loadCanvasTab(leafId, tab) {
     const activeTab = leaf ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
     if (!activeTab || activeTab.id !== tab.id || activeTab.type !== 'canvas') return;
 
-    const canvasEl    = _leafEl(leafId, 'canvas-scene');
-    const canvasEmpty = _leafEl(leafId, 'canvas-empty');
-    const container   = _leafEl(leafId, 'view-canvas');
+    const canvasEl      = _leafEl(leafId, 'canvas-scene');
+    const canvasEmpty   = _leafEl(leafId, 'canvas-empty');
+    const canvasLoading = _leafEl(leafId, 'canvas-loading');
+    const container     = _leafEl(leafId, 'view-canvas');
+
+    canvasLoading?.classList.add('hidden');
 
     let model = { nodes: [], edges: [] };
     const text = tab.content || '';
@@ -94,6 +107,13 @@ function _loadCanvasTab(leafId, tab) {
 
   if (tab.content != null) { render(); return; }
   if (!tab.path) { render(); return; }
+
+  // Content isn't cached yet: the api.readFile round-trip below is async, so
+  // show the loading placeholder (hiding empty/scene) until it resolves.
+  _leafEl(leafId, 'canvas-empty')?.classList.add('hidden');
+  _leafEl(leafId, 'canvas-scene')?.classList.add('hidden');
+  _leafEl(leafId, 'canvas-loading')?.classList.remove('hidden');
+
   api.readFile(tab.path)
     .then(text => { tab.content = text; render(); })
     .catch(err => { tab.content = ''; showToast(`Open failed: ${err.message || err.code}`); render(); });

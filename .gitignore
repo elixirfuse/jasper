@@ -89,3 +89,7 @@ TODO.md
 
 # docs
 docs/adr/*
+
+# 3gate security scan artifacts
+.gate/
+gate.toml

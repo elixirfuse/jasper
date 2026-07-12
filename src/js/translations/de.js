@@ -33,6 +33,8 @@ TRANSLATIONS["de"] = {
   "status.backlinks": "${count} Rückverweise",
   "status.words": "${count} Wörter",
   "status.characters": "${count} Zeichen",
+  "status.wordCountTitle": "Wortanzahl",
+  "status.charCountTitle": "Zeichenanzahl",
   "status.help": "Hilfe",
   "status.settings": "Einstellungen (Cmd+,)",
   "status.sync": "Synchronisieren",

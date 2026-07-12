@@ -33,6 +33,8 @@ TRANSLATIONS["ru"] = {
   "status.backlinks": "Обратных ссылок: ${count}",
   "status.words": "Слов: ${count}",
   "status.characters": "Символов: ${count}",
+  "status.wordCountTitle": "Количество слов",
+  "status.charCountTitle": "Количество символов",
   "status.help": "Справка",
   "status.settings": "Настройки (Cmd+,)",
   "status.sync": "Синхронизация",

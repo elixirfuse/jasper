@@ -33,6 +33,8 @@ TRANSLATIONS["ko"] = {
   "status.backlinks": "백링크 ${count}개",
   "status.words": "${count} 단어",
   "status.characters": "${count} 자",
+  "status.wordCountTitle": "단어 수",
+  "status.charCountTitle": "문자 수",
   "status.help": "도움말",
   "status.settings": "설정 (Cmd+,)",
   "status.sync": "동기화",

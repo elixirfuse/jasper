@@ -33,6 +33,8 @@ TRANSLATIONS["hi"] = {
   "status.backlinks": "${count} बैकलिंक्स",
   "status.words": "${count} शब्द",
   "status.characters": "${count} वर्ण",
+  "status.wordCountTitle": "शब्द संख्या",
+  "status.charCountTitle": "वर्ण संख्या",
   "status.help": "सहायता",
   "status.settings": "सेटिंग्स (Cmd+,)",
   "status.sync": "सिंक",

@@ -33,6 +33,8 @@ TRANSLATIONS["zh"] = {
   "status.backlinks": "${count} 个反向链接",
   "status.words": "${count} 字",
   "status.characters": "${count} 字符",
+  "status.wordCountTitle": "字数统计",
+  "status.charCountTitle": "字符数统计",
   "status.help": "帮助",
   "status.settings": "设置 (Cmd+,)",
   "status.sync": "同步",

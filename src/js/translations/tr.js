@@ -33,6 +33,8 @@ TRANSLATIONS["tr"] = {
   "status.backlinks": "${count} geri bağlantı",
   "status.words": "${count} kelime",
   "status.characters": "${count} karakter",
+  "status.wordCountTitle": "Kelime sayısı",
+  "status.charCountTitle": "Karakter sayısı",
   "status.help": "Yardım",
   "status.settings": "Ayarlar (Cmd+,)",
   "status.sync": "Senkronizasyon",

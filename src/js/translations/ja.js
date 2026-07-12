@@ -33,6 +33,8 @@ TRANSLATIONS["ja"] = {
   "status.backlinks": "${count} 個のバックリンク",
   "status.words": "${count} 単語",
   "status.characters": "${count} 文字",
+  "status.wordCountTitle": "単語数",
+  "status.charCountTitle": "文字数",
   "status.help": "ヘルプ",
   "status.settings": "設定 (Cmd+,)",
   "status.sync": "同期",

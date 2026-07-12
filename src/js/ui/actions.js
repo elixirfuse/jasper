@@ -206,10 +206,11 @@ function handleAction(action, btn) {
 
     // ── Canvas empty-state buttons (canvas.js's mutators, keyed by leafId —
     // bite 2 of EH-0002 implements the node-list mutation + re-render; this
-    // wiring only routes the click through to them, mirroring the
-    // typeof-guarded call above so a not-yet-loaded canvas.js can't throw).
-    // Dispatch map avoids three nearly-identical switch cases that differ
-    // only in the canvas function name.
+    // wiring only routes the click through to them). canvas.js loads before
+    // this script (index.html order) so the dispatch-map identifiers always
+    // resolve; the typeof guard on the looked-up fn keeps a click harmless if
+    // a handler is somehow absent. A dispatch map avoids three
+    // nearly-identical switch cases differing only in the function name.
     case 'canvas-add-blank':
     case 'canvas-add-from-note':
     case 'canvas-add-media': {

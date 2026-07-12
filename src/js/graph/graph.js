@@ -192,6 +192,10 @@ function _applyGraphFilter(state) {
     const b = bucketOf(n);
     return b === null || !hidden.has(b);
   });
+  // Pre-sort by label priority (higher degree, then larger radius) so the rAF
+  // loop doesn't re-sort identical order every frame — degree and radius only
+  // change when nodes enter/leave the active set, not during physics simulation.
+  state.activeNodes.sort((x, y) => (y.degree - x.degree) || (y.r - x.r));
   const byPath = {};
   for (const n of state.activeNodes) byPath[n.path] = n;
   const resolved = [];
@@ -361,13 +365,41 @@ function _renderGraph(state, canvas, container) {
       ctx.strokeStyle = linked ? _lighten(base) : _withAlpha(base, 0.65);
       ctx.lineWidth = 1.5;
       ctx.stroke();
-
-      // Label.
-      ctx.fillStyle = 'rgba(220,221,222,0.75)';
-      ctx.font = '10px -apple-system, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(n.name, n.x, n.y + n.r + 12);
     });
+
+    // Labels — a second pass, drawn in priority order (pre-sorted by
+    // _applyGraphFilter so a hub node's label always claims its space before
+    // a small orphan's). A label whose bbox overlaps an already-accepted one is
+    // skipped outright rather than drawn on top, so nearby nodes never jumble
+    // into unreadable overprinted text (e.g. "Untitled 1" over
+    // "Daily Note 2026-07-10"). Cheap by construction: one array reused per
+    // frame and each candidate is checked only against the boxes already
+    // accepted this frame (typically a handful, not all nodes) — fine to run
+    // every rAF tick alongside the O(n²) physics pass.  The sort only runs
+    // in _applyGraphFilter when the active set changes, not every rAF frame.
+    ctx.fillStyle = 'rgba(220,221,222,0.75)';
+    ctx.font = '10px -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    const labelBoxes = [];
+    for (const n of state.activeNodes) {
+      // measureText is real work (layout+font metrics); a node's name is
+      // immutable for its lifetime, so cache the width on first measurement
+      // instead of re-measuring every single rAF tick forever.
+      if (n._labelWidth === undefined) n._labelWidth = ctx.measureText(n.name).width;
+      const width = n._labelWidth;
+      const labelY = n.y + n.r + 12;
+      const box = { x1: n.x - width / 2, x2: n.x + width / 2, y1: labelY - 8, y2: labelY + 2 };
+      let overlaps = false;
+      for (const b of labelBoxes) {
+        if (box.x1 < b.x2 && box.x2 > b.x1 && box.y1 < b.y2 && box.y2 > b.y1) {
+          overlaps = true;
+          break;
+        }
+      }
+      if (overlaps) continue;
+      labelBoxes.push(box);
+      ctx.fillText(n.name, n.x, labelY);
+    }
 
     ctx.restore();
     state.animFrame = requestAnimationFrame(frame);

@@ -6,7 +6,14 @@
 'use strict';
 
 // ── Quick Switcher ────────────────────────────────────────
-function openQuickSwitcher() {
+// Optional `pickMode` ({filter, onPick}) repurposes the switcher as a
+// generic vault-file picker (used by canvas.js's canvas-add-from-note /
+// canvas-add-media handlers) instead of its default "open in editor"
+// behavior — additive, so the plain Ctrl+O flow (no argument) is unchanged.
+let _qsPickMode = null;
+
+function openQuickSwitcher(pickMode) {
+  _qsPickMode = pickMode || null;
   $('quick-switcher-modal').classList.remove('hidden');
   const input = $('qs-input');
   input.value = '';
@@ -16,11 +23,16 @@ function openQuickSwitcher() {
 
 function closeQuickSwitcher() {
   $('quick-switcher-modal').classList.add('hidden');
+  _qsPickMode = null;
 }
 
 function renderQuickSwitcherResults(query) {
   const results = $('qs-results');
-  const files = VAULT.filter(f => f.type === 'file');
+  const pickMode = _qsPickMode;
+  const allFiles = VAULT.filter(f => f.type === 'file');
+  const files = pickMode && typeof pickMode.filter === 'function'
+    ? allFiles.filter(pickMode.filter)
+    : allFiles;
   const filtered = query
     ? files.filter(f => f.name.toLowerCase().includes(query.toLowerCase()))
     : files;
@@ -41,10 +53,16 @@ function renderQuickSwitcherResults(query) {
   results.querySelectorAll('.qs-item').forEach(item => {
     item.addEventListener('click', () => {
       const fname = item.dataset.file;
+      const path = item.dataset.path || undefined;
+      if (pickMode && typeof pickMode.onPick === 'function') {
+        pickMode.onPick(filtered.find(f => f.name === fname && (f.rel_path || undefined) === path) || { name: fname, rel_path: path });
+        closeQuickSwitcher();
+        return;
+      }
       const displayName = fname.replace('.md','').replace('.canvas','');
       // Pass rel_path so the tab is vault-backed (loads content, saves edits);
       // without it openFileInEditor creates a pathless shell.
-      openFileInEditor(displayName, item.dataset.path || undefined);
+      openFileInEditor(displayName, path);
       closeQuickSwitcher();
     });
   });

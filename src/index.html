@@ -410,22 +410,26 @@
 
         <!-- Canvas view (shown when canvas tab is active). views.js's
              registerView('canvas', ...) toggles between canvas-scene (a
-             populated JSONCanvas) and canvas-empty (no nodes yet) via
-             _loadCanvasTab; canvas.js's mountCanvasScene draws into
-             canvas-scene under views.js's data-role lookup. -->
+             populated JSONCanvas), canvas-empty (no nodes yet), and
+             canvas-loading (file not yet parsed, e.g. still awaiting
+             api.readFile) via _loadCanvasTab, so a still-loading canvas is
+             visibly distinct from a genuinely-empty one (EH-0014).
+             canvas.js's mountCanvasScene draws into canvas-scene under
+             views.js's data-role lookup. -->
         <div class="editor-special hidden" data-role="view-canvas">
           <canvas class="canvas-scene hidden" data-role="canvas-scene"></canvas>
+          <div class="canvas-loading hidden" data-role="canvas-loading" data-i18n-text="bases.loading">Loading...</div>
           <div class="canvas-empty" data-role="canvas-empty">
             <div class="canvas-empty-options">
-              <button class="canvas-add-btn" title="Add blank card" data-i18n-title="canvas.add_blank_card">
+              <button class="canvas-add-btn" title="Add blank card" data-action="canvas-add-blank" data-i18n-title="canvas.add_blank_card">
                 <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/></svg>
                 <span data-i18n-text="canvas.add_blank_card">Blank card</span>
               </button>
-              <button class="canvas-add-btn" title="Add note from file" data-i18n-title="canvas.add_from_note">
+              <button class="canvas-add-btn" title="Add note from file" data-action="canvas-add-from-note" data-i18n-title="canvas.add_from_note">
                 <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
                 <span data-i18n-text="canvas.add_from_note">From note</span>
               </button>
-              <button class="canvas-add-btn" title="Add media" data-i18n-title="canvas.add_media">
+              <button class="canvas-add-btn" title="Add media" data-action="canvas-add-media" data-i18n-title="canvas.add_media">
                 <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
                 <span data-i18n-text="canvas.add_media">Media</span>
               </button>

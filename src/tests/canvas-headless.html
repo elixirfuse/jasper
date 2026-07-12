@@ -26,6 +26,9 @@
     9. Background drag pans the viewport (view.offsetX/offsetY shift).
    10. disposeCanvasLeaf() aborts the interaction listeners (a subsequent
        wheel event no longer changes scale) and drops the leaf's state.
+   11. (EH-0002 bite 3) Clicking the real Blank-card button (data-action=
+       "canvas-add-blank") through the actual delegated-click dispatcher
+       appends a node to the leaf-keyed canvas state and hides .canvas-empty.
 
   RESIDUAL (manual, macOS runtime-only): opening a real .canvas file in
   cargo tauri dev renders its nodes/edges and pan/zoom feels right under the
@@ -50,6 +53,40 @@
      data-role="view-canvas" / data-role="canvas-scene" pairing in
      index.html. -->
 <div id="canvas-container" style="width:400px;height:300px;"></div>
+
+<!-- EH-0002 bite 3 fixture: mirrors index.html:419-436's leaf-scoped
+     view-canvas/canvas-scene/canvas-empty markup (including the real
+     data-action attributes on the three empty-state buttons) so the test
+     can click a real button and prove the data-action -> handleAction ->
+     canvasAddBlankCard wiring, not just call the JS function directly. -->
+<div class="workspace-leaf" data-leaf-id="leaf-click-test">
+  <div data-role="view-canvas" style="width:400px;height:300px;">
+    <canvas class="canvas-scene hidden" data-role="canvas-scene"></canvas>
+    <div class="canvas-empty" data-role="canvas-empty">
+      <div class="canvas-empty-options">
+        <button class="canvas-add-btn" data-action="canvas-add-blank">Blank card</button>
+        <button class="canvas-add-btn" data-action="canvas-add-from-note">From note</button>
+        <button class="canvas-add-btn" data-action="canvas-add-media">Media</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- EH-0014 fixture: mirrors index.html:424-427's canvas-scene/canvas-loading/
+     canvas-empty trio so _loadCanvasTab's loading-node lifecycle (view_mounts.js)
+     can be exercised against a real leaf structure while content is still being
+     fetched via api.readFile. -->
+<div class="workspace-leaf" data-leaf-id="leaf-loading-test">
+  <div data-role="view-canvas" style="width:400px;height:300px;">
+    <canvas class="canvas-scene hidden" data-role="canvas-scene"></canvas>
+    <div class="canvas-loading hidden" data-role="canvas-loading">Loading...</div>
+    <div class="canvas-empty" data-role="canvas-empty">
+      <div class="canvas-empty-options">
+        <button class="canvas-add-btn" data-action="canvas-add-blank">Blank card</button>
+      </div>
+    </div>
+  </div>
+</div>
 
 <script>
 'use strict';
@@ -88,7 +125,11 @@ function printResults() {
 </script>
 
 <!-- Load the canvas sub-system in the same dependency order as index.html:
-     camera.js then interactions.js and render.js before canvas.js. -->
+     workspace.js before canvas.js (scheduleCanvasSave/findNodeById need it),
+     camera.js then interactions.js and render.js before canvas.js, and
+     views.js/actions.js after canvas.js (EH-0002 bite 3: drives the real
+     data-action click path, not a direct function call). -->
+<script src="../js/workspace/workspace.js"></script>
 <script src="../js/canvas/camera.js"></script>
 <script src="../js/canvas/interactions.js"></script>
 <script src="../js/canvas/render.js"></script>
@@ -96,6 +137,10 @@ function printResults() {
 <script src="../js/canvas/canvas_persistence.js"></script>
 <script src="../js/canvas/canvas_undo.js"></script>
 <script src="../js/canvas/canvas.js"></script>
+<script src="../js/workspace/view_registry.js"></script>
+<script src="../js/workspace/views.js"></script>
+<script src="../js/workspace/view_mounts.js"></script>
+<script src="../js/ui/actions.js"></script>
 
 <script>
 'use strict';
@@ -325,6 +370,191 @@ const FIXTURE_CANVAS = JSON.stringify({
     assert('tab.dirty cleared after a successful save', tab.dirty === false, 'dirty=' + tab.dirty);
 
     disposeCanvasLeaf('save-leaf');
+  }
+
+  // ── EH-0002 bite 3: clicking the real Blank-card button (data-action=
+  // "canvas-add-blank") drives the actual delegated-click -> handleAction ->
+  // canvasAddBlankCard path (not a direct function call), against the
+  // .workspace-leaf fixture above. Mirrors core/events.js's single delegated
+  // '[data-action]' click listener, minus the context-menu/settings-nav
+  // branches this leaf-only fixture never touches.
+  {
+    document.addEventListener('click', e => {
+      const btn = e.target.closest('[data-action]');
+      if (!btn) return;
+      handleAction(btn.dataset.action, btn);
+    });
+
+    window.state = {
+      workspace: {
+        root: {
+          id: 'leaf-click-test',
+          kind: 'leaf',
+          tabs: [{ id: 'ctab-click', type: 'canvas', path: null, dirty: false }],
+          activeTabId: 'ctab-click',
+        },
+        activeLeafId: 'leaf-click-test',
+      },
+    };
+
+    const emptyEl = document.querySelector('.workspace-leaf[data-leaf-id="leaf-click-test"] [data-role="canvas-empty"]');
+    const sceneEl = document.querySelector('.workspace-leaf[data-leaf-id="leaf-click-test"] [data-role="canvas-scene"]');
+    const blankBtn = document.querySelector('.workspace-leaf[data-leaf-id="leaf-click-test"] [data-action="canvas-add-blank"]');
+
+    assert(
+      'canvas-empty is visible before the Blank-card button is clicked',
+      !emptyEl.classList.contains('hidden'),
+      'class=' + emptyEl.className,
+    );
+
+    blankBtn.click();
+
+    const clickState = _canvasStateFor('leaf-click-test');
+    assert(
+      'clicking the Blank-card button appends a text node to the leaf-keyed canvas state',
+      clickState && clickState.model.nodes.length === 1 && clickState.model.nodes[0].type === 'text',
+      clickState ? JSON.stringify(clickState.model.nodes) : 'no state for leaf-click-test',
+    );
+    assert(
+      '.canvas-empty is hidden after the click (scene revealed)',
+      emptyEl.classList.contains('hidden'),
+      'class=' + emptyEl.className,
+    );
+    assert(
+      '.canvas-scene is shown after the click',
+      !sceneEl.classList.contains('hidden'),
+      'class=' + sceneEl.className,
+    );
+
+    disposeCanvasLeaf('leaf-click-test');
+  }
+
+  // ── EH-0002 bite 4: From-note / Media buttons drive
+  // canvasAddFromNote/canvasAddMedia -> openQuickSwitcher -> onPick ->
+  // _canvasAddFileNode. openQuickSwitcher itself lives in modals_switcher.js
+  // (not loaded in this fixture, since it pulls in the full modal DOM/CSS
+  // stack); stub it here to capture the filter/onPick options passed by each
+  // handler and invoke onPick synchronously, as the real quick-switcher does
+  // once a user picks a result.
+  {
+    window.state = {
+      workspace: {
+        root: {
+          id: 'leaf-click-test',
+          kind: 'leaf',
+          tabs: [{ id: 'ctab-click2', type: 'canvas', path: null, dirty: false }],
+          activeTabId: 'ctab-click2',
+        },
+        activeLeafId: 'leaf-click-test',
+      },
+    };
+
+    let lastSwitcherOpts = null;
+    window.openQuickSwitcher = (opts) => { lastSwitcherOpts = opts; };
+
+    const emptyEl = document.querySelector('.workspace-leaf[data-leaf-id="leaf-click-test"] [data-role="canvas-empty"]');
+    const sceneEl = document.querySelector('.workspace-leaf[data-leaf-id="leaf-click-test"] [data-role="canvas-scene"]');
+    const fromNoteBtn = document.querySelector('.workspace-leaf[data-leaf-id="leaf-click-test"] [data-action="canvas-add-from-note"]');
+    const mediaBtn = document.querySelector('.workspace-leaf[data-leaf-id="leaf-click-test"] [data-action="canvas-add-media"]');
+
+    // From-note: click opens the switcher with a .md filter; simulate the
+    // user picking a note.
+    fromNoteBtn.click();
+    assert(
+      'From-note button opens the quick switcher with an .md filter',
+      lastSwitcherOpts && typeof lastSwitcherOpts.filter === 'function'
+        && lastSwitcherOpts.filter({ name: 'Idea.md' }) === true
+        && lastSwitcherOpts.filter({ name: 'photo.png' }) === false,
+      lastSwitcherOpts ? 'filter present' : 'openQuickSwitcher was not called',
+    );
+    lastSwitcherOpts.onPick({ rel_path: 'Notes/Idea.md', name: 'Idea.md' });
+
+    let clickState = _canvasStateFor('leaf-click-test');
+    assert(
+      'picking a note from From-note appends a file node referencing its rel_path',
+      clickState && clickState.model.nodes.length === 1
+        && clickState.model.nodes[0].type === 'file'
+        && clickState.model.nodes[0].file === 'Notes/Idea.md',
+      clickState ? JSON.stringify(clickState.model.nodes) : 'no state for leaf-click-test',
+    );
+    assert(
+      '.canvas-empty is hidden after From-note picks a file',
+      emptyEl.classList.contains('hidden'),
+      'class=' + emptyEl.className,
+    );
+
+    // Media: click opens the switcher with a media-extension filter;
+    // simulate the user picking an image.
+    lastSwitcherOpts = null;
+    mediaBtn.click();
+    assert(
+      'Media button opens the quick switcher with a media-extension filter',
+      lastSwitcherOpts && typeof lastSwitcherOpts.filter === 'function'
+        && lastSwitcherOpts.filter({ name: 'photo.png' }) === true
+        && lastSwitcherOpts.filter({ name: 'Idea.md' }) === false,
+      lastSwitcherOpts ? 'filter present' : 'openQuickSwitcher was not called',
+    );
+    lastSwitcherOpts.onPick({ rel_path: 'Attachments/photo.png', name: 'photo.png' });
+
+    clickState = _canvasStateFor('leaf-click-test');
+    assert(
+      'picking a file from Media appends a second file node referencing its rel_path',
+      clickState && clickState.model.nodes.length === 2
+        && clickState.model.nodes[1].type === 'file'
+        && clickState.model.nodes[1].file === 'Attachments/photo.png',
+      clickState ? JSON.stringify(clickState.model.nodes) : 'no state for leaf-click-test',
+    );
+    assert(
+      '.canvas-scene stays shown after the Media pick',
+      !sceneEl.classList.contains('hidden'),
+      'class=' + sceneEl.className,
+    );
+
+    disposeCanvasLeaf('leaf-click-test');
+    delete window.openQuickSwitcher;
+  }
+
+  // ── EH-0014: canvas-loading lifecycle. _loadCanvasTab (view_mounts.js) must
+  // show the canvas-loading node (hiding empty/scene) while a not-yet-cached
+  // tab's content is being fetched via api.readFile, then hide it again once
+  // the fetch resolves and render() runs — so a still-loading canvas reads as
+  // "working", not identical to a genuinely-empty (broken-looking) one.
+  {
+    let resolveRead;
+    const readPromise = new Promise(res => { resolveRead = res; });
+    window.api = { readFile: () => readPromise };
+    window.showToast = () => {};
+
+    const tab = { id: 'load-tab', type: 'canvas', path: 'Loading.canvas', content: null, dirty: false };
+    const leaf = { id: 'leaf-loading-test', kind: 'leaf', tabs: [tab], activeTabId: 'load-tab' };
+    window.state = { workspace: { root: leaf, activeLeafId: 'leaf-loading-test' } };
+    window.findNodeById = (node, id) => (node && node.id === id ? node : null);
+
+    const loadingEl = document.querySelector('.workspace-leaf[data-leaf-id="leaf-loading-test"] [data-role="canvas-loading"]');
+    const emptyEl   = document.querySelector('.workspace-leaf[data-leaf-id="leaf-loading-test"] [data-role="canvas-empty"]');
+    const sceneEl   = document.querySelector('.workspace-leaf[data-leaf-id="leaf-loading-test"] [data-role="canvas-scene"]');
+
+    _loadCanvasTab('leaf-loading-test', tab);
+
+    assert(
+      'canvas-loading is shown while api.readFile is pending (empty/scene hidden)',
+      !loadingEl.classList.contains('hidden') && emptyEl.classList.contains('hidden') && sceneEl.classList.contains('hidden'),
+      `loading.hidden=${loadingEl.classList.contains('hidden')} empty.hidden=${emptyEl.classList.contains('hidden')} scene.hidden=${sceneEl.classList.contains('hidden')}`,
+    );
+
+    resolveRead(''); // empty file content -> canvas-empty (not scene) after render
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+
+    assert(
+      'canvas-loading is hidden once api.readFile resolves and render() runs',
+      loadingEl.classList.contains('hidden'),
+      'hidden=' + loadingEl.classList.contains('hidden'),
+    );
+    assert(
+      'canvas-empty is shown (not canvas-loading) for an empty resolved file',
+      !emptyEl.classList.contains('hidden') && sceneEl.classList.contains('hidden'),
+      `empty.hidden=${emptyEl.classList.contains('hidden')} scene.hidden=${sceneEl.classList.contains('hidden')}`,
+    );
   }
 
   printResults();

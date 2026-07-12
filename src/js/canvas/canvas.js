@@ -134,6 +134,94 @@ function drawCanvasScene(state) {
   ctx.restore();
 }
 
+// ── Empty-state node creation ──────────────────────────────
+// Handlers for the canvas-add-blank/from-note/media buttons (actions.js
+// routes their data-action clicks here). Unlike interactions.js's
+// dblclick-create, a button click has no cursor position to place the new
+// node at, so all three drop the node at the current viewport's center.
+function _canvasDefaultPlacement(state) {
+  const scale = state.view.scale || 1;
+  const w = (state.canvas && state.canvas.width) || 800;
+  const h = (state.canvas && state.canvas.height) || 600;
+  return { x: (w / 2 - state.view.offsetX) / scale, y: (h / 2 - state.view.offsetY) / scale };
+}
+
+// The empty-state buttons only exist while .canvas-empty is showing (no
+// nodes yet), which means mountCanvasScene never ran for this leaf
+// (_loadCanvasTab skips it for an empty model — see view_mounts.js). Wire up
+// the scene canvas now, the same way opening a pre-populated .canvas file
+// would, then flip the empty/scene visibility.
+function _canvasRevealScene(leafId, state) {
+  const canvasEl = _leafEl(leafId, 'canvas-scene');
+  const emptyEl = _leafEl(leafId, 'canvas-empty');
+  const container = _leafEl(leafId, 'view-canvas');
+  emptyEl?.classList.add('hidden');
+  canvasEl?.classList.remove('hidden');
+  if (!state.canvas && canvasEl) mountCanvasScene(leafId, canvasEl, container, state.model);
+}
+
+// Shared infrastructure for canvas node creation: ensure state, compute default
+// placement, snapshot for undo, push the node, reveal the scene, redraw, and
+// schedule a debounced save. `createNode(state, pos)` returns the node literal
+// to push — extracted so every canvas-add path shares this 7-step sequence
+// rather than each duplicating the boilerplate (EH-0002).
+function _canvasAddNode(leafId, createNode) {
+  const state = _ensureCanvasState(leafId);
+  const pos = _canvasDefaultPlacement(state);
+  if (typeof _canvasSnapshot === 'function') _canvasSnapshot(state);
+  state.model.nodes.push(createNode(state, pos));
+  _canvasRevealScene(leafId, state);
+  drawCanvasScene(state);
+  if (typeof scheduleCanvasSave === 'function') scheduleCanvasSave(leafId);
+}
+
+function canvasAddBlankCard(leafId) {
+  _canvasAddNode(leafId, (_s, pos) => ({
+    id: 'n' + Date.now().toString(36),
+    type: 'text',
+    x: pos.x - 125, y: pos.y - 30, width: 250, height: 60,
+    text: '', color: null,
+  }));
+}
+
+// Shared by canvasAddFromNote/canvasAddMedia: both append a JSONCanvas
+// 'file' node (the spec makes no node-type distinction between an embedded
+// note and an embedded media file — only the referenced path's extension
+// differs), so the mutation logic is identical; only the quick-switcher
+// filter predicate differs.
+function _canvasAddFileNode(leafId, file) {
+  if (!file || !file.rel_path) return;
+  _canvasAddNode(leafId, (_s, pos) => ({
+    id: 'n' + Date.now().toString(36),
+    type: 'file',
+    x: pos.x - 100, y: pos.y - 60, width: 200, height: 120,
+    file: file.rel_path, subpath: null, color: null,
+  }));
+}
+
+function canvasAddFromNote(leafId) {
+  if (typeof openQuickSwitcher !== 'function') return;
+  openQuickSwitcher({
+    filter: (f) => f.name.toLowerCase().endsWith('.md'),
+    onPick: (f) => _canvasAddFileNode(leafId, f),
+  });
+}
+
+// Extensions Jasper's own postprocessors/embeds already know how to render
+// inline (images, video, audio, PDF) — a reasonable "media" scope without
+// inventing a new file-type registry for this first slice.
+const CANVAS_MEDIA_EXTENSIONS = [
+  '.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp', '.bmp',
+  '.mp4', '.mov', '.webm', '.mp3', '.wav', '.ogg', '.m4a', '.pdf',
+];
+function canvasAddMedia(leafId) {
+  if (typeof openQuickSwitcher !== 'function') return;
+  openQuickSwitcher({
+    filter: (f) => CANVAS_MEDIA_EXTENSIONS.some(ext => f.name.toLowerCase().endsWith(ext)),
+    onPick: (f) => _canvasAddFileNode(leafId, f),
+  });
+}
+
 // ── HD PNG Export ───────────────────────────────────────────
 // Renders the current viewport at 2x resolution to an offscreen canvas,
 // then triggers a download.

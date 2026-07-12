@@ -189,6 +189,26 @@ function handleAction(action, btn) {
       break;
     }
 
+    // ── Canvas empty-state buttons (canvas.js's mutators, keyed by leafId —
+    // bite 2 of EH-0002 implements the node-list mutation + re-render; this
+    // wiring only routes the click through to them, mirroring the
+    // typeof-guarded call above so a not-yet-loaded canvas.js can't throw).
+    // Dispatch map avoids three nearly-identical switch cases that differ
+    // only in the canvas function name.
+    case 'canvas-add-blank':
+    case 'canvas-add-from-note':
+    case 'canvas-add-media': {
+      const CANVAS_ADD_DISPATCH = {
+        'canvas-add-blank':    canvasAddBlankCard,
+        'canvas-add-from-note':canvasAddFromNote,
+        'canvas-add-media':   canvasAddMedia,
+      };
+      const leaf = _activeLeaf();
+      const fn = CANVAS_ADD_DISPATCH[action];
+      if (leaf && typeof fn === 'function') fn(leaf.id);
+      break;
+    }
+
     case 'open-daily-note': {
       const today = new Date().toISOString().slice(0,10);
       const noteName = `Daily Note ${today}.md`;

@@ -31,7 +31,9 @@
 
 .settings-modal {
   width: 700px;
-  min-height: 500px;
+  height: 80vh;
+  max-height: 600px;
+  min-height: 350px;
 }
 
 .modal-close {
@@ -86,6 +88,8 @@
 .settings-content {
   flex: 1;
   overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
   padding: 20px 24px;
 }
 
@@ -128,6 +132,7 @@
 
 /* Toggle */
 .toggle {
+  display: inline-block;
   position: relative;
   width: 34px;
   height: 20px;

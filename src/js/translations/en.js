@@ -15,7 +15,6 @@ TRANSLATIONS["en"] = {
   "header.files": "Files",
   "header.search": "Search (Cmd+Shift+F)",
   "header.bookmarks": "Bookmarks",
-  "header.toggle_left_sidebar": "Toggle left sidebar",
   "header.toggle_right_sidebar": "Toggle right sidebar",
   "panel.files": "Files",
   "panel.bookmarks": "Bookmarks",

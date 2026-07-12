@@ -15,7 +15,6 @@ TRANSLATIONS["de"] = {
   "header.files": "Dateien",
   "header.search": "Suchen (Cmd+Shift+F)",
   "header.bookmarks": "Lesezeichen",
-  "header.toggle_left_sidebar": "Linke Seitenleiste umschalten",
   "header.toggle_right_sidebar": "Rechte Seitenleiste umschalten",
   "panel.files": "Dateien",
   "panel.bookmarks": "Lesezeichen",

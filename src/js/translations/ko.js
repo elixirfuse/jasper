@@ -15,7 +15,6 @@ TRANSLATIONS["ko"] = {
   "header.files": "파일",
   "header.search": "검색 (Cmd+Shift+F)",
   "header.bookmarks": "북마크",
-  "header.toggle_left_sidebar": "왼쪽 사이드바 토글",
   "header.toggle_right_sidebar": "오른쪽 사이드바 토글",
   "panel.files": "파일",
   "panel.bookmarks": "북마크",

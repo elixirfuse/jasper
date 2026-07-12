@@ -15,7 +15,6 @@ TRANSLATIONS["fr"] = {
   "header.files": "Fichiers",
   "header.search": "Rechercher (Cmd+Shift+F)",
   "header.bookmarks": "Signets",
-  "header.toggle_left_sidebar": "Basculer la barre latérale gauche",
   "header.toggle_right_sidebar": "Basculer la barre latérale droite",
   "panel.files": "Fichiers",
   "panel.bookmarks": "Signets",

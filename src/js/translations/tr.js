@@ -18,7 +18,6 @@ TRANSLATIONS["tr"] = {
   "header.files": "Dosyalar",
   "header.search": "Ara (Cmd+Shift+F)",
   "header.bookmarks": "Yer İmleri",
-  "header.toggle_left_sidebar": "Sol kenar çubuğunu aç/kapat",
   "header.toggle_right_sidebar": "Sağ kenar çubuğunu aç/kapat",
   "panel.files": "Dosyalar",
   "panel.bookmarks": "Yer İmleri",

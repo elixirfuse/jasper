@@ -18,7 +18,6 @@ TRANSLATIONS["pt"] = {
   "header.files": "Arquivos",
   "header.search": "Buscar (Cmd+Shift+F)",
   "header.bookmarks": "Favoritos",
-  "header.toggle_left_sidebar": "Alternar barra lateral esquerda",
   "header.toggle_right_sidebar": "Alternar barra lateral direita",
   "panel.files": "Arquivos",
   "panel.bookmarks": "Favoritos",

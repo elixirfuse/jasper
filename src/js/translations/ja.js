@@ -15,7 +15,6 @@ TRANSLATIONS["ja"] = {
   "header.files": "ファイル",
   "header.search": "検索 (Cmd+Shift+F)",
   "header.bookmarks": "ブックマーク",
-  "header.toggle_left_sidebar": "左サイドバーを切り替える",
   "header.toggle_right_sidebar": "右サイドバーを切り替える",
   "panel.files": "ファイル一覧",
   "panel.bookmarks": "ブックマーク一覧",

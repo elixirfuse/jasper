@@ -15,7 +15,6 @@ TRANSLATIONS["zh"] = {
   "header.files": "文件",
   "header.search": "搜索 (Cmd+Shift+F)",
   "header.bookmarks": "书签",
-  "header.toggle_left_sidebar": "折叠/展开左侧栏",
   "header.toggle_right_sidebar": "折叠/展开右侧栏",
   "panel.files": "文件列表",
   "panel.bookmarks": "书签列表",

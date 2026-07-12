@@ -18,7 +18,6 @@ TRANSLATIONS["ru"] = {
   "header.files": "Файлы",
   "header.search": "Поиск (Cmd+Shift+F)",
   "header.bookmarks": "Закладки",
-  "header.toggle_left_sidebar": "Свернуть/развернуть левую панель",
   "header.toggle_right_sidebar": "Свернуть/развернуть правую панель",
   "panel.files": "Файлы",
   "panel.bookmarks": "Закладки",

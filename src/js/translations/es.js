@@ -15,7 +15,6 @@ TRANSLATIONS["es"] = {
   "header.files": "Archivos",
   "header.search": "Buscar (Cmd+Shift+F)",
   "header.bookmarks": "Marcadores",
-  "header.toggle_left_sidebar": "Alternar barra lateral izquierda",
   "header.toggle_right_sidebar": "Alternar barra lateral derecha",
   "panel.files": "Archivos",
   "panel.bookmarks": "Marcadores",

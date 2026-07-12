@@ -18,7 +18,6 @@ TRANSLATIONS["pl"] = {
   "header.files": "Pliki",
   "header.search": "Szukaj (Cmd+Shift+F)",
   "header.bookmarks": "Zakładki",
-  "header.toggle_left_sidebar": "Przełącz lewy pasek boczny",
   "header.toggle_right_sidebar": "Przełącz prawy pasek boczny",
   "panel.files": "Pliki",
   "panel.bookmarks": "Zakładki",

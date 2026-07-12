@@ -18,7 +18,6 @@ TRANSLATIONS["hi"] = {
   "header.files": "फ़ाइलें",
   "header.search": "खोजें (Cmd+Shift+F)",
   "header.bookmarks": "बुकमार्क",
-  "header.toggle_left_sidebar": "बायाँ साइडबार टॉगल करें",
   "header.toggle_right_sidebar": "दायाँ साइडबार टॉगल करें",
   "panel.files": "फ़ाइलें",
   "panel.bookmarks": "बुकमार्क",

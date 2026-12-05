@@ -58,7 +58,7 @@ function _renderCommunityPluginRow(p, checked) {
         <div class="settings-item-desc" id="setting-community-plugin-${safeId}-desc">${safeDesc}</div>
       </div>
       <div class="settings-item-control settings-item-control--actions">
-        <button class="settings-icon-btn" title="Options" data-i18n-title="settings.community_plugins.opt_title" aria-labelledby="setting-community-plugin-${safeId}-lbl">⚙</button>
+        <button class="community-options-btn settings-icon-btn" data-plugin-id="${safeId}" title="Options" data-i18n-title="settings.community_plugins.opt_title" aria-labelledby="setting-community-plugin-${safeId}-lbl">⚙</button>
         <button class="settings-icon-btn" title="Pin to ribbon" data-i18n-title="settings.community_plugins.pin_title" aria-labelledby="setting-community-plugin-${safeId}-lbl">+</button>
         <button class="settings-icon-btn" title="Favorite" data-i18n-title="settings.community_plugins.fav_title" aria-labelledby="setting-community-plugin-${safeId}-lbl">♥</button>
         <button id="setting-community-plugin-${safeId}-uninstall" class="community-uninstall-btn settings-icon-btn settings-icon-btn--danger" data-plugin-id="${safeId}" title="Uninstall" data-i18n-title="settings.community_plugins.un_title" aria-labelledby="setting-community-plugin-${safeId}-lbl">🗑</button>
@@ -112,27 +112,70 @@ async function _initCommunityPluginsPanel() {
   for (const cb of toggles) {
     const id = cb.getAttribute('data-plugin-id');
     if (!id) continue;
-    cb.addEventListener('change', () => {
+    cb.addEventListener('change', async () => {
       if (cb.checked) {
         enabledSet.add(id);
         // Consent gate: enabling a community plugin records per-device trust
-        // (jasper.json, keyed by vault id) so its main.js is permitted to load
-        // on the next vault open. Without this, the enable-state in the synced
-        // .jasper/community-plugins.json is set but _bootPlugins skips it as
-        // untrusted — the toggle would appear to do nothing until the user
-        // also trusts it. Recording trust here makes enable == trust, matching
-        // Obsidian's "turn on a plugin = trust it for this device" UX.
+        // + main.js SHA-256 hash before reconciling live plugins.
         if (state.activeVaultId) {
-          api.trustPlugin(state.activeVaultId, id).catch(err => {
+          try {
+            await api.trustPlugin(state.activeVaultId, id);
+          } catch (err) {
             console.error('[settings] trustPlugin failed for', id, err);
-          });
+          }
+        }
+        try {
+          await api.setCommunityPlugins(Array.from(enabledSet));
+          await _reconcilePlugins();
+          window._getLoadedPlugin?.(id)?.onUserEnable?.();
+        } catch (err) {
+          console.error('[settings] enable plugin failed for', id, err);
         }
       } else {
+        try {
+          window._getLoadedPlugin?.(id)?.onUserDisable?.();
+        } catch (err) {
+          console.warn('[settings] onUserDisable threw for', id, err);
+        }
         enabledSet.delete(id);
+        try {
+          await api.setCommunityPlugins(Array.from(enabledSet));
+          await _reconcilePlugins();
+        } catch (err) {
+          console.error('[settings] disable plugin failed for', id, err);
+        }
       }
-      api.setCommunityPlugins(Array.from(enabledSet)).catch(err => {
-        console.error('[settings] setCommunityPlugins failed', err);
-      });
+      _refreshOptionsButtons();
+    });
+  }
+
+  function _refreshOptionsButtons() {
+    const tabs = window.__pluginApp?.setting?._tabs || [];
+    for (const btn of listEl.querySelectorAll('.community-options-btn')) {
+      const pid = btn.getAttribute('data-plugin-id');
+      const hasTab = !!tabs.find(t => t.id === pid);
+      btn.disabled = !hasTab;
+      if (!btn.dataset.bound) {
+        btn.dataset.bound = '1';
+        btn.addEventListener('click', () => {
+          const liveTabs = window.__pluginApp?.setting?._tabs || [];
+          if (pid && liveTabs.find(t => t.id === pid) && typeof window.openSettings === 'function') {
+            window.openSettings(pid);
+          }
+        });
+      }
+    }
+  }
+  _refreshOptionsButtons();
+
+  const searchInput = document.querySelector('#settings-content .settings-search-input');
+  if (searchInput && !searchInput.dataset.bound) {
+    searchInput.dataset.bound = '1';
+    searchInput.addEventListener('input', () => {
+      const q = searchInput.value.trim().toLowerCase();
+      for (const row of listEl.querySelectorAll('.settings-item')) {
+        row.style.display = !q || row.textContent.toLowerCase().includes(q) ? '' : 'none';
+      }
     });
   }
 
@@ -145,10 +188,8 @@ async function _initCommunityPluginsPanel() {
     if (typeof _bootPlugins === 'function') await _bootPlugins(state.settings?.vault_path || '');
   }
 
-  // Uninstall: confirm, delete the folder, drop from enabled set, live-unload,
-  // re-render. The Rust command only deletes the folder; enable-state + trust
-  // stay (re-install would just re-prompt trust), and the removed id is
-  // persisted here so _bootPlugins won't try to load it.
+  // Uninstall: confirm, delete the folder, revoke per-device trust, drop from
+  // enabled set, live-unload, re-render.
   for (const btn of listEl.querySelectorAll('.community-uninstall-btn')) {
     const id = btn.getAttribute('data-plugin-id')
       || btn.id.replace(/^setting-community-plugin-/, '').replace(/-uninstall$/, '');
@@ -160,6 +201,11 @@ async function _initCommunityPluginsPanel() {
         I18n.t('settings.community_plugins.confirm_uninstall', { name: name }))) return;
       try {
         await api.uninstallPlugin(id);
+        if (state.activeVaultId && typeof api.revokePluginTrust === 'function') {
+          await api.revokePluginTrust(state.activeVaultId, id).catch(err => {
+            console.warn('[settings] revokePluginTrust failed for', id, err);
+          });
+        }
         enabledSet.delete(id);
         await api.setCommunityPlugins(Array.from(enabledSet));
         await _reconcilePlugins();

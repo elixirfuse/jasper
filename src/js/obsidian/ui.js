@@ -10,8 +10,18 @@
 class Modal {
   constructor(app) {
     this.app = app;
+    this.scope = typeof Scope === 'function' ? new Scope() : null;
     this.containerEl = document.createElement('div');
     this.containerEl.className = 'modal-container plugin-modal';
+    this.modalEl = document.createElement('div');
+    this.modalEl.className = 'modal';
+    this.titleEl = document.createElement('div');
+    this.titleEl.className = 'modal-title';
+    this.contentEl = document.createElement('div');
+    this.contentEl.className = 'modal-content';
+    this.modalEl.appendChild(this.titleEl);
+    this.modalEl.appendChild(this.contentEl);
+    this.containerEl.appendChild(this.modalEl);
     this.shouldRestoreSelection = false;
   }
   open() {

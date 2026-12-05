@@ -14,6 +14,7 @@ Jasper's plugin API is **Obsidian-compatible** — community plugins written for
 - [Require Module Map](#require-module-map)
 - [Enable-State Persistence](#enable-state-persistence)
 - [Forward & Backward Compatibility](#forward--backward-compatibility)
+- [Known Inconsistencies with Obsidian](#known-inconsistencies-with-obsidian)
 
 ---
 
@@ -335,7 +336,7 @@ Register a settings tab.
 class MySettingTab extends PluginSettingTab {
   display() {
     const { containerEl } = this;
-    containerEl.empty();
+    containerEl.innerHTML = '';
     new Setting(containerEl)
       .setName('My setting')
       .setDesc('Description')
@@ -573,6 +574,15 @@ this.app.fileManager.processFrontMatter(file, (frontmatter) => {
 this.app.setting.openTabById('my-plugin');
 ```
 
+### `app.plugins` — Community Plugin Registry
+
+```js
+// Inspect loaded community plugins
+const loaded = this.app.plugins.plugins;       // { [id]: Plugin }
+const enabled = this.app.plugins.enabledPlugins; // Set<string>
+const other = this.app.plugins.getPlugin('other-plugin');
+```
+
 ---
 
 ## Obsidian Module Exports
@@ -584,7 +594,7 @@ this.app.setting.openTabById('my-plugin');
 - `Plugin` — Plugin base class (extends `Component`)
 - `App` — Application singleton
 - `Vault` — Vault file operations (extends `Events`)
-- `Events` — Event emitter base class
+- `Events` — Event emitter base class (`on`, `off`, `offref`, `trigger`, `tryTrigger`)
 
 ### File Types
 - `TAbstractFile` — Abstract file base
@@ -598,11 +608,12 @@ this.app.setting.openTabById('my-plugin');
 - `TextComponent`, `TextAreaComponent`, `ToggleComponent`, `DropdownComponent`, `ButtonComponent`, `SliderComponent`, `ColorComponent`
 
 ### Views
-- `MarkdownView` — Markdown editor view
-- `ItemView` — Custom item view base
+- `MarkdownView` — Markdown editor view (stub)
+- `ItemView` — Custom item view base (stub)
+- `WorkspaceLeaf` — Workspace leaf class (stub)
 
 ### Modals
-- `Modal` — Base modal with `open()`, `close()`, `onOpen()`, `onClose()`
+- `Modal` — Base modal with `modalEl`, `titleEl`, `contentEl`, `scope`, `open()`, `close()`, `onOpen()`, `onClose()`
 - `FuzzySuggestModal` — Fuzzy-search selection modal
 - `SuggestModal` — Suggestion selection modal
 - `Menu` — Context menu builder
@@ -610,6 +621,7 @@ this.app.setting.openTabById('my-plugin');
 ### Markdown
 - `MarkdownRenderer` — Static `renderMarkdown()` for reading view rendering
 - `MarkdownPreviewRenderer` — `createCodeBlockPostProcessor()` helper
+- `MarkdownRenderChild` — Lifecycle child component bound to a `containerEl` (`extends Component`)
 - `getFrontMatterInfo(contents)` — Detect frontmatter boundaries in raw markdown
 - `parseFrontMatterEntries(contents)` — Parse YAML frontmatter key-value pairs
 - `parseFrontMatterAliases(frontmatter)` — Extract aliases from frontmatter object
@@ -621,19 +633,21 @@ this.app.setting.openTabById('my-plugin');
 
 ### Keyboard
 - `Keymap` — Utilities: `isModEvent()`, `isModifier()`, `interpret()`, `getModifiers()`
-- `Scope` — Keyboard scope with `register()` / `unregister()`
+- `Scope` — Keyboard scope with `register()` (returns eventRef) / `unregister()`
 
 ### Types
 - `Pos` — Cursor position `{ line, ch }`
 - `Loc` — Location `{ line, col, offset }`
 
 ### Utilities
-- `Notice` — Toast notification
+- `apiVersion` — Emulated Obsidian API version string (`'1.15.1'`)
+- `requireApiVersion(version)` — Semver `>=` check against `apiVersion`
+- `Notice` — Toast notification (`noticeEl`, `messageEl`, `setMessage()`, `hide()`)
 - `debounce(fn, timeout, immediate)` — Debounce function
 - `normalizePath(path)` — Normalize file paths
 - `requestUrl(opts)` / `request(opts)` — HTTP fetch wrapper
 - `addIcon(id, svg)`, `getIcon(id)`, `setIcon(parentEl, id)` — Icon registry
-- `Platform` — `{ isDesktop, isMobile, isMacOS, isWin, isLinux }`
+- `Platform` — `{ isDesktop, isDesktopApp, isMobile, isMobileApp, isMacOS, isWin, isLinux }`
 
 ---
 
@@ -710,5 +724,28 @@ Jasper may add its own API methods (prefixed or namespaced) in future releases. 
 
 - Plugins run at the same privilege level as Jasper's own frontend code (Tauri webview origin)
 - Only plugins the user explicitly enabled in Settings are loaded
-- Community plugin enable-state from synced vaults is **never auto-loaded** without per-device consent
-- Plugin CSS is scoped to the plugin id and auto-removed on unload
+- Community plugin enable-state from synced vaults is **never auto-loaded** without per-device consent **and** a matching TOFU SHA-256 hash of `main.js` (revoked on uninstall)
+- Plugin CSS is scoped to the plugin id, sanitized against `@import` and remote `url(...)` / `image-set(...)` (including CSS escape sequences), and auto-removed on unload
+
+---
+
+## Known Inconsistencies with Obsidian
+
+While Jasper targets Obsidian's plugin API surface, several runtime and API differences remain. See [PLUGIN.md](./PLUGIN.md) for the full side-by-side comparison against Obsidian 1.15.1.
+
+| Area | Obsidian Behavior | Jasper Behavior / Gap |
+|---|---|---|
+| **Config dir & `manifest.dir`** | `.obsidian/plugins/<id>/`; `manifest.dir` is vault-relative (`.obsidian/plugins/<id>`). | `.jasper/plugins/<id>/`; `manifest.dir` is an absolute filesystem path populated by `list_plugins`. |
+| **Manifest validation** | Requires valid `id` and string `name`; `version`, `author`, `description`, `minAppVersion` are optional/nullable. | `validate_manifest` requires all 6 fields (`id`, `name`, `version`, `author`, `description`, `minAppVersion`) to be non-empty strings. |
+| **Node.js / Electron `require()`** | Desktop Obsidian falls back to Electron/Node `require(pkg)` (`fs`, `path`, `child_process`, `electron`, etc.). | No Node.js or Electron runtime (Tauri webview). Only `'obsidian'` and the 7 stubbed `@codemirror/*` / `@lezer/*` modules resolve; anything else throws. |
+| **CodeMirror 6 & Lezer** | Exposes live CM6/Lezer instances (`13` modules + `12` deprecated aliases) wired to the active editor. | Exposes no-op stubs for 7 CM6/Lezer packages (`registerEditorExtension` stores extensions in an array without attaching them to Jasper's CM6 editor). |
+| **DOM prototype helpers** | Polyfills `HTMLElement.prototype.empty()`, `createEl()`, `createDiv()`, `createSpan()`, `addClass()`, `removeClass()`, `setText()`, `detach()`, etc. | Not polyfilled. Standard DOM APIs (`innerHTML = ''`, `document.createElement()`, `classList.add()`, `el.remove()`) must be used instead. |
+| **`requestUrl()` / `request()`** | Runs via Electron main-process `net.request` (bypasses browser CORS; returns `arrayBuffer` and `headers`). | Routes through Rust `plugin_request_url` (`ureq`, HTTP/HTTPS only, 5 MB cap, 30 s timeout) to bypass webview CORS while keeping `connect-src` locked down; returns `{ status, headers, text, json, arrayBuffer }` and throws on `>= 400` unless `throw: false` (`request()` returns `text`). |
+| **`app.workspace` & Views** | Full pane/leaf/tab tree, `MarkdownView` (`editor`, `file`, `getViewData`), `ItemView` (`containerEl`, `contentEl`), and `WorkspaceLeaf`. | Window hooks (`_getLeavesOfType`, `_getActiveFile`, `_getActiveViewOfType`, `_getLeaf`, `_getRightLeaf`, etc.) currently fall back to no-op stubs returning `[]` or `null`; `MarkdownView`, `ItemView`, and `WorkspaceLeaf` are minimal class stubs. |
+| **`app.metadataCache` & `fileManager`** | Live frontmatter/link/tag cache with events and `processFrontMatter` YAML mutation. | `_metadataGetCache`, `_metadataResolveLink`, `_metadataGetBacklinks` fall back to empty/null stubs; `fileManager.processFrontMatter` is a no-op; `htmlToMarkdown` returns input unchanged. |
+| **`Plugin.addCommand()`** | Prefixes `command.id` with `<id>:` and `command.name` with `<name>: `. | Prefixes `command.id` with `<id>:` only; leaves `command.name` unchanged. |
+| **`Plugin.registerMarkdownCodeBlockProcessor()`** | `handler(source, el, ctx)` receives a container `div` to populate and supports `sortOrder`. | Passes the `<code>` element itself to `handler(block.textContent, block, ctx)` and ignores `sortOrder`. |
+| **`Plugin.registerBasesView()`** | Takes `(viewId, registration)`. | Takes `(ctor)` and delegates to `app.viewRegistry.registerBasesView(ctor)`. |
+| **`Plugin.registerGlobalFunc()` / `registerInstanceFunc()`** | `registerGlobalFunc(fn)` uses `fn.name`; `registerInstanceFunc(type, fn)` attaches to a type. | `registerGlobalFunc(name, fn)` sets `window[name]`; `registerInstanceFunc(name, fn)` sets `this[name]`. |
+| **Lifecycle & CSS order** | `plugin.load()` runs before `plugin.loadCSS()`; `onUserDisable()` does not exist; `onExternalSettingsChange()` fires on `data.json` changes. | `loadCSS()` runs before `load()` and sanitizes remote `@import`/`url(...)`; `onUserDisable()` is a Jasper extension; `onExternalSettingsChange()` is not yet wired. |
+| **UI & Utility exports** | Exports 160 symbols including `SettingGroup`, `moment`, `parseYaml`/`stringifyYaml`, `SecretStorage`, `FuzzySuggestModal` filtering UI, and interactive `Menu`. | Exports a core subset; `FuzzySuggestModal`/`SuggestModal` have no built-in input/picker rendering yet; `Menu.showAtPosition()` logs to console; `moment` and `parseYaml`/`stringifyYaml` are not exported. |

@@ -12,13 +12,23 @@ class Events {
     this._listeners = {};
   }
   on(name, callback, ctx) {
-    (this._listeners[name] ||= []).push({ callback, ctx });
+    const ref = { e: this, name, callback, fn: callback, ctx };
+    (this._listeners[name] ||= []).push(ref);
+    return ref;
   }
   off(name, callback) {
     const list = this._listeners[name];
     if (!list) return;
     const idx = list.findIndex(e => e.callback === callback);
     if (idx !== -1) list.splice(idx, 1);
+  }
+  offref(ref) {
+    if (!ref || !ref.name) return;
+    const list = this._listeners[ref.name];
+    if (!list) return;
+    const next = list.filter(e => e !== ref);
+    if (next.length > 0) this._listeners[ref.name] = next;
+    else delete this._listeners[ref.name];
   }
   trigger(name, ...args) {
     const list = this._listeners[name];
@@ -34,11 +44,24 @@ class Events {
 
 // ── Notice ─────────────────────────────────────────────────────────────
 
-function Notice(message, timeoutMs) {
-  // Simple toast via the existing modals system if available, else console.
-  if (typeof window._showNotice === 'function') {
-    window._showNotice(message, timeoutMs || 5000);
-  } else {
-    console.log('[notice]', message);
+class Notice {
+  constructor(message, timeoutMs = 5000) {
+    this.hidden = false;
+    this.noticeEl = this.messageEl = document.createElement('div');
+    this.noticeEl.className = 'notice-message';
+    this.setMessage(message, timeoutMs);
+  }
+  setMessage(message, timeoutMs = 5000) {
+    const text = String(message ?? '');
+    this.noticeEl.textContent = text;
+    if (typeof window._showNotice === 'function') {
+      window._showNotice(text, timeoutMs);
+    } else {
+      console.log('[notice]', text);
+    }
+    return this;
+  }
+  hide() {
+    this.hidden = true;
   }
 }

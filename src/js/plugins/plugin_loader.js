@@ -67,11 +67,12 @@ async function loadPlugins(pluginDirs, app) {
     await _loadOnePlugin(id, dir, app);
   }
 
-  // Emit plugin-load event
+  // Emit plugin-load event and flush queued onLayoutReady callbacks.
   if (typeof app?.workspace?.onLayoutReady === 'function') {
     app.workspace.onLayoutReady(() => {
       app.vault.trigger('plugin-load');
     });
+    app.workspace._flushLayoutReady?.();
   }
 }
 
@@ -144,9 +145,9 @@ async function _loadOnePlugin(id, dir, app) {
       console.log(`[plugins] loaded: ${id} (${manifest?.name || id})`);
     } catch (err) {
       console.error(`[plugins] ${id}: onload() threw`, err);
-      // Don't unload — the plugin's register() calls before the throw
-      // are already queued. Let the plugin stay loaded with whatever
-      // it managed to register.
+      // Roll back injected CSS and partial registrations so failed plugins don't leak.
+      _loadedPlugins.delete(id);
+      try { instance.unload(); } catch (_) {}
     }
   } catch (err) {
     console.error(`[plugins] ${id}: failed to load`, err);
@@ -287,7 +288,10 @@ function _evalPlugin(code, id, pluginDir) {
       Date, JSON, Math, parseInt, parseFloat, isNaN, isFinite,
       undefined
     );
-    return result || module.exports;
+    const exported = result || module.exports;
+    return (exported && typeof exported === 'object' && typeof exported.default === 'function')
+      ? exported.default
+      : exported;
   } catch (err) {
     console.error(`[plugins] ${id}: eval failed`, err);
     throw err;
@@ -322,23 +326,33 @@ if (typeof window.__setPluginFileReader === 'function') {
   window.__setPluginFileReader(_readPluginFile);
 }
 
-// ── Plugin command hooks (called by Jasper's hotkey/command system) ────
+// ── Plugin command hooks (wired into Command Palette) ─────────────────
+
+window._pluginCommands = window._pluginCommands || new Map();
+
+if (typeof window.registerCommand !== 'function') {
+  window.registerCommand = function (cmd) {
+    if (!cmd || !cmd.id || !cmd.name) return;
+    window._pluginCommands.set(cmd.id, cmd);
+  };
+}
+
+if (typeof window.unregisterCommand !== 'function') {
+  window.unregisterCommand = function (id) {
+    if (!id) return;
+    window._pluginCommands.delete(id);
+  };
+}
 
 // Register a plugin-defined command with the global hotkey registry.
 // Called by the App.commands shim when a plugin calls addCommand().
 function registerPluginCommand(cmd) {
   if (!cmd || !cmd.id || !cmd.name) return;
-  // Register in the global command registry (hotkeys.js) so the command
-  // palette can find and invoke it.
-  if (typeof window.registerCommand === 'function') {
-    window.registerCommand(cmd);
-  }
+  window.registerCommand(cmd);
 }
 
 function unregisterPluginCommand(id) {
-  if (typeof window.unregisterCommand === 'function') {
-    window.unregisterCommand(id);
-  }
+  window.unregisterCommand(id);
 }
 
 // Pure consent-gate selector (extracted from main.js _bootPlugins so the
@@ -386,6 +400,8 @@ window._selectEnabledPlugins = _selectEnabledPlugins;
 window._unloadAllPlugins = unloadAllPlugins;
 window._reloadPlugins = reloadPlugins;
 window._loadedPluginIds = () => [..._loadedPlugins.keys()];
+window._getLoadedPlugin = (id) => _loadedPlugins.get(id) || null;
+window._getLoadedPluginsMap = () => Object.fromEntries(_loadedPlugins.entries());
 window.registerPluginCommand = registerPluginCommand;
 window.unregisterPluginCommand = unregisterPluginCommand;
 
@@ -406,11 +422,6 @@ function _definePluginStub(name, fallback, fn) {
   };
 }
 
-_definePluginStub('registerCommand', undefined, (cmd) => {
-  // No-op: the command is already tracked in App.commands._map (obsidian.js).
-  // A real impl would add it to the hotkey/command-palette registry.
-});
-_definePluginStub('unregisterCommand', undefined, () => {});
 _definePluginStub('_getLeavesOfType', []);
 _definePluginStub('_getRightLeaf', null);
 _definePluginStub('_getLeaf', null);

@@ -36,6 +36,15 @@ function registerWatcherListener() {
     }
 
     await reloadVaultTree();
+
+    if (rel_path && window.__pluginApp?.vault) {
+      const kindMap = { created: 'create', modified: 'modify', removed: 'delete', renamed: 'rename' };
+      const evName = kindMap[event.payload?.kind];
+      if (evName) {
+        const file = new TFile(window.__pluginApp.vault, rel_path);
+        window.__pluginApp.vault.trigger(evName, file);
+      }
+    }
   });
 }
 

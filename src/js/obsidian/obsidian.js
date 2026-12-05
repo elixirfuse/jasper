@@ -17,6 +17,29 @@
 
 'use strict';
 
+const apiVersion = '1.15.1';
+
+function requireApiVersion(version) {
+  if (typeof version !== 'string' || !version.trim()) return false;
+  const cur = apiVersion.split('.').map(n => parseInt(n, 10) || 0);
+  const req = version.trim().split('.').map(n => parseInt(n, 10) || 0);
+  const len = Math.max(cur.length, req.length);
+  for (let i = 0; i < len; i++) {
+    const c = cur[i] || 0;
+    const r = req[i] || 0;
+    if (c > r) return true;
+    if (c < r) return false;
+  }
+  return true;
+}
+
+class MarkdownRenderChild extends window.Component {
+  constructor(containerEl) {
+    super();
+    this.containerEl = containerEl;
+  }
+}
+
 const obsidian = {
   // Base classes (referenced via window — plugins.js defines them globally)
   Component: window.Component,
@@ -51,6 +74,7 @@ const obsidian = {
   // Markdown
   MarkdownRenderer,
   MarkdownPreviewRenderer,
+  MarkdownRenderChild,
   getFrontMatterInfo,
   parseFrontMatterEntries,
   parseFrontMatterAliases,
@@ -68,6 +92,8 @@ const obsidian = {
   Notice,
   WorkspaceLeaf: class WorkspaceLeaf {},
   // Utility
+  apiVersion,
+  requireApiVersion,
   normalizePath,
   requestUrl,
   request,
@@ -77,7 +103,9 @@ const obsidian = {
   setIcon,
   Platform: {
     isDesktop: true,
+    isDesktopApp: true,
     isMobile: false,
+    isMobileApp: false,
     isMacOS: typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || ''),
     isWin: typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || ''),
     isLinux: typeof navigator !== 'undefined' && /Linux/i.test(navigator.platform || ''),

@@ -6,7 +6,10 @@
 'use strict';
 
 // ── Settings ─────────────────────────────────────────────
-function openSettings() {
+function openSettings(tabId) {
+  if (typeof tabId === 'string' && tabId) {
+    state.activeSettingsTab = tabId;
+  }
   state.settingsOpen = true;
   $('settings-modal').classList.remove('hidden');
   renderSettingsPanel(state.activeSettingsTab);
@@ -25,6 +28,19 @@ function renderSettingsPanel(tab) {
   // would leave it attached to `document` and hijack the next keystroke.
   _cancelHotkeyCapture();
   const content = $('settings-content');
+  const pluginTab = !SETTINGS_PANELS[tab]
+    ? window.__pluginApp?.setting?._tabs?.find(t => t.id === tab)
+    : null;
+  if (pluginTab) {
+    content.innerHTML = '';
+    try {
+      pluginTab.display();
+    } catch (err) {
+      console.error('[settings] plugin SettingTab.display() threw:', err);
+    }
+    if (pluginTab.containerEl) content.appendChild(pluginTab.containerEl);
+    return;
+  }
   content.innerHTML = SETTINGS_PANELS[tab] || `<div class="empty-state">Panel not yet implemented</div>`;
   // Reflect stored settings into the freshly-rendered controls.
   _applySettingsToPanel();

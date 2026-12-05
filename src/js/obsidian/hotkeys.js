@@ -49,7 +49,9 @@ class Scope {
     this._callbacks = {};
   }
   register(keys, type, callback) {
-    this._keys.push({ keys, type, callback });
+    const ref = { scope: this, keys, type, callback };
+    this._keys.push(ref);
+    return ref;
   }
   unregister(eventRef) {
     const idx = this._keys.indexOf(eventRef);

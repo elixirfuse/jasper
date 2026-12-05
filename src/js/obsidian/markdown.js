@@ -14,37 +14,77 @@ function normalizePath(path) {
   return p;
 }
 
-// Plugin network access: requestUrl gives a plugin raw fetch(). It is governed
-// by the webview's CSP `connect-src` directive in tauri.conf.json — a host not
-// listed there will fail silently from the plugin's perspective. This is the
-// documented policy (see plugin_loader.js's security-model comment): we do NOT
-// proxy or allow-list here; tightening network access is a CSP change. On
-// failure we log a diagnosable message so a plugin dev isn't left guessing why
-// a fetch returned no response. Combined with the consent gate (#1), a plugin
-// must be per-device trusted before its code (and thus requestUrl) runs at all.
+// Plugin network access: under Tauri, routes through Rust `plugin_request_url`
+// (bypassing webview CORS while keeping CSP connect-src locked down). In headless
+// test environments without Tauri, falls back to window.fetch().
 async function requestUrl(opts) {
-  let resp;
-  try {
-    resp = await fetch(opts.url, {
-      method: opts.method || 'GET',
-      headers: opts.headers || {},
-      body: opts.body || undefined,
+  const req = typeof opts === 'string' ? { url: opts } : (opts || {});
+  if (!req.url || typeof req.url !== 'string') {
+    throw new Error('requestUrl requires a URL string');
+  }
+  const method = (req.method || 'GET').toUpperCase();
+  const shouldThrow = req.throw !== false;
+  let status = 0;
+  let headers = {};
+  let text = '';
+  let arrayBuffer = new ArrayBuffer(0);
+
+  if (window.__TAURI__?.core?.invoke) {
+    const body = typeof req.body === 'string'
+      ? req.body
+      : (req.body != null ? JSON.stringify(req.body) : null);
+    const res = await window.__TAURI__.core.invoke('plugin_request_url', {
+      req: {
+        url: req.url,
+        method,
+        headers: req.headers || null,
+        body,
+      },
     });
-  } catch (err) {
-    console.warn(
-      `[plugins] requestUrl to ${opts.url} failed — plugin network access is ` +
-      `governed by CSP connect-src in tauri.conf.json`,
-      err
-    );
+    status = res.status;
+    headers = res.headers || {};
+    text = res.text || '';
+    arrayBuffer = new Uint8Array(res.bytes || []).buffer;
+  } else {
+    let resp;
+    try {
+      resp = await fetch(req.url, {
+        method,
+        headers: req.headers || {},
+        body: req.body || undefined,
+      });
+    } catch (err) {
+      console.warn(`[plugins] requestUrl to ${req.url} failed:`, err);
+      throw err;
+    }
+    status = resp.status;
+    headers = typeof resp.headers?.entries === 'function'
+      ? Object.fromEntries(resp.headers.entries())
+      : {};
+    if (typeof resp.arrayBuffer === 'function') {
+      arrayBuffer = await resp.arrayBuffer();
+      text = new TextDecoder().decode(arrayBuffer);
+    } else {
+      text = await resp.text();
+      arrayBuffer = new TextEncoder().encode(text).buffer;
+    }
+  }
+
+  let json = null;
+  try { json = JSON.parse(text); } catch (_) { json = null; }
+  if (shouldThrow && status >= 400) {
+    const err = new Error(`Request failed, status ${status}`);
+    err.status = status;
+    err.headers = headers;
     throw err;
   }
-  const text = await resp.text();
-  let json;
-  try { json = JSON.parse(text); } catch (_) { json = null; }
-  return { status: resp.status, text, json };
+  return { status, headers, text, json, arrayBuffer };
 }
 
-async function request(opts) { return requestUrl(opts); }
+async function request(opts) {
+  const res = await requestUrl(opts);
+  return res.text;
+}
 
 function debounce(fn, timeout, immediate) {
   let timer;

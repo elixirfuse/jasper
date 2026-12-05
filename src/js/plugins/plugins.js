@@ -35,20 +35,37 @@
 // classify is neutralized) and can't be fooled by CSS comments hiding a scheme
 // because comments are stripped first. Upgrade to a tokenizing parser only if a
 // real plugin needs richer url() support than this allows.
+function _isSafeCssUrl(target) {
+  const t = (target || '').trim();
+  if (!t) return true;
+  if (/^(https?:)?\/\//i.test(t)) return false;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(t) && !/^(data|jasper-vault):/i.test(t)) return false;
+  return true;
+}
+
 function _sanitizePluginCss(css) {
   if (typeof css !== 'string') return '';
   // Strip comments first so `/* */`-obfuscated schemes can't slip through.
   let out = css.replace(/\/\*[\s\S]*?\*\//g, '');
-  // Drop @import rules entirely (both @import "x"; and @import url(x);).
-  out = out.replace(/@import\b[^;]*;/gi, '/* @import removed by plugin CSS sanitizer */');
-  // Neutralize remote url(...) targets. Keep local/data/jasper-vault refs.
-  out = out.replace(/url\(\s*(['"]?)([^'")]*)\1\s*\)/gi, (match, quote, target) => {
-    const t = (target || '').trim();
-    if (/^(https?:)?\/\//i.test(t) || /^[a-z][a-z0-9+.-]*:/i.test(t) && !/^(data|jasper-vault):/i.test(t)) {
-      return "url('')"; // remote or unknown scheme — drop it
-    }
-    return match; // data:, jasper-vault:, relative, #fragment — keep
+  // Decode CSS hex escapes (`\69 mport`, `\75rl`) and backslash-escaped ASCII
+  // letters so obfuscated `@import` / `url(...)` / `image-set(...)` are caught.
+  out = out.replace(/\\([0-9a-fA-F]{1,6})\s?/g, (_, hex) => {
+    const cp = parseInt(hex, 16);
+    return (cp > 0 && cp <= 0x10ffff) ? String.fromCodePoint(cp) : '';
   });
+  out = out.replace(/\\([a-zA-Z])/g, '$1');
+  // Drop @import rules (both `;`-terminated and EOF-terminated).
+  out = out.replace(/@import\b[^;]*(?:;|$)/gi, '/* @import removed by plugin CSS sanitizer */');
+  // Neutralize remote/unknown-scheme url(...) targets (quoted or unquoted).
+  out = out.replace(/url\(\s*(['"]?)([^'")]*)\1\s*\)/gi, (match, _quote, target) => (
+    _isSafeCssUrl(target) ? match : "url('')"
+  ));
+  // Neutralize bare quoted URLs inside image-set(...).
+  out = out.replace(/image-set\(([^)]*)\)/gi, (match, inner) => (
+    'image-set(' + inner.replace(/(['"])([^'"]*)\1/g, (qMatch, q, target) => (
+      _isSafeCssUrl(target) ? qMatch : `${q}${q}`
+    )) + ')'
+  ));
   return out;
 }
 
@@ -202,6 +219,7 @@ class Plugin extends Component {
     super();
     this.app = app;
     this.manifest = manifest;
+    this.settingTab = null;
     // Tracks the last mtime of data.json so onConfigFileChange callbacks
     // (watched by Jasper when the plugin root dir changes) can dedupe.
     this._lastDataModifiedTime = 0;
@@ -269,6 +287,10 @@ class Plugin extends Component {
       this.registerDomEvent(el, 'click', callback);
     }
     this.app?.workspace?.leftRibbon?.addRibbonItemButton?.(this.manifest?.id, el);
+    this.register(() => {
+      this.app?.workspace?.leftRibbon?.removeRibbonItemButton?.(this.manifest?.id, el);
+      el.remove();
+    });
     return el;
   }
 
@@ -289,12 +311,18 @@ class Plugin extends Component {
   }
 
   removeCommand(id) {
-    this.app?.commands?.removeCommand?.(id);
+    const prefix = this.manifest?.id ? `${this.manifest.id}:` : '';
+    const fullId = (prefix && id && !String(id).startsWith(prefix)) ? `${prefix}${id}` : id;
+    this.app?.commands?.removeCommand?.(fullId);
   }
 
   addSettingTab(settingTab) {
+    this.settingTab = settingTab;
     this.app?.setting?.addSettingTab?.(settingTab);
-    this.register(() => this.app?.setting?.removeSettingTab?.(settingTab));
+    this.register(() => {
+      this.app?.setting?.removeSettingTab?.(settingTab);
+      this.settingTab = null;
+    });
   }
 
   registerView(type, viewCreator) {

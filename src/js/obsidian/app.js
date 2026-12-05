@@ -24,8 +24,10 @@ class WorkspaceRibbon {
     this._items.push({ pluginId, el });
     return el;
   }
-  removeRibbonItemButton(pluginId) {
-    const idx = this._items.findIndex(i => i.pluginId === pluginId);
+  removeRibbonItemButton(pluginId, el) {
+    const idx = el
+      ? this._items.findIndex(i => i.el === el)
+      : this._items.findIndex(i => i.pluginId === pluginId);
     if (idx !== -1) {
       const item = this._items[idx];
       item.el.remove();
@@ -273,6 +275,18 @@ class App {
       },
     };
     this.markdownPostProcessors = [];
+    // Community plugin manager facade (Obsidian app.plugins).
+    this.plugins = {
+      get plugins() {
+        return typeof window._getLoadedPluginsMap === 'function' ? window._getLoadedPluginsMap() : {};
+      },
+      get enabledPlugins() {
+        return new Set(typeof window._loadedPluginIds === 'function' ? window._loadedPluginIds() : []);
+      },
+      getPlugin(id) {
+        return typeof window._getLoadedPlugin === 'function' ? window._getLoadedPlugin(id) : null;
+      },
+    };
     // Fields plugins may access; populated by the loader after construction.
     this.vaultName = '';
     this._fileList = [];

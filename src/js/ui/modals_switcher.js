@@ -116,11 +116,19 @@ function _commandIcon(cmdId) {
 
 function renderCommandResults(query) {
   const results = $('cp-results');
+  const pluginCmds = [];
+  if (window._pluginCommands instanceof Map) {
+    for (const c of window._pluginCommands.values()) {
+      if (c && c.id && c.name) {
+        pluginCmds.push({ id: c.id, label: c.name, shortcut: '' });
+      }
+    }
+  }
   const commandsWithTranslatedLabels = COMMANDS.map(c => {
     const translatedLabel = c.id ? I18n.t("commands." + c.id) : c.label;
     const label = (translatedLabel && translatedLabel !== "commands." + c.id) ? translatedLabel : c.label;
     return { ...c, label };
-  });
+  }).concat(pluginCmds);
 
   const filtered = query
     ? commandsWithTranslatedLabels.filter(c => c.label.toLowerCase().includes(query.toLowerCase()))

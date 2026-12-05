@@ -456,5 +456,11 @@ function handleAction(action, btn) {
     case 'confirm-delete-accept':
       confirmDeleteAccept();
       break;
+
+    default:
+      if (window.__pluginApp?.commands?._map?.[action]) {
+        window.__pluginApp.commands.executeCommandById(action);
+      }
+      break;
   }
 }

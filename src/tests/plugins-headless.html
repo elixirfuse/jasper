@@ -91,6 +91,7 @@ function printResults() {
 <script src="../js/obsidian/ui.js"></script>
 <script src="../js/obsidian/hotkeys.js"></script>
 <script src="../js/obsidian/obsidian.js"></script>
+<script src="../js/plugins/plugin_loader.js"></script>
 
 <script>
 'use strict';
@@ -496,6 +497,142 @@ async function runTests() {
     // hostile markup would be stripped. Exact bytes are DOMPurify-defined, so
     // assert the element is present rather than string-equal.
     assert('setIcon sets innerHTML (sanitized)', parent.querySelector('svg') !== null);
+  }
+
+  // ── 17. Obsidian compatibility fixes (Events/Scope/Plugin/Modal/Notice/eval) ──
+  {
+    // Events.on returns EventRef and offref unsubscribes via registerEvent.
+    const emitter = new Events();
+    let count = 0;
+    const ref = emitter.on('ping', () => { count++; });
+    assert('Events.on() returns Obsidian EventRef',
+      ref && ref.e === emitter && ref.name === 'ping' && typeof ref.fn === 'function');
+    const c = new Component();
+    c.registerEvent(ref);
+    c.load();
+    emitter.trigger('ping');
+    assert('Events.trigger fires before unload', count === 1);
+    c.unload();
+    emitter.trigger('ping');
+    assert('registerEvent + Events.offref unsubscribes on unload', count === 1);
+
+    // Scope.register returns eventRef and registerScopeEvent removes it.
+    const scope = new Scope();
+    const keyRef = scope.register(['Mod'], 'k', () => {});
+    assert('Scope.register() returns { scope, ... }', keyRef && keyRef.scope === scope);
+    const sc = new Component();
+    sc.registerScopeEvent(keyRef);
+    sc.load();
+    assert('Scope._keys has 1 item before unload', scope._keys.length === 1);
+    sc.unload();
+    assert('Scope._keys emptied on unload', scope._keys.length === 0);
+
+    // Plugin.addRibbonIcon removes element on unload; removeCommand prefixes id.
+    const app = new App();
+    const p = new Plugin(app, { id: 'my-plugin', name: 'My Plugin', dir: '/tmp/my-plugin' });
+    p.load();
+    const ribbonEl = p.addRibbonIcon('star', 'Star', () => {});
+    assert('addRibbonIcon registers item in leftRibbon', app.workspace.leftRibbon._items.length === 1);
+    p.addCommand({ id: 'short-id', name: 'Short', callback: () => {} });
+    assert('addCommand namespaces id', !!app.commands._map['my-plugin:short-id']);
+    p.removeCommand('short-id');
+    assert('removeCommand(short-id) removes my-plugin:short-id', !app.commands._map['my-plugin:short-id']);
+    p.unload();
+    assert('unload removes ribbon item from leftRibbon', app.workspace.leftRibbon._items.length === 0);
+    assert('ribbon element detached on unload', ribbonEl.parentNode === null);
+
+    // _evalPlugin unwraps both module.exports and exports.default.
+    const clsCjs = _evalPlugin(
+      'const { Plugin } = require("obsidian"); module.exports = class A extends Plugin {};',
+      'cjs-test', '/tmp/cjs'
+    );
+    const clsDefault = _evalPlugin(
+      'const { Plugin } = require("obsidian"); exports.default = class B extends Plugin {};',
+      'default-test', '/tmp/def'
+    );
+    assert('_evalPlugin loads module.exports class', typeof clsCjs === 'function');
+    assert('_evalPlugin unwraps exports.default class', typeof clsDefault === 'function');
+
+    // Modal, Notice, requireApiVersion, Platform, MarkdownRenderChild.
+    const modal = new Modal(app);
+    assert('Modal exposes modalEl, titleEl, contentEl',
+      modal.modalEl instanceof HTMLElement &&
+      modal.titleEl instanceof HTMLElement &&
+      modal.contentEl instanceof HTMLElement);
+    const notice = new Notice('hello');
+    assert('Notice exposes setMessage and hide',
+      typeof notice.setMessage === 'function' && typeof notice.hide === 'function');
+    notice.setMessage('updated');
+    assert('Notice.setMessage updates noticeEl textContent', notice.noticeEl.textContent === 'updated');
+    notice.hide();
+    assert('Notice.hide marks hidden', notice.hidden === true);
+
+    const m = window.__obsidianModule;
+    assert('requireApiVersion(1.0.0) is true', m.requireApiVersion('1.0.0') === true);
+    assert('requireApiVersion(99.0.0) is false', m.requireApiVersion('99.0.0') === false);
+    assert('Platform.isDesktopApp is true', m.Platform.isDesktopApp === true && m.Platform.isMobileApp === false);
+    const mrc = new m.MarkdownRenderChild(document.createElement('div'));
+    assert('MarkdownRenderChild extends Component', mrc instanceof Component);
+  }
+
+  // ── 18. Security, networking, resource URLs, commands, and layout flush ─
+  {
+    // Vault.getResourcePath does not double-prepend jasper-vault://.
+    const app = new App();
+    app._syncFromJasper('MyVault', ['img.png'], 'jasper-vault://tok123/', '');
+    const resUrl = app.vault.getResourcePath(new TFile(app.vault, 'img.png'));
+    assert('Vault.getResourcePath avoids double scheme', resUrl === 'jasper-vault://tok123/img.png', resUrl);
+
+    // loadPlugins flushes onLayoutReady callbacks and emits 'plugin-load'.
+    let layoutFlushed = false;
+    let pluginLoadedFired = false;
+    app.workspace.onLayoutReady(() => { layoutFlushed = true; });
+    app.vault.on('plugin-load', () => { pluginLoadedFired = true; });
+    await loadPlugins([], app);
+    assert('loadPlugins flushes onLayoutReady', layoutFlushed === true);
+    assert('loadPlugins emits plugin-load', pluginLoadedFired === true);
+
+    // _sanitizePluginCss neutralizes escaped @import, escaped url(), and EOF @import.
+    const css1 = _sanitizePluginCss('@\\69mport "https://evil.example/a.css";');
+    assert('_sanitizePluginCss strips hex-escaped @import', !/https:\/\/evil\.example/i.test(css1), css1);
+    const css2 = _sanitizePluginCss('body { background: \\75rl(https://evil.example/b.png); }');
+    assert('_sanitizePluginCss strips hex-escaped url()', !/https:\/\/evil\.example/i.test(css2), css2);
+    const css3 = _sanitizePluginCss('@import "https://evil.example/eof.css"');
+    assert('_sanitizePluginCss strips EOF @import without semicolon', !/https:\/\/evil\.example/i.test(css3), css3);
+
+    // registerCommand / unregisterCommand updates window._pluginCommands.
+    registerCommand({ id: 'p:cmd1', name: 'Cmd 1', callback: () => {} });
+    assert('registerCommand adds to window._pluginCommands', window._pluginCommands.has('p:cmd1'));
+    unregisterCommand('p:cmd1');
+    assert('unregisterCommand removes from window._pluginCommands', !window._pluginCommands.has('p:cmd1'));
+
+    // requestUrl accepts string URL, returns headers/arrayBuffer, and throws on >= 400.
+    const origFetch = window.fetch;
+    try {
+      window.fetch = async (url) => ({
+        status: url.endsWith('/404') ? 404 : 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        arrayBuffer: async () => new TextEncoder().encode('{"ok":true}').buffer,
+      });
+      const okRes = await requestUrl('https://example.test/ok');
+      assert('requestUrl accepts string URL and returns arrayBuffer/headers',
+        okRes.status === 200 && okRes.json?.ok === true &&
+        okRes.arrayBuffer instanceof ArrayBuffer &&
+        okRes.headers['content-type'] === 'application/json');
+
+      let threw404 = null;
+      try {
+        await requestUrl('https://example.test/404');
+      } catch (e) {
+        threw404 = e;
+      }
+      assert('requestUrl throws on 404 by default', threw404 && threw404.status === 404);
+
+      const noThrow = await requestUrl({ url: 'https://example.test/404', throw: false });
+      assert('requestUrl({ throw: false }) returns 404 response', noThrow.status === 404);
+    } finally {
+      window.fetch = origFetch;
+    }
   }
 
   await testAsyncLoad();

@@ -220,6 +220,12 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // Revoke per-device trust and pinned hash for `pluginId` under `vaultId`.
+  revokePluginTrust(vaultId, pluginId) {
+    return window.__TAURI__.core.invoke('revoke_plugin_trust', { vaultId, pluginId })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // Delete an installed community plugin's folder under
   // <vaultRoot>/.jasper/plugins/<id>/`. Idempotent — a missing folder is a
   // no-op. The caller drops the id from the enabled list separately.

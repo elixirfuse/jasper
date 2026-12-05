@@ -120,6 +120,12 @@ pub struct GlobalConfig {
     #[serde(default)]
     pub trusted_plugins: BTreeMap<String, BTreeSet<String>>,
 
+    /// TOFU SHA-256 digests of each trusted plugin's `main.js`, keyed by
+    /// `vault_id -> plugin_id -> hex_sha256`. Prevents a synced vault from
+    /// silently swapping `main.js` after the user trusted a plugin id.
+    #[serde(default)]
+    pub trusted_plugin_hashes: BTreeMap<String, BTreeMap<String, String>>,
+
     /// Sync account session (EH-0009 REST handshake), if the user has
     /// signed in. `None` means signed out. This is a *session* token
     /// (server-revocable) — the sync passphrase and any key derived from it

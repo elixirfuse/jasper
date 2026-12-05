@@ -95,10 +95,10 @@ futures-util = { version = "0.3", optional = true }
 sha2_hkdf = { package = "sha2", version = "0.11", optional = true }
 # Zeroize derived key material on drop (2026-07-09 hardening pass).
 zeroize = { version = "1", optional = true, features = ["zeroize_derive"] }
-# Minimal HTTP+TLS client for sync REST calls (2026-07-10). ureq is ~10
-# transitive deps vs. reqwest's ~40; its blocking API is wrapped in
-# tokio::task::spawn_blocking for Tauri's async command surface.
-ureq = { version = "2", optional = true, default-features = false, features = ["tls"] }
+# Minimal HTTP+TLS client for sync REST calls and plugin requestUrl() proxy.
+# ureq is ~10 transitive deps vs. reqwest's ~40; its blocking API is wrapped
+# in tokio::task::spawn_blocking for Tauri's async command surface.
+ureq = { version = "2", default-features = false, features = ["tls"] }
 # Text diffing for sync 3-way merge (2026-07-10).
 diffy = { version = "0.4", optional = true }
 
@@ -108,7 +108,7 @@ diffy = { version = "0.4", optional = true }
 # wired caller yet; keeping it out of default builds drops the four crypto/net
 # deps from the shipped binary. Enable with `cargo build --features sync` when
 # wiring the WebSocket transport / sign-in flow.
-sync = ["dep:aes-gcm", "dep:hkdf", "dep:scrypt", "dep:tokio-tungstenite", "dep:sha2_hkdf", "dep:zeroize", "dep:ureq", "dep:futures-util", "dep:diffy"]
+sync = ["dep:aes-gcm", "dep:hkdf", "dep:scrypt", "dep:tokio-tungstenite", "dep:sha2_hkdf", "dep:zeroize", "dep:futures-util", "dep:diffy"]
 
 [dev-dependencies]
 tempfile = "3"

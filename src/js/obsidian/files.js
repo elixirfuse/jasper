@@ -162,9 +162,13 @@ class Vault extends Events {
     return await this.create(newPath, data);
   }
   getResourcePath(file) {
-    const token = this.app._resourceToken || '';
+    const prefix = this.app._resourceToken || '';
+    const path = (file?.path || '').replace(/^\/+/, '');
+    if (prefix.includes('://')) {
+      return (prefix.endsWith('/') ? prefix : prefix + '/') + path;
+    }
     const vaultRoot = this.app._vaultRoot || '';
-    return `jasper-vault://${token}${vaultRoot}/${file.path}`;
+    return `jasper-vault://${prefix}${vaultRoot}/${path}`;
   }
 }
 

@@ -31,14 +31,14 @@ function renderHotkeysPanel(filterText) {
     const safeLabel = _escapeHtml(label);
     const display = chords.length
       ? _escapeHtml(chords.map(chordToDisplay).join(' / '))
-      : `<span style="color:var(--text-faint);font-size:12px" data-i18n-text="settings.hotkeys.blank">${I18n.t("settings.hotkeys.blank")}</span>`;
+      : `<span class="hk-blank" data-i18n-text="settings.hotkeys.blank">${I18n.t("settings.hotkeys.blank")}</span>`;
     rows.push(`
-      <div class="settings-item" style="min-height:36px;padding:6px 0" data-hk-cmd="${safeId}">
+      <div class="settings-item settings-item--compact" data-hk-cmd="${safeId}">
         <div class="settings-item-label">${safeLabel}</div>
-        <div style="display:flex;align-items:center;gap:8px">
-          <kbd class="hk-chord" style="background:var(--active-bg);border:1px solid var(--border);border-radius:3px;padding:2px 6px;font-size:11px;font-family:var(--font-mono)">${display}</kbd>
-          <button class="hk-rebind-btn" data-hk-rebind="${safeId}" title="Rebind" data-i18n-title="settings.hotkeys.rebind_title" data-i18n-aria-label="settings.hotkeys.rebind_title" style="width:20px;height:20px;border-radius:50%;border:1px solid var(--border);color:var(--text-muted);font-size:14px;display:flex;align-items:center;justify-content:center">+</button>
-          ${chords.length ? `<button class="hk-reset-btn" data-hk-reset="${safeId}" title="Reset to default" data-i18n-title="settings.hotkeys.reset_title" data-i18n-aria-label="settings.hotkeys.reset_title" style="width:20px;height:20px;border-radius:50%;border:1px solid var(--border);color:var(--text-muted);font-size:11px;display:flex;align-items:center;justify-content:center">↺</button>` : ''}
+        <div class="hk-controls">
+          <kbd class="hk-chord">${display}</kbd>
+          <button class="hk-rebind-btn hk-action-btn" data-hk-rebind="${safeId}" title="Rebind" data-i18n-title="settings.hotkeys.rebind_title" data-i18n-aria-label="settings.hotkeys.rebind_title">+</button>
+          ${chords.length ? `<button class="hk-reset-btn hk-action-btn" data-hk-reset="${safeId}" title="Reset to default" data-i18n-title="settings.hotkeys.reset_title" data-i18n-aria-label="settings.hotkeys.reset_title">↺</button>` : ''}
         </div>
       </div>`);
   };
@@ -57,7 +57,7 @@ function renderHotkeysPanel(filterText) {
   }
   panel.innerHTML = rows.length
     ? rows.join('')
-    : `<div class="empty-state" style="padding:24px;text-align:center;color:var(--text-muted)" data-i18n-text="settings.hotkeys.no_matching">${I18n.t("settings.hotkeys.no_matching")}</div>`;
+    : `<div class="empty-state" data-i18n-text="settings.hotkeys.no_matching">${I18n.t("settings.hotkeys.no_matching")}</div>`;
 }
 
 // Human label for a command id, falling back to the palette label if known.
@@ -133,7 +133,7 @@ function _beginHotkeyCapture(commandId) {
   const kbd = row.querySelector('.hk-chord');
   if (kbd) {
     kbd.textContent = 'Press keys…';
-    kbd.style.color = 'var(--accent)';
+    kbd.style.color = 'var(--accent-text)';
   }
   // Focus the document so the next keydown is captured here, not in an input.
   document.body.focus();

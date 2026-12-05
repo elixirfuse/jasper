@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<!--
+  Standardized Design System headless acceptance test.
+  Run via Playwright (design-system-headless.spec.js).
+
+  Pass criteria:
+    1. All 6 theme x scheme combinations (jasper/obsidian/shadcn x dark/light)
+       resolve core semantic, accent-text, radius, spacing, shadow, graph, and
+       canvas tokens.
+    2. In theme-light (jasper, obsidian, shadcn), .context-menu, .tooltip, #toast,
+       .canvas-empty, and .editor-special resolve light backgrounds and dark text.
+    3. Changing --accent on <html> dynamically updates --accent-hover, --accent-text,
+       --accent-soft, --accent-border, and --bg-selection.
+    4. WCAG 2.2 contrast >= 4.5:1 for --accent-text on --bg/--card across
+       jasper & obsidian dark/light, and obsidian/dark --destructive on --card.
+    5. Desktop hit targets (.tab-close, .status-btn) >= 20px x 20px.
+    6. JasperEditor.create() in theme-light renders dark computed text color on
+       .cm-editor (not #dcddde).
+    7. .cp-item-unimplemented .cp-item-shortcut::after resolves a real font family.
+    8. input border-radius <= .modal border-radius (6px <= 8px).
+    9. Every <button> in index.html has visible text or aria-label/data-i18n-aria-label,
+       and base.css includes prefers-reduced-motion and prefers-contrast queries.
+-->
+<html lang="en" data-theme="jasper" class="theme-dark">
+<head>
+  <meta charset="UTF-8" />
+  <title>Design System Headless Test</title>
+  <link rel="stylesheet" href="../styles/base.css" />
+  <link rel="stylesheet" href="../styles/themes.css" />
+  <link rel="stylesheet" href="../styles/layout.css" />
+  <link rel="stylesheet" href="../styles/components.css" />
+  <link rel="stylesheet" href="../styles/canvas.css" />
+</head>
+<body class="theme-dark">
+  <div id="test-surface">
+    <div class="context-menu" id="ctx">Item</div>
+    <div class="tooltip" id="tip">Tip</div>
+    <div id="toast" class="show">Toast</div>
+    <div class="editor-special" id="graph-host"></div>
+    <div class="canvas-empty" id="canvas-empty-host"></div>
+    <div class="tab"><button class="tab-close" id="tab-close-host">×</button></div>
+    <button class="status-btn" id="status-btn-host">?</button>
+    <div class="property-tag" id="tag-host">#tag</div>
+    <div class="modal" id="modal-host">
+      <input type="text" id="input-host" />
+    </div>
+    <div class="cp-item cp-item-unimplemented" id="cp-unimpl">
+      <span class="cp-item-shortcut" id="cp-shortcut"></span>
+    </div>
+    <div id="cm-host"></div>
+  </div>
+
+  <script>const TRANSLATIONS = {};</script>
+  <script src="../vendor/cm-editor.bundle.js"></script>
+  <script src="../js/canvas/render.js"></script>
+  <script src="../js/translations/en.js"></script>
+  <script>
+    'use strict';
+    const results = [];
+    let failures = 0;
+    function assert(label, condition, detail) {
+      const pass = !!condition;
+      if (!pass) failures++;
+      results.push({ pass, label, detail: detail || '' });
+    }
+
+    function parseRgbAvg(cssColor) {
+      const m = String(cssColor).match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/);
+      if (m) return (Number(m[1]) + Number(m[2]) + Number(m[3])) / 3;
+      const oklch = String(cssColor).match(/oklch\(\s*([\d.]+)/);
+      if (oklch) return Number(oklch[1]) * 255;
+      return null;
+    }
+
+    function parseRgbChannels(cssColor) {
+      const m = String(cssColor).match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/);
+      if (m) return [Number(m[1]), Number(m[2]), Number(m[3])];
+      const srgb = String(cssColor).match(/color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/);
+      if (srgb) return [Number(srgb[1]) * 255, Number(srgb[2]) * 255, Number(srgb[3]) * 255];
+      const oklab = String(cssColor).match(/oklab\(\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)/);
+      if (oklab) {
+        const L = Number(oklab[1]), a = Number(oklab[2]), b = Number(oklab[3]);
+        const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
+        const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
+        const s_ = L - 0.0894841775 * a - 1.2914855480 * b;
+        const l = l_ * l_ * l_, m3 = m_ * m_ * m_, s = s_ * s_ * s_;
+        const rLin = +4.0767416621 * l - 3.3077115913 * m3 + 0.2309699292 * s;
+        const gLin = -1.2684380046 * l + 2.6097574011 * m3 - 0.3413193965 * s;
+        const bLin = -0.0041960863 * l - 0.7034186147 * m3 + 1.7076147010 * s;
+        const toSrgb = c => {
+          const cl = Math.max(0, Math.min(1, c));
+          return (cl <= 0.0031308 ? 12.92 * cl : 1.055 * Math.pow(cl, 1 / 2.4) - 0.055) * 255;
+        };
+        return [toSrgb(rLin), toSrgb(gLin), toSrgb(bLin)];
+      }
+      return null;
+    }
+
+    function srgbToLin(c) {
+      c /= 255;
+      return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    }
+
+    function wcagRatio(fgCss, bgCss) {
+      const f = parseRgbChannels(fgCss);
+      const b = parseRgbChannels(bgCss);
+      if (!f || !b) return null;
+      const lum = (rgb) => 0.2126 * srgbToLin(rgb[0]) + 0.7152 * srgbToLin(rgb[1]) + 0.0722 * srgbToLin(rgb[2]);
+      const l1 = lum(f), l2 = lum(b);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    }
+
+    function setThemeCombo(name, scheme) {
+      const root = document.documentElement;
+      root.dataset.theme = name;
+      const isDark = scheme === 'dark';
+      for (const el of [root, document.body]) {
+        el.classList.toggle('theme-dark', isDark);
+        el.classList.toggle('theme-light', !isDark);
+      }
+    }
+
+    async function runTests() {
+      const requiredTokens = [
+        '--bg', '--sidebar-bg', '--modal-bg', '--panel-bg', '--hover-bg',
+        '--active-bg', '--border', '--border-subtle', '--overlay-bg',
+        '--text', '--text-muted', '--text-faint', '--accent', '--accent-foreground',
+        '--accent-text', '--accent-hover', '--accent-soft', '--accent-border', '--bg-selection',
+        '--warning', '--danger-soft', '--danger-border', '--shadow-sm',
+        '--shadow-md', '--shadow-lg', '--radius-xs', '--radius-sm',
+        '--radius-md', '--radius-lg', '--radius-full', '--space-1', '--space-4',
+        '--graph-bg', '--graph-label', '--canvas-bg', '--canvas-card-bg',
+        '--canvas-card-border', '--canvas-edge', '--canvas-header-fg',
+      ];
+
+      for (const theme of ['jasper', 'slate', 'obsidian', 'shadcn']) {
+        for (const scheme of ['dark', 'light']) {
+          setThemeCombo(theme, scheme);
+          const cs = getComputedStyle(document.documentElement);
+          const missing = requiredTokens.filter((t) => !cs.getPropertyValue(t).trim());
+          assert(`${theme}/${scheme} resolves all standardized tokens`, missing.length === 0,
+            missing.length ? 'missing: ' + missing.join(', ') : 'all ' + requiredTokens.length + ' ok');
+          assert(`${theme}/${scheme} sets native color-scheme=${scheme}`, cs.colorScheme === scheme,
+            'colorScheme=' + cs.colorScheme);
+        }
+      }
+
+      // 2. Light mode surfaces must be light with dark text
+      for (const theme of ['jasper', 'slate', 'obsidian', 'shadcn']) {
+        setThemeCombo(theme, 'light');
+        for (const sel of ['#ctx', '#tip', '#toast', '#canvas-empty-host', '#graph-host']) {
+          const el = document.querySelector(sel);
+          const cs = getComputedStyle(el);
+          const bgAvg = parseRgbAvg(cs.backgroundColor);
+          const fgAvg = parseRgbAvg(cs.color);
+          assert(`${theme}/light ${sel} has light bg (${cs.backgroundColor})`, bgAvg !== null && bgAvg > 200,
+            'bg=' + cs.backgroundColor + ' avg=' + bgAvg);
+          assert(`${theme}/light ${sel} has dark text (${cs.color})`, fgAvg !== null && fgAvg < 80,
+            'fg=' + cs.color + ' avg=' + fgAvg);
+        }
+      }
+
+      // 3. Dynamic --accent propagation
+      setThemeCombo('jasper', 'dark');
+      document.documentElement.style.setProperty('--accent', '#16a34a');
+      const accentProbe = document.createElement('div');
+      accentProbe.style.backgroundColor = 'var(--accent-hover)';
+      accentProbe.style.borderColor = 'var(--accent-border)';
+      accentProbe.style.color = 'var(--accent-text)';
+      document.body.appendChild(accentProbe);
+      const acs = getComputedStyle(accentProbe);
+      assert('changing --accent updates --accent-hover dynamically',
+        !acs.backgroundColor.includes('192, 74, 39'),
+        'accent-hover=' + acs.backgroundColor);
+      assert('changing --accent updates --accent-text dynamically',
+        !acs.color.includes('240, 153, 126'),
+        'accent-text=' + acs.color);
+      assert('changing --accent updates --accent-border dynamically',
+        !acs.borderColor.includes('192, 74, 39'),
+        'accent-border=' + acs.borderColor);
+      document.documentElement.style.removeProperty('--accent');
+
+      // 4. WCAG 2.2 AA contrast for --accent-text, --text-faint, --ring, and --destructive across themes
+      const probe = document.createElement('div');
+      document.body.appendChild(probe);
+      for (const [theme, scheme] of [['jasper', 'dark'], ['jasper', 'light'], ['slate', 'dark'], ['slate', 'light'], ['obsidian', 'dark'], ['obsidian', 'light']]) {
+        setThemeCombo(theme, scheme);
+        probe.style.color = 'var(--accent-text)';
+        probe.style.backgroundColor = 'var(--bg)';
+        const pcs = getComputedStyle(probe);
+        const r = wcagRatio(pcs.color, pcs.backgroundColor);
+        assert(`${theme}/${scheme} --accent-text contrast >= 4.5:1`, r !== null && r >= 4.5,
+          `ratio=${r && r.toFixed(2)}:1 (${pcs.color} on ${pcs.backgroundColor})`);
+
+        probe.style.color = 'var(--text-faint)';
+        probe.style.backgroundColor = 'var(--modal-bg)';
+        const fcs = getComputedStyle(probe);
+        const fr = wcagRatio(fcs.color, fcs.backgroundColor);
+        assert(`${theme}/${scheme} --text-faint on --modal-bg >= 4.5:1`, fr !== null && fr >= 4.5,
+          `ratio=${fr && fr.toFixed(2)}:1 (${fcs.color} on ${fcs.backgroundColor})`);
+
+        probe.style.color = 'var(--ring)';
+        probe.style.backgroundColor = 'var(--bg)';
+        const rcs = getComputedStyle(probe);
+        const rr = wcagRatio(rcs.color, rcs.backgroundColor);
+        assert(`${theme}/${scheme} --ring focus contrast >= 3.0:1`, rr !== null && rr >= 3.0,
+          `ratio=${rr && rr.toFixed(2)}:1 (${rcs.color} on ${rcs.backgroundColor})`);
+      }
+      setThemeCombo('obsidian', 'dark');
+      probe.style.color = 'var(--destructive)';
+      probe.style.backgroundColor = 'var(--card)';
+      const dcs = getComputedStyle(probe);
+      const dr = wcagRatio(dcs.color, dcs.backgroundColor);
+      assert('obsidian/dark --destructive contrast on --card >= 4.5:1', dr !== null && dr >= 4.5,
+        `ratio=${dr && dr.toFixed(2)}:1 (${dcs.color} on ${dcs.backgroundColor})`);
+
+      // 4b. Settings nav left-aligned
+      const navBtn = document.createElement('button');
+      navBtn.className = 'settings-nav-item';
+      navBtn.textContent = 'General';
+      document.body.appendChild(navBtn);
+      assert('settings-nav-item uses left-aligned justify-content',
+        getComputedStyle(navBtn).justifyContent === 'flex-start',
+        'justifyContent=' + getComputedStyle(navBtn).justifyContent);
+      navBtn.remove();
+
+      // 5. Desktop hit-target floor (>= 20px x 20px)
+      for (const sel of ['#tab-close-host', '#status-btn-host']) {
+        const rect = document.querySelector(sel).getBoundingClientRect();
+        assert(`${sel} meets >= 20x20px desktop hit target`, rect.width >= 20 && rect.height >= 20,
+          `${rect.width}x${rect.height}px`);
+      }
+
+      // 6. CodeMirror in theme-light uses dark text
+      setThemeCombo('jasper', 'light');
+      const cmHost = document.getElementById('cm-host');
+      const editor = JasperEditor.create(cmHost, { initialDoc: '# Hello\nBody text' });
+      const cmColor = getComputedStyle(cmHost.querySelector('.cm-editor')).color;
+      const cmAvg = parseRgbAvg(cmColor);
+      assert('CodeMirror in theme-light uses dark text', cmAvg !== null && cmAvg < 80,
+        'cmColor=' + cmColor + ' avg=' + cmAvg);
+      editor.destroy();
+
+      // 7. Pseudo-element font-family resolves (not undefined --font-sans)
+      const pseudoFont = getComputedStyle(document.getElementById('cp-shortcut'), '::after').fontFamily;
+      assert('cp-item-unimplemented::after resolves valid font-family',
+        !!pseudoFont && !pseudoFont.includes('--font-sans'),
+        'fontFamily=' + pseudoFont);
+
+      // 8. Radius discipline: input <= modal
+      const inputR = parseFloat(getComputedStyle(document.getElementById('input-host')).borderRadius);
+      const modalR = parseFloat(getComputedStyle(document.getElementById('modal-host')).borderRadius);
+      assert('input border-radius <= modal border-radius',
+        Number.isFinite(inputR) && Number.isFinite(modalR) && inputR <= modalR,
+        `input=${inputR}px modal=${modalR}px`);
+
+      // 9. search.placeholder key present in en.js, index.html buttons labeled, base.css media queries
+      const enTranslations = TRANSLATIONS && TRANSLATIONS.en;
+      assert('en.js defines search.placeholder',
+        !!(enTranslations && enTranslations['search.placeholder']),
+        String(enTranslations && enTranslations['search.placeholder']));
+
+      const indexResp = await fetch('../index.html');
+      const indexText = await indexResp.text();
+      assert('index.html defaults to data-theme="jasper"',
+        indexText.includes('data-theme="jasper"'));
+      assert('index.html #panel-search-input uses data-i18n-placeholder="search.placeholder"',
+        indexText.includes('id="panel-search-input"') && indexText.includes('data-i18n-placeholder="search.placeholder"'));
+
+      const doc = new DOMParser().parseFromString(indexText, 'text/html');
+      const unlabeledButtons = [];
+      for (const btn of doc.querySelectorAll('button')) {
+        const text = (btn.textContent || '').replace(/\s+/g, '').trim();
+        const hasLabel = btn.hasAttribute('aria-label') || btn.hasAttribute('data-i18n-aria-label');
+        const hasTextChild = !!btn.querySelector('[data-i18n-text]');
+        const isIconOnly = !hasTextChild && (!text || /^[^a-zA-Z0-9]+$/.test(text) || btn.classList.contains('search-opt-btn'));
+        if (isIconOnly && !hasLabel) {
+          unlabeledButtons.push(btn.className || btn.id || btn.outerHTML.slice(0, 60));
+        }
+      }
+      assert('every icon-only button in index.html has aria-label',
+        unlabeledButtons.length === 0,
+        unlabeledButtons.join(', '));
+
+      const baseCssText = await (await fetch('../styles/base.css')).text();
+      assert('base.css implements prefers-reduced-motion',
+        baseCssText.includes('prefers-reduced-motion: reduce'));
+      assert('base.css implements prefers-contrast',
+        baseCssText.includes('prefers-contrast: more'));
+
+      window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+      window.__TEST_FAILURES__ = failures;
+      window.__TEST_DETAILS__ = results;
+    }
+
+    runTests();
+  </script>
+</body>
+</html>

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en" data-scheme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Jasper — Overlays &amp; Modals</title>
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <main class="ds-page">
+    <header class="ds-header">
+      <div class="ds-header-text">
+        <h1 class="ds-title">Overlays &amp; Modals</h1>
+        <p class="ds-subtitle">Theme-synchronized popovers, context menus, tooltips, toasts, and confirmation dialogs.</p>
+      </div>
+      <button type="button" class="ds-btn" id="scheme-toggle" aria-label="Toggle light or dark scheme">Light Mode</button>
+    </header>
+
+    <section class="ds-grid">
+      <div class="ds-modal" role="dialog" aria-label="New note">
+        <h2 class="ds-label">New note</h2>
+        <input class="ds-input" type="text" placeholder="Note name..." />
+        <div class="ds-row" style="justify-content: flex-end;">
+          <button type="button" class="ds-btn">Cancel</button>
+          <button type="button" class="ds-btn ds-btn-primary">Create</button>
+        </div>
+      </div>
+
+      <div class="ds-menu" role="menu">
+        <div class="ds-menu-item" role="menuitem"><span>Open in new tab</span><span class="ds-help">Cmd+T</span></div>
+        <div class="ds-menu-item" role="menuitem"><span>Rename</span><span class="ds-help">F2</span></div>
+        <div class="ds-menu-item danger" role="menuitem"><span>Delete</span></div>
+      </div>
+    </section>
+
+    <section class="ds-row">
+      <div class="ds-tooltip" role="tooltip">Toggle right sidebar</div>
+      <div class="ds-toast" role="status">CLI registered: /usr/local/bin/jasper</div>
+    </section>
+  </main>
+  <script>
+    const btn = document.getElementById('scheme-toggle');
+    btn.addEventListener('click', () => {
+      const next = document.documentElement.dataset.scheme === 'light' ? 'dark' : 'light';
+      document.documentElement.dataset.scheme = next;
+      btn.textContent = next === 'light' ? 'Dark Mode' : 'Light Mode';
+    });
+  </script>
+</body>
+</html>

@@ -7,17 +7,17 @@
     1. applyTheme() sets document.documentElement.dataset.theme for a built-in.
     2. applyColorScheme() sets .theme-dark/.theme-light on BOTH <html> and <body>.
     3. _initThemesControl() populates #setting-theme-select with the built-ins
-       (shadcn, obsidian) plus the stubbed community theme, and reflects the
+       (jasper, obsidian, shadcn) plus the stubbed community theme, and reflects the
        active css_theme; the Manage button is wired to api.openThemesFolder.
     4. Selecting a community theme injects <style id="jasper-theme-css"> with the
        stubbed CSS and flags body.theme-community.
     5. A community theme whose theme.css references a remote resource is rejected
-       by the JS mirror guard: no <style> injected, falls back to shadcn.
+       by the JS mirror guard: no <style> injected, falls back to jasper.
 
   Stubs window.__TAURI__.core.invoke for list_themes/read_theme_css/
   open_themes_folder so the api wrappers run headless.
 -->
-<html lang="en" data-theme="shadcn" class="theme-dark">
+<html lang="en" data-theme="jasper" class="theme-dark">
 <head>
   <meta charset="UTF-8" />
   <title>Theme System Headless Test</title>
@@ -107,12 +107,12 @@ async function runTests() {
   const sel = document.createElement('select'); sel.id = 'setting-theme-select';
   const btn = document.createElement('button'); btn.id = 'setting-theme-manage';
   document.body.appendChild(sel); document.body.appendChild(btn);
-  state.settings.css_theme = 'shadcn';
+  state.settings.css_theme = 'jasper';
   await _initThemesControl();
   const optVals = Array.from(sel.options).map(o => o.value);
   assert('select lists built-ins + community',
-    optVals.join(',') === 'shadcn,obsidian,my-theme', 'options=' + optVals.join(','));
-  assert('select reflects active css_theme', sel.value === 'shadcn', 'value=' + sel.value);
+    optVals.join(',') === 'jasper,slate,obsidian,shadcn,my-theme', 'options=' + optVals.join(','));
+  assert('select reflects active css_theme', sel.value === 'jasper', 'value=' + sel.value);
   btn.onclick(); // Manage
   await new Promise(r => setTimeout(r, 10));
   assert('Manage button calls open_themes_folder', openFolderCalls === 1, 'calls=' + openFolderCalls);
@@ -136,7 +136,7 @@ async function runTests() {
     'text=' + (styleEl && styleEl.textContent));
   assert('community theme flags body.theme-community',
     document.body.classList.contains('theme-community'));
-  assert('community theme keeps data-theme=shadcn baseline', root.dataset.theme === 'shadcn',
+  assert('community theme keeps data-theme=jasper baseline', root.dataset.theme === 'jasper',
     'dataset.theme=' + root.dataset.theme);
 
   // ── 5. Remote-referencing theme.css is rejected (JS mirror guard) ──
@@ -145,8 +145,8 @@ async function runTests() {
   await applyTheme();
   assert('remote-referencing theme is NOT injected',
     !document.getElementById('jasper-theme-css'), 'style still present');
-  assert('rejected theme falls back to shadcn built-in + no community flag',
-    root.dataset.theme === 'shadcn' && !document.body.classList.contains('theme-community'),
+  assert('rejected theme falls back to jasper built-in + no community flag',
+    root.dataset.theme === 'jasper' && !document.body.classList.contains('theme-community'),
     'dataset.theme=' + root.dataset.theme);
 
   printResults();

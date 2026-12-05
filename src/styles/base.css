@@ -7,86 +7,168 @@
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
 :root {
-  /* ── shadcn/ui design tokens (default theme, dark scale, OKLCH) ──
-     Jasper is dark-only, so shadcn's .dark palette lives directly in :root.
+  /* ── Jasper Design Tokens (default theme: Jasper Mineral · Warm Basalt dark) ──
+     :root holds the jasper-dark palette as the pre-JS fallback and declares the
+     stable semantic alias layer across dark and light themes (themes.css).
      --accent stays Jasper's user-configurable BRAND color (injected at runtime
-     by settings_ui.js / events.js) — it fills shadcn's --primary role, so we
-     keep the name and deliberately do NOT declare shadcn's own muted "--accent"
-     surface (Jasper uses --hover-bg / --active-bg for that). */
-  --radius:                   0.625rem;
+     by settings_ui.js / events_settings.js); --accent-text derives a high-
+     contrast foreground tint for text/tags/icons on surfaces. */
+  color-scheme: dark;
 
-  --background:               oklch(0.145 0 0);
-  --foreground:               oklch(0.985 0 0);
-  --card:                     oklch(0.205 0 0);
-  --card-foreground:          oklch(0.985 0 0);
-  --popover:                  oklch(0.205 0 0);
-  --popover-foreground:       oklch(0.985 0 0);
+  /* Radii */
+  --radius-xs:                3px;
+  --radius-sm:                4px;
+  --radius-md:                6px;
+  --radius-lg:                8px;
+  --radius-full:              9999px;
+  --radius:                   var(--radius-md);
+
+  /* Spacing */
+  --space-1:                  4px;
+  --space-2:                  8px;
+  --space-3:                  12px;
+  --space-4:                  16px;
+  --space-5:                  20px;
+  --space-6:                  24px;
+
+  /* Raw Palette (jasper · dark — Warm Basalt fallback) */
+  --background:               #141312;
+  --foreground:               #efece7;
+  --card:                     #211f1d;
+  --card-foreground:          #efece7;
+  --popover:                  #262421;
+  --popover-foreground:       #efece7;
   --primary:                  var(--accent);
-  --primary-foreground:       oklch(0.205 0 0);
-  --secondary:                oklch(0.269 0 0);
-  --secondary-foreground:     oklch(0.985 0 0);
-  --muted:                    oklch(0.269 0 0);
-  --muted-foreground:         oklch(0.708 0 0);
-  --destructive:              oklch(0.704 0.191 22.216);
-  --input:                    oklch(1 0 0 / 15%);
-  --ring:                     oklch(0.556 0 0);
+  --primary-foreground:       #ffffff;
+  --secondary:                #2e2b28;
+  --secondary-foreground:     #efece7;
+  --muted:                    #2e2b28;
+  --muted-foreground:         #a6a097;
+  --destructive:              #eb6f67;
+  --success:                  #52ad7e;
+  --warning-amber:            #e09f43;
+  --info:                     #6ab0b8;
+  --input:                    rgba(239, 236, 231, 0.36);
+  --ring:                     #a6a097;
 
-  --sidebar:                  oklch(0.205 0 0);
-  --sidebar-foreground:       oklch(0.985 0 0);
-  --sidebar-accent:           oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border:           oklch(1 0 0 / 10%);
+  --sidebar:                  #1b1918;
+  --sidebar-foreground:       #efece7;
+  --sidebar-accent:           #2e2b28;
+  --sidebar-accent-foreground: #efece7;
+  --sidebar-border:           rgba(239, 236, 231, 0.10);
 
-  /* ── Jasper legacy tokens, re-pointed onto the shadcn scale so existing
-     components adopt the palette with no per-rule edits. ── */
-  --bg:              var(--background);
-  --sidebar-bg:      var(--sidebar);
-  --modal-bg:        var(--popover);
-  --panel-bg:        var(--card);
-  --hover-bg:        var(--secondary);
-  --active-bg:       oklch(0.32 0 0);
-  --border:          oklch(1 0 0 / 10%);
-  --text:            var(--foreground);
-  --text-muted:      var(--muted-foreground);
-  --text-faint:      oklch(0.5 0 0);
-  --accent:          #7c3aed;   /* brand; overridden at runtime from accent_color */
-  --accent-hover:    #6d28d9;
-  --link:            #4488cc;
-  --toggle-on:       var(--accent);
-  --toggle-off:      oklch(0.4 0 0);
-  --warning:         var(--destructive);
+  /* ── Jasper semantic aliases ── */
+  --bg:                       var(--background);
+  --sidebar-bg:               var(--sidebar);
+  --modal-bg:                 var(--popover);
+  --panel-bg:                 var(--card);
+  --hover-bg:                 var(--secondary);
+  --active-bg:                #383430;
+  --border:                   rgba(239, 236, 231, 0.12);
+  --border-subtle:            rgba(239, 236, 231, 0.06);
+  --overlay-bg:               rgba(10, 9, 8, 0.62);
+  --text:                     var(--foreground);
+  --text-muted:               var(--muted-foreground);
+  --text-faint:               #928c84;
+  --accent:                   #c04a27;   /* Jasper Terracotta; overridden at runtime from accent_color */
+  --accent-foreground:        #ffffff;
+  --accent-text:              color-mix(in oklab, var(--accent) 52%, #ffffff);
+  --accent-hover:             color-mix(in oklab, var(--accent) 85%, #000000);
+  --accent-soft:              color-mix(in oklab, var(--accent) 16%, transparent);
+  --accent-border:            color-mix(in oklab, var(--accent) 36%, transparent);
+  --bg-selection:             color-mix(in oklab, var(--accent) 26%, transparent);
+  --link:                     #6ab0b8;
+  --toggle-on:                var(--accent);
+  --toggle-off:               #757068;
+  --warning:                  var(--destructive);
+  --caution:                  var(--warning-amber);
+  --danger-soft:              color-mix(in oklab, var(--destructive) 12%, transparent);
+  --danger-border:            color-mix(in oklab, var(--destructive) 42%, transparent);
+
+  /* Scrollbars */
+  --scrollbar-thumb:          rgba(239, 236, 231, 0.24);
+  --scrollbar-track:          transparent;
+
+  /* Elevation & Shadows */
+  --shadow-sm:                0 2px 8px rgba(0, 0, 0, 0.38);
+  --shadow-md:                0 4px 16px rgba(0, 0, 0, 0.52);
+  --shadow-lg:                0 10px 36px rgba(0, 0, 0, 0.62);
+
+  /* Graph & Canvas Surfaces */
+  --graph-bg:                 #0f0e0d;
+  --graph-label:              rgba(239, 236, 231, 0.84);
+  --canvas-bg:                #11100f;
+  --canvas-card-bg:           #211f1d;
+  --canvas-card-border:       #4a453f;
+  --canvas-group-fill:        rgba(239, 236, 231, 0.03);
+  --canvas-group-stroke:      rgba(239, 236, 231, 0.20);
+  --canvas-edge:              rgba(166, 160, 151, 0.55);
+  --canvas-header-fg:         #141312;
+
+  /* Z-index layers */
+  --z-local:                  5;
+  --z-modal:                  200;
+  --z-popover:                200;
+  --z-menu:                   300;
+  --z-tooltip:                400;
+  --z-toast:                  500;
+
+  /* Motion */
+  --duration-fast:            120ms;
+  --duration-normal:          180ms;
+  --ease-standard:            ease;
 
   /* Sizes */
-  --ribbon-width:    44px;
-  --left-panel-w:    260px;
-  --right-panel-w:   260px;
-  --tab-bar-h:       36px;
-  --header-h:        40px;
-  --status-bar-h:    24px;
-  --title-bar-h:     40px;
+  --ribbon-width:             44px;
+  --left-panel-w:             260px;
+  --right-panel-w:            260px;
+  --tab-bar-h:                36px;
+  --header-h:                 40px;
+  --status-bar-h:             24px;
+  --title-bar-h:              40px;
   /* Left inset reserved for the macOS overlay-titlebar traffic lights.
      0 by default (Win/Linux, floating windows); widened only when the body
      carries BOTH .platform-mac and .titlebar-overlay (see below). */
-  --traffic-light-inset: 0px;
+  --traffic-light-inset:      0px;
 
-  /* Fonts */
-  --font-ui:         -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --font-editor:     Georgia, serif;
-  --font-mono:       'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
-  --font-size:       15px;
-  --font-size-sm:    13px;
-  --font-size-xs:    11px;
+  /* Cross-OS Typography (macOS SF Pro, Windows 11 Segoe UI Variable, Linux Ubuntu/Cantarell/Noto) */
+  --font-ui:                  'SF Pro Text', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, 'Ubuntu', 'Cantarell', 'Noto Sans', sans-serif;
+  --font-editor-sans:         var(--font-ui);
+  --font-editor-serif:        'Iowan Old Style', 'New York', 'Charter', 'Sitka Text', 'Palatino Linotype', 'Noto Serif', Georgia, serif;
+  --font-editor-mono:         var(--font-mono);
+  --font-editor:              var(--font-editor-sans);
+  --font-mono:                'SF Mono', 'Cascadia Mono', 'Cascadia Code', ui-monospace, 'Ubuntu Mono', 'Liberation Mono', 'DejaVu Sans Mono', Consolas, monospace;
+  --font-size:                14px;
+  --font-size-md:             13.5px;
+  --font-size-sm:             13px;
+  --font-size-xs:             11.5px;
+  --font-size-lg:             17px;
+  --font-size-editor:         16px;
+  --font-size-title:          30px;
+  --line-height-tight:        1.28;
+  --line-height-ui:           1.4;
+  --line-height-prose:        1.68;
+
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
+
+:root[data-reading-font="serif"] { --font-editor: var(--font-editor-serif); }
+:root[data-reading-font="mono"]  { --font-editor: var(--font-editor-mono); }
 
 html, body {
   height: 100%;
   font-family: var(--font-ui);
   font-size: var(--font-size);
+  line-height: var(--line-height-ui);
   color: var(--text);
   background: var(--bg);
-  -webkit-font-smoothing: antialiased;
+  accent-color: var(--accent);
   user-select: none;
   overflow: hidden;
+}
+
+body.platform-mac {
+  -webkit-font-smoothing: antialiased;
 }
 
 /* The OS window chrome provides its own traffic lights — hide any placeholder */
@@ -96,7 +178,7 @@ svg {
   width: 16px;
   height: 16px;
   stroke: currentColor;
-  stroke-width: 2;
+  stroke-width: 1.65;
   fill: none;
   stroke-linecap: round;
   stroke-linejoin: round;
@@ -110,34 +192,102 @@ button {
   color: var(--text-muted);
   font-family: var(--font-ui);
   font-size: var(--font-size);
+  line-height: var(--line-height-ui);
   padding: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: color 0.15s;
+  transition: color var(--duration-fast) var(--ease-standard);
 }
 button:hover { color: var(--text); }
+button:focus-visible,
+[role="button"]:focus-visible,
+select:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
 
 input, textarea {
   font-family: var(--font-ui);
-  font-size: var(--font-size);
+  font-size: var(--font-size-md);
   color: var(--text);
   background: var(--hover-bg);
   border: 1px solid var(--input);
   border-radius: var(--radius);
   outline: none;
   padding: 4px 8px;
+  user-select: text;
+}
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
 }
 input:focus, textarea:focus { border-color: var(--ring); }
+input:focus-visible, textarea:focus-visible {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+  outline: none;
+}
+input[type="range"] {
+  accent-color: var(--accent);
+  border: none;
+  background: transparent;
+  padding: 0;
+}
 
 kbd {
   background: var(--active-bg);
   border: 1px solid var(--border);
-  border-radius: 3px;
+  border-radius: var(--radius-xs);
   padding: 1px 5px;
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   font-family: var(--font-mono);
 }
 
 /* ── UTILITY ── */
 .hidden { display: none !important; }
+
+/* ── ACCESSIBILITY MEDIA QUERIES ── */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --border: var(--text-muted);
+    --border-subtle: var(--border);
+    --input: var(--text-muted);
+    --toggle-off: var(--text-muted);
+  }
+}
+
+@media (forced-colors: active) {
+  :root {
+    --border: CanvasText;
+    --input: CanvasText;
+    --ring: Highlight;
+  }
+  button:focus-visible,
+  [role="button"]:focus-visible,
+  select:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible,
+  .tab:focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px;
+  }
+  .tab-active,
+  .settings-btn,
+  input,
+  textarea,
+  select {
+    border: 1px solid CanvasText;
+  }
+}

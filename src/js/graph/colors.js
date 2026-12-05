@@ -107,7 +107,7 @@ function _computeTagColors(fileTagsMap, out) {
 // Read --accent from :root. Canvas can't consume `var()` directly, so this
 // bridges the CSS-custom-property accent (user-configurable via settings) into
 // a concrete hex the fillStyle decision can use. Falls back to the literal
-// `#7c3aed` (the default in base.css) if the var is unset or unparseable.
+// `#c04a27` (the default in base.css) if the var is unset or unparseable.
 function _readAccent() {
   try {
     const raw = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
@@ -116,7 +116,7 @@ function _readAccent() {
     // would pass a looser test but then no-op through those helpers, so reject it.
     if (raw && /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(raw)) return raw;
   } catch (_e) { /* headless / no DOM — fall through to default */ }
-  return '#7c3aed';
+  return '#c04a27';
 }
 
 // Parse #rgb or #rrggbb into a packed 0xRRGGBB int, expanding the short form

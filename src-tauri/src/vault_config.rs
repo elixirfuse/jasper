@@ -34,10 +34,10 @@ use crate::config::{atomic_write_json, SettingsError, VAULT_CONFIG_DIR};
 
 /// Keys routed to `appearance.json` on save (the `AC` set analog, card EH-0015
 /// bite 2). `delete_mode` and all future editor/app keys go to `app.json`.
-pub const APPEARANCE_KEYS: &[&str] = &["accent_color", "font_size"];
+pub const APPEARANCE_KEYS: &[&str] = &["accent_color", "font_size", "reading_font_preset"];
 
-/// Default `accent_color` (CSS hex). Mirrors the historical global default.
-pub(crate) const DEFAULT_ACCENT: &str = "#7c3aed";
+/// Default `accent_color` (CSS hex). Jasper Terracotta.
+pub(crate) const DEFAULT_ACCENT: &str = "#c04a27";
 /// Default `font_size` (px).
 pub(crate) const DEFAULT_FONT_SIZE: u32 = 16;
 /// Default `delete_mode` — route to the OS recycle bin.
@@ -116,6 +116,8 @@ pub fn inject_defaults(map: &mut Map<String, Value>) {
         .or_insert_with(|| Value::Bool(true));
     map.entry("font_family")
         .or_insert_with(|| Value::String(String::new()));
+    map.entry("reading_font_preset")
+        .or_insert_with(|| Value::String("sans".to_owned()));
 
     // ── Editor settings (app.json) ──
     map.entry("always_focus_new_tabs")
@@ -226,6 +228,17 @@ pub fn validate_config(merged: &mut Map<String, Value>) {
         if !ok {
             eprintln!("[vault_config] invalid font_size, using default");
             merged.insert("font_size".into(), Value::Number(DEFAULT_FONT_SIZE.into()));
+        }
+    }
+    // reading_font_preset: must be one of sans, serif, mono.
+    if let Some(v) = merged.get("reading_font_preset") {
+        let ok = v
+            .as_str()
+            .map(|s| matches!(s, "sans" | "serif" | "mono"))
+            .unwrap_or(false);
+        if !ok {
+            eprintln!("[vault_config] invalid reading_font_preset, using default");
+            merged.insert("reading_font_preset".into(), Value::String("sans".to_owned()));
         }
     }
     // delete_mode: must be one of the three known strings.

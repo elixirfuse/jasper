@@ -435,7 +435,7 @@ function dispatchAt(type, clientX, clientY, opts) {
     'welcome.folder=' + (welcomeNode && welcomeNode.folder) + ' ideas.folder=' + (ideasNode && ideasNode.folder),
   );
 
-  // ── Acceptance 10: folderColors. __root = live --accent (default #7c3aed);
+  // ── Acceptance 10: folderColors. __root = live --accent (default #c04a27);
   // Notes = first palette entry (#3b82f6). Two buckets total, both populated.
   const fc = leafState.folderColors;
   assert(
@@ -444,8 +444,8 @@ function dispatchAt(type, clientX, clientY, opts) {
     'keys=' + Object.keys(fc).join(','),
   );
   assert(
-    'folderColors["__root"] = live --accent (#7c3aed default)',
-    fc['__root'] && fc['__root'].toLowerCase() === '#7c3aed',
+    'folderColors["__root"] = live --accent (#c04a27 default)',
+    fc['__root'] && fc['__root'].toLowerCase() === '#c04a27',
     '__root=' + fc['__root'],
   );
   assert(
@@ -733,8 +733,8 @@ function dispatchAt(type, clientX, clientY, opts) {
     'got=' + welcomeTagColor,
   );
   assert(
-    'tag mode: tagless Orphan falls back to its folder color (#7c3aed = __root accent)',
-    orphanTagColor.toLowerCase() === '#7c3aed',
+    'tag mode: tagless Orphan falls back to its folder color (#c04a27 = __root accent)',
+    orphanTagColor.toLowerCase() === '#c04a27',
     'got=' + orphanTagColor,
   );
   leafState.colorMode = origMode; // restore for subsequent assertions

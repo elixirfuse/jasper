@@ -220,6 +220,22 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // Delete an installed community plugin's folder under
+  // <vaultRoot>/.jasper/plugins/<id>/`. Idempotent — a missing folder is a
+  // no-op. The caller drops the id from the enabled list separately.
+  uninstallPlugin(id) {
+    return window.__TAURI__.core.invoke('uninstall_plugin', { pluginId: id })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Install a community plugin from a user-chosen local folder. Copies the
+  // folder (validated by a manifest.json) into <vaultRoot>/.jasper/plugins/
+  // and returns the parsed manifest ({ id, dir, name, version, ... }).
+  installPlugin(folderPath) {
+    return window.__TAURI__.core.invoke('install_plugin', { folderPath })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // ── Community themes (theme system Phase C) ───────────
   // Scan <vaultRoot>/.jasper/themes/*/manifest.json and return every
   // well-formed theme manifest ({ name, dir, version, minAppVersion, author }).

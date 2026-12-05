@@ -39,7 +39,7 @@ fn default_theme() -> String {
 }
 
 fn default_css_theme() -> String {
-    "shadcn".to_string()
+    "jasper".to_string()
 }
 
 /// Typed global configuration stored as `jasper.json` in the app config dir.
@@ -84,10 +84,10 @@ pub struct GlobalConfig {
     pub theme: String,
 
     /// Named base theme (Obsidian's `cssTheme` axis, orthogonal to `theme`):
-    /// "shadcn" (default) or "obsidian" for the built-ins, or a community
-    /// theme folder name. Field-specific default so an existing config that
-    /// predates this key upgrades to "shadcn", not "" (a bare `#[serde(default)]`
-    /// would give the empty string and blank the palette).
+    /// "jasper" (default), "obsidian", or "shadcn" for the built-ins, or a
+    /// community theme folder name. Field-specific default so an existing config
+    /// that predates this key upgrades to "jasper", not "" (a bare
+    /// `#[serde(default)]` would give the empty string and blank the palette).
     #[serde(default = "default_css_theme")]
     pub css_theme: String,
 
@@ -221,11 +221,11 @@ mod trusted_plugins_tests {
     }
 
     #[test]
-    fn css_theme_defaults_to_shadcn_and_round_trips() {
-        // A config predating the css_theme key must upgrade to "shadcn"
+    fn css_theme_defaults_to_jasper_and_round_trips() {
+        // A config predating the css_theme key must upgrade to "jasper"
         // (field-specific default), not "" — a blank would blank the palette.
         let cfg: GlobalConfig = serde_json::from_str("{}").unwrap();
-        assert_eq!(cfg.css_theme, "shadcn");
+        assert_eq!(cfg.css_theme, "jasper");
         // An explicit value survives a serialize→deserialize cycle.
         let c = GlobalConfig {
             css_theme: "obsidian".to_string(),

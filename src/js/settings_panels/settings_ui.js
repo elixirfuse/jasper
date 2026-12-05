@@ -115,6 +115,33 @@ function _applyFontFamily(value) {
   }
 }
 
+function _applyReadingPreset(preset) {
+  const valid = ['sans', 'serif', 'mono'].includes(preset) ? preset : 'sans';
+  if (valid === 'sans') {
+    document.documentElement.removeAttribute('data-reading-font');
+  } else {
+    document.documentElement.dataset.readingFont = valid;
+  }
+}
+
+function _syncAccentSwatches(accentHex) {
+  const target = String(accentHex || '').toLowerCase();
+  document.querySelectorAll('.accent-swatch-btn[data-accent-swatch]').forEach(btn => {
+    const active = btn.dataset.accentSwatch.toLowerCase() === target;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
+}
+
+function _syncReadingPresets(preset) {
+  const target = ['sans', 'serif', 'mono'].includes(preset) ? preset : 'sans';
+  document.querySelectorAll('.reading-preset-btn[data-reading-preset]').forEach(btn => {
+    const active = btn.dataset.readingPreset === target;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
+}
+
 // Apply the active vault config (state.vaultConfig) into the rendered panel
 // controls and the live CSS custom properties.  Safe to call before or after
 // the panel is visible; missing controls are silently skipped. No-op when no
@@ -142,13 +169,19 @@ function _applySettingsToPanel() {
   const c = state.vaultConfig;
   if (!c) return;
 
-  // Accent color: update the color picker value if the panel is showing it.
+  // Accent color: update the color picker value and swatch indicator.
   const colorInput = document.getElementById('accent-color-input');
   if (colorInput) colorInput.value = c.accent_color;
+  _syncAccentSwatches(c.accent_color);
 
-  // Font-size slider.
+  // Reading font preset segmented control.
+  _syncReadingPresets(c.reading_font_preset || 'sans');
+
+  // Font-size slider + numeric readout.
   const slider = $('font-size-slider');
   if (slider) slider.value = c.font_size;
+  const readout = $('font-size-value');
+  if (readout) readout.textContent = (c.font_size || 16) + 'px';
 
   // Deleted-files mode select (EH-0009). Unknown/empty coerces to 'system'
   // (the Rust-side default), so the control never lands on a blank option.
@@ -250,8 +283,9 @@ function applySettingsToDom(settings) {
   }
   const fontSize = Number(settings.font_size);
   if (Number.isFinite(fontSize) && fontSize >= 10 && fontSize <= 24) {
-    document.documentElement.style.setProperty('--font-size', fontSize + 'px');
+    document.documentElement.style.setProperty('--font-size-editor', fontSize + 'px');
   }
+  _applyReadingPreset(settings.reading_font_preset);
   // Text font family (EH-0005): restore the saved choice on startup / vault
   // open. Absent or invalid reverts to the stylesheet's own font vars.
   _applyFontFamily(settings.font_family);

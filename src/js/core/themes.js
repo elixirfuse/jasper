@@ -3,7 +3,7 @@
    Obsidian-style two-axis theming control plane.
 
    Two orthogonal axes, both applied on <html> (document.documentElement):
-   - Named theme  → data-theme="shadcn" | "obsidian" | <community folder name>
+   - Named theme  → data-theme="jasper" | "obsidian" | "shadcn" | <community folder name>
                     (global setting state.settings.css_theme)
    - Color scheme → class .theme-dark / .theme-light
                     (global setting state.settings.theme: system|light|dark)
@@ -15,7 +15,7 @@
    injected as <style id="jasper-theme-css">. Community CSS uses Obsidian's
    variable names, so we also flag <html class="theme-community"> to activate an
    Obsidian→Jasper compatibility alias layer (themes.css). Named theme stays
-   data-theme="shadcn" (neutral token baseline) under the injected CSS.
+   data-theme="jasper" (neutral token baseline) under the injected CSS.
 
    Both apply functions read the GLOBAL state.settings (not the per-vault config
    passed to applySettingsToDom). They no-op safely before state.settings exists.
@@ -25,7 +25,7 @@
 
 // Built-in named themes. A css_theme value outside this set is treated as a
 // community theme (must match a scanned .jasper/themes/ folder).
-const BUILTIN_THEMES = ['shadcn', 'obsidian'];
+const BUILTIN_THEMES = ['jasper', 'slate', 'obsidian', 'shadcn'];
 
 // Community theme folder names are user/synced input that becomes a data-theme
 // value, an option value, and (escaped) option text. Validate shape before use.
@@ -100,12 +100,17 @@ async function _injectThemeCss(dir, name) {
   }
 }
 
+function _redrawThemedCanvases() {
+  if (typeof CANVAS_STATE === 'undefined' || typeof drawCanvasScene !== 'function') return;
+  for (const s of CANVAS_STATE.values()) drawCanvasScene(s);
+}
+
 // Apply the named theme (state.settings.css_theme) to <html>. Built-ins set the
-// data-theme attribute; a community theme keeps data-theme="shadcn" (neutral
+// data-theme attribute; a community theme keeps data-theme="jasper" (neutral
 // token baseline), adds .theme-community (activates the Obsidian compat alias
-// layer), and injects its CSS. Unknown/absent → the shadcn default.
+// layer), and injects its CSS. Unknown/absent → the jasper default.
 async function applyTheme() {
-  const t = (typeof state !== 'undefined' && state.settings && state.settings.css_theme) || 'shadcn';
+  const t = (typeof state !== 'undefined' && state.settings && state.settings.css_theme) || 'jasper';
   const root = document.documentElement;
 
   // .theme-community activates the Obsidian→Jasper compat alias layer; it lives
@@ -121,23 +126,26 @@ async function applyTheme() {
     root.dataset.theme = t;
     setCommunity(false);
     _removeInjectedThemeCss();
+    _redrawThemedCanvases();
     return;
   }
 
   // Community theme path.
   const fallBackToDefault = () => {
-    root.dataset.theme = 'shadcn';
+    root.dataset.theme = 'jasper';
     setCommunity(false);
     _removeInjectedThemeCss();
+    _redrawThemedCanvases();
   };
   if (!_THEME_NAME_RE.test(t)) { fallBackToDefault(); return; }
   await _ensureCommunityList();
   const found = _communityThemes.find(x => x.name === t);
   if (!found) { fallBackToDefault(); return; }
 
-  root.dataset.theme = 'shadcn'; // neutral token baseline under community CSS
+  root.dataset.theme = 'jasper'; // neutral token baseline under community CSS
   const ok = await _injectThemeCss(found.dir, t);
   setCommunity(ok);
+  _redrawThemedCanvases();
 }
 
 // Apply the color scheme (state.settings.theme) to <html>. 'system' follows the
@@ -152,6 +160,7 @@ function applyColorScheme() {
     el.classList.toggle('theme-dark', dark);
     el.classList.toggle('theme-light', !dark);
   }
+  _redrawThemedCanvases();
 
   if (_mql && !_schemeListenerBound) {
     _schemeListenerBound = true;
@@ -176,7 +185,7 @@ function _themeDisplayName(name) {
 async function _initThemesControl() {
   const select = document.getElementById('setting-theme-select');
   if (!select) return;
-  const current = (state.settings && state.settings.css_theme) || 'shadcn';
+  const current = (state.settings && state.settings.css_theme) || 'jasper';
 
   await _ensureCommunityList();
 
@@ -192,7 +201,7 @@ async function _initThemesControl() {
   select.innerHTML = html;
 
   const known = BUILTIN_THEMES.includes(current) || _communityThemes.some(t => t.name === current);
-  select.value = known ? current : 'shadcn';
+  select.value = known ? current : 'jasper';
 
   select.onchange = () => {
     const v = select.value;

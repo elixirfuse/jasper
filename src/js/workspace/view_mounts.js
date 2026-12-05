@@ -6,10 +6,10 @@
 'use strict';
 
 const TAB_ICONS = {
-  graph:  `<svg viewBox="0 0 24 24" style="width:12px;height:12px;margin-right:4px"><circle cx="12" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><line x1="12" y1="7" x2="5" y2="17"/><line x1="12" y1="7" x2="19" y2="17"/></svg>`,
-  canvas: `<svg viewBox="0 0 24 24" style="width:12px;height:12px;margin-right:4px"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>`,
-  md:     `<svg viewBox="0 0 24 24" style="width:12px;height:12px;margin-right:4px"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`,
-  base:   `<svg viewBox="0 0 24 24" style="width:12px;height:12px;margin-right:4px"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="9" x2="9" y2="21"/></svg>`,
+  graph:  `<svg class="tab-icon" viewBox="0 0 24 24"><circle cx="12" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><line x1="12" y1="7" x2="5" y2="17"/><line x1="12" y1="7" x2="19" y2="17"/></svg>`,
+  canvas: `<svg class="tab-icon" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>`,
+  md:     `<svg class="tab-icon" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`,
+  base:   `<svg class="tab-icon" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="9" x2="9" y2="21"/></svg>`,
 };
 
 // ── Built-in view registrations (EH-0003) ────────────────
@@ -146,12 +146,37 @@ function _emptyTabMenuHTML() {
   const rows = [
     { action: 'create-new-note',     label: I18n.t('empty_tab.create_note'), sc: chord('N') },
     { action: 'open-quick-switcher', label: I18n.t('empty_tab.go_to_file'),  sc: chord('O') },
-    { action: 'close-tab',           label: I18n.t('empty_tab.close'),       sc: '' },
+    { action: 'open-daily-note',     label: I18n.t('ribbon.open_daily_note'), sc: '' },
+    { action: 'close-tab',           label: I18n.t('empty_tab.close'),       sc: chord('W') },
   ];
-  return rows.map(r =>
-    `<button class="empty-tab-action" data-action="${r.action}">${_escapeHtml(r.label)}` +
-    `${r.sc ? ` <span class="empty-tab-shortcut">(${r.sc})</span>` : ''}</button>`
+  const actionsHtml = rows.map(r =>
+    `<button class="empty-tab-action" data-action="${r.action}">` +
+    `<span class="empty-tab-action-label">${_escapeHtml(r.label)}</span>` +
+    `${r.sc ? `<kbd class="empty-tab-shortcut">${_escapeHtml(r.sc)}</kbd>` : ''}` +
+    `</button>`
   ).join('');
+
+  const recentFiles = (typeof VAULT !== 'undefined' && Array.isArray(VAULT))
+    ? VAULT.filter(n => n.type === 'file' && n.rel_path).slice(0, 4)
+    : [];
+  let recentHtml = '';
+  if (recentFiles.length) {
+    const recentLabel = I18n.t('empty_tab.recent_notes');
+    const titleLabel = (recentLabel && recentLabel !== 'empty_tab.recent_notes') ? recentLabel : 'Recent notes';
+    recentHtml = `<div class="empty-tab-recent">` +
+      `<div class="empty-tab-recent-label">${_escapeHtml(titleLabel)}</div>` +
+      recentFiles.map(f => {
+        const name = f.name.replace(/\.(md|canvas|base)$/i, '');
+        const slash = f.rel_path.lastIndexOf('/');
+        const dir = slash > 0 ? f.rel_path.slice(0, slash) : '';
+        return `<button class="empty-tab-recent-btn" data-action="open-recent-note" data-file="${_escapeHtml(f.name)}" data-path="${_escapeHtml(f.rel_path)}">` +
+          `<span class="empty-tab-recent-name">${_escapeHtml(name)}</span>` +
+          `${dir ? `<span class="empty-tab-recent-dir">${_escapeHtml(dir)}</span>` : ''}` +
+          `</button>`;
+      }).join('') +
+      `</div>`;
+  }
+  return `<div class="empty-tab-header"><div class="empty-tab-title">Jasper</div></div>${actionsHtml}${recentHtml}`;
 }
 
 registerView('empty', {

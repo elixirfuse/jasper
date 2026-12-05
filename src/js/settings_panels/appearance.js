@@ -24,8 +24,16 @@ SETTINGS_PANELS.appearance = `
         <div class="settings-item-label" id="setting-appearance-accent-lbl" data-i18n-text="settings.appearance.accent_color_label">Accent color</div>
         <div class="settings-item-desc" id="setting-appearance-accent-desc" data-i18n-text="settings.appearance.accent_color_desc">Choose the accent color used throughout the app.</div>
       </div>
-      <div class="settings-item-control" style="display:flex;align-items:center;gap:8px">
-        <input type="color" id="accent-color-input" value="#7c3aed" aria-labelledby="setting-appearance-accent-lbl" aria-describedby="setting-appearance-accent-desc" style="width:32px;height:32px;border:none;background:none;cursor:pointer;padding:0" />
+      <div class="settings-item-control settings-item-control--row">
+        <div class="accent-swatches" role="group" aria-label="Accent color presets">
+          <button type="button" class="accent-swatch-btn" data-accent-swatch="#c04a27" title="Jasper" aria-label="Jasper" style="--swatch: #c04a27"></button>
+          <button type="button" class="accent-swatch-btn" data-accent-swatch="#1e7e5a" title="Malachite" aria-label="Malachite" style="--swatch: #1e7e5a"></button>
+          <button type="button" class="accent-swatch-btn" data-accent-swatch="#2d66c8" title="Lapis" aria-label="Lapis" style="--swatch: #2d66c8"></button>
+          <button type="button" class="accent-swatch-btn" data-accent-swatch="#9a6012" title="Ochre" aria-label="Ochre" style="--swatch: #9a6012"></button>
+          <button type="button" class="accent-swatch-btn" data-accent-swatch="#7c3aed" title="Amethyst" aria-label="Amethyst" style="--swatch: #7c3aed"></button>
+          <button type="button" class="accent-swatch-btn" data-accent-swatch="#575d68" title="Graphite" aria-label="Graphite" style="--swatch: #575d68"></button>
+        </div>
+        <input type="color" class="settings-color-input" id="accent-color-input" value="#c04a27" aria-labelledby="setting-appearance-accent-lbl" aria-describedby="setting-appearance-accent-desc" />
       </div>
     </div>
     <div class="settings-item">
@@ -33,9 +41,9 @@ SETTINGS_PANELS.appearance = `
         <div class="settings-item-label" id="setting-appearance-themes-lbl" data-i18n-text="settings.appearance.themes_label">Themes</div>
         <div class="settings-item-desc" id="setting-appearance-themes-desc" data-i18n-text="settings.appearance.themes_desc">Manage installed themes and browse community themes.</div>
       </div>
-      <div class="settings-item-control" style="display:flex;gap:8px;align-items:center">
+      <div class="settings-item-control settings-item-control--row">
         <select class="settings-select" id="setting-theme-select" aria-labelledby="setting-appearance-themes-lbl" aria-describedby="setting-appearance-themes-desc"></select>
-        <button class="settings-btn primary" id="setting-theme-manage" data-i18n-text="settings.appearance.manage_btn" aria-labelledby="setting-appearance-themes-lbl">Manage</button>
+        <button class="settings-btn" id="setting-theme-manage" data-i18n-text="settings.appearance.manage_btn" data-i18n-aria-label="settings.appearance.manage_themes_aria" aria-label="Manage themes">Manage</button>
       </div>
     </div>
     <div class="settings-group-heading" data-i18n-text="settings.appearance.interface_section">Interface</div>
@@ -69,6 +77,19 @@ SETTINGS_PANELS.appearance = `
     <div class="settings-group-heading" data-i18n-text="settings.appearance.font_section">Font</div>
     <div class="settings-item">
       <div class="settings-item-info">
+        <div class="settings-item-label" id="reading-font-preset-lbl" data-i18n-text="settings.appearance.reading_font_label">Reading typography</div>
+        <div class="settings-item-desc" id="reading-font-preset-desc" data-i18n-text="settings.appearance.reading_font_desc">Preset font voice for editing and reading views.</div>
+      </div>
+      <div class="settings-item-control">
+        <div class="reading-preset-group" role="group" aria-labelledby="reading-font-preset-lbl">
+          <button type="button" class="reading-preset-btn active" data-reading-preset="sans" data-i18n-text="settings.appearance.reading_font_sans">Studio Sans</button>
+          <button type="button" class="reading-preset-btn" data-reading-preset="serif" data-i18n-text="settings.appearance.reading_font_serif">Editorial Serif</button>
+          <button type="button" class="reading-preset-btn" data-reading-preset="mono" data-i18n-text="settings.appearance.reading_font_mono">Writer Mono</button>
+        </div>
+      </div>
+    </div>
+    <div class="settings-item">
+      <div class="settings-item-info">
         <div class="settings-item-label" id="font-family-select-lbl" data-i18n-text="settings.appearance.font_family_label">Font family</div>
         <div class="settings-item-desc" id="font-family-select-desc" data-i18n-text="settings.appearance.font_family_desc">Choose the font used for editing and reading views.</div>
       </div>
@@ -83,8 +104,9 @@ SETTINGS_PANELS.appearance = `
         <div class="settings-item-label" id="font-size-slider-lbl" data-i18n-text="settings.appearance.font_size_label">Font size</div>
         <div class="settings-item-desc" id="font-size-slider-desc" data-i18n-text="settings.appearance.font_size_desc">Font size in pixels that affects editing and reading views.</div>
       </div>
-      <div class="settings-item-control">
-        <input type="range" min="10" max="24" value="16" style="width:120px" id="font-size-slider" aria-labelledby="font-size-slider-lbl" aria-describedby="font-size-slider-desc" />
+      <div class="settings-item-control settings-item-control--row">
+        <input type="range" class="settings-range" min="10" max="24" value="16" id="font-size-slider" aria-labelledby="font-size-slider-lbl" aria-describedby="font-size-slider-desc" />
+        <span class="font-size-readout" id="font-size-value">16px</span>
       </div>
     </div>
     <div class="settings-group-heading" data-i18n-text="settings.appearance.advanced_section">Advanced</div>

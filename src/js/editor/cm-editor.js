@@ -39,19 +39,23 @@ import {
 // Colors read the app's CSS variables so the editor matches the rest of the UI.
 const jasperTheme = EditorView.theme({
   "&": {
-    color: "var(--text-normal, #dcddde)",
+    color: "var(--text, #efece7)",
     backgroundColor: "transparent",
     height: "100%",
-    fontSize: "var(--font-size, 16px)",
+    fontSize: "var(--font-size-editor, 16px)",
   },
   ".cm-content": {
-    caretColor: "var(--accent, #7c3aed)",
-    fontFamily: "var(--font-text, -apple-system, sans-serif)",
+    caretColor: "var(--accent, #c04a27)",
+    fontFamily: "var(--font-text, var(--font-editor, var(--font-ui, -apple-system, sans-serif)))",
+    lineHeight: "var(--line-height-prose, 1.68)",
     maxWidth: "700px",
     margin: "0 auto",
     padding: "16px 0",
   },
-  ".cm-cursor": { borderLeftColor: "var(--accent, #7c3aed)" },
+  ".cm-line": {
+    lineHeight: "var(--line-height-prose, 1.68)",
+  },
+  ".cm-cursor": { borderLeftColor: "var(--accent, #c04a27)" },
   "&.cm-focused .cm-selectionBackground, .cm-selectionBackground": {
     backgroundColor: "var(--bg-selection, rgba(124,58,237,0.25))",
   },
@@ -60,11 +64,11 @@ const jasperTheme = EditorView.theme({
 });
 
 const jasperHighlightStyle = HighlightStyle.define([
-  { tag: t.heading1, fontSize: "1.6em", fontWeight: "700", color: "var(--text-normal, #dcddde)" },
-  { tag: t.heading2, fontSize: "1.4em", fontWeight: "700", color: "var(--text-normal, #dcddde)" },
-  { tag: t.heading3, fontSize: "1.2em", fontWeight: "700", color: "var(--text-normal, #dcddde)" },
-  { tag: t.link, color: "var(--text-accent, #7c3aed)", textDecoration: "underline" },
-  { tag: t.url, color: "var(--text-accent, #7c3aed)" },
+  { tag: t.heading1, fontSize: "1.6em", fontWeight: "700", color: "var(--text, #dcddde)" },
+  { tag: t.heading2, fontSize: "1.4em", fontWeight: "700", color: "var(--text, #dcddde)" },
+  { tag: t.heading3, fontSize: "1.2em", fontWeight: "700", color: "var(--text, #dcddde)" },
+  { tag: t.link, color: "var(--link, #4488cc)", textDecoration: "underline" },
+  { tag: t.url, color: "var(--link, #4488cc)" },
   { tag: t.emphasis, fontStyle: "italic" },
   { tag: t.strong, fontWeight: "700" },
   { tag: t.quote, color: "var(--text-muted, #999)" },
@@ -75,18 +79,18 @@ const jasperHighlightStyle = HighlightStyle.define([
   // view. CM6's markdown mode parses each fenced block with the matching
   // Lezer grammar (see CODE_LANGUAGES below) and emits these tags; without
   // entries here the nested tokens would be parsed-but-uncolored.
-  { tag: t.keyword, color: "var(--accent, #7c3aed)" },
-  { tag: [t.atom, t.bool], color: "var(--accent, #7c3aed)" },
-  { tag: t.number, color: "var(--link, #7c3aed)" },
-  { tag: [t.string, t.special(t.string)], color: "var(--link, #7c3aed)" },
-  { tag: t.comment, color: "var(--text-faint, #999)", fontStyle: "italic" },
+  { tag: t.keyword, color: "var(--accent-text, #b49bff)" },
+  { tag: [t.atom, t.bool], color: "var(--accent-text, #b49bff)" },
+  { tag: t.number, color: "var(--link, #6cb2ff)" },
+  { tag: [t.string, t.special(t.string)], color: "var(--link, #6cb2ff)" },
+  { tag: t.comment, color: "var(--text-faint, #878e9c)", fontStyle: "italic" },
   // --text (canonical var, base.css), NOT --text-normal (undefined; the
   // heading rules above only work via its hardcoded fallback). layout.css's
   // tok-* rules use --text, so referencing the same var keeps the editor and
   // reading view identical even if a theme later overrides --text.
-  { tag: [t.variableName, t.propertyName], color: "var(--text, #dcddde)" },
-  { tag: [t.function(t.variableName), t.definition(t.variableName)], color: "var(--text, #dcddde)", fontWeight: "600" },
-  { tag: [t.typeName, t.namespace], color: "var(--accent-hover, #7c3aed)" },
+  { tag: [t.variableName, t.propertyName], color: "var(--text, #f1f3f5)" },
+  { tag: [t.function(t.variableName), t.definition(t.variableName)], color: "var(--text, #f1f3f5)", fontWeight: "600" },
+  { tag: [t.typeName, t.namespace], color: "var(--accent-text, #b49bff)" },
   { tag: [t.operator, t.punctuation], color: "var(--text-muted, #999)" },
   { tag: t.invalid, color: "var(--warning, #f44336)" },
 ]);

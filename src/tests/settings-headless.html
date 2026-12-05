@@ -254,7 +254,7 @@ async function runTests() {
   applySettingsToDom(stored);
 
   const accentVar = document.documentElement.style.getPropertyValue('--accent');
-  const fontVar   = document.documentElement.style.getPropertyValue('--font-size');
+  const fontVar   = document.documentElement.style.getPropertyValue('--font-size-editor');
 
   assert(
     'applySettingsToDom sets --accent CSS var',
@@ -263,9 +263,9 @@ async function runTests() {
   );
 
   assert(
-    'applySettingsToDom sets --font-size CSS var',
+    'applySettingsToDom sets --font-size-editor CSS var',
     fontVar === '20px',
-    '--font-size=' + JSON.stringify(fontVar)
+    '--font-size-editor=' + JSON.stringify(fontVar)
   );
 
   // ── 2. _applySettingsToPanel populates controls from state.vaultConfig

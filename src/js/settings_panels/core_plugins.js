@@ -50,7 +50,7 @@ const CORE_PLUGIN_ENTRIES = [
 // correct before the async getCorePlugins() call resolves. Each toggle
 // carries data-plugin-id so _initCorePluginsPanel() can find and wire it.
 SETTINGS_PANELS['core-plugins'] = `
-    <input type="text" placeholder="Search plugins..." data-i18n-placeholder="settings.core_plugins.search_placeholder" style="width:100%;margin-bottom:16px;padding:6px 10px" />
+    <input type="text" class="settings-search-input" placeholder="Search plugins..." data-i18n-placeholder="settings.core_plugins.search_placeholder" />
     ${CORE_PLUGIN_ENTRIES.map(e => {
       // Shipped defaults from Rust CORE_PLUGIN_DEFAULTS — keep in sync.
       const defaultsOn = [

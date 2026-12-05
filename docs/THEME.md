@@ -7,32 +7,45 @@ write a community theme.
 ## Two axes
 
 Theming has two independent axes, both applied on `<html>` by
-`src/js/themes.js` and persisted globally in `jasper.json`:
+`src/js/core/themes.js` and persisted globally in `jasper.json`:
 
 | Axis | Setting | Applied as | Values |
 |---|---|---|---|
-| **Named theme** | `css_theme` | `data-theme` attribute on `<html>` | `shadcn` (default), `obsidian`, or a community folder name |
+| **Named theme** | `css_theme` | `data-theme` attribute on `<html>` | `jasper` (default), `slate`, `obsidian`, `shadcn`, or a community folder name |
 | **Color scheme** | `theme` | `.theme-dark` / `.theme-light` class on `<html>` **and** `<body>` | `system` (follow OS), `light`, `dark` |
 
 They combine: e.g. `data-theme="obsidian"` + `.theme-light` is the Obsidian
 palette in light mode. `system` follows the OS appearance and switches live.
+Native OS surfaces (scrollbars, `<select>` menus, range sliders, color pickers)
+synchronize via `<meta name="color-scheme" content="light dark">` in
+`src/index.html` and `color-scheme: dark` / `light` on `:root.theme-dark` /
+`:root.theme-light`.
 
 Both are set in **Settings → Appearance**: "Base color scheme" (the scheme) and
 "Themes" (the named theme + a "Manage" button that opens the themes folder).
+Appearance also includes 6 curated mineral accent swatches (default **Jasper Terracotta**
+`#c04a27`, persisted per-vault in `.jasper/appearance.json`) and 3 **Reading typography**
+presets (`Studio Sans`, `Editorial Serif`, `Writer Mono` via `data-reading-font` and
+per-vault `reading_font_preset`, paired with decoupled `--font-size-editor`).
 
 ## Built-in themes
 
-- **`shadcn`** (default) — a neutral OKLCH scale (shadcn/ui's palette), dark and light.
-- **`obsidian`** — Jasper's original palette (`#1e1e1e` bg / `#dcddde` text), which
-  matches Obsidian's default dark; also has a light variant.
+- **`jasper`** (default) — **Jasper Mineral**: **Warm Basalt** dark (`#141312` canvas / `#1b1918` sidebar / `#efece7` ink) and **Warm Alabaster** light (`#faf8f5` paper / `#f1eee8` sidebar / `#1f1d1a` ink), default **Jasper Terracotta** accent (`#c04a27`), and Mineral Teal prose links (`#6ab0b8` dark / `#1d6b73` light).
+- **`slate`** — **Mineral Slate** dark (`#111215`) and **Frost Paper** light (`#ffffff` / `#f4f5f7`) cool precision neutrals.
+- **`obsidian`** — Classic Obsidian dark (`#1e1e1e`) and moonstone light (`#ffffff`), WCAG AA contrast tuned.
+- **`shadcn`** — Monochrome OKLCH neutral scale, dark and light, WCAG AA contrast tuned.
 
 Built-in palettes live in `src/styles/themes.css`, keyed by selector:
 
 ```css
-:root[data-theme="shadcn"].theme-dark  { /* raw palette */ }
-:root[data-theme="shadcn"].theme-light { /* raw palette */ }
+:root[data-theme="jasper"].theme-dark    { /* raw palette */ }
+:root[data-theme="jasper"].theme-light   { /* raw palette */ }
+:root[data-theme="slate"].theme-dark     { /* raw palette */ }
+:root[data-theme="slate"].theme-light    { /* raw palette */ }
 :root[data-theme="obsidian"].theme-dark  { /* raw palette */ }
 :root[data-theme="obsidian"].theme-light { /* raw palette */ }
+:root[data-theme="shadcn"].theme-dark    { /* raw palette */ }
+:root[data-theme="shadcn"].theme-light   { /* raw palette */ }
 ```
 
 ## How the CSS layers fit together
@@ -47,11 +60,19 @@ Two layers (Obsidian's model):
    per `data-theme` × scheme. Adding a color token to a theme means editing the
    `:root[data-theme]` blocks, not `base.css`.
 
-`base.css` `:root` also holds the shadcn-dark values as the pre-JS fallback, so
-the first paint (before `themes.js` runs) is correct.
+`base.css` `:root` also holds the `jasper`-dark (Warm Basalt) values as the pre-JS fallback, so
+the first paint (before `themes.js` runs) is correct. Dynamic accent tints (`--accent-text`,
+`--accent-hover`, `--accent-soft`, `--accent-border`, `--bg-selection`, `--danger-soft`,
+`--danger-border`) derive via `color-mix(in oklab, ...)` so neutrals stay true without
+hue-shift artifacts. It also implements `scrollbar-color` (with `@supports not (scrollbar-color: auto)`
+WebKit fallback), `@media (prefers-reduced-motion: reduce)`, `@media (prefers-contrast: more)`,
+and `@media (forced-colors: active)`.
 
-> **Note:** `src/styles/canvas.css` uses literal colors (no variables), so the
-> canvas view does **not** follow a theme/scheme swap yet. Known limitation.
+> **Note:** Standardized tokens and component specifications are documented in
+> [design-system/DESIGN.md](../design-system/DESIGN.md). Both `canvas/render.js`
+> (with luminance-adaptive `_contrastHeaderFg` on colored card headers) and
+> `graph/graph.js` read CSS tokens (`--canvas-*`, `--graph-*`) and redraw via
+> `_redrawThemedCanvases()` when the theme or color scheme changes.
 
 ## Writing a community theme
 
@@ -109,8 +130,8 @@ body.theme-dark {
 }
 ```
 
-Under a community theme the named-theme baseline stays `data-theme="shadcn"`, so
-any Jasper token you do **not** override falls back to a sensible shadcn value.
+Under a community theme the named-theme baseline stays `data-theme="jasper"`, so
+any Jasper token you do **not** override falls back to a sensible neutral value.
 
 ### Security: no remote resources
 
@@ -150,14 +171,34 @@ names in the mapping table below.
 | `--hover-bg` | hover surface |
 | `--active-bg` | active/selected surface |
 | `--border` | borders, dividers |
+| `--border-subtle` | subtle row dividers inside lists/settings |
+| `--overlay-bg` | modal backdrop scrim |
 | `--text` | primary text |
 | `--text-muted` | secondary text |
 | `--text-faint` | faint text |
-| `--accent` | brand/accent (also user-set; see note) |
-| `--accent-hover` | accent hover |
+| `--accent` | brand/accent fill (also user-set; see note) |
+| `--accent-foreground` | text/icons on accent surfaces |
+| `--accent-text` | accessible accent foreground for text, tags, icons, and syntax |
+| `--accent-hover` | accent hover (derived via `color-mix(in oklab, ...)` from `--accent`) |
+| `--accent-soft` | tinted accent fill (tags, focus glow) |
+| `--accent-border` | tinted accent border |
+| `--bg-selection` | editor text selection tint |
 | `--link` | links |
-| `--warning` | errors / destructive |
-| `--radius` | corner radius |
+| `--warning` | errors / destructive (aliased to `--destructive`) |
+| `--caution` / `--warning-amber` | non-destructive warning states |
+| `--success` | success / valid states |
+| `--info` | informational states |
+| `--danger-soft` | tinted destructive hover fill |
+| `--danger-border` | destructive button border |
+| `--scrollbar-thumb`, `--scrollbar-track` | native `scrollbar-color` & legacy WebKit scrollbar colors |
+| `--font-ui`, `--font-editor`, `--font-mono` | cross-OS font stacks (`data-reading-font="serif"\|"mono"` overrides `--font-editor`) |
+| `--font-size`, `--font-size-editor` | decoupled UI chrome (`14px`) vs. editor/reading (`16px`) sizing |
+| `--radius`, `--radius-xs`..`--radius-full` | corner radius scale (`3px`, `4px`, `6px`, `8px`, `9999px`) |
+| `--space-1`..`--space-6` | spacing scale (`4px`..`24px`) |
+| `--shadow-sm`, `--shadow-md`, `--shadow-lg` | elevation shadows |
+| `--z-local`, `--z-modal`, `--z-popover`, `--z-menu`, `--z-tooltip`, `--z-toast` | z-index layers |
+| `--graph-bg`, `--graph-label` | graph view surface and node labels |
+| `--canvas-bg`, `--canvas-card-bg`, `--canvas-card-border`, `--canvas-group-fill`, `--canvas-group-stroke`, `--canvas-edge`, `--canvas-header-fg` | JSONCanvas view surfaces and strokes |
 
 The shadcn-named raw tokens (`--background`, `--foreground`, `--card`,
 `--popover`, `--primary`, `--secondary`, `--muted`, `--muted-foreground`,
@@ -194,6 +235,6 @@ Any Jasper token not covered here can be set directly by its Jasper name.
 |---|---|
 | `src/styles/base.css` | semantic alias layer + pre-JS fallback |
 | `src/styles/themes.css` | raw palettes per theme×scheme + `body.theme-community` alias layer |
-| `src/js/themes.js` | `applyTheme` / `applyColorScheme` / control wiring / community inject |
+| `src/js/core/themes.js` | `applyTheme` / `applyColorScheme` / control wiring / community inject |
 | `src-tauri/src/themes.rs` | scan, manifest validation, remote-reference guard |
 | `src-tauri/src/commands/themes.rs` | `list_themes` / `read_theme_css` / `open_themes_folder` |

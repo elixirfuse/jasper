@@ -49,18 +49,39 @@ function _roundRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
+function _canvasTheme() {
+  const cs = (typeof document !== 'undefined' && typeof getComputedStyle === 'function')
+    ? getComputedStyle(document.documentElement)
+    : null;
+  const get = (name, fallback) => {
+    const val = cs ? cs.getPropertyValue(name).trim() : '';
+    return val || fallback;
+  };
+  return {
+    cardBg: get('--canvas-card-bg', '#1e1f22'),
+    cardBorder: get('--canvas-card-border', '#4c4f56'),
+    groupFill: get('--canvas-group-fill', 'rgba(255,255,255,0.03)'),
+    groupStroke: get('--canvas-group-stroke', 'rgba(255,255,255,0.18)'),
+    edge: get('--canvas-edge', 'rgba(180,182,188,0.55)'),
+    headerFg: get('--canvas-header-fg', '#0f1012'),
+    text: get('--text', 'rgba(220,221,222,0.9)'),
+    fontUi: get('--font-ui', '-apple-system, sans-serif'),
+  };
+}
+
 function _drawGroupNode(ctx, n) {
-  const stroke = _canvasResolveColor(n.color, 'rgba(255,255,255,0.18)');
+  const theme = _canvasTheme();
+  const stroke = _canvasResolveColor(n.color, theme.groupStroke);
   ctx.save();
   _roundRect(ctx, n.x, n.y, n.width, n.height, 10);
-  ctx.fillStyle = 'rgba(255,255,255,0.03)';
+  ctx.fillStyle = theme.groupFill;
   ctx.fill();
   ctx.strokeStyle = stroke;
   ctx.lineWidth = 1.5;
   ctx.stroke();
   if (n.label) {
     ctx.fillStyle = stroke;
-    ctx.font = '600 12px -apple-system, sans-serif';
+    ctx.font = `600 12px ${theme.fontUi}`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'bottom';
     ctx.fillText(n.label, n.x + 4, n.y - 4);
@@ -69,10 +90,11 @@ function _drawGroupNode(ctx, n) {
 }
 
 function _drawCanvasNode(ctx, n) {
-  const accent = _canvasResolveColor(n.color, '#4c4f56');
+  const theme = _canvasTheme();
+  const accent = _canvasResolveColor(n.color, theme.cardBorder);
   ctx.save();
   _roundRect(ctx, n.x, n.y, n.width, n.height, 6);
-  ctx.fillStyle = '#1e1f22';
+  ctx.fillStyle = theme.cardBg;
   ctx.fill();
   ctx.strokeStyle = accent;
   ctx.lineWidth = 1.5;
@@ -80,25 +102,39 @@ function _drawCanvasNode(ctx, n) {
   ctx.clip();
 
   if (n.type === 'text') {
-    ctx.fillStyle = 'rgba(220,221,222,0.9)';
-    ctx.font = '12px -apple-system, sans-serif';
+    ctx.fillStyle = theme.text;
+    ctx.font = `12px ${theme.fontUi}`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
     const pad = 10;
     _wrapText(ctx, n.text || '', n.x + pad, n.y + pad, n.width - pad * 2, 16);
   } else if (n.type === 'file') {
-    _drawNodeHeader(ctx, n, accent, _canvasTruncate(_canvasBasename(n.file) || 'File', 40));
+    _drawNodeHeader(ctx, n, accent, _canvasTruncate(_canvasBasename(n.file) || 'File', 40), theme);
   } else if (n.type === 'link') {
-    _drawNodeHeader(ctx, n, accent, _canvasTruncate(n.url || 'Link', 40));
+    _drawNodeHeader(ctx, n, accent, _canvasTruncate(n.url || 'Link', 40), theme);
   }
   ctx.restore();
 }
 
-function _drawNodeHeader(ctx, n, accent, label) {
+function _contrastHeaderFg(bgHex, fallback) {
+  const m = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.exec(String(bgHex || '').trim());
+  if (!m) return fallback;
+  let hex = m[1];
+  if (hex.length === 3) hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2];
+  const r = parseInt(hex.slice(0, 2), 16) / 255;
+  const g = parseInt(hex.slice(2, 4), 16) / 255;
+  const b = parseInt(hex.slice(4, 6), 16) / 255;
+  const toLin = c => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+  const lum = 0.2126 * toLin(r) + 0.7152 * toLin(g) + 0.0722 * toLin(b);
+  return lum > 0.32 ? '#1f1d1a' : '#ffffff';
+}
+
+function _drawNodeHeader(ctx, n, accent, label, theme) {
+  const t = theme || _canvasTheme();
   ctx.fillStyle = accent;
   ctx.fillRect(n.x, n.y, n.width, 24);
-  ctx.fillStyle = '#0f1012';
-  ctx.font = '600 12px -apple-system, sans-serif';
+  ctx.fillStyle = _contrastHeaderFg(accent, t.headerFg);
+  ctx.font = `600 12px ${t.fontUi}`;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   ctx.fillText(label, n.x + 10, n.y + 12);
@@ -160,7 +196,8 @@ function _drawCanvasEdge(ctx, from, to, e) {
   const c1 = { x: p1.x + n1.x * bend, y: p1.y + n1.y * bend };
   const c2 = { x: p2.x + n2.x * bend, y: p2.y + n2.y * bend };
 
-  const stroke = _canvasResolveColor(e.color, 'rgba(180,182,188,0.55)');
+  const theme = _canvasTheme();
+  const stroke = _canvasResolveColor(e.color, theme.edge);
   ctx.save();
   ctx.strokeStyle = stroke;
   ctx.lineWidth = 1.5;
@@ -174,8 +211,8 @@ function _drawCanvasEdge(ctx, from, to, e) {
   if (e.label) {
     const mx = (p1.x + p2.x + c1.x + c2.x) / 4;
     const my = (p1.y + p2.y + c1.y + c2.y) / 4;
-    ctx.fillStyle = 'rgba(220,221,222,0.8)';
-    ctx.font = '11px -apple-system, sans-serif';
+    ctx.fillStyle = theme.text;
+    ctx.font = `11px ${theme.fontUi}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(e.label, mx, my);

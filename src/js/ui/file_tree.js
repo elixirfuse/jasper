@@ -52,8 +52,8 @@ function renderFileTree() {
       // Chevron rotates when folder is open.
       const chevronClass = item.open ? 'folder-chevron open' : 'folder-chevron';
       el.innerHTML = `
-        <svg class="${chevronClass}" viewBox="0 0 24 24" style="flex-shrink:0;transition:transform 0.15s"><polyline points="9 18 15 12 9 6"/></svg>
-        <svg viewBox="0 0 24 24" style="flex-shrink:0"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+        <svg class="${chevronClass}" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+        <svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
         <span>${_escapeHtml(item.name)}</span>
       `;
       el.addEventListener('click', () => {
@@ -168,7 +168,7 @@ function renderFileTreePlaceholder(tree) {
   const wrapper = document.createElement('div');
   wrapper.className = 'file-tree-empty';
   wrapper.innerHTML = `
-    <p style="margin:0 0 10px;" data-i18n-text="vault.none_open">No vault open</p>
+    <p data-i18n-text="vault.none_open">No vault open</p>
     <button class="open-vault-btn" type="button" data-i18n-text="vault.manage">Manage vaults</button>
   `;
   // Route through the vault manager (list/create/open) rather than the raw

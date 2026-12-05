@@ -50,7 +50,7 @@ SETTINGS_PANELS.files = `
         <div class="settings-item-desc" id="setting-files-subfolder-desc" data-i18n-text="settings.files.subfolder_desc">Vault-relative path used when location is "Specific folder".</div>
       </div>
       <div class="settings-item-control">
-        <input type="text" id="attachment-subfolder-input" aria-labelledby="setting-files-subfolder-lbl" aria-describedby="setting-files-subfolder-desc" placeholder="attachments" data-i18n-placeholder="settings.files.subfolder_label" style="padding:6px 10px" />
+        <input type="text" class="settings-input" id="attachment-subfolder-input" aria-labelledby="setting-files-subfolder-lbl" aria-describedby="setting-files-subfolder-desc" placeholder="attachments" data-i18n-placeholder="settings.files.subfolder_label" />
       </div>
     </div>
     <div class="settings-item">
@@ -59,7 +59,7 @@ SETTINGS_PANELS.files = `
         <div class="settings-item-desc" id="setting-files-attachment-format-desc" data-i18n-text="settings.files.attachment_format_desc">Template for new attachment names. <code>\${date}</code> expands to the paste timestamp.</div>
       </div>
       <div class="settings-item-control">
-        <input type="text" id="attachment-format-input" aria-labelledby="setting-files-attachment-format-lbl" aria-describedby="setting-files-attachment-format-desc" placeholder="Pasted-\${date}.png" style="padding:6px 10px" />
+        <input type="text" class="settings-input" id="attachment-format-input" aria-labelledby="setting-files-attachment-format-lbl" aria-describedby="setting-files-attachment-format-desc" placeholder="Pasted-\${date}.png" />
       </div>
     </div>
     <div class="settings-group-heading" data-i18n-text="settings.files.templates_section">Templates</div>
@@ -69,7 +69,7 @@ SETTINGS_PANELS.files = `
         <div class="settings-item-desc" id="setting-files-template-folder-desc" data-i18n-text="settings.files.template_folder_desc">Files in this folder will be available as templates. Leave empty to disable.</div>
       </div>
       <div class="settings-item-control">
-        <input type="text" id="template-folder-input" aria-labelledby="setting-files-template-folder-lbl" aria-describedby="setting-files-template-folder-desc" placeholder="templates" data-i18n-placeholder="settings.files.template_folder_label" style="padding:6px 10px" />
+        <input type="text" class="settings-input" id="template-folder-input" aria-labelledby="setting-files-template-folder-lbl" aria-describedby="setting-files-template-folder-desc" placeholder="templates" data-i18n-placeholder="settings.files.template_folder_label" />
       </div>
     </div>
     <div class="settings-group-heading" data-i18n-text="settings.files.links_section">Links</div>
@@ -79,7 +79,7 @@ SETTINGS_PANELS.files = `
         <div class="settings-item-desc" id="setting-files-link-format-desc" data-i18n-text="settings.files.link_format_desc">What links to insert when auto-generating internal links.</div>
       </div>
       <div class="settings-item-control">
-        <select class="settings-select" id="setting-link-format" aria-labelledby="setting-files-link-format-lbl" aria-describedby="setting-files-link-format-desc" style="min-width:180px">
+        <select class="settings-select settings-select--wide" id="setting-link-format" aria-labelledby="setting-files-link-format-lbl" aria-describedby="setting-files-link-format-desc">
           <option value="shortest" data-i18n-text="settings.files.link_shortest">Shortest path when possible</option>
           <option value="relative" data-i18n-text="settings.files.link_relative">Relative path from note</option>
           <option value="absolute" data-i18n-text="settings.files.link_absolute">Absolute path in vault</option>

@@ -5,55 +5,209 @@
    Layer split:
    - base.css :root declares the STABLE semantic aliases (--bg, --text,
      --primary, --warning, --toggle-on …) as var() of the raw palette, plus
-     the shadcn-dark raw values as the pre-JS/no-attr fallback.
+     the jasper-dark (Warm Basalt) raw values as the pre-JS/no-attr fallback.
    - This file redefines only the RAW palette, per named theme (data-theme on
      <html>) × per color scheme (.theme-dark/.theme-light on <html>). The alias
      layer, --radius, fonts, and sizes never change, so components.css and
      layout.css follow with zero edits.
 
-   Control plane (set by src/js/themes.js):
-     document.documentElement.dataset.theme  = "shadcn" | "obsidian" | <community>
+   Control plane (set by src/js/core/themes.js):
+     document.documentElement.dataset.theme  = "jasper" | "slate" | "obsidian" | "shadcn" | <community>
      document.documentElement.classList       += "theme-dark" | "theme-light"
-
-   NOT redefined here (resolve through the alias layer or stay runtime-injected):
-     --bg --sidebar-bg --modal-bg --panel-bg --hover-bg --text --text-muted
-     --primary --toggle-on --warning --radius --font-* --*-w --*-h.
-     --accent / --toggle-on stay the runtime brand color (settings_ui.js);
-     base.css :root holds their default.
-
-   canvas.css uses literal colors (0 var refs) and does NOT follow a theme swap.
    ═══════════════════════════════════════════════════════ */
 
-/* ── shadcn · dark (matches base.css :root fallback) ── */
-:root[data-theme="shadcn"].theme-dark {
-  --background:                oklch(0.145 0 0);
-  --foreground:                oklch(0.985 0 0);
-  --card:                      oklch(0.205 0 0);
-  --card-foreground:           oklch(0.985 0 0);
-  --popover:                   oklch(0.205 0 0);
-  --popover-foreground:        oklch(0.985 0 0);
-  --primary-foreground:        oklch(0.205 0 0);
-  --secondary:                 oklch(0.269 0 0);
-  --secondary-foreground:      oklch(0.985 0 0);
-  --muted:                     oklch(0.269 0 0);
-  --muted-foreground:          oklch(0.708 0 0);
-  --destructive:               oklch(0.704 0.191 22.216);
-  --input:                     oklch(1 0 0 / 15%);
-  --ring:                      oklch(0.556 0 0);
-  --sidebar:                   oklch(0.205 0 0);
-  --sidebar-foreground:        oklch(0.985 0 0);
-  --sidebar-accent:            oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border:            oklch(1 0 0 / 10%);
-  --active-bg:                 oklch(0.32 0 0);
-  --border:                    oklch(1 0 0 / 10%);
-  --text-faint:                oklch(0.5 0 0);
-  --accent-hover:              #6d28d9;
-  --link:                      #4488cc;
-  --toggle-off:                oklch(0.4 0 0);
+:root.theme-dark  { color-scheme: dark; }
+:root.theme-light { color-scheme: light; }
+
+/* ── jasper · dark (Warm Basalt — default theme, matches base.css :root) ── */
+:root[data-theme="jasper"].theme-dark {
+  --background:                #141312;
+  --foreground:                #efece7;
+  --card:                      #211f1d;
+  --card-foreground:           #efece7;
+  --popover:                   #262421;
+  --popover-foreground:        #efece7;
+  --primary-foreground:        #ffffff;
+  --secondary:                 #2e2b28;
+  --secondary-foreground:      #efece7;
+  --muted:                     #2e2b28;
+  --muted-foreground:          #a6a097;
+  --destructive:               #eb6f67;
+  --success:                   #52ad7e;
+  --warning-amber:             #e09f43;
+  --info:                      #6ab0b8;
+  --input:                     rgba(239, 236, 231, 0.36);
+  --ring:                      #a6a097;
+  --sidebar:                   #1b1918;
+  --sidebar-foreground:        #efece7;
+  --sidebar-accent:            #2e2b28;
+  --sidebar-accent-foreground: #efece7;
+  --sidebar-border:            rgba(239, 236, 231, 0.10);
+  --active-bg:                 #383430;
+  --border:                    rgba(239, 236, 231, 0.12);
+  --border-subtle:             rgba(239, 236, 231, 0.06);
+  --overlay-bg:                rgba(10, 9, 8, 0.62);
+  --text-faint:                #928c84;
+  --accent-text:               color-mix(in oklab, var(--accent) 52%, #ffffff);
+  --link:                      #6ab0b8;
+  --toggle-off:                #757068;
+  --scrollbar-thumb:           rgba(239, 236, 231, 0.24);
+  --shadow-sm:                 0 2px 8px rgba(0, 0, 0, 0.38);
+  --shadow-md:                 0 4px 16px rgba(0, 0, 0, 0.52);
+  --shadow-lg:                 0 10px 36px rgba(0, 0, 0, 0.62);
+  --graph-bg:                  #0f0e0d;
+  --graph-label:               rgba(239, 236, 231, 0.84);
+  --canvas-bg:                 #11100f;
+  --canvas-card-bg:            #211f1d;
+  --canvas-card-border:        #4a453f;
+  --canvas-group-fill:         rgba(239, 236, 231, 0.03);
+  --canvas-group-stroke:       rgba(239, 236, 231, 0.20);
+  --canvas-edge:               rgba(166, 160, 151, 0.55);
+  --canvas-header-fg:          #141312;
 }
 
-/* ── obsidian · dark (the original pre-shadcn Jasper palette ≈ Obsidian dark) ── */
+/* ── jasper · light (Warm Alabaster — tactile archival paper) ── */
+:root[data-theme="jasper"].theme-light {
+  --background:                #faf8f5;
+  --foreground:                #1f1d1a;
+  --card:                      #f4f1eb;
+  --card-foreground:           #1f1d1a;
+  --popover:                   #ffffff;
+  --popover-foreground:        #1f1d1a;
+  --primary-foreground:        #ffffff;
+  --secondary:                 #ebe6de;
+  --secondary-foreground:      #1f1d1a;
+  --muted:                     #ebe6de;
+  --muted-foreground:          #5c564e;
+  --destructive:               #b42820;
+  --success:                   #217349;
+  --warning-amber:             #9e5f0d;
+  --info:                      #1d6b73;
+  --input:                     #7c756c;
+  --ring:                      #5c564e;
+  --sidebar:                   #f1eee8;
+  --sidebar-foreground:        #1f1d1a;
+  --sidebar-accent:            #ebe6de;
+  --sidebar-accent-foreground: #1f1d1a;
+  --sidebar-border:            #ded8ce;
+  --active-bg:                 #e1dbd1;
+  --border:                    rgba(31, 29, 26, 0.14);
+  --border-subtle:             rgba(31, 29, 26, 0.08);
+  --overlay-bg:                rgba(20, 18, 16, 0.36);
+  --text-faint:                #6c665d;
+  --accent-text:               color-mix(in oklab, var(--accent) 82%, #000000);
+  --link:                      #1d6b73;
+  --toggle-off:                #8a8379;
+  --scrollbar-thumb:           rgba(31, 29, 26, 0.24);
+  --shadow-sm:                 0 1px 4px rgba(20, 18, 16, 0.08);
+  --shadow-md:                 0 4px 16px rgba(20, 18, 16, 0.12);
+  --shadow-lg:                 0 12px 32px rgba(20, 18, 16, 0.16);
+  --graph-bg:                  #f1eee8;
+  --graph-label:               rgba(31, 29, 26, 0.84);
+  --canvas-bg:                 #eeeae3;
+  --canvas-card-bg:            #ffffff;
+  --canvas-card-border:        #b8b0a5;
+  --canvas-group-fill:         rgba(31, 29, 26, 0.03);
+  --canvas-group-stroke:       rgba(31, 29, 26, 0.20);
+  --canvas-edge:               rgba(92, 86, 78, 0.50);
+  --canvas-header-fg:          #ffffff;
+}
+
+/* ── slate · dark (Mineral Slate — cool precision neutral) ── */
+:root[data-theme="slate"].theme-dark {
+  --background:                #111215;
+  --foreground:                #f1f3f5;
+  --card:                      #1b1d23;
+  --card-foreground:           #f1f3f5;
+  --popover:                   #1e2027;
+  --popover-foreground:        #f1f3f5;
+  --primary-foreground:        #ffffff;
+  --secondary:                 #262932;
+  --secondary-foreground:      #f1f3f5;
+  --muted:                     #262932;
+  --muted-foreground:          #a0a6b3;
+  --destructive:               #f2726c;
+  --success:                   #48b07b;
+  --warning-amber:             #e2a33e;
+  --info:                      #6cb2ff;
+  --input:                     rgba(255, 255, 255, 0.34);
+  --ring:                      #9aa1ae;
+  --sidebar:                   #16181d;
+  --sidebar-foreground:        #f1f3f5;
+  --sidebar-accent:            #262932;
+  --sidebar-accent-foreground: #f1f3f5;
+  --sidebar-border:            rgba(255, 255, 255, 0.09);
+  --active-bg:                 #303440;
+  --border:                    rgba(255, 255, 255, 0.11);
+  --border-subtle:             rgba(255, 255, 255, 0.06);
+  --overlay-bg:                rgba(0, 0, 0, 0.58);
+  --text-faint:                #8c93a1;
+  --accent-text:               color-mix(in oklab, var(--accent) 52%, #ffffff);
+  --link:                      #6cb2ff;
+  --toggle-off:                #727885;
+  --scrollbar-thumb:           rgba(241, 243, 245, 0.24);
+  --shadow-sm:                 0 2px 8px rgba(0, 0, 0, 0.35);
+  --shadow-md:                 0 4px 16px rgba(0, 0, 0, 0.5);
+  --shadow-lg:                 0 8px 36px rgba(0, 0, 0, 0.6);
+  --graph-bg:                  #0c0d10;
+  --graph-label:               rgba(241, 243, 245, 0.80);
+  --canvas-bg:                 #0e0f13;
+  --canvas-card-bg:            #1b1d23;
+  --canvas-card-border:        #3c414f;
+  --canvas-group-fill:         rgba(255, 255, 255, 0.03);
+  --canvas-group-stroke:       rgba(255, 255, 255, 0.18);
+  --canvas-edge:               rgba(160, 166, 179, 0.55);
+  --canvas-header-fg:          #111215;
+}
+
+/* ── slate · light (Frost Paper — crisp cool light neutral) ── */
+:root[data-theme="slate"].theme-light {
+  --background:                #ffffff;
+  --foreground:                #18191d;
+  --card:                      #f7f8fa;
+  --card-foreground:           #18191d;
+  --popover:                   #ffffff;
+  --popover-foreground:        #18191d;
+  --primary-foreground:        #ffffff;
+  --secondary:                 #eaedf1;
+  --secondary-foreground:      #18191d;
+  --muted:                     #eaedf1;
+  --muted-foreground:          #575e6c;
+  --destructive:               #b82a22;
+  --success:                   #1f754a;
+  --warning-amber:             #9e5f0d;
+  --info:                      #1a64c2;
+  --input:                     #7a8291;
+  --ring:                      #575e6c;
+  --sidebar:                   #f4f5f7;
+  --sidebar-foreground:        #18191d;
+  --sidebar-accent:            #eaedf1;
+  --sidebar-accent-foreground: #18191d;
+  --sidebar-border:            #d9dde4;
+  --active-bg:                 #dfe3ea;
+  --border:                    #d9dde4;
+  --border-subtle:             #e8ebf0;
+  --overlay-bg:                rgba(15, 18, 25, 0.35);
+  --text-faint:                #636b7a;
+  --accent-text:               color-mix(in oklab, var(--accent) 82%, #000000);
+  --link:                      #1a64c2;
+  --toggle-off:                #858d9c;
+  --scrollbar-thumb:           rgba(24, 25, 29, 0.24);
+  --shadow-sm:                 0 1px 4px rgba(15, 18, 25, 0.09);
+  --shadow-md:                 0 4px 16px rgba(15, 18, 25, 0.13);
+  --shadow-lg:                 0 12px 32px rgba(15, 18, 25, 0.17);
+  --graph-bg:                  #f4f5f7;
+  --graph-label:               rgba(24, 25, 29, 0.82);
+  --canvas-bg:                 #f1f3f6;
+  --canvas-card-bg:            #ffffff;
+  --canvas-card-border:        #b8c0ce;
+  --canvas-group-fill:         rgba(15, 18, 25, 0.03);
+  --canvas-group-stroke:       rgba(15, 18, 25, 0.18);
+  --canvas-edge:               rgba(89, 96, 110, 0.50);
+  --canvas-header-fg:          #ffffff;
+}
+
+/* ── obsidian · dark (Obsidian dark palette, WCAG AA contrast tuned) ── */
 :root[data-theme="obsidian"].theme-dark {
   --background:                #1e1e1e;
   --foreground:                #dcddde;
@@ -61,14 +215,17 @@
   --card-foreground:           #dcddde;
   --popover:                   #202020;
   --popover-foreground:        #dcddde;
-  --primary-foreground:        #dcddde;
+  --primary-foreground:        #ffffff;
   --secondary:                 #2a2a2a;
   --secondary-foreground:      #dcddde;
   --muted:                     #2a2a2a;
-  --muted-foreground:          #888888;
-  --destructive:               #e05555;
-  --input:                     #333333;
-  --ring:                      #555555;
+  --muted-foreground:          #a0a0a0;
+  --destructive:               #f07171;
+  --success:                   #4eb37e;
+  --warning-amber:             #e2a33e;
+  --info:                      #64a8eb;
+  --input:                     #6b6b6b;
+  --ring:                      #8f8f8f;
   --sidebar:                   #1a1a1a;
   --sidebar-foreground:        #dcddde;
   --sidebar-accent:            #2a2a2a;
@@ -76,42 +233,28 @@
   --sidebar-border:            #333333;
   --active-bg:                 #333333;
   --border:                    #333333;
-  --text-faint:                #555555;
-  --accent-hover:              #6d28d9;
-  --link:                      #4488cc;
-  --toggle-off:                #555555;
+  --border-subtle:             rgba(255, 255, 255, 0.06);
+  --overlay-bg:                rgba(0, 0, 0, 0.55);
+  --text-faint:                #929292;
+  --accent-text:               color-mix(in oklab, var(--accent) 52%, #ffffff);
+  --link:                      #64a8eb;
+  --toggle-off:                #767676;
+  --scrollbar-thumb:           rgba(220, 221, 222, 0.24);
+  --shadow-sm:                 0 2px 8px rgba(0, 0, 0, 0.35);
+  --shadow-md:                 0 4px 16px rgba(0, 0, 0, 0.5);
+  --shadow-lg:                 0 8px 36px rgba(0, 0, 0, 0.6);
+  --graph-bg:                  #141414;
+  --graph-label:               rgba(220, 221, 222, 0.78);
+  --canvas-bg:                 #161616;
+  --canvas-card-bg:            #252525;
+  --canvas-card-border:        #4c4f56;
+  --canvas-group-fill:         rgba(255, 255, 255, 0.03);
+  --canvas-group-stroke:       rgba(255, 255, 255, 0.18);
+  --canvas-edge:               rgba(180, 182, 188, 0.55);
+  --canvas-header-fg:          #0f1012;
 }
 
-/* ── shadcn · light (standard shadcn light OKLCH scale) ── */
-:root[data-theme="shadcn"].theme-light {
-  --background:                oklch(1 0 0);
-  --foreground:                oklch(0.145 0 0);
-  --card:                      oklch(1 0 0);
-  --card-foreground:           oklch(0.145 0 0);
-  --popover:                   oklch(1 0 0);
-  --popover-foreground:        oklch(0.145 0 0);
-  --primary-foreground:        oklch(0.985 0 0);
-  --secondary:                 oklch(0.97 0 0);
-  --secondary-foreground:      oklch(0.205 0 0);
-  --muted:                     oklch(0.97 0 0);
-  --muted-foreground:          oklch(0.556 0 0);
-  --destructive:               oklch(0.577 0.245 27.325);
-  --input:                     oklch(0.922 0 0);
-  --ring:                      oklch(0.708 0 0);
-  --sidebar:                   oklch(0.985 0 0);
-  --sidebar-foreground:        oklch(0.145 0 0);
-  --sidebar-accent:            oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border:            oklch(0.922 0 0);
-  --active-bg:                 oklch(0.90 0 0);
-  --border:                    oklch(0.922 0 0);
-  --text-faint:                oklch(0.7 0 0);
-  --accent-hover:              #6d28d9;
-  --link:                      #2a6fc9;
-  --toggle-off:                oklch(0.8 0 0);
-}
-
-/* ── obsidian · light (Obsidian moonstone-style light palette) ── */
+/* ── obsidian · light (Obsidian moonstone-style light palette, WCAG AA tuned) ── */
 :root[data-theme="obsidian"].theme-light {
   --background:                #ffffff;
   --foreground:                #222222;
@@ -123,10 +266,13 @@
   --secondary:                 #e3e3e3;
   --secondary-foreground:      #222222;
   --muted:                     #e3e3e3;
-  --muted-foreground:          #666666;
-  --destructive:               #c0392b;
-  --input:                     #e0e0e0;
-  --ring:                      #999999;
+  --muted-foreground:          #595959;
+  --destructive:               #b52720;
+  --success:                   #1f754a;
+  --warning-amber:             #9e5f0d;
+  --info:                      #1c61b8;
+  --input:                     #767676;
+  --ring:                      #666666;
   --sidebar:                   #f2f3f5;
   --sidebar-foreground:        #222222;
   --sidebar-accent:            #e3e3e3;
@@ -134,42 +280,133 @@
   --sidebar-border:            #e0e0e0;
   --active-bg:                 #d4d4d4;
   --border:                    #e0e0e0;
-  --text-faint:                #999999;
-  --accent-hover:              #6d28d9;
-  --link:                      #2a6fc9;
-  --toggle-off:                #bbbbbb;
+  --border-subtle:             rgba(0, 0, 0, 0.07);
+  --overlay-bg:                rgba(0, 0, 0, 0.35);
+  --text-faint:                #666666;
+  --accent-text:               color-mix(in oklab, var(--accent) 82%, #000000);
+  --link:                      #1c61b8;
+  --toggle-off:                #858585;
+  --scrollbar-thumb:           rgba(34, 34, 34, 0.24);
+  --shadow-sm:                 0 1px 4px rgba(0, 0, 0, 0.10);
+  --shadow-md:                 0 4px 16px rgba(0, 0, 0, 0.14);
+  --shadow-lg:                 0 12px 32px rgba(0, 0, 0, 0.18);
+  --graph-bg:                  #f6f6f7;
+  --graph-label:               rgba(34, 34, 34, 0.82);
+  --canvas-bg:                 #f2f3f5;
+  --canvas-card-bg:            #ffffff;
+  --canvas-card-border:        #b8bcc2;
+  --canvas-group-fill:         rgba(0, 0, 0, 0.03);
+  --canvas-group-stroke:       rgba(0, 0, 0, 0.18);
+  --canvas-edge:               rgba(90, 96, 108, 0.5);
+  --canvas-header-fg:          #ffffff;
 }
 
-/* ── Obsidian → Jasper compatibility alias layer (community themes) ──
-   Active only under body.theme-community (set by themes.js when a community
-   theme is loaded). Community theme.css uses Obsidian's variable names and sets
-   them on body/.theme-dark, so this layer — also on body — reads those Obsidian
-   vars and maps them onto the Jasper tokens the components actually consume.
+/* ── shadcn · dark (monochrome OKLCH scale, WCAG AA tuned) ── */
+:root[data-theme="shadcn"].theme-dark {
+  --background:                oklch(0.145 0 0);
+  --foreground:                oklch(0.985 0 0);
+  --card:                      oklch(0.205 0 0);
+  --card-foreground:           oklch(0.985 0 0);
+  --popover:                   oklch(0.205 0 0);
+  --popover-foreground:        oklch(0.985 0 0);
+  --primary-foreground:        #ffffff;
+  --secondary:                 oklch(0.269 0 0);
+  --secondary-foreground:      oklch(0.985 0 0);
+  --muted:                     oklch(0.269 0 0);
+  --muted-foreground:          oklch(0.73 0 0);
+  --destructive:               oklch(0.704 0.191 22.216);
+  --success:                   #48b07b;
+  --warning-amber:             #e2a33e;
+  --info:                      #64a8eb;
+  --input:                     oklch(1 0 0 / 34%);
+  --ring:                      oklch(0.66 0 0);
+  --sidebar:                   oklch(0.205 0 0);
+  --sidebar-foreground:        oklch(0.985 0 0);
+  --sidebar-accent:            oklch(0.269 0 0);
+  --sidebar-accent-foreground: oklch(0.985 0 0);
+  --sidebar-border:            oklch(1 0 0 / 10%);
+  --active-bg:                 oklch(0.32 0 0);
+  --border:                    oklch(1 0 0 / 11%);
+  --border-subtle:             oklch(1 0 0 / 6%);
+  --overlay-bg:                rgba(0, 0, 0, 0.55);
+  --text-faint:                oklch(0.64 0 0);
+  --accent-text:               color-mix(in oklab, var(--accent) 52%, #ffffff);
+  --link:                      #64a8eb;
+  --toggle-off:                oklch(0.56 0 0);
+  --scrollbar-thumb:           oklch(0.985 0 0 / 24%);
+  --shadow-sm:                 0 2px 8px rgba(0, 0, 0, 0.35);
+  --shadow-md:                 0 4px 16px rgba(0, 0, 0, 0.5);
+  --shadow-lg:                 0 8px 36px rgba(0, 0, 0, 0.6);
+  --graph-bg:                  oklch(0.115 0 0);
+  --graph-label:               oklch(0.88 0 0 / 78%);
+  --canvas-bg:                 oklch(0.125 0 0);
+  --canvas-card-bg:            oklch(0.205 0 0);
+  --canvas-card-border:        oklch(0.42 0 0);
+  --canvas-group-fill:         oklch(1 0 0 / 3%);
+  --canvas-group-stroke:       oklch(1 0 0 / 18%);
+  --canvas-edge:               oklch(0.76 0 0 / 55%);
+  --canvas-header-fg:          oklch(0.145 0 0);
+}
 
-   Each fallback references a DIFFERENT token than the one being defined (never
-   itself: `--x: var(--obsidian, var(--x))` is a CSS cycle and voids the
-   property). The fallback is the shadcn baseline value (data-theme stays
-   "shadcn" under a community theme), so an Obsidian var a theme omits degrades
-   to a sensible neutral rather than blanking.
+/* ── shadcn · light (monochrome OKLCH scale, WCAG AA tuned) ── */
+:root[data-theme="shadcn"].theme-light {
+  --background:                oklch(1 0 0);
+  --foreground:                oklch(0.145 0 0);
+  --card:                      oklch(1 0 0);
+  --card-foreground:           oklch(0.145 0 0);
+  --popover:                   oklch(1 0 0);
+  --popover-foreground:        oklch(0.145 0 0);
+  --primary-foreground:        #ffffff;
+  --secondary:                 oklch(0.955 0 0);
+  --secondary-foreground:      oklch(0.205 0 0);
+  --muted:                     oklch(0.955 0 0);
+  --muted-foreground:          oklch(0.45 0 0);
+  --destructive:               oklch(0.47 0.20 26);
+  --success:                   #1f754a;
+  --warning-amber:             #9e5f0d;
+  --info:                      #1c61b8;
+  --input:                     oklch(0.56 0 0);
+  --ring:                      oklch(0.46 0 0);
+  --sidebar:                   oklch(0.978 0 0);
+  --sidebar-foreground:        oklch(0.145 0 0);
+  --sidebar-accent:            oklch(0.955 0 0);
+  --sidebar-accent-foreground: oklch(0.205 0 0);
+  --sidebar-border:            oklch(0.90 0 0);
+  --active-bg:                 oklch(0.89 0 0);
+  --border:                    oklch(0.90 0 0);
+  --border-subtle:             oklch(0 0 0 / 6%);
+  --overlay-bg:                rgba(0, 0, 0, 0.35);
+  --text-faint:                oklch(0.50 0 0);
+  --accent-text:               color-mix(in oklab, var(--accent) 82%, #000000);
+  --link:                      #1c61b8;
+  --toggle-off:                oklch(0.58 0 0);
+  --scrollbar-thumb:           oklch(0.145 0 0 / 24%);
+  --shadow-sm:                 0 1px 4px rgba(0, 0, 0, 0.10);
+  --shadow-md:                 0 4px 16px rgba(0, 0, 0, 0.14);
+  --shadow-lg:                 0 12px 32px rgba(0, 0, 0, 0.18);
+  --graph-bg:                  oklch(0.97 0 0);
+  --graph-label:               oklch(0.25 0 0 / 82%);
+  --canvas-bg:                 oklch(0.965 0 0);
+  --canvas-card-bg:            oklch(1 0 0);
+  --canvas-card-border:        oklch(0.78 0 0);
+  --canvas-group-fill:         oklch(0 0 0 / 3%);
+  --canvas-group-stroke:       oklch(0 0 0 / 18%);
+  --canvas-edge:               oklch(0.45 0 0 / 50%);
+  --canvas-header-fg:          oklch(0.985 0 0);
+}
 
-   --accent / --toggle-on are intentionally NOT mapped: settings_ui.js injects
-   the user's brand accent as an inline style on <html>, which wins over any
-   stylesheet rule anyway, so the user's chosen accent persists across themes.
-   --text-muted / --text-faint need no mapping: Obsidian uses those exact names,
-   so a theme setting them overrides Jasper's same-named tokens directly. */
+/* ── Obsidian → Jasper compatibility alias layer (community themes) ── */
 body.theme-community {
-  --bg:         var(--background-primary, var(--background));
-  --panel-bg:   var(--background-secondary, var(--card));
-  --sidebar-bg: var(--background-secondary, var(--sidebar));
-  --modal-bg:   var(--background-primary, var(--popover));
-  --hover-bg:   var(--background-modifier-hover, var(--secondary));
-  --active-bg:  var(--background-modifier-active-hover, var(--secondary));
-  --border:     var(--background-modifier-border, var(--input));
-  --text:       var(--text-normal, var(--foreground));
-  --warning:    var(--text-error, var(--destructive));
+  --bg:             var(--background-primary, var(--background));
+  --panel-bg:       var(--background-secondary, var(--card));
+  --sidebar-bg:     var(--background-secondary, var(--sidebar));
+  --modal-bg:       var(--background-primary, var(--popover));
+  --hover-bg:       var(--background-modifier-hover, var(--secondary));
+  --active-bg:      var(--background-modifier-active-hover, var(--secondary));
+  --border:         var(--background-modifier-border, var(--input));
+  --text:           var(--text-normal, var(--foreground));
+  --warning:        var(--text-error, var(--destructive));
+  --canvas-bg:      var(--background-primary-alt, var(--background));
+  --canvas-card-bg: var(--background-secondary, var(--card));
+  --graph-bg:       var(--background-primary-alt, var(--background));
 }
-
-/* canvas.css uses literal colors (0 var refs) — it stays dark under a light
-   scheme. Known limitation; a follow-up would tokenize --canvas-* and swap the
-   literals in canvas.css. */
-

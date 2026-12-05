@@ -6,8 +6,8 @@
 'use strict';
 
 SETTINGS_PANELS.hotkeys = `
-    <div style="display:flex;align-items:center;gap:8px;margin-bottom:16px">
-      <input type="text" id="hotkeys-filter" placeholder="Filter..." data-i18n-placeholder="settings.hotkeys.filter_placeholder" style="flex:1;padding:6px 10px" />
+    <div class="settings-filter-row">
+      <input type="text" class="settings-input settings-input--flex" id="hotkeys-filter" placeholder="Filter..." aria-label="Filter hotkeys" data-i18n-placeholder="settings.hotkeys.filter_placeholder" data-i18n-aria-label="settings.hotkeys.filter_placeholder" />
       <button class="settings-btn" id="hotkeys-reset-all" title="Restore all hotkeys to their defaults" data-i18n-title="settings.hotkeys.reset_all_title" data-i18n-text="settings.hotkeys.reset_all_btn">Reset all</button>
     </div>
     <div id="hotkeys-panel"><!-- rows rendered dynamically by renderHotkeysPanel() --></div>

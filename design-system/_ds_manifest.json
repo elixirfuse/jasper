@@ -1,0 +1,406 @@
+{
+  "namespace": "Jasper",
+  "globalCssPaths": [
+    "styles.css"
+  ],
+  "cards": [
+    {
+      "path": "foundations/tokens.html",
+      "group": "Foundations",
+      "name": "Tokens"
+    },
+    {
+      "name": "Buttons & Actions",
+      "group": "Components",
+      "path": "components/buttons.html"
+    },
+    {
+      "name": "Inputs & Controls",
+      "group": "Components",
+      "path": "components/inputs.html"
+    },
+    {
+      "name": "Surfaces & Navigation",
+      "group": "Components",
+      "path": "components/surfaces.html"
+    },
+    {
+      "name": "Overlays & Modals",
+      "group": "Components",
+      "path": "components/modals.html"
+    }
+  ],
+  "templates": [
+    {
+      "name": "Jasper Workspace",
+      "entryPath": "templates/workspace/index.html",
+      "folder": "templates/workspace"
+    }
+  ],
+  "tokens": [
+    {
+      "name": "--color-background",
+      "value": "#111215",
+      "kind": "color",
+      "definedIn": "styles.css",
+      "path": "colors.background"
+    },
+    {
+      "name": "--color-foreground",
+      "value": "#f1f3f5",
+      "kind": "color",
+      "definedIn": "styles.css",
+      "path": "colors.foreground"
+    },
+    {
+      "name": "--color-sidebar",
+      "value": "#16181d",
+      "kind": "color",
+      "definedIn": "styles.css",
+      "path": "colors.sidebar"
+    },
+    {
+      "name": "--color-card",
+      "value": "#1b1d23",
+      "kind": "color",
+      "definedIn": "styles.css",
+      "path": "colors.card"
+    },
+    {
+      "name": "--color-popover",
+      "value": "#1e2027",
+      "kind": "color",
+      "definedIn": "styles.css",
+      "path": "colors.popover"
+    },
+    {
+      "name": "--color-secondary",
+      "value": "#262932",
+      "kind": "color",
+      "definedIn": "styles.css",
+      "path": "colors.secondary"
+    },
+    {
+      "name": "--color-active-bg",
+      "value": "#303440",
+      "kind": "color",
+      "definedIn": "styles.css",
+      "path": "colors.active-bg"
+    },
+    {
+      "name": "--color-muted-foreground",
+      "value": "#a0a6b3",
+      "kind": "color",
+      "definedIn": "styles.css",
+      "path": "colors.muted-foreground"
+    },
+    {
+      "name": "--color-text-faint",
+      "value": "#878e9c",
+      "kind": "color",
+      "definedIn": "styles.css",
+      "path": "colors.text-faint"
+    },
+    {
+      "name": "--color-border",
+      "value": "#2c2f38",
+      "kind": "color",
+      "definedIn": "styles.css",
+      "path": "colors.border"
+    },
+    {
+      "name": "--color-accent",
+      "value": "#7c3aed",
+      "kind": "color",
+      "definedIn": "styles.css",
+      "path": "colors.accent"
+    },
+    {
+      "name": "--color-accent-hover",
+      "value": "#6931c9",
+      "kind": "color",
+      "definedIn": "styles.css",
+      "path": "colors.accent-hover"
+    },
+    {
+      "name": "--color-accent-text",
+      "value": "#b49bff",
+      "kind": "color",
+      "definedIn": "styles.css",
+      "path": "colors.accent-text"
+    },
+    {
+      "name": "--color-accent-foreground",
+      "value": "#ffffff",
+      "kind": "color",
+      "definedIn": "styles.css",
+      "path": "colors.accent-foreground"
+    },
+    {
+      "name": "--color-link",
+      "value": "#6cb2ff",
+      "kind": "color",
+      "definedIn": "styles.css",
+      "path": "colors.link"
+    },
+    {
+      "name": "--color-destructive",
+      "value": "#f2726c",
+      "kind": "color",
+      "definedIn": "styles.css",
+      "path": "colors.destructive"
+    },
+    {
+      "name": "--color-graph-bg",
+      "value": "#0c0d10",
+      "kind": "color",
+      "definedIn": "styles.css",
+      "path": "colors.graph-bg"
+    },
+    {
+      "name": "--color-canvas-bg",
+      "value": "#0e0f13",
+      "kind": "color",
+      "definedIn": "styles.css",
+      "path": "colors.canvas-bg"
+    },
+    {
+      "name": "--font-ui",
+      "value": "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif",
+      "kind": "font",
+      "definedIn": "styles.css",
+      "path": "typography.ui.fontFamily"
+    },
+    {
+      "name": "--font-ui-font-size",
+      "value": "15px",
+      "kind": "font",
+      "definedIn": "styles.css",
+      "path": "typography.ui.fontSize"
+    },
+    {
+      "name": "--font-md-font-size",
+      "value": "14px",
+      "kind": "font",
+      "definedIn": "styles.css",
+      "path": "typography.md.fontSize"
+    },
+    {
+      "name": "--font-sm-font-size",
+      "value": "13px",
+      "kind": "font",
+      "definedIn": "styles.css",
+      "path": "typography.sm.fontSize"
+    },
+    {
+      "name": "--font-xs-font-size",
+      "value": "11px",
+      "kind": "font",
+      "definedIn": "styles.css",
+      "path": "typography.xs.fontSize"
+    },
+    {
+      "name": "--font-title-font-size",
+      "value": "28px",
+      "kind": "font",
+      "definedIn": "styles.css",
+      "path": "typography.title.fontSize"
+    },
+    {
+      "name": "--font-editor",
+      "value": "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif",
+      "kind": "font",
+      "definedIn": "styles.css",
+      "path": "typography.editor.fontFamily"
+    },
+    {
+      "name": "--font-editor-font-size",
+      "value": "16px",
+      "kind": "font",
+      "definedIn": "styles.css",
+      "path": "typography.editor.fontSize"
+    },
+    {
+      "name": "--font-mono",
+      "value": "'SF Mono', 'SFMono-Regular', ui-monospace, Consolas, 'Liberation Mono', monospace",
+      "kind": "font",
+      "definedIn": "styles.css",
+      "path": "typography.mono.fontFamily"
+    },
+    {
+      "name": "--space-xs",
+      "value": "4px",
+      "kind": "spacing",
+      "definedIn": "styles.css",
+      "path": "spacing.xs"
+    },
+    {
+      "name": "--space-sm",
+      "value": "8px",
+      "kind": "spacing",
+      "definedIn": "styles.css",
+      "path": "spacing.sm"
+    },
+    {
+      "name": "--space-md",
+      "value": "12px",
+      "kind": "spacing",
+      "definedIn": "styles.css",
+      "path": "spacing.md"
+    },
+    {
+      "name": "--space-lg",
+      "value": "16px",
+      "kind": "spacing",
+      "definedIn": "styles.css",
+      "path": "spacing.lg"
+    },
+    {
+      "name": "--space-xl",
+      "value": "20px",
+      "kind": "spacing",
+      "definedIn": "styles.css",
+      "path": "spacing.xl"
+    },
+    {
+      "name": "--space-2xl",
+      "value": "24px",
+      "kind": "spacing",
+      "definedIn": "styles.css",
+      "path": "spacing.2xl"
+    },
+    {
+      "name": "--space-ribbon-width",
+      "value": "44px",
+      "kind": "spacing",
+      "definedIn": "styles.css",
+      "path": "spacing.ribbon-width"
+    },
+    {
+      "name": "--space-header-height",
+      "value": "40px",
+      "kind": "spacing",
+      "definedIn": "styles.css",
+      "path": "spacing.header-height"
+    },
+    {
+      "name": "--space-status-height",
+      "value": "24px",
+      "kind": "spacing",
+      "definedIn": "styles.css",
+      "path": "spacing.status-height"
+    },
+    {
+      "name": "--radius-xs",
+      "value": "3px",
+      "kind": "radius",
+      "definedIn": "styles.css",
+      "path": "rounded.xs"
+    },
+    {
+      "name": "--radius-sm",
+      "value": "4px",
+      "kind": "radius",
+      "definedIn": "styles.css",
+      "path": "rounded.sm"
+    },
+    {
+      "name": "--radius-md",
+      "value": "6px",
+      "kind": "radius",
+      "definedIn": "styles.css",
+      "path": "rounded.md"
+    },
+    {
+      "name": "--radius-lg",
+      "value": "8px",
+      "kind": "radius",
+      "definedIn": "styles.css",
+      "path": "rounded.lg"
+    },
+    {
+      "name": "--radius-full",
+      "value": "9999px",
+      "kind": "radius",
+      "definedIn": "styles.css",
+      "path": "rounded.full"
+    },
+    {
+      "name": "--component-button-primary-background-color",
+      "value": "var(--color-accent)",
+      "kind": "component",
+      "definedIn": "styles.css",
+      "path": "components.button-primary.backgroundColor"
+    },
+    {
+      "name": "--component-button-primary-color",
+      "value": "var(--color-accent-foreground)",
+      "kind": "component",
+      "definedIn": "styles.css",
+      "path": "components.button-primary.color"
+    },
+    {
+      "name": "--component-button-primary-border-radius",
+      "value": "var(--radius-sm)",
+      "kind": "component",
+      "definedIn": "styles.css",
+      "path": "components.button-primary.borderRadius"
+    },
+    {
+      "name": "--component-input-background-color",
+      "value": "var(--color-secondary)",
+      "kind": "component",
+      "definedIn": "styles.css",
+      "path": "components.input.backgroundColor"
+    },
+    {
+      "name": "--component-input-border-color",
+      "value": "var(--color-border)",
+      "kind": "component",
+      "definedIn": "styles.css",
+      "path": "components.input.borderColor"
+    },
+    {
+      "name": "--component-input-border-radius",
+      "value": "var(--radius-md)",
+      "kind": "component",
+      "definedIn": "styles.css",
+      "path": "components.input.borderRadius"
+    },
+    {
+      "name": "--component-modal-background-color",
+      "value": "var(--color-popover)",
+      "kind": "component",
+      "definedIn": "styles.css",
+      "path": "components.modal.backgroundColor"
+    },
+    {
+      "name": "--component-modal-border-color",
+      "value": "var(--color-border)",
+      "kind": "component",
+      "definedIn": "styles.css",
+      "path": "components.modal.borderColor"
+    },
+    {
+      "name": "--component-modal-border-radius",
+      "value": "var(--radius-lg)",
+      "kind": "component",
+      "definedIn": "styles.css",
+      "path": "components.modal.borderRadius"
+    },
+    {
+      "name": "--component-tag-color",
+      "value": "var(--color-accent-text)",
+      "kind": "component",
+      "definedIn": "styles.css",
+      "path": "components.tag.color"
+    },
+    {
+      "name": "--component-tag-border-radius",
+      "value": "var(--radius-full)",
+      "kind": "component",
+      "definedIn": "styles.css",
+      "path": "components.tag.borderRadius"
+    }
+  ]
+}

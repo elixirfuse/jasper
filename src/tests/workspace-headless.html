@@ -700,9 +700,9 @@ async function runTests() {
   _probe.innerHTML = _emptyTabMenuHTML();
   const _acts = [..._probe.querySelectorAll('.empty-tab-action')].map(b => b.dataset.action);
   assert(
-    'empty-tab menu offers create-new-note / open-quick-switcher / close-tab',
-    _acts.length === 3 && _acts[0] === 'create-new-note' &&
-      _acts[1] === 'open-quick-switcher' && _acts[2] === 'close-tab',
+    'empty-tab menu offers create-new-note / open-quick-switcher / open-daily-note / close-tab',
+    _acts.length === 4 && _acts[0] === 'create-new-note' &&
+      _acts[1] === 'open-quick-switcher' && _acts[2] === 'open-daily-note' && _acts[3] === 'close-tab',
     'actions=' + JSON.stringify(_acts)
   );
 

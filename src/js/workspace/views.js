@@ -122,7 +122,12 @@ function _buildLeafNode(node) {
   el.dataset.leafId = node.id;
   const template = $('workspace-leaf-template');
   if (template && template.content) {
-    el.appendChild(template.content.cloneNode(true));
+    const frag = template.content.cloneNode(true);
+    // Avoid duplicate global IDs when cloning multiple leaves in split view.
+    if (document.getElementById('graph-canvas')) {
+      frag.querySelectorAll('#graph-canvas, #graph-filters').forEach(n => n.removeAttribute('id'));
+    }
+    el.appendChild(frag);
   }
   return el;
 }
@@ -239,6 +244,14 @@ function renderEditorForActiveTab(leafId) {
   if (view && typeof view.mount === 'function') {
     view.mount(leafId, tab);
   }
+
+  // Enable/disable reading-view toggle based on whether the active tab is a note.
+  const canRead = tab.type === 'md';
+  const leafNode = document.querySelector(`.workspace-leaf[data-leaf-id="${CSS.escape(String(leafId))}"]`);
+  leafNode?.querySelectorAll('[data-action="toggle-reading-view"]').forEach(b => { b.disabled = !canRead; });
+  if (leafId === _activeLeaf().id) {
+    document.querySelectorAll('#header-tabs [data-action="toggle-reading-view"]').forEach(b => { b.disabled = !canRead; });
+  }
 }
 
 // Shared tail for the 'md' and 'empty' view mounts (EH-0003): refresh this
@@ -277,6 +290,7 @@ function renderTabs(leafId) {
   const bar = _tabBarEl(leafId);
   if (!bar) return;
   bar.querySelectorAll('.tab, .tab-overflow').forEach(t => t.remove());
+  bar.parentElement?.querySelectorAll(':scope > .tab-overflow').forEach(t => t.remove());
   const newTabBtn = bar.querySelector('.tab-new');
 
   leaf.tabs.forEach(tab => {
@@ -321,7 +335,11 @@ function renderTabs(leafId) {
     overflowBtn.setAttribute('aria-label', moreTabs);
     overflowBtn.setAttribute('data-i18n-title', 'tabs.more_tabs');
     overflowBtn.setAttribute('data-i18n-aria-label', 'tabs.more_tabs');
-    bar.insertBefore(overflowBtn, newTabBtn);
+    if (newTabBtn) {
+      bar.insertBefore(overflowBtn, newTabBtn);
+    } else {
+      bar.insertAdjacentElement('afterend', overflowBtn);
+    }
   }
 }
 

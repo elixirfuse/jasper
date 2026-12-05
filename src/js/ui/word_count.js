@@ -8,14 +8,18 @@
 // ── Word count ────────────────────────────────────────────
 // Counts from the CM6 doc when the editor is mounted, else from the body text.
 function updateWordCount() {
-  let text;
-  const leafId = _activeLeaf().id;
-  const handle = getEditorHandle(leafId);
-  if (handle) {
-    text = handle.getDoc();
-  } else {
-    const body = _leafEl(leafId, 'editor-body');
-    text = body ? (body.innerText || '') : '';
+  let text = '';
+  const leaf = _activeLeaf();
+  const leafId = leaf.id;
+  const tab = leaf.tabs && leaf.tabs.find(t => t.id === leaf.activeTabId);
+  if (!tab || tab.type === 'md') {
+    const handle = getEditorHandle(leafId);
+    if (handle) {
+      text = handle.getDoc();
+    } else if (tab && tab.type === 'md') {
+      const body = _leafEl(leafId, 'editor-body');
+      text = body ? (body.innerText || '') : '';
+    }
   }
   _renderWordCount(text);
 }

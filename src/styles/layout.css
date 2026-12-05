@@ -33,6 +33,12 @@
   padding: 4px 0;
   flex: 1;
 }
+.ribbon-divider {
+  width: 20px;
+  height: 1px;
+  background: var(--border);
+  margin: 4px 0;
+}
 
 .ribbon-bottom {
   width: 100%;
@@ -46,16 +52,16 @@
 .ribbon-icon {
   width: 36px;
   height: 36px;
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   color: var(--text-muted);
-  transition: color 0.15s, background 0.15s;
+  transition: color var(--duration-fast) var(--ease-standard), background var(--duration-fast) var(--ease-standard);
 }
 .ribbon-icon:hover {
   color: var(--text);
   background: var(--hover-bg);
 }
 .ribbon-icon.active {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 /* Sidebar toggle dims when closed */
 .ribbon-collapse.sidebar-closed {
@@ -93,19 +99,29 @@ body.platform-mac.titlebar-overlay .ribbon { padding-top: calc(8px + var(--heade
   gap: 4px;
 }
 
-.header-left, .header-right {
+.header-left {
   display: flex;
   align-items: center;
   gap: 2px;
   flex-shrink: 0;
+  padding-right: 6px;
+  margin-right: 2px;
+  border-right: 1px solid var(--border);
+}
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  padding-right: 6px;
 }
 
 .header-icon {
   width: 32px;
   height: 32px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   color: var(--text-muted);
-  transition: color 0.15s, background 0.15s;
+  transition: color var(--duration-fast) var(--ease-standard), background var(--duration-fast) var(--ease-standard);
 }
 .header-icon:hover,
 .header-icon.active {
@@ -129,11 +145,12 @@ body.platform-mac.titlebar-overlay .ribbon { padding-top: calc(8px + var(--heade
 .tab-bar::-webkit-scrollbar { display: none; }
 
 .tab {
+  position: relative;
   display: flex;
   align-items: center;
   height: 28px;
   padding: 0 10px;
-  border-radius: 5px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
   gap: 6px;
   max-width: 180px;
@@ -142,16 +159,41 @@ body.platform-mac.titlebar-overlay .ribbon { padding-top: calc(8px + var(--heade
   font-size: var(--font-size-sm);
   white-space: nowrap;
   overflow: hidden;
-  transition: background 0.15s, color 0.15s;
+  border: 1px solid transparent;
+  transition: background var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard);
 }
+.tab-icon { width: 12px; height: 12px; margin-right: var(--space-1); }
 .tab:hover {
   background: var(--hover-bg);
   color: var(--text);
 }
+.tab:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
 .tab-active {
   color: var(--text);
-  background: var(--active-bg);
-  border-bottom: 2px solid var(--accent);
+  background: var(--bg);
+  border-color: var(--border);
+  border-bottom-color: transparent;
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  height: 30px;
+}
+.tab-active::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 8px;
+  right: 8px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent-text);
+}
+.tab-strip-controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
 }
 
 .tab-title { overflow: hidden; text-overflow: ellipsis; }
@@ -162,11 +204,11 @@ body.platform-mac.titlebar-overlay .ribbon { padding-top: calc(8px + var(--heade
 
 .tab-close {
   color: var(--text-muted);
-  font-size: 14px;
+  font-size: var(--font-size-md);
   line-height: 1;
-  width: 16px;
-  height: 16px;
-  border-radius: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-xs);
   flex-shrink: 0;
 }
 .tab-close:hover { background: var(--active-bg); color: var(--text); }
@@ -174,7 +216,7 @@ body.platform-mac.titlebar-overlay .ribbon { padding-top: calc(8px + var(--heade
 .tab-new {
   width: 24px;
   height: 24px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   font-size: 16px;
   color: var(--text-muted);
 }
@@ -183,8 +225,8 @@ body.platform-mac.titlebar-overlay .ribbon { padding-top: calc(8px + var(--heade
 .tab-overflow, .tab-split {
   width: 24px;
   height: 24px;
-  border-radius: 4px;
-  font-size: 14px;
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-md);
   color: var(--text-muted);
 }
 .tab-overflow:hover, .tab-split:hover { background: var(--hover-bg); color: var(--text); }
@@ -211,7 +253,7 @@ body.platform-mac.titlebar-overlay .ribbon { padding-top: calc(8px + var(--heade
    during a drag (inline style outranks a plain class rule) — without it, a
    resized panel can't be collapsed by its toggle. Reopening restores the
    dragged inline width, so the resize is still remembered. */
-.left-panel.collapsed { width: 0 !important; }
+.left-panel.collapsed { width: 0 !important; border-right-color: transparent; }
 
 /* ── RIGHT PANEL (EH-0013 §6 right-sidedock) ──
    Mirror of .left-panel with border-left (not border-right). The .body-area
@@ -228,7 +270,7 @@ body.platform-mac.titlebar-overlay .ribbon { padding-top: calc(8px + var(--heade
   overflow: hidden;
   transition: width 0.2s ease;
 }
-.right-panel.collapsed { width: 0 !important; } /* see .left-panel.collapsed */
+.right-panel.collapsed { width: 0 !important; border-left-color: transparent; } /* see .left-panel.collapsed */
 
 /* ── Right-panel tab header (EH-XXXX right-sidebar multi-view) ──
    Mirrors the left panel's header-bar tab pattern. Each .right-panel-tab
@@ -244,13 +286,13 @@ body.platform-mac.titlebar-overlay .ribbon { padding-top: calc(8px + var(--heade
 .right-panel-tab {
   width: 28px;
   height: 28px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   color: var(--text-muted);
   padding: 4px;
-  transition: color 0.15s, background 0.15s;
+  transition: color var(--duration-fast) var(--ease-standard), background var(--duration-fast) var(--ease-standard);
 }
 .right-panel-tab:hover { color: var(--text); background: var(--hover-bg); }
-.right-panel-tab.active { color: var(--accent); background: var(--active-bg); }
+.right-panel-tab.active { color: var(--accent-text); background: var(--active-bg); }
 .right-panel-tab svg { width: 16px; height: 16px; }
 
 /* ── Advanced Tables toolbar panel ── */
@@ -282,10 +324,10 @@ body.platform-mac.titlebar-overlay .ribbon { padding-top: calc(8px + var(--heade
 .advanced-tables-btn {
   width: 32px;
   height: 32px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   color: var(--text-muted);
   padding: 5px;
-  transition: color 0.15s, background 0.15s;
+  transition: color var(--duration-fast) var(--ease-standard), background var(--duration-fast) var(--ease-standard);
 }
 .advanced-tables-btn:hover { color: var(--text); background: var(--hover-bg); }
 .advanced-tables-btn svg { width: 16px; height: 16px; }
@@ -324,7 +366,7 @@ body.platform-mac.titlebar-overlay .ribbon { padding-top: calc(8px + var(--heade
 .panel-tool {
   width: 22px;
   height: 22px;
-  border-radius: 3px;
+  border-radius: var(--radius-xs);
 }
 .panel-tool:hover { background: var(--hover-bg); }
 
@@ -344,13 +386,14 @@ body.platform-mac.titlebar-overlay .ribbon { padding-top: calc(8px + var(--heade
   cursor: pointer;
   font-size: var(--font-size-sm);
   color: var(--text);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   margin: 0 4px;
-  transition: background 0.1s;
+  transition: background var(--duration-fast) var(--ease-standard);
 }
 .file-item:hover { background: var(--hover-bg); }
 .file-item.active { background: var(--active-bg); }
-.file-item svg { color: var(--text-muted); }
+.file-item:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.file-item svg { color: var(--text-muted); flex-shrink: 0; }
 
 .folder-item {
   padding-left: calc(8px + var(--depth, 0) * 16px);
@@ -368,18 +411,20 @@ body.platform-mac.titlebar-overlay .ribbon { padding-top: calc(8px + var(--heade
   color: var(--text-muted);
   text-align: center;
 }
+.file-tree-empty p { margin: 0 0 10px; }
 
 .open-vault-btn {
   margin-top: 4px;
   padding: 5px 12px;
   font-size: var(--font-size-sm);
   background: var(--accent);
-  color: #fff;
+  color: var(--accent-foreground);
   border: none;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
+  transition: background var(--duration-fast) var(--ease-standard);
 }
-.open-vault-btn:hover { filter: brightness(1.1); }
+.open-vault-btn:hover { background: var(--accent-hover); }
 
 /* Resize handle */
 .resize-handle {
@@ -488,7 +533,7 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
   align-items: center;
   justify-content: space-between;
   height: 36px;
-  padding: 0 16px;
+  padding: 8px 16px;
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
   background: var(--bg);
@@ -502,7 +547,7 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
 .tab-action-btn {
   width: 28px;
   height: 28px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
 }
 .tab-action-btn:hover { background: var(--hover-bg); }
 
@@ -510,12 +555,14 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
 .editor-content {
   flex: 1;
   overflow-y: auto;
-  padding: 40px max(48px, calc(50% - 340px));
+  padding: 36px max(clamp(16px, 3.5vw, 48px), calc(50% - 340px));
   user-select: text;
 }
+.workspace-split .editor-content {
+  padding: 28px max(20px, calc(50% - 340px));
+}
 
-/* Empty-tab ("New tab") action menu — Obsidian-style centered links that
-   replace the editor body/title while a pane has no file open. */
+/* Empty-tab ("New tab") Focus Launchpad */
 .editor-content.has-empty-menu {
   display: flex;
   align-items: center;
@@ -527,32 +574,111 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
 .empty-tab-menu {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 18px;
+  align-items: stretch;
+  gap: 8px;
+  width: min(360px, 100%);
+  padding: 8px 0;
+}
+.empty-tab-header {
+  text-align: center;
+  margin-bottom: 8px;
+}
+.empty-tab-title {
+  font-size: var(--font-size-lg);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--text);
 }
 .empty-tab-action {
   background: none;
-  border: none;
-  color: var(--accent);
-  font-size: 15px;
+  border: 1px solid transparent;
+  color: var(--text);
+  font-size: var(--font-size-md);
   cursor: pointer;
-  padding: 4px 8px;
-  border-radius: 4px;
+  padding: 7px 12px;
+  border-radius: var(--radius-md);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  white-space: nowrap;
+  transition: background var(--duration-fast) var(--ease-standard), border-color var(--duration-fast) var(--ease-standard);
 }
-.empty-tab-action:hover { background: var(--hover-bg); }
-.empty-tab-shortcut { color: var(--text-muted); }
+.empty-tab-action:hover {
+  background: var(--hover-bg);
+  border-color: var(--border);
+}
+.empty-tab-action-label {
+  color: var(--accent-text);
+  font-weight: 500;
+}
+.empty-tab-shortcut {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  background: var(--panel-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  padding: 1px 6px;
+}
+.empty-tab-recent {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.empty-tab-recent-label {
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  color: var(--text-faint);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 0 12px 4px;
+}
+.empty-tab-recent-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 12px;
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.empty-tab-recent-btn:hover {
+  background: var(--hover-bg);
+  color: var(--text);
+}
+.empty-tab-recent-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.empty-tab-recent-dir {
+  font-size: var(--font-size-xs);
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
 
 .inline-title {
   font-family: var(--font-editor);
-  font-size: 28px;
+  font-size: var(--font-size-title);
   font-weight: 700;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
   color: var(--text);
   margin-bottom: 20px;
   border: none;
   outline: none;
   width: 100%;
   background: transparent;
-  line-height: 1.3;
+  line-height: var(--line-height-tight);
+  border-radius: var(--radius-xs);
+}
+.inline-title:focus-visible {
+  box-shadow: 0 2px 0 0 var(--accent);
 }
 .inline-title:empty::before {
   content: attr(data-placeholder);
@@ -562,35 +688,40 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
 .editor-body {
   outline: none;
   min-height: 200px;
-  line-height: 1.6;
+  line-height: var(--line-height-prose);
   color: var(--text);
   font-family: var(--font-editor);
-  font-size: 16px;
+  font-size: var(--font-size-editor);
 }
-.editor-body p { margin-bottom: 8px; }
-.editor-body ul, .editor-body ol { padding-left: 24px; margin-bottom: 8px; }
+.editor-body p { margin-bottom: 0.85em; }
+.editor-body ul, .editor-body ol { padding-left: 24px; margin-bottom: 0.85em; }
 .editor-body li { margin-bottom: 4px; }
 .editor-body h1, .editor-body h2, .editor-body h3 {
-  margin: 20px 0 8px;
+  margin: 1.35em 0 0.45em;
   font-weight: 600;
+  line-height: var(--line-height-tight);
+  letter-spacing: -0.018em;
+  text-wrap: balance;
 }
-.editor-body h1 { font-size: 24px; }
-.editor-body h2 { font-size: 20px; }
-.editor-body h3 { font-size: 17px; }
+.editor-body h1 { font-size: 1.55em; }
+.editor-body h2 { font-size: 1.28em; }
+.editor-body h3 { font-size: 1.1em; }
 .editor-body code {
   font-family: var(--font-mono);
   background: var(--hover-bg);
-  border-radius: 3px;
+  border-radius: var(--radius-xs);
   padding: 1px 5px;
-  font-size: 13px;
+  font-size: 0.86em;
 }
 .editor-body a { color: var(--link); text-decoration: none; }
 .editor-body a:hover { text-decoration: underline; }
 .editor-body blockquote {
   border-left: 3px solid var(--accent);
-  padding-left: 12px;
+  background: var(--panel-bg);
+  padding: 8px 14px;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   color: var(--text-muted);
-  margin: 8px 0;
+  margin: 0.9em 0;
 }
 
 /* ── Reading view ────────────────────────────────────────── */
@@ -601,30 +732,37 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
 .reading-view-body {
   outline: none;
   min-height: 200px;
-  line-height: 1.6;
+  max-width: 66ch;
+  line-height: var(--line-height-prose);
   color: var(--text);
   font-family: var(--font-editor);
-  font-size: 16px;
+  font-size: var(--font-size-editor);
   cursor: default;
   user-select: text;
 }
 .reading-view-body.hidden { display: none; }
-.reading-view-body p { margin-bottom: 8px; }
-.reading-view-body ul, .reading-view-body ol { padding-left: 24px; margin-bottom: 8px; }
+.reading-view-body p {
+  margin-bottom: 0.85em;
+  text-wrap: pretty;
+}
+.reading-view-body ul, .reading-view-body ol { padding-left: 24px; margin-bottom: 0.85em; }
 .reading-view-body li { margin-bottom: 4px; }
 .reading-view-body h1, .reading-view-body h2, .reading-view-body h3 {
-  margin: 20px 0 8px;
+  margin: 1.45em 0 0.45em;
   font-weight: 600;
+  line-height: var(--line-height-tight);
+  letter-spacing: -0.018em;
+  text-wrap: balance;
 }
-.reading-view-body h1 { font-size: 24px; }
-.reading-view-body h2 { font-size: 20px; }
-.reading-view-body h3 { font-size: 17px; }
+.reading-view-body h1 { font-size: 1.55em; }
+.reading-view-body h2 { font-size: 1.28em; }
+.reading-view-body h3 { font-size: 1.1em; }
 .reading-view-body code {
   font-family: var(--font-mono);
   background: var(--hover-bg);
-  border-radius: 3px;
+  border-radius: var(--radius-xs);
   padding: 1px 5px;
-  font-size: 13px;
+  font-size: 0.86em;
 }
 /* Fenced code blocks (```lang). The <pre><code> gets a language-X class
    from pulldown-cmark; the highlight post-processor (§8 line 333) wraps
@@ -634,7 +772,7 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
 .reading-view-body pre {
   background: var(--sidebar-bg);
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   padding: 12px;
   overflow-x: auto;
   margin: 8px 0;
@@ -643,7 +781,7 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
   background: transparent;
   border: none;
   padding: 0;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   line-height: 1.5;
   /* Token spans inherit mono font from <code>; color comes from tok-* below. */
 }
@@ -651,9 +789,9 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
    vars so the palette follows --accent and the text-muted family; adding
    a theme system later just means overriding these vars. The class set is
    the canonical, stable one classHighlighter emits (tok-keyword …). */
-.reading-view-body .tok-keyword   { color: var(--accent); }
+.reading-view-body .tok-keyword   { color: var(--accent-text); }
 .reading-view-body .tok-atom,
-.reading-view-body .tok-bool      { color: var(--accent); }
+.reading-view-body .tok-bool      { color: var(--accent-text); }
 .reading-view-body .tok-string,
 .reading-view-body .tok-string2   { color: var(--link); }
 .reading-view-body .tok-number    { color: var(--link); }
@@ -662,7 +800,7 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
 .reading-view-body .tok-propertyName { color: var(--text); }
 .reading-view-body .tok-definition { color: var(--text); font-weight: 600; }
 .reading-view-body .tok-typeName,
-.reading-view-body .tok-namespace { color: var(--accent-hover); }
+.reading-view-body .tok-namespace { color: var(--accent-text); }
 .reading-view-body .tok-operator,
 .reading-view-body .tok-punctuation { color: var(--text-muted); }
 .reading-view-body .tok-heading,
@@ -677,19 +815,24 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
 .reading-view-body a:hover { text-decoration: underline; }
 .reading-view-body blockquote {
   border-left: 3px solid var(--accent);
-  padding-left: 12px;
+  background: var(--panel-bg);
+  padding: 8px 14px;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   color: var(--text-muted);
-  margin: 8px 0;
+  margin: 0.9em 0;
+  text-wrap: pretty;
 }
 /* Broken wikilinks rendered by the Rust parser */
 .reading-view-body a.wikilink-unresolved { color: var(--text-faint); font-style: italic; }
 .reading-view-loading, .reading-view-error { color: var(--text-muted); font-style: italic; }
 
-/* Scrollbar styles */
-::-webkit-scrollbar { width: 6px; height: 6px; }
-::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
-::-webkit-scrollbar-thumb:hover { background: var(--text-faint); }
+/* Scrollbar styles (legacy WebKit fallback only when scrollbar-color unsupported) */
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); border-radius: var(--radius-xs); }
+  ::-webkit-scrollbar-thumb:hover { background: var(--text-faint); }
+}
 
 /* ── STATUS BAR ── */
 .status-bar {
@@ -702,6 +845,7 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
   padding: 0 8px;
   flex-shrink: 0;
   font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
 
@@ -715,9 +859,17 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
   display: flex;
   align-items: center;
   gap: 4px;
+  min-height: 20px;
+  padding: 0 4px;
+  border-radius: var(--radius-xs);
   font-size: var(--font-size-xs);
   color: var(--text-muted);
   cursor: pointer;
+}
+.vault-name:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+  border-radius: var(--radius-xs);
 }
 .vault-name svg { width: 12px; height: 12px; }
 
@@ -725,13 +877,34 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
 .status-divider { width: 1px; height: 12px; background: var(--border); }
 
 .status-btn {
-  width: 18px;
-  height: 18px;
-  border-radius: 3px;
-  font-size: 11px;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-xs);
+  font-size: var(--font-size-xs);
   color: var(--text-muted);
 }
 .status-btn:hover { color: var(--text); background: var(--hover-bg); }
 .status-btn svg { width: 12px; height: 12px; }
 
 .status-icon { width: 12px; height: 12px; }
+
+.tab-action-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.tab-action-btn:disabled:hover {
+  background: none;
+  color: var(--text-muted);
+}
+
+/* ── NARROW WINDOW RESPONSIVENESS ── */
+@media (max-width: 960px) {
+  :root {
+    --left-panel-w: 212px;
+    --right-panel-w: 212px;
+  }
+  .editor-content,
+  .workspace-split .editor-content {
+    padding: 24px 20px;
+  }
+}

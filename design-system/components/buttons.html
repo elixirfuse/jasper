@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en" data-scheme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Jasper — Buttons &amp; Actions</title>
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <main class="ds-page">
+    <header class="ds-header">
+      <div class="ds-header-text">
+        <h1 class="ds-title">Buttons &amp; Actions</h1>
+        <p class="ds-subtitle">Secondary neutral, primary brand accent, destructive outline, and toolbar icon buttons.</p>
+      </div>
+      <button type="button" class="ds-btn" id="scheme-toggle" aria-label="Toggle light or dark scheme">Light Mode</button>
+    </header>
+
+    <section class="ds-section">
+      <h2 class="ds-section-label">Standard Actions</h2>
+      <div class="ds-card">
+        <div class="ds-row">
+          <button type="button" class="ds-btn">Cancel</button>
+          <button type="button" class="ds-btn ds-btn-primary">Create</button>
+          <button type="button" class="ds-btn ds-btn-danger">Delete</button>
+          <button type="button" class="ds-btn" disabled>Disabled</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="ds-section">
+      <h2 class="ds-section-label">Toolbar &amp; Ribbon Icon Buttons</h2>
+      <div class="ds-card">
+        <div class="ds-row">
+          <button type="button" class="ds-icon-btn active" aria-label="Files">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          </button>
+          <button type="button" class="ds-icon-btn" aria-label="Search">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          </button>
+          <button type="button" class="ds-icon-btn" aria-label="Bookmarks">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+          </button>
+          <button type="button" class="ds-icon-btn" aria-label="Settings">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </button>
+        </div>
+      </div>
+    </section>
+  </main>
+  <script>
+    const btn = document.getElementById('scheme-toggle');
+    btn.addEventListener('click', () => {
+      const next = document.documentElement.dataset.scheme === 'light' ? 'dark' : 'light';
+      document.documentElement.dataset.scheme = next;
+      btn.textContent = next === 'light' ? 'Dark Mode' : 'Light Mode';
+    });
+  </script>
+</body>
+</html>

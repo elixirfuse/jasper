@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<!--
+  Community Plugins panel — headless acceptance test (EH-0003 follow-on).
+  Verifies that the Settings > Community Plugins panel renders REAL plugins
+  from api.listPlugins() (not hardcoded exemplars), shows each plugin's author
+  read from its manifest (falling back to "Jasper Developer" when the manifest
+  author is empty), reflects the enabled-ids list, and shows an empty state
+  when no community plugins are installed.
+
+  The HTML stubs window.__TAURI__.core.invoke so api.listPlugins() /
+  api.getCommunityPlugins() run headless against in-memory data.
+
+  The old panel rendered 9 hardcoded Obsidian exemplars with their original
+  authors ("Michael Brenan", "Tony Grosinger"); this test proves the panel now
+  renders whatever list_plugins returns, with the author taken from the
+  manifest, so authored plugins don't show a foreign author name.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Community Plugins Headless Test</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre  { margin: 0; }
+  </style>
+</head>
+<body>
+
+<div id="settings-content"></div>
+<div id="output"></div>
+
+<script>
+'use strict';
+
+// ── Test harness ─────────────────────────────────────────
+const results = [];
+let failures = 0;
+
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label +
+      (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  const summary = document.createElement('pre');
+  summary.style.marginTop = '1em';
+  summary.className = failures === 0 ? 'pass' : 'fail';
+  summary.textContent = failures === 0
+    ? `\nAll ${results.length} assertions passed.`
+    : `\n${failures} of ${results.length} assertions FAILED.`;
+  out.appendChild(summary);
+
+  window.__TEST_RESULT__   = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__  = results;
+}
+
+// Globals the loaded scripts expect.
+const SETTINGS_PANELS = {};
+const state = { activeVaultId: 'vault-1' };
+const $  = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+
+// Stubbed plugin discovery. Mutated between scenarios to test the empty state.
+let _stubPlugins = [
+  { id: 'my-plugin',    name: 'My Plugin',    version: '1.0.0', author: 'Jasper Developer', description: 'Authored by me' },
+  { id: 'no-author',    name: 'No Author',    version: '0.1.0', author: '',                description: 'Manifest omits author' },
+  { id: 'third-party',  name: 'Third Party',  version: '2.3.1', author: 'Obsidian Author', description: 'Real third-party author' },
+];
+// Snapshot used to reset between scenarios (deep copy so filters don't leak).
+const _initialPlugins = JSON.parse(JSON.stringify(_stubPlugins));
+
+// Recorded invoke calls so scenarios can assert the UI drives the right command.
+let uninstallCalls = [];
+let installCalls = [];
+
+// Always confirm destructive actions in the headless env (no real dialog).
+window.confirm = () => true;
+
+window.__TAURI__ = {
+  core: {
+    invoke(cmd, args) {
+      return new Promise((resolve, reject) => {
+        setTimeout(() => {
+          switch (cmd) {
+            case 'list_plugins':
+              resolve(JSON.parse(JSON.stringify(_stubPlugins)));
+              break;
+            case 'get_community_plugins':
+              resolve(['my-plugin']); // only my-plugin enabled
+              break;
+            case 'set_community_plugins':
+            case 'trust_plugin':
+              resolve(undefined);
+              break;
+            case 'uninstall_plugin':
+              uninstallCalls.push(args.pluginId);
+              _stubPlugins = _stubPlugins.filter(p => p.id !== args.pluginId);
+              resolve(undefined);
+              break;
+            case 'install_plugin':
+              installCalls.push(args.folderPath);
+              _stubPlugins.push({ id: 'new-plugin', name: 'New Plugin', version: '1.0.0', author: 'New Author', description: 'Installed from folder' });
+              resolve({ id: 'new-plugin', name: 'New Plugin', version: '1.0.0', author: 'New Author', dir: '/vault/.jasper/plugins/new-plugin' });
+              break;
+            default:
+              reject({ code: 'Unknown', message: 'unhandled cmd ' + cmd });
+          }
+        }, 0);
+      });
+    },
+  },
+  // Native folder picker used by the "Install from folder" button.
+  dialog: {
+    open: () => Promise.resolve('/fake/plugin-folder'),
+  },
+};
+</script>
+
+<!-- Load the same globals the real app uses for this panel. -->
+<script src="../js/translations/translations.js"></script>
+<script src="../js/core/l10n.js"></script>
+<script src="../js/ui/file_tree.js"></script>
+<script src="../js/api/api.js"></script>
+<script src="../js/api/api_settings.js"></script>
+<script src="../js/settings_panels/community_plugins.js"></script>
+<script src="../js/settings_panels/settings_ui_plugins.js"></script>
+
+<script>
+'use strict';
+
+async function runTests() {
+  const content = document.getElementById('settings-content');
+
+  // ── Scenario 1: real plugins render, author from manifest ──────────
+  content.innerHTML = SETTINGS_PANELS['community-plugins'];
+  await _initCommunityPluginsPanel();
+
+  const list = $('community-plugins-list');
+  const rows = list.querySelectorAll('.settings-item');
+  assert('renders one row per discovered plugin', rows.length === 3,
+    'rows=' + rows.length);
+
+  const myVer = $('setting-community-plugin-my-plugin-ver');
+  assert('manifest author shown (Jasper Developer)',
+    myVer && /By Jasper Developer/.test(myVer.textContent),
+    'ver=' + (myVer && myVer.textContent));
+  assert('version label shown',
+    myVer && /Version: 1\.0\.0/.test(myVer.textContent),
+    'ver=' + (myVer && myVer.textContent));
+
+  const noAuthVer = $('setting-community-plugin-no-author-ver');
+  assert('empty manifest author falls back to Jasper Developer',
+    noAuthVer && /By Jasper Developer/.test(noAuthVer.textContent),
+    'ver=' + (noAuthVer && noAuthVer.textContent));
+
+  const thirdVer = $('setting-community-plugin-third-party-ver');
+  assert('third-party manifest author shown verbatim',
+    thirdVer && /By Obsidian Author/.test(thirdVer.textContent),
+    'ver=' + (thirdVer && thirdVer.textContent));
+
+  const currentDesc = $('setting-community-current-desc');
+  assert('current-plugins count reflects discovered plugins',
+    currentDesc && /3/.test(currentDesc.textContent),
+    'desc=' + (currentDesc && currentDesc.textContent));
+
+  const myCb = list.querySelector('input[data-plugin-id="my-plugin"]');
+  const thirdCb = list.querySelector('input[data-plugin-id="third-party"]');
+  assert('enabled plugin checkbox is checked', myCb && myCb.checked === true);
+  assert('disabled plugin checkbox is unchecked', thirdCb && thirdCb.checked === false);
+
+  const emptyEl = $('community-plugins-empty');
+  assert('empty state hidden when plugins exist', emptyEl && emptyEl.hidden === true);
+
+  // ── Scenario 2: no installed plugins → empty state ────────────────
+  // Re-render the shell and re-query, since innerHTML replaced the nodes.
+  _stubPlugins = [];
+  content.innerHTML = SETTINGS_PANELS['community-plugins'];
+  await _initCommunityPluginsPanel();
+
+  const list2 = $('community-plugins-list');
+  const emptyEl2 = $('community-plugins-empty');
+  assert('empty state shown when no plugins installed',
+    emptyEl2 && emptyEl2.hidden === false);
+  assert('list container empty when no plugins installed',
+    list2.querySelectorAll('.settings-item').length === 0);
+
+  // ── Scenario 3: uninstall removes the plugin row + calls the command ──
+  // Reset to a populated list and re-render so the 🗑 button exists.
+  _stubPlugins = JSON.parse(JSON.stringify(_initialPlugins));
+  uninstallCalls = [];
+  content.innerHTML = SETTINGS_PANELS['community-plugins'];
+  await _initCommunityPluginsPanel();
+
+  const delBtn = $('setting-community-plugin-third-party-uninstall');
+  assert('uninstall button exists per plugin row', !!delBtn);
+  if (delBtn) delBtn.click();
+  // Handler is async (invoke + re-render); wait for it to settle.
+  await new Promise(r => setTimeout(r, 60));
+
+  assert('uninstall drives uninstall_plugin with the plugin id',
+    uninstallCalls.length === 1 && uninstallCalls[0] === 'third-party',
+    'calls=' + JSON.stringify(uninstallCalls));
+  const list3 = $('community-plugins-list');
+  assert('row removed after uninstall',
+    !$('setting-community-plugin-third-party-ver')
+      && list3.querySelectorAll('.settings-item').length === 2,
+    'rows=' + list3.querySelectorAll('.settings-item').length);
+
+  // ── Scenario 4: install from folder adds the plugin row + calls command ──
+  _stubPlugins = JSON.parse(JSON.stringify(_initialPlugins));
+  uninstallCalls = [];
+  installCalls = [];
+  content.innerHTML = SETTINGS_PANELS['community-plugins'];
+  await _initCommunityPluginsPanel();
+
+  const installBtn = $('setting-community-install-btn');
+  assert('install-from-folder button exists', !!installBtn);
+  if (installBtn) installBtn.click();
+  await new Promise(r => setTimeout(r, 60));
+
+  assert('install drives install_plugin with the chosen folder',
+    installCalls.length === 1 && installCalls[0] === '/fake/plugin-folder',
+    'calls=' + JSON.stringify(installCalls));
+  const list4 = $('community-plugins-list');
+  assert('row added after install',
+    !!$('setting-community-plugin-new-plugin-ver')
+      && list4.querySelectorAll('.settings-item').length === 4,
+    'rows=' + list4.querySelectorAll('.settings-item').length);
+
+  printResults();
+}
+
+runTests();
+</script>
+</body>
+</html>

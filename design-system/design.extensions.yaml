@@ -1,0 +1,138 @@
+schemaVersion: design-extensions/v1
+version: 1
+platforms:
+  - macos
+  - windows
+  - linux
+  - web
+
+themes:
+  jasper.dark:
+    background: "#141312"
+    foreground: "#efece7"
+    sidebar: "#1b1918"
+    card: "#211f1d"
+    popover: "#262421"
+    secondary: "#2e2b28"
+    active-bg: "#383430"
+    muted-foreground: "#a6a097"
+    text-faint: "#928c84"
+    border: "rgba(239, 236, 231, 0.12)"
+    accent: "#c04a27"
+    accent-hover: "#a33f21"
+    accent-text: "#f0997e"
+    accent-foreground: "#ffffff"
+    link: "#6ab0b8"
+    destructive: "#eb6f67"
+    graph-bg: "#0f0e0d"
+    canvas-bg: "#11100f"
+  jasper.light:
+    background: "#faf8f5"
+    foreground: "#1f1d1a"
+    sidebar: "#f1eee8"
+    card: "#f4f1eb"
+    popover: "#ffffff"
+    secondary: "#ebe6de"
+    active-bg: "#e1dbd1"
+    muted-foreground: "#5c564e"
+    text-faint: "#6c665d"
+    border: "rgba(31, 29, 26, 0.14)"
+    accent: "#c04a27"
+    accent-hover: "#a33f21"
+    accent-text: "#9f3d20"
+    accent-foreground: "#ffffff"
+    link: "#1d6b73"
+    destructive: "#b42820"
+    graph-bg: "#f1eee8"
+    canvas-bg: "#eeeae3"
+  slate.dark:
+    background: "#111215"
+    foreground: "#f1f3f5"
+    sidebar: "#16181d"
+    card: "#1b1d23"
+    popover: "#1e2027"
+    secondary: "#262932"
+    active-bg: "#303440"
+    muted-foreground: "#a0a6b3"
+    text-faint: "#8c93a1"
+    border: "rgba(255, 255, 255, 0.11)"
+    accent: "#c04a27"
+    accent-text: "#f0997e"
+    accent-foreground: "#ffffff"
+    link: "#6cb2ff"
+    destructive: "#f2726c"
+    graph-bg: "#0c0d10"
+    canvas-bg: "#0e0f13"
+  slate.light:
+    background: "#ffffff"
+    foreground: "#18191d"
+    sidebar: "#f4f5f7"
+    card: "#f7f8fa"
+    popover: "#ffffff"
+    secondary: "#eaedf1"
+    active-bg: "#dfe3ea"
+    muted-foreground: "#575e6c"
+    text-faint: "#636b7a"
+    border: "#d9dde4"
+    accent: "#c04a27"
+    accent-text: "#9f3d20"
+    accent-foreground: "#ffffff"
+    link: "#1a64c2"
+    destructive: "#b82a22"
+    graph-bg: "#f4f5f7"
+    canvas-bg: "#f1f3f6"
+  obsidian.dark:
+    background: "#1e1e1e"
+    foreground: "#dcddde"
+    sidebar: "#1a1a1a"
+    card: "#252525"
+    popover: "#202020"
+    secondary: "#2a2a2a"
+    active-bg: "#333333"
+    muted-foreground: "#a0a0a0"
+    text-faint: "#929292"
+    border: "#333333"
+    accent: "#c04a27"
+    accent-text: "#f0997e"
+    accent-foreground: "#ffffff"
+    link: "#64a8eb"
+    destructive: "#f07171"
+  obsidian.light:
+    background: "#ffffff"
+    foreground: "#222222"
+    sidebar: "#f2f3f5"
+    card: "#f2f3f5"
+    popover: "#ffffff"
+    secondary: "#e3e3e3"
+    active-bg: "#d4d4d4"
+    muted-foreground: "#595959"
+    text-faint: "#666666"
+    border: "#e0e0e0"
+    accent: "#c04a27"
+    accent-text: "#9f3d20"
+    accent-foreground: "#ffffff"
+    link: "#1c61b8"
+    destructive: "#b52720"
+
+accessibility:
+  contrastMinimumNormal: 4.5
+  contrastMinimumLarge: 3.0
+  darkCustomTarget: 7.0
+  desktopHitTargetMin: 20px
+  desktopHitTargetDefault: 28px
+  reducedMotion: "@media (prefers-reduced-motion: reduce)"
+  increasedContrast: "@media (prefers-contrast: more)"
+  iconButtonsRequireAriaLabel: true
+
+elevation:
+  sm: "0 2px 8px rgba(0, 0, 0, 0.35)"
+  md: "0 4px 16px rgba(0, 0, 0, 0.5)"
+  lg: "0 8px 36px rgba(0, 0, 0, 0.6)"
+
+layers:
+  local: 5
+  modal: 200
+  popover: 200
+  menu: 300
+  tooltip: 400
+  toast: 500

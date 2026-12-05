@@ -38,16 +38,19 @@ function renderQuickSwitcherResults(query) {
     : files;
 
   if (!filtered.length) {
-    results.innerHTML = `<div class="qs-item" style="color:var(--text-muted)" data-i18n-text="generic.no_matching">${I18n.t("generic.no_matching")}</div>`;
+    results.innerHTML = `<div class="qs-item qs-empty" data-i18n-text="generic.no_matching">${I18n.t("generic.no_matching")}</div>`;
     return;
   }
 
   results.innerHTML = filtered.map((f, i) => {
     const name = f.name.replace('.md','').replace('.canvas','');
+    const rel = f.rel_path || '';
+    const slash = rel.lastIndexOf('/');
+    const dir = slash > 0 ? rel.slice(0, slash) : '';
     const icon = f.name.endsWith('.canvas')
-      ? `<svg viewBox="0 0 24 24" width="14" height="14"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>`
-      : `<svg viewBox="0 0 24 24" width="14" height="14"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`;
-    return `<div class="qs-item${i === 0 ? ' selected' : ''}" data-file="${_escapeHtml(f.name)}" data-path="${_escapeHtml(f.rel_path || '')}">${icon}<span>${_escapeHtml(name)}</span></div>`;
+      ? `<svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>`
+      : `<svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`;
+    return `<div class="qs-item${i === 0 ? ' selected' : ''}" data-file="${_escapeHtml(f.name)}" data-path="${_escapeHtml(rel)}">${icon}<span>${_escapeHtml(name)}</span>${dir ? `<span class="qs-item-path">${_escapeHtml(dir)}</span>` : ''}</div>`;
   }).join('');
 
   results.querySelectorAll('.qs-item').forEach(item => {
@@ -81,6 +84,36 @@ function closeCommandPalette() {
   $('command-palette-modal').classList.add('hidden');
 }
 
+function _commandIcon(cmdId) {
+  switch (cmdId) {
+    case 'create-new-note':
+    case 'open-daily-note':
+    case 'new-tab':
+      return `<svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>`;
+    case 'open-quick-switcher':
+    case 'search-in-vault':
+      return `<svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`;
+    case 'open-settings':
+      return `<svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`;
+    case 'split-right':
+    case 'split-down':
+    case 'toggle-left-sidebar':
+    case 'toggle-right-sidebar':
+    case 'close-pane':
+    case 'close-tab':
+      return `<svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/></svg>`;
+    case 'toggle-reading-view':
+      return `<svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>`;
+    case 'open-graph-view':
+      return `<svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14"><circle cx="12" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><line x1="12" y1="7" x2="5" y2="17"/><line x1="12" y1="7" x2="19" y2="17"/></svg>`;
+    case 'create-canvas':
+    case 'export-canvas-png':
+      return `<svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>`;
+    default:
+      return `<svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`;
+  }
+}
+
 function renderCommandResults(query) {
   const results = $('cp-results');
   const commandsWithTranslatedLabels = COMMANDS.map(c => {
@@ -94,7 +127,7 @@ function renderCommandResults(query) {
     : commandsWithTranslatedLabels;
 
   if (!filtered.length) {
-    results.innerHTML = `<div class="cp-item" style="color:var(--text-muted)" data-i18n-text="commands.no_matching">${I18n.t("commands.no_matching")}</div>`;
+    results.innerHTML = `<div class="cp-item cp-empty" data-i18n-text="commands.no_matching">${I18n.t("commands.no_matching")}</div>`;
     return;
   }
 
@@ -119,7 +152,7 @@ function renderCommandResults(query) {
         : '';
     return `
     <div class="cp-item${i === 0 && !unimpl ? ' selected' : ''}${unimpl ? ' cp-item-unimplemented' : ''}" data-cmd-id="${c.id || ''}" data-cmd-label="${_escapeHtml(c.label)}">
-      <svg viewBox="0 0 24 24" width="14" height="14"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+      ${_commandIcon(c.id)}
       <span>${_escapeHtml(c.label)}</span>
       ${trailing}
     </div>`;

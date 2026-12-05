@@ -126,6 +126,8 @@ pub fn run() {
             commands::get_community_plugins,
             commands::set_community_plugins,
             commands::read_plugin_file,
+            commands::uninstall_plugin,
+            commands::install_plugin,
             commands::is_plugin_trusted,
             commands::trust_plugin,
             commands::list_themes,

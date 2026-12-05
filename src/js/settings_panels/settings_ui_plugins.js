@@ -36,36 +36,82 @@ async function _initCorePluginsPanel() {
   }
 }
 
-// Read community plugin enabled ids from disk, sync checkboxes, and wire
-// change handlers so toggling a plugin persists the full enabled-ids list.
-async function _initCommunityPluginsPanel() {
-  const currentDesc = $('setting-community-current-desc');
-  if (currentDesc) {
-    currentDesc.textContent = I18n.t('settings.community_plugins.current_desc', { count: INSTALLED_PLUGIN_ENTRIES.length });
-  }
-  for (const entry of INSTALLED_PLUGIN_ENTRIES) {
-    const verEl = document.getElementById(`setting-community-plugin-${entry.id}-ver`);
-    if (verEl) {
-      const verText = I18n.t('settings.community_plugins.version_label', { ver: entry.ver });
-      const authorText = entry.author ? ' · ' + I18n.t('settings.community_plugins.by_author', { author: entry.author }) : '';
-      verEl.textContent = verText + authorText;
-    }
-  }
+// Build one installed-plugin row. Manifest fields are untrusted synced input,
+// so every value goes through _escapeHtml() before the innerHTML sink. Author
+// comes from the plugin's own manifest; authored plugins that omit it fall
+// back to "Jasper Developer" (default_author) rather than a foreign name.
+function _renderCommunityPluginRow(p, checked) {
+  const id = p.id || '';
+  const safeId = _escapeHtml(id);
+  const safeName = _escapeHtml(p.name || id);
+  const safeDesc = _escapeHtml(p.description || '');
+  const author = (p.author && p.author.trim())
+    ? p.author.trim()
+    : I18n.t('settings.community_plugins.default_author');
+  const authorText = ' · ' + I18n.t('settings.community_plugins.by_author', { author: _escapeHtml(author) });
+  const verText = I18n.t('settings.community_plugins.version_label', { ver: _escapeHtml(p.version || '') });
+  return `
+    <div class="settings-item settings-item--top">
+      <div class="settings-item-info">
+        <div class="settings-item-label" id="setting-community-plugin-${safeId}-lbl">${safeName}</div>
+        <div class="settings-item-desc" id="setting-community-plugin-${safeId}-ver">${verText}${authorText}</div>
+        <div class="settings-item-desc" id="setting-community-plugin-${safeId}-desc">${safeDesc}</div>
+      </div>
+      <div class="settings-item-control settings-item-control--actions">
+        <button class="settings-icon-btn" title="Options" data-i18n-title="settings.community_plugins.opt_title" aria-labelledby="setting-community-plugin-${safeId}-lbl">⚙</button>
+        <button class="settings-icon-btn" title="Pin to ribbon" data-i18n-title="settings.community_plugins.pin_title" aria-labelledby="setting-community-plugin-${safeId}-lbl">+</button>
+        <button class="settings-icon-btn" title="Favorite" data-i18n-title="settings.community_plugins.fav_title" aria-labelledby="setting-community-plugin-${safeId}-lbl">♥</button>
+        <button id="setting-community-plugin-${safeId}-uninstall" class="community-uninstall-btn settings-icon-btn settings-icon-btn--danger" data-plugin-id="${safeId}" title="Uninstall" data-i18n-title="settings.community_plugins.un_title" aria-labelledby="setting-community-plugin-${safeId}-lbl">🗑</button>
+        <label class="toggle settings-toggle-spaced"><input type="checkbox" data-plugin-id="${safeId}" aria-labelledby="setting-community-plugin-${safeId}-lbl" aria-describedby="setting-community-plugin-${safeId}-desc" ${checked ? 'checked' : ''} /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
+      </div>
+    </div>`;
+}
 
-  if (!window.__TAURI__) return; // headless test env — leave static defaults
-  let enabledIds;
+// Render the installed community plugins from disk (api.listPlugins()), sync
+// each toggle to the enabled-ids list (api.getCommunityPlugins()), and wire
+// change handlers so toggling persists the full enabled-ids list.
+async function _initCommunityPluginsPanel() {
+  const listEl = $('community-plugins-list');
+  if (!listEl) return; // shell not mounted
+  const emptyEl = $('community-plugins-empty');
+
+  // No Tauri runtime (headless test env) — leave the shell; the real render
+  // needs a vault + api.listPlugins(), which the headless stub doesn't serve.
+  if (!window.__TAURI__) return;
+
+  let plugins = [];
+  try {
+    plugins = await api.listPlugins();
+  } catch (err) {
+    console.warn('[settings] listPlugins failed, showing empty', err);
+  }
+  let enabledIds = [];
   try {
     enabledIds = await api.getCommunityPlugins();
   } catch (err) {
-    console.warn('[settings] getCommunityPlugins failed, using static defaults', err);
-    return;
+    console.warn('[settings] getCommunityPlugins failed, assuming none enabled', err);
   }
-  const toggles = document.querySelectorAll('#settings-content input[data-plugin-id]');
+  if (!Array.isArray(plugins)) plugins = [];
+  if (!Array.isArray(enabledIds)) enabledIds = [];
   const enabledSet = new Set(enabledIds);
+
+  const currentDesc = $('setting-community-current-desc');
+  if (currentDesc) {
+    currentDesc.textContent = I18n.t('settings.community_plugins.current_desc', { count: plugins.length });
+  }
+
+  if (plugins.length === 0) {
+    if (emptyEl) emptyEl.hidden = false;
+    listEl.innerHTML = '';
+  } else {
+    if (emptyEl) emptyEl.hidden = true;
+    listEl.innerHTML = plugins.map(p => _renderCommunityPluginRow(p, enabledSet.has(p.id))).join('');
+  }
+
+  const toggles = listEl.querySelectorAll('input[data-plugin-id]');
   for (const cb of toggles) {
     const id = cb.getAttribute('data-plugin-id');
     if (!id) continue;
-    cb.checked = enabledSet.has(id);
     cb.addEventListener('change', () => {
       if (cb.checked) {
         enabledSet.add(id);
@@ -87,6 +133,78 @@ async function _initCommunityPluginsPanel() {
       api.setCommunityPlugins(Array.from(enabledSet)).catch(err => {
         console.error('[settings] setCommunityPlugins failed', err);
       });
+    });
+  }
+
+  // Live-reconcile loaded plugins to the current enabled+trusted set (reuses
+  // the boot loader's consent gate so a single install/uninstall doesn't need
+  // a bespoke unload path). No-ops in the headless test env where _bootPlugins
+  // is undefined.
+  async function _reconcilePlugins() {
+    if (typeof _shutdownPlugins === 'function') await _shutdownPlugins();
+    if (typeof _bootPlugins === 'function') await _bootPlugins(state.settings?.vault_path || '');
+  }
+
+  // Uninstall: confirm, delete the folder, drop from enabled set, live-unload,
+  // re-render. The Rust command only deletes the folder; enable-state + trust
+  // stay (re-install would just re-prompt trust), and the removed id is
+  // persisted here so _bootPlugins won't try to load it.
+  for (const btn of listEl.querySelectorAll('.community-uninstall-btn')) {
+    const id = btn.getAttribute('data-plugin-id')
+      || btn.id.replace(/^setting-community-plugin-/, '').replace(/-uninstall$/, '');
+    if (!id) continue;
+    btn.addEventListener('click', async () => {
+      const manifest = plugins.find(p => p.id === id);
+      const name = manifest ? (manifest.name || id) : id;
+      if (!window.confirm || !window.confirm(
+        I18n.t('settings.community_plugins.confirm_uninstall', { name: name }))) return;
+      try {
+        await api.uninstallPlugin(id);
+        enabledSet.delete(id);
+        await api.setCommunityPlugins(Array.from(enabledSet));
+        await _reconcilePlugins();
+      } catch (err) {
+        console.error('[settings] uninstall failed for', id, err);
+        if (typeof _routeError === 'function') _routeError(err);
+        return;
+      }
+      await _initCommunityPluginsPanel();
+    });
+  }
+
+  // Install from folder: native picker -> copy into .jasper/plugins -> enable
+  // + trust + live-load. Falls back to window.prompt when the Tauri dialog
+  // plugin is unavailable (e.g. headless test env stubs it).
+  const installBtn = $('setting-community-install-btn');
+  if (installBtn && !installBtn.dataset.bound) {
+    installBtn.dataset.bound = '1';
+    installBtn.addEventListener('click', async () => {
+      let folder = null;
+      const dialog = window.__TAURI__ && window.__TAURI__.dialog;
+      if (dialog && typeof dialog.open === 'function') {
+        folder = await dialog.open({ directory: true, multiple: false });
+      } else {
+        folder = window.prompt('Choose the plugin folder to install');
+      }
+      if (!folder || !String(folder).trim()) return;
+      folder = String(folder).trim();
+      try {
+        const manifest = await api.installPlugin(folder);
+        // Only persist as enabled once trust is recorded: a plugin in the
+        // enabled set but missing from the trusted set is skipped on next boot
+        // (consent gate), so enabling-before-trust leaves it dead-but-ticked.
+        if (state.activeVaultId) {
+          await api.trustPlugin(state.activeVaultId, manifest.id);
+          enabledSet.add(manifest.id);
+          await api.setCommunityPlugins(Array.from(enabledSet));
+        }
+        await _reconcilePlugins();
+      } catch (err) {
+        console.error('[settings] install failed for', folder, err);
+        if (typeof _routeError === 'function') _routeError(err);
+        return;
+      }
+      await _initCommunityPluginsPanel();
     });
   }
 

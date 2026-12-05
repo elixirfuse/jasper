@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en" data-scheme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Jasper — Surfaces &amp; Navigation</title>
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <main class="ds-page">
+    <header class="ds-header">
+      <div class="ds-header-text">
+        <h1 class="ds-title">Surfaces &amp; Navigation</h1>
+        <p class="ds-subtitle">Workspace tab strip, file tree rows, unified typography, and semantic surface elevation.</p>
+      </div>
+      <button type="button" class="ds-btn" id="scheme-toggle" aria-label="Toggle light or dark scheme">Light Mode</button>
+    </header>
+
+    <section class="ds-section">
+      <h2 class="ds-section-label">Tab Strip</h2>
+      <div class="ds-tabs" role="tablist">
+        <button type="button" class="ds-tab active" role="tab" aria-selected="true">Welcome</button>
+        <button type="button" class="ds-tab" role="tab" aria-selected="false">Architecture.md</button>
+        <button type="button" class="ds-tab" role="tab" aria-selected="false">Graph view</button>
+      </div>
+    </section>
+
+    <section class="ds-grid">
+      <div class="ds-card">
+        <h2 class="ds-section-label">File Tree States</h2>
+        <div class="ds-tree-item">Notes/</div>
+        <div class="ds-tree-item active">Welcome.md</div>
+        <div class="ds-tree-item">Release Notes 0.1.0.md</div>
+      </div>
+
+      <div class="ds-card">
+        <h2 class="ds-section-label">Unified Editor Typography</h2>
+        <div class="ds-prose-title" style="font-size: 24px; margin-bottom: 4px;">Welcome</div>
+        <div class="ds-prose-body">
+          <p>Both Edit and Reading views share the SF Pro / system sans stack at 16px with 1.6 line height.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+  <script>
+    const btn = document.getElementById('scheme-toggle');
+    btn.addEventListener('click', () => {
+      const next = document.documentElement.dataset.scheme === 'light' ? 'dark' : 'light';
+      document.documentElement.dataset.scheme = next;
+      btn.textContent = next === 'light' ? 'Dark Mode' : 'Light Mode';
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en" data-scheme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Jasper — Inputs &amp; Controls</title>
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <main class="ds-page">
+    <header class="ds-header">
+      <div class="ds-header-text">
+        <h1 class="ds-title">Inputs &amp; Controls</h1>
+        <p class="ds-subtitle">Standardized text fields, dropdown selects, toggles, accessible tags, and keyboard shortcuts.</p>
+      </div>
+      <button type="button" class="ds-btn" id="scheme-toggle" aria-label="Toggle light or dark scheme">Light Mode</button>
+    </header>
+
+    <section class="ds-grid">
+      <div class="ds-card">
+        <div class="ds-field">
+          <label class="ds-label" for="note-name">Note Title</label>
+          <input id="note-name" class="ds-input" type="text" placeholder="Meeting Notes..." />
+          <span class="ds-help">Uses 6px radius (--radius-md) and accent focus glow.</span>
+        </div>
+
+        <div class="ds-field">
+          <label class="ds-label" for="theme-select">Named Theme</label>
+          <select id="theme-select" class="ds-select">
+            <option value="jasper">Jasper (Default)</option>
+            <option value="obsidian">Obsidian</option>
+            <option value="shadcn">shadcn</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="ds-card">
+        <div class="ds-row" style="justify-content: space-between;">
+          <div>
+            <div class="ds-label">Automatically update internal links</div>
+            <div class="ds-help">Prompt before rewriting links on rename</div>
+          </div>
+          <label class="ds-toggle">
+            <input type="checkbox" checked aria-label="Automatically update internal links" />
+            <span class="ds-toggle-track"></span>
+            <span class="ds-toggle-knob"></span>
+          </label>
+        </div>
+
+        <div class="ds-row">
+          <span class="ds-tag">#architecture</span>
+          <span class="ds-tag">#design-system</span>
+          <kbd class="ds-kbd">Cmd+P</kbd>
+          <kbd class="ds-kbd">Cmd+,</kbd>
+        </div>
+      </div>
+    </section>
+  </main>
+  <script>
+    const btn = document.getElementById('scheme-toggle');
+    btn.addEventListener('click', () => {
+      const next = document.documentElement.dataset.scheme === 'light' ? 'dark' : 'light';
+      document.documentElement.dataset.scheme = next;
+      btn.textContent = next === 'light' ? 'Dark Mode' : 'Light Mode';
+    });
+  </script>
+</body>
+</html>

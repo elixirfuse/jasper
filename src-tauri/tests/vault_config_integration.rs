@@ -48,7 +48,7 @@ fn load_with_no_jasper_dir_yields_defaults() {
     let (_guard, root) = common::build_vault();
     // No .jasper/ at all.
     let cfg = load_vault_config(&root).expect("load");
-    assert_eq!(cfg["accent_color"], "#7c3aed");
+    assert_eq!(cfg["accent_color"], "#c04a27");
     assert_eq!(cfg["font_size"], 16);
     assert_eq!(cfg["delete_mode"], "system");
 }
@@ -134,7 +134,7 @@ fn seed_defaults_writes_once_and_lifts_legacy() {
 fn external_edit_is_reflected_by_reload() {
     let (_guard, root) = common::build_vault();
     let first = load_vault_config(&root).expect("load");
-    assert_eq!(first["accent_color"], "#7c3aed");
+    assert_eq!(first["accent_color"], "#c04a27");
 
     // Simulate an external edit (another tool, or a synced change) to
     // appearance.json.
@@ -170,7 +170,7 @@ fn load_treats_non_object_file_as_empty() {
     std::fs::write(path, "[1, 2, 3]").unwrap();
 
     let cfg = load_vault_config(&root).expect("load");
-    assert_eq!(cfg["accent_color"], "#7c3aed");
+    assert_eq!(cfg["accent_color"], "#c04a27");
 }
 
 // ── attachment keys round-trip and route to app.json ──

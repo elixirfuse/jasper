@@ -1,0 +1,2439 @@
+{
+  "version": 1,
+  "source": {
+    "kind": "web",
+    "locator": "app://jasper/index.html"
+  },
+  "scope": {
+    "viewport": {
+      "width": 1280,
+      "height": 800
+    },
+    "colorScheme": "normal",
+    "rootFontSize": 15,
+    "state": "jasper-dark"
+  },
+  "theme": {
+    "reference": "designer:opendesign:linear-app",
+    "name": "Jasper (Mineral Slate / Frost Paper)",
+    "via": "cache",
+    "note": "Purpose-built neutral Mineral Slate (dark) and Frost Paper (light) system adapted from precision desktop workspace craft with Jasper violet brand accent (#7c3aed) and dedicated accessible foreground tint (#b49bff / #6428cf)."
+  },
+  "sections": [
+    {
+      "id": "s1",
+      "parentId": null,
+      "role": "canvas",
+      "location": "body"
+    },
+    {
+      "id": "s2",
+      "parentId": "s1",
+      "role": "complementary",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1)"
+    },
+    {
+      "id": "s3",
+      "parentId": "s2",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)"
+    },
+    {
+      "id": "s4",
+      "parentId": "s2",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(2)"
+    },
+    {
+      "id": "s5",
+      "parentId": "s2",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(3)"
+    },
+    {
+      "id": "s6",
+      "parentId": "s2",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(4)"
+    },
+    {
+      "id": "s7",
+      "parentId": "s2",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(5)"
+    },
+    {
+      "id": "s8",
+      "parentId": "s2",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(6)"
+    },
+    {
+      "id": "s9",
+      "parentId": "s2",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(7)"
+    },
+    {
+      "id": "s10",
+      "parentId": "s2",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(2) > button:nth-of-type(1)"
+    },
+    {
+      "id": "s11",
+      "parentId": "s1",
+      "role": "header",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1)"
+    },
+    {
+      "id": "s12",
+      "parentId": "s11",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)"
+    },
+    {
+      "id": "s13",
+      "parentId": "s11",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(2)"
+    },
+    {
+      "id": "s14",
+      "parentId": "s11",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(3)"
+    },
+    {
+      "id": "s15",
+      "parentId": "s11",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(2) > button:nth-of-type(1)"
+    },
+    {
+      "id": "s16",
+      "parentId": "s11",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(1)"
+    },
+    {
+      "id": "s17",
+      "parentId": "s11",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(2)"
+    },
+    {
+      "id": "s18",
+      "parentId": "s11",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(2) > button:nth-of-type(1)"
+    },
+    {
+      "id": "s19",
+      "parentId": "s11",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(2) > button:nth-of-type(2)"
+    },
+    {
+      "id": "s20",
+      "parentId": "s11",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(3) > button:nth-of-type(1)"
+    },
+    {
+      "id": "s21",
+      "parentId": "s1",
+      "role": "complementary",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1)"
+    },
+    {
+      "id": "s22",
+      "parentId": "s21",
+      "role": "region",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1)"
+    },
+    {
+      "id": "s23",
+      "parentId": "s22",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)"
+    },
+    {
+      "id": "s24",
+      "parentId": "s22",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(2)"
+    },
+    {
+      "id": "s25",
+      "parentId": "s22",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(3)"
+    },
+    {
+      "id": "s26",
+      "parentId": "s22",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(4)"
+    },
+    {
+      "id": "s27",
+      "parentId": "s22",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(5)"
+    },
+    {
+      "id": "s28",
+      "parentId": "s22",
+      "role": "paragraph",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > p:nth-of-type(1)"
+    },
+    {
+      "id": "s29",
+      "parentId": "s22",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(1)"
+    },
+    {
+      "id": "s30",
+      "parentId": "s1",
+      "role": "heading",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(2) > div:nth-of-type(1) > h1:nth-of-type(1)",
+      "level": 1
+    },
+    {
+      "id": "s31",
+      "parentId": "s1",
+      "role": "paragraph",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(2) > p:nth-of-type(1)"
+    },
+    {
+      "id": "s32",
+      "parentId": "s1",
+      "role": "paragraph",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(2) > p:nth-of-type(2)"
+    },
+    {
+      "id": "s33",
+      "parentId": "s1",
+      "role": "list",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(2) > ul:nth-of-type(1)"
+    },
+    {
+      "id": "s34",
+      "parentId": "s1",
+      "role": "complementary",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(2)"
+    },
+    {
+      "id": "s35",
+      "parentId": "s34",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(1)"
+    },
+    {
+      "id": "s36",
+      "parentId": "s34",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(2)"
+    },
+    {
+      "id": "s37",
+      "parentId": "s34",
+      "role": "region",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(2) > div:nth-of-type(2)"
+    },
+    {
+      "id": "s38",
+      "parentId": "s37",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(2) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)"
+    },
+    {
+      "id": "s39",
+      "parentId": "s1",
+      "role": "footer",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > footer:nth-of-type(1)"
+    },
+    {
+      "id": "s40",
+      "parentId": "s39",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > footer:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(1)"
+    },
+    {
+      "id": "s41",
+      "parentId": "s39",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > footer:nth-of-type(1) > div:nth-of-type(2) > button:nth-of-type(1)"
+    },
+    {
+      "id": "s42",
+      "parentId": "s39",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > footer:nth-of-type(1) > div:nth-of-type(2) > button:nth-of-type(2)"
+    },
+    {
+      "id": "s43",
+      "parentId": "s39",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > footer:nth-of-type(1) > div:nth-of-type(2) > button:nth-of-type(3)"
+    },
+    {
+      "id": "s44",
+      "parentId": "s1",
+      "role": "dialog",
+      "location": "body > div:nth-of-type(9)"
+    },
+    {
+      "id": "s45",
+      "parentId": "s44",
+      "role": "heading",
+      "location": "body > div:nth-of-type(9) > div:nth-of-type(1) > h2:nth-of-type(1)",
+      "level": 2
+    },
+    {
+      "id": "s46",
+      "parentId": "s44",
+      "role": "button",
+      "location": "body > div:nth-of-type(9) > div:nth-of-type(1) > div:nth-of-type(3) > button:nth-of-type(1)"
+    },
+    {
+      "id": "s47",
+      "parentId": "s44",
+      "role": "button",
+      "location": "body > div:nth-of-type(9) > div:nth-of-type(1) > div:nth-of-type(3) > button:nth-of-type(2)"
+    },
+    {
+      "id": "light_s1",
+      "parentId": null,
+      "role": "canvas",
+      "location": "body"
+    },
+    {
+      "id": "light_s2",
+      "parentId": "light_s1",
+      "role": "complementary",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1)"
+    },
+    {
+      "id": "light_s3",
+      "parentId": "light_s2",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)"
+    },
+    {
+      "id": "light_s4",
+      "parentId": "light_s2",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(2)"
+    },
+    {
+      "id": "light_s5",
+      "parentId": "light_s2",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(3)"
+    },
+    {
+      "id": "light_s6",
+      "parentId": "light_s2",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(4)"
+    },
+    {
+      "id": "light_s7",
+      "parentId": "light_s2",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(5)"
+    },
+    {
+      "id": "light_s8",
+      "parentId": "light_s2",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(6)"
+    },
+    {
+      "id": "light_s9",
+      "parentId": "light_s2",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(7)"
+    },
+    {
+      "id": "light_s10",
+      "parentId": "light_s2",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(2) > button:nth-of-type(1)"
+    },
+    {
+      "id": "light_s11",
+      "parentId": "light_s1",
+      "role": "header",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1)"
+    },
+    {
+      "id": "light_s12",
+      "parentId": "light_s11",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)"
+    },
+    {
+      "id": "light_s13",
+      "parentId": "light_s11",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(2)"
+    },
+    {
+      "id": "light_s14",
+      "parentId": "light_s11",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(3)"
+    },
+    {
+      "id": "light_s15",
+      "parentId": "light_s11",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(2) > button:nth-of-type(1)"
+    },
+    {
+      "id": "light_s16",
+      "parentId": "light_s11",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(1)"
+    },
+    {
+      "id": "light_s17",
+      "parentId": "light_s11",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(2)"
+    },
+    {
+      "id": "light_s18",
+      "parentId": "light_s11",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(2) > button:nth-of-type(1)"
+    },
+    {
+      "id": "light_s19",
+      "parentId": "light_s11",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(2) > button:nth-of-type(2)"
+    },
+    {
+      "id": "light_s20",
+      "parentId": "light_s11",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(3) > button:nth-of-type(1)"
+    },
+    {
+      "id": "light_s21",
+      "parentId": "light_s1",
+      "role": "complementary",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1)"
+    },
+    {
+      "id": "light_s22",
+      "parentId": "light_s21",
+      "role": "region",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1)"
+    },
+    {
+      "id": "light_s23",
+      "parentId": "light_s22",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)"
+    },
+    {
+      "id": "light_s24",
+      "parentId": "light_s22",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(2)"
+    },
+    {
+      "id": "light_s25",
+      "parentId": "light_s22",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(3)"
+    },
+    {
+      "id": "light_s26",
+      "parentId": "light_s22",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(4)"
+    },
+    {
+      "id": "light_s27",
+      "parentId": "light_s22",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(5)"
+    },
+    {
+      "id": "light_s28",
+      "parentId": "light_s22",
+      "role": "paragraph",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > p:nth-of-type(1)"
+    },
+    {
+      "id": "light_s29",
+      "parentId": "light_s22",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(1)"
+    },
+    {
+      "id": "light_s30",
+      "parentId": "light_s1",
+      "role": "heading",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(2) > div:nth-of-type(1) > h1:nth-of-type(1)",
+      "level": 1
+    },
+    {
+      "id": "light_s31",
+      "parentId": "light_s1",
+      "role": "paragraph",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(2) > p:nth-of-type(1)"
+    },
+    {
+      "id": "light_s32",
+      "parentId": "light_s1",
+      "role": "paragraph",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(2) > p:nth-of-type(2)"
+    },
+    {
+      "id": "light_s33",
+      "parentId": "light_s1",
+      "role": "list",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(2) > ul:nth-of-type(1)"
+    },
+    {
+      "id": "light_s34",
+      "parentId": "light_s1",
+      "role": "complementary",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(2)"
+    },
+    {
+      "id": "light_s35",
+      "parentId": "light_s34",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(1)"
+    },
+    {
+      "id": "light_s36",
+      "parentId": "light_s34",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(2)"
+    },
+    {
+      "id": "light_s37",
+      "parentId": "light_s34",
+      "role": "region",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(2) > div:nth-of-type(2)"
+    },
+    {
+      "id": "light_s38",
+      "parentId": "light_s37",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(2) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)"
+    },
+    {
+      "id": "light_s39",
+      "parentId": "light_s1",
+      "role": "footer",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > footer:nth-of-type(1)"
+    },
+    {
+      "id": "light_s40",
+      "parentId": "light_s39",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > footer:nth-of-type(1) > div:nth-of-type(1) > span:nth-of-type(1)"
+    },
+    {
+      "id": "light_s41",
+      "parentId": "light_s39",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > footer:nth-of-type(1) > div:nth-of-type(2) > button:nth-of-type(1)"
+    },
+    {
+      "id": "light_s42",
+      "parentId": "light_s39",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > footer:nth-of-type(1) > div:nth-of-type(2) > button:nth-of-type(2)"
+    },
+    {
+      "id": "light_s43",
+      "parentId": "light_s39",
+      "role": "button",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > footer:nth-of-type(1) > div:nth-of-type(2) > button:nth-of-type(3)"
+    },
+    {
+      "id": "light_s44",
+      "parentId": "light_s1",
+      "role": "dialog",
+      "location": "body > div:nth-of-type(9)"
+    },
+    {
+      "id": "light_s45",
+      "parentId": "light_s44",
+      "role": "heading",
+      "location": "body > div:nth-of-type(9) > div:nth-of-type(1) > h2:nth-of-type(1)",
+      "level": 2
+    },
+    {
+      "id": "light_s46",
+      "parentId": "light_s44",
+      "role": "button",
+      "location": "body > div:nth-of-type(9) > div:nth-of-type(1) > div:nth-of-type(3) > button:nth-of-type(1)"
+    },
+    {
+      "id": "light_s47",
+      "parentId": "light_s44",
+      "role": "button",
+      "location": "body > div:nth-of-type(9) > div:nth-of-type(1) > div:nth-of-type(3) > button:nth-of-type(2)"
+    }
+  ],
+  "observations": [
+    {
+      "id": "o1",
+      "sectionId": "s1",
+      "location": "body",
+      "property": "color",
+      "value": "rgb(241, 243, 245)",
+      "kind": "computed"
+    },
+    {
+      "id": "o2",
+      "sectionId": "s1",
+      "location": "body",
+      "property": "background-color",
+      "value": "rgb(17, 18, 21)",
+      "kind": "computed"
+    },
+    {
+      "id": "o3",
+      "sectionId": "s1",
+      "location": "body",
+      "property": "font-family",
+      "value": "-apple-system, \"system-ui\", \"SF Pro Text\", \"Segoe UI\", sans-serif",
+      "kind": "computed"
+    },
+    {
+      "id": "o4",
+      "sectionId": "s1",
+      "location": "body",
+      "property": "font-size",
+      "value": "15px",
+      "kind": "computed"
+    },
+    {
+      "id": "o5",
+      "sectionId": "s1",
+      "location": "body",
+      "property": "font-weight",
+      "value": "400",
+      "kind": "computed"
+    },
+    {
+      "id": "o6",
+      "sectionId": "s1",
+      "location": "body",
+      "property": "line-height",
+      "value": "normal",
+      "kind": "computed"
+    },
+    {
+      "id": "o7",
+      "sectionId": "s1",
+      "location": "body",
+      "property": "letter-spacing",
+      "value": "normal",
+      "kind": "computed"
+    },
+    {
+      "id": "o8",
+      "sectionId": "s1",
+      "location": "body",
+      "property": "gap",
+      "value": "normal",
+      "kind": "computed"
+    },
+    {
+      "id": "o9",
+      "sectionId": "s1",
+      "location": "body",
+      "property": "padding",
+      "value": "0px",
+      "kind": "computed"
+    },
+    {
+      "id": "o10",
+      "sectionId": "s1",
+      "location": "body",
+      "property": "border-radius",
+      "value": "0px",
+      "kind": "computed"
+    },
+    {
+      "id": "o11",
+      "sectionId": "s1",
+      "location": "body",
+      "property": "box-shadow",
+      "value": "none",
+      "kind": "computed"
+    },
+    {
+      "id": "o12",
+      "sectionId": "s2",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "color",
+      "value": "rgb(241, 243, 245)",
+      "kind": "computed"
+    },
+    {
+      "id": "o13",
+      "sectionId": "s2",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "background-color",
+      "value": "rgb(22, 24, 29)",
+      "kind": "computed"
+    },
+    {
+      "id": "o14",
+      "sectionId": "s2",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "font-family",
+      "value": "-apple-system, \"system-ui\", \"SF Pro Text\", \"Segoe UI\", sans-serif",
+      "kind": "computed"
+    },
+    {
+      "id": "o15",
+      "sectionId": "s2",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "font-size",
+      "value": "15px",
+      "kind": "computed"
+    },
+    {
+      "id": "o16",
+      "sectionId": "s2",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "font-weight",
+      "value": "400",
+      "kind": "computed"
+    },
+    {
+      "id": "o17",
+      "sectionId": "s2",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "line-height",
+      "value": "normal",
+      "kind": "computed"
+    },
+    {
+      "id": "o18",
+      "sectionId": "s2",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "letter-spacing",
+      "value": "normal",
+      "kind": "computed"
+    },
+    {
+      "id": "o19",
+      "sectionId": "s2",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "gap",
+      "value": "normal",
+      "kind": "computed"
+    },
+    {
+      "id": "o20",
+      "sectionId": "s2",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "padding",
+      "value": "48px 0px 0px",
+      "kind": "computed"
+    },
+    {
+      "id": "o21",
+      "sectionId": "s2",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "border-radius",
+      "value": "0px",
+      "kind": "computed"
+    },
+    {
+      "id": "o22",
+      "sectionId": "s2",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "box-shadow",
+      "value": "none",
+      "kind": "computed"
+    },
+    {
+      "id": "o23",
+      "sectionId": "s3",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "color",
+      "value": "rgb(160, 166, 179)",
+      "kind": "computed"
+    },
+    {
+      "id": "o24",
+      "sectionId": "s3",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "background-color",
+      "value": "rgba(0, 0, 0, 0)",
+      "kind": "computed"
+    },
+    {
+      "id": "o25",
+      "sectionId": "s3",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "font-family",
+      "value": "-apple-system, \"system-ui\", \"SF Pro Text\", \"Segoe UI\", sans-serif",
+      "kind": "computed"
+    },
+    {
+      "id": "o26",
+      "sectionId": "s3",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "font-size",
+      "value": "15px",
+      "kind": "computed"
+    },
+    {
+      "id": "o27",
+      "sectionId": "s3",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "font-weight",
+      "value": "400",
+      "kind": "computed"
+    },
+    {
+      "id": "o28",
+      "sectionId": "s3",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "line-height",
+      "value": "normal",
+      "kind": "computed"
+    },
+    {
+      "id": "o29",
+      "sectionId": "s3",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "letter-spacing",
+      "value": "normal",
+      "kind": "computed"
+    },
+    {
+      "id": "o30",
+      "sectionId": "s3",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "gap",
+      "value": "normal",
+      "kind": "computed"
+    },
+    {
+      "id": "o31",
+      "sectionId": "s3",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "padding",
+      "value": "0px",
+      "kind": "computed"
+    },
+    {
+      "id": "o32",
+      "sectionId": "s3",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "border-radius",
+      "value": "6px",
+      "kind": "computed"
+    },
+    {
+      "id": "o33",
+      "sectionId": "s3",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "box-shadow",
+      "value": "none",
+      "kind": "computed"
+    },
+    {
+      "id": "o34",
+      "sectionId": "s11",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1)",
+      "property": "color",
+      "value": "rgb(241, 243, 245)",
+      "kind": "computed"
+    },
+    {
+      "id": "o35",
+      "sectionId": "s11",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1)",
+      "property": "background-color",
+      "value": "rgb(22, 24, 29)",
+      "kind": "computed"
+    },
+    {
+      "id": "o36",
+      "sectionId": "s11",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1)",
+      "property": "font-family",
+      "value": "-apple-system, \"system-ui\", \"SF Pro Text\", \"Segoe UI\", sans-serif",
+      "kind": "computed"
+    },
+    {
+      "id": "o37",
+      "sectionId": "s11",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1)",
+      "property": "font-size",
+      "value": "15px",
+      "kind": "computed"
+    },
+    {
+      "id": "o38",
+      "sectionId": "s11",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1)",
+      "property": "font-weight",
+      "value": "400",
+      "kind": "computed"
+    },
+    {
+      "id": "o39",
+      "sectionId": "s11",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1)",
+      "property": "line-height",
+      "value": "normal",
+      "kind": "computed"
+    },
+    {
+      "id": "o40",
+      "sectionId": "s11",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1)",
+      "property": "letter-spacing",
+      "value": "normal",
+      "kind": "computed"
+    },
+    {
+      "id": "o41",
+      "sectionId": "s11",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1)",
+      "property": "gap",
+      "value": "4px",
+      "kind": "computed"
+    },
+    {
+      "id": "o42",
+      "sectionId": "s11",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1)",
+      "property": "padding",
+      "value": "0px 0px 0px 86px",
+      "kind": "computed"
+    },
+    {
+      "id": "o43",
+      "sectionId": "s11",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1)",
+      "property": "border-radius",
+      "value": "0px",
+      "kind": "computed"
+    },
+    {
+      "id": "o44",
+      "sectionId": "s11",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1)",
+      "property": "box-shadow",
+      "value": "none",
+      "kind": "computed"
+    },
+    {
+      "id": "o45",
+      "sectionId": "s12",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "color",
+      "value": "rgb(241, 243, 245)",
+      "kind": "computed"
+    },
+    {
+      "id": "o46",
+      "sectionId": "s12",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "background-color",
+      "value": "rgb(38, 41, 50)",
+      "kind": "computed"
+    },
+    {
+      "id": "o47",
+      "sectionId": "s12",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "font-family",
+      "value": "-apple-system, \"system-ui\", \"SF Pro Text\", \"Segoe UI\", sans-serif",
+      "kind": "computed"
+    },
+    {
+      "id": "o48",
+      "sectionId": "s12",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "font-size",
+      "value": "15px",
+      "kind": "computed"
+    },
+    {
+      "id": "o49",
+      "sectionId": "s12",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "font-weight",
+      "value": "400",
+      "kind": "computed"
+    },
+    {
+      "id": "o50",
+      "sectionId": "s12",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "line-height",
+      "value": "normal",
+      "kind": "computed"
+    },
+    {
+      "id": "o51",
+      "sectionId": "s12",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "letter-spacing",
+      "value": "normal",
+      "kind": "computed"
+    },
+    {
+      "id": "o52",
+      "sectionId": "s12",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "gap",
+      "value": "normal",
+      "kind": "computed"
+    },
+    {
+      "id": "o53",
+      "sectionId": "s12",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "padding",
+      "value": "0px",
+      "kind": "computed"
+    },
+    {
+      "id": "o54",
+      "sectionId": "s12",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "border-radius",
+      "value": "4px",
+      "kind": "computed"
+    },
+    {
+      "id": "o55",
+      "sectionId": "s12",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "box-shadow",
+      "value": "none",
+      "kind": "computed"
+    },
+    {
+      "id": "o56",
+      "sectionId": "s13",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(2)",
+      "property": "color",
+      "value": "rgb(160, 166, 179)",
+      "kind": "computed"
+    },
+    {
+      "id": "o57",
+      "sectionId": "s13",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(2)",
+      "property": "background-color",
+      "value": "rgba(0, 0, 0, 0)",
+      "kind": "computed"
+    },
+    {
+      "id": "o58",
+      "sectionId": "s13",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(2)",
+      "property": "font-family",
+      "value": "-apple-system, \"system-ui\", \"SF Pro Text\", \"Segoe UI\", sans-serif",
+      "kind": "computed"
+    },
+    {
+      "id": "o59",
+      "sectionId": "s13",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(2)",
+      "property": "font-size",
+      "value": "15px",
+      "kind": "computed"
+    },
+    {
+      "id": "o60",
+      "sectionId": "s13",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(2)",
+      "property": "font-weight",
+      "value": "400",
+      "kind": "computed"
+    },
+    {
+      "id": "o61",
+      "sectionId": "s13",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(2)",
+      "property": "line-height",
+      "value": "normal",
+      "kind": "computed"
+    },
+    {
+      "id": "o62",
+      "sectionId": "s13",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(2)",
+      "property": "letter-spacing",
+      "value": "normal",
+      "kind": "computed"
+    },
+    {
+      "id": "o63",
+      "sectionId": "s13",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(2)",
+      "property": "gap",
+      "value": "normal",
+      "kind": "computed"
+    },
+    {
+      "id": "o64",
+      "sectionId": "s13",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(2)",
+      "property": "padding",
+      "value": "0px",
+      "kind": "computed"
+    },
+    {
+      "id": "o65",
+      "sectionId": "s13",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(2)",
+      "property": "border-radius",
+      "value": "4px",
+      "kind": "computed"
+    },
+    {
+      "id": "o66",
+      "sectionId": "s13",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(2)",
+      "property": "box-shadow",
+      "value": "none",
+      "kind": "computed"
+    },
+    {
+      "id": "o67",
+      "sectionId": "s15",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(2) > button:nth-of-type(1)",
+      "property": "color",
+      "value": "rgb(160, 166, 179)",
+      "kind": "computed"
+    },
+    {
+      "id": "o68",
+      "sectionId": "s15",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(2) > button:nth-of-type(1)",
+      "property": "background-color",
+      "value": "rgba(0, 0, 0, 0)",
+      "kind": "computed"
+    },
+    {
+      "id": "o69",
+      "sectionId": "s15",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(2) > button:nth-of-type(1)",
+      "property": "font-family",
+      "value": "-apple-system, \"system-ui\", \"SF Pro Text\", \"Segoe UI\", sans-serif",
+      "kind": "computed"
+    },
+    {
+      "id": "o70",
+      "sectionId": "s15",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(2) > button:nth-of-type(1)",
+      "property": "font-size",
+      "value": "14px",
+      "kind": "computed"
+    },
+    {
+      "id": "o71",
+      "sectionId": "s15",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(2) > button:nth-of-type(1)",
+      "property": "font-weight",
+      "value": "400",
+      "kind": "computed"
+    },
+    {
+      "id": "o72",
+      "sectionId": "s15",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(2) > button:nth-of-type(1)",
+      "property": "line-height",
+      "value": "14px",
+      "kind": "computed"
+    },
+    {
+      "id": "o73",
+      "sectionId": "s15",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(2) > button:nth-of-type(1)",
+      "property": "letter-spacing",
+      "value": "normal",
+      "kind": "computed"
+    },
+    {
+      "id": "o74",
+      "sectionId": "s15",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(2) > button:nth-of-type(1)",
+      "property": "gap",
+      "value": "normal",
+      "kind": "computed"
+    },
+    {
+      "id": "o75",
+      "sectionId": "s15",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(2) > button:nth-of-type(1)",
+      "property": "padding",
+      "value": "0px",
+      "kind": "computed"
+    },
+    {
+      "id": "o76",
+      "sectionId": "s15",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(2) > button:nth-of-type(1)",
+      "property": "border-radius",
+      "value": "3px",
+      "kind": "computed"
+    },
+    {
+      "id": "o77",
+      "sectionId": "s15",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(2) > button:nth-of-type(1)",
+      "property": "box-shadow",
+      "value": "none",
+      "kind": "computed"
+    },
+    {
+      "id": "o78",
+      "sectionId": "s16",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "color",
+      "value": "rgb(160, 166, 179)",
+      "kind": "computed"
+    },
+    {
+      "id": "o79",
+      "sectionId": "s16",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "background-color",
+      "value": "rgba(0, 0, 0, 0)",
+      "kind": "computed"
+    },
+    {
+      "id": "o80",
+      "sectionId": "s16",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "font-family",
+      "value": "-apple-system, \"system-ui\", \"SF Pro Text\", \"Segoe UI\", sans-serif",
+      "kind": "computed"
+    },
+    {
+      "id": "o81",
+      "sectionId": "s16",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "font-size",
+      "value": "16px",
+      "kind": "computed"
+    },
+    {
+      "id": "o82",
+      "sectionId": "s16",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "font-weight",
+      "value": "400",
+      "kind": "computed"
+    },
+    {
+      "id": "o83",
+      "sectionId": "s16",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "line-height",
+      "value": "normal",
+      "kind": "computed"
+    },
+    {
+      "id": "o84",
+      "sectionId": "s16",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "letter-spacing",
+      "value": "normal",
+      "kind": "computed"
+    },
+    {
+      "id": "o85",
+      "sectionId": "s16",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "gap",
+      "value": "normal",
+      "kind": "computed"
+    },
+    {
+      "id": "o86",
+      "sectionId": "s16",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "padding",
+      "value": "0px",
+      "kind": "computed"
+    },
+    {
+      "id": "o87",
+      "sectionId": "s16",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "border-radius",
+      "value": "4px",
+      "kind": "computed"
+    },
+    {
+      "id": "o88",
+      "sectionId": "s16",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "box-shadow",
+      "value": "none",
+      "kind": "computed"
+    },
+    {
+      "id": "o89",
+      "sectionId": "s17",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(2)",
+      "property": "color",
+      "value": "rgb(160, 166, 179)",
+      "kind": "computed"
+    },
+    {
+      "id": "o90",
+      "sectionId": "s17",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(2)",
+      "property": "background-color",
+      "value": "rgba(0, 0, 0, 0)",
+      "kind": "computed"
+    },
+    {
+      "id": "o91",
+      "sectionId": "s17",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(2)",
+      "property": "font-family",
+      "value": "-apple-system, \"system-ui\", \"SF Pro Text\", \"Segoe UI\", sans-serif",
+      "kind": "computed"
+    },
+    {
+      "id": "o92",
+      "sectionId": "s17",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(2)",
+      "property": "font-size",
+      "value": "14px",
+      "kind": "computed"
+    },
+    {
+      "id": "o93",
+      "sectionId": "s17",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(2)",
+      "property": "font-weight",
+      "value": "400",
+      "kind": "computed"
+    },
+    {
+      "id": "o94",
+      "sectionId": "s17",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(2)",
+      "property": "line-height",
+      "value": "normal",
+      "kind": "computed"
+    },
+    {
+      "id": "o95",
+      "sectionId": "s17",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(2)",
+      "property": "letter-spacing",
+      "value": "normal",
+      "kind": "computed"
+    },
+    {
+      "id": "o96",
+      "sectionId": "s17",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(2)",
+      "property": "gap",
+      "value": "normal",
+      "kind": "computed"
+    },
+    {
+      "id": "o97",
+      "sectionId": "s17",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(2)",
+      "property": "padding",
+      "value": "0px",
+      "kind": "computed"
+    },
+    {
+      "id": "o98",
+      "sectionId": "s17",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(2)",
+      "property": "border-radius",
+      "value": "4px",
+      "kind": "computed"
+    },
+    {
+      "id": "o99",
+      "sectionId": "s17",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > button:nth-of-type(2)",
+      "property": "box-shadow",
+      "value": "none",
+      "kind": "computed"
+    },
+    {
+      "id": "o100",
+      "sectionId": "s21",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "color",
+      "value": "rgb(241, 243, 245)",
+      "kind": "computed"
+    },
+    {
+      "id": "o101",
+      "sectionId": "s21",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "background-color",
+      "value": "rgb(22, 24, 29)",
+      "kind": "computed"
+    },
+    {
+      "id": "o102",
+      "sectionId": "s21",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "font-family",
+      "value": "-apple-system, \"system-ui\", \"SF Pro Text\", \"Segoe UI\", sans-serif",
+      "kind": "computed"
+    },
+    {
+      "id": "o103",
+      "sectionId": "s21",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "font-size",
+      "value": "15px",
+      "kind": "computed"
+    },
+    {
+      "id": "o104",
+      "sectionId": "s21",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "font-weight",
+      "value": "400",
+      "kind": "computed"
+    },
+    {
+      "id": "o105",
+      "sectionId": "s21",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "line-height",
+      "value": "normal",
+      "kind": "computed"
+    },
+    {
+      "id": "o106",
+      "sectionId": "s21",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "letter-spacing",
+      "value": "normal",
+      "kind": "computed"
+    },
+    {
+      "id": "o107",
+      "sectionId": "s21",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "gap",
+      "value": "normal",
+      "kind": "computed"
+    },
+    {
+      "id": "o108",
+      "sectionId": "s21",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "padding",
+      "value": "0px",
+      "kind": "computed"
+    },
+    {
+      "id": "o109",
+      "sectionId": "s21",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "border-radius",
+      "value": "0px",
+      "kind": "computed"
+    },
+    {
+      "id": "o110",
+      "sectionId": "s21",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "box-shadow",
+      "value": "none",
+      "kind": "computed"
+    },
+    {
+      "id": "o111",
+      "sectionId": "s22",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1)",
+      "property": "color",
+      "value": "rgb(241, 243, 245)",
+      "kind": "computed"
+    },
+    {
+      "id": "o112",
+      "sectionId": "s22",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1)",
+      "property": "background-color",
+      "value": "rgba(0, 0, 0, 0)",
+      "kind": "computed"
+    },
+    {
+      "id": "o113",
+      "sectionId": "s22",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1)",
+      "property": "font-family",
+      "value": "-apple-system, \"system-ui\", \"SF Pro Text\", \"Segoe UI\", sans-serif",
+      "kind": "computed"
+    },
+    {
+      "id": "o114",
+      "sectionId": "s22",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1)",
+      "property": "font-size",
+      "value": "15px",
+      "kind": "computed"
+    },
+    {
+      "id": "o115",
+      "sectionId": "s22",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1)",
+      "property": "font-weight",
+      "value": "400",
+      "kind": "computed"
+    },
+    {
+      "id": "o116",
+      "sectionId": "s22",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1)",
+      "property": "line-height",
+      "value": "normal",
+      "kind": "computed"
+    },
+    {
+      "id": "o117",
+      "sectionId": "s22",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1)",
+      "property": "letter-spacing",
+      "value": "normal",
+      "kind": "computed"
+    },
+    {
+      "id": "o118",
+      "sectionId": "s22",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1)",
+      "property": "gap",
+      "value": "normal",
+      "kind": "computed"
+    },
+    {
+      "id": "o119",
+      "sectionId": "s22",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1)",
+      "property": "padding",
+      "value": "0px",
+      "kind": "computed"
+    },
+    {
+      "id": "o120",
+      "sectionId": "s22",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1)",
+      "property": "border-radius",
+      "value": "0px",
+      "kind": "computed"
+    },
+    {
+      "id": "light_o1",
+      "sectionId": "light_s1",
+      "location": "body",
+      "property": "color",
+      "value": "rgb(24, 25, 29)",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o2",
+      "sectionId": "light_s1",
+      "location": "body",
+      "property": "background-color",
+      "value": "rgb(255, 255, 255)",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o3",
+      "sectionId": "light_s1",
+      "location": "body",
+      "property": "font-family",
+      "value": "-apple-system, \"system-ui\", \"SF Pro Text\", \"Segoe UI\", sans-serif",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o4",
+      "sectionId": "light_s1",
+      "location": "body",
+      "property": "font-size",
+      "value": "15px",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o5",
+      "sectionId": "light_s1",
+      "location": "body",
+      "property": "font-weight",
+      "value": "400",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o6",
+      "sectionId": "light_s1",
+      "location": "body",
+      "property": "line-height",
+      "value": "normal",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o7",
+      "sectionId": "light_s1",
+      "location": "body",
+      "property": "letter-spacing",
+      "value": "normal",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o8",
+      "sectionId": "light_s1",
+      "location": "body",
+      "property": "gap",
+      "value": "normal",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o9",
+      "sectionId": "light_s1",
+      "location": "body",
+      "property": "padding",
+      "value": "0px",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o10",
+      "sectionId": "light_s1",
+      "location": "body",
+      "property": "border-radius",
+      "value": "0px",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o11",
+      "sectionId": "light_s1",
+      "location": "body",
+      "property": "box-shadow",
+      "value": "none",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o12",
+      "sectionId": "light_s2",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "color",
+      "value": "rgb(24, 25, 29)",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o13",
+      "sectionId": "light_s2",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "background-color",
+      "value": "rgb(244, 245, 247)",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o14",
+      "sectionId": "light_s2",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "font-family",
+      "value": "-apple-system, \"system-ui\", \"SF Pro Text\", \"Segoe UI\", sans-serif",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o15",
+      "sectionId": "light_s2",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "font-size",
+      "value": "15px",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o16",
+      "sectionId": "light_s2",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "font-weight",
+      "value": "400",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o17",
+      "sectionId": "light_s2",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "line-height",
+      "value": "normal",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o18",
+      "sectionId": "light_s2",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "letter-spacing",
+      "value": "normal",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o19",
+      "sectionId": "light_s2",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "gap",
+      "value": "normal",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o20",
+      "sectionId": "light_s2",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "padding",
+      "value": "48px 0px 0px",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o21",
+      "sectionId": "light_s2",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "border-radius",
+      "value": "0px",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o22",
+      "sectionId": "light_s2",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1)",
+      "property": "box-shadow",
+      "value": "none",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o23",
+      "sectionId": "light_s3",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "color",
+      "value": "rgb(89, 96, 110)",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o24",
+      "sectionId": "light_s3",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "background-color",
+      "value": "rgba(0, 0, 0, 0)",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o25",
+      "sectionId": "light_s3",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "font-family",
+      "value": "-apple-system, \"system-ui\", \"SF Pro Text\", \"Segoe UI\", sans-serif",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o26",
+      "sectionId": "light_s3",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "font-size",
+      "value": "15px",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o27",
+      "sectionId": "light_s3",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "font-weight",
+      "value": "400",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o28",
+      "sectionId": "light_s3",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "line-height",
+      "value": "normal",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o29",
+      "sectionId": "light_s3",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "letter-spacing",
+      "value": "normal",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o30",
+      "sectionId": "light_s3",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "gap",
+      "value": "normal",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o31",
+      "sectionId": "light_s3",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "padding",
+      "value": "0px",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o32",
+      "sectionId": "light_s3",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "border-radius",
+      "value": "6px",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o33",
+      "sectionId": "light_s3",
+      "location": "body > div:nth-of-type(1) > aside:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "box-shadow",
+      "value": "none",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o34",
+      "sectionId": "light_s11",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1)",
+      "property": "color",
+      "value": "rgb(24, 25, 29)",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o35",
+      "sectionId": "light_s11",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1)",
+      "property": "background-color",
+      "value": "rgb(244, 245, 247)",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o36",
+      "sectionId": "light_s11",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1)",
+      "property": "font-family",
+      "value": "-apple-system, \"system-ui\", \"SF Pro Text\", \"Segoe UI\", sans-serif",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o37",
+      "sectionId": "light_s11",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1)",
+      "property": "font-size",
+      "value": "15px",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o38",
+      "sectionId": "light_s11",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1)",
+      "property": "font-weight",
+      "value": "400",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o39",
+      "sectionId": "light_s11",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1)",
+      "property": "line-height",
+      "value": "normal",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o40",
+      "sectionId": "light_s11",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1)",
+      "property": "letter-spacing",
+      "value": "normal",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o41",
+      "sectionId": "light_s11",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1)",
+      "property": "gap",
+      "value": "4px",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o42",
+      "sectionId": "light_s11",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1)",
+      "property": "padding",
+      "value": "0px 0px 0px 86px",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o43",
+      "sectionId": "light_s11",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1)",
+      "property": "border-radius",
+      "value": "0px",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o44",
+      "sectionId": "light_s11",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1)",
+      "property": "box-shadow",
+      "value": "none",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o45",
+      "sectionId": "light_s12",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "color",
+      "value": "rgb(24, 25, 29)",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o46",
+      "sectionId": "light_s12",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "background-color",
+      "value": "rgb(234, 237, 241)",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o47",
+      "sectionId": "light_s12",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "font-family",
+      "value": "-apple-system, \"system-ui\", \"SF Pro Text\", \"Segoe UI\", sans-serif",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o48",
+      "sectionId": "light_s12",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "font-size",
+      "value": "15px",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o49",
+      "sectionId": "light_s12",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "font-weight",
+      "value": "400",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o50",
+      "sectionId": "light_s12",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "line-height",
+      "value": "normal",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o51",
+      "sectionId": "light_s12",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "letter-spacing",
+      "value": "normal",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o52",
+      "sectionId": "light_s12",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "gap",
+      "value": "normal",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o53",
+      "sectionId": "light_s12",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "padding",
+      "value": "0px",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o54",
+      "sectionId": "light_s12",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "border-radius",
+      "value": "4px",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o55",
+      "sectionId": "light_s12",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1)",
+      "property": "box-shadow",
+      "value": "none",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o56",
+      "sectionId": "light_s13",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(2)",
+      "property": "color",
+      "value": "rgb(89, 96, 110)",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o57",
+      "sectionId": "light_s13",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(2)",
+      "property": "background-color",
+      "value": "rgba(0, 0, 0, 0)",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o58",
+      "sectionId": "light_s13",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(2)",
+      "property": "font-family",
+      "value": "-apple-system, \"system-ui\", \"SF Pro Text\", \"Segoe UI\", sans-serif",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o59",
+      "sectionId": "light_s13",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(2)",
+      "property": "font-size",
+      "value": "15px",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "light_o60",
+      "sectionId": "light_s13",
+      "location": "body > div:nth-of-type(1) > div:nth-of-type(1) > header:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(2)",
+      "property": "font-weight",
+      "value": "400",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "ov_d1",
+      "sectionId": "s1",
+      "location": ".modal background-color [1]",
+      "property": "colors.popover",
+      "value": "rgb(30, 32, 39)",
+      "kind": "computed",
+      "context": "jasper-dark"
+    },
+    {
+      "id": "ov_d2",
+      "sectionId": "s1",
+      "location": ".modal background-color [2]",
+      "property": "colors.popover",
+      "value": "rgb(30, 32, 39)",
+      "kind": "computed",
+      "context": "jasper-dark"
+    },
+    {
+      "id": "ov_d3",
+      "sectionId": "s1",
+      "location": ".context-menu background-color [1]",
+      "property": "colors.popover",
+      "value": "rgb(30, 32, 39)",
+      "kind": "computed",
+      "context": "jasper-dark"
+    },
+    {
+      "id": "ov_d4",
+      "sectionId": "s1",
+      "location": ".tooltip background-color [1]",
+      "property": "colors.popover",
+      "value": "rgb(30, 32, 39)",
+      "kind": "computed",
+      "context": "jasper-dark"
+    },
+    {
+      "id": "ov_d5",
+      "sectionId": "s1",
+      "location": "#toast background-color [1]",
+      "property": "colors.popover",
+      "value": "rgb(30, 32, 39)",
+      "kind": "computed",
+      "context": "jasper-dark"
+    },
+    {
+      "id": "ov_d6",
+      "sectionId": "s1",
+      "location": ".tab-close width [1]",
+      "property": "spacing.xl",
+      "value": "20px",
+      "kind": "computed",
+      "context": "jasper-dark"
+    },
+    {
+      "id": "ov_l1",
+      "sectionId": "light_s1",
+      "location": ".modal background-color [1]",
+      "property": "colors.popover",
+      "value": "rgb(255, 255, 255)",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "ov_l2",
+      "sectionId": "light_s1",
+      "location": ".modal background-color [2]",
+      "property": "colors.popover",
+      "value": "rgb(255, 255, 255)",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "ov_l3",
+      "sectionId": "light_s1",
+      "location": ".context-menu background-color [1]",
+      "property": "colors.popover",
+      "value": "rgb(255, 255, 255)",
+      "kind": "computed",
+      "context": "jasper-light"
+    },
+    {
+      "id": "ov_l4",
+      "sectionId": "light_s1",
+      "location": ".tooltip background-color [1]",
+      "property": "colors.popover",
+      "value": "rgb(255, 255, 255)",
+      "kind": "computed",
+      "context": "jasper-light"
+    }
+  ],
+  "tokenOrigins": {
+    "colors.background": {
+      "from": "observation",
+      "ids": [
+        "o2"
+      ],
+      "note": "Mineral Slate #111215 dark / Frost Paper #ffffff light"
+    },
+    "colors.foreground": {
+      "from": "observation",
+      "ids": [
+        "o1"
+      ],
+      "note": "#f1f3f5 dark / #18191d light (16.84:1 / 17.56:1)"
+    },
+    "colors.sidebar": {
+      "from": "observation",
+      "ids": [
+        "o13"
+      ],
+      "note": "Chrome surface #16181d dark / #f4f5f7 light"
+    },
+    "colors.card": {
+      "from": "override",
+      "note": "Elevated panel surface #1b1d23 dark / #f7f8fa light"
+    },
+    "colors.popover": {
+      "from": "observation",
+      "ids": [
+        "ov_d1",
+        "ov_d2",
+        "ov_l2"
+      ],
+      "note": "Shared overlay surface #1e2027 dark / #ffffff light"
+    },
+    "colors.secondary": {
+      "from": "override",
+      "note": "Hover surface #262932 dark / #eaedf1 light"
+    },
+    "colors.active-bg": {
+      "from": "override",
+      "note": "Active surface #303440 dark / #dfe3ea light"
+    },
+    "colors.muted-foreground": {
+      "from": "observation",
+      "ids": [
+        "o14"
+      ],
+      "note": "#a0a6b3 dark / #59606e light (>= 5.79:1)"
+    },
+    "colors.text-faint": {
+      "from": "override",
+      "note": "WCAG AA secondary/faint #878e9c dark / #636b7a light (>= 4.92:1)"
+    },
+    "colors.border": {
+      "from": "override",
+      "note": "Hairline border rgba(255,255,255,0.10) / #2c2f38 dark, #d9dde4 light"
+    },
+    "colors.accent": {
+      "from": "override",
+      "note": "User-configurable Jasper brand fill (#7c3aed default)"
+    },
+    "colors.accent-hover": {
+      "from": "override",
+      "note": "Derived via color-mix(in srgb, var(--accent) 85%, #000000)"
+    },
+    "colors.accent-text": {
+      "from": "override",
+      "note": "Accessible foreground tint #b49bff dark (8.09:1) / #6428cf light (7.65:1)"
+    },
+    "colors.accent-foreground": {
+      "from": "theme",
+      "path": "colors.accent-on",
+      "note": "High-contrast white foreground on accent fill (5.70:1)"
+    },
+    "colors.link": {
+      "from": "override",
+      "note": "#6cb2ff dark (8.43:1) / #1a64c2 light (5.76:1)"
+    },
+    "colors.destructive": {
+      "from": "override",
+      "note": "#f2726c dark (6.60:1) / #c9342b light (5.24:1)"
+    },
+    "colors.graph-bg": {
+      "from": "override",
+      "note": "Theme-synchronized graph canvas surface (#0c0d10 / #f4f5f7)"
+    },
+    "colors.canvas-bg": {
+      "from": "override",
+      "note": "Theme-synchronized JSONCanvas surface (#0e0f13 / #f1f3f6)"
+    },
+    "typography.ui.fontFamily": {
+      "from": "observation",
+      "ids": [
+        "o3"
+      ],
+      "note": "Unified SF Pro Text / system UI stack"
+    },
+    "typography.ui.fontSize": {
+      "from": "observation",
+      "ids": [
+        "o4"
+      ],
+      "note": "15px root UI base"
+    },
+    "typography.md.fontSize": {
+      "from": "override",
+      "note": "14px dialog/input text scale"
+    },
+    "typography.sm.fontSize": {
+      "from": "observation",
+      "ids": [
+        "o15"
+      ],
+      "note": "13px dense control/list text"
+    },
+    "typography.xs.fontSize": {
+      "from": "override",
+      "note": "11px status bar and micro badges"
+    },
+    "typography.title.fontSize": {
+      "from": "override",
+      "note": "28px inline note title (-0.02em tracking)"
+    },
+    "typography.editor.fontFamily": {
+      "from": "override",
+      "note": "Unified with typography.ui.fontFamily for zero Edit/Read font jump"
+    },
+    "typography.editor.fontSize": {
+      "from": "override",
+      "note": "16px prose body size"
+    },
+    "typography.mono.fontFamily": {
+      "from": "override",
+      "note": "SF Mono / system monospace stack"
+    },
+    "spacing.xs": {
+      "from": "theme",
+      "path": "spacing.1",
+      "note": "4px grid step"
+    },
+    "spacing.sm": {
+      "from": "theme",
+      "path": "spacing.2",
+      "note": "8px grid step"
+    },
+    "spacing.md": {
+      "from": "theme",
+      "path": "spacing.3",
+      "note": "12px grid step"
+    },
+    "spacing.lg": {
+      "from": "theme",
+      "path": "spacing.4",
+      "note": "16px grid step"
+    },
+    "spacing.xl": {
+      "from": "observation",
+      "ids": [
+        "ov_d5",
+        "ov_d6"
+      ],
+      "note": "20px step & desktop minimum hit target"
+    },
+    "spacing.2xl": {
+      "from": "theme",
+      "path": "spacing.6",
+      "note": "24px grid step"
+    },
+    "spacing.ribbon-width": {
+      "from": "override",
+      "note": "44px left ribbon chrome"
+    },
+    "spacing.header-height": {
+      "from": "override",
+      "note": "40px top header bar"
+    },
+    "spacing.status-height": {
+      "from": "override",
+      "note": "24px bottom status bar"
+    },
+    "rounded.xs": {
+      "from": "override",
+      "note": "3px micro chips and kbd"
+    },
+    "rounded.sm": {
+      "from": "override",
+      "note": "4px buttons, selects, and tabs"
+    },
+    "rounded.md": {
+      "from": "override",
+      "note": "6px inputs, menus, cards, and toasts"
+    },
+    "rounded.lg": {
+      "from": "override",
+      "note": "8px modals and dialogs"
+    },
+    "rounded.full": {
+      "from": "override",
+      "note": "9999px toggles and pill tags"
+    },
+    "motion.fast": {
+      "from": "override",
+      "note": "120ms hover/focus transition (0.01ms under prefers-reduced-motion)"
+    },
+    "motion.normal": {
+      "from": "override",
+      "note": "180ms toggle/toast transition (0.01ms under prefers-reduced-motion)"
+    },
+    "components.button-primary.backgroundColor": {
+      "from": "override",
+      "note": "Maps to colors.accent"
+    },
+    "components.button-primary.color": {
+      "from": "override",
+      "note": "Maps to colors.accent-foreground"
+    },
+    "components.button-primary.borderRadius": {
+      "from": "override",
+      "note": "Maps to rounded.sm"
+    },
+    "components.input.backgroundColor": {
+      "from": "override",
+      "note": "Maps to colors.secondary"
+    },
+    "components.input.borderColor": {
+      "from": "override",
+      "note": "Maps to colors.border"
+    },
+    "components.input.borderRadius": {
+      "from": "override",
+      "note": "Maps to rounded.md"
+    },
+    "components.modal.backgroundColor": {
+      "from": "override",
+      "note": "Maps to colors.popover"
+    },
+    "components.modal.borderColor": {
+      "from": "override",
+      "note": "Maps to colors.border"
+    },
+    "components.modal.borderRadius": {
+      "from": "override",
+      "note": "Maps to rounded.lg"
+    },
+    "components.tag.color": {
+      "from": "override",
+      "note": "Maps to colors.accent-text"
+    },
+    "components.tag.borderRadius": {
+      "from": "override",
+      "note": "Maps to rounded.full"
+    }
+  },
+  "gaps": []
+}

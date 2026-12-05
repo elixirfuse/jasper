@@ -312,13 +312,28 @@ function handleAction(action, btn) {
       toggleReadingView();
       break;
 
-    // ── Settings
+    // ── Settings & Help
     case 'open-settings':
       openSettings();
       break;
     case 'close-settings':
       closeSettings();
       break;
+    case 'open-help':
+      $('help-modal')?.classList.remove('hidden');
+      break;
+    case 'close-help':
+      $('help-modal')?.classList.add('hidden');
+      break;
+    case 'open-recent-note': {
+      const path = btn?.dataset?.path;
+      const fname = btn?.dataset?.file || (path ? path.split('/').pop() : '');
+      if (path) {
+        const displayName = fname.replace(/\.(md|canvas|base)$/i, '');
+        openFileInEditor(displayName, path);
+      }
+      break;
+    }
 
     // ── Hotkey-bound commands wired up by §7 (EH-0016)
     case 'close-tab':

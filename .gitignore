@@ -93,3 +93,11 @@ docs/adr/*
 # 3gate security scan artifacts
 .gate/
 gate.toml
+
+# Impeccable
+.impeccable/
+
+# Playwright
+playwright-report/
+playwright/.cache/
+blob-report/

@@ -217,7 +217,7 @@ function _nodeColor(state, n) {
   if (state.colorMode === 'tag' && n.tag && state.tagColors[n.tag]) {
     return state.tagColors[n.tag];
   }
-  return state.folderColors[n.folder] || '#7c3aed';
+  return state.folderColors[n.folder] || '#c04a27';
 }
 
 /// Synchronous canvas render using the current `graphEdges`. The animation
@@ -377,8 +377,17 @@ function _renderGraph(state, canvas, container) {
     // accepted this frame (typically a handful, not all nodes) — fine to run
     // every rAF tick alongside the O(n²) physics pass.  The sort only runs
     // in _applyGraphFilter when the active set changes, not every rAF frame.
-    ctx.fillStyle = 'rgba(220,221,222,0.75)';
-    ctx.font = '10px -apple-system, sans-serif';
+    const root = document.documentElement;
+    const themeKey = `${root.dataset.theme || ''}|${root.className}`;
+    if (!state._labelPalette || state._labelPaletteKey !== themeKey) {
+      const cs = typeof getComputedStyle === 'function' ? getComputedStyle(root) : null;
+      const color = (cs && cs.getPropertyValue('--graph-label').trim()) || 'rgba(220,221,222,0.75)';
+      const fontUi = (cs && cs.getPropertyValue('--font-ui').trim()) || '-apple-system, sans-serif';
+      state._labelPalette = { color, font: `10px ${fontUi}` };
+      state._labelPaletteKey = themeKey;
+    }
+    ctx.fillStyle = state._labelPalette.color;
+    ctx.font = state._labelPalette.font;
     ctx.textAlign = 'center';
     const labelBoxes = [];
     for (const n of state.activeNodes) {

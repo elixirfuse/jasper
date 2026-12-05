@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en" data-scheme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Jasper Workspace Starter</title>
+  <link rel="stylesheet" href="../../styles.css" />
+</head>
+<body>
+  <div class="ds-shell">
+    <aside class="ds-ribbon" aria-label="Ribbon">
+      <button type="button" class="ds-icon-btn active" aria-label="Command palette">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+      </button>
+      <button type="button" class="ds-icon-btn" aria-label="Graph view">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><line x1="12" y1="7" x2="5" y2="17"/><line x1="12" y1="7" x2="19" y2="17"/></svg>
+      </button>
+      <button type="button" class="ds-icon-btn" aria-label="Canvas">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
+      </button>
+    </aside>
+
+    <div class="ds-main">
+      <header class="ds-topbar">
+        <div class="ds-tabs" style="border: none; padding: 0;">
+          <button type="button" class="ds-tab active">Welcome</button>
+          <button type="button" class="ds-tab">Release Notes 0.1.0</button>
+        </div>
+        <div class="ds-row">
+          <button type="button" class="ds-btn" id="scheme-toggle" aria-label="Toggle light or dark scheme">Light Mode</button>
+          <button type="button" class="ds-btn ds-btn-primary">New Note</button>
+        </div>
+      </header>
+
+      <div class="ds-body">
+        <aside class="ds-sidebar" aria-label="File Explorer">
+          <div class="ds-section-label" style="padding: 4px 8px;">Files</div>
+          <div class="ds-tree-item active">Welcome</div>
+          <div class="ds-tree-item">Release Notes 0.1.0</div>
+          <div class="ds-tree-item">Design Tokens</div>
+        </aside>
+
+        <main class="ds-editor">
+          <h1 class="ds-prose-title">Welcome</h1>
+          <div class="ds-prose-body">
+            <p>Welcome to your Jasper vault. Mineral Slate (dark) and Frost Paper (light) deliver WCAG AA/AAA text contrast with unified SF Pro / system typography.</p>
+            <div class="ds-row" style="margin-top: 8px;">
+              <span class="ds-tag">#jasper</span>
+              <kbd class="ds-kbd">Cmd+P</kbd>
+            </div>
+          </div>
+        </main>
+      </div>
+
+      <footer class="ds-statusbar">
+        <span>Jasper Vault</span>
+        <span>0 backlinks · 23 words</span>
+      </footer>
+    </div>
+  </div>
+  <script>
+    const btn = document.getElementById('scheme-toggle');
+    btn.addEventListener('click', () => {
+      const next = document.documentElement.dataset.scheme === 'light' ? 'dark' : 'light';
+      document.documentElement.dataset.scheme = next;
+      btn.textContent = next === 'light' ? 'Dark Mode' : 'Light Mode';
+    });
+  </script>
+</body>
+</html>

@@ -6,6 +6,21 @@
 'use strict';
 
 function bindSettingsEvents() {
+  // Live preview on 'input' for color picker and font-size slider (doesn't
+  // spam disk persistence on every drag frame; 'change' persists below).
+  document.addEventListener('input', e => {
+    if (e.target.id === 'accent-color-input') {
+      document.documentElement.style.setProperty('--accent', e.target.value);
+      document.documentElement.style.setProperty('--toggle-on', e.target.value);
+      if (typeof _syncAccentSwatches === 'function') _syncAccentSwatches(e.target.value);
+    }
+    if (e.target.id === 'font-size-slider') {
+      document.documentElement.style.setProperty('--font-size-editor', e.target.value + 'px');
+      const readout = document.getElementById('font-size-value');
+      if (readout) readout.textContent = e.target.value + 'px';
+    }
+  });
+
   // ── Appearance settings (color/font-size) — apply live + persist
   // Appearance is per-vault (EH-0015 §2): updates go to state.vaultConfig via
   // setVaultConfig (Rust memory) and are flushed to disk by a 1s debounced
@@ -14,10 +29,13 @@ function bindSettingsEvents() {
     if (e.target.type === 'color') {
       document.documentElement.style.setProperty('--accent', e.target.value);
       document.documentElement.style.setProperty('--toggle-on', e.target.value);
+      if (typeof _syncAccentSwatches === 'function') _syncAccentSwatches(e.target.value);
       _setVaultConfigKey('accent_color', e.target.value);
     }
     if (e.target.id === 'font-size-slider') {
-      document.documentElement.style.setProperty('--font-size', e.target.value + 'px');
+      document.documentElement.style.setProperty('--font-size-editor', e.target.value + 'px');
+      const readout = document.getElementById('font-size-value');
+      if (readout) readout.textContent = e.target.value + 'px';
       // font_size is stored as a number (matches Rust u32).
       _setVaultConfigKey('font_size', Number(e.target.value));
     }
@@ -136,9 +154,34 @@ function bindSettingsEvents() {
     }
   });
 
-  // ── Register-CLI button (EH-0006) ─────────────────────
-  // Delegated click so it survives settings-panel re-renders.
+  // ── Accent swatches & reading font presets (Appearance) ──
   document.addEventListener('click', e => {
+    const swatch = e.target.closest('.accent-swatch-btn[data-accent-swatch]');
+    if (swatch) {
+      const hex = swatch.dataset.accentSwatch;
+      document.documentElement.style.setProperty('--accent', hex);
+      document.documentElement.style.setProperty('--toggle-on', hex);
+      const colorInput = document.getElementById('accent-color-input');
+      if (colorInput) colorInput.value = hex;
+      if (typeof _syncAccentSwatches === 'function') _syncAccentSwatches(hex);
+      _setVaultConfigKey('accent_color', hex);
+      return;
+    }
+    const presetBtn = e.target.closest('.reading-preset-btn[data-reading-preset]');
+    if (presetBtn) {
+      const preset = presetBtn.dataset.readingPreset;
+      if (typeof _applyReadingPreset === 'function') _applyReadingPreset(preset);
+      if (typeof _syncReadingPresets === 'function') _syncReadingPresets(preset);
+      _setVaultConfigKey('reading_font_preset', preset);
+      // Clear custom font_family override so the chosen preset takes effect.
+      const ffSelect = document.getElementById('font-family-select');
+      if (ffSelect && ffSelect.value) {
+        ffSelect.value = '';
+        if (typeof _applyFontFamily === 'function') _applyFontFamily('');
+        _setVaultConfigKey('font_family', '');
+      }
+      return;
+    }
     const btn = e.target.closest('#setting-register-cli');
     if (!btn) return;
     btn.disabled = true;

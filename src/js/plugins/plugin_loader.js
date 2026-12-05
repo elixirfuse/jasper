@@ -355,10 +355,15 @@ async function _selectEnabledPlugins(installedPlugins, coreStates, communityIds,
   const enabledDirs = [];
   const untrustedIds = [];
   const communitySet = new Set(communityIds || []);
+  // SECURITY: every plugin discovered on disk lives under the (possibly synced,
+  // attacker-writable) vault's .jasper/plugins/, so NONE may bypass the trust
+  // gate. Core plugins are bundled in the app, never loaded from the vault; a
+  // vault folder named after a core id (e.g. plugins/graph) or a hostile
+  // core-plugins.json entry must not grant execution. `coreStates` is kept in
+  // the signature for call-site compatibility but is intentionally ignored.
+  void coreStates;
   for (const p of installedPlugins || []) {
-    if (coreStates && coreStates[p.id] === true) {
-      enabledDirs.push({ id: p.id, dir: p.dir });
-    } else if (communitySet.has(p.id)) {
+    if (communitySet.has(p.id)) {
       let trusted = false;
       if (vaultId) {
         try {

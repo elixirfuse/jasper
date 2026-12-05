@@ -36,6 +36,8 @@ mod lifecycle;
 pub mod metadata;
 /// Navigation and link-opening policy rules.
 pub mod nav_policy;
+/// Read-only import of an Obsidian vault's `.obsidian/` config.
+pub mod obsidian_import;
 /// Markdown parsing helper utilities.
 pub mod parse;
 /// Plugin discovery and manifest validation (EH-0003).

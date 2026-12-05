@@ -72,7 +72,7 @@ fn read_overrides(root: &Path) -> Result<HotkeyMap, SettingsError> {
     if !path.exists() {
         return Ok(HotkeyMap::new());
     }
-    let raw = std::fs::read_to_string(&path)?;
+    let raw = crate::config::read_capped_json(&path)?;
     let value: Value = serde_json::from_str(&raw)?;
     match value {
         Value::Object(obj) => {

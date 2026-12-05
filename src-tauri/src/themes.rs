@@ -180,7 +180,9 @@ pub fn scan_themes(root: &Path) -> Vec<DiscoveredTheme> {
 /// matching Obsidian's no-remote-resources policy) rather than silently
 /// stripping parts of it.
 pub fn contains_remote_reference(css: &str) -> bool {
-    let lower = css.to_ascii_lowercase();
+    // Normalize first so comment/escape tricks (`@\69mport`, `url(/*x*/http:`)
+    // can't hide a remote reference from the literal scan below.
+    let lower = normalize_css(css);
     // `@import` (any form: `@import "x"`, `@import url(...)`) — Obsidian bans
     // these outright in themes; a bundled theme never needs one.
     if lower.contains("@import") {
@@ -208,6 +210,56 @@ pub fn contains_remote_reference(css: &str) -> bool {
         i = i + rel + 4;
     }
     false
+}
+
+/// Lowercase, strip `/* */` comments, and decode CSS hex escapes (`\69 `) and
+/// simple backslash escapes so the remote-reference scan sees what the CSS
+/// parser would. Conservative: unknown constructs are kept verbatim.
+fn normalize_css(css: &str) -> String {
+    let mut no_comments = String::with_capacity(css.len());
+    let b: Vec<char> = css.chars().collect();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == '/' && b.get(i + 1) == Some(&'*') {
+            i += 2;
+            while i < b.len() && !(b[i] == '*' && b.get(i + 1) == Some(&'/')) {
+                i += 1;
+            }
+            i += 2;
+            continue;
+        }
+        no_comments.push(b[i]);
+        i += 1;
+    }
+    let c: Vec<char> = no_comments.chars().collect();
+    let mut out = String::with_capacity(c.len());
+    let mut i = 0;
+    while i < c.len() {
+        if c[i] == '\\' && i + 1 < c.len() {
+            let mut j = i + 1;
+            let mut hex = String::new();
+            while j < c.len() && hex.len() < 6 && c[j].is_ascii_hexdigit() {
+                hex.push(c[j]);
+                j += 1;
+            }
+            if !hex.is_empty() {
+                if let Some(ch) = u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                    out.push(ch);
+                }
+                if j < c.len() && c[j].is_whitespace() {
+                    j += 1; // single whitespace terminator belongs to the escape
+                }
+                i = j;
+            } else {
+                out.push(c[i + 1]);
+                i += 2;
+            }
+            continue;
+        }
+        out.push(c[i]);
+        i += 1;
+    }
+    out.to_ascii_lowercase()
 }
 
 #[cfg(test)]
@@ -326,6 +378,20 @@ mod tests {
             "body{background:url(jasper-vault://x)}"
         ));
         assert!(!contains_remote_reference("body{color:var(--text-normal)}"));
+    }
+
+    #[test]
+    fn remote_reference_detection_survives_comment_and_escape_tricks() {
+        assert!(contains_remote_reference(
+            "@\\69mport 'https://evil/x.css';"
+        ));
+        assert!(contains_remote_reference(
+            "a{background:url(/*x*/https://evil/x)}"
+        ));
+        assert!(contains_remote_reference(
+            "a{background:u\\72l(https://evil/x)}"
+        ));
+        assert!(!contains_remote_reference("/* @import 'x' */ a{color:red}"));
     }
 
     #[test]

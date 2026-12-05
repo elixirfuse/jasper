@@ -90,9 +90,11 @@ pub fn classify(url: &Url) -> NavDecision {
     // Tauri's local app origin (`https://tauri.localhost` on Windows,
     // `tauri://localhost` elsewhere) plus dev servers.
     let host = url.host_str().unwrap_or("");
-    if (scheme == "https" || scheme == "http")
-        && (host == "tauri.localhost" || LOCAL_HOSTS.contains(&host))
-    {
+    // Loopback hosts are in-app ONLY in debug builds (dev servers). In release a
+    // note link to http://127.0.0.1:PORT must go to the OS browser, never load
+    // a local service inside the privileged webview.
+    let loopback_ok = cfg!(debug_assertions) && LOCAL_HOSTS.contains(&host);
+    if (scheme == "https" || scheme == "http") && (host == "tauri.localhost" || loopback_ok) {
         return NavDecision::Allow;
     }
 
@@ -255,10 +257,20 @@ mod tests {
         );
     }
 
+    #[cfg(debug_assertions)]
     #[test]
     fn allow_dev_localhost() {
         assert_eq!(classify(&u("http://localhost:1420/")), NavDecision::Allow);
         assert_eq!(classify(&u("http://127.0.0.1:1420/")), NavDecision::Allow);
+    }
+
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn release_loopback_goes_external() {
+        assert_eq!(
+            classify(&u("http://127.0.0.1:8080/")),
+            NavDecision::OpenExternal
+        );
     }
 
     // ── Deny: dangerous schemes ──

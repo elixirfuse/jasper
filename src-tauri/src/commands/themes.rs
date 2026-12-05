@@ -70,7 +70,8 @@ pub fn read_theme_css(state: State<AppState>, dir: String) -> Result<String, Vau
 fn resolve_theme_css(root: &Path, dir: &str) -> Result<PathBuf, VaultError> {
     let canon_dir =
         std::fs::canonicalize(Path::new(dir)).map_err(|e| VaultError::Io(e.to_string()))?;
-    if !canon_dir.starts_with(root) {
+    let allowed = std::fs::canonicalize(themes_dir(root)).unwrap_or_else(|_| themes_dir(root));
+    if !canon_dir.starts_with(&allowed) {
         return Err(VaultError::OutsideVault);
     }
     let rel_dir = canon_dir

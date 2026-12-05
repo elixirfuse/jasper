@@ -30,6 +30,22 @@ fn global_config_path(app: &tauri::AppHandle) -> Result<PathBuf, SettingsError> 
     Ok(json_path(&app_config_dir(app)?, GLOBAL_CONFIG_STEM))
 }
 
+/// Max size of any per-vault `.jasper/*.json` config file we will slurp. Vaults
+/// are often synced folders, so these are untrusted input (OOM vector).
+pub const MAX_VAULT_JSON_SIZE: u64 = 1024 * 1024; // 1 MB
+
+/// `read_to_string` with a stat-first size cap for untrusted per-vault JSON.
+pub(crate) fn read_capped_json(path: &Path) -> Result<String, SettingsError> {
+    let len = std::fs::metadata(path)?.len();
+    if len > MAX_VAULT_JSON_SIZE {
+        return Err(SettingsError::Io(format!(
+            "{} too large ({len} bytes, max {MAX_VAULT_JSON_SIZE})",
+            path.display()
+        )));
+    }
+    Ok(std::fs::read_to_string(path)?)
+}
+
 /// Atomic write via temp-then-rename so a crash never leaves a half-written
 /// file. Reused by every persist path in this module and by
 /// [`crate::vault_config`] (hence `pub(crate)`).

@@ -96,8 +96,8 @@ function printResults() {
 
   // ── Acceptances 1-4: full gate with a vault id.
   const r = await window._selectEnabledPlugins(installed, coreStates, communityIds, 'vaultA', isTrusted);
-  assert('core-enabled plugin loads without a trust check',
-    ids(r.enabledDirs).includes('core.tags'), 'enabled=' + JSON.stringify(ids(r.enabledDirs)));
+  assert('on-disk plugin flagged "core" in core-plugins.json does NOT bypass trust (synced-vault RCE)',
+    !ids(r.enabledDirs).includes('core.tags'), 'enabled=' + JSON.stringify(ids(r.enabledDirs)));
   assert('community + trusted plugin loads',
     ids(r.enabledDirs).includes('com.trusted'), 'enabled=' + JSON.stringify(ids(r.enabledDirs)));
   assert('community + UNTRUSTED plugin is skipped, not loaded (RCE gate)',
@@ -118,9 +118,8 @@ function printResults() {
       && rNoVault.untrustedIds.includes('com.untrusted'),
     'enabled=' + JSON.stringify(ids(rNoVault.enabledDirs)) + ' untrusted=' + JSON.stringify(rNoVault.untrustedIds));
   assert('no vault id: the trust check is not consulted', consulted === false);
-  // core still loads regardless of vault id
-  assert('no vault id: core plugin still loads',
-    ids(rNoVault.enabledDirs).includes('core.tags'), 'enabled=' + JSON.stringify(ids(rNoVault.enabledDirs)));
+  assert('no vault id: nothing loads',
+    rNoVault.enabledDirs.length === 0, 'enabled=' + JSON.stringify(ids(rNoVault.enabledDirs)));
 
   // ── Acceptance 6: a throwing trust check fails closed (plugin skipped).
   const throwingTrust = () => Promise.reject(new Error('trust store unreachable'));

@@ -195,7 +195,7 @@ pub fn load(root: &Path) -> Result<WorkspaceState, SettingsError> {
     if !path.exists() {
         return Ok(WorkspaceState::default_tree());
     }
-    let raw = std::fs::read_to_string(&path)?;
+    let raw = crate::config::read_capped_json(&path)?;
     Ok(serde_json::from_str::<WorkspaceState>(&raw)
         .unwrap_or_else(|_| WorkspaceState::default_tree()))
 }

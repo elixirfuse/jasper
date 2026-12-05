@@ -81,7 +81,7 @@ fn read_object(root: &Path, name: &str) -> Result<Map<String, Value>, SettingsEr
     if !path.exists() {
         return Ok(Map::new());
     }
-    let raw = std::fs::read_to_string(&path)?;
+    let raw = crate::config::read_capped_json(&path)?;
     let value: Value = serde_json::from_str(&raw)?;
     match value {
         Value::Object(map) => Ok(map),
@@ -238,7 +238,26 @@ pub fn validate_config(merged: &mut Map<String, Value>) {
             .unwrap_or(false);
         if !ok {
             eprintln!("[vault_config] invalid reading_font_preset, using default");
-            merged.insert("reading_font_preset".into(), Value::String("sans".to_owned()));
+            merged.insert(
+                "reading_font_preset".into(),
+                Value::String("sans".to_owned()),
+            );
+        }
+    }
+    // font_family: empty (system default) or a conservative family name. The
+    // value reaches a CSS custom property; mirror the frontend allowlist
+    // (letters/numbers/space/_.-()'") with a length bound.
+    if let Some(v) = merged.get("font_family") {
+        let ok = v.as_str().is_some_and(|s| {
+            s.chars().count() <= 100
+                && s.chars().all(|c| {
+                    c.is_alphanumeric()
+                        || matches!(c, ' ' | '_' | '.' | '-' | '(' | ')' | '\'' | '"')
+                })
+        });
+        if !ok {
+            eprintln!("[vault_config] invalid font_family, using default");
+            merged.insert("font_family".into(), Value::String(String::new()));
         }
     }
     // delete_mode: must be one of the three known strings.

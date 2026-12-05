@@ -46,7 +46,9 @@ pub mod window;
 mod tests;
 
 // Re-exports
-pub use io::{load_global, load_settings, save_global, save_settings, VAULT_CONFIG_DIR};
+pub use io::{
+    load_global, load_settings, save_global, save_settings, MAX_VAULT_JSON_SIZE, VAULT_CONFIG_DIR,
+};
 pub use registry::{
     new_vault_id, prune_missing, remove_vault_id, resolve_vault, should_show_starter,
     upsert_vault_by_path, vaults_due_for_reopen,
@@ -54,6 +56,6 @@ pub use registry::{
 pub use types::{FrameStyle, GlobalConfig, Settings, SettingsError, VaultEntry, WindowState};
 pub use window::{delete_window_state, load_window_state, save_window_state};
 
-pub(crate) use io::atomic_write_json;
+pub(crate) use io::{atomic_write_json, read_capped_json};
 #[cfg(test)]
 pub(crate) use window::window_state_path;

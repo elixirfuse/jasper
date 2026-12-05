@@ -213,3 +213,60 @@ pub fn get_sync_session(
     let cfg = state.config.lock().unwrap();
     Ok(crate::sync::transport::SyncSessionStore::load(&cfg))
 }
+
+// ── Obsidian `.obsidian/` import (user-initiated, read-only source) ──────
+
+/// Whether the open vault contains an `.obsidian/` folder (passive check).
+#[tauri::command]
+pub fn detect_obsidian_vault(state: State<AppState>) -> Result<bool, VaultError> {
+    super::helpers::with_root(&state, |root| Ok(crate::obsidian_import::detect(root)))
+}
+
+/// Preview what importing `.obsidian/` would change, without applying anything.
+#[tauri::command]
+pub fn preview_obsidian_import(
+    state: State<AppState>,
+) -> Result<crate::obsidian_import::ImportReport, VaultError> {
+    super::helpers::with_root(&state, |root| {
+        Ok(crate::obsidian_import::build_report(root))
+    })
+}
+
+/// Apply the `.obsidian/` import into the active vault's `.jasper/` config
+/// (config keys, hotkeys, property types, core-plugin toggles) and persist.
+/// `.obsidian/` is never modified. Community plugins/themes are never enabled.
+#[tauri::command]
+pub fn import_obsidian_config(
+    state: State<AppState>,
+) -> Result<crate::obsidian_import::ImportReport, VaultError> {
+    let root = state.vault_root().ok_or(VaultError::NoVault)?;
+    let report = crate::obsidian_import::build_report(&root);
+    {
+        let mut cfg = state.active_vault_config.lock().unwrap();
+        for (k, v) in &report.config {
+            cfg.insert(k.clone(), v.clone());
+        }
+    }
+    {
+        let mut hk = state.active_hotkeys.lock().unwrap();
+        for (k, v) in &report.hotkeys {
+            hk.insert(k.clone(), v.clone());
+        }
+    }
+    if !report.types.is_empty() {
+        let mut t = state.active_types_config.lock().unwrap();
+        for (k, v) in &report.types {
+            t.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+    }
+    if !report.core_plugins.is_empty() {
+        let mut states = crate::plugins::load_core_plugins(&root);
+        states.extend(report.core_plugins.clone());
+        crate::plugins::save_core_plugins(&root, &states)
+            .map_err(|e| VaultError::Io(e.to_string()))?;
+    }
+    flush_vault_config(&state)?;
+    flush_hotkeys(&state)?;
+    flush_types_config(&state)?;
+    Ok(report)
+}

@@ -45,7 +45,7 @@ pub fn load(root: &Path) -> Result<Map<String, Value>, SettingsError> {
     if !path.exists() {
         return Ok(Map::new());
     }
-    let raw = std::fs::read_to_string(&path)?;
+    let raw = crate::config::read_capped_json(&path)?;
     let value: Value = serde_json::from_str(&raw)?;
     let Value::Object(mut envelope) = value else {
         return Ok(Map::new());

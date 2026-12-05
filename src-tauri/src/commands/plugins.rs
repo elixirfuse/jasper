@@ -135,7 +135,9 @@ pub fn read_plugin_file(
 fn resolve_plugin_file(root: &Path, dir: &str, filename: &str) -> Result<PathBuf, VaultError> {
     let dir_path = Path::new(dir);
     let canon_dir = std::fs::canonicalize(dir_path).map_err(|e| VaultError::Io(e.to_string()))?;
-    if !canon_dir.starts_with(root) {
+    // Must live under <vault>/.jasper/plugins, not merely somewhere in the vault.
+    let allowed = std::fs::canonicalize(plugins_dir(root)).unwrap_or_else(|_| plugins_dir(root));
+    if !canon_dir.starts_with(&allowed) {
         return Err(VaultError::OutsideVault);
     }
     // Build a vault-relative path so resolve_in_vault validates the filename
@@ -387,6 +389,18 @@ mod tests {
         assert!(matches!(
             resolve_plugin_file(&root, &dir, "main.js."),
             Err(VaultError::InvalidPath(_))
+        ));
+    }
+
+    #[test]
+    fn resolve_rejects_vault_dir_outside_plugins_tree() {
+        let (_guard, root, _plugin_dir) = setup_vault();
+        let sibling = root.join("notes");
+        fs::create_dir_all(&sibling).unwrap();
+        fs::write(sibling.join("main.js"), "x").unwrap();
+        assert!(matches!(
+            resolve_plugin_file(&root, &sibling.to_string_lossy(), "main.js"),
+            Err(VaultError::OutsideVault)
         ));
     }
 

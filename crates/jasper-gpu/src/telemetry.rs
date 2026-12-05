@@ -21,6 +21,8 @@ impl FrameBudget {
 pub struct FrameSample {
     pub parse_us: u64,
     pub layout_us: u64,
+    /// CPU time from the probe's prepaint to its paint callback. GPU command
+    /// submission and presentation happen later and are NOT included.
     pub paint_us: u64,
     pub visible_lines: usize,
     pub total_lines: usize,

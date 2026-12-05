@@ -24,11 +24,12 @@ flowchart LR
 | Module | Pillar(s) | Responsibility |
 |---|---|---|
 | [`src/lib.rs`](src/lib.rs) | Security, Core | `#![forbid(unsafe_code)]`, `DocumentSession` tying revision-cached IR, theme, and telemetry together. |
-| [`src/buffer/`](src/buffer/mod.rs) | Speed, Security | Chunked line-indexed `TextBuffer`, O(1) single-line edits, line-merge `MAX_LINE_BYTES` enforcement, `256` / `16 MiB` bounded undo/redo, and `ViewportWindow`. |
-| [`src/markdown/`](src/markdown/mod.rs) | Speed, Security | Zero-HTML block & strict O(N) inline parser producing `DocumentIr` (`Heading`, `Callout`, `CodeFence`, `TaskItem`, `ListItem`, `Embed`, `Wikilink`, `Image`, `Link`, `Highlight`, `Tag`) with frontmatter skip and unclosed-fence isolation. |
+| [`src/buffer/`](src/buffer/mod.rs) | Speed, Security | Chunked line-indexed `TextBuffer` (O(N/64) offset lookup), in-place single-line edit fast path, line-merge `MAX_LINE_BYTES` enforcement, and `256` / `16 MiB` bounded undo/redo. |
+| [`src/markdown/`](src/markdown/mod.rs) | Speed, Security | Zero-HTML linear-time block (precomputed fence-close index) & inline parser producing `DocumentIr` (`Heading`, `Callout`, `CodeFence`, `TaskItem`, `ListItem`, `Embed`, `Wikilink`, `Image`, `Link`, `Highlight`, `Tag`) with frontmatter skip and unclosed-fence isolation. |
+| [`src/links.rs`](src/links.rs) | Correctness | Headless link policy: wikilinks/embeds via the shared `jasper_core::link_resolver` (same resolver as the Tauri app), folder-relative + percent-decoded Markdown links, `#heading` targets, attachments vs. notes. |
 | [`src/security.rs`](src/security.rs) | Security, Visibility | Delegates path containment, URI classification (`ExternalHttp`, `ExternalContact`, `ConfirmScheme`, `Blocked`), and BiDi sanitization (preserving RTL prose marks while stripping overrides) to `jasper-core`. |
 | [`src/theme/`](src/theme/mod.rs) | Visibility | All 8 Jasper palettes (`Jasper`, `Slate`, `Obsidian`, `Shadcn` × Light/Dark), alpha tokens, dynamic `with_accent()`, `ContrastMode::High` (WCAG AAA `>= 7.0:1`), and CSS-sync tests against `src/styles/themes.css`. |
-| [`src/telemetry.rs`](src/telemetry.rs) | Speed, Visibility | Fixed 120-frame stack ring buffer (`FrameTelemetry`) tracking `parse_us`, `layout_us`, `paint_us`, `p95_total_us()`, and `FrameBudget::Hz120` (`8,333 µs`) misses. |
+| [`src/telemetry.rs`](src/telemetry.rs) | Speed, Visibility | Fixed 120-frame stack ring buffer (`FrameTelemetry`) tracking `parse_us`, CPU-side `layout_us`/`paint_us` (not GPU execution time), `p95_total_us()`, and `FrameBudget::Hz120` (`8,333 µs`) misses. |
 | [`src/gpui_app/`](src/gpui_app/mod.rs) | Speed, Visibility | Feature-gated (`gpui`) native GPU window with virtualized `list()` / `uniform_list()`, `StyledText`/`InteractiveText` shaping, local vault picker (`Open Vault...`), scheme confirmation banners, and `canvas()` prepaint/paint frame telemetry probe. |
 
 ## Platform Prerequisites (`--features gpui`)

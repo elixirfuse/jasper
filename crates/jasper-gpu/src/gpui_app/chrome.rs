@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use gpui::{div, prelude::*, px, uniform_list, AnyElement, Context, FontWeight, SharedString};
 
 use crate::telemetry::FrameBudget;
@@ -12,7 +14,7 @@ pub(super) fn render_sidebar(
     cx: &mut Context<JasperGpuView>,
 ) -> AnyElement {
     let list_body: AnyElement = if view.vault_root.is_some() {
-        let files = view.vault_files.clone();
+        let files = Rc::clone(&view.vault_files);
         let active_path = view.session.path.clone();
         uniform_list(
             "vault-files",
@@ -40,8 +42,7 @@ pub(super) fn render_sidebar(
                             }))
                             .child(node.name.clone())
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_vault_rel(&rel);
-                                cx.notify();
+                                this.open_vault_rel(rel.clone(), None, cx);
                             }))
                             .into_any_element(),
                     );

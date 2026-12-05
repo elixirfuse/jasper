@@ -8,6 +8,7 @@ use super::{BlockKind, DocumentBlock, DocumentIr};
 pub fn parse_document(buffer: &TextBuffer) -> DocumentIr {
     let total = buffer.line_count();
     let fm_lines = detect_frontmatter_lines(buffer, total);
+    let closers = FenceCloseIndex::build(buffer, total);
     let mut blocks = Vec::new();
     let mut idx = fm_lines;
 
@@ -19,7 +20,7 @@ pub fn parse_document(buffer: &TextBuffer) -> DocumentIr {
             continue;
         }
         if let Some((fence_char, fence_len, lang)) = parse_fence_open(raw) {
-            if has_closing_fence(buffer, idx, total, fence_char, fence_len) {
+            if closers.has_closing_fence(idx, fence_char, fence_len) {
                 let start = idx;
                 idx += 1;
                 let mut code_lines = Vec::new();
@@ -98,7 +99,7 @@ pub fn parse_document(buffer: &TextBuffer) -> DocumentIr {
         idx += 1;
         while idx < total {
             let next_raw = buffer.line_str(idx).unwrap_or("");
-            if starts_new_block(buffer, idx, total, next_raw) {
+            if starts_new_block(&closers, idx, next_raw) {
                 break;
             }
             para_lines.push(next_raw.trim());
@@ -119,7 +120,7 @@ pub fn parse_document(buffer: &TextBuffer) -> DocumentIr {
     }
 }
 
-fn starts_new_block(buffer: &TextBuffer, idx: usize, total: usize, raw: &str) -> bool {
+fn starts_new_block(closers: &FenceCloseIndex, idx: usize, raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || parse_atx_heading(trimmed).is_some()
@@ -131,7 +132,7 @@ fn starts_new_block(buffer: &TextBuffer, idx: usize, total: usize, raw: &str) ->
         return true;
     }
     if let Some((fence_char, fence_len, _)) = parse_fence_open(raw) {
-        return has_closing_fence(buffer, idx, total, fence_char, fence_len);
+        return closers.has_closing_fence(idx, fence_char, fence_len);
     }
     false
 }
@@ -176,18 +177,59 @@ fn parse_fence_open(line: &str) -> Option<(char, usize, &str)> {
     Some((first, len, info))
 }
 
-fn has_closing_fence(
-    buffer: &TextBuffer,
-    open_line: usize,
-    total: usize,
-    fence_char: char,
-    min_len: usize,
-) -> bool {
-    (open_line + 1..total).any(|i| {
-        buffer
-            .line_str(i)
-            .is_some_and(|line| is_fence_close(line, fence_char, min_len))
-    })
+/// Precomputed answer to "is there a closing fence after line `i`?".
+///
+/// A per-opener forward scan is O(N) each, so a note full of unclosed openers
+/// (e.g. 40k lines of "```a") parsed in O(N^2) and froze the UI thread for
+/// seconds. One reverse pass records, per fence char, the longest closing run
+/// on any later line, making each query O(1) with identical results.
+struct FenceCloseIndex {
+    /// `[backtick, tilde]`: `max_after[c][i]` = longest closer run on lines `> i`.
+    max_after: [Vec<usize>; 2],
+}
+
+impl FenceCloseIndex {
+    fn build(buffer: &TextBuffer, total: usize) -> Self {
+        let mut max_after = [vec![0usize; total], vec![0usize; total]];
+        let mut running = [0usize; 2];
+        for i in (0..total).rev() {
+            max_after[0][i] = running[0];
+            max_after[1][i] = running[1];
+            if let Some((slot, run)) = buffer.line_str(i).and_then(closing_fence_run) {
+                running[slot] = running[slot].max(run);
+            }
+        }
+        Self { max_after }
+    }
+
+    fn has_closing_fence(&self, open_line: usize, fence_char: char, min_len: usize) -> bool {
+        let Some(slot) = fence_slot(fence_char) else {
+            return false;
+        };
+        self.max_after[slot]
+            .get(open_line)
+            .is_some_and(|&run| run >= min_len)
+    }
+}
+
+fn fence_slot(fence_char: char) -> Option<usize> {
+    match fence_char {
+        '`' => Some(0),
+        '~' => Some(1),
+        _ => None,
+    }
+}
+
+/// If `line` could close a fence, returns `(slot, run_len)`. Mirrors `is_fence_close`.
+fn closing_fence_run(line: &str) -> Option<(usize, usize)> {
+    let trimmed = line.trim_start();
+    if line.len() - trimmed.len() > 3 {
+        return None;
+    }
+    let first = trimmed.chars().next()?;
+    let slot = fence_slot(first)?;
+    let count = trimmed.chars().take_while(|&c| c == first).count();
+    (count >= 3 && trimmed[count..].trim().is_empty()).then_some((slot, count))
 }
 
 fn is_fence_close(line: &str, fence_char: char, min_len: usize) -> bool {

@@ -1,37 +1,8 @@
 use std::collections::VecDeque;
-use std::ops::Range;
 
 use crate::security::{SecurityError, MAX_DOCUMENT_BYTES, MAX_LINE_BYTES};
 
 use super::{HistoryEntry, CHUNK_LINES, MAX_HISTORY_BYTES, MAX_HISTORY_ENTRIES};
-
-/// Computes the slice of lines intersecting a scroll viewport so layout stays O(visible).
-pub struct ViewportWindow;
-
-impl ViewportWindow {
-    pub fn visible_line_range(
-        total_lines: usize,
-        scroll_y: f32,
-        viewport_height: f32,
-        line_height: f32,
-        overscan_lines: usize,
-    ) -> Range<usize> {
-        if total_lines == 0 || viewport_height <= 0.0 || line_height <= 0.0 {
-            return 0..0;
-        }
-        let clamped_scroll = scroll_y.max(0.0);
-        let first_visible = (clamped_scroll / line_height).floor() as usize;
-        let visible_count = (viewport_height / line_height).ceil() as usize + 1;
-        let start = first_visible
-            .saturating_sub(overscan_lines)
-            .min(total_lines);
-        let end = first_visible
-            .saturating_add(visible_count)
-            .saturating_add(overscan_lines)
-            .min(total_lines);
-        start..end
-    }
-}
 
 pub(super) fn split_lines_preserving_terminator(
     s: &str,

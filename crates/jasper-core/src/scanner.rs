@@ -52,6 +52,30 @@ pub fn has_closing_fence(bytes: &[u8], open: usize, fence_char: u8) -> bool {
     false
 }
 
+/// Can a `#` preceded by byte `prev` (`None` = start of text) open a tag?
+/// Shared with `jasper-gpu`'s inline parser so both frontends tag identically.
+pub fn is_tag_boundary(prev: Option<u8>) -> bool {
+    prev.is_none_or(|p| !(p.is_ascii_alphanumeric() || p >= 0x80))
+}
+
+/// Byte length of the tag name at the start of `after_hash` (the text after
+/// `#`), or `None` if it is empty or all digits (`#123` is not a tag).
+pub fn tag_name_len(after_hash: &str) -> Option<usize> {
+    let mut consumed = 0usize;
+    let mut has_non_digit = false;
+    for c in after_hash.chars() {
+        if c.is_alphanumeric() || c == '-' || c == '_' || c == '/' {
+            if c.is_alphabetic() || c == '-' || c == '_' {
+                has_non_digit = true;
+            }
+            consumed += c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    (consumed > 0 && has_non_digit).then_some(consumed)
+}
+
 /// Walk `s` once, invoking `f` for each [`Span`].
 pub fn scan<F: FnMut(Span)>(s: &str, mut f: F) {
     let bytes = s.as_bytes();
@@ -173,25 +197,9 @@ pub fn scan<F: FnMut(Span)>(s: &str, mut f: F) {
         }
 
         if b == b'#' {
-            let boundary_ok = i == 0 || {
-                let p = bytes[i - 1];
-                !(p.is_ascii_alphanumeric() || p >= 0x80)
-            };
-            if boundary_ok {
+            if is_tag_boundary(i.checked_sub(1).map(|p| bytes[p])) {
                 let rest = &s[i + 1..];
-                let mut consumed = 0usize;
-                let mut has_non_digit = false;
-                for c in rest.chars() {
-                    if c.is_alphanumeric() || c == '-' || c == '_' || c == '/' {
-                        if c.is_alphabetic() || c == '-' || c == '_' {
-                            has_non_digit = true;
-                        }
-                        consumed += c.len_utf8();
-                    } else {
-                        break;
-                    }
-                }
-                if consumed > 0 && has_non_digit {
+                if let Some(consumed) = tag_name_len(rest) {
                     f(Span::Tag {
                         name: &rest[..consumed],
                         range: i..i + 1 + consumed,
@@ -207,5 +215,52 @@ pub fn scan<F: FnMut(Span)>(s: &str, mut f: F) {
 
     if text_start < len {
         f(Span::Text(&s[text_start..]));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn collect(s: &str) -> (Vec<String>, Vec<String>) {
+        let (mut links, mut tags) = (Vec::new(), Vec::new());
+        scan(s, |span| match span {
+            Span::Link(l) => links.push(l.inner.to_string()),
+            Span::Tag { name, .. } => tags.push(name.to_string()),
+            Span::Text(_) => {}
+        });
+        (links, tags)
+    }
+
+    #[test]
+    fn fences_skip_links_and_unclosed_fence_is_plain_text() {
+        assert_eq!(
+            collect("```\n[[a]] #x\n```\n[[b]] #t"),
+            (vec!["b".to_string()], vec!["t".to_string()])
+        );
+        assert_eq!(collect("```\n[[a]] never closed").0, vec!["a".to_string()]);
+        assert_eq!(
+            collect("~~~\n[[a]]\n```\n[[b]]\n~~~\n[[c]]").0,
+            vec!["c".to_string()]
+        );
+    }
+
+    /// Guards the O(N) property: `has_closing_fence` only fails when no later
+    /// fence line exists (at most once per fence char), and a success is
+    /// followed by skipping to that closer, so per-opener scans never compound.
+    #[test]
+    fn fence_heavy_documents_scan_in_linear_time() {
+        let docs = [
+            "```a\n".repeat(40_000),
+            "```\n~~~\n".repeat(40_000),
+            "a`\n```\n".repeat(40_000),
+            format!("{}~~~\n", "```\nx\n".repeat(40_000)),
+        ];
+        for doc in &docs {
+            let started = std::time::Instant::now();
+            let _ = collect(doc);
+            let elapsed = started.elapsed();
+            assert!(elapsed.as_millis() < 500, "took {elapsed:?}");
+        }
     }
 }

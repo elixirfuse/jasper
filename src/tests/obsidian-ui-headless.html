@@ -56,6 +56,12 @@
   try { setIcon(document.createElement('div'), 'does-not-exist'); } catch (e) { threw = true; }
   check('unknown id does not throw', !threw);
 
+  // 4. Prototype-key safety (constructor / toString must not leak Object.prototype).
+  check('getIcon("constructor") returns empty string', getIcon('constructor') === '');
+  const protoEl = document.createElement('div');
+  setIcon(protoEl, 'toString');
+  check('setIcon(el, "toString") leaves innerHTML empty', protoEl.innerHTML === '', protoEl.innerHTML);
+
   window.__TEST_DETAILS__ = details;
   window.__TEST_FAILURES__ = failures;
   window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';

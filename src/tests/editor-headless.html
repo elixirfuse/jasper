@@ -497,6 +497,62 @@ async function runTests() {
     );
   }
 
+  // ── 6c-bis. HTML paste strips jasper-vault://<token>/ and converts data:image/ ──
+  const { _handleHtmlPaste } = await import('../js/editor/paste-handler.js');
+  const htmlDispatches = [];
+  const fakeHtmlView = {
+    state: {
+      doc: { length: 0 },
+      selection: { main: { from: 0, to: 0 } },
+    },
+    dispatch(tr) {
+      htmlDispatches.push(tr);
+    },
+  };
+  const fakeClipboardEvent = {
+    preventDefault() {},
+    clipboardData: { getData() { return ''; } },
+  };
+  _handleHtmlPaste(
+    '<p>Look: <img src="jasper-vault://secret-token-123/assets/pic.png?mtime=1" alt="pic"> and <a href="jasper-vault://secret-token-123/Notes/Other.md">Other</a></p>',
+    fakeHtmlView,
+    fakeClipboardEvent,
+    () => {}
+  );
+  const pastedTokenMd = htmlDispatches.length ? htmlDispatches[htmlDispatches.length - 1].changes.insert : '';
+  assert(
+    'HTML paste rewrites jasper-vault:// URLs to wikilinks without leaking the token',
+    pastedTokenMd.includes('![[assets/pic.png]]') &&
+      pastedTokenMd.includes('[[Notes/Other.md|Other]]') &&
+      !pastedTokenMd.includes('secret-token-123') &&
+      !pastedTokenMd.includes('jasper-vault://'),
+    'inserted=' + JSON.stringify(pastedTokenMd)
+  );
+
+  // 1x1 transparent PNG base64
+  const png1x1B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+  const htmlDispatches2 = [];
+  const fakeHtmlView2 = {
+    state: { doc: { length: 0 }, selection: { main: { from: 0, to: 0 } } },
+    dispatch(tr) { htmlDispatches2.push(tr); },
+  };
+  const pastedDataImages = [];
+  _handleHtmlPaste(
+    `<img src="data:image/png;base64,${png1x1B64}">`,
+    fakeHtmlView2,
+    fakeClipboardEvent,
+    (payload) => { pastedDataImages.push(payload); }
+  );
+  assert(
+    'HTML paste extracts data:image/png;base64 into attachment onPaste without inserting data: URI text',
+    pastedDataImages.length === 1 &&
+      pastedDataImages[0].kind === 'image' &&
+      pastedDataImages[0].bytes instanceof Uint8Array &&
+      pastedDataImages[0].bytes.length > 0 &&
+      htmlDispatches2.length === 0,
+    'images=' + pastedDataImages.length + ' dispatches=' + htmlDispatches2.length
+  );
+
   // ── 6d. drag-and-drop image → handleEditorPaste with preserved basename ─
   // The CM6 wrapper's drop handler builds the SAME {kind:'image', ...} payload
   // the paste path does, but with a different filename policy: a real dropped

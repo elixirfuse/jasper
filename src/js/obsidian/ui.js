@@ -94,20 +94,22 @@ const Loc = { line: 0, col: 0, offset: 0 };
 
 // ── Icon utilities ─────────────────────────────────────────────────────
 
-const _iconRegistry = {};
+// Null prototype: plugin-supplied ids like `constructor`/`toString` must not
+// hit Object.prototype members.
+const _iconRegistry = Object.create(null);
 
 function addIcon(iconId, svgContent) {
   _iconRegistry[iconId] = svgContent;
 }
 
 function getIcon(iconId) {
-  return _iconRegistry[iconId] || '';
+  return typeof _iconRegistry[iconId] === 'string' ? _iconRegistry[iconId] : '';
 }
 
 function setIcon(parentEl, iconId) {
   if (!parentEl) return;
   const svg = _iconRegistry[iconId];
-  if (!svg) { parentEl.empty?.(); return; }
+  if (typeof svg !== 'string' || !svg) { parentEl.empty?.(); return; }
   // Plugin-registered SVG is untrusted markup at an innerHTML sink (§8
   // defense-in-depth). DOMPurify's SVG profile keeps <svg>/<path> but strips
   // <script>, on* handlers, <foreignObject>. Sanitize at the sink, not at

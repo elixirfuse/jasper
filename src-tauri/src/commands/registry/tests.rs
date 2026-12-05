@@ -1,4 +1,4 @@
-use super::helpers::prepare_new_vault_dir;
+use super::helpers::{is_inside_dir, prepare_new_vault_dir};
 use crate::VaultError;
 use tempfile::tempdir;
 
@@ -69,4 +69,20 @@ fn create_vault_dir_rejects_nested_vault() {
     let err = prepare_new_vault_dir(&p, "inner", std::iter::once(p.as_str()));
     assert!(matches!(err, Err(VaultError::InvalidPath(_))));
     assert!(!parent.path().join("inner").exists(), "no dir left behind");
+}
+
+#[test]
+fn is_inside_dir_catches_self_child_and_not_yet_existing() {
+    let outer = tempdir().unwrap();
+    let install = outer.path().join("app");
+    let nested = install.join("sub");
+    let sibling = outer.path().join("vaults");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::create_dir_all(&sibling).unwrap();
+
+    assert!(is_inside_dir(&install, &install));
+    assert!(is_inside_dir(&nested, &install));
+    assert!(is_inside_dir(&install.join("future-vault"), &install));
+    assert!(!is_inside_dir(&sibling, &install));
+    assert!(!is_inside_dir(&sibling.join("future-vault"), &install));
 }

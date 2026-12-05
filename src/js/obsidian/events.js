@@ -9,7 +9,7 @@
 
 class Events {
   constructor() {
-    this._listeners = {};
+    this._listeners = Object.create(null);
   }
   on(name, callback, ctx) {
     const ref = { e: this, name, callback, fn: callback, ctx };

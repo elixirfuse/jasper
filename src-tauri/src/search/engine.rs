@@ -67,6 +67,21 @@ fn is_atx_heading(line: &str) -> bool {
     matches!(line[hashes..].chars().next(), None | Some(' ') | Some('\t'))
 }
 
+/// Read a vault-relative file's text only when its size is within `max_bytes`.
+/// Bounds memory usage in search so an oversized/binary `.md` file cannot OOM.
+fn read_capped_text(path: &Path, max_bytes: u64) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() > max_bytes {
+        eprintln!(
+            "[search] skipping oversized file ({} bytes): {}",
+            meta.len(),
+            path.display()
+        );
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
+}
+
 /// Scan one file against the query; return all hits.
 fn scan_file(abs_path: &Path, rel_path: &str, query: &ParsedQuery) -> Vec<SearchHit> {
     // ── Path/file filter (short-circuit before reading) ──────────────
@@ -89,9 +104,8 @@ fn scan_file(abs_path: &Path, rel_path: &str, query: &ParsedQuery) -> Vec<Search
     }
 
     // ── Read file ────────────────────────────────────────────────────
-    let content = match std::fs::read_to_string(abs_path) {
-        Ok(c) => c,
-        Err(_) => return vec![],
+    let Some(content) = read_capped_text(abs_path, crate::fsio::MAX_TEXT_FILE_SIZE) else {
+        return vec![];
     };
 
     let mut hits: Vec<SearchHit> = Vec::new();
@@ -247,7 +261,7 @@ fn scan_file(abs_path: &Path, rel_path: &str, query: &ParsedQuery) -> Vec<Search
 
 #[cfg(test)]
 mod heading_tests {
-    use super::is_atx_heading;
+    use super::{is_atx_heading, read_capped_text};
 
     #[test]
     fn atx_heading_requires_hash_space() {
@@ -258,5 +272,17 @@ mod heading_tests {
         assert!(!is_atx_heading("#tag"));
         assert!(!is_atx_heading("####### too many"));
         assert!(!is_atx_heading("no hash"));
+    }
+
+    #[test]
+    fn read_capped_text_skips_oversized_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let small = dir.path().join("small.md");
+        let large = dir.path().join("large.md");
+        std::fs::write(&small, "hello").unwrap();
+        std::fs::write(&large, "0123456789abcdef").unwrap();
+
+        assert_eq!(read_capped_text(&small, 10).as_deref(), Some("hello"));
+        assert_eq!(read_capped_text(&large, 10), None);
     }
 }

@@ -151,7 +151,7 @@ class Vault extends Events {
     await api.deleteEntry(file.path, permanent ? 'permanent' : 'trash');
   }
   async trash(file, system) {
-    await api.deleteEntry(file.path, 'trash');
+    await api.deleteEntry(file.path, system ? 'system' : 'trash');
   }
   async rename(file, newPath) {
     await api.renameEntry(file.path, newPath, true);

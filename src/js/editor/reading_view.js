@@ -57,6 +57,7 @@ async function _showReadingView(tab, leafId) {
 
   // Use cached rendered HTML when available; otherwise fetch from backend.
   if (tab._renderedHtml != null) {
+    if (typeof _cleanupMermaidDiagrams === 'function') _cleanupMermaidDiagrams(rv);
     rv.innerHTML = _sanitizeHtml(tab._renderedHtml);
     await _rewriteMediaSrcs(rv);
     // Post-processor sweep (§8 line 328): runs after sanitize + media-src
@@ -77,6 +78,7 @@ async function _showReadingView(tab, leafId) {
     const leaf = findNodeById(state.workspace.root, leafId);
     const activeTab = leaf ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
     if (activeTab && activeTab.id === tab.id && activeTab.readingView) {
+      if (typeof _cleanupMermaidDiagrams === 'function') _cleanupMermaidDiagrams(rv);
       rv.innerHTML = _sanitizeHtml(html);
       await _rewriteMediaSrcs(rv);
       // Post-processor sweep (§8 line 328) — fresh-fetch path. See the cached
@@ -182,7 +184,10 @@ function _exitReadingView(leafId) {
 
   const editorContent = _leafEl(leafId, 'editor-content');
   const rv = editorContent ? editorContent.querySelector('.reading-view-body') : null;
-  if (rv) rv.classList.add('hidden');
+  if (rv) {
+    if (typeof _cleanupMermaidDiagrams === 'function') _cleanupMermaidDiagrams(rv);
+    rv.classList.add('hidden');
+  }
 }
 
 // Toggle reading view for the active tab and re-render. Called by the

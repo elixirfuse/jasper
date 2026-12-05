@@ -13,8 +13,12 @@ pub fn parse_one(content: &str) -> FileMetadata {
     let doc = extract_meta(content);
     let frontmatter = extract_frontmatter(content);
 
+    let body = crate::parse::skip_frontmatter(content);
+    let fm_len = content.len() - body.len();
+    let fm_lines = content[..fm_len].bytes().filter(|&b| b == b'\n').count();
+
     let mut links = Vec::new();
-    scan(content, |span| {
+    scan(body, |span| {
         if let Span::Link(link) = span {
             let (target, display) = match link.inner.find('|') {
                 Some(pipe) => (link.inner[..pipe].trim(), link.inner[pipe + 1..].trim()),
@@ -24,7 +28,7 @@ pub fn parse_one(content: &str) -> FileMetadata {
                 links.push(LinkRef {
                     link: target.to_owned(),
                     display: display.to_owned(),
-                    line: link.line,
+                    line: link.line + fm_lines,
                 });
             }
         }

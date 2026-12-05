@@ -436,3 +436,17 @@ fn graph_edges_flatten_resolved_map() {
     assert_eq!(edges, sorted, "graph_edges should be sorted");
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn parse_one_skips_frontmatter_links_and_keeps_body_line_numbers() {
+    let md = "---\nref: [[Secret]]\n---\n\nBody [[Real]]\n";
+    let meta = crate::metadata::parser::parse_one(md);
+    assert!(
+        !meta.links.iter().any(|l| l.link == "Secret"),
+        "frontmatter wikilink leaked into metadata links: {:?}",
+        meta.links
+    );
+    assert_eq!(meta.links.len(), 1);
+    assert_eq!(meta.links[0].link, "Real");
+    assert_eq!(meta.links[0].line, 5);
+}

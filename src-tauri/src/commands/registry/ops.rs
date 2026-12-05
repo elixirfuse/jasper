@@ -76,6 +76,13 @@ pub fn add_vault(
     if !canonical.is_dir() {
         return Err(SettingsError::Io("not a directory".into()));
     }
+    if let Some(install_dir) = super::helpers::app_install_dir() {
+        if super::helpers::is_inside_dir(&canonical, &install_dir) {
+            return Err(SettingsError::Io(
+                "cannot register a vault inside the application installation folder".into(),
+            ));
+        }
+    }
     let canon_str = canonical.to_string_lossy().into_owned();
 
     let mut cfg = state.config.lock().unwrap();

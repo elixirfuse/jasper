@@ -9,7 +9,7 @@
 //! `set_core_plugins`, `get_community_plugins`, `set_community_plugins`)
 //! that the settings panels call when the user toggles a plugin on/off.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -31,6 +31,7 @@ const MAX_PLUGIN_FILE_SIZE: u64 = 10 * 1024 * 1024;
 /// Cap for plugin `data.json` persistence reads.
 const MAX_PLUGIN_DATA_SIZE: u64 = 2 * 1024 * 1024;
 const DATA_FILE: &str = "data.json";
+const DATA_BACKUP_FILE: &str = "data.json.bak";
 const MAIN_FILE: &str = "main.js";
 /// Max files/bytes copied by `install_plugin` to bound folder-copy DoS.
 const MAX_INSTALL_FILES: usize = 512;
@@ -285,11 +286,16 @@ fn copy_dir_recursive(
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
         let ty = entry.file_type()?;
-        let from = entry.path();
-        let to = dst.join(entry.file_name());
         if ty.is_symlink() {
             continue; // never copy a symlink into the vault
         }
+        let name = entry.file_name();
+        // Reject Windows filename hazards (CON, ADS `:`, trailing dot/space)
+        // before copying into a potentially cross-platform synced vault.
+        crate::security::validate_component_name(&name)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+        let from = entry.path();
+        let to = dst.join(&name);
         if ty.is_dir() {
             std::fs::create_dir_all(&to)?;
             copy_dir_recursive(&from, &to, depth + 1, budget)?;
@@ -341,72 +347,119 @@ pub fn uninstall_plugin(state: State<AppState>, plugin_id: String) -> Result<(),
 /// populated so the frontend can enable/trust/load without re-listing. `NoVault`
 /// if no vault is open; `NotFound` if the folder or its manifest is missing;
 /// `InvalidPath` if the manifest id isn't a safe folder name.
+/// State-free core of [`install_plugin`]. Copies a validated local plugin
+/// folder into `<vault>/.jasper/plugins/<manifest.id>/`.
+///
+/// When the plugin is NOT yet per-device trusted (`!trusted_ids.contains(&id)`),
+/// any pre-existing synced `data.json` (either already on disk in `target` or
+/// bundled in `src`) is quarantined as `data.json.bak` instead of staying active
+/// as `data.json` (Obsidian 1.15.1 parity: prevents a hostile synced vault from
+/// pre-configuring a newly-installed plugin). When already trusted (update),
+/// existing `data.json` is preserved if the update bundle does not ship one.
+fn install_plugin_from_dir(
+    root: &Path,
+    folder_path: &str,
+    trusted_ids: &BTreeSet<String>,
+) -> Result<PluginManifest, VaultError> {
+    let src = std::fs::canonicalize(Path::new(folder_path)).map_err(|_| VaultError::NotFound)?;
+    let manifest_path = src.join(MANIFEST_FILE);
+    if !manifest_path.is_file() {
+        return Err(VaultError::NotFound);
+    }
+    // Parse + validate the source manifest (size cap, JSON, required fields).
+    let mut manifest =
+        load_manifest(&manifest_path).map_err(|e| VaultError::InvalidPath(e.to_string()))?;
+    if !src.join(MAIN_FILE).is_file() {
+        return Err(VaultError::InvalidPath(
+            "plugin folder missing main.js".to_string(),
+        ));
+    }
+
+    let already_trusted = trusted_ids.contains(&manifest.id);
+    // The id becomes a folder name under the vault — validate it as such.
+    let target = resolve_plugin_dir(root, &manifest.id)?;
+
+    // If the user picked the already-installed folder itself, src == target
+    // (both canonical). Overwriting would remove_dir_all the source before
+    // copying from it — deleting the plugin. Quarantine pre-existing data.json
+    // if untrusted, then return as-is.
+    if target == src {
+        if !already_trusted {
+            let existing_data = target.join(DATA_FILE);
+            if existing_data.is_file() {
+                std::fs::rename(&existing_data, target.join(DATA_BACKUP_FILE))
+                    .map_err(|e| VaultError::Io(e.to_string()))?;
+            }
+        }
+        manifest.dir = target.to_string_lossy().into_owned();
+        return Ok(manifest);
+    }
+
+    // Non-transactional overwrite would leave a half-deleted install if the
+    // copy failed mid-way (copy depth cap, permissions). Build a temp
+    // sibling first, then swap: the long copy runs before any delete, and a
+    // failed copy leaves the existing install untouched.
+    let base = plugins_dir(root);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp = base.join(format!(
+        ".{}.tmp-{}-{}",
+        manifest.id,
+        std::process::id(),
+        nanos
+    ));
+    if tmp.exists() {
+        std::fs::remove_dir_all(&tmp).map_err(|e| VaultError::Io(e.to_string()))?;
+    }
+    std::fs::create_dir_all(&tmp).map_err(|e| VaultError::Io(e.to_string()))?;
+    let mut budget = CopyBudget::new();
+    copy_dir_recursive(&src, &tmp, 0, &mut budget)
+        .and_then(|_| {
+            let existing_data = target.join(DATA_FILE);
+            let tmp_data = tmp.join(DATA_FILE);
+            if already_trusted {
+                if !tmp_data.exists() && existing_data.is_file() {
+                    std::fs::copy(&existing_data, &tmp_data)?;
+                }
+            } else {
+                if tmp_data.is_file() {
+                    std::fs::rename(&tmp_data, tmp.join(DATA_BACKUP_FILE))?;
+                } else if existing_data.is_file() {
+                    std::fs::copy(&existing_data, tmp.join(DATA_BACKUP_FILE))?;
+                }
+            }
+            if target.exists() {
+                std::fs::remove_dir_all(&target)?;
+            }
+            std::fs::rename(&tmp, &target)
+        })
+        .map_err(|e| {
+            let _ = std::fs::remove_dir_all(&tmp); // don't leak the temp dir
+            VaultError::Io(e.to_string())
+        })?;
+
+    manifest.dir = target.to_string_lossy().into_owned();
+    Ok(manifest)
+}
+
 #[tauri::command]
 pub fn install_plugin(
     state: State<AppState>,
     folder_path: String,
 ) -> Result<PluginManifest, VaultError> {
-    with_root(&state, |root| {
-        let src =
-            std::fs::canonicalize(Path::new(&folder_path)).map_err(|_| VaultError::NotFound)?;
-        let manifest_path = src.join(MANIFEST_FILE);
-        if !manifest_path.is_file() {
-            return Err(VaultError::NotFound);
-        }
-        // Parse + validate the source manifest (size cap, JSON, required fields).
-        let mut manifest =
-            load_manifest(&manifest_path).map_err(|e| VaultError::InvalidPath(e.to_string()))?;
-        if !src.join(MAIN_FILE).is_file() {
-            return Err(VaultError::InvalidPath(
-                "plugin folder missing main.js".to_string(),
-            ));
-        }
-
-        // The id becomes a folder name under the vault — validate it as such.
-        let target = resolve_plugin_dir(root, &manifest.id)?;
-
-        // If the user picked the already-installed folder itself, src == target
-        // (both canonical). Overwriting would remove_dir_all the source before
-        // copying from it — deleting the plugin. Nothing to copy: return as-is.
-        if target == src {
-            manifest.dir = target.to_string_lossy().into_owned();
-            return Ok(manifest);
-        }
-
-        // Non-transactional overwrite would leave a half-deleted install if the
-        // copy failed mid-way (copy depth cap, permissions). Build a temp
-        // sibling first, then swap: the long copy runs before any delete, and a
-        // failed copy leaves the existing install untouched.
-        let base = plugins_dir(root);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
+    let trusted_ids = {
+        let vault_id = state.active_vault_id();
+        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+        vault_id
+            .as_deref()
+            .and_then(|vid| cfg.trusted_plugins.get(vid))
+            .cloned()
             .unwrap_or_default()
-            .as_nanos();
-        let tmp = base.join(format!(
-            ".{}.tmp-{}-{}",
-            manifest.id,
-            std::process::id(),
-            nanos
-        ));
-        if tmp.exists() {
-            std::fs::remove_dir_all(&tmp).map_err(|e| VaultError::Io(e.to_string()))?;
-        }
-        std::fs::create_dir_all(&tmp).map_err(|e| VaultError::Io(e.to_string()))?;
-        let mut budget = CopyBudget::new();
-        copy_dir_recursive(&src, &tmp, 0, &mut budget)
-            .and_then(|_| {
-                if target.exists() {
-                    std::fs::remove_dir_all(&target)?;
-                }
-                std::fs::rename(&tmp, &target)
-            })
-            .map_err(|e| {
-                let _ = std::fs::remove_dir_all(&tmp); // don't leak the temp dir
-                VaultError::Io(e.to_string())
-            })?;
-
-        manifest.dir = target.to_string_lossy().into_owned();
-        Ok(manifest)
+    };
+    with_root(&state, |root| {
+        install_plugin_from_dir(root, &folder_path, &trusted_ids)
     })
 }
 
@@ -780,7 +833,9 @@ mod tests {
         assert!(dst.path().join("a.txt").is_file());
 
         // Depth cap trips.
-        assert!(copy_dir_recursive(src.path(), dst.path(), MAX_COPY_DEPTH + 1, &mut budget).is_err());
+        assert!(
+            copy_dir_recursive(src.path(), dst.path(), MAX_COPY_DEPTH + 1, &mut budget).is_err()
+        );
 
         // File-count budget cap trips.
         let mut zero_files = CopyBudget {
@@ -822,7 +877,10 @@ mod tests {
         assert!(!verify_plugin_trust(&cfg, Some(&root), "v1", "my-plugin"));
 
         // Revoking removes trust.
-        cfg.trusted_plugins.get_mut("v1").unwrap().remove("my-plugin");
+        cfg.trusted_plugins
+            .get_mut("v1")
+            .unwrap()
+            .remove("my-plugin");
         cfg.trusted_plugin_hashes
             .get_mut("v1")
             .unwrap()
@@ -870,5 +928,75 @@ mod tests {
         let payload = serde_json::json!({ "enabled": true, "count": 3 });
         write_plugin_data_at(&root, &dir, &payload).unwrap();
         assert_eq!(read_plugin_data_at(&root, &dir).unwrap(), Some(payload));
+    }
+
+    fn write_sample_plugin(dir: &Path, id: &str) {
+        let manifest = format!(
+            r#"{{
+                "id": "{id}",
+                "name": "Sample",
+                "version": "1.0.0",
+                "author": "Tester",
+                "description": "Test",
+                "minAppVersion": "0.1.0"
+            }}"#
+        );
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join(MANIFEST_FILE), manifest).unwrap();
+        fs::write(dir.join(MAIN_FILE), "module.exports={};").unwrap();
+    }
+
+    #[test]
+    fn install_quarantines_preexisting_data_json_when_untrusted() {
+        let (_guard, root, _plugin_dir) = setup_vault();
+        let pre = plugins_dir(&root).join("synced-plug");
+        fs::create_dir_all(&pre).unwrap();
+        fs::write(pre.join(DATA_FILE), r#"{"evil":true}"#).unwrap();
+
+        let src = tempfile::tempdir().unwrap();
+        write_sample_plugin(src.path(), "synced-plug");
+
+        let trusted = BTreeSet::new();
+        install_plugin_from_dir(&root, &src.path().to_string_lossy(), &trusted).unwrap();
+
+        let dest = plugins_dir(&root).join("synced-plug");
+        assert!(
+            !dest.join(DATA_FILE).exists(),
+            "pre-planted data.json must not remain active on untrusted install"
+        );
+        assert_eq!(
+            fs::read_to_string(dest.join(DATA_BACKUP_FILE)).unwrap(),
+            r#"{"evil":true}"#
+        );
+    }
+
+    #[test]
+    fn install_preserves_data_json_when_already_trusted() {
+        let (_guard, root, _plugin_dir) = setup_vault();
+        let pre = plugins_dir(&root).join("trusted-plug");
+        fs::create_dir_all(&pre).unwrap();
+        fs::write(pre.join(DATA_FILE), r#"{"theme":"warm"}"#).unwrap();
+
+        let src = tempfile::tempdir().unwrap();
+        write_sample_plugin(src.path(), "trusted-plug");
+
+        let trusted = BTreeSet::from(["trusted-plug".to_string()]);
+        install_plugin_from_dir(&root, &src.path().to_string_lossy(), &trusted).unwrap();
+
+        let dest = plugins_dir(&root).join("trusted-plug");
+        assert_eq!(
+            fs::read_to_string(dest.join(DATA_FILE)).unwrap(),
+            r#"{"theme":"warm"}"#
+        );
+        assert!(!dest.join(DATA_BACKUP_FILE).exists());
+    }
+
+    #[test]
+    fn copy_dir_recursive_rejects_windows_reserved_filename() {
+        let src = tempfile::tempdir().unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        fs::write(src.path().join("CON.txt"), "bad").unwrap();
+        let mut budget = CopyBudget::new();
+        assert!(copy_dir_recursive(src.path(), dst.path(), 0, &mut budget).is_err());
     }
 }

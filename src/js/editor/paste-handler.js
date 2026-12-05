@@ -8,6 +8,8 @@ const _DEFAULT_ATTACHMENT_FORMAT = "Pasted-${date}.png";
 // (which parses+serializes the whole document on the UI thread) and falls back
 // to plain text, bounding worst-case paste latency.
 const _MAX_HTML_PASTE_BYTES = 2 * 1024 * 1024;
+const _MAX_PASTED_DATA_IMAGES = 16;
+const _MAX_PASTED_DATA_IMAGE_BYTES = 10 * 1024 * 1024;
 
 // Single source of truth for image MIME → file extension. `_mimeToExt` reads it
 // (with a subtype fallback for unlisted image types); the known-extension set
@@ -23,6 +25,117 @@ const _IMAGE_EXT_BY_MIME = {
   "image/bmp": "bmp",
 };
 const _IMAGE_EXTS = new Set([...Object.values(_IMAGE_EXT_BY_MIME), "jpeg"]);
+
+/**
+ * Extract a clean vault-relative path from an ephemeral `jasper-vault://<token>/<path>` URL,
+ * stripping the CSPRNG session token and rejecting traversal/backslashes.
+ * @param {string} rawUrl
+ * @returns {string|null}
+ */
+function _parseJasperVaultPath(rawUrl) {
+  const m = /^jasper-vault:\/\/[^/?#]+\/([^?#]*)/i.exec(String(rawUrl || "").trim());
+  if (!m) return null;
+  let rel = m[1].replace(/^\/+/, "");
+  try {
+    rel = decodeURIComponent(rel);
+  } catch (_) {
+    return null;
+  }
+  if (!rel || rel.includes("\\") || /[\u0000-\u001f]/.test(rel)) return null;
+  if (rel.split("/").includes("..")) return null;
+  return rel;
+}
+
+/**
+ * Decode a `data:image/<type>;base64,<payload>` URL into `{ mime, bytes }`.
+ * Returns null for non-image, non-base64, malformed, or oversized payloads.
+ * @param {string} rawSrc
+ * @returns {{ mime: string, bytes: Uint8Array }|null}
+ */
+function _decodeDataImageUri(rawSrc) {
+  const m = /^data:(image\/[a-z0-9.+-]+)(?:;[^,]*)?;base64,([A-Za-z0-9+/=\s]+)$/i.exec(
+    String(rawSrc || "").trim()
+  );
+  if (!m) return null;
+  const mime = m[1].toLowerCase();
+  if (!_mimeToExt(mime)) return null;
+  const b64 = m[2].replace(/\s+/g, "");
+  if (!b64 || Math.floor((b64.length * 3) / 4) > _MAX_PASTED_DATA_IMAGE_BYTES) return null;
+  if (typeof atob !== "function") return null;
+  try {
+    const bin = atob(b64);
+    if (bin.length > _MAX_PASTED_DATA_IMAGE_BYTES) return null;
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return { mime, bytes };
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * Pre-sanitize pasted HTML before Turndown conversion:
+ * - Rewrites `jasper-vault://<token>/<path>` img/a tags into `![[<path>]]`/`[[<path>]]`
+ *   so the ephemeral session token is never persisted into markdown notes.
+ * - Extracts `data:image/...;base64,...` img tags into byte arrays for attachment
+ *   saving and strips them from the HTML so megabyte data URIs never land in notes.
+ * @param {string} html
+ * @returns {{ html: string, dataImages: Array<{ mime: string, bytes: Uint8Array }> }}
+ */
+export function _sanitizePastedHtml(html) {
+  if (!html || typeof DOMParser === "undefined") {
+    return { html: html || "", dataImages: [], linkPlaceholders: [] };
+  }
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const dataImages = [];
+  const linkPlaceholders = [];
+  if (!doc || !doc.body) {
+    return { html: "", dataImages, linkPlaceholders };
+  }
+
+  let prefix = "JASPERLINK";
+  while (html.includes(prefix)) prefix += "X";
+
+  for (const img of Array.from(doc.body.querySelectorAll("img"))) {
+    const src = (img.getAttribute("src") || "").trim();
+    if (/^jasper-vault:/i.test(src)) {
+      const rel = _parseJasperVaultPath(src);
+      if (rel) {
+        const token = `${prefix}${linkPlaceholders.length}END`;
+        linkPlaceholders.push({ token, wikilink: `![[${rel}]]` });
+        img.replaceWith(doc.createTextNode(token));
+      } else {
+        img.remove();
+      }
+    } else if (/^data:/i.test(src)) {
+      if (dataImages.length < _MAX_PASTED_DATA_IMAGES) {
+        const decoded = _decodeDataImageUri(src);
+        if (decoded) dataImages.push(decoded);
+      }
+      img.remove();
+    }
+  }
+
+  for (const a of Array.from(doc.body.querySelectorAll("a"))) {
+    const href = (a.getAttribute("href") || "").trim();
+    if (/^jasper-vault:/i.test(href)) {
+      const rel = _parseJasperVaultPath(href);
+      const text = (a.textContent || "").trim();
+      if (rel) {
+        const stem = rel.replace(/\.md$/i, "");
+        const wikilink =
+          text && text !== rel && text !== stem ? `[[${rel}|${text}]]` : `[[${rel}]]`;
+        const token = `${prefix}${linkPlaceholders.length}END`;
+        linkPlaceholders.push({ token, wikilink });
+        a.replaceWith(doc.createTextNode(token));
+      } else {
+        a.replaceWith(doc.createTextNode(text));
+      }
+    }
+  }
+
+  return { html: doc.body.innerHTML, dataImages, linkPlaceholders };
+}
 
 /** Configured attachment filename template, or the default. */
 function _attachmentFormat() {
@@ -67,33 +180,51 @@ export function _hasFileFlavor(dt) {
 
 /**
  * Handles HTML paste events by converting HTML to Markdown and inserting it.
+ * Strips ephemeral `jasper-vault://<token>/` prefixes and routes `data:image/`
+ * embeds to `onPaste` attachment creation (Obsidian 1.16 parity).
  * @param {string} html - The HTML content being pasted.
  * @param {EditorView} view - The CodeMirror editor view.
  * @param {ClipboardEvent} event - The paste event.
+ * @param {Function} [onPaste] - Image callback, used to save pasted `data:` images as attachments.
  */
-export function _handleHtmlPaste(html, view, event) {
+export function _handleHtmlPaste(html, view, event, onPaste) {
   event.preventDefault();
   let md = "";
+  let dataImages = [];
+  let linkPlaceholders = [];
   // Skip the synchronous turndown pass for very large HTML — it would freeze
   // the UI thread; the plain-text fallback below keeps the paste responsive.
-  if (
-    html.length <= _MAX_HTML_PASTE_BYTES &&
-    typeof window !== "undefined" &&
-    window.JasperTurndown &&
-    typeof window.JasperTurndown.htmlToMarkdown === "function"
-  ) {
-    try {
-      md = window.JasperTurndown.htmlToMarkdown(html);
-    } catch (_) {
-      md = "";
+  if (html.length <= _MAX_HTML_PASTE_BYTES) {
+    const sanitized = _sanitizePastedHtml(html);
+    dataImages = sanitized.dataImages;
+    linkPlaceholders = sanitized.linkPlaceholders;
+    const cleanHtml = sanitized.html;
+    if (
+      cleanHtml.trim() &&
+      typeof window !== "undefined" &&
+      window.JasperTurndown &&
+      typeof window.JasperTurndown.htmlToMarkdown === "function"
+    ) {
+      try {
+        md = window.JasperTurndown.htmlToMarkdown(cleanHtml);
+      } catch (_) {
+        md = "";
+      }
     }
   }
-  if (!md) {
+  if (md) {
+    for (const { token, wikilink } of linkPlaceholders) {
+      md = md.split(token).join(wikilink);
+    }
+    // Belt-and-suspenders: strip any surviving jasper-vault://<token>/ prefix.
+    md = md.replace(/jasper-vault:\/\/[^\s/)]+\//gi, "");
+    _insertAtSelection(view, md);
+  } else if (dataImages.length === 0) {
     const text = (event.clipboardData && event.clipboardData.getData("text/plain")) || "";
-    const fallback = text || html;
+    const fallback = (text || html).replace(/jasper-vault:\/\/[^\s/)]+\//gi, "");
     // Bound the fallback insert: the turndown pass was skipped (oversize) so
     // the raw text/html lands in the buffer in one dispatch. Truncate to the
-    // same cap that gate the turndown pass, or a multi-MB string freezes the
+    // same cap that gates the turndown pass, or a multi-MB string freezes the
     // UI thread in the CM6 transaction that follows.
     if (fallback.length > _MAX_HTML_PASTE_BYTES) {
       const truncated = fallback.slice(0, _MAX_HTML_PASTE_BYTES);
@@ -106,7 +237,24 @@ export function _handleHtmlPaste(html, view, event) {
     _insertAtSelection(view, fallback);
     return;
   }
-  _insertAtSelection(view, md);
+
+  // Embedded `data:` images become real attachments instead of megabyte base64 blobs in the note.
+  if (dataImages.length > 0 && typeof onPaste === "function") {
+    const stamp = _formatPasteDate(new Date());
+    dataImages.forEach((img, i) => {
+      const mimeExt = _mimeToExt(img.mime);
+      const filename = _expandAttachmentFilename(
+        _attachmentFormat(),
+        mimeExt,
+        stamp + (i ? `-${i + 1}` : "")
+      );
+      try {
+        onPaste({ kind: "image", filename, bytes: img.bytes, view });
+      } catch (e) {
+        try { console.error("pasted data-image handler threw", e); } catch (_) {}
+      }
+    });
+  }
 }
 
 /**

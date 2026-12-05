@@ -40,6 +40,22 @@ const _MERMAID_SELECTOR = 'pre > code.language-mermaid';
 // load instead of injecting N <script> tags.
 let _mermaidLoadPromise = null;
 
+// Per-container Pele mount handles so ResizeObservers / pan-zoom listeners
+// are torn down before a reading-view re-render or exit.
+const _mountedDiagrams = new WeakMap();
+
+function _cleanupMermaidDiagrams(containerEl) {
+  if (!containerEl) return;
+  const handles = _mountedDiagrams.get(containerEl);
+  if (!handles) return;
+  _mountedDiagrams.delete(containerEl);
+  for (const h of handles) {
+    try {
+      if (h && typeof h.destroy === 'function') h.destroy();
+    } catch (_) {}
+  }
+}
+
 // Register at load time. registerPostProcessor rejects duplicate names, so
 // this file being loaded twice (e.g. by a settings toggle that re-injects
 // scripts) is a safe no-op rather than a double-registered processor.
@@ -90,8 +106,11 @@ async function _processMermaid(containerEl) {
   // earlier. Bail if the container itself is no longer in the document, else
   // we would render SVGs into orphaned nodes the user never sees.
   if (!containerEl || !containerEl.isConnected) return;
+  _cleanupMermaidDiagrams(containerEl);
   const nodes = containerEl.querySelectorAll(_MERMAID_SELECTOR);
+  if (nodes.length === 0) return;
 
+  const handles = [];
   for (const code of nodes) {
     const pre = code.parentElement;
     const host = document.createElement('div');
@@ -99,7 +118,7 @@ async function _processMermaid(containerEl) {
     pre.replaceWith(host);
     // mount() is synchronous: it renders (or fails) before returning, and
     // keeps a resize observer so the layout adapts to the pane width.
-    window.pele.mount(host, code.textContent, {
+    const handle = window.pele.mount(host, code.textContent, {
       links: false,
       images: false,
       sanitize: _sanitizeDiagramSvg,
@@ -110,7 +129,9 @@ async function _processMermaid(containerEl) {
         host.before(pre);
       },
     });
+    if (handle) handles.push(handle);
   }
+  if (handles.length > 0) _mountedDiagrams.set(containerEl, handles);
 }
 
 // Inject vendor/pele.min.js as a <script> in <head> the first time it's

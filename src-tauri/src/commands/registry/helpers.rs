@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, State};
 
 use super::super::helpers::{
@@ -9,6 +9,34 @@ use crate::{save_global, AppState, VaultError};
 /// Seed content for a freshly-created vault so it isn't empty on first open —
 /// mirrors the built-in Welcome shown on first run.
 pub(crate) const WELCOME_NOTE: &str = "# Welcome\n\nWelcome to your Jasper vault. Start typing here...\n\nThis is the Jasper note-taking app UI.\n\n- Use the left sidebar to navigate files\n- Click the ribbon icons to trigger actions\n- Open Settings with `Cmd+,`\n";
+
+/// Canonicalize `candidate` (or its parent + leaf when `candidate` does not yet
+/// exist) and check whether it sits inside (or equals) `base` (Obsidian 1.15.1
+/// parity: prevents registering or creating a vault inside the app's install
+/// directory where auto-updaters overwrite files).
+pub(crate) fn is_inside_dir(candidate: &Path, base: &Path) -> bool {
+    let Ok(base_canon) = base.canonicalize() else {
+        return false;
+    };
+    let cand_canon = match candidate.canonicalize() {
+        Ok(p) => p,
+        Err(_) => {
+            let Some(parent) = candidate.parent().and_then(|p| p.canonicalize().ok()) else {
+                return false;
+            };
+            match candidate.file_name() {
+                Some(name) => parent.join(name),
+                None => parent,
+            }
+        }
+    };
+    cand_canon.starts_with(&base_canon)
+}
+
+/// Directory containing the running Jasper executable (canonicalized).
+pub(crate) fn app_install_dir() -> Option<PathBuf> {
+    std::env::current_exe().ok()?.parent()?.canonicalize().ok()
+}
 
 /// Validate + create a new vault directory `name` under `parent`, seeded with a
 /// Welcome note. This is the pure filesystem/validation core of [`create_vault`]
@@ -40,6 +68,14 @@ pub(crate) fn prepare_new_vault_dir<'a>(
         return Err(VaultError::InvalidPath("parent is not a directory".into()));
     }
     let child = parent_canon.join(trimmed);
+
+    if let Some(install_dir) = app_install_dir() {
+        if is_inside_dir(&child, &install_dir) {
+            return Err(VaultError::InvalidPath(
+                "cannot create a vault inside the application installation folder".into(),
+            ));
+        }
+    }
 
     // #43 nesting guard: refuse a new vault inside (or containing) a registered
     // one — overlapping watcher scopes / `.jasper/` dirs would be indexed as

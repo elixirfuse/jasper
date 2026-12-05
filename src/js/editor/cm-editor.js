@@ -194,7 +194,7 @@ function baseExtensions({ onChange, onPaste }) {
         if (htmlItem) {
           const html = cd.getData("text/html");
           if (html && html.trim()) {
-            _handleHtmlPaste(html, view, event);
+            _handleHtmlPaste(html, view, event, onPaste);
             return true;
           }
         }

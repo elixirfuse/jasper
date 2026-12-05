@@ -296,8 +296,7 @@ pub fn rename_at(root: &Path, from: &str, to: &str) -> Result<RenameResult, Vaul
 
 /// Move `abs` (an entry already known to exist inside `root`) under
 /// `<vault>/.trash/` (hidden by [`read_tree`]). Name collisions get a
-/// `{nanos}-` prefix. Shared by `delete_at`'s `"trash"` mode and as the
-/// fallback for `"system"` when the OS trash is unavailable.
+/// `{nanos}-` prefix. Used by `delete_at`'s `"trash"` mode.
 fn move_to_vault_trash(root: &Path, abs: &Path) -> Result<(), VaultError> {
     let trash = root.join(".trash");
     std::fs::create_dir_all(&trash)?;
@@ -324,10 +323,9 @@ fn move_to_vault_trash(root: &Path, abs: &Path) -> Result<(), VaultError> {
 ///   [`read_tree`]); name collisions get a `{nanos}-` prefix.
 /// - `"system"`: routes through the OS recycle bin via the `trash` crate
 ///   (Finder/Trash on macOS, Recycle Bin on Windows, FreeDesktop trash on
-///   Linux). If the OS trash is unavailable (e.g. headless CI without a
-///   desktop session), falls back to [`move_to_vault_trash`] so the delete
-///   still succeeds instead of erroring out on platforms without a trash
-///   service.
+///   Linux). Returns an error if moving to the system trash fails instead of
+///   silently falling back to `<vault>/.trash/` (Obsidian 1.15.1 parity: keeps
+///   deleted sensitive files out of synced vault folders).
 pub fn delete_at(root: &Path, rel: &str, mode: &str) -> Result<(), VaultError> {
     let abs = resolve_in_vault(root, rel)?;
     if !abs.exists() {
@@ -345,9 +343,8 @@ pub fn delete_at(root: &Path, rel: &str, mode: &str) -> Result<(), VaultError> {
             move_to_vault_trash(root, &abs)?;
         }
         "system" => {
-            if trash::delete(&abs).is_err() {
-                move_to_vault_trash(root, &abs)?;
-            }
+            trash::delete(&abs)
+                .map_err(|e| VaultError::Io(format!("failed to move to system trash: {e}")))?;
         }
         _ => {
             return Err(VaultError::InvalidPath(format!(

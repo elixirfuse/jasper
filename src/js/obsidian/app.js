@@ -199,7 +199,7 @@ class App {
     // Set configDir on vault so plugins can find their data.json.
     this.vault.configDir = '.jasper';
     this.commands = {
-      _map: {},
+      _map: Object.create(null),
       addCommand(cmd) {
         if (!cmd || !cmd.id) return;
         this._map[cmd.id] = cmd;
@@ -228,7 +228,7 @@ class App {
             window.unregisterPluginCommand(id);
           }
         }
-        this._map = {};
+        this._map = Object.create(null);
       },
     };
     this.statusBar = {

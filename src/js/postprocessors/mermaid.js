@@ -5,22 +5,24 @@
    Registered at script-load time via registerPostProcessor (see
    postprocessors.js). The registry gates on the selector — if a reading view
    has no ```mermaid fence, _processMermaid is never even called, and
-   mermaid.min.js never loads. That's the lazy-load contract.
+   pele.min.js never loads. That's the lazy-load contract.
 
-   Vendored bundle: src/vendor/mermaid.min.js (mermaid 11.x IIFE build). The
-   bundle ends with `globalThis["mermaid"] = ...default`, so it exposes
-   `window.mermaid.run` / `.initialize` as globals once the <script> loads.
-   Loaded on first mermaid-fence encounter by injecting a <script> tag into
-   <head> and awaiting its onload — matches the "lazy-constructed" precedent
-   turndown-gfm.bundle.js already uses (constructed on first paste, not at
-   page load).
+   Renderer: Pele (src/vendor/pele.min.js, obsidianmd/pele 1.13.0 IIFE
+   build, MIT), a synchronous zero-dependency Mermaid-syntax renderer. It
+   replaced the 3.5 MB mermaid.js bundle: ~5x smaller, and its SVG reads
+   colors/fonts from --pele-* CSS variables (mapped to Jasper tokens in
+   reading-view CSS), so theme/scheme/accent switches restyle diagrams
+   without a re-render. The bundle defines `var pele` (a global) once the
+   <script> loads. Loaded on first mermaid-fence encounter by injecting a
+   <script> tag into <head> and awaiting its onload.
 
-   Security: mermaid generates inline <svg> client-side into the LIVE DOM,
-   AFTER DOMPurify already ran at innerHTML time. The SVG never passes
-   through either sanitizer as a string — it's the same DOM-mutation-after-
-   sanitize pattern _rewriteMediaSrcs uses. Mermaid's own renderer is the
-   trust boundary here; it doesn't execute arbitrary JS from diagram source
-   (graph LR / sequenceDiagram etc. are parsed DSLs, not eval'd).
+   Security: the SVG is built client-side AFTER DOMPurify already ran on the
+   reading-view HTML, so it is routed through DOMPurify again via Pele's
+   `sanitize` hook (SVG profile). `links:false`/`images:false` keep diagram
+   source from adding clickable hrefs or remote image loads (same posture
+   as mermaid's old securityLevel:'strict' default). Pele escapes diagram
+   text in labels and in its own error box. Pele renders synchronously on
+   the UI thread; its default source/output/edge limits bound the work.
    ═══════════════════════════════════════════════════════ */
 
 'use strict';
@@ -32,17 +34,11 @@
 // survives the backend sanitize; DOMPurify defaults don't strip classes).
 const _MERMAID_SELECTOR = 'pre > code.language-mermaid';
 
-// Cached promise for the mermaid.min.js load. Null until the first
+// Cached promise for the pele.min.js load. Null until the first
 // _processMermaid call kicks off the <script> injection; subsequent calls
 // await the same promise so concurrent reading-view injects coalesce on one
 // load instead of injecting N <script> tags.
 let _mermaidLoadPromise = null;
-
-// Module-scope flag so initialize() is called exactly once per page load
-// after the bundle finishes. Mermaid's defaults are fine for now (default
-// theme); a future appearance-settings card can read state.vaultConfig and
-// call mermaid.initialize again with a theme override.
-let _mermaidInitialized = false;
 
 // Register at load time. registerPostProcessor rejects duplicate names, so
 // this file being loaded twice (e.g. by a settings toggle that re-injects
@@ -57,6 +53,17 @@ registerPostProcessor({
   run: _processMermaid,
 });
 
+// Pele hands its SVG string to this hook instead of setting innerHTML
+// itself. SVG profile only; `role` is re-allowed because Pele uses it for
+// accessibility (role="img") and DOMPurify's SVG profile drops it.
+function _sanitizeDiagramSvg(svg) {
+  return DOMPurify.sanitize(svg, {
+    USE_PROFILES: { svg: true, svgFilters: true },
+    ADD_ATTR: ['role'],
+    RETURN_DOM_FRAGMENT: true,
+  });
+}
+
 // Entry point. The registry has already confirmed at least one
 // `pre > code.language-mermaid` exists inside `containerEl`, so the lazy-load
 // cost is paid here. Defensive re-query inside (cheap: the matches are live
@@ -65,62 +72,61 @@ async function _processMermaid(containerEl) {
   try {
     await _ensureMermaidLoaded();
   } catch (err) {
-    // Bundle failed to load (missing vendor file, CSP block, network error
-    // for a future CDN build). Leave the fence as plain code — the user sees
-    // the diagram source, not a blank panel. Logged once via the load
-    // promise's rejection, no need to re-log per fence.
+    // Bundle failed to load (missing vendor file, CSP block). Leave the fence
+    // as plain code: the user sees the diagram source, not a blank panel.
     return;
   }
 
-  if (typeof window.mermaid !== 'object' || typeof window.mermaid.run !== 'function') {
+  if (typeof window.pele !== 'object' || window.pele === null || typeof window.pele.mount !== 'function') {
     // Bundle loaded but the global contract is broken (corrupt download,
     // wrong file vendored). Same degradation: leave source visible.
     return;
   }
+  // Without DOMPurify, refuse to render rather than insert unsanitized SVG.
+  if (typeof DOMPurify === 'undefined') return;
 
   // Query the nodes AFTER the (up-to-10s first) load, not before: the reading
   // view may have re-rendered while we awaited, detaching any nodes captured
   // earlier. Bail if the container itself is no longer in the document, else
-  // mermaid.run would render SVGs into orphaned nodes the user never sees.
+  // we would render SVGs into orphaned nodes the user never sees.
   if (!containerEl || !containerEl.isConnected) return;
   const nodes = containerEl.querySelectorAll(_MERMAID_SELECTOR);
-  if (nodes.length === 0) return;
 
-  if (!_mermaidInitialized) {
-    try {
-      // startOnLoad:false — we call run() explicitly with the matched nodes
-      // so mermaid doesn't double-scan the whole document on initialize.
-      window.mermaid.initialize({ startOnLoad: false });
-      _mermaidInitialized = true;
-    } catch (_e) {
-      // initialize throwing shouldn't block run(); some mermaid builds
-      // no-op initialize() and only honour options passed to run().
-    }
+  for (const code of nodes) {
+    const pre = code.parentElement;
+    const host = document.createElement('div');
+    host.className = 'mermaid-diagram';
+    pre.replaceWith(host);
+    // mount() is synchronous: it renders (or fails) before returning, and
+    // keeps a resize observer so the layout adapts to the pane width.
+    window.pele.mount(host, code.textContent, {
+      links: false,
+      images: false,
+      sanitize: _sanitizeDiagramSvg,
+      onError: () => {
+        // Pele already drew its own escaped error box inside `host`. Put the
+        // source back above it so the user can see what to fix.
+        host.classList.add('mermaid-diagram-error');
+        host.before(pre);
+      },
+    });
   }
-
-  // Mermaid 11's run({ nodes }) reads each <code>'s textContent, parses it as
-  // a diagram DSL, and replaces the <pre><code> in place with an <svg>.
-  // Per-fence errors are rendered as mermaid's own error placeholder inside
-  // that fence (mermaid catches syntax errors internally) — only an
-  // unexpected throw from run() itself lands in the registry's outer
-  // try/catch (registered in postprocessors.js, logged via console.warn).
-  await window.mermaid.run({ nodes: Array.from(nodes) });
 }
 
-// Inject vendor/mermaid.min.js as a <script> in <head> the first time it's
+// Inject vendor/pele.min.js as a <script> in <head> the first time it's
 // needed, and cache the in-flight promise so concurrent callers wait on the
 // same load. Rejects on error/timeout so _processMermaid can degrade cleanly.
 function _ensureMermaidLoaded() {
-  // Fast path: a prior load succeeded, or the host page already had mermaid
-  // (e.g. a future build that puts it in index.html unconditionally).
-  if (typeof window.mermaid === 'object' && window.mermaid !== null) {
+  // Fast path: a prior load succeeded, or the host page already had pele
+  // (e.g. a test fixture stub).
+  if (typeof window.pele === 'object' && window.pele !== null) {
     return Promise.resolve();
   }
   if (_mermaidLoadPromise) return _mermaidLoadPromise;
 
   _mermaidLoadPromise = new Promise((resolve, reject) => {
     const script = document.createElement('script');
-    script.src = 'vendor/mermaid.min.js';
+    script.src = 'vendor/pele.min.js';
     // async=false so document order is deterministic if another vendor
     // script is ever injected alongside; the load is already deferred (this
     // function only runs on first mermaid-fence encounter, well after page
@@ -133,7 +139,7 @@ function _ensureMermaidLoaded() {
       // Cache cleanup so a future reload attempt isn't blocked by a stale
       // promise after a transient failure.
       if (!ok) _mermaidLoadPromise = null;
-      ok ? resolve() : reject(new Error('mermaid.min.js failed to load'));
+      ok ? resolve() : reject(new Error('pele.min.js failed to load'));
     };
     script.onload = () => finish(true);
     script.onerror = () => finish(false);

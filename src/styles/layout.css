@@ -785,6 +785,31 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
   line-height: 1.5;
   /* Token spans inherit mono font from <code>; color comes from tok-* below. */
 }
+/* ```mermaid diagrams rendered by Pele (postprocessors/mermaid.js). Pele's
+   SVG reads only --pele-* vars, so map them onto the semantic aliases; those
+   already resolve per data-theme x scheme, so diagrams restyle on theme
+   switch without a re-render. --pele-series-* (chart palettes) stay on
+   Pele's defaults: no Jasper token set exists for categorical colors. */
+.reading-view-body .mermaid-diagram {
+  --pele-bg: var(--bg);
+  --pele-fg: var(--text);
+  --pele-muted: var(--text-muted);
+  --pele-line: var(--text-muted);
+  --pele-surface: var(--hover-bg);
+  --pele-surface-alt: var(--active-bg);
+  --pele-border: var(--border);
+  --pele-accent: var(--accent);
+  --pele-error: var(--destructive);
+  --pele-critical: var(--destructive);
+  --pele-font: var(--font-ui);
+  --pele-font-mono: var(--font-mono);
+  --pele-radius: var(--radius-sm);
+  margin: 8px 0;
+  overflow-x: auto;
+}
+/* Failed render: the source <pre> is restored above Pele's error box, so
+   drop the gap between them. */
+.reading-view-body pre:has(+ .mermaid-diagram-error) { margin-bottom: 0; }
 /* @lezer/highlight classHighlighter token colors. Reads the app's CSS
    vars so the palette follows --accent and the text-muted family; adding
    a theme system later just means overriding these vars. The class set is

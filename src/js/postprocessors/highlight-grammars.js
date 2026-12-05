@@ -6,7 +6,7 @@
    grammars + classHighlighter and hangs them off a single global
    (window.__JasperHighlight) that the eager stub (postprocessors/highlight.js)
    reads. The stub lazy-injects this bundle as a <script> on the first
-   non-mermaid code fence — mirroring how mermaid.js injects mermaid.min.js —
+   non-mermaid code fence — mirroring how mermaid.js injects pele.min.js —
    so users who never open a code fence pay zero parse cost at boot.
 
    Build: `npm run build:highlight`. The bundle's only side effect is

@@ -45,8 +45,8 @@ function registerPostProcessor(proc) {
 // Run every registered processor whose selector matches anything inside
 // `containerEl`. Each processor's run() is called ONCE per container with the
 // whole subtree — the processor decides how to fan out across its own matches
-// (mermaid wants one mermaid.run({ nodes }) call over the whole batch, not one
-// per node). Returns a Promise; reading_view.js awaits it after
+// (e.g. mermaid.js loads its bundle once, then renders every match in one
+// pass). Returns a Promise; reading_view.js awaits it after
 // _rewriteMediaSrcs so the post-processor sweep sees the same sanitized DOM.
 //
 // Failure isolation: a throw inside one processor's run() is logged to console
@@ -61,7 +61,7 @@ async function runPostProcessors(containerEl) {
   for (const proc of snapshot) {
     // Skip the whole processor if nothing matches — this is the lazy-load
     // gate. A reading view with no ```mermaid fence never even calls into
-    // mermaid.js's _processMermaid, so mermaid.min.js never loads.
+    // mermaid.js's _processMermaid, so pele.min.js never loads.
     let matches;
     try {
       matches = containerEl.querySelectorAll(proc.selector);

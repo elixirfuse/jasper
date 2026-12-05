@@ -12,10 +12,12 @@
        (§3 frontend URL translation) for vault-relative paths only; absolute
        URLs (http://) are left untouched (security gate).
     5. Mermaid post-processor (§8 line 328): a ```mermaid fence is
-       transformed into an <svg> via window.mermaid.run({ nodes }); a ```js
-       fence in the same note is left untouched; mermaid.initialize fires
-       exactly once (first-encounter). A tab with no mermaid fence never
-       calls mermaid.run (registry selector gate = lazy-load gate).
+       rendered by the REAL vendored Pele bundle (pele.mount) into a
+       sanitized <svg class="pele"> carrying the node labels; links and
+       images are disabled; a ```js fence in the same note is left untouched.
+       A broken diagram restores its source <pre> above Pele's escaped error
+       box and never creates markup from diagram text. A tab with no mermaid
+       fence never calls pele.mount (registry selector gate = lazy-load gate).
     6. Registry unit checks: registerPostProcessor sorts by ascending
        sortOrder and silently rejects duplicate names.
     7. Highlight post-processor (§8 line 333): a ```js fence gets its tokens
@@ -273,6 +275,10 @@ const $$ = sel => document.querySelectorAll(sel);
 <!-- DOMPurify: _showReadingView() calls DOMPurify.sanitize() before innerHTML,
      so the global must exist before reading_view.js runs. -->
 <script src="../vendor/purify.min.js"></script>
+<!-- Real Pele bundle, preloaded so the mermaid post-processor's lazy-load
+     fast path finds window.pele (the <script>-injection path resolves
+     relative to index.html, not this fixture). -->
+<script src="../vendor/pele.min.js"></script>
 
 <!-- Load workspace.js (tree accessors) + views.js (renderEditorForActiveTab, toggleReadingView) -->
 <script src="../js/workspace/workspace.js"></script>
@@ -289,7 +295,7 @@ const $$ = sel => document.querySelectorAll(sel);
 <script src="../js/postprocessors/mermaid.js"></script>
 <!-- Highlight (§8 line 333): load the REAL grammar bundle up front so
      window.__JasperHighlight is present, then the eager stub registers the
-     processor. This mirrors how the mermaid test pre-installs window.mermaid:
+     processor. This mirrors how the mermaid test preloads the real window.pele:
      _ensureHighlightLoaded() hits its already-loaded fast path instead of
      injecting the bundle (whose relative src wouldn't resolve from src/tests/),
      so assertions still exercise the ACTUAL @lezer grammars + classHighlighter.
@@ -367,38 +373,25 @@ const MATH_HTML = '<p>Inline <span class="math math-inline">E=mc^2</span> and di
 // this specific case into a rendered <canvas>.
 const PDF_HTML = '<p>handout:</p>\n<img src="Notes/sample.pdf" alt="sample.pdf">\n';
 
-// ── Mermaid stub (§8 line 328) ───────────────────────────────────────────
-// The headless fixture doesn't load the real 3MB mermaid.min.js bundle; it
-// installs a fake `window.mermaid` so the post-processor's lazy-load fast
-// path resolves immediately (the real bundle's load-by-<script>-injection
-// path is exercised only by manual spot-checks against the live app).
-//
-// The stub records every call to `run({ nodes })` and replaces each
-// matched <code> element with a synthetic <svg data-test="mermaid"> child
-// of its <pre> parent — the same shape mermaid 11 produces in the live app
-// (an inline <svg> replacing the <pre><code>).
-let _mermaidRunCalls = 0;
-let _mermaidInitializeCalls = 0;
-window.mermaid = {
-  initialize(_opts) { _mermaidInitializeCalls++; },
-  run({ nodes }) {
-    _mermaidRunCalls++;
-    for (const node of nodes) {
-      const pre = node.parentElement; // <code> lives inside <pre>
-      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      svg.setAttribute('data-test', 'mermaid');
-      // Replace the <code> child of <pre> with the synthetic <svg>.
-      if (pre && pre.tagName === 'PRE') {
-        pre.removeChild(node);
-        pre.appendChild(svg);
-      }
-    }
-    return Promise.resolve();
+// ── Pele spy (§8 line 328) ───────────────────────────────────────────────
+// The real vendored bundle is loaded above; wrap mount() so the suite can
+// count calls and inspect the options the post-processor passes, while the
+// actual render (and the DOMPurify sanitize hook) still runs for real.
+let _peleMountCalls = 0;
+let _peleLastOpts = null;
+// The bundle's exports are getter-only, so swap in a plain copy rather than
+// assigning to window.pele.mount.
+const _realPele = window.pele;
+window.pele = Object.assign({}, _realPele, {
+  mount(el, text, opts) {
+    _peleMountCalls++;
+    _peleLastOpts = opts;
+    return _realPele.mount(el, text, opts);
   },
-};
+});
 
 // ── MathJax stub (EH-0002) ───────────────────────────────────────────────
-// Unlike the mermaid stub above (which pre-installs window.mermaid,
+// Unlike the Pele preload above (which pre-installs window.pele,
 // short-circuiting _ensureMermaidLoaded's fast path so the real bundle's
 // <script>-injection path is never exercised here), this test drives the
 // ACTUAL script-injection path in mathjax.js's _ensureMathJaxLoaded(): it
@@ -420,8 +413,8 @@ document.head.appendChild = function (node) {
     // reads window.MathJax (already assigned by _ensureMathJaxLoaded as its
     // config, per the module's ordering contract) and populates the
     // convenience API. Stand in with a fake typesetPromise that proves
-    // _processMathJax actually ran, mirroring the mermaid stub's synthetic
-    // <svg data-test="mermaid"> marker above.
+    // _processMathJax actually ran (a synthetic marker, since the real
+    // MathJax bundle is not loaded here).
     window.MathJax.typesetPromise = function (nodes) {
       _mathJaxTypesetCalls++;
       for (const n of nodes) {
@@ -624,43 +617,43 @@ async function runTests() {
 
   // ── 5. Mermaid post-processor (§8 line 328) ─────────────────────────
   // The mermaid tab's mocked render output carries a ```mermaid fence
-  // (language-mermaid <code>) AND a ```js fence (language-js <code>). The
-  // post-processor registry's mermaid entry should turn the mermaid <code>
-  // into an <svg> via window.mermaid.run({ nodes }) and leave the js <code>
-  // alone. The window.mermaid stub installed above replaces the matched
-  // <code> with a synthetic <svg data-test="mermaid">.
-  _mermaidRunCalls = 0;
-  _mermaidInitializeCalls = 0;
+  // (`graph LR\nA-->B`) AND a ```js fence. The real Pele bundle must replace
+  // the mermaid <pre> with a .mermaid-diagram host holding a sanitized
+  // <svg class="pele"> that still carries both node labels, and leave the js
+  // <code> alone.
+  _peleMountCalls = 0;
+  _peleLastOpts = null;
   getActiveLeaf(state.workspace).activeTabId = MERMAID_TAB_ID;
   const mermaidTab = getActiveLeaf(state.workspace).tabs.find(t => t.id === MERMAID_TAB_ID);
   toggleReadingView(); // readingView → true
   // _showReadingView awaits render_markdown, then _rewriteMediaSrcs, then
-  // runPostProcessors (which awaits the lazy-load fast-path on the already-
-  // present window.mermaid, then calls mermaid.run). One macrotask tick
-  // covers the promise chain in the headless fixture.
+  // runPostProcessors (lazy-load fast path on the preloaded window.pele,
+  // then a synchronous mount). One macrotask tick covers the chain.
   await new Promise(r => setTimeout(r, 60));
 
   const rvMermaid = document.querySelector('.reading-view-body');
-  const mermaidSvgs = rvMermaid ? rvMermaid.querySelectorAll('svg[data-test="mermaid"]') : [];
+  const mermaidSvgs = rvMermaid ? rvMermaid.querySelectorAll('.mermaid-diagram svg.pele') : [];
   const jsCodes    = rvMermaid ? rvMermaid.querySelectorAll('code.language-js') : [];
   const leftoverMermaidCodes = rvMermaid ? rvMermaid.querySelectorAll('code.language-mermaid') : [];
+  const svgText = mermaidSvgs.length ? mermaidSvgs[0].textContent : '';
 
   assert(
-    'mermaid post-processor rendered exactly one <svg> for the mermaid fence',
+    'mermaid post-processor rendered exactly one Pele <svg> for the mermaid fence',
     mermaidSvgs.length === 1,
     'svg count=' + mermaidSvgs.length,
   );
 
   assert(
-    'mermaid.run was called exactly once for the batch',
-    _mermaidRunCalls === 1,
-    'run calls=' + _mermaidRunCalls,
+    'sanitized Pele SVG keeps both node labels (DOMPurify profile does not gut it)',
+    svgText.includes('A') && svgText.includes('B') && mermaidSvgs[0].querySelectorAll('text').length >= 2,
+    'svg text=' + JSON.stringify(svgText),
   );
 
   assert(
-    'mermaid.initialize was called exactly once (first-encounter init)',
-    _mermaidInitializeCalls === 1,
-    'initialize calls=' + _mermaidInitializeCalls,
+    'pele.mount was called once, with links and images disabled and a sanitize hook',
+    _peleMountCalls === 1 && _peleLastOpts && _peleLastOpts.links === false
+      && _peleLastOpts.images === false && typeof _peleLastOpts.sanitize === 'function',
+    'mount calls=' + _peleMountCalls + ' opts=' + JSON.stringify(_peleLastOpts),
   );
 
   assert(
@@ -675,21 +668,51 @@ async function runTests() {
     'leftover language-mermaid <code> count=' + leftoverMermaidCodes.length,
   );
 
+  // ── 5a. Broken diagram: source restored, error text inert ───────────
+  // Calls the processor standalone on a connected scratch container. The
+  // diagram text carries an <img onerror> payload; Pele's error message
+  // echoes it, so it must land as text, never as an element.
+  window.__mermaidXss = false;
+  const badHost = document.createElement('div');
+  const badPre = document.createElement('pre');
+  const badCode = document.createElement('code');
+  badCode.className = 'language-mermaid';
+  badCode.textContent = 'flowchart LR\n A --> <img src=x onerror="window.__mermaidXss=true"> -->';
+  badPre.appendChild(badCode);
+  badHost.appendChild(badPre);
+  document.body.appendChild(badHost);
+  await _processMermaid(badHost);
+  await new Promise(r => setTimeout(r, 30));
+  const errBox = badHost.querySelector('.mermaid-diagram-error .pele-error');
+  assert(
+    'broken diagram keeps its source <pre> above Pele\'s error box',
+    !!errBox && badHost.firstElementChild === badPre
+      && badPre.nextElementSibling && badPre.nextElementSibling.classList.contains('mermaid-diagram-error'),
+    'html=' + badHost.innerHTML.slice(0, 200),
+  );
+  assert(
+    'diagram text in the error message is inert (no <img>, no handler fired)',
+    badHost.querySelectorAll('img').length === 0 && window.__mermaidXss === false
+      && !!errBox && errBox.textContent.includes('<img'),
+    'imgs=' + badHost.querySelectorAll('img').length + ' xss=' + window.__mermaidXss,
+  );
+  badHost.remove();
+
   // ── 5b. Lazy-load gate: a tab with no mermaid fence never calls run ──
   // Toggling the plain TestNote tab (MOCK_HTML has no ```mermaid fence) must
-  // NOT call window.mermaid.run — the registry's selector gate skips the
-  // processor entirely when querySelectorAll returns 0 matches, so even
-  // though window.mermaid is present, its run() is never invoked.
-  _mermaidRunCalls = 0;
+  // NOT call pele.mount — the registry's selector gate skips the processor
+  // entirely when querySelectorAll returns 0 matches, so even though
+  // window.pele is present, mount() is never invoked.
+  _peleMountCalls = 0;
   toggleReadingView(); // turn the mermaid tab off
   getActiveLeaf(state.workspace).activeTabId = VAULT_TAB_ID;
   toggleReadingView(); // TestNote reading view ON
   await new Promise(r => setTimeout(r, 50));
 
   assert(
-    'a tab with no mermaid fence never calls mermaid.run (lazy-load gate)',
-    _mermaidRunCalls === 0,
-    'run calls=' + _mermaidRunCalls,
+    'a tab with no mermaid fence never calls pele.mount (lazy-load gate)',
+    _peleMountCalls === 0,
+    'mount calls=' + _peleMountCalls,
   );
 
   toggleReadingView(); // leave TestNote in a clean state
@@ -701,8 +724,8 @@ async function runTests() {
   //     etc.) and wrap them in <span class="tok-*"> inside the <code>.
   //   - language-python: no Python grammar is in the bundle's table, so the
   //     processor skips it — the <code> keeps plain text, zero tok-* spans.
-  //   - language-mermaid: claimed by mermaid.js (the stub swaps it for an
-  //     <svg>); highlight's selector excludes language-mermaid AND the
+  //   - language-mermaid: claimed by mermaid.js (Pele swaps its <pre> for a
+  //     .mermaid-diagram host); highlight's selector excludes language-mermaid AND the
   //     explicit classList guard skips it, so it has no tok-* spans either.
   // Both mermaid and highlight are still registered at this point (the
   // registry reset in section 6 hasn't run yet), so runPostProcessors runs
@@ -712,7 +735,7 @@ async function runTests() {
   const highlightTab = getActiveLeaf(state.workspace).tabs.find(t => t.id === HIGHLIGHT_TAB_ID);
   toggleReadingView(); // readingView → true
   // _showReadingView awaits render_markdown → _rewriteMediaSrcs →
-  // runPostProcessors (mermaid stub is sync-fast; highlight is sync inside
+  // runPostProcessors (Pele mount is synchronous; highlight is sync inside
   // the async wrapper). One macrotask tick covers the chain.
   await new Promise(r => setTimeout(r, 60));
 
@@ -722,10 +745,9 @@ async function runTests() {
   const mmCode    = rvHl ? rvHl.querySelector('code.language-mermaid'): null;
   const jsTokens  = jsCode ? jsCode.querySelectorAll('span[class*="tok-"]') : [];
   const pyTokens = pyCode ? pyCode.querySelectorAll('span[class*="tok-"]') : [];
-  // The mermaid stub already replaced the mermaid <code>'s parent <pre>
-  // content with an <svg>; querySelector('code.language-mermaid') should
-  // return null (the <code> was removed). If the stub left the <code> in
-  // place, assert it has no tok-* spans (highlight skipped it).
+  // Pele already replaced the mermaid <pre> with a .mermaid-diagram host;
+  // querySelector('code.language-mermaid') should return null. If the
+  // <code> were left in place, assert it has no tok-* spans (highlight skipped it).
   const mmTokens  = mmCode ? mmCode.querySelectorAll('span[class*="tok-"]') : [];
 
   assert(

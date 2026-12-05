@@ -8,10 +8,9 @@
    reading-view-headless.spec.js can drive
    src/js/postprocessors/pdf.js's dynamic import() + <canvas> render path
    without fetching a real PDF's bytes or shipping the real bundle into the
-   test fixture tree. Mirrors how the mermaid test pre-installs a fake
-   `window.mermaid` and the mathjax test intercepts the vendor <script>
-   injection — same "stub the vendor surface, exercise the real glue code"
-   contract, just via ESM import() instead of a global or <script> tag.
+   test fixture tree. Mirrors how the mathjax test intercepts the vendor
+   <script> injection — same "stub the vendor surface, exercise the real
+   glue code" contract, just via ESM import() instead of a <script> tag.
 
    Import resolution: pdf.js's _ensurePdfjsLoaded() resolves the specifier
    'vendor/pdfjs.min.mjs' against `document.baseURI` (the *importing

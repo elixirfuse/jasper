@@ -18,7 +18,7 @@
 
    Vendored bundle: src/vendor/pdfjs.min.mjs + pdfjs.worker.min.mjs (pdfjs-dist
    "legacy"-free core build — build/pdf.mjs + build/pdf.worker.mjs, NOT the
-   web/pdf_viewer.mjs interactive viewer). Unlike mermaid.min.js (an IIFE
+   web/pdf_viewer.mjs interactive viewer). Unlike pele.min.js (an IIFE
    global-exposing bundle injected as a classic <script>), the vendored pdfjs
    files are genuine ES modules (`export{...}` — see pdfjs.min.mjs's tail), so
    they're loaded via dynamic `import()` of an absolute URL rather than a

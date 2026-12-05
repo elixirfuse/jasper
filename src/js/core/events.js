@@ -11,6 +11,17 @@ function bindEvents() {
   bindTabDragEvents();
   bindInlineTitleEvents();
   bindSettingsEvents();
+  // Sidebar ItemViews (sidebar_views.js). Guarded: headless fixtures that
+  // load events.js without the sidebar view scripts must keep working.
+  if (typeof setupSidebarViewEvents === 'function') {
+    setupSidebarViewEvents();
+    setupSidebarViewRowEvents();
+    mountSidebarViews();
+  }
+  if (typeof setupPagePreview === 'function') setupPagePreview();
+  if (typeof bindSnippetsControlEvents === 'function') bindSnippetsControlEvents();
+  if (typeof bindFileRecoveryEvents === 'function') bindFileRecoveryEvents();
+  if (typeof setupDeepLinkClicks === 'function') setupDeepLinkClicks();
 
   // ── SINGLE delegated click handler for ALL data-action buttons
   document.addEventListener('click', e => {
@@ -31,14 +42,9 @@ function bindEvents() {
   document.addEventListener('click', e => {
     const btn = e.target.closest('.settings-nav-item');
     if (!btn) return;
-    $$('.settings-nav-item').forEach(b => {
-      b.classList.remove('active');
-      b.setAttribute('aria-selected', 'false');
-    });
-    btn.classList.add('active');
-    btn.setAttribute('aria-selected', 'true');
-    state.activeSettingsTab = btn.dataset.tab;
-    renderSettingsPanel(btn.dataset.tab);
+    // Picking a panel leaves search mode (settings_search.js) first.
+    if (typeof _resetSettingsSearchInput === 'function') _resetSettingsSearchInput();
+    selectSettingsTab(btn.dataset.tab);
   });
 
   // ── Tab bar clicks (delegated; scoped to whichever leaf's tab-bar was
@@ -123,6 +129,7 @@ function bindEvents() {
       updateWordCount();
       updateBacklinkCount();
       renderBacklinksPanel();
+      if (typeof refreshSidebarViews === 'function') refreshSidebarViews();
       requestSaveWorkspace();
     }
   });

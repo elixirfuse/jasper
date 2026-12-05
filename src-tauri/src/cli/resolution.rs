@@ -60,7 +60,8 @@ pub fn resolve_target_vault(
     let vault_arg = match request {
         CliRequest::OpenFile { vault, .. }
         | CliRequest::Search { vault, .. }
-        | CliRequest::Command { vault, .. } => vault.as_deref(),
+        | CliRequest::Command { vault, .. }
+        | CliRequest::Op { vault, .. } => vault.as_deref(),
         _ => None,
     };
 
@@ -119,6 +120,7 @@ mod tests {
                     path: (*p).to_owned(),
                     ts: 0,
                     open: false,
+                    temporary: false,
                 },
             );
         }

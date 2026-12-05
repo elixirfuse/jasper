@@ -162,10 +162,15 @@ function renderPropertiesPanel(leafId) {
   }
   if (!window.__TAURI__) { panel.classList.add('hidden'); return; } // headless
   const isCurrent = _propertiesSeq();
-  api.getFileMetadata(tab.path)
-    .then(meta => {
+  // types.json (property -> widget type) decides which rows get the date
+  // picker. A missing/failed registry just means plain text rows.
+  const types = typeof api.getTypesConfig === 'function'
+    ? api.getTypesConfig().catch(() => ({}))
+    : Promise.resolve({});
+  Promise.all([api.getFileMetadata(tab.path), types])
+    .then(([meta, typeMap]) => {
       if (!isCurrent()) return; // superseded by a newer file switch on this leaf
-      _fillPropertiesPanel(panel, meta || {});
+      _fillPropertiesPanel(panel, meta || {}, { types: typeMap || {}, path: tab.path });
     })
     .catch(() => { /* transient: leave the panel as-is */ });
 }
@@ -173,8 +178,12 @@ function renderPropertiesPanel(leafId) {
 // Build the properties-panel DOM from a FileMetadataView.
 // Exposed (no underscore) so the headless test can call it directly with a
 // fixture object, independent of the Tauri bridge.
-function _fillPropertiesPanel(panel, meta) {
+// `opts` = { types: types.json map, path: vault-relative note path }; both
+// optional (without them every row is plain text, the pre-picker behavior).
+function _fillPropertiesPanel(panel, meta, opts) {
   const fm = meta.frontmatter || null;
+  const types = (opts && opts.types) || {};
+  if (opts && opts.path != null) panel.dataset.path = opts.path;
   const tags = Array.isArray(meta.tags) ? meta.tags : [];
   const hasFrontmatter = fm && Object.keys(fm).length > 0;
   if (!hasFrontmatter && tags.length === 0) {
@@ -190,6 +199,18 @@ function _fillPropertiesPanel(panel, meta) {
     for (const [key, value] of Object.entries(fm)) {
       // Values are plain strings from the cache; escape before injecting.
       const k = _escapeHtml(key);
+      const kind = _propertyDateKind(types, key);
+      if (kind) {
+        const raw = value == null ? '' : String(value);
+        const shown = raw ? dtDisplay(raw, kind) : I18n.t('date_picker.empty');
+        parts.push(
+          `<div class="property-row"><span class="property-key">${k}</span>` +
+          `<button type="button" class="property-value property-date${raw ? '' : ' is-empty'}" ` +
+          `data-prop-key="${k}" data-prop-kind="${kind}" data-prop-value="${_escapeHtml(raw)}" ` +
+          `aria-haspopup="dialog">${_escapeHtml(shown)}</button></div>`,
+        );
+        continue;
+      }
       const v = _escapeHtml(String(value));
       parts.push(
         `<div class="property-row"><span class="property-key">${k}</span>` +
@@ -206,6 +227,45 @@ function _fillPropertiesPanel(panel, meta) {
     parts.push('</div>');
   }
   panel.innerHTML = parts.join('');
+  _bindPropertyDatePicker(panel);
+}
+
+// types.json lookup, case-insensitive like Obsidian. Returns 'date',
+// 'datetime', or null.
+function _propertyDateKind(types, key) {
+  const want = String(key).toLowerCase();
+  for (const [name, type] of Object.entries(types || {})) {
+    if (name.toLowerCase() !== want) continue;
+    const t = String(type).toLowerCase();
+    return t === 'date' || t === 'datetime' ? t : null;
+  }
+  return null;
+}
+
+// One delegated click handler per panel (innerHTML re-renders keep it).
+// Commits write ISO back via set_frontmatter_property; the button updates
+// optimistically and the watcher/reindex refreshes the cache.
+function _bindPropertyDatePicker(panel) {
+  if (panel._datePickerBound) return;
+  panel._datePickerBound = true;
+  panel.addEventListener('click', (e) => {
+    const btn = e.target.closest('.property-date');
+    if (!btn || !panel.contains(btn)) return;
+    const { propKey: key, propKind: kind, propValue: value } = btn.dataset;
+    openDatePicker({
+      anchor: btn, value, kind,
+      onCommit: (iso) => {
+        const path = panel.dataset.path;
+        if (path == null) return;
+        btn.dataset.propValue = iso;
+        btn.textContent = iso ? dtDisplay(iso, kind) : I18n.t('date_picker.empty');
+        btn.classList.toggle('is-empty', !iso);
+        api.setFrontmatterProperty(path, key, iso).catch(err => {
+          if (typeof showToast === 'function') showToast(err && err.message ? err.message : String(err));
+        });
+      },
+    });
+  });
 }
 
 // _escapeHtml is defined once in file_tree.js (loads before this file).

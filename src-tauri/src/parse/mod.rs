@@ -5,6 +5,7 @@
 //! the graph card (link index), and the search card (tag/section operators).
 
 mod extract;
+mod inline;
 mod render;
 /// Wikilink and tag scanner.
 pub mod scanner;

@@ -140,6 +140,7 @@ fn prune_drops_missing_paths_keeps_existing() {
             path: ghost,
             ts: 1,
             open: false,
+            temporary: false,
         },
     );
     assert_eq!(cfg.vaults.len(), 2);
@@ -227,6 +228,7 @@ fn prune_drops_empty_path_entries() {
             path: String::new(),
             ts: 0,
             open: false,
+            temporary: false,
         },
     );
     let pruned = prune_missing(&mut cfg);

@@ -17,12 +17,12 @@ use std::path::Path;
 /// avoiding the HashMap-iteration order-dependence a first-match had.
 pub fn resolve_target<S: AsRef<str>>(raw_target: &str, file_paths: &[S]) -> Option<String> {
     let stripped = strip_link_suffix(raw_target);
-    let target_lower = stripped.to_lowercase();
+    let target_lower = norm(stripped);
 
     // 1. Exact rel-path match.
     if let Some(exact) = file_paths.iter().find_map(|p| {
         let s = p.as_ref();
-        if s.to_lowercase() == target_lower {
+        if norm(s) == target_lower {
             Some(s)
         } else {
             None
@@ -31,9 +31,7 @@ pub fn resolve_target<S: AsRef<str>>(raw_target: &str, file_paths: &[S]) -> Opti
         return Some(exact.to_owned());
     }
     // 2. Basename (extension included) — resolves media/attachment embeds.
-    if let Some(hit) = pick_closest_to_root(file_paths, |rel| {
-        basename(rel).to_lowercase() == target_lower
-    }) {
+    if let Some(hit) = pick_closest_to_root(file_paths, |rel| norm(basename(rel)) == target_lower) {
         return Some(hit);
     }
     // 3. Stem (extension stripped) — resolves note/canvas wikilinks.
@@ -41,9 +39,15 @@ pub fn resolve_target<S: AsRef<str>>(raw_target: &str, file_paths: &[S]) -> Opti
         Path::new(rel)
             .file_stem()
             .and_then(|s| s.to_str())
-            .map(|s| s.to_lowercase() == target_lower)
+            .map(|s| norm(s) == target_lower)
             .unwrap_or(false)
     })
+}
+
+/// Case-fold + NFC-compose so an NFD filename (macOS HFS+/synced vaults)
+/// matches an NFC-typed link, and vice versa (Obsidian 1.13.7).
+fn norm(s: &str) -> String {
+    crate::unicode_fold::to_nfc(&s.to_lowercase())
 }
 
 /// Final path component of a forward-slashed vault-relative path.
@@ -65,7 +69,12 @@ fn pick_closest_to_root<S: AsRef<str>, F: Fn(&str) -> bool>(
         })
         .min_by(|a, b| {
             let depth = |s: &str| s.bytes().filter(|&b| b == b'/').count();
-            depth(a).cmp(&depth(b)).then_with(|| a.cmp(b))
+            // Notes beat canvases of the same stem (`[[Foo]]` -> Foo.md).
+            let not_md = |s: &str| !s.to_ascii_lowercase().ends_with(".md");
+            depth(a)
+                .cmp(&depth(b))
+                .then_with(|| not_md(a).cmp(&not_md(b)))
+                .then_with(|| a.cmp(b))
         })
         .map(|s| s.to_owned())
 }

@@ -54,6 +54,12 @@ pub fn default_hotkeys() -> HotkeyMap {
     m.insert("split-right".to_owned(), vec![]);
     m.insert("split-down".to_owned(), vec![]);
     m.insert("close-pane".to_owned(), vec!["mod+shift+w".to_owned()]);
+    // Editor font size (font_size, 8..=72). Terminal keys are the literal
+    // `KeyboardEvent.key` values; the image lightbox swallows +/-/0 only
+    // while it is open (capture-phase listener), so these don't collide.
+    m.insert("increase-font-size".to_owned(), vec!["mod+=".to_owned()]);
+    m.insert("decrease-font-size".to_owned(), vec!["mod+-".to_owned()]);
+    m.insert("reset-font-size".to_owned(), vec!["mod+0".to_owned()]);
     m
 }
 

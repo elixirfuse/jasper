@@ -229,6 +229,17 @@ tokens. Set the Obsidian name and Jasper picks it up:
 
 Any Jasper token not covered here can be set directly by its Jasper name.
 
+### Obsidian 1.13–1.16 Compatibility
+
+Jasper tracks Obsidian's 1.13–1.16 theme CSS variable updates:
+
+- **`--callout-color` is a standard CSS color (1.13+ breaking change):** Themes must define `--callout-*` and `--callout-color` as standard CSS colors (`#rrggbb`, `rgb(...)`, `oklch(...)`, or semantic variables such as `var(--info)`), **not** bare comma-separated RGB triplets (`255, 0, 0`). Jasper computes callout backgrounds and borders using `color-mix(in oklab, var(--callout-color) ...)`, and also honors `--callout-content-indent` (1.16.0). Legacy triplets degrade instead of breaking: the callout background still tints through an `rgba(var(--callout-color), 0.1)` gradient fallback, but the title text falls back to the body color, so update the value to a full color.
+- **Mermaid / Pele variable bridge:** Jasper renders Mermaid code fences using Pele (`src/vendor/pele.min.js`). Inside `.reading-view-body .mermaid-diagram`, `--pele-*` tokens automatically read from Obsidian's `--mermaid-*` variables (`--mermaid-background`, `--mermaid-text-color`, `--mermaid-muted-color`, `--mermaid-line-color`, `--mermaid-surface`, `--mermaid-surface-alt`, `--mermaid-border-color`, `--mermaid-accent`, `--mermaid-error`, `--mermaid-critical`, `--mermaid-radius`, `--mermaid-title-weight`, `--mermaid-heading-weight`, `--mermaid-bold-weight`, and `--font-mermaid`).
+- **New UI component tokens (1.14–1.16):** Jasper provides and consumes `--tooltip-*` (`.tooltip`), `--notice-*` (`#toast`), `--hotkey-*` (`kbd`), `--tab-inner-*` & `--tab-container-*` (`.tab`, `.tab-active`, `.tab-bar`, `.workspace-tabs`), and `--footnote-ref-*` (`--footnote-ref-background`, `--footnote-ref-color`, `--footnote-ref-radius`, `--footnote-ref-size`, `--footnote-ref-heading-size`).
+- **Highlight colors (`==🔴 text==`):** reading-view `<mark class="hl-red|hl-orange|hl-yellow|hl-green|hl-blue|hl-purple">` reads `--highlight-red` … `--highlight-purple`, defined in every built-in theme × scheme block. Plain `==text==` uses Obsidian's `--text-highlight-bg` when a theme sets it, else `--highlight-yellow`.
+- **Zero-specificity community cascade:** `src/styles/themes.css` defines a `:where(body.theme-community)` pass so community themes that only set core surfaces (`--background-primary`, `--text-normal`, `--text-error`, etc.) automatically update `--tooltip-*`, `--notice-*`, `--mermaid-*`, and `--callout-*`, while explicit theme overrides for any of those exact tokens always win.
+- **Structural DOM notes (1.16.0):** Built-in sidebar Views use Obsidian-aligned `.view-content` containers, and callouts/prosemirror blocks are styled cleanly alongside RTL/LTR `dir="auto"` content flow.
+
 ## Files (for contributors)
 
 | File | Role |

@@ -107,6 +107,39 @@ const api = {
     return this.openVault(added.id);
   },
 
+  // Native picker for a single note-like file ("Open file from outside the
+  // vault…"). Same dialog plugin as pickFolder (dialog:default capability).
+  // Falls back to window.prompt outside Tauri (headless tests stub this).
+  async pickExternalFile(extensions, filterName) {
+    const dialog = window.__TAURI__ && window.__TAURI__.dialog;
+    let p = null;
+    if (dialog && typeof dialog.open === 'function') {
+      p = await dialog.open({
+        directory: false,
+        multiple: false,
+        filters: [{ name: filterName || 'Markdown', extensions: extensions || [] }],
+      });
+    } else {
+      p = window.prompt('Enter the path to a Markdown file:');
+    }
+    return p && String(p).trim() ? String(p).trim() : null;
+  },
+
+  // Validate an absolute file path and resolve where it opens (its registered
+  // vault, or its parent folder as a temporary vault). Returns the
+  // [[eventName, jsonPayload], ...] list to replay via _dispatchCliEvent.
+  openExternalFile(path) {
+    return window.__TAURI__.core.invoke('open_external_file', { path })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Parse + validate an in-app jasper:// / obsidian:// link click. Returns the
+  // same [[eventName, jsonPayload], ...] list shape as openExternalFile.
+  handleDeepLink(url) {
+    return window.__TAURI__.core.invoke('handle_deep_link', { url })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // ── Vault registry (EH-0009) ──────────────────────────
   // Register a vault directory by absolute path. Dedups by canonical path.
   // Returns { id, path }. Does NOT open — call openVault(id) afterwards.
@@ -119,9 +152,13 @@ const api = {
   // register and open it. Returns the flat file tree (Vec<FileNode>), same
   // shape as openVault. Rejects a duplicate name (AlreadyExists) or an invalid
   // name (InvalidPath).
-  createVault(parent, name) {
+  // Optional `copyFrom` (registry id) + `copy` ({settings, hotkeys, plugins,
+  // themes, snippets} booleans) seed the new vault's .jasper/ from that vault.
+  createVault(parent, name, copyFrom = null, copy = null) {
     this._resourcePrefixCache = null; // token rotates on vault change (see getResourcePrefix)
-    return window.__TAURI__.core.invoke('create_vault', { parent, name })
+    const args = { parent, name };
+    if (copyFrom) { args.copyFrom = copyFrom; args.copy = copy || {}; }
+    return window.__TAURI__.core.invoke('create_vault', args)
       .catch(err => { throw _normaliseError(err); });
   },
 

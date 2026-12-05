@@ -20,6 +20,9 @@
 
 mod args;
 mod dispatch;
+/// Vault verbs (create/append/prepend/rename/move/property:set/base:views/files).
+pub mod ops;
+mod ops_insert;
 mod resolution;
 
 pub use args::{parse_cli_args, split_line, CliRequest, VaultArg};

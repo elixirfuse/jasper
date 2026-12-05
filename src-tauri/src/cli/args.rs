@@ -16,6 +16,11 @@ pub enum CliRequest {
     },
     /// A bare command id (e.g. `toggle-bold`) — invoke a registered command.
     Command { vault: Option<String>, id: String },
+    /// A vault verb (`create`, `append`, `files`, ...; see `cli::ops`).
+    Op {
+        vault: Option<String>,
+        op: super::ops::VaultOp,
+    },
     /// No argv (tty=true) — interactive TUI mode (deferred; daemon replies
     /// "not yet supported").
     Interactive,
@@ -122,6 +127,12 @@ pub fn parse_cli_args(argv: &[String], tty: bool) -> CliRequest {
         verbs.push(tok.clone());
     }
 
+    // Vault verbs (`create path=...`, `files`, `help`, ...) are keyed on the
+    // FIRST token so their own `file=`/`path=` args can't be mistaken for the
+    // open-file verb below.
+    if let Some(op) = super::ops::parse_op(&verbs) {
+        return CliRequest::Op { vault, op };
+    }
     // First recognized verb wins; remaining tokens are ignored (forward-compat).
     for tok in &verbs {
         if let Some(("file", v)) = split_kv(tok) {

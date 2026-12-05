@@ -7,8 +7,10 @@ use super::query::ParsedQuery;
 // `collect_md_files` (vault walk) and `extract_frontmatter` (markdown parsing)
 // live in their proper lower layers now, so metadata no longer imports from
 // search; search imports them for its own use.
+use super::rank::score_file;
 use crate::fsio::collect_md_files;
 use crate::parse::extract_frontmatter;
+use crate::unicode_fold::fold;
 
 /// A single search result hit.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -21,38 +23,58 @@ pub struct SearchHit {
     pub snippet: String,
     /// Which operator(s) caused this hit (comma-separated label).
     pub matched_operator: String,
+    /// Relevance of the hit's FILE (see `rank.rs`); every hit of one file
+    /// carries the same value. Results arrive pre-sorted by it.
+    #[serde(default)]
+    pub score: u32,
+    /// File mtime, ms since the Unix epoch (0 if unknown). Lets the UI offer
+    /// "modified time" sorting without a second stat round trip.
+    #[serde(default)]
+    pub mtime: u64,
 }
 
 /// Search `root` vault using the given [`ParsedQuery`], returning ranked hits.
 ///
-/// Each `.md` file is scored; non-`.md` files are included only for
-/// path/file filter matches (no content scan).
-///
-/// Ranking: hits from structured operators (tag, section, property) rank above
-/// bare-term hits. Within a tier, order is stable (filesystem walk order).
+/// Each `.md` file is scanned; its hits are grouped and the groups ordered by
+/// relevance (`rank::score_file`, highest first; ties keep filesystem walk
+/// order). Lines within a file stay in document order.
 pub fn search_vault(root: &Path, query: &ParsedQuery) -> Vec<SearchHit> {
     // Collect all markdown file paths under root (skip hidden).
     let md_paths: Vec<std::path::PathBuf> = collect_md_files(root);
+    let folded_terms: Vec<String> = query.terms.iter().map(|t| fold(t)).collect();
 
-    // Sequential scan — each file returns 0..N hits.
-    let mut hits: Vec<SearchHit> = md_paths
+    let mut groups: Vec<(u32, Vec<SearchHit>)> = md_paths
         .iter()
-        .flat_map(|abs_path| {
-            let rel_path = match abs_path.strip_prefix(root) {
-                Ok(r) => r.to_string_lossy().replace('\\', "/"),
-                Err(_) => return vec![],
-            };
-            scan_file(abs_path, &rel_path, query)
+        .filter_map(|abs_path| {
+            let rel_path = abs_path
+                .strip_prefix(root)
+                .ok()?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let mut hits = scan_file(abs_path, &rel_path, query);
+            if hits.is_empty() {
+                return None;
+            }
+            let score = score_file(&rel_path, &hits, &folded_terms);
+            for h in &mut hits {
+                h.score = score;
+            }
+            Some((score, hits))
         })
         .collect();
 
-    // Stable sort: structured-operator hits first, then content hits.
-    hits.sort_by_key(|h| {
-        let is_content = h.matched_operator == "content";
-        usize::from(is_content)
-    });
+    // Stable: equal scores keep walk order.
+    groups.sort_by_key(|g| std::cmp::Reverse(g.0));
+    groups.into_iter().flat_map(|(_, hits)| hits).collect()
+}
 
-    hits
+/// File mtime in ms since the Unix epoch, 0 when unavailable.
+fn mtime_ms(path: &Path) -> u64 {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 /// Is `line` an ATX heading? 1-6 leading `#` followed by a space/tab or the
@@ -86,19 +108,13 @@ fn read_capped_text(path: &Path, max_bytes: u64) -> Option<String> {
 fn scan_file(abs_path: &Path, rel_path: &str, query: &ParsedQuery) -> Vec<SearchHit> {
     // ── Path/file filter (short-circuit before reading) ──────────────
     if let Some(ref path_filter) = query.path {
-        if !rel_path
-            .to_lowercase()
-            .contains(&path_filter.to_lowercase())
-        {
+        if !fold(rel_path).contains(&fold(path_filter)) {
             return vec![];
         }
     }
     if let Some(ref file_filter) = query.file {
         let basename = abs_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if !basename
-            .to_lowercase()
-            .contains(&file_filter.to_lowercase())
-        {
+        if !fold(basename).contains(&fold(file_filter)) {
             return vec![];
         }
     }
@@ -118,7 +134,7 @@ fn scan_file(abs_path: &Path, rel_path: &str, query: &ParsedQuery) -> Vec<Search
                 Some(fm_map) => match fm_map.get(&pred.key) {
                     Some(val) => match &pred.value {
                         None => true, // key exists
-                        Some(expected) => val.to_lowercase() == expected.to_lowercase(),
+                        Some(expected) => fold(val) == fold(expected),
                     },
                     None => false,
                 },
@@ -130,6 +146,8 @@ fn scan_file(abs_path: &Path, rel_path: &str, query: &ParsedQuery) -> Vec<Search
                     line_no: 0,
                     snippet: format!("[{}] match in frontmatter", pred.key),
                     matched_operator: "property".to_owned(),
+                    score: 0,
+                    mtime: 0,
                 });
             } else {
                 // Property predicate not met: this file is excluded entirely.
@@ -141,8 +159,8 @@ fn scan_file(abs_path: &Path, rel_path: &str, query: &ParsedQuery) -> Vec<Search
     // ── Tag matching ─────────────────────────────────────────────────
     if let Some(ref tag_filter) = query.tag {
         let meta = crate::parse::extract(&content);
-        let tag_lower = tag_filter.to_lowercase();
-        if !meta.tags.iter().any(|t| t.to_lowercase() == tag_lower) {
+        let tag_lower = fold(tag_filter);
+        if !meta.tags.iter().any(|t| fold(t) == tag_lower) {
             return vec![];
         }
         // Find the line that has the tag for the snippet.
@@ -150,13 +168,15 @@ fn scan_file(abs_path: &Path, rel_path: &str, query: &ParsedQuery) -> Vec<Search
         if let Some((ln, line_text)) = content
             .lines()
             .enumerate()
-            .find(|(_, l)| l.to_lowercase().contains(&tag_with_hash.to_lowercase()))
+            .find(|(_, l)| fold(l).contains(&fold(&tag_with_hash)))
         {
             hits.push(SearchHit {
                 rel_path: rel_path.to_owned(),
                 line_no: ln + 1,
                 snippet: line_text.trim().to_owned(),
                 matched_operator: "tag".to_owned(),
+                score: 0,
+                mtime: 0,
             });
         } else {
             hits.push(SearchHit {
@@ -164,6 +184,8 @@ fn scan_file(abs_path: &Path, rel_path: &str, query: &ParsedQuery) -> Vec<Search
                 line_no: 0,
                 snippet: format!("#{}", tag_filter),
                 matched_operator: "tag".to_owned(),
+                score: 0,
+                mtime: 0,
             });
         }
     }
@@ -173,7 +195,7 @@ fn scan_file(abs_path: &Path, rel_path: &str, query: &ParsedQuery) -> Vec<Search
         let lines: Vec<&str> = content.lines().collect();
         // Track current section heading.
         let mut current_section: Option<String> = None;
-        let section_filter = query.section.as_ref().map(|s| s.to_lowercase());
+        let section_filter = query.section.as_ref().map(|s| fold(s));
         // #20: track fenced code so a `# comment` inside a code block isn't
         // mistaken for a section heading. (Term matching still runs inside code
         // blocks — searching code content is intentional, matching Obsidian.)
@@ -205,7 +227,7 @@ fn scan_file(abs_path: &Path, rel_path: &str, query: &ParsedQuery) -> Vec<Search
             if let Some(ref sf) = section_filter {
                 let in_section = current_section
                     .as_ref()
-                    .map(|s| s.to_lowercase().contains(sf.as_str()))
+                    .map(|s| fold(s).contains(sf.as_str()))
                     .unwrap_or(false);
                 if !in_section {
                     continue;
@@ -214,13 +236,21 @@ fn scan_file(abs_path: &Path, rel_path: &str, query: &ParsedQuery) -> Vec<Search
 
             // ── term content match ────────────────────────────────────
             if !query.terms.is_empty() {
-                let line_lower = line_text.to_lowercase();
-                if query.terms.iter().all(|t| line_lower.contains(t.as_str())) {
+                // Accent/case-folded on both sides: `cafe` finds `Café`,
+                // `lodz` finds `Łódź`, `strasse` finds `Straße`.
+                let line_lower = fold(line_text);
+                if query
+                    .terms
+                    .iter()
+                    .all(|t| line_lower.contains(fold(t).as_str()))
+                {
                     hits.push(SearchHit {
                         rel_path: rel_path.to_owned(),
                         line_no,
                         snippet: line_text.trim().to_owned(),
                         matched_operator: "content".to_owned(),
+                        score: 0,
+                        mtime: 0,
                     });
                 }
             } else if query.line.is_some() || query.section.is_some() {
@@ -235,6 +265,8 @@ fn scan_file(abs_path: &Path, rel_path: &str, query: &ParsedQuery) -> Vec<Search
                         "section"
                     }
                     .to_owned(),
+                    score: 0,
+                    mtime: 0,
                 });
             }
         }
@@ -253,9 +285,39 @@ fn scan_file(abs_path: &Path, rel_path: &str, query: &ParsedQuery) -> Vec<Search
             line_no: 0,
             snippet: String::new(),
             matched_operator: if query.file.is_some() { "file" } else { "path" }.to_owned(),
+            score: 0,
+            mtime: 0,
         });
     }
 
+    // Bare terms that all occur in the file NAME count as a match even when no
+    // single line holds them (Obsidian matches file names too). Skipped under
+    // line:/section: since those scope the match to specific lines.
+    if !query.terms.is_empty()
+        && query.line.is_none()
+        && query.section.is_none()
+        && !hits.iter().any(|h| h.matched_operator == "content")
+    {
+        let base = abs_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let stem = fold(base.strip_suffix(".md").unwrap_or(base));
+        if query.terms.iter().all(|t| stem.contains(fold(t).as_str())) {
+            hits.push(SearchHit {
+                rel_path: rel_path.to_owned(),
+                line_no: 0,
+                snippet: String::new(),
+                matched_operator: "file".to_owned(),
+                score: 0,
+                mtime: 0,
+            });
+        }
+    }
+
+    if !hits.is_empty() {
+        let mtime = mtime_ms(abs_path);
+        for h in &mut hits {
+            h.mtime = mtime;
+        }
+    }
     hits
 }
 

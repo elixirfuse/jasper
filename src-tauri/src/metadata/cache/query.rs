@@ -73,6 +73,27 @@ impl MetadataCache {
         out
     }
 
+    /// Vault-wide frontmatter property keys with the number of files using
+    /// each, for the global Properties sidebar view. Sorted by key
+    /// (case-insensitive) for stable output.
+    pub fn property_counts(&self) -> Vec<(String, usize)> {
+        let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for fm in self.files.values() {
+            if let Some(fmap) = self.meta.get(&fm.hash).and_then(|m| m.frontmatter.as_ref()) {
+                for k in fmap.keys() {
+                    *counts.entry(k.clone()).or_insert(0) += 1;
+                }
+            }
+        }
+        let mut out: Vec<(String, usize)> = counts.into_iter().collect();
+        out.sort_by(|a, b| {
+            a.0.to_lowercase()
+                .cmp(&b.0.to_lowercase())
+                .then(a.0.cmp(&b.0))
+        });
+        out
+    }
+
     /// All resolved graph edges as `(source, target, weight)` triples, derived
     /// from [`MetadataCache::resolved`]. This is the single source of truth the
     /// graph view reads from instead of re-deriving a link map. `weight` is the

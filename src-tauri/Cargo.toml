@@ -26,6 +26,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+jasper-core = { path = "../crates/jasper-core" }
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
@@ -120,16 +121,3 @@ tempfile = "3"
 # versions directly nameable in a test, mirroring the sha2_hkdf pattern above.
 minisign-verify = "0.2"
 base64 = "0.22"
-
-# Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
-#
-# `panic = "abort"` was removed: it disables unwinding process-wide, which
-# means a panic inside the FsioWorker's background thread (see
-# fsio_worker.rs's `catch_unwind`) would abort the ENTIRE app instead of being
-# caught and turned into an error for just that one mutation. Unwind panics
-# cost a modest amount of binary size (unwind tables); correctness here wins.
-[profile.release]
-codegen-units = 1
-lto = true
-opt-level = 3
-strip = true

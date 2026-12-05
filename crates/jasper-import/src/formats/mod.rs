@@ -1,0 +1,321 @@
+//! Format registry: the importers this engine ships, their identities,
+//! and dispatch.
+//!
+//! Each format lives in its own module under [`formats`] and implements
+//! [`FormatImporter`]. The desktop app (and the FFI layer) enumerate
+//! [`FormatId::all`], let the user pick sources, then run
+//! [`importer_for(id).import(...)`]. [`detect_format`] offers a best-effort
+//! guess from the picked source tree (mirroring the reference importer's
+//! auto-detection heuristics).
+
+pub mod airtable_api;
+pub mod apple_journal;
+pub mod apple_notes;
+pub mod base;
+pub mod bear;
+pub mod csv;
+pub mod evernote_enex;
+pub mod html;
+pub mod keep_json;
+pub mod logseq;
+pub mod markdown_folder;
+pub mod notion;
+pub mod notion_api;
+pub mod onenote;
+pub mod onenote_file;
+pub mod roam_json;
+pub mod samsung_notes;
+pub mod textbundle;
+pub mod tomboy;
+
+use crate::context::ImportContext;
+use crate::error::Result;
+use crate::model::SourceRoot;
+use crate::options::ImportOptions;
+use crate::vault::VaultWriter;
+
+/// Every import format this engine supports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FormatId {
+    /// Airtable (API import).
+    AirtableApi,
+    /// Apple Journal export.
+    AppleJournal,
+    /// Apple Notes (local database).
+    AppleNotes,
+    /// Bear (`bear2bk` backup).
+    Bear,
+    /// CSV files rendered to notes.
+    Csv,
+    /// Evernote ENEX export.
+    EvernoteEnex,
+    /// HTML files or a zip of HTML files.
+    Html,
+    /// Google Keep takeout.
+    KeepJson,
+    /// Logseq graph folder.
+    Logseq,
+    /// A folder of existing markdown files.
+    MarkdownFolder,
+    /// Notion HTML/zip export.
+    Notion,
+    /// Notion (API import).
+    NotionApi,
+    /// OneNote (local .onepkg2/.one export or backup folder).
+    OneNoteFile,
+    /// OneNote (Microsoft Graph API).
+    OneNote,
+    /// Roam Research JSON export.
+    RoamJson,
+    /// Samsung Notes backup.
+    SamsungNotes,
+    /// TextBundle / TextPack bundles.
+    Textbundle,
+    /// Tomboy Notes (`.note` XML).
+    Tomboy,
+}
+
+impl FormatId {
+    /// Every format, in stable display order.
+    pub fn all() -> &'static [FormatId] {
+        &[
+            FormatId::AirtableApi,
+            FormatId::AppleJournal,
+            FormatId::AppleNotes,
+            FormatId::Bear,
+            FormatId::Csv,
+            FormatId::EvernoteEnex,
+            FormatId::Html,
+            FormatId::KeepJson,
+            FormatId::Logseq,
+            FormatId::MarkdownFolder,
+            FormatId::Notion,
+            FormatId::NotionApi,
+            FormatId::OneNoteFile,
+            FormatId::OneNote,
+            FormatId::RoamJson,
+            FormatId::SamsungNotes,
+            FormatId::Textbundle,
+            FormatId::Tomboy,
+        ]
+    }
+
+    /// Stable machine identifier (FFI-safe, never localized).
+    pub fn id(&self) -> &'static str {
+        match self {
+            FormatId::AirtableApi => "airtable-api",
+            FormatId::AppleJournal => "apple-journal",
+            FormatId::AppleNotes => "apple-notes",
+            FormatId::Bear => "bear",
+            FormatId::Csv => "csv",
+            FormatId::EvernoteEnex => "evernote-enex",
+            FormatId::Html => "html",
+            FormatId::KeepJson => "keep-json",
+            FormatId::Logseq => "logseq",
+            FormatId::MarkdownFolder => "markdown",
+            FormatId::Notion => "notion",
+            FormatId::NotionApi => "notion-api",
+            FormatId::OneNoteFile => "onenote-file",
+            FormatId::OneNote => "onenote",
+            FormatId::RoamJson => "roam-json",
+            FormatId::SamsungNotes => "samsung-notes",
+            FormatId::Textbundle => "textbundle",
+            FormatId::Tomboy => "tomboy",
+        }
+    }
+
+    /// Human-facing name (English; hosts localize by `id`).
+    pub fn label(&self) -> &'static str {
+        match self {
+            FormatId::AirtableApi => "Airtable",
+            FormatId::AppleJournal => "Apple Journal",
+            FormatId::AppleNotes => "Apple Notes",
+            FormatId::Bear => "Bear",
+            FormatId::Csv => "CSV",
+            FormatId::EvernoteEnex => "Evernote",
+            FormatId::Html => "HTML files",
+            FormatId::KeepJson => "Google Keep",
+            FormatId::Logseq => "Logseq",
+            FormatId::MarkdownFolder => "Markdown folder",
+            FormatId::Notion => "Notion",
+            FormatId::NotionApi => "Notion API",
+            FormatId::OneNoteFile => "OneNote (local export)",
+            FormatId::OneNote => "OneNote",
+            FormatId::RoamJson => "Roam Research",
+            FormatId::SamsungNotes => "Samsung Notes",
+            FormatId::Textbundle => "TextBundle",
+            FormatId::Tomboy => "Tomboy Notes",
+        }
+    }
+}
+
+/// One importable format: identity plus the conversion entry point.
+pub trait FormatImporter: Send + Sync {
+    /// Which format this importer handles.
+    fn id(&self) -> FormatId;
+
+    /// File extensions the format uses for file-chooser filtering.
+    /// Empty for folder/network pickers.
+    fn extensions(&self) -> &'static [&'static str];
+
+    /// Default vault-relative output folder name, appended under the user's
+    /// chosen output location.
+    fn default_output_folder(&self) -> &'static str;
+
+    /// Short English description (hosts localize by format id).
+    fn description(&self) -> &'static str;
+
+    /// Run the import. Implementations report progress/failures through
+    /// `ctx`, read the picked source tree from `source`, honor `opts`,
+    /// and write notes through `vault`. Return `Err` only for fatal
+    /// failures (unreadable source, missing configuration); per-item
+    /// failures go to the log instead.
+    fn import(
+        &self,
+        ctx: &ImportContext,
+        source: &SourceRoot,
+        opts: &ImportOptions,
+        vault: &dyn VaultWriter,
+    ) -> Result<()>;
+}
+
+/// Construct the importer for a format id.
+pub fn importer_for(id: FormatId) -> Box<dyn FormatImporter> {
+    match id {
+        FormatId::AirtableApi => Box::new(airtable_api::AirtableApiImporter),
+        FormatId::AppleJournal => Box::new(apple_journal::AppleJournalImporter),
+        FormatId::AppleNotes => Box::new(apple_notes::AppleNotesImporter),
+        FormatId::Bear => Box::new(bear::BearImporter),
+        FormatId::Csv => Box::new(csv::CsvImporter),
+        FormatId::EvernoteEnex => Box::new(evernote_enex::EvernoteEnexImporter),
+        FormatId::Html => Box::new(html::HtmlImporter),
+        FormatId::KeepJson => Box::new(keep_json::KeepJsonImporter),
+        FormatId::Logseq => Box::new(logseq::LogseqImporter),
+        FormatId::MarkdownFolder => Box::new(markdown_folder::MarkdownFolderImporter),
+        FormatId::Notion => Box::new(notion::NotionImporter),
+        FormatId::NotionApi => Box::new(notion_api::NotionApiImporter),
+        FormatId::OneNoteFile => Box::new(onenote_file::OneNoteFileImporter),
+        FormatId::OneNote => Box::new(onenote::OneNoteImporter),
+        FormatId::RoamJson => Box::new(roam_json::RoamJsonImporter),
+        FormatId::SamsungNotes => Box::new(samsung_notes::SamsungNotesImporter),
+        FormatId::Textbundle => Box::new(textbundle::TextbundleImporter),
+        FormatId::Tomboy => Box::new(tomboy::TomboyImporter),
+    }
+}
+
+/// Best-effort format detection from a picked source tree. Returns `None`
+/// when nothing matches confidently. Detection looks at extension
+/// distributions and marker files (see each format module's `detect`
+/// helper for the specifics).
+pub fn detect_format(source: &SourceRoot) -> Option<FormatId> {
+    let files = source.files();
+    let count = |pred: &dyn Fn(&crate::model::SourceFile) -> bool| -> usize {
+        files.iter().filter(|f| pred(f)).count()
+    };
+
+    // Marker-based detection first.
+    if files
+        .iter()
+        .any(|f| f.basename == "source" && f.extension == "json")
+    {
+        // TextBundle manifest.
+        return Some(FormatId::Textbundle);
+    }
+    if files.iter().any(|f| {
+        f.name.eq_ignore_ascii_case("keep.json")
+            || (f.extension == "json" && f.basename.starts_with("keep."))
+    }) {
+        return Some(FormatId::KeepJson);
+    }
+    if files
+        .iter()
+        .any(|f| f.basename == "note" && f.extension == "json")
+        && files.iter().any(|f| f.name == "AllPhotos")
+    {
+        return Some(FormatId::AppleJournal);
+    }
+    if files
+        .iter()
+        .any(|f| f.name == "Content.json" && f.extension == "json")
+    {
+        return Some(FormatId::SamsungNotes);
+    }
+
+    // Extension-distribution detection.
+    let (jsons, htmls, enex, csvs, md, textbundle, tomboy) = (
+        count(&|f| f.extension == "json"),
+        count(&|f| matches!(f.extension.as_str(), "html" | "htm")),
+        count(&|f| f.extension == "enex"),
+        count(&|f| f.extension == "csv"),
+        count(&|f| matches!(f.extension.as_str(), "md" | "markdown")),
+        count(&|f| matches!(f.extension.as_str(), "textbundle" | "textpack")),
+        count(&|f| f.extension == "note"),
+    );
+
+    if enex > 0 {
+        return Some(FormatId::EvernoteEnex);
+    }
+    if textbundle > 0 {
+        return Some(FormatId::Textbundle);
+    }
+    if csvs > 0 && jsons == 0 {
+        return Some(FormatId::Csv);
+    }
+    if tomboy > 0 {
+        return Some(FormatId::Tomboy);
+    }
+    if htmls > 0 && htmls >= jsons {
+        return Some(FormatId::Html);
+    }
+    if jsons > 0 && md > 0 {
+        return Some(FormatId::Logseq);
+    }
+    if md > 0 {
+        return Some(FormatId::MarkdownFolder);
+    }
+    if jsons > 0 && htmls == 0 {
+        return Some(FormatId::RoamJson);
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::SourceFile;
+
+    #[test]
+    fn registry_is_complete() {
+        for id in FormatId::all() {
+            let importer = importer_for(*id);
+            assert_eq!(importer.id(), *id);
+            assert!(!id.id().is_empty());
+            assert!(!id.label().is_empty());
+        }
+        assert_eq!(FormatId::all().len(), 18);
+    }
+
+    #[test]
+    fn detects_by_marker_files() {
+        let root = SourceRoot::new(vec![crate::model::SourceEntry::File(
+            SourceFile::from_bytes("Example.textbundle/source.json", b"{}".to_vec()),
+        )]);
+        assert_eq!(detect_format(&root), Some(FormatId::Textbundle));
+    }
+
+    #[test]
+    fn detects_by_extensions() {
+        let root = SourceRoot::new(vec![crate::model::SourceEntry::File(
+            SourceFile::from_bytes("notes.enex", b"<en-export/>".to_vec()),
+        )]);
+        assert_eq!(detect_format(&root), Some(FormatId::EvernoteEnex));
+    }
+
+    #[test]
+    fn unknown_when_nothing_matches() {
+        let root = SourceRoot::new(vec![crate::model::SourceEntry::File(
+            SourceFile::from_bytes("mystery.bin", b"\x00\x01".to_vec()),
+        )]);
+        assert_eq!(detect_format(&root), None);
+    }
+}

@@ -1,0 +1,435 @@
+//! `jasper://` deep-link parsing and validation (Obsidian URI parity).
+//!
+//! Pure: no Tauri, no filesystem. The Tauri glue (`commands/deep_link.rs`)
+//! resolves the vault and routes the result through the same primary-window
+//! queue as OS file opens.
+//!
+//! Supported (mirrors Obsidian's `open` / `new` / `search` handlers):
+//!
+//! ```text
+//! jasper://open?vault=<name|id>&file=<linkpath[#Heading]>[&heading=<h>]
+//! jasper://open?path=<absolute path>            (OS-delivered only)
+//! jasper://vault/<vault>/<file path>            (shorthand for open)
+//! jasper://new?vault=..&file=<path>|name=<name>&content=..
+//!              [&append|&prepend|&overwrite][&silent][&heading=<h>]
+//! jasper://search?vault=..&query=..
+//! ```
+//!
+//! `heading=` is a Jasper extension: an explicit alias for the `#Heading`
+//! subpath (scroll target after opening). Obsidian only takes it inside
+//! `file=`.
+//!
+//! Every parameter is untrusted (any web page can trigger a registered
+//! scheme). Vault-relative paths are rejected if absolute, if any component
+//! is `..`/`.` or dot-prefixed (so `.jasper/plugins/...` is unreachable), or
+//! if they contain control characters or `:`. `new` only ever targets `.md`.
+//! Sizes are capped. `obsidian://` is accepted only when the caller allows it
+//! (in-app link clicks); Jasper never registers that scheme with the OS.
+
+use percent_encoding::percent_decode_str;
+
+/// Whole-URI cap (Windows command lines top out at 32K chars anyway).
+pub const MAX_URI_LEN: usize = 256 * 1024;
+/// Cap on `content=` for `new`.
+pub const MAX_CONTENT_LEN: usize = 128 * 1024;
+const MAX_FIELD_LEN: usize = 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WriteMode {
+    /// Create a new note (never touches an existing one).
+    Create,
+    Append,
+    Prepend,
+    Overwrite,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeepLink {
+    Open {
+        vault: Option<String>,
+        /// Vault-relative linkpath (resolved like a wikilink by the frontend).
+        file: Option<String>,
+        /// Absolute filesystem path (`path=` / `jasper:///abs`).
+        path: Option<String>,
+        subpath: Option<String>,
+    },
+    New {
+        vault: Option<String>,
+        /// Validated vault-relative `.md` path, or None for "Untitled".
+        file: Option<String>,
+        content: Option<String>,
+        mode: WriteMode,
+        silent: bool,
+        subpath: Option<String>,
+    },
+    Search {
+        vault: Option<String>,
+        query: String,
+    },
+}
+
+impl DeepLink {
+    pub fn vault(&self) -> Option<&str> {
+        match self {
+            DeepLink::Open { vault, .. }
+            | DeepLink::New { vault, .. }
+            | DeepLink::Search { vault, .. } => vault.as_deref(),
+        }
+    }
+}
+
+/// True if `s` looks like a deep link this app should try to handle (used to
+/// pick deep links out of argv before CLI-style dispatch).
+pub fn is_jasper_uri(s: &str) -> bool {
+    s.get(..9)
+        .is_some_and(|p| p.eq_ignore_ascii_case("jasper://"))
+}
+
+fn strip_scheme(raw: &str, allow_obsidian: bool) -> Option<&str> {
+    for (scheme, ok) in [("jasper://", true), ("obsidian://", allow_obsidian)] {
+        if ok
+            && raw
+                .get(..scheme.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(scheme))
+        {
+            return Some(&raw[scheme.len()..]);
+        }
+    }
+    None
+}
+
+fn decode(s: &str) -> Result<String, String> {
+    percent_decode_str(s)
+        .decode_utf8()
+        .map(|c| c.into_owned())
+        .map_err(|_| "deep link is not valid UTF-8".to_owned())
+}
+
+fn clean_field(v: String, max: usize, what: &str) -> Result<String, String> {
+    if v.len() > max {
+        return Err(format!("{what} is too long"));
+    }
+    Ok(v)
+}
+
+/// Validate a vault-relative path from a deep link. Returns it with `\`
+/// normalized to `/` and surrounding whitespace trimmed.
+pub fn valid_rel(raw: &str) -> Option<String> {
+    let s = raw.trim().replace('\\', "/");
+    if s.is_empty() || s.len() > MAX_FIELD_LEN || s.starts_with('/') {
+        return None;
+    }
+    if s.chars().any(|c| c.is_control() || c == ':') {
+        return None;
+    }
+    let ok = s
+        .split('/')
+        .all(|c| !c.is_empty() && !c.starts_with('.') && !c.ends_with(' '));
+    ok.then_some(s)
+}
+
+/// `new` target: `.md` only. A missing extension gets `.md`; any other
+/// extension is refused (no writing `.canvas`, `.base`, scripts, ...).
+fn new_note_rel(raw: &str) -> Option<String> {
+    let rel = valid_rel(raw)?;
+    let base = rel.rsplit('/').next().unwrap_or(&rel);
+    match base.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && ext.eq_ignore_ascii_case("md") => Some(rel),
+        // A dot inside a name like "v1.2 notes" is not an extension we
+        // recognize as a file type, so append .md rather than refuse.
+        Some((_, ext)) if ext.chars().all(|c| c.is_ascii_alphanumeric()) && ext.len() <= 8 => None,
+        _ => Some(format!("{rel}.md")),
+    }
+}
+
+fn flag(params: &[(String, String)], key: &str) -> bool {
+    params
+        .iter()
+        .any(|(k, v)| k == key && !matches!(v.as_str(), "false" | "0"))
+}
+
+fn param(params: &[(String, String)], key: &str) -> Option<String> {
+    params
+        .iter()
+        .rev()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.clone())
+        .filter(|v| !v.is_empty())
+}
+
+/// Split `Note#Heading` into (`Note`, `Heading`). A `heading=` param wins.
+fn split_subpath(file: &str, heading: Option<String>) -> (String, Option<String>) {
+    let (f, sub) = match file.split_once('#') {
+        Some((f, s)) => (
+            f.to_owned(),
+            Some(s.trim().to_owned()).filter(|s| !s.is_empty()),
+        ),
+        None => (file.to_owned(), None),
+    };
+    (f, heading.or(sub))
+}
+
+fn bounded_heading(params: &[(String, String)]) -> Result<Option<String>, String> {
+    match param(params, "heading") {
+        Some(h) => Ok(Some(clean_field(h, MAX_FIELD_LEN, "heading")?)),
+        None => Ok(None),
+    }
+}
+
+/// Parse and validate a deep link. `allow_obsidian` admits `obsidian://`
+/// (in-app clicks only).
+pub fn parse(raw: &str, allow_obsidian: bool) -> Result<DeepLink, String> {
+    if raw.len() > MAX_URI_LEN {
+        return Err("deep link is too long".into());
+    }
+    let rest = strip_scheme(raw.trim(), allow_obsidian).ok_or("not a jasper:// link")?;
+
+    // `jasper:///abs/path` (Obsidian's `obsidian:///path`): open by path.
+    if let Some(abs) = rest.strip_prefix('/') {
+        let p = decode(abs)?;
+        let path = if cfg!(windows) { p } else { format!("/{p}") };
+        return Ok(DeepLink::Open {
+            vault: None,
+            file: None,
+            path: Some(clean_field(path, 4096, "path")?),
+            subpath: None,
+        });
+    }
+    // `jasper://vault/<vault>/<file...>` shorthand.
+    if let Some(tail) = rest.strip_prefix("vault/") {
+        let tail = tail.split(['?', '#']).next().unwrap_or("");
+        let mut parts = tail.split('/').map(decode);
+        let vault = parts.next().transpose()?.filter(|v| !v.is_empty());
+        let file: Vec<String> = parts.collect::<Result<_, _>>()?;
+        let file = file.join("/");
+        let file = if file.is_empty() {
+            None
+        } else {
+            Some(valid_rel(&file).ok_or("invalid file path in deep link")?)
+        };
+        return Ok(DeepLink::Open {
+            vault: vault
+                .map(|v| clean_field(v, MAX_FIELD_LEN, "vault"))
+                .transpose()?,
+            file,
+            path: None,
+            subpath: None,
+        });
+    }
+
+    // `action?query#hash`. A hash after the query is Obsidian's subpath form.
+    let (before_hash, hash) = match rest.find('?') {
+        Some(q) => match rest[q..].find('#') {
+            Some(h) => (&rest[..q + h], Some(&rest[q + h + 1..])),
+            None => (rest, None),
+        },
+        None => (rest, None),
+    };
+    let (action, query) = before_hash.split_once('?').unwrap_or((before_hash, ""));
+    let action = action.trim_end_matches('/').to_ascii_lowercase();
+    let mut params: Vec<(String, String)> = Vec::new();
+    for pair in query.split('&').filter(|p| !p.is_empty()) {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        params.push((decode(k)?, decode(v)?));
+    }
+    let vault = param(&params, "vault")
+        .map(|v| clean_field(v, MAX_FIELD_LEN, "vault"))
+        .transpose()?;
+    let hash_heading = hash.map(decode).transpose()?.filter(|h| !h.is_empty());
+    let heading = bounded_heading(&params)?.or(hash_heading);
+
+    match action.as_str() {
+        "open" => {
+            if let Some(p) = param(&params, "path") {
+                return Ok(DeepLink::Open {
+                    vault,
+                    file: None,
+                    path: Some(clean_field(p, 4096, "path")?),
+                    subpath: None,
+                });
+            }
+            let (file, subpath) = match param(&params, "file") {
+                Some(f) => {
+                    let (f, sub) = split_subpath(&f, heading);
+                    (
+                        Some(valid_rel(&f).ok_or("invalid file path in deep link")?),
+                        sub,
+                    )
+                }
+                None => (None, None),
+            };
+            Ok(DeepLink::Open {
+                vault,
+                file,
+                path: None,
+                subpath,
+            })
+        }
+        "new" => {
+            let mode = if flag(&params, "overwrite") {
+                WriteMode::Overwrite
+            } else if flag(&params, "prepend") {
+                WriteMode::Prepend
+            } else if flag(&params, "append") {
+                WriteMode::Append
+            } else {
+                WriteMode::Create
+            };
+            // Obsidian: `file=` is a path; `name=` is a bare name (separators
+            // stripped) created in the default new-note location.
+            let file = match (param(&params, "file"), param(&params, "name")) {
+                (Some(f), _) => Some(new_note_rel(&f).ok_or("invalid note path in deep link")?),
+                (None, Some(n)) => {
+                    let n = n.replace(['/', '\\'], "");
+                    Some(new_note_rel(&n).ok_or("invalid note name in deep link")?)
+                }
+                (None, None) => None,
+            };
+            let content = param(&params, "content")
+                .map(|c| clean_field(c, MAX_CONTENT_LEN, "content"))
+                .transpose()?;
+            Ok(DeepLink::New {
+                vault,
+                file,
+                content,
+                mode,
+                silent: flag(&params, "silent"),
+                subpath: heading,
+            })
+        }
+        "search" => Ok(DeepLink::Search {
+            vault,
+            query: clean_field(
+                param(&params, "query").unwrap_or_default(),
+                MAX_FIELD_LEN,
+                "query",
+            )?,
+        }),
+        other => Err(format!("unsupported deep-link action: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(s: &str) -> DeepLink {
+        parse(s, false).unwrap()
+    }
+
+    #[test]
+    fn open_with_file_and_heading_forms() {
+        let want = DeepLink::Open {
+            vault: Some("My Vault".into()),
+            file: Some("Folder/Note".into()),
+            path: None,
+            subpath: Some("Intro".into()),
+        };
+        assert_eq!(
+            p("jasper://open?vault=My%20Vault&file=Folder%2FNote%23Intro"),
+            want
+        );
+        assert_eq!(
+            p("jasper://open?vault=My%20Vault&file=Folder/Note&heading=Intro"),
+            want
+        );
+        assert_eq!(
+            p("JASPER://open?vault=My%20Vault&file=Folder/Note#Intro"),
+            want
+        );
+    }
+
+    #[test]
+    fn vault_shorthand_and_absolute_path() {
+        assert_eq!(
+            p("jasper://vault/V/a%20b/c.md"),
+            DeepLink::Open {
+                vault: Some("V".into()),
+                file: Some("a b/c.md".into()),
+                path: None,
+                subpath: None
+            }
+        );
+        match p("jasper://open?path=%2Ftmp%2Fx.md") {
+            DeepLink::Open { path, .. } => assert_eq!(path.as_deref(), Some("/tmp/x.md")),
+            o => panic!("{o:?}"),
+        }
+    }
+
+    #[test]
+    fn rejects_traversal_hidden_and_absolute_rel() {
+        for bad in [
+            "jasper://open?file=..%2Fsecret",
+            "jasper://open?file=a/../b",
+            "jasper://open?file=.jasper/app.json",
+            "jasper://open?file=%2Fetc%2Fpasswd",
+            "jasper://open?file=C:%5Cx",
+            "jasper://open?file=a%00b",
+            "jasper://vault/V/../x",
+            "jasper://new?file=.jasper/plugins/x/main.js",
+            "jasper://new?file=evil.js",
+            "jasper://new?file=board.canvas",
+        ] {
+            assert!(parse(bad, false).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn new_modes_names_and_md_only() {
+        match p("jasper://new?vault=V&name=a%2Fb&content=hi&append&silent&heading=H") {
+            DeepLink::New {
+                file,
+                content,
+                mode,
+                silent,
+                subpath,
+                ..
+            } => {
+                assert_eq!(file.as_deref(), Some("ab.md"));
+                assert_eq!(content.as_deref(), Some("hi"));
+                assert_eq!(mode, WriteMode::Append);
+                assert!(silent);
+                assert_eq!(subpath.as_deref(), Some("H"));
+            }
+            o => panic!("{o:?}"),
+        }
+        match p("jasper://new?file=Inbox/v1.2%20notes&overwrite=true&silent=false") {
+            DeepLink::New {
+                file, mode, silent, ..
+            } => {
+                assert_eq!(file.as_deref(), Some("Inbox/v1.2 notes.md"));
+                assert_eq!(mode, WriteMode::Overwrite);
+                assert!(!silent);
+            }
+            o => panic!("{o:?}"),
+        }
+        assert!(matches!(
+            p("jasper://new"),
+            DeepLink::New {
+                file: None,
+                mode: WriteMode::Create,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn search_scheme_gate_and_caps() {
+        assert_eq!(
+            p("jasper://search?vault=V&query=tag%3A%23x"),
+            DeepLink::Search {
+                vault: Some("V".into()),
+                query: "tag:#x".into()
+            }
+        );
+        assert!(parse("obsidian://open?file=a", false).is_err());
+        assert!(parse("obsidian://open?file=a", true).is_ok());
+        assert!(parse("https://open?file=a", true).is_err());
+        assert!(parse("jasper://sync-setup?token=x", false).is_err());
+        let big = format!("jasper://new?content={}", "a".repeat(MAX_CONTENT_LEN + 1));
+        assert!(parse(&big, false).is_err());
+        assert!(parse("jasper://open?file=%FF", false).is_err());
+        assert!(is_jasper_uri("Jasper://x") && !is_jasper_uri("/tmp/x.md"));
+    }
+}

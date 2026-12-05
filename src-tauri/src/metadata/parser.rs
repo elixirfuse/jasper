@@ -51,3 +51,48 @@ pub fn hex_encode(bytes: &[u8]) -> String {
     }
     s
 }
+
+/// Links authored on a `.canvas` (JSONCanvas): `file` nodes link to their
+/// path, `text` nodes are scanned for `[[wikilinks]]`/tags like a note.
+/// Malformed JSON yields empty metadata rather than an error.
+pub fn parse_canvas(content: &str) -> FileMetadata {
+    let mut meta = FileMetadata {
+        links: Vec::new(),
+        tags: Vec::new(),
+        frontmatter: None,
+    };
+    let Ok(doc) = serde_json::from_str::<serde_json::Value>(content) else {
+        return meta;
+    };
+    let Some(nodes) = doc.get("nodes").and_then(|n| n.as_array()) else {
+        return meta;
+    };
+    for node in nodes {
+        match node.get("type").and_then(|t| t.as_str()) {
+            Some("file") => {
+                if let Some(f) = node.get("file").and_then(|f| f.as_str()) {
+                    let f = f.trim();
+                    if !f.is_empty() {
+                        meta.links.push(LinkRef {
+                            link: f.to_owned(),
+                            display: f.to_owned(),
+                            line: 0,
+                        });
+                    }
+                }
+            }
+            Some("text") => {
+                if let Some(t) = node.get("text").and_then(|t| t.as_str()) {
+                    let sub = parse_one(t);
+                    meta.links.extend(sub.links.into_iter().map(|mut l| {
+                        l.line = 0;
+                        l
+                    }));
+                    meta.tags.extend(sub.tags);
+                }
+            }
+            _ => {}
+        }
+    }
+    meta
+}

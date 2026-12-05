@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<!--
+  Fast workspace-first startup — headless acceptance (startup-headless.spec.js).
+
+  Drives the REAL bootOpenVault / registerIndexStatusListener (core/startup.js)
+  against a stubbed invoke whose open_vault promise is held open, so the test
+  can observe what is painted BEFORE the vault (tree + index) is ready.
+
+  Pass criteria:
+    1. With open_vault still pending: tree rows and every pane's tab titles are
+       painted from the startup snapshot, the chrome is marked inert, no file
+       was read, and the status bar shows the translated "opening" indicator.
+    2. vault://index-progress shows "Indexing done/total".
+    3. open_vault resolving reconciles the snapshot tree to the real tree and
+       the snapshot layout to the real workspace.
+    4. A stale-generation event is ignored; vault://index-ready hides the
+       indicator; a late progress event for the finished build stays hidden.
+    5. open_vault failing after a pre-paint clears the phantom chrome.
+    6. No snapshot: nothing pre-painted, open still works.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Startup snapshot + index status — headless</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre  { margin: 0; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+
+<div id="header-tabs"><div data-role="tab-bar"></div></div>
+<div id="file-tree"></div>
+<main id="workspace-root-mount"></main>
+<template id="workspace-leaf-template">
+  <div data-role="tab-bar"><button class="tab-new">+</button></div>
+  <div data-role="editor-content"></div>
+  <div data-role="view-graph" class="editor-special hidden"></div>
+  <div data-role="view-canvas" class="editor-special hidden"></div>
+  <div data-role="active-file-title"></div>
+  <div class="editor-body" contenteditable="true" data-role="editor-body"></div>
+</template>
+<span id="index-status" class="status-item hidden" role="status"></span>
+<div id="word-count"></div>
+<div id="char-count"></div>
+<div id="toast"></div>
+<div id="context-menu" class="hidden"></div>
+<div id="tooltip" class="hidden"></div>
+<div id="left-panel"></div>
+<div id="right-panel"></div>
+
+<div id="output"></div>
+
+<script>
+'use strict';
+const results = [];
+let failures  = 0;
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label +
+      (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  window.__TEST_RESULT__   = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__  = results;
+}
+
+// Globals not under test.
+const _toasts = [];
+function showToast(msg) { _toasts.push(msg); }
+function showErrorDialog() {}
+function showContextMenu() {}
+function renderSettingsPanel() {}
+function bindEvents() {}
+function applySettingsToDom() {}
+function registerWatcherListener() {}
+async function loadHotkeys() {}
+let graphAnimFrame = null;
+function _teardownGraph() {}
+function disposeCanvasLeaf() {}
+
+let VAULT = [];
+// data.js helper (mirrors src/js/core/data.js; data.js itself is not loaded).
+function toVaultNode(n, openFolders) {
+  return {
+    type: n.kind, name: n.name, rel_path: n.rel_path, depth: n.depth,
+    open: n.kind === 'folder' ? (openFolders ? openFolders.has(n.rel_path) : false) : undefined,
+  };
+}
+const state = {
+  activePanel: 'file-explorer',
+  leftPanelOpen: true,
+  settingsOpen: false,
+  activeSettingsTab: 'general',
+  workspace: {
+    root: { kind: 'leaf', id: 'leaf-1', tabs: [], activeTabId: null },
+    activeLeafId: 'leaf-1',
+    leftSidebar: { collapsed: false },
+    rightSidebar: { collapsed: true },
+    floatingWindows: [],
+  },
+  settings: { vault_path: '' },
+};
+const $  = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+</script>
+
+<script src="../js/api/api.js"></script>
+<script src="../js/api/api_io.js"></script>
+<script src="../js/api/api_settings.js"></script>
+  <script src="../js/translations/translations.js"></script>
+  <script src="../js/core/l10n.js"></script>
+
+<!-- Load workspace.js (tree accessors) + views.js (renderFileTree, openFileInEditor, saveActiveTab, etc.) -->
+<script src="../js/workspace/workspace.js"></script>
+<script src="../js/workspace/workspace_persistence.js"></script>
+<script src="../js/settings_panels/settings_panels.js"></script>
+<script src="../js/settings_panels/general.js"></script>
+<script src="../js/settings_panels/editor.js"></script>
+<script src="../js/settings_panels/files.js"></script>
+<script src="../js/settings_panels/appearance.js"></script>
+<script src="../js/settings_panels/hotkeys.js"></script>
+<script src="../js/settings_panels/keychain.js"></script>
+<script src="../js/settings_panels/core_plugins.js"></script>
+<script src="../js/settings_panels/community_plugins.js"></script>
+<script src="../js/settings_panels/settings_persistence.js"></script>
+<script src="../js/core/text_fold.js"></script>
+<script src="../js/ui/search_ui.js"></script>
+<script src="../js/workspace/resize.js"></script>
+<script src="../js/ui/file_tree.js"></script>
+<script src="../js/editor/reading_view.js"></script>
+<script src="../js/ui/properties.js"></script>
+<script src="../js/ui/word_count.js"></script>
+<script src="../js/editor/editor_ui.js"></script>
+<script src="../js/workspace/bases_view.js"></script>
+<script src="../js/workspace/bases_groups.js"></script>
+<script src="../js/workspace/bases_kanban.js"></script>
+<script src="../js/workspace/view_registry.js"></script>
+<script src="../js/workspace/panels_ui.js"></script>
+<script src="../js/workspace/views.js"></script>
+<script src="../js/workspace/view_mounts.js"></script>
+<!-- modals_*.js (createAndOpenNote, renderQuickSwitcherResults) + actions.js
+     (open-daily-note) — loaded after views.js so their real showToast/
+     showContextMenu override the inline stubs above. -->
+<script src="../js/ui/modals_common.js"></script>
+<script src="../js/ui/modals_switcher.js"></script>
+<script src="../js/ui/modals_note.js"></script>
+<script src="../js/ui/modals_vault.js"></script>
+<script src="../js/ui/actions.js"></script>
+<script src="../js/core/startup.js"></script>
+
+<script>
+'use strict';
+
+const SNAPSHOT = {
+  v: 1,
+  tree: [
+    { kind: 'folder', name: 'Folder', rel_path: 'Folder' },
+    { kind: 'file', name: 'Welcome.md', rel_path: 'Welcome.md' },
+    // Shape the backend would never write: must be dropped client-side too.
+    { kind: 'file', name: 'evil', rel_path: '../evil' },
+  ],
+  workspace: {
+    root: {
+      kind: 'split', id: 'split-1', direction: 'horizontal', sizes: [50, 50],
+      children: [
+        { kind: 'leaf', id: 'leaf-a', activeTabId: 't1', tabs: [
+          { id: 't1', title: 'Alpha', type: 'md', path: 'Alpha.md' },
+          { id: 't2', title: 'Beta', type: 'md', path: 'Beta.md' },
+        ] },
+        { kind: 'leaf', id: 'leaf-b', activeTabId: 't3', tabs: [
+          { id: 't3', title: 'Gamma', type: 'md', path: 'Gamma.md' },
+        ] },
+      ],
+    },
+    activeLeafId: 'leaf-a',
+    leftSidebar: { collapsed: false },
+    rightSidebar: { collapsed: true },
+    floatingWindows: [],
+  },
+};
+const REAL_TREE = [
+  { kind: 'folder', name: 'Folder', rel_path: 'Folder', depth: 0 },
+  { kind: 'file', name: 'inner.md', rel_path: 'Folder/inner.md', depth: 1 },
+  { kind: 'file', name: 'Welcome.md', rel_path: 'Welcome.md', depth: 0 },
+  { kind: 'file', name: 'Zeta.md', rel_path: 'Zeta.md', depth: 0 },
+];
+const REAL_WORKSPACE = {
+  root: { kind: 'leaf', id: 'leaf-1', activeTabId: 'd', tabs: [
+    { id: 'd', title: 'Delta', type: 'empty' },
+  ] },
+  activeLeafId: 'leaf-1',
+  leftSidebar: { collapsed: false },
+  rightSidebar: { collapsed: true },
+  floatingWindows: [],
+};
+
+const _listeners = {};
+const _invoked = [];
+let snapshotReply = SNAPSHOT;
+let openDeferred = null;
+let indexStatusReply = { generation: 1, done: 5, total: 10, indexing: true };
+
+window.__TAURI__ = {
+  core: {
+    invoke(cmd, args) {
+      _invoked.push(cmd);
+      switch (cmd) {
+        case 'get_startup_snapshot': return Promise.resolve(snapshotReply);
+        case 'open_vault':
+          return new Promise((resolve, reject) => { openDeferred = { resolve, reject }; });
+        case 'get_vault_config': return Promise.resolve({});
+        case 'get_workspace': return Promise.resolve(REAL_WORKSPACE);
+        case 'get_index_status': return Promise.resolve(indexStatusReply);
+        case 'read_file': return Promise.resolve('');
+        default: return Promise.resolve(null);
+      }
+    },
+  },
+  event: {
+    listen(name, handler) { _listeners[name] = handler; return Promise.resolve(() => {}); },
+  },
+};
+
+const tick = () => new Promise(r => setTimeout(r, 0));
+const tabTitles = () => [...document.querySelectorAll('.tab .tab-title')].map(e => e.textContent.trim());
+const treeNames = () => [...document.querySelectorAll('#file-tree .file-item')].map(e => e.textContent.trim());
+const statusEl = () => $('index-status');
+const fire = (name, payload) => _listeners[name]({ payload });
+
+async function run() {
+  I18n.init('en');
+  registerIndexStatusListener();
+  assert('subscribed to index progress + ready',
+    typeof _listeners['vault://index-progress'] === 'function' &&
+    typeof _listeners['vault://index-ready'] === 'function');
+
+  // ── 1. Pre-paint while open_vault is pending ──
+  const boot = bootOpenVault({ id: 'v1', path: '/v/one' });
+  for (let i = 0; i < 5 && !openDeferred; i++) await tick();
+  assert('open_vault is in flight (held open)', !!openDeferred, _invoked.join(','));
+  assert('snapshot fetched before open_vault',
+    _invoked.indexOf('get_startup_snapshot') > -1 &&
+    _invoked.indexOf('get_startup_snapshot') < _invoked.indexOf('open_vault'), _invoked.join(','));
+  assert('tree painted from snapshot (invalid node dropped)',
+    JSON.stringify(treeNames()) === JSON.stringify(['Folder', 'Welcome']), JSON.stringify(treeNames()));
+  assert('every pane\'s tabs painted from snapshot',
+    ['Alpha', 'Beta', 'Gamma'].every(t => tabTitles().includes(t)), JSON.stringify(tabTitles()));
+  assert('two panes rendered for the split layout',
+    document.querySelectorAll('#workspace-root-mount .workspace-leaf').length === 2);
+  assert('pre-painted chrome is marked inert', document.body.classList.contains('startup-snapshot'));
+  assert('skeleton read no files before the vault opened', !_invoked.includes('read_file'), _invoked.join(','));
+  assert('status shows translated "opening" indicator',
+    !statusEl().classList.contains('hidden') && statusEl().textContent === I18n.t('status.opening_vault')
+      && statusEl().textContent !== 'status.opening_vault', statusEl().textContent);
+
+  // ── 2. Progress event ──
+  fire('vault://index-progress', { generation: 1, done: 3, total: 10, indexing: true });
+  assert('progress event shows Indexing 3/10',
+    !statusEl().classList.contains('hidden') && statusEl().textContent === 'Indexing 3/10', statusEl().textContent);
+
+  // ── 3. Reconcile ──
+  openDeferred.resolve(REAL_TREE);
+  await boot;
+  assert('tree reconciled to the real tree',
+    JSON.stringify(treeNames()) === JSON.stringify(['Folder', 'Welcome', 'Zeta']), JSON.stringify(treeNames()));
+  assert('VAULT now holds the full real tree', VAULT.length === 4);
+  assert('layout reconciled to the real workspace',
+    JSON.stringify(tabTitles()) === JSON.stringify(['Delta']), JSON.stringify(tabTitles()));
+  assert('chrome no longer inert', !document.body.classList.contains('startup-snapshot'));
+  assert('activeVaultId set', state.activeVaultId === 'v1');
+  assert('status synced from get_index_status after open',
+    statusEl().textContent === 'Indexing 5/10', statusEl().textContent);
+
+  // ── 4. Stale / ready / late ──
+  // An index-backed view restored at boot is re-mounted once the index is ready.
+  const _rerendered = [];
+  const _origRender = renderEditorForActiveTab;
+  renderEditorForActiveTab = id => _rerendered.push(id);
+  state.workspace.root.tabs.push({ id: 'g', title: 'Graph', type: 'graph' });
+  state.workspace.root.activeTabId = 'g';
+  fire('vault://index-ready', { generation: 0, done: 1, total: 1, indexing: false });
+  assert('stale-generation ready event ignored', !statusEl().classList.contains('hidden'));
+  fire('vault://index-ready', { generation: 1, done: 10, total: 10, indexing: false });
+  assert('index-ready hides the indicator', statusEl().classList.contains('hidden'));
+  assert('index-ready re-mounts the active graph leaf only',
+    JSON.stringify(_rerendered) === JSON.stringify(['leaf-1']), JSON.stringify(_rerendered));
+  renderEditorForActiveTab = _origRender;
+  state.workspace.root.activeTabId = 'd';
+  fire('vault://index-progress', { generation: 1, done: 9, total: 10, indexing: true });
+  assert('late progress for a finished build stays hidden', statusEl().classList.contains('hidden'));
+  fire('vault://index-progress', { generation: 2, done: 0, total: 4, indexing: true });
+  assert('next vault\'s build shows again', statusEl().textContent === 'Indexing 0/4');
+  fire('vault://index-ready', { generation: 2, done: 4, total: 4, indexing: false });
+
+  // ── 5. Open failure after pre-paint ──
+  openDeferred = null;
+  const failing = bootOpenVault({ id: 'v2', path: '/v/two' });
+  for (let i = 0; i < 5 && !openDeferred; i++) await tick();
+  assert('second boot pre-painted', document.body.classList.contains('startup-snapshot') && treeNames().length === 2);
+  openDeferred.reject({ code: 'NotFound', message: 'gone' });
+  let threw = null;
+  try { await failing; } catch (e) { threw = e; }
+  assert('failed open rethrows', threw && threw.code === 'NotFound', JSON.stringify(threw));
+  assert('failed open clears phantom tree', VAULT.length === 0 && treeNames().length === 0);
+  assert('failed open clears phantom tabs (back to one empty pane)',
+    !['Alpha', 'Beta', 'Gamma'].some(t => tabTitles().includes(t)) &&
+    document.querySelectorAll('#workspace-root-mount .workspace-leaf').length === 1, JSON.stringify(tabTitles()));
+  assert('failed open un-inerts chrome + hides status',
+    !document.body.classList.contains('startup-snapshot') && statusEl().classList.contains('hidden'));
+
+  // ── 6. No snapshot ──
+  snapshotReply = null;
+  indexStatusReply = { generation: 3, done: 0, total: 0, indexing: false };
+  openDeferred = null;
+  const plain = bootOpenVault({ id: 'v3', path: '/v/three' });
+  for (let i = 0; i < 5 && !openDeferred; i++) await tick();
+  assert('no snapshot: nothing pre-painted', !document.body.classList.contains('startup-snapshot') && treeNames().length === 0);
+  openDeferred.resolve(REAL_TREE);
+  await plain;
+  assert('no snapshot: real tree rendered after open', treeNames().length === 3);
+  assert('no snapshot: already-ready index leaves indicator hidden', statusEl().classList.contains('hidden'));
+}
+
+run().catch(err => assert('run threw', false, String(err && err.stack || err))).finally(printResults);
+</script>
+</body>
+</html>

@@ -33,6 +33,8 @@
 //! can still read it). Legacy global appearance values are lifted into the
 //! first-opened vault's `.jasper/appearance.json` by [`crate::vault_config`].
 
+/// Global date/time display preferences (format, first weekday, 24h clock).
+pub mod datetime;
 /// Disk I/O helpers for loading and saving configuration files.
 pub mod io;
 /// Vault registry management (adding, removing, and resolving vaults).
@@ -50,8 +52,8 @@ pub use io::{
     load_global, load_settings, save_global, save_settings, MAX_VAULT_JSON_SIZE, VAULT_CONFIG_DIR,
 };
 pub use registry::{
-    new_vault_id, prune_missing, remove_vault_id, resolve_vault, should_show_starter,
-    upsert_vault_by_path, vaults_due_for_reopen,
+    new_vault_id, prune_missing, prune_temporary, remove_vault_id, resolve_vault,
+    should_show_starter, upsert_temporary_vault, upsert_vault_by_path, vaults_due_for_reopen,
 };
 pub use types::{FrameStyle, GlobalConfig, Settings, SettingsError, VaultEntry, WindowState};
 pub use window::{delete_window_state, load_window_state, save_window_state};

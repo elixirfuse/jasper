@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<!--
+  Headless acceptance for the UX batch (actions_extra.js, note_merge.js,
+  view_mounts.js empty-tab rows):
+    1. Font size: Mod+= / Mod+- / Mod+0 (Rust-style lowercase chords through
+       the real hotkeys.js matcher) adjust --font-size-editor and persist
+       font_size via _setVaultConfigKey; clamped to 8..72.
+    2. Empty tab menu lists New base / New canvas wired to create-base /
+       create-canvas.
+    3. File-tree multi-select: Cmd-click / Shift-click select instead of
+       opening; the context menu offers "Merge N notes into…"; the merge
+       confirm invokes merge_notes with the selection, target, and the vault
+       delete_mode.
+    4. RTL: the Interface toggle sets dir="rtl" on <html> and persists
+       rtl_interface; turning it off restores dir="ltr".
+    5. View modes: Reading view / Source mode / Editing view commands and the
+       direct Reading <-> Source toggle; status indicator text.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>UX batch headless</title>
+</head>
+<body class="platform-mac">
+<div id="file-tree"></div>
+<div class="workspace-leaf" data-leaf-id="leaf-1"><div data-role="editor-content"></div></div>
+<span id="view-mode-status" class="hidden"></span>
+<input type="checkbox" id="setting-rtl-interface" />
+<input type="range" id="font-size-slider" min="10" max="24" value="16" />
+<div id="output"></div>
+
+<script>
+'use strict';
+const results = [];
+let failures = 0;
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label + (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__ = results;
+}
+
+// ── Tauri stub: record invokes, answer merge_notes ──
+const _invokes = [];
+window.__TAURI__ = {
+  core: {
+    invoke(cmd, args) {
+      _invokes.push({ cmd, args });
+      if (cmd === 'merge_notes') {
+        return Promise.resolve({
+          target: args.target, created: args.createTarget,
+          sources: args.sources.map(s => ({ source: s, merged: true, deleted: true, links_rewritten: 1 })),
+        });
+      }
+      return Promise.resolve(null);
+    },
+  },
+};
+function _normaliseError(e) { return e; }
+const api = {};
+
+// ── App globals the modules under test reach for ──
+let VAULT = [
+  { type: 'folder', name: 'Notes', rel_path: 'Notes', depth: 0, open: true },
+  { type: 'file', name: 'A.md', rel_path: 'Notes/A.md', depth: 1 },
+  { type: 'file', name: 'B.md', rel_path: 'Notes/B.md', depth: 1 },
+  { type: 'file', name: 'C.md', rel_path: 'Notes/C.md', depth: 1 },
+  { type: 'file', name: 'Target.md', rel_path: 'Target.md', depth: 0 },
+];
+const state = {
+  vaultConfig: { font_size: 16, delete_mode: 'system', show_edit_mode_status: true },
+  hotkeys: {},
+  workspace: { root: { kind: 'leaf', id: 'leaf-1', tabs: [], activeTabId: null }, activeLeafId: 'leaf-1' },
+};
+const _configWrites = [];
+function _setVaultConfigKey(k, v) { state.vaultConfig[k] = v; _configWrites.push([k, v]); }
+const $ = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+let _toasts = [];
+function showToast(m) { _toasts.push(m); }
+let _menuItems = null;
+function showContextMenu(x, y, items) { _menuItems = items; }
+let _opened = [];
+function openFileInEditor(name, path) { _opened.push(path); }
+function reloadVaultTree() { return Promise.resolve(); }
+function displayName(p) { const b = p.slice(p.lastIndexOf('/') + 1); return b.replace(/\.(md|canvas)$/i, ''); }
+let _pickMode = null;
+function openQuickSwitcher(pm) { _pickMode = pm; }
+let _activeTabObj = null;
+function _activeTab() { return _activeTabObj; }
+function _leafEl(leafId, role) { return document.querySelector(`[data-leaf-id="${leafId}"] [data-role="${role}"]`); }
+let _renders = 0;
+function renderEditorForActiveTab() { _renders++; }
+</script>
+<script src="../js/translations/translations.js"></script>
+<script src="../js/core/l10n.js"></script>
+<script src="../js/core/text_fold.js"></script>
+<script src="../js/ui/file_tree.js"></script>
+<script src="../js/core/hotkeys.js"></script>
+<script src="../js/workspace/view_registry.js"></script>
+<script src="../js/workspace/view_mounts.js"></script>
+<script src="../js/ui/actions_extra.js"></script>
+<script src="../js/ui/note_merge.js"></script>
+<script>
+'use strict';
+function key(k, mods) {
+  return new KeyboardEvent('keydown', Object.assign({ key: k, bubbles: true, cancelable: true }, mods || {}));
+}
+const tick = () => new Promise(r => setTimeout(r, 0));
+
+async function runTests() {
+  I18n.init('en');
+  const fontVar = () => document.documentElement.style.getPropertyValue('--font-size-editor');
+
+  // ── 1. Font-size hotkeys through the real matcher (Rust lowercase chords)
+  state.hotkeys = { 'increase-font-size': ['mod+='], 'decrease-font-size': ['mod+-'], 'reset-font-size': ['mod+0'] };
+  const fire = (k) => { const id = dispatchCommand(key(k, { metaKey: true })); if (id) handleExtraAction(id); return id; };
+  assert('Mod+= matches increase-font-size', fire('=') === 'increase-font-size');
+  assert('increase sets --font-size-editor 17px', fontVar() === '17px', fontVar());
+  assert('increase persists font_size=17', state.vaultConfig.font_size === 17 && _configWrites.some(w => w[0] === 'font_size' && w[1] === 17));
+  fire('-'); fire('-');
+  assert('Mod+- twice -> 15px', fontVar() === '15px', fontVar());
+  assert('slider reflects size', document.getElementById('font-size-slider').value === '15');
+  assert('Mod+0 matches reset-font-size', fire('0') === 'reset-font-size');
+  assert('reset -> 16px', fontVar() === '16px' && state.vaultConfig.font_size === 16, fontVar());
+  state.vaultConfig.font_size = 72; fire('=');
+  assert('clamped at 72', state.vaultConfig.font_size === 72);
+  state.vaultConfig.font_size = 8; fire('-');
+  assert('clamped at 8', state.vaultConfig.font_size === 8);
+  assert('plain "=" (no Mod) does not match', dispatchCommand(key('=')) === null);
+  assert('--font-size (UI chrome) untouched', document.documentElement.style.getPropertyValue('--font-size') === '');
+
+  // ── 2. Empty tab quick actions
+  const host = document.createElement('div');
+  host.innerHTML = _emptyTabMenuHTML();
+  const base = host.querySelector('[data-action="create-base"]');
+  const canvas = host.querySelector('[data-action="create-canvas"]');
+  assert('empty tab has New base (create-base)', base && base.textContent.includes('New base'), host.innerHTML.slice(0, 200));
+  assert('empty tab has New canvas (create-canvas)', canvas && canvas.textContent.includes('New canvas'));
+
+  // ── 3. Multi-select + merge
+  renderFileTree();
+  const row = p => document.querySelector(`#file-tree .file-item[data-rel-path="${p}"]`);
+  row('Notes/A.md').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  assert('plain click opens the file', _opened.includes('Notes/A.md'));
+  _opened = [];
+  row('Notes/B.md').dispatchEvent(new MouseEvent('click', { bubbles: true, metaKey: true }));
+  assert('Cmd-click selects instead of opening', _opened.length === 0);
+  assert('first Cmd-click includes the anchor file', _treeIsSelected('Notes/A.md') && _treeIsSelected('Notes/B.md'));
+  row('Notes/C.md').dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+  assert('Shift-click extends the range', _treeIsSelected('Notes/C.md'));
+  assert('selected rows get .selected', row('Notes/B.md').classList.contains('selected'));
+  row('Notes/B.md').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  const mergeItem = (_menuItems || []).find(i => i && /Merge 3 notes into…/.test(i.label));
+  assert('context menu offers "Merge 3 notes into…"', !!mergeItem, JSON.stringify((_menuItems || []).map(i => i && i.label)));
+  const origConfirm = window.confirm;
+  let confirmMsg = null;
+  window.confirm = (m) => { confirmMsg = m; return true; };
+  mergeItem.action();
+  assert('merge opens the note picker excluding sources', _pickMode && !_pickMode.filter({ name: 'A.md', rel_path: 'Notes/A.md' }) && _pickMode.filter({ name: 'Target.md', rel_path: 'Target.md' }));
+  _pickMode.onPick({ name: 'Target.md', rel_path: 'Target.md' });
+  await tick(); await tick();
+  const call = _invokes.find(c => c.cmd === 'merge_notes');
+  assert('confirm dialog shown first', confirmMsg && confirmMsg.includes('Target'), confirmMsg);
+  assert('merge_notes invoked with selection + target + delete_mode', call
+    && JSON.stringify(call.args.sources) === JSON.stringify(['Notes/A.md', 'Notes/B.md', 'Notes/C.md'])
+    && call.args.target === 'Target.md' && call.args.createTarget === false && call.args.deleteMode === 'system',
+    JSON.stringify(call && call.args));
+  assert('selection cleared after merge', !_treeIsSelected('Notes/A.md'));
+  assert('target opened after merge', _opened.includes('Target.md'));
+  // Declined confirm -> no invoke.
+  _invokes.length = 0;
+  window.confirm = () => false;
+  row('Notes/A.md').dispatchEvent(new MouseEvent('click', { bubbles: true, metaKey: true }));
+  startMergeSelectedNotes(); _pickMode.onPick({ name: 'Target.md', rel_path: 'Target.md' });
+  await tick();
+  assert('declined confirm sends nothing', !_invokes.some(c => c.cmd === 'merge_notes'));
+  window.confirm = origConfirm;
+  clearTreeSelection();
+
+  // ── 4. RTL toggle
+  const rtl = document.getElementById('setting-rtl-interface');
+  rtl.checked = true; rtl.dispatchEvent(new Event('change', { bubbles: true }));
+  assert('RTL on -> <html dir="rtl">', document.documentElement.getAttribute('dir') === 'rtl');
+  assert('RTL persisted as rtl_interface', state.vaultConfig.rtl_interface === true);
+  rtl.checked = false; rtl.dispatchEvent(new Event('change', { bubbles: true }));
+  assert('RTL off -> <html dir="ltr">', document.documentElement.getAttribute('dir') === 'ltr');
+  assert('applyInterfaceDirection honors saved config', applyInterfaceDirection({ rtl_interface: true }) === true && document.documentElement.dir === 'rtl');
+  applyInterfaceDirection({});
+
+  // ── 5. View modes
+  _activeTabObj = { id: 't1', type: 'md', path: 'Notes/A.md', readingView: false };
+  handleExtraAction('open-source-mode');
+  assert('Source mode command sets sourceMode', _activeTabObj.sourceMode === true && !_activeTabObj.readingView);
+  assert('status shows "Source mode"', document.getElementById('view-mode-status').textContent === 'Source mode');
+  handleExtraAction('toggle-reading-source');
+  assert('Reading <-> Source: source -> reading', _activeTabObj.readingView === true);
+  assert('status shows "Reading view"', document.getElementById('view-mode-status').textContent === 'Reading view');
+  handleExtraAction('toggle-reading-source');
+  assert('Reading <-> Source: reading -> source (skips Editing view)', !_activeTabObj.readingView && _activeTabObj.sourceMode === true);
+  handleExtraAction('open-editing-view');
+  assert('Editing view command clears sourceMode', _activeTabObj.sourceMode === false && !_activeTabObj.readingView);
+  const handle = { calls: [], reconfigure(c) { this.calls.push(c); } };
+  _applySourceMode('leaf-1', { sourceMode: true }, handle);
+  assert('_applySourceMode marks leaf + reconfigures CM mode', handle.calls[0].mode === 'source'
+    && _leafEl('leaf-1', 'editor-content').classList.contains('is-source-mode'));
+  assert('commands re-rendered the editor', _renders >= 4, 'renders=' + _renders);
+  _activeTabObj = { id: 'g', type: 'graph' };
+  assert('view-mode commands are no-ops on non-md tabs', setViewMode('source') === false);
+
+  printResults();
+}
+runTests().catch(e => { assert('runTests threw', false, String(e && e.stack || e)); printResults(); });
+</script>
+</body>
+</html>

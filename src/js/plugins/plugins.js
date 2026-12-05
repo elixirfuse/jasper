@@ -400,6 +400,14 @@ class Plugin extends Component {
     this.register(() => this.app?.viewRegistry?.unregisterBasesView?.(ctor));
   }
 
+  // Registers an in-memory property type (Obsidian 1.16+; cleaned up on unload
+  // without persisting to types.json).
+  registerPropertyType(name, type) {
+    if (typeof name !== 'string' || !name.trim() || typeof type !== 'string' || !type.trim()) return;
+    this.app?.metadataTypeManager?.registerPropertyType?.(name, type);
+    this.register(() => this.app?.metadataTypeManager?.unregisterPropertyType?.(name, type));
+  }
+
   // Registers a CodeMirror lifecycle callback. This is a no-op shim; real
   // CM6 integration is managed through registerEditorExtension().
   // Matches Obsidian (EH-0014 bite 2, method #17).

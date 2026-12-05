@@ -79,6 +79,7 @@ async function _bootFloatingWindow() {
   registerConfigWatcherListener();
   registerHotkeysWatcherListener();
   registerThemesWatcherListener();
+  if (typeof registerSnippetsWatcherListener === 'function') registerSnippetsWatcherListener();
   registerCloseFlush();
 
   return true;
@@ -114,6 +115,19 @@ document.addEventListener('DOMContentLoaded', async () => {
   // factory defaults on every single-vault auto-open.
   await initHotkeys();
 
+  // ── Fast workspace-first startup (startup.js) ──────────
+  // Subscribe to background-index events BEFORE the first open_vault, and
+  // pre-fetch global settings so the snapshot pre-paint below is themed and
+  // translated. The settings block further down re-fetches after open (cheap,
+  // in-memory), so post-open behavior is unchanged.
+  if (typeof registerIndexStatusListener === 'function') registerIndexStatusListener();
+  try {
+    state.settings = await api.getSettings();
+    if (typeof applyTheme === 'function') applyTheme();
+    if (typeof applyColorScheme === 'function') applyColorScheme();
+    I18n.init((state.settings && state.settings.locale) || 'auto');
+  } catch (_) { /* outside Tauri: the later block logs and falls back */ }
+
   // ── Cold-start reopen of the last-active vault (EH-0001, single-vault) ──
   // On startup the backend reconciles and prunes jasper.json. pickBootVault
   // (boot_select.js) chooses the single vault to reopen: the one flagged
@@ -124,7 +138,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   try {
     const vaults = await api.listVaults();
     const target = pickBootVault(vaults);
-    if (target) {
+    if (target && typeof bootOpenVault === 'function') {
+      // Snapshot pre-paint -> open_vault -> real tree + config + workspace.
+      // The metadata index keeps building in the background (status bar).
+      await bootOpenVault(target);
+      await _bootPlugins(target.path);
+    } else if (target) {
       const nodes = await api.openVault(target.id);
       state.activeVaultId = target.id;
       VAULT = nodes.map(n => toVaultNode(n, null));
@@ -241,7 +260,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   registerHotkeysWatcherListener();
   registerWorkspaceWatcherListener();
   registerThemesWatcherListener();
+  if (typeof registerSnippetsWatcherListener === 'function') registerSnippetsWatcherListener();
   registerCliListener();
+  // Guarded: headless fixtures that load main.js don't all load external_open.js.
+  if (typeof registerExternalOpenListener === 'function') registerExternalOpenListener();
   registerCloseFlush();
   await _replayPendingCliEvents();
 });
@@ -292,6 +314,9 @@ async function _bootPlugins(vaultPathHint) {
       api.getCommunityPlugins(),
       api.listPlugins(),
     ]);
+    // Sidebar views gate on core-plugin enable state (sidebar_views.js).
+    state.corePluginStates = coreStates;
+    if (typeof mountSidebarViews === 'function') mountSidebarViews();
   } catch (err) {
     console.warn('[plugins] failed to read enable-state, skipping plugin load:', err);
     return;

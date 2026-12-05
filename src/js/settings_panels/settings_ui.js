@@ -12,7 +12,27 @@ function openSettings(tabId) {
   }
   state.settingsOpen = true;
   $('settings-modal').classList.remove('hidden');
-  renderSettingsPanel(state.activeSettingsTab);
+  // A fresh open always starts in the normal panel view (settings_search.js);
+  // selectSettingsTab also re-syncs the nav highlight, which used to go stale
+  // when openSettings(tabId) targeted a tab other than the last clicked one.
+  if (typeof _resetSettingsSearchInput === 'function') _resetSettingsSearchInput();
+  selectSettingsTab(state.activeSettingsTab);
+  // Focus search so Cmd/Ctrl+F is not even needed and arrow keys work at once.
+  const search = $('settings-search');
+  if (search) search.focus();
+}
+
+// Activate a settings tab: nav highlight + aria-selected, state, and render.
+// Shared by the nav click handler (events.js), openSettings, keyboard arrow
+// navigation and search-result "jump" (settings_search.js).
+function selectSettingsTab(tab) {
+  $$('.settings-nav-item').forEach(b => {
+    const on = b.dataset.tab === tab;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  state.activeSettingsTab = tab;
+  renderSettingsPanel(tab);
 }
 
 function closeSettings() {
@@ -52,9 +72,11 @@ function renderSettingsPanel(tab) {
   // Appearance panel's font-family dropdown is populated from the real list
   // of OS-installed fonts (EH-0005), fetched async so it never blocks the
   // panel from opening.
+  if (tab === 'files' && typeof _initFileRecoverySettings === 'function') _initFileRecoverySettings();
   if (tab === 'appearance') {
     _populateFontFamilySelect();
     if (typeof _initThemesControl === 'function') _initThemesControl();
+    if (typeof _initSnippetsControl === 'function') _initSnippetsControl();
   }
   // Plugin panels are dynamic: read enable-state from disk, sync checkboxes,
   // and persist toggles back through the API (TODO.md §11).
@@ -170,6 +192,13 @@ function _applySettingsToPanel() {
   if (cliBox) cliBox.checked = !!(s && s.cli);
   const localeSelect = $('setting-locale');
   if (localeSelect) localeSelect.value = (s && s.locale) || 'auto';
+  // Date & time prefs (global). Empty/absent -> the Rust defaults.
+  const dateFmt = $('setting-date-format');
+  if (dateFmt) dateFmt.value = (s && s.date_format) || 'YYYY-MM-DD';
+  const firstDay = $('setting-first-day');
+  if (firstDay) firstDay.value = (s && s.first_day_of_week) || 'auto';
+  const time24 = $('setting-time-24h');
+  if (time24) time24.value = (s && s.time_24h) || 'auto';
   if (s) {
     const autoUp = $('setting-auto-update');
     if (autoUp) autoUp.checked = !s.update_disabled;
@@ -245,6 +274,7 @@ function _applySettingsToPanel() {
   // ── Appearance settings ──
   _reflectToggle('setting-inline-title', c.show_inline_title);
   _reflectToggle('setting-tab-title-bar', c.show_tab_title_bar);
+  _reflectToggle('setting-rtl-interface', c.rtl_interface === true);
 
   // Attachment routing. Unknown/empty location coerces to
   // 'vault' (the Rust-side default), so the control never lands on a blank
@@ -268,6 +298,10 @@ function _applySettingsToPanel() {
   // Template folder location
   const templateFolderInput = $('template-folder-input');
   if (templateFolderInput) templateFolderInput.value = c.template_folder_location || '';
+  // Default template for new notes: options are async (template folder scan).
+  if (typeof _populateNewNoteTemplateSelect === 'function') {
+    _populateNewNoteTemplateSelect(typeof c.new_note_template === 'string' ? c.new_note_template : '');
+  }
 }
 
 // Strict #rgb/#rrggbb check — settings.accent_color comes from a per-vault
@@ -298,13 +332,17 @@ function applySettingsToDom(settings) {
     document.documentElement.style.setProperty('--toggle-on', settings.accent_color);
   }
   const fontSize = Number(settings.font_size);
-  if (Number.isFinite(fontSize) && fontSize >= 10 && fontSize <= 24) {
+  // Same 8..=72 range vault_config.rs validates (Mod+=/Mod+- can go past the
+  // slider's 10..24).
+  if (Number.isFinite(fontSize) && fontSize >= 8 && fontSize <= 72) {
     document.documentElement.style.setProperty('--font-size-editor', fontSize + 'px');
   }
   _applyReadingPreset(settings.reading_font_preset);
   // Text font family (EH-0005): restore the saved choice on startup / vault
   // open. Absent or invalid reverts to the stylesheet's own font vars.
   _applyFontFamily(settings.font_family);
+  // Interface direction (Settings > Interface > Right-to-left interface).
+  if (typeof applyInterfaceDirection === 'function') applyInterfaceDirection(settings);
 
   // Theme + color scheme are GLOBAL (state.settings), not part of the per-vault
   // `settings` arg — but this runs on boot and every vault-open, so re-assert

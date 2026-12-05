@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<!--
+  jasper:// deep-link headless test (deep_link.js).
+  Run via Playwright (deep-link-headless.spec.js).
+
+  Covers: href classification, pure write/suffix/heading helpers, open (with
+  heading -> line, vault switch, failed switch, not found, no vault), new
+  (create with collision suffix + folder creation + tree reload, silent,
+  append behind a confirm dialog: cancel writes nothing, allow writes),
+  search routing, and in-app click interception through handle_deep_link.
+  Parsing/validation is covered by Rust tests (deep_link.rs, commands/deep_link.rs).
+
+  RESIDUAL (manual, packaged build only): the OS delivering jasper:// to the
+  app (macOS Info.plist scheme, Windows registry, Linux .desktop), on cold
+  start and while running.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Deep link headless</title>
+</head>
+<body>
+<div id="output"></div>
+<a id="lnk" href="jasper://open?file=A">deep</a>
+
+<script>
+'use strict';
+const results = []; let failures = 0;
+function assert(label, condition, detail) {
+  const pass = !!condition; if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+function finish() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const l = document.createElement('pre');
+    l.textContent = (r.pass ? 'PASS ' : 'FAIL ') + r.label + (r.detail ? ' : ' + r.detail : '');
+    out.appendChild(l);
+  });
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__ = results;
+}
+const $ = id => document.getElementById(id);
+const state = { activeVaultId: 'v1' };
+function _escapeHtml(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+function registerSidebarView() {}
+function displayName(p) { return p.split('/').pop().replace(/\.md$/, ''); }
+const toasts = [], opened = [], searches = [], log = [];
+function showToast(m) { toasts.push(m); }
+function openFileInEditor(name, rel, line) { opened.push({ rel, line }); }
+async function _handleCliOpenVault(id) { log.push('open-vault:' + id); if (id !== 'bad') state.activeVaultId = id; }
+function _handleCliSearch(p) { searches.push(p.query); }
+async function reloadVaultTree() { log.push('reload'); }
+function _uniqueUntitledName() { return 'Untitled.md'; }
+function _refreshOpenTabsFor(p) { log.push('refresh:' + p); }
+async function _dispatchCliEvent(name, payload) {
+  if (name === 'cli://deep-link') await handleDeepLinkAction(payload);
+}
+const files = { 'Note.md': '---\ntags: x\n---\n# One\n\n## Two\nbody', 'Inbox/X.md': 'old' };
+const invocations = [];
+window.__TAURI__ = { core: { invoke: (cmd, args) => {
+  invocations.push({ cmd, args });
+  if (cmd === 'resolve_wikilink') return Promise.resolve(args.target === 'Note' ? 'Note.md' : null);
+  if (cmd === 'read_file') return args.rel in files ? Promise.resolve(files[args.rel]) : Promise.reject({ code: 'NotFound' });
+  if (cmd === 'write_file') { files[args.rel] = args.contents; return Promise.resolve(null); }
+  if (cmd === 'create_folder') return Promise.reject({ code: 'AlreadyExists' });
+  if (cmd === 'create_note') {
+    if (args.rel in files) return Promise.reject({ code: 'AlreadyExists' });
+    files[args.rel] = args.contents; return Promise.resolve({ rel_path: args.rel });
+  }
+  if (cmd === 'handle_deep_link') return Promise.resolve([['cli://deep-link', JSON.stringify({ action: 'search', vault_id: null, query: 'from-click:' + args.url })]]);
+  return Promise.resolve(null);
+} } };
+</script>
+<script src="../js/api/api.js"></script>
+<script src="../js/translations/translations.js"></script>
+<script src="../js/core/l10n.js"></script>
+<script src="../js/api/api_io.js"></script>
+<script src="../js/ui/sidebar_views_content.js"></script>
+<script src="../js/core/external_open.js"></script>
+<script src="../js/core/deep_link.js"></script>
+<script>
+'use strict';
+const tick = () => new Promise(r => setTimeout(r, 0));
+async function clickDialog(which) {
+  for (let i = 0; i < 50 && !$('deep-link-confirm'); i++) await tick();
+  const dlg = $('deep-link-confirm');
+  if (dlg) dlg.querySelector(`[data-deep-link="${which}"]`).click();
+  return dlg;
+}
+(async () => {
+  try {
+    I18n.init('en');
+    // 1. Pure helpers
+    assert('jasper/obsidian hrefs classified', _isDeepLinkHref('jasper://x') && _isDeepLinkHref(' OBSIDIAN://x') && !_isDeepLinkHref('https://x') && !_isDeepLinkHref('Note.md'));
+    assert('append adds newline', _applyDeepLinkWrite('a', 'b', 'append') === 'a\nb');
+    assert('prepend goes after frontmatter', _applyDeepLinkWrite('---\nk: v\n---\nbody', 'top', 'prepend') === '---\nk: v\n---\ntop\nbody');
+    assert('overwrite replaces', _applyDeepLinkWrite('a', 'b', 'overwrite') === 'b');
+    assert('suffix collision name', _deepLinkSuffixed('A/X.md', 2) === 'A/X 2.md' && _deepLinkSuffixed('X.md', 0) === 'X.md');
+    assert('heading -> line (skips frontmatter)', _deepLinkHeadingLine(files['Note.md'], 'two') === 6, String(_deepLinkHeadingLine(files['Note.md'], 'two')));
+
+    // 2. open with heading
+    await handleDeepLinkAction({ action: 'open', vault_id: null, file: 'Note', subpath: 'Two' });
+    assert('open resolves + jumps to heading line', opened.length === 1 && opened[0].rel === 'Note.md' && opened[0].line === 6, JSON.stringify(opened));
+
+    // 3. vault switch, then failed switch
+    await handleDeepLinkAction({ action: 'open', vault_id: 'v2', file: 'Note' });
+    assert('switches vault before opening', log.includes('open-vault:v2') && state.activeVaultId === 'v2' && opened.length === 2);
+    await handleDeepLinkAction({ action: 'open', vault_id: 'bad', file: 'Note' });
+    assert('failed switch stops the action', opened.length === 2);
+    await handleDeepLinkAction({ action: 'open', vault_id: 'v2', file: 'Note' });
+    assert('same vault: no reopen', log.filter(l => l === 'open-vault:v2').length === 1);
+
+    // 4. not found
+    await handleDeepLinkAction({ action: 'open', vault_id: null, file: 'Missing' });
+    assert('not found toast', toasts.some(t => t.includes('Missing')));
+
+    // 5. new: create with collision suffix
+    await handleDeepLinkAction({ action: 'new', vault_id: null, file: 'Inbox/X.md', content: 'hi', mode: 'create' });
+    assert('create never overwrites existing', files['Inbox/X.md'] === 'old' && files['Inbox/X 1.md'] === 'hi');
+    assert('folder ensured + tree reloaded', invocations.some(i => i.cmd === 'create_folder' && i.args.rel === 'Inbox') && log.includes('reload'));
+    assert('created note opened', opened[opened.length - 1].rel === 'Inbox/X 1.md');
+
+    // 6. silent
+    const before = opened.length;
+    await handleDeepLinkAction({ action: 'new', vault_id: null, file: 'S.md', content: '', mode: 'create', silent: true });
+    assert('silent creates without opening', 'S.md' in files && opened.length === before);
+
+    // 7. append behind confirm
+    let p = handleDeepLinkAction({ action: 'new', vault_id: null, file: 'Inbox/X.md', content: 'more', mode: 'append', silent: true });
+    const dlg = await clickDialog('cancel');
+    await p;
+    assert('append asks first', !!dlg && dlg.textContent.includes('Inbox/X.md'));
+    assert('cancel writes nothing', files['Inbox/X.md'] === 'old');
+    p = handleDeepLinkAction({ action: 'new', vault_id: null, file: 'Inbox/X.md', content: 'more', mode: 'append', silent: true });
+    await clickDialog('ok');
+    await p;
+    assert('allow appends', files['Inbox/X.md'] === 'old\nmore' && log.includes('refresh:Inbox/X.md'));
+
+    // 8. search
+    await handleDeepLinkAction({ action: 'search', vault_id: null, query: 'tag:#x' });
+    assert('search routed', searches.includes('tag:#x'));
+
+    // 9. no vault
+    state.activeVaultId = null;
+    await handleDeepLinkAction({ action: 'search', vault_id: null, query: 'q' });
+    assert('no vault -> toast, no action', toasts.some(t => t.includes('Open a vault')) && !searches.includes('q'));
+    state.activeVaultId = 'v1';
+
+    // 10. in-app click interception
+    setupDeepLinkClicks();
+    const hrefBefore = location.href;
+    $('lnk').click();
+    for (let i = 0; i < 50 && !searches.some(s => s.startsWith('from-click:')); i++) await tick();
+    assert('click routed through handle_deep_link', invocations.some(i => i.cmd === 'handle_deep_link' && i.args.url === 'jasper://open?file=A') && searches.includes('from-click:jasper://open?file=A'));
+    assert('navigation prevented', location.href === hrefBefore);
+  } catch (err) {
+    assert('no exception', false, String(err && err.stack || err));
+  }
+  finish();
+})();
+</script>
+</body>
+</html>

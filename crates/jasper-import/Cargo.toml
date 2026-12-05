@@ -1,0 +1,44 @@
+[package]
+name = "jasper-import"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Import engine for jasper: converts notes from third-party export formats into markdown notes in a jasper vault"
+# Portable core: no async runtime, no network stack (hosts inject an
+# HttpTransport), no UI. Consumable from the jasper desktop app via a path
+# dependency and from Swift/Kotlin hosts via the jasper-import-ffi C ABI.
+readme = "README.md"
+keywords = ["jasper", "import", "markdown", "notes"]
+categories = ["text-processing"]
+
+[lib]
+name = "jasper_import"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+# Text decoding with charset detection parity for imported exports
+# (BOM sniffing, HTML/XML charset declarations, UTF-8/16, legacy labels).
+encoding_rs = "0.8"
+# Zip-based exports (enex media, Google Keep, TextBundle, Notion export,
+# Samsung Notes backups). Feature-gated so minimal builds can omit it.
+zip = { version = "9", default-features = false, features = ["deflate"], optional = true }
+# RFC 4180 CSV parsing for the CSV importer.
+csv = { version = "1", optional = true }
+# Browser-grade HTML5 parsing used by the HTML-to-Markdown converter that
+# every rich-HTML export (enex, HTML folder, Notion export) funnels through.
+html5ever = "0.40"
+markup5ever_rcdom = "0.40"
+# SQLite readers for database-backed sources (Apple Notes, Bear backups).
+rusqlite = { version = "0.43", features = ["bundled"], optional = true }
+# Recursive source-tree walking for on-disk import sources.
+walkdir = "2"
+
+[features]
+default = ["full"]
+full = ["zip", "csv", "sqlite"]
+zip = ["dep:zip"]
+csv = ["dep:csv"]
+sqlite = ["dep:rusqlite"]

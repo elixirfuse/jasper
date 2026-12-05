@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<!--
+  Image lightbox headless fixture (image_lightbox.js).
+  Driven by image-lightbox-headless.spec.js with REAL Playwright mouse/keyboard
+  input (no __TEST_RESULT__ self-check: the spec asserts DOM state directly).
+
+  Covers: click-to-open from a reading view, dialog role/label (translated),
+  filename header, prev/next via buttons and Left/Right keys (wraps), +/-/0
+  keyboard zoom, wheel zoom, Escape + backdrop close, focus restore, Tab focus
+  trap, linked images and page previews excluded, #invert class carried over.
+
+  RESIDUAL (manual, macOS runtime-only): real jasper-vault:// images, trackpad
+  pinch feel, `.theme-dark .img-invert` look on a real diagram.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Image lightbox headless</title>
+  <link rel="stylesheet" href="../styles/base.css" />
+  <link rel="stylesheet" href="../styles/reading.css" />
+</head>
+<body class="theme-dark">
+<button id="before">before</button>
+<div class="reading-view-body" id="rv">
+  <p><img id="i1" alt="first" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='120'%3E%3Crect width='200' height='120' fill='%23c04a27'/%3E%3C/svg%3E"></p>
+  <p><img id="i2" alt="" class="img-invert" src="imgs/My%20Photo.png?mtime=1"></p>
+  <p><a href="https://example.com"><img id="linked" alt="linked" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20'/%3E"></a></p>
+  <p><img id="i3" alt="third" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Ccircle cx='60' cy='60' r='50' fill='%23336'/%3E%3C/svg%3E"></p>
+</div>
+<div class="page-preview"><div class="reading-view-body"><img id="pv" alt="pv" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20'/%3E"></div></div>
+<script src="../js/translations/translations.js"></script>
+<script src="../js/core/l10n.js"></script>
+<script src="../js/ui/image_lightbox.js"></script>
+<script>
+  // Spec helper: current lightbox state, read only through the DOM.
+  window.__lbState = () => {
+    const el = document.querySelector('.image-lightbox');
+    if (!el) return { open: false };
+    const img = el.querySelector('.image-lightbox-img');
+    return {
+      open: !el.classList.contains('hidden'),
+      role: el.getAttribute('role'),
+      modal: el.getAttribute('aria-modal'),
+      label: el.getAttribute('aria-label'),
+      title: el.querySelector('.image-lightbox-title').textContent,
+      counter: el.querySelector('.image-lightbox-counter').textContent,
+      zoom: el.querySelector('.image-lightbox-zoom-reset').textContent,
+      src: img.getAttribute('src'),
+      invert: img.classList.contains('img-invert'),
+      transform: img.style.transform,
+      active: document.activeElement && (document.activeElement.id || document.activeElement.className),
+      inLightbox: el.contains(document.activeElement),
+    };
+  };
+</script>
+</body>
+</html>

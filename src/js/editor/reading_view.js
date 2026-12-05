@@ -21,6 +21,10 @@ const _DOMPURIFY_MEDIA_CONFIG = {
   // Keeps the "both sanitizers agree" contract explicit about attributes, not
   // just tags (§8 defense-in-depth).
   FORBID_ATTR: ['autoplay'],
+  // DOMPurify's default URI allowlist plus `jasper:`/`obsidian:` deep links
+  // (the backend's ammonia pass allows the same two). Clicks on them are
+  // intercepted and validated by deep_link.js -> handle_deep_link.
+  ALLOWED_URI_REGEXP: /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix|jasper|obsidian):|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i,
 };
 
 // ── Reading-view helpers ──────────────────────────────────
@@ -204,3 +208,19 @@ function toggleReadingView() {
 }
 
 // _escapeHtml is defined once in file_tree.js (loads before this file).
+
+// Footnote ref/backref clicks (parse/inline.rs emits `#user-content-fn-N` /
+// `#user-content-fnref-N`). Handled in-pane instead of by default hash
+// navigation: split panes can show the same note twice, so ids repeat in the
+// document and a global hash jump would land in the wrong pane.
+document.addEventListener('click', e => {
+  const a = e.target && e.target.closest
+    && e.target.closest('.reading-view-body a.footnote-link, .reading-view-body a.footnote-backref');
+  if (!a) return;
+  const id = (a.getAttribute('href') || '').slice(1);
+  if (!id.startsWith('user-content-fn')) return;
+  e.preventDefault();
+  const pane = a.closest('.reading-view-body');
+  const target = pane && Array.from(pane.querySelectorAll('[id]')).find(el => el.id === id);
+  if (target) target.scrollIntoView({ block: 'center' });
+});

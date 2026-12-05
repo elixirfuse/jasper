@@ -57,6 +57,43 @@ SETTINGS_PANELS.general = `
         </select>
       </div>
     </div>
+    <div class="settings-group-heading" data-i18n-text="settings.general.datetime_section">Date &amp; time</div>
+    <div class="settings-item">
+      <div class="settings-item-info">
+        <div class="settings-item-label" id="setting-general-date-format-lbl" data-i18n-text="settings.general.date_format">Date format</div>
+        <div class="settings-item-desc" id="setting-general-date-format-desc" data-i18n-text="settings.general.date_format_desc">How date properties are displayed. Tokens: YYYY, MM, DD, MMM, MMMM, ddd, dddd. Stored values stay YYYY-MM-DD.</div>
+      </div>
+      <div class="settings-item-control">
+        <input type="text" class="settings-input" id="setting-date-format" maxlength="64" spellcheck="false" placeholder="YYYY-MM-DD" aria-labelledby="setting-general-date-format-lbl" aria-describedby="setting-general-date-format-desc" />
+      </div>
+    </div>
+    <div class="settings-item">
+      <div class="settings-item-info">
+        <div class="settings-item-label" id="setting-general-first-day-lbl" data-i18n-text="settings.general.first_day">First day of week</div>
+        <div class="settings-item-desc" id="setting-general-first-day-desc" data-i18n-text="settings.general.first_day_desc">First column of the calendar in the date picker.</div>
+      </div>
+      <div class="settings-item-control">
+        <select class="settings-select" id="setting-first-day" aria-labelledby="setting-general-first-day-lbl" aria-describedby="setting-general-first-day-desc">
+          <option value="auto" data-i18n-text="settings.general.auto_locale">Automatic (from locale)</option>
+          <option value="sunday" data-i18n-text="settings.general.day_sunday">Sunday</option>
+          <option value="monday" data-i18n-text="settings.general.day_monday">Monday</option>
+          <option value="saturday" data-i18n-text="settings.general.day_saturday">Saturday</option>
+        </select>
+      </div>
+    </div>
+    <div class="settings-item">
+      <div class="settings-item-info">
+        <div class="settings-item-label" id="setting-general-time24-lbl" data-i18n-text="settings.general.time_24h">24-hour time</div>
+        <div class="settings-item-desc" id="setting-general-time24-desc" data-i18n-text="settings.general.time_24h_desc">Show times as 13:00 instead of 1:00 PM.</div>
+      </div>
+      <div class="settings-item-control">
+        <select class="settings-select" id="setting-time-24h" aria-labelledby="setting-general-time24-lbl" aria-describedby="setting-general-time24-desc">
+          <option value="auto" data-i18n-text="settings.general.auto_locale">Automatic (from locale)</option>
+          <option value="on" data-i18n-text="settings.general.time_24h_on">On</option>
+          <option value="off" data-i18n-text="settings.general.time_24h_off">Off</option>
+        </select>
+      </div>
+    </div>
     <div class="settings-group-heading" data-i18n-text="settings.general.advanced_section">Advanced</div>
     <div class="settings-item">
       <div class="settings-item-info">

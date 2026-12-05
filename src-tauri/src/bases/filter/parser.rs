@@ -36,6 +36,12 @@ fn find_top_level(s: &str, op: &str) -> Option<usize> {
     while i < bytes.len() {
         let c = bytes[i];
         if let Some(q) = in_quote {
+            // A backslash escapes the next byte (`\"`, `\\`), so an escaped
+            // quote inside a literal does not end the quoted region.
+            if c == b'\\' && q == b'"' {
+                i += 2;
+                continue;
+            }
             if c == q {
                 in_quote = None;
             }
@@ -47,6 +53,34 @@ fn find_top_level(s: &str, op: &str) -> Option<usize> {
         i += 1;
     }
     None
+}
+
+/// Strip surrounding quotes from a filter literal and, for double-quoted
+/// literals, resolve the `\"` and `\\` escapes. Single-quoted and bare
+/// literals are verbatim (YAML-style), matching `find_top_level`.
+fn unquote_literal(s: &str) -> String {
+    let t = s.trim();
+    if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
+        let inner = &t[1..t.len() - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                match chars.next() {
+                    Some(n @ ('"' | '\\')) => out.push(n),
+                    Some(n) => {
+                        out.push('\\');
+                        out.push(n);
+                    }
+                    None => out.push('\\'),
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        return out;
+    }
+    unquote(t)
 }
 
 /// Comparison operators tried longest-first so `>=`/`<=` aren't shadowed by
@@ -70,12 +104,28 @@ fn comparison_op(op: &str, literal: String) -> FilterOp {
 /// without pulling in a date-parsing crate.
 pub(crate) fn is_iso_date(s: &str) -> bool {
     let b = s.as_bytes();
-    b.len() >= 10
+    if !(b.len() >= 10
         && b[0..4].iter().all(u8::is_ascii_digit)
         && b[4] == b'-'
         && b[5..7].iter().all(u8::is_ascii_digit)
         && b[7] == b'-'
-        && b[8..10].iter().all(u8::is_ascii_digit)
+        && b[8..10].iter().all(u8::is_ascii_digit))
+    {
+        return false;
+    }
+    // Calendar check: reject `2026-02-31`, month 13, day 00.
+    let year: u32 = s[0..4].parse().unwrap_or(0);
+    let month: u32 = s[5..7].parse().unwrap_or(0);
+    let day: u32 = s[8..10].parse().unwrap_or(0);
+    let leap = (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=max_day).contains(&day)
 }
 
 /// Parse a leaf filter's raw expression string into a [`FilterExpr`].
@@ -97,7 +147,7 @@ pub fn parse_filter_expr(raw: &str) -> Result<FilterExpr, BaseParseError> {
     if let Some((prop, arg)) = strip_dot_call_arg(s, "contains") {
         return Ok(FilterExpr {
             property: normalize_property(prop),
-            op: FilterOp::Contains(unquote(arg)),
+            op: FilterOp::Contains(unquote_literal(arg)),
         });
     }
     if let Some((prop, arg)) = strip_dot_call_arg(s, "matches") {
@@ -114,7 +164,7 @@ pub fn parse_filter_expr(raw: &str) -> Result<FilterExpr, BaseParseError> {
     for op in COMPARISON_OPS {
         if let Some(idx) = find_top_level(s, op) {
             let prop = normalize_property(&s[..idx]);
-            let literal = unquote(s[idx + op.len()..].trim());
+            let literal = unquote_literal(&s[idx + op.len()..]);
             // No parse-time type check: numeric-vs-date-vs-string is decided
             // per file at eval time, so a numeric literal (`rating > 3`) is
             // valid instead of erroring the whole view.

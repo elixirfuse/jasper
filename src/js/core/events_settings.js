@@ -6,6 +6,9 @@
 'use strict';
 
 function bindSettingsEvents() {
+  // Settings search + keyboard navigation (settings_search.js).
+  if (typeof bindSettingsSearch === 'function') bindSettingsSearch();
+
   // Live preview on 'input' for color picker and font-size slider (doesn't
   // spam disk persistence on every drag frame; 'change' persists below).
   document.addEventListener('input', e => {
@@ -91,6 +94,23 @@ function bindSettingsEvents() {
       I18n.init(e.target.value);
       translateDOMTree(document.body);
     }
+    // Date & time display prefs (global, jasper.json). Display-only: the
+    // properties panel re-renders; stored frontmatter stays ISO. An invalid
+    // format falls back to the default here and in Rust's sanitize().
+    const DATETIME_KEYS = { 'setting-date-format': 'date_format', 'setting-first-day': 'first_day_of_week', 'setting-time-24h': 'time_24h' };
+    if (DATETIME_KEYS[e.target.id]) {
+      if (!state.settings) state.settings = {};
+      let v = e.target.value;
+      if (e.target.id === 'setting-date-format') {
+        v = v.trim() && v.length <= DT_MAX_FORMAT_LEN && !/[\u0000-\u001f\u007f]/.test(v) ? v : DT_DEFAULT_FORMAT;
+        e.target.value = v;
+      }
+      state.settings[DATETIME_KEYS[e.target.id]] = v;
+      _persistSettings();
+      if (typeof renderPropertiesPanel === 'function' && state.workspace) {
+        try { renderPropertiesPanel(); } catch (_) { /* no active leaf */ }
+      }
+    }
     // Global flags persisted to jasper.json via setSettings.
     if (e.target.id === 'setting-auto-update') {
       if (!state.settings) state.settings = {};
@@ -140,6 +160,7 @@ function bindSettingsEvents() {
       'setting-inline-title':      'show_inline_title',
       'setting-tab-title-bar':     'show_tab_title_bar',
       'template-folder-input':     'template_folder_location',
+      'new-note-template-select':  'new_note_template',
     };
     const configKey = EDITOR_CONFIG_MAP[e.target.id];
     if (configKey) {

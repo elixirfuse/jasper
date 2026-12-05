@@ -22,6 +22,8 @@ pub mod filter;
 /// Formula AST parser + typed value evaluator (arithmetic, comparisons, a
 /// handful of type methods/globals, `formula.*` cycle detection).
 pub mod formula;
+/// Surgical single-key frontmatter set/remove (Kanban card moves).
+pub mod frontmatter_set;
 /// Hand-rolled regex subset used by the `matches` filter operator — no
 /// `regex` crate dependency, same "avoid unnecessary dependencies"
 /// precedent as this module's hand-rolled YAML parser.

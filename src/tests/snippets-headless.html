@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<!--
+  CSS snippets headless test (snippets.js).
+  Run via Playwright (snippets-headless.spec.js).
+
+  Covers: only enabled+trusted snippets are injected; a synced-enabled but
+  untrusted snippet is NOT injected and shows the needs-trust note; remote-ref
+  CSS is refused by the JS guard; re-apply replaces (no duplicate <style>);
+  snippet <style> lands after the theme <style> (cascade order); toggling
+  calls set_css_snippet_enabled; the snippets-changed listener re-applies.
+  Backend trust/remote-ref/symlink enforcement is covered by cargo tests
+  (snippets::tests).
+
+  RESIDUAL (manual, macOS runtime-only): drop a .css file in .jasper/snippets,
+  toggle it on, confirm a floating pop-out window updates too.
+-->
+<html lang="en">
+<head><meta charset="UTF-8" /><title>Snippets headless</title>
+<style id="jasper-theme-css">/* theme */</style>
+</head>
+<body>
+<div id="output"></div>
+<div id="css-snippets-list"></div>
+<script>
+'use strict';
+const results = []; let failures = 0;
+function assert(label, condition, detail) { const pass = !!condition; if (!pass) failures++; results.push({ pass, label, detail: detail || '' }); }
+function finish() {
+  const out = document.getElementById('output');
+  results.forEach(r => { const l = document.createElement('pre'); l.textContent = (r.pass ? 'PASS ' : 'FAIL ') + r.label + (r.detail ? ' : ' + r.detail : ''); out.appendChild(l); });
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL'; window.__TEST_FAILURES__ = failures; window.__TEST_DETAILS__ = results;
+}
+const state = { settingsOpen: true, activeSettingsTab: 'appearance' };
+function _escapeHtml(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+function showToast() {}
+function _containsRemoteRef(css) { const l = String(css).toLowerCase(); return l.includes('@import') || /url\(\s*['"]?\s*(https?:|\/\/)/i.test(l); }
+let LIST = [
+  { name: 'wide', size: 10, enabled: true, trusted: true },
+  { name: 'synced', size: 10, enabled: true, trusted: false },
+  { name: 'off', size: 10, enabled: false, trusted: true },
+  { name: 'remote', size: 10, enabled: true, trusted: true },
+];
+const CSS = { wide: '.x{width:1px}', synced: '.s{}', off: '.o{}', remote: 'a{background:url(https://evil.test/p)}' };
+const invocations = []; let listener = null;
+window.__TAURI__ = {
+  core: { invoke: (cmd, args) => {
+    invocations.push({ cmd, args });
+    if (cmd === 'list_css_snippets') return Promise.resolve(LIST);
+    if (cmd === 'read_css_snippet') return Promise.resolve(CSS[args.name]);
+    return Promise.resolve(null);
+  } },
+  event: { listen: (name, cb) => { if (name === 'vault://snippets-changed') listener = cb; return Promise.resolve(() => {}); } },
+};
+</script>
+<script src="../js/api/api.js"></script>
+<script src="../js/translations/translations.js"></script>
+<script src="../js/core/l10n.js"></script>
+<script src="../js/api/api_settings.js"></script>
+<script src="../js/core/snippets.js"></script>
+<script>
+'use strict';
+(async () => {
+  try {
+    I18n.init('en');
+    assert('pure filter', JSON.stringify(_snippetsToApply(LIST)) === '["wide","remote"]');
+    await applyCssSnippets();
+    const styles = [...document.querySelectorAll('style[data-css-snippet]')].map(s => s.dataset.cssSnippet);
+    assert('only enabled+trusted, remote refused', JSON.stringify(styles) === '["wide"]', JSON.stringify(styles));
+    assert('untrusted snippet never read', !invocations.some(i => i.cmd === 'read_css_snippet' && i.args.name === 'synced'));
+    const all = [...document.head.querySelectorAll('style')];
+    assert('snippet after theme style', all.indexOf(document.getElementById('jasper-theme-css')) < all.findIndex(s => s.dataset.cssSnippet));
+    await applyCssSnippets();
+    assert('re-apply does not duplicate', document.querySelectorAll('style[data-css-snippet]').length === 1);
+
+    await _initSnippetsControl();
+    const rows = document.querySelectorAll('.css-snippet-row');
+    assert('one row per snippet', rows.length === 4);
+    const syncedCb = document.querySelector('input[data-css-snippet-toggle="synced"]');
+    assert('synced-untrusted shown off with note', !syncedCb.checked && syncedCb.closest('.css-snippet-row').querySelector('.css-snippet-pending'));
+
+    bindSnippetsControlEvents();
+    syncedCb.checked = true;
+    syncedCb.dispatchEvent(new Event('change', { bubbles: true }));
+    const call = invocations.find(i => i.cmd === 'set_css_snippet_enabled');
+    assert('toggle invokes set_css_snippet_enabled', call && call.args.name === 'synced' && call.args.enabled === true);
+
+    registerSnippetsWatcherListener();
+    LIST = LIST.map(s => s.name === 'synced' ? Object.assign({}, s, { trusted: true }) : s);
+    listener();
+    await new Promise(r => setTimeout(r, 30));
+    const after = [...document.querySelectorAll('style[data-css-snippet]')].map(s => s.dataset.cssSnippet);
+    assert('snippets-changed re-applies', JSON.stringify(after) === '["synced","wide"]', JSON.stringify(after));
+
+    LIST = [{ name: '<b>x', size: 1, enabled: false, trusted: false }];
+    await _initSnippetsControl();
+    assert('snippet name escaped', !document.getElementById('css-snippets-list').innerHTML.includes('<b>'));
+  } catch (err) { assert('no exception', false, String(err && err.stack || err)); }
+  finish();
+})();
+</script>
+</body>
+</html>

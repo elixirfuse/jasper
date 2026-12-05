@@ -34,12 +34,131 @@ class Modal {
   }
   onOpen() {}
   onClose() {}
+  setTitle(title) {
+    this.titleEl.textContent = String(title ?? '');
+    return this;
+  }
+  setContent(content) {
+    this.contentEl.innerHTML = '';
+    if (content instanceof Node) {
+      this.contentEl.appendChild(content);
+    } else if (content != null) {
+      this.contentEl.textContent = String(content);
+    }
+    return this;
+  }
+}
+
+class ConfirmationButton {
+  constructor(containerEl, onConfirmClose) {
+    this.buttonEl = document.createElement('button');
+    this.buttonEl.type = 'button';
+    this.buttonEl.className = 'settings-btn';
+    this.disabled = false;
+    this.isCancel = false;
+    this.isInitialFocus = false;
+    this._onClick = null;
+    this._onConfirmClose = onConfirmClose;
+    this.buttonEl.addEventListener('click', (evt) => {
+      if (this.disabled) return;
+      if (typeof this._onClick === 'function') this._onClick(evt);
+      if (!evt?.defaultPrevented && typeof this._onConfirmClose === 'function') {
+        this._onConfirmClose();
+      }
+    });
+    if (containerEl) containerEl.appendChild(this.buttonEl);
+  }
+  static create(containerEl, onClose) {
+    return new ConfirmationButton(containerEl, onClose);
+  }
+  setButtonText(text) {
+    this.buttonEl.textContent = String(text ?? '');
+    return this;
+  }
+  setCta() {
+    this.buttonEl.classList.add('primary', 'mod-cta');
+    return this;
+  }
+  setWarning() {
+    this.buttonEl.classList.add('mod-warning');
+    this.buttonEl.style.color = 'var(--warning)';
+    return this;
+  }
+  setCancel() {
+    this.isCancel = true;
+    this.buttonEl.classList.add('mod-cancel');
+    return this;
+  }
+  setInitialFocus() {
+    this.isInitialFocus = true;
+    return this;
+  }
+  setDisabled(disabled) {
+    this.disabled = !!disabled;
+    this.buttonEl.disabled = this.disabled;
+    return this;
+  }
+  onClick(cb) {
+    this._onClick = cb;
+    return this;
+  }
+  then(cb) {
+    if (typeof cb === 'function') cb(this);
+    return this;
+  }
+}
+
+class ConfirmationModal extends Modal {
+  constructor(app) {
+    super(app);
+    this.buttons = [];
+    this.containerEl.classList.add('mod-confirmation');
+    this.buttonContainerEl = document.createElement('div');
+    this.buttonContainerEl.className = 'modal-button-container';
+    this.modalEl.appendChild(this.buttonContainerEl);
+  }
+  addClass(cls) {
+    if (cls) this.modalEl.classList.add(cls);
+    return this;
+  }
+  addCheckbox(labelText, onChange) {
+    const label = document.createElement('label');
+    label.className = 'mod-checkbox';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.tabIndex = -1;
+    input.addEventListener('change', () => {
+      if (typeof onChange === 'function') onChange(input.checked);
+    });
+    label.appendChild(input);
+    label.appendChild(document.createTextNode(String(labelText ?? '')));
+    this.buttonContainerEl.appendChild(label);
+    return this;
+  }
+  addButton(cb) {
+    const btn = ConfirmationButton.create(this.buttonContainerEl, () => this.close());
+    this.buttons.push(btn);
+    if (typeof cb === 'function') cb(btn);
+    return this;
+  }
+  addCancelButton(text) {
+    return this.addButton((btn) => btn.setButtonText(text ?? 'Cancel').setCancel());
+  }
+  open() {
+    super.open();
+    const initial = this.buttons.find((b) => b.isInitialFocus);
+    if (initial && typeof initial.buttonEl?.focus === 'function') {
+      initial.buttonEl.focus({ preventScroll: true });
+    }
+  }
 }
 
 class FuzzySuggestModal extends Modal {
   constructor(app) {
     super(app);
     this.limit = 20;
+    this.inputEl = _createPromptInput();
+    this.modalEl.insertBefore(this.inputEl, this.contentEl);
   }
   getItems() { return []; }
   getItemText(item) { return item; }
@@ -50,10 +169,22 @@ class SuggestModal extends Modal {
   constructor(app) {
     super(app);
     this.limit = 20;
+    this.inputEl = _createPromptInput();
+    this.modalEl.insertBefore(this.inputEl, this.contentEl);
   }
   getSuggestions(query) { return []; }
   renderSuggestion(value, el) { el.textContent = value; }
   onChooseSuggestion(item) {}
+}
+
+function _createPromptInput() {
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'prompt-input';
+  input.setAttribute('autocorrect', 'off');
+  input.setAttribute('autocapitalize', 'off');
+  input.setAttribute('spellcheck', 'false');
+  return input;
 }
 
 class Menu {

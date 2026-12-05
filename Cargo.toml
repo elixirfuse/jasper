@@ -1,0 +1,21 @@
+[workspace]
+members = [
+    "src-tauri",
+    "crates/jasper-core",
+    "crates/jasper-gpu",
+    "crates/jasper-import",
+]
+resolver = "2"
+
+# Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+#
+# `panic = "abort"` was removed: it disables unwinding process-wide, which
+# means a panic inside the FsioWorker's background thread (see
+# fsio_worker.rs's `catch_unwind`) would abort the ENTIRE app instead of being
+# caught and turned into an error for just that one mutation. Unwind panics
+# cost a modest amount of binary size (unwind tables); correctness here wins.
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+strip = true

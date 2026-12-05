@@ -6,8 +6,13 @@ use tauri::State;
 use super::helpers::{with_cache_read, with_root};
 use crate::bases::filter::{compile_filter_node, eval_compiled};
 use crate::bases::formula::FormulaContext;
-use crate::bases::{parse_base, resolve_property_value, FilterNode, GroupBy, SortSpec};
+use crate::bases::{parse_base, resolve_property_value, FilterNode, SortSpec};
 use crate::{fsio, AppState, VaultError};
+
+mod group;
+mod write;
+use group::group_and_summarise;
+pub use write::*;
 
 /// One row in a `.base` query result: the matched file's vault-relative
 /// path and frontmatter (enough for the frontend table view to render
@@ -35,6 +40,13 @@ pub struct BaseQueryResult {
     /// dispatches the renderer based on this field.
     #[serde(default = "default_view_type")]
     pub view_type: String,
+    /// Matched-row count BEFORE `view.limit` truncation, so the frontend can
+    /// show "Showing X of Y" when the limit hides rows.
+    pub total_rows: usize,
+    /// The view's `groupBy` property (e.g. `status`, `note.status`,
+    /// `file.folder`), so a Kanban drop knows which property to write.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_by: Option<String>,
 }
 
 #[allow(dead_code)]
@@ -50,6 +62,11 @@ pub struct BaseQueryGroup {
     pub rows: Vec<BaseQueryRow>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub summaries: HashMap<String, String>,
+    /// True for the bucket of rows that have NO value for the group property
+    /// (its `key` is the `(none)` placeholder, not a real value). A Kanban
+    /// drop into it removes the property instead of writing "(none)".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missing: bool,
 }
 
 /// Parse a `.base` file at `rel` and evaluate its selected view's filters
@@ -69,7 +86,7 @@ pub fn query_base(
     state: State<AppState>,
 ) -> Result<BaseQueryResult, VaultError> {
     let text = with_root(&state, |root| fsio::read_file_at(root, &rel))?;
-    let schema = parse_base(&text)?;
+    let schema = parse_base(&text).map_err(|e| VaultError::Bases(e.to_string()))?;
     let selected = view
         .as_deref()
         .and_then(|name| schema.views.iter().find(|v| v.name == name))
@@ -91,7 +108,9 @@ pub fn query_base(
     // per-file loop, preserving the old "unparseable leaf errors the query"
     // behavior without re-parsing on every file.
     let compiled = match &combined {
-        Some(node) => Some(compile_filter_node(node)?),
+        Some(node) => {
+            Some(compile_filter_node(node).map_err(|e| VaultError::Bases(e.to_string()))?)
+        }
         None => None,
     };
 
@@ -107,7 +126,8 @@ pub fn query_base(
                 .and_then(|m| m.frontmatter.as_ref())
                 .unwrap_or(&empty);
             let matched = match &compiled {
-                Some(node) => eval_compiled(node, path, frontmatter)?,
+                Some(node) => eval_compiled(node, path, frontmatter)
+                    .map_err(|e| VaultError::Bases(e.to_string()))?,
                 None => true,
             };
             if matched {
@@ -135,9 +155,7 @@ pub fn query_base(
             .collect()
     };
 
-    if let Some(limit) = limit {
-        rows.truncate(limit);
-    }
+    let total_rows = rows.len();
 
     // Resolve `file.*` pseudo-field columns into each row's frontmatter under
     // the exact column key, so the frontend's `row.frontmatter[col]` lookup
@@ -150,8 +168,10 @@ pub fn query_base(
     // (via the frontmatter) see the populated values.
     project_formula_columns(&mut rows, &columns, &schema.formulas);
 
-    // ── Sort ──────────────────────────────────────────────────
-    apply_sort(&mut rows, &selected.sort);
+    // ── Sort, then limit ──────────────────────────────────────
+    // Limit AFTER sorting so `limit: N` keeps the top N by the view's sort
+    // (it previously truncated the path-ordered set, then sorted the rest).
+    apply_sort_and_limit(&mut rows, &selected.sort, limit);
 
     // ── Group & Summarise ─────────────────────────────────────
     let groups = if let Some(ref gb) = selected.group_by {
@@ -161,6 +181,7 @@ pub fn query_base(
             &selected.summaries,
             &schema.formulas,
             &view_order,
+            &selected.group_order,
         )
     } else {
         Vec::new()
@@ -172,6 +193,8 @@ pub fn query_base(
         rows: if groups.is_empty() { rows } else { Vec::new() },
         groups,
         view_type: selected.view_type.clone(),
+        total_rows,
+        group_by: selected.group_by.as_ref().map(|g| g.property.clone()),
     })
 }
 
@@ -237,6 +260,14 @@ fn project_formula_columns(
 
 // ── Sort ────────────────────────────────────────────────────
 
+/// Sort by the view's sort specs, then keep the first `limit` rows.
+fn apply_sort_and_limit(rows: &mut Vec<BaseQueryRow>, sort: &[SortSpec], limit: Option<usize>) {
+    apply_sort(rows, sort);
+    if let Some(limit) = limit {
+        rows.truncate(limit);
+    }
+}
+
 fn apply_sort(rows: &mut [BaseQueryRow], sort: &[SortSpec]) {
     if sort.is_empty() {
         return;
@@ -260,119 +291,68 @@ fn apply_sort(rows: &mut [BaseQueryRow], sort: &[SortSpec]) {
     });
 }
 
-// ── Group & Summarise ───────────────────────────────────────
-
-fn group_and_summarise(
-    rows: &[BaseQueryRow],
-    gb: &GroupBy,
-    summary_exprs: &HashMap<String, String>,
-    formulas: &HashMap<String, String>,
-    view_order: &[String],
-) -> Vec<BaseQueryGroup> {
-    let mut groups: Vec<BaseQueryGroup> = Vec::new();
-    let mut seen: HashMap<String, usize> = HashMap::new(); // key -> index
-    for row in rows {
-        let key = resolve_property_value(&gb.property, &row.path, &row.frontmatter)
-            .unwrap_or_else(|| "(none)".to_string());
-        // Case-insensitive grouping is the Obsidian default.
-        let key_lower = key.to_lowercase();
-        if let Some(&idx) = seen.get(&key_lower) {
-            groups[idx].rows.push(row.clone());
-        } else {
-            seen.insert(key_lower, groups.len());
-            groups.push(BaseQueryGroup {
-                key: key.clone(),
-                rows: vec![row.clone()],
-                summaries: HashMap::new(),
-            });
-        }
-    }
-    // Sort groups by key (ASC by default, per Obsidian).
-    let desc = gb.direction.to_uppercase() == "DESC";
-    groups.sort_by(|a, b| {
-        let ord = a.key.cmp(&b.key);
-        if desc {
-            ord.reverse()
-        } else {
-            ord
-        }
-    });
-    // Compute summaries per group.
-    for group in &mut groups {
-        compute_summaries(group, summary_exprs, formulas, view_order);
-    }
-    groups
-}
-
-fn compute_summaries(
-    group: &mut BaseQueryGroup,
-    summary_exprs: &HashMap<String, String>,
-    formulas: &HashMap<String, String>,
-    _view_order: &[String],
-) {
-    if summary_exprs.is_empty() || group.rows.is_empty() {
-        return;
-    }
-    for (col, expr_text) in summary_exprs {
-        let val = eval_summary_expr(expr_text, &group.rows, formulas);
-        group.summaries.insert(col.clone(), val);
-    }
-}
-
-/// Evaluate a summary expression against a group's rows. Supported forms:
-/// `count()` (number of rows), `sum(col)` (numeric sum of a property),
-/// `avg(col)` (average), `min(col)` / `max(col)` (extremes). Unsupported
-/// expressions return the raw expression text so the frontend can show a
-/// diagnostic.
-fn eval_summary_expr(
-    expr: &str,
-    rows: &[BaseQueryRow],
-    _formulas: &HashMap<String, String>,
-) -> String {
-    let expr = expr.trim();
-    if expr.eq_ignore_ascii_case("count()") {
-        return rows.len().to_string();
-    }
-    // Parse `fnName(col)` — extract function name and column argument.
-    if let Some(rest) = expr.strip_suffix(')') {
-        if let Some((fn_name, col)) = rest.split_once('(') {
-            let col = col.trim();
-            let mut nums: Vec<f64> = Vec::new();
-            for row in rows {
-                let val =
-                    resolve_property_value(col, &row.path, &row.frontmatter).unwrap_or_default();
-                if let Ok(n) = val.parse::<f64>() {
-                    nums.push(n);
-                }
-            }
-            if nums.is_empty() {
-                return "0".to_string();
-            }
-            match fn_name.trim().to_lowercase().as_str() {
-                "sum" => return nums.iter().sum::<f64>().to_string(),
-                "avg" => {
-                    let avg = nums.iter().sum::<f64>() / nums.len() as f64;
-                    return format!("{:.2}", avg);
-                }
-                "min" => {
-                    let min = nums.iter().fold(f64::INFINITY, |a, &b| a.min(b));
-                    return min.to_string();
-                }
-                "max" => {
-                    let max = nums.iter().fold(f64::NEG_INFINITY, |a, &b| a.max(b));
-                    return max.to_string();
-                }
-                _ => {}
-            }
-        }
-    }
-    // Fallback: return the raw expression for diagnostics.
-    expr.to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bases::GroupBy;
+
+    fn row(path: &str, kv: &[(&str, &str)]) -> BaseQueryRow {
+        BaseQueryRow {
+            path: path.to_string(),
+            frontmatter: kv
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn limit_applies_after_sort() {
+        let mut rows = vec![
+            row("a.md", &[("rank", "1")]),
+            row("b.md", &[("rank", "3")]),
+            row("c.md", &[("rank", "2")]),
+        ];
+        let sort = [SortSpec {
+            property: "rank".to_string(),
+            direction: "DESC".to_string(),
+        }];
+        apply_sort_and_limit(&mut rows, &sort, Some(2));
+        let paths: Vec<_> = rows.iter().map(|r| r.path.as_str()).collect();
+        assert_eq!(paths, ["b.md", "c.md"]);
+    }
+
+    #[test]
+    fn missing_values_group_separately_from_a_literal_none_value() {
+        let rows = vec![
+            row("a.md", &[("status", "todo")]),
+            row("b.md", &[]),
+            row("c.md", &[("status", "(none)")]),
+            row("d.md", &[("status", "TODO")]),
+        ];
+        let gb = GroupBy {
+            property: "status".to_string(),
+            direction: "ASC".to_string(),
+        };
+        let groups = group_and_summarise(&rows, &gb, &HashMap::new(), &HashMap::new(), &[], &[]);
+        let missing: Vec<_> = groups.iter().filter(|g| g.missing).collect();
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].rows[0].path, "b.md");
+        let literal = groups.iter().find(|g| !g.missing && g.key == "(none)");
+        assert_eq!(literal.map(|g| g.rows.len()), Some(1));
+        // Case-insensitive merge still applies to real values.
+        let todo = groups.iter().find(|g| g.key.eq_ignore_ascii_case("todo"));
+        assert_eq!(todo.map(|g| g.rows.len()), Some(2));
+        // Serialized shape: `missing` only appears when true.
+        let json = serde_json::to_value(&groups).unwrap();
+        let flags: Vec<_> = json
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g.get("missing").is_some())
+            .collect();
+        assert_eq!(flags.iter().filter(|f| **f).count(), 1);
+    }
 
     #[test]
     fn project_file_columns_fills_file_and_note_columns() {

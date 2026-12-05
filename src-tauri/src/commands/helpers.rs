@@ -103,7 +103,9 @@ pub(crate) fn with_cache<T>(
     // Poison-tolerant (#11): one panicked handler holding this lock shouldn't
     // turn every later cache access into a panic for the rest of the session.
     let mut guard = cache.write().unwrap_or_else(|e| e.into_inner());
-    if guard.files.is_empty() {
+    // While the background build runs, an empty cache is "not indexed yet",
+    // not "cold": building here would duplicate it synchronously.
+    if guard.files.is_empty() && !state.index.is_indexing() {
         *guard = build_cache_or_default(&root);
     }
     f(&mut guard)
@@ -123,7 +125,10 @@ pub(crate) fn with_cache_read<T>(
     f: impl FnOnce(&metadata::MetadataCache) -> Result<T, VaultError>,
 ) -> Result<T, VaultError> {
     let root = clone_root(state)?;
-    read_or_build_cache(&state.cache, &root, f)
+    // Partial results while the background build runs (indexer module docs);
+    // the frontend re-queries on `vault://index-ready`.
+    let allow_build = !state.index.is_indexing();
+    read_or_build_cache(&state.cache, &root, allow_build, f)
 }
 
 /// Shared read-guard + double-checked lazy build, split out from
@@ -131,11 +136,12 @@ pub(crate) fn with_cache_read<T>(
 fn read_or_build_cache<T>(
     cache: &RwLock<metadata::MetadataCache>,
     root: &Path,
+    allow_build: bool,
     f: impl FnOnce(&metadata::MetadataCache) -> Result<T, VaultError>,
 ) -> Result<T, VaultError> {
     {
         let guard = cache.read().unwrap_or_else(|e| e.into_inner());
-        if !guard.files.is_empty() {
+        if !guard.files.is_empty() || !allow_build {
             return f(&guard);
         }
     }
@@ -161,13 +167,13 @@ pub(crate) fn open_vault_root(
     }
     let tree = fsio::read_tree(&canonical)?;
 
-    // Build the metadata cache for the newly-opened vault. A failed build is
-    // non-fatal (backlinks just report empty until the watcher warms it).
-    let new_cache = metadata::MetadataCache::build(&canonical).unwrap_or_else(|e| {
-        eprintln!("[vault] metadata cache build failed: {e:?}");
-        metadata::MetadataCache::default()
-    });
-    *state.cache.write().unwrap_or_else(|e| e.into_inner()) = new_cache;
+    // The metadata index is built in the background once the vault is open
+    // (indexer module): it used to be built right here, synchronously, on the
+    // main thread, blocking first paint for the whole vault. Begin the new
+    // generation BEFORE resetting the cache so a previous vault's in-flight
+    // build can never write into this vault's cache.
+    let index_gen = state.index.begin();
+    *state.cache.write().unwrap_or_else(|e| e.into_inner()) = metadata::MetadataCache::default();
 
     // Load the per-vault config (EH-0015 §2): seed `.jasper/appearance.json`
     // with defaults on first open (lifting any legacy global accent/font for a
@@ -177,16 +183,30 @@ pub(crate) fn open_vault_root(
     // non-fatal: `inject_defaults` still gives the UI sane defaults rather than
     // a bare empty map (which would otherwise be indistinguishable from "no
     // vault open" to `get_vault_config`/`set_vault_config`).
-    let already_migrated = state.config.lock().unwrap().legacy_appearance_migrated;
-    let legacy = if already_migrated {
+    //
+    // A temporary vault ("open file from outside the vault") skips the seed and
+    // the one-time legacy lift entirely: seeding would create `.jasper/` in an
+    // arbitrary user folder just because one file was opened from it.
+    let (already_migrated, is_temporary) = {
+        let cfg = state.config.lock().unwrap();
+        let canon_str = canonical.to_string_lossy();
+        let temp = cfg
+            .vaults
+            .values()
+            .any(|e| e.temporary && e.path == canon_str);
+        (cfg.legacy_appearance_migrated, temp)
+    };
+    let legacy = if already_migrated || is_temporary {
         None
     } else {
         legacy_appearance_map(app)
     };
-    if let Err(e) = vault_config::seed_defaults(&canonical, legacy.as_ref()) {
-        eprintln!("[vault] config seed failed: {e:?}");
+    if !is_temporary {
+        if let Err(e) = vault_config::seed_defaults(&canonical, legacy.as_ref()) {
+            eprintln!("[vault] config seed failed: {e:?}");
+        }
     }
-    if !already_migrated {
+    if !already_migrated && !is_temporary {
         let mut cfg = state.config.lock().unwrap();
         cfg.legacy_appearance_migrated = true;
         if let Err(e) = save_global(app, &cfg) {
@@ -272,6 +292,15 @@ pub(crate) fn open_vault_root(
         *m = Some(crate::FsioWorker::spawn());
     }
 
+    // Kick off the background index build (reads only under `canonical`).
+    crate::indexer::spawn_build(
+        app.clone(),
+        canonical.clone(),
+        index_gen,
+        Arc::clone(&state.cache),
+        Arc::clone(&state.index),
+    );
+
     Ok((canonical, tree, insensitive))
 }
 
@@ -309,6 +338,11 @@ fn legacy_appearance_map(app: &AppHandle) -> Option<serde_json::Map<String, serd
 /// Shared flush body used by [`save_vault_config`] and [`close_vault`].
 pub(crate) fn flush_vault_config(state: &State<AppState>) -> Result<(), VaultError> {
     let root = clone_root(state)?;
+    if state.active_vault_is_temporary() {
+        // Temporary vault: keep edits in memory only, never create `.jasper/`
+        // in the user's folder (see `AppState::active_vault_is_temporary`).
+        return Ok(());
+    }
     let snapshot = state.active_vault_config.lock().unwrap().clone();
     record_write(state, ".jasper/appearance.json");
     record_write(state, ".jasper/app.json");
@@ -321,6 +355,11 @@ pub(crate) fn flush_vault_config(state: &State<AppState>) -> Result<(), VaultErr
 /// Shared flush body used by [`save_hotkeys`] and [`close_vault`].
 pub(crate) fn flush_hotkeys(state: &State<AppState>) -> Result<(), VaultError> {
     let root = clone_root(state)?;
+    if state.active_vault_is_temporary() {
+        // Temporary vault: keep edits in memory only, never create `.jasper/`
+        // in the user's folder (see `AppState::active_vault_is_temporary`).
+        return Ok(());
+    }
     let snapshot = state.active_hotkeys.lock().unwrap().clone();
     record_write(state, ".jasper/hotkeys.json");
     run_mutation(state, move || {
@@ -332,6 +371,11 @@ pub(crate) fn flush_hotkeys(state: &State<AppState>) -> Result<(), VaultError> {
 /// Shared flush body used by [`save_workspace`] and [`close_vault`].
 pub(crate) fn flush_workspace(state: &State<AppState>) -> Result<(), VaultError> {
     let root = clone_root(state)?;
+    if state.active_vault_is_temporary() {
+        // Temporary vault: keep edits in memory only, never create `.jasper/`
+        // in the user's folder (see `AppState::active_vault_is_temporary`).
+        return Ok(());
+    }
     let snapshot = state.active_workspace.lock().unwrap().clone();
     record_write(state, ".jasper/workspace.json");
     run_mutation(state, move || {
@@ -346,6 +390,11 @@ pub(crate) fn flush_workspace(state: &State<AppState>) -> Result<(), VaultError>
 /// [`close_vault`]: crate::commands::close_vault
 pub(crate) fn flush_types_config(state: &State<AppState>) -> Result<(), VaultError> {
     let root = clone_root(state)?;
+    if state.active_vault_is_temporary() {
+        // Temporary vault: keep edits in memory only, never create `.jasper/`
+        // in the user's folder (see `AppState::active_vault_is_temporary`).
+        return Ok(());
+    }
     let snapshot = state.active_types_config.lock().unwrap().clone();
     record_write(state, ".jasper/types.json");
     run_mutation(state, move || {
@@ -378,7 +427,7 @@ mod tests {
         assert!(cache.read().unwrap().files.is_empty());
 
         // First read on an empty cache builds it under the read path.
-        let n = read_or_build_cache(&cache, &root, |c| Ok(c.files.len())).unwrap();
+        let n = read_or_build_cache(&cache, &root, true, |c| Ok(c.files.len())).unwrap();
         assert_eq!(n, 2, "read path should have built the 2-file cache");
         assert!(
             !cache.read().unwrap().files.is_empty(),
@@ -386,10 +435,29 @@ mod tests {
         );
 
         // Second read hits the fast path (already warm) and resolves links.
-        let has_bl = read_or_build_cache(&cache, &root, |c| {
+        let has_bl = read_or_build_cache(&cache, &root, true, |c| {
             Ok(c.backlinks("B.md").iter().any(|b| b.source_path == "A.md"))
         })
         .unwrap();
         assert!(has_bl, "warm cache resolves the A->B backlink");
+    }
+
+    #[test]
+    fn read_while_indexing_serves_partial_without_building() {
+        // Background build in flight (allow_build = false): an empty cache is
+        // returned as-is (partial result) instead of a duplicate sync build.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("A.md"), "see [[B]]\n").unwrap();
+        std::fs::write(root.join("B.md"), "hi\n").unwrap();
+
+        let cache = RwLock::new(metadata::MetadataCache::default());
+        let n =
+            read_or_build_cache(&cache, &root, false, |c| Ok(c.backlinks("B.md").len())).unwrap();
+        assert_eq!(n, 0, "no backlinks yet while indexing");
+        assert!(
+            cache.read().unwrap().files.is_empty(),
+            "reader must not build the cache while the background build runs"
+        );
     }
 }

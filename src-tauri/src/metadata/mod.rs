@@ -12,6 +12,8 @@ mod cache;
 mod parser;
 mod resolver;
 mod rewriter;
+mod tag_rename;
+mod tag_rename_fm;
 
 #[cfg(test)]
 mod tests;
@@ -20,3 +22,7 @@ mod tests;
 pub use cache::{BacklinkHit, FileMeta, FileMetadata, LinkRef, MetadataCache};
 pub use resolver::resolve_target;
 pub use rewriter::{rewrite_links, RewriteError, RewriteReport};
+pub use tag_rename::{
+    rename_tag_in_vault, validate_tag_name, TagRenameFileError, TagRenameOptions, TagRenameReport,
+    MAX_TAG_RENAME_FILES,
+};

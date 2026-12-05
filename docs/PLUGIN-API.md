@@ -432,6 +432,14 @@ Register a CLI command handler for the CLI/TUI daemon.
 
 Register a view constructor for `.base` database views.
 
+#### `registerPropertyType(name, type)`
+
+Register an in-memory property type on `app.metadataTypeManager` without modifying `.jasper/types.json`. Auto-unregisters on plugin unload (Obsidian 1.16+ parity).
+
+```js
+this.registerPropertyType('priority', 'number');
+```
+
 #### `registerCodeMirror(callback)`
 
 **No-op shim.** Real CM6 integration is managed through `registerEditorExtension()`. Matches Obsidian's deprecated `registerCodeMirror` signature so plugins that call it don't crash.
@@ -487,6 +495,9 @@ await this.app.vault.create('path/to/note.md', '# Hello');
 // Delete a file (trash by default, pass true for permanent)
 await this.app.vault.delete(file);
 
+// Move to OS trash (system=true) or vault trash (explicit error on failure)
+await this.app.vault.trash(file, true);
+
 // Rename a file
 await this.app.vault.rename(file, 'path/to/new-name.md');
 
@@ -521,7 +532,14 @@ const backlinks = this.app.metadataCache.getBacklinksForFile(file);
 
 ### `app.workspace` — Window Management
 
+`Workspace` extends `Events` (`on`, `off`, `offref`, `trigger`, `tryTrigger`), so workspace events such as `'property-menu'`, `'file-menu'`, and `'layout-change'` work directly with `this.registerEvent(...)`.
+
 ```js
+// Subscribe to workspace events (auto-cleaned via registerEvent)
+this.registerEvent(this.app.workspace.on('property-menu', (menu, key) => {
+  // add custom property actions
+}));
+
 // Get the active file
 const file = this.app.workspace.getActiveFile();
 
@@ -555,9 +573,23 @@ this.app.commands.addCommand({ id: 'my-command', name: 'My Command', callback })
 this.app.commands.executeCommandById('my-command');
 ```
 
+### `app.metadataTypeManager` — In-Memory Property Types
+
+```js
+// Inspect expected property type registered via Plugin.registerPropertyType()
+const info = this.app.metadataTypeManager.getTypeInfo('priority');
+// → { name: 'priority', expected: { type: 'number' } } or { name, expected: null }
+```
+
 ### `app.fileManager` — File Utilities
 
 ```js
+// Create a new note in a folder (defaults filename to 'Untitled.md')
+const note = await this.app.fileManager.createNewNote(folder, 'Daily Note', '# Hello');
+
+// Trash a file (resolves boolean: true on success, false on failure)
+const ok = await this.app.fileManager.trashFile(note);
+
 // Generate a wikilink to a file
 const link = this.app.fileManager.generateMarkdownLink(file, sourcePath);
 
@@ -591,8 +623,9 @@ const other = this.app.plugins.getPlugin('other-plugin');
 
 ### Base Classes
 - `Component` — Lifecycle base class
-- `Plugin` — Plugin base class (extends `Component`)
+- `Plugin` — Plugin base class (extends `Component`, includes `registerPropertyType`)
 - `App` — Application singleton
+- `Workspace` — Workspace manager (extends `Events`)
 - `Vault` — Vault file operations (extends `Events`)
 - `Events` — Event emitter base class (`on`, `off`, `offref`, `trigger`, `tryTrigger`)
 
@@ -603,9 +636,10 @@ const other = this.app.plugins.getPlugin('other-plugin');
 - `FileSystemAdapter` — Low-level filesystem adapter
 
 ### Settings UI
-- `Setting` — Settings item builder (`.setName()`, `.addToggle()`, `.addText()`, etc.)
+- `SettingGroup` — Standalone setting section builder (`.setHeading()`, `.addClass()`, `.addSetting()`, `.addSearch()`, `.addSearchControl()`, works outside `SettingTab`)
+- `Setting` — Settings item builder (`.setName()`, `.setId()`, `.setClass()`, `.setHeading()`, `.setDisabled()`, `.addSearch()`, `.addToggle()`, `.addText()`, etc.)
 - `SettingTab` / `PluginSettingTab` — Settings tab base class
-- `TextComponent`, `TextAreaComponent`, `ToggleComponent`, `DropdownComponent`, `ButtonComponent`, `SliderComponent`, `ColorComponent`
+- `TextComponent`, `SearchComponent` (`autocapitalize`/`autocorrect`/`spellcheck` off), `TextAreaComponent`, `ToggleComponent`, `DropdownComponent`, `ButtonComponent`, `SliderComponent`, `ColorComponent` (each supports `.setDisabled()`)
 
 ### Views
 - `MarkdownView` — Markdown editor view (stub)
@@ -613,9 +647,10 @@ const other = this.app.plugins.getPlugin('other-plugin');
 - `WorkspaceLeaf` — Workspace leaf class (stub)
 
 ### Modals
-- `Modal` — Base modal with `modalEl`, `titleEl`, `contentEl`, `scope`, `open()`, `close()`, `onOpen()`, `onClose()`
-- `FuzzySuggestModal` — Fuzzy-search selection modal
-- `SuggestModal` — Suggestion selection modal
+- `Modal` — Base modal with `modalEl`, `titleEl`, `contentEl`, `scope`, `setTitle()`, `setContent()`, `open()`, `close()`, `onOpen()`, `onClose()`
+- `ConfirmationModal` & `ConfirmationButton` — Confirmation prompt with `.addClass()`, `.addCheckbox()`, `.addButton()`, `.addCancelButton()`
+- `FuzzySuggestModal` — Fuzzy-search selection modal (`inputEl` with `autocorrect="off"`)
+- `SuggestModal` — Suggestion selection modal (`inputEl` with `autocorrect="off"`)
 - `Menu` — Context menu builder
 
 ### Markdown
@@ -625,10 +660,11 @@ const other = this.app.plugins.getPlugin('other-plugin');
 - `getFrontMatterInfo(contents)` — Detect frontmatter boundaries in raw markdown
 - `parseFrontMatterEntries(contents)` — Parse YAML frontmatter key-value pairs
 - `parseFrontMatterAliases(frontmatter)` — Extract aliases from frontmatter object
-- `htmlToMarkdown(html)` — HTML→Markdown conversion (stub)
+- `htmlToMarkdown(html)` — HTML→Markdown conversion via `window.JasperTurndown` when loaded (falls back to raw string)
 
 ### Search
-- `prepareFuzzySearch(query)` → scoring function `(text) => { score, matched } | null`
+- `prepareFuzzySearch(query)` → diacritic & Latin-transliteration-folded fuzzy scorer `(text) => { score, matched, matches } | null`
+- `prepareSimpleSearch(query)` → whitespace-tokenized, diacritic/transliteration-folded scorer `(text) => { score, matched, matches } | null`
 - `sortSearchResults(results)` → sorted array by score descending
 
 ### Keyboard
@@ -640,12 +676,14 @@ const other = this.app.plugins.getPlugin('other-plugin');
 - `Loc` — Location `{ line, col, offset }`
 
 ### Utilities
-- `apiVersion` — Emulated Obsidian API version string (`'1.15.1'`)
+- `apiVersion` — Emulated Obsidian API version string (`'1.16.0'`)
 - `requireApiVersion(version)` — Semver `>=` check against `apiVersion`
 - `Notice` — Toast notification (`noticeEl`, `messageEl`, `setMessage()`, `hide()`)
 - `debounce(fn, timeout, immediate)` — Debounce function
 - `normalizePath(path)` — Normalize file paths
 - `requestUrl(opts)` / `request(opts)` — HTTP fetch wrapper
+- `loadMermaid()` — Lazy-loads Pele (`vendor/pele.min.js`) and resolves a Pele-backed `window.mermaid` compatibility API (`initialize`, `render`, `parse`, `mermaidAPI`) with DOMPurify SVG sanitization
+- `loadPixi()` — Resolves `window.PIXI || null` (Jasper's Graph View uses Canvas 2D rather than PixiJS)
 - `addIcon(id, svg)`, `getIcon(id)`, `setIcon(parentEl, id)` — Icon registry
 - `Platform` — `{ isDesktop, isDesktopApp, isMobile, isMobileApp, isMacOS, isWin, isLinux }`
 
@@ -720,18 +758,27 @@ Jasper's Plugin/Component API surface mirrors Obsidian's documented methods. We 
 
 Jasper may add its own API methods (prefixed or namespaced) in future releases. These will be documented separately and won't conflict with Obsidian-compatible method names.
 
+### Deprecations (Obsidian 1.15–1.16)
+
+Obsidian 1.15–1.16 deprecated several legacy monkey-patches and helper methods that Jasper intentionally does **not** polyfill:
+- `Array.prototype.contains` / `String.prototype.contains` (1.15.1) — use standard `Array.prototype.includes` / `String.prototype.includes`.
+- `Node.prototype.instanceOf` / `UIEvent.prototype.instanceOf` (1.16.0) — use standard JavaScript `instanceof`.
+
 ### Security
 
 - Plugins run at the same privilege level as Jasper's own frontend code (Tauri webview origin)
 - Only plugins the user explicitly enabled in Settings are loaded
 - Community plugin enable-state from synced vaults is **never auto-loaded** without per-device consent **and** a matching TOFU SHA-256 hash of `main.js` (revoked on uninstall)
+- Re-installing or overwriting a plugin quarantines any pre-existing `data.json` to `data.json.bak` and validates nested filenames against Windows reserved/ADS/traversal rules
+- Icon, command, listener, and property-type registries use null-prototype maps (`Object.create(null)`) so plugin-supplied keys (`__proto__`, `constructor`, `toString`) cannot collide with `Object.prototype`
 - Plugin CSS is scoped to the plugin id, sanitized against `@import` and remote `url(...)` / `image-set(...)` (including CSS escape sequences), and auto-removed on unload
+- `loadMermaid()` and reading-view Mermaid/Pele rendering sanitize generated SVG output through `DOMPurify` (SVG profile) with clickable links and external images disabled
 
 ---
 
 ## Known Inconsistencies with Obsidian
 
-While Jasper targets Obsidian's plugin API surface, several runtime and API differences remain. See [PLUGIN.md](./PLUGIN.md) for the full side-by-side comparison against Obsidian 1.15.1.
+While Jasper targets Obsidian's plugin API surface (`apiVersion` `'1.16.0'`), several runtime and API differences remain. See [PLUGIN.md](./PLUGIN.md) for the full side-by-side comparison against Obsidian 1.15.1–1.16.0.
 
 | Area | Obsidian Behavior | Jasper Behavior / Gap |
 |---|---|---|
@@ -741,11 +788,11 @@ While Jasper targets Obsidian's plugin API surface, several runtime and API diff
 | **CodeMirror 6 & Lezer** | Exposes live CM6/Lezer instances (`13` modules + `12` deprecated aliases) wired to the active editor. | Exposes no-op stubs for 7 CM6/Lezer packages (`registerEditorExtension` stores extensions in an array without attaching them to Jasper's CM6 editor). |
 | **DOM prototype helpers** | Polyfills `HTMLElement.prototype.empty()`, `createEl()`, `createDiv()`, `createSpan()`, `addClass()`, `removeClass()`, `setText()`, `detach()`, etc. | Not polyfilled. Standard DOM APIs (`innerHTML = ''`, `document.createElement()`, `classList.add()`, `el.remove()`) must be used instead. |
 | **`requestUrl()` / `request()`** | Runs via Electron main-process `net.request` (bypasses browser CORS; returns `arrayBuffer` and `headers`). | Routes through Rust `plugin_request_url` (`ureq`, HTTP/HTTPS only, 5 MB cap, 30 s timeout) to bypass webview CORS while keeping `connect-src` locked down; returns `{ status, headers, text, json, arrayBuffer }` and throws on `>= 400` unless `throw: false` (`request()` returns `text`). |
-| **`app.workspace` & Views** | Full pane/leaf/tab tree, `MarkdownView` (`editor`, `file`, `getViewData`), `ItemView` (`containerEl`, `contentEl`), and `WorkspaceLeaf`. | Window hooks (`_getLeavesOfType`, `_getActiveFile`, `_getActiveViewOfType`, `_getLeaf`, `_getRightLeaf`, etc.) currently fall back to no-op stubs returning `[]` or `null`; `MarkdownView`, `ItemView`, and `WorkspaceLeaf` are minimal class stubs. |
-| **`app.metadataCache` & `fileManager`** | Live frontmatter/link/tag cache with events and `processFrontMatter` YAML mutation. | `_metadataGetCache`, `_metadataResolveLink`, `_metadataGetBacklinks` fall back to empty/null stubs; `fileManager.processFrontMatter` is a no-op; `htmlToMarkdown` returns input unchanged. |
+| **`app.workspace` & Views** | Full pane/leaf/tab tree, `MarkdownView` (`editor`, `file`, `getViewData`), `ItemView` (`containerEl`, `contentEl`), and `WorkspaceLeaf`. | `Workspace` extends `Events` (`'property-menu'` etc. supported), while leaf/active-file hooks (`_getLeavesOfType`, `_getActiveFile`, `_getActiveViewOfType`, `_getLeaf`, `_getRightLeaf`) fall back to no-op stubs returning `[]` or `null`; `MarkdownView`, `ItemView`, and `WorkspaceLeaf` are minimal class stubs. |
+| **`app.metadataCache` & `fileManager`** | Live frontmatter/link/tag cache with events and `processFrontMatter` YAML mutation. | `_metadataGetCache`, `_metadataResolveLink`, `_metadataGetBacklinks` fall back to empty/null stubs; `fileManager.createNewNote` and `trashFile` (resolving `boolean`) are wired, while `fileManager.processFrontMatter` is a no-op stub; `htmlToMarkdown` delegates to `window.JasperTurndown` when loaded. |
 | **`Plugin.addCommand()`** | Prefixes `command.id` with `<id>:` and `command.name` with `<name>: `. | Prefixes `command.id` with `<id>:` only; leaves `command.name` unchanged. |
 | **`Plugin.registerMarkdownCodeBlockProcessor()`** | `handler(source, el, ctx)` receives a container `div` to populate and supports `sortOrder`. | Passes the `<code>` element itself to `handler(block.textContent, block, ctx)` and ignores `sortOrder`. |
 | **`Plugin.registerBasesView()`** | Takes `(viewId, registration)`. | Takes `(ctor)` and delegates to `app.viewRegistry.registerBasesView(ctor)`. |
 | **`Plugin.registerGlobalFunc()` / `registerInstanceFunc()`** | `registerGlobalFunc(fn)` uses `fn.name`; `registerInstanceFunc(type, fn)` attaches to a type. | `registerGlobalFunc(name, fn)` sets `window[name]`; `registerInstanceFunc(name, fn)` sets `this[name]`. |
 | **Lifecycle & CSS order** | `plugin.load()` runs before `plugin.loadCSS()`; `onUserDisable()` does not exist; `onExternalSettingsChange()` fires on `data.json` changes. | `loadCSS()` runs before `load()` and sanitizes remote `@import`/`url(...)`; `onUserDisable()` is a Jasper extension; `onExternalSettingsChange()` is not yet wired. |
-| **UI & Utility exports** | Exports 160 symbols including `SettingGroup`, `moment`, `parseYaml`/`stringifyYaml`, `SecretStorage`, `FuzzySuggestModal` filtering UI, and interactive `Menu`. | Exports a core subset; `FuzzySuggestModal`/`SuggestModal` have no built-in input/picker rendering yet; `Menu.showAtPosition()` logs to console; `moment` and `parseYaml`/`stringifyYaml` are not exported. |
+| **UI & Utility exports** | Exports 160+ symbols including `SettingGroup`, `ConfirmationModal`, `moment`, `parseYaml`/`stringifyYaml`, `SecretStorage`, `FuzzySuggestModal` filtering UI, `loadMermaid`, `loadPixi`, and interactive `Menu`. | Exports `SettingGroup`, `SearchComponent`, `ConfirmationModal`, `prepareSimpleSearch`, diacritic/transliteration-folded `prepareFuzzySearch`, `loadMermaid` (Pele-backed), `loadPixi` (`null` — Canvas 2D graph), and `registerPropertyType`; `FuzzySuggestModal`/`SuggestModal` expose `inputEl` without a built-in picker list; `Menu.showAtPosition()` logs to console; `moment` and `parseYaml`/`stringifyYaml` are not exported. |

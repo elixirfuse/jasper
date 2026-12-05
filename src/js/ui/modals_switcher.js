@@ -12,6 +12,43 @@
 // behavior — additive, so the plain Ctrl+O flow (no argument) is unchanged.
 let _qsPickMode = null;
 
+// ── Fuzzy matching helpers ────────────────────────────────
+// Folding (accents + transliteration) comes from core/text_fold.js's
+// foldText, shared with vault search highlighting and the file-tree filter.
+
+// Subsequence fuzzy score: -1 = no match. Higher is better. Rewards a
+// substring hit, consecutive runs, and matches at word starts.
+function _fuzzyScore(query, text) {
+  const q = foldText(query).replace(/\s+/g, '');
+  const t = foldText(text);
+  if (!q) return 0;
+  const sub = t.indexOf(q);
+  if (sub >= 0) {
+    const boundary = sub === 0 || /[^a-z0-9]/.test(t[sub - 1]);
+    return 1000 + (boundary ? 200 : 0) - sub - (t.length - q.length) * 0.1;
+  }
+  let score = 0, ti = 0, run = 0;
+  for (const qc of q) {
+    const found = t.indexOf(qc, ti);
+    if (found < 0) return -1;
+    run = found === ti ? run + 1 : 0;
+    const boundary = found === 0 || /[^a-z0-9]/.test(t[found - 1]);
+    score += 1 + run * 5 + (boundary ? 8 : 0) - (found - ti) * 0.2;
+    ti = found + 1;
+  }
+  return score;
+}
+
+// Filter + rank `items` by fuzzy score on `getText(item)`; stable on ties.
+function _fuzzyFilter(items, query, getText) {
+  if (!query) return items;
+  return items
+    .map((item, i) => ({ item, i, score: _fuzzyScore(query, getText(item)) }))
+    .filter(r => r.score >= 0)
+    .sort((a, b) => b.score - a.score || a.i - b.i)
+    .map(r => r.item);
+}
+
 function openQuickSwitcher(pickMode) {
   _qsPickMode = pickMode || null;
   $('quick-switcher-modal').classList.remove('hidden');
@@ -34,7 +71,7 @@ function renderQuickSwitcherResults(query) {
     ? allFiles.filter(pickMode.filter)
     : allFiles;
   const filtered = query
-    ? files.filter(f => f.name.toLowerCase().includes(query.toLowerCase()))
+    ? _fuzzyFilter(files, query, f => f.name.replace(/\.(md|canvas)$/, ''))
     : files;
 
   if (!filtered.length) {
@@ -50,7 +87,7 @@ function renderQuickSwitcherResults(query) {
     const icon = f.name.endsWith('.canvas')
       ? `<svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>`
       : `<svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`;
-    return `<div class="qs-item${i === 0 ? ' selected' : ''}" data-file="${_escapeHtml(f.name)}" data-path="${_escapeHtml(rel)}">${icon}<span>${_escapeHtml(name)}</span>${dir ? `<span class="qs-item-path">${_escapeHtml(dir)}</span>` : ''}</div>`;
+    return `<div class="qs-item${i === 0 ? ' selected' : ''}" data-file="${_escapeHtml(f.name)}" data-path="${_escapeHtml(rel)}">${icon}<span>${query ? highlightFoldedHtml(name, query) : _escapeHtml(name)}</span>${dir ? `<span class="qs-item-path">${_escapeHtml(dir)}</span>` : ''}</div>`;
   }).join('');
 
   results.querySelectorAll('.qs-item').forEach(item => {
@@ -131,7 +168,7 @@ function renderCommandResults(query) {
   }).concat(pluginCmds);
 
   const filtered = query
-    ? commandsWithTranslatedLabels.filter(c => c.label.toLowerCase().includes(query.toLowerCase()))
+    ? _fuzzyFilter(commandsWithTranslatedLabels, query, c => c.label)
     : commandsWithTranslatedLabels;
 
   if (!filtered.length) {
@@ -161,7 +198,7 @@ function renderCommandResults(query) {
     return `
     <div class="cp-item${i === 0 && !unimpl ? ' selected' : ''}${unimpl ? ' cp-item-unimplemented' : ''}" data-cmd-id="${c.id || ''}" data-cmd-label="${_escapeHtml(c.label)}">
       ${_commandIcon(c.id)}
-      <span>${_escapeHtml(c.label)}</span>
+      <span>${query ? highlightFoldedHtml(c.label, query) : _escapeHtml(c.label)}</span>
       ${trailing}
     </div>`;
   }).join('');

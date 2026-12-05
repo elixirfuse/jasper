@@ -38,19 +38,31 @@ function renderFileTree() {
     return;
   }
 
+  // Active filter: show exactly the matched set (collapse state ignored).
+  const filterSet = _treeFilterVisibleSet();
+  if (filterSet && filterSet.size === 0) {
+    tree.innerHTML = `<div class="empty-state" data-i18n-text="generic.no_matching">${_escapeHtml(I18n.t('generic.no_matching'))}</div>`;
+    return;
+  }
+
   VAULT.forEach((item, index) => {
-    if (!isNodeVisible(index)) return;
+    if (filterSet ? !filterSet.has(index) : !isNodeVisible(index)) return;
 
     const el = document.createElement('div');
     el.className = `file-item depth-${item.depth}`;
-    el.style.paddingLeft = `${8 + item.depth * 16}px`;
+    // Logical property so tree indentation flips with dir="rtl".
+    el.style.paddingInlineStart = `${8 + item.depth * 16}px`;
     el.setAttribute('role', 'treeitem');
     el.setAttribute('tabindex', '0');
     el.setAttribute('aria-selected', 'false');
+    // Drop-target resolution (folder_drop.js) + multi-select (note_merge.js).
+    el.dataset.relPath = item.rel_path;
+    el.dataset.kind = item.type;
+    if (typeof _treeIsSelected === 'function' && _treeIsSelected(item.rel_path)) el.classList.add('selected');
 
     if (item.type === 'folder') {
       // Chevron rotates when folder is open.
-      const chevronClass = item.open ? 'folder-chevron open' : 'folder-chevron';
+      const chevronClass = (item.open || filterSet) ? 'folder-chevron open' : 'folder-chevron';
       el.innerHTML = `
         <svg class="${chevronClass}" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
         <svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
@@ -74,7 +86,10 @@ function renderFileTree() {
       const displayName = item.name.replace(/\.md$/, '').replace(/\.canvas$/, '');
       el.innerHTML = `${icon}<span>${_escapeHtml(displayName)}</span>`;
 
-      el.addEventListener('click', () => {
+      el.addEventListener('click', (ev) => {
+        // Cmd/Ctrl-click / Shift-click build a multi-selection instead of
+        // opening (note_merge.js).
+        if (typeof _treeSelectClick === 'function' && _treeSelectClick(ev, item)) return;
         $$('.file-item').forEach(e => {
           e.classList.remove('active');
           e.setAttribute('aria-selected', 'false');
@@ -96,6 +111,7 @@ function renderFileTree() {
       const openName = item.name.replace(/\.md$/, '').replace(/\.canvas$/, '');
       const isFile = item.type !== 'folder';
       showContextMenu(e.clientX, e.clientY, [
+        ...(typeof _treeMergeMenuItems === 'function' ? _treeMergeMenuItems(item) : []),
         ...(isFile ? [
           { label: 'Open in new tab', action: () => openFileInEditor(openName, relPath, null, { newTab: true }) },
           { label: 'Open to the right', action: () => openFileInEditor(openName, relPath, null, { splitDirection: 'horizontal' }) },
@@ -123,6 +139,71 @@ function renderFileTree() {
     tree.appendChild(el);
   });
 }
+
+// ── File-tree filter ─────────────────────────────────────
+// Space-separated tokens, AND-ed, matched accent-folded (foldText) against
+// the FULL vault-relative path; folders match with a trailing '/'. `-term`
+// excludes. A token ending in '/' is a folder-segment match, so
+// `-Archive/` hides that folder's whole subtree but not `MyArchive/`.
+// Ancestors of every shown node are shown so matches keep their context.
+let _treeFilterQuery = '';
+
+function parseTreeFilter(query) {
+  const include = [], exclude = [];
+  for (const tok of String(query || '').trim().split(/\s+/)) {
+    if (tok.startsWith('-')) {
+      if (tok.length > 1) exclude.push(foldText(tok.slice(1)));
+    } else if (tok) {
+      include.push(foldText(tok));
+    }
+  }
+  return { include, exclude };
+}
+
+function _treeTokenHits(path, tok) {
+  return tok.endsWith('/') ? ('/' + path).includes('/' + tok) : path.includes(tok);
+}
+
+function treeFilterMatches(relPath, isFolder, f) {
+  const p = foldText(relPath) + (isFolder ? '/' : '');
+  return f.include.every(t => _treeTokenHits(p, t)) && !f.exclude.some(t => _treeTokenHits(p, t));
+}
+
+// Set of VAULT indices to render, or null when no filter is active. VAULT is
+// a depth-first flat list, so a depth stack gives each node's ancestors in O(N).
+function _treeFilterVisibleSet() {
+  if (!_treeFilterQuery.trim()) return null;
+  const f = parseTreeFilter(_treeFilterQuery);
+  if (!f.include.length && !f.exclude.length) return null;
+  const visible = new Set();
+  const stack = []; // indices of the current ancestor chain
+  VAULT.forEach((n, i) => {
+    while (stack.length && VAULT[stack[stack.length - 1]].depth >= n.depth) stack.pop();
+    // With include terms a folder appears only via a matching descendant or
+    // its own path; with only exclusions every non-excluded node shows.
+    if (treeFilterMatches(n.rel_path, n.type === 'folder', f)) {
+      visible.add(i);
+      stack.forEach(a => visible.add(a));
+    }
+    if (n.type === 'folder') stack.push(i);
+  });
+  return visible;
+}
+
+function setFileTreeFilter(query) {
+  _treeFilterQuery = String(query || '');
+  renderFileTree();
+}
+
+document.addEventListener('input', e => {
+  if (e.target && e.target.id === 'file-tree-filter') setFileTreeFilter(e.target.value);
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && e.target && e.target.id === 'file-tree-filter' && e.target.value) {
+    e.target.value = '';
+    setFileTreeFilter('');
+  }
+});
 
 // ── Rename with [[wikilink]] rewriting (EH-0019) ─────────
 // Prompt for a new name, rename on the backend (which also rewrites any

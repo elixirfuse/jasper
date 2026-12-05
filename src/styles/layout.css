@@ -138,7 +138,8 @@ body.platform-mac.titlebar-overlay .ribbon { padding-top: calc(8px + var(--heade
   overflow-x: auto;
   overflow-y: hidden;
   gap: 2px;
-  padding: 0 4px;
+  padding-block: 0;
+  padding-inline: var(--tab-container-padding-start) var(--tab-container-padding-end);
   /* Hide scrollbar until hover — keeps the tab bar clean */
   scrollbar-width: none;
 }
@@ -156,15 +157,17 @@ body.platform-mac.titlebar-overlay .ribbon { padding-top: calc(8px + var(--heade
   max-width: 180px;
   flex-shrink: 0;
   color: var(--text-muted);
+  background: var(--tab-inner-background);
   font-size: var(--font-size-sm);
   white-space: nowrap;
   overflow: hidden;
-  border: 1px solid transparent;
+  border: var(--tab-inner-border-width) solid var(--tab-inner-border-color);
   transition: background var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard);
 }
 .tab-icon { width: 12px; height: 12px; margin-right: var(--space-1); }
 .tab:hover {
-  background: var(--hover-bg);
+  background: var(--tab-inner-background-hover);
+  border-color: var(--tab-inner-border-color-hover);
   color: var(--text);
 }
 .tab:focus-visible {
@@ -173,8 +176,8 @@ body.platform-mac.titlebar-overlay .ribbon { padding-top: calc(8px + var(--heade
 }
 .tab-active {
   color: var(--text);
-  background: var(--bg);
-  border-color: var(--border);
+  background: var(--tab-inner-background-active);
+  border-color: var(--tab-inner-border-color-active);
   border-bottom-color: transparent;
   border-radius: var(--radius-md) var(--radius-md) 0 0;
   height: 30px;
@@ -481,6 +484,7 @@ body.platform-mac.titlebar-overlay .ribbon { padding-top: calc(8px + var(--heade
   display: flex;
   align-items: center;
   padding-right: 4px;
+  background: var(--tab-container-background);
   border-bottom: 1px solid var(--border);
 }
 .workspace-tabs > .tab-actions { flex-shrink: 0; }
@@ -791,19 +795,22 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
    switch without a re-render. --pele-series-* (chart palettes) stay on
    Pele's defaults: no Jasper token set exists for categorical colors. */
 .reading-view-body .mermaid-diagram {
-  --pele-bg: var(--bg);
-  --pele-fg: var(--text);
-  --pele-muted: var(--text-muted);
-  --pele-line: var(--text-muted);
-  --pele-surface: var(--hover-bg);
-  --pele-surface-alt: var(--active-bg);
-  --pele-border: var(--border);
-  --pele-accent: var(--accent);
-  --pele-error: var(--destructive);
-  --pele-critical: var(--destructive);
-  --pele-font: var(--font-ui);
+  --pele-bg: var(--mermaid-background, var(--bg));
+  --pele-fg: var(--mermaid-text-color, var(--text));
+  --pele-muted: var(--mermaid-muted-color, var(--text-muted));
+  --pele-line: var(--mermaid-line-color, var(--text-muted));
+  --pele-surface: var(--mermaid-surface, var(--hover-bg));
+  --pele-surface-alt: var(--mermaid-surface-alt, var(--active-bg));
+  --pele-border: var(--mermaid-border-color, var(--border));
+  --pele-accent: var(--mermaid-accent, var(--accent));
+  --pele-error: var(--mermaid-error, var(--destructive));
+  --pele-critical: var(--mermaid-critical, var(--destructive));
+  --pele-font: var(--font-mermaid, var(--font-ui));
   --pele-font-mono: var(--font-mono);
-  --pele-radius: var(--radius-sm);
+  --pele-radius: var(--mermaid-radius, var(--radius-sm));
+  --pele-title-weight: var(--mermaid-title-weight, 600);
+  --pele-heading-weight: var(--mermaid-heading-weight, 600);
+  --pele-bold-weight: var(--mermaid-bold-weight, 600);
   margin: 8px 0;
   overflow-x: auto;
 }
@@ -850,6 +857,102 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
 /* Broken wikilinks rendered by the Rust parser */
 .reading-view-body a.wikilink-unresolved { color: var(--text-faint); font-style: italic; }
 .reading-view-loading, .reading-view-error { color: var(--text-muted); font-style: italic; }
+
+/* Obsidian 1.13+ Callout & 1.16+ Footnote ref compatibility primitives */
+.reading-view-body .callout {
+  --callout-color: var(--callout-default);
+  overflow: hidden;
+  border-radius: var(--callout-radius);
+  padding: var(--callout-padding);
+  margin: 1em 0;
+  /* Obsidian 1.13: --callout-color is a full CSS color. Legacy themes that
+     still set an RGB triplet (`255, 0, 0`) make color-mix() invalid, so the
+     background-color falls back to transparent while the rgba() gradient
+     below becomes valid; with a real color the reverse happens. Exactly one
+     tint layer applies either way. (Title text falls back to the body color
+     for triplets; see docs/THEME.md.) */
+  background-color: color-mix(in oklab, var(--callout-color) 10%, transparent);
+  background-image: linear-gradient(rgba(var(--callout-color), 0.1), rgba(var(--callout-color), 0.1));
+  border: var(--callout-border-width) solid color-mix(in oklab, var(--callout-color) calc(var(--callout-border-opacity) * 100%), transparent);
+}
+.reading-view-body .callout[data-callout="info"],
+.reading-view-body .callout[data-callout="todo"]      { --callout-color: var(--callout-info); }
+.reading-view-body .callout[data-callout="tip"],
+.reading-view-body .callout[data-callout="hint"],
+.reading-view-body .callout[data-callout="important"] { --callout-color: var(--callout-tip); }
+.reading-view-body .callout[data-callout="success"],
+.reading-view-body .callout[data-callout="check"],
+.reading-view-body .callout[data-callout="done"]      { --callout-color: var(--callout-success); }
+.reading-view-body .callout[data-callout="warning"],
+.reading-view-body .callout[data-callout="caution"],
+.reading-view-body .callout[data-callout="attention"],
+.reading-view-body .callout[data-callout="question"]  { --callout-color: var(--callout-warning); }
+.reading-view-body .callout[data-callout="danger"],
+.reading-view-body .callout[data-callout="error"],
+.reading-view-body .callout[data-callout="fail"],
+.reading-view-body .callout[data-callout="failure"],
+.reading-view-body .callout[data-callout="missing"],
+.reading-view-body .callout[data-callout="bug"]       { --callout-color: var(--callout-error); }
+.reading-view-body .callout[data-callout="example"]   { --callout-color: var(--callout-example); }
+.reading-view-body .callout[data-callout="quote"],
+.reading-view-body .callout[data-callout="cite"]      { --callout-color: var(--callout-quote); }
+.reading-view-body .callout-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--callout-color);
+  line-height: var(--line-height-tight);
+}
+.reading-view-body .callout-content {
+  overflow-x: auto;
+  padding: var(--callout-content-padding);
+  margin-inline-start: var(--callout-content-indent);
+}
+.reading-view-body sup.footnote-ref,
+.reading-view-body .footnote-ref {
+  background: var(--footnote-ref-background);
+  color: var(--footnote-ref-color);
+  border-radius: var(--footnote-ref-radius);
+  font-size: var(--footnote-ref-size);
+}
+.reading-view-body :is(h1, h2, h3, h4, h5, h6) .footnote-ref {
+  font-size: var(--footnote-ref-heading-size);
+}
+/* Bracketless "pill" footnote refs (Obsidian 1.16): the number alone in a
+   rounded chip; the renderer emits no literal [1] brackets. */
+.reading-view-body sup.footnote-ref {
+  padding: 0 0.45em;
+  margin-inline: 1px;
+  line-height: 1.4;
+}
+.reading-view-body sup.footnote-ref a { color: inherit; text-decoration: none; }
+.reading-view-body .footnote-definition {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: var(--font-size-sm);
+  color: var(--text-muted);
+}
+.reading-view-body .footnote-definition > p { margin: 0.2em 0; }
+.reading-view-body .footnote-backref { text-decoration: none; color: var(--link); }
+
+/* ==Highlights== and Obsidian color highlights (==🔴 text==). Plain marks use
+   Obsidian's --text-highlight-bg when a community theme sets it. */
+.reading-view-body mark {
+  background-color: var(--text-highlight-bg, var(--highlight-yellow, rgba(250, 210, 40, 0.42)));
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 2px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.reading-view-body mark.hl-red    { background-color: var(--highlight-red); }
+.reading-view-body mark.hl-orange { background-color: var(--highlight-orange); }
+.reading-view-body mark.hl-yellow { background-color: var(--highlight-yellow); }
+.reading-view-body mark.hl-green  { background-color: var(--highlight-green); }
+.reading-view-body mark.hl-blue   { background-color: var(--highlight-blue); }
+.reading-view-body mark.hl-purple { background-color: var(--highlight-purple); }
 
 /* Scrollbar styles (legacy WebKit fallback only when scrollbar-color unsupported) */
 @supports not (scrollbar-color: auto) {
@@ -933,3 +1036,43 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
     padding: 24px 20px;
   }
 }
+
+/* Fast startup (startup.js): chrome painted from the per-device startup
+   snapshot stays inert until open_vault returns — its tree rows and tabs
+   point at files that cannot be read yet. */
+body.startup-snapshot #file-tree,
+body.startup-snapshot #workspace-root-mount,
+body.startup-snapshot #header-tabs {
+  pointer-events: none;
+}
+body.startup-snapshot #file-tree { opacity: 0.6; }
+#index-status { color: var(--text-muted, inherit); font-variant-numeric: tabular-nums; }
+
+/* ── File-tree multi-select (note_merge.js) ── */
+.file-item.selected { background: color-mix(in oklab, var(--accent) 18%, transparent); }
+
+/* ── Source mode (actions_extra.js) ──
+   Live preview is still a placeholder extension (cm-editor.js livePreviewExt),
+   so Source mode is marked by the monospace editor font. */
+.is-source-mode .cm-content { font-family: var(--font-editor-mono, var(--font-mono)); }
+#view-mode-status { cursor: pointer; }
+
+/* ── Right-to-left interface (Settings > Interface) ──
+   dir="rtl" on <html> already mirrors every flex row (ribbon/sidebars/tab
+   strip/status bar swap sides by source order). These rules flip the
+   remaining physical edges. Not flipped: resize-handle drag math (resize.js),
+   canvas/graph coordinates, the macOS traffic-light inset. */
+[dir="rtl"] .ribbon { border-right: none; border-left: 1px solid var(--border); }
+[dir="rtl"] .header-left { padding-right: 0; padding-left: 6px; margin-right: 0; margin-left: 2px; border-right: none; border-left: 1px solid var(--border); }
+[dir="rtl"] .header-right { padding-right: 0; padding-left: 6px; }
+[dir="rtl"] .tab-icon { margin-right: 0; margin-left: var(--space-1); }
+[dir="rtl"] .left-panel { border-right: none; border-left: 1px solid var(--border); }
+[dir="rtl"] .left-panel.collapsed { border-left-color: transparent; }
+[dir="rtl"] .right-panel { border-left: none; border-right: 1px solid var(--border); }
+[dir="rtl"] .right-panel.collapsed { border-right-color: transparent; }
+[dir="rtl"] .folder-item { padding-left: 0; padding-right: calc(8px + var(--depth, 0) * 16px); }
+[dir="rtl"] .folder-chevron:not(.open) { transform: scaleX(-1); }
+[dir="rtl"] .editor-body ul, [dir="rtl"] .editor-body ol,
+[dir="rtl"] .reading-view-body ul, [dir="rtl"] .reading-view-body ol { padding-left: 0; padding-right: 24px; }
+[dir="rtl"] .editor-body blockquote, [dir="rtl"] .reading-view-body blockquote { border-left: none; border-right: 3px solid var(--accent); }
+[dir="rtl"] .file-item.depth-1 { padding-left: 0; }

@@ -9,6 +9,9 @@ pub struct VaultRegistryView {
     pub path: String,
     pub ts: u64,
     pub open: bool,
+    /// Temporary "open file from outside the vault" entry (see
+    /// [`VaultEntry::temporary`]); lets the vault manager label it.
+    pub temporary: bool,
 }
 
 impl From<(&String, &VaultEntry)> for VaultRegistryView {
@@ -18,6 +21,7 @@ impl From<(&String, &VaultEntry)> for VaultRegistryView {
             path: e.path.clone(),
             ts: e.ts,
             open: e.open,
+            temporary: e.temporary,
         }
     }
 }

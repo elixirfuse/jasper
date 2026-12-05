@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<!--
+  Bases Kanban / groups headless test (bases_kanban.js, bases_groups.js,
+  bases_view.js toolbar). Run via Playwright (bases-kanban-headless.spec.js).
+
+  Covers: kanban render (columns = groups, cards = rows, "(No value)" label),
+  "Showing X of Y" when limit truncates (and absent when it doesn't),
+  drag-drop invoking set_frontmatter_property (incl. note.* key strip and
+  missing-bucket removal), file.folder drop invoking rename_entry (not the
+  property write), read-only formula.* boards, dirty-tab refusal, column and
+  table-group collapse, and the Groups menu (hide, reorder, add column).
+
+  RESIDUAL (manual, macOS runtime-only): real drag gestures in the Tauri
+  webview, and the on-disk frontmatter edit / file move landing.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Headless Bases Kanban + groups</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
+    .pass { color: #4caf50; } .fail { color: #f44336; font-weight: bold; }
+    pre { margin: 0; } .hidden { display: none; }
+  </style>
+</head>
+<body>
+<div id="output"></div>
+<div class="workspace-leaf" data-leaf-id="leaf-1">
+  <div data-role="view-base">
+    <div class="base-table-container" data-role="base-table-container"></div>
+    <div class="base-empty hidden" data-role="base-empty"></div>
+  </div>
+</div>
+
+<script>
+'use strict';
+const results = [];
+let failures = 0;
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label + (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__ = results;
+}
+
+// ── Stubs for globals outside this fixture's scripts ──────
+const openFileCalls = [];
+function openFileInEditor(name, path) { openFileCalls.push({ name, path }); }
+function _leafEl(leafId, role) {
+  const leafNode = document.querySelector(`.workspace-leaf[data-leaf-id="${CSS.escape(String(leafId))}"]`);
+  return leafNode ? leafNode.querySelector(`[data-role="${role}"]`) : null;
+}
+const toasts = [];
+function showToast(msg) { toasts.push(msg); }
+const refreshed = [];
+function _refreshCleanTabFromDisk(leaf, tab) { refreshed.push(tab.path); }
+let treeReloads = 0;
+async function reloadVaultTree() { treeReloads++; }
+function renderTabs() {}
+function requestSaveWorkspace() {}
+
+const state = {
+  workspace: {
+    root: {
+      kind: 'leaf', id: 'leaf-1',
+      tabs: [
+        { id: 'tab-1', title: 'board', type: 'base', path: 'board.base', dirty: false, content: '' },
+        { id: 'tab-2', title: 'a', type: 'md', path: 'Notes/a.md', dirty: false, content: '' },
+      ],
+      activeTabId: 'tab-1',
+    },
+    activeLeafId: 'leaf-1',
+  },
+};
+const TAB = state.workspace.root.tabs[0];
+</script>
+
+<script src="../js/api/api.js"></script>
+<script src="../js/translations/translations.js"></script>
+<script src="../js/core/l10n.js"></script>
+<script src="../js/api/api_io.js"></script>
+<script src="../js/workspace/workspace.js"></script>
+<script src="../js/workspace/bases_view.js"></script>
+<script src="../js/workspace/bases_groups.js"></script>
+<script src="../js/workspace/bases_kanban.js"></script>
+
+<script>
+'use strict';
+const calls = [];
+let queryResult = null;
+window.__TAURI__ = {
+  core: {
+    invoke(cmd, args) {
+      calls.push({ cmd, args });
+      if (cmd === 'query_base') return Promise.resolve(JSON.parse(JSON.stringify(queryResult)));
+      if (cmd === 'set_frontmatter_property') return Promise.resolve(null);
+      if (cmd === 'create_folder') return Promise.resolve({});
+      if (cmd === 'rename_entry') return Promise.resolve({ old_rel: args.from, new_rel: args.to, links_rewritten: 0 });
+      return Promise.reject({ code: 'Unknown', message: 'unexpected command: ' + cmd });
+    },
+  },
+};
+
+const row = (path, fm) => ({ path, frontmatter: fm || {} });
+const STATUS_BOARD = {
+  view_name: 'Board', view_type: 'kanban', columns: ['status'], rows: [],
+  group_by: 'status', total_rows: 5,
+  groups: [
+    { key: 'todo', rows: [row('Notes/a.md', { status: 'todo' }), row('Notes/b.md', { status: 'todo' })] },
+    { key: 'done', rows: [row('Notes/c.md', { status: 'done' })] },
+    { key: '(none)', missing: true, rows: [row('Notes/d.md')] },
+  ],
+};
+
+const tick = (ms = 30) => new Promise(r => setTimeout(r, ms));
+const container = () => document.querySelector('[data-role="base-table-container"]');
+const cols = () => Array.from(container().querySelectorAll('.base-kanban-column'));
+const col = id => container().querySelector(`.base-kanban-column[data-group-id="${CSS.escape(id)}"]`);
+const card = path => container().querySelector(`.base-card[data-path="${CSS.escape(path)}"]`);
+const lastOf = cmd => calls.filter(c => c.cmd === cmd).pop();
+const countOf = cmd => calls.filter(c => c.cmd === cmd).length;
+
+async function load(result) {
+  queryResult = result;
+  _loadBaseTab('leaf-1', TAB);
+  await tick();
+}
+async function dragTo(path, groupId) {
+  const dt = new DataTransfer();
+  card(path).dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
+  const target = col(groupId);
+  target.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+  target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+  await tick();
+}
+</script>
+<script src="bases-kanban-cases.js"></script>
+</body>
+</html>

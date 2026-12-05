@@ -147,6 +147,8 @@ function _emptyTabMenuHTML() {
     { action: 'create-new-note',     label: I18n.t('empty_tab.create_note'), sc: chord('N') },
     { action: 'open-quick-switcher', label: I18n.t('empty_tab.go_to_file'),  sc: chord('O') },
     { action: 'open-daily-note',     label: I18n.t('ribbon.open_daily_note'), sc: '' },
+    { action: 'create-base',         label: I18n.t('empty_tab.new_base'),    sc: '' },
+    { action: 'create-canvas',       label: I18n.t('empty_tab.new_canvas'),  sc: '' },
     { action: 'close-tab',           label: I18n.t('empty_tab.close'),       sc: chord('W') },
   ];
   const actionsHtml = rows.map(r =>
@@ -233,6 +235,8 @@ registerView('md', {
         if (handle && tab.vim != null) {
           handle.reconfigure({ vim: tab.vim });
         }
+        // Editing view (live preview) vs Source mode (actions_extra.js).
+        if (typeof _applySourceMode === 'function') _applySourceMode(leafId, tab, handle);
         if (isFocused) updateWordCount();
       } else {
         // Pathless tab has no CM6 editor; clear any stale handle.

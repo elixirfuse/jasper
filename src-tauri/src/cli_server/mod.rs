@@ -24,6 +24,8 @@ pub mod completions;
 pub mod daemon;
 /// Wire framing protocol parsing and header handling.
 pub mod framing;
+/// Executes CLI vault verbs through the GUI's mutation path.
+pub mod ops_exec;
 /// Path helpers for sockets and named pipes.
 pub mod paths;
 /// Pure interactive-TUI state machine (line buffer, key decoder, ANSI
@@ -146,12 +148,28 @@ fn install_symlink(exe: &std::path::Path, target: &std::path::Path) -> Result<()
 /// Each `(name, payload)` pair mirrors exactly what a live `cli://...` event
 /// carries (payload is the same JSON-encoded string); the frontend parses and
 /// replays them through the same handlers used for the live event listeners.
+///
+/// Also drains OS-originated "open external file" events queued for THIS
+/// window (only the primary window receives them; draining marks it ready for
+/// live delivery). They use the same `cli://open-vault`/`cli://open-file`
+/// shape, so the frontend replays them through the same handlers.
 #[tauri::command]
-pub fn take_pending_cli_events(state: State<AppState>) -> Vec<(String, String)> {
-    std::mem::take(&mut *state.pending_cli_events.lock().unwrap())
-        .into_iter()
-        .map(|(name, payload)| (name.to_string(), payload))
-        .collect()
+pub fn take_pending_cli_events(
+    state: State<AppState>,
+    window: tauri::WebviewWindow,
+) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> =
+        std::mem::take(&mut *state.pending_cli_events.lock().unwrap())
+            .into_iter()
+            .map(|(name, payload)| (name.to_string(), payload))
+            .collect();
+    use tauri::Manager as _;
+    out.extend(crate::commands::external_open::drain_external_for(
+        window.app_handle(),
+        &state,
+        window.label(),
+    ));
+    out
 }
 
 /// Returns `true` if `dir` is not already present as an entry in `existing_path`

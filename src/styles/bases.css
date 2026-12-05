@@ -1,0 +1,140 @@
+/* ═══════════════════════════════════════════════════════
+   JASPER UI — bases.css
+   .base view chrome beyond the plain table (components.css owns
+   .base-table): toolbar + "Showing X of Y", collapsible groups, the Group
+   menu popover, and the Kanban board (bases_kanban.js).
+   ═══════════════════════════════════════════════════════ */
+
+.base-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0 8px;
+}
+.base-count {
+  margin-left: auto;
+  color: var(--text-faint);
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Popovers (export + group menu) share the floating-menu look. */
+.base-export-menu,
+.base-group-menu {
+  z-index: var(--z-popover);
+  min-width: 180px;
+  padding: 4px;
+  background: var(--popover, var(--modal-bg));
+  color: var(--popover-foreground, var(--text));
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+}
+.base-export-item { padding: 4px 8px; border-radius: var(--radius-sm); cursor: pointer; }
+.base-export-item:hover { background: var(--hover-bg); }
+
+.base-group-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+}
+.base-group-menu-label {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.base-group-menu-item button,
+.base-group-toggle {
+  background: none;
+  border: 0;
+  padding: 0 4px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.base-group-menu-item button:disabled { opacity: 0.35; cursor: default; }
+.base-group-add {
+  display: flex;
+  gap: 4px;
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-subtle, var(--border));
+}
+.base-group-add input { flex: 1; min-width: 0; }
+
+/* Collapsible groups (table / cards / list). */
+.base-group { margin-bottom: 12px; }
+.base-group-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 0;
+  color: var(--text);
+  font-weight: 600;
+}
+.base-group-summary { color: var(--text-muted); font-weight: 400; }
+.base-group.collapsed > .base-group-body { display: none; }
+
+/* Card grid + list (also used for Kanban cards). */
+.base-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 8px;
+}
+.base-card {
+  padding: 8px 10px;
+  background: var(--card, var(--panel-bg));
+  color: var(--card-foreground, var(--text));
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+.base-card:hover { background: var(--hover-bg); }
+.base-card-title { font-weight: 600; color: var(--text); margin-bottom: 4px; }
+.base-card-prop { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.base-card-prop-key { color: var(--text-faint); }
+.base-list-item { padding: 4px 6px; border-radius: var(--radius-sm); cursor: pointer; }
+.base-list-item:hover { background: var(--hover-bg); }
+
+/* Kanban board. */
+.base-kanban {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  overflow-x: auto;
+  padding-bottom: 8px;
+}
+.base-kanban-hint { margin: 0 0 8px; color: var(--text-faint); }
+.base-kanban-column {
+  flex: 0 0 260px;
+  display: flex;
+  flex-direction: column;
+  max-height: 100%;
+  background: var(--muted, var(--panel-bg));
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+.base-kanban-column.collapsed { flex-basis: auto; }
+.base-kanban-column.collapsed .base-kanban-cards { display: none; }
+.base-kanban-column.drop-target { border-color: var(--accent); }
+.base-kanban-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  font-weight: 600;
+  color: var(--text);
+}
+.base-kanban-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.base-kanban-count { margin-left: auto; color: var(--text-faint); font-weight: 400; }
+.base-kanban-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 6px 6px;
+  overflow-y: auto;
+}
+.base-card[draggable="true"] { cursor: grab; }
+.base-card.dragging { opacity: 0.5; }

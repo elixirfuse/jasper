@@ -33,7 +33,8 @@ fn default_hotkeys_has_expected_commands() {
     );
     assert_eq!(m.get("open-settings").unwrap(), &vec!["mod+,".to_owned()]);
     // Spot-check count so a new command isn't silently forgotten.
-    assert_eq!(m.len(), 12, "default command count changed: {m:?}");
+    assert_eq!(m.get("reset-font-size").unwrap(), &vec!["mod+0".to_owned()]);
+    assert_eq!(m.len(), 15, "default command count changed: {m:?}");
 }
 
 #[test]

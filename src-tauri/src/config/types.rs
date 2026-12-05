@@ -28,6 +28,18 @@ pub struct VaultEntry {
     /// Whether a window was open for this vault at last close.
     #[serde(default)]
     pub open: bool,
+    /// A throwaway vault created by "open file from outside the vault" / an OS
+    /// file association: the picked file's parent folder, opened so the normal
+    /// containment/session-token/watcher path applies unchanged. Removed from
+    /// the registry on teardown and pruned on startup (crash leftovers), and
+    /// the automatic `.jasper/` flushes are skipped while it is active. Skipped
+    /// when false so ordinary entries serialize exactly as before.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub temporary: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 fn default_locale() -> String {
@@ -52,6 +64,17 @@ pub struct GlobalConfig {
     /// Active interface locale (L10n).
     #[serde(default = "default_locale")]
     pub locale: String,
+
+    /// Display format for date/datetime properties (moment-style tokens).
+    /// Validated by [`super::datetime::sanitize`] on load and save.
+    #[serde(default = "super::datetime::default_date_format")]
+    pub date_format: String,
+    /// Calendar first weekday: "auto" (locale), "sunday", "monday", "saturday".
+    #[serde(default = "super::datetime::default_auto")]
+    pub first_day_of_week: String,
+    /// Clock style for datetime display/picker: "auto" (locale), "on", "off".
+    #[serde(default = "super::datetime::default_auto")]
+    pub time_24h: String,
 
     /// Vault registry: `vaultId` (16 hex) -> entry.
     #[serde(default)]
@@ -125,6 +148,18 @@ pub struct GlobalConfig {
     /// silently swapping `main.js` after the user trusted a plugin id.
     #[serde(default)]
     pub trusted_plugin_hashes: BTreeMap<String, BTreeMap<String, String>>,
+
+    /// Per-device opt-in for CSS snippets, keyed by vault id -> snippet names
+    /// (see `crate::snippets`). A synced `.jasper/snippets.json` "enabled"
+    /// flag alone never applies a snippet on a new device. Missing key =
+    /// empty (default-deny).
+    #[serde(default)]
+    pub trusted_snippets: BTreeMap<String, BTreeSet<String>>,
+
+    /// File Recovery snapshot interval/retention (per-device; snapshots live
+    /// in the app config dir, never in the vault). See `crate::recovery`.
+    #[serde(default)]
+    pub file_recovery: crate::recovery::RecoverySettings,
 
     /// Sync account session (EH-0009 REST handshake), if the user has
     /// signed in. `None` means signed out. This is a *session* token

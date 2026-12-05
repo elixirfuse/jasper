@@ -1,6 +1,6 @@
 use serde::Serialize;
 use std::sync::Arc;
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use super::helpers::{clone_root, mutate_and_record, record_write, run_mutation, with_root};
 use crate::{fsio, metadata, AppState, FileNode, FileStat, VaultError};
@@ -68,8 +68,8 @@ pub fn get_vault_fs_info(state: State<AppState>) -> VaultFsInfo {
 /// backlinks/tags/graph reflect the edit immediately instead of waiting for
 /// the debounced watcher — whose own reindex of this exact write is
 /// suppressed by `record_write`'s echo window and would otherwise never run.
-fn reindex_after_write(state: &State<AppState>, rel: &str) {
-    if !rel.ends_with(".md") {
+pub(super) fn reindex_after_write(state: &State<AppState>, rel: &str) {
+    if !rel.ends_with(".md") && !rel.ends_with(".canvas") {
         return;
     }
     let Ok(root) = clone_root(state) else {
@@ -88,13 +88,19 @@ pub fn write_file(
     rel: String,
     contents: String,
     mtime_ms: Option<u128>,
+    app: AppHandle,
     state: State<AppState>,
 ) -> Result<(), VaultError> {
     let rel_for_op = rel.clone();
+    // File Recovery: keep the content for the (throttled) post-write snapshot.
+    let snap = rel.ends_with(".md").then(|| contents.clone());
     mutate_and_record(&state, &rel, move |root| {
         fsio::write_file_at(root, &rel_for_op, &contents, mtime_ms)
     })?;
     reindex_after_write(&state, &rel);
+    if let Some(c) = snap {
+        super::recovery::snapshot_hook(&app, &state, &rel, &c, false);
+    }
     Ok(())
 }
 
@@ -292,7 +298,19 @@ pub fn rename_entry(
 
 /// Delete an entry.
 #[tauri::command]
-pub fn delete_entry(rel: String, mode: String, state: State<AppState>) -> Result<(), VaultError> {
+pub fn delete_entry(
+    rel: String,
+    mode: String,
+    app: AppHandle,
+    state: State<AppState>,
+) -> Result<(), VaultError> {
+    // File Recovery: force a pre-image snapshot of a note before it is
+    // deleted (permanent deletes have no trash to fall back on).
+    if rel.ends_with(".md") {
+        if let Ok(current) = with_root(&state, |root| fsio::read_file_at(root, &rel)) {
+            super::recovery::snapshot_hook(&app, &state, &rel, &current, true);
+        }
+    }
     let rel_for_op = rel.clone();
     mutate_and_record(&state, &rel, move |root| {
         fsio::delete_at(root, &rel_for_op, &mode)

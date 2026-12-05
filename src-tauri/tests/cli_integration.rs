@@ -156,6 +156,7 @@ fn dispatch_open_file_same_vault_emits_one_event() {
             path: root.to_string_lossy().into_owned(),
             ts: 0,
             open: true,
+            temporary: false,
         },
     );
     let req = CliRequest::OpenFile {
@@ -186,6 +187,7 @@ fn dispatch_open_file_different_vault_emits_open_vault_then_open_file() {
             path: "/other".into(),
             ts: 0,
             open: true,
+            temporary: false,
         },
     );
     cfg.vaults.insert(
@@ -194,6 +196,7 @@ fn dispatch_open_file_different_vault_emits_open_vault_then_open_file() {
             path: root.to_string_lossy().into_owned(),
             ts: 0,
             open: false,
+            temporary: false,
         },
     );
     let req = CliRequest::OpenFile {
@@ -225,6 +228,7 @@ fn dispatch_search_emits_search_event() {
             path: root.to_string_lossy().into_owned(),
             ts: 0,
             open: true,
+            temporary: false,
         },
     );
     let req = CliRequest::Search {
@@ -258,6 +262,7 @@ fn dispatch_cwd_ancestor_resolves_when_no_explicit_vault() {
             path: root.to_string_lossy().into_owned(),
             ts: 0,
             open: true,
+            temporary: false,
         },
     );
     let cwd = root.to_string_lossy().into_owned();
@@ -295,6 +300,7 @@ fn dispatch_cwd_ancestor_when_no_active_vault_emits_open_vault_first() {
             path: root.to_string_lossy().into_owned(),
             ts: 0,
             open: false,
+            temporary: false,
         },
     );
     let cwd = root.to_string_lossy().into_owned();

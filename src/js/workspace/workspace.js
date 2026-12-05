@@ -338,12 +338,27 @@ function _serializeFloatingWindow(fw) {
   };
 }
 
+// Sidebar dock state. `views` (sidebar_views.js placement: ordered view ids)
+// is optional and only written when present; Rust preserves it through
+// SidebarState's #[serde(flatten)] extra. Absent = each view's defaultSide.
+function _serializeSidebar(sb, defaultCollapsed) {
+  const out = { collapsed: sb ? !!sb.collapsed : defaultCollapsed };
+  const views = _sanitizeSidebarViews(sb && sb.views);
+  if (views) out.views = views;
+  return out;
+}
+
+function _sanitizeSidebarViews(raw) {
+  if (!Array.isArray(raw)) return null;
+  return raw.filter(v => typeof v === 'string' && v.length > 0 && v.length <= 64).slice(0, 64);
+}
+
 function serializeWorkspace(workspace) {
   return {
     root: _serializeNode(workspace.root),
     activeLeafId: workspace.activeLeafId,
-    leftSidebar: { collapsed: !!(workspace.leftSidebar && workspace.leftSidebar.collapsed) },
-    rightSidebar: { collapsed: !!(workspace.rightSidebar && workspace.rightSidebar.collapsed) },
+    leftSidebar: _serializeSidebar(workspace.leftSidebar, false),
+    rightSidebar: _serializeSidebar(workspace.rightSidebar, true),
     floatingWindows: Array.isArray(workspace.floatingWindows) ? workspace.floatingWindows.map(_serializeFloatingWindow) : [],
   };
 }
@@ -430,5 +445,11 @@ function deserializeWorkspace(json) {
   const floatingWindows = Array.isArray(json.floatingWindows)
     ? json.floatingWindows.map(_deserializeFloatingWindow).filter(Boolean)
     : [];
-  return { root, activeLeafId, leftSidebar: { collapsed }, rightSidebar: { collapsed: rightCollapsed }, floatingWindows };
+  const leftSidebar = { collapsed };
+  const rightSidebar = { collapsed: rightCollapsed };
+  const leftViews = _sanitizeSidebarViews(json.leftSidebar && json.leftSidebar.views);
+  const rightViews = _sanitizeSidebarViews(json.rightSidebar && json.rightSidebar.views);
+  if (leftViews) leftSidebar.views = leftViews;
+  if (rightViews) rightSidebar.views = rightViews;
+  return { root, activeLeafId, leftSidebar, rightSidebar, floatingWindows };
 }

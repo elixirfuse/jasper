@@ -69,6 +69,11 @@ const DENIED_SCHEMES: &[&str] = &["javascript", "vbscript", "file", "data"];
 /// real side effects (opener/dialog) based on this verdict.
 #[doc(hidden)]
 pub fn classify(url: &Url) -> NavDecision {
+    // Backport shared obfuscation/BiDi-override guard from jasper-core.
+    if jasper_core::nav_policy::contains_obfuscated_uri_chars(url.as_str()) {
+        return NavDecision::Deny;
+    }
+
     let scheme = url.scheme();
 
     // Hard-deny dangerous script/file schemes first (defense-in-depth).
@@ -342,5 +347,11 @@ mod tests {
             classify(&u("ftp://example.com/file")),
             NavDecision::ConfirmScheme("ftp".into())
         );
+    }
+
+    #[test]
+    fn deny_bidi_and_obfuscated_urls() {
+        let bidi_url = Url::parse("https://example.com/\u{202E}txt.exe").unwrap();
+        assert_eq!(classify(&bidi_url), NavDecision::Deny);
     }
 }

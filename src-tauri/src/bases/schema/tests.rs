@@ -152,3 +152,20 @@ fn deeply_nested_filter_combinators_error_not_panic() {
     let err = parse_filter_node(nested);
     assert!(err.is_err(), "expected a depth-cap error, got {err:?}");
 }
+
+#[test]
+fn keeps_group_order_and_unknown_view_keys() {
+    let schema = parse_base(concat!(
+        "views:\n",
+        "  - type: kanban\n",
+        "    name: Board\n",
+        "    groupOrder:\n",
+        "      - Done\n",
+        "      - Todo\n",
+        "    hiddenGroups: x\n",
+    ))
+    .unwrap();
+    let v = &schema.views[0];
+    assert_eq!(v.group_order, vec!["Done".to_string(), "Todo".to_string()]);
+    assert!(v.extra.iter().any(|(k, _)| k == "hiddenGroups"));
+}

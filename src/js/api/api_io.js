@@ -121,6 +121,14 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // Set (value string) or remove (value null) ONE top-level frontmatter
+  // property of a .md note; the rest of the file is left byte-identical.
+  // Backs Bases Kanban card moves.
+  setFrontmatterProperty(rel, key, value) {
+    return window.__TAURI__.core.invoke('set_frontmatter_property', { rel, key, value })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // Resolve a raw [[wikilink]] target to a vault-relative path.
   resolveWikilink(target) {
     return window.__TAURI__.core.invoke('resolve_wikilink', { target })
@@ -153,6 +161,54 @@ Object.assign(api, {
   // for the graph's tag-coloring mode (§12), instead of N get_file_metadata
   // round-trips. Tags come back verbatim (no '#', case preserved); the graph
   // lowercases for grouping.
+  // Vault-wide frontmatter keys with file counts (global Properties view).
+  getAllProperties() {
+    return window.__TAURI__.core.invoke('get_all_properties')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Sanitized .jasper/bookmarks.json `items` array.
+  getBookmarks() {
+    return window.__TAURI__.core.invoke('get_bookmarks')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Persist the full bookmarks `items` array.
+  setBookmarks(items) {
+    return window.__TAURI__.core.invoke('set_bookmarks', { items })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // File Recovery (local per-device snapshots, commands/recovery.rs).
+  getFileRecoverySettings() {
+    return window.__TAURI__.core.invoke('get_file_recovery_settings')
+      .catch(err => { throw _normaliseError(err); });
+  },
+  setFileRecoverySettings(settings) {
+    return window.__TAURI__.core.invoke('set_file_recovery_settings', { settings })
+      .catch(err => { throw _normaliseError(err); });
+  },
+  listRecoveryFiles() {
+    return window.__TAURI__.core.invoke('list_recovery_files')
+      .catch(err => { throw _normaliseError(err); });
+  },
+  listFileSnapshots(rel) {
+    return window.__TAURI__.core.invoke('list_file_snapshots', { rel })
+      .catch(err => { throw _normaliseError(err); });
+  },
+  readFileSnapshot(rel, ts) {
+    return window.__TAURI__.core.invoke('read_file_snapshot', { rel, ts })
+      .catch(err => { throw _normaliseError(err); });
+  },
+  restoreFileSnapshot(rel, ts) {
+    return window.__TAURI__.core.invoke('restore_file_snapshot', { rel, ts })
+      .catch(err => { throw _normaliseError(err); });
+  },
+  clearFileRecovery() {
+    return window.__TAURI__.core.invoke('clear_file_recovery')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   getFileTags() {
     return window.__TAURI__.core.invoke('get_file_tags')
       .catch(err => { throw _normaliseError(err); });

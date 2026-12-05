@@ -53,7 +53,8 @@ async function renderVaultManagerList() {
   // (a synced folder path can carry attacker-chosen segments).
   list.innerHTML = vaults.map(v => {
     const name = _vaultDisplayName(v.path);
-    const badge = v.open ? ` <span class="vault-open-badge" data-i18n-text="vault.open_badge">open</span>` : '';
+    const badge = (v.open ? ` <span class="vault-open-badge" data-i18n-text="vault.open_badge">open</span>` : '') +
+      (v.temporary ? ` <span class="vault-open-badge" data-i18n-text="vault.temporary_badge">temporary</span>` : '');
     return `<div class="vault-row" data-id="${_escapeHtml(v.id)}">
         <div class="vault-row-main" data-role="open">
           <span class="vault-row-name">${_escapeHtml(name)}${badge}</span>
@@ -67,13 +68,23 @@ async function renderVaultManagerList() {
   list.querySelectorAll('.vault-row').forEach(row => {
     const id = row.dataset.id;
     const main = row.querySelector('[data-role="open"]');
-    if (main) main.addEventListener('click', () => _vaultManagerOpen(id));
+    // Plain click and Cmd/Ctrl-click both REPLACE this window's vault: one
+    // process-wide vault identity means a second full-vault window is not
+    // supported (blocked on the per-window identity design). Cmd/Ctrl-click
+    // is the documented explicit "open here" gesture (vault.open_here_hint).
+    if (main) {
+      main.title = I18n.t('vault.open_here_hint');
+      main.addEventListener('click', e => _vaultManagerOpen(id, { replace: !!(e.metaKey || e.ctrlKey) }));
+    }
     const rm = row.querySelector('[data-role="remove"]');
     if (rm) rm.addEventListener('click', e => { e.stopPropagation(); _vaultManagerRemove(id); });
   });
 }
 
-async function _vaultManagerOpen(id) {
+// opts.replace (Cmd/Ctrl-click) is accepted for clarity; plain click already
+// replaces, so both go through the same single-window open path.
+async function _vaultManagerOpen(id, opts) {
+  void opts;
   try {
     const nodes = await api.openVault(id);
     await _applyOpenedVault(nodes);
@@ -100,7 +111,44 @@ function _showVaultCreateForm() {
   const parentEl = $('vault-create-parent');
   if (nameEl) nameEl.value = '';
   if (parentEl) parentEl.value = '';
+  _populateVaultCopyFrom();
   setTimeout(() => nameEl && nameEl.focus(), 50);
+}
+
+// "Copy settings from": list registered (non-temporary) vaults by id. The
+// backend resolves the id against the registry, never a frontend path.
+async function _populateVaultCopyFrom() {
+  const sel = $('vault-create-copy-from');
+  if (!sel) return;
+  let vaults = [];
+  try { vaults = (await api.listVaults()) || []; } catch (_) { vaults = []; }
+  sel.innerHTML = `<option value="" data-i18n-text="vault.copy_from_none">None</option>` +
+    vaults.filter(v => !v.temporary).map(v =>
+      `<option value="${_escapeHtml(v.id)}">${_escapeHtml(_vaultDisplayName(v.path))}</option>`
+    ).join('');
+  translateDOMTree(sel);
+  sel.value = '';
+  if (!sel._copyBound) {
+    sel._copyBound = true;
+    sel.addEventListener('change', _syncVaultCopyOptions);
+  }
+  _syncVaultCopyOptions();
+}
+
+function _syncVaultCopyOptions() {
+  const sel = $('vault-create-copy-from');
+  $('vault-copy-options')?.classList.toggle('hidden', !(sel && sel.value));
+}
+
+// { copyFrom, copy } for create_vault, or nulls when no source is chosen.
+function _vaultCopySelection() {
+  const id = $('vault-create-copy-from')?.value || '';
+  if (!id) return { copyFrom: null, copy: null };
+  const copy = {};
+  document.querySelectorAll('#vault-copy-options input[data-copy]').forEach(cb => {
+    copy[cb.dataset.copy] = cb.checked;
+  });
+  return { copyFrom: id, copy };
 }
 
 function _hideVaultCreateForm() {
@@ -121,7 +169,8 @@ async function _vaultManagerCreateConfirm() {
   if (!name) { showToast(I18n.t('vault.need_name')); return; }
   if (!parent) { showToast(I18n.t('vault.need_location')); return; }
   try {
-    const nodes = await api.createVault(parent, name);
+    const { copyFrom, copy } = _vaultCopySelection();
+    const nodes = await api.createVault(parent, name, copyFrom, copy);
     await _applyOpenedVault(nodes);
     closeVaultManager(true);
   } catch (err) {

@@ -247,6 +247,25 @@ Object.assign(api, {
   // well-formed theme manifest ({ name, dir, version, minAppVersion, author }).
   // Malformed / name≠folder themes are skipped by the backend. Rejects with
   // NoVault when no vault is open.
+  // CSS snippets (.jasper/snippets/*.css). readCssSnippet is refused by the
+  // backend unless the snippet is enabled AND trusted on this device.
+  listCssSnippets() {
+    return window.__TAURI__.core.invoke('list_css_snippets')
+      .catch(err => { throw _normaliseError(err); });
+  },
+  readCssSnippet(name) {
+    return window.__TAURI__.core.invoke('read_css_snippet', { name })
+      .catch(err => { throw _normaliseError(err); });
+  },
+  setCssSnippetEnabled(name, enabled) {
+    return window.__TAURI__.core.invoke('set_css_snippet_enabled', { name, enabled })
+      .catch(err => { throw _normaliseError(err); });
+  },
+  openSnippetsFolder() {
+    return window.__TAURI__.core.invoke('open_snippets_folder')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   listThemes() {
     return window.__TAURI__.core.invoke('list_themes')
       .catch(err => { throw _normaliseError(err); });

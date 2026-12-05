@@ -113,6 +113,95 @@
   --z-tooltip:                400;
   --z-toast:                  500;
 
+  /* ── Obsidian 1.13–1.16 theme compatibility tokens ── */
+  /* Callouts (standard CSS colors per Obsidian 1.13+, not RGB triplets) */
+  --callout-default:          var(--info);
+  --callout-info:             var(--info);
+  --callout-tip:              var(--success);
+  --callout-success:          var(--success);
+  --callout-warning:          var(--warning-amber);
+  --callout-error:            var(--destructive);
+  --callout-fail:             var(--destructive);
+  --callout-bug:              var(--destructive);
+  --callout-question:         var(--warning-amber);
+  --callout-summary:          var(--info);
+  --callout-todo:             var(--info);
+  --callout-important:        var(--accent-text);
+  --callout-example:          var(--accent-text);
+  --callout-quote:            var(--text-muted);
+  --callout-color:            var(--callout-default);
+  --callout-padding:          12px 12px 12px 24px;
+  --callout-radius:           var(--radius-sm);
+  --callout-content-padding:  0;
+  --callout-content-indent:   0;
+  --callout-border-width:     0px;
+  --callout-border-opacity:   0.25;
+
+  /* Tooltips */
+  --tooltip-background:       var(--modal-bg);
+  --tooltip-color:            var(--text);
+  --tooltip-font-size:        var(--font-size-xs);
+  --tooltip-font-weight:      500;
+  --tooltip-line-height:      var(--line-height-tight);
+  --tooltip-max-width:        300px;
+  --tooltip-padding:          4px 8px;
+  --tooltip-radius:           var(--radius-sm);
+  --tooltip-shadow:           var(--shadow-sm);
+
+  /* Notices / Toasts */
+  --notice-background:        var(--modal-bg);
+  --notice-border:            1px solid var(--border);
+  --notice-color:             var(--text);
+  --notice-font-size:         var(--font-size-sm);
+  --notice-font-weight:       400;
+  --notice-line-height:       var(--line-height-ui);
+  --notice-max-width:         350px;
+  --notice-padding:           8px 16px;
+  --notice-radius:            var(--radius-md);
+  --notice-shadow:            var(--shadow-md);
+
+  /* Hotkeys */
+  --hotkey-background:        var(--active-bg);
+  --hotkey-font:              var(--font-mono);
+  --hotkey-font-size:         var(--font-size-xs);
+  --hotkey-radius:            var(--radius-xs);
+
+  /* Tabs */
+  --tab-container-background: transparent;
+  --tab-container-padding-start: 4px;
+  --tab-container-padding-end: 4px;
+  --tab-inner-background:     transparent;
+  --tab-inner-background-active: var(--bg);
+  --tab-inner-background-hover: var(--hover-bg);
+  --tab-inner-border-color:   transparent;
+  --tab-inner-border-color-active: var(--border);
+  --tab-inner-border-color-hover: transparent;
+  --tab-inner-border-width:   1px;
+
+  /* Mermaid / Pele */
+  --font-mermaid:             var(--font-ui);
+  --mermaid-background:       var(--bg);
+  --mermaid-text-color:       var(--text);
+  --mermaid-muted-color:      var(--text-muted);
+  --mermaid-line-color:       var(--text-muted);
+  --mermaid-surface:          var(--hover-bg);
+  --mermaid-surface-alt:      var(--active-bg);
+  --mermaid-border-color:     var(--border);
+  --mermaid-accent:           var(--accent);
+  --mermaid-error:            var(--destructive);
+  --mermaid-critical:         var(--destructive);
+  --mermaid-radius:           var(--radius-sm);
+  --mermaid-title-weight:     600;
+  --mermaid-heading-weight:   600;
+  --mermaid-bold-weight:      600;
+
+  /* Footnote refs (Obsidian 1.16) */
+  --footnote-ref-background:  color-mix(in oklab, var(--link) 14%, transparent);
+  --footnote-ref-color:       var(--link);
+  --footnote-ref-radius:      var(--radius-full);
+  --footnote-ref-size:        var(--font-size-xs);
+  --footnote-ref-heading-size: var(--font-size-sm);
+
   /* Motion */
   --duration-fast:            120ms;
   --duration-normal:          180ms;
@@ -238,12 +327,12 @@ input[type="range"] {
 }
 
 kbd {
-  background: var(--active-bg);
+  background: var(--hotkey-background);
   border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
+  border-radius: var(--hotkey-radius);
   padding: 1px 5px;
-  font-size: var(--font-size-xs);
-  font-family: var(--font-mono);
+  font-size: var(--hotkey-font-size);
+  font-family: var(--hotkey-font);
 }
 
 /* ── UTILITY ── */

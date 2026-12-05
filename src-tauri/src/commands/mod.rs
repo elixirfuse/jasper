@@ -2,18 +2,36 @@
 pub mod bases;
 /// Tauri command handlers for per-vault and global settings configuration.
 pub mod config;
+/// "Open file from outside the vault" + OS file-association glue.
+/// `jasper://` deep links (OS-delivered + in-app link clicks).
+pub mod deep_link;
+pub mod external_open;
+/// Import a file/folder dropped from the OS (Finder/Explorer) into the vault.
+pub mod folder_import;
 /// Tauri command handlers for native OS font enumeration.
 pub mod fonts;
 /// Tauri command handlers for filesystem operations (create, read, write, rename, delete).
 pub mod fs;
 /// Helper utilities used across Tauri command handlers.
 pub mod helpers;
+/// Note Composer: merge several notes into one.
+pub mod merge;
 /// Tauri command handlers for the plugin system (discovery/listing).
 pub mod plugins;
+/// Tauri command handlers for File Recovery snapshots/history.
+pub mod recovery;
 /// Tauri command handlers for managing the vault registry.
 pub mod registry;
 /// Tauri command handlers for searching and extracting metadata (backlinks, tags).
 pub mod search_meta;
+/// Tauri command handlers for sidebar views (global properties, bookmarks).
+pub mod sidebar;
+/// Tauri command handlers for CSS snippets (list, read, toggle, open folder).
+pub mod snippets;
+/// Fast startup: background index status + per-device startup snapshot.
+pub mod startup;
+/// Tauri command handler for vault-wide tag rename / move / nest.
+pub mod tags;
 /// Tauri command handlers for the template system (substitution, listing).
 pub mod templates;
 /// Tauri command handlers for the community theme system (listing, css read).
@@ -31,11 +49,20 @@ pub(crate) use helpers::now_ms;
 // their Tauri macro-generated wrapper functions, and associated structs.
 pub use bases::*;
 pub use config::*;
+pub use deep_link::*;
+pub use external_open::*;
+pub use folder_import::*;
 pub use fonts::*;
 pub use fs::*;
+pub use merge::*;
 pub use plugins::*;
+pub use recovery::*;
 pub use registry::*;
 pub use search_meta::*;
+pub use sidebar::*;
+pub use snippets::*;
+pub use startup::*;
+pub use tags::*;
 pub use templates::*;
 pub use themes::*;
 pub use updater::*;

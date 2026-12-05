@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<!--
+  Default-template-for-new-notes headless acceptance test.
+  Run via Playwright (new-note-template-headless.spec.js).
+
+  Pass criteria:
+    1. create-new-note with new_note_template set expands that template
+       (expand_template with atCursorStart=true) and seeds create_note with it.
+    2. open-daily-note never applies the default template (blank content).
+    3. A missing template still creates a blank note and shows a toast.
+    4. No template configured: no expand_template call, blank note.
+    5. Settings picker lists template-folder files + None, keeps a stale saved
+       value, and a change persists via new_note_template.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Headless Test — New note template</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
+    .pass { color: #4caf50; } .fail { color: #f44336; font-weight: bold; }
+    pre { margin: 0; }
+  </style>
+</head>
+<body>
+<div id="output"></div>
+<div id="toast"></div>
+<select class="settings-select" id="new-note-template-select">
+  <option value="" data-i18n-text="settings.files.new_note_template_none">None</option>
+</select>
+
+<script>
+'use strict';
+const results = [];
+let failures = 0;
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+function finish() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label + (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  window.__TEST_RESULT__   = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__  = results;
+}
+
+// ── Globals the modules under test reach for ─────────────
+function $(id) { return document.getElementById(id); }
+function _escapeHtml(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+const state = { vaultConfig: { new_note_template: '' }, settings: {} };
+let VAULT = [];
+const opened = [];
+function renderFileTree() {}
+function openFileInEditor(title, rel) { opened.push({ title, rel }); }
+function _activeLeaf() { return { id: 'leaf-1', tabs: [], activeTabId: null }; }
+function _leafEl() { return null; }
+const persisted = [];
+function _setVaultConfigKey(key, value) { persisted.push({ key, value }); state.vaultConfig[key] = value; }
+function _persistSettings() {}
+
+// ── Tauri stub ───────────────────────────────────────────
+const invokeLog = [];
+const FILES = {
+  'Templates/Note.md': '---\ntags: inbox\n---\n# {{title}}\n',
+};
+window.__TAURI__ = {
+  core: {
+    invoke(cmd, args) {
+      invokeLog.push({ cmd, args: args || {} });
+      switch (cmd) {
+        case 'create_note':
+          return Promise.resolve({ rel_path: args.rel, name: args.rel });
+        case 'expand_template': {
+          const raw = FILES[args.rel];
+          if (raw == null) return Promise.reject({ code: 'NotFound', message: 'not found' });
+          return Promise.resolve({ body: raw.split('{{title}}').join(args.title) });
+        }
+        case 'list_template_files':
+          return Promise.resolve([{ path: 'Templates/Note.md', name: 'Note' }]);
+        default:
+          return Promise.resolve(null);
+      }
+    },
+  },
+};
+function reset() {
+  invokeLog.length = 0; opened.length = 0; persisted.length = 0; VAULT = [];
+  $('toast').textContent = '';
+}
+const tick = (ms = 20) => new Promise(r => setTimeout(r, ms));
+const calls = cmd => invokeLog.filter(c => c.cmd === cmd);
+</script>
+
+<script src="../js/api/api.js"></script>
+<script src="../js/api/api_io.js"></script>
+<script src="../js/translations/translations.js"></script>
+<script src="../js/core/l10n.js"></script>
+<script src="../js/ui/modals_common.js"></script>
+<script src="../js/ui/templates.js"></script>
+<script src="../js/ui/modals_note.js"></script>
+<script src="../js/ui/actions.js"></script>
+<script src="../js/core/events_settings.js"></script>
+
+<script>
+'use strict';
+(async function run() {
+  I18n.init('en');
+
+  // 1. Blank new note gets the configured template.
+  try {
+    reset();
+    state.vaultConfig.new_note_template = 'Templates/Note.md';
+    handleAction('create-new-note');
+    await tick();
+    const exp = calls('expand_template');
+    assert('create-new-note expands the default template once', exp.length === 1, 'n=' + exp.length);
+    assert('expansion is whole-document (atCursorStart)', exp[0] && exp[0].args.atCursorStart === true);
+    assert('{{title}} gets the new note title', exp[0] && exp[0].args.title === 'Untitled');
+    const cn = calls('create_note');
+    assert('create_note seeded with expanded template',
+      cn.length === 1 && cn[0].args.contents === '---\ntags: inbox\n---\n# Untitled\n',
+      JSON.stringify(cn[0] && cn[0].args));
+    assert('note opened', opened.length === 1 && opened[0].rel === 'Untitled.md');
+  } catch (e) { assert('scenario 1 threw: ' + e.message, false); }
+
+  // 2. Daily note never uses the default template.
+  try {
+    reset();
+    state.vaultConfig.new_note_template = 'Templates/Note.md';
+    handleAction('open-daily-note');
+    await tick();
+    assert('daily note does not expand the default template', calls('expand_template').length === 0);
+    const cn = calls('create_note');
+    assert('daily note created blank', cn.length === 1 && cn[0].args.contents === '' &&
+      /^Daily Note /.test(cn[0].args.rel), JSON.stringify(cn[0] && cn[0].args));
+  } catch (e) { assert('scenario 2 threw: ' + e.message, false); }
+
+  // 3. Missing template: blank note + non-blocking toast.
+  try {
+    reset();
+    state.vaultConfig.new_note_template = 'Templates/Gone.md';
+    handleAction('create-new-note');
+    await tick();
+    const cn = calls('create_note');
+    assert('missing template still creates the note', cn.length === 1 && cn[0].args.contents === '');
+    assert('missing template shows a toast naming it',
+      /Templates\/Gone\.md/.test($('toast').textContent), $('toast').textContent);
+    assert('note opened despite missing template', opened.length === 1);
+  } catch (e) { assert('scenario 3 threw: ' + e.message, false); }
+
+  // 4. No template configured: no expansion attempt.
+  try {
+    reset();
+    state.vaultConfig.new_note_template = '';
+    handleAction('create-new-note');
+    await tick();
+    assert('no template: expand_template not called', calls('expand_template').length === 0);
+    assert('no template: blank note', calls('create_note')[0].args.contents === '');
+  } catch (e) { assert('scenario 4 threw: ' + e.message, false); }
+
+  // 5. Settings picker population + persistence.
+  try {
+    reset();
+    await _populateNewNoteTemplateSelect('Old/Stale.md');
+    const sel = $('new-note-template-select');
+    const vals = Array.from(sel.options).map(o => o.value);
+    assert('picker lists None + template files + stale saved value',
+      JSON.stringify(vals) === JSON.stringify(['', 'Templates/Note.md', 'Old/Stale.md']), JSON.stringify(vals));
+    assert('picker selects the saved value', sel.value === 'Old/Stale.md');
+    assert('None option translated', sel.options[0].textContent === 'None');
+    bindSettingsEvents();
+    sel.value = 'Templates/Note.md';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    assert('change persists new_note_template',
+      persisted.some(p => p.key === 'new_note_template' && p.value === 'Templates/Note.md'),
+      JSON.stringify(persisted));
+  } catch (e) { assert('scenario 5 threw: ' + e.message, false); }
+
+  finish();
+})();
+</script>
+</body>
+</html>

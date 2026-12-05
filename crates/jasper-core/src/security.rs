@@ -1,0 +1,263 @@
+//! Security helpers: vault path containment, file-size limits, and BiDi sanitizers.
+//!
+//! Every filesystem op funnels through [`resolve_in_vault`] so a caller-supplied
+//! relative path can never escape the vault.
+
+use std::ffi::OsStr;
+use std::path::{Component, Path, PathBuf};
+
+use serde::Serialize;
+
+/// Files larger than this are rejected by text-read operations.
+pub const MAX_TEXT_FILE_SIZE: u64 = 10 * 1024 * 1024; // 10 MiB
+
+/// Files larger than this are rejected by binary read/write operations.
+pub const MAX_BINARY_FILE_SIZE: u64 = 100 * 1024 * 1024; // 100 MiB
+
+/// Flat tree node matching Jasper's `VAULT` shape (`{ kind, name, rel_path, depth }`).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct FileNode {
+    pub kind: &'static str, // "file" | "folder"
+    pub name: String,
+    pub rel_path: String, // forward-slashed, relative to the vault root
+    pub depth: usize,     // 0 = top level
+}
+
+/// Errors from vault operations.
+///
+/// Serializable so frontends receive a structured `{ code, message }`.
+#[derive(Debug, thiserror::Error, Serialize, PartialEq, Eq)]
+#[serde(tag = "code", content = "message")]
+pub enum VaultError {
+    #[error("no vault is open")]
+    NoVault,
+    #[error("path escapes the vault")]
+    OutsideVault,
+    #[error("invalid path: {0}")]
+    InvalidPath(String),
+    #[error("not found")]
+    NotFound,
+    #[error("already exists")]
+    AlreadyExists,
+    #[error("io error: {0}")]
+    Io(String),
+    #[error("bases: {0}")]
+    Bases(String),
+}
+
+impl From<std::io::Error> for VaultError {
+    fn from(e: std::io::Error) -> Self {
+        VaultError::Io(e.to_string())
+    }
+}
+
+/// Reserved DOS device names (case-insensitive). These names target system
+/// devices even with extensions (`CON.txt`, `CON.tar.gz`, `NUL.md`, `COM1.log`).
+const RESERVED_DOS_NAMES: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+/// Pure lexical validation for a vault-relative path (no filesystem access).
+///
+/// Rejects empty paths, NUL bytes, leading `/` or `\`, backslash separators,
+/// empty/`.`/`..` segments, and Windows filename hazards in every component.
+pub fn validate_vault_rel_path(rel: &str) -> Result<(), VaultError> {
+    if rel.is_empty() {
+        return Err(VaultError::InvalidPath("empty path".into()));
+    }
+    if rel.contains('\0') {
+        return Err(VaultError::InvalidPath("path contains NUL byte".into()));
+    }
+    if rel.starts_with('/') || rel.starts_with('\\') || rel.contains('\\') {
+        return Err(VaultError::InvalidPath(
+            "absolute path or backslash separator not allowed".into(),
+        ));
+    }
+    for component in rel.split('/') {
+        if component.is_empty() || component == "." || component == ".." {
+            return Err(VaultError::InvalidPath(format!(
+                "invalid path segment `{component}`"
+            )));
+        }
+        validate_component_name(OsStr::new(component))?;
+    }
+    Ok(())
+}
+
+/// Resolve a caller-supplied *relative* path to an absolute path proven to live
+/// inside `root`. `root` MUST already be canonical.
+///
+/// Accepts a not-yet-existing leaf (for create/write) by canonicalizing its
+/// parent instead.
+///
+/// ## TOCTOU caveat
+/// Canonicalizes then returns `PathBuf`; a concurrent symlink swap between this
+/// check and open/read/write is an accepted residual risk for a local-first
+/// desktop app.
+pub fn resolve_in_vault(root: &Path, rel: &str) -> Result<PathBuf, VaultError> {
+    let rel_path = Path::new(rel);
+
+    if rel_path.is_absolute() {
+        return Err(VaultError::InvalidPath("absolute path not allowed".into()));
+    }
+    for comp in rel_path.components() {
+        match comp {
+            Component::Normal(s) => validate_component_name(s)?,
+            Component::CurDir => {}
+            _ => return Err(VaultError::InvalidPath("path traversal not allowed".into())),
+        }
+    }
+
+    let joined = root.join(rel_path);
+    let canonical = match joined.canonicalize() {
+        Ok(p) => p,
+        Err(_) => {
+            let parent = joined
+                .parent()
+                .ok_or_else(|| VaultError::InvalidPath("no parent".into()))?;
+            let name = joined
+                .file_name()
+                .ok_or_else(|| VaultError::InvalidPath("no file name".into()))?;
+            parent.canonicalize()?.join(name)
+        }
+    };
+
+    if !canonical.starts_with(root) {
+        return Err(VaultError::OutsideVault);
+    }
+    Ok(canonical)
+}
+
+/// Validate a single path-component name against Windows filename hazards.
+/// Rejects reserved DOS device names (case-insensitive, checking the stem
+/// before the *first* dot so `CON.tar.gz` is caught as well as `CON.txt`),
+/// NTFS Alternate Data Stream separators (`:`), and trailing dots or spaces.
+pub fn validate_component_name(comp: &OsStr) -> Result<(), VaultError> {
+    let Some(s) = comp.to_str() else {
+        return Ok(());
+    };
+
+    if s.contains(':') {
+        return Err(VaultError::InvalidPath(format!(
+            "invalid character ':' in path component: {s}"
+        )));
+    }
+
+    if s.ends_with('.') || s.ends_with(' ') {
+        return Err(VaultError::InvalidPath(format!(
+            "trailing dot or space in path component: {s}"
+        )));
+    }
+
+    // Check stem before the first dot so multi-extension names (`CON.tar.gz`)
+    // are also blocked.
+    let stem = s.split('.').next().unwrap_or("");
+    let upper = stem.to_ascii_uppercase();
+    if RESERVED_DOS_NAMES.contains(&upper.as_str()) {
+        return Err(VaultError::InvalidPath(format!(
+            "reserved device name: {s}"
+        )));
+    }
+
+    Ok(())
+}
+
+/// Create any missing parent directories for a vault-relative `rel`.
+pub fn ensure_parent_dirs(root: &Path, rel: &str) -> Result<(), VaultError> {
+    let rel_path = Path::new(rel);
+    if rel_path.is_absolute() {
+        return Err(VaultError::InvalidPath("absolute path not allowed".into()));
+    }
+    for comp in rel_path.components() {
+        match comp {
+            Component::Normal(s) => validate_component_name(s)?,
+            Component::CurDir => {}
+            _ => return Err(VaultError::InvalidPath("path traversal not allowed".into())),
+        }
+    }
+    let Some(parent) = rel_path.parent() else {
+        return Ok(());
+    };
+    let abs_parent = root.join(parent);
+    std::fs::create_dir_all(&abs_parent).map_err(|e| VaultError::Io(e.to_string()))?;
+    if !abs_parent.canonicalize()?.starts_with(root) {
+        return Err(VaultError::OutsideVault);
+    }
+    Ok(())
+}
+
+/// Vault-relative forward-slashed path of `abs` under `root`.
+pub fn rel_of(root: &Path, abs: &Path) -> Result<String, VaultError> {
+    Ok(abs
+        .strip_prefix(root)
+        .map_err(|_| VaultError::OutsideVault)?
+        .to_string_lossy()
+        .replace('\\', "/"))
+}
+
+/// Build a [`FileNode`] for an absolute path inside `root`.
+pub fn node_for(root: &Path, abs: &Path) -> Result<FileNode, VaultError> {
+    let rel = rel_of(root, abs)?;
+    let depth = abs
+        .strip_prefix(root)
+        .map_err(|_| VaultError::OutsideVault)?
+        .components()
+        .count()
+        .saturating_sub(1);
+    let is_dir = std::fs::symlink_metadata(abs)?.is_dir();
+    Ok(FileNode {
+        kind: if is_dir { "folder" } else { "file" },
+        name: abs
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default(),
+        rel_path: rel,
+        depth,
+    })
+}
+
+/// Trojan-Source bidirectional overrides, embeddings, and isolates
+/// (`U+202A..=U+202E`, `U+2066..=U+2069`).
+pub fn is_bidi_override(ch: char) -> bool {
+    matches!(ch, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Invisible directional marks (`U+061C` ALM, `U+200E` LRM, `U+200F` RLM).
+/// Legitimate in RTL prose, stripped in filenames/URIs/identifiers.
+pub fn is_bidi_directional_mark(ch: char) -> bool {
+    matches!(ch, '\u{061C}' | '\u{200E}' | '\u{200F}')
+}
+
+/// Strips Trojan-Source BiDi overrides/isolates and unsafe control characters
+/// from prose while preserving legitimate RTL directional marks (`LRM`/`RLM`/`ALM`).
+pub fn sanitize_prose_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        if is_bidi_override(ch) || (ch.is_control() && ch != '\t' && ch != '\n') {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Strips all BiDi overrides/marks and unsafe control characters from
+/// identifiers, filenames, URIs, and code headers.
+pub fn sanitize_identifier_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        if is_bidi_override(ch)
+            || is_bidi_directional_mark(ch)
+            || (ch.is_control() && ch != '\t' && ch != '\n')
+        {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+#[cfg(test)]
+#[path = "security_tests.rs"]
+mod tests;

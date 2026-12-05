@@ -17,7 +17,7 @@
 
 'use strict';
 
-const apiVersion = '1.15.1';
+const apiVersion = '1.16.0';
 
 function requireApiVersion(version) {
   if (typeof version !== 'string' || !version.trim()) return false;
@@ -54,9 +54,11 @@ const obsidian = {
   FileSystemAdapter,
   // Settings UI
   Setting,
+  SettingGroup,
   SettingTab,
   PluginSettingTab: SettingTab,
   TextComponent,
+  SearchComponent,
   TextAreaComponent,
   ToggleComponent,
   DropdownComponent,
@@ -68,6 +70,8 @@ const obsidian = {
   ItemView: class ItemView { getViewType() { return 'empty'; } },
   // Modals
   Modal,
+  ConfirmationModal,
+  ConfirmationButton,
   FuzzySuggestModal,
   SuggestModal,
   Menu,
@@ -78,9 +82,14 @@ const obsidian = {
   getFrontMatterInfo,
   parseFrontMatterEntries,
   parseFrontMatterAliases,
-  htmlToMarkdown: (html) => html,
+  htmlToMarkdown: (html) => (
+    typeof window.JasperTurndown?.htmlToMarkdown === 'function'
+      ? window.JasperTurndown.htmlToMarkdown(String(html ?? ''))
+      : String(html ?? '')
+  ),
   // Search
   prepareFuzzySearch,
+  prepareSimpleSearch,
   sortSearchResults,
   // Keyboard
   Keymap,
@@ -90,6 +99,7 @@ const obsidian = {
   Loc,
   // Misc
   Notice,
+  Workspace,
   WorkspaceLeaf: class WorkspaceLeaf {},
   // Utility
   apiVersion,
@@ -98,6 +108,8 @@ const obsidian = {
   requestUrl,
   request,
   debounce,
+  loadMermaid,
+  loadPixi,
   addIcon,
   getIcon,
   setIcon,

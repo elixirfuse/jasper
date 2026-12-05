@@ -192,6 +192,7 @@ function onEditorDocChange(leafId, doc) {
   const tab = leaf ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
   if (tab) tab.content = doc;
   updateWordCountFromDoc(doc);
+  if (typeof scheduleSidebarViewsRefresh === 'function') scheduleSidebarViewsRefresh();
   if (!tab || tab.path == null) return; // only vault-backed files persist
   if (!tab.dirty) {
     tab.dirty = true;

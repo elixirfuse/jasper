@@ -635,7 +635,177 @@ async function runTests() {
     }
   }
 
+  // ── 19. Obsidian 1.13–1.16 compatibility APIs ─────────────────────────
+  async function testObsidian113To116Apis() {
+    const m = window.__obsidianModule;
+    assert('apiVersion is 1.16.0', m.apiVersion === '1.16.0', m.apiVersion);
+    assert('requireApiVersion(1.16.0) is true', m.requireApiVersion('1.16.0') === true);
+    const newExports = [
+      'ConfirmationModal', 'ConfirmationButton', 'SettingGroup',
+      'SearchComponent', 'prepareSimpleSearch', 'loadMermaid', 'loadPixi', 'Workspace',
+    ];
+    const missingNew = newExports.filter((k) => !(k in m));
+    assert('obsidian module exports 1.13–1.16 symbols', missingNew.length === 0, JSON.stringify(missingNew));
+
+    // ConfirmationModal + ConfirmationButton + SuggestModal input attrs.
+    const app = new App();
+    let clicked = false;
+    let checkboxVal = false;
+    const cm = new ConfirmationModal(app)
+      .setTitle('Confirm Action')
+      .setContent('Are you sure?')
+      .addClass('custom-confirm')
+      .addCheckbox('Remember choice', (v) => { checkboxVal = v; })
+      .addCancelButton('Dismiss')
+      .addButton((b) => b.setButtonText('Proceed').setCta().setInitialFocus().onClick(() => { clicked = true; }));
+    cm.open();
+    assert('ConfirmationModal has mod-confirmation + custom class',
+      cm.containerEl.classList.contains('mod-confirmation') && cm.modalEl.classList.contains('custom-confirm'));
+    assert('ConfirmationModal is attached after open()', cm.containerEl.isConnected);
+    const cbInput = cm.buttonContainerEl.querySelector('input[type="checkbox"]');
+    cbInput.checked = true;
+    cbInput.dispatchEvent(new Event('change'));
+    assert('ConfirmationModal checkbox fires callback', checkboxVal === true);
+    cm.buttons[1].buttonEl.click();
+    assert('ConfirmationModal button click fires callback and closes modal', clicked === true && !cm.containerEl.isConnected);
+
+    const sm = new SuggestModal(app);
+    assert('SuggestModal.inputEl disables autocorrect/autocapitalize/spellcheck',
+      sm.inputEl.getAttribute('autocorrect') === 'off' &&
+      sm.inputEl.getAttribute('autocapitalize') === 'off' &&
+      sm.inputEl.getAttribute('spellcheck') === 'false');
+
+    // SettingGroup standalone + SearchComponent + Setting.setDisabled/setId/setHeading.
+    const groupHost = document.createElement('div');
+    let searchVal = null;
+    let disabledTarget = null;
+    let settingRow = null;
+    const group = new SettingGroup(groupHost)
+      .setHeading('Plugins Settings')
+      .addClass('custom-group')
+      .addSearch((s) => s.setPlaceholder('Filter...').onChange((v) => { searchVal = v; }))
+      .addSetting((s) => {
+        settingRow = s;
+        s.setId('opt-1').setName('Toggle Option').addText((t) => { disabledTarget = t; t.setValue('abc'); });
+        s.setDisabled(true);
+      });
+    assert('SettingGroup renders header + custom class outside SettingTab',
+      groupHost.querySelector('.setting-group.custom-group .setting-item-heading')?.textContent === 'Plugins Settings');
+    const searchComp = group.components[0];
+    assert('SearchComponent sets search attrs (autocapitalize/autocorrect/spellcheck off)',
+      searchComp.inputEl.type === 'search' &&
+      searchComp.inputEl.getAttribute('autocapitalize') === 'off' &&
+      searchComp.inputEl.getAttribute('autocorrect') === 'off' &&
+      searchComp.inputEl.getAttribute('spellcheck') === 'false');
+    searchComp.inputEl.value = 'hello';
+    searchComp.onChanged();
+    assert('SearchComponent.onChanged notifies callbacks', searchVal === 'hello');
+    searchComp.clearButtonEl.click();
+    assert('SearchComponent clear button empties value and notifies', searchVal === '' && searchComp.getValue() === '');
+    assert('Setting.setDisabled disables child inputs and Setting.setId tags dataset',
+      disabledTarget.inputEl.disabled === true && settingRow.settingEl.dataset.settingId === 'opt-1');
+
+    // Unicode diacritic + Latin transliteration in prepareFuzzySearch & prepareSimpleSearch.
+    const fuzzyCafe = prepareFuzzySearch('cafe')('Café Latte');
+    const fuzzyOst = prepareFuzzySearch('ost')('Østfold');
+    const fuzzyLodz = prepareFuzzySearch('lodz')('Łódź');
+    const fuzzyStrasse = prepareFuzzySearch('strasse')('Hauptstraße');
+    assert('prepareFuzzySearch folds diacritics and Latin transliterations',
+      fuzzyCafe?.matched && fuzzyOst?.matched && fuzzyLodz?.matched && fuzzyStrasse?.matched &&
+      Array.isArray(fuzzyCafe.matches) && fuzzyCafe.matches.length > 0);
+    const fuzzyWordStart = prepareFuzzySearch('foo')('bar foo');
+    const fuzzyMidWord = prepareFuzzySearch('foo')('barxxxfoo');
+    assert('prepareFuzzySearch ranks word-boundary higher than mid-word',
+      (fuzzyWordStart?.score ?? -999) > (fuzzyMidWord?.score ?? 999));
+
+    const simpleOk = prepareSimpleSearch('cafe strasse')('Hauptstraße Café');
+    const simpleMiss = prepareSimpleSearch('cafe missing')('Café Latte');
+    assert('prepareSimpleSearch matches folded multi-token query and rejects partial miss',
+      simpleOk?.matched === true && simpleOk.matches.length === 2 && simpleMiss === null);
+
+    // loadMermaid (Pele-backed) & loadPixi.
+    const prevPele = window.pele;
+    const prevMermaid = window.mermaid;
+    const prevPixi = window.PIXI;
+    try {
+      delete window.mermaid;
+      window.pele = {
+        parse: () => ({ mermaidType: 'flowchart' }),
+        render: () => ({
+          svg: '<svg onload="window.__MERMAID_XSS__=1"><script>window.__MERMAID_XSS__=1<\/script><g><rect width="10" height="10"/></g></svg>',
+          mermaidType: 'flowchart',
+        }),
+      };
+      const mermaidApi = await loadMermaid();
+      assert('loadMermaid exposes Pele-backed window.mermaid API',
+        mermaidApi && window.mermaid === mermaidApi && typeof mermaidApi.render === 'function' &&
+        typeof mermaidApi.mermaidAPI?.render === 'function');
+      mermaidApi.initialize({ securityLevel: 'strict', theme: 'base' });
+      assert('mermaidAPI.getConfig reflects initialize/setConfig',
+        mermaidApi.mermaidAPI.getConfig().theme === 'base');
+      const parsed = await mermaidApi.parse('graph TD; A-->B;');
+      assert('mermaid.parse returns diagramType', parsed?.diagramType === 'flowchart');
+      const rendered = await mermaidApi.render('m1', 'graph TD; A-->B;');
+      assert('mermaid.render sanitizes SVG via DOMPurify',
+        rendered.svg.includes('<svg') && !rendered.svg.includes('<script') && !rendered.svg.includes('onload'));
+
+      delete window.PIXI;
+      assert('loadPixi returns null when PIXI is unavailable', (await loadPixi()) === null);
+      window.PIXI = { VERSION: '8.0.0' };
+      assert('loadPixi resolves window.PIXI when present', (await loadPixi())?.VERSION === '8.0.0');
+    } finally {
+      window.pele = prevPele;
+      if (prevMermaid === undefined) delete window.mermaid; else window.mermaid = prevMermaid;
+      if (prevPixi === undefined) delete window.PIXI; else window.PIXI = prevPixi;
+    }
+
+    // Workspace extends Events ('property-menu') + Plugin.registerPropertyType lifecycle.
+    assert('app.workspace instanceof Events', app.workspace instanceof Events);
+    const p = new Plugin(app, { id: 'prop-plugin', name: 'Prop Plugin', dir: '/tmp/prop' });
+    let menuEvents = 0;
+    await p.load();
+    p.registerEvent(app.workspace.on('property-menu', () => { menuEvents++; }));
+    p.registerPropertyType('priority', 'number');
+    p.registerPropertyType('constructor', 'text');
+    app.workspace.trigger('property-menu', { name: 'priority' });
+    assert('workspace.on("property-menu") receives triggered events', menuEvents === 1);
+    assert('Plugin.registerPropertyType registers in-memory type (prototype-safe)',
+      app.metadataTypeManager.getTypeInfo('priority')?.expected?.type === 'number' &&
+      app.metadataTypeManager.getTypeInfo('constructor')?.expected?.type === 'text' &&
+      app.metadataTypeManager.getTypeInfo('__proto__')?.expected === null);
+    p.unload();
+    app.workspace.trigger('property-menu', { name: 'priority' });
+    assert('Plugin.unload unregisters property-menu listener and property types',
+      menuEvents === 1 &&
+      app.metadataTypeManager.getTypeInfo('priority')?.expected === null &&
+      app.metadataTypeManager.getTypeInfo('constructor')?.expected === null);
+
+    // FileManager.createNewNote & FileManager.trashFile.
+    const prevApi = window.api;
+    try {
+      const created = [];
+      let shouldFailTrash = false;
+      window.api = {
+        createNote: async (path, contents) => { created.push({ path, contents }); },
+        deleteEntry: async () => {
+          if (shouldFailTrash) throw new Error('trash failed');
+        },
+      };
+      const newFile = await app.fileManager.createNewNote(new TFolder(app.vault, 'Folder'), 'Daily Note', '# Note');
+      assert('fileManager.createNewNote creates note in folder with .md extension',
+        newFile instanceof TFile && created[0]?.path === 'Folder/Daily Note.md' && created[0]?.contents === '# Note');
+      const okTrash = await app.fileManager.trashFile(newFile);
+      shouldFailTrash = true;
+      const failTrash = await app.fileManager.trashFile(newFile);
+      assert('fileManager.trashFile resolves boolean success/failure',
+        okTrash === true && failTrash === false);
+    } finally {
+      if (prevApi === undefined) delete window.api; else window.api = prevApi;
+    }
+  }
+
   await testAsyncLoad();
+  await testObsidian113To116Apis();
 
   printResults();
 }

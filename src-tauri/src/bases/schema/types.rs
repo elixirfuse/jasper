@@ -49,6 +49,12 @@ pub struct BaseView {
     pub limit: Option<usize>,
     /// Summaries computed for columns in this view.
     pub summaries: HashMap<String, String>,
+    /// Explicit group ordering (`groupOrder`, used by Kanban/board views):
+    /// groups listed here come first, in this order.
+    pub group_order: Vec<String>,
+    /// Unrecognized per-view keys (kanban config, hidden groups, ...) kept
+    /// verbatim so they are not silently dropped.
+    pub extra: Vec<(String, Yaml)>,
 }
 
 /// Returns the default table view definition with name "Table" and type "table".
@@ -62,6 +68,8 @@ pub fn default_table_view() -> BaseView {
         sort: Vec::new(),
         limit: None,
         summaries: HashMap::new(),
+        group_order: Vec::new(),
+        extra: Vec::new(),
     }
 }
 

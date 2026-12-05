@@ -28,7 +28,14 @@ use pulldown_cmark::{Options, Parser};
 pub fn render(markdown: &str, resolve_wikilink: impl Fn(&str) -> Option<String>) -> String {
     // Pre-process `![[embed]]` and `[[wikilink]]` syntax in a single scan
     // before handing off to pulldown-cmark (see `preprocess_links`).
-    let preprocessed = preprocess_links(markdown, &resolve_wikilink);
+    // Frontmatter is left verbatim: `[[links]]` inside YAML must not become
+    // raw HTML tags.
+    let body = crate::parse::extract::skip_frontmatter(markdown);
+    let fm_len = markdown.len() - body.len();
+    let mut preprocessed = String::with_capacity(markdown.len() + 64);
+    preprocessed.push_str(&markdown[..fm_len]);
+    let stripped = strip_comments(body);
+    preprocessed.push_str(&preprocess_links(&stripped, &resolve_wikilink));
 
     // ENABLE_MATH (§8 MathJax): turns `$...$`/`$$...$$` into
     // `<span class="math math-inline">`/`<span class="math math-display">`
@@ -42,11 +49,18 @@ pub fn render(markdown: &str, resolve_wikilink: impl Fn(&str) -> Option<String>)
     let opts = Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TABLES
         | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_MATH;
+        | Options::ENABLE_MATH
+        | Options::ENABLE_FOOTNOTES;
     let parser = Parser::new_ext(&preprocessed, opts);
 
     let mut html_output = String::with_capacity(preprocessed.len() + 128);
-    pulldown_cmark::html::push_html(&mut html_output, parser);
+    // Obsidian syntax pulldown lacks: `==highlights==`, `> [!callouts]`,
+    // and anchor-safe footnotes (see `inline.rs`).
+    pulldown_cmark::html::push_html(
+        &mut html_output,
+        super::inline::transform(parser).into_iter(),
+    );
+    let html_output = apply_image_sizes(&html_output);
 
     // Sanitize: strip raw HTML / event-handler attributes / dangerous URIs
     // before the string leaves the backend. This is the primary XSS gate;
@@ -72,7 +86,18 @@ pub fn render(markdown: &str, resolve_wikilink: impl Fn(&str) -> Option<String>)
         .add_tag_attributes("audio", &["src", "controls"])
         .add_tag_attributes("video", &["src", "controls"])
         .add_tag_attributes("source", &["src"])
-        .add_url_schemes(&["jasper-vault"])
+        // Callout title/content carry `dir="auto"` (RTL text); footnote
+        // refs/definitions carry `id`s for their anchors and backrefs.
+        // Scoped to the two tags inline.rs emits them on, and every id is
+        // prefixed (`user-content-`) so raw-HTML ids in a note can't clobber
+        // app globals (DOM clobbering) or collide with app element ids.
+        .add_tag_attributes("div", &["dir", "id"])
+        .add_tag_attributes("sup", &["id"])
+        .id_prefix(Some(super::inline::ID_PREFIX))
+        // `jasper:`/`obsidian:` deep links: clicks are intercepted in-app and
+        // validated by `deep_link::parse` (commands/deep_link.rs); if that
+        // ever misses, nav_policy still confirms before any OS handoff.
+        .add_url_schemes(&["jasper-vault", "jasper", "obsidian"])
         .clean(&html_output)
         .to_string()
 }
@@ -129,11 +154,24 @@ fn emit_link(
 ) {
     // Split alias (after the first `|`); `[[Target|Alias]]`.
     let (target, alias) = match inner.find('|') {
-        Some(pipe) => (&inner[..pipe], &inner[pipe + 1..]),
-        None => (inner, inner),
+        Some(pipe) => (&inner[..pipe], Some(&inner[pipe + 1..])),
+        None => (inner, None),
     };
-    let target = target.trim();
-    let alias = alias.trim();
+    let mut target = target.trim();
+    // `![[img.png#invert]]` / `![[img.png#invert|300]]`: a dark-mode display
+    // hint, not part of the file name. Only honored on image targets so a note
+    // embed of a heading literally named "invert" keeps its anchor.
+    let mut invert = false;
+    if is_embed {
+        if let Some(t) = target.strip_suffix("#invert") {
+            if is_image_target(t.trim_end()) {
+                target = t.trim_end();
+                invert = true;
+            }
+        }
+    }
+    // No `|alias`: the visible/alt text is the target, minus any `#invert`.
+    let alias = alias.unwrap_or(target).trim();
     if target.is_empty() {
         // `[[]]` / `![[|x]]` — not a valid link; emit the source verbatim.
         out.push_str(raw);
@@ -143,9 +181,10 @@ fn emit_link(
         Some(href) => {
             if is_embed {
                 out.push_str(&format!(
-                    "<img src=\"{}\" alt=\"{}\">",
+                    "<img src=\"{}\" alt=\"{}\"{}>",
                     html_escape(&href),
-                    html_escape(alias)
+                    html_escape(alias),
+                    if invert { " class=\"img-invert\"" } else { "" }
                 ));
             } else {
                 out.push_str(&format!(
@@ -175,9 +214,167 @@ fn emit_link(
     }
 }
 
+/// True when `target` names a raster/vector image by extension (case-insensitive).
+fn is_image_target(target: &str) -> bool {
+    const EXTS: [&str; 9] = [
+        "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif", "ico",
+    ];
+    target
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e)))
+}
+
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+/// Find a `%%` that is exactly two percent signs (not part of a longer run),
+/// at or after `from`. `%%%%` therefore never opens-and-closes a comment that
+/// could swallow the document (Obsidian 1.13.2).
+fn find_comment_marker(s: &str, from: usize) -> Option<usize> {
+    let b = s.as_bytes();
+    let mut i = from;
+    while i + 1 < b.len() {
+        if b[i] == b'%' {
+            let mut j = i;
+            while j < b.len() && b[j] == b'%' {
+                j += 1;
+            }
+            if j - i == 2 {
+                return Some(i);
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+/// Remove `%%comment%%` regions. Skipped entirely when the non-code markers are
+/// unbalanced so a stray `%%` cannot hide the rest of the note. Fenced and
+/// inline code are left alone.
+fn strip_comments(s: &str) -> String {
+    if find_comment_marker(s, 0).is_none() {
+        return s.to_string();
+    }
+    // Mask code regions so markers inside them are ignored: an odd number of
+    // `%%` inside code must NOT abort stripping real `%%comment%%` in prose.
+    let mut out = String::with_capacity(s.len());
+    let mut in_comment = false;
+    let mut code_ranges: Vec<(usize, usize)> = Vec::new();
+    code_regions(s, &mut code_ranges);
+    let in_code = |p: usize| code_ranges.iter().any(|&(a, b)| p >= a && p < b);
+    let mut pos = 0;
+    let mut from = 0;
+    while let Some(p) = find_comment_marker(s, from) {
+        from = p + 2;
+        if in_code(p) {
+            continue;
+        }
+        if !in_comment {
+            out.push_str(&s[pos..p]);
+        }
+        in_comment = !in_comment;
+        pos = p + 2;
+    }
+    if in_comment {
+        // Unbalanced once code markers were excluded: restore the original.
+        return s.to_string();
+    }
+    out.push_str(&s[pos..]);
+    out
+}
+
+/// Byte ranges of fenced blocks and inline code spans in `s`.
+fn code_regions(s: &str, out: &mut Vec<(usize, usize)>) {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let ls = i == 0 || b[i - 1] == b'\n';
+        if ls && (s[i..].starts_with("```") || s[i..].starts_with("~~~")) {
+            let fc = &s[i..i + 3];
+            let mut j = i;
+            let mut end = s.len();
+            while j < s.len() {
+                let nl = s[j..].find('\n').map(|n| j + n + 1).unwrap_or(s.len());
+                if j > i && s[j..nl].starts_with(fc) {
+                    end = nl;
+                    break;
+                }
+                j = nl;
+            }
+            out.push((i, end));
+            i = end;
+        } else if b[i] == b'`' {
+            let end = s[i + 1..]
+                .find(['`', '\n'])
+                .filter(|&n| b[i + 1 + n] == b'`')
+                .map(|n| i + 2 + n);
+            match end {
+                Some(e) => {
+                    out.push((i, e));
+                    i = e;
+                }
+                None => i += 1,
+            }
+        } else {
+            i += 1;
+        }
+    }
+}
+
+/// Turn Obsidian-style `|200` / `|200x100` alt-text size hints on `<img>` into
+/// `width`/`height` attributes (`![[a.png|200]]`, `![alt|200](url)`,
+/// `![200](url)`). The size token is removed from the alt text.
+fn apply_image_sizes(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find("<img ") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start..];
+        let Some(end) = after.find('>') else {
+            out.push_str(after);
+            return out;
+        };
+        out.push_str(&size_img_tag(&after[..end]));
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn size_img_tag(tag: &str) -> String {
+    let Some(a) = tag.find("alt=\"") else {
+        return tag.to_string();
+    };
+    let vs = a + 5;
+    let Some(len) = tag[vs..].find('"') else {
+        return tag.to_string();
+    };
+    let alt = &tag[vs..vs + len];
+    let (text, size) = match alt.rsplit_once('|') {
+        Some((t, s)) => (t, s),
+        None => ("", alt),
+    };
+    let (w, h) = match size.split_once('x') {
+        Some((w, h)) => (w, Some(h)),
+        None => (size, None),
+    };
+    let digits = |x: &str| !x.is_empty() && x.len() <= 5 && x.bytes().all(|c| c.is_ascii_digit());
+    if !digits(w) || h.is_some_and(|h| !digits(h)) {
+        return tag.to_string();
+    }
+    let mut new = String::new();
+    new.push_str(&tag[..vs]);
+    new.push_str(text);
+    new.push_str(&tag[vs + len..]);
+    new.push_str(&format!(" width=\"{w}\""));
+    if let Some(h) = h {
+        new.push_str(&format!(" height=\"{h}\""));
+    }
+    new
 }

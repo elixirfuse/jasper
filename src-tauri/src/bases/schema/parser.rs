@@ -177,7 +177,8 @@ fn parse_view(val: Yaml) -> Result<BaseView, BaseParseError> {
             "sort" => view.sort = parse_sort_specs(v),
             "limit" => view.limit = yaml_scalar(v).and_then(|s| s.parse().ok()),
             "summaries" => view.summaries = yaml_map_to_string_map(v),
-            _ => {} // unrecognized per-view key; round-tripping is follow-on work
+            "groupOrder" => view.group_order = yaml_string_seq(v),
+            _ => view.extra.push((key, v)),
         }
     }
     Ok(view)

@@ -69,9 +69,16 @@ function renderWorkspaceTree() {
   }
   // Populate every pane's tab strip + content immediately — essential right
   // after a split, whose new leaf otherwise shows only the inert template.
+  // Per-leaf isolation: a view that throws while restoring (corrupt canvas,
+  // a missing plugin view type) must not blank the other panes or abort boot.
   getAllLeafIds(state.workspace.root).forEach(leafId => {
-    renderTabs(leafId);
-    renderEditorForActiveTab(leafId);
+    try {
+      renderTabs(leafId);
+      renderEditorForActiveTab(leafId);
+    } catch (err) {
+      try { console.error('[workspace] leaf failed to render', leafId, err); } catch (_) {}
+      if (typeof showToast === 'function') showToast(I18n.t('workspace.leaf_render_failed'));
+    }
   });
 }
 
@@ -263,6 +270,8 @@ function _finishTextViewMount(leafId, isFocused) {
   if (isFocused) {
     updateBacklinkCount();
     renderBacklinksPanel();
+    if (typeof refreshSidebarViews === 'function') refreshSidebarViews();
+    if (typeof updateViewModeStatus === 'function') updateViewModeStatus();
   }
   renderPropertiesPanel(leafId);
   _teardownGraph(leafId);
@@ -426,6 +435,7 @@ function openFileInEditor(name, path, lineNo, opts) {
     if (lineNo && lineNo > 0) _scrollEditorToLine(lineNo, leaf.id);
     updateBacklinkCount();
     renderBacklinksPanel();
+    if (typeof refreshSidebarViews === 'function') refreshSidebarViews();
     renderPropertiesPanel(leaf.id);
     requestSaveWorkspace();
     return;
@@ -465,6 +475,7 @@ function openFileInEditor(name, path, lineNo, opts) {
     // Refresh the backlink count + backlinks list for the newly-active file (EH-0019).
     updateBacklinkCount();
     renderBacklinksPanel();
+    if (typeof refreshSidebarViews === 'function') refreshSidebarViews();
     renderPropertiesPanel(leaf.id);
   }
 }

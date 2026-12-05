@@ -96,7 +96,8 @@ pub fn load_global(app: &tauri::AppHandle) -> Result<GlobalConfig, SettingsError
     if path.exists() {
         let raw = std::fs::read_to_string(&path)?;
         // serde(default) per field handles partial / older files.
-        let cfg: GlobalConfig = serde_json::from_str(&raw)?;
+        let mut cfg: GlobalConfig = serde_json::from_str(&raw)?;
+        super::datetime::sanitize(&mut cfg);
         return Ok(cfg);
     }
 
@@ -109,6 +110,7 @@ pub fn load_global(app: &tauri::AppHandle) -> Result<GlobalConfig, SettingsError
         if let Ok(raw) = std::fs::read_to_string(&legacy) {
             if let Ok(legacy_v) = serde_json::from_str::<serde_json::Value>(&raw) {
                 let mut cfg = GlobalConfig::default();
+                super::datetime::sanitize(&mut cfg);
                 if let Some(s) = legacy_v.get("vault_path").and_then(|v| v.as_str()) {
                     cfg.vault_path = s.to_owned();
                 }
@@ -119,7 +121,9 @@ pub fn load_global(app: &tauri::AppHandle) -> Result<GlobalConfig, SettingsError
         }
     }
 
-    Ok(GlobalConfig::default())
+    let mut cfg = GlobalConfig::default();
+    super::datetime::sanitize(&mut cfg);
+    Ok(cfg)
 }
 
 /// Persist the global config to `jasper.json` atomically.

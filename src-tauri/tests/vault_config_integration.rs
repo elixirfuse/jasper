@@ -199,3 +199,44 @@ fn attachment_keys_round_trip_through_split_save() {
         serde_json::from_str(&std::fs::read_to_string(main_path).unwrap()).unwrap();
     assert_eq!(main_raw["attachment_default_location"], "subfolder");
 }
+
+// ── new_note_template: validated on load (untrusted synced value) ──
+#[test]
+fn new_note_template_defaults_to_empty() {
+    let (_guard, root) = common::build_vault();
+    let cfg = load_vault_config(&root).expect("load");
+    assert_eq!(cfg["new_note_template"], "");
+}
+
+#[test]
+fn new_note_template_accepts_vault_relative_md() {
+    let (_guard, root) = common::build_vault();
+    for ok in ["Templates/Note.md", "t.MD", "a/b/c Daily.md"] {
+        write_config_file(&root, "app", json!({ "new_note_template": ok }));
+        let cfg = load_vault_config(&root).expect("load");
+        assert_eq!(cfg["new_note_template"], ok, "{ok} should be accepted");
+    }
+}
+
+#[test]
+fn new_note_template_rejects_unsafe_values() {
+    let (_guard, root) = common::build_vault();
+    let bad: Vec<Value> = vec![
+        json!("/etc/passwd.md"),
+        json!("../outside.md"),
+        json!("Templates/../../x.md"),
+        json!("Templates\\x.md"),
+        json!("C:/x.md"),
+        json!("note.md:ads.md"),
+        json!("./x.md"),
+        json!("Templates/x.txt"),
+        json!("Templates//x.md"),
+        json!(42),
+        json!(null),
+    ];
+    for v in bad {
+        write_config_file(&root, "app", json!({ "new_note_template": v.clone() }));
+        let cfg = load_vault_config(&root).expect("load");
+        assert_eq!(cfg["new_note_template"], "", "{v} must be reset");
+    }
+}

@@ -8,7 +8,7 @@ use super::helpers::prepare_new_vault_dir;
 use super::helpers::teardown_current_vault;
 use super::types::{AddVaultResult, VaultRegistryView};
 use crate::{
-    config, delete_window_state, fsio, new_vault_id, save_global, AppState, FileNode,
+    config, delete_window_state, fsio, new_vault_id, save_global, vault_copy, AppState, FileNode,
     SettingsError, VaultError,
 };
 
@@ -41,6 +41,8 @@ pub fn set_vault(
         if let Some(entry) = cfg.vaults.get_mut(&id) {
             entry.open = true;
             entry.ts = now_ms();
+            // Explicitly opening a folder as a vault makes it permanent.
+            entry.temporary = false;
         }
         if let Err(e) = save_global(&app, &cfg) {
             eprintln!("[set_vault] persist failed: {e:?}");
@@ -88,7 +90,9 @@ pub fn add_vault(
     let mut cfg = state.config.lock().unwrap();
     // #43: Check for nesting — iterate existing entries and reject if the new
     // path is an ancestor or descendant of any registered vault.
-    for entry in cfg.vaults.values() {
+    // Temporary "open file from outside the vault" entries are excluded: they
+    // are torn down on the next switch and must not block a real registration.
+    for entry in cfg.vaults.values().filter(|e| !e.temporary) {
         let existing = PathBuf::from(&entry.path);
         if canonical.starts_with(&existing) || existing.starts_with(&canonical) {
             return Err(SettingsError::Io(format!(
@@ -98,6 +102,11 @@ pub fn add_vault(
         }
     }
     let id = config::upsert_vault_by_path(&mut cfg, &canon_str, new_vault_id);
+    // "Open folder as vault" on the current temporary vault's folder promotes
+    // it to a permanent entry (and resumes normal `.jasper/` persistence).
+    if let Some(entry) = cfg.vaults.get_mut(&id) {
+        entry.temporary = false;
+    }
     save_global(&app, &cfg)?;
     Ok(AddVaultResult {
         id,
@@ -108,21 +117,68 @@ pub fn add_vault(
 /// Create a brand-new vault: make a fresh directory `name` under `parent`, seed
 /// a Welcome note, register it, and open it. The counterpart to [`add_vault`],
 /// which only registers an *existing* directory.
+///
+/// `copy_from` (a registry id, never a raw path) + `copy` optionally seed the
+/// new vault's `.jasper/` from an existing vault (see [`crate::vault_copy`]).
+/// The copy is PLANNED (validated, capped) before the directory is created so
+/// a bad source fails without leaving a half-made vault behind.
 #[tauri::command]
 pub fn create_vault(
     parent: String,
     name: String,
+    copy_from: Option<String>,
+    copy: Option<vault_copy::CopyCategories>,
     state: State<AppState>,
     app: AppHandle,
 ) -> Result<Vec<FileNode>, VaultError> {
-    // Snapshot existing paths under the lock, then drop it before touching the
-    // filesystem (never hold the config guard across fs/open work).
-    let existing: Vec<String> = {
+    // Snapshot existing paths (and resolve the copy source by id) under the
+    // lock, then drop it before touching the filesystem (never hold the config
+    // guard across fs/open work).
+    let (existing, copy_src): (Vec<String>, Option<PathBuf>) = {
         let cfg = state.config.lock().unwrap();
-        cfg.vaults.values().map(|e| e.path.clone()).collect()
+        let existing = cfg
+            .vaults
+            .values()
+            .filter(|e| !e.temporary)
+            .map(|e| e.path.clone())
+            .collect();
+        let src = match copy_from.as_deref().filter(|s| !s.is_empty()) {
+            Some(id) => Some(vault_copy::resolve_copy_source(&cfg, id)?),
+            None => None,
+        };
+        (existing, src)
+    };
+    let cats = copy.unwrap_or_default();
+    let plan = match &copy_src {
+        Some(src) => {
+            // Copying from the open vault: flush its in-memory config first so
+            // the copy reflects the user's latest settings, not the last save.
+            if state.vault_root().is_some_and(|r| &r == src) {
+                let _ = flush_vault_config(&state);
+                let _ = flush_hotkeys(&state);
+                let _ = flush_types_config(&state);
+            }
+            Some(vault_copy::plan_copy(
+                src,
+                &cats,
+                &vault_copy::DEFAULT_LIMITS,
+            )?)
+        }
+        None => None,
     };
     let child = prepare_new_vault_dir(&parent, &name, existing.iter().map(String::as_str))?;
     let canon_str = child.to_string_lossy().into_owned();
+    if let Some(plan) = &plan {
+        // Best-effort: the vault already exists, so a copy failure is logged
+        // rather than failing creation (a retry would hit AlreadyExists).
+        match vault_copy::execute_copy(plan, &child, &vault_copy::DEFAULT_LIMITS) {
+            Ok(r) if !r.skipped.is_empty() => {
+                eprintln!("[create_vault] copy skipped: {:?}", r.skipped)
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("[create_vault] settings copy failed: {e:?}"),
+        }
+    }
 
     // Same open sequence as open_vault: teardown any current vault, open the new
     // root, flag+persist, publish identity LAST once data is warm (#12).
@@ -166,6 +222,7 @@ pub fn remove_vault(
     };
     if removed {
         let _ = delete_window_state(&app, &id);
+        crate::commands::startup::delete_snapshot(&app, &id);
     }
     Ok(removed)
 }
@@ -230,12 +287,17 @@ pub fn open_vault(
         }
     }
     // Publish identity last, once data is warm and the registry is persisted (#12).
+    // (The metadata index is still building in the background at this point;
+    // it is not security-relevant and readers serve partial results.)
+    let snapshot_id = id.clone();
     state.publish_identity(crate::VaultIdentity {
         root: canonical,
         token: crate::new_session_token(),
         id,
         case_insensitive,
     });
+    // Per-device pre-paint cache for the next cold start (best-effort).
+    crate::commands::startup::write_on_open(&app, &state, &snapshot_id, &tree);
     Ok(tree)
 }
 

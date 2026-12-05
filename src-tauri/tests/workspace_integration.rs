@@ -242,3 +242,20 @@ fn save_then_load_round_trips_a_floating_window() {
     assert_eq!(loaded, original);
     assert_eq!(loaded.floating_windows.len(), 1);
 }
+
+// Sidebar view placement (sidebar_views.js) rides in SidebarState's flatten
+// `extra`; the typed Rust round-trip must not strip it or the user's
+// moved-view layout resets on every backend save.
+#[test]
+fn sidebar_views_placement_survives_round_trip() {
+    let mut v = to_value(&two_leaf_split());
+    v["leftSidebar"] = json!({"collapsed": false, "views": ["bookmarks", "outline"]});
+    v["rightSidebar"] = json!({"collapsed": true, "views": ["tags"]});
+    let back = to_value(&from_value(v));
+    assert_eq!(
+        back["leftSidebar"]["views"],
+        json!(["bookmarks", "outline"])
+    );
+    assert_eq!(back["rightSidebar"]["views"], json!(["tags"]));
+    assert_eq!(back["rightSidebar"]["collapsed"], json!(true));
+}

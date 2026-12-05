@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use super::types::{BacklinkHit, FileMeta, LinkRef, MetadataCache};
-use crate::fsio::{collect_md_files, VaultError};
+use crate::fsio::{collect_indexable_files, VaultError};
 use crate::metadata::parser::{hex_encode, parse_one};
 use crate::metadata::resolver::resolve_target;
 
@@ -15,7 +15,7 @@ impl MetadataCache {
     /// O(N × total_links) (a full link-map rebuild after each of N files).
     pub fn build(root: &Path) -> Result<Self, VaultError> {
         let mut cache = Self::default();
-        for abs in collect_md_files(root) {
+        for abs in collect_indexable_files(root) {
             let rel = abs
                 .strip_prefix(root)
                 .map_err(|_| VaultError::OutsideVault)?
@@ -200,7 +200,11 @@ impl MetadataCache {
         hasher.update(content.as_bytes());
         let hash = hex_encode(&hasher.finalize());
 
-        let parsed = parse_one(&content);
+        let parsed = if rel.to_ascii_lowercase().ends_with(".canvas") {
+            crate::metadata::parser::parse_canvas(&content)
+        } else {
+            parse_one(&content)
+        };
         self.meta.insert(hash.clone(), parsed);
         self.files
             .insert(rel.to_owned(), FileMeta { mtime, size, hash });

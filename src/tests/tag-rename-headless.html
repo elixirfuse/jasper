@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<!--
+  Tag rename headless test (tag_rename.js over the Tags view rows).
+  Run via Playwright (tag-rename-headless.spec.js).
+
+  Covers: pure move/nest target helpers + client validation, Tags view rows
+  are draggable, right-click menu -> Rename… / Move to… invoke `rename_tag`
+  (dry run then apply) with the right args, drag-to-nest computes the
+  target, self/descendant drops are refused, cancelled confirm applies
+  nothing, invalid target never invokes, dirty tabs are passed as
+  skipPaths and reported while only clean changed tabs are refreshed.
+
+  RESIDUAL (manual, macOS runtime-only): real rewrite on disk through IPC,
+  native window.prompt/confirm in WKWebView, native drag feedback.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Tag rename headless</title>
+  <style>.hidden { display: none; }</style>
+</head>
+<body>
+<div id="output"></div>
+<div id="panel-tags" class="panel-view sidebar-view active"><div data-role="sidebar-body"></div></div>
+<div id="context-menu" class="hidden"></div>
+
+<script>
+'use strict';
+const results = []; let failures = 0;
+function assert(label, condition, detail) {
+  const pass = !!condition; if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+function finish() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const l = document.createElement('pre');
+    l.textContent = (r.pass ? 'PASS ' : 'FAIL ') + r.label + (r.detail ? ' : ' + r.detail : '');
+    out.appendChild(l);
+  });
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__ = results;
+}
+const $ = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+const state = {
+  workspace: {
+    root: { kind: 'leaf', id: 'leaf-1', activeTabId: 't1', tabs: [
+      { id: 't1', title: 'clean', type: 'md', path: 'clean.md', dirty: false, content: '#proj' },
+      { id: 't2', title: 'dirty', type: 'md', path: 'dirty.md', dirty: true, content: '#proj edited' },
+    ] },
+    activeLeafId: 'leaf-1', leftSidebar: { collapsed: false }, rightSidebar: { collapsed: false }, floatingWindows: [],
+  },
+};
+function requestSaveWorkspace() {}
+function getAllLeafIds() { return ['leaf-1']; }
+function findNodeById(root, id) { return root && root.id === id ? root : null; }
+function _activeLeaf() { return state.workspace.root; }
+function _activeTab() { return state.workspace.root.tabs[0]; }
+function _basename(p) { return p; }
+function _escapeHtml(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+let menuItems = null;
+function showContextMenu(x, y, items) { menuItems = items; }
+const toasts = []; function showToast(m) { toasts.push(m); }
+const errorDialogs = []; function showErrorDialog(m) { errorDialogs.push(m); }
+const refreshedTabs = []; function _refreshCleanTabFromDisk(leaf, t) { refreshedTabs.push(t.path); }
+function handleAction() {}
+function openFileInEditor() {}
+
+// invoke stub: rename_tag returns whatever `nextPlan` says; records calls.
+const invocations = [];
+let nextPlan = { files: ['clean.md'], skipped: [], errors: [], truncated: false, occurrences: 1 };
+window.__TAURI__ = { core: { invoke: (cmd, args) => {
+  invocations.push({ cmd, args });
+  if (cmd === 'get_file_tags') return Promise.resolve([{ path: 'a.md', tags: ['proj', 'proj/alpha', 'area'] }]);
+  if (cmd === 'rename_tag') return Promise.resolve(Object.assign({ from: args.from, to: args.to, dry_run: !!args.dryRun }, nextPlan));
+  return Promise.resolve(null);
+} } };
+</script>
+<script src="../js/api/api.js"></script>
+<script src="../js/translations/translations.js"></script>
+<script src="../js/core/l10n.js"></script>
+<script src="../js/api/api_io.js"></script>
+<script src="../js/ui/sidebar_views.js"></script>
+<script src="../js/ui/sidebar_views_content.js"></script>
+<script src="../js/ui/tag_rename.js"></script>
+<script>
+'use strict';
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const renameCalls = () => invocations.filter(i => i.cmd === 'rename_tag');
+const row = tag => document.querySelector(`#panel-tags .count-item[data-search="tag:#${tag}"]`);
+let refreshedViews = [];
+refreshSidebarViews = id => { refreshedViews.push(id); };
+function reset() { invocations.length = 0; toasts.length = 0; errorDialogs.length = 0; refreshedTabs.length = 0; refreshedViews = []; }
+
+(async () => {
+  try {
+    I18n.init('en');
+    // 1. Pure helpers
+    assert('move a/b under x -> x/b', _tagMoveTarget('a/b', 'x') === 'x/b' && _tagMoveTarget('a/b', '#x/y') === 'x/y/b');
+    assert('move to empty parent -> top level', _tagMoveTarget('a/b', '') === 'b');
+    assert('drop onto self/descendant refused', _tagDropTarget('a', 'a') === null && _tagDropTarget('a', 'A/b') === null);
+    assert('drop onto current parent is a no-op', _tagDropTarget('a/b', 'a') === null);
+    assert('drop computes nest target', _tagDropTarget('a/b', 'x') === 'x/b' && _tagDropTarget('ab', 'a') === 'a/ab');
+    assert('client validation', _isValidTagName('a/b-c_1') && _isValidTagName('日本') && !_isValidTagName('123') && !_isValidTagName('a b') && !_isValidTagName('a//b') && !_isValidTagName(''));
+
+    // 2. Real Tags view render emits draggable rows
+    await _renderTags(document.querySelector('#panel-tags [data-role="sidebar-body"]'), { isCurrent: () => true });
+    assert('tag rows rendered draggable', row('proj') && row('proj').getAttribute('draggable') === 'true' && row('area'));
+
+    // 3. Context menu -> Rename…
+    row('proj').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+    assert('context menu has Rename and Move to', menuItems && menuItems.length === 2 && menuItems[0].label === 'Rename…' && menuItems[1].label === 'Move to…', JSON.stringify(menuItems && menuItems.map(i => i.label)));
+    reset();
+    let promptArgs = null;
+    window.prompt = (msg, def) => { promptArgs = [msg, def]; return '#work'; };
+    window.confirm = () => true;
+    await promptRenameTag('proj');
+    const rc = renameCalls();
+    assert('rename prompt prefilled with #tag', promptArgs && promptArgs[1] === '#proj', JSON.stringify(promptArgs));
+    assert('rename: dry run then apply with right args', rc.length === 2 && rc[0].args.from === 'proj' && rc[0].args.to === 'work' && rc[0].args.dryRun === true && rc[1].args.dryRun === false && rc[1].args.to === 'work', JSON.stringify(rc.map(c => c.args)));
+    assert('dirty tab passed as skipPaths', JSON.stringify(rc[1].args.skipPaths) === '["dirty.md"]', JSON.stringify(rc[1].args.skipPaths));
+    assert('tags view refreshed after apply', refreshedViews.includes('tags'));
+
+    // 4. Move to…
+    reset();
+    window.prompt = () => 'area';
+    await promptMoveTag('proj/alpha');
+    assert('move to: proj/alpha under area -> area/alpha', renameCalls().length === 2 && renameCalls()[1].args.to === 'area/alpha' && renameCalls()[1].args.from === 'proj/alpha');
+    reset();
+    window.prompt = () => '#proj/alpha/deeper';
+    await promptMoveTag('proj');
+    assert('move into own subtree refused', renameCalls().length === 0 && toasts.length === 1);
+
+    // 5. Drag-to-nest
+    reset();
+    const dt = new DataTransfer();
+    row('proj/alpha').dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
+    const over = new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt });
+    row('area').dispatchEvent(over);
+    assert('dragover on valid row accepts drop', over.defaultPrevented && row('area').classList.contains('tag-drop-target'));
+    row('area').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    await sleep(30);
+    assert('drop nests proj/alpha under area', renameCalls().length === 2 && renameCalls()[1].args.from === 'proj/alpha' && renameCalls()[1].args.to === 'area/alpha', JSON.stringify(renameCalls().map(c => c.args)));
+    assert('drop marker cleared', !document.querySelector('.tag-drop-target'));
+    reset();
+    row('proj').dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
+    const selfOver = new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt });
+    row('proj/alpha').dispatchEvent(selfOver);
+    assert('dragover onto own descendant not accepted', !selfOver.defaultPrevented);
+    row('proj/alpha').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    await sleep(30);
+    assert('drop onto own descendant invokes nothing', renameCalls().length === 0);
+
+    // 6. Dirty-tab skip reporting + clean-tab refresh
+    reset();
+    nextPlan = { files: ['clean.md', 'other.md'], skipped: ['dirty.md'], errors: [], truncated: false, occurrences: 2 };
+    window.prompt = () => 'renamed';
+    let confirmMsg = '';
+    window.confirm = m => { confirmMsg = m; return true; };
+    await promptRenameTag('proj');
+    assert('confirm shows count + skipped note', confirmMsg.includes('2 note') && confirmMsg.includes('1 note(s) with unsaved edits'), confirmMsg);
+    assert('skipped dirty file reported', errorDialogs.length === 1 && errorDialogs[0].includes('dirty.md'), JSON.stringify(errorDialogs));
+    assert('only clean changed tab refreshed', JSON.stringify(refreshedTabs) === '["clean.md"]', JSON.stringify(refreshedTabs));
+
+    // 7. Cancelled confirm applies nothing; invalid target never invokes
+    reset();
+    window.confirm = () => false;
+    await promptRenameTag('proj');
+    assert('cancel: only the dry run ran', renameCalls().length === 1 && renameCalls()[0].args.dryRun === true);
+    reset();
+    window.prompt = () => 'bad tag';
+    await promptRenameTag('proj');
+    assert('invalid target: no invoke, toast shown', renameCalls().length === 0 && toasts.length === 1);
+  } catch (err) {
+    assert('no exception', false, String(err && err.stack || err));
+  }
+  finish();
+})();
+</script>
+</body>
+</html>

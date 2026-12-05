@@ -31,6 +31,10 @@ function handleAction(action, btn) {
     case 'vault-open-folder':
       _vaultManagerOpenFolder();
       break;
+    // "Open file from outside the vault…" (core/external_open.js)
+    case 'open-external-file':
+      openExternalFileFromPicker();
+      break;
 
     // ── Sidebar / panel toggles
     case 'toggle-left-sidebar':
@@ -290,13 +294,17 @@ function handleAction(action, btn) {
         showToast(I18n.t('bookmarks.no_file_open') || 'No file is open.');
         break;
       }
-      if (state.bookmarks.has(activeTab.path)) {
-        state.bookmarks.delete(activeTab.path);
-      } else {
-        state.bookmarks.add(activeTab.path);
-      }
+      if (typeof toggleBookmarkForPath === 'function') toggleBookmarkForPath(activeTab.path);
       break;
     }
+
+    // ── Sidebar ItemViews (sidebar_views.js)
+    case 'close-sidebar-view':
+      if (btn?.dataset?.view) closeSidebarView(btn.dataset.view);
+      break;
+    case 'toggle-sidebar-view-pin':
+      if (btn?.dataset?.view) toggleSidebarViewPin(btn.dataset.view);
+      break;
 
     case 'close-bookmarks-panel': {
       state.activePanel = 'file-explorer';
@@ -339,6 +347,13 @@ function handleAction(action, btn) {
     case 'close-tab':
       closeActiveTab();
       break;
+
+    case 'open-file-recovery': {
+      // Active note's history if one is open, else the all-files list.
+      const t = _activeTab();
+      if (typeof openFileRecovery === 'function') openFileRecovery(t && t.type === 'md' && t.path ? t.path : null);
+      break;
+    }
 
     case 'search-in-vault':
       // Open the left panel on the search view (mirrors toggle-panel's body).
@@ -458,6 +473,8 @@ function handleAction(action, btn) {
       break;
 
     default:
+      // Commands split into actions_extra.js (font size, view modes, merge).
+      if (typeof handleExtraAction === 'function' && handleExtraAction(action, btn)) break;
       if (window.__pluginApp?.commands?._map?.[action]) {
         window.__pluginApp.commands.executeCommandById(action);
       }

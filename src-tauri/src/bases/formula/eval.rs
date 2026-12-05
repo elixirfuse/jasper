@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use crate::bases::BaseParseError;
+use crate::unicode_fold::fold_marks;
 
 use super::ast::{BinOp, Expr, UnOp, Value};
 use super::parse::parse_formula;
@@ -163,12 +164,18 @@ fn call_method(base: &Value, method: &str, args: &[Value]) -> Result<Value, Base
         (Value::Str(s), "isEmpty") => Ok(Value::Bool(s.is_empty())),
         (Value::Str(s), "contains") => {
             let needle = arg_str(args, 0)?;
-            // Case-SENSITIVE substring match, consistent with the filter-leaf
-            // `Contains` operator (filter.rs), which uses plain `str::contains`.
-            Ok(Value::Bool(!needle.is_empty() && s.contains(&needle)))
+            // Case-SENSITIVE but accent-insensitive substring match, consistent
+            // with the filter-leaf `Contains` operator (filter/eval.rs).
+            Ok(Value::Bool(
+                !needle.is_empty() && fold_marks(s).contains(fold_marks(&needle).as_str()),
+            ))
         }
-        (Value::Str(s), "startsWith") => Ok(Value::Bool(s.starts_with(&arg_str(args, 0)?))),
-        (Value::Str(s), "endsWith") => Ok(Value::Bool(s.ends_with(&arg_str(args, 0)?))),
+        (Value::Str(s), "startsWith") => Ok(Value::Bool(
+            fold_marks(s).starts_with(fold_marks(&arg_str(args, 0)?).as_str()),
+        )),
+        (Value::Str(s), "endsWith") => Ok(Value::Bool(
+            fold_marks(s).ends_with(fold_marks(&arg_str(args, 0)?).as_str()),
+        )),
         (Value::Str(s), "lower") => Ok(Value::Str(s.to_lowercase())),
         (Value::Str(s), "upper") => Ok(Value::Str(s.to_uppercase())),
         (Value::List(items), "isEmpty") => Ok(Value::Bool(items.is_empty())),
@@ -281,7 +288,15 @@ fn index_value(base: &Value, idx: &Value) -> Result<Value, BaseParseError> {
 /// card's `gW.looseEquals` cross-type fallback, without pulling in the full
 /// per-type-pair table).
 fn loose_eq(a: &Value, b: &Value) -> bool {
-    a == b || a.display_string() == b.display_string()
+    if a == b || a.display_string() == b.display_string() {
+        return true;
+    }
+    // Two strings also compare accent-insensitively (case still matters);
+    // numbers/bools/dates/lists keep exact semantics.
+    match (a, b) {
+        (Value::Str(x), Value::Str(y)) => fold_marks(x) == fold_marks(y),
+        _ => false,
+    }
 }
 
 fn compare(a: &Value, b: &Value) -> Result<std::cmp::Ordering, BaseParseError> {

@@ -175,26 +175,195 @@ function parseFrontMatterAliases(frontmatter) {
   return String(aliases).split(',').map(s => s.trim());
 }
 
-// ── Fuzzy search ───────────────────────────────────────────────────────
+// ── Search (Obsidian 1.15 diacritic + Latin transliteration folding) ─────
+
+const _SEARCH_TRANSLIT = {
+  '\u00f8': 'o', '\u00d8': 'o', // ø / Ø
+  '\u0142': 'l', '\u0141': 'l', // ł / Ł
+  '\u0111': 'd', '\u0110': 'd', // đ / Đ
+  '\u00f0': 'd', '\u00d0': 'd', // ð / Ð
+  '\u0127': 'h', '\u0126': 'h', // ħ / Ħ
+  '\u0131': 'i', '\u0130': 'i', // ı / İ
+  '\u00df': 'ss', '\u1e9e': 'ss', // ß / ẞ
+  '\u00e6': 'ae', '\u00c6': 'ae', // æ / Æ
+  '\u0153': 'oe', '\u0152': 'oe', // œ / Œ
+  '\u00fe': 'th', '\u00de': 'th', // þ / Þ
+  '\u03c2': '\u03c3', // Greek final sigma ς → σ
+};
+
+function _foldWithMap(str) {
+  const s = String(str ?? '');
+  let folded = '';
+  const starts = [];
+  const ends = [];
+  for (let i = 0; i < s.length;) {
+    const cp = s.codePointAt(i);
+    const step = cp > 0xffff ? 2 : 1;
+    const ch = String.fromCodePoint(cp);
+    const mapped = _SEARCH_TRANSLIT[ch] || ch.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    for (let j = 0; j < mapped.length; j++) {
+      folded += mapped[j];
+      starts.push(i);
+      ends.push(i + step);
+    }
+    i += step;
+  }
+  return { folded, starts, ends };
+}
+
+function _mergeMatches(ranges) {
+  if (!ranges.length) return [];
+  const sorted = ranges.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const out = [sorted[0].slice()];
+  for (let i = 1; i < sorted.length; i++) {
+    const last = out[out.length - 1];
+    if (sorted[i][0] <= last[1]) {
+      last[1] = Math.max(last[1], sorted[i][1]);
+    } else {
+      out.push(sorted[i].slice());
+    }
+  }
+  return out;
+}
+
+function _isWordBoundary(text, idx) {
+  if (idx === 0) return true;
+  const prev = text[idx - 1];
+  return prev === ' ' || prev === '/' || prev === '-' || prev === '_' || prev === '.';
+}
 
 function prepareFuzzySearch(query) {
-  const q = query.toLowerCase();
+  const q = _foldWithMap(query).folded.trim();
   return (text) => {
-    if (!text) return null;
-    const t = text.toLowerCase();
+    if (typeof text !== 'string' || !text) return null;
+    if (!q) return { score: 0, matched: true, matches: [] };
+    const { folded: t, starts, ends } = _foldWithMap(text);
     let qi = 0;
     let score = 0;
+    let consecutive = 0;
+    const rawRanges = [];
     for (let i = 0; i < t.length && qi < q.length; i++) {
       if (t[i] === q[qi]) {
-        score += qi === i ? 2 : 1;
+        consecutive++;
+        score += 1 + (consecutive > 1 ? 2 : 0) + (_isWordBoundary(t, i) ? 3 : 0);
+        if (i === qi) score += 1;
+        rawRanges.push([starts[i], ends[i]]);
         qi++;
+      } else {
+        consecutive = 0;
       }
     }
     if (qi < q.length) return null;
-    return { score, matched: true };
+    score -= Math.max(0, t.length - q.length) * 0.01;
+    return { score, matched: true, matches: _mergeMatches(rawRanges) };
+  };
+}
+
+function prepareSimpleSearch(query) {
+  const tokens = _foldWithMap(query).folded.trim().split(/\s+/).filter(Boolean);
+  return (text) => {
+    if (typeof text !== 'string' || !text) return null;
+    if (!tokens.length) return { score: 0, matched: true, matches: [] };
+    const { folded: t, starts, ends } = _foldWithMap(text);
+    let score = 0;
+    const rawRanges = [];
+    for (const tok of tokens) {
+      const idx = t.indexOf(tok);
+      if (idx === -1) return null;
+      score += 10 + (_isWordBoundary(t, idx) ? 5 : 0);
+      rawRanges.push([starts[idx], ends[idx + tok.length - 1]]);
+    }
+    score -= Math.max(0, t.length - tokens.join('').length) * 0.01;
+    return { score, matched: true, matches: _mergeMatches(rawRanges) };
   };
 }
 
 function sortSearchResults(results) {
   return results.sort((a, b) => (b.score || 0) - (a.score || 0));
+}
+
+// ── Lazy library loaders (Obsidian 1.15 Mermaid/Pele + PixiJS) ─────────
+
+let _mermaidCompatConfig = {
+  startOnLoad: false,
+  securityLevel: 'strict',
+  themeVariables: { fontFamily: 'var(--font-mermaid, var(--font-ui))' },
+  flowchart: { useMaxWidth: false },
+  sequence: { useMaxWidth: false },
+  er: { useMaxWidth: false },
+};
+
+function _renderMermaidViaPele(id, definition) {
+  const fontFamily = (typeof getComputedStyle === 'function' && document.body)
+    ? (getComputedStyle(document.body).getPropertyValue('--font-mermaid').trim() || undefined)
+    : undefined;
+  const rendered = window.pele.render(String(definition ?? ''), {
+    idPrefix: id,
+    fontFamily,
+    config: _mermaidCompatConfig,
+    links: false,
+    images: false,
+  });
+  let svg = '';
+  if (typeof window.DOMPurify?.sanitize === 'function') {
+    svg = window.DOMPurify.sanitize(rendered.svg, {
+      USE_PROFILES: { svg: true, svgFilters: true },
+      ADD_ATTR: ['role'],
+    });
+  }
+  return { svg, diagramType: rendered?.mermaidType || rendered?.type || '' };
+}
+
+function _createMermaidCompat() {
+  const compat = {
+    initialize(cfg = {}) {
+      _mermaidCompatConfig = { ..._mermaidCompatConfig, ...(cfg || {}) };
+    },
+    async render(id, definition) {
+      return _renderMermaidViaPele(id, definition);
+    },
+    parse(definition, opts) {
+      return new Promise((resolve, reject) => {
+        try {
+          const parsed = window.pele.parse(String(definition ?? ''));
+          resolve({ diagramType: parsed?.mermaidType || parsed?.type || '' });
+        } catch (err) {
+          if (opts?.suppressErrors) resolve(false);
+          else reject(err);
+        }
+      });
+    },
+    mermaidAPI: {
+      getConfig() { return { ..._mermaidCompatConfig }; },
+      setConfig(cfg) { _mermaidCompatConfig = { ..._mermaidCompatConfig, ...(cfg || {}) }; },
+      render(id, definition, cb) {
+        const res = _renderMermaidViaPele(id, definition);
+        if (typeof cb === 'function') {
+          cb(res.svg);
+          return undefined;
+        }
+        return Promise.resolve(res);
+      },
+    },
+  };
+  return compat;
+}
+
+async function loadMermaid() {
+  if (typeof window.pele !== 'object' || window.pele === null) {
+    if (typeof window._ensureMermaidLoaded === 'function') {
+      await window._ensureMermaidLoaded();
+    }
+  }
+  if (typeof window.pele !== 'object' || window.pele === null || typeof window.pele.render !== 'function') {
+    return window.mermaid || null;
+  }
+  if (!window.mermaid) {
+    window.mermaid = _createMermaidCompat();
+  }
+  return window.mermaid;
+}
+
+async function loadPixi() {
+  return window.PIXI || null;
 }

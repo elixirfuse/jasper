@@ -288,6 +288,43 @@
       assert('base.css implements prefers-contrast',
         baseCssText.includes('prefers-contrast: more'));
 
+      // 10. Obsidian 1.13–1.16 CSS tokens & Pele/Mermaid variable mapping
+      setThemeCombo('jasper', 'dark');
+      const rootCs = getComputedStyle(document.documentElement);
+      const obsidian116Tokens = [
+        '--callout-color', '--callout-content-indent',
+        '--tooltip-background', '--notice-background', '--hotkey-background',
+        '--tab-inner-background-active', '--tab-container-padding-start',
+        '--mermaid-background', '--footnote-ref-color',
+      ];
+      const missing116 = obsidian116Tokens.filter((t) => !rootCs.getPropertyValue(t).trim());
+      assert('resolves all Obsidian 1.13–1.16 compatibility tokens',
+        missing116.length === 0,
+        missing116.length ? 'missing: ' + missing116.join(', ') : 'all ' + obsidian116Tokens.length + ' ok');
+      const calloutProbe = document.createElement('div');
+      calloutProbe.style.color = 'var(--callout-color)';
+      document.body.appendChild(calloutProbe);
+      const calloutComputed = getComputedStyle(calloutProbe).color;
+      assert('--callout-color resolves as a standard CSS color (not bare RGB triplet)',
+        !/^\s*\d+\s*,\s*\d+\s*,\s*\d+\s*$/.test(calloutComputed) && calloutComputed.startsWith('rgb'),
+        'calloutColor=' + calloutComputed);
+      calloutProbe.remove();
+
+      const mermaidHost = document.createElement('div');
+      mermaidHost.className = 'reading-view-body';
+      const mermaidDiagram = document.createElement('div');
+      mermaidDiagram.className = 'mermaid-diagram';
+      mermaidDiagram.style.setProperty('--mermaid-background', 'rgb(18, 34, 51)');
+      mermaidHost.appendChild(mermaidDiagram);
+      document.body.appendChild(mermaidHost);
+      const peleProbe = document.createElement('div');
+      peleProbe.style.backgroundColor = 'var(--pele-bg)';
+      mermaidDiagram.appendChild(peleProbe);
+      assert('.mermaid-diagram maps --pele-bg from --mermaid-background',
+        getComputedStyle(peleProbe).backgroundColor === 'rgb(18, 34, 51)',
+        'peleBg=' + getComputedStyle(peleProbe).backgroundColor);
+      mermaidHost.remove();
+
       window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
       window.__TEST_FAILURES__ = failures;
       window.__TEST_DETAILS__ = results;

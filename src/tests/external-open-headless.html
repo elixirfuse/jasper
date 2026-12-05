@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<!--
+  Headless acceptance test — "Open file from outside the vault…" frontend wiring
+  (core/external_open.js). Run via Playwright (external-open-headless.spec.js).
+
+  Loads the REAL listeners.js (_dispatchCliEvent / _handleCliOpenVault /
+  _handleCliOpenFile) + external_open.js, stubs api / window.__TAURI__ and the
+  globals the vault-switch path touches, then asserts:
+    1. Picker -> open_external_file -> open_vault(temp id) -> openFileInEditor,
+       picker filtered to md/markdown/base/canvas, vault manager dismissed.
+    2. Picker cancel calls nothing.
+    3. Backend rejection toasts the translated failure, opens nothing.
+    4. A failed open-vault stops before open-file (no wrong-vault open).
+    5. File already in the active vault: only open-file, no vault switch.
+    6. app://open-external acts only when its target is this window;
+       app://open-external-failed toasts.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Headless Test — Open External File</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
+    .pass { color: #4caf50; } .fail { color: #f44336; font-weight: bold; } pre { margin: 0; }
+  </style>
+</head>
+<body>
+<div id="output"></div>
+
+<script>
+'use strict';
+const results = [];
+let failures = 0;
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label + (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__ = results;
+}
+
+// ── Globals the vault-switch path (listeners.js) touches ──
+let VAULT = [];
+const _calls = { openFileInEditor: [], showToast: [], openVault: [], openExternalFile: [], picker: [], closeVaultManager: 0 };
+const state = { activeVaultId: 'realvault', bookmarks: new Set(), workspace: {} };
+function toVaultNode(n) { return { type: n.kind, name: n.name, rel_path: n.rel_path, depth: n.depth }; }
+function displayName(path) {
+  const base = path.slice(path.lastIndexOf('/') + 1);
+  return base.replace(/\.(md|canvas)$/i, '');
+}
+function openFileInEditor(name, path) { _calls.openFileInEditor.push({ name, path }); }
+function showToast(msg) { _calls.showToast.push(msg); }
+function renderFileTree() {}
+function renderTabs() {}
+function closeVaultManager() { _calls.closeVaultManager++; }
+async function _loadAndApplyVaultConfig() {}
+async function _shutdownPlugins() {}
+async function _bootPlugins() {}
+const $ = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+
+// Behaviour knobs per scenario.
+const knobs = { pickerResult: null, externalResult: null, externalError: null, openVaultFails: false };
+const api = {
+  async pickExternalFile(exts, filterName) { _calls.picker.push({ exts, filterName }); return knobs.pickerResult; },
+  async openExternalFile(path) {
+    _calls.openExternalFile.push(path);
+    if (knobs.externalError) throw knobs.externalError;
+    return knobs.externalResult;
+  },
+  async openVault(id) {
+    _calls.openVault.push(id);
+    if (knobs.openVaultFails) throw { code: 'NotFound', message: 'gone' };
+    return [{ kind: 'file', name: 'a.md', rel_path: 'a.md', depth: 0 }];
+  },
+};
+
+const _listeners = {};
+let _windowLabel = 'main';
+window.__TAURI__ = {
+  core: { invoke() { return Promise.resolve(null); } },
+  event: { listen(name, handler) { _listeners[name] = handler; return Promise.resolve(() => {}); } },
+  window: { getCurrentWindow() { return { label: _windowLabel }; } },
+};
+</script>
+
+<script src="../js/translations/translations.js"></script>
+<script src="../js/core/l10n.js"></script>
+<script src="../js/core/listeners.js"></script>
+<script src="../js/core/external_open.js"></script>
+
+<script>
+'use strict';
+const TEMP_EVENTS = [
+  ['cli://open-vault', '"tmpvault"'],
+  ['cli://open-file', '{"vault_id":"tmpvault","rel_path":"a.md"}'],
+];
+function reset() {
+  for (const k of Object.keys(_calls)) _calls[k] = Array.isArray(_calls[k]) ? [] : 0;
+  Object.assign(knobs, { pickerResult: null, externalResult: null, externalError: null, openVaultFails: false });
+  state.activeVaultId = 'realvault';
+}
+const tick = () => new Promise(r => setTimeout(r, 0));
+
+async function runTests() {
+  // 1. Happy path: outside file -> temporary vault -> file opened.
+  reset();
+  knobs.pickerResult = '/Users/x/Downloads/a.md';
+  knobs.externalResult = TEMP_EVENTS;
+  const ok = await openExternalFileFromPicker();
+  assert('picker -> open resolves true', ok === true);
+  assert('picker filtered to md/markdown/base/canvas',
+    JSON.stringify(_calls.picker[0] && _calls.picker[0].exts) === JSON.stringify(['md', 'markdown', 'base', 'canvas']),
+    JSON.stringify(_calls.picker));
+  assert('picker filter name is translated', _calls.picker[0].filterName === I18n.t('external.filter_name')
+    && _calls.picker[0].filterName !== 'external.filter_name');
+  assert('backend got the picked path', _calls.openExternalFile[0] === '/Users/x/Downloads/a.md');
+  assert('normal open_vault path used for the temp vault', JSON.stringify(_calls.openVault) === '["tmpvault"]');
+  assert('active vault switched', state.activeVaultId === 'tmpvault');
+  assert('file opened after the switch', _calls.openFileInEditor.length === 1 && _calls.openFileInEditor[0].path === 'a.md'
+    && _calls.openFileInEditor[0].name === 'a');
+  assert('vault manager dismissed', _calls.closeVaultManager === 1);
+
+  // 2. Cancelled picker: nothing happens.
+  reset();
+  knobs.pickerResult = null;
+  assert('cancel resolves false', (await openExternalFileFromPicker()) === false);
+  assert('cancel never calls backend', _calls.openExternalFile.length === 0 && _calls.openVault.length === 0);
+
+  // 3. Backend rejects (e.g. not a markdown file / folder too broad).
+  reset();
+  knobs.pickerResult = '/etc/passwd';
+  knobs.externalError = { code: 'InvalidPath', message: 'not an existing .md file' };
+  assert('rejection resolves false', (await openExternalFileFromPicker()) === false);
+  assert('rejection toasts translated failure + detail',
+    _calls.showToast.length === 1 && _calls.showToast[0].startsWith(I18n.t('external.open_failed'))
+    && _calls.showToast[0].includes('not an existing .md file'), JSON.stringify(_calls.showToast));
+  assert('rejection opens nothing', _calls.openVault.length === 0 && _calls.openFileInEditor.length === 0);
+
+  // 4. open-vault failure must not open the file in the OLD vault.
+  reset();
+  knobs.openVaultFails = true;
+  await openExternalPath('/Users/x/Downloads/a.md').catch(() => {});
+  knobs.externalResult = TEMP_EVENTS;
+  await openExternalPath('/Users/x/Downloads/a.md');
+  assert('failed switch keeps old vault', state.activeVaultId === 'realvault');
+  assert('failed switch skips open-file', _calls.openFileInEditor.length === 0, JSON.stringify(_calls.openFileInEditor));
+
+  // 5. File inside the active vault: backend sends only open-file.
+  reset();
+  knobs.externalResult = [['cli://open-file', '{"vault_id":"realvault","rel_path":"sub/Board.canvas"}']];
+  await openExternalPath('/vault/sub/Board.canvas');
+  assert('no vault switch for active-vault file', _calls.openVault.length === 0);
+  assert('canvas opened by vault-relative path', _calls.openFileInEditor[0] && _calls.openFileInEditor[0].path === 'sub/Board.canvas');
+
+  // 6. OS-originated live events are window-targeted.
+  reset();
+  registerExternalOpenListener();
+  assert('subscribed to app://open-external', typeof _listeners['app://open-external'] === 'function');
+  assert('subscribed to app://open-external-failed', typeof _listeners['app://open-external-failed'] === 'function');
+  _listeners['app://open-external']({ payload: { target: 'starter', events: TEMP_EVENTS } });
+  await tick(); await tick();
+  assert('event for another window is ignored', _calls.openVault.length === 0);
+  _listeners['app://open-external']({ payload: { target: 'main', events: TEMP_EVENTS } });
+  for (let i = 0; i < 10 && _calls.openFileInEditor.length === 0; i++) await tick();
+  assert('event for this window opens vault + file',
+    JSON.stringify(_calls.openVault) === '["tmpvault"]' && _calls.openFileInEditor.length === 1);
+  _listeners['app://open-external-failed']({ payload: { target: 'main', errors: ['x.md: folder too broad'] } });
+  assert('failure event toasts', _calls.showToast.some(m => m.includes('folder too broad')), JSON.stringify(_calls.showToast));
+
+  printResults();
+}
+
+runTests().catch(err => {
+  assert('test runner threw', false, String(err && err.stack || err));
+  printResults();
+});
+</script>
+</body>
+</html>

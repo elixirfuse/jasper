@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<!--
+  File Recovery headless test (file_recovery.js).
+  Run via Playwright (file-recovery-headless.spec.js).
+
+  Covers: file list -> snapshot list -> newest selected + preview via
+  textContent (no HTML injection), two-step restore (first click arms, second
+  calls restore_file_snapshot), back to all files, settings clamp reflected,
+  two-step clear. Storage/throttle/prune/path-safety are covered by cargo
+  tests (recovery::tests).
+
+  RESIDUAL (manual, macOS runtime-only): edit a note across > interval minutes,
+  open "Open file recovery", restore an older snapshot, confirm the open tab
+  reloads with the restored text.
+-->
+<html lang="en">
+<head><meta charset="UTF-8" /><title>File recovery headless</title><style>.hidden{display:none}</style></head>
+<body>
+<div id="output"></div>
+<input id="file-recovery-interval" value="5" /><input id="file-recovery-keep" value="7" />
+<button id="file-recovery-clear">Clear</button>
+<script>
+'use strict';
+const results = []; let failures = 0;
+function assert(label, condition, detail) { const pass = !!condition; if (!pass) failures++; results.push({ pass, label, detail: detail || '' }); }
+function finish() {
+  const out = document.getElementById('output');
+  results.forEach(r => { const l = document.createElement('pre'); l.textContent = (r.pass ? 'PASS ' : 'FAIL ') + r.label + (r.detail ? ' : ' + r.detail : ''); out.appendChild(l); });
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL'; window.__TEST_FAILURES__ = failures; window.__TEST_DETAILS__ = results;
+}
+const state = {};
+function _escapeHtml(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+let toasts = []; function showToast(m) { toasts.push(m); }
+const invocations = [];
+window.__TAURI__ = { core: { invoke: (cmd, args) => {
+  invocations.push({ cmd, args });
+  switch (cmd) {
+    case 'list_recovery_files': return Promise.resolve([{ path: 'Notes/<b>a.md', count: 2, latest: 2000 }]);
+    case 'list_file_snapshots': return Promise.resolve([{ ts: 2000, size: 3 }, { ts: 1000, size: 3 }]);
+    case 'read_file_snapshot': return Promise.resolve(args.ts === 2000 ? '<img src=x onerror=window.__xss=1>' : 'old');
+    case 'set_file_recovery_settings': return Promise.resolve({ interval_minutes: 1, keep_days: 365 });
+    default: return Promise.resolve(null);
+  }
+} } };
+const tick = () => new Promise(r => setTimeout(r, 20));
+</script>
+<script src="../js/api/api.js"></script>
+<script src="../js/translations/translations.js"></script>
+<script src="../js/core/l10n.js"></script>
+<script src="../js/api/api_io.js"></script>
+<script src="../js/ui/file_recovery.js"></script>
+<script>
+'use strict';
+(async () => {
+  try {
+    I18n.init('en');
+    await openFileRecovery(null);
+    const modal = document.getElementById('file-recovery-modal');
+    assert('modal opens on file list', modal && !modal.classList.contains('hidden') && modal.querySelectorAll('[data-recovery-path]').length === 1);
+    assert('file path escaped', !modal.querySelector('[data-role="list"]').innerHTML.includes('<b>'));
+    assert('footer hidden in file list mode', modal.querySelector('.file-recovery-footer').classList.contains('hidden'));
+
+    modal.querySelector('[data-recovery-path]').click();
+    await tick();
+    assert('snapshot list shown', modal.querySelectorAll('[data-recovery-ts]').length === 2);
+    assert('newest selected', modal.querySelector('[data-recovery-ts].active').dataset.recoveryTs === '2000');
+    const preview = modal.querySelector('[data-role="preview"]');
+    assert('preview is text only', preview.textContent.startsWith('<img') && !preview.querySelector('img') && !window.__xss);
+
+    modal.querySelector('[data-recovery-ts="1000"]').click();
+    await tick();
+    assert('select older snapshot', preview.textContent === 'old');
+
+    const restore = modal.querySelector('[data-recovery="restore"]');
+    restore.click(); await tick();
+    assert('first restore click only arms', !invocations.some(i => i.cmd === 'restore_file_snapshot') && restore.textContent === I18n.t('file_recovery.restore_confirm'));
+    restore.click(); await tick();
+    const call = invocations.find(i => i.cmd === 'restore_file_snapshot');
+    assert('second click restores selected ts', call && call.args.rel === 'Notes/<b>a.md' && call.args.ts === 1000);
+
+    modal.querySelector('[data-recovery="back"]').click(); await tick();
+    assert('back returns to file list', modal.querySelectorAll('[data-recovery-path]').length === 1);
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'x' }));
+    modal.click();
+    assert('backdrop click closes', modal.classList.contains('hidden'));
+
+    bindFileRecoveryEvents();
+    const iv = document.getElementById('file-recovery-interval');
+    iv.value = '0';
+    iv.dispatchEvent(new Event('change', { bubbles: true }));
+    await tick();
+    assert('settings saved and clamp reflected', invocations.some(i => i.cmd === 'set_file_recovery_settings') && iv.value === '1' && document.getElementById('file-recovery-keep').value === '365');
+
+    const clear = document.getElementById('file-recovery-clear');
+    clear.click(); await tick();
+    assert('clear arms first', !invocations.some(i => i.cmd === 'clear_file_recovery'));
+    clear.click(); await tick();
+    assert('second click clears', invocations.some(i => i.cmd === 'clear_file_recovery'));
+  } catch (err) { assert('no exception', false, String(err && err.stack || err)); }
+  finish();
+})();
+</script>
+</body>
+</html>

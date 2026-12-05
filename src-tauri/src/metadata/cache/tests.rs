@@ -233,3 +233,41 @@ fn draft_overlay_supersedes_on_disk_in_backlinks_not_graph() {
         .iter()
         .any(|b| b.source_path == "Note.md"));
 }
+
+#[test]
+fn property_counts_counts_files_per_key() {
+    let mut c = MetadataCache::default();
+    let fm = |pairs: &[(&str, &str)]| {
+        Some(
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        )
+    };
+    for (path, hash, front) in [
+        ("a.md", "ha", fm(&[("status", "x"), ("Tags", "y")])),
+        ("b.md", "hb", fm(&[("status", "z")])),
+        ("c.md", "hc", None),
+    ] {
+        c.files.insert(
+            path.to_string(),
+            FileMeta {
+                mtime: 0,
+                size: 0,
+                hash: hash.to_string(),
+            },
+        );
+        c.meta.insert(
+            hash.to_string(),
+            FileMetadata {
+                frontmatter: front,
+                ..FileMetadata::default()
+            },
+        );
+    }
+    assert_eq!(
+        c.property_counts(),
+        vec![("status".to_string(), 2), ("Tags".to_string(), 1)]
+    );
+}

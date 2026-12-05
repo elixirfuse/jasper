@@ -10,9 +10,44 @@
 const SEARCH_DEBOUNCE_MS = 200;
 let _searchTimer = null;
 
+// Result sort (Obsidian parity). 'relevance' keeps the backend order, which
+// is already ranked by search/rank.rs; the others regroup by file.
+let _searchSort = 'relevance';
+let _lastSearch = null; // { hits, query } of the last successful search
+
+// Reorder hits by file per `mode`, keeping each file's lines together and in
+// document order. Unknown modes / 'relevance' return `hits` unchanged.
+function sortSearchHits(hits, mode) {
+  const groups = new Map();
+  for (const h of hits) {
+    if (!groups.has(h.rel_path)) groups.set(h.rel_path, []);
+    groups.get(h.rel_path).push(h);
+  }
+  const name = p => foldText(p.slice(p.lastIndexOf('/') + 1));
+  const mtime = p => groups.get(p)[0].mtime || 0;
+  const cmp = {
+    'name-asc':   (a, b) => name(a).localeCompare(name(b)) || a.localeCompare(b),
+    'name-desc':  (a, b) => name(b).localeCompare(name(a)) || b.localeCompare(a),
+    'mtime-desc': (a, b) => mtime(b) - mtime(a),
+    'mtime-asc':  (a, b) => mtime(a) - mtime(b),
+  }[mode];
+  if (!cmp) return hits;
+  return [...groups.keys()].sort(cmp).flatMap(k => groups.get(k));
+}
+
+// Bare terms of a search query (operators like `tag:x` / `[prop]` dropped),
+// used only to highlight matches in rendered results.
+function _searchHighlightTerms(query) {
+  return String(query || '').split(/\s+/)
+    .filter(t => t && !t.includes(':') && !t.startsWith('['))
+    .map(t => t.replace(/"/g, ''))
+    .join(' ');
+}
+
 // Render a SearchHit[] (or a plain string message) into #search-results.
 // Clicking a result calls openFileInEditor and scrolls to the matched line.
-function renderSearchResults(hitsOrMsg) {
+// `query` (optional) highlights accent-folded term matches.
+function renderSearchResults(hitsOrMsg, query) {
   const container = $('search-results');
   if (!container) return;
 
@@ -36,7 +71,9 @@ function renderSearchResults(hitsOrMsg) {
     return;
   }
 
-  const hits = hitsOrMsg;
+  const hits = sortSearchHits(hitsOrMsg, _searchSort);
+  const terms = _searchHighlightTerms(query);
+  const fmt = text => terms ? highlightFoldedHtml(text, terms) : _escapeHtml(text);
   if (hits.length === 0) {
     container.innerHTML = '';
     container.className = 'empty-state';
@@ -59,10 +96,10 @@ function renderSearchResults(hitsOrMsg) {
     const dir   = parts.length > 1 ? parts.slice(0, -1).join('/') : '';
 
     el.innerHTML =
-      `<div class="sr-file">${_escapeHtml(fname)}` +
+      `<div class="sr-file">${fmt(fname)}` +
       (dir ? `<span class="sr-dir"> ${_escapeHtml(dir)}</span>` : '') +
       `</div>` +
-      (hit.snippet ? `<div class="sr-snippet">${_escapeHtml(hit.snippet)}</div>` : '');
+      (hit.snippet ? `<div class="sr-snippet">${fmt(hit.snippet)}</div>` : '');
 
     el.addEventListener('click', () => {
       openFileInEditor(fname, hit.rel_path, hit.line_no);
@@ -81,11 +118,21 @@ function _bindSearchInput() {
     clearTimeout(_searchTimer);
     const q = input.value.trim();
     if (!q) {
+      _lastSearch = null;
       renderSearchResults('Type to search');
       return;
     }
     _searchTimer = setTimeout(() => _runSearch(q), SEARCH_DEBOUNCE_MS);
   });
+
+  const sortSel = $('search-sort-select');
+  if (sortSel) {
+    sortSel.value = _searchSort;
+    sortSel.addEventListener('change', () => {
+      _searchSort = sortSel.value;
+      if (_lastSearch) renderSearchResults(_lastSearch.hits, _lastSearch.query);
+    });
+  }
 
   // Toggle the options panel when the filter button is clicked.
   document.addEventListener('click', e => {
@@ -105,7 +152,8 @@ async function _runSearch(query) {
   }
   try {
     const hits = await api.searchVault(query);
-    renderSearchResults(hits);
+    _lastSearch = { hits, query };
+    renderSearchResults(hits, query);
   } catch (err) {
     renderSearchResults('Search failed: ' + (err.message || err.code || String(err)));
   }

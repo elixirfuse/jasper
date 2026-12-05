@@ -253,3 +253,49 @@ function _quoteIfNeeded(val) {
   }
   return val;
 }
+
+// ── Default template for new notes (Obsidian 1.16 parity) ──────────────
+// `new_note_template` (per-vault app.json, validated in vault_config.rs as ""
+// or a vault-relative .md path) is expanded into BLANK new notes only:
+// createUntitledNote / confirmNewNote (modals_note.js). Daily notes, note
+// composer extracts, deep links, and programmatic creates (attachments, base,
+// canvas) never call this.
+
+// Resolve `{ content, warning }` for a new note titled `title`. content is ''
+// when none is configured. A missing/unreadable template is non-blocking: the
+// caller still creates a blank note and toasts `warning` AFTER its own
+// "Created" toast (which would otherwise overwrite it).
+async function _newNoteTemplateContent(title) {
+  const cfg = (typeof state !== 'undefined' && state && state.vaultConfig) || null;
+  const tpl = cfg && typeof cfg.new_note_template === 'string' ? cfg.new_note_template : '';
+  if (!tpl) return { content: '', warning: null };
+  try {
+    // atCursorStart=true: whole-document expansion, frontmatter kept inline.
+    const exp = await api.expandTemplate(tpl, title || 'Untitled', true);
+    return { content: exp && typeof exp.body === 'string' ? exp.body : '', warning: null };
+  } catch (_) {
+    return { content: '', warning: I18n.t('toast.new_note_template_missing', { path: tpl }) };
+  }
+}
+
+// Fill the Settings -> Files "Default template for new notes" picker from the
+// configured template folder. A saved value no longer present in the folder is
+// kept as an extra option so opening Settings never silently clears it.
+async function _populateNewNoteTemplateSelect(current) {
+  const sel = document.getElementById('new-note-template-select');
+  if (!sel) return;
+  let templates = [];
+  try { templates = (await api.listTemplateFiles()) || []; } catch (_) { templates = []; }
+  const opts = [`<option value="" data-i18n-text="settings.files.new_note_template_none">None</option>`];
+  const paths = new Set();
+  for (const t of templates) {
+    paths.add(t.path);
+    opts.push(`<option value="${_escapeHtml(t.path)}">${_escapeHtml(t.name)}</option>`);
+  }
+  if (current && !paths.has(current)) {
+    opts.push(`<option value="${_escapeHtml(current)}">${_escapeHtml(current)}</option>`);
+  }
+  sel.innerHTML = opts.join('');
+  if (typeof translateDOMTree === 'function') translateDOMTree(sel);
+  sel.value = current || '';
+}

@@ -35,6 +35,9 @@ pub enum DispatchOutcome {
     Events(Vec<(&'static str, String)>),
     /// Write this human-readable line back to the caller; emit nothing.
     Message(String),
+    /// Run this vault verb against the (already active) target vault. The
+    /// daemon executes it through the mutation worker (`cli_server::ops_exec`).
+    Op(super::ops::VaultOp),
 }
 
 /// Abstracts "emit a frontend event" so [`dispatch_request`] is testable without
@@ -67,6 +70,26 @@ pub fn dispatch_request(
             "interactive TUI mode is handled by the daemon's connection loop".to_owned(),
         ),
         CliRequest::None => DispatchOutcome::Message("no command".to_owned()),
+        CliRequest::Op {
+            op: super::ops::VaultOp::Usage(m),
+            ..
+        } => DispatchOutcome::Message(m.clone()),
+        CliRequest::Op { op, .. } => {
+            let Some((vault_id, entry)) = resolve_target_vault(cfg, request, cwd, active_id) else {
+                return DispatchOutcome::Message(
+                    "no matching vault found (register one or pass vault=<id|name>)".to_owned(),
+                );
+            };
+            // One process-wide vault identity: verbs only act on the vault the
+            // app has open, never switch it underneath the user.
+            if active_id != Some(vault_id.as_str()) {
+                return DispatchOutcome::Message(format!(
+                    "vault {} is not open in Jasper; open it first",
+                    entry.path
+                ));
+            }
+            DispatchOutcome::Op(op.clone())
+        }
         CliRequest::OpenFile { .. } | CliRequest::Search { .. } | CliRequest::Command { .. } => {
             let Some((vault_id, _entry)) = resolve_target_vault(cfg, request, cwd, active_id)
             else {
@@ -147,6 +170,7 @@ mod tests {
                     path: (*p).to_owned(),
                     ts: 0,
                     open: false,
+                    temporary: false,
                 },
             );
         }

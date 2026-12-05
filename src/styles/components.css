@@ -225,6 +225,33 @@
 .settings-input--flex { flex: 1; }
 .settings-search-input { width: 100%; margin-bottom: var(--space-3); padding: 6px 10px; font-size: var(--font-size-sm); border-radius: var(--radius-sm); }
 .settings-select--wide { min-width: 180px; }
+/* Global settings search (settings_search.js) */
+.settings-global-search {
+  display: block;
+  width: 100%;
+  margin: 0 0 var(--space-2);
+  padding: 6px 10px;
+  font-size: var(--font-size-sm);
+  border-radius: var(--radius-sm);
+}
+.settings-searching .settings-nav-item.active { background: transparent; font-weight: normal; }
+.settings-search-group { margin-bottom: var(--space-4); }
+.settings-search-heading {
+  justify-content: flex-start;
+  width: 100%;
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 4px 0 6px;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+}
+.settings-search-heading:hover { color: var(--text); }
+.settings-search-result:focus-visible,
+.settings-search-result:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+.settings-item--flash { background: color-mix(in oklab, var(--accent) 14%, transparent); transition: background var(--duration-fast) var(--ease-standard); }
 .settings-color-input { width: 28px; height: 28px; border: 1px solid var(--input); border-radius: var(--radius-sm); background: transparent; cursor: pointer; padding: 2px; }
 .accent-swatches {
   display: flex;
@@ -335,13 +362,16 @@
    ═══════════════════════════════════════════════════════ */
 .tooltip {
   position: fixed;
-  background: var(--modal-bg);
+  background: var(--tooltip-background);
   border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  box-shadow: var(--shadow-sm);
-  padding: 4px 8px;
-  font-size: var(--font-size-xs);
-  color: var(--text);
+  border-radius: var(--tooltip-radius);
+  box-shadow: var(--tooltip-shadow);
+  padding: var(--tooltip-padding);
+  font-size: var(--tooltip-font-size);
+  font-weight: var(--tooltip-font-weight);
+  line-height: var(--tooltip-line-height);
+  max-width: var(--tooltip-max-width);
+  color: var(--tooltip-color);
   pointer-events: none;
   z-index: var(--z-tooltip);
   white-space: nowrap;
@@ -977,13 +1007,16 @@
   bottom: 40px;
   left: 50%;
   transform: translateX(-50%) translateY(10px);
-  background: var(--modal-bg);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 8px 16px;
-  font-size: var(--font-size-sm);
-  box-shadow: var(--shadow-md);
+  background: var(--notice-background);
+  color: var(--notice-color);
+  border: var(--notice-border);
+  border-radius: var(--notice-radius);
+  padding: var(--notice-padding);
+  font-size: var(--notice-font-size);
+  font-weight: var(--notice-font-weight);
+  line-height: var(--notice-line-height);
+  max-width: var(--notice-max-width);
+  box-shadow: var(--notice-shadow);
   z-index: var(--z-toast);
   opacity: 0;
   pointer-events: none;
@@ -1233,3 +1266,256 @@
 /* The bottom-left vault-name status item is now a switcher trigger. */
 .vault-name[data-action] { cursor: pointer; }
 .vault-name[data-action]:hover { color: var(--text); }
+
+/* ── Sidebar ItemViews (sidebar_views.js) ─────────────────
+   Outline / Outgoing links / Tags / Properties / Bookmarks. Rows share the
+   backlink row's density and tokens so every dock list reads as one system. */
+.sidebar-view-body {
+  overflow-y: auto;
+  flex: 1;
+  padding: 4px 0;
+  user-select: text;
+}
+.sidebar-view-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px 4px calc(10px + var(--outline-depth, 0) * 14px);
+  font-size: var(--font-size-sm);
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-radius: var(--radius-sm);
+  margin: 0 4px;
+}
+.sidebar-view-item:hover { background: var(--hover-bg); }
+.sidebar-view-item:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.sidebar-view-item.is-unresolved { color: var(--text-muted); cursor: default; font-style: italic; }
+.sidebar-view-item.is-unresolved:hover { background: none; }
+.outline-item { color: var(--text-muted); }
+.outline-item:hover { color: var(--text); }
+.sidebar-view-group {
+  padding: 8px 10px 2px calc(10px + var(--outline-depth, 0) * 14px);
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.count-item-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.count-item-badge {
+  flex-shrink: 0;
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  background: var(--active-bg);
+  border-radius: 999px;
+  padding: 0 6px;
+}
+.sidebar-view-pinned {
+  padding: 2px 10px 4px;
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+}
+.sidebar-view-pin.active { color: var(--accent-text); background: var(--active-bg); }
+
+/* ── Page Preview popover (page_preview.js) ───────────────
+   Elevated popover surface; body reuses .reading-view-body typography so a
+   preview reads exactly like the note's reading view, just denser. */
+.page-preview {
+  position: fixed;
+  z-index: 900;
+  width: min(460px, calc(100vw - 16px));
+  max-height: min(380px, calc(100vh - 16px));
+  display: flex;
+  background: var(--popover, var(--card));
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 8px);
+  box-shadow: var(--shadow-lg, 0 12px 32px rgba(0, 0, 0, 0.35));
+  overflow: hidden;
+  animation: page-preview-in var(--duration-fast, 120ms) var(--ease-standard, ease-out);
+}
+.page-preview-body.reading-view-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 16px;
+  font-size: calc(var(--font-size-editor, 16px) * 0.875);
+  max-width: none;
+  margin: 0;
+}
+@keyframes page-preview-in { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .page-preview { animation: none; } }
+
+/* ── CSS snippets list (Settings -> Appearance, snippets.js) ── */
+.css-snippets-list { display: flex; flex-direction: column; }
+.css-snippet-row .settings-item-label { font-family: var(--font-mono, ui-monospace, monospace); font-size: var(--font-size-sm); }
+.css-snippet-pending { color: var(--accent-text); }
+.css-snippets-empty { padding: 4px 0 8px; }
+
+/* ── File Recovery history viewer (file_recovery.js) ──────── */
+.settings-input--narrow { width: 80px; font-variant-numeric: tabular-nums; }
+.file-recovery-modal {
+  width: min(900px, calc(100vw - 48px));
+  height: min(600px, calc(100vh - 48px));
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.file-recovery-header { display: flex; align-items: center; gap: 10px; padding-right: 32px; }
+.file-recovery-title {
+  margin: 0;
+  font-size: var(--font-size-md, 15px);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-recovery-body { flex: 1; min-height: 0; display: flex; gap: 12px; }
+.file-recovery-list {
+  width: 260px;
+  flex-shrink: 0;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 4px 0;
+}
+.file-recovery-body:has(.file-recovery-preview.hidden) .file-recovery-list { width: auto; flex: 1; }
+.file-recovery-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  margin: 0 4px;
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+.file-recovery-item:hover { background: var(--hover-bg); }
+.file-recovery-item.active { background: var(--active-bg); color: var(--accent-text); }
+.file-recovery-item:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.file-recovery-item-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-recovery-preview {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: auto;
+  padding: 12px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--font-size-sm);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+.file-recovery-footer { display: flex; justify-content: flex-end; gap: 8px; }
+.file-recovery-footer.hidden, .file-recovery-preview.hidden, .file-recovery-back.hidden { display: none; }
+
+/* ── Search sort, file-tree filter, folded-match highlight ── */
+.search-sort-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+.search-sort-select {
+  flex: 1;
+  min-width: 0;
+  background: var(--hover-bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  font-size: var(--font-size-xs);
+  padding: 2px 4px;
+}
+.file-tree-filter-row {
+  padding: 4px 8px 6px;
+  flex-shrink: 0;
+}
+.file-tree-filter-input {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--hover-bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-sm);
+  padding: 3px 8px;
+}
+.file-tree-filter-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+mark.fold-match {
+  background: var(--accent-soft);
+  color: inherit;
+  border-radius: 2px;
+}
+
+/* In-note find panel (CM6, editor/find-panel.js) */
+.jasper-find-panel {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  font-size: var(--font-size-sm);
+}
+.jasper-find-panel input {
+  flex: 1;
+  min-width: 0;
+  background: var(--hover-bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  padding: 2px 6px;
+  font-size: var(--font-size-sm);
+}
+.jasper-find-panel input:focus { outline: none; border-color: var(--accent); }
+.jasper-find-panel button {
+  min-width: 24px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: var(--radius-xs);
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+}
+.jasper-find-panel button:hover { background: var(--active-bg); color: var(--text); }
+.jasper-find-panel button[aria-pressed="true"] { background: var(--active-bg); color: var(--text); }
+.jasper-find-panel .jasper-find-count { color: var(--text-muted); font-size: var(--font-size-xs); white-space: nowrap; }
+
+/* Vault create: "Copy settings from" options (modals_vault.js). Checkboxes
+   must opt out of `.vault-create-form input { width: 100% }`. */
+.vault-copy-options {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-left: 2px;
+}
+.vault-copy-options.hidden { display: none; }
+.vault-copy-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.vault-create-form .vault-copy-option input { width: auto; }
+.vault-copy-note {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* Tags view drag-to-nest drop target (tag_rename.js). */
+#panel-tags .count-item.tag-drop-target {
+  outline: 1px dashed var(--accent);
+  outline-offset: -1px;
+}

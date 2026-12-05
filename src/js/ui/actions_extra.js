@@ -1,0 +1,152 @@
+/* ═══════════════════════════════════════════════════════
+   JASPER UI — actions_extra.js
+   Commands split out of actions.js (which is past the ~400-line
+   guideline): editor font size, Reading view / Editing view /
+   Source mode switching, and the right-to-left interface toggle.
+   handleAction's default branch forwards here.
+   ═══════════════════════════════════════════════════════ */
+
+'use strict';
+
+// ── Editor font size (Mod+= / Mod+- / Mod+0) ───────────
+// Writes the per-vault `font_size` (validated 8..=72 by vault_config.rs) and
+// the --font-size-editor var. Never --font-size: that is UI chrome.
+const EDITOR_FONT_MIN = 8;
+const EDITOR_FONT_MAX = 72;
+const EDITOR_FONT_DEFAULT = 16;
+
+function _currentEditorFontSize() {
+  const n = Number(state.vaultConfig && state.vaultConfig.font_size);
+  return Number.isFinite(n) && n > 0 ? n : EDITOR_FONT_DEFAULT;
+}
+
+// delta: +1 / -1, or null to reset. Returns the applied size.
+function adjustEditorFontSize(delta) {
+  const next = delta === null
+    ? EDITOR_FONT_DEFAULT
+    : Math.min(EDITOR_FONT_MAX, Math.max(EDITOR_FONT_MIN, _currentEditorFontSize() + delta));
+  document.documentElement.style.setProperty('--font-size-editor', next + 'px');
+  const slider = document.getElementById('font-size-slider');
+  if (slider) slider.value = next;
+  const readout = document.getElementById('font-size-value');
+  if (readout) readout.textContent = next + 'px';
+  if (state.vaultConfig) {
+    if (typeof _setVaultConfigKey === 'function' && window.__TAURI__) {
+      _setVaultConfigKey('font_size', next);
+    } else {
+      state.vaultConfig.font_size = next;
+    }
+  }
+  return next;
+}
+
+// ── View modes ──────────────────────────────────────────
+// Reading view = tab.readingView. Editing view (live preview) vs Source mode =
+// tab.sourceMode; when unset, a tab follows the vault's default_edit_mode.
+function _tabIsSourceMode(tab) {
+  if (tab.sourceMode != null) return !!tab.sourceMode;
+  return !!(state.vaultConfig && state.vaultConfig.default_edit_mode === 'source');
+}
+
+// Called by the md view mount after the CM6 editor is (re)mounted.
+function _applySourceMode(leafId, tab, handle) {
+  const source = _tabIsSourceMode(tab);
+  const content = _leafEl(leafId, 'editor-content');
+  if (content) content.classList.toggle('is-source-mode', source);
+  if (handle && typeof handle.reconfigure === 'function') {
+    handle.reconfigure({ mode: source ? 'source' : 'live' });
+  }
+}
+
+// mode: 'reading' | 'editing' | 'source'.
+function setViewMode(mode) {
+  const tab = _activeTab();
+  if (!tab || tab.type !== 'md' || tab.path == null) return false;
+  if (mode === 'reading') {
+    if (!tab.readingView) tab._renderedHtml = null;
+    tab.readingView = true;
+  } else {
+    tab.readingView = false;
+    tab.sourceMode = mode === 'source';
+  }
+  renderEditorForActiveTab();
+  updateViewModeStatus();
+  return true;
+}
+
+function _currentViewMode(tab) {
+  if (tab.readingView) return 'reading';
+  return _tabIsSourceMode(tab) ? 'source' : 'editing';
+}
+
+// Direct Reading <-> Source switch (skips the live-preview Editing view).
+function toggleReadingSource() {
+  const tab = _activeTab();
+  if (!tab) return false;
+  return setViewMode(tab.readingView ? 'source' : 'reading');
+}
+
+// Status-bar indicator (honors Settings > Interface "Show editing mode").
+function updateViewModeStatus() {
+  const el = document.getElementById('view-mode-status');
+  if (!el) return;
+  const tab = typeof _activeTab === 'function' ? _activeTab() : null;
+  const show = !!(tab && tab.type === 'md' && tab.path != null)
+    && !(state.vaultConfig && state.vaultConfig.show_edit_mode_status === false);
+  el.classList.toggle('hidden', !show);
+  if (!show) return;
+  const key = 'view_mode.' + _currentViewMode(tab);
+  el.textContent = I18n.t(key);
+  el.dataset.mode = _currentViewMode(tab);
+}
+
+// Click on the indicator cycles Reading -> Editing -> Source -> Reading.
+function cycleViewMode() {
+  const tab = _activeTab();
+  if (!tab) return;
+  const order = ['reading', 'editing', 'source'];
+  setViewMode(order[(order.indexOf(_currentViewMode(tab)) + 1) % order.length]);
+}
+
+// ── Right-to-left interface ─────────────────────────────
+// None of the 13 shipped locales is RTL; the explicit per-vault
+// `rtl_interface` toggle (Settings > Interface) is the switch. A future RTL
+// locale is listed here so 'auto' picks it up without another code change.
+const RTL_LOCALES = new Set(['ar', 'he', 'fa', 'ur']);
+
+function applyInterfaceDirection(settings) {
+  const cfg = settings || state.vaultConfig || {};
+  const rtl = cfg.rtl_interface === true || RTL_LOCALES.has(I18n.currentLocale);
+  document.documentElement.setAttribute('dir', rtl ? 'rtl' : 'ltr');
+  return rtl;
+}
+
+document.addEventListener('change', e => {
+  if (e.target && e.target.id === 'setting-rtl-interface') {
+    const on = !!e.target.checked;
+    if (state.vaultConfig) {
+      if (typeof _setVaultConfigKey === 'function' && window.__TAURI__) _setVaultConfigKey('rtl_interface', on);
+      else state.vaultConfig.rtl_interface = on;
+    }
+    applyInterfaceDirection(Object.assign({}, state.vaultConfig || {}, { rtl_interface: on }));
+  }
+});
+
+// ── Dispatcher (handleAction default branch) ────────────
+// Returns true when the action was handled here.
+function handleExtraAction(action, btn) {
+  switch (action) {
+    case 'increase-font-size': adjustEditorFontSize(1); return true;
+    case 'decrease-font-size': adjustEditorFontSize(-1); return true;
+    case 'reset-font-size':    adjustEditorFontSize(null); return true;
+    case 'open-reading-view':  setViewMode('reading'); return true;
+    case 'open-editing-view':  setViewMode('editing'); return true;
+    case 'open-source-mode':   setViewMode('source'); return true;
+    case 'toggle-reading-source': toggleReadingSource(); return true;
+    case 'cycle-view-mode':    cycleViewMode(); return true;
+    case 'merge-selected-notes':
+      if (typeof startMergeSelectedNotes === 'function') startMergeSelectedNotes();
+      return true;
+    default: return false;
+  }
+}

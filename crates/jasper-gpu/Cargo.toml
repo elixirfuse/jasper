@@ -1,0 +1,33 @@
+[package]
+name = "jasper-gpu"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Native Rust GPU frontend core and GPUI shell for Jasper, designed for 120 FPS speed, high visual/telemetry visibility, and zero-DOM security"
+readme = "README.md"
+keywords = ["jasper", "gpui", "gpu", "markdown", "editor"]
+categories = ["gui", "text-editors"]
+
+[lib]
+name = "jasper_gpu"
+path = "src/lib.rs"
+
+[[bin]]
+name = "jasper-gpu"
+path = "src/bin/jasper_gpu.rs"
+required-features = ["gpui"]
+
+[dependencies]
+jasper-core = { path = "../jasper-core" }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+# Optional GPUI native GPU windowing backend (Metal on macOS, Vulkan on
+# Linux/FreeBSD, Direct3D 11 + DirectComposition on Windows). Headless core
+# builds/tests omit it so CI and core unit tests compile without platform GPU
+# SDKs; enable with `--features gpui`.
+gpui = { version = "0.2.2", optional = true }
+
+[features]
+default = []
+gpui = ["dep:gpui"]

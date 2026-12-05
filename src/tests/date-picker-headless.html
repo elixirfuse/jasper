@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<!--
+  Date & datetime property picker headless test (Obsidian 1.16 parity).
+  Run via Playwright (date-picker-headless.spec.js).
+
+  Covers: picker opens only for types.json date/datetime props; first-day-of-
+  week column order; keyboard navigation (arrows, PageUp/PageDown, Enter,
+  Escape); selecting writes an ISO value through the stubbed
+  set_frontmatter_property invoke; display uses the Date format setting;
+  24-hour toggle drives display and the time inputs; Clear writes ''.
+
+  RESIDUAL (manual, Tauri runtime-only): the written value round-trips through
+  the real metadata cache and the panel re-renders from disk.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Headless Date Picker</title>
+  <link rel="stylesheet" href="../styles/date_picker.css" />
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre  { margin: 0; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+<div class="properties-panel hidden" id="panel"></div>
+<div id="output"></div>
+
+<script>
+'use strict';
+const results = [];
+let failures = 0;
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label + (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__ = results;
+}
+
+// Globals the tested path touches. _escapeHtml mirrors file_tree.js.
+function _escapeHtml(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+function showToast() {}
+const state = { settings: { locale: 'en', date_format: 'DD/MM/YYYY', first_day_of_week: 'monday', time_24h: 'on' } };
+const $ = id => document.getElementById(id);
+
+const _invocations = [];
+window.__TAURI__ = {
+  core: {
+    invoke(cmd, args) {
+      _invocations.push({ cmd, args });
+      if (cmd === 'set_frontmatter_property') return Promise.resolve(null);
+      return Promise.reject({ code: 'Unknown', message: 'unexpected command: ' + cmd });
+    },
+  },
+};
+</script>
+
+<script src="../js/translations/translations.js"></script>
+<script src="../js/core/l10n.js"></script>
+<script src="../js/api/api.js"></script>
+<script src="../js/api/api_io.js"></script>
+<script src="../js/ui/date_fmt.js"></script>
+<script src="../js/ui/date_picker.js"></script>
+<script src="../js/ui/properties.js"></script>
+
+<script>
+'use strict';
+(async () => {
+  I18n.init('en');
+  const panel = $('panel');
+  const META = { frontmatter: { due: '2024-03-15', Meeting: '2024-03-15T14:05', title: 'x', none: '' } };
+  const OPTS = { types: { Due: 'date', meeting: 'datetime', title: 'text', none: 'date' }, path: 'note.md' };
+  const fill = () => _fillPropertiesPanel(panel, META, OPTS);
+  const tick = () => new Promise(r => setTimeout(r, 20));
+  const key = (k, extra) => document.activeElement.dispatchEvent(
+    new KeyboardEvent('keydown', Object.assign({ key: k, bubbles: true, cancelable: true }, extra || {})));
+  const btn = name => panel.querySelector(`.property-date[data-prop-key="${name}"]`);
+  const picker = () => document.querySelector('.date-picker');
+  const lastSet = () => _invocations.filter(i => i.cmd === 'set_frontmatter_property').pop();
+
+  try {
+    // ── Formatter units ──
+    assert('dtFormat named tokens + literal escape',
+      dtFormat(new Date(2024, 0, 5, 9, 7), 'MMMM D, YYYY [at] ddd hh:mm A', 'en') === 'January 5, 2024 at Fri 09:07 AM',
+      dtFormat(new Date(2024, 0, 5, 9, 7), 'MMMM D, YYYY [at] ddd hh:mm A', 'en'));
+    assert('dtParseIso rejects rollover dates', dtParseIso('2024-02-31') === null);
+    assert('dtToIso datetime shape', dtToIso(new Date(2024, 2, 5, 7, 4), true) === '2024-03-05T07:04');
+
+    // ── Rows + display format ──
+    fill();
+    assert('date property (case-insensitive types.json) renders a picker button', !!btn('due'));
+    assert('display uses Date format setting', btn('due').textContent === '15/03/2024', btn('due').textContent);
+    assert('datetime display honors 24h on', btn('Meeting').textContent === '15/03/2024 14:05', btn('Meeting').textContent);
+    assert('text property stays plain', !panel.querySelector('.property-date[data-prop-key="title"]') &&
+      [...panel.querySelectorAll('span.property-value')].some(s => s.textContent === 'x'));
+    assert('empty date shows translated placeholder', btn('none').textContent === I18n.t('date_picker.empty'));
+
+    // ── Open + a11y + first day of week ──
+    btn('due').click();
+    let p = picker();
+    assert('picker opens as role=dialog with role=grid', p && p.getAttribute('role') === 'dialog' && p.querySelector('[role="grid"]'));
+    assert('monday: first column is Monday', p.querySelector('th').dataset.weekday === '1');
+    const sel = p.querySelector('td[aria-selected="true"]');
+    assert('stored day is aria-selected', sel && sel.dataset.date === '2024-03-15');
+    assert('focus starts on the stored day', document.activeElement.dataset.date === '2024-03-15');
+    assert('nav buttons carry translated labels', p.querySelector('.dp-prev').getAttribute('aria-label') === 'Previous month');
+
+    // ── Keyboard navigation ──
+    key('ArrowRight'); assert('ArrowRight +1 day', document.activeElement.dataset.date === '2024-03-16');
+    key('ArrowDown');  assert('ArrowDown +7 days', document.activeElement.dataset.date === '2024-03-23');
+    key('PageDown');   assert('PageDown +1 month', document.activeElement.dataset.date === '2024-04-23' && /April/.test(picker().querySelector('.dp-title').textContent));
+    key('PageUp');     assert('PageUp -1 month', document.activeElement.dataset.date === '2024-03-23');
+    key('ArrowLeft');  key('ArrowUp');
+    assert('ArrowLeft/ArrowUp', document.activeElement.dataset.date === '2024-03-15');
+    key('Home');       assert('Home -> week start (Monday)', document.activeElement.dataset.date === '2024-03-11');
+    key('Escape');
+    assert('Escape closes without writing', !picker() && !lastSet());
+    assert('Escape returns focus to the property button', document.activeElement === btn('due'));
+
+    btn('due').click();
+    key('ArrowRight'); key('Enter');
+    await tick();
+    let w = lastSet();
+    assert('Enter writes ISO date via set_frontmatter_property',
+      w && w.args.rel === 'note.md' && w.args.key === 'due' && w.args.value === '2024-03-16', JSON.stringify(w && w.args));
+    assert('picker closes on select', !picker());
+    assert('button shows new value in configured format', btn('due').textContent === '16/03/2024');
+
+    // ── Other first-day settings ──
+    state.settings.first_day_of_week = 'sunday';
+    btn('due').click();
+    assert('sunday: first column is Sunday', picker().querySelector('th').dataset.weekday === '0');
+    closeDatePicker(false);
+    state.settings.first_day_of_week = 'saturday';
+    btn('due').click();
+    const cols = [...picker().querySelectorAll('th')].map(t => t.dataset.weekday).join(',');
+    assert('saturday: column order Sat..Fri', cols === '6,0,1,2,3,4,5', cols);
+    closeDatePicker(false);
+
+    // ── Datetime, 24h on ──
+    btn('Meeting').click();
+    p = picker();
+    assert('datetime has hour/minute inputs, 0-23 range, no AM/PM',
+      p.querySelector('.dp-hour').value === '14' && p.querySelector('.dp-hour').max === '23' && !p.querySelector('.dp-ampm'));
+    p.querySelector('.dp-minute').value = '30';
+    p.querySelector('td[data-date="2024-03-16"]').click();
+    await tick();
+    w = lastSet();
+    assert('clicking a day writes ISO datetime with typed time',
+      w && w.args.key === 'Meeting' && w.args.value === '2024-03-16T14:30', JSON.stringify(w && w.args));
+
+    // ── 24h off ──
+    state.settings.time_24h = 'off';
+    fill();
+    assert('datetime display honors 24h off', btn('Meeting').textContent === '15/03/2024 2:05 PM', btn('Meeting').textContent);
+    btn('Meeting').click();
+    p = picker();
+    assert('12h: hour input 1-12 with AM/PM select',
+      p.querySelector('.dp-hour').value === '02' && p.querySelector('.dp-hour').max === '12' && p.querySelector('.dp-ampm').value === 'pm');
+    p.querySelector('.dp-ampm').value = 'am';
+    p.querySelector('.dp-hour').focus();
+    key('Enter');
+    await tick();
+    w = lastSet();
+    assert('12h AM edit + Enter in time field writes 24h ISO', w && w.args.value === '2024-03-15T02:05', JSON.stringify(w && w.args));
+
+    // ── Clear ──
+    btn('due').click();
+    picker().querySelector('[data-dp="clear"]').click();
+    await tick();
+    w = lastSet();
+    assert('Clear writes empty value', w && w.args.key === 'due' && w.args.value === '');
+    assert('cleared button shows placeholder', btn('due').classList.contains('is-empty'));
+  } catch (e) {
+    assert('no exception', false, String(e && e.stack || e));
+  }
+  printResults();
+})();
+</script>
+</body>
+</html>

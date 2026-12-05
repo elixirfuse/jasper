@@ -18,13 +18,14 @@ The shim is split into the following files to maintain high readability and keep
 
 - **[events.js](events.js)**: Implements the event emission system (`Events` class) and notification displays (`Notice`).
 - **[files.js](files.js)**: Implements the virtual file tree representation (`TAbstractFile`, `TFile`, `TFolder`), metadata queries, the core `Vault` controller, and `FileSystemAdapter`.
-- **[app.js](app.js)**: Implements the main `App` singleton and workspace dock structure (`WorkspaceRibbon`).
-- **[settings.js](settings.js)**: Implements setting tabs (`SettingTab`) and visual control wrappers (`Setting`, `TextComponent`, `ToggleComponent`, etc.).
-- **[markdown.js](markdown.js)**: Contains markdown parsing, rendering adapters (`MarkdownRenderer`), frontmatter extractors (`getFrontMatterInfo`), and utility functions.
-- **[ui.js](ui.js)**: Implements plugin UI stubs (`Modal`, `Menu`), layout coordinates (`Pos`, `Loc`), and SVG icon registries (`addIcon`, `setIcon`).
+- **[app.js](app.js)**: Implements the main `App` singleton, `Workspace` (`extends Events`), `WorkspaceRibbon`, in-memory `metadataTypeManager`, and `fileManager` (`createNewNote`, `trashFile`, `generateMarkdownLink`).
+- **[settings.js](settings.js)**: Implements setting containers (`SettingTab`, `SettingGroup`) and visual control wrappers (`Setting`, `TextComponent`, `SearchComponent`, `ToggleComponent`, etc.) with `setDisabled()` support.
+- **[markdown.js](markdown.js)**: Contains markdown parsing, rendering adapters (`MarkdownRenderer`), frontmatter extractors (`getFrontMatterInfo`), Unicode/transliteration-folded search (`prepareFuzzySearch`, `prepareSimpleSearch`), lazy library loaders (`loadMermaid` via Pele, `loadPixi`), and utility functions.
+- **[ui.js](ui.js)**: Implements plugin UI components (`Modal`, `ConfirmationModal`, `ConfirmationButton`, `SuggestModal`, `FuzzySuggestModal`, `Menu`), layout coordinates (`Pos`, `Loc`), and sanitized SVG icon registries (`addIcon`, `getIcon`, `setIcon`).
 - **[hotkeys.js](hotkeys.js)**: Handles keyboard listeners, shortcuts (`Keymap`), and command scopes (`Scope`).
+- **[obsidian.js](obsidian.js)**: Aggregates globals into `window.__obsidianModule`, exposes `apiVersion` (`'1.16.0'`) / `requireApiVersion()`, and bridges `htmlToMarkdown` to `JasperTurndown`.
 
-These scripts are loaded globally via `<script>` tags in `index.html` and `plugins-headless.html`, and are aggregated into the module export by the top-level [obsidian.js](../obsidian.js) script.
+These scripts are loaded globally via `<script>` tags in `index.html` and `plugins-headless.html`, and are aggregated into the module export by [obsidian.js](obsidian.js) for [plugin_loader.js](../plugins/plugin_loader.js).
 
 ## Development Guidelines
 

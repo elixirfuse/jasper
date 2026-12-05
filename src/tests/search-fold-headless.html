@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<!--
+  Headless acceptance: accent/transliteration-insensitive matching + search
+  relevance/sort + file-tree filter (Obsidian 1.14-1.16 parity).
+
+  Real modules: core/text_fold.js, ui/file_tree.js, ui/search_ui.js,
+  ui/modals_switcher.js, plus vendor/cm-editor.bundle.js for the in-note
+  find panel (driven by keyboard from search-fold-headless.spec.js).
+  Sets window.__TEST_RESULT__ = 'PASS' | 'FAIL' for the scripted part.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Search folding / relevance / tree filter — headless</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
+    .pass { color: #4caf50; } .fail { color: #f44336; font-weight: bold; } pre { margin: 0; }
+    #ed { height: 200px; border: 1px solid #444; }
+  </style>
+</head>
+<body>
+
+<input id="file-tree-filter" />
+<div id="file-tree"></div>
+<input id="panel-search-input" />
+<div id="search-options-panel"></div>
+<select id="search-sort-select">
+  <option value="relevance">r</option><option value="name-asc">a</option>
+  <option value="name-desc">z</option><option value="mtime-desc">n</option>
+  <option value="mtime-asc">o</option>
+</select>
+<div id="search-results"></div>
+<div id="quick-switcher-modal" class="hidden"><input id="qs-input" /><div id="qs-results"></div></div>
+<div id="command-palette-modal" class="hidden"><input id="cp-input" /><div id="cp-results"></div></div>
+<div id="ed"></div>
+<div id="output"></div>
+
+<script>
+'use strict';
+const results = [];
+let failures = 0;
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label + (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__ = results;
+}
+
+// ── Globals the modules under test reach for ──
+const $ = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+const I18n = { t: k => k };
+const DEFAULT_HOTKEYS = {};
+function chordToDisplay(c) { return c; }
+function showContextMenu() {}
+function showToast() {}
+function reloadVaultTree() {}
+const _opened = [];
+function openFileInEditor(name, path) { _opened.push(path); }
+function handleAction() {}
+const COMMANDS = [
+  { label: 'Open settings', shortcut: '', id: 'open-settings' },
+  { label: 'Créer une note', shortcut: '', id: 'create-new-note' },
+];
+const state = { hotkeys: {}, workspace: { root: { kind: 'leaf', id: 'l', tabs: [], activeTabId: null }, activeLeafId: 'l' } };
+let VAULT = [
+  { type: 'folder', name: 'Archive', rel_path: 'Archive', depth: 0, open: false },
+  { type: 'file', name: 'Café old.md', rel_path: 'Archive/Café old.md', depth: 1 },
+  { type: 'folder', name: 'Projects', rel_path: 'Projects', depth: 0, open: false },
+  { type: 'file', name: 'Café plan.md', rel_path: 'Projects/Café plan.md', depth: 1 },
+  { type: 'file', name: 'Straße.md', rel_path: 'Projects/Straße.md', depth: 1 },
+  { type: 'folder', name: 'MyArchive', rel_path: 'MyArchive', depth: 0, open: false },
+  { type: 'file', name: 'cafe notes.md', rel_path: 'MyArchive/cafe notes.md', depth: 1 },
+  { type: 'file', name: 'Łódź.md', rel_path: 'Łódź.md', depth: 0 },
+];
+window.__TAURI__ = {};
+const api = { searchVault: async () => window.__hits };
+</script>
+
+<script src="../js/core/text_fold.js"></script>
+<script src="../js/ui/file_tree.js"></script>
+<script src="../js/ui/search_ui.js"></script>
+<script src="../js/ui/modals_switcher.js"></script>
+<script src="../vendor/cm-editor.bundle.js"></script>
+
+<script>
+'use strict';
+const shownPaths = () => [...document.querySelectorAll('#file-tree .file-item span')].map(s => s.textContent);
+const setFilter = v => { const i = $('file-tree-filter'); i.value = v; i.dispatchEvent(new Event('input', { bubbles: true })); };
+
+async function runTests() {
+  // ── Quick switcher: accent/translit folding + highlight on original text ──
+  renderQuickSwitcherResults('cafe');
+  let names = [...document.querySelectorAll('#qs-results .qs-item span:first-of-type')].map(s => s.textContent);
+  assert('switcher: "cafe" finds all three Café/cafe notes', names.length === 3 && names.includes('Café plan'), JSON.stringify(names));
+  const mark = document.querySelector('#qs-results mark.fold-match');
+  assert('switcher: highlight maps back to original "Café"', mark && mark.textContent === 'Café', mark && mark.textContent);
+  renderQuickSwitcherResults('strasse');
+  names = [...document.querySelectorAll('#qs-results .qs-item')].map(s => s.dataset.path);
+  assert('switcher: "strasse" finds Straße (ß→ss)', names.length === 1 && names[0] === 'Projects/Straße.md', JSON.stringify(names));
+  renderQuickSwitcherResults('lodz');
+  names = [...document.querySelectorAll('#qs-results .qs-item')].map(s => s.dataset.path);
+  assert('switcher: "lodz" finds Łódź (ł→l)', names.length === 1 && names[0] === 'Łódź.md', JSON.stringify(names));
+
+  // ── Command palette ──
+  renderCommandResults('creer');
+  const cmds = [...document.querySelectorAll('#cp-results .cp-item')].map(e => e.dataset.cmdId);
+  assert('palette: "creer" finds "Créer une note"', cmds.length === 1 && cmds[0] === 'create-new-note', JSON.stringify(cmds));
+
+  // ── Vault search: backend order kept for relevance; sort options regroup ──
+  window.__hits = [
+    { rel_path: 'Projects/Café plan.md', line_no: 0, snippet: '', matched_operator: 'file', score: 1000, mtime: 1 },
+    { rel_path: 'b.md', line_no: 2, snippet: 'a café here', matched_operator: 'content', score: 15, mtime: 3 },
+    { rel_path: 'a.md', line_no: 1, snippet: 'cafe one', matched_operator: 'content', score: 10, mtime: 2 },
+    { rel_path: 'a.md', line_no: 5, snippet: 'cafe two', matched_operator: 'content', score: 10, mtime: 2 },
+  ];
+  _bindSearchInput();
+  await _runSearch('cafe');
+  const order = () => [...document.querySelectorAll('#search-results .search-result-item')].map(e => e.dataset.path + ':' + e.dataset.lineNo);
+  assert('search: relevance is the default and keeps ranked order',
+    $('search-sort-select').value === 'relevance' &&
+    JSON.stringify(order()) === JSON.stringify(['Projects/Café plan.md:0', 'b.md:2', 'a.md:1', 'a.md:5']), JSON.stringify(order()));
+  const snipMark = document.querySelector('#search-results .sr-snippet mark.fold-match');
+  assert('search: snippet highlight covers original "café"', snipMark && snipMark.textContent === 'café', snipMark && snipMark.textContent);
+  const sel = $('search-sort-select');
+  sel.value = 'name-asc'; sel.dispatchEvent(new Event('change'));
+  assert('search: name A-Z regroups by file, lines stay in order',
+    JSON.stringify(order()) === JSON.stringify(['a.md:1', 'a.md:5', 'b.md:2', 'Projects/Café plan.md:0']), JSON.stringify(order()));
+  sel.value = 'mtime-desc'; sel.dispatchEvent(new Event('change'));
+  assert('search: modified new-to-old', order()[0] === 'b.md:2' && order()[3] === 'Projects/Café plan.md:0', JSON.stringify(order()));
+  sel.value = 'relevance'; sel.dispatchEvent(new Event('change'));
+  assert('search: back to relevance restores ranked order', order()[0] === 'Projects/Café plan.md:0', JSON.stringify(order()));
+
+  // ── File-tree filter ──
+  setFilter('cafe');
+  let shown = shownPaths();
+  assert('tree: "cafe" shows folded matches with their folders',
+    JSON.stringify(shown) === JSON.stringify(['Archive', 'Café old', 'Projects', 'Café plan', 'MyArchive', 'cafe notes']), JSON.stringify(shown));
+  setFilter('cafe -Archive/');
+  shown = shownPaths();
+  assert('tree: "-Archive/" excludes that folder subtree but not MyArchive/',
+    !shown.includes('Café old') && !shown.includes('Archive') && shown.includes('cafe notes'), JSON.stringify(shown));
+  setFilter('projects -strasse');
+  shown = shownPaths();
+  assert('tree: path match + folded exclusion AND-ed (-strasse hides Straße)',
+    JSON.stringify(shown) === JSON.stringify(['Projects', 'Café plan']), JSON.stringify(shown));
+  setFilter('-cafe -lodz');
+  shown = shownPaths();
+  assert('tree: exclusion-only keeps the rest of the vault',
+    JSON.stringify(shown) === JSON.stringify(['Archive', 'Projects', 'Straße', 'MyArchive']), JSON.stringify(shown));
+  setFilter('zzz');
+  assert('tree: no match shows the empty state', !!document.querySelector('#file-tree .empty-state'));
+  setFilter('');
+  shown = shownPaths();
+  assert('tree: clearing restores collapsed tree', JSON.stringify(shown) === JSON.stringify(['Archive', 'Projects', 'MyArchive', 'Łódź']), JSON.stringify(shown));
+
+  // ── Mount a CM6 editor for the keyboard-driven find test in the spec ──
+  window.__editor = JasperEditor.create($('ed'), {
+    initialDoc: 'Visit the Café.\nThen a café (NFD) and a CAFE.\nStraße and Łódź.\n',
+    onChange() {},
+  });
+  printResults();
+}
+runTests();
+</script>
+</body>
+</html>

@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<!--
+  Highlight colors + callout/footnote polish headless test.
+  Run via Playwright (highlights-headless.spec.js).
+
+  The reading-view HTML below mirrors what src-tauri/src/parse/inline.rs emits
+  (pinned by src-tauri/src/parse/inline_tests.rs) and is run through the real
+  _sanitizeHtml (DOMPurify) so the frontend sanitizer is exercised too.
+
+  Pass criteria (in-page; editor `==` autocomplete is driven by the spec):
+    1. DOMPurify keeps mark.hl-*, callout dir="auto", and footnote ids.
+    2. mark.hl-<color> computes to its --highlight-<color> token in every
+       built-in theme x scheme, and every token is defined (non-empty).
+    3. A callout with `--callout-color: rebeccapurple` (full CSS color)
+       tints title text and background; a legacy triplet (`255, 0, 0`)
+       still tints via the rgba() gradient fallback.
+    4. Footnote refs render as a bracketless pill; clicking one stays in-pane
+       (no hash navigation).
+-->
+<html lang="en" data-theme="jasper" class="theme-dark">
+<head>
+  <meta charset="UTF-8" />
+  <title>Highlights / callouts / footnotes headless test</title>
+  <link rel="stylesheet" href="../styles/base.css" />
+  <link rel="stylesheet" href="../styles/themes.css" />
+  <link rel="stylesheet" href="../styles/layout.css" />
+</head>
+<body class="theme-dark">
+<div class="reading-view-body" id="rv"></div>
+<div id="editor-host" style="height:200px"></div>
+
+<script src="../vendor/purify.min.js"></script>
+<script src="../js/translations/translations.js"></script>
+<script src="../js/core/l10n.js"></script>
+<script>
+// reading_view.js references these at call time only.
+function _escapeHtml(s) { return String(s); }
+</script>
+<script src="../js/editor/reading_view.js"></script>
+<script src="../vendor/cm-editor.bundle.js"></script>
+<script>
+const details = [];
+let failures = 0;
+function check(label, pass, detail) {
+  details.push({ label, pass: !!pass, detail: detail || '' });
+  if (!pass) failures++;
+}
+
+const RENDERED = [
+  '<p>a <mark>plain</mark> <mark class="hl-red">r</mark> <mark class="hl-orange">o</mark>',
+  ' <mark class="hl-yellow">y</mark> <mark class="hl-green">g</mark>',
+  ' <mark class="hl-blue">b</mark> <mark class="hl-purple">p</mark></p>',
+  '<div class="callout" data-callout="custom" style="--callout-color: rebeccapurple">',
+  '<div class="callout-title" dir="auto"><div class="callout-title-inner">Full color</div></div>',
+  '<div class="callout-content" dir="auto"><p>body</p></div></div>',
+  '<div class="callout" data-callout="legacy" style="--callout-color: 255, 0, 0">',
+  '<div class="callout-title" dir="auto"><div class="callout-title-inner">Triplet</div></div>',
+  '<div class="callout-content" dir="auto"><p>body</p></div></div>',
+  '<p>Claim<sup class="footnote-ref" id="user-content-fnref-1"><a href="#user-content-fn-1" class="footnote-link" rel="noopener noreferrer">1</a></sup>.</p>',
+  '<div class="footnote-definition" id="user-content-fn-1"><sup class="footnote-definition-label">1</sup>',
+  '<p>The source.</p><a href="#user-content-fnref-1" class="footnote-backref" rel="noopener noreferrer">↩︎</a></div>',
+].join('');
+
+const rv = document.getElementById('rv');
+rv.innerHTML = _sanitizeHtml(RENDERED);
+
+// 1. Sanitizer agreement.
+check('DOMPurify keeps mark.hl-red', !!rv.querySelector('mark.hl-red'));
+check('DOMPurify keeps callout dir=auto',
+  rv.querySelectorAll('.callout-title[dir="auto"], .callout-content[dir="auto"]').length === 4);
+check('DOMPurify keeps footnote ids',
+  !!rv.querySelector('#user-content-fn-1') && !!rv.querySelector('#user-content-fnref-1'));
+
+// 2. Highlight tokens per theme x scheme.
+const COLORS = ['red', 'orange', 'yellow', 'green', 'blue', 'purple'];
+const html = document.documentElement;
+const probe = document.createElement('span');
+document.body.appendChild(probe);
+function tokenColor(name) {
+  probe.style.backgroundColor = `var(--highlight-${name})`;
+  return getComputedStyle(probe).backgroundColor;
+}
+for (const theme of ['jasper', 'slate', 'obsidian', 'shadcn']) {
+  for (const scheme of ['dark', 'light']) {
+    html.dataset.theme = theme;
+    html.classList.remove('theme-dark', 'theme-light');
+    html.classList.add('theme-' + scheme);
+    for (const c of COLORS) {
+      const raw = getComputedStyle(html).getPropertyValue('--highlight-' + c).trim();
+      const mark = rv.querySelector('mark.hl-' + c);
+      const got = getComputedStyle(mark).backgroundColor;
+      const want = tokenColor(c);
+      check(`${theme}/${scheme} --highlight-${c} defined and applied`,
+        raw !== '' && got === want && got !== 'rgba(0, 0, 0, 0)', `raw=${raw} got=${got} want=${want}`);
+    }
+  }
+}
+html.dataset.theme = 'jasper';
+html.classList.remove('theme-light');
+html.classList.add('theme-dark');
+const plainBg = getComputedStyle(rv.querySelector('mark:not([class])')).backgroundColor;
+check('plain mark gets a highlight background', plainBg !== 'rgba(0, 0, 0, 0)', plainBg);
+
+// 3. Callout color: full CSS color and legacy triplet.
+const [full, legacy] = rv.querySelectorAll('.callout');
+const fullTitle = getComputedStyle(full.querySelector('.callout-title')).color;
+check('full-color callout title is rebeccapurple', fullTitle === 'rgb(102, 51, 153)', fullTitle);
+const fullCs = getComputedStyle(full);
+check('full-color callout background tinted, no fallback gradient',
+  fullCs.backgroundColor !== 'rgba(0, 0, 0, 0)' && fullCs.backgroundImage === 'none',
+  `${fullCs.backgroundColor} | ${fullCs.backgroundImage}`);
+const legCs = getComputedStyle(legacy);
+check('triplet callout tinted via rgba() gradient fallback',
+  /rgba\(255, 0, 0, 0\.1\)/.test(legCs.backgroundImage), legCs.backgroundImage);
+
+// 4. Footnote pill + in-pane click.
+const ref = rv.querySelector('sup.footnote-ref');
+check('footnote ref text is bracketless', ref.textContent === '1', ref.textContent);
+const refCs = getComputedStyle(ref);
+check('footnote ref is a pill (background + radius)',
+  refCs.backgroundColor !== 'rgba(0, 0, 0, 0)' && parseFloat(refCs.borderTopLeftRadius) > 4,
+  `${refCs.backgroundColor} r=${refCs.borderTopLeftRadius}`);
+const hashBefore = location.hash;
+ref.querySelector('a').click();
+rv.querySelector('a.footnote-backref').click();
+check('footnote clicks stay in-pane (no hash navigation)', location.hash === hashBefore, location.hash);
+
+window.__TEST_DETAILS__ = details;
+window.__TEST_FAILURES__ = failures;
+window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+</script>
+</body>
+</html>

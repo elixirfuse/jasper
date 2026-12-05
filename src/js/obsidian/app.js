@@ -42,119 +42,110 @@ class WorkspaceRibbon {
 
 // ── App singleton ───────────────────────────────────────────────────────
 
+class Workspace extends Events {
+  constructor(app) {
+    super();
+    this._app = app;
+    this.leftRibbon = new WorkspaceRibbon('left');
+    this.rightRibbon = new WorkspaceRibbon('right');
+    this._layoutReadyCallbacks = [];
+    this._layoutReady = false;
+    this._editorExtensions = [];
+    this.editorSuggest = {
+      _suggests: [],
+      addSuggest(s) { if (s) this._suggests.push(s); },
+      removeSuggest(s) {
+        const idx = this._suggests.indexOf(s);
+        if (idx !== -1) this._suggests.splice(idx, 1);
+      },
+    };
+    this.hoverLinkSources = [];
+  }
+
+  getLeavesOfType(viewType) {
+    if (typeof window._getLeavesOfType === 'function') {
+      return window._getLeavesOfType(viewType) || [];
+    }
+    return [];
+  }
+  getRightLeaf(split) {
+    if (typeof window._getRightLeaf === 'function') {
+      return window._getRightLeaf(split);
+    }
+    return null;
+  }
+  getLeaf(mode) {
+    if (typeof window._getLeaf === 'function') {
+      return window._getLeaf(mode);
+    }
+    return null;
+  }
+  iterateRootLeaves(callback) {
+    if (typeof window._iterateRootLeaves === 'function') {
+      window._iterateRootLeaves(callback);
+    }
+  }
+  iterateAllLeaves(callback) {
+    if (typeof window._iterateAllLeaves === 'function') {
+      window._iterateAllLeaves(callback);
+    }
+  }
+  getActiveFile() {
+    if (typeof window._getActiveFile === 'function') {
+      return window._getActiveFile(this._app);
+    }
+    return null;
+  }
+  getActiveViewOfType(type) {
+    if (typeof window._getActiveViewOfType === 'function') {
+      return window._getActiveViewOfType(type);
+    }
+    return null;
+  }
+  getActiveMarkdownView() {
+    return this.getActiveViewOfType?.('markdown') || null;
+  }
+  onLayoutReady(callback) {
+    if (this._layoutReady) {
+      if (typeof callback === 'function') callback();
+    } else if (typeof callback === 'function') {
+      this._layoutReadyCallbacks.push(callback);
+    }
+  }
+  _flushLayoutReady() {
+    this._layoutReady = true;
+    const queue = this._layoutReadyCallbacks.slice();
+    this._layoutReadyCallbacks = [];
+    for (const cb of queue) {
+      try { cb(); } catch (err) {
+        console.error('[plugins] onLayoutReady callback threw', err);
+      }
+    }
+  }
+  registerEditorExtension(ext) {
+    this._editorExtensions.push(ext);
+  }
+  unregisterEditorExtension(ext) {
+    const idx = this._editorExtensions.indexOf(ext);
+    if (idx !== -1) this._editorExtensions.splice(idx, 1);
+  }
+  get containerEl() {
+    return document.querySelector('.workspace') || document.body;
+  }
+}
+
 class App {
   constructor() {
     this.vault = new Vault(this);
 
-    // Workspace: the per-window pane/leaf/tab tree.
-    // Enhanced from the minimal stub to match Obsidian's workspace API
-    // surface that plugins frequently call.
+    // Workspace extends Events so workspace.on('property-menu', ...) /
+    // registerEvent() work identically to Obsidian 1.16+.
     const ws = this;
-    this.workspace = {
-      leftRibbon: new WorkspaceRibbon('left'),
-      rightRibbon: new WorkspaceRibbon('right'),
+    this.workspace = new Workspace(this);
 
-      // Leaf iteration / lookup. Most plugins calling getLeavesOfType()
-      // are view plugins (registerView) that need to find their own
-      // view instances across all panes.
-      getLeavesOfType(viewType) {
-        if (typeof window._getLeavesOfType === 'function') {
-          return window._getLeavesOfType(viewType) || [];
-        }
-        return [];
-      },
-      getRightLeaf(split) {
-        if (typeof window._getRightLeaf === 'function') {
-          return window._getRightLeaf(split);
-        }
-        return null;
-      },
-      getLeaf(mode) {
-        if (typeof window._getLeaf === 'function') {
-          return window._getLeaf(mode);
-        }
-        return null;
-      },
-      iterateRootLeaves(callback) {
-        if (typeof window._iterateRootLeaves === 'function') {
-          window._iterateRootLeaves(callback);
-        }
-      },
-      iterateAllLeaves(callback) {
-        if (typeof window._iterateAllLeaves === 'function') {
-          window._iterateAllLeaves(callback);
-        }
-      },
-      getActiveFile() {
-        if (typeof window._getActiveFile === 'function') {
-          return window._getActiveFile(ws);
-        }
-        return null;
-      },
-      getActiveViewOfType(type) {
-        if (typeof window._getActiveViewOfType === 'function') {
-          return window._getActiveViewOfType(type);
-        }
-        return null;
-      },
-      getActiveMarkdownView() {
-        return this.getActiveViewOfType?.('markdown') || null;
-      },
-
-      // Layout readiness queue.
-      _layoutReadyCallbacks: [],
-      _layoutReady: false,
-      onLayoutReady(callback) {
-        if (this._layoutReady) {
-          if (typeof callback === 'function') callback();
-        } else {
-          if (typeof callback === 'function') this._layoutReadyCallbacks.push(callback);
-        }
-      },
-      _flushLayoutReady() {
-        this._layoutReady = true;
-        const queue = this._layoutReadyCallbacks.slice();
-        this._layoutReadyCallbacks = [];
-        for (const cb of queue) {
-          try { cb(); } catch (err) {
-            console.error('[plugins] onLayoutReady callback threw', err);
-          }
-        }
-      },
-
-      // Editor extension registration.
-      _editorExtensions: [],
-      registerEditorExtension(ext) {
-        this._editorExtensions.push(ext);
-      },
-      unregisterEditorExtension(ext) {
-        const idx = this._editorExtensions.indexOf(ext);
-        if (idx !== -1) this._editorExtensions.splice(idx, 1);
-      },
-
-      // Editor suggest providers.
-      editorSuggest: {
-        _suggests: [],
-        addSuggest(s) { if (s) this._suggests.push(s); },
-        removeSuggest(s) {
-          const idx = this._suggests.indexOf(s);
-          if (idx !== -1) this._suggests.splice(idx, 1);
-        },
-      },
-
-      // Hover link sources.
-      hoverLinkSources: [],
-
-      // Container element.
-      get containerEl() {
-        return document.querySelector('.workspace') || document.body;
-      },
-    };
-
-    // Metadata cache: most commonly used plugin API surface after
-    // vault.read(). Forward-compatible stubs delegate to Jasper's
-    // metadata subsystem when available.
-    this.metadataCache = {
+    // Metadata cache extends Events and delegates to Jasper's metadata
+    // subsystem when available.
+    this.metadataCache = Object.assign(new Events(), {
       getCache(path) {
         if (typeof window._metadataGetCache === 'function') {
           return window._metadataGetCache(path);
@@ -181,16 +172,62 @@ class App {
       },
       getLinks() { return {}; },
       getAllLinkResolutions() { return {}; },
-      on() {},
-      off() {},
+    });
+
+    // In-memory plugin-registered property types (Obsidian 1.16+; never written
+    // to types.json; null-prototype avoids __proto__/constructor collisions).
+    this._propertyTypes = Object.create(null);
+    this.metadataTypeManager = {
+      registerPropertyType(name, type) {
+        if (typeof name !== 'string' || !name.trim() || typeof type !== 'string' || !type.trim()) return;
+        const trimmed = name.trim();
+        ws._propertyTypes[trimmed.toLowerCase()] = { name: trimmed, type: type.trim() };
+      },
+      unregisterPropertyType(name, type) {
+        if (typeof name !== 'string' || !name.trim()) return;
+        const key = name.trim().toLowerCase();
+        const entry = Object.prototype.hasOwnProperty.call(ws._propertyTypes, key)
+          ? ws._propertyTypes[key]
+          : null;
+        if (entry && (!type || entry.type === type.trim())) {
+          delete ws._propertyTypes[key];
+        }
+      },
+      getTypeInfo(name) {
+        const key = typeof name === 'string' ? name.trim().toLowerCase() : '';
+        const entry = key && Object.prototype.hasOwnProperty.call(ws._propertyTypes, key)
+          ? ws._propertyTypes[key]
+          : null;
+        return entry
+          ? { name: entry.name, expected: { type: entry.type } }
+          : { name: String(name ?? ''), expected: null };
+      },
     };
 
-    // File manager: link generation, frontmatter processing.
+    // File manager: link generation, note creation, trashing, frontmatter.
     this.fileManager = {
       generateMarkdownLink(file, sourcePath, subpath, alias) {
         const name = file?.name || file?.path || '';
         const stem = name.replace(/\.md$/, '');
         return alias ? `[[${file.path}|${alias}]]` : `[[${stem}]]`;
+      },
+      async createNewNote(folder, filename = 'Untitled', content = '') {
+        const rawDir = typeof folder === 'string' ? folder : (folder?.path || '');
+        const dir = rawDir === '/' ? '' : rawDir.replace(/^\/+|\/+$/g, '');
+        const base = String(filename || 'Untitled').trim() || 'Untitled';
+        const fileWithExt = /\.[a-z0-9]+$/i.test(base) ? base : `${base}.md`;
+        const joined = dir ? `${dir}/${fileWithExt}` : fileWithExt;
+        const rel = typeof normalizePath === 'function' ? normalizePath(joined) : joined.replace(/\/+/g, '/');
+        return await ws.vault.create(rel, content);
+      },
+      async trashFile(file) {
+        const useSystem = !(typeof state !== 'undefined' && state?.settings?.delete_mode === 'local');
+        try {
+          await ws.vault.trash(file, useSystem);
+          return true;
+        } catch (_) {
+          return false;
+        }
       },
       processFrontMatter() {},
       promptForDeletion() { return Promise.resolve(true); },
@@ -310,6 +347,7 @@ class App {
     this.workspace.leftRibbon._teardownAll();
     this.workspace.rightRibbon._teardownAll();
     this.viewRegistry._teardownAll();
+    this._propertyTypes = Object.create(null);
     this.markdownPostProcessors.length = 0;
   }
 }

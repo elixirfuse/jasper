@@ -43,6 +43,19 @@
         <input type="text" id="vault-create-parent" readonly data-i18n-placeholder="vault.location_placeholder" />
         <button class="settings-btn" data-action="vault-create-browse" data-i18n-text="vault.browse">Browse</button>
       </div>
+      <!-- "Copy settings from" (Obsidian 1.16): source is a registered vault id. -->
+      <label class="vault-field-label" for="vault-create-copy-from" data-i18n-text="vault.copy_from_label">Copy settings from</label>
+      <select class="settings-select" id="vault-create-copy-from">
+        <option value="" data-i18n-text="vault.copy_from_none">None</option>
+      </select>
+      <div class="vault-copy-options hidden" id="vault-copy-options">
+        <label class="vault-copy-option"><input type="checkbox" data-copy="settings" checked /><span data-i18n-text="vault.copy_settings">Settings (app, appearance, property types, core plugins)</span></label>
+        <label class="vault-copy-option"><input type="checkbox" data-copy="hotkeys" checked /><span data-i18n-text="vault.copy_hotkeys">Hotkeys</span></label>
+        <label class="vault-copy-option"><input type="checkbox" data-copy="plugins" /><span data-i18n-text="vault.copy_plugins">Community plugins</span></label>
+        <label class="vault-copy-option"><input type="checkbox" data-copy="themes" checked /><span data-i18n-text="vault.copy_themes">Themes</span></label>
+        <label class="vault-copy-option"><input type="checkbox" data-copy="snippets" checked /><span data-i18n-text="vault.copy_snippets">CSS snippets</span></label>
+        <div class="vault-copy-note" data-i18n-text="vault.copy_plugins_note">Copied community plugins and CSS snippets stay off until you enable and trust them in the new vault.</div>
+      </div>
       <div class="vault-create-actions">
         <button class="settings-btn" data-action="vault-create-cancel" data-i18n-text="generic.cancel">Cancel</button>
         <button class="settings-btn primary" data-action="vault-create-confirm" data-i18n-text="generic.create">Create</button>
@@ -122,7 +135,7 @@ window.__TAURI__ = {
         case 'list_vaults':
           return Promise.resolve(
             Array.from(mockVaults.entries()).map(([id, v]) => ({
-              id, path: v.path, ts: v.ts, open: v.open,
+              id, path: v.path, ts: v.ts, open: v.open, temporary: !!v.temporary,
             }))
           );
         case 'open_vault': {
@@ -155,6 +168,7 @@ window.__TAURI__ = {
 <script src="../js/translations/translations.js"></script>
 <script src="../js/core/l10n.js"></script>
 <script src="../js/ui/modals_common.js"></script>
+<script src="../js/core/text_fold.js"></script>
 <script src="../js/ui/modals_switcher.js"></script>
 <script src="../js/ui/modals_note.js"></script>
 <script src="../js/ui/modals_vault.js"></script>
@@ -262,6 +276,53 @@ window.__TAURI__ = {
       'rows=' + rows.length);
   } catch (e) {
     assert('scenario 4 threw: ' + (e && e.message), false);
+  }
+
+  // ── 3c. No copy source: create_vault carries no copy args ────────────────
+  try {
+    resetMock();
+    _showVaultCreateForm();
+    await new Promise(r => setTimeout(r, 30));
+    $('vault-create-name').value = 'Plain';
+    $('vault-create-parent').value = '/home/me';
+    await _vaultManagerCreateConfirm();
+    const call = invokeLog.filter(c => c.cmd === 'create_vault')[0];
+    assert('no source: copyFrom/copy omitted',
+      call && !('copyFrom' in call.args) && !('copy' in call.args), JSON.stringify(call && call.args));
+    assert('no source: copy options hidden', $('vault-copy-options').classList.contains('hidden'));
+  } catch (e) {
+    assert('scenario 3c threw: ' + (e && e.message), false);
+  }
+
+  // ── 3d. Copy settings from a registered vault (by id, temporary excluded) ─
+  try {
+    resetMock();
+    mockVaults.clear();
+    mockVaults.set('idA', { path: '/vaults/Alpha', ts: 2, open: true });
+    mockVaults.set('idT', { path: '/tmp/Loose', ts: 3, open: false, temporary: true });
+    _showVaultCreateForm();
+    await new Promise(r => setTimeout(r, 30));
+    const sel = $('vault-create-copy-from');
+    const vals = Array.from(sel.options).map(o => o.value);
+    assert('copy-from lists None + registered vault ids, no temporary',
+      JSON.stringify(vals) === JSON.stringify(['', 'idA']), JSON.stringify(vals));
+    assert('copy-from shows vault display name', sel.options[1].textContent === 'Alpha');
+    sel.value = 'idA';
+    sel.dispatchEvent(new Event('change'));
+    assert('choosing a source reveals copy options', !$('vault-copy-options').classList.contains('hidden'));
+    document.querySelector('#vault-copy-options input[data-copy="hotkeys"]').checked = false;
+    $('vault-create-name').value = 'Delta';
+    $('vault-create-parent').value = '/home/me';
+    await _vaultManagerCreateConfirm();
+    const call = invokeLog.filter(c => c.cmd === 'create_vault')[0];
+    assert('create_vault carries copyFrom id',
+      call && call.args.copyFrom === 'idA', JSON.stringify(call && call.args));
+    assert('create_vault carries selected categories (plugins off by default)',
+      call && JSON.stringify(call.args.copy) === JSON.stringify(
+        { settings: true, hotkeys: false, plugins: false, themes: true, snippets: true }),
+      JSON.stringify(call && call.args.copy));
+  } catch (e) {
+    assert('scenario 3d threw: ' + (e && e.message), false);
   }
 
   // ── 5. Non-dismissable open hides the close button ────────────────────────

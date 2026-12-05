@@ -40,15 +40,6 @@ SETTINGS_PANELS.editor = `
         </select>
       </div>
     </div>
-    <div class="settings-item">
-      <div class="settings-item-info">
-        <div class="settings-item-label" id="setting-editor-show-status-lbl" data-i18n-text="settings.editor.show_status_label">Show editing mode in status bar</div>
-        <div class="settings-item-desc" id="setting-editor-show-status-desc" data-i18n-text="settings.editor.show_status_desc">Show the editing mode toggle in the status bar.</div>
-      </div>
-      <div class="settings-item-control">
-        <label class="toggle"><input type="checkbox" id="setting-show-edit-status" aria-labelledby="setting-editor-show-status-lbl" aria-describedby="setting-editor-show-status-desc" checked /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
-      </div>
-    </div>
     <div class="settings-group-heading" data-i18n-text="settings.editor.display_section">Display</div>
     <div class="settings-item">
       <div class="settings-item-info">

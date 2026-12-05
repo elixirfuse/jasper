@@ -1,6 +1,7 @@
 use super::parser::{is_iso_date, parse_filter_expr};
 use super::types::{CompiledFilter, FilterExpr, FilterOp};
 use crate::bases::{resolve_property_value, BaseParseError, FilterNode};
+use crate::unicode_fold::fold_marks;
 use std::collections::HashMap;
 
 /// Evaluate one parsed [`FilterExpr`] against a file (its vault-relative
@@ -18,18 +19,29 @@ pub fn eval_filter_expr(
     let value = resolved.as_deref();
     Ok(match &expr.op {
         FilterOp::IsEmpty => value.map(|v| v.trim().is_empty()).unwrap_or(true),
-        FilterOp::Contains(needle) => value.map(|v| v.contains(needle.as_str())).unwrap_or(false),
+        // Text operators are accent-insensitive (`cafe` matches `Café`) but
+        // stay case-sensitive; `fold_marks` is the identity on ASCII, so
+        // numbers/dates/booleans keep exact semantics.
+        FilterOp::Contains(needle) => value
+            .map(|v| fold_marks(v).contains(fold_marks(needle).as_str()))
+            .unwrap_or(false),
         FilterOp::Matches(pattern) => match value {
             Some(v) => pattern.is_match(v)?,
             None => false,
         },
-        FilterOp::Eq(lit) => value == Some(lit.as_str()),
-        FilterOp::Ne(lit) => value != Some(lit.as_str()),
+        FilterOp::Eq(lit) => value.is_some_and(|v| text_eq(v, lit)),
+        FilterOp::Ne(lit) => !value.is_some_and(|v| text_eq(v, lit)),
         FilterOp::Gt(lit) => compare(value, lit, |o| o == std::cmp::Ordering::Greater),
         FilterOp::Lt(lit) => compare(value, lit, |o| o == std::cmp::Ordering::Less),
         FilterOp::Ge(lit) => compare(value, lit, |o| o != std::cmp::Ordering::Less),
         FilterOp::Le(lit) => compare(value, lit, |o| o != std::cmp::Ordering::Greater),
     })
+}
+
+/// Accent-insensitive, case-sensitive equality. Exact (byte) equality is
+/// checked first so the common path allocates nothing.
+fn text_eq(a: &str, b: &str) -> bool {
+    a == b || (!(a.is_ascii() && b.is_ascii()) && fold_marks(a) == fold_marks(b))
 }
 
 /// Ordered comparison of `value` against `lit`, deciding the ordering domain

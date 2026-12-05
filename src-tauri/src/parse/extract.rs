@@ -37,7 +37,7 @@ pub fn extract(markdown: &str) -> DocMeta {
 /// If `s` starts with a YAML frontmatter block (`---\n` … `\n---\n` or
 /// `\n...\n`), return the portion of `s` after the closing delimiter.
 /// Otherwise return `s` unchanged.
-fn skip_frontmatter(s: &str) -> &str {
+pub(crate) fn skip_frontmatter(s: &str) -> &str {
     let bytes = s.as_bytes();
     if bytes.len() < 4 || &bytes[..4] != b"---\n" {
         return s;

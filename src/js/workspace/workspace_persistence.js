@@ -17,6 +17,10 @@ async function loadWorkspace() {
     setLeftPanel(!state.workspace.leftSidebar.collapsed, { silent: true });
     setRightPanel(!state.workspace.rightSidebar.collapsed, { silent: true });
     _respawnFloatingWindows();
+    if (typeof mountSidebarViews === 'function') mountSidebarViews();
+    if (typeof loadBookmarks === 'function') loadBookmarks();
+    // Vault switch: re-apply the new vault's CSS snippets.
+    if (typeof applyCssSnippets === 'function') applyCssSnippets();
   } catch (err) {
     console.warn('[workspace] getWorkspace failed, keeping current layout:', err);
   }

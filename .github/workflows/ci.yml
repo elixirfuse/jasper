@@ -48,19 +48,67 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: './src-tauri -> target'
+          workspaces: '. -> target'
 
       - name: cargo fmt --check
-        working-directory: src-tauri
         run: cargo fmt --all -- --check
 
-      - name: cargo clippy
-        working-directory: src-tauri
-        run: cargo clippy --all-targets -- -D warnings
+      - name: cargo clippy (workspace)
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: cargo test
-        working-directory: src-tauri
-        run: cargo test --all-targets
+      - name: cargo clippy (jasper sync feature)
+        run: cargo clippy -p jasper --features sync --all-targets -- -D warnings
+
+      - name: cargo test (workspace)
+        run: cargo test --workspace --all-targets
+
+  jasper-gpu-native:
+    name: jasper-gpu native (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ubuntu-22.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v5
+
+      # GPUI 0.2.2 Linux backends require Wayland, X11, xkbcommon, Vulkan, and fontconfig headers.
+      - name: Install Linux GPUI system dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libxcb1-dev \
+            libvulkan-dev \
+            libfontconfig1-dev \
+            build-essential \
+            pkg-config
+
+      - name: Configure macOS Xcode SDK for bindgen
+        if: matrix.platform == 'macos-latest'
+        run: |
+          SDK_PATH=$(xcrun --show-sdk-path)
+          echo "SDKROOT=$SDK_PATH" >> "$GITHUB_ENV"
+          echo "BINDGEN_EXTRA_CLANG_ARGS=-isysroot $SDK_PATH" >> "$GITHUB_ENV"
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: '. -> target'
+
+      - name: cargo clippy (jasper-gpu --features gpui)
+        run: cargo clippy -p jasper-gpu --features gpui --all-targets -- -D warnings
+
+      - name: cargo test (jasper-gpu --features gpui)
+        run: cargo test -p jasper-gpu --features gpui --lib
 
   frontend:
     name: frontend (playwright, headless)

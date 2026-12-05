@@ -278,6 +278,11 @@ pub fn outcome_to_reply<R: Runtime>(
             format!("ok: {} event(s) dispatched", events.len())
         }
         DispatchOutcome::Message(m) => m,
+        // Vault verbs block on the mutation worker; the daemon runtime is
+        // multi-threaded, so hand this worker thread off while we wait.
+        DispatchOutcome::Op(op) => {
+            tokio::task::block_in_place(|| crate::cli_server::ops_exec::run_op(app, op))
+        }
     }
 }
 

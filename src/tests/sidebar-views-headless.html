@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<!--
+  Sidebar ItemViews headless test (sidebar_views.js + sidebar_views_content.js).
+  Run via Playwright (sidebar-views-headless.spec.js).
+
+  Covers: outline parser (frontmatter + fence skip), tag aggregation,
+  placement resolution, workspace (de)serialization of sidebar `views`,
+  mount placement into left/right DOM, move-between-sidebars persistence,
+  pin toggle, bookmark toggle persistence (set_bookmarks invoke), HTML
+  escaping of untrusted bookmark titles, and core-plugin gating.
+
+  RESIDUAL (manual, macOS runtime-only): views render live data from the real
+  metadata cache; right-click a sidebar tab to move it; a pinned view stays on
+  its file while switching tabs.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Sidebar views headless</title>
+  <style>.hidden { display: none; } .panel-view { display: none; } .panel-view.active { display: block; }</style>
+</head>
+<body>
+<div id="output"></div>
+<header><div class="header-left"></div></header>
+<aside class="left-panel" id="left-panel"><div class="panel-view active" id="panel-file-explorer"></div></aside>
+<aside class="right-panel" id="right-panel"><div class="right-panel-tabs"></div></aside>
+<input id="panel-search-input" />
+<div id="context-menu" class="hidden"></div>
+
+<script>
+'use strict';
+const results = []; let failures = 0;
+function assert(label, condition, detail) {
+  const pass = !!condition; if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+function finish() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const l = document.createElement('pre');
+    l.textContent = (r.pass ? 'PASS ' : 'FAIL ') + r.label + (r.detail ? ' : ' + r.detail : '');
+    out.appendChild(l);
+  });
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__ = results;
+}
+const $ = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+let VAULT = [];
+const state = {
+  activePanel: 'file-explorer',
+  workspace: {
+    root: { kind: 'leaf', id: 'leaf-1', tabs: [{ id: 't1', title: 'note', type: 'md', path: 'note.md', dirty: false, content: '# A\n## B' }], activeTabId: 't1' },
+    activeLeafId: 'leaf-1', leftSidebar: { collapsed: false }, rightSidebar: { collapsed: false }, floatingWindows: [],
+  },
+};
+let saves = 0;
+function requestSaveWorkspace() { saves++; }
+function setLeftPanel(open) { $('left-panel').classList.toggle('collapsed', !open); }
+function setRightPanel(open) { $('right-panel').classList.toggle('collapsed', !open); }
+function switchRightPanelView(id) {
+  $$('.right-panel-tab').forEach(t => t.classList.toggle('active', t.dataset.rightPanel === id));
+  $$('#right-panel .panel-view').forEach(v => v.classList.toggle('active', v.id === 'panel-' + id));
+}
+function _activeLeaf() { return state.workspace.root; }
+function _activeTab() { const l = _activeLeaf(); return l.tabs.find(t => t.id === l.activeTabId); }
+function getAllLeafIds() { return ['leaf-1']; }
+function findNodeById(root, id) { return root && root.id === id ? root : null; }
+function _basename(p) { const f = p.slice(p.lastIndexOf('/') + 1); const d = f.lastIndexOf('.'); return d > 0 ? f.slice(0, d) : f; }
+function _escapeHtml(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+function showContextMenu() {}
+function showToast() {}
+function handleAction() {}
+function openFileInEditor() {}
+const invocations = [];
+window.__TAURI__ = { core: { invoke: (cmd, args) => { invocations.push({ cmd, args }); return Promise.resolve(cmd === 'get_bookmarks' ? [] : null); } } };
+</script>
+<script src="../js/api/api.js"></script>
+<script src="../js/translations/translations.js"></script>
+<script src="../js/core/l10n.js"></script>
+<script src="../js/api/api_io.js"></script>
+<script src="../js/workspace/workspace.js"></script>
+<script src="../js/ui/sidebar_views.js"></script>
+<script src="../js/ui/sidebar_views_content.js"></script>
+<script>
+'use strict';
+(async () => {
+  try {
+    I18n.init('en');
+    // 1. Outline parser
+    const o = _parseOutline('---\ntitle: x\n# not a heading\n---\n# One\n```\n# fenced\n```\n### Three ###\ntext');
+    assert('outline skips frontmatter and fences', o.length === 2, JSON.stringify(o));
+    assert('outline levels/lines', o[0].level === 1 && o[0].line === 5 && o[1].level === 3 && o[1].text === 'Three' && o[1].line === 9, JSON.stringify(o));
+    assert('unterminated frontmatter is not skipped', _parseOutline('---\n# H').length === 1);
+
+    // 2. Tag aggregation
+    const tags = _aggregateTags([{ path: 'a', tags: ['Work', 'work', 'x'] }, { path: 'b', tags: ['WORK'] }]);
+    assert('tags group case-insensitively, count per file', tags.length === 2 && tags[0].tag === 'Work' && tags[0].count === 2, JSON.stringify(tags));
+
+    // 3. Placement resolution
+    const pl = _resolveSidebarPlacement({ left: ['outline', 'bogus', 7], right: ['outline', 'tags'] }, sidebarViewRegistry);
+    assert('saved placement wins, first side wins, defaults fill', pl.outline === 'left' && pl.tags === 'right' && pl.bookmarks === 'left' && !('bogus' in pl), JSON.stringify(pl));
+
+    // 4. Workspace (de)serialization keeps views
+    const ws = deserializeWorkspace({ root: { kind: 'leaf', id: 'l', tabs: [] }, activeLeafId: 'l', leftSidebar: { collapsed: false, views: ['tags', 3] }, rightSidebar: { collapsed: true } });
+    assert('deserialize keeps sanitized views', JSON.stringify(ws.leftSidebar.views) === '["tags"]' && ws.rightSidebar.views === undefined, JSON.stringify(ws.leftSidebar));
+    const ser = serializeWorkspace(ws);
+    assert('serialize writes views only when present', JSON.stringify(ser.leftSidebar) === '{"collapsed":false,"views":["tags"]}' && JSON.stringify(ser.rightSidebar) === '{"collapsed":true}', JSON.stringify(ser));
+
+    // 5. Mount placement
+    mountSidebarViews();
+    assert('outline tab mounted on right', !!document.querySelector('.right-panel-tabs [data-sidebar-view-tab="outline"]') && !!document.querySelector('#right-panel #panel-outline'));
+    assert('bookmarks tab mounted in left header', !!document.querySelector('.header-left .header-icon[data-panel="bookmarks"]') && !!document.querySelector('#left-panel #panel-bookmarks'));
+    assert('bookmarks has bookmark-current tool', !!document.querySelector('#panel-bookmarks [data-action="toggle-bookmark"]'));
+
+    // 6. Outline render from live buffer
+    openSidebarView('outline');
+    await new Promise(r => setTimeout(r, 20));
+    const rows = document.querySelectorAll('#panel-outline .outline-item');
+    assert('outline renders headings from tab content', rows.length === 2 && rows[1].dataset.line === '2', String(rows.length));
+
+    // 7. Move to left
+    moveSidebarView('outline', 'left');
+    assert('move relocates panel + tab', !!document.querySelector('#left-panel #panel-outline') && !!document.querySelector('.header-left [data-panel="outline"]') && !document.querySelector('.right-panel-tabs [data-sidebar-view-tab="outline"]'));
+    assert('move persists placement', state.workspace.leftSidebar.views.includes('outline') && !state.workspace.rightSidebar.views.includes('outline') && saves > 0);
+
+    // 8. Pin
+    toggleSidebarViewPin('outline');
+    const pinBtn = document.querySelector('#panel-outline .sidebar-view-pin');
+    assert('pin sets aria-pressed + label', pinBtn.getAttribute('aria-pressed') === 'true' && !document.querySelector('#panel-outline [data-role="pinned-label"]').classList.contains('hidden'));
+    state.workspace.root.tabs[0] = { id: 't1', title: 'other', type: 'md', path: 'other.md', content: '# Z' };
+    assert('pinned context keeps pinned path', _sidebarViewContext('outline').path === 'note.md');
+    toggleSidebarViewPin('outline');
+    assert('unpin follows active file', _sidebarViewContext('outline').path === 'other.md');
+
+    // 9. Bookmarks persistence + escaping
+    state.bookmarkItems = [];
+    assert('toggle adds bookmark', toggleBookmarkForPath('a.md') === true && state.bookmarks.has('a.md'));
+    const setCall = invocations.filter(i => i.cmd === 'set_bookmarks').pop();
+    assert('set_bookmarks invoked with items', setCall && setCall.args.items.length === 1 && setCall.args.items[0].path === 'a.md');
+    assert('toggle removes bookmark', toggleBookmarkForPath('a.md') === false && !state.bookmarks.has('a.md'));
+    const html = _bookmarkRowsHtml([{ type: 'file', path: 'x.md', title: '<img src=x onerror=alert(1)>' }, { type: 'group', title: 'G', items: [{ type: 'search', query: '"q' }] }], 0);
+    assert('bookmark titles escaped', !html.includes('<img') && html.includes('&lt;img') && html.includes('data-search="&quot;q"'), html);
+
+    // 10. Core-plugin gating hides a disabled view
+    state.corePluginStates = { 'tags-view': false };
+    mountSidebarViews();
+    assert('disabled core plugin removes view', !document.getElementById('panel-tags') && !document.querySelector('[data-sidebar-view-tab="tags"]'));
+  } catch (err) {
+    assert('no exception', false, String(err && err.stack || err));
+  }
+  finish();
+})();
+</script>
+</body>
+</html>

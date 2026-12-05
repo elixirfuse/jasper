@@ -128,18 +128,34 @@ pub(crate) fn teardown_current_vault(state: &State<AppState>, app: &AppHandle) {
         eprintln!("[teardown] types config flush failed: {e:?}");
     }
     let mut cfg = state.config.lock().unwrap();
-    if let Some(entry) = cfg.vaults.get_mut(&id) {
+    // A temporary vault leaves no registry trace once closed/switched away from.
+    let was_temporary = cfg.vaults.get(&id).is_some_and(|e| e.temporary);
+    if was_temporary {
+        cfg.vaults.remove(&id);
+    } else if let Some(entry) = cfg.vaults.get_mut(&id) {
         entry.open = false;
     }
     if let Err(e) = save_global(app, &cfg) {
         eprintln!("[teardown] persist failed: {e:?}");
     }
     drop(cfg);
+    if was_temporary {
+        let _ = crate::delete_window_state(app, &id);
+    }
 
     // Clear the identity (root/id/token/case-insensitivity) in one swap: a
     // still-referenced jasper-vault:// URL from the just-closed vault now 503s
     // (no vault open) instead of resolving against whatever opens next.
     state.clear_identity();
+    // Invalidate any in-flight background index build for the closed vault so
+    // it stops writing into the shared cache (indexer module docs).
+    state.index.cancel();
+    // Tell the frontend no build is pending any more, or a close mid-build
+    // would leave the status-bar "Indexing" indicator up forever.
+    {
+        use tauri::Emitter;
+        let _ = app.emit(crate::indexer::EVENT_READY, state.index.progress());
+    }
     *state.active_vault_config.lock().unwrap() = serde_json::Map::new();
     *state.active_types_config.lock().unwrap() = serde_json::Map::new();
     *state.watcher.lock().unwrap() = None;

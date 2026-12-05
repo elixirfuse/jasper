@@ -23,7 +23,10 @@ async function confirmNewNote() {
   if (!name) return;
   if (!name.endsWith('.md')) name += '.md';
   closeNewNoteModal();
-  await createAndOpenNote(name, name.replace('.md',''));
+  const title = name.replace('.md','');
+  const seed = await _blankNoteContent(title);
+  await createAndOpenNote(name, title, seed.content);
+  if (seed.warning) showToast(seed.warning);
 }
 
 // First free root-level "Untitled.md", "Untitled 1.md", … (case-insensitive,
@@ -43,8 +46,20 @@ function _uniqueUntitledName() {
 // inline title so typing a name renames the file (see _commitInlineTitleRename).
 async function createUntitledNote() {
   const name = _uniqueUntitledName();
-  await createAndOpenNote(name, name.replace(/\.md$/, ''));
+  const title = name.replace(/\.md$/, '');
+  const seed = await _blankNoteContent(title);
+  await createAndOpenNote(name, title, seed.content);
+  if (seed.warning) showToast(seed.warning);
   _focusInlineTitleForRename(_activeLeaf().id);
+}
+
+// Seed content for a user-initiated BLANK note: the configured default
+// template (templates.js), else ''. typeof-guarded so fixtures that load this
+// file without templates.js keep creating plain blank notes.
+async function _blankNoteContent(title) {
+  return typeof _newNoteTemplateContent === 'function'
+    ? _newNoteTemplateContent(title)
+    : { content: '', warning: null };
 }
 
 // Shared post-create rename affordance for .md tabs (EH-0011 bite 1): select

@@ -36,6 +36,7 @@ function registerWatcherListener() {
     }
 
     await reloadVaultTree();
+    if (typeof scheduleSidebarViewsRefresh === 'function') scheduleSidebarViewsRefresh();
 
     if (rel_path && window.__pluginApp?.vault) {
       const kindMap = { created: 'create', modified: 'modify', removed: 'delete', renamed: 'rename' };
@@ -258,6 +259,8 @@ const _CLI_HANDLERS = {
   'cli://open-file': (p) => _handleCliOpenFile(p || {}),
   'cli://search':    (p) => _handleCliSearch(p || {}),
   'cli://command':   (p) => _handleCliCommand(p || {}),
+  // jasper:// deep links (deep_link.js; guarded for fixtures that omit it).
+  'cli://deep-link': (p) => (typeof handleDeepLinkAction === 'function' ? handleDeepLinkAction(p || {}) : undefined),
 };
 
 // open-vault is special: it publishes the vault-switch promise the other verbs

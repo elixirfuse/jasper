@@ -247,3 +247,59 @@ fn tag_hit_has_tag_operator_label() {
         hits
     );
 }
+
+// ── relevance ranking ─────────────────────────────────────
+
+/// File order of a ranked result list (first occurrence of each path).
+fn file_order(hits: &[jasper_lib::search::SearchHit]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for h in hits {
+        if !out.contains(&h.rel_path) {
+            out.push(h.rel_path.clone());
+        }
+    }
+    out
+}
+
+#[test]
+fn relevance_orders_name_then_heading_then_body() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let root = dir.path();
+    // Walk order is alphabetical-ish; name the weakest file first so a
+    // pass can't come from walk order alone.
+    std::fs::write(root.join("a body.md"), "some text about gardens\n").unwrap();
+    std::fs::write(root.join("b heading.md"), "# Gardens\nintro\n").unwrap();
+    std::fs::write(root.join("Gärdens.md"), "nothing relevant\n").unwrap();
+    let hits = search_vault(root, &parse_query("gardens"));
+    assert_eq!(
+        file_order(&hits),
+        vec!["Gärdens.md", "b heading.md", "a body.md"],
+        "{hits:?}"
+    );
+    // Scores are non-increasing in result order and carried per hit.
+    assert!(hits.windows(2).all(|w| w[0].score >= w[1].score));
+    // Filename-only match is reported as a file-level hit with an mtime.
+    let name_hit = hits.iter().find(|h| h.rel_path == "Gärdens.md").unwrap();
+    assert_eq!(name_hit.matched_operator, "file");
+    assert_eq!(name_hit.line_no, 0);
+    assert!(name_hit.mtime > 0);
+}
+
+#[test]
+fn relevance_prefers_adjacent_terms_and_frequency() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let root = dir.path();
+    std::fs::write(
+        root.join("a.md"),
+        "red things and then, much later, an apple\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("b.md"), "a red apple\n").unwrap();
+    std::fs::write(
+        root.join("c.md"),
+        "red apple\nred apple pie\nred apple tart\n",
+    )
+    .unwrap();
+    let order = file_order(&search_vault(root, &parse_query("red apple")));
+    assert_eq!(order, vec!["c.md", "b.md", "a.md"]);
+}

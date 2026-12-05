@@ -34,9 +34,45 @@ pub fn upsert_vault_by_path(
             path: canon_path.to_owned(),
             ts,
             open: false,
+            temporary: false,
         },
     );
     id
+}
+
+/// Register (or reuse) a TEMPORARY vault entry for `canon_path` — the parent
+/// folder of a file opened from outside every vault. An existing entry for the
+/// same path (temporary or not) is reused as-is, so a real vault is never
+/// downgraded to temporary. Returns the id.
+pub fn upsert_temporary_vault(
+    cfg: &mut GlobalConfig,
+    canon_path: &str,
+    gen_id: impl Fn() -> String,
+) -> String {
+    let existed = cfg.vaults.values().any(|e| e.path == canon_path);
+    let id = upsert_vault_by_path(cfg, canon_path, gen_id);
+    if !existed {
+        if let Some(entry) = cfg.vaults.get_mut(&id) {
+            entry.temporary = true;
+        }
+    }
+    id
+}
+
+/// Drop every temporary entry (startup reconcile: a temporary vault never
+/// survives a restart, even if the app crashed while it was open). Returns the
+/// ids removed so the caller can delete their window-state files.
+pub fn prune_temporary(cfg: &mut GlobalConfig) -> Vec<String> {
+    let stale: Vec<String> = cfg
+        .vaults
+        .iter()
+        .filter(|(_, e)| e.temporary)
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in &stale {
+        cfg.vaults.remove(id);
+    }
+    stale
 }
 
 /// Remove a vault by id, refusing if it is flagged open.

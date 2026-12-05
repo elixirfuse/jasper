@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
 
 use crate::{
@@ -16,6 +18,18 @@ pub fn run() {
 
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+        // OS file association / "Open with" on Windows/Linux while already
+        // running: the file path arrives as argv here. Handled regardless of
+        // the CLI toggle (it is an OS integration, not the CLI), and argv that
+        // carried openable files is not re-dispatched as a CLI request.
+        // `jasper://` deep links (Windows/Linux deliver them as argv too).
+        let links = commands::deep_link::deep_links_from_args(&argv);
+        if commands::deep_link::handle_os_deep_links(app, &links) {
+            return;
+        }
+        if commands::external_open::handle_os_open_args(app, &argv, Some(Path::new(&cwd))) {
+            return;
+        }
         handle_second_instance(app, argv, cwd);
     }));
 
@@ -37,6 +51,14 @@ pub fn run() {
                 let label = window.label();
                 commands::window::forget_floating_subtree(label);
                 commands::updater::forget_pending_update(label);
+                if let Some(state) = window.app_handle().try_state::<AppState>() {
+                    state.external_open.lock().unwrap().forget(label);
+                }
+            }
+            // OS file/folder drop: allowlist the delivered paths so
+            // `import_dropped_path` only ever reads what the user dropped.
+            if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                commands::folder_import::record_dropped(paths);
             }
         })
         .setup(|app| {
@@ -49,10 +71,19 @@ pub fn run() {
             // EH-0005 (cold-start vault reopen) shares this branch: it will
             // extend the `else` arm to reopen `vaults_due_for_reopen` before
             // showing "main".
-            let show_starter = app
-                .try_state::<AppState>()
-                .map(|s| should_show_starter(&s.config.lock().unwrap()))
-                .unwrap_or(false);
+            // Windows/Linux file-association cold start: the file arrives as
+            // argv. Show the full main window for it instead of the starter.
+            let argv: Vec<String> = std::env::args().collect();
+            let cwd = std::env::current_dir().ok();
+            let external_files =
+                crate::external_open::openable_files_from_args(&argv, cwd.as_deref());
+            let deep_links = commands::deep_link::deep_links_from_args(&argv);
+            let show_starter = external_files.is_empty()
+                && deep_links.is_empty()
+                && app
+                    .try_state::<AppState>()
+                    .map(|s| should_show_starter(&s.config.lock().unwrap()))
+                    .unwrap_or(false);
             if show_starter {
                 spawn_starter_window(app.handle());
             } else if let Some(main) = app.get_webview_window("main") {
@@ -63,7 +94,14 @@ pub fn run() {
                 .map(|s| s.config.lock().unwrap().cli)
                 .unwrap_or(false);
             sync_cli_daemon(app.handle(), cli_enabled);
-            if cli_enabled {
+            if !deep_links.is_empty() {
+                // Queued until main's frontend drains it on boot.
+                commands::deep_link::handle_os_deep_links(app.handle(), &deep_links);
+            }
+            if !external_files.is_empty() {
+                // Queued until main's frontend drains it on boot.
+                commands::external_open::handle_os_open(app.handle(), external_files);
+            } else if cli_enabled && deep_links.is_empty() {
                 dispatch_own_argv_on_cold_start(app.handle());
             }
             Ok(())
@@ -110,10 +148,13 @@ pub fn run() {
             commands::get_graph_edges,
             commands::get_file_metadata,
             commands::get_file_tags,
+            commands::rename_tag,
             commands::add_vault,
             commands::create_vault,
             commands::remove_vault,
             commands::list_vaults,
+            commands::open_external_file,
+            commands::handle_deep_link,
             commands::open_vault,
             commands::close_vault,
             commands::get_resource_prefix,
@@ -122,6 +163,20 @@ pub fn run() {
             commands::take_floating_subtree,
             commands::list_plugins,
             commands::get_core_plugins,
+            commands::get_all_properties,
+            commands::get_bookmarks,
+            commands::set_bookmarks,
+            commands::list_css_snippets,
+            commands::read_css_snippet,
+            commands::set_css_snippet_enabled,
+            commands::open_snippets_folder,
+            commands::get_file_recovery_settings,
+            commands::set_file_recovery_settings,
+            commands::list_recovery_files,
+            commands::list_file_snapshots,
+            commands::read_file_snapshot,
+            commands::restore_file_snapshot,
+            commands::clear_file_recovery,
             commands::set_core_plugins,
             commands::get_community_plugins,
             commands::set_community_plugins,
@@ -141,16 +196,30 @@ pub fn run() {
             commands::preview_obsidian_import,
             commands::import_obsidian_config,
             commands::query_base,
+            commands::set_frontmatter_property,
             commands::list_system_fonts,
             commands::check_for_update,
             commands::install_update,
             commands::expand_template,
             commands::list_template_files,
             cli_server::register_cli,
-            cli_server::take_pending_cli_events
+            cli_server::take_pending_cli_events,
+            commands::get_index_status,
+            commands::get_startup_snapshot,
+            commands::import_dropped_path,
+            commands::merge_notes
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app, _event| {
+            // macOS delivers Finder double-click / "Open With" / `open -a` of
+            // an associated file as an Apple Event, not argv.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = &_event {
+                commands::external_open::handle_opened_urls(_app, urls);
+                commands::deep_link::handle_opened_urls(_app, urls);
+            }
+        });
 }
 
 /// Spawn the singleton Starter Window (EH-0006): a small, non-resizable
@@ -214,6 +283,11 @@ fn handle_second_instance<R: Runtime>(app: &tauri::AppHandle<R>, argv: Vec<Strin
         // second-instance re-launch (unlike the socket daemon's reply line) —
         // nothing else to surface.
         cli::DispatchOutcome::Message(_) => {}
+        // A relaunch `jasper append ...` still applies; there is no reply
+        // channel, so the result only goes to stderr.
+        cli::DispatchOutcome::Op(op) => {
+            eprintln!("[cli] {}", crate::cli_server::ops_exec::run_op(app, op));
+        }
     }
 }
 
@@ -258,9 +332,13 @@ fn dispatch_own_argv_on_cold_start(app: &AppHandle) {
 
 fn startup_reconcile(app: &AppHandle) -> Result<(), SettingsError> {
     let mut cfg = load_global(app)?;
-    let stale = config::prune_missing(&mut cfg);
+    let mut stale = config::prune_missing(&mut cfg);
+    // Temporary "open file from outside the vault" entries never survive a
+    // restart (normally removed on teardown; this catches a crash/force-quit).
+    stale.extend(config::prune_temporary(&mut cfg));
     for id in &stale {
         let _ = delete_window_state(app, id);
+        crate::commands::startup::delete_snapshot(app, id);
     }
     if !stale.is_empty() {
         eprintln!(

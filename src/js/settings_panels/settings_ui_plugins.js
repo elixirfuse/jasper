@@ -29,6 +29,9 @@ async function _initCorePluginsPanel() {
       // Update the in-memory map and persist immediately (no debounce —
       // a toggle is an explicit user action, not a burst).
       states[id] = cb.checked;
+      // Live-apply sidebar view gating (sidebar_views.js) without a restart.
+      state.corePluginStates = Object.assign({}, states);
+      if (typeof mountSidebarViews === 'function') mountSidebarViews();
       api.setCorePlugins(states).catch(err => {
         console.error('[settings] setCorePlugins failed', err);
       });

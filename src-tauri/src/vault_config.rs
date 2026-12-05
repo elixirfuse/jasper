@@ -177,6 +177,9 @@ pub fn inject_defaults(map: &mut Map<String, Value>) {
         .or_insert_with(|| Value::String(DEFAULT_DATE_FORMAT.to_owned()));
     map.entry("template_time_format")
         .or_insert_with(|| Value::String(DEFAULT_TIME_FORMAT.to_owned()));
+    // Default template applied to blank new notes ("" = none).
+    map.entry("new_note_template")
+        .or_insert_with(|| Value::String(String::new()));
 }
 
 /// Load and merge the per-vault config. Reads `appearance.json` then `app.json`
@@ -364,6 +367,25 @@ pub fn validate_config(merged: &mut Map<String, Value>) {
             );
         }
     }
+    // new_note_template: "" (none) or a vault-relative `.md` path. Reaches
+    // `expand_template` -> `resolve_in_vault` (the hard backstop), but a
+    // hostile synced value is rejected here so it never reaches the UI.
+    if let Some(v) = merged.get("new_note_template") {
+        if !v.as_str().is_some_and(is_valid_note_template) {
+            eprintln!("[vault_config] invalid new_note_template, using default");
+            merged.insert("new_note_template".into(), Value::String(String::new()));
+        }
+    }
+}
+
+/// Empty, or a safe relative path (see [`is_safe_subfolder`]) ending in `.md`
+/// with no `:` (Windows drive / NTFS ADS) and no `.` segments.
+fn is_valid_note_template(s: &str) -> bool {
+    s.is_empty()
+        || (is_safe_subfolder(s)
+            && !s.contains(':')
+            && !s.split('/').any(|c| c == ".")
+            && s.to_ascii_lowercase().ends_with(".md"))
 }
 
 /// A safe `attachment_subfolder_path`: non-empty, bounded, forward-slashed,

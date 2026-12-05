@@ -355,3 +355,17 @@ fn string_literal_honors_backslash_escapes() {
     let result = eval_formula("\"a\\\\b\"", &ctx).unwrap();
     assert_eq!(result, Value::Str("a\\b".to_string()));
 }
+
+#[test]
+fn string_methods_and_equality_are_accent_insensitive() {
+    let (fm, formulas) = empty_ctx();
+    let ctx = FormulaContext::new(&fm, &formulas);
+    let t = |e: &str| eval_formula(e, &ctx).unwrap();
+    assert_eq!(t("\"Visit Łódź\".contains(\"Lodz\")"), Value::Bool(true));
+    assert_eq!(t("\"Straße\".endsWith(\"sse\")"), Value::Bool(true));
+    assert_eq!(t("\"Élan\".startsWith(\"El\")"), Value::Bool(true));
+    assert_eq!(t("\"Café\" == \"Cafe\""), Value::Bool(true));
+    // Case stays significant; numbers stay exact.
+    assert_eq!(t("\"Café\" == \"cafe\""), Value::Bool(false));
+    assert_eq!(t("1 == 2"), Value::Bool(false));
+}

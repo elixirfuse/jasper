@@ -21,6 +21,8 @@
 <head>
   <meta charset="UTF-8" />
   <title>Theme System Headless Test</title>
+  <link rel="stylesheet" href="../styles/base.css" />
+  <link rel="stylesheet" href="../styles/themes.css" />
 </head>
 <body class="theme-dark">
 <div id="output"></div>
@@ -138,6 +140,17 @@ async function runTests() {
     document.body.classList.contains('theme-community'));
   assert('community theme keeps data-theme=jasper baseline', root.dataset.theme === 'jasper',
     'dataset.theme=' + root.dataset.theme);
+
+  // Verify zero-specificity :where(body.theme-community) propagation + override.
+  const bodyCs = getComputedStyle(document.body);
+  assert('community --background-primary propagates to --mermaid-background via :where(body.theme-community)',
+    bodyCs.getPropertyValue('--mermaid-background').trim() === '#101010' &&
+    bodyCs.getPropertyValue('--tooltip-background').trim() === '#101010',
+    'mermaid=' + bodyCs.getPropertyValue('--mermaid-background'));
+  styleEl.textContent = 'body{--background-primary:#101010;--mermaid-background:#223344}';
+  assert('explicit community --mermaid-background overrides :where(body.theme-community)',
+    getComputedStyle(document.body).getPropertyValue('--mermaid-background').trim() === '#223344',
+    'mermaid=' + getComputedStyle(document.body).getPropertyValue('--mermaid-background'));
 
   // ── 5. Remote-referencing theme.css is rejected (JS mirror guard) ──
   COMMUNITY.push({ name: 'evil-theme', dir: '/vault/.jasper/themes/evil-theme' });

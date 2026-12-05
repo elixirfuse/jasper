@@ -33,6 +33,8 @@ import {
   _hasFileFlavor,
   _handleHtmlPaste
 } from "./paste-handler.js";
+import { findExtension } from "./find-panel.js";
+import { highlightCompletion } from "./highlight-complete.js";
 
 // ── Theme ───────────────────────────────────────────────
 // A minimal dark theme via EditorView.theme + a HighlightStyle for markdown.
@@ -144,6 +146,10 @@ function baseExtensions({ onChange, onPaste }) {
       ...historyKeymap,
       ...defaultKeymap,
     ]),
+    // Cmd/Ctrl+F in-note find, accent-insensitive (find-panel.js).
+    findExtension(),
+    // `==` offers the six Obsidian highlight colors (highlight-complete.js).
+    highlightCompletion(),
     // markdown() provides the Lezer grammar; `codeLanguages` routes each
     // ```info-string fence to its matching grammar (CODE_LANGUAGES above),
     // whose tokens are then colored by the code-tag entries in
@@ -321,6 +327,23 @@ function create(parentEl, opts) {
         effects: EditorView.scrollIntoView(line.from, { y: "center" }),
       });
       view.focus();
+    },
+    /**
+     * Raw `[[...]]` body (without brackets) of the wikilink under viewport
+     * coords, or null. Used by Page Preview (page_preview.js) for Mod+hover
+     * in source mode, where links are plain text with no DOM element.
+     */
+    wikilinkAt(clientX, clientY) {
+      const pos = view.posAtCoords({ x: clientX, y: clientY });
+      if (pos == null) return null;
+      const line = view.state.doc.lineAt(pos);
+      const off = pos - line.from;
+      const re = /!?\[\[([^\[\]\n]+?)\]\]/g;
+      let m;
+      while ((m = re.exec(line.text)) !== null) {
+        if (off >= m.index && off <= m.index + m[0].length) return m[1];
+      }
+      return null;
     },
     /** Tear down the CM view (frees DOM + listeners). */
     destroy() {

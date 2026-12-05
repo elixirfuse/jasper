@@ -1,0 +1,107 @@
+/* ═══════════════════════════════════════════════════════
+   JASPER UI — date_picker.css
+   Date/datetime property value button + calendar popup (date_picker.js).
+   Uses only base.css semantic aliases, so every :root[data-theme] palette
+   (and community themes via the alias layer) applies without new tokens.
+   ═══════════════════════════════════════════════════════ */
+
+.property-value.property-date {
+  display: inline-flex;
+  justify-content: flex-start; /* global button rule centers */
+  justify-self: start;
+  padding: 1px 6px;
+  margin: -1px -6px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.property-value.property-date:hover { background: var(--hover-bg); }
+.property-value.property-date:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+.property-value.property-date.is-empty { color: var(--text-faint); font-style: italic; }
+
+.date-picker {
+  position: fixed;
+  z-index: var(--z-popover);
+  width: 260px;
+  padding: var(--space-2);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+  font-family: var(--font-ui);
+  font-size: var(--font-size-sm);
+  user-select: none;
+}
+.date-picker .sr-only {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap;
+}
+.date-picker .dp-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: var(--space-1);
+}
+.date-picker .dp-title { font-weight: 600; }
+.date-picker .dp-nav,
+.date-picker .dp-btn {
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.date-picker .dp-nav { width: 26px; height: 26px; font-size: var(--font-size-lg); line-height: 1; }
+.date-picker .dp-nav:hover,
+.date-picker .dp-btn:hover { background: var(--hover-bg); }
+.date-picker .dp-grid { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.date-picker th {
+  padding: 2px 0;
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+  font-weight: 500;
+  text-align: center;
+}
+.date-picker .dp-day {
+  height: 28px;
+  text-align: center;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+.date-picker .dp-day:hover { background: var(--hover-bg); }
+.date-picker .dp-day:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.date-picker .dp-outside { color: var(--text-faint); }
+.date-picker .dp-today { font-weight: 700; color: var(--accent-text); }
+.date-picker .dp-selected,
+.date-picker .dp-selected:hover { background: var(--accent); color: var(--accent-foreground); }
+.date-picker .dp-time {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: var(--space-2);
+}
+.date-picker .dp-time input,
+.date-picker .dp-time select {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font: inherit;
+  padding: 2px 4px;
+}
+.date-picker .dp-time input { width: 48px; font-variant-numeric: tabular-nums; user-select: text; }
+.date-picker .dp-footer {
+  display: flex;
+  justify-content: space-between;
+  margin-top: var(--space-2);
+  padding-top: var(--space-1);
+  border-top: 1px solid var(--border-subtle);
+}
+.date-picker .dp-btn { padding: 2px 8px; }

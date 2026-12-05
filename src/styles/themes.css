@@ -64,6 +64,13 @@
   --canvas-group-stroke:       rgba(239, 236, 231, 0.20);
   --canvas-edge:               rgba(166, 160, 151, 0.55);
   --canvas-header-fg:          #141312;
+  /* Colored highlights (==🔴 text==): translucent so body text stays legible */
+  --highlight-red:             rgba(235, 100, 92, 0.34);
+  --highlight-orange:          rgba(236, 146, 64, 0.34);
+  --highlight-yellow:          rgba(226, 190, 52, 0.32);
+  --highlight-green:           rgba(76, 176, 118, 0.32);
+  --highlight-blue:            rgba(84, 148, 232, 0.36);
+  --highlight-purple:          rgba(158, 116, 232, 0.36);
 }
 
 /* ── jasper · light (Warm Alabaster — tactile archival paper) ── */
@@ -111,6 +118,13 @@
   --canvas-group-stroke:       rgba(31, 29, 26, 0.20);
   --canvas-edge:               rgba(92, 86, 78, 0.50);
   --canvas-header-fg:          #ffffff;
+  /* Colored highlights (==🔴 text==): pastel so dark body text stays legible */
+  --highlight-red:             rgba(232, 72, 62, 0.22);
+  --highlight-orange:          rgba(242, 142, 44, 0.28);
+  --highlight-yellow:          rgba(250, 210, 40, 0.42);
+  --highlight-green:           rgba(60, 180, 96, 0.26);
+  --highlight-blue:            rgba(64, 140, 240, 0.24);
+  --highlight-purple:          rgba(150, 100, 240, 0.24);
 }
 
 /* ── slate · dark (Mineral Slate — cool precision neutral) ── */
@@ -158,6 +172,13 @@
   --canvas-group-stroke:       rgba(255, 255, 255, 0.18);
   --canvas-edge:               rgba(160, 166, 179, 0.55);
   --canvas-header-fg:          #111215;
+  /* Colored highlights (==🔴 text==): translucent so body text stays legible */
+  --highlight-red:             rgba(235, 100, 92, 0.34);
+  --highlight-orange:          rgba(236, 146, 64, 0.34);
+  --highlight-yellow:          rgba(226, 190, 52, 0.32);
+  --highlight-green:           rgba(76, 176, 118, 0.32);
+  --highlight-blue:            rgba(84, 148, 232, 0.36);
+  --highlight-purple:          rgba(158, 116, 232, 0.36);
 }
 
 /* ── slate · light (Frost Paper — crisp cool light neutral) ── */
@@ -205,6 +226,13 @@
   --canvas-group-stroke:       rgba(15, 18, 25, 0.18);
   --canvas-edge:               rgba(89, 96, 110, 0.50);
   --canvas-header-fg:          #ffffff;
+  /* Colored highlights (==🔴 text==): pastel so dark body text stays legible */
+  --highlight-red:             rgba(232, 72, 62, 0.22);
+  --highlight-orange:          rgba(242, 142, 44, 0.28);
+  --highlight-yellow:          rgba(250, 210, 40, 0.42);
+  --highlight-green:           rgba(60, 180, 96, 0.26);
+  --highlight-blue:            rgba(64, 140, 240, 0.24);
+  --highlight-purple:          rgba(150, 100, 240, 0.24);
 }
 
 /* ── obsidian · dark (Obsidian dark palette, WCAG AA contrast tuned) ── */
@@ -252,6 +280,13 @@
   --canvas-group-stroke:       rgba(255, 255, 255, 0.18);
   --canvas-edge:               rgba(180, 182, 188, 0.55);
   --canvas-header-fg:          #0f1012;
+  /* Colored highlights (==🔴 text==): translucent so body text stays legible */
+  --highlight-red:             rgba(235, 100, 92, 0.34);
+  --highlight-orange:          rgba(236, 146, 64, 0.34);
+  --highlight-yellow:          rgba(226, 190, 52, 0.32);
+  --highlight-green:           rgba(76, 176, 118, 0.32);
+  --highlight-blue:            rgba(84, 148, 232, 0.36);
+  --highlight-purple:          rgba(158, 116, 232, 0.36);
 }
 
 /* ── obsidian · light (Obsidian moonstone-style light palette, WCAG AA tuned) ── */
@@ -299,6 +334,13 @@
   --canvas-group-stroke:       rgba(0, 0, 0, 0.18);
   --canvas-edge:               rgba(90, 96, 108, 0.5);
   --canvas-header-fg:          #ffffff;
+  /* Colored highlights (==🔴 text==): pastel so dark body text stays legible */
+  --highlight-red:             rgba(232, 72, 62, 0.22);
+  --highlight-orange:          rgba(242, 142, 44, 0.28);
+  --highlight-yellow:          rgba(250, 210, 40, 0.42);
+  --highlight-green:           rgba(60, 180, 96, 0.26);
+  --highlight-blue:            rgba(64, 140, 240, 0.24);
+  --highlight-purple:          rgba(150, 100, 240, 0.24);
 }
 
 /* ── shadcn · dark (monochrome OKLCH scale, WCAG AA tuned) ── */
@@ -346,6 +388,13 @@
   --canvas-group-stroke:       oklch(1 0 0 / 18%);
   --canvas-edge:               oklch(0.76 0 0 / 55%);
   --canvas-header-fg:          oklch(0.145 0 0);
+  /* Colored highlights (==🔴 text==): translucent so body text stays legible */
+  --highlight-red:             rgba(235, 100, 92, 0.34);
+  --highlight-orange:          rgba(236, 146, 64, 0.34);
+  --highlight-yellow:          rgba(226, 190, 52, 0.32);
+  --highlight-green:           rgba(76, 176, 118, 0.32);
+  --highlight-blue:            rgba(84, 148, 232, 0.36);
+  --highlight-purple:          rgba(158, 116, 232, 0.36);
 }
 
 /* ── shadcn · light (monochrome OKLCH scale, WCAG AA tuned) ── */
@@ -393,6 +442,13 @@
   --canvas-group-stroke:       oklch(0 0 0 / 18%);
   --canvas-edge:               oklch(0.45 0 0 / 50%);
   --canvas-header-fg:          oklch(0.985 0 0);
+  /* Colored highlights (==🔴 text==): pastel so dark body text stays legible */
+  --highlight-red:             rgba(232, 72, 62, 0.22);
+  --highlight-orange:          rgba(242, 142, 44, 0.28);
+  --highlight-yellow:          rgba(250, 210, 40, 0.42);
+  --highlight-green:           rgba(60, 180, 96, 0.26);
+  --highlight-blue:            rgba(64, 140, 240, 0.24);
+  --highlight-purple:          rgba(150, 100, 240, 0.24);
 }
 
 /* ── Obsidian → Jasper compatibility alias layer (community themes) ── */
@@ -409,4 +465,34 @@ body.theme-community {
   --canvas-bg:      var(--background-primary-alt, var(--background));
   --canvas-card-bg: var(--background-secondary, var(--card));
   --graph-bg:       var(--background-primary-alt, var(--background));
+}
+
+/* Zero-specificity pass on body.theme-community so Obsidian 1.13–1.16 surface
+   tokens inherit community overrides without outranking explicit theme overrides
+   for those exact variable names. */
+:where(body.theme-community) {
+  --tooltip-background:          var(--modal-bg);
+  --tooltip-color:               var(--text);
+  --notice-background:           var(--modal-bg);
+  --notice-border:               1px solid var(--border);
+  --notice-color:                var(--text);
+  --hotkey-background:           var(--active-bg);
+  --tab-inner-background-active: var(--bg);
+  --tab-inner-background-hover:  var(--hover-bg);
+  --tab-inner-border-color-active: var(--border);
+  --mermaid-background:          var(--bg);
+  --mermaid-text-color:          var(--text);
+  --mermaid-muted-color:         var(--text-muted);
+  --mermaid-line-color:          var(--text-muted);
+  --mermaid-surface:             var(--hover-bg);
+  --mermaid-surface-alt:         var(--active-bg);
+  --mermaid-border-color:        var(--border);
+  --mermaid-error:               var(--warning);
+  --mermaid-critical:            var(--warning);
+  --callout-error:               var(--warning);
+  --callout-fail:                var(--warning);
+  --callout-bug:                 var(--warning);
+  --callout-quote:               var(--text-muted);
+  --callout-color:               var(--callout-default);
+  --footnote-ref-color:          var(--link);
 }

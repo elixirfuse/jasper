@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<!--
+  Headless acceptance test: searchable settings + keyboard navigation +
+  Interface panel. Run via Playwright (settings-search-headless.spec.js).
+
+  Loads the REAL settings panels, settings_ui.js, settings_search.js and
+  events_settings.js, and imports the real #settings-modal markup from
+  ../index.html so the nav/search DOM never drifts from the app.
+
+  Stubbed: hotkeys/plugin panel init, _setVaultConfigKey (records calls), and
+  the Escape-closes-modals branch of events.js (the full events.js needs the
+  whole app). Nav clicks are not exercised here; arrow nav goes through
+  selectSettingsTab, which the events.js click handler also calls.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Headless Test: Settings Search</title>
+  <style>
+    body { font-family: monospace; padding: 1em; }
+    .hidden { display: none; }
+    .pass { color: #2e7d32; }
+    .fail { color: #c62828; font-weight: bold; }
+    pre { margin: 0; }
+  </style>
+</head>
+<body>
+<div id="output"></div>
+
+<script>
+'use strict';
+// ── Stubs for globals outside the settings flow ──────────
+const $  = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+function _escapeHtml(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+let _hotkeyCaptureCancel = null;
+function _cancelHotkeyCapture() { _hotkeyCaptureCancel = null; }
+function renderHotkeysPanel() {}
+function _bindHotkeysPanel() {}
+function _initCorePluginsPanel() {}
+function _initCommunityPluginsPanel() {}
+function showToast() {}
+function _persistSettings() {}
+function toggleVimMode() {}
+const api = {};
+const setKeyCalls = [];
+function _setVaultConfigKey(k, v) { setKeyCalls.push([k, v]); }
+const state = {
+  settingsOpen: false,
+  activeSettingsTab: 'general',
+  settings: { locale: 'en', theme: 'system' },
+  vaultConfig: { accent_color: '#c04a27', font_size: 16, show_ribbon: true, show_inline_title: true },
+};
+</script>
+<script src="../js/translations/translations.js"></script>
+<script src="../js/core/l10n.js"></script>
+<script src="../js/settings_panels/settings_panels.js"></script>
+<script src="../js/settings_panels/general.js"></script>
+<script src="../js/settings_panels/editor.js"></script>
+<script src="../js/settings_panels/files.js"></script>
+<script src="../js/settings_panels/appearance.js"></script>
+<script src="../js/settings_panels/interface.js"></script>
+<script src="../js/settings_panels/hotkeys.js"></script>
+<script src="../js/settings_panels/keychain.js"></script>
+<script src="../js/settings_panels/core_plugins.js"></script>
+<script src="../js/settings_panels/community_plugins.js"></script>
+<script src="../js/settings_panels/settings_ui.js"></script>
+<script src="../js/settings_panels/settings_search.js"></script>
+<script src="../js/core/events_settings.js"></script>
+
+<script>
+'use strict';
+const results = [];
+let failures = 0;
+function assert(label, cond, detail) {
+  const pass = !!cond;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+function finish() {
+  const out = $('output');
+  for (const r of results) {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label + (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  }
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__ = results;
+}
+
+function key(k, opts = {}) {
+  const target = document.activeElement || document.body;
+  const ev = new KeyboardEvent('keydown', Object.assign({ key: k, bubbles: true, cancelable: true }, opts));
+  target.dispatchEvent(ev);
+  return ev;
+}
+function search(q) {
+  const input = $('settings-search');
+  input.focus();
+  input.value = q;
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+}
+const groups = () => [...document.querySelectorAll('#settings-content .settings-search-group')]
+  .map(g => g.querySelector('.settings-search-heading').dataset.searchTab);
+const activeTab = () => document.querySelector('.settings-nav-item.active')?.dataset.tab;
+const modalOpen = () => !$('settings-modal').classList.contains('hidden');
+
+async function run() {
+  // Import the real settings modal markup from the app shell.
+  const html = await (await fetch('../index.html')).text();
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  document.body.prepend(document.importNode(doc.getElementById('settings-modal'), true));
+  I18n.init('en');
+  translateDOMTree(document.body);
+  bindSettingsEvents();
+  // Stand-in for events.js's bubble-phase Escape branch (closes modals).
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSettings(); });
+
+  // ── Interface panel ──
+  const box = document.createElement('div');
+  box.innerHTML = SETTINGS_PANELS.interface;
+  ['setting-inline-title', 'setting-tab-title-bar', 'toggle-ribbon-setting', 'setting-show-edit-status']
+    .forEach(id => assert(`interface panel has #${id}`, box.querySelector('#' + id)));
+  assert('appearance no longer duplicates ribbon toggle', !SETTINGS_PANELS.appearance.includes('toggle-ribbon-setting'));
+  assert('editor no longer duplicates edit-status toggle', !SETTINGS_PANELS.editor.includes('setting-show-edit-status'));
+  assert('interface nav item exists', document.querySelector('.settings-nav-item[data-tab="interface"]'));
+
+  // ── Open ──
+  openSettings();
+  assert('open: modal visible', modalOpen());
+  assert('open: search focused', document.activeElement === $('settings-search'));
+  assert('open: general panel rendered', $('setting-locale'));
+  assert('open: search placeholder translated', $('settings-search').placeholder === 'Search settings...',
+    $('settings-search').placeholder);
+
+  // ── Filtering ──
+  search('ribbon');
+  assert('ribbon: one group (interface)', JSON.stringify(groups()) === '["interface"]', JSON.stringify(groups()));
+  assert('ribbon: live toggle rendered', $('toggle-ribbon-setting'));
+  assert('ribbon: other panels hidden', !$('setting-locale') && !$('font-size-slider'));
+  assert('ribbon: stored value reflected', $('toggle-ribbon-setting').checked === true);
+  $('toggle-ribbon-setting').checked = false;
+  $('toggle-ribbon-setting').dispatchEvent(new Event('change', { bubbles: true }));
+  assert('ribbon: toggling a result persists', setKeyCalls.some(([k, v]) => k === 'show_ribbon' && v === false),
+    JSON.stringify(setKeyCalls));
+
+  search('links');
+  const g = groups();
+  assert('links: matches across panels (files + core-plugins)', g.includes('files') && g.includes('core-plugins'), JSON.stringify(g));
+  const ids = [...document.querySelectorAll('#settings-content [id]')].map(e => e.id);
+  assert('links: no duplicate ids in results', ids.length === new Set(ids).size);
+
+  search('restricted mode');
+  assert('restricted: community row shown read-only with jump button',
+    groups().includes('community-plugins')
+      && document.querySelector('#settings-content .settings-search-jump')
+      && !$('setting-community-restricted-btn'));
+
+  search('keychain');
+  assert('panel-title match shows heading', groups().includes('keychain'), JSON.stringify(groups()));
+
+  search('zzqqxx');
+  const empty = document.querySelector('#settings-content .settings-search-empty');
+  assert('no results: empty message names query', empty && empty.textContent.includes('zzqqxx'), empty && empty.textContent);
+
+  // ── Escape: first clears, second closes ──
+  search('ribbon');
+  key('Escape');
+  assert('escape #1: search cleared', $('settings-search').value === '');
+  assert('escape #1: modal still open', modalOpen());
+  assert('escape #1: active panel restored', $('setting-locale') && activeTab() === 'general');
+  key('Escape');
+  assert('escape #2: modal closed', !modalOpen() && state.settingsOpen === false);
+
+  // ── Cmd/Ctrl+F focuses search ──
+  openSettings();
+  const generalNav = document.querySelector('.settings-nav-item[data-tab="general"]');
+  generalNav.focus();
+  let ev = key('f', { ctrlKey: true });
+  assert('ctrl+f focuses search', document.activeElement === $('settings-search') && ev.defaultPrevented);
+  generalNav.focus();
+  key('f', { metaKey: true });
+  assert('cmd+f focuses search', document.activeElement === $('settings-search'));
+
+  // ── Arrow nav through panels ──
+  generalNav.focus();
+  key('ArrowDown');
+  assert('arrow down -> appearance', activeTab() === 'appearance'
+    && document.activeElement.dataset.tab === 'appearance' && $('setting-color-scheme'));
+  key('ArrowDown');
+  assert('arrow down -> interface', activeTab() === 'interface' && $('toggle-ribbon-setting'));
+  key('ArrowUp');
+  assert('arrow up -> appearance', activeTab() === 'appearance');
+  $('settings-search').focus();
+  key('ArrowDown');
+  assert('arrow down from empty search -> active nav item', document.activeElement.dataset.tab === 'appearance');
+
+  // ── Arrow nav through results + Enter jumps ──
+  search('ribbon');
+  key('ArrowDown');
+  assert('results: down -> heading', document.activeElement.classList.contains('settings-search-heading'));
+  key('ArrowDown');
+  const row = document.activeElement;
+  assert('results: down -> ribbon row', row.classList.contains('settings-item') && row.querySelector('#toggle-ribbon-setting'));
+  key('ArrowUp');
+  key('ArrowUp');
+  assert('results: up from first -> search input', document.activeElement === $('settings-search'));
+  key('ArrowDown'); key('ArrowDown');
+  key('Enter');
+  assert('enter: search cleared and jumped to interface', $('settings-search').value === '' && activeTab() === 'interface');
+  const target = $('toggle-ribbon-setting')?.closest('.settings-item');
+  assert('enter: target row focused + flashed', target && document.activeElement === target
+    && target.classList.contains('settings-item--flash'));
+
+  // ── Hotkey capture owns Escape ──
+  search('ribbon');
+  _hotkeyCaptureCancel = () => {};
+  ev = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+  // Mirror the real capture handler: it stops propagation so events.js never sees it.
+  const capture = e => { e.stopPropagation(); };
+  document.addEventListener('keydown', capture, true);
+  $('settings-search').dispatchEvent(ev);
+  document.removeEventListener('keydown', capture, true);
+  assert('hotkey capture: escape does not clear search', $('settings-search').value === 'ribbon' && modalOpen());
+  _hotkeyCaptureCancel = null;
+
+  // ── Localized empty state ──
+  I18n.init('de');
+  search('zzqqxx');
+  const deEmpty = document.querySelector('#settings-content .settings-search-empty');
+  assert('de: empty message localized', deEmpty && deEmpty.textContent.startsWith('Keine Einstellungen'), deEmpty && deEmpty.textContent);
+  I18n.init('en');
+
+  finish();
+}
+window.addEventListener('DOMContentLoaded', () => {
+  run().catch(err => {
+    assert('run threw', false, String(err && err.stack || err));
+    finish();
+  });
+});
+</script>
+</body>
+</html>

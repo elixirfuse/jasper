@@ -12,6 +12,7 @@
 
 mod engine;
 mod query;
+mod rank;
 
 pub use engine::{search_vault, SearchHit};
 pub use query::{parse_query, ParsedQuery, PropertyPredicate};

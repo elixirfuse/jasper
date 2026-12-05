@@ -72,6 +72,17 @@ SETTINGS_PANELS.files = `
         <input type="text" class="settings-input" id="template-folder-input" aria-labelledby="setting-files-template-folder-lbl" aria-describedby="setting-files-template-folder-desc" placeholder="templates" data-i18n-placeholder="settings.files.template_folder_label" />
       </div>
     </div>
+    <div class="settings-item">
+      <div class="settings-item-info">
+        <div class="settings-item-label" id="setting-files-new-note-template-lbl" data-i18n-text="settings.files.new_note_template_label">Default template for new notes</div>
+        <div class="settings-item-desc" id="setting-files-new-note-template-desc" data-i18n-text="settings.files.new_note_template_desc">Applied to blank notes you create. Daily notes use their own template.</div>
+      </div>
+      <div class="settings-item-control">
+        <select class="settings-select settings-select--wide" id="new-note-template-select" aria-labelledby="setting-files-new-note-template-lbl" aria-describedby="setting-files-new-note-template-desc">
+          <option value="" data-i18n-text="settings.files.new_note_template_none">None</option>
+        </select>
+      </div>
+    </div>
     <div class="settings-group-heading" data-i18n-text="settings.files.links_section">Links</div>
     <div class="settings-item">
       <div class="settings-item-info">
@@ -125,6 +136,35 @@ SETTINGS_PANELS.files = `
           <option value="trash" data-i18n-text="settings.files.delete_trash">Move to .trash folder</option>
           <option value="permanent" data-i18n-text="settings.files.delete_permanent">Permanently delete</option>
         </select>
+      </div>
+    </div>
+      <div class="settings-group-heading" data-i18n-text="settings.files.recovery_section">File recovery</div>
+    <div class="settings-item">
+      <div class="settings-item-info">
+        <div class="settings-item-label" id="file-recovery-interval-lbl" data-i18n-text="settings.files.recovery_interval_label">Snapshot interval</div>
+        <div class="settings-item-desc" id="file-recovery-interval-desc" data-i18n-text="settings.files.recovery_interval_desc">Minimum minutes between two snapshots of the same note. Snapshots stay on this device.</div>
+      </div>
+      <div class="settings-item-control">
+        <input type="number" class="settings-input settings-input--narrow" id="file-recovery-interval" min="1" max="1440" value="5" aria-labelledby="file-recovery-interval-lbl" aria-describedby="file-recovery-interval-desc" />
+      </div>
+    </div>
+    <div class="settings-item">
+      <div class="settings-item-info">
+        <div class="settings-item-label" id="file-recovery-keep-lbl" data-i18n-text="settings.files.recovery_keep_label">History length</div>
+        <div class="settings-item-desc" id="file-recovery-keep-desc" data-i18n-text="settings.files.recovery_keep_desc">Days to keep snapshots before they are removed.</div>
+      </div>
+      <div class="settings-item-control">
+        <input type="number" class="settings-input settings-input--narrow" id="file-recovery-keep" min="1" max="365" value="7" aria-labelledby="file-recovery-keep-lbl" aria-describedby="file-recovery-keep-desc" />
+      </div>
+    </div>
+    <div class="settings-item">
+      <div class="settings-item-info">
+        <div class="settings-item-label" id="file-recovery-view-lbl" data-i18n-text="settings.files.recovery_view_label">Snapshots</div>
+        <div class="settings-item-desc" id="file-recovery-view-desc" data-i18n-text="settings.files.recovery_view_desc">Browse and restore saved snapshots, or clear all history for this vault.</div>
+      </div>
+      <div class="settings-item-control settings-item-control--row">
+        <button class="settings-btn" id="file-recovery-view" data-i18n-text="file_recovery.view">View</button>
+        <button class="settings-btn danger" id="file-recovery-clear" data-i18n-text="file_recovery.clear">Clear history</button>
       </div>
     </div>
   `;

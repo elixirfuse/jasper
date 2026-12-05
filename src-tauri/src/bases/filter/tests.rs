@@ -132,3 +132,46 @@ fn compile_surfaces_unparseable_leaf_once() {
         Err(BaseParseError::Filter(_))
     ));
 }
+
+#[test]
+fn iso_date_rejects_impossible_dates() {
+    use super::parser::is_iso_date;
+    assert!(is_iso_date("2024-02-29"));
+    assert!(!is_iso_date("2026-02-31"));
+    assert!(!is_iso_date("2026-13-01"));
+    assert!(!is_iso_date("2026-00-10"));
+}
+
+#[test]
+fn filter_literal_handles_escaped_quotes_and_backslashes() {
+    use super::parser::parse_filter_expr;
+    let e = parse_filter_expr(r#"title == "say \"hi\" == ok""#).unwrap();
+    assert!(matches!(e.op, FilterOp::Eq(ref v) if v == r#"say "hi" == ok"#));
+    let e = parse_filter_expr(r#"path == "a\\b""#).unwrap();
+    assert!(matches!(e.op, FilterOp::Eq(ref v) if v == r"a\b"));
+}
+
+#[test]
+fn text_operators_are_accent_insensitive_but_case_sensitive() {
+    let contains = parse_filter_expr("city.contains(\"lodz\")").unwrap();
+    assert!(eval_filter_expr(&contains, "", &fm(&[("city", "Łódź lodz")])).unwrap());
+    assert!(eval_filter_expr(&contains, "", &fm(&[("city", "near łódź")])).unwrap());
+    // Case is still significant: `lodz` does not match `Łódź` alone.
+    assert!(!eval_filter_expr(&contains, "", &fm(&[("city", "Łódź")])).unwrap());
+
+    let eq = parse_filter_expr("place == \"Cafe\"").unwrap();
+    assert!(eval_filter_expr(&eq, "", &fm(&[("place", "Café")])).unwrap());
+    assert!(!eval_filter_expr(&eq, "", &fm(&[("place", "café")])).unwrap());
+    let ne = parse_filter_expr("street != \"Strasse\"").unwrap();
+    assert!(!eval_filter_expr(&ne, "", &fm(&[("street", "Straße")])).unwrap());
+    assert!(eval_filter_expr(&ne, "", &fm(&[])).unwrap());
+
+    // Non-text equality is unchanged: exact string of the literal.
+    let num = parse_filter_expr("rating == 5").unwrap();
+    assert!(eval_filter_expr(&num, "", &fm(&[("rating", "5")])).unwrap());
+    assert!(!eval_filter_expr(&num, "", &fm(&[("rating", "5.0")])).unwrap());
+
+    // file.name pseudo-field folds too.
+    let name = parse_filter_expr("file.name.contains(\"Resume\")").unwrap();
+    assert!(eval_filter_expr(&name, "jobs/Résumé.md", &fm(&[])).unwrap());
+}

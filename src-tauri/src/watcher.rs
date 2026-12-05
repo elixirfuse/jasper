@@ -91,6 +91,7 @@ pub(crate) fn start_vault_watcher(
             let mut hotkeys_dirty = false;
             let mut workspace_dirty = false;
             let mut themes_dirty = false;
+            let mut snippets_dirty = false;
             for ev in events {
                 use notify_debouncer_full::notify::event::ModifyKind;
                 use notify_debouncer_full::notify::EventKind;
@@ -120,6 +121,12 @@ pub(crate) fn start_vault_watcher(
                         // `.`-prefixed path, so a `.jasper/themes/` event is
                         // invisible to the generic batch path below.
                         themes_dirty = true;
+                    } else if rel_path.starts_with(".jasper/snippets/")
+                        || rel_path == ".jasper/snippets.json"
+                    {
+                        // CSS snippet add/edit/remove or a synced enable-state
+                        // change. Same pre-filter rationale as themes above.
+                        snippets_dirty = true;
                     } else if is_config_file(&rel_path) {
                         config_dirty = true;
                     } else {
@@ -215,6 +222,13 @@ pub(crate) fn start_vault_watcher(
                     eprintln!("[watcher] themes-changed emit error: {:?}", e);
                 }
             }
+            if snippets_dirty {
+                // Every window re-lists and re-applies (idempotent), which is
+                // also how floating pop-outs stay in sync with the main window.
+                if let Err(e) = app.emit("vault://snippets-changed", ()) {
+                    eprintln!("[watcher] snippets-changed emit error: {:?}", e);
+                }
+            }
             let rw = recently_written.lock().unwrap_or_else(|e| e.into_inner());
             let to_emit = filter_watcher_batch(&raw_batch, &rw, now);
             drop(rw);
@@ -242,7 +256,7 @@ pub(crate) fn start_vault_watcher(
                 }
             } else {
                 for (kind, rel_path) in &to_emit {
-                    if !rel_path.ends_with(".md") {
+                    if !rel_path.ends_with(".md") && !rel_path.ends_with(".canvas") {
                         continue;
                     }
                     // #8: same catch_unwind guard — a panic in index_path/parse

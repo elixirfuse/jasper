@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<!--
+  Page Preview headless test (page_preview.js).
+  Run via Playwright (page-preview-headless.spec.js).
+
+  Covers: internal-vs-external anchor classification, [[target#heading|alias]]
+  splitting, popover open via resolve_wikilink + render_markdown, DOMPurify
+  sanitization of the rendered HTML, unresolved-target message, nested stack
+  + depth cap, Escape closes all, and the page-preview core-plugin gate.
+
+  RESIDUAL (manual, macOS runtime-only): hover a link in reading view and
+  Cmd-hover a [[link]] in the editor; popover position/flip near window edges.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Page preview headless</title>
+</head>
+<body>
+<div id="output"></div>
+<div class="reading-view-body">
+  <a id="int" href="Notes/B.md">B</a>
+  <a id="ext" href="https://example.com">ext</a>
+  <a id="frag" href="#top">frag</a>
+  <a id="unres" href="#" data-wikilink="Missing">missing</a>
+</div>
+
+<script>
+'use strict';
+const results = []; let failures = 0;
+function assert(label, condition, detail) {
+  const pass = !!condition; if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+function finish() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const l = document.createElement('pre');
+    l.textContent = (r.pass ? 'PASS ' : 'FAIL ') + r.label + (r.detail ? ' : ' + r.detail : '');
+    out.appendChild(l);
+  });
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__ = results;
+}
+const $ = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+const state = {};
+function _escapeHtml(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+function _basename(p) { return p; }
+function openFileInEditor() {}
+const invocations = [];
+window.__TAURI__ = { core: { invoke: (cmd, args) => {
+  invocations.push({ cmd, args });
+  if (cmd === 'resolve_wikilink') return Promise.resolve(args.target === 'Missing' ? null : 'Notes/B.md');
+  if (cmd === 'render_markdown') return Promise.resolve('<h1>B</h1><h2>Sub</h2><p><a href="Notes/C.md">C</a></p><img src="x" onerror="window.__xss=1">');
+  return Promise.resolve(null);
+} } };
+</script>
+<script src="../vendor/purify.min.js"></script>
+<script src="../js/api/api.js"></script>
+<script src="../js/translations/translations.js"></script>
+<script src="../js/core/l10n.js"></script>
+<script src="../js/api/api_io.js"></script>
+<script src="../js/editor/reading_view.js"></script>
+<script>
+// Media rewrite + post-processors are covered by reading-view tests; stub here.
+window._rewriteMediaSrcs = async () => {};
+window.runPostProcessors = async () => {};
+</script>
+<script src="../js/ui/page_preview.js"></script>
+<script>
+'use strict';
+(async () => {
+  try {
+    I18n.init('en');
+    // 1. Classification
+    assert('internal href -> target', JSON.stringify(_previewTargetFromAnchor($('int'))) === '{"target":"Notes/B.md","subpath":""}');
+    assert('external href ignored', _previewTargetFromAnchor($('ext')) === null);
+    assert('fragment href ignored', _previewTargetFromAnchor($('frag')) === null);
+    assert('unresolved wikilink -> target', _previewTargetFromAnchor($('unres')).target === 'Missing');
+    const sp = _splitPreviewTarget('Note#Sub|alias');
+    assert('split target/subpath/alias', sp.target === 'Note' && sp.subpath === 'Sub', JSON.stringify(sp));
+    assert('empty target rejected', _splitPreviewTarget('#only') === null);
+
+    // 2. Open preview, sanitized
+    await openPagePreview($('int'), { target: 'Notes/B.md', subpath: '' });
+    const pop = document.querySelector('.page-preview');
+    assert('popover created', !!pop);
+    assert('rendered content injected', pop && pop.querySelector('h1') && pop.querySelector('h1').textContent === 'B');
+    assert('onerror stripped by DOMPurify', pop && !pop.innerHTML.includes('onerror') && !window.__xss);
+    assert('render_markdown called with resolved path', invocations.some(i => i.cmd === 'render_markdown' && i.args.rel === 'Notes/B.md'));
+
+    // 3. Nested preview from a link inside the popover, then depth cap
+    const inner = pop.querySelector('a');
+    await openPagePreview(inner, { target: 'Notes/C.md', subpath: '' });
+    assert('nested preview stacks', document.querySelectorAll('.page-preview').length === 2);
+    const inner2 = document.querySelectorAll('.page-preview')[1].querySelector('a');
+    await openPagePreview(inner2, { target: 'Notes/C.md', subpath: '' });
+    assert('depth cap holds at 3 popovers', document.querySelectorAll('.page-preview').length === 3);
+    const inner3 = document.querySelectorAll('.page-preview')[2].querySelector('a');
+    await openPagePreview(inner3, { target: 'Notes/C.md', subpath: '' });
+    assert('no 4th popover', document.querySelectorAll('.page-preview').length === 3);
+
+    // 4. Escape closes all
+    setupPagePreview();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    assert('Escape closes every popover', document.querySelectorAll('.page-preview').length === 0);
+
+    // 5. Unresolved target
+    await openPagePreview($('unres'), { target: 'Missing', subpath: '' });
+    const miss = document.querySelector('.page-preview');
+    assert('unresolved shows not-created message', miss && miss.textContent.includes('Missing') && !invocations.some(i => i.cmd === 'render_markdown' && i.args.rel == null));
+    closePagePreviews(0);
+
+    // 6. Core-plugin gate
+    state.corePluginStates = { 'page-preview': false };
+    assert('gate reports disabled', _pagePreviewEnabled() === false);
+  } catch (err) {
+    assert('no exception', false, String(err && err.stack || err));
+  }
+  finish();
+})();
+</script>
+</body>
+</html>

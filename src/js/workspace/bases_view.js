@@ -1,8 +1,10 @@
 /* ═══════════════════════════════════════════════════════
    JASPER UI — bases_view.js
-   Renders a .base file's selected view as a table, card grid, or list
-   (dispatched by result.view_type). Supports grouped rows and per-group
-   summaries. Includes data export (CSV, TSV, Markdown, JSON).
+   Renders a .base file's selected view as a table, card grid, list, or
+   kanban board (dispatched by result.view_type; kanban lives in
+   bases_kanban.js). Supports grouped rows with per-group summaries and
+   collapse/order/hide state (bases_groups.js), a "Showing X of Y" count when
+   `limit` truncates, and data export (CSV, TSV, Markdown, JSON).
    ═══════════════════════════════════════════════════════ */
 
 'use strict';
@@ -26,6 +28,11 @@ function _loadBaseTab(leafId, tab) {
   api.queryBase(tab.path, null)
     .then(result => {
       if (!isStillActive()) return;
+      // Cache the result per leaf so group collapse/menu changes re-render
+      // without a backend round-trip, and a kanban drop can re-query.
+      const st = _baseStateFor(leafId, tab.path, result && result.view_name);
+      st.tab = tab;
+      st.result = result;
       _renderBaseResult(container, empty, result, leafId);
     })
     .catch(err => {
@@ -56,14 +63,26 @@ function _renderBaseResult(container, empty, result, leafId) {
   empty.classList.add('hidden');
   container.classList.remove('hidden');
 
-  // Toolbar with export button.
-  _renderBaseToolbar(container, columns, rows, groups, leafId);
+  // Toolbar with export button, Groups menu, and "Showing X of Y".
+  _renderBaseToolbar(container, columns, rows, groups, leafId, result);
 
   if (groups.length > 0) {
-    // Grouped data: render group sections.
-    _renderGrouped(container, columns, groups, viewType);
+    // Grouped data: apply this leaf's group order/hidden state, then render
+    // a kanban board or collapsible group sections.
+    const visible = _baseVisibleGroups(leafId, groups, viewType);
+    if (viewType === 'kanban') _renderKanban(container, columns, visible, leafId, result.group_by);
+    else _renderGrouped(container, columns, visible, viewType, leafId, result.group_by);
   } else {
     switch (viewType) {
+      case 'kanban': {
+        // No groupBy: nothing to make columns from. Say so, show the cards.
+        const hint = document.createElement('p');
+        hint.className = 'base-kanban-hint';
+        hint.textContent = I18n.t('bases.kanban_no_group');
+        container.appendChild(hint);
+        _renderCardLayout(container, columns, rows);
+        break;
+      }
       case 'card': _renderCardLayout(container, columns, rows); break;
       case 'list': _renderListLayout(container, columns, rows); break;
       default: _renderTableLayout(container, columns, rows); break;
@@ -73,7 +92,7 @@ function _renderBaseResult(container, empty, result, leafId) {
 
 // ── Toolbar with export ──────────────────────────────────────
 
-function _renderBaseToolbar(container, columns, rows, groups, leafId) {
+function _renderBaseToolbar(container, columns, rows, groups, leafId, result) {
   const toolbar = document.createElement('div');
   toolbar.className = 'base-toolbar';
   const btn = document.createElement('button');
@@ -81,6 +100,19 @@ function _renderBaseToolbar(container, columns, rows, groups, leafId) {
   btn.textContent = I18n.t('bases.export') || 'Export';
   btn.addEventListener('click', () => _showExportMenu(btn, columns, rows, groups));
   toolbar.appendChild(btn);
+  if (groups.length > 0) toolbar.appendChild(_baseGroupMenuButton(leafId));
+  // "Showing X of Y": the backend reports the pre-`limit` match count.
+  const shown = groups.length > 0
+    ? groups.reduce((n, g) => n + g.rows.length, 0)
+    : rows.length;
+  const total = result && typeof result.total_rows === 'number' ? result.total_rows : shown;
+  if (total > shown) {
+    const count = document.createElement('span');
+    count.className = 'base-count';
+    count.setAttribute('role', 'status');
+    count.textContent = I18n.t('bases.showing_of', { shown, total });
+    toolbar.appendChild(count);
+  }
   container.appendChild(toolbar);
 }
 
@@ -213,37 +245,40 @@ function _renderTableLayout(container, columns, rows) {
 function _renderCardLayout(container, columns, rows) {
   const grid = document.createElement('div');
   grid.className = 'base-card-grid';
-  rows.forEach(row => {
-    const card = document.createElement('div');
-    card.className = 'base-card';
-    card.dataset.path = row.path;
-    card.tabIndex = 0;
-    const title = _basenameOf(row.path);
-    const titleEl = document.createElement('div');
-    titleEl.className = 'base-card-title';
-    titleEl.textContent = title;
-    card.appendChild(titleEl);
-    columns.forEach(col => {
-      const prop = document.createElement('div');
-      prop.className = 'base-card-prop';
-      const key = document.createElement('span');
-      key.className = 'base-card-prop-key';
-      key.textContent = col + ': ';
-      const val = document.createElement('span');
-      val.className = 'base-card-prop-val';
-      val.textContent = row.frontmatter[col] || '';
-      prop.appendChild(key);
-      prop.appendChild(val);
-      card.appendChild(prop);
-    });
-    const activate = () => openFileInEditor(title, row.path);
-    card.addEventListener('click', activate);
-    card.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(); }
-    });
-    grid.appendChild(card);
-  });
+  rows.forEach(row => grid.appendChild(_makeBaseCard(columns, row)));
   container.appendChild(grid);
+}
+
+// One card (title + a key/value line per column); click/Enter opens the note.
+function _makeBaseCard(columns, row) {
+  const card = document.createElement('div');
+  card.className = 'base-card';
+  card.dataset.path = row.path;
+  card.tabIndex = 0;
+  const title = _basenameOf(row.path);
+  const titleEl = document.createElement('div');
+  titleEl.className = 'base-card-title';
+  titleEl.textContent = title;
+  card.appendChild(titleEl);
+  columns.forEach(col => {
+    const prop = document.createElement('div');
+    prop.className = 'base-card-prop';
+    const key = document.createElement('span');
+    key.className = 'base-card-prop-key';
+    key.textContent = col + ': ';
+    const val = document.createElement('span');
+    val.className = 'base-card-prop-val';
+    val.textContent = (row.frontmatter && row.frontmatter[col]) || '';
+    prop.appendChild(key);
+    prop.appendChild(val);
+    card.appendChild(prop);
+  });
+  const activate = () => openFileInEditor(title, row.path);
+  card.addEventListener('click', activate);
+  card.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(); }
+  });
+  return card;
 }
 
 // ── List layout ─────────────────────────────────────────────────
@@ -271,13 +306,17 @@ function _renderListLayout(container, columns, rows) {
 
 // ── Grouped rendering ──────────────────────────────────────────
 
-function _renderGrouped(container, columns, groups, viewType) {
+function _renderGrouped(container, columns, groups, viewType, leafId, groupBy) {
   groups.forEach(group => {
     const section = document.createElement('div');
     section.className = 'base-group';
+    section.dataset.groupId = _baseGroupId(group);
     const header = document.createElement('div');
     header.className = 'base-group-header';
-    header.textContent = group.key + ' (' + group.rows.length + ')';
+    const title = document.createElement('span');
+    title.className = 'base-group-title';
+    title.textContent = _baseGroupLabel(group, groupBy) + ' (' + group.rows.length + ')';
+    header.append(_baseCollapseToggle(leafId, group, section), title);
     // Show summary values inline.
     if (group.summaries && Object.keys(group.summaries).length > 0) {
       const summary = document.createElement('span');
@@ -322,11 +361,15 @@ function _makeRow(columns, row, skipName) {
   if (!skipName) {
     const nameTd = document.createElement('td');
     nameTd.className = 'base-table-name';
+    nameTd.dir = 'auto';
     nameTd.textContent = _basenameOf(row.path);
     tr.appendChild(nameTd);
   }
   columns.forEach(col => {
     const td = document.createElement('td');
+    // dir=auto: each cell picks its own direction from its content, so mixed
+    // RTL/LTR property values render correctly in either interface direction.
+    td.dir = 'auto';
     td.textContent = (row.frontmatter && row.frontmatter[col]) || '';
     tr.appendChild(td);
   });

@@ -30,6 +30,10 @@ pub fn set_settings(
         cfg.locale = settings.locale;
         cfg.theme = settings.theme;
         cfg.css_theme = settings.css_theme;
+        cfg.date_format = settings.date_format;
+        cfg.first_day_of_week = settings.first_day_of_week;
+        cfg.time_24h = settings.time_24h;
+        crate::config::datetime::sanitize(&mut cfg);
         (cfg.cli, cfg.clone())
     };
     // #41: Persist first, then sync the daemon. If save_global fails, the
@@ -153,8 +157,11 @@ pub fn set_workspace(tree: serde_json::Value, state: State<AppState>) -> Result<
 
 /// Flush the active workspace tree.
 #[tauri::command]
-pub fn save_workspace(state: State<AppState>) -> Result<(), VaultError> {
-    flush_workspace(&state)
+pub fn save_workspace(state: State<AppState>, app: tauri::AppHandle) -> Result<(), VaultError> {
+    flush_workspace(&state)?;
+    // Keep the per-device startup snapshot's layout current (best-effort).
+    super::startup::refresh_workspace(&app, &state);
+    Ok(())
 }
 
 /// Return the active vault's frontmatter property->widget-type registry

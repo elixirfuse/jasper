@@ -1,0 +1,767 @@
+//! The Tomboy `.note` conversion (port of the reference `tomboy/core.ts`).
+//!
+//! A note is a `<note>` document with a `<title>`, a `<text>` holding a
+//! `<note-content>` subtree of formatting elements (`bold`, `italic`,
+//! `strikethrough`, `highlight`, `monospace`, `size:huge`/`size:large`,
+//! `list`/`list-item`, `link:internal`), plus `create-date`,
+//! `last-change-date`, and `tags`. The conversion flattens the
+//! note-content tree into lines of path-tagged sections, then emits
+//! markdown: headings from huge/large/bold lines, `- ` lists (todo-aware
+//! checkboxes when the enclosing heading reads as a todo list),
+//! `[[wikilinks]]` from internal links, and a frontmatter block with
+//! created/changed stamps and notebook tags.
+
+use super::xml::{XmlError, XmlEvent, XmlParser};
+use crate::time;
+use crate::util;
+
+/// How titles survive into the body: always, never, or only when
+/// sanitization for the file name would lose characters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KeepTitleMode {
+    /// Always keep the title as an H1.
+    Yes,
+    /// Never keep the title in the body.
+    No,
+    /// Keep it only when the file name loses information.
+    #[default]
+    Automatic,
+}
+
+/// Converter settings (the reference's `todoEnabled` / `keepTitleMode`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TomboySettings {
+    /// Turn todo-style lists into task checkboxes when a heading (or the
+    /// note title) reads as a todo list.
+    pub todo_enabled: bool,
+    /// Whether the note title stays in the body as an H1.
+    pub keep_title: KeepTitleMode,
+}
+
+impl Default for TomboySettings {
+    fn default() -> Self {
+        Self {
+            todo_enabled: true,
+            keep_title: KeepTitleMode::Automatic,
+        }
+    }
+}
+
+/// One run of text and the XML path it came from (`list/list-item/bold`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContentSection {
+    pub text: String,
+    pub xml_path: String,
+}
+
+/// One output line: the sections that produce it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ContentLine {
+    pub sections: Vec<ContentSection>,
+}
+
+/// A parsed Tomboy note.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TomboyNote {
+    pub title: String,
+    pub content: Vec<ContentLine>,
+    pub tags: Vec<String>,
+    /// Unix epoch milliseconds, when the note carried a create date.
+    pub created_ms: Option<i64>,
+    /// Unix epoch milliseconds, when the note carried a change date.
+    pub changed_ms: Option<i64>,
+}
+
+/// A node of the parsed note-content subtree.
+#[derive(Debug, Clone)]
+enum ContentNode {
+    Text(String),
+    Element {
+        name: String,
+        children: Vec<ContentNode>,
+    },
+}
+
+/// Hard cap on note-content nesting; the conversion only ever reads a
+/// handful of levels, and a deeper document is treated as malformed.
+const MAX_CONTENT_DEPTH: usize = 64;
+
+/// Parse a `.note` document into a [`TomboyNote`]. Malformed XML is an
+/// error, never a panic or a hang: parsing is bounded by the pull parser's
+/// budgets and this walk's depth cap.
+pub fn parse_tomboy_note(xml_content: &str) -> Result<TomboyNote, XmlError> {
+    let mut walker = DocumentWalker::new();
+    let mut parser = XmlParser::new(xml_content);
+    while let Some(event) = parser.next_event()? {
+        match event {
+            XmlEvent::Start { name, self_closing } => walker.on_start(&name, self_closing)?,
+            XmlEvent::End { name } => walker.on_end(&name),
+            XmlEvent::Text(text) => walker.on_text(&text),
+        }
+    }
+
+    let captures = walker.captures;
+    let content = walker
+        .finished_root
+        .map(|root| {
+            // The reference flattens from the note-content element's
+            // children with an empty path — the root's own name never
+            // enters a section path.
+            let sections = match &root {
+                ContentNode::Element { children, .. } => {
+                    let mut sections = Vec::new();
+                    for child in children {
+                        sections.extend(extract_content_sections(child, "", 1));
+                    }
+                    sections
+                }
+                ContentNode::Text(text) => {
+                    vec![ContentSection {
+                        text: text.clone(),
+                        xml_path: String::new(),
+                    }]
+                }
+            };
+            split_and_group_sections_into_lines(&sections)
+        })
+        .unwrap_or_default();
+
+    Ok(TomboyNote {
+        title: captures.title.unwrap_or_else(|| "Untitled".to_string()),
+        content,
+        tags: split_tag_list(captures.tags.as_deref()),
+        created_ms: captures.create_date.as_deref().and_then(parse_tomboy_date),
+        changed_ms: captures
+            .last_change_date
+            .as_deref()
+            .and_then(parse_tomboy_date),
+    })
+}
+
+/// The first-descendant captures a `.note` document offers
+/// (`querySelector` returns the first match in document order).
+#[derive(Debug, Default)]
+struct Captures {
+    title: Option<String>,
+    tags: Option<String>,
+    create_date: Option<String>,
+    last_change_date: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CaptureTarget {
+    Title,
+    Tags,
+    CreateDate,
+    LastChangeDate,
+}
+
+impl CaptureTarget {
+    fn slot_mut(self, captures: &mut Captures) -> &mut Option<String> {
+        match self {
+            CaptureTarget::Title => &mut captures.title,
+            CaptureTarget::Tags => &mut captures.tags,
+            CaptureTarget::CreateDate => &mut captures.create_date,
+            CaptureTarget::LastChangeDate => &mut captures.last_change_date,
+        }
+    }
+}
+
+/// Walks the pull events, capturing the scalar fields and building the
+/// note-content subtree.
+struct DocumentWalker {
+    captures: Captures,
+    /// The open capture: target plus the element depth it opened at.
+    capture: Option<(CaptureTarget, usize)>,
+    /// Element depth of the open `<text>`, when inside one.
+    text_depth: Option<usize>,
+    /// Element depth of the open `<note-content>`, when inside one.
+    content_depth: Option<usize>,
+    /// Forest builder for the note-content subtree: (element name,
+    /// children so far). The bottom entry is note-content itself.
+    content_stack: Vec<(String, Vec<ContentNode>)>,
+    /// Depth of the element most recently opened (and not yet closed).
+    element_depth: usize,
+    /// The completed note-content tree, once its close tag arrives.
+    finished_root: Option<ContentNode>,
+}
+
+impl DocumentWalker {
+    fn new() -> Self {
+        Self {
+            captures: Captures::default(),
+            capture: None,
+            text_depth: None,
+            content_depth: None,
+            content_stack: Vec::new(),
+            element_depth: 0,
+            finished_root: None,
+        }
+    }
+
+    fn target_for(name: &str) -> Option<CaptureTarget> {
+        match name {
+            "title" => Some(CaptureTarget::Title),
+            "tags" => Some(CaptureTarget::Tags),
+            "create-date" => Some(CaptureTarget::CreateDate),
+            "last-change-date" => Some(CaptureTarget::LastChangeDate),
+            _ => None,
+        }
+    }
+
+    fn on_start(&mut self, name: &str, self_closing: bool) -> Result<(), XmlError> {
+        if self_closing {
+            // Empty elements carry no text; nothing to capture or build.
+            return Ok(());
+        }
+        self.element_depth += 1;
+        if self.element_depth > MAX_CONTENT_DEPTH {
+            return Err(XmlError::new("xml nesting too deep"));
+        }
+
+        if self.content_depth.is_some() {
+            // Inside note-content: open another subtree element.
+            self.content_stack.push((name.to_string(), Vec::new()));
+        } else if name == "note-content" && self.text_depth.is_some() {
+            // note-content starts (querySelector scope: inside <text>).
+            self.content_depth = Some(self.element_depth);
+            self.content_stack.push((name.to_string(), Vec::new()));
+            return Ok(());
+        } else if name == "text" && self.text_depth.is_none() {
+            self.text_depth = Some(self.element_depth);
+            return Ok(());
+        }
+
+        if self.capture.is_none() {
+            if let Some(target) = Self::target_for(name) {
+                if target.slot_mut(&mut self.captures).is_none() {
+                    self.capture = Some((target, self.element_depth));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn on_text(&mut self, text: &str) {
+        if let Some((target, _)) = self.capture {
+            let slot = target.slot_mut(&mut self.captures);
+            slot.get_or_insert_with(String::new).push_str(text);
+        }
+        if self.content_depth.is_some() {
+            if let Some((_, children)) = self.content_stack.last_mut() {
+                children.push(ContentNode::Text(text.to_string()));
+            }
+        }
+    }
+
+    fn on_end(&mut self, _name: &str) {
+        let closing_depth = self.element_depth;
+
+        if self.content_depth == Some(closing_depth) {
+            // Fold the closed element into its parent, or finish the tree
+            // when the bottom (note-content) entry closes.
+            if let Some((name, children)) = self.content_stack.pop() {
+                let node = ContentNode::Element { name, children };
+                match self.content_stack.last_mut() {
+                    Some((_, parent_children)) => parent_children.push(node),
+                    None => {
+                        self.finished_root = Some(node);
+                        self.content_depth = None;
+                    }
+                }
+            }
+        } else if self.content_depth.is_some() {
+            if let Some((name, children)) = self.content_stack.pop() {
+                let node = ContentNode::Element { name, children };
+                if let Some((_, parent_children)) = self.content_stack.last_mut() {
+                    parent_children.push(node);
+                }
+            }
+        }
+
+        if self
+            .capture
+            .as_ref()
+            .is_some_and(|(_, depth)| *depth == closing_depth)
+        {
+            self.capture = None;
+        }
+        if self.text_depth == Some(closing_depth) {
+            self.text_depth = None;
+        }
+        if closing_depth > 0 {
+            self.element_depth -= 1;
+        }
+    }
+}
+
+/// Recursively flatten a content subtree into path-tagged sections,
+/// mirroring the reference's `extractContentSections`. Depth-capped so a
+/// hostile tree cannot overflow the stack.
+fn extract_content_sections(
+    node: &ContentNode,
+    current_path: &str,
+    depth: usize,
+) -> Vec<ContentSection> {
+    if depth > MAX_CONTENT_DEPTH {
+        return Vec::new();
+    }
+    let mut sections = Vec::new();
+    match node {
+        ContentNode::Text(text) => {
+            if !text.is_empty() {
+                sections.push(ContentSection {
+                    text: text.clone(),
+                    xml_path: current_path.to_string(),
+                });
+            }
+        }
+        ContentNode::Element { name, children } => {
+            let new_path = if current_path.is_empty() {
+                name.clone()
+            } else {
+                format!("{current_path}/{name}")
+            };
+            for child in children {
+                sections.extend(extract_content_sections(child, &new_path, depth + 1));
+            }
+        }
+    }
+    sections
+}
+
+/// Split sections at line breaks and group them into lines. Blank line
+/// segments vanish (an empty segment contributes nothing) and each break
+/// ends the current line.
+fn split_and_group_sections_into_lines(sections: &[ContentSection]) -> Vec<ContentLine> {
+    // Step 1: split sections containing line breaks into multiple sections.
+    let mut expanded: Vec<ContentSection> = Vec::new();
+    for section in sections {
+        let pieces: Vec<&str> = section.text.split('\n').collect();
+        for (index, piece) in pieces.iter().enumerate() {
+            if !piece.is_empty() {
+                expanded.push(ContentSection {
+                    text: (*piece).to_string(),
+                    xml_path: section.xml_path.clone(),
+                });
+            }
+            if index < pieces.len() - 1 {
+                expanded.push(ContentSection {
+                    text: "\n".to_string(),
+                    xml_path: "newline".to_string(),
+                });
+            }
+        }
+    }
+
+    // Step 2: group sections into lines.
+    let mut lines: Vec<ContentLine> = Vec::new();
+    let mut current = ContentLine::default();
+    for section in expanded {
+        if section.xml_path == "newline" {
+            lines.push(std::mem::take(&mut current));
+        } else {
+            current.sections.push(section);
+        }
+    }
+    if !current.sections.is_empty() {
+        lines.push(current);
+    }
+    lines
+}
+
+/// Parse a Tomboy date (`2025-09-10T21:11:41,964692Z` — comma decimal
+/// separator) into Unix epoch milliseconds.
+fn parse_tomboy_date(date_str: &str) -> Option<i64> {
+    if date_str.is_empty() {
+        return None;
+    }
+    let standard = date_str.replace(',', ".");
+    time::unix_ms_from_iso8601(&standard)
+}
+
+/// Render epoch milliseconds the way the reference frontmatter does:
+/// `YYYY-MM-DDTHH:MM:SS` in UTC, second precision, no zone suffix.
+fn format_frontmatter_date(ms: i64) -> String {
+    time::iso8601_from_unix_ms(ms).chars().take(19).collect()
+}
+
+/// `<tags>` text content to a list (the reference splits on commas and
+/// trims; real exports carry one `system:notebook:...` tag per child).
+fn split_tag_list(text: Option<&str>) -> Vec<String> {
+    match text {
+        Some(text) if !text.is_empty() => {
+            text.split(',').map(str::trim).map(str::to_string).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Escape the markdown special characters that would otherwise restructure
+/// a plain text run (`\\ ` * _ [ ] #`).
+fn escape_markdown_special_chars(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(c, '\\' | '`' | '*' | '_' | '[' | ']' | '#') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The markdown tag pair for one formatting path fragment.
+fn markdown_tag(format: &str) -> (&'static str, &'static str) {
+    match format {
+        "bold" => ("**", "**"),
+        "italic" => ("*", "*"),
+        "strikethrough" => ("~~", "~~"),
+        "monospace" => ("`", "`"),
+        "highlight" => ("==", "=="),
+        _ => ("", ""),
+    }
+}
+
+/// The five formatting dimensions, in the canonical order tags open in.
+const FORMATS: [&str; 5] = ["strikethrough", "highlight", "bold", "italic", "monospace"];
+
+/// Per-line formatting state: which spans are open, in nesting order.
+struct FormatStream {
+    /// Open spans: (format slot, close tag), bottom = outermost.
+    stack: Vec<(usize, &'static str)>,
+    spans_opened: Vec<(usize, &'static str)>,
+    out: String,
+    /// Whitespace stripped off the previous section's tail, emitted before
+    /// the next section's head (always outside formatting).
+    pending_leading: String,
+}
+
+impl FormatStream {
+    fn new() -> Self {
+        Self {
+            stack: Vec::new(),
+            spans_opened: Vec::new(),
+            out: String::new(),
+            pending_leading: String::new(),
+        }
+    }
+
+    /// Which of the five formats this section's path turns on.
+    fn formats_for(section: &ContentSection, bold_ignored: bool, drop_strike: bool) -> [bool; 5] {
+        let mut active = [false; 5];
+        for (idx, format) in FORMATS.iter().enumerate() {
+            let on = section.xml_path.contains(format)
+                && !(*format == "bold" && bold_ignored)
+                && !(*format == "strikethrough" && drop_strike);
+            active[idx] = on;
+        }
+        active
+    }
+
+    /// Close spans the next section no longer carries, outermost first,
+    /// stopping at the first span that continues (nesting stays proper).
+    fn close_inactive(&mut self, next: &[bool; 5]) {
+        while let Some(&(idx, close)) = self.stack.last() {
+            if next[idx] {
+                break;
+            }
+            self.stack.pop();
+            self.out.push_str(close);
+        }
+    }
+
+    /// Open tags for formats that start here, in canonical order.
+    fn open_new(&mut self, next: &[bool; 5], was_active: &[bool; 5]) {
+        for (idx, format) in FORMATS.iter().enumerate() {
+            if next[idx] && !was_active[idx] {
+                let (open, close) = markdown_tag(format);
+                self.out.push_str(open);
+                self.spans_opened.push((idx, close));
+            }
+        }
+    }
+}
+
+/// Whitespace split of one section's text: leading, core, trailing. A
+/// whitespace-only text counts as leading only.
+fn extract_whitespace(text: &str) -> (&str, &str, &str) {
+    let leading_end = text
+        .char_indices()
+        .find(|(_, c)| !c.is_whitespace())
+        .map(|(idx, _)| idx)
+        .unwrap_or(text.len());
+    if leading_end == text.len() {
+        return (text, "", "");
+    }
+    let trailing_start = text[leading_end..]
+        .char_indices()
+        .rev()
+        .find(|(_, c)| !c.is_whitespace())
+        .map(|(idx, c)| leading_end + idx + c.len_utf8())
+        .unwrap_or(leading_end);
+    (
+        &text[..leading_end],
+        &text[leading_end..trailing_start],
+        &text[trailing_start..],
+    )
+}
+
+/// Whether every section of a line is struck through (the simplified
+/// completed-todo test the reference uses).
+fn is_fully_strikethrough(sections: &[ContentSection]) -> bool {
+    sections
+        .iter()
+        .all(|s| s.xml_path.contains("strikethrough"))
+}
+
+/// Whether a heading/title reads as a todo list marker (`to do`, `todo`).
+fn is_todo_title(title: &str) -> bool {
+    let lower = title.to_lowercase();
+    lower.contains("to do") || lower.contains("todo")
+}
+
+/// The conversion state shared by one note's lines (todo context).
+pub struct TomboyCoreConverter {
+    settings: TomboySettings,
+    /// Level of the heading that turned todo mode on, when on.
+    todo_heading_level: Option<usize>,
+}
+
+impl Default for TomboyCoreConverter {
+    fn default() -> Self {
+        Self::new(TomboySettings::default())
+    }
+}
+
+impl TomboyCoreConverter {
+    pub fn new(settings: TomboySettings) -> Self {
+        Self {
+            settings,
+            todo_heading_level: None,
+        }
+    }
+
+    fn update_todo_context(&mut self, level: usize, text: &str) {
+        if self
+            .todo_heading_level
+            .is_none_or(|current| level <= current)
+        {
+            self.todo_heading_level = if is_todo_title(text) {
+                Some(level)
+            } else {
+                None
+            };
+        }
+    }
+
+    fn todo_mode(&self) -> bool {
+        self.settings.todo_enabled && self.todo_heading_level.is_some()
+    }
+
+    /// Render one line's sections through the formatting stream. The same
+    /// rules the reference applies: whitespace always sits outside
+    /// formatting, spans open in canonical order and close in reverse, and
+    /// internal links become wikilinks with sanitized link text.
+    fn format_line(
+        &self,
+        sections: &[ContentSection],
+        bold_ignored: bool,
+        drop_strike: bool,
+    ) -> String {
+        let mut stream = FormatStream::new();
+        let mut was_active = [false; 5];
+
+        for section in sections {
+            let is_link = section.xml_path.contains("link:internal")
+                || section.xml_path.contains("link:inner");
+            let (leading, core, trailing) = extract_whitespace(&section.text);
+            let escaped_core = if is_link {
+                // Link text goes through the same sanitization the target
+                // note's file name went through, so the link still matches.
+                util::sanitize_file_name(core, "")
+            } else {
+                escape_markdown_special_chars(core)
+            };
+
+            let next = FormatStream::formats_for(section, bold_ignored, drop_strike);
+            stream.close_inactive(&next);
+            stream
+                .out
+                .push_str(&std::mem::take(&mut stream.pending_leading));
+            stream.out.push_str(leading);
+            stream.open_new(&next, &was_active);
+            let opened = std::mem::take(&mut stream.spans_opened);
+            for span in opened {
+                stream.stack.push(span);
+            }
+
+            if is_link {
+                stream.out.push_str("[[");
+            }
+            stream.out.push_str(&escaped_core);
+            if is_link {
+                stream.out.push_str("]]");
+            }
+
+            was_active = next;
+            stream.pending_leading = trailing.to_string();
+        }
+
+        // Close anything still open, preserving nesting order.
+        while let Some((_, close)) = stream.stack.pop() {
+            stream.out.push_str(close);
+        }
+        stream.out
+    }
+
+    /// Convert parsed content lines to markdown.
+    fn convert_structured_content(&mut self, content_lines: &[ContentLine]) -> String {
+        let mut result = String::new();
+
+        for (line_index, line) in content_lines.iter().enumerate() {
+            // Lists are recognized from the first section's path.
+            let mut list_prefix = String::new();
+            let mut completed_item = false;
+            if let Some(first) = line.sections.first() {
+                if first.xml_path.contains("list-item") {
+                    // Depth: how many nested `list` levels wrap the item
+                    // beyond the outermost (the reference counts `/list/`
+                    // occurrences in the path).
+                    let depth = first.xml_path.matches("/list/").count();
+                    let indent = "    ".repeat(depth);
+                    if self.todo_mode() {
+                        completed_item = is_fully_strikethrough(&line.sections);
+                        let state = if completed_item { "[x]" } else { "[ ]" };
+                        list_prefix = format!("{indent}- {state} ");
+                    } else {
+                        list_prefix = format!("{indent}- ");
+                    }
+                }
+            }
+
+            // Headings: every section on the line shares a size/bold path.
+            let mut heading_prefix = String::new();
+            let mut bold_consumed = false;
+            if !line.sections.is_empty() && list_prefix.is_empty() {
+                let all_bold = line.sections.iter().all(|s| s.xml_path.contains("bold"));
+                let all_huge = line
+                    .sections
+                    .iter()
+                    .all(|s| s.xml_path.contains("size:huge"));
+                let all_large = line
+                    .sections
+                    .iter()
+                    .all(|s| s.xml_path.contains("size:large"));
+
+                if all_bold || all_huge || all_large {
+                    let mut level = 6usize;
+                    if all_huge {
+                        level -= 4;
+                    } else if all_large {
+                        level -= 2;
+                    }
+                    if all_bold {
+                        level -= 1;
+                        bold_consumed = true;
+                    }
+                    heading_prefix = format!("{} ", "#".repeat(level));
+
+                    let heading_text: String = line
+                        .sections
+                        .iter()
+                        .map(|s| s.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join("")
+                        .trim()
+                        .to_string();
+                    self.update_todo_context(level, &heading_text);
+                }
+            }
+
+            let line_text = self.format_line(&line.sections, bold_consumed, completed_item);
+            if !heading_prefix.is_empty() {
+                result.push_str(&heading_prefix);
+                result.push_str(line_text.trim());
+            } else {
+                result.push_str(&list_prefix);
+                result.push_str(&line_text);
+            }
+
+            if line_index < content_lines.len() - 1 {
+                result.push('\n');
+            }
+        }
+
+        result
+    }
+
+    /// Convert a parsed note to markdown with frontmatter.
+    pub fn convert_to_markdown(&mut self, note: &TomboyNote) -> String {
+        // The note title seeds the todo context like an H1 heading would.
+        self.update_todo_context(1, &note.title);
+
+        let markdown_content = self.convert_structured_content(&note.content);
+
+        let sanitized_title = util::sanitize_file_name(&note.title, "");
+        let information_lost = note.title != sanitized_title;
+        let should_keep_title = match self.settings.keep_title {
+            KeepTitleMode::Yes => true,
+            KeepTitleMode::No => false,
+            KeepTitleMode::Automatic => information_lost,
+        };
+
+        let mut lines: Vec<String> = markdown_content.split('\n').map(str::to_string).collect();
+        let escaped_title = escape_markdown_special_chars(&note.title);
+        if lines
+            .first()
+            .is_some_and(|first| first.trim() == escaped_title.trim())
+        {
+            if should_keep_title {
+                lines[0] = format!("# {}", note.title);
+            } else {
+                let mut start = 1usize;
+                while start < lines.len() && lines[start].trim().is_empty() {
+                    start += 1;
+                }
+                lines.drain(..start);
+            }
+        }
+        let markdown_content = lines.join("\n");
+
+        // Frontmatter: created/changed stamps, then notebook tags.
+        let mut frontmatter_lines: Vec<String> = vec!["---".to_string()];
+        if let Some(created) = note.created_ms {
+            frontmatter_lines.push(format!("created: {}", format_frontmatter_date(created)));
+        }
+        if let Some(changed) = note.changed_ms {
+            frontmatter_lines.push(format!("changed: {}", format_frontmatter_date(changed)));
+        }
+
+        const NOTEBOOK_PREFIX: &str = "system:notebook:";
+        let mut processed_tags: Vec<String> = note
+            .tags
+            .iter()
+            .filter(|tag| tag.starts_with(NOTEBOOK_PREFIX))
+            .map(|tag| tag[NOTEBOOK_PREFIX.len()..].to_string())
+            .collect();
+        if note.tags.iter().any(|tag| tag == "system:template") {
+            processed_tags.push("template".to_string());
+        }
+        if !processed_tags.is_empty() {
+            let quoted: Vec<String> = processed_tags
+                .iter()
+                .map(|tag| format!("\"{tag}\""))
+                .collect();
+            frontmatter_lines.push(format!("tags: [{}]", quoted.join(", ")));
+        }
+
+        let frontmatter = if frontmatter_lines.len() > 1 {
+            frontmatter_lines.push("---".to_string());
+            format!("{}\n\n", frontmatter_lines.join("\n"))
+        } else {
+            String::new()
+        };
+
+        frontmatter + &markdown_content
+    }
+}

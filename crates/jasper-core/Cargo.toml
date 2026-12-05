@@ -1,0 +1,20 @@
+[package]
+name = "jasper-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Shared Tauri-free vault containment, I/O, URI navigation policy, Markdown scanner, Unicode folding, and workspace schema for Jasper"
+
+[lib]
+name = "jasper_core"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+walkdir = "2"
+
+[dev-dependencies]
+tempfile = "3"

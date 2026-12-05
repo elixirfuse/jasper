@@ -11,19 +11,18 @@
 ## Commands
 
 ### Tauri & Rust Commands
-Run from `src-tauri/` (that's where `Cargo.toml` lives — running from repo root silently no-ops).
+The repository uses a unified root Cargo workspace (`/Cargo.toml` covering `src-tauri`, `crates/jasper-core`, `crates/jasper-gpu`, `crates/jasper-import`). Run `cargo tauri dev`/`build` from `src-tauri/`, and run workspace-wide `cargo fmt`/`clippy`/`test` from the repo root:
 ```bash
-# Start development server
+# Start development server (from src-tauri/)
 cargo tauri dev
 
-# Build the release bundle
+# Build the release bundle (from src-tauri/)
 cargo tauri build
 
-# Run Rust formatting
-cargo fmt
-
-# Run Rust lints
-cargo clippy --all-targets -- -D warnings
+# Run Rust formatting, lints, and tests (from repo root)
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --all-targets
 ```
 
 ### Frontend & Testing Commands

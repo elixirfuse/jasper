@@ -755,6 +755,20 @@ fn parse_render_audio_video_tags_survive_sanitizer() {
 }
 
 #[test]
+fn parse_render_keeps_deep_link_hrefs_but_not_javascript() {
+    let html = parse::render(
+        "[a](jasper://open?file=A) [b](obsidian://open?vault=V&file=B) [c](javascript:alert(1))",
+        |_| None,
+    );
+    assert!(html.contains("href=\"jasper://open?file=A\""), "{html}");
+    assert!(
+        html.contains("href=\"obsidian://open?vault=V&amp;file=B\""),
+        "{html}"
+    );
+    assert!(!html.contains("javascript:"), "{html}");
+}
+
+#[test]
 fn parse_render_embeds_and_wikilinks_coexist() {
     // Guards the embed-before-wikilink ordering: a note with both an embed and
     // a wikilink to the same target resolves each correctly (embed → `<img>`,
@@ -1209,4 +1223,102 @@ fn new_session_token_is_32_lowercase_hex_and_unique() {
         "token must be lowercase hex: {a}"
     );
     assert_ne!(a, b, "consecutive tokens must differ (CSPRNG)");
+}
+
+#[test]
+fn render_skips_frontmatter_wikilinks_and_strips_comments() {
+    let md = "---\nrel: [[Hidden]]\n---\nbody [[Other]] %%secret%% end\n";
+    let html = crate::parse::render(md, |_| Some("x.md".into()));
+    assert!(!html.contains("href=\"x.md\">Hidden"));
+    assert!(html.contains(">Other</a>"));
+    assert!(!html.contains("secret"));
+    // `%%%%` must not swallow the document.
+    let html = crate::parse::render("a %%%% b [[Other]]\n", |_| Some("x.md".into()));
+    assert!(html.contains(">Other</a>"));
+    // Odd `%%` inside inline code must not prevent stripping real `%%comment%%`.
+    let html = crate::parse::render("`%%` and %%hidden%% visible\n", |_| None);
+    assert!(html.contains("<code>%%</code>"), "{html}");
+    assert!(!html.contains("hidden"), "{html}");
+    assert!(html.contains("visible"), "{html}");
+}
+
+#[test]
+fn render_image_width_footnote_and_invert() {
+    let html = crate::parse::render(
+        "![[a.png|200]] ![[b.png#invert]]\n\n![200](https://x/y.png)\n\nt[^1]\n\n[^1]: note\n",
+        |t| Some(t.to_string()),
+    );
+    assert!(html.contains("width=\"200\""));
+    assert!(html.contains("img-invert"));
+    assert!(html.contains("footnote"));
+}
+
+#[test]
+fn render_invert_strips_hint_and_coexists_with_width() {
+    use std::cell::RefCell;
+    let seen = RefCell::new(Vec::<String>::new());
+    let html = crate::parse::render(
+        "![[a.png#invert|300]] ![[b.png#invert]] ![[c.png]]\n",
+        |t| {
+            seen.borrow_mut().push(t.to_string());
+            Some(format!("img/{t}"))
+        },
+    );
+    // The resolver never sees the display hint.
+    assert_eq!(*seen.borrow(), vec!["a.png", "b.png", "c.png"]);
+    assert!(
+        html.contains(r#"src="img/a.png" alt="" class="img-invert" width="300""#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"src="img/b.png" alt="b.png" class="img-invert""#),
+        "{html}"
+    );
+    assert!(!html.contains("#invert"), "{html}");
+    assert_eq!(html.matches("img-invert").count(), 2, "{html}");
+    // Non-image targets keep `#invert` as a heading anchor (no class).
+    let html = crate::parse::render("![[Note#invert]]\n", |t| Some(t.to_string()));
+    assert!(!html.contains("img-invert"), "{html}");
+}
+
+#[test]
+fn unclosed_fence_does_not_hide_later_links() {
+    let doc = crate::parse::extract("```\nnot closed\n[[Later]] #tag\n");
+    assert_eq!(doc.wikilinks, vec!["Later".to_string()]);
+}
+
+#[test]
+fn search_is_accent_and_translit_insensitive() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.md"), "Visit Łódź for a café\nStraße\n").unwrap();
+    let q = crate::search::parse_query("lodz cafe");
+    assert_eq!(crate::search::search_vault(dir.path(), &q).len(), 1);
+    let q = crate::search::parse_query("strasse");
+    assert_eq!(crate::search::search_vault(dir.path(), &q).len(), 1);
+}
+
+#[test]
+fn resolver_matches_nfd_filename_with_nfc_link() {
+    let files = ["caf\u{65}\u{301}.md"];
+    assert_eq!(
+        crate::metadata::resolve_target("caf\u{e9}", &files),
+        Some(files[0].to_string())
+    );
+}
+
+#[test]
+fn canvas_links_reach_backlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::write(root.join("B.md"), "hi\n").unwrap();
+    std::fs::write(
+        root.join("c.canvas"),
+        r#"{"nodes":[{"id":"1","type":"file","file":"B.md"},{"id":"2","type":"text","text":"see [[B]]"}]}"#,
+    )
+    .unwrap();
+    let cache = crate::metadata::MetadataCache::build(&root).unwrap();
+    assert!(cache
+        .backlinks("B.md")
+        .iter()
+        .any(|b| b.source_path == "c.canvas"));
 }

@@ -46,34 +46,6 @@ SETTINGS_PANELS.appearance = `
         <button class="settings-btn" id="setting-theme-manage" data-i18n-text="settings.appearance.manage_btn" data-i18n-aria-label="settings.appearance.manage_themes_aria" aria-label="Manage themes">Manage</button>
       </div>
     </div>
-    <div class="settings-group-heading" data-i18n-text="settings.appearance.interface_section">Interface</div>
-    <div class="settings-item">
-      <div class="settings-item-info">
-        <div class="settings-item-label" id="setting-appearance-inline-title-lbl" data-i18n-text="settings.appearance.inline_title_label">Inline title</div>
-        <div class="settings-item-desc" id="setting-appearance-inline-title-desc" data-i18n-text="settings.appearance.inline_title_desc">Display the filename as an editable title inline with the file contents.</div>
-      </div>
-      <div class="settings-item-control">
-        <label class="toggle"><input type="checkbox" id="setting-inline-title" aria-labelledby="setting-appearance-inline-title-lbl" aria-describedby="setting-appearance-inline-title-desc" checked /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
-      </div>
-    </div>
-    <div class="settings-item">
-      <div class="settings-item-info">
-        <div class="settings-item-label" id="setting-appearance-tab-bar-lbl" data-i18n-text="settings.appearance.tab_title_bar_label">Show tab title bar</div>
-        <div class="settings-item-desc" id="setting-appearance-tab-bar-desc" data-i18n-text="settings.appearance.tab_title_bar_desc">Display the header at the top of every tab.</div>
-      </div>
-      <div class="settings-item-control">
-        <label class="toggle"><input type="checkbox" id="setting-tab-title-bar" aria-labelledby="setting-appearance-tab-bar-lbl" aria-describedby="setting-appearance-tab-bar-desc" checked /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
-      </div>
-    </div>
-    <div class="settings-item">
-      <div class="settings-item-info">
-        <div class="settings-item-label" id="setting-appearance-ribbon-lbl" data-i18n-text="settings.appearance.show_ribbon_label">Show ribbon</div>
-        <div class="settings-item-desc" id="setting-appearance-ribbon-desc" data-i18n-text="settings.appearance.show_ribbon_desc">Display vertical toolbar on the side of the window.</div>
-      </div>
-      <div class="settings-item-control">
-        <label class="toggle"><input type="checkbox" checked id="toggle-ribbon-setting" aria-labelledby="setting-appearance-ribbon-lbl" aria-describedby="setting-appearance-ribbon-desc" /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
-      </div>
-    </div>
     <div class="settings-group-heading" data-i18n-text="settings.appearance.font_section">Font</div>
     <div class="settings-item">
       <div class="settings-item-info">
@@ -109,6 +81,18 @@ SETTINGS_PANELS.appearance = `
         <span class="font-size-readout" id="font-size-value">16px</span>
       </div>
     </div>
+    <div class="settings-group-heading" data-i18n-text="settings.appearance.snippets_section">CSS snippets</div>
+    <div class="settings-item">
+      <div class="settings-item-info">
+        <div class="settings-item-label" id="setting-appearance-snippets-lbl" data-i18n-text="settings.appearance.snippets_label">CSS snippets</div>
+        <div class="settings-item-desc" id="setting-appearance-snippets-desc" data-i18n-text="settings.appearance.snippets_desc">Apply your own CSS from .jasper/snippets. Snippets synced from another device stay off here until you turn them on.</div>
+      </div>
+      <div class="settings-item-control settings-item-control--row">
+        <button class="settings-btn" id="css-snippets-reload" data-i18n-text="settings.appearance.snippets_reload">Reload</button>
+        <button class="settings-btn" id="css-snippets-open-folder" data-i18n-text="settings.appearance.snippets_open_folder">Open folder</button>
+      </div>
+    </div>
+    <div class="css-snippets-list" id="css-snippets-list" aria-labelledby="setting-appearance-snippets-lbl"></div>
     <div class="settings-group-heading" data-i18n-text="settings.appearance.advanced_section">Advanced</div>
     <div class="settings-item">
       <div class="settings-item-info">

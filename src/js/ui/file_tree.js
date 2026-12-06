@@ -266,7 +266,8 @@ async function startRename(item, relPath, el) {
 
   if (!window.__TAURI__) return; // headless: no backend
   try {
-    const res = await api.renameEntry(relPath, newRel, true);
+    const updateLinks = await _shouldUpdateLinksOnRename(relPath, isFolder);
+    const res = await api.renameEntry(relPath, newRel, updateLinks);
     if (res.links_rewritten > 0) {
       showToast(`Renamed and updated ${res.links_rewritten} link${res.links_rewritten !== 1 ? 's' : ''}.`);
     } else {

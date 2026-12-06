@@ -41,6 +41,8 @@ mod fsio_worker;
 pub mod hotkeys;
 /// Background metadata-index build with generation-tagged progress events.
 pub mod indexer;
+/// OS credential store secrets for Settings > Keychain.
+pub mod keychain;
 mod lifecycle;
 /// Frontmatter, tags, and link metadata extraction and caching.
 pub mod metadata;
@@ -53,6 +55,8 @@ pub mod obsidian_import;
 /// Markdown parsing helper utilities.
 pub mod parse;
 mod pending_config;
+/// Community plugin registry fetch + validation (Settings > Browse).
+pub mod plugin_catalog;
 /// Plugin discovery and manifest validation (EH-0003).
 pub mod plugins;
 mod protocol;

@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<!--
+  Settings with real behavior (Files and links, Interface, Editor layout).
+  Run via settings-behavior-headless.spec.js. Loads the real modules and
+  stubs only api/I18n/window.confirm.
+
+  Pass criteria:
+    1. formatInternalLink: shortest/relative/absolute x wikilink/markdown.
+    2. _newNoteFolder + _uniqueUntitledName honor default_note_location.
+    3. createAndOpenNote pre-creates parent folders for a nested note.
+    4. _shouldUpdateLinksOnRename: auto on, prompt only when backlinked.
+    5. _applyLayoutFlags mirrors the five CSS-switch settings.
+    6. _applyDefaultFileMode focuses a new empty tab only for 'new_tab'.
+    7. Plugin rows: funding URL is http(s)-only; heart only when present;
+       core plugin search filters rows.
+    8. Keychain panel: list renders escaped names, submit calls keychainSet
+       and clears the value input, delete confirms then calls keychainDelete.
+    9. Plugin catalog: Browse renders escaped, capped results with installed
+       ones disabled; search filters; install asks first, then installs,
+       trusts and enables; an update of a disabled plugin does not trust it.
+-->
+<html lang="en">
+<head><meta charset="UTF-8" /><title>Settings behavior</title></head>
+<body>
+<div id="file-tree"></div>
+<script src="../js/workspace/workspace.js"></script>
+<script src="../js/core/data.js"></script>
+<script>
+  // Minimal stand-ins for globals these modules call at runtime.
+  window.I18n = { t: (k, v) => k + (v ? ' ' + JSON.stringify(v) : '') };
+  const calls = [];
+  window.api = {};
+  const apiStubs = {
+    getBacklinks: async (rel) => (rel === 'Linked.md' ? [{ source_path: 'A.md' }, { source_path: 'A.md' }, { source_path: 'B.md' }] : []),
+    createFolder: async (rel) => { calls.push(['createFolder', rel]); if (rel === 'Inbox') { const e = new Error('x'); e.code = 'AlreadyExists'; throw e; } },
+    createNote: async (rel) => { calls.push(['createNote', rel]); return { rel_path: rel }; },
+    readVaultTree: async () => [],
+  };
+  window.__TAURI__ = undefined;
+  function renderFileTree() {}
+  function showToast() {}
+  function openFileInEditor(name, rel) { calls.push(['open', rel]); }
+  let _activeTabStub = null;
+  function _activeTab() { return _activeTabStub; }
+  function _activeLeaf() { return { id: 'leaf-1' }; }
+</script>
+<script src="../js/api/api_io.js"></script>
+<script>Object.assign(api, apiStubs); // after api_io.js, which assigns the real methods</script>
+<script src="../js/editor/editor_ui.js"></script>
+<script src="../js/ui/modals_common.js"></script>
+<script src="../js/ui/modals_note.js"></script>
+<script src="../js/settings_panels/settings_ui.js"></script>
+<script src="../js/workspace/workspace_persistence.js"></script>
+<script src="../js/ui/file_tree.js"></script>
+<script>function renderFileTree() {} // file_tree.js is loaded only for _escapeHtml</script>
+<script src="../js/settings_panels/settings_ui_plugins.js"></script>
+<script src="../js/settings_panels/settings_panels.js"></script>
+<script src="../js/settings_panels/keychain.js"></script>
+<script src="../js/settings_panels/community_plugins.js"></script>
+<script src="../js/settings_panels/plugin_catalog_ui.js"></script>
+<div id="cat-host"></div>
+<script>function translateDOMTree() {}</script>
+<div id="kc-host"></div>
+<div id="settings-content">
+  <input type="text" class="settings-search-input" />
+  <div class="settings-item" id="row-graph">Graph view Shows links</div>
+  <div class="settings-item" id="row-canvas">Canvas Infinite board</div>
+</div>
+<script>
+(async function () {
+  const details = [];
+  let failures = 0;
+  const eq = (label, got, want) => {
+    const pass = JSON.stringify(got) === JSON.stringify(want);
+    details.push({ label, pass, detail: pass ? '' : `got ${JSON.stringify(got)} want ${JSON.stringify(want)}` });
+    if (!pass) failures++;
+  };
+
+  // 1. link format
+  VAULT = [
+    { type: 'file', name: 'img.png', rel_path: 'assets/img.png' },
+    { type: 'file', name: 'Note.md', rel_path: 'a/Note.md' },
+    { type: 'file', name: 'Note.md', rel_path: 'b/Note.md' },
+  ];
+  state.vaultConfig = {};
+  eq('1a shortest wikilink embed', formatInternalLink('assets/img.png', 'x/y.md', { embed: true }), '![[img.png]]');
+  eq('1b shortest falls back to path on name clash', formatInternalLink('a/Note.md', 'z.md'), '[[a/Note]]');
+  state.vaultConfig = { new_link_format: 'absolute' };
+  eq('1c absolute', formatInternalLink('assets/img.png', 'x/y.md', { embed: true }), '![[assets/img.png]]');
+  state.vaultConfig = { new_link_format: 'relative' };
+  eq('1d relative up and over', formatInternalLink('assets/img.png', 'x/y.md', { embed: true }), '![[../assets/img.png]]');
+  eq('1e relative same folder', formatInternalLink('a/Note.md', 'a/Other.md'), '[[Note]]');
+  state.vaultConfig = { use_wikilinks: false };
+  eq('1f markdown embed encodes spaces', formatInternalLink('assets/my img.png', null, { embed: true }), '![](my%20img.png)');
+  eq('1g markdown note link keeps .md', formatInternalLink('a/Note.md', 'z.md'), '[Note](a/Note.md)');
+
+  // 2. new note folder
+  VAULT = [
+    { type: 'file', name: 'Untitled.md', rel_path: 'Untitled.md' },
+    { type: 'file', name: 'Untitled.md', rel_path: 'Inbox/Untitled.md' },
+    { type: 'file', name: 'Untitled 1.md', rel_path: 'Inbox/Untitled 1.md' },
+  ];
+  state.vaultConfig = {};
+  eq('2a vault -> root', _newNoteFolder(), '');
+  state.vaultConfig = { default_note_location: 'specific', new_note_folder: 'Inbox/' };
+  eq('2b specific -> configured folder', _newNoteFolder(), 'Inbox');
+  _activeTabStub = { path: 'Projects/Q1/plan.md' };
+  state.vaultConfig = { default_note_location: 'current' };
+  eq('2c current -> active note folder', _newNoteFolder(), 'Projects/Q1');
+  eq('2d unique name is per folder', [_uniqueUntitledName(''), _uniqueUntitledName('Inbox'), _uniqueUntitledName('Other')],
+    ['Untitled 1.md', 'Untitled 2.md', 'Untitled.md']);
+
+  // 3. nested create
+  calls.length = 0;
+  await createAndOpenNote('Inbox/Daily/Untitled.md', 'Untitled', '');
+  eq('3 parent folders created then note', calls, [
+    ['createFolder', 'Inbox'], ['createFolder', 'Inbox/Daily'],
+    ['createNote', 'Inbox/Daily/Untitled.md'], ['open', 'Inbox/Daily/Untitled.md'],
+  ]);
+
+  // 4. rename link prompt
+  const asked = [];
+  window.confirm = (msg) => { asked.push(msg); return true; };
+  state.vaultConfig = { auto_update_links: true };
+  eq('4a auto on: no prompt', [await _shouldUpdateLinksOnRename('Linked.md', false), asked.length], [true, 0]);
+  state.vaultConfig = {};
+  eq('4b off + no backlinks: skip, no prompt', [await _shouldUpdateLinksOnRename('Lonely.md', false), asked.length], [false, 0]);
+  eq('4c off + backlinks: prompt with distinct source count',
+    [await _shouldUpdateLinksOnRename('Linked.md', false), asked[0]],
+    [true, 'dialog.update_links_prompt {"name":"Linked.md","count":2}']);
+  window.confirm = () => false;
+  eq('4d folder rename asks and honors no', await _shouldUpdateLinksOnRename('Dir', true), false);
+
+  // 5. layout flags
+  const root = document.documentElement;
+  _applyLayoutFlags({});
+  eq('5a defaults set no attributes', ['data-readable-lines', 'data-strict-breaks', 'data-ribbon', 'data-inline-title', 'data-tab-header'].map(a => root.hasAttribute(a)), [false, false, false, false, false]);
+  _applyLayoutFlags({ readable_line_length: false, strict_line_breaks: true, show_ribbon: false, show_inline_title: false, show_tab_title_bar: false });
+  eq('5b all flipped', ['data-readable-lines', 'data-strict-breaks', 'data-ribbon', 'data-inline-title', 'data-tab-header'].map(a => root.getAttribute(a)), ['off', 'on', 'off', 'off', 'off']);
+
+  // 6. default file mode
+  const mkWs = () => ({ root: { id: 'leaf-1', tabs: [{ id: 't1', type: 'md', path: 'a.md' }], activeTabId: 't1' }, activeLeafId: 'leaf-1' });
+  let ws = mkWs();
+  state.vaultConfig = {};
+  _applyDefaultFileMode(ws);
+  eq('6a last: restored tab stays active', [ws.root.tabs.length, ws.root.activeTabId], [1, 't1']);
+  ws = mkWs();
+  state.vaultConfig = { default_file_mode: 'new_tab' };
+  _applyDefaultFileMode(ws);
+  const t = ws.root.tabs.find(x => x.id === ws.root.activeTabId);
+  eq('6b new_tab: fresh empty tab focused', [ws.root.tabs.length, t && t.type], [2, 'empty']);
+
+  // 7. plugin rows + core search
+  eq('7a funding string', _pluginFundingUrl({ fundingUrl: 'https://ko-fi.com/x' }), 'https://ko-fi.com/x');
+  eq('7b funding map takes first url', _pluginFundingUrl({ fundingUrl: { Kofi: 'https://ko-fi.com/y' } }), 'https://ko-fi.com/y');
+  eq('7c javascript: rejected', _pluginFundingUrl({ fundingUrl: 'javascript:alert(1)' }), null);
+  eq('7d file: rejected', _pluginFundingUrl({ fundingUrl: 'file:///etc/passwd' }), null);
+  const withFund = _renderCommunityPluginRow({ id: 'p1', name: 'P', fundingUrl: 'https://e.com/"><img>' }, false);
+  const noFund = _renderCommunityPluginRow({ id: 'p2', name: 'Q' }, false);
+  eq('7e heart only with funding, hotkeys always', [withFund.includes('community-support-btn'), noFund.includes('community-support-btn'), noFund.includes('community-hotkeys-btn')], [true, false, true]);
+  eq('7f funding attr escaped', withFund.includes('"><img>'), false);
+  _bindCorePluginSearch();
+  const inp = document.querySelector('#settings-content .settings-search-input');
+  inp.value = 'canvas';
+  inp.dispatchEvent(new Event('input'));
+  eq('7g core search hides non-matching rows', [document.getElementById('row-graph').style.display, document.getElementById('row-canvas').style.display], ['none', '']);
+
+  // 8. keychain panel
+  const kc = [];
+  let kcNames = ['api-key', '<b>x</b>'];
+  api.keychainList = async () => kcNames.slice();
+  api.keychainSet = async (n, v) => { kc.push(['set', n, v]); kcNames.push(n); };
+  api.keychainDelete = async (n) => { kc.push(['del', n]); kcNames = kcNames.filter(x => x !== n); };
+  document.getElementById('kc-host').innerHTML = SETTINGS_PANELS.keychain;
+  _initKeychainPanel();
+  await _refreshKeychain();
+  const labels = () => [...document.querySelectorAll('#keychain-list .settings-item-label')].map(e => e.textContent);
+  eq('8a list renders names as text', labels(), ['api-key', '<b>x</b>']);
+  eq('8b empty card hidden when names exist', $('keychain-empty').hidden, true);
+  $('keychain-add-btn').click();
+  eq('8c + opens form', $('keychain-form').hidden, false);
+  $('keychain-name').value = 'gh-token';
+  $('keychain-value').value = 's3cret';
+  $('keychain-form').dispatchEvent(new Event('submit', { cancelable: true }));
+  await new Promise(r => setTimeout(r, 0));
+  eq('8d submit stores and clears value', [kc[0], $('keychain-value').value, $('keychain-form').hidden], [['set', 'gh-token', 's3cret'], '', true]);
+  await _refreshKeychain();
+  window.confirm = () => true;
+  document.querySelector('.keychain-delete-btn[data-name="api-key"]').click();
+  await new Promise(r => setTimeout(r, 0));
+  await _refreshKeychain();
+  eq('8e delete confirmed then removed', [kc[1], labels().includes('api-key')], [['del', 'api-key'], false]);
+
+  // 9. plugin catalog
+  const ap = [];
+  const many = Array.from({ length: 60 }, (_, i) => ({ id: 'p' + i, name: 'Plugin ' + i, author: 'A', description: '', repo: 'o/p' + i }));
+  many.unshift({ id: 'evil', name: '<img src=x onerror=alert(1)>', author: 'E', description: 'd', repo: 'o/evil' });
+  api.pluginCatalogList = async () => many;
+  api.pluginCatalogInstall = async (id, repo) => { ap.push(['install', id, repo]); return { id, name: id, version: '2.0.0' }; };
+  api.trustPlugin = async (v, id) => { ap.push(['trust', id]); };
+  api.setCommunityPlugins = async (ids) => { ap.push(['enable', ids.slice()]); };
+  api.pluginCatalogCheckUpdates = async () => [{ id: 'p5', name: 'Plugin 5', repo: 'o/p5', current: '1.0.0', latest: '2.0.0' }];
+  state.activeVaultId = 'vault-1';
+  _communityEnabledSet = new Set();
+  document.getElementById('cat-host').innerHTML = SETTINGS_PANELS['community-plugins'];
+  _initPluginCatalogUi(new Set(['p1']));
+  $('community-browse-btn').click();
+  await new Promise(r => setTimeout(r, 0));
+  const rows = () => [...document.querySelectorAll('#community-catalog-results .settings-item')];
+  eq('9a browse shows capped results', rows().length, CATALOG_MAX_RESULTS);
+  eq('9b names escaped', document.querySelector('#community-catalog-results img'), null);
+  eq('9c installed plugin disabled', document.querySelector('.catalog-install-btn[data-id="p1"]').disabled, true);
+  $('community-catalog-search').value = 'plugin 59';
+  $('community-catalog-search').dispatchEvent(new Event('input'));
+  eq('9d search filters', rows().map(r => r.querySelector('.settings-item-label').textContent), ['Plugin 59']);
+  window.confirm = () => false;
+  document.querySelector('.catalog-install-btn[data-id="p59"]').click();
+  await new Promise(r => setTimeout(r, 0));
+  eq('9e declined confirm installs nothing', ap.length, 0);
+  window.confirm = () => true;
+  document.querySelector('.catalog-install-btn[data-id="p59"]').click();
+  await new Promise(r => setTimeout(r, 10));
+  eq('9f install then trust then enable', ap, [['install', 'p59', 'o/p59'], ['trust', 'p59'], ['enable', ['p59']]]);
+  ap.length = 0;
+  $('community-updates-btn').click();
+  await new Promise(r => setTimeout(r, 0));
+  const upd = document.querySelector('.catalog-update-btn');
+  eq('9g update offered', upd && upd.textContent.includes('settings.community_plugins.update_btn'), true);
+  upd.click();
+  await new Promise(r => setTimeout(r, 10));
+  eq('9h update of disabled plugin installs without trusting', ap, [['install', 'p5', 'o/p5']]);
+
+  window.__TEST_DETAILS__ = details;
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+})().catch(e => { window.__TEST_DETAILS__ = [{ label: 'threw', pass: false, detail: String(e && e.stack || e) }]; window.__TEST_RESULT__ = 'FAIL'; });
+</script>
+</body>
+</html>

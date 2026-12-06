@@ -334,3 +334,19 @@ fn valid_bool_and_enum_values_pass_through() {
     assert_eq!(cfg["default_note_location"], "specific");
     assert_eq!(cfg["new_link_format"], "absolute");
 }
+
+#[test]
+fn new_note_folder_rejects_traversal_and_keeps_safe_paths() {
+    for (input, expected) in [
+        (json!("Inbox/Daily"), json!("Inbox/Daily")),
+        (json!(""), json!("")),
+        (json!("../outside"), json!("")),
+        (json!("/abs"), json!("")),
+        (json!(42), json!("")),
+    ] {
+        let (_guard, root) = common::build_vault();
+        write_config_file(&root, "app", json!({ "new_note_folder": input.clone() }));
+        let cfg = load_vault_config(&root).expect("load");
+        assert_eq!(cfg["new_note_folder"], expected, "input {input}");
+    }
+}

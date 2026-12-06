@@ -102,10 +102,15 @@ function registerConfigWatcherListener() {
     const cfg = (event && event.payload && event.payload.config) || null;
     if (!cfg) return;
     const prevEditMode = state.vaultConfig && state.vaultConfig.default_edit_mode;
+    const prevProps = state.vaultConfig && state.vaultConfig.properties_display;
     state.vaultConfig = cfg;
     applySettingsToDom(cfg);
     if (cfg.default_edit_mode !== prevEditMode && typeof reapplyDefaultEditMode === 'function') {
       reapplyDefaultEditMode();
+    }
+    if (typeof applyEditorPrefs === 'function') applyEditorPrefs();
+    if (cfg.properties_display !== prevProps && typeof renderAllPropertiesPanels === 'function') {
+      renderAllPropertiesPanels();
     }
     if (state.settingsOpen) {
       _applySettingsToPanel();

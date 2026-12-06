@@ -5,8 +5,9 @@
    The installed-plugin rows are NOT hardcoded here: they are rendered at
    runtime by _initCommunityPluginsPanel() (settings_ui_plugins.js) from
    api.listPlugins() — the real plugins discovered under .jasper/plugins/.
-   This file only supplies the static shell (restricted mode, browse/updates
-   stubs, the list container, and the empty-state node). Each row's author is
+   This file only supplies the static shell (restricted mode, the catalog
+   browse/updates containers wired by plugin_catalog_ui.js, the list
+   container, and the empty-state node). Each row's author is
    read from the plugin's own manifest (falling back to "Jasper Developer"
    for authored plugins that omit one), so no foreign author names appear.
    ═══════════════════════════════════════════════════════ */
@@ -32,8 +33,13 @@ SETTINGS_PANELS['community-plugins'] = `
         <div class="settings-item-desc" id="setting-community-plugins-desc" data-i18n-text="settings.community_plugins.community_desc">Browse and install community plugins made by our amazing community.</div>
       </div>
       <div class="settings-item-control">
-        <button class="settings-btn primary" data-i18n-text="settings.community_plugins.browse_btn" aria-labelledby="setting-community-plugins-lbl" aria-describedby="setting-community-plugins-desc">Browse</button>
+        <button class="settings-btn primary" id="community-browse-btn" data-i18n-text="settings.community_plugins.browse_btn" aria-labelledby="setting-community-plugins-lbl" aria-describedby="setting-community-plugins-desc">Browse</button>
       </div>
+    </div>
+    <div id="community-catalog" hidden>
+      <input type="text" class="settings-input settings-input--flex" id="community-catalog-search" placeholder="Search community plugins..." data-i18n-placeholder="settings.community_plugins.catalog_search_placeholder" />
+      <div class="settings-item-desc" id="community-catalog-status" role="status"></div>
+      <div id="community-catalog-results"></div>
     </div>
     <div class="settings-item">
       <div class="settings-item-info">
@@ -41,9 +47,10 @@ SETTINGS_PANELS['community-plugins'] = `
         <div class="settings-item-desc" id="setting-community-current-desc"></div>
       </div>
       <div class="settings-item-control">
-        <button class="settings-btn" data-i18n-text="settings.community_plugins.updates_btn" aria-labelledby="setting-community-current-lbl" aria-describedby="setting-community-current-desc">Check for updates</button>
+        <button class="settings-btn" id="community-updates-btn" data-i18n-text="settings.community_plugins.updates_btn" aria-labelledby="setting-community-current-lbl" aria-describedby="setting-community-current-desc">Check for updates</button>
       </div>
     </div>
+    <div id="community-updates" role="status"></div>
     <div class="settings-item">
       <div class="settings-item-info">
         <div class="settings-item-label" id="setting-community-install-lbl" data-i18n-text="settings.community_plugins.install_label">Install from folder</div>

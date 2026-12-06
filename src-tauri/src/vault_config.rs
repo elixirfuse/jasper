@@ -175,6 +175,10 @@ pub fn inject_defaults(map: &mut Map<String, Value>) {
     map.entry("show_tab_title_bar")
         .or_insert_with(|| Value::Bool(true));
 
+    // Folder for new notes when default_note_location is "specific" ("" = root).
+    map.entry("new_note_folder")
+        .or_insert_with(|| Value::String(String::new()));
+
     // ── Templates (app.json) ──
     map.entry("template_folder_location")
         .or_insert_with(|| Value::String(DEFAULT_TEMPLATE_FOLDER.to_owned()));
@@ -381,6 +385,17 @@ pub fn validate_config(merged: &mut Map<String, Value>) {
                 "attachment_file_format".into(),
                 Value::String(DEFAULT_ATTACHMENT_FORMAT.to_owned()),
             );
+        }
+    }
+    // new_note_folder: empty string (vault root) or safe subfolder path.
+    if let Some(v) = merged.get("new_note_folder") {
+        let ok = v
+            .as_str()
+            .map(|s| s.is_empty() || is_safe_subfolder(s))
+            .unwrap_or(false);
+        if !ok {
+            eprintln!("[vault_config] invalid new_note_folder, using default");
+            merged.insert("new_note_folder".into(), Value::String(String::new()));
         }
     }
     // template_folder_location: empty string (none) or safe subfolder path.

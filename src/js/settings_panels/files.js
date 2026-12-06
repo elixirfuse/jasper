@@ -31,6 +31,15 @@ SETTINGS_PANELS.files = `
         </select>
       </div>
     </div>
+    <div class="settings-item" id="note-folder-row" style="display:none">
+      <div class="settings-item-info">
+        <div class="settings-item-label" id="setting-files-note-folder-lbl" data-i18n-text="settings.files.note_folder_label">Folder for new notes</div>
+        <div class="settings-item-desc" id="setting-files-note-folder-desc" data-i18n-text="settings.files.note_folder_desc">Vault-relative folder used when location is "Specific folder".</div>
+      </div>
+      <div class="settings-item-control">
+        <input type="text" class="settings-input" id="note-folder-input" aria-labelledby="setting-files-note-folder-lbl" aria-describedby="setting-files-note-folder-desc" placeholder="Inbox" />
+      </div>
+    </div>
     <div class="settings-item">
       <div class="settings-item-info">
         <div class="settings-item-label" id="setting-files-attachment-loc-lbl" data-i18n-text="settings.files.attachment_location_label">Default location for new attachments</div>

@@ -115,6 +115,25 @@ function confirmDeleteCancel() {
   _resolveConfirmDelete(false);
 }
 
+// ── Rename: update links? ─────────────────────────────────
+// Settings > Files and links > Automatically update internal links. On:
+// rewrite without asking. Off (the default, as in Obsidian): ask, but for a
+// file only when something actually links to it. Folder renames always ask
+// (backlinks are per file). A failed backlink lookup asks rather than guessing.
+async function _shouldUpdateLinksOnRename(rel, isFolder) {
+  const cfg = (typeof state !== 'undefined' && state.vaultConfig) || {};
+  if (cfg.auto_update_links === true) return true;
+  const name = rel.split('/').pop();
+  if (isFolder) return window.confirm(I18n.t('dialog.update_links_prompt_folder', { name }));
+  let count = null;
+  try {
+    const hits = await api.getBacklinks(rel, false);
+    count = new Set((hits || []).map(h => h.source_path)).size;
+  } catch (_) { /* unknown: ask */ }
+  if (count === 0) return false;
+  return window.confirm(I18n.t('dialog.update_links_prompt', { name, count: count == null ? '?' : count }));
+}
+
 // ── Tooltip ───────────────────────────────────────────────
 // Custom tooltip that replaces native browser tooltips. The browser shows its
 // own native tooltip for any element with a `title` attribute, which clashes

@@ -77,6 +77,23 @@ function bindSettingsEvents() {
         _setVaultConfigKey('attachment_subfolder_path', v);
       }
     }
+    if (e.target.id === 'note-folder-input') {
+      // Same input-time traversal guard as the attachment subfolder; the
+      // backend (vault_config new_note_folder) re-validates on load.
+      const v = e.target.value.trim().replace(/\/+$/, '');
+      const bad = /(^|[/\\])\.\.([/\\]|$)/.test(v) || v.startsWith('/') || v.includes('\\');
+      if (bad) {
+        e.target.setCustomValidity(I18n.t('settings.files.subfolder_invalid'));
+        e.target.reportValidity();
+      } else {
+        e.target.setCustomValidity('');
+        _setVaultConfigKey('new_note_folder', v);
+      }
+    }
+    if (e.target.id === 'setting-note-location') {
+      const row = document.getElementById('note-folder-row');
+      if (row) row.style.display = e.target.value === 'specific' ? '' : 'none';
+    }
     if (e.target.id === 'attachment-format-input') {
       _setVaultConfigKey('attachment_file_format', e.target.value);
     }
@@ -113,6 +130,9 @@ function bindSettingsEvents() {
       }
     }
     // Global flags persisted to jasper.json via setSettings.
+    // setting-auto-update / setting-gpu / setting-frame are persisted to the
+    // global config but not yet acted on at startup. See the doc comments on
+    // GlobalConfig.update_disabled / disable_gpu / frame (config/types.rs).
     if (e.target.id === 'setting-auto-update') {
       if (!state.settings) state.settings = {};
       state.settings.update_disabled = !e.target.checked;
@@ -131,6 +151,7 @@ function bindSettingsEvents() {
     // Show ribbon toggle: per-vault, persisted to app.json.
     if (e.target.id === 'toggle-ribbon-setting') {
       _setVaultConfigKey('show_ribbon', e.target.checked);
+      _applyLayoutFlags(state.vaultConfig || {});
     }
 
     // ── Per-vault editor / files / appearance settings (app.json) ──
@@ -171,6 +192,16 @@ function bindSettingsEvents() {
       }
       if (configKey === 'default_edit_mode' && typeof reapplyDefaultEditMode === 'function') {
         reapplyDefaultEditMode();
+      }
+      if (LAYOUT_FLAG_KEYS.includes(configKey)) {
+        _applyLayoutFlags(state.vaultConfig || {});
+      }
+      if (configKey === 'properties_display' && typeof renderAllPropertiesPanels === 'function') {
+        renderAllPropertiesPanels();
+      }
+      if (typeof EDITOR_PREF_KEYS !== 'undefined' && EDITOR_PREF_KEYS.includes(configKey)
+          && typeof applyEditorPrefs === 'function') {
+        applyEditorPrefs();
       }
     }
     // Base color scheme: global setting (light/dark/system), not per-vault.

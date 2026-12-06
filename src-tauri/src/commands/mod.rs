@@ -14,8 +14,12 @@ pub mod fonts;
 pub mod fs;
 /// Helper utilities used across Tauri command handlers.
 pub mod helpers;
+/// Settings > Keychain: OS credential store secrets (write-only from JS).
+pub mod keychain;
 /// Note Composer: merge several notes into one.
 pub mod merge;
+/// Community plugin catalog: browse, install, update (GitHub-only).
+pub mod plugin_catalog;
 /// Tauri command handlers for the plugin system (discovery/listing).
 pub mod plugins;
 /// Tauri command handlers for File Recovery snapshots/history.
@@ -54,7 +58,9 @@ pub use external_open::*;
 pub use folder_import::*;
 pub use fonts::*;
 pub use fs::*;
+pub use keychain::*;
 pub use merge::*;
+pub use plugin_catalog::*;
 pub use plugins::*;
 pub use recovery::*;
 pub use registry::*;

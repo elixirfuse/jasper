@@ -52,9 +52,72 @@ function mountEditor(leafId, docText) {
     onChange: (doc) => onEditorDocChange(leafId, doc),
     onLinkClick: (href) => onEditorLinkClick(href),
     onPaste: (payload) => handleEditorPaste(leafId, payload),
+    prefs: _editorPrefs(),
   });
   editorHandles.set(leafId, handle);
   return handle;
+}
+
+// Vault-config keys that drive the CM6 prefs compartment (cm-editor.js
+// prefsExtensions). Missing keys fall back to the bundle's DEFAULT_PREFS.
+const EDITOR_PREF_KEYS = [
+  'show_line_numbers', 'fold_heading', 'fold_indent', 'show_indentation_guides',
+  'spellcheck', 'auto_pair_brackets', 'smart_indent_lists',
+  'paste_html_to_markdown', 'readable_line_length',
+];
+function _editorPrefs() {
+  const cfg = (typeof state !== 'undefined' && state.vaultConfig) || {};
+  const prefs = {};
+  for (const k of EDITOR_PREF_KEYS) {
+    if (typeof cfg[k] === 'boolean') prefs[k] = cfg[k];
+  }
+  return prefs;
+}
+
+// Push the current vault prefs into every live editor (settings toggle or
+// config hot-reload). Handles whose reconfigure predates prefs are skipped.
+function applyEditorPrefs() {
+  const prefs = _editorPrefs();
+  editorHandles.forEach((handle) => {
+    if (handle && typeof handle.reconfigure === 'function') handle.reconfigure({ prefs });
+  });
+}
+
+// Build an internal link to vault file `targetRel` from note `sourceRel`,
+// honoring Settings > Files and links:
+//   use_wikilinks (default on): [[x]] vs [](x)
+//   new_link_format: shortest (basename unless another file shares it),
+//                    relative (from the source note's folder), absolute.
+// Wikilinks drop a note's .md (Obsidian style); markdown links keep it and
+// percent-encode spaces so the URL parses.
+function formatInternalLink(targetRel, sourceRel, opts) {
+  const cfg = (typeof state !== 'undefined' && state.vaultConfig) || {};
+  const embed = !!(opts && opts.embed);
+  const wiki = cfg.use_wikilinks !== false;
+  const fmt = cfg.new_link_format || 'shortest';
+  const base = _basenameOf(targetRel);
+  let path;
+  if (fmt === 'absolute') {
+    path = targetRel;
+  } else if (fmt === 'relative') {
+    const from = sourceRel && sourceRel.includes('/') ? sourceRel.split('/').slice(0, -1) : [];
+    const to = targetRel.split('/');
+    let i = 0;
+    while (i < from.length && i < to.length - 1 && from[i] === to[i]) i++;
+    path = [...Array(from.length - i).fill('..'), ...to.slice(i)].join('/');
+  } else {
+    const lower = base.toLowerCase();
+    const clash = typeof VAULT !== 'undefined' && VAULT.some(n =>
+      n.type === 'file' && n.rel_path !== targetRel && String(n.name).toLowerCase() === lower);
+    path = clash ? targetRel : base;
+  }
+  if (wiki) {
+    const shown = /\.md$/i.test(path) ? path.slice(0, -3) : path;
+    return `${embed ? '!' : ''}[[${shown}]]`;
+  }
+  const label = /\.md$/i.test(base) ? base.slice(0, -3) : base;
+  const url = path.split('/').map(encodeURIComponent).join('/');
+  return `${embed ? '!' : ''}[${embed ? '' : label}](${url})`;
 }
 
 // Immediately flush every pending debounced editor write, cancelling all
@@ -292,7 +355,7 @@ async function handleEditorPaste(leafId, payload) {
   // auto-suffixes on a name clash (Pasted-…-2.png), so the embed must point at
   // the name that actually landed on disk, not the one we asked for.
   const justName = _basenameOf((node && node.rel_path) || rel);
-  const insert = `![[${justName}]]`;
+  const insert = formatInternalLink((node && node.rel_path) || rel, activeNotePath, { embed: true });
   // The write above is async; the leaf's editor may have been torn down while
   // we waited (tab closed, reading-view toggle, workspace re-render). A CM6
   // view whose DOM is detached — or already destroyed — throws on dispatch or

@@ -32,8 +32,17 @@ async function confirmNewNote() {
 // First free root-level "Untitled.md", "Untitled 1.md", … (case-insensitive,
 // matching the backend's containment checks). Bounded loop with a timestamp
 // fallback so it can never spin forever.
-function _uniqueUntitledName() {
-  const taken = new Set(VAULT.filter(n => n.type === 'file').map(n => n.name.toLowerCase()));
+// Unique "Untitled[ N].md" within `folder` ('' = vault root). Returns the
+// bare file name; callers join it to the folder.
+function _uniqueUntitledName(folder) {
+  folder = folder || '';
+  const taken = new Set(VAULT.filter(n => n.type === 'file')
+    .filter(n => {
+      const rel = n.rel_path || n.name;
+      const slash = rel.lastIndexOf('/');
+      return (slash >= 0 ? rel.slice(0, slash) : '') === folder;
+    })
+    .map(n => n.name.toLowerCase()));
   if (!taken.has('untitled.md')) return 'Untitled.md';
   for (let i = 1; i < 1000; i++) {
     const n = `Untitled ${i}.md`;
@@ -42,13 +51,31 @@ function _uniqueUntitledName() {
   return `Untitled ${Date.now()}.md`;
 }
 
+// Settings > Files and links > Default location for new notes:
+//   vault (default) -> root; current -> the active note's folder;
+//   specific -> new_note_folder (backend-validated safe subfolder, '' = root).
+function _newNoteFolder() {
+  const cfg = (typeof state !== 'undefined' && state.vaultConfig) || {};
+  if (cfg.default_note_location === 'specific') {
+    return typeof cfg.new_note_folder === 'string' ? cfg.new_note_folder.replace(/\/+$/, '') : '';
+  }
+  if (cfg.default_note_location === 'current') {
+    const tab = typeof _activeTab === 'function' ? _activeTab() : null;
+    const p = tab && typeof tab.path === 'string' ? tab.path : '';
+    const slash = p.lastIndexOf('/');
+    return slash >= 0 ? p.slice(0, slash) : '';
+  }
+  return '';
+}
+
 // Obsidian-style new note: create an Untitled file, open it, then focus its
 // inline title so typing a name renames the file (see _commitInlineTitleRename).
 async function createUntitledNote() {
-  const name = _uniqueUntitledName();
+  const folder = _newNoteFolder();
+  const name = _uniqueUntitledName(folder);
   const title = name.replace(/\.md$/, '');
   const seed = await _blankNoteContent(title);
-  await createAndOpenNote(name, title, seed.content);
+  await createAndOpenNote(folder ? `${folder}/${name}` : name, title, seed.content);
   if (seed.warning) showToast(seed.warning);
   _focusInlineTitleForRename(_activeLeaf().id);
 }
@@ -89,13 +116,28 @@ function _focusInlineTitleForRename(leafId) {
 // existed (or the create failed) — callers use this to gate rename affordances
 // (EH-0011) to genuinely new files, not re-opens of an existing note.
 async function createAndOpenNote(name, displayName, content = '') {
-  const rel = name; // root-level: rel_path == name
+  // `name` may be a vault-relative path (new-note folder setting); the tree
+  // node keeps the bare file name and its depth.
+  const rel = name;
+  const parts = rel.split('/');
   try {
+    // Make sure every parent folder exists (create_note needs the parent).
+    for (let i = 1; i < parts.length; i++) {
+      try { await api.createFolder(parts.slice(0, i).join('/')); }
+      catch (e) { if (!e || e.code !== 'AlreadyExists') throw e; }
+    }
     const node = await api.createNote(rel, content);
-    VAULT.push({ type: 'file', name, depth: 0, rel_path: node.rel_path });
+    if (parts.length > 1) {
+      // Nested: the folder may be new, so reload the tree from the backend.
+      const nodes = await api.readVaultTree();
+      const openFolders = new Set(VAULT.filter(n => n.type === 'folder' && n.open).map(n => n.rel_path));
+      VAULT = nodes.map(n => toVaultNode(n, openFolders));
+    } else {
+      VAULT.push({ type: 'file', name, depth: 0, rel_path: node.rel_path });
+    }
     renderFileTree();
     openFileInEditor(displayName, node.rel_path);
-    showToast(`Created: ${name}`);
+    showToast(`Created: ${parts[parts.length - 1]}`);
     return true;
   } catch (e) {
     if (e && e.code === 'AlreadyExists') {

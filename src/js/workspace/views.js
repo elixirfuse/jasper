@@ -447,7 +447,28 @@ function openFileInEditor(name, path, lineNo, opts) {
     : isBase
       ? { id, title: name, type: 'base', icon: 'base', path: path || null, dirty: false, content: null }
       : { id, title: name, type: 'md', path: path || null, dirty: false, content: '' };
+  const cfg = state.vaultConfig || {};
+  // Settings > Editor > Default view for new tabs. 'editing' leaves both
+  // flags unset so the tab follows default_edit_mode.
+  if (tab.type === 'md' && tab.path) {
+    if (cfg.default_view_mode === 'reading') tab.readingView = true;
+    else if (cfg.default_view_mode === 'source') tab.sourceMode = true;
+  }
   leaf.tabs.push(tab);
+  // Settings > Editor > Always focus new tabs: off means an explicit
+  // "open in new tab" lands in the background. Plain opens and splits always
+  // focus (there is no other tab to stay on in a fresh split).
+  const background = opts.newTab && !opts.splitDirection && cfg.always_focus_new_tabs === false
+    && leaf.activeTabId != null;
+  if (background) {
+    renderTabs(leaf.id);
+    requestSaveWorkspace();
+    if (path && !isCanvas && !isBase) {
+      api.readFile(path).then(text => { tab.content = text; })
+        .catch(err => showToast(`Open failed: ${err.message || err.code}`));
+    }
+    return;
+  }
   leaf.activeTabId = id;
   renderTabs(leaf.id);
   renderEditorForActiveTab(leaf.id);

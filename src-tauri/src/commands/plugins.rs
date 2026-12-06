@@ -365,7 +365,7 @@ pub fn uninstall_plugin(state: State<AppState>, plugin_id: String) -> Result<(),
 /// as `data.json` (Obsidian 1.15.1 parity: prevents a hostile synced vault from
 /// pre-configuring a newly-installed plugin). When already trusted (update),
 /// existing `data.json` is preserved if the update bundle does not ship one.
-fn install_plugin_from_dir(
+pub(crate) fn install_plugin_from_dir(
     root: &Path,
     folder_path: &str,
     trusted_ids: &BTreeSet<String>,
@@ -453,20 +453,23 @@ fn install_plugin_from_dir(
     Ok(manifest)
 }
 
+/// Per-device trusted plugin ids for the open vault (empty if none).
+pub(crate) fn trusted_ids_for_open_vault(state: &AppState) -> BTreeSet<String> {
+    let vault_id = state.active_vault_id();
+    let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    vault_id
+        .as_deref()
+        .and_then(|vid| cfg.trusted_plugins.get(vid))
+        .cloned()
+        .unwrap_or_default()
+}
+
 #[tauri::command]
 pub fn install_plugin(
     state: State<AppState>,
     folder_path: String,
 ) -> Result<PluginManifest, VaultError> {
-    let trusted_ids = {
-        let vault_id = state.active_vault_id();
-        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
-        vault_id
-            .as_deref()
-            .and_then(|vid| cfg.trusted_plugins.get(vid))
-            .cloned()
-            .unwrap_or_default()
-    };
+    let trusted_ids = trusted_ids_for_open_vault(&state);
     with_root(&state, |root| {
         install_plugin_from_dir(root, &folder_path, &trusted_ids)
     })

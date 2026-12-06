@@ -67,6 +67,11 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time"
 # (EH-0005/TODO §16). Default features pull in the per-platform system font
 # database (CoreText/DirectWrite/fontconfig) — no rasterization/freetype.
 font-kit = "0.14"
+# Settings > Keychain: store user secrets in the OS credential store (macOS
+# Keychain, Windows Credential Manager, Linux Secret Service) instead of a
+# plaintext file. Default `v1` feature = the native store per platform.
+# Approved by the user (2026-12) as the one new dependency for this feature.
+keyring = "4"
 # Encrypted sync engine E2E crypto pipeline (EH-0009, TODO.md §15): scrypt
 # derives a key from the user's sync passphrase, hkdf expands it into
 # per-purpose subkeys, aes-gcm authenticate-encrypts note chunks before they

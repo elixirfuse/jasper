@@ -14,6 +14,7 @@ async function loadWorkspace() {
   try {
     const doc = await api.getWorkspace();
     state.workspace = deserializeWorkspace(doc);
+    _applyDefaultFileMode(state.workspace);
     setLeftPanel(!state.workspace.leftSidebar.collapsed, { silent: true });
     setRightPanel(!state.workspace.rightSidebar.collapsed, { silent: true });
     _respawnFloatingWindows();
@@ -24,6 +25,32 @@ async function loadWorkspace() {
   } catch (err) {
     console.warn('[workspace] getWorkspace failed, keeping current layout:', err);
   }
+}
+
+// Settings > Files and links > Default file to open: 'last' (default) keeps
+// the restored tabs as-is; 'new_tab' restores them but focuses a fresh empty
+// tab in the focused leaf. Needs state.vaultConfig, which every vault-open
+// path loads before the workspace.
+function _applyDefaultFileMode(ws) {
+  const cfg = state.vaultConfig || {};
+  if (cfg.default_file_mode !== 'new_tab' || !ws || !ws.root) return;
+  const leaf = (ws.activeLeafId && findNodeById(ws.root, ws.activeLeafId)) || _firstLeaf(ws.root);
+  if (!leaf || !Array.isArray(leaf.tabs)) return;
+  const active = leaf.tabs.find(t => t.id === leaf.activeTabId);
+  if (active && active.type === 'empty') return; // already on a blank tab
+  const id = _nextWorkspaceId('tab');
+  leaf.tabs.push({ id, title: 'New tab', type: 'empty' });
+  leaf.activeTabId = id;
+}
+
+function _firstLeaf(node) {
+  if (!node) return null;
+  if (node.tabs) return node;
+  for (const c of node.children || []) {
+    const hit = _firstLeaf(c);
+    if (hit) return hit;
+  }
+  return null;
 }
 
 // Re-spawn every floating window persisted from the last session (EH-0004).

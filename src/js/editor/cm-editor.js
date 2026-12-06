@@ -9,10 +9,11 @@
 // Bundled by esbuild into src/vendor/cm-editor.bundle.js (build-free at
 // runtime). Exposes a single global `JasperEditor`.
 
-import { EditorState, EditorSelection, Compartment } from "@codemirror/state";
-import { EditorView, keymap, lineNumbers, highlightActiveLine, drawSelection } from "@codemirror/view";
+import { EditorState, EditorSelection, Compartment, Facet, Prec, RangeSetBuilder } from "@codemirror/state";
+import { EditorView, keymap, lineNumbers, highlightActiveLine, drawSelection, Decoration, ViewPlugin } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
-import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { markdown, markdownLanguage, markdownKeymap } from "@codemirror/lang-markdown";
+import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 // Nested code-fence highlighting (EH-0010 §8 line 334): the three grammars
 // below are statically imported so esbuild bundles them into the editor
 // bundle — no runtime fetch. The editor and the reading-view highlighter
@@ -24,7 +25,10 @@ import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { javascript } from "@codemirror/lang-javascript";
 import { css } from "@codemirror/lang-css";
 import { html } from "@codemirror/lang-html";
-import { HighlightStyle, syntaxHighlighting, LanguageDescription } from "@codemirror/language";
+import {
+  HighlightStyle, syntaxHighlighting, LanguageDescription, LanguageSupport,
+  foldGutter, foldKeymap, foldService, foldNodeProp,
+} from "@codemirror/language";
 import { tags as t } from "@lezer/highlight";
 import { vim, getCM } from "@replit/codemirror-vim";
 import {
@@ -102,6 +106,8 @@ const jasperHighlightStyle = HighlightStyle.define([
 //   vimCompartment:  vim() | [] (vim keymap on/off)
 const modeCompartment = new Compartment();
 const vimCompartment = new Compartment();
+//   prefsCompartment: per-vault editor settings (prefsExtensions below)
+const prefsCompartment = new Compartment();
 
 // ── Nested code-fence languages (EH-0010 §8 line 334) ──────────────────
 // LanguageDescription entries the markdown() extension consults to pick a
@@ -131,10 +137,144 @@ const CODE_LANGUAGES = [
   }),
 ];
 
+// ── Markdown language without its built-in heading fold ──────────────
+// markdown() always bundles `headerIndent` (a heading foldService) into its
+// support list, which would make heading folding impossible to turn off.
+// In lang-markdown 6.x the support array is [htmlTagLanguage.support,
+// headerIndent, ...]: lift headerIndent out and re-add it only when the
+// vault's fold_heading setting is on (prefsExtensions). addKeymap:false so
+// list continuation (markdownKeymap) is likewise gated by smart_indent_lists.
+// The grammar also marks lists, multi-line paragraphs, and code blocks
+// foldable via foldNodeProp; null it out so folding is decided only by
+// fold_heading and fold_indent (Obsidian has no other fold kinds).
+const noSyntaxFolds = { props: [foldNodeProp.add(() => null)] };
+const _md = markdown({
+  base: markdownLanguage,
+  codeLanguages: CODE_LANGUAGES,
+  addKeymap: false,
+  extensions: [noSyntaxFolds],
+});
+const headingFold = _md.support[1];
+const markdownSupport = new LanguageSupport(
+  _md.language,
+  _md.support.filter((ext) => ext !== headingFold),
+);
+
+// ── Per-vault editor prefs ──────────────────────────────────────────────
+// Defaults mirror vault_config.rs BOOL_KEYS so a missing key behaves the
+// same on both sides.
+const DEFAULT_PREFS = Object.freeze({
+  show_line_numbers: false,
+  fold_heading: true,
+  fold_indent: true,
+  show_indentation_guides: true,
+  spellcheck: true,
+  auto_pair_brackets: true,
+  smart_indent_lists: true,
+  paste_html_to_markdown: true,
+  readable_line_length: true,
+});
+
+function normalizePrefs(raw) {
+  const out = { ...DEFAULT_PREFS };
+  if (raw && typeof raw === "object") {
+    for (const k of Object.keys(DEFAULT_PREFS)) {
+      if (typeof raw[k] === "boolean") out[k] = raw[k];
+    }
+  }
+  return out;
+}
+
+// Facet so non-compartment code (the paste handler) can read the live prefs.
+const prefsFacet = Facet.define({
+  combine: (values) => (values.length ? values[values.length - 1] : DEFAULT_PREFS),
+});
+
+const TAB_COLS = 4;
+function leadingCols(text) {
+  let cols = 0;
+  for (const ch of text) {
+    if (ch === " ") cols += 1;
+    else if (ch === "\t") cols += TAB_COLS - (cols % TAB_COLS);
+    else break;
+  }
+  return cols;
+}
+
+// Indent folding: a non-blank line folds the following run of lines that are
+// blank or indented deeper than it (Obsidian's "fold indent").
+const indentFold = foldService.of((state, lineStart, lineEnd) => {
+  const line = state.doc.lineAt(lineStart);
+  if (!line.text.trim()) return null;
+  const base = leadingCols(line.text);
+  let end = null;
+  for (let n = line.number + 1; n <= state.doc.lines; n++) {
+    const next = state.doc.line(n);
+    if (!next.text.trim()) continue;
+    if (leadingCols(next.text) <= base) break;
+    end = next.to;
+  }
+  return end !== null && end > lineEnd ? { from: lineEnd, to: end } : null;
+});
+
+// Indentation guides: a line decoration whose background draws one vertical
+// rule per indent level (CSS in layout.css keys off --cm-indent-levels).
+function buildIndentGuides(view) {
+  const builder = new RangeSetBuilder();
+  for (const { from, to } of view.visibleRanges) {
+    for (let pos = from; pos <= to; ) {
+      const line = view.state.doc.lineAt(pos);
+      const levels = Math.floor(leadingCols(line.text) / TAB_COLS);
+      if (levels > 0) {
+        builder.add(line.from, line.from, Decoration.line({
+          class: "cm-indent-guides",
+          attributes: { style: `--cm-indent-levels:${Math.min(levels, 16)}` },
+        }));
+      }
+      pos = line.to + 1;
+    }
+  }
+  return builder.finish();
+}
+const indentGuides = ViewPlugin.fromClass(class {
+  constructor(view) { this.decorations = buildIndentGuides(view); }
+  update(u) {
+    if (u.docChanged || u.viewportChanged) this.decorations = buildIndentGuides(u.view);
+  }
+}, { decorations: (v) => v.decorations });
+
+// Extensions for the prefs compartment. Rebuilt wholesale on every change:
+// cheap, and avoids one compartment per setting.
+function prefsExtensions(rawPrefs) {
+  const p = normalizePrefs(rawPrefs);
+  const exts = [prefsFacet.of(p)];
+  const gutters = p.show_line_numbers || p.fold_heading || p.fold_indent;
+  if (p.show_line_numbers) exts.push(lineNumbers());
+  if (p.fold_heading) exts.push(headingFold);
+  if (p.fold_indent) exts.push(indentFold);
+  if (p.fold_heading || p.fold_indent) {
+    exts.push(foldGutter(), keymap.of(foldKeymap));
+  }
+  // The base theme hides .cm-gutters; show them only when one is in use.
+  // Prec.high: same-specificity theme rules otherwise lose to jasperTheme.
+  if (gutters) {
+    exts.push(Prec.high(EditorView.theme({
+      ".cm-gutters": { display: "flex", backgroundColor: "transparent", border: "none", color: "var(--text-faint, #878e9c)" },
+    })));
+  }
+  if (p.show_indentation_guides) exts.push(indentGuides);
+  exts.push(EditorView.contentAttributes.of({ spellcheck: p.spellcheck ? "true" : "false" }));
+  if (p.auto_pair_brackets) exts.push(closeBrackets(), keymap.of(closeBracketsKeymap));
+  if (p.smart_indent_lists) exts.push(Prec.high(keymap.of(markdownKeymap)));
+  if (!p.readable_line_length) {
+    exts.push(Prec.high(EditorView.theme({ ".cm-content": { maxWidth: "none", margin: "0" } })));
+  }
+  return exts;
+}
+
 // Base extensions shared by both edit modes.
 function baseExtensions({ onChange, onPaste }) {
   return [
-    lineNumbers(),
     history(),
     drawSelection(),
     highlightActiveLine(),
@@ -154,7 +294,8 @@ function baseExtensions({ onChange, onPaste }) {
     // ```info-string fence to its matching grammar (CODE_LANGUAGES above),
     // whose tokens are then colored by the code-tag entries in
     // jasperHighlightStyle. Previously `[]`, which left fenced code plain.
-    markdown({ base: markdownLanguage, codeLanguages: CODE_LANGUAGES }),
+    // Heading fold + list keymap are lifted out into prefsExtensions.
+    markdownSupport,
     // Fire the app's debounced-save + word-count path on every doc change.
     EditorView.updateListener.of((update) => {
       if (update.docChanged && typeof onChange === "function") {
@@ -197,7 +338,8 @@ function baseExtensions({ onChange, onPaste }) {
           if (_handleImagePaste(imgItem, view, event, onPaste)) handledImage = true;
         }
         if (handledImage) return true;
-        if (htmlItem) {
+        // paste_html_to_markdown off: let the default plain-text paste run.
+        if (htmlItem && view.state.facet(prefsFacet).paste_html_to_markdown) {
           const html = cd.getData("text/html");
           if (html && html.trim()) {
             // Async: preventDefault already ran; insert lands when conversion resolves.
@@ -252,7 +394,7 @@ function baseExtensions({ onChange, onPaste }) {
  */
 function create(parentEl, opts) {
   if (!parentEl) throw new Error("JasperEditor.create: parentEl is required");
-  const { initialDoc = "", onChange, onLinkClick, onPaste, vim: vimOn = false } = opts || {};
+  const { initialDoc = "", onChange, onLinkClick, onPaste, vim: vimOn = false, prefs } = opts || {};
 
   // Clear any previous editor content (e.g. re-mounting a tab).
   parentEl.innerHTML = "";
@@ -263,6 +405,7 @@ function create(parentEl, opts) {
       ...baseExtensions({ onChange, onPaste }),
       modeCompartment.of([]),                 // default: source mode (raw markdown)
       vimCompartment.of(vimOn ? vim() : []),  // seed from caller so tabs opened while vim is on start in vim
+      prefsCompartment.of(prefsExtensions(prefs)),
     ],
   });
 
@@ -294,9 +437,12 @@ function create(parentEl, opts) {
     },
     /**
      * Reconfigure the editor mode + vim state without rebuilding the view.
-     * @param {object} cfg { mode?: 'source'|'live', vim?: boolean }
+     * @param {object} cfg { mode?: 'source'|'live', vim?: boolean, prefs?: object }
      */
-    reconfigure({ mode, vim: vimOn } = {}) {
+    reconfigure({ mode, vim: vimOn, prefs } = {}) {
+      if (prefs !== undefined) {
+        view.dispatch({ effects: prefsCompartment.reconfigure(prefsExtensions(prefs)) });
+      }
       if (mode !== undefined) {
         // Both source and live use the same decoration set for now; the
         // compartment is the extension point a future live-preview plugin
@@ -369,5 +515,5 @@ function livePreviewExt(mode) {
 // EditorSelection is re-exported so callers (editor_ui.js wrapSelection) can
 // build ranges via a named factory instead of reaching through a live
 // selection's .constructor (an undocumented CM6 internal).
-export { create, getCM, EditorSelection };
-export default { create, getCM, EditorSelection };
+export { create, getCM, EditorSelection, DEFAULT_PREFS };
+export default { create, getCM, EditorSelection, DEFAULT_PREFS };

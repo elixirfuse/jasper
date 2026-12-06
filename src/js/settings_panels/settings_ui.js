@@ -86,6 +86,7 @@ function renderSettingsPanel(tab) {
   if (tab === 'community-plugins') {
     _initCommunityPluginsPanel();
   }
+  if (tab === 'keychain' && typeof _initKeychainPanel === 'function') _initKeychainPanel();
   translateDOMTree(content);
 }
 
@@ -275,6 +276,10 @@ function _applySettingsToPanel() {
   // ── Files settings ──
   _reflectSelect('setting-default-file', c.default_file_mode);
   _reflectSelect('setting-note-location', c.default_note_location);
+  const noteFolder = document.getElementById('note-folder-input');
+  if (noteFolder) noteFolder.value = typeof c.new_note_folder === 'string' ? c.new_note_folder : '';
+  const noteFolderRow = document.getElementById('note-folder-row');
+  if (noteFolderRow) noteFolderRow.style.display = c.default_note_location === 'specific' ? '' : 'none';
   _reflectSelect('setting-link-format', c.new_link_format);
   _reflectToggle('setting-auto-update-links', c.auto_update_links);
   _reflectToggle('setting-use-wikilinks', c.use_wikilinks);
@@ -332,6 +337,30 @@ function _reflectSelect(id, value) {
   if (el && typeof value === 'string') el.value = value;
 }
 
+// Boolean vault settings that are pure CSS switches, mirrored as data-*
+// attributes on <html> (rules in layout.css). Absent key = Rust default.
+//   readable_line_length (default on)  -> data-readable-lines="off" when off
+//   strict_line_breaks   (default off) -> data-strict-breaks="on" when on
+//   show_ribbon          (default on)  -> data-ribbon="off" when off
+//   show_inline_title    (default on)  -> data-inline-title="off" when off
+//   show_tab_title_bar   (default on)  -> data-tab-header="off" when off
+// Jasper folded Obsidian's per-tab view header into the tab strip, so
+// show_tab_title_bar drives the strip's view-action buttons (.tab-actions);
+// the legacy .tab-title-bar row stays hidden regardless.
+const LAYOUT_FLAG_KEYS = [
+  'readable_line_length', 'strict_line_breaks', 'show_ribbon',
+  'show_inline_title', 'show_tab_title_bar',
+];
+function _applyLayoutFlags(settings) {
+  const root = document.documentElement;
+  const set = (attr, on) => { if (on) root.setAttribute(attr, on); else root.removeAttribute(attr); };
+  set('data-readable-lines', settings.readable_line_length === false ? 'off' : null);
+  set('data-strict-breaks', settings.strict_line_breaks === true ? 'on' : null);
+  set('data-ribbon', settings.show_ribbon === false ? 'off' : null);
+  set('data-inline-title', settings.show_inline_title === false ? 'off' : null);
+  set('data-tab-header', settings.show_tab_title_bar === false ? 'off' : null);
+}
+
 // Apply stored settings to the document (CSS vars) — called once on startup
 // so the app looks right before the settings panel is ever opened.
 function applySettingsToDom(settings) {
@@ -352,6 +381,7 @@ function applySettingsToDom(settings) {
   _applyFontFamily(settings.font_family);
   // Interface direction (Settings > Interface > Right-to-left interface).
   if (typeof applyInterfaceDirection === 'function') applyInterfaceDirection(settings);
+  _applyLayoutFlags(settings);
 
   // Theme + color scheme are GLOBAL (state.settings), not part of the per-vault
   // `settings` arg — but this runs on boot and every vault-open, so re-assert

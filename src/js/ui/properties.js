@@ -160,6 +160,15 @@ function renderPropertiesPanel(leafId) {
     panel.innerHTML = '';
     return;
   }
+  // Settings > Editor > Properties in document: 'hidden' hides the panel;
+  // 'source' also hides it, since the editor already shows the raw YAML
+  // (there is no live-preview frontmatter widget to switch to source).
+  const display = state.vaultConfig && state.vaultConfig.properties_display;
+  if (display === 'hidden' || display === 'source') {
+    panel.classList.add('hidden');
+    panel.innerHTML = '';
+    return;
+  }
   if (!window.__TAURI__) { panel.classList.add('hidden'); return; } // headless
   const isCurrent = _propertiesSeq();
   // types.json (property -> widget type) decides which rows get the date
@@ -173,6 +182,13 @@ function renderPropertiesPanel(leafId) {
       _fillPropertiesPanel(panel, meta || {}, { types: typeMap || {}, path: tab.path });
     })
     .catch(() => { /* transient: leave the panel as-is */ });
+}
+
+// Re-render every pane's properties panel (properties_display changed).
+function renderAllPropertiesPanels() {
+  document.querySelectorAll('.workspace-leaf[data-leaf-id]').forEach((el) => {
+    renderPropertiesPanel(el.dataset.leafId);
+  });
 }
 
 // Build the properties-panel DOM from a FileMetadataView.

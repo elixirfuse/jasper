@@ -1,23 +1,20 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Instant;
 
-use gpui::{
-    canvas, div, list, prelude::*, px, Context, ListAlignment, ListState, PathPromptOptions, Window,
-};
+use gpui::{canvas, div, list, prelude::*, px, Context, ListAlignment, ListState, Window};
 use jasper_core::security::FileNode;
 
 use crate::buffer::Revision;
 use crate::markdown::DocumentIr;
 use crate::telemetry::FrameSample;
-use crate::theme::ContrastMode;
+use crate::theme::{ContrastMode, Rgba};
 use crate::DocumentSession;
 
 use super::chrome::{render_sidebar, render_status_banner, render_status_bar, render_toolbar};
 use super::render_blocks::render_document_block;
-use super::render_inlines::InlineClickAction;
-use super::{c, load_vault_file, load_vault_notes, SAMPLES};
+use super::{c, SAMPLES};
 
 #[derive(Debug, Clone)]
 pub(super) enum StatusNotice {
@@ -36,231 +33,84 @@ struct FrameProbe {
 
 pub struct JasperGpuView {
     pub(super) session: DocumentSession,
-    cached_ir: Rc<DocumentIr>,
-    cached_rev: Option<Revision>,
-    blocks_list: ListState,
+    pub(super) cached_ir: Rc<DocumentIr>,
+    /// `DocumentSession::cache_key()` of `cached_ir`; keyed on session id too,
+    /// since every newly opened note starts at `Revision(0)`.
+    cached_key: Option<(u64, Revision)>,
+    pub(super) blocks_list: ListState,
     pub(super) vault_root: Option<PathBuf>,
-    pub(super) vault_files: Vec<FileNode>,
+    /// Markdown notes for the sidebar. `Rc` so each frame's render shares the
+    /// list instead of deep-cloning every `FileNode`.
+    pub(super) vault_files: Rc<[FileNode]>,
+    /// Every vault file path (notes + attachments) for link resolution.
+    pub(super) vault_all_paths: Rc<[String]>,
     pub(super) active_sample: usize,
-    status_notice: Option<StatusNotice>,
+    /// Per-vault accent from `.jasper/*.json`; `None` while showing samples.
+    pub(super) vault_accent: Option<Rgba>,
+    pub(super) status_notice: Option<StatusNotice>,
     pending_sample: Rc<RefCell<Option<FrameSample>>>,
+    /// When the previous frame's probe painted; feeds `FrameSample::interval_us`.
+    last_paint: Rc<Cell<Option<Instant>>>,
+    /// Status-bar GPU label from `Window::gpu_specs()`, probed once. gpui
+    /// 0.2.2 only reports it on Linux (Vulkan); `None` on macOS and Windows.
+    pub(super) gpu_label: Option<String>,
+    gpu_probed: bool,
+    /// Bumped per navigation request; stale background results are dropped.
+    pub(super) nav_generation: u64,
 }
 
 impl JasperGpuView {
+    /// Starts on the built-in sample notes; call `open_path_on_disk` to load a vault.
     pub fn new() -> Self {
-        Self::with_initial_path(None)
-    }
-
-    pub fn with_initial_path(initial_path: Option<PathBuf>) -> Self {
         let first = &SAMPLES[0];
         let mut session = DocumentSession::open(first.path, first.body)
             .expect("built-in sample note is valid and within size limits");
         let (ir, _) = session.ensure_ir();
         let cached_ir = Rc::new(ir.clone());
-        let cached_rev = Some(session.buffer.revision());
+        let cached_key = Some(session.cache_key());
         let blocks_list = ListState::new(cached_ir.blocks.len(), ListAlignment::Top, px(200.0));
 
-        let mut view = Self {
+        Self {
             session,
             cached_ir,
-            cached_rev,
+            cached_key,
             blocks_list,
             vault_root: None,
-            vault_files: Vec::new(),
+            vault_files: Rc::from(Vec::new()),
+            vault_all_paths: Rc::from(Vec::new()),
             active_sample: 0,
+            vault_accent: None,
             status_notice: None,
             pending_sample: Rc::new(RefCell::new(None)),
-        };
-
-        if let Some(path) = initial_path {
-            view.open_path_on_disk(path);
-        }
-        view
-    }
-
-    fn open_path_on_disk(&mut self, path: PathBuf) {
-        if path.is_file() {
-            if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
-                let rel = name.to_string_lossy().into_owned();
-                if let Ok((root, files)) = load_vault_notes(parent) {
-                    self.vault_root = Some(root);
-                    self.vault_files = files;
-                    self.open_vault_rel(&rel);
-                    return;
-                }
-            }
-        }
-        match load_vault_notes(&path) {
-            Ok((root, files)) => {
-                let first_rel = files
-                    .iter()
-                    .find(|n| {
-                        n.name.eq_ignore_ascii_case("home.md")
-                            || n.name.eq_ignore_ascii_case("readme.md")
-                    })
-                    .or_else(|| files.first())
-                    .map(|n| n.rel_path.clone());
-                self.vault_root = Some(root);
-                self.vault_files = files;
-                if let Some(rel) = first_rel {
-                    self.open_vault_rel(&rel);
-                } else {
-                    self.status_notice = Some(StatusNotice::Info(
-                        "Opened vault contains no .md notes.".to_string(),
-                    ));
-                }
-            }
-            Err(err) => {
-                self.status_notice = Some(StatusNotice::Warning(err));
-            }
+            last_paint: Rc::new(Cell::new(None)),
+            gpu_label: None,
+            gpu_probed: false,
+            nav_generation: 0,
         }
     }
 
-    pub(super) fn open_vault_rel(&mut self, rel: &str) {
-        let Some(root) = self.vault_root.as_ref() else {
-            return;
-        };
-        match load_vault_file(root, rel) {
-            Ok(content) => match DocumentSession::open(rel, &content) {
-                Ok(mut next) => {
-                    next.theme_id = self.session.theme_id;
-                    next.contrast = self.session.contrast;
-                    next.typography = self.session.typography;
-                    next.telemetry = self.session.telemetry.clone();
-                    self.session = next;
-                    self.status_notice = None;
-                    self.sync_ir_and_list();
-                }
-                Err(err) => {
-                    self.status_notice = Some(StatusNotice::Warning(err.to_string()));
-                }
-            },
-            Err(err) => {
-                self.status_notice = Some(StatusNotice::Warning(err));
-            }
-        }
-    }
-
-    pub(super) fn select_sample(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some(note) = SAMPLES.get(index) {
-            if let Ok(mut next) = DocumentSession::open(note.path, note.body) {
-                next.theme_id = self.session.theme_id;
-                next.contrast = self.session.contrast;
-                next.typography = self.session.typography;
-                next.telemetry = self.session.telemetry.clone();
-                self.session = next;
-                self.active_sample = index;
-                self.status_notice = None;
-                self.sync_ir_and_list();
-                cx.notify();
-            }
-        }
+    /// Swaps in a newly opened note, carrying over view preferences and telemetry.
+    pub(super) fn replace_session(&mut self, mut next: DocumentSession) {
+        next.theme_id = self.session.theme_id;
+        next.contrast = self.session.contrast;
+        next.typography = self.session.typography;
+        next.telemetry = self.session.telemetry.clone();
+        self.session = next;
+        self.status_notice = None;
+        self.sync_ir_and_list();
     }
 
     fn sync_ir_and_list(&mut self) -> u64 {
-        let rev = self.session.buffer.revision();
-        if self.cached_rev == Some(rev) {
+        let key = self.session.cache_key();
+        if self.cached_key == Some(key) {
             return 0;
         }
         let (ir, parse_us) = self.session.ensure_ir();
         let next_ir = Rc::new(ir.clone());
         self.blocks_list.reset(next_ir.blocks.len());
         self.cached_ir = next_ir;
-        self.cached_rev = Some(rev);
+        self.cached_key = Some(key);
         parse_us
-    }
-
-    pub(super) fn prompt_open_vault(&mut self, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Open Jasper Vault".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(mut paths))) = rx.await {
-                if let Some(dir) = paths.pop() {
-                    let _ = this.update(cx, |view, cx| {
-                        view.open_path_on_disk(dir);
-                        cx.notify();
-                    });
-                }
-            }
-        })
-        .detach();
-    }
-
-    pub(super) fn handle_inline_action(
-        &mut self,
-        action: InlineClickAction,
-        cx: &mut Context<Self>,
-    ) {
-        match action {
-            InlineClickAction::OpenExternal(url) => {
-                cx.open_url(&url);
-            }
-            InlineClickAction::ConfirmExternal { scheme, url } => {
-                self.status_notice = Some(StatusNotice::ConfirmExternal { scheme, url });
-                cx.notify();
-            }
-            InlineClickAction::BlockedLink { reason } => {
-                self.status_notice = Some(StatusNotice::Warning(format!(
-                    "Blocked unsafe link ({reason})"
-                )));
-                cx.notify();
-            }
-            InlineClickAction::OpenWikilink { target } => {
-                self.resolve_and_open_wikilink(&target);
-                cx.notify();
-            }
-        }
-    }
-
-    fn resolve_and_open_wikilink(&mut self, target: &str) {
-        let clean = target.split('#').next().unwrap_or(target).trim();
-        if clean.is_empty() {
-            return;
-        }
-        if self.vault_root.is_some() {
-            let with_md = if clean.to_ascii_lowercase().ends_with(".md") {
-                clean.to_string()
-            } else {
-                format!("{clean}.md")
-            };
-            if let Some(found) = self
-                .vault_files
-                .iter()
-                .find(|n| {
-                    n.rel_path.eq_ignore_ascii_case(clean)
-                        || n.rel_path.eq_ignore_ascii_case(&with_md)
-                        || n.name.eq_ignore_ascii_case(&with_md)
-                })
-                .map(|n| n.rel_path.clone())
-            {
-                self.open_vault_rel(&found);
-                return;
-            }
-        } else if let Some((idx, _)) = SAMPLES.iter().enumerate().find(|(_, s)| {
-            let stem = s.title.strip_suffix(".md").unwrap_or(s.title);
-            stem.eq_ignore_ascii_case(clean)
-                || s.title.eq_ignore_ascii_case(clean)
-                || s.path.eq_ignore_ascii_case(clean)
-        }) {
-            if let Ok(mut next) = DocumentSession::open(SAMPLES[idx].path, SAMPLES[idx].body) {
-                next.theme_id = self.session.theme_id;
-                next.contrast = self.session.contrast;
-                next.typography = self.session.typography;
-                next.telemetry = self.session.telemetry.clone();
-                self.session = next;
-                self.active_sample = idx;
-                self.status_notice = None;
-                self.sync_ir_and_list();
-                return;
-            }
-        }
-        self.status_notice = Some(StatusNotice::Info(format!(
-            "Note not found in current vault: {clean}"
-        )));
     }
 
     pub(super) fn clear_notice(&mut self, cx: &mut Context<Self>) {
@@ -294,13 +144,29 @@ impl Default for JasperGpuView {
 }
 
 impl Render for JasperGpuView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.gpu_probed {
+            self.gpu_probed = true;
+            self.gpu_label = window.gpu_specs().map(|specs| {
+                // Software rasterizers (llvmpipe/lavapipe) are the usual reason
+                // a Linux run misses 120 Hz, so call it out explicitly.
+                if specs.is_software_emulated {
+                    format!("software rendering ({})", specs.device_name)
+                } else {
+                    specs.device_name
+                }
+            });
+        }
+
         if let Some(prev) = self.pending_sample.borrow_mut().take() {
             self.session.record_frame(prev);
         }
 
         let parse_us = self.sync_ir_and_list();
-        let palette = self.session.palette();
+        let mut palette = self.session.palette();
+        if let Some(accent) = self.vault_accent {
+            palette = palette.with_accent(accent);
+        }
         let typography = self.session.typography;
         let total_lines = self.session.buffer.line_count();
 
@@ -334,6 +200,7 @@ impl Render for JasperGpuView {
         let probe_prepaint = probe.clone();
         let probe_paint = probe;
         let pending_for_paint = self.pending_sample.clone();
+        let last_paint = self.last_paint.clone();
         let telemetry_probe = canvas(
             move |_bounds, _window, _cx| {
                 probe_prepaint.borrow_mut().prepaint_end = Some(Instant::now());
@@ -344,10 +211,12 @@ impl Render for JasperGpuView {
                 let prepaint_end = p.prepaint_end.unwrap_or(now);
                 let layout_us = prepaint_end.duration_since(p.frame_start).as_micros() as u64;
                 let paint_us = now.duration_since(prepaint_end).as_micros() as u64;
+                let interval_us = FrameSample::interval_from(last_paint.replace(Some(now)), now);
                 *pending_for_paint.borrow_mut() = Some(FrameSample {
                     parse_us: p.parse_us,
                     layout_us,
                     paint_us,
+                    interval_us,
                     visible_lines: p.visible_lines,
                     total_lines: p.total_lines,
                 });

@@ -81,7 +81,7 @@ function showConfirmDeleteDialog(name) {
     msgEl.innerHTML = I18n.t('dialog.confirm_delete', { name: `<strong id="confirm-delete-name">${_escapeHtml(name)}</strong>` });
   }
   if (subEl) {
-    const mode = (state.vaultConfig && state.vaultConfig.delete_mode) || 'trash';
+    const mode = (state.vaultConfig && state.vaultConfig.delete_mode) || 'system';
     if (mode === 'permanent') {
       subEl.setAttribute('data-i18n-text', 'dialog.confirm_delete_sub_permanent');
       subEl.textContent = I18n.t('dialog.confirm_delete_sub_permanent');

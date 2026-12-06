@@ -73,6 +73,20 @@ pub fn hotkeys_path(root: &Path) -> std::path::PathBuf {
 /// (mirrors the per-vault config read: missing file ≡ no overrides ≡ defaults).
 /// A non-object JSON or parse error is treated as empty so a corrupt file can
 /// never brick keybindings — the merge then yields the safe defaults.
+// Bounds for untrusted (synced) hotkeys.json content. Generous for real use
+// (the longest default chord is ~20 chars); they exist so a hostile file can't
+// push oversized or control-char strings into the UI or the settings panel.
+pub(crate) const MAX_COMMAND_ID_LEN: usize = 128;
+pub(crate) const MAX_CHORD_LEN: usize = 64;
+pub(crate) const MAX_CHORDS_PER_COMMAND: usize = 8;
+pub(crate) const MAX_OVERRIDES: usize = 2048;
+
+/// Non-empty, within `max` chars, no control characters. Chord punctuation
+/// (`,` `[` `=` …) stays allowed; the frontend escapes on render.
+fn is_sane_str(s: &str, max: usize) -> bool {
+    !s.is_empty() && s.chars().count() <= max && !s.chars().any(char::is_control)
+}
+
 fn read_overrides(root: &Path) -> Result<HotkeyMap, SettingsError> {
     let path = hotkeys_path(root);
     if !path.exists() {
@@ -84,6 +98,12 @@ fn read_overrides(root: &Path) -> Result<HotkeyMap, SettingsError> {
         Value::Object(obj) => {
             let mut out = HotkeyMap::new();
             for (k, v) in obj {
+                if out.len() >= MAX_OVERRIDES {
+                    break;
+                }
+                if !is_sane_str(&k, MAX_COMMAND_ID_LEN) {
+                    continue;
+                }
                 match v {
                     // An array is an explicit override — including an empty
                     // one (or one that filters down to empty), which is the
@@ -94,13 +114,14 @@ fn read_overrides(root: &Path) -> Result<HotkeyMap, SettingsError> {
                         let chords: Vec<String> = arr
                             .into_iter()
                             .filter_map(|x| match x {
-                                Value::String(s) if !s.is_empty() => Some(s),
+                                Value::String(s) if is_sane_str(&s, MAX_CHORD_LEN) => Some(s),
                                 _ => None,
                             })
+                            .take(MAX_CHORDS_PER_COMMAND)
                             .collect();
                         out.insert(k, chords);
                     }
-                    Value::String(s) if !s.is_empty() => {
+                    Value::String(s) if is_sane_str(&s, MAX_CHORD_LEN) => {
                         out.insert(k, vec![s]);
                     }
                     // Malformed (wrong type, or empty string): drop.

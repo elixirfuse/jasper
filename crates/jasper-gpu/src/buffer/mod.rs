@@ -1,4 +1,8 @@
-//! Chunked line-indexed UTF-8 text buffer and O(visible) viewport culling for 120 FPS rendering.
+//! Chunked line-indexed UTF-8 text buffer with bounded undo/redo.
+//!
+//! Offset-to-line lookup walks per-chunk byte totals (`CHUNK_LINES` lines each),
+//! so it is O(N / 64) plus one chunk, not O(log N). Viewport culling is done by
+//! GPUI's `list()` in the shell, not by this buffer.
 
 mod helpers;
 
@@ -13,8 +17,6 @@ use crate::security::{SecurityError, MAX_DOCUMENT_BYTES, MAX_LINE_BYTES};
 use helpers::{
     build_chunk_bytes, push_bounded, split_lines_preserving_terminator, validate_document_limits,
 };
-
-pub use helpers::ViewportWindow;
 
 /// Number of lines aggregated per chunk in [`TextBuffer::chunk_bytes`].
 pub(super) const CHUNK_LINES: usize = 64;

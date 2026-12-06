@@ -95,6 +95,8 @@ const state = {
   // Loaded from the Rust backend on startup (EH-0009).
   // Shape mirrors the Rust Settings struct: { vault_path, insider, ... } (global flags).
   settings: null,
+  // True once state.settings came from get_settings (gates _persistSettings).
+  settingsLoaded: false,
   // Per-vault config (EH-0015 §2): the merged appearance+app map for the
   // currently-open vault. Loaded after a vault opens; hot-reloaded by the
   // `vault://config-changed` watcher event. null when no vault is open.
@@ -105,6 +107,9 @@ const state = {
   // as the key for the per-device plugin trust store (api.isPluginTrusted /
   // api.trustPlugin) so consent is scoped per vault, not global.
   activeVaultId: null,
+  // True once a vault has been opened (even if it contains 0 visible files),
+  // distinguishing an empty vault from "no vault open".
+  vaultOpen: false,
   // Vim keymap toggle (EH-0010). Persisted to localStorage['jasper.vim'].
   vimMode: false,
   // Hotkey registry (EH-0016). Shape: { commandId: [chord, ...] }. Seeded from

@@ -183,6 +183,8 @@ function reconcileVaultTree(nodes) {
 // no-vault fallback (vault manager) is not drawn over a phantom layout.
 function _clearStartupSnapshot() {
   VAULT = [];
+  if (typeof state !== 'undefined') state.vaultOpen = false;
+  if (typeof updateVaultNameLabel === 'function') updateVaultNameLabel(null);
   if (typeof createEmptyWorkspace === 'function') state.workspace = createEmptyWorkspace();
   document.body.classList.remove('startup-snapshot');
   _renderWorkspaceSkeleton();
@@ -208,6 +210,8 @@ async function bootOpenVault(target) {
     throw err;
   }
   state.activeVaultId = target.id;
+  state.vaultOpen = true;
+  if (typeof updateVaultNameLabel === 'function') updateVaultNameLabel(target.path);
   reconcileVaultTree(nodes);
   // Loads appearance, hotkeys and the REAL workspace, then renderWorkspaceTree
   // (which mounts tab content now that files are readable).

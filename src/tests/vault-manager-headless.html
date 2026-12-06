@@ -56,6 +56,15 @@
         <label class="vault-copy-option"><input type="checkbox" data-copy="snippets" checked /><span data-i18n-text="vault.copy_snippets">CSS snippets</span></label>
         <div class="vault-copy-note" data-i18n-text="vault.copy_plugins_note">Copied community plugins and CSS snippets stay off until you enable and trust them in the new vault.</div>
       </div>
+      <div class="vault-create-conflict hidden" id="vault-create-conflict">
+        <div class="vault-conflict-msg" id="vault-conflict-msg"></div>
+        <div class="vault-conflict-path" id="vault-conflict-path"></div>
+        <div class="vault-conflict-note hidden" id="vault-conflict-note" data-i18n-text="vault.overwrite_note">Moves the existing folder to Trash, then creates a fresh vault.</div>
+        <div class="vault-conflict-actions">
+          <button class="settings-btn primary" id="vault-conflict-open" data-action="vault-create-use-existing" data-i18n-text="vault.open_existing">Open existing folder</button>
+          <button class="settings-btn danger hidden" id="vault-conflict-overwrite" data-action="vault-create-overwrite" data-i18n-text="vault.overwrite_trash">Move to Trash &amp; overwrite</button>
+        </div>
+      </div>
       <div class="vault-create-actions">
         <button class="settings-btn" data-action="vault-create-cancel" data-i18n-text="generic.cancel">Cancel</button>
         <button class="settings-btn primary" data-action="vault-create-confirm" data-i18n-text="generic.create">Create</button>
@@ -64,6 +73,9 @@
     <div class="vault-manager-actions" id="vault-manager-actions">
       <button class="settings-btn primary" data-action="vault-create" data-i18n-text="vault.create_new">Create new vault</button>
       <button class="settings-btn" data-action="vault-open-folder" data-i18n-text="vault.open_folder">Open folder as vault</button>
+    </div>
+    <div class="vault-manager-bypass hidden" id="vault-manager-bypass">
+      <button class="vault-bypass-btn" data-action="vault-browse-without" data-i18n-text="vault.browse_without">Browse without a vault</button>
     </div>
   </div>
 </div>
@@ -116,6 +128,8 @@ async function _applyOpenedVault(nodes) { appliedTrees.push(nodes); return; }
 // ── Tauri stub ───────────────────────────────────────────
 const invokeLog = [];
 const mockVaults = new Map(); // id -> { path, ts, open }
+let mockCreateConflict = null;
+let mockTargetInfo = null;
 const TREE = [
   { kind: 'folder', name: 'Notes', rel_path: 'Notes', depth: 0 },
   { kind: 'file',   name: 'a.md',  rel_path: 'a.md',  depth: 0 },
@@ -123,6 +137,8 @@ const TREE = [
 function resetMock() {
   invokeLog.length = 0;
   appliedTrees = [];
+  mockCreateConflict = null;
+  mockTargetInfo = null;
   const t = document.getElementById('toast');
   if (t) t.textContent = '';
 }
@@ -145,7 +161,14 @@ window.__TAURI__ = {
           return Promise.resolve(TREE);
         }
         case 'create_vault':
+          if (mockCreateConflict && !args.mode) {
+            return Promise.reject(mockCreateConflict);
+          }
           return Promise.resolve(TREE);
+        case 'inspect_vault_target':
+          return Promise.resolve(mockTargetInfo);
+        case 'promote_starter_window':
+          return Promise.resolve(null);
         case 'add_vault':
           return Promise.resolve({ id: 'idAdded', path: args.path });
         case 'remove_vault': {
@@ -340,6 +363,109 @@ window.__TAURI__ = {
     assert('force close hides the modal', $('vault-manager-modal').classList.contains('hidden'));
   } catch (e) {
     assert('scenario 5 threw: ' + (e && e.message), false);
+  }
+
+  // ── 6. AlreadyExists triggers inspect + conflict resolution options ────────
+  try {
+    resetMock();
+    openVaultManager({ dismissable: true });
+    await new Promise(r => setTimeout(r, 30));
+    _showVaultCreateForm();
+    $('vault-create-name').value = 'test';
+    $('vault-create-parent').value = '/home/me/Downloads';
+    mockCreateConflict = { code: 'AlreadyExists', message: 'already exists' };
+    mockTargetInfo = {
+      exists: true,
+      is_dir: true,
+      is_symlink: false,
+      is_empty: false,
+      entry_count: 2,
+      has_jasper: false,
+      has_obsidian: false,
+      already_registered: false,
+      nested_conflict: false,
+      target_path: '/home/me/Downloads/test',
+    };
+
+    await _vaultManagerCreateConfirm();
+    assert('AlreadyExists invokes inspect_vault_target',
+      invokeLog.some(c => c.cmd === 'inspect_vault_target' && c.args.name === 'test'));
+    assert('conflict box revealed', !$('vault-create-conflict').classList.contains('hidden'));
+    assert('conflict message includes count',
+      ($('vault-conflict-msg').textContent || '').includes('2'));
+    assert('overwrite button shown for non-empty dir',
+      !$('vault-conflict-overwrite').classList.contains('hidden'));
+
+    // Editing the name clears the conflict box
+    $('vault-create-name').value = 'test2';
+    $('vault-create-name').dispatchEvent(new Event('input'));
+    assert('editing name hides conflict box',
+      $('vault-create-conflict').classList.contains('hidden'));
+
+    // Re-trigger conflict, then test Open existing and Overwrite modes
+    $('vault-create-name').value = 'test';
+    await _vaultManagerCreateConfirm();
+    await _vaultManagerCreateConfirm('use_existing');
+    const useCall = invokeLog.filter(c => c.cmd === 'create_vault' && c.args.mode === 'use_existing')[0];
+    assert('use_existing sends mode: use_existing', !!useCall);
+
+    // Trigger conflict again and test overwrite mode
+    resetMock();
+    openVaultManager({ dismissable: true });
+    await new Promise(r => setTimeout(r, 30));
+    _showVaultCreateForm();
+    $('vault-create-name').value = 'test';
+    $('vault-create-parent').value = '/home/me/Downloads';
+    mockCreateConflict = { code: 'AlreadyExists', message: 'already exists' };
+    mockTargetInfo = {
+      exists: true, is_dir: true, is_symlink: false, is_empty: false, entry_count: 2,
+      has_jasper: false, has_obsidian: false, already_registered: false, nested_conflict: false,
+      target_path: '/home/me/Downloads/test',
+    };
+    await _vaultManagerCreateConfirm();
+    await _vaultManagerCreateConfirm('overwrite');
+    const overwriteCall = invokeLog.filter(c => c.cmd === 'create_vault' && c.args.mode === 'overwrite')[0];
+    assert('overwrite sends mode: overwrite', !!overwriteCall);
+  } catch (e) {
+    assert('scenario 6 threw: ' + (e && e.message), false);
+  }
+
+  // ── 7. AlreadyExists on a regular file toasts and hides conflict actions ──
+  try {
+    resetMock();
+    openVaultManager({ dismissable: true });
+    await new Promise(r => setTimeout(r, 30));
+    _showVaultCreateForm();
+    $('vault-create-name').value = 'file.txt';
+    $('vault-create-parent').value = '/home/me/Downloads';
+    mockCreateConflict = { code: 'AlreadyExists', message: 'already exists' };
+    mockTargetInfo = {
+      exists: true, is_dir: false, is_symlink: false, is_empty: false, entry_count: 0,
+      has_jasper: false, has_obsidian: false, already_registered: false, nested_conflict: false,
+      target_path: '/home/me/Downloads/file.txt',
+    };
+    await _vaultManagerCreateConfirm();
+    assert('file conflict keeps conflict panel hidden',
+      $('vault-create-conflict').classList.contains('hidden'));
+    assert('file conflict surfaces toast', ($('toast').textContent || '').length > 0);
+  } catch (e) {
+    assert('scenario 7 threw: ' + (e && e.message), false);
+  }
+
+  // ── 8. Startup bypass ("Browse without a vault") ──────────────────────────
+  try {
+    resetMock();
+    openVaultManager({ dismissable: false });
+    await new Promise(r => setTimeout(r, 30));
+    assert('bypass button visible when non-dismissable',
+      !$('vault-manager-bypass').classList.contains('hidden'));
+    _vaultManagerBrowseWithout();
+    assert('browse without closes modal',
+      $('vault-manager-modal').classList.contains('hidden'));
+    assert('browse without invokes promote_starter_window',
+      invokeLog.some(c => c.cmd === 'promote_starter_window'));
+  } catch (e) {
+    assert('scenario 8 threw: ' + (e && e.message), false);
   }
 
   finish();

@@ -1,3 +1,5 @@
+use jasper_core::scanner::{is_tag_boundary, tag_name_len};
+
 use crate::security::{sanitize_identifier_text, sanitize_prose_text, LinkPolicy};
 
 use super::InlineSpan;
@@ -164,8 +166,9 @@ pub fn parse_inlines(input: &str) -> Vec<InlineSpan> {
             }
         }
 
-        if rem.starts_with('#') && is_tag_boundary(input, pos) {
-            if let Some(tag_len) = scan_tag_len(&rem[1..]) {
+        if rem.starts_with('#') && is_tag_boundary(pos.checked_sub(1).map(|p| input.as_bytes()[p]))
+        {
+            if let Some(tag_len) = tag_name_len(&rem[1..]) {
                 flush_text(&mut text_buf, &mut spans);
                 spans.push(InlineSpan::Tag(sanitize_identifier_text(
                     &rem[..1 + tag_len],
@@ -284,28 +287,4 @@ fn try_parse_md_link(rem: &str) -> (Option<(&str, &str, usize)>, bool) {
         }
     }
     (None, true)
-}
-
-fn is_tag_boundary(input: &str, pos: usize) -> bool {
-    pos == 0
-        || input[..pos]
-            .chars()
-            .next_back()
-            .is_some_and(|ch| !(ch.is_alphanumeric() || ch == ':'))
-}
-
-fn scan_tag_len(after_hash: &str) -> Option<usize> {
-    let mut len = 0usize;
-    let mut has_non_digit = false;
-    for ch in after_hash.chars() {
-        if ch.is_alphanumeric() || matches!(ch, '_' | '-' | '/') {
-            if ch.is_alphabetic() || ch == '-' || ch == '_' {
-                has_non_digit = true;
-            }
-            len += ch.len_utf8();
-        } else {
-            break;
-        }
-    }
-    (len > 0 && has_non_digit).then_some(len)
 }

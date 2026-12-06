@@ -12,7 +12,7 @@ SETTINGS_PANELS.general = `
         <div class="settings-item-label" data-i18n-text="settings.general.app_version">App version</div>
       </div>
       <div class="settings-item-control">
-        <span class="settings-meta-value">0.1.0</span>
+        <span class="settings-meta-value" data-app-version></span>
       </div>
     </div>
     <div class="settings-item">
@@ -20,7 +20,7 @@ SETTINGS_PANELS.general = `
         <div class="settings-item-label" data-i18n-text="settings.general.installer_version">Installer version</div>
       </div>
       <div class="settings-item-control">
-        <span class="settings-meta-value">0.1.0</span>
+        <span class="settings-meta-value" data-app-version></span>
       </div>
     </div>
     <div class="settings-item">

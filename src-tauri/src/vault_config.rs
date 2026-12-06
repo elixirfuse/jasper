@@ -34,7 +34,12 @@ use crate::config::{atomic_write_json, SettingsError, VAULT_CONFIG_DIR};
 
 /// Keys routed to `appearance.json` on save (the `AC` set analog, card EH-0015
 /// bite 2). `delete_mode` and all future editor/app keys go to `app.json`.
-pub const APPEARANCE_KEYS: &[&str] = &["accent_color", "font_size", "reading_font_preset"];
+pub const APPEARANCE_KEYS: &[&str] = &[
+    "accent_color",
+    "font_size",
+    "reading_font_preset",
+    "font_family",
+];
 
 /// Default `accent_color` (CSS hex). Jasper Terracotta.
 pub(crate) const DEFAULT_ACCENT: &str = "#c04a27";
@@ -199,6 +204,42 @@ pub fn load(root: &Path) -> Result<Map<String, Value>, SettingsError> {
     Ok(merged)
 }
 
+/// Per-vault boolean keys and the default a non-bool value resets to. Keep in
+/// step with `inject_defaults` (plus `rtl_interface`, which has no injected
+/// default and is only written by the Interface toggle).
+const BOOL_KEYS: &[(&str, bool)] = &[
+    ("show_ribbon", true),
+    ("always_focus_new_tabs", true),
+    ("show_edit_mode_status", true),
+    ("readable_line_length", true),
+    ("strict_line_breaks", false),
+    ("fold_heading", true),
+    ("fold_indent", true),
+    ("show_line_numbers", false),
+    ("show_indentation_guides", true),
+    ("spellcheck", true),
+    ("auto_pair_brackets", true),
+    ("smart_indent_lists", true),
+    ("paste_html_to_markdown", true),
+    ("auto_update_links", false),
+    ("use_wikilinks", true),
+    ("confirm_delete", true),
+    ("show_inline_title", true),
+    ("show_tab_title_bar", true),
+    ("rtl_interface", false),
+];
+
+/// Per-vault enum keys: (key, allowed values, default = first entry). The
+/// allowed sets are exactly the Settings `<select>` option values.
+const ENUM_KEYS: &[(&str, &[&str])] = &[
+    ("default_view_mode", &["editing", "reading", "source"]),
+    ("default_edit_mode", &["live_preview", "source"]),
+    ("properties_display", &["visible", "source", "hidden"]),
+    ("default_file_mode", &["last", "new_tab"]),
+    ("default_note_location", &["vault", "current", "specific"]),
+    ("new_link_format", &["shortest", "relative", "absolute"]),
+];
+
 /// Validate & sanitize a merged per-vault config map. Each known key whose
 /// value fails its type/range check is reset to its default with a warning
 /// on stderr — this turns a hostile or corrupted `.jasper/*.json` from a
@@ -206,11 +247,27 @@ pub fn load(root: &Path) -> Result<Map<String, Value>, SettingsError> {
 /// shipping arbitrary values to the frontend (CSS injection, type-coercion
 /// vulnerabilities). Unknown keys pass through unmodified for forward-compat.
 pub fn validate_config(merged: &mut Map<String, Value>) {
-    // accent_color: must be a hex color string (#rgb, #rrggbb, #rrggbbaa).
+    for &(key, default) in BOOL_KEYS {
+        if merged.get(key).is_some_and(|v| !v.is_boolean()) {
+            eprintln!("[vault_config] invalid {key}, using default");
+            merged.insert(key.into(), Value::Bool(default));
+        }
+    }
+    for &(key, allowed) in ENUM_KEYS {
+        let ok = merged
+            .get(key)
+            .map(|v| v.as_str().is_some_and(|s| allowed.contains(&s)));
+        if ok == Some(false) {
+            eprintln!("[vault_config] invalid {key}, using default");
+            merged.insert(key.into(), Value::String(allowed[0].to_owned()));
+        }
+    }
+    // accent_color: #rgb or #rrggbb only. Matches the frontend's
+    // _HEX_COLOR_RE; <input type=color> cannot represent alpha, so an 8-digit
+    // value would pass here and then be silently dropped by the UI.
     if let Some(v) = merged.get("accent_color") {
         let ok = v.as_str().is_some_and(|s| {
-            s.len() >= 4
-                && s.len() <= 9
+            (s.len() == 4 || s.len() == 7)
                 && s.starts_with('#')
                 && s[1..].chars().all(|c| c.is_ascii_hexdigit())
         });

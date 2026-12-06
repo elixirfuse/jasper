@@ -6,4 +6,4 @@ pub mod types;
 mod tests;
 
 pub use ops::*;
-pub use types::{AddVaultResult, VaultRegistryView};
+pub use types::{AddVaultResult, CreateVaultMode, VaultRegistryView, VaultTargetInfo};

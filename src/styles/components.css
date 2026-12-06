@@ -1263,6 +1263,59 @@
   gap: 8px;
   margin-top: 8px;
 }
+.vault-create-conflict {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 10px 12px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.vault-create-conflict.hidden { display: none; }
+.vault-conflict-msg {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+}
+.vault-conflict-path {
+  font-size: 11px;
+  color: var(--text-muted);
+  word-break: break-all;
+}
+.vault-conflict-note {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.vault-conflict-note.hidden { display: none; }
+.vault-conflict-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+.vault-conflict-actions .hidden { display: none; }
+.vault-manager-bypass {
+  display: flex;
+  justify-content: center;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+.vault-manager-bypass.hidden { display: none; }
+.vault-bypass-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+}
+.vault-bypass-btn:hover {
+  color: var(--text);
+  background: var(--hover-bg);
+}
 /* The bottom-left vault-name status item is now a switcher trigger. */
 .vault-name[data-action] { cursor: pointer; }
 .vault-name[data-action]:hover { color: var(--text); }

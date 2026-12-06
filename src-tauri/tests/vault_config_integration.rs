@@ -240,3 +240,97 @@ fn new_note_template_rejects_unsafe_values() {
         assert_eq!(cfg["new_note_template"], "", "{v} must be reset");
     }
 }
+
+// ── accent_color: only #rgb / #rrggbb survive load (matches the frontend) ──
+#[test]
+fn load_rejects_eight_digit_accent() {
+    let (_guard, root) = common::build_vault();
+    write_config_file(&root, "appearance", json!({ "accent_color": "#11223344" }));
+    let cfg = load_vault_config(&root).expect("load");
+    assert_eq!(cfg["accent_color"], "#c04a27");
+
+    write_config_file(&root, "appearance", json!({ "accent_color": "#abc" }));
+    let cfg = load_vault_config(&root).expect("load");
+    assert_eq!(cfg["accent_color"], "#abc");
+}
+
+// ── font_family is an appearance key and migrates out of app.json on save ──
+#[test]
+fn font_family_routes_to_appearance() {
+    let (_guard, root) = common::build_vault();
+    // Older builds wrote it to app.json; load still picks it up.
+    write_config_file(&root, "app", json!({ "font_family": "Georgia" }));
+    let merged = load_vault_config(&root).expect("load");
+    assert_eq!(merged["font_family"], "Georgia");
+
+    split_save_vault_config(&root, &merged).expect("split_save");
+    let read = |name: &str| -> Value {
+        serde_json::from_str(
+            &std::fs::read_to_string(root.join(format!(".jasper/{name}.json"))).unwrap(),
+        )
+        .unwrap()
+    };
+    assert_eq!(read("appearance")["font_family"], "Georgia");
+    assert!(read("app").get("font_family").is_none());
+}
+
+// ── validate: bool/enum keys from a hostile synced app.json reset to defaults ──
+#[test]
+fn hostile_bool_and_enum_values_reset_to_defaults() {
+    let (_guard, root) = common::build_vault();
+    write_config_file(
+        &root,
+        "app",
+        json!({
+            "spellcheck": "yes",
+            "confirm_delete": 0,
+            "strict_line_breaks": "true",
+            "rtl_interface": "<img src=x onerror=alert(1)>",
+            "default_view_mode": "\"><script>",
+            "default_edit_mode": "vim",
+            "properties_display": 7,
+            "default_file_mode": "",
+            "default_note_location": "../../etc",
+            "new_link_format": null,
+        }),
+    );
+    let cfg = load_vault_config(&root).expect("load");
+    assert_eq!(cfg["spellcheck"], true);
+    assert_eq!(cfg["confirm_delete"], true);
+    assert_eq!(cfg["strict_line_breaks"], false);
+    assert_eq!(cfg["rtl_interface"], false);
+    assert_eq!(cfg["default_view_mode"], "editing");
+    assert_eq!(cfg["default_edit_mode"], "live_preview");
+    assert_eq!(cfg["properties_display"], "visible");
+    assert_eq!(cfg["default_file_mode"], "last");
+    assert_eq!(cfg["default_note_location"], "vault");
+    assert_eq!(cfg["new_link_format"], "shortest");
+}
+
+#[test]
+fn valid_bool_and_enum_values_pass_through() {
+    let (_guard, root) = common::build_vault();
+    write_config_file(
+        &root,
+        "app",
+        json!({
+            "spellcheck": false,
+            "rtl_interface": true,
+            "default_view_mode": "source",
+            "default_edit_mode": "source",
+            "properties_display": "hidden",
+            "default_file_mode": "new_tab",
+            "default_note_location": "specific",
+            "new_link_format": "absolute",
+        }),
+    );
+    let cfg = load_vault_config(&root).expect("load");
+    assert_eq!(cfg["spellcheck"], false);
+    assert_eq!(cfg["rtl_interface"], true);
+    assert_eq!(cfg["default_view_mode"], "source");
+    assert_eq!(cfg["default_edit_mode"], "source");
+    assert_eq!(cfg["properties_display"], "hidden");
+    assert_eq!(cfg["default_file_mode"], "new_tab");
+    assert_eq!(cfg["default_note_location"], "specific");
+    assert_eq!(cfg["new_link_format"], "absolute");
+}

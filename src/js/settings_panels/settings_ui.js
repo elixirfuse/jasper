@@ -188,6 +188,15 @@ function _syncReadingPresets(preset) {
 function _applySettingsToPanel() {
   // ── Global flags (jasper.json) — always reflected, vault or no vault ──
   const s = state.settings;
+  // App version comes from tauri.conf.json at runtime; a hardcoded literal
+  // goes stale on every release. Jasper ships one binary, so the installer
+  // version is the same value.
+  const appApi = window.__TAURI__ && window.__TAURI__.app;
+  if (appApi && typeof appApi.getVersion === 'function') {
+    appApi.getVersion().then(v => {
+      document.querySelectorAll('[data-app-version]').forEach(el => { el.textContent = v; });
+    }).catch(err => console.warn('[settings] getVersion failed:', err));
+  }
   const cliBox = $('setting-cli-enabled');
   if (cliBox) cliBox.checked = !!(s && s.cli);
   const localeSelect = $('setting-locale');
@@ -209,6 +218,10 @@ function _applySettingsToPanel() {
     const schemeSelect = $('setting-color-scheme');
     if (schemeSelect) schemeSelect.value = s.theme || 'system';
   }
+
+  // Vim keymap checkbox: per-device (localStorage), so reflect it even with no vault.
+  const vimBox = $('setting-vim-mode');
+  if (vimBox) vimBox.checked = !!state.vimMode;
 
   // ── Per-vault config — only when a vault is open ──
   const c = state.vaultConfig;
@@ -237,10 +250,6 @@ function _applySettingsToPanel() {
       : 'system';
     delSelect.value = mode;
   }
-
-  // Vim keymap checkbox (reflects the live toggle, not the JSON config).
-  const vimBox = $('setting-vim-mode');
-  if (vimBox) vimBox.checked = !!state.vimMode;
 
   // Show ribbon (per-vault, stored in app.json).
   const ribbon = $('toggle-ribbon-setting');

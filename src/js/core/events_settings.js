@@ -29,7 +29,8 @@ function bindSettingsEvents() {
   // setVaultConfig (Rust memory) and are flushed to disk by a 1s debounced
   // saveVaultConfig. Live CSS vars are applied immediately.
   document.addEventListener('change', e => {
-    if (e.target.type === 'color') {
+    // Match by id: plugin addColorPicker inputs also bubble 'change' here.
+    if (e.target.id === 'accent-color-input') {
       document.documentElement.style.setProperty('--accent', e.target.value);
       document.documentElement.style.setProperty('--toggle-on', e.target.value);
       if (typeof _syncAccentSwatches === 'function') _syncAccentSwatches(e.target.value);
@@ -69,7 +70,7 @@ function bindSettingsEvents() {
       // OutsideVault on the next paste.
       const bad = /(^|[/\\])\.\.([/\\]|$)/.test(v) || v.startsWith('/') || v.includes('\\');
       if (bad) {
-        e.target.setCustomValidity('Subfolder must be a relative path inside the vault (no "..", leading "/", or "\\").');
+        e.target.setCustomValidity(I18n.t('settings.files.subfolder_invalid'));
         e.target.reportValidity();
       } else {
         e.target.setCustomValidity('');
@@ -83,7 +84,7 @@ function bindSettingsEvents() {
     if (e.target.id === 'setting-cli-enabled') {
       if (state.settings) state.settings.cli = e.target.checked;
       api.setCliEnabled(e.target.checked).catch(err => {
-        showToast(`CLI toggle failed: ${err.message || err.code || err}`);
+        showToast(I18n.t('settings.general.cli_toggle_failed', { message: err.message || err.code || err }));
       });
     }
     // Locale select (L10n): save to state.settings.locale, persist, set attribute, and call translateDOMTree.
@@ -165,6 +166,12 @@ function bindSettingsEvents() {
     const configKey = EDITOR_CONFIG_MAP[e.target.id];
     if (configKey) {
       _setVaultConfigKey(configKey, e.target.type === 'checkbox' ? e.target.checked : e.target.value);
+      if (configKey === 'show_edit_mode_status' && typeof updateViewModeStatus === 'function') {
+        updateViewModeStatus();
+      }
+      if (configKey === 'default_edit_mode' && typeof reapplyDefaultEditMode === 'function') {
+        reapplyDefaultEditMode();
+      }
     }
     // Base color scheme: global setting (light/dark/system), not per-vault.
     if (e.target.id === 'setting-color-scheme') {
@@ -195,9 +202,11 @@ function bindSettingsEvents() {
       if (typeof _syncReadingPresets === 'function') _syncReadingPresets(preset);
       _setVaultConfigKey('reading_font_preset', preset);
       // Clear custom font_family override so the chosen preset takes effect.
+      // Check the saved value: the select shows "" when the saved family isn't
+      // installed on this device, yet the override still applies.
       const ffSelect = document.getElementById('font-family-select');
-      if (ffSelect && ffSelect.value) {
-        ffSelect.value = '';
+      if ((state.vaultConfig && state.vaultConfig.font_family) || (ffSelect && ffSelect.value)) {
+        if (ffSelect) ffSelect.value = '';
         if (typeof _applyFontFamily === 'function') _applyFontFamily('');
         _setVaultConfigKey('font_family', '');
       }
@@ -207,8 +216,8 @@ function bindSettingsEvents() {
     if (!btn) return;
     btn.disabled = true;
     api.registerCli()
-      .then(path => showToast(`CLI registered: ${path}`))
-      .catch(err => showToast(`Register CLI failed: ${err.message || err.code || err}`))
+      .then(path => showToast(I18n.t('settings.general.cli_registered', { path })))
+      .catch(err => showToast(I18n.t('settings.general.register_cli_failed', { message: err.message || err.code || err })))
       .finally(() => { btn.disabled = false; });
   });
 }

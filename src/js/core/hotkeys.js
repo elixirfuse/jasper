@@ -277,23 +277,51 @@ function setHotkey(commandId, chords) {
   // chords is already bound to a different command, clear it there first —
   // otherwise both commands would show the same chord while only one (by
   // Object.keys insertion order) actually fires, silently orphaning the other.
-  if (next.length) {
-    // Compare case-insensitively: defaults now come from Rust in lowercase
-    // ("mod+n") while user-captured chords are Title-Case ("Mod+N"), and the
-    // matcher treats them as equal — so the conflict check must too, or the
-    // same chord in two cases would evade dedup and silently double-bind.
-    const nextLower = next.map(c => c.toLowerCase());
-    for (const otherId of Object.keys(state.hotkeys)) {
-      if (otherId === commandId) continue;
-      const otherChords = state.hotkeys[otherId] || [];
-      const remaining = otherChords.filter(c => !nextLower.includes(c.toLowerCase()));
-      if (remaining.length !== otherChords.length) {
-        state.hotkeys[otherId] = remaining;
-      }
-    }
+  for (const otherId of _stripChordFromOthers(commandId, next)) {
+    _pendingHotkeyEdits[otherId] = state.hotkeys[otherId].slice();
   }
   state.hotkeys[commandId] = next;
+  _pendingHotkeyEdits[commandId] = next.slice();
   _requestSaveHotkeys();
+}
+
+// Remove `chords` from every command other than `commandId`. Returns the ids
+// that lost a chord. Compare case-insensitively: defaults come from Rust in
+// lowercase ("mod+n") while user-captured chords are Title-Case ("Mod+N"), and
+// the matcher treats them as equal — so the conflict check must too, or the
+// same chord in two cases would evade dedup and silently double-bind.
+function _stripChordFromOthers(commandId, chords) {
+  const changed = [];
+  if (!chords.length) return changed;
+  const lower = chords.map(c => c.toLowerCase());
+  for (const otherId of Object.keys(state.hotkeys)) {
+    if (otherId === commandId) continue;
+    const otherChords = state.hotkeys[otherId] || [];
+    const remaining = otherChords.filter(c => !lower.includes(c.toLowerCase()));
+    if (remaining.length !== otherChords.length) {
+      state.hotkeys[otherId] = remaining;
+      changed.push(otherId);
+    }
+  }
+  return changed;
+}
+
+// Rebinds made since the last flush (command id -> chords). The UI holds the
+// only copy of these until the debounced flush sends the map to Rust, so a
+// hotkeys.json hot-reload inside that window must re-apply them, or the flush
+// persists the reverted map. Cleared when a flush is dispatched / vault opens.
+let _pendingHotkeyEdits = Object.create(null);
+
+// vault://hotkeys-changed handler body: adopt the disk map, then re-apply
+// unsaved local rebinds on top (local wins per command, chord conflicts are
+// resolved in favor of the local rebind).
+function _applyHotkeysReload(diskMap) {
+  mergeHotkeys(diskMap);
+  for (const id of Object.keys(_pendingHotkeyEdits)) {
+    const chords = _pendingHotkeyEdits[id].slice();
+    _stripChordFromOthers(id, chords);
+    state.hotkeys[id] = chords;
+  }
 }
 
 // Restore one command to its default chord(s).
@@ -306,6 +334,10 @@ function resetHotkey(commandId) {
 function resetAllHotkeys() {
   state.hotkeys = Object.create(null);
   _seedHotkeysFromDefaults();
+  _pendingHotkeyEdits = Object.create(null);
+  for (const id of Object.keys(state.hotkeys)) {
+    _pendingHotkeyEdits[id] = state.hotkeys[id].slice();
+  }
   _requestSaveHotkeys();
 }
 
@@ -315,6 +347,7 @@ function resetAllHotkeys() {
 // defaults stay in place so keybindings keep working.
 async function loadHotkeys() {
   if (!window.__TAURI__) return;
+  _pendingHotkeyEdits = Object.create(null); // edits belonged to the old vault
   try {
     const map = await api.getHotkeys();
     mergeHotkeys(map);
@@ -343,6 +376,9 @@ function _requestSaveHotkeys() {
 // are dispatched in the same tick (unchanged fire order); only awaitability is
 // added.
 function _flushHotkeysToBackend() {
+  // The map sent below carries every pending rebind, so they are no longer
+  // only in the UI. (A failed save is already only logged, unchanged.)
+  _pendingHotkeyEdits = Object.create(null);
   // Update Rust's in-memory map first (immediate consistency), then flush.
   return Promise.all([
     api.setHotkeys(state.hotkeys).catch(err => {

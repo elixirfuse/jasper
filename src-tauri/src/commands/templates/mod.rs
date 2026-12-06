@@ -5,7 +5,7 @@
 //!   - `{{date}}` / `{{date:format}}` → current date (default YYYY-MM-DD)
 //!   - `{{time}}` / `{{time:format}}` → current time (default HH:mm)
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use super::helpers::with_root;
@@ -27,7 +27,7 @@ pub struct TemplateExpansion {
 }
 
 /// A single frontmatter entry for template-property injection.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct TemplateFrontmatterEntry {
     pub key: String,
     pub value: String,
@@ -67,6 +67,20 @@ pub fn expand_template(
             })
         }
     })
+}
+
+/// Merge template frontmatter `entries` into the LIVE editor buffer
+/// `content` (not disk, which is stale until autosave). Additive only; see
+/// [`crate::bases::frontmatter_set::add_missing_frontmatter_keys`]. Returns
+/// `None` when no key was added.
+#[tauri::command]
+pub fn merge_template_frontmatter(
+    content: String,
+    entries: Vec<TemplateFrontmatterEntry>,
+) -> Result<Option<String>, VaultError> {
+    let pairs: Vec<(String, String)> = entries.into_iter().map(|e| (e.key, e.value)).collect();
+    crate::bases::frontmatter_set::add_missing_frontmatter_keys(&content, &pairs)
+        .map_err(VaultError::Bases)
 }
 
 /// A single template file entry returned to the frontend.

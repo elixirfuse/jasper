@@ -860,6 +860,8 @@ function dispatchAt(type, clientX, clientY, opts) {
     const cn1 = leafState.activeNodes[1];
     cn0.x = cn1.x;
     cn0.y = cn1.y;
+    // The loop may already be idle (settled); request the frame we spy on.
+    _kickGraph(leafState);
 
     await framePromise;
 
@@ -872,6 +874,34 @@ function dispatchAt(type, clientX, clientY, opts) {
       'fillTextCalls=' + fillTextCalls + ' activeNodes=' + leafState.activeNodes.length +
         ' n0=' + cn0.name + '(r=' + cn0.r + ',deg=' + cn0.degree + ') n1=' + cn1.name +
         '(r=' + cn1.r + ',deg=' + cn1.degree + ') pos=' + cn0.x + ',' + cn0.y,
+    );
+  }
+
+  // ── Acceptance 19: the rAF loop stops once the sim settles and restarts on
+  // interaction. Push alpha just above ALPHA_MIN so the next frame or two cool
+  // it below; after that no frame may be pending. A wheel zoom must re-arm one
+  // redraw, which then goes idle again (alpha is still cold).
+  {
+    const nextFrame = () => new Promise(r => requestAnimationFrame(() => r()));
+    leafState.alpha = ALPHA_MIN * 1.001;
+    _kickGraph(leafState);
+    for (let i = 0; i < 6; i++) await nextFrame();
+    assert(
+      'graph loop idles after settle (no rAF pending)',
+      leafState.alpha <= ALPHA_MIN && leafState.animFrame === null,
+      'alpha=' + leafState.alpha + ' animFrame=' + leafState.animFrame,
+    );
+    const r = canvas.getBoundingClientRect();
+    canvas.dispatchEvent(new WheelEvent('wheel', {
+      bubbles: true, cancelable: true, deltaY: -50,
+      clientX: r.left + r.width / 2, clientY: r.top + r.height / 2,
+    }));
+    const armed = leafState.animFrame !== null;
+    for (let i = 0; i < 4; i++) await nextFrame();
+    assert(
+      'wheel zoom restarts one redraw, then the loop idles again',
+      armed && leafState.animFrame === null,
+      'armed=' + armed + ' animFrame=' + leafState.animFrame,
     );
   }
 

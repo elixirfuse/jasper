@@ -19,8 +19,17 @@ let _qsPickMode = null;
 // Subsequence fuzzy score: -1 = no match. Higher is better. Rewards a
 // substring hit, consecutive runs, and matches at word starts.
 function _fuzzyScore(query, text) {
-  const q = foldText(query).replace(/\s+/g, '');
-  const t = foldText(text);
+  return _fuzzyScoreFolded(_foldQuery(query), foldText(text));
+}
+
+// Folded query with whitespace removed (what _fuzzyScoreFolded expects).
+function _foldQuery(query) {
+  return foldText(query).replace(/\s+/g, '');
+}
+
+// Same score over already-folded inputs, so callers fold the query once per
+// keystroke and each candidate once per vault load, not once per comparison.
+function _fuzzyScoreFolded(q, t) {
   if (!q) return 0;
   const sub = t.indexOf(q);
   if (sub >= 0) {
@@ -40,13 +49,35 @@ function _fuzzyScore(query, text) {
 }
 
 // Filter + rank `items` by fuzzy score on `getText(item)`; stable on ties.
-function _fuzzyFilter(items, query, getText) {
+// Optional `getFolded(item)` returns the pre-folded text (cached by the
+// caller) so foldText isn't re-run per item per keystroke.
+function _fuzzyFilter(items, query, getText, getFolded) {
   if (!query) return items;
+  const q = _foldQuery(query);
+  const folded = getFolded || (item => foldText(getText(item)));
   return items
-    .map((item, i) => ({ item, i, score: _fuzzyScore(query, getText(item)) }))
+    .map((item, i) => ({ item, i, score: _fuzzyScoreFolded(q, folded(item)) }))
     .filter(r => r.score >= 0)
     .sort((a, b) => b.score - a.score || a.i - b.i)
     .map(r => r.item);
+}
+
+// Rendered rows are capped: building and highlighting thousands of rows per
+// keystroke in a large vault is the cost; nobody scrolls past the top 200.
+const QS_MAX_RESULTS = 200;
+
+// VAULT item -> { name, folded } for the switcher's match text. Keyed by the
+// item object, so a vault tree reload (which replaces VAULT with fresh
+// objects) invalidates it implicitly; the stored name guards an in-place
+// rename of a kept object.
+let _qsFoldCache = new WeakMap();
+
+function _qsFoldedName(f) {
+  const hit = _qsFoldCache.get(f);
+  if (hit && hit.name === f.name) return hit.folded;
+  const folded = foldText(f.name.replace(/\.(md|canvas)$/, ''));
+  _qsFoldCache.set(f, { name: f.name, folded });
+  return folded;
 }
 
 function openQuickSwitcher(pickMode) {
@@ -70,9 +101,9 @@ function renderQuickSwitcherResults(query) {
   const files = pickMode && typeof pickMode.filter === 'function'
     ? allFiles.filter(pickMode.filter)
     : allFiles;
-  const filtered = query
-    ? _fuzzyFilter(files, query, f => f.name.replace(/\.(md|canvas)$/, ''))
-    : files;
+  const filtered = (query
+    ? _fuzzyFilter(files, query, f => f.name.replace(/\.(md|canvas)$/, ''), _qsFoldedName)
+    : files).slice(0, QS_MAX_RESULTS);
 
   if (!filtered.length) {
     results.innerHTML = `<div class="qs-item qs-empty" data-i18n-text="generic.no_matching">${I18n.t("generic.no_matching")}</div>`;
@@ -155,8 +186,14 @@ function renderCommandResults(query) {
   const results = $('cp-results');
   const pluginCmds = [];
   if (window._pluginCommands instanceof Map) {
+    const cmds = window.__pluginApp?.commands;
     for (const c of window._pluginCommands.values()) {
-      if (c && c.id && c.name) {
+      // Hide commands that can't run right now (checkCallback false) or at all
+      // (editor-only callbacks without an Editor shim).
+      const runnable = typeof cmds?.isCommandAvailable === 'function'
+        ? cmds.isCommandAvailable(c?.id)
+        : typeof c?.callback === 'function';
+      if (c && c.id && c.name && runnable) {
         pluginCmds.push({ id: c.id, label: c.name, shortcut: '' });
       }
     }

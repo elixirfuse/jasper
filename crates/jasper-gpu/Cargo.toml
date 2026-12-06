@@ -21,6 +21,9 @@ required-features = ["gpui"]
 [dependencies]
 jasper-core = { path = "../jasper-core" }
 serde = { version = "1", features = ["derive"] }
+# Read-only parsing of jasper.json / .jasper/*.json appearance settings.
+# Already in the lockfile via jasper-core; no new crate.
+serde_json = "1"
 thiserror = "2"
 # Optional GPUI native GPU windowing backend (Metal on macOS, Vulkan on
 # Linux/FreeBSD, Direct3D 11 + DirectComposition on Windows). Headless core

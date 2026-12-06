@@ -220,6 +220,7 @@ pub(crate) fn open_vault_root(
         defaults
     });
     *state.active_vault_config.lock().unwrap() = new_cfg;
+    state.pending_vault_config.lock().unwrap().clear();
 
     // Load the per-vault hotkey map (EH-0016): defaults merged with any
     // `.jasper/hotkeys.json` overrides. A load failure is non-fatal — the
@@ -255,16 +256,20 @@ pub(crate) fn open_vault_root(
     let rw_arc = Arc::clone(&state.recently_written);
     let cache_arc = Arc::clone(&state.cache);
     let cfg_arc = Arc::clone(&state.active_vault_config);
+    let pending_arc = Arc::clone(&state.pending_vault_config);
     let hk_arc = Arc::clone(&state.active_hotkeys);
     let ws_arc = Arc::clone(&state.active_workspace);
+    let ty_arc = Arc::clone(&state.active_types_config);
     let new_watcher = start_vault_watcher(
         canonical.clone(),
         app.clone(),
         rw_arc,
         cache_arc,
         cfg_arc,
+        pending_arc,
         hk_arc,
         ws_arc,
+        ty_arc,
     );
     {
         let mut w = state.watcher.lock().unwrap();
@@ -346,9 +351,15 @@ pub(crate) fn flush_vault_config(state: &State<AppState>) -> Result<(), VaultErr
     let snapshot = state.active_vault_config.lock().unwrap().clone();
     record_write(state, ".jasper/appearance.json");
     record_write(state, ".jasper/app.json");
+    let to_save = snapshot.clone();
     run_mutation(state, move || {
-        vault_config::split_save(&root, &snapshot).map_err(|e| VaultError::Io(e.to_string()))
+        vault_config::split_save(&root, &to_save).map_err(|e| VaultError::Io(e.to_string()))
     })?;
+    // Only after a successful write: a failed flush leaves the edits pending.
+    crate::pending_config::clear_flushed(
+        &mut state.pending_vault_config.lock().unwrap(),
+        &snapshot,
+    );
     Ok(())
 }
 

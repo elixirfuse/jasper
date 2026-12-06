@@ -55,10 +55,10 @@ function requestSaveWorkspace() {
 function _flushWorkspaceToBackend() {
   return Promise.all([
     api.setWorkspace(serializeWorkspace(state.workspace)).catch(err => {
-      console.warn('[workspace] setWorkspace failed:', err);
+      if (!err || err.code !== 'NoVault') console.warn('[workspace] setWorkspace failed:', err);
     }),
     api.saveWorkspace().catch(err => {
-      console.warn('[workspace] saveWorkspace failed:', err);
+      if (!err || err.code !== 'NoVault') console.warn('[workspace] saveWorkspace failed:', err);
     }),
   ]);
 }

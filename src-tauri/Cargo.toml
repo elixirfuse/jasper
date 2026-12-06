@@ -27,6 +27,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 jasper-core = { path = "../crates/jasper-core" }
+jasper-ui = { path = "../crates/jasper-ui" }
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }

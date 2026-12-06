@@ -50,7 +50,7 @@ SETTINGS_PANELS.files = `
         <div class="settings-item-desc" id="setting-files-subfolder-desc" data-i18n-text="settings.files.subfolder_desc">Vault-relative path used when location is "Specific folder".</div>
       </div>
       <div class="settings-item-control">
-        <input type="text" class="settings-input" id="attachment-subfolder-input" aria-labelledby="setting-files-subfolder-lbl" aria-describedby="setting-files-subfolder-desc" placeholder="attachments" data-i18n-placeholder="settings.files.subfolder_label" />
+        <input type="text" class="settings-input" id="attachment-subfolder-input" aria-labelledby="setting-files-subfolder-lbl" aria-describedby="setting-files-subfolder-desc" placeholder="attachments" />
       </div>
     </div>
     <div class="settings-item">
@@ -69,7 +69,7 @@ SETTINGS_PANELS.files = `
         <div class="settings-item-desc" id="setting-files-template-folder-desc" data-i18n-text="settings.files.template_folder_desc">Files in this folder will be available as templates. Leave empty to disable.</div>
       </div>
       <div class="settings-item-control">
-        <input type="text" class="settings-input" id="template-folder-input" aria-labelledby="setting-files-template-folder-lbl" aria-describedby="setting-files-template-folder-desc" placeholder="templates" data-i18n-placeholder="settings.files.template_folder_label" />
+        <input type="text" class="settings-input" id="template-folder-input" aria-labelledby="setting-files-template-folder-lbl" aria-describedby="setting-files-template-folder-desc" placeholder="templates" />
       </div>
     </div>
     <div class="settings-item">

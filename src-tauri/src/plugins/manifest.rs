@@ -26,9 +26,15 @@ pub const MAX_SCANNED_PLUGINS: usize = 512;
 pub struct PluginManifest {
     pub id: String,
     pub name: String,
+    // Obsidian only requires `id` and `name`; the rest are optional there, so
+    // hand-authored minimal plugins must load here too.
+    #[serde(default)]
     pub version: String,
+    #[serde(default)]
     pub author: String,
+    #[serde(default)]
     pub description: String,
+    #[serde(default)]
     pub min_app_version: String,
     /// Optional in real-world manifests (Obsidian treats it as `false` when
     /// absent), so it gets a default rather than making the whole manifest
@@ -105,28 +111,16 @@ pub fn load_manifest(manifest_path: &Path) -> Result<PluginManifest, PluginManif
     Ok(manifest)
 }
 
-/// Reject a structurally-valid `PluginManifest` whose required string
-/// fields are empty. `serde` already rejects a JSON payload missing one of
-/// these keys entirely (no `#[serde(default)]` on them), so this catches
-/// the "present but blank" case JSON typing alone can't.
+/// Reject a structurally-valid `PluginManifest` whose required string fields
+/// (`id`, `name`, matching Obsidian) are blank. `serde` already rejects a
+/// payload missing either key; this catches "present but blank". The id is
+/// further validated as a safe folder name wherever it becomes a path.
 pub fn validate_manifest(m: &PluginManifest) -> Result<(), PluginManifestError> {
     if m.id.trim().is_empty() {
         return Err(PluginManifestError::InvalidField("id"));
     }
     if m.name.trim().is_empty() {
         return Err(PluginManifestError::InvalidField("name"));
-    }
-    if m.version.trim().is_empty() {
-        return Err(PluginManifestError::InvalidField("version"));
-    }
-    if m.author.trim().is_empty() {
-        return Err(PluginManifestError::InvalidField("author"));
-    }
-    if m.description.trim().is_empty() {
-        return Err(PluginManifestError::InvalidField("description"));
-    }
-    if m.min_app_version.trim().is_empty() {
-        return Err(PluginManifestError::InvalidField("minAppVersion"));
     }
     Ok(())
 }
@@ -157,6 +151,17 @@ pub fn scan_plugins(root: &Path) -> Vec<DiscoveredPlugin> {
         }
         let manifest_path = dir.join(MANIFEST_FILE);
         match load_manifest(&manifest_path) {
+            // SECURITY: trust is pinned by id against `.jasper/plugins/<id>/main.js`,
+            // but the loader evaluates `main.js` from this scanned `dir`. A synced
+            // vault could plant `evil/` claiming an already-trusted id and have it
+            // load under that id's consent. Only accept a folder named exactly its id.
+            Ok(manifest) if dir.file_name() != Some(std::ffi::OsStr::new(&manifest.id)) => {
+                eprintln!(
+                    "[plugins] skipping {}: folder name does not match manifest id {:?}",
+                    dir.display(),
+                    manifest.id
+                );
+            }
             Ok(manifest) => out.push(DiscoveredPlugin { manifest, dir }),
             Err(e) => {
                 eprintln!("[plugins] skipping {}: {e}", dir.display());

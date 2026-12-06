@@ -238,6 +238,10 @@ window.__TAURI__ = {
         return Promise.resolve({ kind: 'folder', name: (args && args.rel) || '', rel_path: (args && args.rel) || '' });
       }
       if (cmd === 'get_backlinks') return Promise.resolve([]);
+      if (cmd === 'paste_html_to_markdown') {
+        // Opt-in: null (default) exercises the Turndown fallback.
+        return Promise.resolve(window.__pasteRustStub ? window.__pasteRustStub(args.html) : null);
+      }
       return Promise.resolve(null);
     }
   },
@@ -513,7 +517,7 @@ async function runTests() {
     preventDefault() {},
     clipboardData: { getData() { return ''; } },
   };
-  _handleHtmlPaste(
+  await _handleHtmlPaste(
     '<p>Look: <img src="jasper-vault://secret-token-123/assets/pic.png?mtime=1" alt="pic"> and <a href="jasper-vault://secret-token-123/Notes/Other.md">Other</a></p>',
     fakeHtmlView,
     fakeClipboardEvent,
@@ -537,7 +541,7 @@ async function runTests() {
     dispatch(tr) { htmlDispatches2.push(tr); },
   };
   const pastedDataImages = [];
-  _handleHtmlPaste(
+  await _handleHtmlPaste(
     `<img src="data:image/png;base64,${png1x1B64}">`,
     fakeHtmlView2,
     fakeClipboardEvent,
@@ -551,6 +555,30 @@ async function runTests() {
       pastedDataImages[0].bytes.length > 0 &&
       htmlDispatches2.length === 0,
     'images=' + pastedDataImages.length + ' dispatches=' + htmlDispatches2.length
+  );
+
+  // Rust converter path: invoked with the SANITIZED html (no session token),
+  // its output used, and vault-link placeholders restored afterwards.
+  const rustCalls = [];
+  window.__pasteRustStub = (h) => { rustCalls.push(h); return h.replace(/<[^>]+>/g, '') + ' (rust)'; };
+  const htmlDispatches3 = [];
+  const fakeHtmlView3 = {
+    state: { doc: { length: 0 }, selection: { main: { from: 0, to: 0 } } },
+    dispatch(tr) { htmlDispatches3.push(tr); },
+  };
+  await _handleHtmlPaste(
+    '<p>See <a href="jasper-vault://tok-999/Notes/X.md">X</a></p>',
+    fakeHtmlView3,
+    fakeClipboardEvent,
+    () => {}
+  );
+  window.__pasteRustStub = null;
+  const rustMd = htmlDispatches3.length ? htmlDispatches3[0].changes.insert : '';
+  assert(
+    'HTML paste prefers the Rust converter and restores wikilink placeholders',
+    rustCalls.length === 1 && !rustCalls[0].includes('tok-999') &&
+      rustMd.endsWith('(rust)') && rustMd.includes('[[Notes/X.md|X]]') && !rustMd.includes('tok-999'),
+    'calls=' + JSON.stringify(rustCalls) + ' inserted=' + JSON.stringify(rustMd)
   );
 
   // ── 6d. drag-and-drop image → handleEditorPaste with preserved basename ─

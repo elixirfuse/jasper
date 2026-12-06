@@ -52,6 +52,7 @@ pub mod note_merge;
 pub mod obsidian_import;
 /// Markdown parsing helper utilities.
 pub mod parse;
+mod pending_config;
 /// Plugin discovery and manifest validation (EH-0003).
 pub mod plugins;
 mod protocol;
@@ -85,10 +86,10 @@ mod tests;
 // ── Public re-exports (keep existing import paths stable) ──
 pub use config::{
     delete_window_state, load_global, load_settings, load_window_state, new_vault_id,
-    prune_missing, prune_temporary, remove_vault_id, resolve_vault, save_global, save_settings,
-    save_window_state, should_show_starter, upsert_temporary_vault, upsert_vault_by_path,
-    vaults_due_for_reopen, FrameStyle, GlobalConfig, Settings, SettingsError, VaultEntry,
-    WindowState, VAULT_CONFIG_DIR,
+    prune_missing, prune_temporary, reconcile_legacy_vault_path, remove_vault_id, resolve_vault,
+    save_global, save_settings, save_window_state, should_show_starter, upsert_temporary_vault,
+    upsert_vault_by_path, vaults_due_for_reopen, FrameStyle, GlobalConfig, Settings, SettingsError,
+    VaultEntry, WindowState, VAULT_CONFIG_DIR,
 };
 pub use fsio::{
     atomic_write, atomic_write_bytes, atomic_write_bytes_with_mtime, atomic_write_with_mtime,
@@ -127,8 +128,8 @@ pub use workspace::{
 };
 
 pub use commands::{
-    AddVaultResult, FileMetadataView, GraphEdge, LinkRefView, RenameResultWithLinks, VaultFsInfo,
-    VaultRegistryView,
+    AddVaultResult, CreateVaultMode, FileMetadataView, GraphEdge, LinkRefView,
+    RenameResultWithLinks, VaultFsInfo, VaultRegistryView, VaultTargetInfo,
 };
 
 use std::path::PathBuf;
@@ -174,6 +175,10 @@ pub struct AppState {
     pub(crate) config: Mutex<GlobalConfig>,
     pub(crate) mutator: Mutex<Option<FsioWorker>>,
     pub(crate) active_vault_config: Arc<Mutex<serde_json::Map<String, serde_json::Value>>>,
+    /// `set_vault_config` edits not yet flushed to disk, re-applied by the
+    /// watcher over an external `app.json` reload (see `pending_config`).
+    /// Lock AFTER `active_vault_config`, never before.
+    pub(crate) pending_vault_config: Arc<Mutex<serde_json::Map<String, serde_json::Value>>>,
     pub(crate) active_hotkeys: Arc<Mutex<hotkeys::HotkeyMap>>,
     pub(crate) active_workspace: Arc<Mutex<workspace::WorkspaceState>>,
     /// Active vault's frontmatter property->widget-type registry
@@ -191,6 +196,9 @@ pub struct AppState {
     /// come up. Separate from `pending_cli_events` because delivery is
     /// window-targeted and must work with the CLI toggle off.
     pub(crate) external_open: Mutex<external_open::ExternalOpenQueue>,
+    /// True when launched with `--no-vault` or `JASPER_NO_VAULT=1` so startup
+    /// opens the main window without auto-opening a vault or forcing the picker.
+    pub(crate) no_vault_mode: std::sync::atomic::AtomicBool,
 }
 
 pub(crate) fn new_session_token() -> String {
@@ -215,12 +223,14 @@ impl Default for AppState {
             config: Mutex::new(GlobalConfig::default()),
             mutator: Mutex::new(None),
             active_vault_config: Arc::new(Mutex::new(serde_json::Map::new())),
+            pending_vault_config: Arc::new(Mutex::new(serde_json::Map::new())),
             active_hotkeys: Arc::new(Mutex::new(hotkeys::default_hotkeys())),
             active_workspace: Arc::new(Mutex::new(workspace::WorkspaceState::default_tree())),
             active_types_config: Arc::new(Mutex::new(serde_json::Map::new())),
             cli_daemon: Mutex::new(None),
             pending_cli_events: Mutex::new(Vec::new()),
             external_open: Mutex::new(external_open::ExternalOpenQueue::default()),
+            no_vault_mode: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }

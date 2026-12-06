@@ -97,7 +97,9 @@ const api = { searchVault: async () => window.__hits };
 <script>
 'use strict';
 const shownPaths = () => [...document.querySelectorAll('#file-tree .file-item span')].map(s => s.textContent);
-const setFilter = v => { const i = $('file-tree-filter'); i.value = v; i.dispatchEvent(new Event('input', { bubbles: true })); };
+// The input handler is debounced (file_tree.js); apply the filter directly so
+// assertions can read the tree synchronously.
+const setFilter = v => { $('file-tree-filter').value = v; setFileTreeFilter(v); };
 
 async function runTests() {
   // ── Quick switcher: accent/translit folding + highlight on original text ──
@@ -112,6 +114,28 @@ async function runTests() {
   renderQuickSwitcherResults('lodz');
   names = [...document.querySelectorAll('#qs-results .qs-item')].map(s => s.dataset.path);
   assert('switcher: "lodz" finds Łódź (ł→l)', names.length === 1 && names[0] === 'Łódź.md', JSON.stringify(names));
+
+  // ── Quick switcher: rendered results capped at QS_MAX_RESULTS (200), and the
+  // per-file fold cache follows a vault reload (fresh VAULT objects). ──
+  {
+    const savedVault = VAULT;
+    VAULT = Array.from({ length: 500 }, (_, i) => ({ type: 'file', name: `Note ${i}.md`, rel_path: `Note ${i}.md`, depth: 0 }));
+    renderQuickSwitcherResults('note');
+    const withQuery = document.querySelectorAll('#qs-results .qs-item').length;
+    renderQuickSwitcherResults('');
+    const noQuery = document.querySelectorAll('#qs-results .qs-item').length;
+    assert('switcher: results capped at 200 (query and empty query)',
+      QS_MAX_RESULTS === 200 && withQuery === 200 && noQuery === 200, `withQuery=${withQuery} noQuery=${noQuery}`);
+    VAULT = [{ type: 'file', name: 'Zebra.md', rel_path: 'Zebra.md', depth: 0 }];
+    renderQuickSwitcherResults('zebra');
+    const reloaded = [...document.querySelectorAll('#qs-results .qs-item')].map(e => e.dataset.path);
+    assert('switcher: fold cache picks up a reloaded vault', reloaded.length === 1 && reloaded[0] === 'Zebra.md', JSON.stringify(reloaded));
+    VAULT[0].name = 'Yak.md';
+    renderQuickSwitcherResults('yak');
+    const renamed = document.querySelectorAll('#qs-results .qs-item').length;
+    assert('switcher: fold cache picks up an in-place rename', renamed === 1, 'rows=' + renamed);
+    VAULT = savedVault;
+  }
 
   // ── Command palette ──
   renderCommandResults('creer');

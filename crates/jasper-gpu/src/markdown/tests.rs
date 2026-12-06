@@ -122,3 +122,78 @@ fn inline_parser_is_linear_on_pathological_256k_lines() {
         started.elapsed()
     );
 }
+
+#[test]
+fn unclosed_fence_openers_parse_in_linear_time() {
+    // Each line opens a fence that never closes ("```a" can't be a closer).
+    let doc = "```a\n".repeat(40_000);
+    let buf = TextBuffer::from_str_checked(&doc).unwrap();
+    let started = std::time::Instant::now();
+    let ir = parse_document(&buf);
+    let elapsed = started.elapsed();
+    assert!(
+        !ir.blocks
+            .iter()
+            .any(|b| matches!(b.kind, BlockKind::CodeFence { .. })),
+        "unclosed openers must not become code fences"
+    );
+    assert!(elapsed.as_millis() < 250, "took {elapsed:?}");
+}
+
+#[test]
+fn fence_close_index_respects_char_and_min_length() {
+    let buf = TextBuffer::from_str_checked("````\ncode\n```\nmore\n````\nafter").unwrap();
+    let ir = parse_document(&buf);
+    match &ir.blocks[0].kind {
+        BlockKind::CodeFence { code, .. } => assert_eq!(code, "code\n```\nmore"),
+        other => panic!("expected fence, got {other:?}"),
+    }
+    let tilde_only = TextBuffer::from_str_checked("~~~\nx\n```").unwrap();
+    assert!(!parse_document(&tilde_only)
+        .blocks
+        .iter()
+        .any(|b| matches!(b.kind, BlockKind::CodeFence { .. })));
+}
+
+/// Wikilinks/embeds and tags the shared `jasper_core::scanner` (used by the
+/// Tauri indexer) finds must match what the GPU inline parser renders.
+/// Known, deliberately excluded divergences: an unmatched backtick (core
+/// treats the rest of the line as code), `\[[escaped]]` (GPU honors the
+/// escape), and links/tags nested inside `**`/`*`/`~~`/`==` (GPU flattens
+/// emphasis to plain text).
+#[test]
+fn inline_parser_matches_core_scanner_on_links_and_tags() {
+    use jasper_core::scanner::{scan, Span};
+
+    let corpus = [
+        "See [[Target|Alias]] and ![[img.png]] #real #nested/tag",
+        "a:#colon b#mid →#arrow é#accent #123 #1a #-dash #under_score",
+        "`[[in code]] #code` then [[After]] #after",
+        "[[Folder/Note#Heading|Shown]] ![[Embed#^block]] #x/y/z",
+        "[md](https://example.com) [[One]][[Two]] #a#b",
+        "#start text #ünïcode #日本語 end#no",
+    ];
+    for line in corpus {
+        let (mut core_links, mut core_tags) = (Vec::new(), Vec::new());
+        scan(line, |span| match span {
+            Span::Link(l) => {
+                let target = l.inner.split_once('|').map_or(l.inner, |(t, _)| t);
+                core_links.push((l.is_embed, target.trim().to_string()));
+            }
+            Span::Tag { name, .. } => core_tags.push(format!("#{name}")),
+            Span::Text(_) => {}
+        });
+
+        let (mut gpu_links, mut gpu_tags) = (Vec::new(), Vec::new());
+        for span in parse_inlines(line) {
+            match span {
+                InlineSpan::Wikilink { target, .. } => gpu_links.push((false, target)),
+                InlineSpan::Embed { target, .. } => gpu_links.push((true, target)),
+                InlineSpan::Tag(tag) => gpu_tags.push(tag),
+                _ => {}
+            }
+        }
+        assert_eq!(gpu_links, core_links, "links differ for {line:?}");
+        assert_eq!(gpu_tags, core_tags, "tags differ for {line:?}");
+    }
+}

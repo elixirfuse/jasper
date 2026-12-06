@@ -51,9 +51,31 @@ pub fn load(root: &Path) -> Result<Map<String, Value>, SettingsError> {
         return Ok(Map::new());
     };
     match envelope.remove(TYPES_KEY) {
-        Some(Value::Object(types)) => Ok(types),
+        Some(Value::Object(types)) => Ok(sanitize(types)),
         _ => Ok(Map::new()),
     }
+}
+
+// Bounds for untrusted (synced) types.json content.
+const MAX_PROPERTY_LEN: usize = 256;
+const MAX_TYPE_LEN: usize = 32;
+const MAX_ENTRIES: usize = 4096;
+
+/// Keep only `property -> widget-type` string pairs that are non-empty, free
+/// of control characters, and bounded. Unknown-but-sane type names pass
+/// through (forward-compat with newer Obsidian types); dropping them would
+/// erase them from disk on the next save.
+pub(crate) fn sanitize(types: Map<String, Value>) -> Map<String, Value> {
+    let sane = |s: &str, max: usize| {
+        !s.is_empty() && s.chars().count() <= max && !s.chars().any(char::is_control)
+    };
+    types
+        .into_iter()
+        .filter(|(k, v)| {
+            sane(k, MAX_PROPERTY_LEN) && v.as_str().is_some_and(|t| sane(t, MAX_TYPE_LEN))
+        })
+        .take(MAX_ENTRIES)
+        .collect()
 }
 
 /// Atomically write the property->widget map to `.jasper/types.json`,
@@ -70,6 +92,24 @@ pub fn save(root: &Path, types: &Map<String, Value>) -> Result<(), SettingsError
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_drops_malformed_entries_keeps_unknown_type_names() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(VAULT_CONFIG_DIR)).unwrap();
+        let long = "x".repeat(MAX_TYPE_LEN + 1);
+        std::fs::write(
+            types_config_path(dir.path()),
+            format!(
+                r#"{{"types":{{"due":"date","rating":"stars","n":5,"bad":"da\u0000te","long":"{long}","":"text"}}}}"#
+            ),
+        )
+        .unwrap();
+        let m = load(dir.path()).unwrap();
+        assert_eq!(m.get("due"), Some(&Value::from("date")));
+        assert_eq!(m.get("rating"), Some(&Value::from("stars")));
+        assert_eq!(m.len(), 2, "{m:?}");
+    }
 
     #[test]
     fn load_missing_file_yields_empty_map() {

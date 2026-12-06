@@ -59,7 +59,7 @@ fn default_css_theme() -> String {
 /// `#[serde(default)]` on every field means missing/older/partial files still
 /// deserialize cleanly (forward/backward compat) — an empty `{}` is a valid
 /// config that yields all defaults.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct GlobalConfig {
     /// Active interface locale (L10n).
     #[serde(default = "default_locale")]
@@ -168,6 +168,18 @@ pub struct GlobalConfig {
     #[cfg(feature = "sync")]
     #[serde(default)]
     pub sync_account: Option<crate::sync::rest::AccountSession>,
+}
+
+/// `Default` MUST equal deserializing `{}`: a derived `Default` would give
+/// `String::default()` ("") for `theme`/`css_theme`/`locale` instead of their
+/// field-specific serde defaults, and a fresh install (no `jasper.json`) goes
+/// through `GlobalConfig::default()`. Delegating to serde keeps the two in
+/// lockstep as fields are added.
+impl Default for GlobalConfig {
+    fn default() -> Self {
+        serde_json::from_value(serde_json::Value::Object(serde_json::Map::new()))
+            .expect("every GlobalConfig field has a serde default")
+    }
 }
 
 /// Backwards-compatibility alias. Historical code (and integration tests) refer

@@ -73,6 +73,8 @@ function _renderCommunityPluginRow(p, checked) {
 // Render the installed community plugins from disk (api.listPlugins()), sync
 // each toggle to the enabled-ids list (api.getCommunityPlugins()), and wire
 // change handlers so toggling persists the full enabled-ids list.
+let _communityEnabledSet = new Set();
+
 async function _initCommunityPluginsPanel() {
   const listEl = $('community-plugins-list');
   if (!listEl) return; // shell not mounted
@@ -97,6 +99,8 @@ async function _initCommunityPluginsPanel() {
   if (!Array.isArray(plugins)) plugins = [];
   if (!Array.isArray(enabledIds)) enabledIds = [];
   const enabledSet = new Set(enabledIds);
+  // The install button binds once; it reads this so it sees the latest set.
+  _communityEnabledSet = enabledSet;
 
   const currentDesc = $('setting-community-current-desc');
   if (currentDesc) {
@@ -120,11 +124,17 @@ async function _initCommunityPluginsPanel() {
         enabledSet.add(id);
         // Consent gate: enabling a community plugin records per-device trust
         // + main.js SHA-256 hash before reconciling live plugins.
+        // A failed trust (main.js missing, vault mismatch) must not persist the
+        // enable: an enabled-but-untrusted plugin is dead-but-ticked.
         if (state.activeVaultId) {
           try {
             await api.trustPlugin(state.activeVaultId, id);
           } catch (err) {
             console.error('[settings] trustPlugin failed for', id, err);
+            enabledSet.delete(id);
+            cb.checked = false;
+            if (typeof _routeError === 'function') _routeError(err);
+            return;
           }
         }
         try {
@@ -233,7 +243,7 @@ async function _initCommunityPluginsPanel() {
       if (dialog && typeof dialog.open === 'function') {
         folder = await dialog.open({ directory: true, multiple: false });
       } else {
-        folder = window.prompt('Choose the plugin folder to install');
+        folder = window.prompt(I18n.t('settings.community_plugins.install_prompt'));
       }
       if (!folder || !String(folder).trim()) return;
       folder = String(folder).trim();
@@ -244,8 +254,8 @@ async function _initCommunityPluginsPanel() {
         // (consent gate), so enabling-before-trust leaves it dead-but-ticked.
         if (state.activeVaultId) {
           await api.trustPlugin(state.activeVaultId, manifest.id);
-          enabledSet.add(manifest.id);
-          await api.setCommunityPlugins(Array.from(enabledSet));
+          _communityEnabledSet.add(manifest.id);
+          await api.setCommunityPlugins(Array.from(_communityEnabledSet));
         }
         await _reconcilePlugins();
       } catch (err) {

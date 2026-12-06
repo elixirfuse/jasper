@@ -52,8 +52,9 @@ pub use io::{
     load_global, load_settings, save_global, save_settings, MAX_VAULT_JSON_SIZE, VAULT_CONFIG_DIR,
 };
 pub use registry::{
-    new_vault_id, prune_missing, prune_temporary, remove_vault_id, resolve_vault,
-    should_show_starter, upsert_temporary_vault, upsert_vault_by_path, vaults_due_for_reopen,
+    new_vault_id, prune_missing, prune_temporary, reconcile_legacy_vault_path, remove_vault_id,
+    resolve_vault, should_show_starter, upsert_temporary_vault, upsert_vault_by_path,
+    vaults_due_for_reopen,
 };
 pub use types::{FrameStyle, GlobalConfig, Settings, SettingsError, VaultEntry, WindowState};
 pub use window::{delete_window_state, load_window_state, save_window_state};

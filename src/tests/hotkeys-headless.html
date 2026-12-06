@@ -338,6 +338,38 @@ async function runTests() {
     'toggle-italic=' + JSON.stringify(state.hotkeys['toggle-italic'])
   );
 
+  // ── 12. A hotkeys.json hot-reload inside the save debounce keeps the
+  // unsaved rebind (and adopts the disk's other changes) instead of
+  // reverting it — the debounced flush would otherwise persist the revert.
+  await initHotkeys();
+  setHotkey('toggle-italic', ['Mod+Shift+Y']);
+  // Disk (another device) binds Mod+Shift+Y elsewhere and changes bold.
+  _applyHotkeysReload({ 'toggle-bold': ['Mod+Shift+B'], 'create-new-note': ['Mod+Shift+Y'] });
+  assert(
+    'hot-reload keeps an unsaved rebind',
+    JSON.stringify(state.hotkeys['toggle-italic']) === '["Mod+Shift+Y"]',
+    'toggle-italic=' + JSON.stringify(state.hotkeys['toggle-italic'])
+  );
+  assert(
+    'hot-reload adopts the disk change to other commands',
+    JSON.stringify(state.hotkeys['toggle-bold']) === '["Mod+Shift+B"]',
+    'toggle-bold=' + JSON.stringify(state.hotkeys['toggle-bold'])
+  );
+  assert(
+    'hot-reload strips the pending chord from a disk binding (no double-bind)',
+    !(state.hotkeys['create-new-note'] || []).includes('Mod+Shift+Y'),
+    'create-new-note=' + JSON.stringify(state.hotkeys['create-new-note'])
+  );
+
+  // ── 13. After the flush, a later reload is adopted as-is.
+  await flushHotkeysNow();
+  _applyHotkeysReload({ 'toggle-italic': ['Mod+I'] });
+  assert(
+    'after flush, a reload is no longer overridden by the old edit',
+    JSON.stringify(state.hotkeys['toggle-italic']) === '["Mod+I"]',
+    'toggle-italic=' + JSON.stringify(state.hotkeys['toggle-italic'])
+  );
+
   printResults();
 }
 

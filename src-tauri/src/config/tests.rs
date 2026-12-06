@@ -141,3 +141,15 @@ fn back_compat_settings_alias_is_global_config() {
     // Appearance now lives per-vault — assert it's absent from the global file.
     assert!(!json.contains("accent_color"));
 }
+
+#[test]
+fn global_config_default_matches_empty_json() {
+    // Fresh install goes through Default; it must not yield "" for fields
+    // whose serde default is field-specific (theme/css_theme/locale).
+    let from_empty: GlobalConfig = serde_json::from_str("{}").expect("deserialize {}");
+    let def = GlobalConfig::default();
+    assert_eq!(def, from_empty);
+    assert_eq!(def.theme, "system");
+    assert_eq!(def.css_theme, "jasper");
+    assert_eq!(def.locale, "auto");
+}

@@ -1,7 +1,9 @@
 //! Per-vault `.jasper/workspace.json` — split-tree pane/tab layout persistence.
 //!
-//! Schema types live in [`jasper_core::workspace`] so both Tauri and
-//! `crates/jasper-gpu` share the exact `.jasper/workspace.json` contract.
+//! Schema types live in [`jasper_core::workspace`] so a second frontend can
+//! share the exact `.jasper/workspace.json` contract. `crates/jasper-gpu` does
+//! not read or write workspace.json yet; this backend + `workspace.js` are the
+//! only consumers today.
 
 use std::path::Path;
 

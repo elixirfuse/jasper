@@ -11,6 +11,17 @@
 
 use crate::error::{ImportError, Result};
 
+/// Largest response body a transport should hand back, matching the
+/// per-entry cap `zipio` applies to archive members. The body arrives
+/// already in memory, so this crate cannot enforce it after the fact:
+/// transports must stop reading past it (e.g. `reader.take(MAX + 1)` and
+/// fail when the extra byte arrives) and return [`ImportError::Network`].
+pub const MAX_RESPONSE_BYTES: u64 = 1 << 30;
+
+/// Bytes of an error body decoded for the message snippet (300 chars of
+/// at most 4 bytes each).
+const ERROR_SNIPPET_BYTES: usize = 1_200;
+
 /// One outbound HTTP request.
 #[derive(Debug, Clone, Default)]
 pub struct HttpRequest {
@@ -105,7 +116,10 @@ impl HttpResponse {
         if self.is_success() {
             Ok(self)
         } else {
-            let snippet: String = self.text().chars().take(300).collect();
+            // Decode only a prefix: a huge error page should not be copied
+            // whole just to keep 300 characters of it.
+            let head = &self.body[..self.body.len().min(ERROR_SNIPPET_BYTES)];
+            let snippet: String = String::from_utf8_lossy(head).chars().take(300).collect();
             Err(ImportError::Network(format!(
                 "HTTP {}: {}",
                 self.status, snippet
@@ -119,7 +133,10 @@ impl HttpResponse {
 /// worker thread or a dedicated task on the host side.
 pub trait HttpTransport: Send + Sync {
     /// Execute one request. Transport-level failures (DNS, TLS, timeout)
-    /// return [`ImportError::Network`]; HTTP error statuses are returned
+    /// return [`ImportError::Network`], as does a body longer than
+    /// [`MAX_RESPONSE_BYTES`], which the implementation must refuse while
+    /// reading (a hostile server can otherwise stream an unbounded body
+    /// into memory); HTTP error statuses are returned
     /// normally for the caller to interpret (or funneled through
     /// [`HttpResponse::error_for_status`]).
     fn request(&self, request: HttpRequest) -> Result<HttpResponse>;
@@ -127,6 +144,7 @@ pub trait HttpTransport: Send + Sync {
 
 /// A canned-response transport for tests.
 pub struct MockTransport {
+    #[allow(clippy::type_complexity)] // handler shape is the transport contract
     pub handler: Box<dyn Fn(&HttpRequest) -> Result<HttpResponse> + Send + Sync>,
 }
 
@@ -186,5 +204,22 @@ mod tests {
         let err = resp.error_for_status().unwrap_err();
         assert!(err.to_string().contains("429"));
         assert!(err.to_string().contains("throttled"));
+    }
+
+    #[test]
+    fn error_snippet_is_bounded_and_survives_split_characters() {
+        // A huge error body yields a 300-char snippet, and a multi-byte
+        // character cut by the prefix bound decodes lossily, not by panic.
+        let mut body = "\u{1F642}".repeat(1_000_000).into_bytes();
+        body.insert(0, b'x');
+        let resp = HttpResponse {
+            status: 500,
+            headers: Vec::new(),
+            body,
+        };
+        let msg = resp.error_for_status().unwrap_err().to_string();
+        let snippet = msg.split_once(": ").unwrap().1.split_once(": ").unwrap().1;
+        assert_eq!(snippet.chars().count(), 300);
+        assert!(snippet.starts_with('x'));
     }
 }

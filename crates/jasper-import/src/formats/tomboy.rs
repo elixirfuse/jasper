@@ -78,7 +78,9 @@ impl FormatImporter for TomboyImporter {
             return Ok(());
         }
 
-        let base = ImporterBase::new(FormatId::Tomboy, opts);
+        let save_ids =
+            ImportOptions::bool_option(&opts.options_for("tomboy"), "saveSourceId", true);
+        let base = ImporterBase::new(FormatId::Tomboy, opts).with_source_ids("tomboy-id", save_ids);
         let folder = base.resolve_output_folder(vault, self.default_output_folder())?;
         let settings = TomboyRunSettings::from_options(opts);
 
@@ -134,6 +136,8 @@ impl TomboyImporter {
             &note.title,
             &markdown,
             NoteWrite {
+                // The reference's id: the note file's GUID name.
+                source_id: Some(file.basename.clone()),
                 times: FileTimes {
                     created_ms: note.created_ms,
                     modified_ms: note.changed_ms,

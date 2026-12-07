@@ -26,9 +26,12 @@ use crate::mime::extension_for_mime;
 use markup5ever_rcdom::{Node, NodeData, RcDom};
 use std::rc::Rc;
 
-/// Recursion guard. HTML deeper than this degrades to plain text instead of
-/// overflowing the stack on adversarial input.
-const MAX_DEPTH: usize = 64;
+/// Recursion guard. HTML deeper than this degrades to flattened text (images
+/// and link targets kept, see `deep_inline`) instead of overflowing the
+/// stack on adversarial input. Real saved pages and web clips nest 40-70
+/// wrappers deep, so 64 flattened ordinary documents; 256 still fits a
+/// 2 MiB worker stack in a debug build (pinned by the hostile tests).
+const MAX_DEPTH: usize = 256;
 
 /// Two spaces per list nesting level (the task-continuation step).
 const LIST_INDENT_STEP: &str = "  ";
@@ -575,7 +578,7 @@ impl<'a> Converter<'a> {
     /// implicit paragraphs, matching how the reference joins replacements.
     fn render_blocks(&self, parent: &Rc<Node>, depth: usize) -> String {
         if depth > MAX_DEPTH {
-            return raw_tree_text(parent, 0);
+            return self.deep_text(parent);
         }
         let mut out = String::new();
         let mut para = InlineBuf::new();
@@ -600,7 +603,7 @@ impl<'a> Converter<'a> {
 
     fn walk_block(&self, node: &Rc<Node>, depth: usize, out: &mut String) {
         if depth > MAX_DEPTH {
-            let text = raw_tree_text(node, 0);
+            let text = self.deep_text(node);
             push_block(out, &text);
             return;
         }
@@ -705,7 +708,7 @@ impl<'a> Converter<'a> {
     /// whitespace model guarantees no edge spaces survive).
     fn render_inline_children(&self, node: &Rc<Node>, depth: usize, in_li: bool) -> String {
         if depth > MAX_DEPTH {
-            return raw_tree_text(node, 0);
+            return self.deep_text(node);
         }
         let mut buf = InlineBuf::new();
         for child in children_of(node) {
@@ -764,7 +767,7 @@ fn postprocess(text: String) -> String {
 impl<'a> Converter<'a> {
     fn walk_inline(&self, node: &Rc<Node>, depth: usize, in_li: bool, buf: &mut InlineBuf) {
         if depth > MAX_DEPTH {
-            buf.push_text(&raw_tree_text(node, 0));
+            self.deep_inline(node, buf);
             return;
         }
         match &node.data {
@@ -862,7 +865,7 @@ impl<'a> Converter<'a> {
         marker: &str,
     ) {
         if depth > MAX_DEPTH {
-            buf.push_text(&raw_tree_text(node, 0));
+            self.deep_inline(node, buf);
             return;
         }
         let mut sub = InlineBuf::new();
@@ -884,7 +887,7 @@ impl<'a> Converter<'a> {
     /// transparent.
     fn span_inline(&self, node: &Rc<Node>, depth: usize, in_li: bool, buf: &mut InlineBuf) {
         if depth > MAX_DEPTH {
-            buf.push_text(&raw_tree_text(node, 0));
+            self.deep_inline(node, buf);
             return;
         }
         let style = attr(node, "style").unwrap_or_default();
@@ -927,7 +930,7 @@ impl<'a> Converter<'a> {
 
     fn link_inline(&self, node: &Rc<Node>, depth: usize, in_li: bool, buf: &mut InlineBuf) {
         if depth > MAX_DEPTH {
-            buf.push_text(&raw_tree_text(node, 0));
+            self.deep_inline(node, buf);
             return;
         }
         let content = self.render_inline_children(node, depth + 1, in_li);
@@ -1043,10 +1046,9 @@ fn inline_code_delimited(content: &str) -> String {
             current_run = 0;
         }
     }
-    let mut delimiter = String::from("`");
-    while delimiter.chars().count() <= longest_run {
-        delimiter.push('`');
-    }
+    // Built in one allocation: re-counting the delimiter per push was
+    // quadratic in the longest backtick run.
+    let delimiter = "`".repeat(longest_run + 1);
     let starts_backtick = content.starts_with('`');
     let ends_backtick = content.ends_with('`');
     let space_padded = content.len() > 1 && content.starts_with(' ') && content.ends_with(' ');
@@ -1068,7 +1070,7 @@ impl<'a> Converter<'a> {
     /// accumulate exactly the steps of their ancestor items).
     fn render_list(&self, list: &Rc<Node>, depth: usize) -> String {
         if depth > MAX_DEPTH {
-            return raw_tree_text(list, 0);
+            return self.deep_text(list);
         }
         let name = element_name(list).unwrap_or_default();
         let ordered = name == "ol";
@@ -1091,7 +1093,9 @@ impl<'a> Converter<'a> {
                     }
                     let number = if ordered {
                         let n = counter;
-                        counter += 1;
+                        // `start` is attacker-controlled; u64::MAX + 1 would
+                        // panic in debug builds.
+                        counter = counter.saturating_add(1);
                         Some(n)
                     } else {
                         None
@@ -1135,7 +1139,7 @@ impl<'a> Converter<'a> {
     /// newline), matching the reference's list rule.
     fn render_list_item(&self, li: &Rc<Node>, number: Option<u64>, depth: usize) -> String {
         if depth > MAX_DEPTH {
-            return raw_tree_text(li, 0);
+            return self.deep_text(li);
         }
         let style = attr(li, "style").unwrap_or_default();
         let checkbox = if style.contains("--en-checked:true") {
@@ -1213,7 +1217,7 @@ impl<'a> Converter<'a> {
 impl<'a> Converter<'a> {
     fn render_table(&self, table: &Rc<Node>, depth: usize) -> String {
         if depth > MAX_DEPTH {
-            return raw_tree_text(table, 0);
+            return self.deep_text(table);
         }
         let mut rows: Vec<(Vec<String>, bool)> = Vec::new();
         let mut seen_tbody = false;
@@ -1280,6 +1284,13 @@ impl<'a> Converter<'a> {
             return String::new();
         }
         let header = header.unwrap_or_else(|| vec![String::new(); width]);
+        // Padding every body row to the widest row turns one wide row plus
+        // many short ones into rows*width cells of output (quadratic in the
+        // input). GFM fills missing cells itself, so past a budget relative
+        // to the real cell count the short rows are left unpadded.
+        let real_cells: usize = body.iter().map(Vec::len).sum();
+        let missing_cells: usize = body.iter().map(|r| width - r.len()).sum();
+        let pad_rows = missing_cells <= real_cells.saturating_mul(8) + 4_096;
         let mut lines = Vec::with_capacity(body.len() + 2);
         lines.push(render_table_row_line(&header, width));
         lines.push(render_table_row_line(
@@ -1287,7 +1298,8 @@ impl<'a> Converter<'a> {
             width,
         ));
         for row in body {
-            lines.push(render_table_row_line(&row, width));
+            let row_width = if pad_rows { width } else { row.len().max(1) };
+            lines.push(render_table_row_line(&row, row_width));
         }
         lines.join("\n")
     }
@@ -1334,8 +1346,8 @@ fn render_table_row_line(cells: &[String], width: usize) -> String {
 // ===========================================================================
 
 impl<'a> Converter<'a> {
-    /// `en-media`: the hash + type attrs become a vault link. Images embed
-    /// (`![](name)`); other attachments link (`[](name)`). A media mapper
+    /// `en-media`: the hash + type attrs become a vault embed
+    /// (`![](name)`) for every attachment type. A media mapper
     /// wins when installed; otherwise the default `hash.<ext>` name flows
     /// through the URL rewriter.
     fn render_en_media(&self, node: &Rc<Node>) -> String {
@@ -1351,11 +1363,13 @@ impl<'a> Converter<'a> {
             },
             None => default_media_name(&hash, &mime, self),
         };
-        if mime.starts_with("image/") {
-            format!("![]({name})")
-        } else {
-            format!("[]({name})")
-        }
+        // Same escaping as <a>/<img>: a mapped name like `my photo (1).png`
+        // otherwise ends the destination early and the link never renders.
+        let name = escape_link_destination(&name);
+        // Every attachment embeds, not just images: the reference writes
+        // `![[attachments/sample.pdf]]` for a PDF, and an empty `[](...)`
+        // link has no text to click.
+        format!("![]({name})")
     }
 
     /// `en-crypt`: the ciphertext is the note's only copy, so it is kept as
@@ -1386,27 +1400,95 @@ fn default_media_name(hash: &str, mime: &str, converter: &Converter) -> String {
 // 9. Raw-text helpers + style sniffing
 // ===========================================================================
 
+impl<'a> Converter<'a> {
+    /// The past-`MAX_DEPTH` fallback as a string (see `deep_inline`).
+    fn deep_text(&self, node: &Rc<Node>) -> String {
+        let mut buf = InlineBuf::new();
+        self.deep_inline(node, &mut buf);
+        buf.finish()
+    }
+
+    /// Flatten an over-deep subtree into inline content without
+    /// recursion. Structure (lists, tables, emphasis) is lost, but images,
+    /// Evernote media, and link targets are kept: the old text-only
+    /// fallback silently dropped every embed and href below the cutoff.
+    fn deep_inline(&self, node: &Rc<Node>, buf: &mut InlineBuf) {
+        enum Step {
+            Visit(Rc<Node>),
+            /// Close a link opened with `[`; holds the escaped destination.
+            CloseLink(String),
+        }
+        let mut stack = vec![Step::Visit(node.clone())];
+        while let Some(step) = stack.pop() {
+            let current = match step {
+                Step::Visit(current) => current,
+                Step::CloseLink(destination) => {
+                    buf.push_raw(&format!("]({destination})"));
+                    continue;
+                }
+            };
+            match &current.data {
+                NodeData::Text { contents } => buf.push_text(&contents.borrow()),
+                NodeData::Element { .. } => {
+                    match element_name(&current).unwrap_or_default().as_str() {
+                        "br" => {
+                            buf.push_hard_break();
+                            continue;
+                        }
+                        "img" => {
+                            self.image_inline(&current, buf);
+                            continue;
+                        }
+                        "en-media" => {
+                            buf.push_raw(&self.render_en_media(&current));
+                            continue;
+                        }
+                        "a" => {
+                            let href = attr(&current, "href").unwrap_or_default();
+                            // Same exclusions as `link_inline`: Evernote
+                            // schemes are re-linked by the importer.
+                            if !href.is_empty()
+                                && !href.starts_with("evernote:")
+                                && !href.starts_with("-evernote-webclip:")
+                            {
+                                buf.push_raw("[");
+                                let destination = escape_link_destination(&self.rewrite_url(&href));
+                                stack.push(Step::CloseLink(destination));
+                            }
+                        }
+                        _ => {}
+                    }
+                    // Reverse so the first child is visited first.
+                    stack.extend(children_of(&current).into_iter().rev().map(Step::Visit));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 /// Verbatim text under a node: text nodes as-is, `<br>` as newline,
 /// everything else transparent. Used for code blocks and ciphertext, where
-/// whitespace must not be collapsed.
-fn raw_tree_text(node: &Rc<Node>, depth: usize) -> String {
-    if depth > MAX_DEPTH * 2 {
-        return String::new();
-    }
-    match &node.data {
-        NodeData::Text { contents } => contents.borrow().to_string(),
-        NodeData::Element { name, .. } => {
-            if name.local.to_string().eq_ignore_ascii_case("br") {
-                return "\n".to_string();
+/// whitespace must not be collapsed. Iterative (explicit stack): code and
+/// ciphertext can sit under arbitrarily deep markup.
+fn raw_tree_text(node: &Rc<Node>, _depth: usize) -> String {
+    let mut out = String::new();
+    let mut stack: Vec<Rc<Node>> = vec![node.clone()];
+    while let Some(current) = stack.pop() {
+        match &current.data {
+            NodeData::Text { contents } => out.push_str(&contents.borrow()),
+            NodeData::Element { name, .. } => {
+                if name.local.to_string().eq_ignore_ascii_case("br") {
+                    out.push('\n');
+                    continue;
+                }
+                // Reverse so the first child is popped first.
+                stack.extend(children_of(&current).into_iter().rev());
             }
-            let mut out = String::new();
-            for child in children_of(node) {
-                out.push_str(&raw_tree_text(&child, depth + 1));
-            }
-            out
+            _ => {}
         }
-        _ => String::new(),
     }
+    out
 }
 
 /// The reference's `readCode` for style-driven div code blocks: block
@@ -2000,7 +2082,32 @@ mod tests {
             &opts,
         );
         assert!(md.contains("![](attachments/abc123.png)"));
-        assert!(md.contains("[](attachments/d4e5.png)"));
+        assert!(md.contains("![](attachments/d4e5.png)"));
+    }
+
+    #[test]
+    fn en_media_non_image_attachments_embed_like_the_reference() {
+        // The reference writes `![[attachments/sample.pdf]]` for a PDF
+        // (yarle `test-pdfAttachment`); an empty `[](...)` link has no
+        // text to click and showed nothing in reading view.
+        let opts = HtmlToMarkdownOptions::default()
+            .with_media_mapper(|_, _| Some("attachments/my file (1).pdf".to_string()));
+        let md = html_to_markdown_with_options(
+            "<en-media type=\"application/pdf\" hash=\"d4e5\"></en-media>",
+            &opts,
+        );
+        assert_eq!(md, "![](<attachments/my file \\(1\\).pdf>)");
+    }
+
+    #[test]
+    fn en_media_names_with_spaces_and_parens_stay_one_destination() {
+        let opts = HtmlToMarkdownOptions::default()
+            .with_media_mapper(|_, _| Some("attachments/my photo (1).png".to_string()));
+        let md = html_to_markdown_with_options(
+            "<en-media type=\"image/png\" hash=\"abc\"></en-media>",
+            &opts,
+        );
+        assert_eq!(md, "![](<attachments/my photo \\(1\\).png>)");
     }
 
     #[test]
@@ -2012,7 +2119,7 @@ mod tests {
             &opts,
         );
         assert!(md.contains("![](files/bee.jpg)"));
-        assert!(md.contains("[](files/noext)"));
+        assert!(md.contains("![](files/noext)"));
     }
 
     // ---- whitespace discipline -------------------------------------------------
@@ -2053,3 +2160,7 @@ mod tests {
         assert_eq!(md, "deep text");
     }
 }
+
+#[cfg(test)]
+#[path = "html_to_md_hostile_tests.rs"]
+mod hostile_tests;

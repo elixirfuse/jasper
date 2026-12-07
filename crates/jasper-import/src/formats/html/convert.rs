@@ -135,6 +135,8 @@ pub fn convert_document(html: &str, opts: ConvertOptions) -> ConvertedDocument {
 
     let body = find_first(&dom.document, &["body"]).unwrap_or_else(|| dom.document.clone());
     let mut root = body;
+    // Kept alive for the fallback below: `root` may point into it.
+    let fallback_dom;
     if opts.extract_main {
         remove_noise(&root);
         root = find_first(&root, &["main"])
@@ -142,6 +144,16 @@ pub fn convert_document(html: &str, opts: ConvertOptions) -> ConvertedDocument {
             .unwrap_or(root);
         drop_duplicate_title_heading(&root, opts.note_title, opts.title_from_tag);
         demote_h1_headings(&root);
+        if !is_usable_extraction(&root) {
+            // The reference converts the original page when extraction
+            // leaves nothing usable (`convert.ts`): a body wrapped in
+            // `<form>` or `<header>` otherwise became an empty note. The
+            // extraction edited the tree in place, so parse it afresh.
+            fallback_dom = parse_document(html);
+            fix_document_urls(&fallback_dom.document);
+            root = find_first(&fallback_dom.document, &["body"])
+                .unwrap_or_else(|| fallback_dom.document.clone());
+        }
     }
 
     let mut state = MediaState {
@@ -343,6 +355,17 @@ fn is_void_tag(name: &str) -> bool {
 const NOISE_TAGS: [&str; 9] = [
     "nav", "header", "footer", "aside", "script", "style", "template", "noscript", "form",
 ];
+
+/// The reference's `usable` test for an extraction result: some text, or
+/// an element that carries content without text.
+fn is_usable_extraction(root: &Handle) -> bool {
+    !normalized_text(root).is_empty()
+        || find_first(
+            root,
+            &["img", "audio", "video", "iframe", "table", "pre", "hr"],
+        )
+        .is_some()
+}
 
 /// Drop the site-chrome elements from the whole subtree.
 fn remove_noise(node: &Handle) {

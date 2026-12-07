@@ -20,6 +20,7 @@ use crate::options::ImportOptions;
 use crate::vault::VaultWriter;
 use crate::zipio::ZipSource;
 use serde_json::Value;
+use std::collections::HashMap;
 
 /// The content type a bundle must declare (or omit) to import.
 const MARKDOWN_TYPE: &str = "net.daringfireball.markdown";
@@ -91,7 +92,19 @@ pub(crate) fn bundle_note_name(bundle_name: &str) -> String {
 
 /// Rewrite `![](assets/x)` embeds to `![[<folder>/x]]` wikilink embeds.
 /// Links into anywhere other than `assets/` are left alone.
+#[cfg(test)]
 pub(crate) fn convert_textbundle_note(md_content: &str, assets_folder_path: &str) -> String {
+    convert_textbundle_note_with(md_content, assets_folder_path, &HashMap::new())
+}
+
+/// [`convert_textbundle_note`], pointing a link at the vault path its
+/// asset was actually written to when that differs (`written`: asset
+/// name to vault path).
+fn convert_textbundle_note_with(
+    md_content: &str,
+    assets_folder_path: &str,
+    written: &HashMap<String, String>,
+) -> String {
     if !md_content.contains(ASSET_LINK_PREFIX) {
         return md_content.to_string();
     }
@@ -113,11 +126,19 @@ pub(crate) fn convert_textbundle_note(md_content: &str, assets_folder_path: &str
             rest = after;
             continue;
         };
-        out.push_str(&format!("![[{prefix}{}]]", &after[..end]));
+        match written.get(&after[..end]) {
+            Some(path) => out.push_str(&format!("![[{path}]]")),
+            None => out.push_str(&format!("![[{prefix}{}]]", &after[..end])),
+        }
         rest = &after[end + 1..];
     }
     out.push_str(rest);
     out
+}
+
+/// Whether an extension is a bundle's markdown note.
+fn is_note_extension(extension: &str) -> bool {
+    matches!(extension, "md" | "markdown")
 }
 
 /// Group a zip's files by the `.textbundle` folder each belongs to,
@@ -129,6 +150,9 @@ fn group_files_by_textbundle<'a>(
 ) -> Vec<(String, Vec<BundleEntry<'a>>)> {
     let prefix = format!("{zip_name}/");
     let mut buckets: Vec<(String, Vec<BundleEntry<'a>>)> = Vec::new();
+    // Bucket position by bundle name: a linear search per file made a zip
+    // of many one-file bundles quadratic (30,000 took seconds).
+    let mut positions: HashMap<String, usize> = HashMap::new();
     for file in files {
         let Some(path) = file.fullpath.strip_prefix(&prefix) else {
             continue;
@@ -147,9 +171,12 @@ fn group_files_by_textbundle<'a>(
         }
 
         let entry = BundleEntry::from_file(file, &rest);
-        match buckets.iter_mut().find(|(name, _)| *name == bundle) {
-            Some((_, entries)) => entries.push(entry),
-            None => buckets.push((bundle, vec![entry])),
+        match positions.get(&bundle) {
+            Some(&at) => buckets[at].1.push(entry),
+            None => {
+                positions.insert(bundle.clone(), buckets.len());
+                buckets.push((bundle, vec![entry]));
+            }
         }
     }
     buckets
@@ -259,8 +286,7 @@ impl BundleRun<'_> {
     /// holds a single bundle; a generic zip may hold several, grouped by
     /// their `.textbundle` folders.
     fn import_archive(&self, file: &SourceFile, group: bool) -> Result<()> {
-        let bytes = file.read_bytes()?;
-        let zip = ZipSource::open(bytes)?;
+        let zip = ZipSource::from_source(file)?;
         let archive_folder = zip.to_source_folder(&file.name)?;
         let files = archive_folder.files();
 
@@ -312,6 +338,31 @@ impl BundleRun<'_> {
             }
         }
 
+        // Assets go first so the note links where each one actually
+        // landed: all bundles share one attachments folder, and a second
+        // bundle's `img.png` gets a sibling name there, which the note
+        // used to miss (it showed the first bundle's image).
+        let mut written: HashMap<String, String> = HashMap::new();
+        for entry in entries {
+            if self.ctx.should_stop() {
+                return Ok(());
+            }
+            if entry.name.starts_with("._") || is_note_extension(&entry.file.extension) {
+                continue;
+            }
+            if entry.file.fullpath.contains("assets/") {
+                // Per entry, as the reference does: `?` here dropped the
+                // bundle's note over one unreadable or unwritable asset.
+                match self.import_asset(entry) {
+                    Ok(Some(path)) => {
+                        written.insert(entry.name.to_string(), path);
+                    }
+                    Ok(None) => {}
+                    Err(err) => self.ctx.report_failed_err(entry.name, err),
+                }
+            }
+        }
+
         for entry in entries {
             if self.ctx.should_stop() {
                 return Ok(());
@@ -329,7 +380,8 @@ impl BundleRun<'_> {
                         &entry.parent
                     });
                     let md_content = entry.file.read_text()?;
-                    let converted = convert_textbundle_note(&md_content, self.assets_folder);
+                    let converted =
+                        convert_textbundle_note_with(&md_content, self.assets_folder, &written);
                     let outcome = self.base.write_note(
                         self.ctx,
                         self.vault,
@@ -337,6 +389,7 @@ impl BundleRun<'_> {
                         &md_filename,
                         &converted,
                         NoteWrite {
+                            source_id: None,
                             times: entry.file.times(),
                             template_variables: None,
                         },
@@ -345,9 +398,8 @@ impl BundleRun<'_> {
                         self.ctx.report_note_success(&md_filename);
                     }
                 }
-                _ if entry.file.fullpath.contains("assets/") => {
-                    self.import_asset(entry)?;
-                }
+                // Imported in the pass above.
+                _ if entry.file.fullpath.contains("assets/") => {}
                 _ if entry.name != "info.json" => {
                     self.ctx
                         .report_skipped(entry.name, Some("not markdown or media".into()));
@@ -360,7 +412,8 @@ impl BundleRun<'_> {
 
     /// Copy one asset file into the attachments folder, under the same
     /// path the note's rewritten links point at.
-    fn import_asset(&self, entry: &BundleEntry) -> Result<()> {
+    /// Returns the vault path written (or shared), `None` when skipped.
+    fn import_asset(&self, entry: &BundleEntry) -> Result<Option<String>> {
         let data = entry.file.read_bytes()?;
         self.base.write_attachment(
             self.ctx,
@@ -369,8 +422,7 @@ impl BundleRun<'_> {
             entry.name,
             &data,
             entry.file.times(),
-        )?;
-        Ok(())
+        )
     }
 }
 

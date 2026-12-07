@@ -8,88 +8,161 @@
 #[cfg(feature = "zip")]
 mod full {
     use crate::error::{ImportError, Result};
-    use crate::model::{SourceEntry, SourceFile, SourceFolder, SourceLoader};
-    use crate::time::FileTimes;
+    use crate::model::{ReadSeek, SourceEntry, SourceFile, SourceFolder, SourceLoader};
+
+    use std::collections::BTreeMap;
     use std::io::Read;
     use std::sync::{Arc, Mutex};
 
-    type SharedArchive = Arc<Mutex<zip::ZipArchive<std::io::Cursor<Vec<u8>>>>>;
+    type SharedArchive = Arc<Mutex<zip::ZipArchive<Box<dyn ReadSeek>>>>;
+    /// Normalized entry path -> archive index. Lookups go through this map
+    /// because the archive's own `by_name` only matches the raw stored name:
+    /// a `./a.md` or `dir\\b.md` entry (common in Windows-made zips) was
+    /// listed under its normalized name but then failed to load.
+    type EntryIndex = Arc<BTreeMap<String, usize>>;
+
+    /// Largest decompressed size accepted for a single entry. The declared
+    /// size in the central directory is attacker-controlled and a deflate
+    /// stream can expand ~1000x, so a small archive could otherwise ask for
+    /// gigabytes (zip bomb). Real note exports stay far below this.
+    pub const MAX_ENTRY_BYTES: u64 = 1 << 30;
+
+    /// Deepest entry path accepted (in components). Folder snapshots are
+    /// built recursively, so an entry like `a/a/a/...` thousands deep
+    /// would otherwise overflow the stack, an uncatchable abort.
+    pub const MAX_ENTRY_DEPTH: usize = 128;
+
+    /// Cap on the up-front allocation taken from the declared entry size,
+    /// so a lying header cannot force a huge reservation before any byte is
+    /// actually decompressed.
+    const MAX_PREALLOC: u64 = 16 << 20;
 
     /// Loader that pulls one entry's bytes out of a shared archive on demand.
     struct ZipEntryLoader {
         archive: SharedArchive,
+        index: usize,
         name: String,
     }
 
     impl SourceLoader for ZipEntryLoader {
         fn read(&self) -> Result<Vec<u8>> {
+            // A poisoned lock only means another reader panicked mid-read;
+            // every read re-seeks via by_index, so the archive is still usable.
             let mut archive = self
                 .archive
                 .lock()
-                .map_err(|_| ImportError::Archive("zip archive lock poisoned".into()))?;
-            let mut file = archive.by_name(&self.name).map_err(|e| {
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let file = archive.by_index(self.index).map_err(|e| {
                 ImportError::Archive(format!("missing zip entry {:?}: {e}", self.name))
             })?;
-            let mut out = Vec::with_capacity(file.size() as usize);
-            file.read_to_end(&mut out)?;
-            Ok(out)
+            let declared = file.size();
+            read_capped(file, declared, &self.name, MAX_ENTRY_BYTES)
         }
     }
 
-    /// An opened zip archive held fully in memory; entries load lazily.
+    /// Read a decompressing entry stream, refusing anything that expands past
+    /// `cap` bytes regardless of the size the header claims.
+    fn read_capped(file: impl Read, declared: u64, name: &str, cap: u64) -> Result<Vec<u8>> {
+        if declared > cap {
+            return Err(too_large(name, cap));
+        }
+        let mut out = Vec::with_capacity(declared.min(MAX_PREALLOC) as usize);
+        file.take(cap + 1).read_to_end(&mut out)?;
+        if out.len() as u64 > cap {
+            return Err(too_large(name, cap));
+        }
+        Ok(out)
+    }
+
+    fn too_large(name: &str, cap: u64) -> ImportError {
+        ImportError::Archive(format!(
+            "zip entry {name:?} is larger than the {} MiB limit",
+            cap >> 20
+        ))
+    }
+
+    /// An opened zip archive, in memory or streamed from disk; entries load
+    /// lazily.
     pub struct ZipSource {
         archive: SharedArchive,
+        index: EntryIndex,
     }
 
     impl ZipSource {
         /// Open an archive from raw bytes.
         pub fn open(bytes: Vec<u8>) -> Result<Self> {
-            let cursor = std::io::Cursor::new(bytes);
-            let archive = zip::ZipArchive::new(cursor)
+            Self::open_reader(Box::new(std::io::Cursor::new(bytes)))
+        }
+
+        /// Open an archive source file. A file on disk is read through a
+        /// handle, not loaded whole, so exports past the in-memory source
+        /// cap (`MAX_SOURCE_FILE_BYTES`) still import.
+        pub fn from_source(file: &SourceFile) -> Result<Self> {
+            match file.open_seekable() {
+                Some(reader) => Self::open_reader(reader?),
+                None => Self::open(file.read_bytes()?),
+            }
+        }
+
+        /// Open an archive from any seekable stream.
+        pub fn open_reader(reader: Box<dyn ReadSeek>) -> Result<Self> {
+            let mut archive = zip::ZipArchive::new(reader)
                 .map_err(|e| ImportError::Archive(format!("could not open zip: {e}")))?;
+            let mut index = BTreeMap::new();
+            for i in 0..archive.len() {
+                let Ok(f) = archive.by_index_raw(i) else {
+                    continue;
+                };
+                if f.is_dir() {
+                    continue;
+                }
+                let Ok(raw) = f.name() else {
+                    continue;
+                };
+                let Some(name) = safe_entry_name(raw.as_ref()) else {
+                    continue;
+                };
+                // First occurrence wins so duplicate names resolve stably.
+                index.entry(name).or_insert(i);
+            }
             Ok(Self {
                 archive: Arc::new(Mutex::new(archive)),
+                index: Arc::new(index),
             })
         }
 
         /// Read one entry by its archive path (forward-slash separated).
         pub fn read_entry(&self, name: &str) -> Result<Vec<u8>> {
+            let normalized = super::normalize_entry_name(name);
+            let Some(&index) = self.index.get(&normalized) else {
+                return Err(ImportError::Archive(format!(
+                    "missing zip entry {name:?}: specified file not found in archive"
+                )));
+            };
             ZipEntryLoader {
                 archive: Arc::clone(&self.archive),
-                name: name.to_string(),
+                index,
+                name: normalized,
             }
             .read()
         }
 
         /// Whether an entry path exists in the archive.
         pub fn contains(&self, name: &str) -> bool {
-            self.lock().by_name(name).is_ok()
+            self.index.contains_key(&super::normalize_entry_name(name))
         }
 
         /// All file entry names, sorted and deduplicated, paths normalized.
         pub fn names(&self) -> Vec<String> {
-            let mut archive = self.lock();
-            let mut names: Vec<String> = (0..archive.len())
-                .filter_map(|i| {
-                    let f = archive.by_index(i).ok()?;
-                    if f.is_dir() {
-                        None
-                    } else {
-                        f.name()
-                            .map(|n| super::normalize_entry_name(n.as_ref()))
-                            .ok()
-                    }
-                })
-                .collect();
-            names.sort();
-            names.dedup();
-            names
+            self.index.keys().cloned().collect()
         }
 
         /// Adapt every file entry into a [`SourceFolder`] snapshot rooted at
         /// `root_name`. Nested paths become nested folders; bytes load lazily.
         pub fn to_source_folder(&self, root_name: &str) -> Result<SourceFolder> {
-            let children = build_children(&self.names(), &self.archive, root_name, "");
+            let names = self.names();
+            let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+            let children = build_children(&refs, self, root_name, "");
             Ok(SourceFolder::new(root_name, root_name, children))
         }
 
@@ -101,17 +174,16 @@ mod full {
             prefix: &str,
         ) -> Result<SourceFolder> {
             let prefix = prefix.trim_matches('/');
-            let names: Vec<String> = self
-                .names()
-                .into_iter()
+            let names: Vec<&str> = self
+                .index
+                .keys()
                 .filter_map(|n| {
                     if prefix.is_empty() {
-                        Some(n)
+                        Some(n.as_str())
                     } else {
                         n.strip_prefix(prefix)
                             .and_then(|rest| rest.strip_prefix('/'))
                             .filter(|rest| !rest.is_empty())
-                            .map(|rest| rest.to_string())
                     }
                 })
                 .collect();
@@ -120,62 +192,68 @@ mod full {
             } else {
                 format!("{prefix}/")
             };
-            let children = build_children(&names, &self.archive, root_name, &archive_prefix);
+            let children = build_children(&names, self, root_name, &archive_prefix);
             Ok(SourceFolder::new(root_name, root_name, children))
-        }
-
-        fn lock(&self) -> std::sync::MutexGuard<'_, zip::ZipArchive<std::io::Cursor<Vec<u8>>>> {
-            self.archive
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
         }
     }
 
+    /// Normalize an entry name and reject the ones that cannot be imported
+    /// safely: `..` components (zip-slip) and paths deeper than
+    /// [`MAX_ENTRY_DEPTH`].
+    fn safe_entry_name(raw: &str) -> Option<String> {
+        let name = super::normalize_entry_name(raw);
+        if name.is_empty() {
+            return None;
+        }
+        let mut depth = 0;
+        for comp in name.split('/') {
+            if comp == ".." {
+                return None;
+            }
+            depth += 1;
+        }
+        (depth <= MAX_ENTRY_DEPTH).then_some(name)
+    }
+
     fn build_children(
-        names: &[String],
-        archive: &SharedArchive,
+        names: &[&str],
+        zip: &ZipSource,
         root_name: &str,
         archive_prefix: &str,
     ) -> Vec<SourceEntry> {
-        // Direct child files, plus unique first path components that are
-        // folders. `names` are paths relative to `archive_prefix`; archive
-        // lookups prepend `archive_prefix`, display paths prepend `root_name`.
-        let mut children: Vec<SourceEntry> = names
-            .iter()
-            .filter(|n| !n.contains('/'))
-            .map(|n| {
-                let archive_path = format!("{archive_prefix}{n}");
-                SourceEntry::File(make_entry(
-                    format!("{root_name}/{n}"),
-                    &archive_path,
-                    archive,
-                ))
-            })
-            .collect();
+        // Direct child files, plus first path components that are folders.
+        // `names` are paths relative to `archive_prefix`; archive lookups
+        // prepend `archive_prefix`, display paths prepend `root_name`. One
+        // grouping pass per level keeps this linear in total path length
+        // (the old per-folder rescan was O(entries x folders)).
+        let mut children = Vec::new();
+        let mut folders: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for n in names {
+            match n.split_once('/') {
+                None => {
+                    let archive_path = format!("{archive_prefix}{n}");
+                    if let Some(entry) = make_entry(format!("{root_name}/{n}"), &archive_path, zip)
+                    {
+                        children.push(SourceEntry::File(entry));
+                    }
+                }
+                Some((folder, rest)) if !folder.is_empty() => {
+                    folders.entry(folder).or_default().push(rest);
+                }
+                Some(_) => {}
+            }
+        }
 
-        let mut folders: Vec<String> = names
-            .iter()
-            .filter_map(|n| n.split('/').next().map(|f| f.to_string()))
-            .filter(|f| !f.is_empty())
-            .collect();
-        folders.sort();
-        folders.dedup();
-
-        for folder in folders {
+        for (folder, sub_names) in folders {
             let child_prefix = format!("{archive_prefix}{folder}/");
-            let sub_names: Vec<String> = names
-                .iter()
-                .filter_map(|n| n.strip_prefix(&folder).and_then(|r| r.strip_prefix('/')))
-                .map(|r| r.to_string())
-                .collect();
             let sub_children = build_children(
                 &sub_names,
-                archive,
+                zip,
                 &format!("{root_name}/{folder}"),
                 &child_prefix,
             );
             children.push(SourceEntry::Folder(crate::model::SourceFolder::new(
-                folder.clone(),
+                folder,
                 format!("{root_name}/{folder}"),
                 sub_children,
             )));
@@ -185,14 +263,16 @@ mod full {
         children
     }
 
-    fn make_entry(display: String, archive_path: &str, archive: &SharedArchive) -> SourceFile {
-        SourceFile::new(
+    fn make_entry(display: String, archive_path: &str, zip: &ZipSource) -> Option<SourceFile> {
+        let index = *zip.index.get(archive_path)?;
+        Some(SourceFile::new(
             display,
             Arc::new(ZipEntryLoader {
-                archive: Arc::clone(archive),
+                archive: Arc::clone(&zip.archive),
+                index,
                 name: archive_path.to_string(),
             }),
-        )
+        ))
     }
 
     /// Write a zip archive from `(path, bytes)` pairs; used by importers that
@@ -263,10 +343,116 @@ mod full {
         }
 
         #[test]
+        fn non_canonical_entry_names_still_load() {
+            // Regression: names() listed the normalized path but the loader
+            // looked it up by that name in the raw archive and failed.
+            let bytes = write_zip(&[
+                ("./dot.md".to_string(), b"dot".to_vec()),
+                ("win\\back.md".to_string(), b"back".to_vec()),
+                ("/abs/lead.md".to_string(), b"lead".to_vec()),
+            ])
+            .unwrap();
+            let zip = ZipSource::open(bytes).unwrap();
+            assert_eq!(zip.names(), vec!["abs/lead.md", "dot.md", "win/back.md"]);
+            assert_eq!(zip.read_entry("win/back.md").unwrap(), b"back");
+            assert_eq!(zip.read_entry("win\\back.md").unwrap(), b"back");
+            assert!(zip.contains("./dot.md"));
+            let folder = zip.to_source_folder("E").unwrap();
+            let read: Vec<Vec<u8>> = folder
+                .files()
+                .iter()
+                .map(|f| f.read_bytes().unwrap())
+                .collect();
+            assert_eq!(
+                read,
+                vec![b"lead".to_vec(), b"dot".to_vec(), b"back".to_vec()]
+            );
+        }
+
+        #[test]
+        fn zip_slip_entries_are_dropped() {
+            let bytes = write_zip(&[
+                ("../../evil.md".to_string(), b"x".to_vec()),
+                ("a/../../evil2.md".to_string(), b"x".to_vec()),
+                ("ok.md".to_string(), b"ok".to_vec()),
+            ])
+            .unwrap();
+            let zip = ZipSource::open(bytes).unwrap();
+            assert_eq!(zip.names(), vec!["ok.md"]);
+            assert!(zip.read_entry("../../evil.md").is_err());
+            let folder = zip.to_source_folder("E").unwrap();
+            assert_eq!(folder.files().len(), 1);
+        }
+
+        #[test]
+        fn over_deep_entries_are_dropped_not_overflowing() {
+            let deep = format!("{}leaf.md", "d/".repeat(MAX_ENTRY_DEPTH * 40));
+            let ok = format!("{}leaf.md", "d/".repeat(MAX_ENTRY_DEPTH - 1));
+            let bytes = write_zip(&[(deep, b"x".to_vec()), (ok.clone(), b"y".to_vec())]).unwrap();
+            let zip = ZipSource::open(bytes).unwrap();
+            assert_eq!(zip.names(), vec![ok]);
+            let folder = zip.to_source_folder("E").unwrap();
+            assert_eq!(folder.files()[0].read_bytes().unwrap(), b"y");
+        }
+
+        #[test]
+        fn wide_archive_builds_in_linear_time() {
+            // 20k sibling folders: the old per-folder rescan did 4e8 steps.
+            let entries: Vec<(String, Vec<u8>)> = (0..20_000)
+                .map(|i| (format!("f{i}/n.md"), Vec::new()))
+                .collect();
+            let zip = ZipSource::open(write_zip(&entries).unwrap()).unwrap();
+            let started = std::time::Instant::now();
+            let folder = zip.to_source_folder("E").unwrap();
+            assert_eq!(folder.files().len(), 20_000);
+            assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        }
+
+        #[test]
+        fn capped_read_rejects_expansion_past_limit() {
+            // The header claims 4 bytes; the stream keeps producing.
+            let endless = std::io::repeat(b'a');
+            let err = read_capped(endless, 4, "bomb", 1024).unwrap_err();
+            assert!(err.to_string().contains("limit"), "{err}");
+            let exact = read_capped(&[1u8; 1024][..], 1024, "ok", 1024).unwrap();
+            assert_eq!(exact.len(), 1024);
+        }
+
+        #[test]
+        fn capped_read_rejects_lying_declared_size_without_allocating() {
+            let err = read_capped(&b"tiny"[..], u64::MAX, "liar", 1024).unwrap_err();
+            assert!(err.to_string().contains("limit"), "{err}");
+        }
+
+        #[test]
+        fn real_deflate_bomb_entry_is_refused() {
+            use std::io::Write;
+            let mut buf = std::io::Cursor::new(Vec::new());
+            {
+                let mut w = zip::ZipWriter::new(&mut buf);
+                let opts: zip::write::SimpleFileOptions = Default::default();
+                w.start_file("bomb.bin", opts).unwrap();
+                let chunk = vec![0u8; 1 << 20];
+                for _ in 0..4 {
+                    w.write_all(&chunk).unwrap();
+                }
+                w.finish().unwrap();
+            }
+            let zip = ZipSource::open(buf.into_inner()).unwrap();
+            let archive = Arc::clone(&zip.archive);
+            let mut guard = archive.lock().unwrap();
+            let file = guard.by_index(0).unwrap();
+            let err = read_capped(file, 0, "bomb.bin", 1 << 20).unwrap_err();
+            assert!(err.to_string().contains("limit"), "{err}");
+        }
+
+        #[test]
         fn normalizes_entry_names() {
             assert_eq!(normalize_entry_name("./x/y.md"), "x/y.md");
             assert_eq!(normalize_entry_name("/top.md"), "top.md");
             assert_eq!(normalize_entry_name("a\\b.md"), "a/b.md");
+            assert_eq!(normalize_entry_name("a//./b.md"), "a/b.md");
+            assert_eq!(normalize_entry_name("a/../b.md"), "a/../b.md");
         }
     }
 }
@@ -287,6 +473,9 @@ mod stub_impl {
 
     impl ZipSource {
         pub fn open(_bytes: Vec<u8>) -> Result<Self> {
+            Err(unsupported())
+        }
+        pub fn from_source(_file: &crate::model::SourceFile) -> Result<Self> {
             Err(unsupported())
         }
         pub fn read_entry(&self, _name: &str) -> Result<Vec<u8>> {
@@ -339,13 +528,17 @@ pub fn file_from_bytes(
     )
 }
 
-/// Normalize a zip entry path: backslashes to slashes, strip `./` and
-/// leading slashes.
+/// Normalize a zip entry path: backslashes to slashes, drop empty and `.`
+/// components (so `./a`, `/a`, `a//b`, `a/./b` all name the same entry).
+/// `..` is kept so callers can see and reject it.
 pub fn normalize_entry_name(name: &str) -> String {
-    let mut out = name.replace('\\', "/");
-    while let Some(stripped) = out.strip_prefix("./") {
-        out = stripped.to_string();
-    }
-    let out = out.trim_start_matches('/');
-    out.to_string()
+    let name = name.replace('\\', "/");
+    name.split('/')
+        .filter(|c| !c.is_empty() && *c != ".")
+        .collect::<Vec<_>>()
+        .join("/")
 }
+
+#[cfg(all(test, feature = "zip"))]
+#[path = "zipio_stream_tests.rs"]
+mod stream_tests;

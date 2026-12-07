@@ -130,7 +130,10 @@ fn converts_01_basic_formatting() {
 #[test]
 fn converts_02_shapes_and_dot_calibration() {
     let (content, svgs) = convert_fixture("02-shapes-and-dot-calibration");
-    assert_eq!(content, expected("expected/02-shapes-and-dot-calibration.md"));
+    assert_eq!(
+        content,
+        expected("expected/02-shapes-and-dot-calibration.md")
+    );
     assert_eq!(svgs.len(), 1);
     assert_eq!(
         svgs[0].as_deref(),
@@ -175,16 +178,16 @@ fn reads_the_strokes_on_a_page_and_counts_none_of_it_as_unsupported() {
     assert_eq!(note.unsupported_pages, 0);
     assert_eq!(note.drawings.len(), 1);
     assert_eq!(note.drawings[0].len(), 41);
-    let mut colors: Vec<String> = note
-        .drawings[0]
-        .iter()
-        .map(|stroke| format!("{:x}", stroke.color))
-        .collect();
-    colors.dedup();
-    assert_eq!(
-        colors,
-        ["ff030303", "80ffcb30", "802febd2", "803396ff"]
-    );
+    // Unique colors in first-occurrence order — the reference filters with
+    // indexOf, not consecutive-run dedup.
+    let mut colors: Vec<String> = Vec::new();
+    for stroke in &note.drawings[0] {
+        let color = format!("{:x}", stroke.color);
+        if !colors.contains(&color) {
+            colors.push(color);
+        }
+    }
+    assert_eq!(colors, ["ff030303", "80ffcb30", "802febd2", "803396ff"]);
 }
 
 #[test]
@@ -215,8 +218,7 @@ fn counts_a_page_with_a_pdf_behind_it_as_unsupported() {
     let note_bytes = zip.read_entry("note.note").unwrap();
     let mut pages = BTreeMap::new();
     pages.insert("page".to_string(), tiny_page(0x100));
-    let note =
-        parse::parse_samsung_note(&note_bytes, None, None, &pages).unwrap();
+    let note = parse::parse_samsung_note(&note_bytes, None, None, &pages).unwrap();
     assert_eq!(note.unsupported_pages, 1);
     assert!(note.drawings.is_empty());
 }
@@ -224,8 +226,7 @@ fn counts_a_page_with_a_pdf_behind_it_as_unsupported() {
 #[test]
 fn refuses_a_note_whose_body_it_cannot_read() {
     let note = note_with_broken_body();
-    let err =
-        parse::parse_samsung_note(&note, None, None, &BTreeMap::new()).unwrap_err();
+    let err = parse::parse_samsung_note(&note, None, None, &BTreeMap::new()).unwrap_err();
     assert_eq!(err, parse::ParseError::Unreadable);
 }
 
@@ -241,8 +242,7 @@ fn counts_a_page_that_has_drawings_but_no_layers_it_can_read_as_unsupported() {
     let mut pages = BTreeMap::new();
     pages.insert("empty".to_string(), tiny_page(0x1));
     pages.insert("truncated".to_string(), truncated);
-    let note =
-        parse::parse_samsung_note(&note_bytes, None, None, &pages).unwrap();
+    let note = parse::parse_samsung_note(&note_bytes, None, None, &pages).unwrap();
     assert_eq!(note.unsupported_pages, 2);
 }
 
@@ -252,7 +252,7 @@ fn counts_a_page_with_an_unreadable_pen_size_as_unsupported_and_keeps_its_other_
     let mut page = zip
         .read_entry("e2c01be0-b6cf-11f1-91c8-b3fbd8ca0b23.page")
         .unwrap();
-    let needle = 9.116800308227539f32.to_le_bytes();
+    let needle = 9.1168_f32.to_le_bytes();
     let at = page
         .windows(4)
         .position(|window| window == needle)
@@ -262,8 +262,7 @@ fn counts_a_page_with_an_unreadable_pen_size_as_unsupported_and_keeps_its_other_
     let note_bytes = zip.read_entry("note.note").unwrap();
     let mut pages = BTreeMap::new();
     pages.insert("page".to_string(), page);
-    let note =
-        parse::parse_samsung_note(&note_bytes, None, None, &pages).unwrap();
+    let note = parse::parse_samsung_note(&note_bytes, None, None, &pages).unwrap();
     assert_eq!(note.unsupported_pages, 1);
     assert_eq!(note.drawings[0].len(), 40);
     let svg = drawing::drawing_to_svg(&note.drawings[0]).unwrap();
@@ -288,10 +287,10 @@ impl BinWriter {
         self.bytes.push((value & 0xFF) as u8);
         self
     }
-    fn u16(mut self, value: u32) -> Self {
+    fn u16(self, value: u32) -> Self {
         self.u8(value & 0xFFFF).u8(value >> 8)
     }
-    fn u32(mut self, value: u32) -> Self {
+    fn u32(self, value: u32) -> Self {
         self.u16(value & 0xFFFF).u16(value >> 16)
     }
     fn utf16(mut self, text: &str) -> Self {
@@ -390,9 +389,8 @@ fn note_with_broken_body() -> Vec<u8> {
     let mut note = fixture_zip("01-basic-formatting.sdocx")
         .read_entry("note.note")
         .unwrap();
-    let read_u16 = |bytes: &[u8], at: usize| {
-        u16::from_le_bytes([bytes[at], bytes[at + 1]]) as usize
-    };
+    let read_u16 =
+        |bytes: &[u8], at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]) as usize;
     let read_u32 = |bytes: &[u8], at: usize| {
         u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as usize
     };
@@ -405,8 +403,13 @@ fn note_with_broken_body() -> Vec<u8> {
 }
 
 fn built_note(text: &str, spans: &[SpanSpec], paragraphs: &[ParagraphSpec]) -> SamsungNote {
-    parse::parse_samsung_note(&build_note(text, spans, paragraphs), None, None, &BTreeMap::new())
-        .unwrap()
+    parse::parse_samsung_note(
+        &build_note(text, spans, paragraphs),
+        None,
+        None,
+        &BTreeMap::new(),
+    )
+    .unwrap()
 }
 
 /// The markdown for a built note, embedding every image as photo.png.
@@ -462,11 +465,7 @@ fn keeps_a_byte_order_mark_so_span_offsets_still_line_up() {
 #[test]
 fn writes_overlapping_italic_and_bold_inside_a_word_so_both_still_render() {
     assert_eq!(
-        markdown_of(
-            "foobarbaz",
-            &[(6, 0, 6, 1), (5, 3, 9, 1)],
-            &[],
-        ),
+        markdown_of("foobarbaz", &[(6, 0, 6, 1), (5, 3, 9, 1)], &[],),
         "*foo**bar***<b>baz</b>\n"
     );
 }
@@ -508,10 +507,14 @@ fn escapes_a_bracket_inside_link_text() {
 fn keeps_the_bullet_on_a_list_item_that_holds_only_an_image() {
     let content = with_objects(
         |note| {
-            note.body.as_mut().unwrap().objects.push(SamsungObject::Image {
-                offset: 0,
-                bind_id: 1,
-            });
+            note.body
+                .as_mut()
+                .unwrap()
+                .objects
+                .push(SamsungObject::Image {
+                    offset: 0,
+                    bind_id: 1,
+                });
         },
         "\u{FFFC}",
         &[],
@@ -524,11 +527,15 @@ fn keeps_the_bullet_on_a_list_item_that_holds_only_an_image() {
 fn keeps_a_code_block_that_shares_its_line_with_text() {
     let content = with_objects(
         |note| {
-            note.body.as_mut().unwrap().objects.push(SamsungObject::Code {
-                offset: 5,
-                language: "js".to_string(),
-                code: "run()".to_string(),
-            });
+            note.body
+                .as_mut()
+                .unwrap()
+                .objects
+                .push(SamsungObject::Code {
+                    offset: 5,
+                    language: "js".to_string(),
+                    code: "run()".to_string(),
+                });
         },
         "See: \u{FFFC}",
         &[],
@@ -541,10 +548,14 @@ fn keeps_a_code_block_that_shares_its_line_with_text() {
 fn keeps_a_backslash_before_a_pipe_inside_a_table_cell() {
     let content = with_objects(
         |note| {
-            note.body.as_mut().unwrap().objects.push(SamsungObject::Table {
-                offset: 0,
-                rows: vec![vec![cell("a\\|b"), cell("c")]],
-            });
+            note.body
+                .as_mut()
+                .unwrap()
+                .objects
+                .push(SamsungObject::Table {
+                    offset: 0,
+                    rows: vec![vec![cell("a\\|b"), cell("c")]],
+                });
         },
         "\u{FFFC}",
         &[],
@@ -620,7 +631,9 @@ fn note04_source() -> SourceRoot {
 
 #[test]
 fn imports_an_image_once_and_embeds_it_wherever_the_note_places_it() {
-    let (ctx, vault) = run_import(SourceRoot::new(vec![file_entry("03-image-placement.sdocx")]));
+    let (ctx, vault) = run_import(SourceRoot::new(vec![file_entry(
+        "03-image-placement.sdocx",
+    )]));
 
     assert_eq!(
         sorted_paths(&vault),
@@ -634,7 +647,7 @@ fn imports_an_image_once_and_embeds_it_wherever_the_note_places_it() {
     assert_eq!(ctx.stats().notes, 1);
     assert_eq!(ctx.stats().attachments, 1);
     // Times ride on the write request even though the memory vault drops them.
-    assert_eq!(read_note_at("03-image-placement.sdocx").ctime.is_some(), true);
+    assert!(read_note_at("03-image-placement.sdocx").ctime.is_some(),);
     let _ = FileTimes::default();
 }
 
@@ -752,7 +765,10 @@ fn reports_a_note_whose_text_it_cannot_read_and_writes_nothing_for_it() {
         .collect();
     assert_eq!(
         failures,
-        vec![("Broken.sdocx".to_string(), Some(UNREADABLE_NOTE_REASON.to_string()))]
+        vec![(
+            "Broken.sdocx".to_string(),
+            Some(UNREADABLE_NOTE_REASON.to_string())
+        )]
     );
 }
 
@@ -793,7 +809,10 @@ fn names_a_drawing_after_the_note_title_the_template_gives() {
     );
 }
 
-fn run_import_with_opts(source: SourceRoot, opts: ImportOptions) -> (ImportContext, MemoryVaultWriter) {
+fn run_import_with_opts(
+    source: SourceRoot,
+    opts: ImportOptions,
+) -> (ImportContext, MemoryVaultWriter) {
     let vault = MemoryVaultWriter::new();
     let ctx = run_into(&vault, source, opts);
     (ctx, vault)

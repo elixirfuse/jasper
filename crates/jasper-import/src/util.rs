@@ -51,7 +51,7 @@ fn compose_pair(a: char, b: char) -> Option<char> {
     let (av, bv) = (a as u32, b as u32);
     // LV syllable + T jamo
     if (S_BASE..S_BASE + 11172).contains(&av)
-        && (av - S_BASE) % 28 == 0
+        && (av - S_BASE).is_multiple_of(28)
         && (T_BASE + 1..=T_BASE + 28).contains(&bv)
     {
         return char::from_u32(av + (bv - T_BASE));
@@ -230,8 +230,9 @@ fn is_windows_reserved(name: &str) -> bool {
 }
 
 /// The five tidying rules from the reference implementation, in the same
-/// order (order matters: e.g. `.con` sheds its dot last and survives as
-/// `con`, matching the source behavior).
+/// order (order matters: e.g. `.con` sheds its dot last and comes out as
+/// `con`, matching the source behavior; `sanitize_file_name_for` re-checks
+/// the result so such a name still never reaches the vault).
 fn tidy_name(name: &str) -> String {
     // A name that is entirely dots is dropped.
     if !name.is_empty() && name.chars().all(|c| c == '.') {
@@ -355,8 +356,13 @@ pub fn sanitize_file_name_for(name: &str, parent_path: &str, is_windows: bool) -
     };
     // A name with nothing usable falls back to a default so no `.md`-only
     // or all-space file or folder is ever created.
-    let trimmed = sanitized.trim();
-    if trimmed.is_empty() {
+    // `tidy_name` drops link characters and leading dots AFTER its trailing-
+    // dot and reserved-name checks, so those steps can expose either again
+    // (`Notes.#` -> `Notes.`, `con#` -> `con`). Re-apply both at the end.
+    let trimmed = sanitized
+        .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
+        .trim_start();
+    if trimmed.is_empty() || is_windows_reserved(trimmed) {
         "Untitled".to_string()
     } else {
         trimmed.to_string()
@@ -631,6 +637,62 @@ pub fn extension_from_bytes(bytes: &[u8]) -> Option<&'static str> {
     None
 }
 
+/// Create a fresh, private scratch directory under the system temp dir for
+/// a database snapshot. Names combine the pid, a process-wide counter, and
+/// the clock: a timestamp alone collided across concurrent imports (macOS
+/// clocks tick in microseconds), so one run read or deleted another's copy.
+/// `create_dir` (not `create_dir_all`) fails on anything already at the
+/// path, including a link planted in a shared `/tmp`, and the directory is
+/// owner-only on Unix because it holds a copy of the user's notes.
+#[cfg(feature = "sqlite")]
+pub(crate) fn create_private_temp_dir(prefix: &str) -> std::io::Result<std::path::PathBuf> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let mut last_err = None;
+    for _ in 0..64 {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let dir = std::env::temp_dir().join(format!(
+            "{prefix}-{}-{}-{nanos}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        match builder.create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last_err = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("no free temp directory name")))
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod temp_dir_tests {
+    #[test]
+    fn private_temp_dirs_are_distinct_and_owner_only() {
+        let a = super::create_private_temp_dir("jasper-import-test").unwrap();
+        let b = super::create_private_temp_dir("jasper-import-test").unwrap();
+        assert_ne!(a, b);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&a).unwrap().permissions().mode();
+            assert_eq!(
+                mode & 0o077,
+                0,
+                "temp dir must not be group/world accessible"
+            );
+        }
+        std::fs::remove_dir(&a).unwrap();
+        std::fs::remove_dir(&b).unwrap();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -670,7 +732,7 @@ mod tests {
                 let off = v - S_BASE;
                 out.push(char::from_u32(L_BASE + off / 28 / 21).unwrap());
                 out.push(char::from_u32(V_BASE + off / 28 % 21).unwrap());
-                if off % 28 != 0 {
+                if !off.is_multiple_of(28) {
                     out.push(char::from_u32(T_BASE + off % 28).unwrap());
                 }
             } else if let Some(pair) = decompose_latin(c) {
@@ -954,7 +1016,7 @@ mod tests {
 
     #[test]
     fn available_names_append_suffixes_before_the_extension() {
-        let taken = vec!["N.md", "N 1.md"];
+        let taken = ["N.md", "N 1.md"];
         let is_taken = |c: &str| taken.contains(&c);
         assert_eq!(available_file_name("N.md", is_taken), "N 2.md");
         assert_eq!(available_file_name("N.md", |_| false), "N.md");
@@ -1044,3 +1106,7 @@ mod tests {
         assert_eq!(extension_from_bytes(b"nope"), None);
     }
 }
+
+#[cfg(test)]
+#[path = "util_hostile_tests.rs"]
+mod hostile_tests;

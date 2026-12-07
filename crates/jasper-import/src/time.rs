@@ -30,7 +30,7 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     let yoe = y - era * 400; // [0, 399]
     let mp = (m + 9) % 12; // Mar=0
     let doy = (153 * mp as i64 + 2) / 5 + d as i64 - 1; // [0, 365]
-    let doe = yoe as i64 * 365 + yoe as i64 / 4 - yoe as i64 / 100 + doy;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146097 + doe - 719468
 }
 
@@ -68,7 +68,8 @@ pub fn iso8601_from_unix_ms(ms: i64) -> String {
 /// seconds (as some exports store local wall-clock times). The offset is
 /// rendered as `+HH:MM` / `-HH:MM` / `Z`.
 pub fn iso8601_with_offset_ms(ms: i64, offset_secs: i64) -> String {
-    let local_ms = ms + offset_secs * 1000;
+    // Both inputs come from source data; saturate rather than overflow.
+    let local_ms = ms.saturating_add(offset_secs.saturating_mul(1000));
     let secs = local_ms.div_euclid(1000);
     let millis = local_ms.rem_euclid(1000);
     let days = secs.div_euclid(86_400);
@@ -79,7 +80,8 @@ pub fn iso8601_with_offset_ms(ms: i64, offset_secs: i64) -> String {
         "Z".to_string()
     } else {
         let sign = if offset_secs < 0 { '-' } else { '+' };
-        let off = offset_secs.abs();
+        // `abs()` overflows on i64::MIN.
+        let off = offset_secs.unsigned_abs();
         format!("{sign}{:02}:{:02}", off / 3600, (off % 3600) / 60)
     };
     if millis == 0 {
@@ -203,8 +205,12 @@ pub fn unix_ms_and_offset_from_iso8601(s: &str) -> Option<(i64, i64)> {
 }
 
 fn scan_offset(s: &str) -> Option<i64> {
+    // Trim like the parser does: the byte-10 fallback is only the end of the
+    // date on the trimmed string, and on untrimmed input it can land inside
+    // a multi-byte whitespace character.
+    let s = s.trim();
     let t = s.find('T').or_else(|| s.find('t')).unwrap_or(10);
-    let rest = &s[t.min(s.len())..];
+    let rest = s.get(t.min(s.len())..)?;
     for (i, b) in rest.bytes().enumerate() {
         if b == b'+' || (b == b'-' && i > 8) {
             let sign = if b == b'-' { -1 } else { 1 };
@@ -229,7 +235,8 @@ pub const CORE_DATA_EPOCH_OFFSET_MS: i64 = 978_307_200_000;
 
 /// Convert Core Data timestamp seconds to Unix epoch milliseconds.
 pub fn unix_ms_from_core_data(secs: f64) -> i64 {
-    (secs * 1000.0).round() as i64 + CORE_DATA_EPOCH_OFFSET_MS
+    // `as i64` saturates on huge/infinite input; the add must too.
+    ((secs * 1000.0).round() as i64).saturating_add(CORE_DATA_EPOCH_OFFSET_MS)
 }
 
 /// Render Unix epoch milliseconds as a date-only string (`YYYY-MM-DD`, UTC).
@@ -306,5 +313,79 @@ mod tests {
     #[test]
     fn date_helper() {
         assert_eq!(date_from_unix_ms(0), "1970-01-01");
+    }
+
+    #[test]
+    fn offset_scan_with_wide_leading_whitespace_does_not_panic() {
+        // The parser trims, but the offset re-scan sliced the untrimmed
+        // string at byte 10, inside the fourth U+3000 (bytes 9..12).
+        let s = "\u{3000}\u{3000}\u{3000}\u{3000}2024-01-31";
+        assert_eq!(
+            unix_ms_and_offset_from_iso8601(s),
+            Some((unix_ms_from_iso8601("2024-01-31").unwrap(), 0))
+        );
+        let s = "\u{3000}\u{3000}\u{3000}\u{3000}2024-01-31T10:00:00-05:00";
+        assert_eq!(
+            unix_ms_and_offset_from_iso8601(s),
+            Some((
+                unix_ms_from_iso8601("2024-01-31T15:00:00Z").unwrap(),
+                -5 * 3600
+            ))
+        );
+    }
+
+    #[test]
+    fn extreme_core_data_seconds_do_not_overflow() {
+        // `as i64` saturates; adding the epoch offset then overflowed.
+        for secs in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN, 1e300, -1e300] {
+            let _ = unix_ms_from_core_data(secs);
+        }
+        assert_eq!(unix_ms_from_core_data(f64::INFINITY), i64::MAX);
+    }
+
+    #[test]
+    fn extreme_instants_render_without_overflow() {
+        for ms in [i64::MAX, i64::MIN, i64::MAX - 1, i64::MIN + 1] {
+            let _ = iso8601_from_unix_ms(ms);
+            let _ = date_from_unix_ms(ms);
+            for offset in [i64::MAX, i64::MIN, 14 * 3600, -14 * 3600, 0] {
+                let _ = iso8601_with_offset_ms(ms, offset);
+            }
+        }
+    }
+
+    #[test]
+    fn hostile_iso_strings_do_not_panic() {
+        for s in [
+            "2024-01-31T",
+            "2024-01-31T1",
+            "2024-01-31T10:00",
+            "2024-01-31T10:00:00.",
+            "2024-01-31T10:00:00.\u{e9}",
+            "2024-01-31T10:00:00+",
+            "2024-01-31T10:00:00+\u{e9}",
+            "2024-01-31\u{e9}",
+            "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}",
+            "2024-\u{e9}-01",
+            "+999-01-01",
+            "-999-01-01",
+            "9999-12-31T24:00:00-99:99",
+        ] {
+            let _ = unix_ms_from_iso8601(s);
+            let _ = unix_ms_and_offset_from_iso8601(s);
+        }
+    }
+
+    #[test]
+    fn fractions_are_truncated_to_milliseconds() {
+        let base = unix_ms_from_iso8601("2024-01-31T00:00:00Z").unwrap();
+        assert_eq!(
+            unix_ms_from_iso8601("2024-01-31T00:00:00.5Z"),
+            Some(base + 500)
+        );
+        assert_eq!(
+            unix_ms_from_iso8601("2024-01-31T00:00:00.123456Z"),
+            Some(base + 123)
+        );
     }
 }

@@ -8,6 +8,8 @@
 //! pattern is scanned directly with the same left-to-right, non-overlapping,
 //! shortest-match semantics as the source expressions.
 
+use crate::scan::{ForwardFind, SearchMemo};
+
 /// A word character, as `\w` spells it (ASCII letters, digits, underscore).
 fn is_word(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
@@ -44,6 +46,10 @@ pub(crate) fn scan_block_refs(
 ) -> String {
     let mut out = String::with_capacity(input.len());
     let bytes = input.as_bytes();
+    // "First `))` at or after a position with a word char before it" does
+    // not depend on where the `((` was, so answers carry over: walking to
+    // the end per unclosed `((` was quadratic.
+    let mut closer = SearchMemo::new();
     let mut at = 0usize;
     while at < bytes.len() {
         if !input[at..].starts_with("((") {
@@ -59,17 +65,18 @@ pub(crate) fn scan_block_refs(
         // Shortest content ending on a word character and followed by `))`.
         let mut matched = None;
         if wordy_start {
-            let mut probe = start + 1;
-            while probe < bytes.len() {
-                if input[probe..].starts_with("))") {
-                    let end = probe;
-                    if input[start..end].chars().next_back().is_some_and(is_word) {
-                        matched = Some(end);
-                        break;
+            matched = closer.find(start + 1, bytes.len(), |from| {
+                let mut probe = from;
+                while probe < bytes.len() {
+                    if input[probe..].starts_with("))")
+                        && input[..probe].chars().next_back().is_some_and(is_word)
+                    {
+                        return Some(probe);
                     }
+                    probe += input[probe..].chars().next().map_or(1, |c| c.len_utf8());
                 }
-                probe += input[probe..].chars().next().map_or(1, |c| c.len_utf8());
-            }
+                None
+            });
         }
         match matched {
             Some(end) => {
@@ -102,6 +109,10 @@ pub(crate) fn scan_aliased_refs(
 ) -> String {
     let mut out = String::with_capacity(input.len());
     let bytes = input.as_bytes();
+    // Shared searches, as in `scan_aliased_wikilinks`.
+    let mut bracket = ForwardFind::any_byte(b"[]");
+    let mut uid_close = ForwardFind::new(")))");
+    let mut newline = ForwardFind::new("\n");
     let mut at = 0usize;
     while at < bytes.len() {
         if bytes[at] != b'[' {
@@ -112,18 +123,7 @@ pub(crate) fn scan_aliased_refs(
         }
         // Alias characters: anything but `[` and `]` (newlines included,
         // as the source character class does).
-        let mut probe = at + 1;
-        let mut close = None;
-        while probe < bytes.len() {
-            match bytes[probe] {
-                b'[' => break,
-                b']' => {
-                    close = Some(probe);
-                    break;
-                }
-                _ => probe += input[probe..].chars().next().map_or(1, |c| c.len_utf8()),
-            }
-        }
+        let close = bracket.find(input, at + 1).filter(|p| bytes[*p] == b']');
         let Some(close) = close else {
             out.push('[');
             at += 1;
@@ -137,18 +137,9 @@ pub(crate) fn scan_aliased_refs(
         }
         let uid_start = close + 4;
         // Shortest id ending right before `)))`, on one line.
-        let mut uid_end = None;
-        let mut probe = uid_start;
-        while probe < bytes.len() {
-            if input[probe..].starts_with(")))") {
-                uid_end = Some(probe);
-                break;
-            }
-            if bytes[probe] == b'\n' {
-                break;
-            }
-            probe += input[probe..].chars().next().map_or(1, |c| c.len_utf8());
-        }
+        let uid_end = uid_close
+            .find(input, uid_start)
+            .filter(|end| newline.find(input, uid_start).is_none_or(|nl| nl > *end));
         let Some(uid_end) = uid_end else {
             out.push('[');
             at += 1;
@@ -185,6 +176,7 @@ pub(crate) fn strip_component_brackets(input: &str) -> String {
     ];
     let mut out = String::with_capacity(input.len());
     let bytes = input.as_bytes();
+    let mut closer = ForwardFind::new("]]");
     let mut at = 0usize;
     while at < bytes.len() {
         if !input[at..].starts_with("{{[[") {
@@ -194,12 +186,11 @@ pub(crate) fn strip_component_brackets(input: &str) -> String {
             continue;
         }
         let name_start = at + 4;
-        let Some(rel_close) = input[name_start..].find("]]") else {
+        let Some(close) = closer.find(input, name_start) else {
             out.push_str(&input[at..at + 4]);
             at += 4;
             continue;
         };
-        let close = name_start + rel_close;
         let name = &input[name_start..close];
         if NAMES.iter().any(|n| n.eq_ignore_ascii_case(name)) {
             out.push_str("{{");
@@ -239,6 +230,7 @@ pub(crate) fn remove_roam_specific_markup(input: &str) -> String {
     ];
     let mut out = String::with_capacity(input.len());
     let bytes = input.as_bytes();
+    let mut closer = ForwardFind::new("}}");
     let mut at = 0usize;
     'scan: while at < bytes.len() {
         if !input[at..].starts_with("{{") {
@@ -258,8 +250,8 @@ pub(crate) fn remove_roam_specific_markup(input: &str) -> String {
                     end += 2;
                 }
                 // `.*?}}` — first closing braces after the name.
-                if let Some(rel) = input[end..].find("}}") {
-                    let mut stop = end + rel + 2;
+                if let Some(close) = closer.find(input, end) {
+                    let mut stop = close + 2;
                     // `(\})?` — one extra brace may follow.
                     if input[stop..].starts_with('}') {
                         stop += 1;
@@ -284,6 +276,7 @@ pub(crate) fn remove_roam_specific_markup(input: &str) -> String {
 pub(crate) fn remove_style_references(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let bytes = input.as_bytes();
+    let mut bracket = ForwardFind::new("]");
     let mut at = 0usize;
     while at < bytes.len() {
         // `\s*` — take the whitespace run in front of a reference.
@@ -293,8 +286,7 @@ pub(crate) fn remove_style_references(input: &str) -> String {
             probe += 1;
         }
         if input[probe..].starts_with("[[.") {
-            if let Some(close_rel) = input[probe + 3..].find(']') {
-                let close = probe + 3 + close_rel;
+            if let Some(close) = bracket.find(input, probe + 3) {
                 if input[close..].starts_with("]]") {
                     at = close + 2;
                     continue;
@@ -437,14 +429,19 @@ pub(crate) fn scan_wikilinks(
 ) -> String {
     let mut out = String::with_capacity(input.len());
     let bytes = input.as_bytes();
+    // Shared closer and newline searches: per-opener searches of the rest
+    // of the block were quadratic over many unclosed `[[`.
+    let mut closer = ForwardFind::new("]]");
+    let mut newline = ForwardFind::new("\n");
+    let mut crosses_line =
+        |from: usize, close: usize| newline.find(input, from).is_some_and(|nl| nl < close);
     let mut at = 0usize;
     while at + 2 <= bytes.len() {
         // A `{{` immediately before `[[` opens a component head: the whole
         // `{{[[name]]` is one match the rewrite leaves alone.
         if input[at..].starts_with("{{[[") {
-            if let Some(rel) = input[at + 4..].find("]]") {
-                let close = at + 4 + rel;
-                if !input[at + 4..close].contains('\n') {
+            if let Some(close) = closer.find(input, at + 4) {
+                if !crosses_line(at + 4, close) {
                     out.push_str(&input[at..close + 2]);
                     at = close + 2;
                     continue;
@@ -461,13 +458,12 @@ pub(crate) fn scan_wikilinks(
             at += step;
             continue;
         }
-        let Some(rel) = input[at + 2..].find("]]") else {
+        let Some(close) = closer.find(input, at + 2) else {
             out.push_str(&input[at..at + 2]);
             at += 2;
             continue;
         };
-        let close = at + 2 + rel;
-        if input[at + 2..close].contains('\n') {
+        if crosses_line(at + 2, close) {
             // The name would cross a line; the source expression cannot
             // match here. Keep one bracket and retry from the next byte.
             out.push('[');
@@ -494,6 +490,11 @@ pub(crate) fn scan_aliased_wikilinks(
 ) -> String {
     let mut out = String::with_capacity(input.len());
     let bytes = input.as_bytes();
+    // Shared searches: walking to the next bracket, `]])` or newline per
+    // `[` was quadratic over many of them.
+    let mut bracket = ForwardFind::any_byte(b"[]");
+    let mut target_close = ForwardFind::new("]])");
+    let mut newline = ForwardFind::new("\n");
     let mut at = 0usize;
     while at < bytes.len() {
         if bytes[at] != b'[' {
@@ -502,18 +503,7 @@ pub(crate) fn scan_aliased_wikilinks(
             at += step;
             continue;
         }
-        let mut probe = at + 1;
-        let mut close = None;
-        while probe < bytes.len() {
-            match bytes[probe] {
-                b'[' => break,
-                b']' => {
-                    close = Some(probe);
-                    break;
-                }
-                _ => probe += input[probe..].chars().next().map_or(1, |c| c.len_utf8()),
-            }
-        }
+        let close = bracket.find(input, at + 1).filter(|p| bytes[*p] == b']');
         let Some(close) = close else {
             out.push('[');
             at += 1;
@@ -526,18 +516,9 @@ pub(crate) fn scan_aliased_wikilinks(
         }
         let target_start = close + 4;
         // Shortest target ending right before `]])`, on one line.
-        let mut target_end = None;
-        let mut probe = target_start;
-        while probe < bytes.len() {
-            if input[probe..].starts_with("]])") {
-                target_end = Some(probe);
-                break;
-            }
-            if bytes[probe] == b'\n' {
-                break;
-            }
-            probe += input[probe..].chars().next().map_or(1, |c| c.len_utf8());
-        }
+        let target_end = target_close
+            .find(input, target_start)
+            .filter(|end| newline.find(input, target_start).is_none_or(|nl| nl > *end));
         let Some(target_end) = target_end else {
             out.push('[');
             at += 1;
@@ -564,6 +545,7 @@ pub(crate) fn scan_embed_of_wikilink(
 ) -> String {
     let mut out = String::with_capacity(input.len());
     let bytes = input.as_bytes();
+    let mut scan = EmbedScan::new("[[", "]]");
     let mut at = 0usize;
     while at < bytes.len() {
         if !input[at..].starts_with("{{") {
@@ -572,7 +554,7 @@ pub(crate) fn scan_embed_of_wikilink(
             at += step;
             continue;
         }
-        match embed_wikilink_at(input, at) {
+        match embed_wikilink_at(input, at, &mut scan) {
             Some((end, link)) => {
                 let whole = &input[at..end];
                 match visit(whole, link) {
@@ -592,11 +574,33 @@ pub(crate) fn scan_embed_of_wikilink(
     out
 }
 
-/// `(match end, wikilink)` of `{{[{0,2}embed[^{}]*?(\[\[.*?\]\])[^{}]*?}}`
-/// starting at `at` (which points at `{{`). The skips between the parts
-/// may cross newlines but not braces.
-fn embed_wikilink_at(input: &str, at: usize) -> Option<(usize, &str)> {
-    let bytes = input.as_bytes();
+/// Searches shared by every embed match over one input. Each step of
+/// the match is "the first X at or after a position", so answers carry
+/// over between `{{`: searching the rest of the block per `{{` was
+/// quadratic over many unclosed embeds.
+struct EmbedScan {
+    brace: ForwardFind<'static>,
+    opener: ForwardFind<'static>,
+    closer: ForwardFind<'static>,
+    newline: ForwardFind<'static>,
+}
+
+impl EmbedScan {
+    fn new(opener: &'static str, closer: &'static str) -> Self {
+        Self {
+            brace: ForwardFind::any_byte(b"{}"),
+            opener: ForwardFind::new(opener),
+            closer: ForwardFind::new(closer),
+            newline: ForwardFind::new("\n"),
+        }
+    }
+}
+
+/// `(match end, opener start, closer start)` of
+/// `{{[{0,2}embed[^{}]*?OPEN(.*?)CLOSE[^{}]*?}}` starting at `at` (which
+/// points at `{{`). The skips around the reference may cross newlines but
+/// not braces; the reference itself stays on one line.
+fn embed_at(input: &str, at: usize, scan: &mut EmbedScan) -> Option<(usize, usize, usize)> {
     let mut cursor = at + 2;
     let brackets = (input[cursor..].chars().take_while(|c| *c == '[').count()).min(2);
     cursor += brackets;
@@ -604,34 +608,34 @@ fn embed_wikilink_at(input: &str, at: usize) -> Option<(usize, &str)> {
         return None;
     }
     cursor += "embed".len();
-    // First `[[` with no brace crossed.
-    let mut link = None;
-    while cursor < bytes.len() {
-        match bytes[cursor] {
-            b'{' | b'}' => return None,
-            _ if input[cursor..].starts_with("[[") => {
-                let rel = input[cursor + 2..].find("]]")?;
-                let close = cursor + 2 + rel;
-                if !input[cursor + 2..close].contains('\n') {
-                    link = Some((cursor, close + 2));
-                }
-                break;
-            }
-            _ => cursor += input[cursor..].chars().next().map_or(1, |c| c.len_utf8()),
-        }
+    // First opener with no brace crossed.
+    let open = scan.opener.find(input, cursor)?;
+    if scan.brace.find(input, cursor).is_some_and(|b| b < open) {
+        return None;
     }
-    let (link_start, link_end) = link?;
-    let mut cursor = link_end;
-    while cursor < bytes.len() {
-        if input[cursor..].starts_with("}}") {
-            return Some((cursor + 2, &input[link_start..link_end]));
-        }
-        match bytes[cursor] {
-            b'{' | b'}' => return None,
-            _ => cursor += input[cursor..].chars().next().map_or(1, |c| c.len_utf8()),
-        }
+    let close = scan.closer.find(input, open + 2)?;
+    if scan
+        .newline
+        .find(input, open + 2)
+        .is_some_and(|nl| nl < close)
+    {
+        return None;
     }
-    None
+    // Then `}}` before any other brace.
+    let brace = scan.brace.find(input, close + 2)?;
+    input[brace..]
+        .starts_with("}}")
+        .then_some((brace + 2, open, close))
+}
+
+/// `(match end, wikilink)` of `{{[{0,2}embed[^{}]*?(\[\[.*?\]\])[^{}]*?}}`.
+fn embed_wikilink_at<'a>(
+    input: &'a str,
+    at: usize,
+    scan: &mut EmbedScan,
+) -> Option<(usize, &'a str)> {
+    let (end, open, close) = embed_at(input, at, scan)?;
+    Some((end, &input[open..close + 2]))
 }
 
 /// An embed of a block: `{{embed: ((uid))}}`. `visit` receives the whole
@@ -642,6 +646,7 @@ pub(crate) fn scan_embed_of_uid(
 ) -> String {
     let mut out = String::with_capacity(input.len());
     let bytes = input.as_bytes();
+    let mut scan = EmbedScan::new("((", "))");
     let mut at = 0usize;
     while at < bytes.len() {
         if !input[at..].starts_with("{{") {
@@ -650,7 +655,7 @@ pub(crate) fn scan_embed_of_uid(
             at += step;
             continue;
         }
-        match embed_uid_at(input, at) {
+        match embed_uid_at(input, at, &mut scan) {
             Some((end, uid)) => {
                 let whole = &input[at..end];
                 match visit(whole, uid) {
@@ -671,42 +676,9 @@ pub(crate) fn scan_embed_of_uid(
 }
 
 /// `(match end, uid)` of `{{[{0,2}embed[^{}]*?\(\((.*?)\)\)[^{}]*?}}`.
-fn embed_uid_at(input: &str, at: usize) -> Option<(usize, &str)> {
-    let bytes = input.as_bytes();
-    let mut cursor = at + 2;
-    let brackets = (input[cursor..].chars().take_while(|c| *c == '[').count()).min(2);
-    cursor += brackets;
-    if !input[cursor..].starts_with("embed") {
-        return None;
-    }
-    cursor += "embed".len();
-    let mut uid_span = None;
-    while cursor < bytes.len() {
-        match bytes[cursor] {
-            b'{' | b'}' => return None,
-            _ if input[cursor..].starts_with("((") => {
-                let rel = input[cursor + 2..].find("))")?;
-                let close = cursor + 2 + rel;
-                if !input[cursor + 2..close].contains('\n') {
-                    uid_span = Some((cursor + 2, close));
-                }
-                break;
-            }
-            _ => cursor += input[cursor..].chars().next().map_or(1, |c| c.len_utf8()),
-        }
-    }
-    let (uid_start, uid_end) = uid_span?;
-    let mut cursor = uid_end + 2;
-    while cursor < bytes.len() {
-        if input[cursor..].starts_with("}}") {
-            return Some((cursor + 2, &input[uid_start..uid_end]));
-        }
-        match bytes[cursor] {
-            b'{' | b'}' => return None,
-            _ => cursor += input[cursor..].chars().next().map_or(1, |c| c.len_utf8()),
-        }
-    }
-    None
+fn embed_uid_at<'a>(input: &'a str, at: usize, scan: &mut EmbedScan) -> Option<(usize, &'a str)> {
+    let (end, open, close) = embed_at(input, at, scan)?;
+    Some((end, &input[open + 2..close]))
 }
 
 /// Rewrite `{{...video...http...youtu...}}` players into plain embeds of
@@ -714,6 +686,7 @@ fn embed_uid_at(input: &str, at: usize) -> Option<(usize, &str)> {
 /// a URL is written. Everything stays on one line.
 pub(crate) fn replace_youtube_players(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
+    let mut scan = YoutubeScan::new();
     let mut at = 0usize;
     while at < input.len() {
         if !input[at..].starts_with("{{") {
@@ -722,7 +695,7 @@ pub(crate) fn replace_youtube_players(input: &str) -> String {
             at += step;
             continue;
         }
-        match youtube_at(input, at) {
+        match youtube_at(input, at, &mut scan) {
             Some((end, url)) => {
                 out.push_str("![](");
                 out.push_str(url);
@@ -770,38 +743,48 @@ fn find_word_left(from: usize, to: usize, word: &str, input: &str) -> Option<usi
     None
 }
 
+/// Searches shared by every `youtube_at` call over one input. Each step
+/// of the match is "the first X at or after a position on this line", so
+/// earlier answers carry over: without this, every `{{` rescanned the
+/// rest of its line, which was quadratic on a long line of them.
+struct YoutubeScan {
+    newline: ForwardFind<'static>,
+    video: SearchMemo,
+    http: SearchMemo,
+    youtu: SearchMemo,
+    close: SearchMemo,
+}
+
+impl YoutubeScan {
+    fn new() -> Self {
+        Self {
+            newline: ForwardFind::new("\n"),
+            video: SearchMemo::new(),
+            http: SearchMemo::new(),
+            youtu: SearchMemo::new(),
+            close: SearchMemo::new(),
+        }
+    }
+}
+
 /// `(match end, url)` of `{{.*?\bvideo\b.*?(\bhttp.*?\byoutu.*?)}}`,
 /// everything on one line.
-fn youtube_at(input: &str, at: usize) -> Option<(usize, &str)> {
-    let line_end = input[at..]
-        .find('\n')
-        .map(|rel| at + rel)
-        .unwrap_or(input.len());
-    let video = find_word(at, line_end, "video", input)?;
-    let after_video = video + "video".len();
-    // `\bhttp` — a word boundary in front of `http`.
-    let mut http = None;
-    let mut probe = after_video;
-    while probe + 4 <= line_end {
-        if input[probe..].starts_with("http") {
-            let before_ok = probe == 0 || !input[..probe].chars().next_back().is_some_and(is_word);
-            if before_ok {
-                http = Some(probe);
-                break;
-            }
-        }
-        probe += input[probe..].chars().next().map_or(1, |c| c.len_utf8());
-    }
-    let http = http?;
-    let youtu = find_word_left(http, line_end, "youtu", input)?;
-    let mut close = youtu + "youtu".len();
-    while close + 2 <= line_end {
-        if input[close..].starts_with("}}") {
-            return Some((close + 2, &input[http..close]));
-        }
-        close += input[close..].chars().next().map_or(1, |c| c.len_utf8());
-    }
-    None
+fn youtube_at<'a>(input: &'a str, at: usize, scan: &mut YoutubeScan) -> Option<(usize, &'a str)> {
+    let line_end = scan.newline.find(input, at).unwrap_or(input.len());
+    let video = scan.video.find(at, line_end, |from| {
+        find_word(from, line_end, "video", input)
+    })?;
+    // `\bhttp`: a word boundary in front of `http`.
+    let http = scan.http.find(video + "video".len(), line_end, |from| {
+        find_word_left(from, line_end, "http", input)
+    })?;
+    let youtu = scan.youtu.find(http, line_end, |from| {
+        find_word_left(from, line_end, "youtu", input)
+    })?;
+    let close = scan.close.find(youtu + "youtu".len(), line_end, |from| {
+        input[from..line_end].find("}}").map(|p| from + p)
+    })?;
+    Some((close + 2, &input[http..close]))
 }
 
 /// Rewrite `![](https://twitter.com/...)`-style status links: a tweet URL
@@ -894,6 +877,9 @@ pub(crate) fn convert_emphasis(input: &str) -> String {
 fn convert_pair(input: &str, marker: &str, replacement: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let bytes = input.as_bytes();
+    // One shared newline search: finding the line end per marker was
+    // quadratic on a long line of markers.
+    let mut newline = ForwardFind::new("\n");
     let mut at = 0usize;
     while at + marker.len() <= bytes.len() {
         if !input[at..].starts_with(marker) {
@@ -903,12 +889,14 @@ fn convert_pair(input: &str, marker: &str, replacement: &str) -> String {
             continue;
         }
         // `(.+?)` — at least one character, no newline.
-        let line_end = input[at + marker.len()..]
-            .find('\n')
-            .map(|rel| at + marker.len() + rel)
+        let line_end = newline
+            .find(input, at + marker.len())
             .unwrap_or(input.len());
         let mut close = None;
-        let mut probe = at + marker.len() + 1;
+        // Skip the one required inner character by its UTF-8 width: a
+        // fixed `+ 1` landed inside `😀` in `__😀__` and the slice panicked.
+        let inner = at + marker.len();
+        let mut probe = inner + input[inner..].chars().next().map_or(1, |c| c.len_utf8());
         while probe + marker.len() <= line_end {
             if input[probe..].starts_with(marker) {
                 close = Some(probe);
@@ -1195,7 +1183,7 @@ mod tests {
         });
         assert_eq!(out, "in #2021");
         // Punctuation ends a tag.
-        let out = scan_bare_tags("#stop, comma", |w, t| keep_before(w, t));
+        let out = scan_bare_tags("#stop, comma", keep_before);
         assert_eq!(out, "[[stop]], comma");
         // Not preceded by a boundary.
         let out = scan_bare_tags("abc#tag", |_, tag| Some(format!("[[{tag}]]")));
@@ -1319,6 +1307,9 @@ mod tests {
         // Unclosed: left alone.
         assert_eq!(convert_emphasis("__italic"), "__italic");
         assert_eq!(convert_emphasis("__a\nb__"), "__a\nb__");
+        // A multi-byte first inner character used to panic the slice.
+        assert_eq!(convert_emphasis("__😀__"), "*😀*");
+        assert_eq!(convert_emphasis("^^日本^^"), "==日本==");
     }
 
     #[test]

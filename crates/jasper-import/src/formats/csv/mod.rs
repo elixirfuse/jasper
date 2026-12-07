@@ -18,6 +18,8 @@
 
 #[cfg(feature = "csv")]
 mod convert;
+#[cfg(all(test, feature = "csv"))]
+mod hostile_tests;
 #[cfg(feature = "csv")]
 mod parse;
 
@@ -126,6 +128,15 @@ mod engine {
                 ctx.report_skipped(&file.name, Some("the file has no data".to_string()));
                 continue;
             }
+            if parsed.dropped_rows > 0 {
+                ctx.report_skipped(
+                    &file.name,
+                    Some(format!(
+                        "{} rows left out: too many empty cells for the file size",
+                        parsed.dropped_rows
+                    )),
+                );
+            }
             import_rows(ctx, &base, vault, file, &parsed, opts, &location_template)?;
         }
         Ok(())
@@ -184,7 +195,7 @@ mod engine {
         }
 
         if !ctx.is_cancelled() && !folder.is_empty() {
-            create_base_file(vault, &folder, &headers);
+            create_base_file(ctx, vault, &folder, &headers);
         }
         Ok(())
     }
@@ -237,6 +248,7 @@ mod engine {
             title,
             &content,
             NoteWrite {
+                source_id: None,
                 times,
                 template_variables: Some(row.clone()),
             },
@@ -250,11 +262,16 @@ mod engine {
     /// Write the folder's `.base` table view into its parent, named after
     /// the folder: rows filter to the folder and every imported column is
     /// an order entry after `file.name`. Best-effort: a failure here never
-    /// fails the import.
-    fn create_base_file(vault: &dyn VaultWriter, folder: &str, headers: &[String]) {
-        let result = write_base_file(vault, folder, headers);
-        if let Err(err) = result {
-            eprintln!("Failed to create Base file: {err}");
+    /// fails the import, but it is reported in the import log (it used to
+    /// go to stderr, which a desktop host never shows).
+    fn create_base_file(
+        ctx: &ImportContext,
+        vault: &dyn VaultWriter,
+        folder: &str,
+        headers: &[String],
+    ) {
+        if let Err(err) = write_base_file(vault, folder, headers) {
+            ctx.report_failed_err(format!("{folder}.base"), err);
         }
     }
 

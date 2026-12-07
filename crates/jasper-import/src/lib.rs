@@ -33,6 +33,8 @@ pub mod mime;
 pub mod model;
 pub mod options;
 pub mod protobuf_lite;
+pub(crate) mod scan;
+pub mod source_ids;
 pub mod template;
 pub mod time;
 pub mod util;

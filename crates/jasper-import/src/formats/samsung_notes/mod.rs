@@ -220,7 +220,14 @@ impl SamsungRun<'_> {
         } else {
             format!("{dest}/{file_name}")
         };
-        if self.duplicates == DuplicateHandling::Skip && self.vault.exists(&desired) {
+        // Skip only an earlier import's note. A path this run already
+        // wrote belongs to a different, same-titled note; skipping it here
+        // would hand `write_note` an empty body that it then writes as a
+        // fresh ` 1.md` sibling.
+        if self.duplicates == DuplicateHandling::Skip
+            && self.vault.exists(&desired)
+            && !self.base.has_claimed(&desired)
+        {
             self.base.write_note(
                 self.ctx,
                 self.vault,

@@ -1,12 +1,13 @@
 //! `merge_notes`: Note Composer merge. Core in [`crate::note_merge`].
 
+use crate::session::Session;
 use std::sync::Arc;
 
-use tauri::{AppHandle, State};
+use tauri::AppHandle;
 
 use super::helpers::{clone_root, record_write, run_mutation, with_root};
 use crate::note_merge::{merge_notes_at, MergeReport};
-use crate::{fsio, AppState, VaultError};
+use crate::{fsio, VaultError};
 
 /// Merge `sources` into `target` (`create_target` = "Into new note"), then
 /// delete each source via `delete_mode` and retarget links to it.
@@ -21,7 +22,7 @@ pub fn merge_notes(
     create_target: bool,
     delete_mode: String,
     app: AppHandle,
-    state: State<AppState>,
+    state: Session,
 ) -> Result<MergeReport, VaultError> {
     if sources.len() > 500 {
         return Err(VaultError::InvalidPath(

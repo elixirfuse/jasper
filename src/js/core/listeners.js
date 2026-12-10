@@ -7,46 +7,59 @@
 
 let _cliVaultSwitchInFlight = null;
 
-// Subscribe to `vault://changed` events emitted by the Rust watcher.
+// Subscribe to `vault://changed-batch`: the Rust watcher emits ONE event per
+// debounced batch, payload `[{kind, rel_path}, ...]`. Per-path work (tab
+// refresh / conflict toast) runs for each entry; the full tree reload and the
+// sidebar refresh run ONCE per batch (a 500-file checkout is one reload, not 500).
 function registerWatcherListener() {
   const eventApi = window.__TAURI__ && window.__TAURI__.event;
   if (!eventApi) return;
 
-  eventApi.listen('vault://changed', async (event) => {
-    const { rel_path } = event.payload || {};
+  listenThisWindow('vault://changed-batch', async (event) => {
+    const changes = Array.isArray(event && event.payload) ? event.payload : [];
+    if (changes.length === 0) return;
 
-    if (rel_path && state && state.workspace) {
-      const matching = getAllLeafIds(state.workspace.root)
-        .map(id => findNodeById(state.workspace.root, id))
-        .flatMap(leaf => (leaf.tabs || []).map(t => ({ leaf, t })))
-        .filter(({ t }) => t.path === rel_path);
-      const dirty = matching.find(({ t }) => t.dirty);
-      if (dirty) {
-        // Never clobber unsaved edits — toast and let the user resolve.
-        const label = dirty.t.title || rel_path;
-        showToast(`"${label}" was changed externally. Save or discard your edits to sync.`);
-      }
-      // Refresh every CLEAN open tab pointing at the changed file: its cached
-      // tab.content / reading-view HTML are now stale relative to disk. The md
-      // view mounts straight from tab.content (no re-read), so we must re-read
-      // here rather than null it out. Dirty tabs are handled by the toast.
-      for (const { leaf, t } of matching) {
-        if (!t.dirty) _refreshCleanTabFromDisk(leaf, t);
-      }
-    }
+    for (const change of changes) _applyWatcherChangeToTabs(change && change.rel_path);
 
     await reloadVaultTree();
     if (typeof scheduleSidebarViewsRefresh === 'function') scheduleSidebarViewsRefresh();
 
-    if (rel_path && window.__pluginApp?.vault) {
+    // Plugin API contract (docs/PLUGIN.md): app.vault still gets one
+    // create/modify/delete/rename per file, after the tree (and so
+    // app._fileList) is fresh.
+    if (window.__pluginApp?.vault) {
       const kindMap = { created: 'create', modified: 'modify', removed: 'delete', renamed: 'rename' };
-      const evName = kindMap[event.payload?.kind];
-      if (evName) {
-        const file = new TFile(window.__pluginApp.vault, rel_path);
-        window.__pluginApp.vault.trigger(evName, file);
+      for (const change of changes) {
+        const evName = change && kindMap[change.kind];
+        if (evName && change.rel_path) {
+          window.__pluginApp.vault.trigger(evName, new TFile(window.__pluginApp.vault, change.rel_path));
+        }
       }
     }
   });
+}
+
+// Per-path half of a watcher change: toast for a dirty tab on the path,
+// re-read every clean tab on it.
+function _applyWatcherChangeToTabs(rel_path) {
+  if (!rel_path || !state || !state.workspace) return;
+  const matching = getAllLeafIds(state.workspace.root)
+    .map(id => findNodeById(state.workspace.root, id))
+    .flatMap(leaf => (leaf.tabs || []).map(t => ({ leaf, t })))
+    .filter(({ t }) => t.path === rel_path);
+  const dirty = matching.find(({ t }) => t.dirty);
+  if (dirty) {
+    // Never clobber unsaved edits — toast and let the user resolve.
+    const label = dirty.t.title || rel_path;
+    showToast(`"${label}" was changed externally. Save or discard your edits to sync.`);
+  }
+  // Refresh every CLEAN open tab pointing at the changed file: its cached
+  // tab.content / reading-view HTML are now stale relative to disk. The md
+  // view mounts straight from tab.content (no re-read), so we must re-read
+  // here rather than null it out. Dirty tabs are handled by the toast.
+  for (const { leaf, t } of matching) {
+    if (!t.dirty) _refreshCleanTabFromDisk(leaf, t);
+  }
 }
 
 // Re-read a clean open tab's content from disk after an external change and,
@@ -98,7 +111,7 @@ function registerConfigWatcherListener() {
   const eventApi = window.__TAURI__ && window.__TAURI__.event;
   if (!eventApi) return;
 
-  eventApi.listen('vault://config-changed', (event) => {
+  listenThisWindow('vault://config-changed', (event) => {
     const cfg = (event && event.payload && event.payload.config) || null;
     if (!cfg) return;
     const prevEditMode = state.vaultConfig && state.vaultConfig.default_edit_mode;
@@ -134,7 +147,7 @@ function registerThemesWatcherListener() {
   const eventApi = window.__TAURI__ && window.__TAURI__.event;
   if (!eventApi) return;
 
-  eventApi.listen('vault://themes-changed', () => {
+  listenThisWindow('vault://themes-changed', () => {
     if (typeof _initThemesControl === 'function'
         && state.settingsOpen && state.activeSettingsTab === 'appearance') {
       _initThemesControl();
@@ -150,7 +163,7 @@ function registerHotkeysWatcherListener() {
   const eventApi = window.__TAURI__ && window.__TAURI__.event;
   if (!eventApi) return;
 
-  eventApi.listen('vault://hotkeys-changed', (event) => {
+  listenThisWindow('vault://hotkeys-changed', (event) => {
     const hk = (event && event.payload && event.payload.hotkeys) || null;
     if (!hk) return;
     _applyHotkeysReload(hk);
@@ -165,7 +178,7 @@ function registerWorkspaceWatcherListener() {
   const eventApi = window.__TAURI__ && window.__TAURI__.event;
   if (!eventApi) return;
 
-  eventApi.listen('vault://workspace-changed', (event) => {
+  listenThisWindow('vault://workspace-changed', (event) => {
     const doc = (event && event.payload && event.payload.workspace) || null;
     if (!doc) return;
     // Floating windows are per-device session state, not synced layout: this
@@ -310,7 +323,7 @@ function registerCliListener() {
   const eventApi = window.__TAURI__ && window.__TAURI__.event;
   if (!eventApi) return;
   for (const name of ['cli://open-vault', ...Object.keys(_CLI_HANDLERS)]) {
-    eventApi.listen(name, (event) => _dispatchCliEvent(name, event && event.payload));
+    listenThisWindow(name, (event) => _dispatchCliEvent(name, event && event.payload));
   }
 }
 

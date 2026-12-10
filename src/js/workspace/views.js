@@ -373,7 +373,7 @@ function _showTabOverflowMenu(leafId, anchorEl) {
     if (fullyVisible) return;
     const title = _tabDisplayTitle(tab);
     items.push({
-      label: _escapeHtml(title) + (tab.dirty ? ' •' : ''),
+      label: title + (tab.dirty ? ' •' : ''),
       action: () => {
         leaf.activeTabId = tab.id;
         renderTabs(leafId);

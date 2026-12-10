@@ -1,8 +1,8 @@
+use crate::session::Session;
 use serde::Serialize;
-use tauri::State;
 
 use super::helpers::{with_cache, with_cache_read, with_root};
-use crate::{metadata, parse, search, AppState, SearchHit, VaultError};
+use crate::{metadata, parse, search, SearchHit, VaultError};
 
 /// One resolved link edge in the vault graph.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -18,6 +18,10 @@ pub struct LinkRefView {
     pub link: String,
     pub display: String,
     pub line_no: usize,
+    /// Vault-relative path the link resolves to (same resolver and file set as
+    /// `resolve_wikilink`), or `None` when unresolved. Lets the outgoing-links
+    /// panel render without one `resolve_wikilink` IPC call per link.
+    pub resolved: Option<String>,
 }
 
 /// One file's tags, surfaced to the frontend for graph tag-coloring (§12).
@@ -41,7 +45,7 @@ pub struct FileMetadataView {
 
 /// Search the open vault with a structured query string.
 #[tauri::command]
-pub fn search_vault(query: String, state: State<AppState>) -> Result<Vec<SearchHit>, VaultError> {
+pub fn search_vault(query: String, state: Session) -> Result<Vec<SearchHit>, VaultError> {
     let parsed = search::parse_query(&query);
     with_root(&state, |root| Ok(search::search_vault(root, &parsed)))
 }
@@ -50,11 +54,12 @@ pub fn search_vault(query: String, state: State<AppState>) -> Result<Vec<SearchH
 ///
 /// Resolves `[[wikilink]]`/`![[embed]]` targets against all vault files
 /// (attachments, canvases, notes) rather than just the markdown metadata cache.
-/// Walks the vault directory per render to resolve targets.
+/// The file list comes from the session's cached `file_index`, not a per-call
+/// vault walk.
 #[tauri::command]
-pub fn render_markdown(rel: String, state: State<AppState>) -> Result<String, VaultError> {
+pub fn render_markdown(rel: String, state: Session) -> Result<String, VaultError> {
     let markdown = with_root(&state, |root| crate::fsio::read_file_at(root, &rel))?;
-    let vault_files = with_root(&state, |root| Ok(crate::fsio::collect_all_files(root)))?;
+    let vault_files = with_root(&state, |root| Ok(state.file_index.get(root)))?;
     let html = parse::render(&markdown, |target| {
         metadata::resolve_target(target, &vault_files)
     });
@@ -68,14 +73,11 @@ pub fn render_markdown(rel: String, state: State<AppState>) -> Result<String, Va
 /// Strips `#heading` / `^block` / `|alias` suffixes and honors exact rel-path
 /// matches, both of which the old linear JS stem scan missed.
 #[tauri::command]
-pub fn resolve_wikilink(
-    target: String,
-    state: State<AppState>,
-) -> Result<Option<String>, VaultError> {
+pub fn resolve_wikilink(target: String, state: Session) -> Result<Option<String>, VaultError> {
     // Resolve against the whole vault (notes + canvases + attachments), not the
     // `.md`-only cache, so a `[[MyCanvas]]` click opens the canvas instead of
     // no-oping. Same file set `render_markdown` uses, so click and render agree.
-    let vault_files = with_root(&state, |root| Ok(crate::fsio::collect_all_files(root)))?;
+    let vault_files = with_root(&state, |root| Ok(state.file_index.get(root)))?;
     Ok(metadata::resolve_target(&target, &vault_files))
 }
 
@@ -88,7 +90,7 @@ pub fn resolve_wikilink(
 pub fn get_backlinks(
     rel: String,
     want_snippets: Option<bool>,
-    state: State<AppState>,
+    state: Session,
 ) -> Result<Vec<metadata::BacklinkHit>, VaultError> {
     let mut hits = with_cache_read(&state, |c| Ok(c.backlinks(&rel)))?;
     // The count badge (updateBacklinkCount) only needs `.length`, so it passes
@@ -142,11 +144,7 @@ pub fn get_backlinks(
 /// should call this with the active editor's current buffer before it
 /// re-fetches backlinks for any target.
 #[tauri::command]
-pub fn overlay_draft_links(
-    rel: String,
-    content: String,
-    state: State<AppState>,
-) -> Result<(), VaultError> {
+pub fn overlay_draft_links(rel: String, content: String, state: Session) -> Result<(), VaultError> {
     with_cache(&state, |c| {
         c.overlay_draft(&rel, &content);
         Ok(())
@@ -161,7 +159,7 @@ pub fn overlay_draft_links(
 /// still-dirty tabs, so a discarded/closed draft's links vanish on the next
 /// read (Finding 5).
 #[tauri::command]
-pub fn clear_draft_overlays(state: State<AppState>) -> Result<(), VaultError> {
+pub fn clear_draft_overlays(state: Session) -> Result<(), VaultError> {
     with_cache(&state, |c| {
         c.clear_draft_overlays();
         Ok(())
@@ -170,7 +168,7 @@ pub fn clear_draft_overlays(state: State<AppState>) -> Result<(), VaultError> {
 
 /// Return every resolved link edge in the vault.
 #[tauri::command]
-pub fn get_graph_edges(state: State<AppState>) -> Result<Vec<GraphEdge>, VaultError> {
+pub fn get_graph_edges(state: Session) -> Result<Vec<GraphEdge>, VaultError> {
     with_cache_read(&state, |c| {
         Ok(c.graph_edges()
             .into_iter()
@@ -189,7 +187,7 @@ pub fn get_graph_edges(state: State<AppState>) -> Result<Vec<GraphEdge>, VaultEr
 /// palette. Tags come back verbatim (no `#`, case preserved); the frontend
 /// lowercases for grouping.
 #[tauri::command]
-pub fn get_file_tags(state: State<AppState>) -> Result<Vec<FileTagsView>, VaultError> {
+pub fn get_file_tags(state: Session) -> Result<Vec<FileTagsView>, VaultError> {
     with_cache_read(&state, |c| {
         Ok(c.file_tags()
             .into_iter()
@@ -200,10 +198,10 @@ pub fn get_file_tags(state: State<AppState>) -> Result<Vec<FileTagsView>, VaultE
 
 /// Return the parsed metadata (tags, links, frontmatter) for a single file.
 #[tauri::command]
-pub fn get_file_metadata(
-    rel: String,
-    state: State<AppState>,
-) -> Result<FileMetadataView, VaultError> {
+pub fn get_file_metadata(rel: String, state: Session) -> Result<FileMetadataView, VaultError> {
+    // Fetched before the cache read guard so a cold-index walk never runs
+    // while holding the metadata lock.
+    let vault_files = with_root(&state, |root| Ok(state.file_index.get(root)))?;
     with_cache_read(&state, |c| {
         let Some(file_meta) = c.files.get(&rel) else {
             return Ok(FileMetadataView {
@@ -230,6 +228,7 @@ pub fn get_file_metadata(
                     link: l.link.clone(),
                     display: l.display.clone(),
                     line_no: l.line,
+                    resolved: metadata::resolve_target(&l.link, &vault_files),
                 })
                 .collect(),
             tags: md.tags.clone(),

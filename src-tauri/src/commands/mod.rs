@@ -14,10 +14,14 @@ pub mod fonts;
 pub mod fs;
 /// Helper utilities used across Tauri command handlers.
 pub mod helpers;
+/// Import notes from third-party exports (`jasper-import` engine).
+pub mod importer;
 /// Settings > Keychain: OS credential store secrets (write-only from JS).
 pub mod keychain;
 /// Note Composer: merge several notes into one.
 pub mod merge;
+/// Clipboard HTML -> Markdown for the editor paste handler.
+pub mod paste;
 /// Community plugin catalog: browse, install, update (GitHub-only).
 pub mod plugin_catalog;
 /// Tauri command handlers for the plugin system (discovery/listing).
@@ -58,8 +62,10 @@ pub use external_open::*;
 pub use folder_import::*;
 pub use fonts::*;
 pub use fs::*;
+pub use importer::*;
 pub use keychain::*;
 pub use merge::*;
+pub use paste::*;
 pub use plugin_catalog::*;
 pub use plugins::*;
 pub use recovery::*;

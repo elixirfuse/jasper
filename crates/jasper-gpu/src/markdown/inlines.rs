@@ -1,8 +1,22 @@
 use jasper_core::scanner::{is_tag_boundary, tag_name_len};
 
-use crate::security::{sanitize_identifier_text, sanitize_prose_text, LinkPolicy};
+use crate::security::{sanitize_identifier_text, sanitize_prose_text, LinkDisposition, LinkPolicy};
 
 use super::InlineSpan;
+
+/// The URL to store on a span and its disposition. Sanitizing can turn an
+/// unrecognized raw URL into a real scheme (`java\u{85}script:` becomes
+/// `javascript:`), so the stored form is what gets classified; a raw form
+/// that is blocked (control or BiDi characters) stays blocked.
+fn classify_stored_url(raw: &str) -> (String, LinkDisposition) {
+    let trimmed = raw.trim();
+    let stored = sanitize_identifier_text(trimmed);
+    let disposition = match LinkPolicy::classify(trimmed) {
+        blocked @ LinkDisposition::Blocked { .. } => blocked,
+        _ => LinkPolicy::classify(&stored),
+    };
+    (stored, disposition)
+}
 
 #[derive(Default)]
 struct DeadDelimiters {
@@ -65,11 +79,10 @@ pub fn parse_inlines(input: &str) -> Vec<InlineSpan> {
             let (parsed, eof) = try_parse_md_link(&rem[1..]);
             if let Some((alt, url, consumed)) = parsed {
                 flush_text(&mut text_buf, &mut spans);
-                let trimmed_url = url.trim();
-                let disposition = LinkPolicy::classify(trimmed_url);
+                let (url, disposition) = classify_stored_url(url);
                 spans.push(InlineSpan::Image {
                     alt: sanitize_prose_text(alt),
-                    url: sanitize_identifier_text(trimmed_url),
+                    url,
                     disposition,
                 });
                 pos += 1 + consumed;
@@ -97,11 +110,10 @@ pub fn parse_inlines(input: &str) -> Vec<InlineSpan> {
             let (parsed, eof) = try_parse_md_link(rem);
             if let Some((label, url, consumed)) = parsed {
                 flush_text(&mut text_buf, &mut spans);
-                let trimmed_url = url.trim();
-                let disposition = LinkPolicy::classify(trimmed_url);
+                let (url, disposition) = classify_stored_url(url);
                 spans.push(InlineSpan::Link {
                     label: sanitize_prose_text(label),
-                    url: sanitize_identifier_text(trimmed_url),
+                    url,
                     disposition,
                 });
                 pos += consumed;

@@ -1,10 +1,11 @@
 //! Fast workspace-first startup: background index status + the per-device
 //! startup snapshot used to paint chrome before `open_vault` returns.
 
+use crate::session::{Session, VaultSession};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, State};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager};
 
 use crate::indexer::IndexProgress;
 use crate::startup_snapshot::{self, StartupSnapshot};
@@ -18,7 +19,7 @@ pub struct StartupFlags {
 
 /// Return launch-time flags (such as `--no-vault` / `JASPER_NO_VAULT=1`).
 #[tauri::command]
-pub fn get_startup_flags(state: State<AppState>) -> StartupFlags {
+pub fn get_startup_flags(state: tauri::State<AppState>) -> StartupFlags {
     StartupFlags {
         no_vault_mode: state.no_vault_mode.load(Ordering::Relaxed),
     }
@@ -88,7 +89,7 @@ pub fn promote_starter_window(app: AppHandle) {
 /// and otherwise follows `vault://index-progress` / `vault://index-ready`.
 /// While `indexing` is true, backlinks/graph/tags/bases return partial results.
 #[tauri::command]
-pub fn get_index_status(state: State<AppState>) -> IndexProgress {
+pub fn get_index_status(state: Session) -> IndexProgress {
     state.index.progress()
 }
 
@@ -98,7 +99,7 @@ fn snapshot_dir(app: &AppHandle) -> Option<PathBuf> {
 }
 
 /// True for a registered, non-temporary vault id.
-fn is_registered(state: &AppState, vault_id: &str) -> bool {
+fn is_registered(state: &VaultSession, vault_id: &str) -> bool {
     let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
     cfg.vaults.get(vault_id).is_some_and(|e| !e.temporary)
 }
@@ -109,7 +110,7 @@ fn is_registered(state: &AppState, vault_id: &str) -> bool {
 #[tauri::command]
 pub fn get_startup_snapshot(
     vault_id: String,
-    state: State<AppState>,
+    state: Session,
     app: AppHandle,
 ) -> Option<StartupSnapshot> {
     if !is_registered(&state, &vault_id) {
@@ -120,7 +121,12 @@ pub fn get_startup_snapshot(
 
 /// Best-effort snapshot write after a vault opened (fresh top-level tree +
 /// the workspace just loaded from `.jasper/workspace.json`).
-pub(crate) fn write_on_open(app: &AppHandle, state: &AppState, vault_id: &str, tree: &[FileNode]) {
+pub(crate) fn write_on_open(
+    app: &AppHandle,
+    state: &VaultSession,
+    vault_id: &str,
+    tree: &[FileNode],
+) {
     if !is_registered(state, vault_id) {
         return;
     }
@@ -139,7 +145,7 @@ pub(crate) fn write_on_open(app: &AppHandle, state: &AppState, vault_id: &str, t
 /// Best-effort refresh of the snapshot's layout after a workspace save,
 /// keeping the tree from the last open (re-walking the vault here would put a
 /// full tree read on every debounced layout change).
-pub(crate) fn refresh_workspace(app: &AppHandle, state: &AppState) {
+pub(crate) fn refresh_workspace(app: &AppHandle, state: &VaultSession) {
     let Some(vault_id) = state.active_vault_id() else {
         return;
     };

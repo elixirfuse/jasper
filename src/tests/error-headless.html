@@ -164,6 +164,10 @@ const state = {
 
 const $  = id => document.getElementById(id);
 const $$ = sel => document.querySelectorAll(sel);
+
+// _escapeHtml lives in ui/file_tree.js, which this fixture does not load;
+// modals_common.js (showContextMenu, showConfirmDeleteDialog) calls it.
+function _escapeHtml(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
 </script>
 
 <!-- Load api.js (provides the global `api`) -->

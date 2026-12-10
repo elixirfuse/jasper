@@ -5,9 +5,10 @@
 //! size cap + remote-reference rejection), and opens the themes folder in the
 //! OS file manager for the Settings "Manage" button.
 
+use crate::session::Session;
 use std::path::{Path, PathBuf};
 
-use tauri::{AppHandle, State};
+use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 
 use super::helpers::with_root;
@@ -15,14 +16,13 @@ use crate::themes::{
     contains_remote_reference, scan_themes, themes_dir, ThemeManifest, MAX_THEME_CSS_SIZE,
     THEME_CSS_FILE,
 };
-use crate::AppState;
 use crate::VaultError;
 
 /// List every well-formed theme found under `<vaultRoot>/.jasper/themes/`.
 /// `NoVault` if no vault is open. A malformed/foreign-named theme is silently
 /// skipped by [`scan_themes`] rather than surfaced as an error here.
 #[tauri::command]
-pub fn list_themes(state: State<AppState>) -> Result<Vec<ThemeManifest>, VaultError> {
+pub fn list_themes(state: Session) -> Result<Vec<ThemeManifest>, VaultError> {
     with_root(&state, |root| {
         Ok(scan_themes(root)
             .into_iter()
@@ -45,7 +45,7 @@ pub fn list_themes(state: State<AppState>) -> Result<Vec<ThemeManifest>, VaultEr
 /// it references a remote resource ([`contains_remote_reference`]) — defense in
 /// depth over the CSP, mirroring Obsidian's no-remote-resources theme policy.
 #[tauri::command]
-pub fn read_theme_css(state: State<AppState>, dir: String) -> Result<String, VaultError> {
+pub fn read_theme_css(state: Session, dir: String) -> Result<String, VaultError> {
     with_root(&state, |root| {
         let file_path = resolve_theme_css(root, &dir)?;
         let meta = std::fs::metadata(&file_path).map_err(|_| VaultError::NotFound)?;
@@ -89,7 +89,7 @@ fn resolve_theme_css(root: &Path, dir: &str) -> Result<PathBuf, VaultError> {
 /// doesn't fail. Rust-side opener needs no capability grant (see
 /// `nav_policy.rs`).
 #[tauri::command]
-pub fn open_themes_folder(app: AppHandle, state: State<AppState>) -> Result<(), VaultError> {
+pub fn open_themes_folder(app: AppHandle, state: Session) -> Result<(), VaultError> {
     with_root(&state, |root| {
         let dir = themes_dir(root);
         std::fs::create_dir_all(&dir).map_err(|e| VaultError::Io(e.to_string()))?;

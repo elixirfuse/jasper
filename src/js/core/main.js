@@ -145,17 +145,26 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   } catch (_) { /* outside Tauri */ }
 
-  // ── Cold-start reopen of the last-active vault (EH-0001, single-vault) ──
-  // On startup the backend reconciles and prunes jasper.json. pickBootVault
-  // (boot_select.js) chooses the single vault to reopen: the one flagged
-  // `open: true` (the last-active — see ADR-0001), else the sole registered
-  // vault as a convenience. Multi-different-vault reopen is deferred. Errors
-  // here are non-fatal — we fall through to the readVaultTree path which shows
-  // the "Open vault" placeholder when no vault is open.
+  // ── Cold-start reopen (one vault per window) ──
+  // The backend hands each window the vault it should open: on a cold start
+  // "main" gets the most recently used `open: true` vault and every other one
+  // gets its own `vault-*` window; "Open in new window" uses the same handoff.
+  // Without a handoff, pickBootVault (boot_select.js) is the fallback for
+  // "main" (e.g. the sole registered vault); a spawned `vault-*` window never
+  // guesses. Errors here are non-fatal: we fall through to the readVaultTree
+  // path, which shows the "Open vault" placeholder when no vault is open.
   if (!noVaultMode) {
     try {
       const vaults = await api.listVaults();
-      const target = pickBootVault(vaults);
+      let bootId = null;
+      try {
+        if (typeof api.takeWindowBootVault === 'function') bootId = await api.takeWindowBootVault();
+      } catch (_) { /* outside Tauri */ }
+      const winApi = window.__TAURI__ && window.__TAURI__.window;
+      const label = winApi && typeof winApi.getCurrentWindow === 'function' ? winApi.getCurrentWindow().label : '';
+      const target = bootId
+        ? ((vaults || []).find(v => v && v.id === bootId) || null)
+        : (label && label.startsWith('vault-') ? null : pickBootVault(vaults));
       if (target && typeof bootOpenVault === 'function') {
         // Snapshot pre-paint -> open_vault -> real tree + config + workspace.
         // The metadata index keeps building in the background (status bar).

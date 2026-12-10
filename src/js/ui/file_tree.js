@@ -141,26 +141,26 @@ function renderFileTree() {
       showContextMenu(e.clientX, e.clientY, [
         ...(typeof _treeMergeMenuItems === 'function' ? _treeMergeMenuItems(item) : []),
         ...(isFile ? [
-          { label: 'Open in new tab', action: () => openFileInEditor(openName, relPath, null, { newTab: true }) },
-          { label: 'Open to the right', action: () => openFileInEditor(openName, relPath, null, { splitDirection: 'horizontal' }) },
+          { label: I18n.t('menu.open_new_tab'), action: () => openFileInEditor(openName, relPath, null, { newTab: true }) },
+          { label: I18n.t('menu.open_right'), action: () => openFileInEditor(openName, relPath, null, { splitDirection: 'horizontal' }) },
           null,
         ] : []),
-        { label: 'Copy path' },
-        { label: 'Copy vault relative path' },
+        { label: I18n.t('menu.copy_path') },
+        { label: I18n.t('menu.copy_relative_path') },
         null,
         {
-          label: 'Rename',
+          label: I18n.t('menu.rename'),
           action: () => startRename(item, relPath, el),
         },
         {
-          label: 'Delete',
+          label: I18n.t('generic.delete'),
           danger: true,
           action: () => api.deleteEntryConfirmed(relPath)
             .then(ok => { if (ok) reloadVaultTree(); })
-            .catch(err => showToast(`Delete failed: ${err.message || err.code}`)),
+            .catch(err => showToast(I18n.t('toast.delete_failed', { reason: err.message || err.code }))),
         },
         null,
-        { label: 'Reveal in Finder' },
+        { label: I18n.t('menu.reveal_finder') },
       ]);
     });
 
@@ -269,9 +269,10 @@ async function startRename(item, relPath, el) {
     const updateLinks = await _shouldUpdateLinksOnRename(relPath, isFolder);
     const res = await api.renameEntry(relPath, newRel, updateLinks);
     if (res.links_rewritten > 0) {
-      showToast(`Renamed and updated ${res.links_rewritten} link${res.links_rewritten !== 1 ? 's' : ''}.`);
+      const key = res.links_rewritten === 1 ? 'toast.renamed_links_one' : 'toast.renamed_links_other';
+      showToast(I18n.t(key, { count: res.links_rewritten }));
     } else {
-      showToast('Renamed.');
+      showToast(I18n.t('toast.renamed'));
     }
     // Refresh the tree from the backend (paths/links may have changed).
     const nodes = await api.readVaultTree();

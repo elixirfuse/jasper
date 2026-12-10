@@ -87,7 +87,8 @@ impl FormatImporter for AirtableApiImporter {
     ) -> Result<()> {
         let Some(transport) = default_transport() else {
             return Err(ImportError::Unsupported(
-                "no HTTP transport installed: call jasper_import::set_default_http_transport \
+                "no HTTP transport installed: call \
+                 jasper_import::formats::airtable_api::set_default_transport \
                  (or route through the FFI layer) before importing from Airtable"
                     .to_string(),
             ));

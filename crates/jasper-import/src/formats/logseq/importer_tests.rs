@@ -628,3 +628,31 @@ fn duplicate_modes_interact_with_planned_links() {
         .expect("import should not fail fatally");
     assert!(vault4.exists("Logseq/A 1.md"));
 }
+
+#[test]
+fn hostile_attachments_subfolder_is_sanitized() {
+    let source = SourceRoot::new(vec![SourceEntry::Folder(SourceFolder::new(
+        "Graph",
+        "Graph",
+        vec![
+            file_in("pages", "A.md", b"- ![](../assets/image.png)"),
+            file_in("assets", "image.png", &[1u8]),
+        ],
+    ))]);
+    let mut opts = logseq_options(serde_json::json!({"useDailyNotes": false}));
+    opts.attachments_subfolder = Some("Media/../Up:Here".into());
+    let (_ctx, vault) = run(&source, &opts);
+
+    let pngs: Vec<String> = vault
+        .snapshot()
+        .into_iter()
+        .map(|(path, _)| path)
+        .filter(|path| path.ends_with(".png"))
+        .collect();
+    assert_eq!(pngs.len(), 1, "{pngs:?}");
+    assert!(pngs[0].starts_with("Media/"), "{pngs:?}");
+    assert!(
+        !pngs[0].contains("..") && !pngs[0].contains(':'),
+        "{pngs:?}"
+    );
+}

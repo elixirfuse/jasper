@@ -69,10 +69,13 @@ async function _renderOutgoing(body, ctx) {
   if (!window.__TAURI__) return;
   const meta = await api.getFileMetadata(ctx.path);
   const links = Array.isArray(meta && meta.links) ? meta.links : [];
-  // Dedupe by target; resolve each so unresolved links can be styled apart.
+  // Dedupe by target. get_file_metadata already resolves each link in Rust
+  // (`resolved`), so this view costs one IPC call, not one per link; the
+  // per-link fallback only runs against a backend that predates the field.
   const seen = new Map();
   for (const l of links) if (l && l.link && !seen.has(l.link)) seen.set(l.link, l);
   const rows = await Promise.all([...seen.values()].map(async l => {
+    if ('resolved' in l) return { l, resolved: l.resolved || null };
     let resolved = null;
     try { resolved = await api.resolveWikilink(l.link); } catch (_) { /* treat as unresolved */ }
     return { l, resolved };
@@ -227,7 +230,7 @@ function setupSidebarViewRowEvents() {
     e.stopPropagation();
     const path = row.dataset.bookmarkPath;
     showContextMenu(e.clientX, e.clientY, [{
-      label: _escapeHtml(I18n.t('bookmarks.remove')),
+      label: I18n.t('bookmarks.remove'),
       danger: true,
       action: () => toggleBookmarkForPath(path),
     }]);

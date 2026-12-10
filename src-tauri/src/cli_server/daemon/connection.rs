@@ -241,10 +241,10 @@ where
             return;
         }
         let cfg = maybe_cfg.unwrap();
-        // `active_vault_id()` is poison-tolerant (recovers the inner value), so
-        // there's no separate "state unavailable" branch — `None` just means no
-        // vault is open, which `dispatch_request` handles.
-        let active_id = state.active_vault_id();
+        // "The active vault" is the primary (focused, else main) window's.
+        // `None` just means no vault is open there, which `dispatch_request`
+        // handles.
+        let active_id = crate::commands::external_open::primary_vault_id(&app);
         cli::dispatch_request(&cfg, &request, &header.cwd, active_id.as_deref())
     };
 
@@ -267,10 +267,14 @@ pub fn outcome_to_reply<R: Runtime>(
             for (name, payload) in &events {
                 CliEmitter::emit(emitter, name, payload);
             }
-            // Best-effort: focus the main window so the user sees the result.
+            // Best-effort: focus the window the events went to.
             #[cfg(desktop)]
             {
-                if let Some(win) = app.get_webview_window("main") {
+                let target = match events.first() {
+                    Some((n, p)) => crate::commands::external_open::target_for_event(app, n, p),
+                    None => crate::commands::external_open::primary_window_label(app),
+                };
+                if let Some(win) = app.get_webview_window(&target) {
                     let _ = win.unminimize();
                     let _ = win.set_focus();
                 }
@@ -299,8 +303,10 @@ pub fn collect_candidate_sources<R: Runtime>(
 ) -> CandidateSources {
     let commands = crate::hotkeys::default_hotkeys().into_keys().collect();
     let vaults = cfg.vaults.keys().cloned().collect();
+    let label = crate::commands::external_open::primary_window_label(app);
     let files = app
         .try_state::<AppState>()
+        .and_then(|s| s.existing_session(&label))
         .and_then(|s| s.vault_root())
         .and_then(|root| crate::fsio::read_tree(&root).ok())
         .map(|nodes| {

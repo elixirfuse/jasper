@@ -32,6 +32,7 @@ pub mod markdown_output;
 pub mod mime;
 pub mod model;
 pub mod options;
+pub mod options_spec;
 pub mod protobuf_lite;
 pub(crate) mod scan;
 pub mod source_ids;
@@ -47,6 +48,9 @@ pub use error::{ImportError, Result};
 pub use formats::{detect_format, importer_for, FormatId, FormatImporter};
 pub use model::{MemoryLoader, SourceEntry, SourceFile, SourceFolder, SourceLoader, SourceRoot};
 pub use options::{DuplicateHandling, ImportOptions};
+pub use options_spec::{
+    spec_for, validate_format_options, FormatSpec, OptionKind, OptionSpec, PickKind, SharedSupport,
+};
 pub use time::FileTimes;
 pub use vault::{
     base_name, normalize_vault_path, parent_of, FsVaultWriter, MemoryVaultWriter, VaultWriter,

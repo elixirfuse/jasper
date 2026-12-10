@@ -76,7 +76,7 @@ repomix-output.xml
 .playwright-mcp/
 test-results/
 reference/
-TODO.md
+/TODO.md
 
 # Syn
 .synrepo/

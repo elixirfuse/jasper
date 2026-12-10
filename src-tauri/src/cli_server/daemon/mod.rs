@@ -1,6 +1,6 @@
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Runtime};
+use tauri::{AppHandle, Runtime};
 
 use crate::cli::CliEmitter;
 
@@ -17,12 +17,18 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// `Arc<AppEmitter<R>>` so the tokio task can emit without borrowing the handle.
 pub struct AppEmitter<R: Runtime> {
     app: AppHandle<R>,
+    /// Window chosen by the last `cli://open-vault`, so the `open-file` that
+    /// follows it lands in the same window.
+    target: std::sync::Mutex<Option<String>>,
 }
 
 impl<R: Runtime> AppEmitter<R> {
     /// Creates a new `AppEmitter` wrapping the given Tauri `AppHandle`.
     pub fn new(app: AppHandle<R>) -> Self {
-        Self { app }
+        Self {
+            app,
+            target: std::sync::Mutex::new(None),
+        }
     }
 }
 
@@ -32,7 +38,17 @@ impl<R: Runtime> CliEmitter for AppEmitter<R> {
         // JSON value so the frontend gets an object, not a string-of-JSON.
         let value: serde_json::Value =
             serde_json::from_str(payload).unwrap_or(serde_json::Value::String(payload.to_owned()));
-        if let Err(e) = self.app.emit(name, value) {
+        // One window acts on a CLI event, not all of them (per-window vaults).
+        let target = {
+            let mut sticky = self.target.lock().unwrap_or_else(|e| e.into_inner());
+            if name == "cli://open-vault" || sticky.is_none() {
+                *sticky = Some(crate::commands::external_open::target_for_event(
+                    &self.app, name, payload,
+                ));
+            }
+            sticky.clone().unwrap_or_default()
+        };
+        if let Err(e) = crate::session::emit_to_session(&self.app, &target, name, value) {
             eprintln!("[cli] emit {name} failed: {e:?}");
         }
     }

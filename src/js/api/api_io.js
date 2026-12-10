@@ -7,8 +7,11 @@
 
 Object.assign(api, {
   // Re-read the currently open vault's flat file tree; returns Vec<FileNode>.
+  // The backend sorts per directory by the explorer's sort mode, so every
+  // caller (watcher reload, rename, boot) gets the same depth-first order.
   readVaultTree() {
-    return window.__TAURI__.core.invoke('read_vault_tree')
+    const sort = (typeof state !== 'undefined' && state.treeSortMode) || 'alpha';
+    return window.__TAURI__.core.invoke('read_vault_tree', { sort })
       .catch(err => { throw _normaliseError(err); });
   },
 

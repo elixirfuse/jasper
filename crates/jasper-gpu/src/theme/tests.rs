@@ -126,25 +126,70 @@ fn syncs_core_tokens_with_web_themes_css() {
         let block = &css[block_start..block_end];
 
         let p = ThemePalette::for_theme(theme, ContrastMode::Standard);
+        // Every token both sides define. A missing or unparseable variable
+        // fails: skipping it let the check pass without checking anything.
+        // `--accent-text` is a `color-mix()` in CSS and is not compared.
         for (var_name, expected) in [
             ("--background", p.bg),
             ("--foreground", p.text),
+            ("--muted-foreground", p.text_muted),
             ("--sidebar", p.sidebar_bg),
             ("--card", p.panel_bg),
             ("--active-bg", p.active_bg),
+            ("--border", p.border),
+            ("--border-subtle", p.border_subtle),
+            ("--overlay-bg", p.overlay_bg),
             ("--link", p.link),
             ("--destructive", p.destructive),
+            ("--success", p.success),
+            ("--warning-amber", p.warning),
+            ("--info", p.info),
+            ("--ring", p.ring),
+            ("--highlight-red", p.highlight_red),
+            ("--highlight-orange", p.highlight_orange),
+            ("--highlight-yellow", p.highlight_yellow),
+            ("--highlight-green", p.highlight_green),
+            ("--highlight-blue", p.highlight_blue),
+            ("--highlight-purple", p.highlight_purple),
         ] {
-            if let Some(raw_val) = extract_css_var(block, var_name) {
-                if let Some(css_rgba) = Rgba::from_hex_str(raw_val) {
-                    assert_eq!(
-                        css_rgba, expected,
-                        "{theme:?} {var_name} drifted from themes.css"
-                    );
-                }
-            }
+            let raw_val = extract_css_var(block, var_name)
+                .unwrap_or_else(|| panic!("{theme:?}: {var_name} missing from themes.css"));
+            let css = parse_css_color(raw_val)
+                .unwrap_or_else(|| panic!("{theme:?}: {var_name} = {raw_val} not parseable"));
+            // CSS writes alpha (and oklch) as decimals: allow one step.
+            let close = |x: u8, y: u8| x.abs_diff(y) <= 1;
+            assert!(
+                close(css.r, expected.r)
+                    && close(css.g, expected.g)
+                    && close(css.b, expected.b)
+                    && close(css.a, expected.a),
+                "{theme:?} {var_name} drifted from themes.css: css {css:?}, palette {expected:?}"
+            );
         }
     }
+}
+
+/// `#rgb`/`#rrggbb`/`#rrggbbaa`, `rgba(r, g, b, a)` with `a` in 0..=1, or
+/// `oklch(L C H [/ a])` (L as 0..=1 or a percentage).
+fn parse_css_color(raw: &str) -> Option<Rgba> {
+    if let Some(c) = Rgba::from_hex_str(raw) {
+        return Some(c);
+    }
+    if let Some(inner) = raw.strip_prefix("oklch(").and_then(|r| r.strip_suffix(')')) {
+        return parse_oklch(inner);
+    }
+    let inner = raw.strip_prefix("rgba(")?.strip_suffix(')')?;
+    let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+    let [r, g, b, a] = parts.as_slice() else {
+        return None;
+    };
+    let alpha: f32 = a.parse().ok()?;
+    Some(Rgba::new(
+        r.parse().ok()?,
+        g.parse().ok()?,
+        b.parse().ok()?,
+        (alpha * 255.0).round() as u8,
+    ))
 }
 
 fn extract_css_var<'a>(block: &'a str, name: &str) -> Option<&'a str> {
@@ -178,4 +223,53 @@ fn from_hex_str_rejects_non_hex_without_panicking() {
         Rgba::from_hex_str("#c04a2780"),
         Some(Rgba::new(0xc0, 0x4a, 0x27, 0x80))
     );
+}
+
+fn parse_oklch(inner: &str) -> Option<Rgba> {
+    let (lch, alpha) = match inner.split_once('/') {
+        Some((lch, a)) => (lch, parse_unit(a.trim())?),
+        None => (inner, 1.0),
+    };
+    let parts: Vec<&str> = lch.split_whitespace().collect();
+    let [l, c, h] = parts.as_slice() else {
+        return None;
+    };
+    let (l, c, h) = (
+        parse_unit(l)?,
+        c.parse::<f64>().ok()?,
+        h.parse::<f64>().ok()?,
+    );
+    // OKLCh -> OKLab -> linear sRGB (Ottosson's matrices) -> sRGB.
+    let (a, b) = (c * h.to_radians().cos(), c * h.to_radians().sin());
+    let l_ = (l + 0.396_337_777_4 * a + 0.215_803_757_3 * b).powi(3);
+    let m_ = (l - 0.105_561_345_8 * a - 0.063_854_172_8 * b).powi(3);
+    let s_ = (l - 0.089_484_177_5 * a - 1.291_485_548 * b).powi(3);
+    let lin = [
+        4.076_741_662_1 * l_ - 3.307_711_591_3 * m_ + 0.230_969_929_2 * s_,
+        -1.268_438_004_6 * l_ + 2.609_757_401_1 * m_ - 0.341_319_396_5 * s_,
+        -0.004_196_086_3 * l_ - 0.703_418_614_7 * m_ + 1.707_614_701 * s_,
+    ];
+    let to_u8 = |x: f64| {
+        let x = x.clamp(0.0, 1.0);
+        let srgb = if x <= 0.003_130_8 {
+            12.92 * x
+        } else {
+            1.055 * x.powf(1.0 / 2.4) - 0.055
+        };
+        (srgb * 255.0).round() as u8
+    };
+    Some(Rgba::new(
+        to_u8(lin[0]),
+        to_u8(lin[1]),
+        to_u8(lin[2]),
+        (alpha * 255.0).round() as u8,
+    ))
+}
+
+/// `0.5` or `50%` as 0.5.
+fn parse_unit(s: &str) -> Option<f64> {
+    match s.strip_suffix('%') {
+        Some(p) => p.trim().parse::<f64>().ok().map(|v| v / 100.0),
+        None => s.parse().ok(),
+    }
 }

@@ -930,7 +930,12 @@ impl LogseqImporter {
         let mut by_source: HashMap<String, String> = HashMap::new(); // source key -> target path
         let mut planned_bytes: HashMap<String, Vec<u8>> = HashMap::new(); // target path -> bytes
         let mut failed_sources: HashSet<String> = HashSet::new();
-        let attachments_folder = opts.attachments_subfolder.clone().unwrap_or_default();
+        // Host input: sanitize like Samsung so `..`, illegal characters
+        // and stray separators cannot shape the vault path.
+        let attachments_folder = match opts.attachments_subfolder.as_deref() {
+            Some(sub) if !sub.trim().is_empty() => util::sanitize_file_path(sub, ""),
+            _ => String::new(),
+        };
 
         for note in notes.iter_mut() {
             let references: Vec<assets::AssetRef> = note.local.assets.clone();

@@ -48,6 +48,7 @@ const COMMANDS = [
   { label: 'Open command palette',     shortcut: '⌘P',  id: 'open-command-palette' },
   { label: 'Open settings',            shortcut: '⌘,',  id: 'open-settings' },
   { label: 'Open file from outside the vault…', shortcut: '', id: 'open-external-file' },
+  { label: 'Import notes…',            shortcut: '',    id: 'import-notes' },
   { label: 'Close tab',                shortcut: '⌘W',  id: 'close-tab' },
   { label: 'New tab',                  shortcut: '',    id: 'new-tab' },
   { label: 'Split right',              shortcut: '',    id: 'split-right' },

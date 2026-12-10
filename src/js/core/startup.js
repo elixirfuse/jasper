@@ -99,8 +99,8 @@ function _rerenderIndexedLeaves() {
 function registerIndexStatusListener() {
   const eventApi = window.__TAURI__ && window.__TAURI__.event;
   if (!eventApi) return;
-  eventApi.listen('vault://index-progress', e => _onIndexProgress(e && e.payload));
-  eventApi.listen('vault://index-ready', e => _onIndexReady(e && e.payload));
+  listenThisWindow('vault://index-progress', e => _onIndexProgress(e && e.payload));
+  listenThisWindow('vault://index-ready', e => _onIndexReady(e && e.payload));
 }
 
 // Catch up on state emitted before the listener was live (e.g. a tiny vault

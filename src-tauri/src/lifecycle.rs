@@ -43,6 +43,13 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::default())
         .plugin(nav_policy::init())
+        // Deny device/sensor permissions (camera, microphone, …) in EVERY
+        // webview. This is the app-level hook, so it also covers the
+        // config-declared `main` window, which the builder-only per-webview
+        // hook cannot reach. Without it wry's macOS delegate grants camera and
+        // microphone to any script without a prompt — see
+        // `nav_policy::permission_response` (CVE-2023-33244).
+        .on_permission_request(|_webview, kind| nav_policy::permission_response(kind))
         .register_uri_scheme_protocol(VAULT_SCHEME, protocol::handle_vault_uri)
         // Backstop cleanup for process-lifetime per-window maps: a closed window
         // must drop its stashed floating-subtree (#1) and pending-update handle
@@ -52,8 +59,28 @@ pub fn run() {
                 let label = window.label();
                 commands::window::forget_floating_subtree(label);
                 commands::updater::forget_pending_update(label);
-                if let Some(state) = window.app_handle().try_state::<AppState>() {
+                commands::window::forget_boot_vault(label);
+                let app = window.app_handle();
+                if let Some(state) = app.try_state::<AppState>() {
                     state.external_open.lock().unwrap().forget(label);
+                    let group = state.window_group(label);
+                    if let Some(session) = state.forget_window(label) {
+                        // Pop-outs of this vault have nothing to show any more.
+                        for l in group.iter().filter(|l| *l != label) {
+                            if let Some(w) = app.get_webview_window(l) {
+                                let _ = w.close();
+                            }
+                        }
+                        // Other top-level windows still open = the user closed
+                        // just this vault; none left = the app is exiting.
+                        let others = app
+                            .webview_windows()
+                            .keys()
+                            .any(|l| l != label && !l.starts_with("floating-"));
+                        let quitting =
+                            state.exiting.load(std::sync::atomic::Ordering::Relaxed) || !others;
+                        commands::registry::helpers::retire_session(&session, app, quitting);
+                    }
                 }
             }
             // OS file/folder drop: allowlist the delivered paths so
@@ -98,6 +125,9 @@ pub fn run() {
             } else if let Some(main) = app.get_webview_window("main") {
                 commands::startup::enlarge_window_to_screen(&main);
                 let _ = main.show();
+                if !no_vault {
+                    reopen_vaults_on_cold_start(app.handle());
+                }
             }
             let cli_enabled = app
                 .try_state::<AppState>()
@@ -229,11 +259,26 @@ pub fn run() {
             commands::get_startup_flags,
             commands::promote_starter_window,
             commands::import_dropped_path,
-            commands::merge_notes
+            commands::import_formats,
+            commands::import_pick_source,
+            commands::import_run,
+            commands::import_cancel,
+            commands::open_vault_window,
+            commands::take_window_boot_vault,
+            commands::merge_notes,
+            commands::paste_html_to_markdown
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|_app, _event| {
+            // Windows destroyed after this keep their vault's `open` flag.
+            if let tauri::RunEvent::ExitRequested { .. } = &_event {
+                if let Some(state) = _app.try_state::<AppState>() {
+                    state
+                        .exiting
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
             // macOS delivers Finder double-click / "Open With" / `open -a` of
             // an associated file as an Apple Event, not argv.
             #[cfg(target_os = "macos")]
@@ -275,7 +320,8 @@ fn handle_second_instance<R: Runtime>(app: &tauri::AppHandle<R>, argv: Vec<Strin
     #[cfg(desktop)]
     {
         use tauri::Manager as _;
-        if let Some(win) = app.get_webview_window("main") {
+        let target = commands::external_open::primary_window_label(app);
+        if let Some(win) = app.get_webview_window(&target) {
             let _ = win.unminimize();
             let _ = win.set_focus();
         }
@@ -292,7 +338,7 @@ fn handle_second_instance<R: Runtime>(app: &tauri::AppHandle<R>, argv: Vec<Strin
     if !cfg.cli {
         return;
     }
-    let active_id = state.active_vault_id();
+    let active_id = commands::external_open::primary_vault_id(app);
     let request = cli::parse_cli_args(&argv, false);
     let outcome = cli::dispatch_request(&cfg, &request, &cwd, active_id.as_deref());
     match outcome {
@@ -381,6 +427,44 @@ fn startup_reconcile(app: &AppHandle) -> Result<(), SettingsError> {
     Ok(())
 }
 
+/// Cold-start reopen (Obsidian's model): every vault still flagged `open`
+/// from the last run gets its own window. The most recently used one goes to
+/// "main" (handed off via `take_window_boot_vault`, so the frontend does not
+/// guess); the rest each get a new window. Each window opens its vault into
+/// its own session, so the reopened vaults never share identity state.
+fn reopen_vaults_on_cold_start(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let ordered = {
+        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+        reopen_order(&cfg)
+    };
+    let Some((first, rest)) = ordered.split_first() else {
+        return;
+    };
+    commands::window::set_boot_vault("main", first);
+    for id in rest {
+        if let Err(e) = commands::window::spawn_vault_window(app, id) {
+            eprintln!("[startup] reopen of vault {id} failed: {e:?}");
+        }
+    }
+}
+
+/// Vaults due for reopen, most recently used first. Temporary vaults never
+/// reopen (startup prunes them; this is the belt to that brace).
+pub(crate) fn reopen_order(cfg: &config::GlobalConfig) -> Vec<String> {
+    let mut due: Vec<(String, u64)> = crate::vaults_due_for_reopen(cfg)
+        .into_iter()
+        .filter_map(|id| {
+            let e = cfg.vaults.get(&id)?;
+            (!e.temporary).then_some((id, e.ts))
+        })
+        .collect();
+    due.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    due.into_iter().map(|(id, _)| id).collect()
+}
+
 /// True when launched with `--no-vault` or `JASPER_NO_VAULT=1`/`true`.
 pub(crate) fn is_no_vault_launch(argv: &[String], env_val: Option<&str>) -> bool {
     if argv.iter().any(|a| a == "--no-vault") {
@@ -412,7 +496,30 @@ pub(crate) fn sync_cli_daemon(app: &AppHandle, want_enabled: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::is_no_vault_launch;
+    use super::{is_no_vault_launch, reopen_order};
+    use crate::{GlobalConfig, VaultEntry};
+
+    #[test]
+    fn reopen_order_is_newest_first_and_skips_closed_and_temporary() {
+        let mut cfg = GlobalConfig::default();
+        for (id, ts, open, temporary) in [
+            ("old", 1, true, false),
+            ("new", 9, true, false),
+            ("closed", 20, false, false),
+            ("temp", 30, true, true),
+        ] {
+            cfg.vaults.insert(
+                id.into(),
+                VaultEntry {
+                    path: format!("/v/{id}"),
+                    ts,
+                    open,
+                    temporary,
+                },
+            );
+        }
+        assert_eq!(reopen_order(&cfg), vec!["new", "old"]);
+    }
 
     #[test]
     fn no_vault_launch_detects_flag_and_env() {

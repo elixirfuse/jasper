@@ -1478,7 +1478,7 @@
   gap: 6px;
   padding: 4px 8px;
   border-bottom: 1px solid var(--border);
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
   color: var(--text-muted);
   flex-shrink: 0;
 }
@@ -1489,7 +1489,7 @@
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: var(--radius-xs);
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
   padding: 2px 4px;
 }
 .file-tree-filter-row {
@@ -1573,4 +1573,31 @@ mark.fold-match {
 #panel-tags .count-item.tag-drop-target {
   outline: 1px dashed var(--accent);
   outline-offset: -1px;
+}
+
+/* Import modal: per-format options and the Advanced fields
+   (modals_import_options.js). */
+.import-options [data-role="options"] {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.import-advanced > summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 4px;
+}
+.import-advanced > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+.import-advanced textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  resize: vertical;
 }

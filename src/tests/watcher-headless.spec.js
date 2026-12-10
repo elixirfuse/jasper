@@ -4,7 +4,8 @@
 //
 // The HTML page at tests/watcher-headless.html:
 //   - Stubs window.__TAURI__ with a fake event.listen that captures the callback.
-//   - Fires synthetic vault://changed events and checks DOM mutations.
+//   - Fires synthetic vault://changed-batch events, checks DOM mutations and
+//     that a batch of N paths reloads the tree exactly once.
 //   - Fires a conflict event for a dirty tab and asserts a toast, not a silent overwrite.
 //   - Sets window.__TEST_RESULT__ = 'PASS' | 'FAIL' and window.__TEST_DETAILS__.
 //

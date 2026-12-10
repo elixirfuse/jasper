@@ -146,7 +146,13 @@ pub fn scan_plugins(root: &Path) -> Vec<DiscoveredPlugin> {
             break;
         }
         let dir = entry.path();
-        if !dir.is_dir() {
+        // The entry's OWN file type: unlike `Path::is_dir()` it does not follow
+        // links. A plugin folder has to be a real directory inside the vault —
+        // a symlink (Windows: junction) planted in a synced vault would
+        // otherwise point the loader at a directory the vault does not contain.
+        // (`DirEntry::file_type` reports both symlinks and junctions as links.)
+        let is_real_dir = entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
+        if !is_real_dir {
             continue;
         }
         let manifest_path = dir.join(MANIFEST_FILE);

@@ -5,11 +5,11 @@
 
 use std::sync::Arc;
 
-use tauri::{AppHandle, Manager, Runtime, State};
+use tauri::{AppHandle, Manager, Runtime};
 
 use crate::cli::ops::{execute_op, op_paths, TemplateCfg, VaultOp};
 use crate::commands::helpers::{clone_root, record_write, run_mutation};
-use crate::{AppState, VaultError};
+use crate::{AppState, VaultError, VaultSession};
 
 /// Run `op` and return the reply line for the CLI caller. Blocking (waits on
 /// the mutation worker); call from a thread that may block.
@@ -17,13 +17,15 @@ pub fn run_op<R: Runtime>(app: &AppHandle<R>, op: VaultOp) -> String {
     let Some(state) = app.try_state::<AppState>() else {
         return "error: app state unavailable".to_owned();
     };
-    match execute(&state, op) {
+    // CLI ops act on the vault of the primary (focused, else main) window.
+    let label = crate::commands::external_open::primary_window_label(app);
+    match execute(&state.session(&label), op) {
         Ok(m) => m,
         Err(e) => format!("error: {e:?}"),
     }
 }
 
-fn template_cfg(state: &State<AppState>) -> TemplateCfg {
+fn template_cfg(state: &VaultSession) -> TemplateCfg {
     let (folder, date_fmt, time_fmt) = crate::commands::templates::engine::template_config(state);
     TemplateCfg {
         folder,
@@ -32,7 +34,7 @@ fn template_cfg(state: &State<AppState>) -> TemplateCfg {
     }
 }
 
-fn execute(state: &State<AppState>, op: VaultOp) -> Result<String, VaultError> {
+fn execute(state: &VaultSession, op: VaultOp) -> Result<String, VaultError> {
     let root = clone_root(state)?;
     let tpl = template_cfg(state);
     if !op.is_write() {

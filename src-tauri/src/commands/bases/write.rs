@@ -3,12 +3,12 @@
 //! existing `rename_entry` command from the frontend, so link rewriting and
 //! its echo suppression stay in one place.)
 
-use tauri::State;
+use crate::session::Session;
 
 use crate::bases::frontmatter_set::set_frontmatter_value;
 use crate::commands::fs::reindex_after_write;
 use crate::commands::helpers::mutate_and_record;
-use crate::{fsio, AppState, VaultError};
+use crate::{fsio, VaultError};
 
 /// Set (`value: Some`) or remove (`value: None`) ONE top-level frontmatter
 /// property in the markdown note `rel`, leaving the rest of the file
@@ -24,7 +24,7 @@ pub fn set_frontmatter_property(
     rel: String,
     key: String,
     value: Option<String>,
-    state: State<AppState>,
+    state: Session,
 ) -> Result<(), VaultError> {
     if !rel.to_ascii_lowercase().ends_with(".md") {
         return Err(VaultError::InvalidPath(

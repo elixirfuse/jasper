@@ -95,18 +95,43 @@ pub fn validate_vault_rel_path(rel: &str) -> Result<(), VaultError> {
 /// Canonicalizes then returns `PathBuf`; a concurrent symlink swap between this
 /// check and open/read/write is an accepted residual risk for a local-first
 /// desktop app.
+///
+/// A path that names no entry (`""`, `"."`) is refused: it would resolve to the
+/// root itself, and a delete or rename on it would act on the whole vault. Use
+/// [`resolve_dir_in_vault`] where the root is a valid answer (a target folder).
 pub fn resolve_in_vault(root: &Path, rel: &str) -> Result<PathBuf, VaultError> {
+    resolve_checked(root, rel, false)
+}
+
+/// Like [`resolve_in_vault`], but `""` or `"."` resolves to `root`. Only for
+/// callers that take a destination folder, never for one that deletes,
+/// renames or writes the resolved path itself.
+pub fn resolve_dir_in_vault(root: &Path, rel: &str) -> Result<PathBuf, VaultError> {
+    resolve_checked(root, rel, true)
+}
+
+fn resolve_checked(root: &Path, rel: &str, allow_root: bool) -> Result<PathBuf, VaultError> {
     let rel_path = Path::new(rel);
 
     if rel_path.is_absolute() {
         return Err(VaultError::InvalidPath("absolute path not allowed".into()));
     }
+    let mut names_entry = false;
     for comp in rel_path.components() {
         match comp {
-            Component::Normal(s) => validate_component_name(s)?,
+            Component::Normal(s) => {
+                validate_component_name(s)?;
+                names_entry = true;
+            }
             Component::CurDir => {}
             _ => return Err(VaultError::InvalidPath("path traversal not allowed".into())),
         }
+    }
+    if !names_entry {
+        if allow_root {
+            return Ok(root.to_path_buf());
+        }
+        return Err(VaultError::InvalidPath("path names the vault root".into()));
     }
 
     let joined = root.join(rel_path);
@@ -180,6 +205,15 @@ pub fn ensure_parent_dirs(root: &Path, rel: &str) -> Result<(), VaultError> {
         return Ok(());
     };
     let abs_parent = root.join(parent);
+    // Check the nearest existing ancestor before creating anything: a symlinked
+    // folder inside the vault must not get new folders made at its target.
+    let existing = abs_parent
+        .ancestors()
+        .find(|p| p.exists())
+        .ok_or(VaultError::OutsideVault)?;
+    if !existing.canonicalize()?.starts_with(root) {
+        return Err(VaultError::OutsideVault);
+    }
     std::fs::create_dir_all(&abs_parent).map_err(|e| VaultError::Io(e.to_string()))?;
     if !abs_parent.canonicalize()?.starts_with(root) {
         return Err(VaultError::OutsideVault);

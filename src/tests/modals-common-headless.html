@@ -14,10 +14,15 @@
        element (top < element's top) instead of clipping off the window.
     4. The native browser tooltip is suppressed (title removed while hovering,
        restored on mouseout).
+    5. showContextMenu escapes `label` and `shortcut` at the sink: a
+       markup-looking label (callers pass RAW text, including vault-derived
+       titles and tag names) renders as text, creates no element, and the
+       item's action still fires on click.
 
-  The HTML loads data.js ($ helper) and modals_common.js (setupTooltips, the
-  unit under test) so the test drives real hover events against a real #tooltip
-  element and real getBoundingClientRect()/offsetWidth measurements.
+  The HTML loads data.js ($ helper) and modals_common.js (setupTooltips /
+  showContextMenu, the units under test) so the test drives real hover events
+  against a real #tooltip element and real getBoundingClientRect()/offsetWidth
+  measurements.
 -->
 <html lang="en">
 <head>
@@ -38,16 +43,27 @@
       font-size: 12px;
       z-index: 9999;
     }
+    #context-menu {
+      position: fixed;
+      background: #000;
+      color: #fff;
+      z-index: 9998;
+    }
     #output { position: absolute; top: 0; left: 0; right: 0; }
   </style>
 </head>
 <body>
 
 <div id="tooltip" class="hidden"></div>
+<div id="context-menu" class="hidden"></div>
 <div id="output"></div>
 
 <script>
 'use strict';
+
+// _escapeHtml lives in ui/file_tree.js, which this fixture does not load;
+// showContextMenu calls it at the sink, so provide the same escaper.
+function _escapeHtml(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
 
 // ── Test harness ─────────────────────────────────────────
 const results = [];
@@ -221,6 +237,46 @@ async function runTests() {
     `tooltip text="${tip.textContent}"`
   );
   mouseOut(statusBtn);
+
+  // ── 5. Context menu escapes at the sink (showContextMenu). Callers pass
+  // RAW text, so a markup-looking label must render as text and never
+  // become an element. Drives the real menu against a real #context-menu.
+  const ctxMenu = document.getElementById('context-menu');
+  const hostileLabel = '<img src=x onerror="window.__CTX_PWNED__=1">';
+  const hostileShortcut = '<b>Mod+X</b>';
+  let ctxActionRan = false;
+  showContextMenu(10, 10, [
+    null, // separator
+    { label: hostileLabel, shortcut: hostileShortcut, action: () => { ctxActionRan = true; } },
+    { label: 'A & B "C" <d>', action: () => {} },
+  ]);
+  const ctxItems = ctxMenu.querySelectorAll('.context-menu-item');
+  assert(
+    'context menu: markup-looking label creates no element',
+    ctxMenu.querySelector('img, b, script, iframe') === null,
+    `innerHTML=${ctxMenu.innerHTML}`
+  );
+  assert(
+    'context menu: markup-looking label round-trips as text',
+    ctxItems.length === 2 && ctxItems[0].querySelector('span').textContent === hostileLabel,
+    `textContent=${ctxItems[0] ? ctxItems[0].textContent : ''}`
+  );
+  const shortcutEl = ctxItems[0] && ctxItems[0].querySelector('.context-menu-shortcut');
+  assert(
+    'context menu: shortcut is escaped too',
+    !!shortcutEl && shortcutEl.textContent === hostileShortcut,
+    `shortcut=${shortcutEl ? shortcutEl.textContent : 'missing'}`
+  );
+  assert(
+    'context menu: entities in a label are not double-escaped',
+    ctxItems.length === 2 && ctxItems[1].querySelector('span').textContent === 'A & B "C" <d>',
+    `textContent=${ctxItems[1] ? ctxItems[1].textContent : ''}`
+  );
+  assert('context menu: separator still renders', !!ctxMenu.querySelector('.context-menu-separator'));
+  ctxItems[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  assert('context menu: item click still runs its action', ctxActionRan === true);
+  assert('context menu: no handler ran from the label', window.__CTX_PWNED__ === undefined);
+  hideContextMenu();
 
   printResults();
 }

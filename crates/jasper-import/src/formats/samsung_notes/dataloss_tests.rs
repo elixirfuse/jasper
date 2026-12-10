@@ -65,3 +65,39 @@ fn a_drawing_that_fails_to_write_does_not_lose_the_note() {
         ctx.log()
     );
 }
+
+#[test]
+fn skip_mode_keeps_both_same_titled_notes_of_one_run() {
+    let bytes = std::fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/samsung-notes/04-marker4-highlighter.sdocx"),
+    )
+    .expect("fixture");
+    let source = SourceRoot::new(vec![
+        SourceEntry::File(SourceFile::from_bytes("a.sdocx", bytes.clone())),
+        SourceEntry::File(SourceFile::from_bytes("b.sdocx", bytes)),
+    ]);
+    let vault = MemoryVaultWriter::new();
+    let ctx = ImportContext::new();
+    let opts = ImportOptions {
+        duplicates: crate::options::DuplicateHandling::Skip,
+        // Both notes render the same title, so they collide on one path.
+        title_template: Some("Same".into()),
+        ..ImportOptions::default()
+    };
+    SamsungNotesImporter
+        .import(&ctx, &source, &opts, &vault)
+        .expect("import should not fail fatally");
+
+    let notes: Vec<String> = vault
+        .snapshot()
+        .into_iter()
+        .map(|(path, _)| path)
+        .filter(|path| path.ends_with(".md"))
+        .collect();
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    for path in &notes {
+        let body = String::from_utf8(vault.read_file(path).unwrap()).unwrap();
+        assert!(body.contains("Text"), "{path} was written empty");
+    }
+}

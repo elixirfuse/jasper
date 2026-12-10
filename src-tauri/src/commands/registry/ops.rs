@@ -1,3 +1,4 @@
+use crate::session::Session;
 use std::path::PathBuf;
 use tauri::{AppHandle, State};
 
@@ -29,9 +30,20 @@ use crate::{
 #[tauri::command]
 pub fn set_vault(
     path: String,
-    state: State<AppState>,
+    state: Session,
+    app_state: State<AppState>,
     app: AppHandle,
 ) -> Result<Vec<FileNode>, VaultError> {
+    // One vault, one window (see `open_vault`).
+    if let Ok(canon) = PathBuf::from(&path).canonicalize() {
+        let elsewhere = app_state
+            .all_sessions()
+            .iter()
+            .any(|s| s.label != state.label && s.vault_root().as_deref() == Some(canon.as_path()));
+        if elsewhere {
+            return Err(VaultError::AlreadyExists);
+        }
+    }
     // #27: Tear down any already-open vault before switching.
     teardown_current_vault(&state, &app);
 
@@ -72,7 +84,7 @@ pub fn set_vault(
 #[tauri::command]
 pub fn add_vault(
     path: String,
-    state: State<AppState>,
+    state: Session,
     app: AppHandle,
 ) -> Result<AddVaultResult, SettingsError> {
     let canonical = PathBuf::from(&path)
@@ -125,7 +137,7 @@ pub fn add_vault(
 pub fn inspect_vault_target(
     parent: String,
     name: String,
-    state: State<AppState>,
+    state: Session,
 ) -> Result<VaultTargetInfo, VaultError> {
     let existing: Vec<String> = {
         let cfg = state.config.lock().unwrap();
@@ -153,7 +165,7 @@ pub fn create_vault(
     copy_from: Option<String>,
     copy: Option<vault_copy::CopyCategories>,
     mode: Option<CreateVaultMode>,
-    state: State<AppState>,
+    state: Session,
     app: AppHandle,
 ) -> Result<Vec<FileNode>, VaultError> {
     let mode = mode.unwrap_or_default();
@@ -243,11 +255,7 @@ pub fn create_vault(
 
 /// Remove a vault from the registry by id.
 #[tauri::command]
-pub fn remove_vault(
-    id: String,
-    state: State<AppState>,
-    app: AppHandle,
-) -> Result<bool, SettingsError> {
+pub fn remove_vault(id: String, state: Session, app: AppHandle) -> Result<bool, SettingsError> {
     let removed = {
         let mut cfg = state.config.lock().unwrap();
         let r = config::remove_vault_id(&mut cfg, &id);
@@ -265,7 +273,7 @@ pub fn remove_vault(
 
 /// List all registered vaults.
 #[tauri::command]
-pub fn list_vaults(state: State<AppState>) -> Vec<VaultRegistryView> {
+pub fn list_vaults(state: Session) -> Vec<VaultRegistryView> {
     state
         .config
         .lock()
@@ -287,7 +295,8 @@ pub fn list_vaults(state: State<AppState>) -> Vec<VaultRegistryView> {
 #[tauri::command]
 pub fn open_vault(
     id_or_path: String,
-    state: State<AppState>,
+    state: Session,
+    app_state: State<AppState>,
     app: AppHandle,
 ) -> Result<Vec<FileNode>, VaultError> {
     let (id, canon_str) = {
@@ -304,6 +313,13 @@ pub fn open_vault(
             let tree = fsio::read_tree(&root)?;
             return Ok(tree);
         }
+    }
+
+    // One vault, one window: a second session on the same folder would run a
+    // second watcher and mutation worker against it. Focus the window that
+    // has it and report AlreadyExists so the caller keeps its own vault.
+    if crate::commands::window::focus_vault_window(&app, &app_state, &id).is_some() {
+        return Err(VaultError::AlreadyExists);
     }
 
     // #27: If a different vault is already open, tear it down first so its
@@ -345,7 +361,7 @@ pub fn open_vault(
 /// (state is NOT cleared) — the user can resolve the issue (e.g. free disk
 /// space) and retry instead of silently losing their workspace layout.
 #[tauri::command]
-pub fn close_vault(state: State<AppState>, app: AppHandle) -> Result<(), SettingsError> {
+pub fn close_vault(state: Session, app: AppHandle) -> Result<(), SettingsError> {
     let id = state.active_vault_id();
     let Some(_id) = id else {
         return Ok(()); // no vault open — nothing to do

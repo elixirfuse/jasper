@@ -2,17 +2,18 @@
 //! model). Every enable/trust change emits `vault://snippets-changed` so all
 //! windows (main + floating pop-outs) re-apply from the same source of truth.
 
+use crate::session::Session;
 use std::collections::BTreeSet;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 
 use super::helpers::with_root;
 use crate::snippets::{
     load_enabled, read_snippet, save_enabled, scan_snippets, snippets_dir, valid_snippet_name,
 };
-use crate::{save_global, AppState, GlobalConfig, VaultError};
+use crate::{save_global, GlobalConfig, VaultError};
 
 #[derive(Debug, Serialize)]
 pub struct SnippetView {
@@ -33,7 +34,7 @@ fn trusted_set(cfg: &GlobalConfig, vault_id: Option<&str>) -> BTreeSet<String> {
 }
 
 #[tauri::command]
-pub fn list_css_snippets(state: State<AppState>) -> Result<Vec<SnippetView>, VaultError> {
+pub fn list_css_snippets(state: Session) -> Result<Vec<SnippetView>, VaultError> {
     let trusted = {
         let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         trusted_set(&cfg, state.active_vault_id().as_deref())
@@ -56,7 +57,7 @@ pub fn list_css_snippets(state: State<AppState>) -> Result<Vec<SnippetView>, Vau
 /// enabled (synced) and trusted on this device, so the frontend cannot be
 /// tricked into injecting a synced-but-unapproved snippet.
 #[tauri::command]
-pub fn read_css_snippet(state: State<AppState>, name: String) -> Result<String, VaultError> {
+pub fn read_css_snippet(state: Session, name: String) -> Result<String, VaultError> {
     let trusted = {
         let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         trusted_set(&cfg, state.active_vault_id().as_deref())
@@ -77,7 +78,7 @@ pub fn read_css_snippet(state: State<AppState>, name: String) -> Result<String, 
 #[tauri::command]
 pub fn set_css_snippet_enabled(
     app: AppHandle,
-    state: State<AppState>,
+    state: Session,
     name: String,
     enabled: bool,
 ) -> Result<(), VaultError> {
@@ -106,13 +107,13 @@ pub fn set_css_snippet_enabled(
         };
         save_global(&app, &snapshot).map_err(|e| VaultError::Io(e.to_string()))?;
     }
-    let _ = app.emit("vault://snippets-changed", ());
+    let _ = crate::session::emit_to_session(&app, &state.label, "vault://snippets-changed", ());
     Ok(())
 }
 
 /// Open `.jasper/snippets/` in the OS file manager, creating it if absent.
 #[tauri::command]
-pub fn open_snippets_folder(app: AppHandle, state: State<AppState>) -> Result<(), VaultError> {
+pub fn open_snippets_folder(app: AppHandle, state: Session) -> Result<(), VaultError> {
     with_root(&state, |root| {
         let dir = snippets_dir(root);
         std::fs::create_dir_all(&dir).map_err(|e| VaultError::Io(e.to_string()))?;

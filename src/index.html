@@ -156,13 +156,13 @@
                 </button>
               </div>
               <div class="search-options-panel" id="search-options-panel">
-                <div class="search-options-title">Search options <span class="search-options-info">ⓘ</span></div>
-                <div class="search-option-item"><span class="search-option-key">path:</span> match path of the file</div>
-                <div class="search-option-item"><span class="search-option-key">file:</span> match file name</div>
-                <div class="search-option-item"><span class="search-option-key">tag:</span> search for tags</div>
-                <div class="search-option-item"><span class="search-option-key">line:</span> search keywords on same line</div>
-                <div class="search-option-item"><span class="search-option-key">section:</span> search keywords under same heading</div>
-                <div class="search-option-item"><span class="search-option-key">[property]</span> match property</div>
+                <div class="search-options-title"><span data-i18n-text="search.options_title">Search options</span> <span class="search-options-info">ⓘ</span></div>
+                <div class="search-option-item"><span class="search-option-key">path:</span> <span data-i18n-text="search.opt_path">match path of the file</span></div>
+                <div class="search-option-item"><span class="search-option-key">file:</span> <span data-i18n-text="search.opt_file">match file name</span></div>
+                <div class="search-option-item"><span class="search-option-key">tag:</span> <span data-i18n-text="search.opt_tag">search for tags</span></div>
+                <div class="search-option-item"><span class="search-option-key">line:</span> <span data-i18n-text="search.opt_line">search keywords on same line</span></div>
+                <div class="search-option-item"><span class="search-option-key">section:</span> <span data-i18n-text="search.opt_section">search keywords under same heading</span></div>
+                <div class="search-option-item"><span class="search-option-key">[property]</span> <span data-i18n-text="search.opt_property">match property</span></div>
               </div>
             </div>
             <div class="search-sort-row">
@@ -368,7 +368,7 @@
            written by null-guarded _leafEl(...,'active-file-title') calls and
            the show_tab_title_bar vault setting still targets it. -->
       <div class="tab-title-bar">
-        <span class="active-file-title" data-role="active-file-title">Welcome</span>
+        <span class="active-file-title" data-role="active-file-title" data-i18n-text="tabs.welcome">Welcome</span>
       </div>
 
       <div class="workspace-tab-container">
@@ -380,14 +380,14 @@
                (not a singular global): each pane can show a different file, so
                each pane shows that file's own properties. -->
           <div class="properties-panel hidden" data-role="properties-panel" aria-label="Note properties"></div>
-          <h1 class="inline-title" contenteditable="true" data-placeholder="Untitled" data-role="inline-title" data-i18n-placeholder="editor.placeholder">Welcome</h1>
+          <h1 class="inline-title" contenteditable="true" data-placeholder="Untitled" data-role="inline-title" data-i18n-placeholder="editor.placeholder" data-i18n-text="tabs.welcome">Welcome</h1>
           <div class="editor-body" contenteditable="true" data-role="editor-body">
-            <p>Welcome to your Jasper vault. Start typing here...</p>
-            <p>This is the Jasper note-taking app UI.</p>
+            <p data-i18n-text="welcome.body">Welcome to your Jasper vault. Start typing here...</p>
+            <p data-i18n-text="welcome.body_app">This is the Jasper note-taking app UI.</p>
             <ul>
-              <li>Use the left sidebar to navigate files</li>
-              <li>Click the ribbon icons to trigger actions</li>
-              <li>Open Settings with <kbd>Cmd+,</kbd></li>
+              <li data-i18n-text="welcome.tip_sidebar">Use the left sidebar to navigate files</li>
+              <li data-i18n-text="welcome.tip_ribbon">Click the ribbon icons to trigger actions</li>
+              <li><span data-i18n-text="welcome.tip_settings">Open Settings with</span> <kbd>Cmd+,</kbd></li>
             </ul>
           </div>
         </div>
@@ -612,6 +612,7 @@
         <button class="settings-btn primary" data-action="vault-create" data-i18n-text="vault.create_new">Create new vault</button>
         <button class="settings-btn" data-action="vault-open-folder" data-i18n-text="vault.open_folder">Open folder as vault</button>
         <button class="settings-btn" data-action="open-external-file" data-i18n-text="vault.open_file">Open file…</button>
+        <button class="settings-btn" id="vault-import-btn" data-action="import-notes" data-i18n-text="import.button">Import notes</button>
       </div>
       <div class="vault-manager-bypass hidden" id="vault-manager-bypass">
         <button class="vault-bypass-btn" data-action="vault-browse-without" data-i18n-text="vault.browse_without">Browse without a vault</button>
@@ -836,6 +837,8 @@
   <script src="js/ui/modals_switcher.js"></script>
   <script src="js/ui/modals_note.js"></script>
   <script src="js/ui/modals_vault.js"></script>
+  <script src="js/ui/modals_import_options.js"></script>
+  <script src="js/ui/modals_import.js"></script>
   <script src="js/ui/actions.js"></script>
   <script src="js/ui/actions_extra.js"></script>
   <script src="js/ui/note_merge.js"></script>

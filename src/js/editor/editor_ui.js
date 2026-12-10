@@ -322,7 +322,7 @@ async function handleEditorPaste(leafId, payload) {
   // Guard oversize attachments before the IPC round-trip (the backend caps at
   // 100 MB too); a huge paste would otherwise buffer whole on both sides.
   if (bytes && bytes.length > 100 * 1024 * 1024) {
-    showToast('Image too large to attach (max 100 MB)');
+    showToast(I18n.t('toast.image_too_large'));
     return;
   }
 

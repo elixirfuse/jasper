@@ -42,17 +42,24 @@ function _normaliseError(err) {
 // ── Error routing ───────────────────────────────────────
 // Map a normalised { code, message } error to a user-friendly string.
 // Never include absolute filesystem paths in the returned text.
-const ERROR_MESSAGES = {
-  NoVault:      'No vault is open. Please open a vault first.',
-  NotFound:     'File or folder not found.',
-  AlreadyExists:'A file or folder with that name already exists.',
-  OutsideVault: 'That path is outside the vault boundary.',
-  InvalidPath:  'Invalid path.',
-  Io:           'A storage error occurred. Check that the vault folder is accessible.',
-  Json:         'Settings could not be read (invalid format).',
-  NoConfigDir:  'App configuration directory is not available.',
-  Unknown:      'An unexpected error occurred.',
+// Keys are resolved per call, not at load: I18n.init() runs after this file is
+// parsed, so a load-time lookup would freeze the wrong locale.
+const ERROR_MESSAGE_KEYS = {
+  NoVault:       'error.no_vault',
+  NotFound:      'error.not_found',
+  AlreadyExists: 'error.already_exists',
+  OutsideVault:  'error.outside_vault',
+  InvalidPath:   'error.invalid_path',
+  Io:            'error.io',
+  Json:          'error.settings_unreadable',
+  NoConfigDir:   'error.no_config_dir',
+  Unknown:       'error.unknown',
 };
+
+function _errorMessage(code) {
+  const key = ERROR_MESSAGE_KEYS[code] || ERROR_MESSAGE_KEYS.Unknown;
+  return typeof I18n !== 'undefined' ? I18n.t(key) : key;
+}
 
 // Transient errors surface as toasts; destructive / blocking ones as dialogs.
 // This set defines which codes need a dialog instead of a toast.
@@ -63,7 +70,7 @@ const DIALOG_ERROR_CODES = new Set(['NoVault', 'OutsideVault', 'InvalidPath']);
 // both of which are loaded after api.js in the global scope.
 function _routeError(err) {
   const { code } = err;
-  const msg = ERROR_MESSAGES[code] || ERROR_MESSAGES.Unknown;
+  const msg = _errorMessage(code);
   if (DIALOG_ERROR_CODES.has(code)) {
     // Blocking error: show a small dialog (not a toast that auto-dismisses).
     if (typeof showErrorDialog === 'function') showErrorDialog(msg);
@@ -255,6 +262,56 @@ const api = {
     }).catch(err => { throw _normaliseError(err); });
   },
 
+  // ── Vault windows (one vault per top-level window) ─────
+  // The vault the backend handed this window at spawn (cold-start reopen or
+  // "open in new window"); null when none. Keyed by the Rust-side window
+  // label, taken once.
+  takeWindowBootVault() {
+    return window.__TAURI__.core.invoke('take_window_boot_vault')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Focus the window that has vault `id` open, else spawn a new window for
+  // it. Resolves to that window's label.
+  openVaultWindow(id) {
+    return window.__TAURI__.core.invoke('open_vault_window', { id })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // ── Note import (commands/importer.rs) ─────────────────
+  // The source path never crosses IPC: importPickSource opens the native
+  // picker in Rust and parks the path there; JS only sees a display name.
+  importFormats() {
+    return window.__TAURI__.core.invoke('import_formats')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // kind: 'file' | 'folder'. format null = auto-detect.
+  // Resolves null (cancelled) or { name, detectedFormat }.
+  importPickSource(format, kind) {
+    return window.__TAURI__.core.invoke('import_pick_source', { format: format || null, kind })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // options: { outputFolder, duplicates: 'create-copy'|'skip'|'update' }.
+  importRun(format, options) {
+    return window.__TAURI__.core.invoke('import_run', { format, options })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  importCancel() {
+    return window.__TAURI__.core.invoke('import_cancel')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Per-window import events. Each resolves to an unlisten function.
+  onImportProgress(handler) {
+    return listenThisWindow('vault://import-progress', e => handler(e && e.payload));
+  },
+  onImportLog(handler) {
+    return listenThisWindow('vault://import-log', e => handler(e && e.payload));
+  },
+
   // ── Error surface helpers ──────────────────────────────
   // Route a caught VaultError/SettingsError to the appropriate UI surface
   // (toast for transient, dialog for blocking/destructive) and re-throw so
@@ -265,3 +322,19 @@ const api = {
     return normalised; // return (not re-throw) so callers can decide
   },
 };
+
+// Listen for a per-vault event (vault://*, cli://*) on THIS window only.
+// Each window has its own vault, and the backend emits these with a
+// window-label filter; a global `event.listen` registers an "any target"
+// listener that Tauri delivers every window's events to regardless of that
+// filter, so vault listeners must register on the current webview window.
+// Falls back to the global listener outside the Tauri webview (headless
+// fixtures stub only `__TAURI__.event`).
+function listenThisWindow(name, handler) {
+  const t = window.__TAURI__;
+  const ww = t && t.webviewWindow;
+  if (ww && typeof ww.getCurrentWebviewWindow === 'function') {
+    return ww.getCurrentWebviewWindow().listen(name, handler);
+  }
+  return t.event.listen(name, handler);
+}

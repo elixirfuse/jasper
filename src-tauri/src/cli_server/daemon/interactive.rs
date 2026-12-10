@@ -1,12 +1,11 @@
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Runtime};
 
 use super::connection::{collect_candidate_sources, outcome_to_reply};
 use super::AppEmitter;
 use crate::cli;
 use crate::cli_server::tui::{self, SessionEvent, TuiSession};
 use crate::config::GlobalConfig;
-use crate::AppState;
 
 /// The interactive TUI loop for a `CliRequest::Interactive` connection
 /// (EH-0009). Owns `stream` for the rest of the session: renders a prompt,
@@ -109,9 +108,7 @@ pub async fn run_interactive_session<S, R>(
                         return;
                     }
                     if !line.trim().is_empty() {
-                        let active_id = app
-                            .try_state::<AppState>()
-                            .and_then(|s| s.active_vault_id());
+                        let active_id = crate::commands::external_open::primary_vault_id(&app);
                         let mut argv = vec!["jasper".to_owned()];
                         argv.extend(cli::split_line(&line));
                         let request = cli::parse_cli_args(&argv, false);

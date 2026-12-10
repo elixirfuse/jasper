@@ -154,7 +154,7 @@ snippets loader**. Themes are never auto-imported.
 | File serving | `app://<random36>/…` file protocol; `ACAO: *`; Range support | `jasper-vault://<token>/…`, constant-time token check, `ACAO: tauri://localhost`, `CSP: sandbox`, `nosniff`, `X-Frame-Options: DENY`, 100 MB cap, 16 MB range chunk |
 | Path containment | `normalizePath` + `PS()` rejects `..` segments | `resolve_in_vault`: no abs/`..`, canonicalize + prefix check, Windows hazards (`CON`, `:`, trailing dot/space) |
 | Symlinks | Followed, with realpath cycle detection | External symlinks **blocked** (stricter) |
-| HTML sanitize | DOMPurify; `iframe` allowed with forced `sandbox`/`allow` allowlist hook; `style` forbidden | `ammonia` (Rust) + DOMPurify; no `iframe`; strict CSP |
+| HTML sanitize | DOMPurify; `iframe` allowed with forced `sandbox`/`allow` allowlist hook; `style` forbidden | `ammonia` (Rust) + DOMPurify; no `iframe`; `data-*` allowlisted to four names; CSP without `'unsafe-inline'` for scripts (`'unsafe-eval'` only for the consent-gated plugin loader) — see [SECURITY.md](SECURITY.md) |
 | External URLs | `javascript:/vbscript:/data:` blocked; confirm dialog for unknown schemes (remember via `openSchemes`); executable/UNC-share warnings before opening files | Same scheme policy (`classify`); `file:` hard-denied; loopback in-app **debug builds only** |
 | Plugin gate | Restricted Mode toggle; first-open themes/snippets disabled | Per-device trust (`trusted_plugins`); **no on-disk plugin bypasses it** |
 | Config files | read with no size cap (observed) | size-capped (1 MB), validated types/ranges, corrupt → defaults |
@@ -185,6 +185,9 @@ snippets loader**. Themes are never auto-imported.
   (Obsidian's Restricted Mode UX).
 - No executable-file confirmation if "open in default app" is ever added.
 - Frontend still has no NFC path normalization (see §3).
+
+The full list of accepted risks, including ones outside vault settings, is in
+[SECURITY.md §9](SECURITY.md#9-accepted-risks-and-open-items).
 
 ## 5. Importing an Obsidian vault's settings
 

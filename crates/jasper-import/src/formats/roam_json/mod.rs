@@ -21,7 +21,7 @@ use crate::error::Result;
 use crate::formats::base::{ImporterBase, NoteWrite};
 use crate::formats::{FormatId, FormatImporter};
 use crate::model::{SourceFile, SourceRoot};
-use crate::options::ImportOptions;
+use crate::options::{DuplicateHandling, ImportOptions};
 use crate::time::FileTimes;
 use crate::util;
 use crate::vault::VaultWriter;
@@ -417,6 +417,8 @@ impl RoamJsonImporter {
         }
 
         self.write_graph_base(
+            ctx,
+            base,
             vault,
             &graph_folder,
             &graph_name,
@@ -430,6 +432,8 @@ impl RoamJsonImporter {
     /// none.
     fn write_graph_base(
         &self,
+        ctx: &ImportContext,
+        base: &ImporterBase,
         vault: &dyn VaultWriter,
         graph_folder: &str,
         graph_name: &str,
@@ -446,7 +450,7 @@ impl RoamJsonImporter {
             ("name".to_string(), Yaml::Str("Table".to_string())),
             ("order".to_string(), Yaml::List(order)),
         ]);
-        let base = Yaml::Map(vec![
+        let view_doc = Yaml::Map(vec![
             (
                 "filters".to_string(),
                 Yaml::Str(format!("file.folder == \"{graph_folder}\"")),
@@ -458,11 +462,19 @@ impl RoamJsonImporter {
         } else {
             format!("{parent}/{graph_name}.base")
         };
-        let _ = vault.write_file(
+        // Skip mode leaves an earlier import's view (the user may have
+        // edited it) instead of overwriting it.
+        if base.duplicates() == DuplicateHandling::Skip && vault.exists(&path) {
+            ctx.report_skipped(&path, Some("already exists".to_string()));
+            return;
+        }
+        if let Err(err) = vault.write_file(
             &path,
-            crate::yaml::emit_document(&base).as_bytes(),
+            crate::yaml::emit_document(&view_doc).as_bytes(),
             FileTimes::default(),
-        );
+        ) {
+            ctx.report_failed_err(&path, err);
+        }
     }
 }
 

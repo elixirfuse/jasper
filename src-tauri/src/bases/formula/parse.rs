@@ -46,6 +46,14 @@ fn lex(input: &str) -> Result<Vec<Tok>, BaseParseError> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < chars.len() {
+        // Checked before lexing the next token: a formula that is still going
+        // at this point is not a real one, and finishing the scan would build
+        // the oversized tree this cap exists to prevent.
+        if out.len() >= MAX_FORMULA_TOKENS {
+            return Err(BaseParseError::Formula(format!(
+                "formula exceeds the maximum of {MAX_FORMULA_TOKENS} tokens"
+            )));
+        }
         let c = chars[i];
         if c.is_whitespace() {
             i += 1;
@@ -160,6 +168,14 @@ fn lex(input: &str) -> Result<Vec<Tok>, BaseParseError> {
 /// abort) on deeply nested `!`/`(` chains without a cap. Reuses the same
 /// constant as [`super::MAX_NESTING_DEPTH`].
 const MAX_NESTING_DEPTH: usize = 128;
+
+/// Maximum tokens in one formula. [`MAX_NESTING_DEPTH`] bounds *recursive
+/// parsing*, but a flat operator chain (`1+1+1+…`) is parsed iteratively into
+/// a left-nested tree whose DROP is still recursive — measured: 5,000 terms
+/// drop fine, 20,000 overflow the stack (uncatchable abort). Every token
+/// yields at most one AST node, so this bounds the tree, and every recursive
+/// walk over it, to a size any thread stack handles.
+const MAX_FORMULA_TOKENS: usize = 4096;
 
 struct Parser<'t> {
     toks: &'t [Tok],
@@ -330,13 +346,23 @@ impl<'t> Parser<'t> {
                     }
                 };
                 if self.eat_punct(P::LParen) {
+                    // Both postfix branches recurse into `parse_expr`, so both
+                    // count as a nesting level like the calls in
+                    // `parse_primary`. A plain property access (`.name`) does
+                    // not recurse and needs no increment.
+                    self.depth += 1;
+                    self.check_depth()?;
                     let args = self.parse_args()?;
+                    self.depth -= 1;
                     expr = Expr::MethodCall(Box::new(expr), name, args);
                 } else {
                     expr = Expr::Property(Box::new(expr), name);
                 }
             } else if self.eat_punct(P::LBracket) {
+                self.depth += 1;
+                self.check_depth()?;
                 let idx = self.parse_expr()?;
+                self.depth -= 1;
                 self.expect_punct(P::RBracket, "]")?;
                 expr = Expr::Index(Box::new(expr), Box::new(idx));
             } else {

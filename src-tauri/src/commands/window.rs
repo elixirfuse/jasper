@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use serde_json::Value;
-use tauri::{AppHandle, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
+
+use crate::{AppState, VaultError};
 
 /// Monotonic counter backing floating-window labels. Only needs to be unique
 /// within this process run — labels don't need to survive a restart, since a
@@ -36,6 +38,9 @@ fn floating_subtrees() -> &'static Mutex<HashMap<String, Value>> {
 /// Width/height are clamped to a sane minimum so a corrupt or zeroed saved
 /// bound can't spawn an invisible sliver window with no on-screen way to
 /// resize it back.
+// Tauri command arguments map 1:1 to the JS invoke payload plus injected
+// handles; bundling them into a struct would change the IPC shape.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub fn open_floating_leaf(
     subtree: Value,
@@ -45,9 +50,14 @@ pub fn open_floating_leaf(
     height: f64,
     maximized: bool,
     app: AppHandle,
+    webview: tauri::Webview,
+    state: State<AppState>,
 ) -> Result<String, String> {
     let n = WINDOW_COUNTER.fetch_add(1, Ordering::SeqCst);
     let label = format!("floating-{n}");
+    // The pop-out shares the SPAWNING window's vault session (set from the
+    // Rust-side caller label, before the window can issue any command).
+    state.alias_window(&label, webview.label());
 
     // Stash the subtree before the window is built so it's already available
     // the instant the new window's own boot sequence asks for it.
@@ -73,6 +83,7 @@ pub fn open_floating_leaf(
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&label);
+            state.forget_window(&label);
             return Err(e.to_string());
         }
     };
@@ -132,4 +143,99 @@ pub fn forget_floating_subtree(label: &str) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(label);
+}
+
+// ── Vault windows (one vault per top-level window) ───────
+
+/// Window label -> vault id the window should open when its frontend boots.
+/// Read by the window itself via [`take_window_boot_vault`], keyed by the
+/// Rust-side caller label, so one window cannot take another's handoff.
+fn boot_vaults() -> &'static Mutex<HashMap<String, String>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Record that window `label` should open vault `id` on boot.
+pub(crate) fn set_boot_vault(label: &str, id: &str) {
+    boot_vaults()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(label.to_owned(), id.to_owned());
+}
+
+pub fn forget_boot_vault(label: &str) {
+    boot_vaults()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(label);
+}
+
+/// The vault this window was spawned for (cold-start reopen or "open in new
+/// window"), taken once. `None` for a window with no handoff.
+#[tauri::command]
+pub fn take_window_boot_vault(webview: tauri::Webview) -> Option<String> {
+    boot_vaults()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(webview.label())
+}
+
+/// Spawn a new top-level window that opens registered vault `id` on boot.
+/// Returns the new window's label. No vault state is touched here: the new
+/// window opens the vault itself through `open_vault`, into its own session.
+pub(crate) fn spawn_vault_window(app: &AppHandle, id: &str) -> Result<String, VaultError> {
+    let n = WINDOW_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let label = format!("vault-{n}");
+    set_boot_vault(&label, id);
+    match WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html".into()))
+        .title("Jasper")
+        .inner_size(1440.0, 900.0)
+        .center()
+        .build()
+    {
+        Ok(win) => {
+            super::startup::enlarge_window_to_screen(&win);
+            Ok(label)
+        }
+        Err(e) => {
+            forget_boot_vault(&label);
+            Err(VaultError::Io(e.to_string()))
+        }
+    }
+}
+
+/// Focus the window that has vault `id` open. Returns its label, or `None`
+/// when no live window has it.
+pub(crate) fn focus_vault_window(app: &AppHandle, state: &AppState, id: &str) -> Option<String> {
+    let session = state.session_for_vault(id)?;
+    let win = app.get_webview_window(&session.label)?;
+    let _ = win.unminimize();
+    let _ = win.show();
+    let _ = win.set_focus();
+    Some(session.label.clone())
+}
+
+/// "Open in new window" from the vault switcher: focus the window that
+/// already has vault `id` open (a vault is never open in two windows: two
+/// watchers and mutation workers on one folder would race), else spawn one.
+/// Returns the label of the window showing the vault.
+#[tauri::command]
+pub fn open_vault_window(
+    id: String,
+    state: State<AppState>,
+    app: AppHandle,
+) -> Result<String, VaultError> {
+    let known = state
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .vaults
+        .contains_key(&id);
+    if !known {
+        return Err(VaultError::NotFound);
+    }
+    if let Some(label) = focus_vault_window(&app, &state, &id) {
+        return Ok(label);
+    }
+    spawn_vault_window(&app, &id)
 }

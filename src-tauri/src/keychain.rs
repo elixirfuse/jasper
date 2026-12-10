@@ -76,6 +76,23 @@ impl SecretBackend for OsBackend {
     }
 }
 
+impl OsBackend {
+    /// Read a stored value. RUST-SIDE ONLY: never expose this through a
+    /// Tauri command (see the module's security model). Its one caller is
+    /// `import_run`, which reads the fixed `import.<format>.token` name the
+    /// import UI wrote, so the token never travels back to the webview.
+    pub fn get(&self, name: &str) -> Result<Option<String>, KeychainError> {
+        validate_name(name)?;
+        let entry = keyring::Entry::new(&self.service, name)
+            .map_err(|e| KeychainError::Store(e.to_string()))?;
+        match entry.get_password() {
+            Ok(value) => Ok(Some(value)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(KeychainError::Store(e.to_string())),
+        }
+    }
+}
+
 /// `[A-Za-z0-9._-]{1,64}`, not starting with `.`.
 pub fn validate_name(name: &str) -> Result<(), KeychainError> {
     let ok = !name.is_empty()

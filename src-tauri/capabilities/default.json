@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the main, starter, and floating single-leaf windows",
-  "windows": ["main", "starter", "floating-*"],
+  "description": "Capability for the main, starter, per-vault (vault-*), and floating single-leaf windows",
+  "windows": ["main", "starter", "floating-*", "vault-*"],
   "permissions": [
     "core:default",
     "dialog:default",

@@ -26,7 +26,7 @@ use std::time::UNIX_EPOCH;
 
 use serde::Serialize;
 
-use crate::security::{resolve_in_vault, validate_component_name, FileNode};
+use crate::security::{resolve_dir_in_vault, validate_component_name, FileNode};
 use crate::{fsio, VaultError};
 
 /// Resource caps for one import.
@@ -242,7 +242,8 @@ pub fn import_path(
     limits: &ImportLimits,
     exec: &mut dyn FnMut(ExecOp) -> Result<FileNode, VaultError>,
 ) -> Result<ImportReport, VaultError> {
-    let dest_abs = resolve_in_vault(root, dest_folder)?;
+    // `""` is the vault root, a valid drop target.
+    let dest_abs = resolve_dir_in_vault(root, dest_folder)?;
     if !dest_abs.is_dir() {
         return Err(VaultError::InvalidPath(
             "drop target is not a folder".into(),

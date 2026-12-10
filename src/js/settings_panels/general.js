@@ -54,6 +54,9 @@ SETTINGS_PANELS.general = `
           <option value="tr">Türkçe</option>
           <option value="pl">Polski</option>
           <option value="hi">हिन्दी</option>
+          <option value="id">Bahasa Indonesia</option>
+          <option value="vi">Tiếng Việt</option>
+          <option value="nl">Nederlands</option>
         </select>
       </div>
     </div>

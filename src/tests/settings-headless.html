@@ -607,7 +607,7 @@ async function runTests() {
   vimBox.remove();
   state.vimMode = false;
 
-  // ── i18n: the settings strings moved out of code exist in all 13 locales
+  // ── i18n: the settings strings moved out of code exist in all 16 locales
   // (a missing key renders as the raw key, not as English).
   const i18nKeys = ['settings.hotkeys.press_keys', 'settings.files.subfolder_invalid',
     'settings.general.cli_toggle_failed', 'settings.general.cli_registered',
@@ -623,8 +623,8 @@ async function runTests() {
       if (typeof TRANSLATIONS[lang][k] !== 'string' || !TRANSLATIONS[lang][k]) missing.push(lang + ':' + k);
     }
   }
-  assert('new settings i18n keys exist in all 13 locales',
-    langs.length === 13 && missing.length === 0,
+  assert('new settings i18n keys exist in all 16 locales',
+    langs.length === 16 && missing.length === 0,
     'langs=' + langs.length + ' missing=' + JSON.stringify(missing));
   // Full parity: every English key exists in every locale.
   const enKeys = Object.keys(TRANSLATIONS.en);

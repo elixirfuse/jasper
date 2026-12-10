@@ -107,7 +107,7 @@ pip install -r requirements.txt
 - **Centralized Localization (L10n)**:
   - Do not hardcode user-facing strings in HTML or JavaScript.
   - Register and update translations in the individual language-specific files located under `src/js/translations/`. The loader `src/js/translations/translations.js` dynamically pulls all of these files synchronously at load time.
-  - When adding or modifying user-facing strings, you **must** update every single one of the 13 supported translation files:
+  - When adding or modifying user-facing strings, you **must** update every single one of the 16 supported translation files:
     - English: [en.js](file:///Users/whit3rabbit/Documents/GitHub/jasper/src/js/translations/en.js)
     - Spanish: [es.js](file:///Users/whit3rabbit/Documents/GitHub/jasper/src/js/translations/es.js)
     - Chinese: [zh.js](file:///Users/whit3rabbit/Documents/GitHub/jasper/src/js/translations/zh.js)
@@ -121,6 +121,9 @@ pip install -r requirements.txt
     - Turkish: [tr.js](file:///Users/whit3rabbit/Documents/GitHub/jasper/src/js/translations/tr.js)
     - Polish: [pl.js](file:///Users/whit3rabbit/Documents/GitHub/jasper/src/js/translations/pl.js)
     - Hindi: [hi.js](file:///Users/whit3rabbit/Documents/GitHub/jasper/src/js/translations/hi.js)
+    - Indonesian: [id.js](file:///Users/whit3rabbit/Documents/GitHub/jasper/src/js/translations/id.js)
+    - Vietnamese: [vi.js](file:///Users/whit3rabbit/Documents/GitHub/jasper/src/js/translations/vi.js)
+    - Dutch: [nl.js](file:///Users/whit3rabbit/Documents/GitHub/jasper/src/js/translations/nl.js)
   - Automatic system/keyboard locale detection must be supported via the `'auto'` setting using `navigator.language`, but users must retain the option to override this manually under Settings -> General -> Language.
   - In HTML layout/elements, annotate with `data-i18n-text`, `data-i18n-title`, or `data-i18n-placeholder` and run `translateDOMTree(parent)` to compile changes.
   - In JavaScript code, retrieve translated strings via `I18n.t("key", { variables })`.

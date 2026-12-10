@@ -59,14 +59,19 @@ pub type WatcherHandle = notify_debouncer_full::Debouncer<
 >;
 
 /// Spawn (or re-spawn) a debounced watcher for `root`.
+// One Arc per hot-reloadable piece of AppState; a bundling struct would only
+// be built at the single call site in `open_vault_root`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn start_vault_watcher(
     root: PathBuf,
     app: AppHandle,
     recently_written: Arc<Mutex<Vec<(String, Instant)>>>,
     cache: Arc<RwLock<MetadataCache>>,
     active_config: Arc<Mutex<serde_json::Map<String, serde_json::Value>>>,
+    pending_config: Arc<Mutex<serde_json::Map<String, serde_json::Value>>>,
     active_hotkeys: Arc<Mutex<hotkeys::HotkeyMap>>,
     active_workspace: Arc<Mutex<workspace::WorkspaceState>>,
+    active_types: Arc<Mutex<serde_json::Map<String, serde_json::Value>>>,
 ) -> Option<WatcherHandle> {
     let root_for_cb = Arc::new(root.clone());
     let mut debouncer = match new_debouncer(
@@ -90,6 +95,7 @@ pub(crate) fn start_vault_watcher(
             let mut config_dirty = false;
             let mut hotkeys_dirty = false;
             let mut workspace_dirty = false;
+            let mut types_dirty = false;
             let mut themes_dirty = false;
             let mut snippets_dirty = false;
             for ev in events {
@@ -115,6 +121,8 @@ pub(crate) fn start_vault_watcher(
                         hotkeys_dirty = true;
                     } else if rel_path == ".jasper/workspace.json" {
                         workspace_dirty = true;
+                    } else if rel_path == TYPES_REL {
+                        types_dirty = true;
                     } else if rel_path.starts_with(".jasper/themes/") {
                         // Community theme add/edit/remove. Handled here in the
                         // pre-filter because filter_watcher_batch drops every
@@ -142,10 +150,15 @@ pub(crate) fn start_vault_watcher(
                 };
                 if !is_echo {
                     match vault_config::load(&root_for_cb) {
-                        Ok(merged) => {
+                        Ok(mut merged) => {
                             {
+                                // Lock order: active, then pending. Unsaved
+                                // local edits win per key; see pending_config.
                                 let mut ac =
                                     active_config.lock().unwrap_or_else(|e| e.into_inner());
+                                let pending =
+                                    pending_config.lock().unwrap_or_else(|e| e.into_inner());
+                                crate::pending_config::overlay(&mut merged, &pending);
                                 *ac = merged.clone();
                             }
                             let payload = VaultConfigChangedPayload { config: merged };
@@ -211,6 +224,20 @@ pub(crate) fn start_vault_watcher(
                             eprintln!("[watcher] workspace reload failed: {e:?}");
                         }
                     }
+                }
+            }
+            if types_dirty {
+                let is_echo = {
+                    let rw = recently_written.lock().unwrap_or_else(|e| e.into_inner());
+                    rw.iter()
+                        .any(|(p, t)| p == TYPES_REL && now.duration_since(*t) < ECHO_WINDOW)
+                };
+                // Without this reload a synced types.json change is lost: the
+                // stale in-memory registry gets written back on the next
+                // save_types_config. No event: the properties panel re-fetches
+                // load_types_config on every render.
+                if !is_echo {
+                    reload_types_config(&root_for_cb, &active_types);
                 }
             }
             if themes_dirty {
@@ -308,6 +335,21 @@ pub(crate) fn start_vault_watcher(
     Some(debouncer)
 }
 
+/// Vault-relative path of the property-type registry (`types_config`).
+const TYPES_REL: &str = ".jasper/types.json";
+
+/// Replace the in-memory types registry with what is on disk. A read/parse
+/// failure keeps the current registry (a half-synced file must not wipe it).
+pub(crate) fn reload_types_config(
+    root: &std::path::Path,
+    active_types: &Mutex<serde_json::Map<String, serde_json::Value>>,
+) {
+    match crate::types_config::load(root) {
+        Ok(fresh) => *active_types.lock().unwrap_or_else(|e| e.into_inner()) = fresh,
+        Err(e) => eprintln!("[watcher] types.json reload failed: {e:?}"),
+    }
+}
+
 /// Check if the given relative path matches a known vault configuration file.
 pub fn is_config_file(rel: &str) -> bool {
     matches!(rel, ".jasper/app.json" | ".jasper/appearance.json")
@@ -333,4 +375,39 @@ pub fn filter_watcher_batch<'a>(
         })
         .cloned()
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Map, Value};
+
+    fn put_types(root: &std::path::Path, body: &str) {
+        std::fs::create_dir_all(root.join(".jasper")).unwrap();
+        std::fs::write(root.join(TYPES_REL), body).unwrap();
+    }
+
+    #[test]
+    fn reload_types_config_adopts_external_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut stale = Map::new();
+        stale.insert("due".into(), json!("text"));
+        let active = Mutex::new(stale);
+        put_types(dir.path(), r#"{"types":{"due":"date","tags":"tags"}}"#);
+        reload_types_config(dir.path(), &active);
+        let got = active.lock().unwrap();
+        assert_eq!(got.get("due"), Some(&Value::from("date")));
+        assert_eq!(got.get("tags"), Some(&Value::from("tags")));
+    }
+
+    #[test]
+    fn reload_types_config_keeps_registry_on_parse_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut current = Map::new();
+        current.insert("due".into(), json!("date"));
+        let active = Mutex::new(current.clone());
+        put_types(dir.path(), "{not json");
+        reload_types_config(dir.path(), &active);
+        assert_eq!(*active.lock().unwrap(), current);
+    }
 }

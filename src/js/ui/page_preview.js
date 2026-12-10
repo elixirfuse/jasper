@@ -132,7 +132,7 @@ async function openPagePreview(anchor, link) {
     body.innerHTML = _sanitizeHtml(html);
     body.dataset.path = path;
     await _rewriteMediaSrcs(body);
-    if (el.isConnected && typeof runPostProcessors === 'function') await runPostProcessors(body);
+    if (el.isConnected && typeof runPostProcessors === 'function') await runPostProcessors(body, path);
     if (link.subpath) _scrollPreviewToHeading(body, link.subpath);
     _positionPreview(el, anchor);
   } catch (err) {

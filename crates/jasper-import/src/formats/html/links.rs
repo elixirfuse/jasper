@@ -110,7 +110,14 @@ pub fn percent_decode(value: &str) -> String {
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut i = 0usize;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
+        // Check the two bytes are hex digits before slicing: a `%x`
+        // followed by a multibyte char put the slice end mid-char (panic),
+        // and `from_str_radix` alone would also accept a `+` sign.
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && bytes[i + 1].is_ascii_hexdigit()
+            && bytes[i + 2].is_ascii_hexdigit()
+        {
             if let Ok(byte) = u8::from_str_radix(&value[i + 1..i + 3], 16) {
                 out.push(byte);
                 i += 3;
@@ -215,6 +222,7 @@ fn rewrite_segment(segment: &str, cx: &LinkContext) -> String {
 
 fn rewrite_line(line: &str, cx: &LinkContext, out: &mut String) {
     let bytes = line.as_bytes();
+    let mut scan = LinkScan::default();
     let mut i = 0usize;
     // Inline code spans: the run length that opened the current span.
     let mut code_run: Option<usize> = None;
@@ -239,7 +247,7 @@ fn rewrite_line(line: &str, cx: &LinkContext, out: &mut String) {
         }
         // An image embed when a `!` immediately precedes the bracket.
         let is_image = out.ends_with('!');
-        match parse_link(line, i) {
+        match parse_link_with(line, i, &mut scan) {
             Some((content, dest, after)) => {
                 match resolve_destination(cx, dest, content, is_image) {
                     Some(replacement) => {
@@ -367,22 +375,67 @@ fn strip_link_destination(dest: &str) -> String {
 /// Parse a `[content](dest)` shape starting at `at` (the `[`). Returns
 /// `(content, destination, index after `)`)` when the line holds a
 /// well-formed link. Image embeds are the same shape preceded by `!`.
+#[cfg(test)]
 fn parse_link(line: &str, at: usize) -> Option<(&str, &str, usize)> {
+    parse_link_with(line, at, &mut LinkScan::default())
+}
+
+/// Per-line memo for [`parse_link_with`]. Scanning from every `[` to its
+/// `]` (and on through the destination) was quadratic on a line of many
+/// `[`: both scans depend only on where they start, so each is done once.
+#[derive(Default)]
+struct LinkScan {
+    /// `close[p]`: the first unescaped `]` scanning from `p` (escapes
+    /// skip two bytes), or the line length when there is none.
+    close: Option<Vec<usize>>,
+    /// Destination parse keyed by the `]` it follows:
+    /// `(dest_start, dest_end, after)`.
+    dests: std::collections::HashMap<usize, Option<(usize, usize, usize)>>,
+}
+
+impl LinkScan {
+    fn close_from(&mut self, bytes: &[u8], from: usize) -> usize {
+        let len = bytes.len();
+        let close = self.close.get_or_insert_with(|| {
+            let mut close = vec![len; len + 2];
+            for p in (0..len).rev() {
+                close[p] = match bytes[p] {
+                    b'\\' => close[(p + 2).min(len)],
+                    b']' => p,
+                    _ => close[p + 1],
+                };
+            }
+            close
+        });
+        close[from.min(len)]
+    }
+}
+
+fn parse_link_with<'l>(
+    line: &'l str,
+    at: usize,
+    scan: &mut LinkScan,
+) -> Option<(&'l str, &'l str, usize)> {
     let bytes = line.as_bytes();
     // Content: no raw `]` inside (the converter escapes them); escapes
     // honored.
-    let mut j = at + 1;
-    while j < bytes.len() {
-        match bytes[j] {
-            b'\\' => j += 2,
-            b']' => break,
-            _ => j += 1,
-        }
-    }
+    let j = scan.close_from(bytes, at + 1);
     if j >= line.len() {
         return None;
     }
     let content = &line[at + 1..j];
+    let (dest_start, dest_end, after) = *scan
+        .dests
+        .entry(j)
+        .or_insert_with(|| parse_destination(line, j))
+        .as_ref()?;
+    Some((content, &line[dest_start..dest_end], after))
+}
+
+/// The `(destination)` after the `]` at `j`, as byte offsets
+/// `(start, end, after)`.
+fn parse_destination(line: &str, j: usize) -> Option<(usize, usize, usize)> {
+    let bytes = line.as_bytes();
     if bytes.get(j + 1) != Some(&b'(') {
         return None;
     }
@@ -411,13 +464,13 @@ fn parse_link(line: &str, at: usize) -> Option<(&str, &str, usize)> {
         if !closed_angle || bytes.get(k + 1) != Some(&b')') {
             return None;
         }
-        return Some((content, &line[dest_begin..k + 1], k + 2));
+        return Some((dest_begin, k + 1, k + 2));
     }
     let mut dest = &line[dest_begin..k];
     if let Some(idx) = dest.find(" \"") {
         dest = dest[..idx].trim_end();
     }
-    Some((content, dest, k + 1))
+    Some((dest_begin, dest_begin + dest.len(), k + 1))
 }
 
 #[cfg(test)]

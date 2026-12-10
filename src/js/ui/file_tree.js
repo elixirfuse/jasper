@@ -27,14 +27,41 @@ function isNodeVisible(index) {
   return true;
 }
 
+// Collapse visibility for every VAULT index in one O(N) pass. Same rule as
+// isNodeVisible (a node is hidden when any real ancestor is a closed folder),
+// but VAULT is depth-first so a depth stack holds the ancestor chain and a
+// counter tracks how many entries on it are closed folders. isNodeVisible per
+// node walked back to the root each time: O(N^2) on a large flat folder.
+function _treeCollapseVisibility() {
+  const visible = new Array(VAULT.length);
+  const stack = [];
+  let closed = 0;
+  const isClosed = n => n.type === 'folder' && n.open === false;
+  for (let i = 0; i < VAULT.length; i++) {
+    const n = VAULT[i];
+    while (stack.length && stack[stack.length - 1].depth >= n.depth) {
+      if (isClosed(stack.pop())) closed--;
+    }
+    visible[i] = closed === 0;
+    stack.push(n);
+    if (isClosed(n)) closed++;
+  }
+  return visible;
+}
+
 function renderFileTree() {
   const tree = $('file-tree');
   if (!tree) return;
   tree.innerHTML = '';
 
   if (VAULT.length === 0) {
-    // No vault selected — placeholder rendered by bite 3 (renderFileTreePlaceholder).
-    renderFileTreePlaceholder(tree);
+    if (typeof state !== 'undefined' && state.vaultOpen === true) {
+      tree.innerHTML = `<div class="empty-state" data-i18n-text="vault.empty_vault">${_escapeHtml(typeof I18n !== 'undefined' ? I18n.t('vault.empty_vault') : 'Vault is empty')}</div>`;
+      if (typeof translateDOMTree === 'function') translateDOMTree(tree);
+    } else {
+      // No vault selected — placeholder rendered by bite 3 (renderFileTreePlaceholder).
+      renderFileTreePlaceholder(tree);
+    }
     return;
   }
 
@@ -45,8 +72,9 @@ function renderFileTree() {
     return;
   }
 
+  const collapseVisible = filterSet ? null : _treeCollapseVisibility();
   VAULT.forEach((item, index) => {
-    if (filterSet ? !filterSet.has(index) : !isNodeVisible(index)) return;
+    if (filterSet ? !filterSet.has(index) : !collapseVisible[index]) return;
 
     const el = document.createElement('div');
     el.className = `file-item depth-${item.depth}`;
@@ -205,11 +233,23 @@ function setFileTreeFilter(query) {
   renderFileTree();
 }
 
+// Typing is debounced: each render rebuilds the whole tree DOM, so rendering
+// on every keystroke in a large vault stalls input. Escape clears immediately.
+const _TREE_FILTER_DEBOUNCE_MS = 120;
+let _treeFilterTimer = null;
 document.addEventListener('input', e => {
-  if (e.target && e.target.id === 'file-tree-filter') setFileTreeFilter(e.target.value);
+  if (!e.target || e.target.id !== 'file-tree-filter') return;
+  const value = e.target.value;
+  clearTimeout(_treeFilterTimer);
+  _treeFilterTimer = setTimeout(() => {
+    _treeFilterTimer = null;
+    setFileTreeFilter(value);
+  }, _TREE_FILTER_DEBOUNCE_MS);
 });
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && e.target && e.target.id === 'file-tree-filter' && e.target.value) {
+    clearTimeout(_treeFilterTimer);
+    _treeFilterTimer = null;
     e.target.value = '';
     setFileTreeFilter('');
   }
@@ -236,7 +276,8 @@ async function startRename(item, relPath, el) {
 
   if (!window.__TAURI__) return; // headless: no backend
   try {
-    const res = await api.renameEntry(relPath, newRel, true);
+    const updateLinks = await _shouldUpdateLinksOnRename(relPath, isFolder);
+    const res = await api.renameEntry(relPath, newRel, updateLinks);
     if (res.links_rewritten > 0) {
       showToast(`Renamed and updated ${res.links_rewritten} link${res.links_rewritten !== 1 ? 's' : ''}.`);
     } else {
@@ -265,17 +306,31 @@ function renderFileTreePlaceholder(tree) {
   // Route through the vault manager (list/create/open) rather than the raw
   // folder picker — it's the single entry point for every vault action now.
   wrapper.querySelector('.open-vault-btn').addEventListener('click', () => {
-    openVaultManager({ dismissable: false });
+    openVaultManager({ dismissable: true });
   });
   translateDOMTree(wrapper);
   tree.appendChild(wrapper);
+}
+
+function updateVaultNameLabel(vaultPath) {
+  const el = $('vault-name-label');
+  if (!el) return;
+  const parts = String(vaultPath || '').split(/[\\/]/).filter(Boolean);
+  const name = parts.length ? parts[parts.length - 1] : '';
+  if (name) {
+    el.removeAttribute('data-i18n-text');
+    el.textContent = name;
+  } else {
+    el.setAttribute('data-i18n-text', 'vault.no_vault_label');
+    el.textContent = typeof I18n !== 'undefined' ? I18n.t('vault.no_vault_label') : 'No vault';
+  }
 }
 
 // Apply a freshly-opened vault's file tree (from openVault/createVault/
 // selectVault) to the UI: tear down the old vault's plugins, swap VAULT, load
 // the per-vault config, boot plugins, re-render. Shared by the placeholder,
 // the vault manager, and cold-start so the open ceremony lives in one place.
-async function _applyOpenedVault(nodes) {
+async function _applyOpenedVault(nodes, meta) {
   // Flush every pending debounced write against the OUTGOING vault before the
   // VAULT swap below — otherwise a rebind / layout change / sub-500ms edit made
   // just before switching is dropped, or worse, flushed after the switch when
@@ -291,12 +346,27 @@ async function _applyOpenedVault(nodes) {
   // (no-op when none are loaded; mirrors the CLI switch path).
   try { await _shutdownPlugins(); } catch (e) { console.error('[plugins] shutdown failed:', e); }
   if (typeof disposeAllWebViewers === 'function') disposeAllWebViewers();
+  if (typeof state !== 'undefined') state.vaultOpen = true;
+  let vaultId = meta && meta.id ? meta.id : null;
+  let vaultPath = meta && meta.path ? meta.path : '';
+  if ((!vaultId || !vaultPath) && window.__TAURI__ && typeof api !== 'undefined' && typeof api.listVaults === 'function') {
+    try {
+      const vaults = await api.listVaults();
+      const active = (vaults || []).find(v => v && v.open);
+      if (active) {
+        if (!vaultId) vaultId = active.id;
+        if (!vaultPath) vaultPath = active.path;
+      }
+    } catch (_) {}
+  }
+  if (typeof state !== 'undefined' && vaultId) state.activeVaultId = vaultId;
+  updateVaultNameLabel(vaultPath);
   VAULT = nodes.map(n => toVaultNode(n, null));
   // Load the per-vault config (EH-0015 §2) so appearance/delete-mode controls
   // apply and persist for this session.
   await _loadAndApplyVaultConfig();
   // Boot this vault's plugins (open -> config -> plugins ordering).
-  await _bootPlugins();
+  await _bootPlugins(vaultPath);
   renderFileTree();
 }
 

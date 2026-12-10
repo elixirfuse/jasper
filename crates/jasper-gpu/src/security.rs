@@ -14,8 +14,6 @@ pub use jasper_core::security::{
 pub const MAX_DOCUMENT_BYTES: usize = jasper_core::security::MAX_TEXT_FILE_SIZE as usize;
 /// Maximum single-line byte length to avoid pathological layout/shaping stalls.
 pub const MAX_LINE_BYTES: usize = 256 * 1024;
-/// Maximum structural nesting depth for untrusted Markdown/inline spans.
-pub const MAX_NESTING_DEPTH: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SecurityError {

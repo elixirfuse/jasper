@@ -179,32 +179,36 @@ fn remap_wikilinks_plain(content: &str, remap: &dyn Fn(&str) -> Option<String>) 
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes[i] == b'[' && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
-            if let Some(close_rel) = content[i + 2..].find("]]") {
-                let inner = &content[i + 2..i + 2 + close_rel];
-                // Split alias: [[path|alias]].
-                let (target_part, alias_part) = match inner.find('|') {
-                    Some(idx) => (&inner[..idx], Some(&inner[idx + 1..])),
-                    None => (inner, None),
-                };
-                // Split heading/anchor: [[path#heading]].
-                let (target, anchor) = match target_part.find('#') {
-                    Some(idx) => (&target_part[..idx], Some(&target_part[idx..])),
-                    None => (target_part, None),
-                };
-                if let Some(new_target) = remap(target.trim()) {
-                    out.push_str("[[");
-                    out.push_str(&new_target);
-                    if let Some(anchor) = anchor {
-                        out.push_str(anchor);
-                    }
-                    if let Some(alias) = alias_part {
-                        out.push('|');
-                        out.push_str(alias);
-                    }
-                    out.push_str("]]");
-                    i += 2 + close_rel + 2;
-                    continue;
+            let Some(close_rel) = content[i + 2..].find("]]") else {
+                // No `]]` remains, so no later `[[` can close either; copying
+                // the rest now avoids rescanning it from every `[[` (O(n^2)).
+                out.push_str(&content[i..]);
+                break;
+            };
+            let inner = &content[i + 2..i + 2 + close_rel];
+            // Split alias: [[path|alias]].
+            let (target_part, alias_part) = match inner.find('|') {
+                Some(idx) => (&inner[..idx], Some(&inner[idx + 1..])),
+                None => (inner, None),
+            };
+            // Split heading/anchor: [[path#heading]].
+            let (target, anchor) = match target_part.find('#') {
+                Some(idx) => (&target_part[..idx], Some(&target_part[idx..])),
+                None => (target_part, None),
+            };
+            if let Some(new_target) = remap(target.trim()) {
+                out.push_str("[[");
+                out.push_str(&new_target);
+                if let Some(anchor) = anchor {
+                    out.push_str(anchor);
                 }
+                if let Some(alias) = alias_part {
+                    out.push('|');
+                    out.push_str(alias);
+                }
+                out.push_str("]]");
+                i += 2 + close_rel + 2;
+                continue;
             }
         }
         let ch_len = content[i..]
@@ -470,13 +474,16 @@ pub fn format_markdown(content: &str, indent_unit: &str) -> String {
         let rest = &line[indent.len()..];
         let indent_column = columns(&indent);
 
-        if let Some(from) = fence_from.clone() {
+        // Borrowed, not cloned: the fence indent can be as long as the line
+        // that opened it, and copying it for every following line was
+        // quadratic in the input.
+        if let Some(from) = fence_from.as_deref() {
             // A blank line has left nothing: it neither ends the item nor
             // the fence.
             if rest.trim().is_empty() || indent_column >= fence_container {
-                if let Some(to) = fence_to.clone() {
-                    if line.starts_with(&from) {
-                        lines[i] = format!("{}{}", to, &line[from.len()..]);
+                if let Some(to) = fence_to.as_deref() {
+                    if let Some(tail) = line.strip_prefix(from) {
+                        lines[i] = format!("{to}{tail}");
                     }
                 }
                 if closes(
@@ -1183,3 +1190,7 @@ mod tests {
         assert_eq!(next_non_blank_line(&lines, 3), Some("b"));
     }
 }
+
+#[cfg(test)]
+#[path = "markdown_output_hostile_tests.rs"]
+mod hostile_tests;

@@ -267,16 +267,29 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // Additively merge template frontmatter into a buffer (Rust-side YAML
+  // quoting/validation). Resolves to the new text, or null if nothing changed.
+  mergeTemplateFrontmatter(content, entries) {
+    return window.__TAURI__.core.invoke('merge_template_frontmatter', { content, entries })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // List .md files in the configured template folder.
   listTemplateFiles() {
     return window.__TAURI__.core.invoke('list_template_files')
       .catch(err => { throw _normaliseError(err); });
   },
 
-  // Delete with optional confirmation gate.
-  async deleteEntryConfirmed(rel, mode = null, confirmNeeded = true) {
-    const effectiveMode = mode || (state.vaultConfig && state.vaultConfig.delete_mode) || 'trash';
-    if (confirmNeeded) {
+  // Delete with optional confirmation gate. When `confirmNeeded` is omitted the
+  // per-vault `confirm_delete` setting decides (Rust default true). A permanent
+  // delete always confirms: it is the one mode with no recovery path.
+  async deleteEntryConfirmed(rel, mode = null, confirmNeeded = undefined) {
+    const cfg = state.vaultConfig || {};
+    const effectiveMode = mode || cfg.delete_mode || 'system';
+    const ask = typeof confirmNeeded === 'boolean'
+      ? confirmNeeded
+      : (cfg.confirm_delete !== false || effectiveMode === 'permanent');
+    if (ask) {
       const confirmed = await showConfirmDeleteDialog(rel);
       if (!confirmed) return false;
     }

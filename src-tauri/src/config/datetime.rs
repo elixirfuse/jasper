@@ -19,6 +19,8 @@ pub const MAX_DATE_FORMAT_LEN: usize = 64;
 pub const FIRST_DAY_VALUES: [&str; 4] = ["auto", "sunday", "monday", "saturday"];
 /// Accepted `time_24h` values. `auto` = derive from the locale.
 pub const TIME_24H_VALUES: [&str; 3] = ["auto", "on", "off"];
+/// Accepted color-scheme (`theme`) values.
+pub const THEME_VALUES: [&str; 3] = ["system", "light", "dark"];
 
 pub(crate) fn default_date_format() -> String {
     DEFAULT_DATE_FORMAT.to_string()
@@ -46,6 +48,18 @@ pub fn sanitize(cfg: &mut GlobalConfig) {
     }
     if !TIME_24H_VALUES.contains(&cfg.time_24h.as_str()) {
         cfg.time_24h = default_auto();
+    }
+    // Not date/time, but the same load/save chokepoint: repair the other
+    // presentation strings the webview writes via `set_settings`.
+    if !THEME_VALUES.contains(&cfg.theme.as_str()) {
+        cfg.theme = "system".to_string();
+    }
+    // css_theme is open (community theme folder names), so only reject blank.
+    if cfg.css_theme.trim().is_empty() {
+        cfg.css_theme = "jasper".to_string();
+    }
+    if cfg.locale.trim().is_empty() {
+        cfg.locale = default_auto();
     }
 }
 

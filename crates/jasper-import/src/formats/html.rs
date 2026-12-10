@@ -21,6 +21,10 @@ mod links;
 #[path = "html/importer_tests.rs"]
 mod importer_tests;
 
+#[cfg(test)]
+#[path = "html/hostile_tests.rs"]
+mod hostile_tests;
+
 use crate::context::ImportContext;
 use crate::error::Result;
 use crate::formats::base::{ImporterBase, NoteWrite};
@@ -123,6 +127,10 @@ struct HtmlRun<'a> {
     /// Tree paths of folders holding no files at all (mirrored, but with
     /// no notes).
     empty_folders: Vec<String>,
+    /// Desired note path -> first sibling suffix not yet known to be
+    /// planned or on disk. Probing ` 1`, ` 2`... from the start for every
+    /// page made many same-titled pages plan in quadratic time.
+    next_suffix: HashMap<String, u32>,
 }
 
 impl<'a> HtmlRun<'a> {
@@ -131,9 +139,11 @@ impl<'a> HtmlRun<'a> {
         opts: &ImportOptions,
         vault: &'a dyn VaultWriter,
     ) -> Result<Self> {
-        let base = ImporterBase::new(FormatId::Html, opts);
-        let folder = base.resolve_output_folder(vault, HtmlImporter.default_output_folder())?;
         let format_opts = opts.options_for(FormatId::Html.id());
+        // The reference records `html-source` but stamps it only on request.
+        let save_ids = ImportOptions::bool_option(&format_opts, "saveSourceId", false);
+        let base = ImporterBase::new(FormatId::Html, opts).with_source_ids("html-source", save_ids);
+        let folder = base.resolve_output_folder(vault, HtmlImporter.default_output_folder())?;
         let extract_main = ImportOptions::bool_option(&format_opts, "extractMainContent", true);
         let size_limit_mb = format_opts
             .get("attachmentSizeLimit")
@@ -163,6 +173,7 @@ impl<'a> HtmlRun<'a> {
             files: Vec::new(),
             pages: Vec::new(),
             empty_folders: Vec::new(),
+            next_suffix: HashMap::new(),
         })
     }
 
@@ -245,14 +256,7 @@ impl<'a> HtmlRun<'a> {
     /// archive-relative tree paths (the archive file's name is dropped,
     /// like the reference's `zipContents`).
     fn expand_zip(&mut self, file: &SourceFile) {
-        let bytes = match file.read_bytes() {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                self.ctx.report_failed_err(&file.fullpath, err);
-                return;
-            }
-        };
-        let zip = match ZipSource::open(bytes) {
+        let zip = match ZipSource::from_source(file) {
             Ok(zip) => zip,
             Err(err) => {
                 self.ctx.report_failed_err(&file.fullpath, err);
@@ -353,7 +357,10 @@ impl<'a> HtmlRun<'a> {
             format!("{parent}/{file_name}")
         };
         let taken_on_disk = self.vault.exists(&desired);
-        let taken_in_batch = planned_paths.contains(&desired);
+        // Planned paths are keyed lowercase, like the base's claims: `A.md`
+        // and `a.md` are one file on a case-insensitive vault, and the base
+        // would write the second elsewhere than this plan links to.
+        let taken_in_batch = planned_paths.contains(&desired.to_lowercase());
         let (stem, ext) = match file_name.rfind('.') {
             Some(idx) if idx > 0 => (file_name[..idx].to_string(), file_name[idx..].to_string()),
             _ => (file_name.clone(), String::new()),
@@ -368,36 +375,55 @@ impl<'a> HtmlRun<'a> {
 
         let mut skip_write = false;
         let mut candidate = desired.clone();
-        match self.duplicates {
-            // Skip leaves the existing note in place (and shares it when
-            // two batch pages collide).
-            DuplicateHandling::Skip => {
-                if taken_on_disk || taken_in_batch {
-                    skip_write = true;
-                }
-            }
-            // Update overwrites the existing note, but a second batch page
-            // with the same destination gets its own sibling.
-            DuplicateHandling::Update => {
-                if taken_in_batch {
-                    let mut n = 1u32;
-                    while planned_paths.contains(&candidate) || self.vault.exists(&candidate) {
-                        candidate = suffixed(n);
-                        n += 1;
+        // An earlier import of this page (by source id, then path); links
+        // are planned against it. `None` with the path taken on disk means
+        // the note there records another page, so this one needs a sibling.
+        let earlier = match self.duplicates {
+            DuplicateHandling::CreateCopy => None,
+            _ if taken_in_batch => None,
+            _ => self
+                .base
+                .previously_imported(self.vault, &desired, Some(tree_path))
+                .filter(|path| !planned_paths.contains(&path.to_lowercase())),
+        };
+        let another_on_disk = taken_on_disk && earlier.is_none();
+        if let Some(path) = earlier {
+            candidate = path;
+            skip_write = self.duplicates == DuplicateHandling::Skip;
+        } else {
+            match self.duplicates {
+                // Skip shares a batch collision; another page's note on disk
+                // gets a sibling, as Update does.
+                DuplicateHandling::Skip if taken_in_batch => skip_write = true,
+                // Update overwrites the existing note, but a second batch page
+                // with the same destination gets its own sibling.
+                DuplicateHandling::Skip | DuplicateHandling::Update => {
+                    if taken_in_batch || another_on_disk {
+                        let mut n = self.next_suffix.get(&desired).copied().unwrap_or(1);
+                        while planned_paths.contains(&candidate.to_lowercase())
+                            || self.vault.exists(&candidate)
+                        {
+                            candidate = suffixed(n);
+                            n += 1;
+                        }
+                        self.next_suffix.insert(desired.clone(), n);
                     }
                 }
-            }
-            DuplicateHandling::CreateCopy => {
-                if taken_on_disk || taken_in_batch {
-                    let mut n = 1u32;
-                    while planned_paths.contains(&candidate) || self.vault.exists(&candidate) {
-                        candidate = suffixed(n);
-                        n += 1;
+                DuplicateHandling::CreateCopy => {
+                    if taken_on_disk || taken_in_batch {
+                        let mut n = self.next_suffix.get(&desired).copied().unwrap_or(1);
+                        while planned_paths.contains(&candidate.to_lowercase())
+                            || self.vault.exists(&candidate)
+                        {
+                            candidate = suffixed(n);
+                            n += 1;
+                        }
+                        self.next_suffix.insert(desired.clone(), n);
                     }
                 }
             }
         }
-        planned_paths.insert(candidate.clone());
+        planned_paths.insert(candidate.to_lowercase());
 
         Ok(PlannedPage {
             tree_path: tree_path.to_string(),
@@ -539,6 +565,7 @@ impl<'a> HtmlRun<'a> {
                 &page.title,
                 &markdown,
                 NoteWrite {
+                    source_id: Some(page.tree_path.clone()),
                     times: page.file.times(),
                     template_variables: Some(variables),
                 },

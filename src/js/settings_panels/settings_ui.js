@@ -89,6 +89,7 @@ function renderSettingsPanel(tab) {
   if (tab === 'community-plugins') {
     _initCommunityPluginsPanel();
   }
+  if (tab === 'keychain' && typeof _initKeychainPanel === 'function') _initKeychainPanel();
   translateDOMTree(content);
 }
 
@@ -191,6 +192,15 @@ function _syncReadingPresets(preset) {
 function _applySettingsToPanel() {
   // ── Global flags (jasper.json) — always reflected, vault or no vault ──
   const s = state.settings;
+  // App version comes from tauri.conf.json at runtime; a hardcoded literal
+  // goes stale on every release. Jasper ships one binary, so the installer
+  // version is the same value.
+  const appApi = window.__TAURI__ && window.__TAURI__.app;
+  if (appApi && typeof appApi.getVersion === 'function') {
+    appApi.getVersion().then(v => {
+      document.querySelectorAll('[data-app-version]').forEach(el => { el.textContent = v; });
+    }).catch(err => console.warn('[settings] getVersion failed:', err));
+  }
   const cliBox = $('setting-cli-enabled');
   if (cliBox) cliBox.checked = !!(s && s.cli);
   const localeSelect = $('setting-locale');
@@ -212,6 +222,10 @@ function _applySettingsToPanel() {
     const schemeSelect = $('setting-color-scheme');
     if (schemeSelect) schemeSelect.value = s.theme || 'system';
   }
+
+  // Vim keymap checkbox: per-device (localStorage), so reflect it even with no vault.
+  const vimBox = $('setting-vim-mode');
+  if (vimBox) vimBox.checked = !!state.vimMode;
 
   // ── Per-vault config — only when a vault is open ──
   const c = state.vaultConfig;
@@ -241,10 +255,6 @@ function _applySettingsToPanel() {
     delSelect.value = mode;
   }
 
-  // Vim keymap checkbox (reflects the live toggle, not the JSON config).
-  const vimBox = $('setting-vim-mode');
-  if (vimBox) vimBox.checked = !!state.vimMode;
-
   // Show ribbon (per-vault, stored in app.json).
   const ribbon = $('toggle-ribbon-setting');
   if (ribbon) ribbon.checked = c.show_ribbon !== false;
@@ -269,6 +279,10 @@ function _applySettingsToPanel() {
   // ── Files settings ──
   _reflectSelect('setting-default-file', c.default_file_mode);
   _reflectSelect('setting-note-location', c.default_note_location);
+  const noteFolder = document.getElementById('note-folder-input');
+  if (noteFolder) noteFolder.value = typeof c.new_note_folder === 'string' ? c.new_note_folder : '';
+  const noteFolderRow = document.getElementById('note-folder-row');
+  if (noteFolderRow) noteFolderRow.style.display = c.default_note_location === 'specific' ? '' : 'none';
   _reflectSelect('setting-link-format', c.new_link_format);
   _reflectToggle('setting-auto-update-links', c.auto_update_links);
   _reflectToggle('setting-use-wikilinks', c.use_wikilinks);
@@ -326,6 +340,30 @@ function _reflectSelect(id, value) {
   if (el && typeof value === 'string') el.value = value;
 }
 
+// Boolean vault settings that are pure CSS switches, mirrored as data-*
+// attributes on <html> (rules in layout.css). Absent key = Rust default.
+//   readable_line_length (default on)  -> data-readable-lines="off" when off
+//   strict_line_breaks   (default off) -> data-strict-breaks="on" when on
+//   show_ribbon          (default on)  -> data-ribbon="off" when off
+//   show_inline_title    (default on)  -> data-inline-title="off" when off
+//   show_tab_title_bar   (default on)  -> data-tab-header="off" when off
+// Jasper folded Obsidian's per-tab view header into the tab strip, so
+// show_tab_title_bar drives the strip's view-action buttons (.tab-actions);
+// the legacy .tab-title-bar row stays hidden regardless.
+const LAYOUT_FLAG_KEYS = [
+  'readable_line_length', 'strict_line_breaks', 'show_ribbon',
+  'show_inline_title', 'show_tab_title_bar',
+];
+function _applyLayoutFlags(settings) {
+  const root = document.documentElement;
+  const set = (attr, on) => { if (on) root.setAttribute(attr, on); else root.removeAttribute(attr); };
+  set('data-readable-lines', settings.readable_line_length === false ? 'off' : null);
+  set('data-strict-breaks', settings.strict_line_breaks === true ? 'on' : null);
+  set('data-ribbon', settings.show_ribbon === false ? 'off' : null);
+  set('data-inline-title', settings.show_inline_title === false ? 'off' : null);
+  set('data-tab-header', settings.show_tab_title_bar === false ? 'off' : null);
+}
+
 // Apply stored settings to the document (CSS vars) — called once on startup
 // so the app looks right before the settings panel is ever opened.
 function applySettingsToDom(settings) {
@@ -346,6 +384,7 @@ function applySettingsToDom(settings) {
   _applyFontFamily(settings.font_family);
   // Interface direction (Settings > Interface > Right-to-left interface).
   if (typeof applyInterfaceDirection === 'function') applyInterfaceDirection(settings);
+  _applyLayoutFlags(settings);
 
   // Theme + color scheme are GLOBAL (state.settings), not part of the per-vault
   // `settings` arg — but this runs on boot and every vault-open, so re-assert

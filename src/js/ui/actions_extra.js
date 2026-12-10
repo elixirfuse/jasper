@@ -58,6 +58,22 @@ function _applySourceMode(leafId, tab, handle) {
   }
 }
 
+// The vault's default_edit_mode changed (Settings or an app.json hot-reload):
+// re-run _applySourceMode on every mounted editor so tabs without an explicit
+// per-tab choice switch now, not only after their next remount. Tabs with
+// tab.sourceMode set are unaffected (_tabIsSourceMode prefers it); reading-view
+// panes have no visible editor to switch.
+function reapplyDefaultEditMode() {
+  if (typeof editorHandles === 'undefined' || !state.workspace) return;
+  editorHandles.forEach((handle, leafId) => {
+    const leaf = findNodeById(state.workspace.root, leafId);
+    const tab = leaf && leaf.tabs ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
+    if (!tab || tab.type !== 'md' || tab.readingView) return;
+    _applySourceMode(leafId, tab, handle);
+  });
+  updateViewModeStatus();
+}
+
 // mode: 'reading' | 'editing' | 'source'.
 function setViewMode(mode) {
   const tab = _activeTab();

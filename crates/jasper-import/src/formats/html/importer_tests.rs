@@ -295,12 +295,14 @@ fn case_distinct_source_pages_resolve_to_their_respective_planned_notes() {
         vec![
             "Import/Site/A.md".to_string(),
             "Import/Site/Index.md".to_string(),
-            "Import/Site/a.md".to_string(),
+            // `A.md` and `a.md` are one file on a case-insensitive vault
+            // (macOS, Windows); the reference expects `a 1.md` here too.
+            "Import/Site/a 1.md".to_string(),
         ]
     );
     assert_eq!(
         note(&vault, "Import/Site/Index.md"),
-        "[[A|upper]] and [[a|lower]]"
+        "[[A|upper]] and [[a 1|lower]]"
     );
 }
 
@@ -1076,4 +1078,61 @@ fn skipped_remote_media_names_its_source() {
         entry.outcome,
         crate::error::LogOutcome::Skipped
     ) && entry.name.contains("example.com")));
+}
+
+#[test]
+fn extraction_that_leaves_nothing_falls_back_to_the_whole_page() {
+    // ASP.NET-style pages wrap the whole body in `<form>`, and some pages
+    // put everything in `<header>`/`<aside>`: stripping those noise tags
+    // left an empty note. The reference converts the original page when
+    // the extracted result is unusable (`convert.ts` `usable`).
+    use super::convert::{convert_document, ConvertOptions};
+
+    for page in [
+        "<body><form><p>Real content</p></form></body>",
+        "<body><header><p>Real content</p></header><aside>side</aside></body>",
+    ] {
+        let mut resolve = |_src: &str, _tag: &str| -> Option<String> { None };
+        let options = ConvertOptions {
+            extract_main: true,
+            note_title: "",
+            title_from_tag: false,
+            resolve_attachment: &mut resolve,
+        };
+        let converted = convert_document(page, options);
+        assert!(
+            converted.markdown.contains("Real content"),
+            "{page}: {:?}",
+            converted.markdown
+        );
+    }
+}
+
+#[test]
+fn extraction_that_keeps_only_media_is_used_as_is() {
+    // An image-only result is usable (the reference counts img, audio,
+    // video, iframe, table, pre, hr): no fallback, the noise stays out.
+    use super::convert::{convert_document, ConvertOptions};
+
+    let mut resolve = |_src: &str, _tag: &str| -> Option<String> { None };
+    let options = ConvertOptions {
+        extract_main: true,
+        note_title: "",
+        title_from_tag: false,
+        resolve_attachment: &mut resolve,
+    };
+    let converted = convert_document(
+        "<body><nav>Menu</nav><p><img src=\"a.png\"></p></body>",
+        options,
+    );
+    assert!(
+        converted.markdown.contains("a.png"),
+        "{}",
+        converted.markdown
+    );
+    assert!(
+        !converted.markdown.contains("Menu"),
+        "{}",
+        converted.markdown
+    );
 }

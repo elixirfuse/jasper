@@ -28,6 +28,15 @@ function handleAction(action, btn) {
     case 'vault-create-confirm':
       _vaultManagerCreateConfirm();
       break;
+    case 'vault-create-use-existing':
+      _vaultManagerCreateConfirm('use_existing');
+      break;
+    case 'vault-create-overwrite':
+      _vaultManagerCreateConfirm('overwrite');
+      break;
+    case 'vault-browse-without':
+      _vaultManagerBrowseWithout();
+      break;
     case 'vault-open-folder':
       _vaultManagerOpenFolder();
       break;

@@ -319,7 +319,7 @@
         <div class="status-left">
           <span class="vault-name" data-action="open-vault-manager" role="button" tabindex="0" title="Switch vault" data-i18n-title="vault.switch">
             <svg viewBox="0 0 24 24" class="status-icon"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
-            Jasper Vault
+            <span id="vault-name-label" data-i18n-text="vault.no_vault_label">No vault</span>
           </span>
         </div>
         <div class="status-right">
@@ -647,6 +647,15 @@
           <label class="vault-copy-option"><input type="checkbox" data-copy="snippets" checked /><span data-i18n-text="vault.copy_snippets">CSS snippets</span></label>
           <div class="vault-copy-note" data-i18n-text="vault.copy_plugins_note">Copied community plugins and CSS snippets stay off until you enable and trust them in the new vault.</div>
         </div>
+        <div class="vault-create-conflict hidden" id="vault-create-conflict">
+          <div class="vault-conflict-msg" id="vault-conflict-msg"></div>
+          <div class="vault-conflict-path" id="vault-conflict-path"></div>
+          <div class="vault-conflict-note hidden" id="vault-conflict-note" data-i18n-text="vault.overwrite_note">Moves the existing folder to Trash, then creates a fresh vault.</div>
+          <div class="vault-conflict-actions">
+            <button class="settings-btn primary" id="vault-conflict-open" data-action="vault-create-use-existing" data-i18n-text="vault.open_existing">Open existing folder</button>
+            <button class="settings-btn danger hidden" id="vault-conflict-overwrite" data-action="vault-create-overwrite" data-i18n-text="vault.overwrite_trash">Move to Trash &amp; overwrite</button>
+          </div>
+        </div>
         <div class="vault-create-actions">
           <button class="settings-btn" data-action="vault-create-cancel" data-i18n-text="generic.cancel">Cancel</button>
           <button class="settings-btn primary" data-action="vault-create-confirm" data-i18n-text="generic.create">Create</button>
@@ -656,6 +665,9 @@
         <button class="settings-btn primary" data-action="vault-create" data-i18n-text="vault.create_new">Create new vault</button>
         <button class="settings-btn" data-action="vault-open-folder" data-i18n-text="vault.open_folder">Open folder as vault</button>
         <button class="settings-btn" data-action="open-external-file" data-i18n-text="vault.open_file">Open file…</button>
+      </div>
+      <div class="vault-manager-bypass hidden" id="vault-manager-bypass">
+        <button class="vault-bypass-btn" data-action="vault-browse-without" data-i18n-text="vault.browse_without">Browse without a vault</button>
       </div>
     </div>
   </div>
@@ -775,8 +787,9 @@
          (classic-script IIFE bundles injected via a <script> tag), the
          vendored pdfjs files are real ES modules, hence dynamic import()
          instead of a <script src> injection — see pdf.js's doc comment.
-       - core/text_fold.js before ui/modals_switcher.js, ui/search_ui.js and
-         ui/file_tree.js: they call its foldText()/highlightFoldedHtml() (the
+       - core/text_fold.js before ui/modals_switcher.js, ui/search_ui.js,
+         ui/file_tree.js and obsidian/markdown.js: they call its
+         foldText()/foldTextWithMap()/highlightFoldedHtml() (the
          ONE folding helper; do not copy it). The CM6 bundle reads its
          foldSearchPattern() global at find time, never at load.
        - view_registry.js before views.js: views.js calls registerView()/
@@ -813,6 +826,7 @@
   <script src="js/obsidian/markdown.js"></script>
   <script src="js/obsidian/ui.js"></script>
   <script src="js/obsidian/hotkeys.js"></script>
+  <script src="js/obsidian/dom.js"></script>
   <script src="js/obsidian/obsidian.js"></script>
   <script src="js/plugins/plugin_loader.js"></script>
   <script src="js/settings_panels/core_plugins.js"></script>
@@ -871,6 +885,7 @@
   <script src="js/settings_panels/settings_ui_hotkeys.js"></script>
   <script src="js/settings_panels/settings_ui_plugins.js"></script>
   <script src="js/settings_panels/core_plugin_options.js"></script>
+  <script src="js/settings_panels/plugin_catalog_ui.js"></script>
   <script src="js/settings_panels/settings_ui.js"></script>
   <script src="js/settings_panels/settings_search.js"></script>
   <script src="js/ui/modals_common.js"></script>

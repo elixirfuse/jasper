@@ -261,3 +261,153 @@ fn group_skips_macos_noise_entries() {
         "no `._` or `__MACOSX` bytes are written"
     );
 }
+
+// ------------------------------------------------------------------
+// Hostile and colliding input
+// ------------------------------------------------------------------
+
+#[test]
+fn same_named_assets_of_two_bundles_link_to_their_own_bytes() {
+    let zip_bytes = crate::zipio::write_zip(&[
+        (
+            "A.textbundle/text.md".to_string(),
+            b"![](assets/img.png)".to_vec(),
+        ),
+        ("A.textbundle/assets/img.png".to_string(), b"AAAA".to_vec()),
+        (
+            "B.textbundle/text.md".to_string(),
+            b"![](assets/img.png)".to_vec(),
+        ),
+        ("B.textbundle/assets/img.png".to_string(), b"BBBB".to_vec()),
+    ])
+    .expect("zip");
+    let (_ctx, vault) = run_import(SourceRoot::new(vec![zip_entry("Export.zip", zip_bytes)]));
+    for (note, bytes) in [("A", b"AAAA"), ("B", b"BBBB")] {
+        let body = read_note(&vault, note);
+        let target = body
+            .strip_prefix("![[")
+            .and_then(|rest| rest.split("]]").next())
+            .unwrap_or_else(|| panic!("{note}: {body}"));
+        assert_eq!(
+            vault.read_file(target).ok().as_deref(),
+            Some(&bytes[..]),
+            "{note} links to {target}"
+        );
+    }
+}
+
+#[test]
+fn traversal_bundle_and_asset_names_stay_in_the_output_folder() {
+    let zip_bytes = crate::zipio::write_zip(&[
+        ("../../evil.textbundle/text.md".to_string(), b"x".to_vec()),
+        (
+            "ok.textbundle/assets/../../../../pwn.png".to_string(),
+            b"p".to_vec(),
+        ),
+        (
+            "ok.textbundle/text.md".to_string(),
+            b"![](assets/../../pwn.png)".to_vec(),
+        ),
+    ])
+    .expect("zip");
+    let (_ctx, vault) = run_import(SourceRoot::new(vec![zip_entry("Export.zip", zip_bytes)]));
+    for (path, _) in vault.snapshot() {
+        assert!(path.starts_with("Textbundle/"), "{path}");
+        assert!(!path.split('/').any(|seg| seg == ".."), "{path}");
+    }
+}
+
+#[test]
+fn grouping_many_bundles_is_not_quadratic() {
+    let files: Vec<(String, Vec<u8>)> = (0..30_000)
+        .map(|i| (format!("B{i}.textbundle/text.md"), b"x".to_vec()))
+        .collect();
+    let zip_bytes = crate::zipio::write_zip(&files).expect("zip");
+    let source = ZipSource::open(zip_bytes).expect("zip");
+    let folder = source.to_source_folder("Export.zip").expect("folder");
+    let files = folder.files();
+    let started = std::time::Instant::now();
+    let bundles = group_files_by_textbundle("Export.zip", &files);
+    assert_eq!(bundles.len(), 30_000);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "took {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn multibyte_bundle_names_do_not_panic() {
+    assert_eq!(bundle_note_name("日本語.textbundle"), "日本語");
+    // `/.textbundle$/` takes one character before the suffix, here `😀`.
+    assert_eq!(bundle_note_name("😀textbundle"), "");
+    assert_eq!(
+        convert_textbundle_note("😀![](assets/日本.png)😀![](assets/", "F/assets"),
+        "😀![[F/assets/日本.png]]😀![](assets/"
+    );
+}
+
+/// A vault that refuses one asset, standing in for a full disk or a
+/// permission error on a single file.
+struct RefusesBadAsset(MemoryVaultWriter);
+
+impl VaultWriter for RefusesBadAsset {
+    fn exists(&self, path: &str) -> bool {
+        self.0.exists(path)
+    }
+    fn is_folder(&self, path: &str) -> bool {
+        self.0.is_folder(path)
+    }
+    fn create_folder(&self, path: &str) -> crate::error::Result<()> {
+        self.0.create_folder(path)
+    }
+    fn write_file(
+        &self,
+        path: &str,
+        bytes: &[u8],
+        times: crate::time::FileTimes,
+    ) -> crate::error::Result<()> {
+        if path.ends_with("bad.png") {
+            return Err(crate::error::ImportError::other("disk full"));
+        }
+        self.0.write_file(path, bytes, times)
+    }
+    fn read_file(&self, path: &str) -> crate::error::Result<Vec<u8>> {
+        self.0.read_file(path)
+    }
+    fn remove_file(&self, path: &str) -> crate::error::Result<()> {
+        self.0.remove_file(path)
+    }
+    fn list_dir(&self, path: &str) -> Vec<String> {
+        self.0.list_dir(path)
+    }
+}
+
+#[test]
+fn one_asset_failing_to_write_does_not_lose_the_bundles_note() {
+    let zip_bytes = crate::zipio::write_zip(&[
+        ("A.textbundle/text.md".to_string(), b"kept text".to_vec()),
+        ("A.textbundle/assets/bad.png".to_string(), b"BAD".to_vec()),
+        ("A.textbundle/assets/good.png".to_string(), b"OK".to_vec()),
+    ])
+    .expect("zip");
+    let ctx = ImportContext::new();
+    let vault = RefusesBadAsset(MemoryVaultWriter::new());
+    TextbundleImporter
+        .import(
+            &ctx,
+            &SourceRoot::new(vec![zip_entry("Export.zip", zip_bytes)]),
+            &ImportOptions::default(),
+            &vault,
+        )
+        .expect("import should not fail fatally");
+    assert_eq!(read_note(&vault.0, "A"), "kept text");
+    assert!(
+        ctx.log()
+            .iter()
+            .any(|entry| entry.outcome == crate::error::LogOutcome::Failed
+                && entry.name == "bad.png"),
+        "{:?}",
+        ctx.log()
+    );
+}

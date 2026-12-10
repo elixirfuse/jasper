@@ -101,11 +101,29 @@ function registerConfigWatcherListener() {
   eventApi.listen('vault://config-changed', (event) => {
     const cfg = (event && event.payload && event.payload.config) || null;
     if (!cfg) return;
+    const prevEditMode = state.vaultConfig && state.vaultConfig.default_edit_mode;
+    const prevProps = state.vaultConfig && state.vaultConfig.properties_display;
     state.vaultConfig = cfg;
     applySettingsToDom(cfg);
+    if (cfg.default_edit_mode !== prevEditMode && typeof reapplyDefaultEditMode === 'function') {
+      reapplyDefaultEditMode();
+    }
+    if (typeof applyEditorPrefs === 'function') applyEditorPrefs();
+    if (cfg.properties_display !== prevProps && typeof renderAllPropertiesPanels === 'function') {
+      renderAllPropertiesPanels();
+    }
     if (state.settingsOpen) {
       _applySettingsToPanel();
     }
+  });
+}
+
+// Subscribe to `app://settings-changed` (global settings saved by any window).
+function registerSettingsChangedListener() {
+  const eventApi = window.__TAURI__ && window.__TAURI__.event;
+  if (!eventApi) return;
+  eventApi.listen('app://settings-changed', (event) => {
+    _applyGlobalSettingsChange(event && event.payload);
   });
 }
 
@@ -135,7 +153,7 @@ function registerHotkeysWatcherListener() {
   eventApi.listen('vault://hotkeys-changed', (event) => {
     const hk = (event && event.payload && event.payload.hotkeys) || null;
     if (!hk) return;
-    mergeHotkeys(hk);
+    _applyHotkeysReload(hk);
     if (state.settingsOpen && state.activeSettingsTab === 'hotkeys') {
       renderHotkeysPanel();
     }
@@ -182,6 +200,15 @@ async function _handleCliOpenVault(vaultId) {
     if (typeof disposeAllWebViewers === 'function') disposeAllWebViewers();
     const nodes = await api.openVault(vaultId);
     state.activeVaultId = vaultId;
+    state.vaultOpen = true;
+    if (typeof updateVaultNameLabel === 'function' && typeof api.listVaults === 'function') {
+      api.listVaults()
+        .then(vs => {
+          const hit = (vs || []).find(v => v && v.id === vaultId);
+          if (hit) updateVaultNameLabel(hit.path);
+        })
+        .catch(() => {});
+    }
     VAULT = nodes.map(n => toVaultNode(n, null));
     await _loadAndApplyVaultConfig();
     // Boot the NEW vault's plugins after the vault is open and per-vault config

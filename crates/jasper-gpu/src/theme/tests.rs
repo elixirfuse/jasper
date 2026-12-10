@@ -159,3 +159,23 @@ fn extract_css_var<'a>(block: &'a str, name: &str) -> Option<&'a str> {
     }
     None
 }
+
+#[test]
+fn from_hex_str_rejects_non_hex_without_panicking() {
+    assert_eq!(Rgba::from_hex_str("#\u{20ac}"), None);
+    assert_eq!(Rgba::from_hex_str("#+12345"), None);
+    assert_eq!(Rgba::from_hex_str("#ggg"), None);
+    assert_eq!(Rgba::from_hex_str("#12345"), None);
+    assert_eq!(
+        Rgba::from_hex_str("#abc"),
+        Some(Rgba::new(0xaa, 0xbb, 0xcc, 0xff))
+    );
+    assert_eq!(
+        Rgba::from_hex_str("#c04a27"),
+        Some(Rgba::from_hex(0xc04a27))
+    );
+    assert_eq!(
+        Rgba::from_hex_str("#c04a2780"),
+        Some(Rgba::new(0xc0, 0x4a, 0x27, 0x80))
+    );
+}

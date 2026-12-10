@@ -1,13 +1,16 @@
 //! Native Rust GPU frontend core and optional GPUI shell for Jasper.
 //!
 //! Designed around three core pillars:
-//! - **Speed**: O(log N) line indexing, O(visible) viewport culling, and direct GPU rendering.
+//! - **Speed**: chunked line index (O(N/64) offset lookup), linear-time Markdown parsing,
+//!   GPUI `list()` virtualization (only visible blocks are laid out), and direct GPU rendering.
 //! - **Visibility**: WCAG-verified contrast palettes, deterministic typography, and frame telemetry.
 //! - **Security**: `#![forbid(unsafe_code)]`, zero HTML/DOM/eval, strict link/path/BiDi validation.
 
 #![forbid(unsafe_code)]
 
+pub mod appearance;
 pub mod buffer;
+pub mod links;
 pub mod markdown;
 pub mod security;
 pub mod telemetry;
@@ -17,6 +20,7 @@ pub mod theme;
 pub mod gpui_app;
 
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use buffer::{EditDelta, Revision, TextBuffer};
@@ -25,9 +29,14 @@ use security::SecurityError;
 use telemetry::{FrameSample, FrameTelemetry};
 use theme::{ContrastMode, ThemeId, ThemePalette, TypographyMetrics};
 
+/// Source of process-unique session ids. Every new session's buffer starts at
+/// `Revision(0)`, so a revision alone cannot tell two opened notes apart.
+static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+
 /// Combined headless session state shared between unit tests and the GPUI window.
 #[derive(Debug, Clone)]
 pub struct DocumentSession {
+    id: u64,
     pub path: String,
     pub buffer: TextBuffer,
     ir: DocumentIr,
@@ -44,6 +53,7 @@ impl DocumentSession {
         security::validate_vault_rel_path(&rel)?;
         let buffer = TextBuffer::from_str_checked(markdown)?;
         let mut session = Self {
+            id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
             path: rel,
             buffer,
             ir: DocumentIr::default(),
@@ -55,6 +65,11 @@ impl DocumentSession {
         };
         session.ensure_ir();
         Ok(session)
+    }
+
+    /// Render-cache key: changes when either the document or its content changes.
+    pub fn cache_key(&self) -> (u64, Revision) {
+        (self.id, self.buffer.revision())
     }
 
     pub fn palette(&self) -> ThemePalette {
@@ -106,5 +121,17 @@ mod tests {
         session.apply_edit(7..12, "Jasper").unwrap();
         let (ir, _) = session.ensure_ir();
         assert_eq!(ir.blocks.len(), 2);
+    }
+
+    #[test]
+    fn cache_key_distinguishes_sessions_and_edits() {
+        let mut a = DocumentSession::open("A.md", "# Same").unwrap();
+        let b = DocumentSession::open("B.md", "# Same").unwrap();
+        assert_eq!(a.buffer.revision(), b.buffer.revision());
+        assert_ne!(a.cache_key(), b.cache_key());
+
+        let before = a.cache_key();
+        a.apply_edit(2..6, "Edited").unwrap();
+        assert_ne!(a.cache_key(), before);
     }
 }

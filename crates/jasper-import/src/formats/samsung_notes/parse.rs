@@ -122,6 +122,7 @@ pub enum SamsungObject {
     },
     Other {
         offset: usize,
+        #[allow(dead_code)] // parity field
         object_type: u32,
     },
 }
@@ -210,20 +211,23 @@ pub enum ParseError {
     Unreadable,
 }
 
+impl From<Eof> for ParseError {
+    fn from(_: Eof) -> Self {
+        ParseError::Truncated
+    }
+}
+
 impl std::fmt::Display for ParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ParseError::Truncated => {
-                f.write_str("the note data ends early, so it cannot be read")
-            }
+            ParseError::Truncated => f.write_str("the note data ends early, so it cannot be read"),
             ParseError::Unreadable => f.write_str(UNREADABLE_NOTE_REASON),
         }
     }
 }
 
 /// Host-displayable reason for a note whose text we cannot decode.
-pub const UNREADABLE_NOTE_REASON: &str =
-    "its text is stored in a way this importer can't read yet";
+pub const UNREADABLE_NOTE_REASON: &str = "its text is stored in a way this importer can't read yet";
 
 /// Bounds-check failure inside one record; callers catch it like the
 /// reference catches `RangeError`.
@@ -314,7 +318,9 @@ impl<'a> Reader<'a> {
         self.need(units as i64 * 2)?;
         let slice = &self.bytes[self.pos..self.pos + units * 2];
         let raw: Vec<u16> = slice
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
             .collect();
         self.pos += units * 2;
@@ -407,7 +413,7 @@ pub fn parse_samsung_note(
     pages: &BTreeMap<String, Vec<u8>>,
 ) -> Result<SamsungNote, ParseError> {
     let mut reader = Reader::new(note);
-    let read = |reader: &mut Reader| -> ReadResult<SamsungNote> {
+    let read = |reader: &mut Reader| -> Result<SamsungNote, ParseError> {
         reader.pos = 14;
         let format_version = reader.u32()?;
         reader.short_string()?;
@@ -439,7 +445,7 @@ pub fn parse_samsung_note(
         }
 
         let title = text_object_at(&title_object, 0, format_version, 0)
-            .map(|(text, _)| js_trim(&text.text_string()))
+            .map(|(text, _)| js_trim(&text.text_string()).to_string())
             .unwrap_or_default();
 
         Ok(SamsungNote {
@@ -452,7 +458,7 @@ pub fn parse_samsung_note(
             unsupported_pages,
         })
     };
-    read(&mut reader).map_err(|_| ParseError::Truncated)
+    read(&mut reader)
 }
 
 /// A serialized text object: a base record, a shape-base record, and a
@@ -474,14 +480,17 @@ fn text_object_at(
         return None;
     }
 
-    let mut block = Reader::new(&reader.bytes[size_at as usize + 4..size_at as usize + 4 + size as usize]);
-    parse_text_common(&mut block, format_version, depth).ok().and_then(|text| {
-        if block.pos != block.len() {
-            None
-        } else {
-            Some((text, size_at + 4 + size))
-        }
-    })
+    let mut block =
+        Reader::new(&reader.bytes[size_at as usize + 4..size_at as usize + 4 + size as usize]);
+    parse_text_common(&mut block, format_version, depth)
+        .ok()
+        .and_then(|text| {
+            if block.pos != block.len() {
+                None
+            } else {
+                Some((text, size_at + 4 + size))
+            }
+        })
 }
 
 struct ShapeRecord {
@@ -608,7 +617,9 @@ fn utf16_units(reader: &mut Reader, units: usize) -> ReadResult<Vec<u16>> {
     reader.need(units as i64 * 2)?;
     let slice = &reader.bytes[reader.pos..reader.pos + units * 2];
     let raw: Vec<u16> = slice
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
         .collect();
     reader.pos += units * 2;
@@ -661,7 +672,7 @@ fn parse_object(
     } else if object_type == OBJECT_TABLE && depth < MAX_NESTING {
         let columns = table_column_count(blob);
         let cells = nested_text_objects(blob, format_version, depth + 1);
-        if columns > 0 && !cells.is_empty() && cells.len() % columns as usize == 0 {
+        if columns > 0 && !cells.is_empty() && cells.len().is_multiple_of(columns as usize) {
             let rows: Vec<Vec<SamsungText>> = cells
                 .chunks(columns as usize)
                 .map(|chunk| chunk.to_vec())
@@ -673,7 +684,7 @@ fn parse_object(
         if let (Some(label), Some(code)) = (nested.first(), nested.get(1)) {
             return SamsungObject::Code {
                 offset,
-                language: js_trim(&label.text_string()),
+                language: js_trim(&label.text_string()).to_string(),
                 code: code.text_string(),
             };
         }
@@ -862,9 +873,12 @@ fn parse_page(data: &[u8]) -> ParsedPage {
         unsupported = true;
     }
 
-    layers.sort_by(|a, b| a.0.cmp(&b.0));
+    layers.sort_by_key(|a| a.0);
     ParsedPage {
-        strokes: layers.into_iter().flat_map(|(_, strokes)| strokes).collect(),
+        strokes: layers
+            .into_iter()
+            .flat_map(|(_, strokes)| strokes)
+            .collect(),
         unsupported,
     }
 }
@@ -872,7 +886,7 @@ fn parse_page(data: &[u8]) -> ParsedPage {
 #[allow(clippy::too_many_arguments)]
 fn read_page_object(
     reader: &mut Reader,
-    layer: Option<&mut Vec<SamsungStroke>>,
+    mut layer: Option<&mut Vec<SamsungStroke>>,
     depth: u32,
     unsupported: &mut bool,
     decoded: &mut bool,
@@ -883,7 +897,7 @@ fn read_page_object(
     if count < 0 {
         return Err(Eof);
     }
-    let mut payload = reader.slice(count)?;
+    let payload = reader.slice(count)?;
     reader.skip(32);
 
     // Beyond the depth cap the subtree is abandoned (the stream desyncs,
@@ -894,7 +908,8 @@ fn read_page_object(
         return Ok(());
     }
 
-    if object_type == PAGE_OBJECT_STROKE || object_type == PAGE_OBJECT_GROUPED_STROKE {
+    if object_type as u32 == PAGE_OBJECT_STROKE || object_type as u32 == PAGE_OBJECT_GROUPED_STROKE
+    {
         match parse_stroke_object(&payload) {
             Some(stroke) => {
                 *decoded = true;
@@ -904,11 +919,11 @@ fn read_page_object(
             }
             None => *unsupported = true,
         }
-    } else if object_type == PAGE_OBJECT_SHAPE || object_type == PAGE_OBJECT_LINE {
-        match parse_shape_object(&payload, object_type) {
+    } else if object_type as u32 == PAGE_OBJECT_SHAPE || object_type as u32 == PAGE_OBJECT_LINE {
+        match parse_shape_object(&payload, object_type as u32) {
             Some(lines) => {
                 *decoded = true;
-                if let Some(layer) = layer {
+                if let Some(layer) = layer.as_deref_mut() {
                     layer.extend(lines);
                 }
             }
@@ -941,7 +956,7 @@ fn parse_stroke_object(payload: &Reader) -> Option<SamsungStroke> {
         }
         if payload.u16_at(at + 4) == STROKE_RECORD {
             let sub = Reader::new(&payload.bytes[at as usize..(at + size) as usize]);
-            return parse_stroke(&sub).ok();
+            return parse_stroke(&sub).ok().flatten();
         }
         at += size;
     }
@@ -952,8 +967,10 @@ fn parse_stroke(reader: &Reader) -> ReadResult<Option<SamsungStroke>> {
     let mut reader = Reader::new(reader.bytes);
     reader.pos = 6;
     let style_at = reader.u32()? as i64;
-    let geometry = reader.uint(reader.u8()? as usize)?;
-    let style = reader.uint(reader.u8()? as usize)?;
+    let geometry_len = reader.u8()? as usize;
+    let geometry = reader.uint(geometry_len)?;
+    let style_len = reader.u8()? as usize;
+    let style = reader.uint(style_len)?;
     let count = reader.u16()? as i64;
     if count == 0 || style_at > reader.len() as i64 {
         return Ok(None);
@@ -962,10 +979,11 @@ fn parse_stroke(reader: &Reader) -> ReadResult<Option<SamsungStroke>> {
     let points = if geometry & STROKE_COMPACT != 0 {
         compact_points(&mut reader, count)?
     } else {
+        let style_offset = style_at - reader.pos as i64;
         match raw_points(
             &mut reader,
             count,
-            style_at - reader.pos as i64,
+            style_offset,
             geometry & STROKE_HAS_ANGLES != 0,
         )? {
             Some(points) => points,
@@ -1030,7 +1048,7 @@ fn parse_shape_object(payload: &Reader, page_object_type: u32) -> Option<Vec<Sam
             }
 
             if record_type == SHAPE_RECORD_SHAPE_BASE {
-                width = payload.f32_at(at + own + 4);
+                *width = payload.f32_at(at + own + 4);
                 if width.is_none() {
                     return Err(Eof);
                 }
@@ -1097,7 +1115,7 @@ fn parse_shape_object(payload: &Reader, page_object_type: u32) -> Option<Vec<Sam
 fn read_path(reader: &mut Reader) -> ReadResult<Option<Vec<Vec<Point>>>> {
     let mut subpaths: Vec<Vec<Point>> = Vec::new();
     let mut current: Vec<Point> = Vec::new();
-    let mut point = |reader: &mut Reader| -> ReadResult<Point> {
+    let point = |reader: &mut Reader| -> ReadResult<Point> {
         Ok(Point {
             x: reader.f64()?,
             y: reader.f64()?,
@@ -1277,19 +1295,13 @@ pub(crate) fn js_trim(text: &str) -> &str {
 pub(crate) fn is_js_space(c: char) -> bool {
     matches!(
         c,
-        ' ' | '\t'
-            | '\n'
-            | '\u{B}'
-            | '\u{C}'
-            | '\r'
-            | '\u{A0}'
-            | '\u{1680}'
-            | '\u{2000}'..='\u{200A}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202F}'
-            | '\u{205F}'
-            | '\u{3000}'
-            | '\u{FEFF}'
+        ' ' | '\t' | '\n' | '\u{B}' | '\u{C}' | '\r' | '\u{A0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200A}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202F}'
+                | '\u{205F}'
+                | '\u{3000}'
+                | '\u{FEFF}'
     )
 }

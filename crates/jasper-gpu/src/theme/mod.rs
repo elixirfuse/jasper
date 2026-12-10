@@ -35,6 +35,11 @@ impl Rgba {
     /// Parses `#rgb`, `#rrggbb`, or `#rrggbbaa`.
     pub fn from_hex_str(s: &str) -> Option<Self> {
         let hex = s.trim().strip_prefix('#')?;
+        // Input may be untrusted (synced vault config). Byte slicing below
+        // panics on non-ASCII, and `from_str_radix` would accept a `+` sign.
+        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
         match hex.len() {
             3 => {
                 let r = u8::from_str_radix(&hex[0..1], 16).ok()? * 17;
@@ -158,6 +163,27 @@ impl ThemeId {
             self,
             Self::JasperDark | Self::SlateDark | Self::ObsidianDark | Self::ShadcnDark
         )
+    }
+
+    /// Built-in family names, matching `BUILTIN_THEMES` in `src/js/core/themes.js`.
+    pub const BUILTIN_FAMILIES: [&'static str; 4] = ["jasper", "slate", "obsidian", "shadcn"];
+
+    pub fn is_builtin_family(name: &str) -> bool {
+        Self::BUILTIN_FAMILIES.contains(&name)
+    }
+
+    /// Theme for a family name and scheme; unknown names fall back to Jasper.
+    pub fn from_family(name: &str, dark: bool) -> Self {
+        match (name, dark) {
+            ("slate", true) => Self::SlateDark,
+            ("slate", false) => Self::SlateLight,
+            ("obsidian", true) => Self::ObsidianDark,
+            ("obsidian", false) => Self::ObsidianLight,
+            ("shadcn", true) => Self::ShadcnDark,
+            ("shadcn", false) => Self::ShadcnLight,
+            (_, true) => Self::JasperDark,
+            (_, false) => Self::JasperLight,
+        }
     }
 
     pub fn family_name(self) -> &'static str {

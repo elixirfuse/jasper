@@ -227,11 +227,14 @@ fn collect_front_matter_tokens(root: &Handle) -> Option<Vec<(String, Vec<String>
 /// Every `.gridItem` inside an `.assetGrid`, in document order.
 fn collect_grid_items(root: &Handle) -> Vec<Handle> {
     let mut items = Vec::new();
-    walk_grid_items(root, false, &mut items);
+    walk_grid_items(root, false, &mut items, 0);
     items
 }
 
-fn walk_grid_items(node: &Handle, in_grid: bool, items: &mut Vec<Handle>) {
+fn walk_grid_items(node: &Handle, in_grid: bool, items: &mut Vec<Handle>, depth: usize) {
+    if depth > MAX_DOM_DEPTH {
+        return;
+    }
     let mut inside = in_grid;
     if let NodeData::Element { .. } = &node.data {
         if has_class(node, "assetGrid") {
@@ -241,7 +244,7 @@ fn walk_grid_items(node: &Handle, in_grid: bool, items: &mut Vec<Handle>) {
         }
     }
     for child in children_of(node) {
-        walk_grid_items(&child, inside, items);
+        walk_grid_items(&child, inside, items, depth + 1);
     }
 }
 
@@ -393,19 +396,28 @@ fn class_token_starting_with(node: &Handle, prefix: &str) -> Option<String> {
     None
 }
 
+/// Deepest DOM level the walkers below descend to. html5ever builds any
+/// nesting iteratively, so recursing per level let ~100k nested elements
+/// in an untrusted page overflow the stack (an abort). Real pages are a
+/// few dozen levels deep; html_to_markdown stops far sooner anyway.
+const MAX_DOM_DEPTH: usize = 256;
+
 /// Concatenated text of all text-node descendants (textContent).
 fn text_content(node: &Handle) -> String {
     let mut out = String::new();
-    collect_text(node, &mut out);
+    collect_text(node, &mut out, 0);
     out
 }
 
-fn collect_text(node: &Handle, out: &mut String) {
+fn collect_text(node: &Handle, out: &mut String, depth: usize) {
+    if depth > MAX_DOM_DEPTH {
+        return;
+    }
     match &node.data {
         NodeData::Text { contents } => out.push_str(&contents.borrow()),
         NodeData::Element { .. } | NodeData::Document => {
             for child in children_of(node) {
-                collect_text(&child, out);
+                collect_text(&child, out, depth + 1);
             }
         }
         _ => {}
@@ -414,11 +426,18 @@ fn collect_text(node: &Handle, out: &mut String) {
 
 /// First element in document order matching `pred`.
 fn query_first<F: Fn(&Handle) -> bool>(root: &Handle, pred: &F) -> Option<Handle> {
+    query_first_at(root, pred, 0)
+}
+
+fn query_first_at<F: Fn(&Handle) -> bool>(root: &Handle, pred: &F, depth: usize) -> Option<Handle> {
+    if depth > MAX_DOM_DEPTH {
+        return None;
+    }
     if pred(root) {
         return Some(root.clone());
     }
     for child in children_of(root) {
-        if let Some(found) = query_first(&child, pred) {
+        if let Some(found) = query_first_at(&child, pred, depth + 1) {
             return Some(found);
         }
     }
@@ -428,16 +447,24 @@ fn query_first<F: Fn(&Handle) -> bool>(root: &Handle, pred: &F) -> Option<Handle
 /// All elements in document order matching `pred` (querySelectorAll).
 fn query_all<F: Fn(&Handle) -> bool>(root: &Handle, pred: &F) -> Vec<Handle> {
     let mut out = Vec::new();
-    collect_matches(root, pred, &mut out);
+    collect_matches(root, pred, &mut out, 0);
     out
 }
 
-fn collect_matches<F: Fn(&Handle) -> bool>(node: &Handle, pred: &F, out: &mut Vec<Handle>) {
+fn collect_matches<F: Fn(&Handle) -> bool>(
+    node: &Handle,
+    pred: &F,
+    out: &mut Vec<Handle>,
+    depth: usize,
+) {
+    if depth > MAX_DOM_DEPTH {
+        return;
+    }
     if pred(node) {
         out.push(node.clone());
     }
     for child in children_of(node) {
-        collect_matches(&child, pred, out);
+        collect_matches(&child, pred, out, depth + 1);
     }
 }
 
@@ -447,6 +474,13 @@ fn collect_matches<F: Fn(&Handle) -> bool>(node: &Handle, pred: &F, out: &mut Ve
 
 /// Serialize an element and its subtree back to HTML (importNode + append).
 fn serialize_into(node: &Handle, out: &mut String) {
+    serialize_at(node, out, 0);
+}
+
+fn serialize_at(node: &Handle, out: &mut String, depth: usize) {
+    if depth > MAX_DOM_DEPTH {
+        return;
+    }
     match &node.data {
         NodeData::Element { name, attrs, .. } => {
             let tag = name.local.to_string();
@@ -454,7 +488,7 @@ fn serialize_into(node: &Handle, out: &mut String) {
             out.push_str(&tag);
             for attribute in attrs.borrow().iter() {
                 out.push(' ');
-                out.push_str(&attribute.name.local.to_string());
+                out.push_str(attribute.name.local.as_ref());
                 out.push_str("=\"");
                 out.push_str(&escape_html_attr(&attribute.value));
                 out.push('"');
@@ -462,7 +496,7 @@ fn serialize_into(node: &Handle, out: &mut String) {
             out.push('>');
             if !is_void_element(&tag) {
                 for child in children_of(node) {
-                    serialize_into(&child, out);
+                    serialize_at(&child, out, depth + 1);
                 }
                 out.push_str("</");
                 out.push_str(&tag);

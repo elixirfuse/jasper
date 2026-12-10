@@ -1,0 +1,637 @@
+//! Airtable API import: one note per record, a `.base` table file per
+//! table, attachments downloaded once and referenced from both the note
+//! body and the frontmatter.
+//!
+//! The host injects the HTTP client via [`crate::http::HttpTransport`].
+//! Options live under `format_options["airtable"]`:
+//!
+//! - `token` (required): Airtable personal access token.
+//! - `base_id`: import one base instead of every base the token sees.
+//! - `download_attachments` (default true).
+//! - `record_id` (default false): write the record id into frontmatter.
+//! - `views` (default false): probe per-view membership and write a
+//!   `Views` frontmatter property.
+//! - `table_formulas` (default true): convert convertible Airtable
+//!   formulas into the `.base` file instead of static values.
+
+mod attachments;
+mod client;
+mod fields;
+mod formula;
+mod model;
+mod record_note;
+mod table_formulas;
+
+use crate::context::ImportContext;
+use crate::error::{ImportError, Result};
+use crate::formats::{FormatId, FormatImporter};
+use crate::model::SourceRoot;
+use crate::options::{DuplicateHandling, ImportOptions};
+use crate::vault::{normalize_vault_path, VaultWriter};
+use serde_json::Value as Json;
+
+#[cfg(test)]
+#[path = "mod_tests.rs"]
+mod tests;
+use attachments::DownloadContext;
+use client::{AirtableClient, RecordsQuery};
+use model::{FieldSchema, Record, TableInfo};
+use record_note::{build_record_note, RecordNoteContext};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+static DEFAULT_TRANSPORT: std::sync::Mutex<Option<std::sync::Arc<dyn crate::http::HttpTransport>>> =
+    std::sync::Mutex::new(None);
+
+/// Install the HTTP client hosts use for this importer. Installing again
+/// replaces the previous transport (tests re-install per run).
+pub fn set_default_transport(transport: std::sync::Arc<dyn crate::http::HttpTransport>) {
+    *DEFAULT_TRANSPORT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(transport);
+}
+
+/// The installed default transport, if any.
+pub fn default_transport() -> Option<std::sync::Arc<dyn crate::http::HttpTransport>> {
+    DEFAULT_TRANSPORT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+/// Importer for Airtable (network picker; no file extensions).
+pub struct AirtableApiImporter;
+
+impl FormatImporter for AirtableApiImporter {
+    fn id(&self) -> FormatId {
+        FormatId::AirtableApi
+    }
+
+    fn extensions(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn default_output_folder(&self) -> &'static str {
+        "Airtable"
+    }
+
+    fn description(&self) -> &'static str {
+        "Airtable bases via the Airtable API."
+    }
+
+    fn import(
+        &self,
+        ctx: &ImportContext,
+        _source: &SourceRoot,
+        opts: &ImportOptions,
+        vault: &dyn VaultWriter,
+    ) -> Result<()> {
+        let Some(transport) = default_transport() else {
+            return Err(ImportError::Unsupported(
+                "no HTTP transport installed: call jasper_import::set_default_http_transport \
+                 (or route through the FFI layer) before importing from Airtable"
+                    .to_string(),
+            ));
+        };
+        let run = Run::from_options(opts)?;
+        // Notes record their Airtable id, so a renamed record updates the note
+        // an earlier import wrote, wherever the user moved it.
+        let base = crate::formats::base::ImporterBase::new(FormatId::AirtableApi, opts)
+            .with_source_ids(record_note::RECORD_ID_PROPERTY, true);
+        let output_root = base.resolve_output_folder(vault, self.default_output_folder())?;
+        let client = AirtableClient::new(transport.as_ref(), &run.token);
+
+        ctx.status("Connecting to the Airtable API");
+        let bases = client.fetch_bases(ctx)?;
+        let bases: Vec<&Json> = match &run.base_id {
+            Some(id) => bases.iter().filter(|b| str_field(b, "id") == *id).collect(),
+            None => bases.iter().collect(),
+        };
+        if bases.is_empty() {
+            ctx.report_message(
+                "No bases were reachable with this token; check the token \
+                 and the baseId option",
+            );
+            return Ok(());
+        }
+
+        for value in bases {
+            if ctx.should_stop() {
+                return Err(ImportError::Cancelled);
+            }
+            let base_id = str_field(value, "id");
+            let base_name = str_field(value, "name");
+            ctx.status(format!("Importing base {base_name}"));
+            // One unreachable or broken base must not cost the others
+            // (upstream reports it and continues with the next base).
+            let result = client.fetch_table_schema(ctx, &base_id).and_then(|tables| {
+                import_base(
+                    &run,
+                    &client,
+                    ctx,
+                    vault,
+                    &base,
+                    &output_root,
+                    &base_id,
+                    &base_name,
+                    &tables,
+                )
+            });
+            if let Err(error) = result {
+                if error.is_cancelled() {
+                    return Err(error);
+                }
+                ctx.report_failed_err(format!("Base: {base_name}"), error);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Per-run settings.
+struct Run {
+    token: String,
+    base_id: Option<String>,
+    download_attachments: bool,
+    record_id: bool,
+    views: bool,
+    table_formulas: bool,
+}
+
+impl Run {
+    fn from_options(opts: &ImportOptions) -> Result<Self> {
+        let map = opts.options_for("airtable");
+        let token = ImportOptions::string_option(&map, "token")
+            .or_else(|| ImportOptions::string_option(&map, "personalAccessToken"))
+            .unwrap_or_default();
+        if token.trim().is_empty() {
+            return Err(ImportError::InvalidData(
+                "an Airtable personal access token is required: set \
+                 format_options[\"airtable\"][\"token\"]"
+                    .to_string(),
+            ));
+        }
+        Ok(Self {
+            token,
+            base_id: ImportOptions::string_option(&map, "base_id")
+                .or_else(|| ImportOptions::string_option(&map, "baseId")),
+            download_attachments: ImportOptions::bool_option(&map, "download_attachments", true),
+            record_id: ImportOptions::bool_option(&map, "record_id", false),
+            views: ImportOptions::bool_option(&map, "views", false),
+            table_formulas: ImportOptions::bool_option(&map, "table_formulas", true),
+        })
+    }
+}
+
+fn str_field(value: &Json, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(Json::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Import one base: every table, one note per record.
+#[allow(clippy::too_many_arguments)]
+fn import_base(
+    run: &Run,
+    client: &AirtableClient,
+    ctx: &ImportContext,
+    vault: &dyn VaultWriter,
+    base: &crate::formats::base::ImporterBase,
+    output_root: &str,
+    base_id: &str,
+    base_name: &str,
+    tables: &[Json],
+) -> Result<()> {
+    let table_infos: Vec<TableInfo> = tables.iter().filter_map(TableInfo::from_json).collect();
+
+    // Tables live under root/base/table (upstream layout): two bases each
+    // with a `Tasks` table otherwise share a folder and overwrite notes and
+    // `Tasks.base`. A nameless base falls back to root/table, as upstream.
+    let base_root = if base_name.is_empty() {
+        output_root.to_string()
+    } else {
+        normalize_vault_path(&format!(
+            "{output_root}/{}",
+            crate::util::sanitize_file_name(base_name, output_root)
+        ))?
+    };
+    let output_root = base_root.as_str();
+
+    // Field id -> field name across the base (lookups can cross tables).
+    let mut field_name_by_id = BTreeMap::new();
+    for table in &table_infos {
+        for field in &table.fields {
+            field_name_by_id.insert(field.id.clone(), field.name.clone());
+        }
+    }
+
+    // Fetch every table's records up front so linked records resolve to
+    // planned paths across tables regardless of schema order.
+    let mut records_by_table: HashMap<String, Vec<Record>> = HashMap::new();
+    for table in &table_infos {
+        if table.fields.is_empty() {
+            continue;
+        }
+        let records = client.select_records(
+            ctx,
+            base_id,
+            &table.id,
+            &RecordsQuery {
+                view: None,
+                fields: table.fields.iter().map(|f| f.name.clone()).collect(),
+                max_records: None,
+            },
+        )?;
+        let records: Vec<Record> = records.iter().filter_map(Record::from_json).collect();
+        records_by_table.insert(table.id.clone(), records);
+    }
+
+    // Plan pass across ALL tables: record id -> destination path, so
+    // linked records resolve regardless of import order.
+    let mut planned: HashMap<String, String> = HashMap::new();
+    let mut claimed: HashSet<String> = HashSet::new();
+    // Record ids whose planned path is that record's earlier import.
+    let mut earlier: HashSet<String> = HashSet::new();
+    for table in &table_infos {
+        let records = records_by_table.get(&table.id).cloned().unwrap_or_default();
+        let table_folder = normalize_vault_path(&format!(
+            "{output_root}/{}",
+            crate::util::sanitize_file_name(&table.name, output_root)
+        ))?;
+        let primary_field_name = table
+            .fields
+            .iter()
+            .find(|f| f.id == table.primary_field_id)
+            .map(|f| f.name.clone())
+            .unwrap_or_default();
+        for record in &records {
+            // Empty rows become no note (upstream `isEmptyRecord`); the
+            // write pass reports them as skipped.
+            if record_note::is_empty_record(record) {
+                continue;
+            }
+            let title = record_note::record_title(record, &primary_field_name);
+            let file_name = format!(
+                "{}.md",
+                crate::util::sanitize_file_name(&title, &table_folder)
+            );
+            let candidate = normalize_vault_path(&format!("{table_folder}/{file_name}"))?;
+            // `claimed` holds lowercased paths: titles that differ only by
+            // case are one file on a case-insensitive filesystem.
+            let previous = match base.duplicates() {
+                DuplicateHandling::CreateCopy => None,
+                _ => base
+                    .previously_imported(vault, &candidate, Some(&record.id))
+                    .filter(|path| !claimed.contains(&path.to_lowercase())),
+            };
+            if let Some(path) = previous {
+                claimed.insert(path.to_lowercase());
+                earlier.insert(record.id.clone());
+                planned.insert(record.id.clone(), path);
+                continue;
+            }
+            let mut final_path = candidate.clone();
+            if claimed.contains(&final_path.to_lowercase()) || vault.exists(&final_path) {
+                let (stem, ext) = match file_name.rfind('.') {
+                    Some(idx) if idx > 0 => (&file_name[..idx], &file_name[idx..]),
+                    _ => (file_name.as_str(), ""),
+                };
+                for n in 1..100_000u32 {
+                    let candidate =
+                        normalize_vault_path(&format!("{table_folder}/{stem} {n}{ext}"))?;
+                    if !claimed.contains(&candidate.to_lowercase()) && !vault.exists(&candidate) {
+                        final_path = candidate;
+                        break;
+                    }
+                }
+            }
+            claimed.insert(final_path.to_lowercase());
+            planned.insert(record.id.clone(), final_path);
+        }
+    }
+
+    for table in &table_infos {
+        if ctx.should_stop() {
+            return Err(ImportError::Cancelled);
+        }
+        if table.fields.is_empty() {
+            continue;
+        }
+        ctx.status(format!("Importing table {}", table.name));
+
+        let table_folder = normalize_vault_path(&format!(
+            "{output_root}/{}",
+            crate::util::sanitize_file_name(&table.name, output_root)
+        ))?;
+        base.ensure_folder(vault, &table_folder)?;
+
+        // The primary field names the record.
+        let primary_field_name = table
+            .fields
+            .iter()
+            .find(|f| f.id == table.primary_field_id)
+            .map(|f| f.name.clone())
+            .unwrap_or_else(|| table.primary_field_name().unwrap_or_default().to_string());
+
+        // Formulas that convert become `.base` columns; their static
+        // values stay out of the notes.
+        let property_name_for_field = |name: &str| record_note::sanitize_property_name(name);
+        let formulas = if run.table_formulas {
+            table_formulas::compute_table_formulas(table_formulas::TableFormulaOptions {
+                fields: &table.fields,
+                primary_field_id: &table.primary_field_id,
+                field_name_by_id: &field_name_by_id,
+                property_name_for_field: &property_name_for_field,
+            })
+        } else {
+            BTreeMap::new()
+        };
+        let formula_field_names = table_formulas::formula_field_names(&formulas);
+
+        let records = records_by_table.get(&table.id).cloned().unwrap_or_default();
+
+        // Optional view membership: a probe per view (id-only query).
+        let view_names: Vec<(String, HashSet<String>)> = if run.views && !records.is_empty() {
+            let mut out = Vec::new();
+            for view in &table.views {
+                if ctx.should_stop() {
+                    return Err(ImportError::Cancelled);
+                }
+                let ids = client.select_records(
+                    ctx,
+                    base_id,
+                    &table.id,
+                    &RecordsQuery {
+                        view: Some(view.id.clone()),
+                        fields: vec![],
+                        max_records: None,
+                    },
+                )?;
+                let ids: HashSet<String> = ids
+                    .iter()
+                    .filter_map(|r| str_field(r, "id").into())
+                    .filter(|id| !id.is_empty())
+                    .collect();
+                out.push((view.name.clone(), ids));
+            }
+            out
+        } else {
+            Vec::new()
+        };
+
+        let (property_names, property_values) =
+            record_note::default_property_config(table.fields.iter().cloned());
+        let front_matter_fields = record_note::front_matter_fields_for_table(
+            &table.fields,
+            &primary_field_name,
+            &property_names,
+            &property_values,
+            "Views",
+        );
+
+        let record_ids: BTreeSet<&String> = records.iter().map(|r| &r.id).collect();
+
+        ctx.report_progress(0, records.len() as u64);
+        let mut failed = 0usize;
+        for (index, record) in records.iter().enumerate() {
+            if ctx.should_stop() {
+                return Err(ImportError::Cancelled);
+            }
+            if record_note::is_empty_record(record) {
+                ctx.report_skipped("Untitled Record", Some("Empty record".to_string()));
+                ctx.report_progress(index as u64 + 1, records.len() as u64);
+                continue;
+            }
+            let Some(target_path) = planned.get(&record.id).cloned() else {
+                continue;
+            };
+            let result = import_record(
+                run,
+                client,
+                ctx,
+                vault,
+                base,
+                table,
+                &primary_field_name,
+                &table_folder,
+                &target_path,
+                &front_matter_fields,
+                &formula_field_names,
+                &view_names,
+                &record_ids,
+                &planned,
+                earlier.contains(&record.id),
+                record,
+            );
+            if let Err(error) = result {
+                if error.is_cancelled() {
+                    return Err(error);
+                }
+                failed += 1;
+                ctx.report_failed_err(format!("{} / {}", table.name, record.id), error);
+            }
+            ctx.report_progress(index as u64 + 1, records.len() as u64);
+        }
+        if failed > 0 {
+            ctx.report_message(format!(
+                "{failed} record(s) of {} failed to import",
+                table.name
+            ));
+        }
+
+        // Every table gets a `.base` file (filter + columns); convertible
+        // formulas become `.base` formula columns.
+        if run.table_formulas {
+            write_base_file(
+                vault,
+                &table_folder,
+                &table.name,
+                &table.fields,
+                &formulas,
+                &property_names,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Import one record's note at its planned path.
+#[allow(clippy::too_many_arguments)]
+fn import_record(
+    run: &Run,
+    client: &AirtableClient,
+    ctx: &ImportContext,
+    vault: &dyn VaultWriter,
+    base: &crate::formats::base::ImporterBase,
+    table: &TableInfo,
+    primary_field_name: &str,
+    table_folder: &str,
+    target_path: &str,
+    front_matter_fields: &[record_note::FrontMatterField],
+    formula_field_names: &BTreeSet<String>,
+    view_names: &[(String, HashSet<String>)],
+    _record_ids: &BTreeSet<&String>,
+    planned: &HashMap<String, String>,
+    earlier: bool,
+    record: &Record,
+) -> Result<()> {
+    let attachment_folder = table_folder.to_string();
+    let mut download_ctx = DownloadContext {
+        ctx,
+        base,
+        vault,
+        client,
+        download_attachments: run.download_attachments,
+        folder: &attachment_folder,
+    };
+
+    // View references for this record, sanitized for frontmatter.
+    let view_references: Vec<String> = view_names
+        .iter()
+        .filter(|(_, ids)| ids.contains(&record.id))
+        .map(|(name, _)| record_note::sanitize_property_name(name))
+        .collect();
+
+    // Linked-record resolution over this run's plan.
+    let planned_ref: &HashMap<String, String> = planned;
+    let resolve_record_link = |id: &str| -> Option<String> {
+        planned_ref
+            .get(id)
+            .map(|path| path.strip_suffix(".md").unwrap_or(path).to_string())
+    };
+    let external_record_title = |_id: &str| -> Option<String> { None };
+
+    let mut resolve_attachments = |attachments: &[model::Attachment]| {
+        attachments::download_attachment_list(attachments, &mut download_ctx)
+    };
+
+    let built = build_record_note(
+        record,
+        RecordNoteContext {
+            fields: &table.fields,
+            primary_field_name,
+            view_references,
+            view_property_name: "Views",
+            formula_field_names,
+            front_matter_fields,
+            record_id: run.record_id,
+            resolve_record_link: &resolve_record_link,
+            external_record_title: &external_record_title,
+            resolve_attachments: &mut resolve_attachments,
+        },
+        None,
+    );
+
+    // Link the record to its table's `.base` file (the file's filter
+    // selects records by this property).
+    let base_link = format!(
+        "[[{}]]",
+        normalize_vault_path(&format!(
+            "{table_folder}/{}.base",
+            crate::util::sanitize_file_name(&table.name, table_folder)
+        ))?
+    );
+    let content = crate::markdown_output::merge_note_frontmatter(
+        &built.content,
+        [(LINK_PROPERTY.to_string(), Json::from(base_link))]
+            .into_iter()
+            .collect(),
+    );
+
+    let times = record_note::record_timestamps(record);
+    let title = crate::vault::base_name(target_path);
+    let outcome = base.write_planned_note(
+        ctx,
+        vault,
+        title,
+        target_path,
+        earlier,
+        &content,
+        crate::formats::base::NoteWrite {
+            times,
+            template_variables: None,
+            source_id: Some(record.id.clone()),
+        },
+    )?;
+    if outcome.written() {
+        ctx.report_note_success(title);
+    }
+    Ok(())
+}
+
+/// Write the table's `.base` file: filter, columns, formulas.
+fn write_base_file(
+    vault: &dyn VaultWriter,
+    table_folder: &str,
+    table_name: &str,
+    fields: &[FieldSchema],
+    formulas: &BTreeMap<String, String>,
+    property_names: &BTreeMap<String, String>,
+) -> Result<()> {
+    let path = normalize_vault_path(&format!(
+        "{table_folder}/{}.base",
+        crate::util::sanitize_file_name(table_name, table_folder)
+    ))?;
+    let mut config = serde_json::Map::new();
+    let mut filters = serde_json::Map::new();
+    // Name the file by its full vault path, the same target each record's
+    // `base` property links to. A bare `Tasks.base` resolves by basename,
+    // so two bases each holding a `Tasks` table could not be told apart,
+    // and the raw (unsanitized) table name missed the file entirely.
+    let target = path.replace('\\', "\\\\").replace('"', "\\\"");
+    filters.insert(
+        "and".into(),
+        Json::Array(vec![Json::from(format!(
+            "note[\"{LINK_PROPERTY}\"] == link(\"{target}\")"
+        ))]),
+    );
+    config.insert("filters".into(), Json::Object(filters));
+
+    let primary_field = fields.first().map(|f| f.name.clone()).unwrap_or_default();
+    let mut order_columns = vec![Json::from("file.name")];
+    for field in fields {
+        if field.name == primary_field {
+            continue;
+        }
+        if let Some(name) = property_names.get(&field.name) {
+            order_columns.push(Json::from(name.clone()));
+        }
+    }
+    if !formulas.is_empty() {
+        let mut mapped = serde_json::Map::new();
+        for (name, expression) in formulas {
+            mapped.insert(name.clone(), Json::from(expression.as_str()));
+        }
+        config.insert("formulas".into(), Json::Object(mapped));
+        for name in formulas.keys() {
+            order_columns.push(Json::from(format!("formula.{name}")));
+        }
+    }
+    config.insert(
+        "views".into(),
+        Json::Array(vec![Json::Object({
+            let mut view = serde_json::Map::new();
+            view.insert("type".into(), Json::from("table"));
+            view.insert("name".into(), Json::from("Table"));
+            view.insert("order".into(), Json::Array(order_columns));
+            view
+        })]),
+    );
+
+    let document = crate::yaml::Yaml::from_json(Json::Object(config));
+    vault.write_file(
+        &path,
+        format!(
+            "# {table_name}\n\n{}",
+            crate::yaml::emit_document(&document)
+        )
+        .as_bytes(),
+        crate::time::FileTimes::default(),
+    )?;
+    Ok(())
+}
+
+/// The frontmatter property each record carries linking it to its table's
+/// `.base` file.
+const LINK_PROPERTY: &str = "base";

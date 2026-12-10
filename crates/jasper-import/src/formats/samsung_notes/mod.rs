@@ -15,8 +15,14 @@
 //! decoded.
 
 mod convert;
+#[cfg(test)]
+#[path = "dataloss_tests.rs"]
+mod dataloss_tests;
 mod drawing;
-mod parse;
+#[cfg(test)]
+#[path = "hostile_tests.rs"]
+mod hostile_tests;
+pub(crate) mod parse;
 #[cfg(test)]
 mod tests;
 
@@ -30,11 +36,11 @@ use crate::model::{SourceFile, SourceRoot};
 use crate::options::{DuplicateHandling, ImportOptions};
 use crate::time::FileTimes;
 use crate::util;
-use crate::vault::{base_name, VaultWriter};
+use crate::vault::VaultWriter;
 use crate::zipio::ZipSource;
 
 use convert::ConvertOptions;
-use parse::{ParseError, SamsungNote};
+use parse::SamsungNote;
 
 /// Importer for Samsung Notes.
 pub struct SamsungNotesImporter;
@@ -67,19 +73,19 @@ struct SamsungRun<'a> {
 
 /// One opened `.sdocx`: its parsed note, display title, and archive
 /// entries by path relative to the note's root.
-struct OpenedNote<'a> {
+struct OpenedNote {
     note: SamsungNote,
-    files: Vec<(String, &'a SourceFile)>,
+    files: Vec<(String, SourceFile)>,
 }
 
-impl OpenedNote<'_> {
+impl OpenedNote {
     /// The media archive entry for a bind ID, if the note lists it.
     fn media_entry(&self, bind_id: u32) -> Option<&SourceFile> {
         let filename = self.note.media.get(&bind_id)?;
         self.files
             .iter()
             .find(|(path, _)| path == &format!("media/{filename}"))
-            .map(|(_, entry)| *entry)
+            .map(|(_, entry)| entry)
     }
 }
 
@@ -148,8 +154,7 @@ impl SamsungRun<'_> {
     /// Import every `.sdocx` inside a picked backup zip, into the folder
     /// path it has in the archive.
     fn import_backup(&self, file: &SourceFile) -> Result<()> {
-        let bytes = file.read_bytes()?;
-        let zip = ZipSource::open(bytes)?;
+        let zip = ZipSource::from_source(file)?;
         let archive = zip.to_source_folder(&file.name)?;
         let container_prefix = format!("{}/", file.name);
         for entry in archive.files() {
@@ -187,10 +192,8 @@ impl SamsungRun<'_> {
     /// Open, convert, and write one note.
     fn import_note(&self, file: &SourceFile, dest: &str) -> Result<()> {
         let Some(opened) = self.open_note(file)? else {
-            self.ctx.report_skipped(
-                &file.fullpath,
-                Some("not a Samsung Notes note".to_string()),
-            );
+            self.ctx
+                .report_skipped(&file.fullpath, Some("not a Samsung Notes note".to_string()));
             return Ok(());
         };
         let note = &opened.note;
@@ -225,23 +228,27 @@ impl SamsungRun<'_> {
                 &title,
                 "",
                 NoteWrite {
+                    source_id: None,
                     times,
                     template_variables: None,
                 },
             )?;
             return Ok(());
         }
-        let planned = if self.duplicates == DuplicateHandling::CreateCopy
-            && self.vault.exists(&desired)
-        {
-            self.base.unique_path(self.vault, dest, &file_name)
-        } else {
-            desired.clone()
-        };
-        let note_name = base_name(&planned)
+        let planned =
+            if self.duplicates == DuplicateHandling::CreateCopy && self.vault.exists(&desired) {
+                self.base.unique_path(self.vault, dest, &file_name)
+            } else {
+                desired.clone()
+            };
+        // Drawings and the note share the canonical name; versioned
+        // re-import copies keep pointing at the same attachment name so
+        // identical bytes reuse the existing file.
+        let note_name = file_name
             .strip_suffix(".md")
-            .unwrap_or(base_name(&planned))
+            .unwrap_or(&file_name)
             .to_string();
+        let _ = planned;
 
         let mut images: HashMap<u32, String> = HashMap::new();
         if let Some(body) = &note.body {
@@ -276,15 +283,22 @@ impl SamsungRun<'_> {
             if self.ctx.should_stop() {
                 return Ok(());
             }
-            drawings.push(self.import_drawing(&note_name, strokes)?);
+            // One drawing failing to write is reported and left out, as
+            // the reference does; `?` here lost the whole note's text.
+            match self.import_drawing(&note_name, strokes) {
+                Ok(path) => drawings.push(path),
+                Err(err) => {
+                    self.ctx
+                        .report_failed_err(format!("{note_name} - Ink.svg"), err);
+                    drawings.push(None);
+                }
+            }
         }
 
         let content = convert::convert_samsung_note(
             note,
             &ConvertOptions {
-                embed_image: &|bind_id| {
-                    images.get(&bind_id).map(|path| format!("![[{path}]]"))
-                },
+                embed_image: &|bind_id| images.get(&bind_id).map(|path| format!("![[{path}]]")),
                 embed_drawing: &|index| {
                     drawings
                         .get(index)
@@ -300,6 +314,7 @@ impl SamsungRun<'_> {
             &title,
             &content,
             NoteWrite {
+                source_id: None,
                 times,
                 template_variables: None,
             },
@@ -317,9 +332,8 @@ impl SamsungRun<'_> {
 
     /// Read an `.sdocx` and parse its note. `Ok(None)` when the archive
     /// holds no `note.note` at all.
-    fn open_note<'a>(&self, file: &'a SourceFile) -> Result<Option<OpenedNote<'a>>> {
-        let bytes = file.read_bytes()?;
-        let zip = ZipSource::open(bytes)?;
+    fn open_note(&self, file: &SourceFile) -> Result<Option<OpenedNote>> {
+        let zip = ZipSource::from_source(file)?;
         let archive = zip.to_source_folder(&file.name)?;
         let container_prefix = format!("{}/", file.name);
         let entries = archive.files();
@@ -337,7 +351,7 @@ impl SamsungRun<'_> {
             Some(parent) => format!("{parent}/"),
             None => String::new(),
         };
-        let mut files: Vec<(String, &SourceFile)> = Vec::new();
+        let mut files: Vec<(String, SourceFile)> = Vec::new();
         for entry in &entries {
             let rel = entry
                 .fullpath
@@ -346,7 +360,7 @@ impl SamsungRun<'_> {
             if !rel.starts_with(&root) || hidden_zip_path(rel) {
                 continue;
             }
-            files.push((rel[root.len()..].to_string(), entry));
+            files.push((rel[root.len()..].to_string(), (*entry).clone()));
         }
 
         let mut pages: BTreeMap<String, Vec<u8>> = BTreeMap::new();

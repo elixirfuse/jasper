@@ -208,6 +208,7 @@ let _stubConfig = { accent_color: '#7c3aed', font_size: 16, delete_mode: 'system
 let setTypesConfigCalls = [];
 let saveTypesConfigCalls = 0;
 let _stubTypesConfig = { Author: 'text' };
+let setSettingsCalls = [];
 
 window.__TAURI__ = {
   core: {
@@ -237,6 +238,10 @@ window.__TAURI__ = {
               break;
             case 'save_types_config':
               saveTypesConfigCalls++;
+              resolve(undefined);
+              break;
+            case 'set_settings':
+              setSettingsCalls.push(args.settings);
               resolve(undefined);
               break;
             default:
@@ -523,6 +528,155 @@ async function runTests() {
     saveTypesConfigCalls === 1,
     'saveTypesConfigCalls=' + saveTypesConfigCalls
   );
+
+  // ── 9. Settings wiring audit regressions ───────────────────────────
+  state.vaultConfig = { accent_color: '#112233', font_size: 16, delete_mode: 'system' };
+
+  // 9a. A color input that is NOT the accent picker (e.g. a plugin's
+  // addColorPicker) must not overwrite accent_color.
+  setVaultConfigCalls = [];
+  const pluginColor = document.createElement('input');
+  pluginColor.type = 'color';
+  pluginColor.value = '#00ff00';
+  document.body.appendChild(pluginColor);
+  pluginColor.dispatchEvent(new Event('change', { bubbles: true }));
+  await new Promise(r => setTimeout(r, 30));
+  assert(
+    'non-accent color input change does not persist accent_color',
+    !setVaultConfigCalls.some(c => c.key === 'accent_color'),
+    'calls=' + JSON.stringify(setVaultConfigCalls)
+  );
+  pluginColor.remove();
+
+  // 9b. delete_mode select change persists.
+  setVaultConfigCalls = [];
+  const delSel = document.createElement('select');
+  delSel.id = 'delete-mode-select';
+  for (const v of ['system', 'trash', 'permanent']) {
+    const o = document.createElement('option'); o.value = v; delSel.appendChild(o);
+  }
+  document.body.appendChild(delSel);
+  delSel.value = 'permanent';
+  delSel.dispatchEvent(new Event('change', { bubbles: true }));
+  await new Promise(r => setTimeout(r, 30));
+  assert(
+    'delete-mode-select change calls setVaultConfig("delete_mode", "permanent")',
+    setVaultConfigCalls.length === 1 &&
+      setVaultConfigCalls[0].key === 'delete_mode' &&
+      setVaultConfigCalls[0].value === 'permanent',
+    'calls=' + JSON.stringify(setVaultConfigCalls)
+  );
+  delSel.remove();
+
+  // 9c. _persistSettings refuses to send a settings object that was never
+  // loaded from get_settings (set_settings overwrites every global field).
+  setSettingsCalls = [];
+  state.settings = { theme: 'dark' };
+  state.settingsLoaded = false;
+  _persistSettings();
+  await new Promise(r => setTimeout(r, 30));
+  assert(
+    '_persistSettings is a no-op before settings are loaded',
+    setSettingsCalls.length === 0,
+    'calls=' + JSON.stringify(setSettingsCalls)
+  );
+  state.settingsLoaded = true;
+  _persistSettings();
+  await new Promise(r => setTimeout(r, 30));
+  assert(
+    '_persistSettings sends set_settings { settings } once loaded',
+    setSettingsCalls.length === 1 && setSettingsCalls[0].theme === 'dark',
+    'calls=' + JSON.stringify(setSettingsCalls)
+  );
+  state.settingsLoaded = false;
+  state.settings = null;
+
+  // 9d. Vim checkbox reflects state.vimMode even with no vault open.
+  const vimBox = document.createElement('input');
+  vimBox.type = 'checkbox';
+  vimBox.id = 'setting-vim-mode';
+  document.body.appendChild(vimBox);
+  state.vaultConfig = null;
+  state.vimMode = true;
+  _applySettingsToPanel();
+  assert(
+    'vim checkbox reflects state.vimMode with no vault open',
+    vimBox.checked === true,
+    'checked=' + vimBox.checked
+  );
+  vimBox.remove();
+  state.vimMode = false;
+
+  // ── i18n: the settings strings moved out of code exist in all 16 locales
+  // (a missing key renders as the raw key, not as English).
+  const i18nKeys = ['settings.hotkeys.press_keys', 'settings.files.subfolder_invalid',
+    'settings.general.cli_toggle_failed', 'settings.general.cli_registered',
+    'settings.general.register_cli_failed', 'settings.appearance.accent_presets',
+    'settings.appearance.accent_jasper', 'settings.appearance.accent_malachite',
+    'settings.appearance.accent_lapis', 'settings.appearance.accent_ochre',
+    'settings.appearance.accent_amethyst', 'settings.appearance.accent_graphite',
+    'settings.community_plugins.install_prompt'];
+  const langs = Object.keys(TRANSLATIONS);
+  const missing = [];
+  for (const lang of langs) {
+    for (const k of i18nKeys) {
+      if (typeof TRANSLATIONS[lang][k] !== 'string' || !TRANSLATIONS[lang][k]) missing.push(lang + ':' + k);
+    }
+  }
+  assert('new settings i18n keys exist in all 16 locales',
+    langs.length === 16 && missing.length === 0,
+    'langs=' + langs.length + ' missing=' + JSON.stringify(missing));
+  // Full parity: every English key exists in every locale.
+  const enKeys = Object.keys(TRANSLATIONS.en);
+  const gaps = [];
+  for (const lang of langs) {
+    for (const k of enKeys) if (!(k in TRANSLATIONS[lang])) gaps.push(lang + ':' + k);
+  }
+  assert('every English key exists in all locales', gaps.length === 0,
+    'gaps=' + JSON.stringify(gaps.slice(0, 10)));
+  assert('interpolated CLI toast keeps the variable',
+    I18n.t('settings.general.cli_registered', { path: '/usr/local/bin/jasper' }).includes('/usr/local/bin/jasper'),
+    I18n.t('settings.general.cli_registered', { path: '/usr/local/bin/jasper' }));
+
+  // ── App version is read from the runtime, not a hardcoded literal.
+  const verHost = document.createElement('div');
+  verHost.innerHTML = SETTINGS_PANELS.general;
+  document.body.appendChild(verHost);
+  window.__TAURI__.app = { getVersion: () => Promise.resolve('9.8.7') };
+  _applySettingsToPanel();
+  await new Promise(r => setTimeout(r, 0));
+  const verEls = verHost.querySelectorAll('[data-app-version]');
+  assert('settings version spans show the runtime app version',
+    verEls.length === 2 && [...verEls].every(el => el.textContent === '9.8.7'),
+    [...verEls].map(el => el.textContent).join(','));
+  delete window.__TAURI__.app;
+  verHost.remove();
+
+  // ── Cross-window sync: app://settings-changed replaces this window's stale
+  // global settings and re-applies them (otherwise its next set_settings
+  // would undo the other window's change).
+  const applied = [];
+  window.applyTheme = () => applied.push('theme');
+  window.applyColorScheme = () => applied.push('scheme');
+  const prevLocale = I18n.currentLocale;
+  state.settings = { theme: 'dark', locale: 'en', cli: false };
+  state.settingsLoaded = false;
+  _applyGlobalSettingsChange({ theme: 'light', locale: 'es', cli: true, css_theme: 'slate' });
+  assert('settings-changed replaces stale global settings',
+    state.settings.theme === 'light' && state.settings.cli === true && state.settings.css_theme === 'slate',
+    JSON.stringify(state.settings));
+  assert('settings-changed marks settings loaded (so this window may persist)',
+    state.settingsLoaded === true);
+  assert('settings-changed re-applies theme and color scheme',
+    applied.includes('theme') && applied.includes('scheme'), JSON.stringify(applied));
+  assert('settings-changed switches the UI locale',
+    I18n.currentLocale === 'es', 'locale=' + I18n.currentLocale);
+  _applyGlobalSettingsChange(null);
+  assert('a malformed settings-changed payload is ignored',
+    state.settings.theme === 'light', JSON.stringify(state.settings));
+  I18n.init(prevLocale);
+  delete window.applyTheme;
+  delete window.applyColorScheme;
 
   printResults();
 }

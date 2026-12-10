@@ -31,6 +31,8 @@
 //   - url(...) values whose target is remote (http:, https:, protocol-relative //)
 // Local references (data:, jasper-vault:, relative, #fragments) are kept so
 // plugins can still ship bundled assets.
+// Primary layer is Rust: `read_plugin_file` returns styles.css already run
+// through `jasper_ui::css::sanitize_css`. This JS pass is the second layer.
 // ponytail: regex scrub, not a real CSS parser. It errs safe (a url() it can't
 // classify is neutralized) and can't be fooled by CSS comments hiding a scheme
 // because comments are stripped first. Upgrade to a tokenizing parser only if a
@@ -279,10 +281,21 @@ class Plugin extends Component {
   // reverses it without the plugin author having to remember to.
 
   addRibbonIcon(icon, title, callback) {
-    const el = document.createElement('div');
-    el.className = `plugin-ribbon-icon plugin-${this.manifest?.id ?? 'unknown'}`;
+    // Same element/class as Jasper's built-in rail buttons so it inherits
+    // their styling and keyboard focus.
+    const el = document.createElement('button');
+    el.type = 'button';
+    el.className = `ribbon-icon plugin-ribbon-icon plugin-${this.manifest?.id ?? 'unknown'}`;
     el.dataset.icon = icon;
     el.title = title;
+    el.setAttribute('aria-label', title || icon || '');
+    if (typeof setIcon === 'function') setIcon(el, icon);
+    // Obsidian ships Lucide icon ids ('dice', 'star') that Jasper doesn't
+    // bundle; only addIcon()-registered ids resolve. Fall back to a letter so
+    // the button is never invisible.
+    if (!el.firstChild) {
+      el.textContent = String(title || icon || '?').trim().charAt(0).toUpperCase() || '?';
+    }
     if (typeof callback === 'function') {
       this.registerDomEvent(el, 'click', callback);
     }
@@ -304,7 +317,12 @@ class Plugin extends Component {
 
   addCommand(command) {
     const id = `${this.manifest?.id ?? 'plugin'}:${command?.id ?? ''}`;
-    const namespaced = { ...command, id };
+    // Obsidian shows "<Plugin name>: <command name>" in the palette.
+    const pluginName = this.manifest?.name;
+    const name = (pluginName && command?.name && !String(command.name).startsWith(`${pluginName}: `))
+      ? `${pluginName}: ${command.name}`
+      : command?.name;
+    const namespaced = { ...command, id, name };
     this.app?.commands?.addCommand?.(namespaced);
     this.register(() => this.app?.commands?.removeCommand?.(id));
     return namespaced;
@@ -335,10 +353,26 @@ class Plugin extends Component {
     this.register(() => this.app?.viewRegistry?.unregisterExtensions?.(extensions));
   }
 
+  // Obsidian contract: handler(source, el, ctx) receives a fresh container
+  // div that REPLACES the <pre>, not the <code> element itself.
   registerMarkdownCodeBlockProcessor(language, handler) {
+    const lang = String(language ?? '');
+    const esc = (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(lang) : lang.replace(/[^\w-]/g, '\\$&');
     return this.registerMarkdownPostProcessor((el, ctx) => {
-      const blocks = el.querySelectorAll?.(`code.language-${language}`);
-      blocks?.forEach((block) => handler(block.textContent, block, ctx));
+      const blocks = el.querySelectorAll?.(`code.language-${esc}`);
+      blocks?.forEach((block) => {
+        const source = block.textContent;
+        const pre = block.parentElement?.tagName === 'PRE' ? block.parentElement : block;
+        const container = document.createElement('div');
+        container.className = `block-language-${lang}`;
+        pre.replaceWith(container);
+        try {
+          const r = handler(source, container, ctx);
+          if (r && typeof r.catch === 'function') r.catch(err => console.error(`[plugins] code block processor (${lang}) threw`, err));
+        } catch (err) {
+          console.error(`[plugins] code block processor (${lang}) threw`, err);
+        }
+      });
     });
   }
 
@@ -418,8 +452,16 @@ class Plugin extends Component {
   // Registers a global function accessible from the console.
   // Matches Obsidian (EH-0014 bite 2, method #17).
   registerGlobalFunc(name, fn) {
+    // Restore (not delete) on unload so a plugin reusing a Jasper global's name
+    // doesn't strip that global from the app.
+    const had = Object.prototype.hasOwnProperty.call(window, name);
+    const prev = window[name];
     window[name] = fn;
-    this.register(() => { delete window[name]; });
+    this.register(() => {
+      if (window[name] !== fn) return; // someone else replaced it since
+      if (had) window[name] = prev;
+      else delete window[name];
+    });
   }
 
   // Registers an instance-scoped function on the plugin instance.
@@ -453,7 +495,10 @@ class Plugin extends Component {
         data,
       });
     } catch (err) {
+      // Rethrow (Obsidian rejects too): swallowing makes the plugin believe
+      // its settings were persisted when they weren't.
       console.warn('[plugins] saveData() failed', err);
+      throw err;
     }
   }
 }

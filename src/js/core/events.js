@@ -169,6 +169,11 @@ function bindEvents() {
   $('help-modal')?.addEventListener('click', e => {
     if (e.target === $('help-modal')) $('help-modal').classList.add('hidden');
   });
+  $('vault-manager-modal')?.addEventListener('click', e => {
+    if (e.target === $('vault-manager-modal') && typeof closeVaultManager === 'function') {
+      closeVaultManager();
+    }
+  });
 
   // ── Input events
   $('qs-input')?.addEventListener('input', e => renderQuickSwitcherResults(e.target.value));
@@ -190,6 +195,7 @@ function bindEvents() {
       closeQuickSwitcher();
       closeCommandPalette();
       closeNewNoteModal();
+      if (typeof closeVaultManager === 'function') closeVaultManager();
       $('help-modal')?.classList.add('hidden');
       if (typeof cancelNoteComposerConfirm === 'function') cancelNoteComposerConfirm();
       else $('note-composer-confirm-modal')?.classList.add('hidden');

@@ -7,6 +7,19 @@
 
 // ── Plugin enable-state panel init (TODO.md §11) ───────────────────────────
 
+// Filter core plugin rows by name/description as the user types.
+function _bindCorePluginSearch() {
+  const input = document.querySelector('#settings-content .settings-search-input');
+  if (!input || input.dataset.bound) return;
+  input.dataset.bound = '1';
+  input.addEventListener('input', () => {
+    const q = input.value.trim().toLowerCase();
+    for (const row of document.querySelectorAll('#settings-content .settings-item')) {
+      row.style.display = !q || row.textContent.toLowerCase().includes(q) ? '' : 'none';
+    }
+  });
+}
+
 // Read core plugin states from disk, sync checkboxes, and wire change
 // handlers so toggling a plugin persists the full map immediately. The
 // static HTML's checked defaults are the Rust shipped defaults (so a
@@ -26,6 +39,7 @@ function syncCorePluginUi() {
 }
 
 async function _initCorePluginsPanel() {
+  _bindCorePluginSearch();
   document.querySelectorAll('#settings-content .core-plugin-options-btn[data-core-options-id]').forEach(btn => {
     const pid = btn.getAttribute('data-core-options-id');
     if (pid) {
@@ -35,7 +49,6 @@ async function _initCorePluginsPanel() {
       if (pid) renderSettingsPanel('core-plugin:' + pid);
     });
   });
-
   if (!window.__TAURI__) return; // headless test env — leave static defaults
   let states;
   try {
@@ -64,6 +77,40 @@ async function _initCorePluginsPanel() {
   }
 }
 
+// Obsidian manifests carry `fundingUrl` as a URL string or a {label: url}
+// map. Untrusted synced input: only an http(s) URL is accepted, so the
+// support button can never carry a javascript:/file: target.
+function _pluginFundingUrl(p) {
+  let raw = p && p.fundingUrl;
+  if (raw && typeof raw === 'object') raw = Object.values(raw).find(v => typeof v === 'string');
+  if (typeof raw !== 'string' || raw.length > 2048) return null;
+  try {
+    const u = new URL(raw);
+    return u.protocol === 'https:' || u.protocol === 'http:' ? u.href : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+// Row "+" opens Hotkeys filtered to the plugin's commands (ids are
+// "<pluginId>:<command>"), as in Obsidian.
+function _openPluginHotkeys(pluginId) {
+  selectSettingsTab('hotkeys');
+  const filter = $('hotkeys-filter');
+  if (filter) filter.value = pluginId + ':';
+  if (typeof renderHotkeysPanel === 'function') renderHotkeysPanel(pluginId + ':');
+}
+
+// Row heart: hand the funding URL to the OS browser. Navigating the webview to
+// an http(s) URL is intercepted by nav_policy.rs, which cancels the in-app load
+// and opens the URL through tauri-plugin-opener.
+function _openPluginFunding(url) {
+  const a = document.createElement('a');
+  a.href = url;
+  a.rel = 'noopener noreferrer';
+  a.click();
+}
+
 // Build one installed-plugin row. Manifest fields are untrusted synced input,
 // so every value goes through _escapeHtml() before the innerHTML sink. Author
 // comes from the plugin's own manifest; authored plugins that omit it fall
@@ -78,6 +125,7 @@ function _renderCommunityPluginRow(p, checked) {
     : I18n.t('settings.community_plugins.default_author');
   const authorText = ' · ' + I18n.t('settings.community_plugins.by_author', { author: _escapeHtml(author) });
   const verText = I18n.t('settings.community_plugins.version_label', { ver: _escapeHtml(p.version || '') });
+  const funding = _pluginFundingUrl(p);
   return `
     <div class="settings-item settings-item--top">
       <div class="settings-item-info">
@@ -87,8 +135,8 @@ function _renderCommunityPluginRow(p, checked) {
       </div>
       <div class="settings-item-control settings-item-control--actions">
         <button class="community-options-btn settings-icon-btn" data-plugin-id="${safeId}" title="Options" data-i18n-title="settings.community_plugins.opt_title" aria-labelledby="setting-community-plugin-${safeId}-lbl">⚙</button>
-        <button class="settings-icon-btn" title="Pin to ribbon" data-i18n-title="settings.community_plugins.pin_title" aria-labelledby="setting-community-plugin-${safeId}-lbl">+</button>
-        <button class="settings-icon-btn" title="Favorite" data-i18n-title="settings.community_plugins.fav_title" aria-labelledby="setting-community-plugin-${safeId}-lbl">♥</button>
+        <button class="community-hotkeys-btn settings-icon-btn" data-plugin-id="${safeId}" title="Hotkeys" data-i18n-title="settings.community_plugins.hotkeys_title" aria-labelledby="setting-community-plugin-${safeId}-lbl">+</button>
+        ${funding ? `<button class="community-support-btn settings-icon-btn" data-funding-url="${_escapeHtml(funding)}" title="Support the author" data-i18n-title="settings.community_plugins.support_title" aria-labelledby="setting-community-plugin-${safeId}-lbl">♥</button>` : ''}
         <button id="setting-community-plugin-${safeId}-uninstall" class="community-uninstall-btn settings-icon-btn settings-icon-btn--danger" data-plugin-id="${safeId}" title="Uninstall" data-i18n-title="settings.community_plugins.un_title" aria-labelledby="setting-community-plugin-${safeId}-lbl">🗑</button>
         <label class="toggle settings-toggle-spaced"><input type="checkbox" data-plugin-id="${safeId}" aria-labelledby="setting-community-plugin-${safeId}-lbl" aria-describedby="setting-community-plugin-${safeId}-desc" ${checked ? 'checked' : ''} /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
       </div>
@@ -98,6 +146,8 @@ function _renderCommunityPluginRow(p, checked) {
 // Render the installed community plugins from disk (api.listPlugins()), sync
 // each toggle to the enabled-ids list (api.getCommunityPlugins()), and wire
 // change handlers so toggling persists the full enabled-ids list.
+let _communityEnabledSet = new Set();
+
 async function _initCommunityPluginsPanel() {
   const listEl = $('community-plugins-list');
   if (!listEl) return; // shell not mounted
@@ -122,6 +172,8 @@ async function _initCommunityPluginsPanel() {
   if (!Array.isArray(plugins)) plugins = [];
   if (!Array.isArray(enabledIds)) enabledIds = [];
   const enabledSet = new Set(enabledIds);
+  // The install button binds once; it reads this so it sees the latest set.
+  _communityEnabledSet = enabledSet;
 
   const currentDesc = $('setting-community-current-desc');
   if (currentDesc) {
@@ -145,11 +197,17 @@ async function _initCommunityPluginsPanel() {
         enabledSet.add(id);
         // Consent gate: enabling a community plugin records per-device trust
         // + main.js SHA-256 hash before reconciling live plugins.
+        // A failed trust (main.js missing, vault mismatch) must not persist the
+        // enable: an enabled-but-untrusted plugin is dead-but-ticked.
         if (state.activeVaultId) {
           try {
             await api.trustPlugin(state.activeVaultId, id);
           } catch (err) {
             console.error('[settings] trustPlugin failed for', id, err);
+            enabledSet.delete(id);
+            cb.checked = false;
+            if (typeof _routeError === 'function') _routeError(err);
+            return;
           }
         }
         try {
@@ -195,6 +253,19 @@ async function _initCommunityPluginsPanel() {
     }
   }
   _refreshOptionsButtons();
+  if (typeof _initPluginCatalogUi === 'function') {
+    _initPluginCatalogUi(new Set(plugins.map(p => p.id)));
+  }
+
+  listEl.querySelectorAll('.community-hotkeys-btn').forEach(btn => {
+    btn.addEventListener('click', () => _openPluginHotkeys(btn.getAttribute('data-plugin-id') || ''));
+  });
+  listEl.querySelectorAll('.community-support-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const url = _pluginFundingUrl({ fundingUrl: btn.getAttribute('data-funding-url') });
+      if (url) _openPluginFunding(url);
+    });
+  });
 
   const searchInput = document.querySelector('#settings-content .settings-search-input');
   if (searchInput && !searchInput.dataset.bound) {
@@ -258,7 +329,7 @@ async function _initCommunityPluginsPanel() {
       if (dialog && typeof dialog.open === 'function') {
         folder = await dialog.open({ directory: true, multiple: false });
       } else {
-        folder = window.prompt('Choose the plugin folder to install');
+        folder = window.prompt(I18n.t('settings.community_plugins.install_prompt'));
       }
       if (!folder || !String(folder).trim()) return;
       folder = String(folder).trim();
@@ -269,8 +340,8 @@ async function _initCommunityPluginsPanel() {
         // (consent gate), so enabling-before-trust leaves it dead-but-ticked.
         if (state.activeVaultId) {
           await api.trustPlugin(state.activeVaultId, manifest.id);
-          enabledSet.add(manifest.id);
-          await api.setCommunityPlugins(Array.from(enabledSet));
+          _communityEnabledSet.add(manifest.id);
+          await api.setCommunityPlugins(Array.from(_communityEnabledSet));
         }
         await _reconcilePlugins();
       } catch (err) {

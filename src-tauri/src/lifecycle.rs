@@ -5,9 +5,10 @@ use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
 use crate::{
     cli, cli_server, commands,
     config::{
-        self, delete_window_state, load_global, save_global, should_show_starter, SettingsError,
+        self, delete_window_state, load_global, reconcile_legacy_vault_path, save_global,
+        should_show_starter, SettingsError,
     },
-    nav_policy, protocol, AppState, VAULT_SCHEME,
+    nav_policy, new_vault_id, protocol, AppState, VAULT_SCHEME,
 };
 
 /// The main entrypoint for the Jasper backend application. Initializes the Tauri builder,
@@ -76,10 +77,18 @@ pub fn run() {
             // argv. Show the full main window for it instead of the starter.
             let argv: Vec<String> = std::env::args().collect();
             let cwd = std::env::current_dir().ok();
+            let no_vault =
+                is_no_vault_launch(&argv, std::env::var("JASPER_NO_VAULT").ok().as_deref());
+            if let Some(state) = app.try_state::<AppState>() {
+                state
+                    .no_vault_mode
+                    .store(no_vault, std::sync::atomic::Ordering::Relaxed);
+            }
             let external_files =
                 crate::external_open::openable_files_from_args(&argv, cwd.as_deref());
             let deep_links = commands::deep_link::deep_links_from_args(&argv);
-            let show_starter = external_files.is_empty()
+            let show_starter = !no_vault
+                && external_files.is_empty()
                 && deep_links.is_empty()
                 && app
                     .try_state::<AppState>()
@@ -88,6 +97,7 @@ pub fn run() {
             if show_starter {
                 spawn_starter_window(app.handle());
             } else if let Some(main) = app.get_webview_window("main") {
+                commands::startup::enlarge_window_to_screen(&main);
                 let _ = main.show();
             }
             let cli_enabled = app
@@ -151,6 +161,7 @@ pub fn run() {
             commands::get_file_tags,
             commands::rename_tag,
             commands::add_vault,
+            commands::inspect_vault_target,
             commands::create_vault,
             commands::remove_vault,
             commands::list_vaults,
@@ -187,6 +198,8 @@ pub fn run() {
             commands::uninstall_plugin,
             commands::install_plugin,
             commands::is_plugin_trusted,
+            commands::plugin_trust_status,
+            commands::read_trusted_plugin_main,
             commands::trust_plugin,
             commands::revoke_plugin_trust,
             commands::plugin_request_url,
@@ -199,14 +212,23 @@ pub fn run() {
             commands::query_base,
             commands::set_frontmatter_property,
             commands::list_system_fonts,
+            commands::keychain_list,
+            commands::keychain_set,
+            commands::keychain_delete,
+            commands::plugin_catalog_list,
+            commands::plugin_catalog_install,
+            commands::plugin_catalog_check_updates,
             commands::check_for_update,
             commands::install_update,
             commands::expand_template,
+            commands::merge_template_frontmatter,
             commands::list_template_files,
             cli_server::register_cli,
             cli_server::take_pending_cli_events,
             commands::get_index_status,
             commands::get_startup_snapshot,
+            commands::get_startup_flags,
+            commands::promote_starter_window,
             commands::import_dropped_path,
             commands::merge_notes,
             commands::extract_note_section,
@@ -269,12 +291,13 @@ fn spawn_starter_window(app: &AppHandle) {
     }
     let result = WebviewWindowBuilder::new(app, "starter", WebviewUrl::App("index.html".into()))
         .title("Jasper")
-        .inner_size(800.0, 650.0)
-        .resizable(false)
+        .inner_size(1440.0, 900.0)
+        .resizable(true)
         .center()
         .build();
-    if let Err(e) = result {
-        eprintln!("[startup] failed to spawn starter window: {e:?}");
+    match result {
+        Ok(win) => commands::startup::enlarge_window_to_screen(&win),
+        Err(e) => eprintln!("[startup] failed to spawn starter window: {e:?}"),
     }
 }
 
@@ -371,18 +394,33 @@ fn startup_reconcile(app: &AppHandle) -> Result<(), SettingsError> {
         let _ = delete_window_state(app, id);
         crate::commands::startup::delete_snapshot(app, id);
     }
+    let install_dir = commands::registry::helpers::app_install_dir();
+    let reconciled = reconcile_legacy_vault_path(&mut cfg, install_dir.as_deref(), new_vault_id);
     if !stale.is_empty() {
         eprintln!(
             "[startup] pruned {} stale vault(s): {:?}",
             stale.len(),
             stale
         );
+    }
+    if reconciled || !stale.is_empty() {
         save_global(app, &cfg)?;
     }
     if let Some(state) = app.try_state::<AppState>() {
         *state.config.lock().unwrap() = cfg;
     }
     Ok(())
+}
+
+/// True when launched with `--no-vault` or `JASPER_NO_VAULT=1`/`true`.
+pub(crate) fn is_no_vault_launch(argv: &[String], env_val: Option<&str>) -> bool {
+    if argv.iter().any(|a| a == "--no-vault") {
+        return true;
+    }
+    matches!(
+        env_val.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "true")
+    )
 }
 
 pub(crate) fn sync_cli_daemon(app: &AppHandle, want_enabled: bool) {
@@ -400,5 +438,22 @@ pub(crate) fn sync_cli_daemon(app: &AppHandle, want_enabled: bool) {
         }
     } else if !want_enabled && guard.take().is_some() {
         eprintln!("[cli] daemon stopped");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_no_vault_launch;
+
+    #[test]
+    fn no_vault_launch_detects_flag_and_env() {
+        let bare = vec!["jasper".to_string()];
+        assert!(!is_no_vault_launch(&bare, None));
+        assert!(!is_no_vault_launch(&bare, Some("0")));
+        assert!(!is_no_vault_launch(&bare, Some("false")));
+        assert!(is_no_vault_launch(&bare, Some("1")));
+        assert!(is_no_vault_launch(&bare, Some("TRUE")));
+        let flagged = vec!["jasper".to_string(), "--no-vault".to_string()];
+        assert!(is_no_vault_launch(&flagged, None));
     }
 }

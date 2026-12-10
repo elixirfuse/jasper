@@ -40,6 +40,9 @@ fn query_head_len(text: &str) -> Option<usize> {
     }
 }
 
+/// Deepest `{and:}`/`{or:}`/`{not:}` nesting translated.
+const MAX_GROUP_DEPTH: usize = 32;
+
 /// The matching `}` for the `{` at `from`, counting depth
 /// (`matchingBrace`). Byte index of the closer, or `None`.
 fn matching_brace(text: &str, from: usize) -> Option<usize> {
@@ -120,7 +123,7 @@ fn find_query_head(text: &str) -> Option<usize> {
 /// The clause becomes `block:(...)` when it translates; `None` otherwise
 /// (`translateClause`).
 fn translate_clause(clause: &str) -> Option<String> {
-    let translated = translate_group(clause.trim())?;
+    let translated = translate_group(clause.trim(), 0)?;
     Some(format!("block:({translated})"))
 }
 
@@ -128,7 +131,14 @@ fn translate_clause(clause: &str) -> Option<String> {
 /// space-separated, `OR`-joined, or `-`-prefixed term list
 /// (`translateGroup`, matching `^\{\s*(and|or|not)\s*:([\s\S]*)\}$` on
 /// the trimmed group). Any other shape fails.
-fn translate_group(group: &str) -> Option<String> {
+fn translate_group(group: &str, depth: usize) -> Option<String> {
+    // Each nested group recurses once (and rescans its body for braces):
+    // a hostile query nested thousands deep overflowed the stack, an
+    // uncatchable abort. Past the cap the query is left as written, like
+    // any clause the vault cannot express.
+    if depth >= MAX_GROUP_DEPTH {
+        return None;
+    }
     let trimmed = group.trim();
     if !trimmed.ends_with('}') {
         return None;
@@ -163,7 +173,7 @@ fn translate_group(group: &str) -> Option<String> {
             translated.push(term.to_string());
             continue;
         }
-        let nested = translate_group(term)?;
+        let nested = translate_group(term, depth + 1)?;
         translated.push(format!("({nested})"));
     }
     match word.to_ascii_lowercase().as_str() {

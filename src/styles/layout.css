@@ -203,7 +203,10 @@ body.platform-mac.titlebar-overlay .ribbon { padding-top: calc(8px + var(--heade
 
 /* Drag-to-reorder feedback */
 .tab-dragging { opacity: 0.4; }
-.tab.tab-drop-before { background: var(--accent-soft); border-color: var(--accent-border); }
+.tab.tab-drop-before {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
 
 .tab-close {
   color: var(--text-muted);
@@ -729,6 +732,19 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
 }
 
 /* ── Reading view ────────────────────────────────────────── */
+/* Settings > Editor (settings_ui.js _applyLayoutFlags).
+   Readable line length off: let prose use the full pane width.
+   Strict line breaks off (default, as in Obsidian): a single newline inside a
+   paragraph renders as a line break. pulldown-cmark keeps soft breaks as "\n"
+   in <p> text, so pre-line is enough. Scoped to <p> only: on <li> it would also
+   render the whitespace between block children as blank lines. */
+:root[data-readable-lines="off"] .reading-view-body { max-width: none; }
+:root:not([data-strict-breaks="on"]) .reading-view-body p { white-space: pre-line; }
+/* Settings > Interface toggles (same _applyLayoutFlags). The ribbon rule
+   needs !important to beat collapse/resize inline styles. */
+:root[data-ribbon="off"] .ribbon { display: none !important; }
+:root[data-inline-title="off"] .inline-title { display: none; }
+:root[data-tab-header="off"] .tab-actions { display: none; }
 /* Editor body hidden during reading view. */
 .editor-body.hidden { display: none; }
 
@@ -1055,6 +1071,15 @@ body.startup-snapshot #file-tree { opacity: 0.6; }
    Live preview is still a placeholder extension (cm-editor.js livePreviewExt),
    so Source mode is marked by the monospace editor font. */
 .is-source-mode .cm-content { font-family: var(--font-editor-mono, var(--font-mono)); }
+/* show_indentation_guides: one faint rule per 4-column indent level. The
+   width uses `ch`, so it is exact in source (mono) mode and approximate in
+   proportional fonts. */
+.cm-indent-guides {
+  background-image: repeating-linear-gradient(to right,
+    var(--border, rgba(127,127,127,0.25)) 0 1px, transparent 1px 4ch);
+  background-size: calc(var(--cm-indent-levels, 0) * 4ch) 100%;
+  background-repeat: no-repeat;
+}
 #view-mode-status { cursor: pointer; }
 
 /* ── Right-to-left interface (Settings > Interface) ──

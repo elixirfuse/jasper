@@ -21,19 +21,7 @@ pub fn set_settings(
 ) -> Result<(), SettingsError> {
     let (cli, cfg_snapshot) = {
         let mut cfg = state.config.lock().unwrap();
-        cfg.insider = settings.insider;
-        cfg.update_disabled = settings.update_disabled;
-        cfg.disable_gpu = settings.disable_gpu;
-        cfg.frame = settings.frame;
-        cfg.cli = settings.cli;
-        cfg.vault_path = settings.vault_path;
-        cfg.locale = settings.locale;
-        cfg.theme = settings.theme;
-        cfg.css_theme = settings.css_theme;
-        cfg.date_format = settings.date_format;
-        cfg.first_day_of_week = settings.first_day_of_week;
-        cfg.time_24h = settings.time_24h;
-        crate::config::datetime::sanitize(&mut cfg);
+        merge_webview_settings(&mut cfg, settings);
         (cfg.cli, cfg.clone())
     };
     // #41: Persist first, then sync the daemon. If save_global fails, the
@@ -41,8 +29,46 @@ pub fn set_settings(
     // is already dropped so sync_cli_daemon's bounded thread-join doesn't
     // block other commands.
     save_global(&app, &cfg_snapshot)?;
+    broadcast_settings(&app, &cfg_snapshot);
     sync_cli_daemon(&app, cli);
     Ok(())
+}
+
+/// Event every window listens on to adopt the saved global settings.
+pub(crate) const EVENT_SETTINGS_CHANGED: &str = "app://settings-changed";
+
+/// Tell every window the persisted global settings. `set_settings` overwrites
+/// every webview-writable field from the sender's copy, so a window holding a
+/// stale `state.settings` would otherwise undo another window's change on its
+/// next save. Same payload shape as `get_settings`. Only called after a
+/// successful save, so windows never adopt a value that isn't on disk.
+fn broadcast_settings(app: &AppHandle, cfg: &Settings) {
+    use tauri::Emitter;
+    if let Err(e) = app.emit(EVENT_SETTINGS_CHANGED, cfg) {
+        eprintln!("[settings] settings-changed emit error: {e:?}");
+    }
+}
+
+/// Copy the webview-writable global fields from `incoming` into `cfg`, then
+/// sanitize. Everything else (registry, trust stores, recovery, sync) has its
+/// own command and is never taken from the webview payload.
+pub(crate) fn merge_webview_settings(cfg: &mut Settings, incoming: Settings) {
+    cfg.insider = incoming.insider;
+    cfg.update_disabled = incoming.update_disabled;
+    cfg.disable_gpu = incoming.disable_gpu;
+    cfg.frame = incoming.frame;
+    cfg.cli = incoming.cli;
+    // `vault_path` is deliberately NOT copied: the webview never writes it,
+    // and it feeds `reconcile_legacy_vault_path`, which auto-registers that
+    // directory as a vault on next launch. The vault root must only come
+    // from an explicit user action (lib.rs threat model).
+    cfg.locale = incoming.locale;
+    cfg.theme = incoming.theme;
+    cfg.css_theme = incoming.css_theme;
+    cfg.date_format = incoming.date_format;
+    cfg.first_day_of_week = incoming.first_day_of_week;
+    cfg.time_24h = incoming.time_24h;
+    crate::config::datetime::sanitize(cfg);
 }
 
 /// Toggle just the CLI flag.
@@ -52,11 +78,13 @@ pub fn set_cli_enabled(
     state: State<AppState>,
     app: AppHandle,
 ) -> Result<(), SettingsError> {
-    {
+    let snapshot = {
         let mut cfg = state.config.lock().unwrap();
         cfg.cli = enabled;
         save_global(&app, &cfg)?;
-    }
+        cfg.clone()
+    };
+    broadcast_settings(&app, &snapshot);
     sync_cli_daemon(&app, enabled);
     Ok(())
 }
@@ -89,7 +117,20 @@ pub fn set_vault_config(
     if state.vault_root().is_none() {
         return Err(VaultError::NoVault);
     }
-    state.active_vault_config.lock().unwrap().insert(key, value);
+    let mut cfg = state.active_vault_config.lock().unwrap();
+    cfg.insert(key.clone(), value);
+    // Same validator `load` runs, so an out-of-range value never reaches
+    // split_save or other windows via get_vault_config.
+    crate::vault_config::validate_config(&mut cfg);
+    // Record the post-validation value as unsaved so a watcher reload inside
+    // the frontend's save debounce can't drop it. Lock order: active, pending.
+    if let Some(v) = cfg.get(&key) {
+        state
+            .pending_vault_config
+            .lock()
+            .unwrap()
+            .insert(key, v.clone());
+    }
     Ok(())
 }
 
@@ -206,9 +247,22 @@ pub fn save_sync_session(
     session: Option<crate::sync::rest::AccountSession>,
     state: State<AppState>,
 ) -> Result<(), SettingsError> {
-    let mut cfg = state.config.lock().unwrap().clone();
+    let snapshot = store_sync_session(&state.config, session);
+    crate::config::save_global(&app, &snapshot)
+}
+
+/// Write the session into the LIVE in-memory config and return a snapshot to
+/// save. Storing into a clone (the old behavior) left memory without the
+/// session: `get_sync_session` reported signed-out, and the next `set_settings`
+/// saved the stale in-memory config over it, silently signing the user out.
+#[cfg(feature = "sync")]
+fn store_sync_session(
+    config: &std::sync::Mutex<Settings>,
+    session: Option<crate::sync::rest::AccountSession>,
+) -> Settings {
+    let mut cfg = config.lock().unwrap();
     crate::sync::transport::SyncSessionStore::store(&mut cfg, session);
-    crate::config::save_global(&app, &cfg)
+    cfg.clone()
 }
 
 /// Return the currently-stored sync account session, if any.
@@ -276,4 +330,65 @@ pub fn import_obsidian_config(
     flush_hotkeys(&state)?;
     flush_types_config(&state)?;
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(feature = "sync")]
+    #[test]
+    fn sync_session_survives_a_later_settings_save() {
+        let config = std::sync::Mutex::new(Settings::default());
+        let session = crate::sync::rest::AccountSession {
+            token: "tok-1".into(),
+            email: String::new(),
+            name: String::new(),
+        };
+        let saved = store_sync_session(&config, Some(session));
+        assert_eq!(
+            saved.sync_account.as_ref().map(|s| s.token.as_str()),
+            Some("tok-1")
+        );
+        // A later set_settings merges the webview payload into the live config
+        // and saves that; the session must still be in it.
+        let webview_copy = Settings::default();
+        merge_webview_settings(&mut config.lock().unwrap(), webview_copy);
+        let live = config.lock().unwrap();
+        assert_eq!(
+            live.sync_account.as_ref().map(|s| s.token.as_str()),
+            Some("tok-1")
+        );
+    }
+
+    #[test]
+    fn merge_ignores_webview_vault_path() {
+        let mut cfg = Settings {
+            vault_path: "/real/vault".to_owned(),
+            ..Settings::default()
+        };
+        let incoming = Settings {
+            vault_path: "/attacker/dir".to_owned(),
+            theme: "dark".to_owned(),
+            ..Settings::default()
+        };
+        merge_webview_settings(&mut cfg, incoming);
+        assert_eq!(cfg.vault_path, "/real/vault");
+        assert_eq!(cfg.theme, "dark");
+    }
+
+    #[test]
+    fn merge_sanitizes_bad_presentation_values() {
+        let mut cfg = Settings::default();
+        let incoming = Settings {
+            theme: "purple".to_owned(),
+            css_theme: "  ".to_owned(),
+            locale: String::new(),
+            ..Settings::default()
+        };
+        merge_webview_settings(&mut cfg, incoming);
+        assert_eq!(cfg.theme, "system");
+        assert_eq!(cfg.css_theme, "jasper");
+        assert_eq!(cfg.locale, "auto");
+    }
 }

@@ -13,6 +13,13 @@ use std::collections::HashSet;
 /// The separators spreadsheet apps write. The first wins a tie.
 const DELIMITERS: [char; 4] = [',', ';', '\t', '|'];
 
+/// Cells beyond the input size that rows may fill in. A short row gets an
+/// empty value per missing column, so without a budget a wide header over
+/// many near-empty rows (`x\n`) turned a tiny file into rows x columns
+/// map entries. Full rows never hit it: each cell costs at least its
+/// delimiter byte.
+pub(crate) const MAX_FILLED_CELLS: usize = 4_000_000;
+
 /// A parsed CSV document: the header names in file order, and one
 /// header-value map per data row (all values strings; extra fields beyond
 /// the headers are dropped, missing ones are empty).
@@ -20,6 +27,8 @@ const DELIMITERS: [char; 4] = [',', ';', '\t', '|'];
 pub struct ParsedCsv {
     pub headers: Vec<String>,
     pub rows: Vec<serde_json::Map<String, serde_json::Value>>,
+    /// Data rows left out because the cell budget ran out.
+    pub dropped_rows: usize,
 }
 
 impl ParsedCsv {
@@ -83,7 +92,13 @@ pub fn parse_csv(content: &str, has_header_row: bool) -> ParsedCsv {
         )
     };
 
-    let rows = data
+    let budget = content.len().saturating_add(MAX_FILLED_CELLS);
+    let kept = if headers.is_empty() {
+        data.len()
+    } else {
+        data.len().min(budget / headers.len())
+    };
+    let rows = data[..kept]
         .iter()
         .map(|fields| {
             let mut row = serde_json::Map::new();
@@ -95,7 +110,11 @@ pub fn parse_csv(content: &str, has_header_row: bool) -> ParsedCsv {
         })
         .collect();
 
-    ParsedCsv { headers, rows }
+    ParsedCsv {
+        headers,
+        rows,
+        dropped_rows: data.len() - kept,
+    }
 }
 
 /// Split raw CSV text into physical lines, keeping quoted newlines inside

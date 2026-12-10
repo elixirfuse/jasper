@@ -286,4 +286,61 @@ mod tests {
         let mut r = PbReader::new(&buf);
         assert_eq!(r.sint().unwrap(), 1);
     }
+
+    #[test]
+    fn varint_limits() {
+        // u64::MAX is exactly ten bytes and decodes.
+        let buf = encode_varint(u64::MAX);
+        assert_eq!(buf.len(), 10);
+        assert_eq!(PbReader::new(&buf).varint().unwrap(), u64::MAX);
+        // A tenth byte above 1 would overflow 64 bits.
+        let mut over = vec![0xff; 9];
+        over.push(0x02);
+        assert!(PbReader::new(&over).varint().is_err());
+        // Eleven continuation bytes never terminate within the cap.
+        assert!(PbReader::new(&[0x80; 11]).varint().is_err());
+        // zigzag of u64::MAX is i64::MIN without overflow.
+        assert_eq!(PbReader::new(&buf).sint().unwrap(), i64::MIN);
+    }
+
+    #[test]
+    fn lengths_past_the_buffer_are_refused() {
+        // A length of u64::MAX must not wrap the bounds check.
+        let mut buf = field_key(1, WIRE_LEN);
+        buf.extend(encode_varint(u64::MAX));
+        let mut r = PbReader::new(&buf);
+        r.next_field().unwrap();
+        assert!(r.bytes().is_err());
+        // One byte short.
+        let mut buf = encode_varint(3);
+        buf.extend_from_slice(&[1, 2]);
+        assert!(PbReader::new(&buf).bytes().is_err());
+        assert!(PbReader::new(&buf).sub().is_err());
+        // Truncated fixed-width values.
+        assert!(PbReader::new(&[1, 2, 3]).fixed32().is_err());
+        assert!(PbReader::new(&[1, 2, 3, 4, 5, 6, 7]).fixed64().is_err());
+    }
+
+    #[test]
+    fn group_wire_types_and_huge_field_numbers() {
+        for wire in [3u8, 4, 6, 7] {
+            assert!(PbReader::new(&[]).skip(wire).is_err(), "wire {wire}");
+        }
+        // A field number that truncates to 0 in u32 is refused, not wrapped
+        // into a valid-looking number.
+        let buf = encode_varint(1u64 << 35);
+        assert!(PbReader::new(&buf).next_field().is_err());
+    }
+
+    #[test]
+    fn step_budget_stops_long_scans() {
+        // MAX_STEPS one-byte fields: the scan must end in an error, not run
+        // unbounded.
+        let mut buf = Vec::new();
+        for _ in 0..(MAX_STEPS / 2 + 1) {
+            buf.extend(field_key(1, WIRE_VARINT));
+            buf.push(0);
+        }
+        assert!(top_level_fields(&buf).is_err());
+    }
 }

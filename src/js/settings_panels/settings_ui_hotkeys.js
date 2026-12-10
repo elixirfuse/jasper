@@ -132,7 +132,7 @@ function _beginHotkeyCapture(commandId) {
   if (!row) return;
   const kbd = row.querySelector('.hk-chord');
   if (kbd) {
-    kbd.textContent = 'Press keys…';
+    kbd.textContent = I18n.t('settings.hotkeys.press_keys');
     kbd.style.color = 'var(--accent-text)';
   }
   // Focus the document so the next keydown is captured here, not in an input.

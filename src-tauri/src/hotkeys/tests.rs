@@ -178,3 +178,38 @@ fn to_value_round_trips_through_from_value() {
     let back = from_value(obj);
     assert_eq!(back, m);
 }
+
+#[test]
+fn load_drops_hostile_ids_and_chords() {
+    let dir = unique_dir("hostile");
+    std::fs::create_dir_all(&dir).unwrap();
+    let long_chord = "a".repeat(MAX_CHORD_LEN + 1);
+    let long_id = "x".repeat(MAX_COMMAND_ID_LEN + 1);
+    let many: Vec<String> = (0..20).map(|i| format!("\"mod+{i}\"")).collect();
+    write_raw(
+        &dir,
+        &format!(
+            r#"{{"ok-cmd":["mod+,","mod+\u0007","{long_chord}"],"bad\nid":["mod+q"],"{long_id}":["mod+w"],"many":[{}]}}"#,
+            many.join(",")
+        ),
+    );
+    let m = load(&dir).unwrap();
+    assert_eq!(m.get("ok-cmd").unwrap(), &vec!["mod+,".to_owned()]);
+    assert!(!m.contains_key("bad\nid"));
+    assert!(!m.contains_key(&long_id));
+    assert_eq!(m.get("many").unwrap().len(), MAX_CHORDS_PER_COMMAND);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn load_caps_override_count() {
+    let dir = unique_dir("count");
+    std::fs::create_dir_all(&dir).unwrap();
+    let entries: Vec<String> = (0..MAX_OVERRIDES + 50)
+        .map(|i| format!("\"cmd-{i}\":[\"mod+{i}\"]"))
+        .collect();
+    write_raw(&dir, &format!("{{{}}}", entries.join(",")));
+    let overrides = read_overrides(&dir).unwrap();
+    assert_eq!(overrides.len(), MAX_OVERRIDES);
+    std::fs::remove_dir_all(&dir).ok();
+}

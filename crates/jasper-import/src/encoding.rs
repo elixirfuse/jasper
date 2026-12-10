@@ -38,6 +38,16 @@ fn detect_encoding(head: &[u8]) -> Detected {
 
     for label in charset_labels(&declaration) {
         if let Some(encoding) = Encoding::for_label(label.as_bytes()) {
+            // A declaration readable as ASCII proves the bytes are not
+            // UTF-16 (WHATWG treats such a declaration as UTF-8), and the
+            // replacement encoding (`iso-2022-kr`, `hz-gb-2312`, ...) would
+            // decode the whole note to one U+FFFD. Neither is usable here.
+            if encoding == encoding_rs::UTF_16LE || encoding == encoding_rs::UTF_16BE {
+                return Detected::WithOffset(encoding_rs::UTF_8, 0);
+            }
+            if encoding == encoding_rs::REPLACEMENT {
+                continue;
+            }
             return Detected::WithOffset(encoding, 0);
         }
     }
@@ -89,8 +99,7 @@ fn quoted_value(tail: &str) -> Option<String> {
         stripped.split('\'').next()?
     } else {
         // Unquoted: run of label characters.
-        rest.split(|c: char| matches!(c, '"' | '\'' | '>' | '/' | ';' | ' ' | '\t'))
-            .next()?
+        rest.split(['"', '\'', '>', '/', ';', ' ', '\t']).next()?
     };
     let label = value.trim();
     if label.is_empty() {
@@ -146,5 +155,55 @@ mod tests {
     #[test]
     fn plain_utf8_default() {
         assert_eq!(decode_text("héllo".as_bytes()), "héllo");
+    }
+
+    #[test]
+    fn a_readable_utf16_declaration_is_not_utf16() {
+        // A declaration the ASCII sniffer could read means the bytes are not
+        // UTF-16 (which would interleave NULs). Decoding them as UTF-16
+        // turned the whole note into CJK garbage; WHATWG maps it to UTF-8.
+        for label in ["utf-16", "UTF-16LE", "utf-16be"] {
+            let html = format!("<meta charset=\"{label}\"><p>héllo</p>");
+            assert_eq!(decode_text(html.as_bytes()), html, "{label}");
+        }
+        let xml = "<?xml version=\"1.0\" encoding=\"UTF-16\"?><note>ok</note>";
+        assert_eq!(decode_text(xml.as_bytes()), xml);
+    }
+
+    #[test]
+    fn replacement_labels_do_not_erase_the_document() {
+        // `iso-2022-kr` and friends resolve to the WHATWG replacement
+        // encoding, which decodes any input to a single U+FFFD.
+        for label in ["iso-2022-kr", "csiso2022kr", "hz-gb-2312", "iso-2022-cn"] {
+            let html = format!("<meta charset=\"{label}\"><p>body text</p>");
+            let decoded = decode_text(html.as_bytes());
+            assert!(decoded.contains("body text"), "{label}: {decoded:?}");
+        }
+    }
+
+    #[test]
+    fn hostile_declarations_do_not_panic() {
+        for bytes in [
+            &b""[..],
+            b"\xEF\xBB",
+            b"\xFF",
+            b"\xFE\xFF\x00",
+            b"charset",
+            b"charset=",
+            b"encoding=\"",
+            b"<meta charset='",
+            b"\xe9charset=\xe9\xe9",
+            b"charset=utf-8charset=charset=",
+        ] {
+            let _ = decode_text(bytes);
+        }
+        let long = format!("{}<meta charset=\"gbk\">", " ".repeat(DECLARATION_BYTES));
+        // Past the sniff window: plain UTF-8.
+        assert_eq!(decode_text(long.as_bytes()), long);
+    }
+
+    #[test]
+    fn utf16be_bom_decodes() {
+        assert_eq!(decode_text(&[0xFE, 0xFF, 0, b'o', 0, b'k']), "ok");
     }
 }

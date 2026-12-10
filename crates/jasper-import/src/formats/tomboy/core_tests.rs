@@ -311,3 +311,55 @@ fn huge_documents_hit_the_event_budget_as_an_error() {
     let result = parse_tomboy_note(&xml);
     assert!(result.is_err(), "event budget must stop the walk");
 }
+
+#[test]
+fn deep_paths_are_shared_not_copied_per_line() {
+    // Every text piece used to carry its own copy of the element path, so
+    // a deep path times many short lines multiplied the input: 30 nested
+    // lists with 100,000 one-character lines (200 KB of text) allocated
+    // about 45 MB of path strings. Pieces of one element now share one.
+    let xml = format!(
+        "<note><title>T</title><text><note-content>{}{}{}</note-content></text></note>",
+        "<list><list-item>".repeat(30),
+        "a\n".repeat(100_000),
+        "</list-item></list>".repeat(30)
+    );
+    let note = parse_tomboy_note(&xml).expect("parses");
+    let mut seen = std::collections::HashSet::new();
+    let mut unique_bytes = 0usize;
+    let mut sections = 0usize;
+    for line in &note.content {
+        for section in &line.sections {
+            sections += 1;
+            if seen.insert(section.xml_path.as_ptr()) {
+                unique_bytes += section.xml_path.len();
+            }
+        }
+    }
+    assert_eq!(sections, 100_000);
+    assert!(unique_bytes < 64 * 1024, "{unique_bytes} bytes of paths");
+}
+
+#[test]
+fn notebook_tags_cannot_break_out_of_the_frontmatter_list() {
+    // A tag is quoted into `tags: ["..."]`; a `"` or line break in it used
+    // to close the string and inject frontmatter keys of its own.
+    let xml = "<note><title>T</title><text><note-content>T\nbody</note-content></text>\
+               <tags><tag>system:notebook:a\"]\ninjected: yes\nb: [\"c\\</tag></tags></note>";
+    let note = parse_tomboy_note(xml).expect("parses");
+    let markdown = TomboyCoreConverter::new(TomboySettings::default()).convert_to_markdown(&note);
+    let frontmatter = markdown.split("\n---").next().unwrap();
+    assert!(
+        !frontmatter
+            .lines()
+            .any(|line| line.starts_with("injected:")),
+        "{markdown}"
+    );
+    let parsed = crate::yaml::parse_yaml(frontmatter.trim_start_matches("---\n"))
+        .and_then(|yaml| yaml.to_json_map())
+        .expect("frontmatter parses");
+    assert_eq!(
+        parsed["tags"],
+        serde_json::json!(["a\"]\ninjected: yes\nb: [\"c\\"])
+    );
+}

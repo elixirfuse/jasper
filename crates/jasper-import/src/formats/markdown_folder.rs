@@ -17,6 +17,9 @@ mod convert;
 #[path = "markdown_folder/convert_tests.rs"]
 mod convert_tests;
 #[cfg(test)]
+#[path = "markdown_folder/hostile_tests.rs"]
+mod hostile_tests;
+#[cfg(test)]
 #[path = "markdown_folder/importer_tests.rs"]
 mod importer_tests;
 mod links;
@@ -75,8 +78,9 @@ struct FolderRun<'a> {
     settings: FolderSettings,
     duplicates: DuplicateHandling,
     index: links::ImportedPathIndex,
-    /// Notes written this run: (source path, vault path), for the link pass.
-    markdown_files: Vec<(String, String)>,
+    /// Notes written this run: (source path, vault path, source times),
+    /// for the link pass.
+    markdown_files: Vec<(String, String, FileTimes)>,
     /// Whether any planned path differs from its source path, or any note
     /// carries an absolute link — either breaks source links.
     links_need_repair: bool,
@@ -322,7 +326,7 @@ impl MarkdownFolderImporter {
 /// Expand a picked archive into a source folder; a broken archive is
 /// reported and skipped.
 fn expand_zip(run: &mut FolderRun, file: &SourceFile) -> Result<Option<SourceFolder>> {
-    match crate::zipio::ZipSource::open(file.read_bytes()?) {
+    match crate::zipio::ZipSource::from_source(file) {
         Ok(zip) => match zip.to_source_folder(&file.name) {
             Ok(folder) => Ok(Some(folder)),
             Err(err) => {
@@ -419,6 +423,7 @@ fn import_note(run: &mut FolderRun, item: &PlannedItem) -> Result<()> {
         &item.file.basename,
         &final_markdown,
         NoteWrite {
+            source_id: None,
             times: item.file.times(),
             template_variables: None,
         },
@@ -427,8 +432,11 @@ fn import_note(run: &mut FolderRun, item: &PlannedItem) -> Result<()> {
     run.index.remember(&item.source_rel, outcome.path());
     run.note_planned_path(&item.source_rel, outcome.path());
     if outcome.written() {
-        run.markdown_files
-            .push((item.source_rel.clone(), outcome.path().to_string()));
+        run.markdown_files.push((
+            item.source_rel.clone(),
+            outcome.path().to_string(),
+            item.file.times(),
+        ));
         run.ctx.report_note_success(&item.file.name);
     }
     Ok(())
@@ -477,7 +485,7 @@ fn finalize_links(run: &mut FolderRun) {
     }
 
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for (source_rel, output_path) in &run.markdown_files {
+    for (source_rel, output_path, times) in &run.markdown_files {
         if !seen.insert(output_path.clone()) {
             continue;
         }
@@ -493,9 +501,11 @@ fn finalize_links(run: &mut FolderRun) {
             &run.index,
         );
         if rewritten != text {
-            if let Err(err) =
-                run.vault
-                    .write_file(output_path, rewritten.as_bytes(), FileTimes::default())
+            // The rewrite is a second write of the same note: pass the
+            // source times again, or the restored modified time is lost.
+            if let Err(err) = run
+                .vault
+                .write_file(output_path, rewritten.as_bytes(), *times)
             {
                 run.ctx.report_failed_err(source_rel, err);
             }

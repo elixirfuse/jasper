@@ -81,7 +81,7 @@ function showConfirmDeleteDialog(name) {
     msgEl.innerHTML = I18n.t('dialog.confirm_delete', { name: `<strong id="confirm-delete-name">${_escapeHtml(name)}</strong>` });
   }
   if (subEl) {
-    const mode = (state.vaultConfig && state.vaultConfig.delete_mode) || 'trash';
+    const mode = (state.vaultConfig && state.vaultConfig.delete_mode) || 'system';
     if (mode === 'permanent') {
       subEl.setAttribute('data-i18n-text', 'dialog.confirm_delete_sub_permanent');
       subEl.textContent = I18n.t('dialog.confirm_delete_sub_permanent');
@@ -113,6 +113,25 @@ function confirmDeleteAccept() {
 // Called by the "Cancel" button in the confirm-delete dialog.
 function confirmDeleteCancel() {
   _resolveConfirmDelete(false);
+}
+
+// ── Rename: update links? ─────────────────────────────────
+// Settings > Files and links > Automatically update internal links. On:
+// rewrite without asking. Off (the default, as in Obsidian): ask, but for a
+// file only when something actually links to it. Folder renames always ask
+// (backlinks are per file). A failed backlink lookup asks rather than guessing.
+async function _shouldUpdateLinksOnRename(rel, isFolder) {
+  const cfg = (typeof state !== 'undefined' && state.vaultConfig) || {};
+  if (cfg.auto_update_links === true) return true;
+  const name = rel.split('/').pop();
+  if (isFolder) return window.confirm(I18n.t('dialog.update_links_prompt_folder', { name }));
+  let count = null;
+  try {
+    const hits = await api.getBacklinks(rel, false);
+    count = new Set((hits || []).map(h => h.source_path)).size;
+  } catch (_) { /* unknown: ask */ }
+  if (count === 0) return false;
+  return window.confirm(I18n.t('dialog.update_links_prompt', { name, count: count == null ? '?' : count }));
 }
 
 // ── Tooltip ───────────────────────────────────────────────

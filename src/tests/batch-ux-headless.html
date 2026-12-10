@@ -218,6 +218,33 @@ async function runTests() {
   _activeTabObj = { id: 'g', type: 'graph' };
   assert('view-mode commands are no-ops on non-md tabs', setViewMode('source') === false);
 
+  // ── 6. Changing default_edit_mode re-applies to open editors: a tab with no
+  // explicit choice follows it; an explicit per-tab choice and reading view
+  // are left alone.
+  const follow = { id: 'a', type: 'md', path: 'A.md' };
+  const pinned = { id: 'b', type: 'md', path: 'B.md', sourceMode: false };
+  const reading = { id: 'c', type: 'md', path: 'C.md', readingView: true };
+  const leaves = {
+    'leaf-a': { id: 'leaf-a', activeTabId: 'a', tabs: [follow] },
+    'leaf-b': { id: 'leaf-b', activeTabId: 'b', tabs: [pinned] },
+    'leaf-c': { id: 'leaf-c', activeTabId: 'c', tabs: [reading] },
+  };
+  window.findNodeById = (_root, id) => leaves[id] || null;
+  state.workspace = { root: {} };
+  const mk = () => ({ calls: [], reconfigure(c) { this.calls.push(c); } });
+  window.editorHandles = new Map([['leaf-a', mk()], ['leaf-b', mk()], ['leaf-c', mk()]]);
+  state.vaultConfig.default_edit_mode = 'source';
+  reapplyDefaultEditMode();
+  const last = id => { const c = editorHandles.get(id).calls; return c.length ? c[c.length - 1].mode : null; };
+  assert('default_edit_mode change switches a following tab live', last('leaf-a') === 'source', 'a=' + last('leaf-a'));
+  assert('explicit per-tab mode is kept', last('leaf-b') === 'live', 'b=' + last('leaf-b'));
+  assert('reading-view pane is not reconfigured', editorHandles.get('leaf-c').calls.length === 0);
+  state.vaultConfig.default_edit_mode = 'live_preview';
+  reapplyDefaultEditMode();
+  assert('switching back restores live preview', last('leaf-a') === 'live', 'a=' + last('leaf-a'));
+  delete window.editorHandles;
+  delete window.findNodeById;
+
   printResults();
 }
 runTests().catch(e => { assert('runTests threw', false, String(e && e.stack || e)); printResults(); });

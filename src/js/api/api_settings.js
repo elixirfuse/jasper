@@ -21,6 +21,38 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // ── Community plugin catalog (plugin_catalog.rs) ─────
+  // Rust does every network fetch (GitHub hosts only); the webview CSP stays
+  // closed to remote origins.
+  pluginCatalogList() {
+    return window.__TAURI__.core.invoke('plugin_catalog_list')
+      .catch(err => { throw _normaliseError(err); });
+  },
+  pluginCatalogInstall(id, repo) {
+    return window.__TAURI__.core.invoke('plugin_catalog_install', { id, repo })
+      .catch(err => { throw _normaliseError(err); });
+  },
+  pluginCatalogCheckUpdates() {
+    return window.__TAURI__.core.invoke('plugin_catalog_check_updates')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // ── Keychain (Settings > Keychain) ───────────────────
+  // Secrets live in the OS credential store. Write-only by design: there is
+  // no get, so the webview (and plugins in it) can never read a value back.
+  keychainList() {
+    return window.__TAURI__.core.invoke('keychain_list')
+      .catch(err => { throw _normaliseError(err); });
+  },
+  keychainSet(name, value) {
+    return window.__TAURI__.core.invoke('keychain_set', { name, value })
+      .catch(err => { throw _normaliseError(err); });
+  },
+  keychainDelete(name) {
+    return window.__TAURI__.core.invoke('keychain_delete', { name })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // Toggle just the CLI flag (EH-0006) and spawn/stop the socket daemon to
   // match. Cheaper than setSettings when only the CLI toggle changed.
   setCliEnabled(enabled) {
@@ -209,6 +241,13 @@ Object.assign(api, {
   // main.js. Returns false when untrusted (default-deny).
   isPluginTrusted(vaultId, pluginId) {
     return window.__TAURI__.core.invoke('is_plugin_trusted', { vaultId, pluginId })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // 'trusted' | 'untrusted' | 'changed' ('changed' = trusted, but main.js no
+  // longer matches its pinned SHA-256, e.g. a sync pulled an update).
+  pluginTrustStatus(vaultId, pluginId) {
+    return window.__TAURI__.core.invoke('plugin_trust_status', { vaultId, pluginId })
       .catch(err => { throw _normaliseError(err); });
   },
 

@@ -532,12 +532,15 @@ fn replace_todo_done(text: &str) -> String {
 fn replace_bracketed_tags(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let bytes = text.as_bytes();
+    // Shared searches: per-tag searches of the rest of the block were
+    // quadratic over many unclosed `#[[`.
+    let mut closer = crate::scan::ForwardFind::new("]]");
+    let mut newline = crate::scan::ForwardFind::new("\n");
     let mut at = 0usize;
     while at + 1 < bytes.len() {
         if bytes[at] == b'#' && text[at + 1..].starts_with("[[") {
-            if let Some(rel) = text[at + 3..].find("]]") {
-                let close = at + 3 + rel;
-                if !text[at + 3..close].contains('\n') {
+            if let Some(close) = closer.find(text, at + 3) {
+                if newline.find(text, at + 3).is_none_or(|nl| nl > close) {
                     out.push_str(&text[at + 1..close + 2]);
                     at = close + 2;
                     continue;
@@ -678,7 +681,7 @@ mod tests {
     fn code_spans_keep_roam_syntax() {
         let source = "`{{[[TODO]]}} [[Page]] ^^mark^^ ((abc123)) #.rm-hide`";
         let converter = scrubber();
-        assert_eq!(converter.roam_markup_scrubber("Graph", "", &source), source);
+        assert_eq!(converter.roam_markup_scrubber("Graph", "", source), source);
     }
 
     #[test]

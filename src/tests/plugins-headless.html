@@ -84,12 +84,15 @@ function printResults() {
 <script src="../js/obsidian/files.js"></script>
 <script src="../js/obsidian/app.js"></script>
 <script src="../js/obsidian/settings.js"></script>
+<!-- core/text_fold.js: markdown.js's search folding delegates to foldTextWithMap. -->
+<script src="../js/core/text_fold.js"></script>
 <script src="../js/obsidian/markdown.js"></script>
 <!-- DOMPurify: setIcon() sanitizes plugin SVG at the innerHTML sink before
      injection, so the global must exist before ui.js's setIcon runs. -->
 <script src="../vendor/purify.min.js"></script>
 <script src="../js/obsidian/ui.js"></script>
 <script src="../js/obsidian/hotkeys.js"></script>
+<script src="../js/obsidian/dom.js"></script>
 <script src="../js/obsidian/obsidian.js"></script>
 <script src="../js/plugins/plugin_loader.js"></script>
 
@@ -722,6 +725,16 @@ async function runTests() {
     const simpleMiss = prepareSimpleSearch('cafe missing')('Café Latte');
     assert('prepareSimpleSearch matches folded multi-token query and rejects partial miss',
       simpleOk?.matched === true && simpleOk.matches.length === 2 && simpleMiss === null);
+    // Folding is delegated to core/text_fold.js (one JS fold table): the
+    // entries markdown.js's old private table had must still fold, and the
+    // result must agree with foldText.
+    const sigma = prepareSimpleSearch('οδοσ')('ΟΔΟΣ και οδος');
+    const capSharp = prepareSimpleSearch('strasse')('STRAẞE');
+    const dotI = prepareSimpleSearch('istanbul')('İstanbul');
+    assert('prepareSimpleSearch folds via text_fold.js (ς→σ, ẞ→ss, İ→i)',
+      sigma?.matched === true && capSharp?.matched === true && dotI?.matched === true &&
+      foldText('ς') === 'σ' && typeof _SEARCH_TRANSLIT === 'undefined',
+      JSON.stringify({ sigma: !!sigma, capSharp: !!capSharp, dotI: !!dotI }));
 
     // loadMermaid (Pele-backed) & loadPixi.
     const prevPele = window.pele;
@@ -804,8 +817,181 @@ async function runTests() {
     }
   }
 
+  // ── 20. Review fixes: commands, ribbon, globals, code blocks, loader, requestUrl ──
+  async function testReviewFixes() {
+    const app = new App();
+    const p = new Plugin(app, { id: 'rv', name: 'Review', dir: '/tmp/rv' });
+    p.load();
+
+    // addCommand prefixes the display name like Obsidian.
+    const cmd = p.addCommand({ id: 'go', name: 'Go', callback: () => {} });
+    assert('addCommand prefixes name with plugin name', cmd.name === 'Review: Go', cmd.name);
+
+    // checkCallback commands run, honor availability, and are hidden when unavailable.
+    let ran = 0, available = true;
+    p.addCommand({ id: 'chk', name: 'Chk', checkCallback: (checking) => {
+      if (!available) return false;
+      if (!checking) ran++;
+      return true;
+    } });
+    p.addCommand({ id: 'ed', name: 'Ed', editorCallback: () => {} });
+    assert('executeCommandById runs checkCallback(false)',
+      app.commands.executeCommandById('rv:chk') === true && ran === 1);
+    available = false;
+    assert('unavailable checkCallback command does not run',
+      app.commands.executeCommandById('rv:chk') === false && ran === 1);
+    assert('isCommandAvailable reflects checkCallback(true)', app.commands.isCommandAvailable('rv:chk') === false);
+    assert('editorCallback-only command is not available', app.commands.isCommandAvailable('rv:ed') === false);
+
+    // Ribbon icon mounts into the real rail as a visible button.
+    const rail = document.createElement('aside');
+    rail.id = 'ribbon';
+    rail.innerHTML = '<div class="ribbon-icons"></div>';
+    document.body.appendChild(rail);
+    const rb = p.addRibbonIcon('not-registered', 'Dice roller', () => {});
+    assert('addRibbonIcon mounts button into #ribbon .ribbon-icons',
+      rb.tagName === 'BUTTON' && rb.parentElement === rail.querySelector('.ribbon-icons'));
+    assert('addRibbonIcon falls back to a visible letter for unknown icon ids', rb.textContent === 'D', rb.textContent);
+
+    // registerGlobalFunc restores a pre-existing global instead of deleting it.
+    window._reviewExisting = 'jasper';
+    p.registerGlobalFunc('_reviewExisting', () => 1);
+    p.registerGlobalFunc('_reviewFresh', () => 2);
+
+    // Code-block processor: special-char language, container div replaces <pre>.
+    const host = document.createElement('div');
+    host.innerHTML = '<pre><code class="language-c++">int x;</code></pre>';
+    let gotSource = null, gotEl = null;
+    p.registerMarkdownCodeBlockProcessor('c++', (src, el) => { gotSource = src; gotEl = el; });
+    let threw = false;
+    try { await _runPluginPostProcessorsForTest(app, host); } catch (e) { threw = true; console.error(e); }
+    assert('code block processor handles c++ language without selector error', !threw && gotSource === 'int x;');
+    assert('code block processor gets a container div replacing <pre>',
+      gotEl && gotEl.tagName === 'DIV' && !host.querySelector('pre') && host.firstChild === gotEl);
+
+    p.unload();
+    assert('registerGlobalFunc restores prior global on unload', window._reviewExisting === 'jasper');
+    assert('registerGlobalFunc deletes a fresh global on unload', !('_reviewFresh' in window));
+    assert('ribbon button removed on unload', rb.parentNode === null);
+    rail.remove();
+    delete window._reviewExisting;
+
+    // _evalPlugin: sloppy-mode code works and top-level `this` is module.exports.
+    const sloppy = _evalPlugin(
+      'var isExports = this === module.exports; undeclaredGlobalForTest = 1; delete undeclaredGlobalForTest; module.exports = function F() {}; module.exports.self = isExports;',
+      'sloppy', '/tmp/s');
+    assert('_evalPlugin does not force strict mode and binds this to module.exports',
+      typeof sloppy === 'function' && sloppy.self === true);
+
+    // Loader reads main.js only through the verified command, never read_plugin_file.
+    const prevTauri = window.__TAURI__;
+    const calls = [];
+    try {
+      window.__TAURI__ = { core: { invoke: async (cmd, args) => {
+        calls.push(cmd + ':' + (args?.filename || ''));
+        if (cmd === 'read_trusted_plugin_main') {
+          return 'const { Plugin } = require("obsidian"); module.exports = class extends Plugin { onload() { window.__rvLoaded = true; } };';
+        }
+        if (cmd === 'read_plugin_file') return args.filename === 'manifest.json' ? '{"id":"rvload","name":"RV"}' : null;
+        if (cmd === 'plugin_request_url') {
+          window.__rvReq = args.req;
+          return { status: 200, headers: {}, text: 'hi', bytesBase64: 'AAH/' };
+        }
+        return null;
+      } } };
+      const app2 = new App();
+      await loadPlugins([{ id: 'rvload', dir: '/tmp/rvload' }], app2);
+      assert('loader evaluates main.js from read_trusted_plugin_main',
+        window.__rvLoaded === true && calls.includes('read_trusted_plugin_main:'));
+      assert('loader never reads main.js via read_plugin_file',
+        !calls.includes('read_plugin_file:main.js'), calls.join(' '));
+      await unloadAllPlugins(app2);
+
+      // requestUrl: ArrayBuffer body sent as bytes, contentType honored, base64 response decoded.
+      const res = await requestUrl({ url: 'https://x.test', method: 'POST',
+        body: new Uint8Array([1, 2, 255]).buffer, contentType: 'application/octet-stream' });
+      assert('requestUrl sends ArrayBuffer body as bytes',
+        Array.isArray(window.__rvReq.bodyBytes) && window.__rvReq.bodyBytes.join(',') === '1,2,255' && window.__rvReq.body === null);
+      assert('requestUrl applies contentType header', window.__rvReq.headers['Content-Type'] === 'application/octet-stream');
+      const view = new Uint8Array(res.arrayBuffer);
+      assert('requestUrl decodes base64 response bytes', view.length === 3 && view[0] === 0 && view[1] === 1 && view[2] === 255);
+    } finally {
+      window.__TAURI__ = prevTauri;
+      delete window.__rvLoaded;
+      delete window.__rvReq;
+    }
+  }
+
+  // Runs only the plugin half of the reading-view sweep against `app`.
+  async function _runPluginPostProcessorsForTest(app, host) {
+    for (const fn of app.markdownPostProcessors) await fn(host, { sourcePath: 'x.md' });
+  }
+
+  // ── 21. Obsidian DOM helper polyfill (obsidian/dom.js) ──
+  function testDomHelpers() {
+    assert('DOM helpers are not installed before a plugin loads',
+      typeof document.createElement('div').empty !== 'function' && typeof window.createEl !== 'function');
+    window._installObsidianDomHelpers();
+    const host = document.createElement('div');
+    host.innerHTML = '<p>old</p>';
+    host.empty();
+    assert('empty() removes all children', host.childNodes.length === 0);
+
+    const h = host.createEl('h2', { text: 'Title', cls: ['a', 'b c'], attr: { 'data-x': 1, hidden: false } });
+    assert('createEl appends with text, classes, attrs',
+      h.parentElement === host && h.textContent === 'Title' &&
+      h.classList.contains('a') && h.classList.contains('c') &&
+      h.getAttribute('data-x') === '1' && !h.hasAttribute('hidden'));
+    const first = host.createDiv({ cls: 'first', prepend: true });
+    assert('createDiv prepend inserts first', host.firstChild === first);
+    const sp = host.createSpan('inline', (el) => { el.dataset.cb = 'y'; });
+    assert('createSpan accepts class string and callback', sp.classList.contains('inline') && sp.dataset.cb === 'y');
+    const svg = host.createSvg('svg', { attr: { viewBox: '0 0 1 1' } });
+    assert('createSvg creates SVG-namespaced element', svg.namespaceURI === 'http://www.w3.org/2000/svg');
+
+    h.setText('<b>x</b>');
+    assert('setText never parses HTML', h.textContent === '<b>x</b>' && !h.querySelector('b'));
+    h.addClass('k1', 'k2'); h.removeClass('a'); h.toggleClass('t', true);
+    assert('addClass/removeClass/toggleClass/hasClass',
+      h.hasClass('k1') && h.hasClass('k2') && !h.hasClass('a') && h.hasClass('t'));
+    h.setAttr('aria-label', 'L'); h.setAttr('data-gone', null);
+    assert('setAttr sets and removes', h.getAttr('aria-label') === 'L' && !h.hasAttribute('data-gone'));
+    h.hide();
+    assert('hide() sets display none', h.style.display === 'none');
+    h.show();
+    assert('show() clears display', h.style.display === '');
+    assert('find/findAll query descendants', host.find('h2') === h && host.findAll('span').length === 1);
+
+    let delegated = null;
+    const onFn = (evt, target) => { delegated = target; };
+    host.on('click', '.inline', onFn);
+    sp.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    assert('on() delegates to matching descendant', delegated === sp);
+    delegated = null;
+    host.off('click', '.inline', onFn);
+    sp.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    assert('off() removes delegated listener', delegated === null);
+
+    h.detach();
+    assert('detach() removes element from parent', h.parentNode === null);
+    const frag = createFragment((f) => { f.createEl('i', { text: 'frag' }); });
+    assert('global createFragment builds via fragment createEl',
+      frag instanceof DocumentFragment && frag.firstChild?.textContent === 'frag');
+    assert('global createDiv/createEl exist', typeof createDiv === 'function' && createEl('a', { href: '#x' }).getAttribute('href') === '#x');
+    assert('helpers are non-enumerable', !Object.keys(Element.prototype).includes('addClass') &&
+      !Object.getOwnPropertyDescriptor(Node.prototype, 'empty').enumerable);
+
+    // setIcon on an unknown id now actually clears the element (it probes empty()).
+    const iconHost = document.createElement('span');
+    iconHost.textContent = 'stale';
+    setIcon(iconHost, 'no-such-icon');
+    assert('setIcon clears element for unknown icon once empty() exists', iconHost.textContent === '');
+  }
+
+  testDomHelpers();
   await testAsyncLoad();
   await testObsidian113To116Apis();
+  await testReviewFixes();
 
   printResults();
 }

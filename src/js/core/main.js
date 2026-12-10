@@ -264,6 +264,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   registerCliListener();
   // Guarded: headless fixtures that load main.js don't all load external_open.js.
   if (typeof registerExternalOpenListener === 'function') registerExternalOpenListener();
+  if (typeof syncPublishPluginUi === 'function') syncPublishPluginUi();
   registerCloseFlush();
   await _replayPendingCliEvents();
 });
@@ -317,6 +318,7 @@ async function _bootPlugins(vaultPathHint) {
     // Sidebar views gate on core-plugin enable state (sidebar_views.js).
     state.corePluginStates = coreStates;
     if (typeof mountSidebarViews === 'function') mountSidebarViews();
+    if (typeof syncPublishPluginUi === 'function') syncPublishPluginUi();
   } catch (err) {
     console.warn('[plugins] failed to read enable-state, skipping plugin load:', err);
     return;

@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Publish headless</title>
+  <link rel="stylesheet" href="../styles/base.css" />
+  <link rel="stylesheet" href="../styles/publish.css" />
+</head>
+<body>
+<div id="output"></div>
+<button class="ribbon-icon" id="ribbon-publish-btn" hidden data-action="publish-view-changes"></button>
+<div id="command-palette-modal" class="hidden"><input id="cp-input" /><div id="cp-results"></div></div>
+<div id="context-menu" class="hidden"></div>
+<div id="toast"></div>
+<div id="settings-content"></div>
+
+<script>
+'use strict';
+const results = []; let failures = 0;
+function assert(label, condition, detail) {
+  const pass = !!condition; if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+function finish() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const l = document.createElement('pre');
+    l.textContent = (r.pass ? 'PASS ' : 'FAIL ') + r.label + (r.detail ? ' : ' + r.detail : '');
+    out.appendChild(l);
+  });
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__ = results;
+}
+const $ = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+function _escapeHtml(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+function showToast(msg) { const t = $('toast'); if (t) t.textContent = msg; }
+function showContextMenu() {}
+function hideContextMenu() {}
+function openFileInEditor() {}
+function reloadVaultTree() { return Promise.resolve(); }
+function _activeLeaf() { return { id: 'leaf-1', tabs: [{ id: 't1', path: 'Public/Guide.md' }], activeTabId: 't1' }; }
+function displayName(p) { return (p || '').split('/').pop().replace(/\.md$/, ''); }
+
+let VAULT = [
+  { type: 'folder', name: 'Public', rel_path: 'Public', depth: 0 },
+  { type: 'file', name: 'Guide.md', rel_path: 'Public/Guide.md', depth: 1 },
+  { type: 'file', name: 'Ref.md', rel_path: 'Public/Ref.md', depth: 1 },
+  { type: 'file', name: 'Home.md', rel_path: 'Home.md', depth: 0 },
+];
+const DEFAULT_HOTKEYS = {};
+const COMMANDS = [{ id: 'open-settings', label: 'Open settings', shortcut: '' }];
+const state = {
+  activeVaultId: 'v1',
+  hotkeys: {},
+  corePluginStates: { publish: false },
+};
+let progressCb = null;
+let mockConfig = {
+  activeSiteId: null,
+  sites: [],
+  preview: { running: false, siteId: null, port: null, url: null },
+};
+let mockScan = [
+  { path: 'Public/Guide.md', status: 'changed', checked: true, size: 120, mtimeMs: 1, isNote: true },
+  { path: 'Public/Ref.md', status: 'new', checked: false, size: 80, mtimeMs: 1, isNote: true },
+  { path: 'Home.md', status: 'to-delete', checked: false, size: 50, mtimeMs: 1, isNote: true },
+];
+const calls = [];
+window.__TAURI__ = {
+  core: {
+    invoke: async (cmd, args) => {
+      calls.push({ cmd, args });
+      switch (cmd) {
+        case 'publish_get_config': return JSON.parse(JSON.stringify(mockConfig));
+        case 'publish_pick_output_dir': return { name: 'out', path: '/tmp/out' };
+        case 'publish_create_site': {
+          const site = {
+            id: 'site-1', slug: args.slug, name: args.name || args.slug, baseUrl: args.baseUrl || '',
+            outputDir: '/tmp/out',
+            options: { siteName: args.name, indexFile: '', logo: '', noindex: false, defaultTheme: 'system', showThemeToggle: true, showHoverPreview: true, hideTitle: false, readableLineLength: true, strictLineBreaks: false, slidingWindowMode: false, showNavigation: true, navigationOrder: [], navigationHiddenItems: [], showSearch: true, showGraph: true, showOutline: true, showBacklinks: true },
+            includedFolders: [], excludedFolders: [],
+          };
+          mockConfig.sites.push(site);
+          mockConfig.activeSiteId = site.id;
+          return JSON.parse(JSON.stringify(mockConfig));
+        }
+        case 'publish_scan_changes': return { siteId: 'site-1', items: JSON.parse(JSON.stringify(mockScan)), publishedCount: 2 };
+        case 'publish_find_linked': return ['Public/Ref.md'];
+        case 'publish_save_options': {
+          mockConfig.sites[0].options = args.options;
+          return JSON.parse(JSON.stringify(mockConfig));
+        }
+        case 'publish_set_filters': {
+          mockConfig.sites[0].includedFolders = args.included;
+          mockConfig.sites[0].excludedFolders = args.excluded;
+          return JSON.parse(JSON.stringify(mockConfig));
+        }
+        case 'publish_compare_file': return {
+          kind: 'text', path: args.path,
+          lines: [{ kind: 'same', text: '# Guide' }, { kind: 'del', text: 'old' }, { kind: 'add', text: 'new' }],
+        };
+        case 'publish_restore_file': return null;
+        case 'publish_apply_changes': {
+          if (progressCb) {
+            for (const a of args.actions) {
+              progressCb({ payload: { path: a.path, status: 'uploading', completed: 0, total: args.actions.length } });
+              progressCb({ payload: { path: a.path, status: a.action === 'delete' ? 'deleted' : 'published', completed: 1, total: args.actions.length } });
+            }
+            progressCb({ payload: { path: '', status: 'complete', completed: args.actions.length, total: args.actions.length } });
+          }
+          return { published: args.actions.length, deleted: 0, failed: [], cancelled: false };
+        }
+        default: return null;
+      }
+    }
+  },
+  event: {
+    listen: async (name, cb) => {
+      if (name === 'publish://progress') progressCb = cb;
+      return () => { progressCb = null; };
+    }
+  }
+};
+</script>
+<script src="../js/api/api.js"></script>
+<script src="../js/api/api_publish.js"></script>
+<script src="../js/translations/translations.js"></script>
+<script src="../js/core/l10n.js"></script>
+<script src="../js/core/text_fold.js"></script>
+<script src="../js/ui/modals_switcher.js"></script>
+<script src="../js/ui/publish.js"></script>
+<script src="../js/ui/publish_review.js"></script>
+<script src="../js/ui/publish_settings.js"></script>
+<script src="../js/ui/publish_progress.js"></script>
+<script>
+'use strict';
+(async () => {
+  try {
+    I18n.init('en');
+
+    // 1. Core plugin gating (ribbon + command palette)
+    syncPublishPluginUi();
+    assert('ribbon hidden when publish disabled', $('ribbon-publish-btn').hidden === true);
+    renderCommandResults('');
+    assert('command palette hides publish commands when disabled', !$('cp-results').textContent.includes('Publish:'));
+
+    state.corePluginStates.publish = true;
+    syncPublishPluginUi();
+    assert('ribbon shown when publish enabled', $('ribbon-publish-btn').hidden === false);
+    renderCommandResults('');
+    assert('command palette shows publish commands when enabled', $('cp-results').textContent.includes('Publish:'));
+
+    // 2. Manage Sites -> create site -> routes to Review Changes
+    await openPublishModal();
+    assert('opens manage sites when no sites exist', _pubState.section === 'sites');
+    $('pub-pick-new-dir').click();
+    await new Promise(r => setTimeout(r, 20));
+    $('pub-site-name').value = 'My Site';
+    $('pub-site-slug').value = 'my-site';
+    $('pub-save-site').click();
+    await new Promise(r => setTimeout(r, 30));
+    assert('creating site opens review section', _pubState.section === 'review' && !!$('pub-sections-host'));
+
+    // 3. Review Changes: Add Linked + text filter + Compare + Restore
+    $('pub-btn-add-linked').click();
+    await new Promise(r => setTimeout(r, 20));
+    const refItem = _pubState.diffItems.find(i => i.path === 'Public/Ref.md');
+    assert('add linked checks Public/Ref.md', refItem && refItem.checked === true);
+
+    $('pub-filter-input').value = 'Guide';
+    $('pub-filter-input').dispatchEvent(new Event('input'));
+    assert('filter narrows visible rows', document.querySelectorAll('.publish-tree-file').length >= 1);
+
+    await showPublishSection('compare', 'Public/Guide.md');
+    assert('compare renders diff lines', document.querySelectorAll('.publish-diff-line').length === 3);
+    $('pub-cmp-restore').click();
+    await new Promise(r => setTimeout(r, 10));
+    $('pub-rst-ok').click();
+    await new Promise(r => setTimeout(r, 20));
+    assert('restore invoked publish_restore_file', calls.some(c => c.cmd === 'publish_restore_file'));
+
+    // 4. Site Options + Navigation Customizer + Filters
+    await showPublishSection('options');
+    $('pub-btn-nav-custom').click();
+    await new Promise(r => setTimeout(r, 20));
+    assert('nav customizer renders published notes', document.querySelectorAll('.publish-nav-item').length >= 1);
+    $('pub-nav-save').click();
+    await new Promise(r => setTimeout(r, 20));
+    assert('saving nav customizer invokes publish_save_options', calls.some(c => c.cmd === 'publish_save_options'));
+
+    await showPublishSection('filters');
+    $('pub-inc-input').value = 'Public';
+    $('pub-inc-add').click();
+    await new Promise(r => setTimeout(r, 20));
+    assert('filters add invokes publish_set_filters', calls.some(c => c.cmd === 'publish_set_filters'));
+
+    // 5. Publish progress
+    await showPublishSection('review');
+    $('pub-btn-publish').click();
+    await new Promise(r => setTimeout(r, 40));
+    assert('progress completes and shows done bar', !$('pub-progress-done-bar').classList.contains('hidden'));
+  } catch (err) {
+    assert('unexpected error', false, err && err.stack || String(err));
+  } finally {
+    finish();
+  }
+})();
+</script>
+</body>
+</html>

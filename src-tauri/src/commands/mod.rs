@@ -18,6 +18,8 @@ pub mod helpers;
 pub mod merge;
 /// Tauri command handlers for the plugin system (discovery/listing).
 pub mod plugins;
+/// Tauri command handlers for Jasper Publish.
+pub mod publish;
 /// Tauri command handlers for File Recovery snapshots/history.
 pub mod recovery;
 /// Tauri command handlers for managing the vault registry.
@@ -56,6 +58,7 @@ pub use fonts::*;
 pub use fs::*;
 pub use merge::*;
 pub use plugins::*;
+pub use publish::*;
 pub use recovery::*;
 pub use registry::*;
 pub use search_meta::*;

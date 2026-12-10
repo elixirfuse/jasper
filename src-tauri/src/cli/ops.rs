@@ -28,6 +28,12 @@ usage: jasper [vault=<id|name>] <verb> [key=value ...]
   property:set path=<p> key=<k> value=<v>
   base:views file=<p.base>
   files [ext=md]
+  publish:site
+  publish:status [new|changed|deleted] [total]
+  publish:list [total]
+  publish:add [file=<name>|path=<p>|changed]
+  publish:remove [file=<name>|path=<p>]
+  publish:open [file=<name>|path=<p>]
   help
 Writes target the vault open in Jasper. Without `raw`, \\n and \\t in
 content are decoded and newlines are added so text lands on its own lines.";
@@ -68,6 +74,29 @@ pub enum VaultOp {
     Files {
         ext: Option<String>,
     },
+    PublishSite,
+    PublishStatus {
+        new: bool,
+        changed: bool,
+        deleted: bool,
+        total: bool,
+    },
+    PublishList {
+        total: bool,
+    },
+    PublishAdd {
+        file: Option<String>,
+        path: Option<String>,
+        changed: bool,
+    },
+    PublishRemove {
+        file: Option<String>,
+        path: Option<String>,
+    },
+    PublishOpen {
+        file: Option<String>,
+        path: Option<String>,
+    },
 }
 
 impl VaultOp {
@@ -75,7 +104,15 @@ impl VaultOp {
     pub fn is_write(&self) -> bool {
         !matches!(
             self,
-            VaultOp::Usage(_) | VaultOp::BaseViews { .. } | VaultOp::Files { .. }
+            VaultOp::Usage(_)
+                | VaultOp::BaseViews { .. }
+                | VaultOp::Files { .. }
+                | VaultOp::PublishSite
+                | VaultOp::PublishStatus { .. }
+                | VaultOp::PublishList { .. }
+                | VaultOp::PublishAdd { .. }
+                | VaultOp::PublishRemove { .. }
+                | VaultOp::PublishOpen { .. }
         )
     }
 }
@@ -89,6 +126,12 @@ const VERBS: &[&str] = &[
     "property:set",
     "base:views",
     "files",
+    "publish:site",
+    "publish:status",
+    "publish:list",
+    "publish:add",
+    "publish:remove",
+    "publish:open",
     "help",
 ];
 
@@ -138,6 +181,41 @@ pub fn parse_op(toks: &[String]) -> Option<VaultOp> {
             },
             "base:views" => VaultOp::BaseViews {
                 file: need("file")?,
+            },
+            "publish:site" => VaultOp::PublishSite,
+            "publish:status" => VaultOp::PublishStatus {
+                new: flag("new"),
+                changed: flag("changed"),
+                deleted: flag("deleted"),
+                total: flag("total"),
+            },
+            "publish:list" => VaultOp::PublishList {
+                total: flag("total"),
+            },
+            "publish:add" => {
+                let changed = flag("changed");
+                let file = get("file").filter(|s| !s.is_empty());
+                let path = get("path").filter(|s| !s.is_empty());
+                if !changed && file.is_none() && path.is_none() {
+                    return Err("file|path|changed".into());
+                }
+                VaultOp::PublishAdd {
+                    file,
+                    path,
+                    changed,
+                }
+            }
+            "publish:remove" => {
+                let file = get("file").filter(|s| !s.is_empty());
+                let path = get("path").filter(|s| !s.is_empty());
+                if file.is_none() && path.is_none() {
+                    return Err("file|path".into());
+                }
+                VaultOp::PublishRemove { file, path }
+            }
+            "publish:open" => VaultOp::PublishOpen {
+                file: get("file").filter(|s| !s.is_empty()),
+                path: get("path").filter(|s| !s.is_empty()),
             },
             _ => VaultOp::Files {
                 ext: get("ext").filter(|e| !e.is_empty()),
@@ -381,6 +459,16 @@ pub fn execute_op(root: &Path, op: &VaultOp, tpl: &TemplateCfg) -> Result<OpResu
                 .map(|n| n.rel_path)
                 .collect::<Vec<_>>()
                 .join("\n");
+        }
+        VaultOp::PublishSite
+        | VaultOp::PublishStatus { .. }
+        | VaultOp::PublishList { .. }
+        | VaultOp::PublishAdd { .. }
+        | VaultOp::PublishRemove { .. }
+        | VaultOp::PublishOpen { .. } => {
+            return Err(VaultError::InvalidPath(
+                "publish commands require the app session".into(),
+            ));
         }
     }
     Ok(out)

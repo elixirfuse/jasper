@@ -17,6 +17,20 @@ pub fn run_op<R: Runtime>(app: &AppHandle<R>, op: VaultOp) -> String {
     let Some(state) = app.try_state::<AppState>() else {
         return "error: app state unavailable".to_owned();
     };
+    if matches!(
+        op,
+        VaultOp::PublishSite
+            | VaultOp::PublishStatus { .. }
+            | VaultOp::PublishList { .. }
+            | VaultOp::PublishAdd { .. }
+            | VaultOp::PublishRemove { .. }
+            | VaultOp::PublishOpen { .. }
+    ) {
+        return match crate::publish::cli::execute_publish_op(app, &state, &op) {
+            Ok(m) => m,
+            Err(e) => format!("error: {e:?}"),
+        };
+    }
     match execute(&state, op) {
         Ok(m) => m,
         Err(e) => format!("error: {e:?}"),

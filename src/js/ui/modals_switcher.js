@@ -161,11 +161,16 @@ function renderCommandResults(query) {
       }
     }
   }
+  const publishCmds = (typeof isPublishEnabled === 'function' && isPublishEnabled()) ? [
+    { id: 'publish-view-changes', label: I18n.t('commands.publish-view-changes'), shortcut: '' },
+    { id: 'publish-current-file', label: I18n.t('commands.publish-current-file'), shortcut: '' },
+    { id: 'publish-open-live', label: I18n.t('commands.publish-open-live'), shortcut: '' },
+  ] : [];
   const commandsWithTranslatedLabels = COMMANDS.map(c => {
     const translatedLabel = c.id ? I18n.t("commands." + c.id) : c.label;
     const label = (translatedLabel && translatedLabel !== "commands." + c.id) ? translatedLabel : c.label;
     return { ...c, label };
-  }).concat(pluginCmds);
+  }).concat(publishCmds, pluginCmds);
 
   const filtered = query
     ? _fuzzyFilter(commandsWithTranslatedLabels, query, c => c.label)

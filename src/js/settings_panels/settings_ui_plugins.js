@@ -32,6 +32,7 @@ async function _initCorePluginsPanel() {
       // Live-apply sidebar view gating (sidebar_views.js) without a restart.
       state.corePluginStates = Object.assign({}, states);
       if (typeof mountSidebarViews === 'function') mountSidebarViews();
+      if (typeof syncPublishPluginUi === 'function') syncPublishPluginUi();
       api.setCorePlugins(states).catch(err => {
         console.error('[settings] setCorePlugins failed', err);
       });

@@ -55,6 +55,8 @@ pub mod parse;
 /// Plugin discovery and manifest validation (EH-0003).
 pub mod plugins;
 mod protocol;
+/// Jasper Publish: local static site generator, diff/filter engine, and preview server.
+pub mod publish;
 /// File Recovery: local per-device note snapshots.
 pub mod recovery;
 /// Search indexing and query evaluation logic.
@@ -191,6 +193,8 @@ pub struct AppState {
     /// come up. Separate from `pending_cli_events` because delivery is
     /// window-targeted and must work with the CLI toggle off.
     pub(crate) external_open: Mutex<external_open::ExternalOpenQueue>,
+    /// Per-session Jasper Publish state (pending picker dir, cancel token, preview server).
+    pub(crate) publish: publish::PublishSlots,
 }
 
 pub(crate) fn new_session_token() -> String {
@@ -221,6 +225,7 @@ impl Default for AppState {
             cli_daemon: Mutex::new(None),
             pending_cli_events: Mutex::new(Vec::new()),
             external_open: Mutex::new(external_open::ExternalOpenQueue::default()),
+            publish: publish::PublishSlots::default(),
         }
     }
 }
@@ -283,5 +288,6 @@ impl AppState {
     /// Clear identity on teardown; a lingering `jasper-vault://` URL then 503s.
     pub(crate) fn clear_identity(&self) {
         *self.identity_guard() = None;
+        self.publish.reset();
     }
 }

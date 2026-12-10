@@ -207,7 +207,26 @@ pub fn run() {
             commands::get_index_status,
             commands::get_startup_snapshot,
             commands::import_dropped_path,
-            commands::merge_notes
+            commands::merge_notes,
+            commands::publish_get_config,
+            commands::publish_pick_output_dir,
+            commands::publish_create_site,
+            commands::publish_update_site,
+            commands::publish_delete_site,
+            commands::publish_set_active_site,
+            commands::publish_set_filters,
+            commands::publish_save_options,
+            commands::publish_scan_changes,
+            commands::publish_find_linked,
+            commands::publish_apply_changes,
+            commands::publish_cancel,
+            commands::publish_compare_file,
+            commands::publish_restore_file,
+            commands::publish_start_preview,
+            commands::publish_stop_preview,
+            commands::publish_preview_status,
+            commands::publish_open_preview,
+            commands::publish_open_output_folder
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

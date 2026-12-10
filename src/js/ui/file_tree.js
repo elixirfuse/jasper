@@ -115,6 +115,9 @@ function renderFileTree() {
         ...(isFile ? [
           { label: 'Open in new tab', action: () => openFileInEditor(openName, relPath, null, { newTab: true }) },
           { label: 'Open to the right', action: () => openFileInEditor(openName, relPath, null, { splitDirection: 'horizontal' }) },
+          ...(typeof isPublishEnabled === 'function' && isPublishEnabled() ? [
+            { label: I18n.t('publish.action_publish_file'), action: () => publishCurrentFile(relPath) },
+          ] : []),
           null,
         ] : []),
         { label: 'Copy path' },

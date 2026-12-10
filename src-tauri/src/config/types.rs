@@ -161,6 +161,13 @@ pub struct GlobalConfig {
     #[serde(default)]
     pub file_recovery: crate::recovery::RecoverySettings,
 
+    /// Per-device local output directories for Jasper Publish sites, keyed by
+    /// `vault_id -> site_id -> canonical_output_dir`. Kept in `jasper.json`
+    /// (never inside synced `.jasper/publish.json`) so a synced vault cannot
+    /// direct writes to arbitrary host paths on another device.
+    #[serde(default)]
+    pub publish_targets: BTreeMap<String, BTreeMap<String, String>>,
+
     /// Sync account session (EH-0009 REST handshake), if the user has
     /// signed in. `None` means signed out. This is a *session* token
     /// (server-revocable) — the sync passphrase and any key derived from it

@@ -13,7 +13,7 @@ pub mod scanner;
 pub use extract::extract;
 /// Frontmatter key/value parser and frontmatter skipper (shared by search, metadata, render).
 pub(crate) use extract::{extract_frontmatter, skip_frontmatter};
-pub use render::render;
+pub use render::{render, render_for_publish, PublishHeading, RenderedPublishPage};
 
 /// Links and tags extracted from a markdown document.
 #[derive(Debug, PartialEq)]

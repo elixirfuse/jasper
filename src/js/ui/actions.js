@@ -429,6 +429,10 @@ function handleAction(action, btn) {
             label: activeTab && activeTab.pinned ? 'Unpin' : 'Pin',
             action: () => { togglePinTab(state.workspace, leafId, tabId); requestSaveWorkspace(); },
           },
+          ...(activeTab && activeTab.path && typeof isPublishEnabled === 'function' && isPublishEnabled() ? [
+            null,
+            { label: I18n.t('publish.action_publish_file'), action: () => publishCurrentFile(activeTab.path) },
+          ] : []),
         ]);
       }
       break;
@@ -470,6 +474,18 @@ function handleAction(action, btn) {
 
     case 'confirm-delete-accept':
       confirmDeleteAccept();
+      break;
+
+    case 'publish-view-changes':
+      if (typeof openPublishModal === 'function') openPublishModal();
+      break;
+
+    case 'publish-current-file':
+      if (typeof publishCurrentFile === 'function') publishCurrentFile();
+      break;
+
+    case 'publish-open-live':
+      if (typeof openCurrentFileInPublishedSite === 'function') openCurrentFileInPublishedSite();
       break;
 
     default:

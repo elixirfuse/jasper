@@ -1,0 +1,632 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Core plugins pack — headless</title>
+</head>
+<body>
+<div id="settings-modal" class="hidden"></div>
+<div id="settings-host"></div>
+<div id="workspace-root"></div>
+
+<script>
+'use strict';
+
+// Classic globals expected by l10n, core_plugin_options, note_composer,
+// unique_note, random_note, webviewer_history, and webviewer.
+const TRANSLATIONS = {};
+const $ = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+const _escapeHtml = s => String(s)
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&#39;');
+const displayName = p => String(p || '').split('/').pop().replace(/\.md$/i, '');
+
+window.__TAURI__ = {
+  core: { invoke: async () => null },
+  event: { listen: async () => () => {} },
+};
+
+const toasts = [];
+const showToast = msg => { toasts.push(String(msg)); };
+const editorSaveTimers = new Map();
+let _seq = 1;
+const _nextWorkspaceId = p => `${p || 'id'}-${_seq++}`;
+
+const registeredViews = {};
+const registerView = (name, def) => { registeredViews[name] = def; };
+const registeredSidebarViews = {};
+const registerSidebarView = def => { registeredSidebarViews[def.id] = def; };
+let sidebarRefreshes = 0;
+const refreshSidebarViews = () => { sidebarRefreshes++; };
+
+let VAULT = [];
+const state = {
+  corePluginStates: {
+    'note-composer': true,
+    'unique-note-creator': true,
+    'random-note': true,
+    'web-viewer': true,
+  },
+  vaultConfig: {
+    note_composer_replacement: 'link',
+    note_composer_template: '',
+    note_composer_confirm_merge: true,
+    unique_note_folder: '',
+    unique_note_template: '',
+    unique_note_format: 'YYYYMMDDHHmm',
+    webviewer_open_external_urls: true,
+    webviewer_markdown_folder: '',
+    delete_mode: 'trash',
+  },
+  workspace: {
+    root: {
+      kind: 'leaf',
+      id: 'leaf-1',
+      tabs: [],
+      activeTabId: null,
+    },
+    activeLeafId: 'leaf-1',
+  },
+  activePanel: 'files',
+};
+
+const _vaultConfigWrites = [];
+const _setVaultConfigKey = (k, v) => {
+  state.vaultConfig[k] = v;
+  _vaultConfigWrites.push([k, v]);
+};
+let lastSettingsPanel = null;
+const renderSettingsPanel = id => { lastSettingsPanel = id; };
+
+const _leafDom = new Map();
+function _ensureLeafDom(leafId) {
+  if (_leafDom.has(leafId)) return _leafDom.get(leafId);
+  const el = document.createElement('div');
+  el.className = 'workspace-leaf';
+  el.dataset.leafId = leafId;
+  el.innerHTML = `
+    <div data-role="active-file-title"></div>
+    <div data-role="editor-content"></div>
+    <div data-role="view-webviewer" class="hidden">
+      <input data-role="wv-address" />
+      <button data-role="wv-back"></button>
+      <button data-role="wv-forward"></button>
+      <button data-role="wv-reload"></button>
+      <button data-role="wv-reader-btn"></button>
+      <button data-role="wv-save-btn"></button>
+      <button data-role="wv-ext-btn"></button>
+      <button data-role="wv-zoom-out"></button>
+      <button data-role="wv-zoom-in"></button>
+      <div data-role="wv-viewport" style="width:640px;height:400px;"></div>
+      <div data-role="wv-reader" class="hidden"></div>
+      <div data-role="wv-blank" class="hidden"></div>
+    </div>`;
+  document.getElementById('workspace-root').appendChild(el);
+  _leafDom.set(leafId, el);
+  return el;
+}
+function _leafEl(leafId, role) {
+  const leaf = _leafDom.get(leafId);
+  return leaf ? leaf.querySelector(`[data-role="${role}"]`) : null;
+}
+
+const findNodeById = (node, id) => {
+  if (!node) return null;
+  if (node.id === id) return node;
+  if (Array.isArray(node.children)) {
+    for (const c of node.children) {
+      const hit = findNodeById(c, id);
+      if (hit) return hit;
+    }
+  }
+  return null;
+};
+const getAllLeafIds = node => {
+  if (!node) return [];
+  if (node.kind === 'leaf') return [node.id];
+  return (node.children || []).flatMap(getAllLeafIds);
+};
+const _activeLeaf = () => findNodeById(state.workspace.root, state.workspace.activeLeafId);
+const _activeTab = () => {
+  const leaf = _activeLeaf();
+  return leaf ? leaf.tabs.find(t => t.id === leaf.activeTabId) || null : null;
+};
+const closeTabInLeaf = (ws, leafId, tabId) => {
+  const leaf = findNodeById(ws.root, leafId);
+  if (!leaf) return;
+  leaf.tabs = leaf.tabs.filter(t => t.id !== tabId);
+  leaf.activeTabId = leaf.tabs[0]?.id || null;
+};
+const _afterTreeMutation = () => {};
+const flushPendingSave = () => {};
+const saveActiveTab = async () => {};
+const renderTabs = () => {};
+const renderFileTree = () => {};
+const setViewMode = () => {};
+const setLeftPanel = () => {};
+const requestSaveWorkspace = () => {};
+const unmountEditor = () => {};
+const _teardownGraph = () => {};
+const disposeCanvasLeaf = () => {};
+const showContextMenu = () => {};
+const reloadVaultTree = async () => {};
+
+const _editorHandles = new Map();
+const getEditorHandle = leafId => _editorHandles.get(leafId) || null;
+
+const _openedFiles = [];
+const openFileInEditor = async (name, path, lineNo, opts) => {
+  _openedFiles.push({ name, path, lineNo, opts });
+  const leaf = _activeLeaf();
+  if (!leaf) return;
+  let tab = !(opts && opts.newTab) && leaf.tabs.find(t => t.path === path);
+  if (!tab) {
+    tab = { id: _nextWorkspaceId('tab'), title: name, type: 'md', path, dirty: false, content: '' };
+    leaf.tabs.push(tab);
+  }
+  leaf.activeTabId = tab.id;
+  if (api.readFile) {
+    try { tab.content = await api.readFile(path); } catch (_) {}
+  }
+};
+
+function renderEditorForActiveTab(leafId) {
+  const leaf = findNodeById(state.workspace.root, leafId);
+  const tab = leaf?.tabs.find(t => t.id === leaf.activeTabId);
+  if (tab && tab.type === 'webviewer' && registeredViews.webviewer) {
+    registeredViews.webviewer.mount(leafId, tab);
+  }
+}
+
+let _nextSwitcherPick = null;
+function openQuickSwitcher(opts) {
+  if (_nextSwitcherPick && typeof opts.onPick === 'function') {
+    const { picked, meta } = _nextSwitcherPick;
+    _nextSwitcherPick = null;
+    opts.onPick(picked, meta);
+  }
+}
+
+const _apiCalls = [];
+const _mockFiles = new Map();
+const api = {
+  readFile: async rel => {
+    if (!_mockFiles.has(rel)) throw new Error('ENOENT: ' + rel);
+    return _mockFiles.get(rel);
+  },
+  createNote: async (rel, content) => {
+    _apiCalls.push({ fn: 'createNote', rel, content });
+    _mockFiles.set(rel, content);
+    return { type: 'file', name: rel.split('/').pop(), rel_path: rel };
+  },
+  mergeNotes: async (sources, target, createTarget, deleteMode, extra) => {
+    _apiCalls.push({ fn: 'mergeNotes', sources, target, createTarget, deleteMode, extra });
+    const prev = _mockFiles.get(target) || '';
+    const srcBody = _mockFiles.get(sources[0]) || '';
+    const joined = extra && extra.prepend ? `${srcBody}\n\n${prev}`.trim() : `${prev}\n\n${srcBody}`.trim();
+    _mockFiles.set(target, joined);
+    return { target, sources: [{ source: sources[0], deleted: true }], touched: [] };
+  },
+  extractNoteSection: async opts => {
+    _apiCalls.push({ fn: 'extractNoteSection', opts });
+    const updatedSource = 'Updated source after extract';
+    _mockFiles.set(opts.source, updatedSource);
+    _mockFiles.set(opts.target, 'Extracted slice');
+    return { target: opts.target, new_source_content: updatedSource, replacement: `[[${displayName(opts.target)}]]` };
+  },
+  webviewerEnsure: async (label, url, x, y, width, height) => {
+    _apiCalls.push({ fn: 'webviewerEnsure', label, url, x, y, width, height });
+  },
+  webviewerSetVisible: async (label, visible) => {
+    _apiCalls.push({ fn: 'webviewerSetVisible', label, visible });
+  },
+  webviewerClose: async label => {
+    _apiCalls.push({ fn: 'webviewerClose', label });
+  },
+  webviewerClearData: async () => {
+    _apiCalls.push({ fn: 'webviewerClearData' });
+  },
+  webviewerSetZoom: async (label, zoom) => {
+    _apiCalls.push({ fn: 'webviewerSetZoom', label, zoom });
+  },
+  webviewerNavAction: async (label, action) => {
+    _apiCalls.push({ fn: 'webviewerNavAction', label, action });
+  },
+  webviewerOpenExternal: async url => {
+    _apiCalls.push({ fn: 'webviewerOpenExternal', url });
+  },
+  webviewerFetchReader: async url => {
+    _apiCalls.push({ fn: 'webviewerFetchReader', url });
+    return { url, title: 'Page Title', html: '<h2>Section</h2><p>Body paragraph</p>' };
+  },
+};
+
+window.DOMPurify = { sanitize: h => h };
+window.JasperTurndown = h => h.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+</script>
+
+<script src="../js/core/l10n.js"></script>
+<script src="../js/translations/en.js"></script>
+<script src="../js/ui/date_fmt.js"></script>
+<script src="../js/settings_panels/core_plugin_options.js"></script>
+<script src="../js/ui/note_composer.js"></script>
+<script src="../js/ui/unique_note.js"></script>
+<script src="../js/ui/random_note.js"></script>
+<script src="../js/ui/webviewer_history.js"></script>
+<script src="../js/ui/webviewer.js"></script>
+
+<script>
+(async function run() {
+  const details = [];
+  let failures = 0;
+  const check = (label, pass, detail) => {
+    if (!pass) failures++;
+    details.push({ label, pass: !!pass, detail: pass ? '' : String(detail || '') });
+  };
+
+  I18n.init('en');
+  localStorage.clear();
+
+  function makeFakeDoc(lines) {
+    const lineObjs = [];
+    let offset = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const text = lines[i];
+      const from = offset;
+      const to = from + text.length;
+      lineObjs.push({ number: i + 1, text, from, to });
+      offset = to + 1;
+    }
+    const full = lines.join('\n');
+    return {
+      lines: lines.length,
+      length: full.length,
+      line: n => lineObjs[n - 1],
+      lineAt: pos => lineObjs.find(l => pos >= l.from && pos <= l.to) || lineObjs[lineObjs.length - 1],
+      sliceString: (a, b) => full.slice(a, b),
+    };
+  }
+
+  function makeFakeEditorView(text, from, to) {
+    let cur = text;
+    let sel = { from, to, head: to, anchor: from, empty: from === to };
+    const doc = makeFakeDoc(cur.split('\n'));
+    const view = {
+      state: {
+        doc,
+        selection: {
+          main: sel,
+          constructor: {
+            cursor: pos => ({ anchor: pos, head: pos, from: pos, to: pos, empty: true }),
+            range: (a, b) => ({ anchor: a, head: b, from: a, to: b, empty: a === b }),
+          },
+        },
+        sliceDoc: (a, b) => cur.slice(a, b),
+        changeByRange(fn) {
+          const res = fn(sel);
+          return { _apply: () => {
+            if (res.changes) {
+              cur = cur.slice(0, res.changes.from) + res.changes.insert + cur.slice(res.changes.to);
+            }
+            if (res.range) sel = res.range;
+          }};
+        },
+      },
+      dispatch(spec) {
+        if (spec && spec._apply) spec._apply();
+        else if (spec && spec.selection) {
+          sel = {
+            from: spec.selection.anchor,
+            to: spec.selection.head,
+            anchor: spec.selection.anchor,
+            head: spec.selection.head,
+            empty: spec.selection.anchor === spec.selection.head,
+          };
+          view.state.selection.main = sel;
+        }
+      },
+      focus() {},
+      getText: () => cur,
+      getSel: () => sel,
+    };
+    return view;
+  }
+
+  // 1. Note Composer: findHeadingSectionRange (skips fences, stops at <= level)
+  {
+    const doc = makeFakeDoc([
+      '# Top',
+      '## First',
+      'Paragraph',
+      '```md',
+      '## Fake heading inside fence',
+      '```',
+      '### Nested',
+      'Nested body',
+      '## Second',
+      'End',
+    ]);
+    const r = findHeadingSectionRange(doc, 2);
+    const extracted = doc.sliceString(r.from, r.to);
+    check('nc findHeadingSectionRange title', r.headingTitle === 'First', r.headingTitle);
+    check('nc findHeadingSectionRange keeps fence & nested heading', extracted.includes('## Fake heading inside fence') && extracted.includes('### Nested'), extracted);
+    check('nc findHeadingSectionRange stops before sibling ## Second', !extracted.includes('## Second'), extracted);
+  }
+
+  // 2. Note Composer: merge cancel via cancelNoteComposerConfirm, then confirm + skip + refresh open target tab
+  {
+    _ensureLeafDom('leaf-1');
+    _mockFiles.set('src.md', 'Source body');
+    _mockFiles.set('dst.md', 'Original target');
+    VAULT = [
+      { type: 'file', name: 'src.md', rel_path: 'src.md' },
+      { type: 'file', name: 'dst.md', rel_path: 'dst.md' },
+    ];
+    const dstView = makeFakeEditorView('Original target', 0, 0);
+    _editorHandles.set('leaf-1', { setDoc: t => { dstView._lastDoc = t; }, _view: () => dstView });
+    state.workspace.root.tabs = [
+      { id: 't-src', title: 'src', type: 'md', path: 'src.md', dirty: false, content: 'Source body' },
+      { id: 't-dst', title: 'dst', type: 'md', path: 'dst.md', dirty: false, content: 'Original target' },
+    ];
+    state.workspace.root.activeTabId = 't-src';
+
+    // 2a: Cancel via Escape helper resolves false without calling mergeNotes
+    _nextSwitcherPick = { picked: { rel_path: 'dst.md' }, meta: { shiftKey: true } };
+    const pCancel = startMergeCurrentFile('src.md');
+    cancelNoteComposerConfirm();
+    const ncModal = $('note-composer-confirm-modal');
+    check('nc confirm modal has aria-labelledby and confirm-dialog-actions',
+      ncModal.getAttribute('aria-labelledby') === 'nc-confirm-msg' && !!ncModal.querySelector('.confirm-dialog-actions'));
+    await pCancel;
+    await new Promise(r => setTimeout(r, 10));
+    check('nc merge cancelled does not call mergeNotes', !_apiCalls.some(c => c.fn === 'mergeNotes'), JSON.stringify(_apiCalls));
+    check('nc confirm modal hidden after cancel', $('note-composer-confirm-modal').classList.contains('hidden'));
+
+    // 2b: Accept with skip checkbox + prepend + refresh already-open dst.md tab
+    state.workspace.root.activeTabId = 't-dst';
+    _nextSwitcherPick = { picked: { rel_path: 'dst.md' }, meta: { shiftKey: true } };
+    startMergeCurrentFile('src.md');
+    $('nc-confirm-skip').checked = true;
+    $('nc-confirm-accept').click();
+    await new Promise(r => setTimeout(r, 20));
+    const mergeCall = _apiCalls.find(c => c.fn === 'mergeNotes');
+    check('nc single-mode prepend mergeNotes called', !!mergeCall && mergeCall.extra.singleMode === true && mergeCall.extra.prepend === true, JSON.stringify(mergeCall));
+    check('nc do-not-ask-again updates config', state.vaultConfig.note_composer_confirm_merge === false);
+    const dstTab = state.workspace.root.tabs.find(t => t.path === 'dst.md');
+    check('nc refreshes open target tab content from disk', dstTab && dstTab.content === 'Source body\n\nOriginal target', dstTab?.content);
+    check('nc closes source tab', !state.workspace.root.tabs.some(t => t.path === 'src.md'));
+  }
+
+  // 3. Note Composer: extract selection (UTF-16 emoji) & extract heading & plugin gating
+  {
+    _apiCalls.length = 0;
+    const text = 'Hi 😀\n## Part A\nDetails\n## Part B\nMore';
+    _mockFiles.set('src2.md', text);
+    _mockFiles.set('dest2.md', 'Old dest2');
+    VAULT = [
+      { type: 'file', name: 'src2.md', rel_path: 'src2.md' },
+      { type: 'file', name: 'dest2.md', rel_path: 'dest2.md' },
+    ];
+    const selFrom = 3; // after 'Hi ' (before 😀)
+    const selTo = 5;   // after 😀 (2 UTF-16 units)
+    const srcView = makeFakeEditorView(text, selFrom, selTo);
+    const setDocs = [];
+    _editorHandles.set('leaf-1', { setDoc: t => setDocs.push(t), _view: () => srcView });
+    state.workspace.root.tabs = [
+      { id: 't-s2', title: 'src2', type: 'md', path: 'src2.md', dirty: true, content: text },
+    ];
+    state.workspace.root.activeTabId = 't-s2';
+
+    _nextSwitcherPick = { picked: { rel_path: 'dest2.md' }, meta: { shiftKey: false } };
+    startExtractSelection();
+    await new Promise(r => setTimeout(r, 20));
+    const ex = _apiCalls.find(c => c.fn === 'extractNoteSection');
+    check('nc extract selection UTF-16 offsets', !!ex && ex.opts.startUtf16 === 3 && ex.opts.endUtf16 === 5, JSON.stringify(ex));
+    check('nc extract syncs CM6 doc & clears dirty', setDocs[0] === 'Updated source after extract' && state.workspace.root.tabs[0].dirty === false);
+
+    // Heading extract when cursor on ## Part A (offset 6)
+    _apiCalls.length = 0;
+    const hView = makeFakeEditorView(text, 6, 6);
+    _editorHandles.set('leaf-1', { setDoc: () => {}, _view: () => hView });
+    _nextSwitcherPick = { picked: null, meta: { query: 'Part A', modKey: true } };
+    startExtractHeading();
+    await new Promise(r => setTimeout(r, 20));
+    const hx = _apiCalls.find(c => c.fn === 'extractNoteSection');
+    check('nc extract heading selects whole section & creates target', !!hx && hx.opts.target === 'Part A.md' && hx.opts.createTarget === true && hx.opts.startUtf16 === 6 && hx.opts.endUtf16 === 23 && text.slice(hx.opts.startUtf16, hx.opts.endUtf16) === '## Part A\nDetails', JSON.stringify(hx));
+
+    state.corePluginStates['note-composer'] = false;
+    check('nc disabled when corePluginStates false', isNoteComposerEnabled() === false && startMergeCurrentFile('src2.md') instanceof Promise);
+    // Re-enable not calling merge
+    state.corePluginStates['note-composer'] = true;
+  }
+
+  // 4. Unique Note Creator
+  {
+    const fixedNow = new Date(2026, 11, 10, 14, 30, 0); // 202612101430
+    check('un base name YYYYMMDDHHmm', generateUniqueNoteName('YYYYMMDDHHmm', [], '', fixedNow) === '202612101430');
+    check('un collision steps minute', generateUniqueNoteName('YYYYMMDDHHmm', ['202612101430.md'], '', fixedNow) === '202612101431');
+    check('un collision steps hour when YYYYMMDDHH', generateUniqueNoteName('YYYYMMDDHH', ['2026121014.md'], '', fixedNow) === '2026121015');
+    check('un collision steps day when YYYYMMDD', generateUniqueNoteName('YYYYMMDD', ['20261210 Idea.md'], 'Idea', fixedNow) === '20261211 Idea');
+    check('un static colliding format returns null', generateUniqueNoteName('[Fixed]', ['Fixed.md'], '', fixedNow) === null);
+
+    // Missing folder & missing template errors
+    VAULT = [{ type: 'folder', name: 'ZK', rel_path: 'ZK' }, { type: 'file', name: 'Tpl.md', rel_path: 'Tpl.md' }];
+    _mockFiles.set('Tpl.md', '# {{title}}\nCreated {{date:YYYY}}');
+    state.vaultConfig.unique_note_folder = 'MissingDir';
+    toasts.length = 0;
+    await createUniqueNote();
+    check('un missing folder shows toast', toasts.length === 1 && toasts[0].includes('MissingDir'), toasts[0]);
+
+    state.vaultConfig.unique_note_folder = 'ZK';
+    state.vaultConfig.unique_note_template = 'MissingTpl';
+    toasts.length = 0;
+    await createUniqueNote();
+    check('un missing template shows toast', toasts.length === 1 && toasts[0].includes('MissingTpl.md'), toasts[0]);
+
+    _apiCalls.length = 0;
+    state.vaultConfig.unique_note_template = 'Tpl';
+    state.vaultConfig.unique_note_format = 'YYYYMMDD';
+    const created = await createUniqueNote();
+    const cn = _apiCalls.find(c => c.fn === 'createNote');
+    check('un createNote uses folder + expanded template', !!created && !!cn && cn.rel.startsWith('ZK/') && cn.content.includes('Created 2026'), JSON.stringify(cn));
+
+    // insertUniqueInternalLink
+    const iv = makeFakeEditorView('Hello world', 6, 11); // 'world' selected
+    _editorHandles.set('leaf-1', { _view: () => iv });
+    const okLink = insertUniqueInternalLink();
+    check('un insertUniqueInternalLink wraps selection into wikilink', okLink && /^Hello \[\[\d{8} world\]\]$/.test(iv.getText()), iv.getText());
+  }
+
+  // 5. Random Note
+  {
+    VAULT = [
+      { type: 'file', name: 'a.md', rel_path: 'a.md' },
+      { type: 'file', name: 'b.md', rel_path: 'b.md' },
+      { type: 'file', name: 'pic.png', rel_path: 'pic.png' },
+    ];
+    check('rn excludes active note when >= 2 md', pickRandomNote(VAULT, 'a.md', () => 0.1)?.rel_path === 'b.md');
+    check('rn picks sole note when 1 md', pickRandomNote([{ type: 'file', name: 'only.md', rel_path: 'only.md' }], 'only.md', () => 0.9)?.rel_path === 'only.md');
+    VAULT = [];
+    toasts.length = 0;
+    check('rn empty vault returns null & toasts', openRandomNote() === null && toasts.length === 1, toasts[0]);
+  }
+
+  // 6. Web Viewer History & Web Viewer
+  {
+    clearWebViewerHistory();
+    addWebViewerHistoryItem('https://example.com', '');
+    addWebViewerHistoryItem('https://example.com', 'Example Title');
+    let hist = getWebViewerHistory();
+    check('wv history dedupes consecutive URL & updates empty title', hist.length === 1 && hist[0].title === 'Example Title', JSON.stringify(hist));
+
+    const firstId = hist[0].id;
+    addWebViewerHistoryItem('https://second.test', 'Second');
+    hist = removeWebViewerHistoryItem(firstId);
+    check('wv removeWebViewerHistoryItem removes target', hist.length === 1 && hist[0].url === 'https://second.test');
+
+    // Enforce 1000-item cap
+    const seeded = Array.from({ length: 1000 }, (_, i) => ({ id: `id-${i}`, url: `https://u${i}.test`, title: '', accessTs: i }));
+    localStorage.setItem(WV_HISTORY_KEY, JSON.stringify(seeded));
+    hist = addWebViewerHistoryItem('https://newest.test', 'Newest');
+    check('wv history caps at 1000 items', hist.length === 1000 && hist[0].url === 'https://newest.test', String(hist.length));
+    clearWebViewerHistory();
+
+    // resolveWebViewerInput
+    saveWebViewerLocalOptions({ homepage: '', searchEngine: 'duckduckgo', customSearchEngine: '' });
+    check('wv resolve blank', resolveWebViewerInput('') === 'about:blank');
+    check('wv resolve bare domain', resolveWebViewerInput('obsidian.md/help') === 'https://obsidian.md/help');
+    check('wv resolve localhost', resolveWebViewerInput('localhost:8080/test') === 'https://localhost:8080/test');
+    check('wv resolve search query', resolveWebViewerInput('tauri webview') === 'https://duckduckgo.com/?q=tauri%20webview');
+    saveWebViewerLocalOptions({ homepage: 'https://start.test', searchEngine: 'custom', customSearchEngine: 'https://kagi.com/search?q=%s' });
+    check('wv resolve custom search', resolveWebViewerInput('rust lang') === 'https://kagi.com/search?q=rust%20lang');
+
+    // Mount webviewer tab + overlay occlusion + ResizeObserver rebind on replaced viewport
+    _apiCalls.length = 0;
+    _ensureLeafDom('leaf-1');
+    state.workspace.root.tabs = [];
+    const tab = openUrlInWebViewer('example.org', { newTab: true });
+    check('wv openUrlInWebViewer creates tab', !!tab && tab.url === 'https://example.org' && tab.webMode === 'webview');
+
+    // Trigger overlay occlusion
+    $('settings-modal').classList.remove('hidden');
+    await new Promise(r => setTimeout(r, 20));
+    const hideCall = _apiCalls.find(c => c.fn === 'webviewerSetVisible' && c.visible === false);
+    check('wv occlusion hides native child webview', !!hideCall, JSON.stringify(_apiCalls));
+    $('settings-modal').classList.add('hidden');
+    await new Promise(r => setTimeout(r, 20));
+    const showCall = _apiCalls.find(c => c.fn === 'webviewerSetVisible' && c.visible === true);
+    check('wv closing overlay restores native child webview', !!showCall, JSON.stringify(_apiCalls));
+
+    // Rebind ResizeObserver when wv-viewport node is replaced
+    const stBefore = _wvStates.get('leaf-1');
+    const ro1 = stBefore.ro;
+    const oldVp = _leafEl('leaf-1', 'wv-viewport');
+    const newVp = document.createElement('div');
+    newVp.setAttribute('data-role', 'wv-viewport');
+    newVp.style.cssText = 'width:640px;height:400px;';
+    oldVp.replaceWith(newVp);
+    registeredViews.webviewer.mount('leaf-1', tab);
+    const stAfter = _wvStates.get('leaf-1');
+    check('wv remount replaces detached ResizeObserver', stAfter.vp === newVp && stAfter.ro !== ro1);
+
+    // Save to Vault (including collision suffix + YAML frontmatter)
+    VAULT = [{ type: 'file', name: 'Page Title.md', rel_path: 'Clippings/Page Title.md' }];
+    state.vaultConfig.webviewer_markdown_folder = 'Clippings';
+    const savedPath = await saveActiveWebViewerToVault('leaf-1');
+    check('wv saveActiveWebViewerToVault collision path', savedPath === 'Clippings/Page Title 1.md', savedPath);
+    const savedContent = _mockFiles.get('Clippings/Page Title 1.md') || '';
+    check('wv saveActiveWebViewerToVault writes source frontmatter & body',
+      savedContent.includes('source: "https://example.org"') && savedContent.includes('Body paragraph'),
+      savedContent);
+
+    // Reader toggle aria-pressed state + sidebar history keyboard Enter
+    const readerBtn = _leafEl('leaf-1', 'wv-reader-btn');
+    toggleActiveWebViewerReader('leaf-1');
+    await new Promise(r => setTimeout(r, 15));
+    const pressedOn = readerBtn?.getAttribute('aria-pressed') === 'true';
+    toggleActiveWebViewerReader('leaf-1');
+    const pressedOff = readerBtn?.getAttribute('aria-pressed') === 'false';
+    check('wv reader button toggles aria-pressed', pressedOn && pressedOff, `${pressedOn}/${pressedOff}`);
+
+    clearWebViewerHistory();
+    addWebViewerHistoryItem('https://kbd-test.example', 'Keyboard Entry');
+    const histBody = document.createElement('div');
+    registeredSidebarViews['webviewer-history'].render(histBody);
+    const histRow = histBody.querySelector('.wv-history-item');
+    histRow?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    check('wv history item has role=button and activates on Enter',
+      histRow?.getAttribute('role') === 'button' && state.workspace.root.tabs.some(t => t.url === 'https://kbd-test.example'));
+    clearWebViewerHistory();
+
+    _apiCalls.length = 0;
+    disposeAllWebViewers();
+    check('wv disposeAllWebViewers closes child & clears map', _wvStates.size === 0 && _apiCalls.some(c => c.fn === 'webviewerClose'));
+  }
+
+  // 7. Core Plugin Options UI
+  {
+    const host = $('settings-host');
+    renderCorePluginOptionsPanel('note-composer', host);
+    const repSel = $('nc-opt-replacement');
+    check('opt note-composer links label via aria-labelledby', repSel.getAttribute('aria-labelledby') === 'nc-opt-replacement-lbl');
+    repSel.value = 'embed';
+    repSel.dispatchEvent(new Event('change'));
+    check('opt note-composer updates vaultConfig', state.vaultConfig.note_composer_replacement === 'embed');
+
+    renderCorePluginOptionsPanel('unique-note-creator', host);
+    const unFolder = $('un-opt-folder');
+    check('opt unique-note links label via aria-labelledby', unFolder.getAttribute('aria-labelledby') === 'un-opt-folder-lbl');
+    unFolder.value = '/Slipbox/';
+    unFolder.dispatchEvent(new Event('change'));
+    check('opt unique-note normalizes folder', state.vaultConfig.unique_note_folder === 'Slipbox', state.vaultConfig.unique_note_folder);
+
+    renderCorePluginOptionsPanel('web-viewer', host);
+    const extToggle = $('wv-opt-open-ext');
+    check('opt web-viewer links label via aria-labelledby', extToggle.getAttribute('aria-labelledby') === 'wv-opt-open-ext-lbl');
+    extToggle.checked = false;
+    extToggle.dispatchEvent(new Event('change'));
+    const hp = $('wv-opt-homepage');
+    hp.value = 'https://docs.rs';
+    hp.dispatchEvent(new Event('change'));
+    check('opt web-viewer updates vault & localStorage',
+      state.vaultConfig.webviewer_open_external_urls === false && getWebViewerLocalOptions().homepage === 'https://docs.rs');
+
+    openWebViewerClearDataModal();
+    const clearModal = $('wv-clear-data-modal');
+    const clearOpenOk = !clearModal.classList.contains('hidden') && clearModal.getAttribute('aria-labelledby') === 'wv-clear-data-title';
+    closeWebViewerClearDataModal();
+    const clearCloseOk = clearModal.classList.contains('hidden');
+    check('opt clear-data modal aria-labelledby and close helper', clearOpenOk && clearCloseOk, `${clearOpenOk}/${clearCloseOk}`);
+  }
+
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__ = details;
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+})();
+</script>
+</body>
+</html>

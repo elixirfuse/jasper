@@ -24,7 +24,7 @@
 //! ([`crate::config::GlobalConfig::open_schemes`]).
 
 use tauri::plugin::{Builder, TauriPlugin};
-use tauri::{Manager, Url, Webview, Wry};
+use tauri::{Emitter, Manager, Url, Webview, Wry};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 
@@ -112,17 +112,70 @@ pub fn classify(url: &Url) -> NavDecision {
     NavDecision::ConfirmScheme(scheme.to_ascii_lowercase())
 }
 
+/// Navigation classifier scoped by webview label.
+///
+/// Child webviews (`wv-*`) created by Web Viewer are untrusted web sandboxes:
+/// - Allow `http://`, `https://`, and `about:blank`.
+/// - Hard-deny `javascript:`, `vbscript:`, `file:`, `data:`, BiDi obfuscation,
+///   and ALL app-internal origins (`tauri://`, `jasper-vault://`, `chrome://`,
+///   `edge://`, `ms-appx-web://`, `tauri.localhost`).
+/// - Hand `mailto:`/`tel:`/`sms:` to OS opener; confirm unknown schemes.
+pub fn classify_for_webview(label: &str, url: &Url) -> NavDecision {
+    if !label.starts_with("wv-") {
+        return classify(url);
+    }
+    if jasper_core::nav_policy::contains_obfuscated_uri_chars(url.as_str()) {
+        return NavDecision::Deny;
+    }
+    let scheme = url.scheme();
+    if DENIED_SCHEMES.contains(&scheme) {
+        return NavDecision::Deny;
+    }
+    let host = url.host_str().unwrap_or("");
+    if matches!(
+        scheme,
+        "jasper-vault" | "tauri" | "chrome" | "edge" | "ms-appx-web"
+    ) || host == "tauri.localhost"
+    {
+        return NavDecision::Deny;
+    }
+    if scheme == "about" {
+        return if url.as_str() == "about:blank" {
+            NavDecision::Allow
+        } else {
+            NavDecision::Deny
+        };
+    }
+    if matches!(scheme, "http" | "https") {
+        return NavDecision::Allow;
+    }
+    if matches!(scheme, "mailto" | "tel" | "sms") {
+        return NavDecision::OpenExternal;
+    }
+    NavDecision::ConfirmScheme(scheme.to_ascii_lowercase())
+}
+
 /// Plugin handler: map a [`NavDecision`] to navigation permission + side
 /// effects. Returns `true` only for [`NavDecision::Allow`]; every other branch
 /// cancels the in-app navigation and dispatches its side effect (opener or
 /// confirm dialog).
 ///
-/// Kept thin — all policy lives in [`classify`]. Reads the per-scheme
-/// remember-allowlist from [`AppState`] (fast path) and, on a confirmed
-/// "always", persists the new scheme via [`crate::save_global`].
+/// Kept thin — all policy lives in [`classify`] / [`classify_for_webview`].
 fn handle_navigation(webview: &Webview<Wry>, url: &Url) -> bool {
-    match classify(url) {
-        NavDecision::Allow => true,
+    let label = webview.label();
+    match classify_for_webview(label, url) {
+        NavDecision::Allow => {
+            if label.starts_with("wv-") && matches!(url.scheme(), "http" | "https") {
+                let _ = webview.window().emit(
+                    "webviewer://navigated",
+                    serde_json::json!({
+                        "label": label,
+                        "url": url.as_str(),
+                    }),
+                );
+            }
+            true
+        }
         NavDecision::OpenExternal => {
             open_external_best_effort(webview, url);
             false
@@ -353,5 +406,50 @@ mod tests {
     fn deny_bidi_and_obfuscated_urls() {
         let bidi_url = Url::parse("https://example.com/\u{202E}txt.exe").unwrap();
         assert_eq!(classify(&bidi_url), NavDecision::Deny);
+    }
+
+    #[test]
+    fn webviewer_child_allows_web_and_denies_app_internals() {
+        let lbl = "wv-leaf-1";
+        assert_eq!(
+            classify_for_webview(lbl, &u("https://example.com/a")),
+            NavDecision::Allow
+        );
+        assert_eq!(
+            classify_for_webview(lbl, &u("http://example.com/a")),
+            NavDecision::Allow
+        );
+        assert_eq!(
+            classify_for_webview(lbl, &u("about:blank")),
+            NavDecision::Allow
+        );
+        assert_eq!(
+            classify_for_webview(lbl, &u("about:config")),
+            NavDecision::Deny
+        );
+        assert_eq!(
+            classify_for_webview(lbl, &u("tauri://localhost")),
+            NavDecision::Deny
+        );
+        assert_eq!(
+            classify_for_webview(lbl, &u("https://tauri.localhost/index.html")),
+            NavDecision::Deny
+        );
+        assert_eq!(
+            classify_for_webview(lbl, &u("jasper-vault://tok/note.md")),
+            NavDecision::Deny
+        );
+        assert_eq!(
+            classify_for_webview(lbl, &u("file:///etc/passwd")),
+            NavDecision::Deny
+        );
+        assert_eq!(
+            classify_for_webview(lbl, &u("javascript:alert(1)")),
+            NavDecision::Deny
+        );
+        assert_eq!(
+            classify_for_webview(lbl, &u("mailto:a@b.com")),
+            NavDecision::OpenExternal
+        );
     }
 }

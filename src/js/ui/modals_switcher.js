@@ -11,6 +11,67 @@
 // canvas-add-media handlers) instead of its default "open in editor"
 // behavior — additive, so the plain Ctrl+O flow (no argument) is unchanged.
 let _qsPickMode = null;
+let _qsBound = false;
+
+function _ensureQsInstructionFooter() {
+  const box = document.querySelector('#quick-switcher-modal .quick-switcher');
+  if (!box) return null;
+  let el = document.getElementById('qs-instructions');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'qs-instructions';
+    el.className = 'qs-instructions hidden';
+    box.appendChild(el);
+  }
+  return el;
+}
+
+function _bindQuickSwitcherKeys() {
+  if (_qsBound) return;
+  const input = $('qs-input');
+  if (!input || typeof input.addEventListener !== 'function') return;
+  _qsBound = true;
+  input.addEventListener('keydown', e => {
+    const results = $('qs-results');
+    if (!results) return;
+    const items = Array.from(results.querySelectorAll('.qs-item:not(.qs-empty)'));
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (!items.length) return;
+      e.preventDefault();
+      let idx = items.findIndex(el => el.classList.contains('selected'));
+      if (idx < 0) idx = 0;
+      else idx = (idx + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+      items.forEach((el, i) => {
+        const sel = i === idx;
+        el.classList.toggle('selected', sel);
+        el.setAttribute('aria-selected', String(sel));
+      });
+      items[idx].scrollIntoView?.({ block: 'nearest' });
+      return;
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const pickMode = _qsPickMode;
+      const modKey = !!(e.metaKey || e.ctrlKey);
+      const shiftKey = !!e.shiftKey;
+      const query = input.value.trim();
+      const selected = results.querySelector('.qs-item.selected:not(.qs-empty)') || items[0] || null;
+      if (pickMode && typeof pickMode.onPick === 'function') {
+        let picked = null;
+        if (selected && !(pickMode.allowCreate && modKey)) {
+          picked = { name: selected.dataset.file, rel_path: selected.dataset.path || undefined };
+        }
+        if (picked || (pickMode.allowCreate && query)) {
+          const cb = pickMode.onPick;
+          closeQuickSwitcher();
+          cb(picked, { shiftKey, modKey, query });
+        }
+        return;
+      }
+      if (selected) selected.click();
+    }
+  });
+}
 
 // ── Fuzzy matching helpers ────────────────────────────────
 // Folding (accents + transliteration) comes from core/text_fold.js's
@@ -51,20 +112,49 @@ function _fuzzyFilter(items, query, getText) {
 
 function openQuickSwitcher(pickMode) {
   _qsPickMode = pickMode || null;
+  _bindQuickSwitcherKeys();
   $('quick-switcher-modal').classList.remove('hidden');
   const input = $('qs-input');
-  input.value = '';
-  renderQuickSwitcherResults('');
+  if (pickMode && pickMode.placeholder) {
+    input.dataset.origPlaceholder = input.dataset.origPlaceholder || input.placeholder || '';
+    input.placeholder = pickMode.placeholder;
+  }
+  input.value = (pickMode && typeof pickMode.initialValue === 'string') ? pickMode.initialValue : '';
+  const instrEl = _ensureQsInstructionFooter();
+  if (instrEl) {
+    const list = pickMode && Array.isArray(pickMode.instructions) ? pickMode.instructions : [];
+    if (list.length) {
+      instrEl.innerHTML = list.map(it =>
+        `<span class="qs-instruction"><kbd>${_escapeHtml(it.key)}</kbd> ${_escapeHtml(it.label)}</span>`
+      ).join('');
+      instrEl.classList.remove('hidden');
+    } else {
+      instrEl.innerHTML = '';
+      instrEl.classList.add('hidden');
+    }
+  }
+  renderQuickSwitcherResults(input.value);
   setTimeout(() => input.focus(), 50);
 }
 
 function closeQuickSwitcher() {
   $('quick-switcher-modal').classList.add('hidden');
+  const input = $('qs-input');
+  if (input && input.dataset.origPlaceholder != null) {
+    input.placeholder = input.dataset.origPlaceholder;
+    delete input.dataset.origPlaceholder;
+  }
+  const instrEl = $('qs-instructions');
+  if (instrEl) {
+    instrEl.innerHTML = '';
+    instrEl.classList.add('hidden');
+  }
   _qsPickMode = null;
 }
 
 function renderQuickSwitcherResults(query) {
   const results = $('qs-results');
+  results.setAttribute('role', 'listbox');
   const pickMode = _qsPickMode;
   const allFiles = VAULT.filter(f => f.type === 'file');
   const files = pickMode && typeof pickMode.filter === 'function'
@@ -75,6 +165,17 @@ function renderQuickSwitcherResults(query) {
     : files;
 
   if (!filtered.length) {
+    if (pickMode && pickMode.allowCreate && query.trim()) {
+      const q = query.trim();
+      const createMsg = I18n.t('note_composer.create_note_item', { name: q });
+      results.innerHTML = `<div class="qs-item selected qs-create" role="option" aria-selected="true" data-create="${_escapeHtml(q)}"><span>${_escapeHtml(createMsg)}</span></div>`;
+      results.querySelector('.qs-create')?.addEventListener('click', () => {
+        const cb = pickMode.onPick;
+        closeQuickSwitcher();
+        if (typeof cb === 'function') cb(null, { shiftKey: false, modKey: true, query: q });
+      });
+      return;
+    }
     results.innerHTML = `<div class="qs-item qs-empty" data-i18n-text="generic.no_matching">${I18n.t("generic.no_matching")}</div>`;
     return;
   }
@@ -87,7 +188,7 @@ function renderQuickSwitcherResults(query) {
     const icon = f.name.endsWith('.canvas')
       ? `<svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>`
       : `<svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`;
-    return `<div class="qs-item${i === 0 ? ' selected' : ''}" data-file="${_escapeHtml(f.name)}" data-path="${_escapeHtml(rel)}">${icon}<span>${query ? highlightFoldedHtml(name, query) : _escapeHtml(name)}</span>${dir ? `<span class="qs-item-path">${_escapeHtml(dir)}</span>` : ''}</div>`;
+    return `<div class="qs-item${i === 0 ? ' selected' : ''}" role="option" aria-selected="${i === 0 ? 'true' : 'false'}" data-file="${_escapeHtml(f.name)}" data-path="${_escapeHtml(rel)}">${icon}<span>${query ? highlightFoldedHtml(name, query) : _escapeHtml(name)}</span>${dir ? `<span class="qs-item-path">${_escapeHtml(dir)}</span>` : ''}</div>`;
   }).join('');
 
   results.querySelectorAll('.qs-item').forEach(item => {
@@ -95,8 +196,10 @@ function renderQuickSwitcherResults(query) {
       const fname = item.dataset.file;
       const path = item.dataset.path || undefined;
       if (pickMode && typeof pickMode.onPick === 'function') {
-        pickMode.onPick(filtered.find(f => f.name === fname && (f.rel_path || undefined) === path) || { name: fname, rel_path: path });
+        const picked = filtered.find(f => f.name === fname && (f.rel_path || undefined) === path) || { name: fname, rel_path: path };
+        const cb = pickMode.onPick;
         closeQuickSwitcher();
+        cb(picked, { shiftKey: false, modKey: false, query: ($('qs-input')?.value || '').trim() });
         return;
       }
       const displayName = fname.replace('.md','').replace('.canvas','');
@@ -166,11 +269,43 @@ function renderCommandResults(query) {
     { id: 'publish-current-file', label: I18n.t('commands.publish-current-file'), shortcut: '' },
     { id: 'publish-open-live', label: I18n.t('commands.publish-open-live'), shortcut: '' },
   ] : [];
+  const corePluginCmds = [];
+  if (typeof isNoteComposerEnabled === 'function' && isNoteComposerEnabled()) {
+    corePluginCmds.push(
+      { id: 'note-composer-merge-file', label: I18n.t('commands.note-composer-merge-file'), shortcut: '' },
+      { id: 'note-composer-extract-selection', label: I18n.t('commands.note-composer-extract-selection'), shortcut: '' },
+      { id: 'note-composer-extract-heading', label: I18n.t('commands.note-composer-extract-heading'), shortcut: '' },
+    );
+  }
+  if (typeof isUniqueNoteEnabled === 'function' && isUniqueNoteEnabled()) {
+    corePluginCmds.push(
+      { id: 'unique-note-create', label: I18n.t('commands.unique-note-create'), shortcut: '' },
+      { id: 'unique-note-insert-link', label: I18n.t('commands.unique-note-insert-link'), shortcut: '' },
+    );
+  }
+  if (typeof isRandomNoteEnabled === 'function' && isRandomNoteEnabled()) {
+    corePluginCmds.push(
+      { id: 'random-note-open', label: I18n.t('commands.random-note-open'), shortcut: '' },
+    );
+  }
+  if (typeof isWebViewerEnabled === 'function' && isWebViewerEnabled()) {
+    corePluginCmds.push(
+      { id: 'webviewer-open', label: I18n.t('commands.webviewer-open'), shortcut: '' },
+      { id: 'webviewer-search', label: I18n.t('commands.webviewer-search'), shortcut: '' },
+      { id: 'webviewer-toggle-reader', label: I18n.t('commands.webviewer-toggle-reader'), shortcut: '' },
+      { id: 'webviewer-focus-address-bar', label: I18n.t('commands.webviewer-focus-address-bar'), shortcut: '' },
+      { id: 'webviewer-save-to-vault', label: I18n.t('commands.webviewer-save-to-vault'), shortcut: '' },
+      { id: 'webviewer-zoom-in', label: I18n.t('commands.webviewer-zoom-in'), shortcut: '' },
+      { id: 'webviewer-zoom-reset', label: I18n.t('commands.webviewer-zoom-reset'), shortcut: '' },
+      { id: 'webviewer-zoom-out', label: I18n.t('commands.webviewer-zoom-out'), shortcut: '' },
+      { id: 'webviewer-open-history', label: I18n.t('commands.webviewer-open-history'), shortcut: '' },
+    );
+  }
   const commandsWithTranslatedLabels = COMMANDS.map(c => {
     const translatedLabel = c.id ? I18n.t("commands." + c.id) : c.label;
     const label = (translatedLabel && translatedLabel !== "commands." + c.id) ? translatedLabel : c.label;
     return { ...c, label };
-  }).concat(publishCmds, pluginCmds);
+  }).concat(publishCmds, corePluginCmds, pluginCmds);
 
   const filtered = query
     ? _fuzzyFilter(commandsWithTranslatedLabels, query, c => c.label)

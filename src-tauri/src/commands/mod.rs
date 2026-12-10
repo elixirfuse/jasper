@@ -40,6 +40,8 @@ pub mod templates;
 pub mod themes;
 /// Tauri command handlers for the self-updater check/install flow (EH-0010).
 pub mod updater;
+/// Tauri command handlers for Web Viewer native child webviews.
+pub mod webviewer;
 /// Tauri command handlers for spawning detached floating windows (EH-0002).
 pub mod window;
 
@@ -69,4 +71,5 @@ pub use tags::*;
 pub use templates::*;
 pub use themes::*;
 pub use updater::*;
+pub use webviewer::*;
 pub use window::*;

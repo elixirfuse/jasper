@@ -121,6 +121,19 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // Note Composer: merge one or more notes into target.
+  mergeNotes(sources, target, createTarget, deleteMode, extra) {
+    const args = Object.assign({ sources, target, createTarget, deleteMode }, extra || {});
+    return window.__TAURI__.core.invoke('merge_notes', args)
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Note Composer: extract UTF-16 selection range into target.
+  extractNoteSection(payload) {
+    return window.__TAURI__.core.invoke('extract_note_section', payload)
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // Set (value string) or remove (value null) ONE top-level frontmatter
   // property of a .md note; the rest of the file is left byte-identical.
   // Backs Bases Kanban card moves.

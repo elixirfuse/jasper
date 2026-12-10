@@ -147,6 +147,51 @@ function handleExtraAction(action, btn) {
     case 'merge-selected-notes':
       if (typeof startMergeSelectedNotes === 'function') startMergeSelectedNotes();
       return true;
+    case 'note-composer-merge-file':
+      if (typeof startMergeCurrentFile === 'function') startMergeCurrentFile();
+      return true;
+    case 'note-composer-extract-selection':
+      if (typeof startExtractSelection === 'function') startExtractSelection();
+      return true;
+    case 'note-composer-extract-heading':
+      if (typeof startExtractHeading === 'function') startExtractHeading();
+      return true;
+    case 'unique-note-create':
+      if (typeof createUniqueNote === 'function') createUniqueNote({ newTab: !!(btn && btn._modClick) });
+      return true;
+    case 'unique-note-insert-link':
+      if (typeof insertUniqueInternalLink === 'function') insertUniqueInternalLink();
+      return true;
+    case 'random-note-open':
+      if (typeof openRandomNote === 'function') openRandomNote({ newTab: !!(btn && btn._modClick) });
+      return true;
+    case 'webviewer-open':
+      if (typeof openWebViewerHome === 'function') openWebViewerHome();
+      return true;
+    case 'webviewer-search':
+      if (typeof openWebViewerSearchPrompt === 'function') openWebViewerSearchPrompt();
+      return true;
+    case 'webviewer-toggle-reader':
+      if (typeof toggleActiveWebViewerReader === 'function') toggleActiveWebViewerReader();
+      return true;
+    case 'webviewer-focus-address-bar':
+      if (typeof focusActiveWebViewerAddressBar === 'function') focusActiveWebViewerAddressBar();
+      return true;
+    case 'webviewer-save-to-vault':
+      if (typeof saveActiveWebViewerToVault === 'function') saveActiveWebViewerToVault();
+      return true;
+    case 'webviewer-zoom-in':
+      if (typeof zoomActiveWebViewer === 'function') zoomActiveWebViewer(0.1);
+      return true;
+    case 'webviewer-zoom-reset':
+      if (typeof zoomActiveWebViewer === 'function') zoomActiveWebViewer(null);
+      return true;
+    case 'webviewer-zoom-out':
+      if (typeof zoomActiveWebViewer === 'function') zoomActiveWebViewer(-0.1);
+      return true;
+    case 'webviewer-open-history':
+      if (typeof openWebViewerHistoryPanel === 'function') openWebViewerHistoryPanel();
+      return true;
     default: return false;
   }
 }

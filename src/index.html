@@ -19,6 +19,7 @@
   <link rel="stylesheet" href="styles/reading.css" />
   <link rel="stylesheet" href="styles/date_picker.css" />
   <link rel="stylesheet" href="styles/publish.css" />
+  <link rel="stylesheet" href="styles/webviewer.css" />
 </head>
 <body class="theme-dark">
 
@@ -56,6 +57,15 @@
         </button>
         <button class="ribbon-icon" id="ribbon-publish-btn" hidden title="Publish changes..." data-action="publish-view-changes" data-i18n-title="ribbon.publish_changes" data-i18n-aria-label="ribbon.publish_changes">
           <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+        </button>
+        <button class="ribbon-icon" id="ribbon-unique-note-btn" hidden title="Create new unique note" data-action="unique-note-create" data-i18n-title="ribbon.unique_note" data-i18n-aria-label="ribbon.unique_note">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 8v13H3V8"/><path d="M1 3h22v5H1z"/><path d="M10 12h4"/></svg>
+        </button>
+        <button class="ribbon-icon" id="ribbon-random-note-btn" hidden title="Open random note" data-action="random-note-open" data-i18n-title="ribbon.random_note" data-i18n-aria-label="ribbon.random_note">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.2"/><circle cx="15.5" cy="8.5" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="8.5" cy="15.5" r="1.2"/><circle cx="15.5" cy="15.5" r="1.2"/></svg>
+        </button>
+        <button class="ribbon-icon" id="ribbon-web-viewer-btn" hidden title="Open web viewer" data-action="webviewer-open" data-i18n-title="ribbon.web_viewer" data-i18n-aria-label="ribbon.web_viewer">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
         </button>
       </div>
       <!-- Sidebar collapse at ribbon bottom -->
@@ -468,6 +478,45 @@
           <div class="base-table-container" data-role="base-table-container"></div>
           <div class="base-empty hidden" data-role="base-empty"></div>
         </div>
+
+        <!-- Web Viewer view (shown when a webviewer tab is active). -->
+        <div class="editor-special hidden webviewer-pane" data-role="view-webviewer">
+          <div class="webviewer-toolbar" role="toolbar" aria-label="Web viewer" data-i18n-aria-label="settings.core_plugins.plugin_name.web-viewer">
+            <button type="button" class="wv-nav-btn" data-role="wv-back" title="Back" data-i18n-title="webviewer.back" data-i18n-aria-label="webviewer.back">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
+            </button>
+            <button type="button" class="wv-nav-btn" data-role="wv-forward" title="Forward" data-i18n-title="webviewer.forward" data-i18n-aria-label="webviewer.forward">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </button>
+            <button type="button" class="wv-nav-btn" data-role="wv-reload" title="Reload" data-i18n-title="webviewer.reload" data-i18n-aria-label="webviewer.reload">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            </button>
+            <input type="text" class="wv-address-input" data-role="wv-address" aria-label="Search or enter website URL..." data-i18n-aria-label="webviewer.address_placeholder" placeholder="Search or enter website URL..." data-i18n-placeholder="webviewer.address_placeholder" autocomplete="off" spellcheck="false" />
+            <button type="button" class="wv-nav-btn" data-role="wv-reader-btn" aria-pressed="false" title="Toggle reader mode" data-i18n-title="commands.webviewer-toggle-reader" data-i18n-aria-label="commands.webviewer-toggle-reader">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+            </button>
+            <button type="button" class="wv-nav-btn" data-role="wv-save-btn" title="Save to vault" data-i18n-title="commands.webviewer-save-to-vault" data-i18n-aria-label="commands.webviewer-save-to-vault">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M12 18v-6"/><path d="m9 15 3 3 3-3"/></svg>
+            </button>
+            <button type="button" class="wv-nav-btn" data-role="wv-zoom-out" title="Zoom out" data-i18n-title="commands.webviewer-zoom-out" data-i18n-aria-label="commands.webviewer-zoom-out">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
+            </button>
+            <button type="button" class="wv-nav-btn" data-role="wv-zoom-in" title="Zoom in" data-i18n-title="commands.webviewer-zoom-in" data-i18n-aria-label="commands.webviewer-zoom-in">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
+            </button>
+            <button type="button" class="wv-nav-btn" data-role="wv-ext-btn" title="Open in default browser" data-i18n-title="webviewer.open_external" data-i18n-aria-label="webviewer.open_external">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+            </button>
+          </div>
+          <div class="wv-body">
+            <div class="wv-viewport hidden" data-role="wv-viewport"></div>
+            <div class="wv-reader hidden" data-role="wv-reader"></div>
+            <div class="wv-blank" data-role="wv-blank">
+              <div class="wv-blank-title" data-i18n-text="webviewer.new_tab">New web viewer</div>
+              <div class="wv-blank-desc" data-i18n-text="webviewer.blank_hint">Enter a URL or search query in the address bar above.</div>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   </template>
@@ -741,6 +790,7 @@
   <script src="js/api/api_io.js"></script>
   <script src="js/api/api_settings.js"></script>
   <script src="js/api/api_publish.js"></script>
+  <script src="js/api/api_webviewer.js"></script>
   <script src="js/translations/translations.js"></script>
   <script src="js/core/l10n.js"></script>
   <script src="js/workspace/workspace.js"></script>
@@ -820,6 +870,7 @@
   <script src="js/core/snippets.js"></script>
   <script src="js/settings_panels/settings_ui_hotkeys.js"></script>
   <script src="js/settings_panels/settings_ui_plugins.js"></script>
+  <script src="js/settings_panels/core_plugin_options.js"></script>
   <script src="js/settings_panels/settings_ui.js"></script>
   <script src="js/settings_panels/settings_search.js"></script>
   <script src="js/ui/modals_common.js"></script>
@@ -833,6 +884,11 @@
   <script src="js/ui/actions.js"></script>
   <script src="js/ui/actions_extra.js"></script>
   <script src="js/ui/note_merge.js"></script>
+  <script src="js/ui/note_composer.js"></script>
+  <script src="js/ui/unique_note.js"></script>
+  <script src="js/ui/random_note.js"></script>
+  <script src="js/ui/webviewer_history.js"></script>
+  <script src="js/ui/webviewer.js"></script>
   <script src="js/ui/folder_drop.js"></script>
   <script src="js/core/events_tab_drag.js"></script>
   <script src="js/core/events_inline_title.js"></script>

@@ -21,6 +21,7 @@ mod tests;
 // Re-export public types and functions
 pub use cache::{BacklinkHit, FileMeta, FileMetadata, LinkRef, MetadataCache};
 pub use resolver::resolve_target;
+pub(crate) use rewriter::rewrite_links_matcher;
 pub use rewriter::{rewrite_links, RewriteError, RewriteReport};
 pub use tag_rename::{
     rename_tag_in_vault, validate_tag_name, TagRenameFileError, TagRenameOptions, TagRenameReport,

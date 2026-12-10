@@ -303,6 +303,10 @@ function _serializeTab(tab) {
   const out = { id: tab.id, title: tab.title, type: tab.type };
   if (tab.path != null) out.path = tab.path;
   if (tab.pinned) out.pinned = true;
+  if (tab.type === 'webviewer') {
+    if (typeof tab.url === 'string' && tab.url) out.url = tab.url;
+    if (typeof tab.webMode === 'string' && tab.webMode) out.webMode = tab.webMode;
+  }
   return out;
 }
 
@@ -367,7 +371,7 @@ function _deserializeTab(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const id = typeof raw.id === 'string' && raw.id ? raw.id : _nextWorkspaceId('tab');
   const type = typeof raw.type === 'string' && raw.type ? raw.type : 'empty';
-  return {
+  const tab = {
     id,
     title: typeof raw.title === 'string' ? raw.title : 'New tab',
     type,
@@ -376,6 +380,15 @@ function _deserializeTab(raw) {
     dirty: false,
     content: '',
   };
+  if (type === 'webviewer') {
+    if (typeof raw.url === 'string' && (/^https?:\/\//i.test(raw.url) || raw.url === 'about:blank')) {
+      tab.url = raw.url;
+    }
+    if (['webview', 'reader', 'blank'].includes(raw.webMode)) {
+      tab.webMode = raw.webMode;
+    }
+  }
+  return tab;
 }
 
 function _deserializeNode(raw) {

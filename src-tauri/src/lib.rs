@@ -46,6 +46,8 @@ mod lifecycle;
 pub mod metadata;
 /// Navigation and link-opening policy rules.
 pub mod nav_policy;
+/// Note Composer extract: extract selection or heading into another note.
+pub mod note_extract;
 /// Note Composer merge: combine notes, union frontmatter, retarget links.
 pub mod note_merge;
 /// Read-only import of an Obsidian vault's `.obsidian/` config.
@@ -78,6 +80,8 @@ mod vault_config;
 pub mod vault_copy;
 /// Vault filesystem watcher implementation using `notify-debouncer-full`.
 pub mod watcher;
+/// Web Viewer: child-webview validation and Reader Mode HTML fetch/sanitize.
+pub mod webviewer;
 /// Workspace tree and state management.
 pub mod workspace;
 

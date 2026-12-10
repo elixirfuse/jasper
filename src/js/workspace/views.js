@@ -97,6 +97,7 @@ function _afterTreeMutation(leafId) {
     unmountEditor(leafId);
     disposeGraphLeaf(leafId); // drop any graph state for the vanished leaf
     disposeCanvasLeaf(leafId); // drop any canvas state for the vanished leaf
+    if (typeof disposeWebViewerLeaf === 'function') disposeWebViewerLeaf(leafId);
     renderWorkspaceTree();
   }
 }
@@ -164,6 +165,7 @@ function closeActiveTab() {
     unmountEditor(closedLeafId);
     disposeGraphLeaf(closedLeafId); // drop any graph state for the replaced leaf
     disposeCanvasLeaf(closedLeafId); // drop any canvas state for the replaced leaf
+    if (typeof disposeWebViewerLeaf === 'function') disposeWebViewerLeaf(closedLeafId);
   }
   _afterTreeMutation(closedLeafId);
   requestSaveWorkspace();
@@ -206,6 +208,7 @@ async function popOutLeaf(leafId) {
   unmountEditor(leafId);
   disposeGraphLeaf(leafId);
   disposeCanvasLeaf(leafId);
+  if (typeof disposeWebViewerLeaf === 'function') disposeWebViewerLeaf(leafId);
   closeLeaf(state.workspace, leafId);
   state.workspace.floatingWindows.push(Object.assign({ tree: snapshot }, bounds));
   _afterTreeMutation(leafId);
@@ -228,6 +231,7 @@ function renderEditorForActiveTab(leafId) {
   const viewGraph     = _leafEl(leafId, 'view-graph');
   const viewCanvas    = _leafEl(leafId, 'view-canvas');
   const viewBase      = _leafEl(leafId, 'view-base');
+  const viewWebviewer = _leafEl(leafId, 'view-webviewer');
 
   // Hide all special views first; whichever registered view owns this tab's
   // type re-shows its own region from inside mount() below.
@@ -235,6 +239,8 @@ function renderEditorForActiveTab(leafId) {
   viewGraph?.classList.add('hidden');
   viewCanvas?.classList.add('hidden');
   viewBase?.classList.add('hidden');
+  viewWebviewer?.classList.add('hidden');
+  if (tab.type !== 'webviewer' && typeof hideWebViewerLeaf === 'function') hideWebViewerLeaf(leafId);
 
   // The empty-tab action menu belongs only to the 'empty' view; clear it here
   // so every other view starts clean (the 'empty' mount re-adds it).

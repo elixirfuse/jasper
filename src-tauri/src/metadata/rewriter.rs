@@ -127,6 +127,66 @@ pub fn rewrite_links(
     })
 }
 
+/// Vault-wide subpath-aware wikilink rewriter, skipping any `skip_rels`
+/// vault-relative paths. `decide(bare, suffix)` receives the bare target and
+/// its `#heading`/`^block` suffix and returns `Some(new_bare)` to rewrite.
+pub(crate) fn rewrite_links_matcher(
+    root: &Path,
+    skip_rels: &[&str],
+    decide: impl Fn(&str, &str) -> Option<String>,
+) -> RewriteReport {
+    let mut links_touched = 0usize;
+    let mut touched_files = Vec::new();
+    for abs in collect_md_files(root) {
+        let rel = match abs.strip_prefix(root) {
+            Ok(r) => r.to_string_lossy().replace('\\', "/"),
+            Err(_) => continue,
+        };
+        if skip_rels.contains(&rel.as_str()) {
+            continue;
+        }
+        let Ok(content) = std::fs::read_to_string(&abs) else {
+            continue;
+        };
+        let mut out = String::with_capacity(content.len());
+        let mut count = 0usize;
+        scan(&content, |span| match span {
+            Span::Text(t) => out.push_str(t),
+            Span::Tag { .. } => {}
+            Span::Link(link) => {
+                let (target, rest) = match link.inner.find('|') {
+                    Some(pipe) => (&link.inner[..pipe], &link.inner[pipe..]),
+                    None => (link.inner, ""),
+                };
+                let bare = strip_link_suffix(target);
+                let sub = suffix_after_bare(target, bare);
+                if let Some(new_bare) = decide(bare, sub) {
+                    let opener = if link.is_embed { "![[" } else { "[[" };
+                    out.push_str(opener);
+                    out.push_str(&new_bare);
+                    out.push_str(sub);
+                    out.push_str(rest);
+                    out.push_str("]]");
+                    count += 1;
+                } else {
+                    out.push_str(&content[link.range]);
+                }
+            }
+        });
+        if count == 0 {
+            continue;
+        }
+        if atomic_write(&abs, &out).is_ok() {
+            links_touched += count;
+            touched_files.push(rel);
+        }
+    }
+    RewriteReport {
+        links_touched,
+        touched_files,
+    }
+}
+
 /// Whether `rel` names a markdown file (case-insensitive `.md` extension).
 fn has_md_ext(rel: &str) -> bool {
     Path::new(rel)

@@ -179,6 +179,7 @@ async function _handleCliOpenVault(vaultId) {
     // out. _shutdownPlugins is internally guarded and a no-op when nothing is
     // loaded, but wrap it so a plugin unload throwing can't abort the switch.
     try { await _shutdownPlugins(); } catch (e) { console.warn('[cli] shutdown plugins failed:', e); }
+    if (typeof disposeAllWebViewers === 'function') disposeAllWebViewers();
     const nodes = await api.openVault(vaultId);
     state.activeVaultId = vaultId;
     VAULT = nodes.map(n => toVaultNode(n, null));

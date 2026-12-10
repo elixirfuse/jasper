@@ -205,6 +205,173 @@ pub fn merge_text(target: &str, sources: &[(String, String)]) -> String {
     out
 }
 
+/// Join two note bodies with Obsidian-style blank-line normalization (`\n\n`
+/// unless one side is empty or already ends/starts with a blank line).
+pub(crate) fn join_bodies_auto(first: &str, second: &str) -> String {
+    if first.is_empty() {
+        return second.to_owned();
+    }
+    if second.is_empty() {
+        return first.to_owned();
+    }
+    let tail = first
+        .strip_suffix("\r\n")
+        .or_else(|| first.strip_suffix('\n'));
+    if first.ends_with("\n\n") || second.starts_with("\n\n") || first.ends_with("\r\n\r\n") {
+        format!("{first}{second}")
+    } else if tail.is_some() || second.starts_with('\n') || second.starts_with("\r\n") {
+        format!("{first}\n{second}")
+    } else {
+        format!("{first}\n\n{second}")
+    }
+}
+
+/// Pure single-file merge matching Obsidian's `insertIntoFile` + frontmatter union:
+/// - Frontmatter from `incoming` merges into `target` (target keys win, lists union).
+/// - Bodies are concatenated without auto-inserted `## <source>` headings.
+/// - When `prepend` is true, `incoming`'s body is placed before `target`'s body.
+pub fn merge_single_text(target: &str, incoming: &str, prepend: bool) -> String {
+    let (t_fm, t_body) = split_frontmatter(target);
+    let (s_fm, s_body) = split_frontmatter(incoming);
+    let mut entries = t_fm.as_deref().map(parse_entries).unwrap_or_default();
+    if let Some(fm) = s_fm {
+        merge_entries(&mut entries, &parse_entries(&fm));
+    }
+    let (first, second) = if prepend {
+        (s_body.trim_matches('\n'), t_body.trim_matches('\n'))
+    } else {
+        (t_body.trim_matches('\n'), s_body.trim_matches('\n'))
+    };
+    let mut body = join_bodies_auto(first, second);
+    if !body.is_empty() && !body.ends_with('\n') {
+        body.push('\n');
+    }
+    if entries.is_empty() {
+        return body;
+    }
+    let mut out = String::from("---\n");
+    for e in &entries {
+        for l in &e.lines {
+            out.push_str(l);
+            out.push('\n');
+        }
+    }
+    out.push_str("---\n");
+    out.push_str(&body);
+    out
+}
+
+/// Optional Note Composer template application.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_composer_template_file(
+    root: &Path,
+    template_rel: Option<&str>,
+    content: &str,
+    from_rel: &str,
+    target_rel: &str,
+    date_format: &str,
+    time_format: &str,
+    local_ymd_hms: Option<(i64, u32, u32, u32, u32, u32)>,
+) -> Result<String, VaultError> {
+    let Some(raw_tpl) = template_rel.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(content.to_owned());
+    };
+    let normalized = raw_tpl.trim_start_matches('/');
+    let path = if normalized.to_ascii_lowercase().ends_with(".md") {
+        normalized.to_owned()
+    } else {
+        format!("{normalized}.md")
+    };
+    let tpl_text = fsio::read_file_at(root, &path)?;
+    Ok(
+        crate::commands::templates::engine::substitute_composer_template(
+            &tpl_text,
+            content,
+            &heading_for(from_rel),
+            &heading_for(target_rel),
+            date_format,
+            time_format,
+            local_ymd_hms,
+        ),
+    )
+}
+
+/// Single-file Note Composer merge: reads `source`, optionally applies
+/// `template_rel`, merges raw body + frontmatter into `target` (`append` or
+/// `prepend`), deletes `source`, and rewrites vault backlinks.
+#[allow(clippy::too_many_arguments)]
+pub fn merge_single_note_at(
+    root: &Path,
+    source: &str,
+    target: &str,
+    create_target: bool,
+    delete_mode: &str,
+    prepend: bool,
+    template_rel: Option<&str>,
+    date_format: &str,
+    time_format: &str,
+    local_ymd_hms: Option<(i64, u32, u32, u32, u32, u32)>,
+) -> Result<MergeReport, VaultError> {
+    let is_md = |p: &str| p.to_ascii_lowercase().ends_with(".md");
+    if !is_md(source) || !is_md(target) || source == target {
+        return Err(VaultError::InvalidPath(
+            "source and target must be distinct .md notes".into(),
+        ));
+    }
+    if !matches!(delete_mode, "trash" | "system" | "permanent") {
+        return Err(VaultError::InvalidPath(format!(
+            "unknown delete mode: {delete_mode}"
+        )));
+    }
+    let source_text = fsio::read_file_at(root, source)?;
+    let incoming = apply_composer_template_file(
+        root,
+        template_rel,
+        &source_text,
+        source,
+        target,
+        date_format,
+        time_format,
+        local_ymd_hms,
+    )?;
+    let base = if create_target {
+        fsio::create_note_at(root, target, "", None)?;
+        String::new()
+    } else {
+        fsio::read_file_at(root, target)?
+    };
+    let merged = merge_single_text(&base, &incoming, prepend);
+    fsio::write_file_at(root, target, &merged, None)?;
+
+    let mut src_res = MergeSourceResult {
+        source: source.to_owned(),
+        merged: true,
+        ..Default::default()
+    };
+    let mut touched = Vec::new();
+    match fsio::delete_at(root, source, delete_mode) {
+        Ok(()) => {
+            src_res.deleted = true;
+            match metadata::rewrite_links(root, source, target) {
+                Ok(rep) => {
+                    src_res.links_rewritten = rep.links_touched;
+                    touched.extend(rep.touched_files);
+                }
+                Err(e) => src_res.error = Some(format!("link rewrite failed: {e:?}")),
+            }
+        }
+        Err(e) => src_res.error = Some(format!("delete failed: {e:?}")),
+    }
+    touched.sort();
+    touched.dedup();
+    Ok(MergeReport {
+        target: target.to_owned(),
+        created: create_target,
+        sources: vec![src_res],
+        touched,
+    })
+}
+
 /// Merge `sources` into `target` inside `root`. With `create_target`, the target
 /// must not exist yet and is created. Run this inside the mutation worker.
 pub fn merge_notes_at(
@@ -281,4 +448,62 @@ pub fn merge_notes_at(
     report.touched.sort();
     report.touched.dedup();
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn merge_single_text_unions_frontmatter_and_supports_prepend() {
+        let tgt = "---\ntags: [a]\n---\nTarget body\n";
+        let src = "---\ntags: [a, b]\nauthor: Ada\n---\nSource body\n";
+        let appended = merge_single_text(tgt, src, false);
+        assert!(appended.contains("tags: [a, b]"));
+        assert!(appended.contains("author: Ada"));
+        assert!(appended.contains("Target body\n\nSource body\n"));
+        assert!(!appended.contains("## "));
+
+        let prepended = merge_single_text(tgt, src, true);
+        assert!(prepended.contains("Source body\n\nTarget body\n"));
+    }
+
+    #[test]
+    fn merge_single_note_at_applies_template_and_rewrites_links() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        fs::write(root.join("Src.md"), "Src content").unwrap();
+        fs::write(root.join("Dst.md"), "Dst content").unwrap();
+        fs::write(root.join("Ref.md"), "See [[Src]]").unwrap();
+        fs::write(
+            root.join("Tpl.md"),
+            "Merged from {{fromTitle}} to {{newTitle}}:\n\n{{content}}",
+        )
+        .unwrap();
+
+        let rep = merge_single_note_at(
+            &root,
+            "Src.md",
+            "Dst.md",
+            false,
+            "permanent",
+            false,
+            Some("Tpl"),
+            "YYYY-MM-DD",
+            "HH:mm",
+            Some((2026, 12, 10, 8, 0, 0)),
+        )
+        .unwrap();
+
+        assert!(!root.join("Src.md").exists());
+        assert!(rep.sources[0].deleted);
+        assert_eq!(rep.sources[0].links_rewritten, 1);
+        let dst = fs::read_to_string(root.join("Dst.md")).unwrap();
+        assert!(dst.contains("Dst content\n\nMerged from Src to Dst:\n\nSrc content"));
+        assert_eq!(
+            fs::read_to_string(root.join("Ref.md")).unwrap(),
+            "See [[Dst]]"
+        );
+    }
 }

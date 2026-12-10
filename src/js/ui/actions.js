@@ -457,6 +457,7 @@ function handleAction(action, btn) {
       // was none) — otherwise it leaks in editorHandles forever.
       unmountEditor(leafId);
       disposeGraphLeaf(leafId); // drop any graph state for the closed pane
+      if (typeof disposeWebViewerLeaf === 'function') disposeWebViewerLeaf(leafId);
       renderWorkspaceTree();
       requestSaveWorkspace();
       break;

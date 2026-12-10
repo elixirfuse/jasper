@@ -48,6 +48,9 @@ function renderSettingsPanel(tab) {
   // would leave it attached to `document` and hijack the next keystroke.
   _cancelHotkeyCapture();
   const content = $('settings-content');
+  if (typeof tab === 'string' && tab.startsWith('core-plugin:') && typeof renderCorePluginOptionsPanel === 'function') {
+    if (renderCorePluginOptionsPanel(tab.slice('core-plugin:'.length), content)) return;
+  }
   const pluginTab = !SETTINGS_PANELS[tab]
     ? window.__pluginApp?.setting?._tabs?.find(t => t.id === tab)
     : null;

@@ -232,6 +232,57 @@ pub fn build_report(root: &Path) -> ImportReport {
         }
     }
     r.config = map_config(&merged);
+    // Optional per-plugin JSON configs (`note-composer.json`, `zk-prefixer.json`, `webviewer.json`).
+    if let Some(Value::Object(nc)) = read_json(root, "note-composer.json") {
+        if let Some(v @ ("link" | "embed" | "none")) =
+            nc.get("replacementText").and_then(Value::as_str)
+        {
+            r.config
+                .insert("note_composer_replacement".into(), v.into());
+        }
+        if let Some(v) = nc.get("template").and_then(Value::as_str) {
+            r.config.insert(
+                "note_composer_template".into(),
+                v.trim_start_matches('/').into(),
+            );
+        }
+        if let Some(v) = nc.get("askBeforeMerging").and_then(Value::as_bool) {
+            r.config
+                .insert("note_composer_confirm_merge".into(), v.into());
+        }
+    }
+    if let Some(Value::Object(zk)) = read_json(root, "zk-prefixer.json") {
+        if let Some(v) = zk.get("folder").and_then(Value::as_str) {
+            r.config
+                .insert("unique_note_folder".into(), v.trim_matches('/').into());
+        }
+        if let Some(v) = zk.get("template").and_then(Value::as_str) {
+            r.config.insert(
+                "unique_note_template".into(),
+                v.trim_start_matches('/').into(),
+            );
+        }
+        if let Some(v) = zk
+            .get("format")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        {
+            r.config
+                .insert("unique_note_format".into(), v.trim().into());
+        }
+    }
+    if let Some(Value::Object(wv)) = read_json(root, "webviewer.json") {
+        if let Some(v) = wv.get("openExternalURLs").and_then(Value::as_bool) {
+            r.config
+                .insert("webviewer_open_external_urls".into(), v.into());
+        }
+        if let Some(v) = wv.get("markdownPath").and_then(Value::as_str) {
+            r.config.insert(
+                "webviewer_markdown_folder".into(),
+                v.trim_matches('/').into(),
+            );
+        }
+    }
     crate::vault_config::validate_config(&mut r.config);
 
     // hotkeys.json
@@ -429,6 +480,35 @@ mod tests {
         );
         put(&root, "appearance.json", "not json");
         assert!(build_report(&root).config.is_empty());
+    }
+
+    #[test]
+    fn imports_core_plugin_json_configs_safely() {
+        let (_d, root) = vault();
+        put(
+            &root,
+            "note-composer.json",
+            r#"{"replacementText":"embed","template":"Templates/Merge.md","askBeforeMerging":false}"#,
+        );
+        put(
+            &root,
+            "zk-prefixer.json",
+            r#"{"folder":"Zettels/","template":"Templates/ZK","format":"YYYY-MM-DD-HHmm"}"#,
+        );
+        put(
+            &root,
+            "webviewer.json",
+            r#"{"openExternalURLs":false,"markdownPath":"Clippings/"}"#,
+        );
+        let r = build_report(&root);
+        assert_eq!(r.config["note_composer_replacement"], "embed");
+        assert_eq!(r.config["note_composer_template"], "Templates/Merge.md");
+        assert_eq!(r.config["note_composer_confirm_merge"], false);
+        assert_eq!(r.config["unique_note_folder"], "Zettels");
+        assert_eq!(r.config["unique_note_template"], "Templates/ZK");
+        assert_eq!(r.config["unique_note_format"], "YYYY-MM-DD-HHmm");
+        assert_eq!(r.config["webviewer_open_external_urls"], false);
+        assert_eq!(r.config["webviewer_markdown_folder"], "Clippings");
     }
 
     #[test]

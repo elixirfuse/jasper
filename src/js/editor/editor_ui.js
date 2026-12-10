@@ -214,6 +214,18 @@ function onEditorDocChange(leafId, doc) {
 // rather than second-guessing it with the weaker scan.
 async function onEditorLinkClick(href) {
   const target = href;
+  if (/^https?:\/\//i.test(target)) {
+    if (typeof isWebViewerEnabled === 'function' && isWebViewerEnabled()
+      && (!state.vaultConfig || state.vaultConfig.webviewer_open_external_urls !== false)
+      && typeof openUrlInWebViewer === 'function') {
+      openUrlInWebViewer(target, { newTab: true });
+      return;
+    }
+    if (window.__TAURI__ && typeof api.webviewerOpenExternal === 'function') {
+      api.webviewerOpenExternal(target).catch(() => {});
+    }
+    return;
+  }
   let rel;
   if (window.__TAURI__) {
     try {

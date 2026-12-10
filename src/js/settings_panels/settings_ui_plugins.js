@@ -11,7 +11,31 @@
 // handlers so toggling a plugin persists the full map immediately. The
 // static HTML's checked defaults are the Rust shipped defaults (so a
 // first-open panel looks correct before the async call resolves).
+function syncCorePluginUi() {
+  if (typeof syncPublishPluginUi === 'function') syncPublishPluginUi();
+  const s = state.corePluginStates;
+  const unBtn = $('ribbon-unique-note-btn');
+  if (unBtn) unBtn.hidden = !(s && s['unique-note-creator']);
+  const rnBtn = $('ribbon-random-note-btn');
+  if (rnBtn) rnBtn.hidden = !(s && s['random-note']);
+  const wvBtn = $('ribbon-web-viewer-btn');
+  if (wvBtn) wvBtn.hidden = !(s && s['web-viewer']);
+  if (s && !s['web-viewer'] && typeof disposeAllWebViewers === 'function') {
+    disposeAllWebViewers();
+  }
+}
+
 async function _initCorePluginsPanel() {
+  document.querySelectorAll('#settings-content .core-plugin-options-btn[data-core-options-id]').forEach(btn => {
+    const pid = btn.getAttribute('data-core-options-id');
+    if (pid) {
+      btn.setAttribute('aria-label', `${I18n.t('settings.core_plugins.plugin_name.' + pid)} — ${I18n.t('settings.community_plugins.opt_title')}`);
+    }
+    btn.addEventListener('click', () => {
+      if (pid) renderSettingsPanel('core-plugin:' + pid);
+    });
+  });
+
   if (!window.__TAURI__) return; // headless test env — leave static defaults
   let states;
   try {
@@ -32,7 +56,7 @@ async function _initCorePluginsPanel() {
       // Live-apply sidebar view gating (sidebar_views.js) without a restart.
       state.corePluginStates = Object.assign({}, states);
       if (typeof mountSidebarViews === 'function') mountSidebarViews();
-      if (typeof syncPublishPluginUi === 'function') syncPublishPluginUi();
+      syncCorePluginUi();
       api.setCorePlugins(states).catch(err => {
         console.error('[settings] setCorePlugins failed', err);
       });

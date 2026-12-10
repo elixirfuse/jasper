@@ -180,6 +180,26 @@ pub fn inject_defaults(map: &mut Map<String, Value>) {
     // Default template applied to blank new notes ("" = none).
     map.entry("new_note_template")
         .or_insert_with(|| Value::String(String::new()));
+
+    // ── Core plugin options (app.json) ──
+    map.entry("note_composer_replacement")
+        .or_insert_with(|| Value::String("link".to_owned()));
+    map.entry("note_composer_template")
+        .or_insert_with(|| Value::String(String::new()));
+    map.entry("note_composer_confirm_merge")
+        .or_insert_with(|| Value::Bool(true));
+
+    map.entry("unique_note_folder")
+        .or_insert_with(|| Value::String(String::new()));
+    map.entry("unique_note_template")
+        .or_insert_with(|| Value::String(String::new()));
+    map.entry("unique_note_format")
+        .or_insert_with(|| Value::String("YYYYMMDDHHmm".to_owned()));
+
+    map.entry("webviewer_open_external_urls")
+        .or_insert_with(|| Value::Bool(true));
+    map.entry("webviewer_markdown_folder")
+        .or_insert_with(|| Value::String(String::new()));
 }
 
 /// Load and merge the per-vault config. Reads `appearance.json` then `app.json`
@@ -376,6 +396,64 @@ pub fn validate_config(merged: &mut Map<String, Value>) {
             merged.insert("new_note_template".into(), Value::String(String::new()));
         }
     }
+    if let Some(v) = merged.get("note_composer_replacement") {
+        let ok = v
+            .as_str()
+            .is_some_and(|s| matches!(s, "link" | "embed" | "none"));
+        if !ok {
+            merged.insert(
+                "note_composer_replacement".into(),
+                Value::String("link".to_owned()),
+            );
+        }
+    }
+    for key in ["note_composer_template", "unique_note_template"] {
+        if let Some(v) = merged.get(key) {
+            if !v.as_str().is_some_and(is_valid_template_ref) {
+                merged.insert(key.into(), Value::String(String::new()));
+            }
+        }
+    }
+    for key in ["unique_note_folder", "webviewer_markdown_folder"] {
+        if let Some(v) = merged.get(key) {
+            let ok = v
+                .as_str()
+                .is_some_and(|s| s.is_empty() || is_safe_subfolder(s));
+            if !ok {
+                merged.insert(key.into(), Value::String(String::new()));
+            }
+        }
+    }
+    if let Some(v) = merged.get("unique_note_format") {
+        let ok = v.as_str().is_some_and(|s| {
+            !s.is_empty()
+                && s.chars().count() <= 64
+                && !s.chars().any(|c| c.is_control())
+                && !s.contains('/')
+                && !s.contains('\\')
+        });
+        if !ok {
+            merged.insert(
+                "unique_note_format".into(),
+                Value::String("YYYYMMDDHHmm".to_owned()),
+            );
+        }
+    }
+    for (key, default_val) in [
+        ("note_composer_confirm_merge", true),
+        ("webviewer_open_external_urls", true),
+    ] {
+        if let Some(v) = merged.get(key) {
+            if !v.is_boolean() {
+                merged.insert(key.into(), Value::Bool(default_val));
+            }
+        }
+    }
+}
+
+/// Empty, or a safe vault-relative template path (with or without `.md`).
+fn is_valid_template_ref(s: &str) -> bool {
+    s.is_empty() || (is_safe_subfolder(s) && !s.contains(':') && !s.split('/').any(|c| c == "."))
 }
 
 /// Empty, or a safe relative path (see [`is_safe_subfolder`]) ending in `.md`
@@ -457,4 +535,49 @@ pub fn seed_defaults(
         }
     }
     write_object(root, APPEARANCE_STEM, &appearance)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_core_plugin_vault_config_keys() {
+        let mut m = Map::new();
+        inject_defaults(&mut m);
+        assert_eq!(m["note_composer_replacement"], "link");
+        assert_eq!(m["note_composer_confirm_merge"], true);
+        assert_eq!(m["unique_note_format"], "YYYYMMDDHHmm");
+        assert_eq!(m["webviewer_open_external_urls"], true);
+
+        m.insert(
+            "note_composer_replacement".into(),
+            Value::String("bogus".into()),
+        );
+        m.insert(
+            "note_composer_template".into(),
+            Value::String("../evil.md".into()),
+        );
+        m.insert(
+            "unique_note_folder".into(),
+            Value::String("/abs/dir".into()),
+        );
+        m.insert("unique_note_format".into(), Value::String("YYYY/MM".into()));
+        m.insert(
+            "webviewer_open_external_urls".into(),
+            Value::String("yes".into()),
+        );
+        m.insert(
+            "webviewer_markdown_folder".into(),
+            Value::String("a\\b".into()),
+        );
+        validate_config(&mut m);
+
+        assert_eq!(m["note_composer_replacement"], "link");
+        assert_eq!(m["note_composer_template"], "");
+        assert_eq!(m["unique_note_folder"], "");
+        assert_eq!(m["unique_note_format"], "YYYYMMDDHHmm");
+        assert_eq!(m["webviewer_open_external_urls"], true);
+        assert_eq!(m["webviewer_markdown_folder"], "");
+    }
 }

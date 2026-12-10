@@ -1,0 +1,182 @@
+/* ═══════════════════════════════════════════════════════
+   JASPER UI — webviewer.css
+   Web Viewer toolbar, native viewport anchor, reader mode,
+   blank screen, and web history sidebar items.
+   ═══════════════════════════════════════════════════════ */
+
+.webviewer-pane {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  width: 100%;
+  background: var(--bg);
+}
+
+.webviewer-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-secondary, var(--bg));
+  flex-shrink: 0;
+}
+
+.wv-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+.wv-nav-btn:hover {
+  background: var(--hover-bg);
+  color: var(--text);
+}
+.wv-nav-btn.is-active {
+  background: var(--active-bg);
+  color: var(--accent);
+}
+.wv-nav-btn svg {
+  width: 15px;
+  height: 15px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.wv-address-input {
+  flex: 1;
+  min-width: 80px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--input, var(--border));
+  background: var(--bg);
+  color: var(--text);
+  font-size: var(--font-size-sm);
+}
+.wv-address-input:focus-visible {
+  border-color: var(--ring, var(--accent));
+  box-shadow: 0 0 0 2px var(--accent-soft);
+  outline: none;
+}
+
+.wv-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.wv-viewport {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  background: var(--bg);
+}
+
+.wv-blank {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--text-muted);
+  padding: 24px;
+  text-align: center;
+}
+.wv-blank-title {
+  font-size: var(--font-size-lg, 18px);
+  font-weight: 600;
+  color: var(--text);
+}
+.wv-blank-desc {
+  font-size: var(--font-size-sm);
+  max-width: 420px;
+}
+
+.wv-reader {
+  flex: 1;
+  overflow-y: auto;
+  padding: 28px 36px;
+  max-width: 780px;
+  width: 100%;
+  margin: 0 auto;
+  font-size: var(--font-size-editor, 15px);
+  color: var(--text);
+  line-height: 1.65;
+}
+.wv-reader h1, .wv-reader h2, .wv-reader h3 {
+  color: var(--text);
+  line-height: 1.25;
+  margin: 1.2em 0 0.5em;
+}
+.wv-reader p {
+  margin: 0.75em 0;
+}
+.wv-reader a {
+  color: var(--link);
+  text-decoration: none;
+}
+.wv-reader a:hover {
+  text-decoration: underline;
+}
+.wv-reader blockquote {
+  border-left: 3px solid var(--accent);
+  background: var(--panel-bg);
+  padding: 8px 14px;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  color: var(--text-muted);
+  margin: 0.9em 0;
+}
+.wv-reader pre {
+  background: var(--panel-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  overflow-x: auto;
+  margin: 0.9em 0;
+}
+.wv-reader code {
+  font-family: var(--font-mono);
+  background: var(--hover-bg);
+  border-radius: var(--radius-xs);
+  padding: 1px 5px;
+  font-size: 0.88em;
+}
+.wv-reader img {
+  max-width: 100%;
+  height: auto;
+}
+
+.wv-history-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  cursor: pointer;
+}
+.wv-history-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wv-history-url {
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

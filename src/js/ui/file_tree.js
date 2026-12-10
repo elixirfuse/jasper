@@ -110,8 +110,15 @@ function renderFileTree() {
       const relPath = item.rel_path;
       const openName = item.name.replace(/\.md$/, '').replace(/\.canvas$/, '');
       const isFile = item.type !== 'folder';
+      const mergeItems = typeof _treeMergeMenuItems === 'function' ? _treeMergeMenuItems(item) : [];
+      const singleMergeItem = (!mergeItems.length && isFile && /\.md$/i.test(relPath)
+        && typeof isNoteComposerEnabled === 'function' && isNoteComposerEnabled()
+        && typeof startMergeCurrentFile === 'function')
+        ? [{ label: I18n.t('note_composer.action_merge_file'), action: () => startMergeCurrentFile(relPath) }]
+        : [];
       showContextMenu(e.clientX, e.clientY, [
-        ...(typeof _treeMergeMenuItems === 'function' ? _treeMergeMenuItems(item) : []),
+        ...mergeItems,
+        ...singleMergeItem,
         ...(isFile ? [
           { label: 'Open in new tab', action: () => openFileInEditor(openName, relPath, null, { newTab: true }) },
           { label: 'Open to the right', action: () => openFileInEditor(openName, relPath, null, { splitDirection: 'horizontal' }) },
@@ -283,6 +290,7 @@ async function _applyOpenedVault(nodes) {
   // Tear down the previous vault's plugins before opening the new one
   // (no-op when none are loaded; mirrors the CLI switch path).
   try { await _shutdownPlugins(); } catch (e) { console.error('[plugins] shutdown failed:', e); }
+  if (typeof disposeAllWebViewers === 'function') disposeAllWebViewers();
   VAULT = nodes.map(n => toVaultNode(n, null));
   // Load the per-vault config (EH-0015 §2) so appearance/delete-mode controls
   // apply and persist for this session.

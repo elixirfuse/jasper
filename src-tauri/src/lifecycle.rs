@@ -51,6 +51,7 @@ pub fn run() {
                 let label = window.label();
                 commands::window::forget_floating_subtree(label);
                 commands::updater::forget_pending_update(label);
+                commands::webviewer::close_all_for_window(window.app_handle(), label);
                 if let Some(state) = window.app_handle().try_state::<AppState>() {
                     state.external_open.lock().unwrap().forget(label);
                 }
@@ -208,6 +209,7 @@ pub fn run() {
             commands::get_startup_snapshot,
             commands::import_dropped_path,
             commands::merge_notes,
+            commands::extract_note_section,
             commands::publish_get_config,
             commands::publish_pick_output_dir,
             commands::publish_create_site,
@@ -226,7 +228,17 @@ pub fn run() {
             commands::publish_stop_preview,
             commands::publish_preview_status,
             commands::publish_open_preview,
-            commands::publish_open_output_folder
+            commands::publish_open_output_folder,
+            commands::webviewer_ensure,
+            commands::webviewer_navigate,
+            commands::webviewer_set_bounds,
+            commands::webviewer_set_visible,
+            commands::webviewer_close,
+            commands::webviewer_nav_action,
+            commands::webviewer_set_zoom,
+            commands::webviewer_clear_data,
+            commands::webviewer_open_external,
+            commands::webviewer_fetch_reader
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

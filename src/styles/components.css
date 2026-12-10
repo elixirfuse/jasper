@@ -576,6 +576,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: var(--space-4);
   color: var(--text-muted);
   font-size: var(--font-size-sm);
 }
@@ -747,6 +748,7 @@
   align-items: center;
   justify-content: center;
   height: 100%;
+  padding: var(--space-4);
   background: var(--canvas-bg);
 }
 /* Shown by _loadCanvasTab (view_mounts.js) while the tab's content is still
@@ -761,6 +763,8 @@
 }
 .canvas-empty-options {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 16px;
 }
 .canvas-add-btn {
@@ -887,6 +891,59 @@
   font-size: var(--font-size-xs);
   color: var(--text-muted);
   margin-left: auto;
+}
+.qs-instructions {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border);
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+  background: var(--bg-secondary, var(--bg));
+}
+.qs-instruction kbd {
+  font-family: var(--font-mono);
+  font-size: var(--hotkey-font-size, var(--font-size-xs));
+  background: var(--hotkey-background);
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--hotkey-radius, var(--radius-xs));
+  color: var(--text);
+}
+.core-plugin-options-btn {
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.core-plugin-options-btn svg {
+  width: 15px;
+  height: 15px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.settings-subpanel-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.settings-subpanel-title {
+  margin: 0;
+}
+.confirm-dialog-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 14px;
+  font-size: var(--font-size-sm);
+  color: var(--text-muted);
+  cursor: pointer;
 }
 .cp-item-shortcut {
   font-size: var(--font-size-xs);

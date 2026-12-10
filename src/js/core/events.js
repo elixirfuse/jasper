@@ -35,7 +35,12 @@ function bindEvents() {
     // Settings nav items handled separately below
     if (btn.classList.contains('settings-nav-item')) return;
 
-    handleAction(action, btn);
+    btn._modClick = !!(e.metaKey || e.ctrlKey);
+    try {
+      handleAction(action, btn);
+    } finally {
+      delete btn._modClick;
+    }
   });
 
   // ── Settings nav (needs its own delegation for active state)
@@ -186,6 +191,10 @@ function bindEvents() {
       closeCommandPalette();
       closeNewNoteModal();
       $('help-modal')?.classList.add('hidden');
+      if (typeof cancelNoteComposerConfirm === 'function') cancelNoteComposerConfirm();
+      else $('note-composer-confirm-modal')?.classList.add('hidden');
+      if (typeof closeWebViewerClearDataModal === 'function') closeWebViewerClearDataModal();
+      else $('wv-clear-data-modal')?.classList.add('hidden');
       hideContextMenu();
       return;
     }

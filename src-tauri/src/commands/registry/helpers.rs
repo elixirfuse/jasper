@@ -139,6 +139,7 @@ pub(crate) fn teardown_current_vault(state: &State<AppState>, app: &AppHandle) {
         eprintln!("[teardown] persist failed: {e:?}");
     }
     drop(cfg);
+    crate::commands::webviewer::close_all_webviews(app);
     if was_temporary {
         let _ = crate::delete_window_state(app, &id);
     }

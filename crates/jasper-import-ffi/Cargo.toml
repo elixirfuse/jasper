@@ -1,0 +1,20 @@
+[package]
+name = "jasper-import-ffi"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "C ABI bindings for the jasper-import engine, for Swift and Android (JNI) hosts"
+
+[lib]
+name = "jasper_import_ffi"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+jasper-import = { path = "../jasper-import" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[features]
+default = []
+# Passthrough so hosts can slim the engine from the FFI crate.
+full-engine = ["jasper-import/full"]

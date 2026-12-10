@@ -153,7 +153,7 @@ async function _insertTemplate(templatePath, activeTab, activeLeaf) {
   // If the template had frontmatter and we're not at cursor start, merge
   // the frontmatter entries into the active tab's metadata.
   if (!atCursorStart && expansion.frontmatter && expansion.frontmatter.length > 0) {
-    _mergeTemplateFrontmatter(expansion.frontmatter, activeTab, activeLeaf);
+    await _mergeTemplateFrontmatter(expansion.frontmatter, activeTab, activeLeaf);
   }
 
   showToast(I18n.t('toast.template_inserted') || 'Template inserted');
@@ -164,10 +164,10 @@ async function _insertTemplate(templatePath, activeTab, activeLeaf) {
 // existing keys are left untouched (template values are defaults, not
 // overrides). Operates on the LIVE editor buffer — never re-reads disk, which
 // is stale until the debounced autosave runs and would otherwise clobber the
-// body we just inserted. _injectFrontmatterIntoContent already skips keys the
-// buffer's frontmatter already has, so the merge is additive-only.
+// body we just inserted. Key validation and YAML quoting happen in Rust
+// (`merge_template_frontmatter` -> `add_missing_frontmatter_keys`).
 
-function _mergeTemplateFrontmatter(entries, activeTab, activeLeaf) {
+async function _mergeTemplateFrontmatter(entries, activeTab, activeLeaf) {
   if (!activeTab.path) return;
 
   const handle = getEditorHandle(activeLeaf.id);
@@ -175,12 +175,17 @@ function _mergeTemplateFrontmatter(entries, activeTab, activeLeaf) {
   const view = handle._view();
   if (!view || !view.dom || !view.dom.isConnected) return;
 
-  const fm = {};
-  for (const entry of entries) fm[entry.key] = entry.value;
-
   const current = view.state.doc.toString();
-  const updated = _injectFrontmatterIntoContent(current, fm);
+  let updated;
+  try {
+    updated = await api.mergeTemplateFrontmatter(current, entries);
+  } catch (err) {
+    console.warn('[templates] frontmatter merge skipped:', err && err.message);
+    return;
+  }
   if (!updated) return; // no new keys to add
+  // The user may have typed during the round trip; never overwrite that.
+  if (!view.dom.isConnected || view.state.doc.toString() !== current) return;
 
   // Dispatch as a normal editor edit so the frontmatter is added on top of the
   // inserted body and the change flows through the standard dirty→autosave
@@ -197,61 +202,6 @@ function _mergeTemplateFrontmatter(entries, activeTab, activeLeaf) {
   if (typeof renderPropertiesPanel === 'function') {
     renderPropertiesPanel(activeLeaf.id);
   }
-}
-
-/// Inject frontmatter key-value pairs into a note's raw markdown content.
-/// If the note already has a frontmatter block, merge new keys into it.
-/// If it doesn't, prepend one. Returns the updated content or null if
-/// nothing changed.
-function _injectFrontmatterIntoContent(content, frontmatter) {
-  const entries = Object.entries(frontmatter);
-  if (entries.length === 0) return null;
-
-  // Check for existing frontmatter block.
-  const lines = content.split('\n');
-  if (lines[0] && lines[0].trim() === '---') {
-    // Find closing ---.
-    let endLine = -1;
-    for (let i = 1; i < lines.length; i++) {
-      if (lines[i].trim() === '---') { endLine = i; break; }
-    }
-    if (endLine !== -1) {
-      // Merge new keys before the closing ---.
-      const existingKeys = new Set();
-      for (let i = 1; i < endLine; i++) {
-        const colon = lines[i].indexOf(':');
-        if (colon > 0) existingKeys.add(lines[i].slice(0, colon).trim().toLowerCase());
-      }
-      const newLines = [];
-      for (const [k, v] of entries) {
-        if (!existingKeys.has(k.toLowerCase())) {
-          newLines.push(`${k}: ${_quoteIfNeeded(v)}`);
-        }
-      }
-      if (newLines.length === 0) return null;
-      const before = lines.slice(0, endLine);
-      const after = lines.slice(endLine);
-      return [...before, ...newLines, ...after].join('\n');
-    }
-  }
-
-  // No existing frontmatter — prepend a new block.
-  const fmLines = ['---'];
-  for (const [k, v] of entries) {
-    fmLines.push(`${k}: ${_quoteIfNeeded(v)}`);
-  }
-  fmLines.push('---', '');
-  return fmLines.join('\n') + content;
-}
-
-/// Quote a value if it contains characters that need quoting in YAML.
-function _quoteIfNeeded(val) {
-  if (/[:\n\r\[\]{}#&*!|>'"%@`,\\]/.test(val) || val.startsWith(' ') || val.endsWith(' ')) {
-    // Escape double quotes inside the value.
-    const escaped = val.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-    return `"${escaped}"`;
-  }
-  return val;
 }
 
 // ── Default template for new notes (Obsidian 1.16 parity) ──────────────

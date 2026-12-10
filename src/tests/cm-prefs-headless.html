@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<!--
+  Per-vault editor prefs against the REAL CM6 bundle (cm-editor.js
+  prefsExtensions). Run via cm-prefs-headless.spec.js, which also drives
+  real keystrokes for auto_pair_brackets and smart_indent_lists.
+
+  Pass criteria:
+    1. Defaults: no line numbers, fold gutter on, spellcheck on, indent guides on.
+    2. show_line_numbers toggles the line-number gutter.
+    3. fold_heading / fold_indent gate fold markers independently.
+    4. spellcheck=false sets contenteditable spellcheck="false".
+    5. show_indentation_guides gates .cm-indent-guides.
+    6. readable_line_length=false removes the content max-width.
+    7. paste_html_to_markdown=false lets the plain-text paste run.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>CM6 editor prefs</title>
+  <link rel="stylesheet" href="../styles/layout.css" />
+</head>
+<body>
+<div id="host" style="height:400px;width:900px"></div>
+<pre id="log"></pre>
+<script src="../vendor/cm-editor.bundle.js"></script>
+<script>
+(async function () {
+  const details = [];
+  let failures = 0;
+  const check = (label, pass, detail) => {
+    details.push({ label, pass: !!pass, detail: detail || '' });
+    if (!pass) failures++;
+  };
+  const host = document.getElementById('host');
+  const tick = () => new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
+  const ed = window.JasperEditor.create(host, {
+    initialDoc: '# One\ntext\n# Two\nmore\n\n- parent\n    - child\n',
+    onChange: () => {},
+  });
+  window.__ed = ed;
+  await tick();
+  const q = (sel) => host.querySelectorAll(sel).length;
+  // Skip the gutter's invisible width spacer, which copies a marker.
+  const foldMarkers = () => [...host.querySelectorAll('.cm-foldGutter .cm-gutterElement')]
+    .filter(e => e.style.visibility !== 'hidden' && e.querySelector('span[title]')).length;
+
+  // 1. defaults
+  check('1a default: no line numbers', q('.cm-lineNumbers') === 0);
+  check('1b default: fold gutter present', q('.cm-foldGutter') === 1);
+  check('1c default: spellcheck on', ed._view().contentDOM.getAttribute('spellcheck') === 'true');
+  check('1d default: indent guide on indented line', q('.cm-indent-guides') === 1);
+  const bothFolds = foldMarkers();
+  check('1e default: 2 heading + 1 indent fold markers', bothFolds === 3, 'markers=' + bothFolds);
+
+  // 2. line numbers
+  ed.reconfigure({ prefs: { show_line_numbers: true } });
+  await tick();
+  check('2 show_line_numbers=true adds gutter', q('.cm-lineNumbers') === 1);
+  const gut = host.querySelector('.cm-gutters');
+  check('2b gutters visible', gut && getComputedStyle(gut).display !== 'none');
+
+  // 3. folding
+  ed.reconfigure({ prefs: { fold_indent: false } });
+  await tick();
+  check('3a fold_heading only: two heading markers', foldMarkers() === 2, 'markers=' + foldMarkers());
+  ed.reconfigure({ prefs: { fold_heading: false } });
+  await tick();
+  check('3b fold_indent only: one indent marker', foldMarkers() === 1, 'markers=' + foldMarkers());
+  ed.reconfigure({ prefs: { fold_heading: false, fold_indent: false } });
+  await tick();
+  check('3c both off: no fold gutter', q('.cm-foldGutter') === 0);
+
+  // 4. spellcheck
+  ed.reconfigure({ prefs: { spellcheck: false } });
+  await tick();
+  check('4 spellcheck=false', ed._view().contentDOM.getAttribute('spellcheck') === 'false');
+
+  // 5. indent guides
+  ed.reconfigure({ prefs: { show_indentation_guides: false } });
+  await tick();
+  check('5 show_indentation_guides=false', q('.cm-indent-guides') === 0);
+
+  // 6. readable line length
+  const content = () => getComputedStyle(ed._view().contentDOM).maxWidth;
+  ed.reconfigure({ prefs: {} });
+  await tick();
+  check('6a readable_line_length default caps width', content() === '700px', content());
+  ed.reconfigure({ prefs: { readable_line_length: false } });
+  await tick();
+  check('6b readable_line_length=false', content() === 'none', content());
+
+  // 7. html paste gate
+  const paste = () => {
+    const dt = new DataTransfer();
+    dt.setData('text/html', '<b>bold</b>');
+    dt.setData('text/plain', 'PLAIN');
+    ed._view().contentDOM.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+  };
+  ed.setDoc('');
+  ed.reconfigure({ prefs: { paste_html_to_markdown: false } });
+  paste();
+  check('7a html paste off: plain text inserted', ed.getDoc() === 'PLAIN', JSON.stringify(ed.getDoc()));
+  ed.setDoc('');
+  ed.reconfigure({ prefs: { paste_html_to_markdown: true } });
+  paste();
+  check('7b html paste on: plain-text path skipped', !ed.getDoc().includes('PLAIN'), JSON.stringify(ed.getDoc()));
+
+  // Reset for the spec's keyboard checks.
+  ed.setDoc('');
+  ed.reconfigure({ prefs: {} });
+  document.getElementById('log').textContent = details.map(d => (d.pass ? 'PASS ' : 'FAIL ') + d.label + ' ' + d.detail).join('\n');
+  window.__TEST_DETAILS__ = details;
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+})().catch(e => { window.__TEST_DETAILS__ = [{ label: 'threw', pass: false, detail: String(e && e.stack || e) }]; window.__TEST_RESULT__ = 'FAIL'; });
+</script>
+</body>
+</html>

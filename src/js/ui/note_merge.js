@@ -111,7 +111,7 @@ function startMergeSelectedNotes(opts) {
 async function _confirmAndMerge(sources, target, createTarget) {
   const msg = I18n.t('merge.confirm', { count: sources.length, target: displayName(target) });
   if (!window.confirm(msg)) return null;
-  const mode = (state.vaultConfig && state.vaultConfig.delete_mode) || 'trash';
+  const mode = (state.vaultConfig && state.vaultConfig.delete_mode) || 'system';
   let report;
   try {
     report = await api.mergeNotes(sources, target, createTarget, mode);

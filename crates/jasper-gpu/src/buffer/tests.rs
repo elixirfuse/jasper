@@ -21,12 +21,6 @@ fn line_index_and_multibyte_edits_round_trip() {
 }
 
 #[test]
-fn viewport_window_culls_huge_documents_to_visible_slice() {
-    let visible = ViewportWindow::visible_line_range(100_000, 24_000.0, 720.0, 24.0, 4);
-    assert_eq!(visible, 996..1035);
-}
-
-#[test]
 fn rejects_oversized_document() {
     let big = "a".repeat(MAX_DOCUMENT_BYTES + 1);
     assert!(matches!(

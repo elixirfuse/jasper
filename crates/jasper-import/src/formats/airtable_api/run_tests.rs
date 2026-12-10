@@ -1,0 +1,313 @@
+//! Whole-run regressions: per-base failure isolation, output layout across
+//! bases, case-insensitive record paths, and empty records.
+
+use super::*;
+use crate::error::LogOutcome;
+
+/// Like `run_import`, but hands back the run log.
+fn run_import_logged(
+    router: Arc<Router>,
+    vault: &MemoryVaultWriter,
+) -> (crate::error::Result<()>, ImportContext) {
+    let _guard = IMPORT_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    set_default_transport(router);
+    let ctx = ImportContext::new();
+    let result = AirtableApiImporter.import(
+        &ctx,
+        &crate::model::SourceRoot::new(vec![]),
+        &airtable_options("tok"),
+        vault,
+    );
+    (result, ctx)
+}
+
+/// One-table schema: table `name` with a single primary `Name` field.
+fn one_table(table_id: &str, name: &str) -> Json {
+    json!({ "tables": [ {
+        "id": table_id, "name": name, "primaryFieldId": "f1",
+        "fields": [ { "id": "f1", "name": "Name", "type": "singleLineText" } ],
+        "views": [] } ] })
+}
+
+fn records(items: &[(&str, Json)]) -> Json {
+    let records: Vec<Json> = items
+        .iter()
+        .map(|(id, fields)| {
+            json!({ "id": id, "createdTime": "2024-03-01T10:00:00.000Z", "fields": fields })
+        })
+        .collect();
+    json!({ "records": records })
+}
+
+#[test]
+fn a_failing_base_does_not_abort_the_others() {
+    // `appBad` has no schema route (404); upstream reports it and moves on.
+    let router = Router::new(|req| {
+        let url = req.url.as_str();
+        if url.ends_with("/meta/bases") {
+            return Some(ok_json(json!({ "bases": [
+                { "id": "appBad", "name": "Bad" },
+                { "id": "appGood", "name": "Good" }
+            ] })));
+        }
+        if url.contains("/meta/bases/appGood/tables") {
+            return Some(ok_json(one_table("tblG", "T")));
+        }
+        if url.contains("/v0/appGood/tblG") {
+            return Some(ok_json(records(&[("rec1", json!({ "Name": "Kept" }))])));
+        }
+        None
+    });
+    let vault = MemoryVaultWriter::new();
+    let (result, ctx) = run_import_logged(router, &vault);
+    result.expect("a single failing base is not fatal");
+    assert!(vault.exists("Airtable/Good/T/Kept.md"));
+    assert!(
+        ctx.log()
+            .iter()
+            .any(|e| e.outcome == LogOutcome::Failed && e.name.contains("Bad")),
+        "{:?}",
+        ctx.log()
+    );
+}
+
+#[test]
+fn same_named_tables_in_two_bases_do_not_collide() {
+    let router = Router::new(|req| {
+        let url = req.url.as_str();
+        if url.ends_with("/meta/bases") {
+            return Some(ok_json(json!({ "bases": [
+                { "id": "appA", "name": "Home" },
+                { "id": "appB", "name": "Work" }
+            ] })));
+        }
+        if url.contains("/meta/bases/appA/tables") {
+            return Some(ok_json(one_table("tblA", "Tasks")));
+        }
+        if url.contains("/meta/bases/appB/tables") {
+            return Some(ok_json(one_table("tblB", "Tasks")));
+        }
+        if url.contains("/v0/appA/tblA") {
+            return Some(ok_json(records(&[("recA", json!({ "Name": "Dishes" }))])));
+        }
+        if url.contains("/v0/appB/tblB") {
+            return Some(ok_json(records(&[("recB", json!({ "Name": "Report" }))])));
+        }
+        None
+    });
+    let vault = MemoryVaultWriter::new();
+    run_import(router, &airtable_options("tok"), &vault).expect("import succeeds");
+    assert!(vault.exists("Airtable/Home/Tasks/Dishes.md"));
+    assert!(vault.exists("Airtable/Work/Tasks/Report.md"));
+    assert!(vault.exists("Airtable/Home/Tasks/Tasks.base"));
+    assert!(vault.exists("Airtable/Work/Tasks/Tasks.base"));
+}
+
+#[test]
+fn each_base_file_selects_its_own_table_by_full_path() {
+    // Two bases with a `Tasks` table each write two `Tasks.base` files. A
+    // filter of `link("Tasks.base")` resolves by basename, so it cannot tell
+    // them apart; the filter must name the exact path the records link to.
+    let router = Router::new(|req| {
+        let url = req.url.as_str();
+        if url.ends_with("/meta/bases") {
+            return Some(ok_json(json!({ "bases": [
+                { "id": "appA", "name": "Home" },
+                { "id": "appB", "name": "Work" }
+            ] })));
+        }
+        if url.contains("/meta/bases/appA/tables") {
+            return Some(ok_json(one_table("tblA", "Tasks")));
+        }
+        if url.contains("/meta/bases/appB/tables") {
+            return Some(ok_json(one_table("tblB", "Tasks")));
+        }
+        if url.contains("/v0/appA/tblA") {
+            return Some(ok_json(records(&[("recA", json!({ "Name": "Dishes" }))])));
+        }
+        if url.contains("/v0/appB/tblB") {
+            return Some(ok_json(records(&[("recB", json!({ "Name": "Report" }))])));
+        }
+        None
+    });
+    let vault = MemoryVaultWriter::new();
+    run_import(router, &airtable_options("tok"), &vault).expect("import succeeds");
+    for (base, note) in [("Home", "Dishes"), ("Work", "Report")] {
+        let target = format!("Airtable/{base}/Tasks/Tasks.base");
+        let base_file = String::from_utf8(vault.read_file(&target).unwrap()).unwrap();
+        assert!(
+            base_file.contains(&format!("link(\"{target}\")")),
+            "{base_file}"
+        );
+        let record = String::from_utf8(
+            vault
+                .read_file(&format!("Airtable/{base}/Tasks/{note}.md"))
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(record.contains(&format!("[[{target}]]")), "{record}");
+    }
+}
+
+#[test]
+fn a_table_name_that_needs_sanitizing_still_matches_its_records() {
+    // The filter used the raw table name while the file and the records'
+    // link used the sanitized one, so the view matched nothing.
+    let router = single_base_router(
+        one_table("tbl1", "Q1: Plans"),
+        records(&[("rec1", json!({ "Name": "Launch" }))]),
+    );
+    let vault = MemoryVaultWriter::new();
+    run_import(router, &airtable_options("tok"), &vault).expect("import succeeds");
+    let table = crate::util::sanitize_file_name("Q1: Plans", "Airtable/Base");
+    assert_ne!(table, "Q1: Plans", "the name must need sanitizing");
+    let base_path = format!("Airtable/Base/{table}/{table}.base");
+    let base_file = String::from_utf8(vault.read_file(&base_path).unwrap()).unwrap();
+    assert!(
+        base_file.contains(&format!("link(\"{base_path}\")")),
+        "{base_file}"
+    );
+    assert!(!base_file.contains("Q1: Plans.base"), "{base_file}");
+}
+
+fn single_base_router(table: Json, rows: Json) -> Arc<Router> {
+    Router::new(move |req| {
+        let url = req.url.as_str();
+        if url.ends_with("/meta/bases") {
+            return Some(ok_json(
+                json!({ "bases": [ { "id": "appC", "name": "Base" } ] }),
+            ));
+        }
+        if url.contains("/meta/bases/appC/tables") {
+            return Some(ok_json(table.clone()));
+        }
+        if url.contains("/v0/appC/tbl1") {
+            return Some(ok_json(rows.clone()));
+        }
+        None
+    })
+}
+
+#[test]
+fn titles_differing_only_by_case_get_distinct_paths() {
+    // `Apple.md` and `apple.md` are one file on a case-insensitive disk.
+    let router = single_base_router(
+        one_table("tbl1", "T"),
+        records(&[
+            ("rec1", json!({ "Name": "Apple" })),
+            ("rec2", json!({ "Name": "apple" })),
+        ]),
+    );
+    let vault = MemoryVaultWriter::new();
+    run_import(router, &airtable_options("tok"), &vault).expect("import succeeds");
+    let notes: Vec<String> = vault
+        .snapshot()
+        .into_iter()
+        .map(|(path, _)| path.to_lowercase())
+        .filter(|path| path.ends_with(".md"))
+        .collect();
+    let unique: HashSet<&String> = notes.iter().collect();
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert_eq!(unique.len(), 2, "case-insensitive collision: {notes:?}");
+}
+
+#[test]
+fn empty_records_become_no_note() {
+    let router = single_base_router(
+        one_table("tbl1", "T"),
+        records(&[
+            ("rec1", json!({ "Name": "Real" })),
+            ("rec2", json!({})),
+            ("rec3", json!({ "Name": "   " })),
+        ]),
+    );
+    let vault = MemoryVaultWriter::new();
+    let (result, ctx) = run_import_logged(router, &vault);
+    result.expect("import succeeds");
+    assert!(vault.exists("Airtable/Base/T/Real.md"));
+    let notes = vault
+        .snapshot()
+        .into_iter()
+        .filter(|(path, _)| path.ends_with(".md"))
+        .count();
+    assert_eq!(notes, 1, "empty rows produce no notes");
+    let skipped = ctx
+        .log()
+        .iter()
+        .filter(|e| e.outcome == LogOutcome::Skipped)
+        .count();
+    assert_eq!(skipped, 2, "{:?}", ctx.log());
+}
+
+/// One base, one table `T`, one record `rec1` named `name`.
+fn one_record(name: &'static str) -> Arc<Router> {
+    Router::new(move |req| {
+        let url = req.url.as_str();
+        if url.ends_with("/meta/bases") {
+            return Some(ok_json(
+                json!({ "bases": [ { "id": "app1", "name": "B" } ] }),
+            ));
+        }
+        if url.contains("/meta/bases/app1/tables") {
+            return Some(ok_json(one_table("tbl1", "T")));
+        }
+        if url.contains("/v0/app1/tbl1") {
+            return Some(ok_json(records(&[("rec1", json!({ "Name": name }))])));
+        }
+        None
+    })
+}
+
+fn with_duplicates(mode: crate::options::DuplicateHandling) -> ImportOptions {
+    let mut opts = airtable_options("tok");
+    opts.duplicates = mode;
+    opts
+}
+
+#[test]
+fn a_renamed_record_updates_its_earlier_note() {
+    use crate::options::DuplicateHandling;
+    let vault = MemoryVaultWriter::new();
+    let opts = with_duplicates(DuplicateHandling::Update);
+    run_import(one_record("Old"), &opts, &vault).expect("first import");
+    let old = String::from_utf8(vault.read_file("Airtable/B/T/Old.md").unwrap()).unwrap();
+    assert!(old.starts_with("---\nairtable-id: rec1\n"), "{old}");
+
+    // The user moves the note; the record is renamed in Airtable.
+    vault
+        .write_file("Moved.md", old.as_bytes(), Default::default())
+        .unwrap();
+    vault.remove_file("Airtable/B/T/Old.md").unwrap();
+    run_import(one_record("New"), &opts, &vault).expect("second import");
+    assert!(!vault.exists("Airtable/B/T/New.md"));
+    assert!(!vault.exists("Airtable/B/T/Old.md"));
+    // The title lives in the file name, so the moved note keeps its name
+    // and its body is unchanged.
+    let moved = String::from_utf8(vault.read_file("Moved.md").unwrap()).unwrap();
+    assert_eq!(moved, old);
+
+    // Skip leaves it alone and writes no copy.
+    let opts = with_duplicates(DuplicateHandling::Skip);
+    run_import(one_record("Newer"), &opts, &vault).expect("third import");
+    assert!(!vault.exists("Airtable/B/T/Newer.md"));
+    let kept = String::from_utf8(vault.read_file("Moved.md").unwrap()).unwrap();
+    assert_eq!(kept, moved);
+}
+
+#[test]
+fn a_note_recording_another_record_is_not_overwritten() {
+    use crate::options::DuplicateHandling;
+    let vault = MemoryVaultWriter::new();
+    let other = "---\nairtable-id: recOther\n---\nmine\n";
+    vault
+        .write_file("Airtable/B/T/Old.md", other.as_bytes(), Default::default())
+        .unwrap();
+    let opts = with_duplicates(DuplicateHandling::Update);
+    run_import(one_record("Old"), &opts, &vault).expect("import");
+    let kept = String::from_utf8(vault.read_file("Airtable/B/T/Old.md").unwrap()).unwrap();
+    assert_eq!(kept, other);
+    let copy = String::from_utf8(vault.read_file("Airtable/B/T/Old 1.md").unwrap()).unwrap();
+    assert!(copy.starts_with("---\nairtable-id: rec1\n"), "{copy}");
+}

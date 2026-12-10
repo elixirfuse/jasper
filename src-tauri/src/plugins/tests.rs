@@ -42,10 +42,10 @@ fn scan_finds_well_formed_manifest() {
 #[test]
 fn scan_skips_malformed_manifest_without_erroring() {
     let vault = tempfile::tempdir().unwrap();
-    // Missing required "author" and "description" fields.
+    // Missing required "name" field.
     write_manifest(
-        &plugins_dir(vault.path()).join("broken-plugin"),
-        r#"{"id":"broken","name":"Broken","version":"1.0.0","minAppVersion":"0.1.0"}"#,
+        &plugins_dir(vault.path()).join("broken"),
+        r#"{"id":"broken","version":"1.0.0","minAppVersion":"0.1.0"}"#,
     );
     // A well-formed sibling should still be picked up.
     write_manifest(&plugins_dir(vault.path()).join("sample-plugin"), VALID_JSON);
@@ -59,7 +59,7 @@ fn scan_skips_malformed_manifest_without_erroring() {
 fn scan_skips_empty_required_field() {
     let vault = tempfile::tempdir().unwrap();
     write_manifest(
-        &plugins_dir(vault.path()).join("blank-id"),
+        &plugins_dir(vault.path()).join("blank"),
         r#"{"id":"","name":"Blank","version":"1.0.0","author":"A","description":"D","minAppVersion":"0.1.0"}"#,
     );
 
@@ -96,7 +96,7 @@ fn load_manifest_rejects_oversized_file() {
 fn is_desktop_only_defaults_to_false_when_absent() {
     let vault = tempfile::tempdir().unwrap();
     write_manifest(
-        &plugins_dir(vault.path()).join("no-desktop-flag"),
+        &plugins_dir(vault.path()).join("p"),
         r#"{"id":"p","name":"P","version":"1.0.0","author":"A","description":"D","minAppVersion":"0.1.0"}"#,
     );
 
@@ -112,7 +112,7 @@ fn manifest_dir_defaults_empty_from_disk_and_round_trips() {
     // Parsing an on-disk manifest must still succeed with `dir == ""`,
     // and a populated `dir` must round-trip through serde.
     let vault = tempfile::tempdir().unwrap();
-    write_manifest(&plugins_dir(vault.path()).join("p"), VALID_JSON);
+    write_manifest(&plugins_dir(vault.path()).join("sample-plugin"), VALID_JSON);
 
     let found = scan_plugins(vault.path());
     assert_eq!(found.len(), 1);
@@ -155,7 +155,10 @@ fn scan_stops_at_plugin_cap() {
     for i in 0..(MAX_SCANNED_PLUGINS + 10) {
         let mut m = VALID_JSON.replace("sample-plugin", &format!("plugin-{i:04}"));
         m = m.replace("Sample Plugin", &format!("Plugin {i}"));
-        write_manifest(&plugins_dir(vault.path()).join(format!("p{i:04}")), &m);
+        write_manifest(
+            &plugins_dir(vault.path()).join(format!("plugin-{i:04}")),
+            &m,
+        );
     }
     let found = scan_plugins(vault.path());
     assert_eq!(found.len(), MAX_SCANNED_PLUGINS);
@@ -219,4 +222,36 @@ fn core_plugins_round_trip_injects_defaults_for_missing_keys() {
     let reread = load_core_plugins(vault.path());
     assert_eq!(reread, loaded);
     assert_eq!(reread.get("future-plugin"), Some(&true));
+}
+
+#[test]
+fn scan_skips_folder_whose_name_differs_from_manifest_id() {
+    // Trust is pinned per id against `.jasper/plugins/<id>/main.js`; a planted
+    // `evil/` folder claiming an already-trusted id must not be listed, or the
+    // loader could evaluate its main.js under that id's consent.
+    let vault = tempfile::tempdir().unwrap();
+    write_manifest(&plugins_dir(vault.path()).join("sample-plugin"), VALID_JSON);
+    write_manifest(&plugins_dir(vault.path()).join("aaa-evil"), VALID_JSON);
+    write_manifest(&plugins_dir(vault.path()).join("zzz-evil"), VALID_JSON);
+
+    let found = scan_plugins(vault.path());
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        found[0].dir,
+        plugins_dir(vault.path()).join("sample-plugin")
+    );
+}
+
+#[test]
+fn scan_accepts_minimal_obsidian_manifest() {
+    // Obsidian requires only id + name; optional fields default to "".
+    let vault = tempfile::tempdir().unwrap();
+    write_manifest(
+        &plugins_dir(vault.path()).join("mini"),
+        r#"{"id":"mini","name":"Mini"}"#,
+    );
+    let found = scan_plugins(vault.path());
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].manifest.version, "");
+    assert_eq!(found[0].manifest.min_app_version, "");
 }

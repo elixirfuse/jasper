@@ -15,9 +15,20 @@ use super::view::JasperGpuView;
 #[derive(Debug, Clone)]
 pub(super) enum InlineClickAction {
     OpenExternal(String),
-    ConfirmExternal { scheme: String, url: String },
-    BlockedLink { reason: String },
-    OpenWikilink { target: String },
+    ConfirmExternal {
+        scheme: String,
+        url: String,
+    },
+    BlockedLink {
+        reason: String,
+    },
+    OpenWikilink {
+        target: String,
+    },
+    /// Relative Markdown link, resolved against the current note's folder.
+    OpenRelative {
+        url: String,
+    },
 }
 
 pub(super) fn render_inline_element(
@@ -250,10 +261,14 @@ fn action_for_link(url: &str, disposition: &LinkDisposition) -> InlineClickActio
             scheme: scheme.clone(),
             url: url.to_string(),
         },
-        LinkDisposition::Relative => InlineClickAction::OpenWikilink {
-            target: url.to_string(),
+        LinkDisposition::Relative => InlineClickAction::OpenRelative {
+            url: url.to_string(),
         },
-        LinkDisposition::VaultProtocol => InlineClickAction::OpenExternal(url.to_string()),
+        // `jasper-vault://` is the Tauri webview's session-scoped media scheme;
+        // handing it to the OS URL handler is never correct.
+        LinkDisposition::VaultProtocol => InlineClickAction::BlockedLink {
+            reason: "internal jasper-vault URL".to_string(),
+        },
         LinkDisposition::Blocked { reason } => InlineClickAction::BlockedLink {
             reason: reason.clone(),
         },

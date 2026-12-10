@@ -129,16 +129,37 @@ fn replace_label_mentions(text: &str, label: &str) -> String {
 /// Normalize inline hashtags that correspond to labels exported with the
 /// note (longest labels first; a replacement is not rescanned by the same
 /// label, but later passes do see earlier output, as in the reference).
+#[cfg(test)]
 pub(crate) fn sanitize_tags(text: &str, labels: &[String]) -> String {
-    let mut unique: Vec<String> = Vec::new();
-    for label in labels {
-        if !label.is_empty() && !unique.contains(label) {
-            unique.push(label.clone());
-        }
-    }
+    sanitize_tags_prepared(text, &prepare_labels(labels))
+}
+
+/// Labels deduplicated (first occurrence wins) and ordered longest first.
+/// Computed once per note: redoing it per checklist item, with a `Vec`
+/// membership dedupe, was quadratic in the label count for every item.
+fn prepare_labels(labels: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut unique: Vec<String> = labels
+        .iter()
+        .filter(|label| !label.is_empty() && seen.insert(label.as_str()))
+        .cloned()
+        .collect();
     unique.sort_by_key(|label| std::cmp::Reverse(label.chars().count()));
+    unique
+}
+
+/// [`sanitize_tags`] over labels already run through [`prepare_labels`].
+fn sanitize_tags_prepared(text: &str, unique: &[String]) -> String {
+    // Every rewrite needs `#label` in the text; checking that first skips
+    // the per-label char scan for the (usual) labels never mentioned.
+    if !text.contains('#') {
+        return text.to_string();
+    }
     let mut out = text.to_string();
-    for label in &unique {
+    for label in unique {
+        if !out.contains(label.as_str()) {
+            continue;
+        }
         out = replace_label_mentions(&out, label);
     }
     out
@@ -486,12 +507,13 @@ pub(crate) fn convert_keep_note(
         .map(|label| label.name.clone())
         .filter(|name| !name.is_empty())
         .collect();
+    let label_names = prepare_labels(&label_names);
 
     let mut parts: Vec<String> = vec![serialize_front_matter(&front_matter)];
 
     let note_text = format_keep_text(note);
     if !note_text.is_empty() {
-        let mut text = sanitize_tags(&note_text, &label_names);
+        let mut text = sanitize_tags_prepared(&note_text, &label_names);
         if strict_line_breaks {
             text = apply_strict_line_breaks(&text);
         }
@@ -510,7 +532,10 @@ pub(crate) fn convert_keep_note(
                 continue;
             }
             let marker = if item.is_checked { "X" } else { " " };
-            items.push(sanitize_tags(&format!("- [{marker}] {text}"), &label_names));
+            items.push(sanitize_tags_prepared(
+                &format!("- [{marker}] {text}"),
+                &label_names,
+            ));
         }
         parts.push("\n\n".to_string());
         parts.push(items.join("\n"));

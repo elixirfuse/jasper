@@ -8,11 +8,39 @@
 // ── Settings persist helpers ───────────────────────────
 // Global settings (EH-0009): fire-and-forget write of state.settings.
 // Skipped silently when called outside the Tauri runtime (headless tests).
+// set_settings overwrites every global field, so a `{}` built after a failed
+// getSettings would reset cli/locale/etc. Only persist once loaded from Rust.
 function _persistSettings() {
-  if (!state.settings) return;
+  if (!state.settings || !state.settingsLoaded) return;
   api.setSettings(state.settings).catch(err => {
     console.warn('[settings] setSettings failed:', err);
   });
+}
+
+// Adopt global settings saved by any window (`app://settings-changed`, sent by
+// Rust after set_settings/set_cli_enabled persist). set_settings overwrites
+// every webview-writable field from the sender's copy, so a window that kept a
+// stale state.settings would undo another window's change on its next save.
+// Also re-applies what the boot path applies (theme, scheme, locale).
+function _applyGlobalSettingsChange(next) {
+  if (!next || typeof next !== 'object') return;
+  const prevLocale = (state.settings && state.settings.locale) || 'auto';
+  state.settings = next;
+  state.settingsLoaded = true;
+  if (typeof applyTheme === 'function') applyTheme();
+  if (typeof applyColorScheme === 'function') applyColorScheme();
+  const locale = next.locale || 'auto';
+  if (locale !== prevLocale) {
+    I18n.init(locale);
+    if (typeof translateDOMTree === 'function') translateDOMTree(document.body);
+  }
+  // Date/time display prefs are global; the properties panel formats with them.
+  if (typeof renderPropertiesPanel === 'function' && state.workspace) {
+    try { renderPropertiesPanel(); } catch (_) { /* no active leaf */ }
+  }
+  if (state.settingsOpen && typeof _applySettingsToPanel === 'function') {
+    _applySettingsToPanel();
+  }
 }
 
 // Per-vault config (EH-0015 §2): debounced flush to .jasper/{appearance,app}.json.

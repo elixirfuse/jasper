@@ -170,6 +170,37 @@ fn lookup_owned(vars: &Map<String, Json>, path: &str) -> Option<Json> {
     lookup(vars, path).cloned()
 }
 
+/// Locates `{{...}}` placeholders in one left-to-right pass. The next `}}`
+/// and next `}` are cached by absolute offset: searching from every `{{`
+/// afresh was quadratic on templates with many unclosed `{{` (CSV headers
+/// reach templates verbatim).
+#[derive(Default)]
+struct PlaceholderScan {
+    next_close: Option<Option<usize>>,
+    next_brace: Option<Option<usize>>,
+}
+
+impl PlaceholderScan {
+    /// For a `{{` at byte `open`: `Ok(Some(end))` when `template[open+2..end]`
+    /// is a candidate body with no `}` inside, `Ok(None)` when this `{{` is
+    /// literal, `Err(())` when no `}}` remains anywhere after it.
+    fn body_end(&mut self, template: &str, open: usize) -> std::result::Result<Option<usize>, ()> {
+        let from = open + 2;
+        if self.next_close.is_none_or(|c| c.is_some_and(|c| c < from)) {
+            self.next_close = Some(template[from..].find("}}").map(|r| from + r));
+        }
+        let Some(Some(close)) = self.next_close else {
+            return Err(());
+        };
+        if self.next_brace.is_none_or(|b| b.is_some_and(|b| b < from)) {
+            self.next_brace = Some(template[from..].find('}').map(|r| from + r));
+        }
+        // A `}` before the closing `}}` means the body holds a brace.
+        let brace_inside = matches!(self.next_brace, Some(Some(b)) if b < close);
+        Ok(if brace_inside { None } else { Some(close) })
+    }
+}
+
 /// Render a template string, replacing `{{var}}`, `{{ source.key }}` and
 /// `{{source["column name"] | filter}}` placeholders. Unknown variables
 /// render as empty strings; a missing closing brace leaves the text
@@ -187,19 +218,27 @@ pub fn render_with_title(
 ) -> String {
     let mut out = String::with_capacity(template.len());
     let bytes = template.as_bytes();
+    let mut scan = PlaceholderScan::default();
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes[i] == b'{' && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
-            if let Some(end_rel) = template[i + 2..].find("}}") {
-                let inner = &template[i + 2..i + 2 + end_rel];
-                let trimmed = inner.trim();
-                // An empty placeholder or one holding a bare `}` is not a
-                // variable; leave the braces literal.
-                if !trimmed.is_empty() && !trimmed.contains('}') {
-                    out.push_str(&render_placeholder(trimmed, vars, title_override));
-                    i += 2 + end_rel + 2;
-                    continue;
+            match scan.body_end(template, i) {
+                Err(()) => {
+                    // No `}}` remains: the rest is literal text.
+                    out.push_str(&template[i..]);
+                    break;
                 }
+                Ok(Some(end)) => {
+                    let trimmed = template[i + 2..end].trim();
+                    // An empty placeholder or one holding a bare `}` is not
+                    // a variable; leave the braces literal.
+                    if !trimmed.is_empty() {
+                        out.push_str(&render_placeholder(trimmed, vars, title_override));
+                        i = end + 2;
+                        continue;
+                    }
+                }
+                Ok(None) => {}
             }
         }
         // Advance one char (respect UTF-8 boundaries).
@@ -470,6 +509,8 @@ fn yaml_scalar_text(s: &str) -> String {
         || s.contains(" #")
         || s.contains([',', ' ', '\t'])
         || s.contains('\n')
+        // A bare CR ends a plain scalar; other controls are not allowed in one.
+        || s.chars().any(|c| c.is_control())
         || s.starts_with(['[', '{'])
         || s.ends_with([']', '}']);
     if needs {
@@ -549,10 +590,12 @@ pub struct TemplateField {
 /// How a source key is spelled inside a placeholder: `source["name"]`,
 /// with the name JSON-quoted so punctuation survives.
 pub fn source_variable_expression(name: &str) -> String {
-    format!(
-        "source[{}]",
-        serde_json::to_string(name).unwrap_or_default()
-    )
+    // A raw `}` (from a hostile CSV header like `a}}b`) would close the
+    // surrounding `{{...}}` early; the JSON escape decodes back to `}`.
+    let quoted = serde_json::to_string(name)
+        .unwrap_or_default()
+        .replace('}', "\\u007d");
+    format!("source[{quoted}]")
 }
 
 /// Configuration for how templates are applied during an import.
@@ -642,23 +685,29 @@ pub fn apply_template(template: &str, data: &BTreeMap<String, String>) -> String
     }
     let bytes = template.as_bytes();
     let mut out = String::with_capacity(template.len());
+    let mut scan = PlaceholderScan::default();
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes[i] == b'{' && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
-            if let Some(end_rel) = template[i + 2..].find("}}") {
-                let inner = &template[i + 2..i + 2 + end_rel];
+            match scan.body_end(template, i) {
+                Err(()) => {
+                    // No `}}` remains: the rest is literal text.
+                    out.push_str(&template[i..]);
+                    break;
+                }
                 // The name may not contain a closing brace itself.
-                if !inner.contains('}') {
-                    let field_name = inner.trim();
+                Ok(Some(end)) => {
+                    let field_name = template[i + 2..end].trim();
                     let resolved =
                         source_bracket_key(field_name).unwrap_or_else(|| field_name.to_string());
                     match data.get(&resolved) {
                         Some(value) => out.push_str(value),
-                        None => out.push_str(&template[i..i + 2 + end_rel + 2]),
+                        None => out.push_str(&template[i..end + 2]),
                     }
-                    i += 2 + end_rel + 2;
+                    i = end + 2;
                     continue;
                 }
+                Ok(None) => {}
             }
         }
         let ch_len = template[i..]
@@ -692,7 +741,9 @@ fn convert_to_yaml_scalar(value: &str) -> String {
         return lower;
     }
     if is_numeric_literal(value) {
-        return value.to_string();
+        // Trimmed: the check ignores surrounding whitespace, and a newline
+        // left in a bare scalar splits the property line.
+        return value.trim().to_string();
     }
     serde_json::to_string(value).unwrap_or_default()
 }
@@ -1092,3 +1143,7 @@ mod tests {
         assert!(config.property_names.is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "template_hostile_tests.rs"]
+mod hostile_tests;

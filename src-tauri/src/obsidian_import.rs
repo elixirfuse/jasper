@@ -277,7 +277,8 @@ pub fn build_report(root: &Path) -> ImportReport {
     // types.json: identical `{ "types": {..} }` envelope.
     if let Some(Value::Object(mut env)) = read_json(root, "types.json") {
         if let Some(Value::Object(t)) = env.remove("types") {
-            r.types = t;
+            // Same untrusted-input cleanup as `.jasper/types.json` load.
+            r.types = crate::types_config::sanitize(t);
         }
     }
 

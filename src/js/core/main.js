@@ -56,6 +56,7 @@ async function _bootFloatingWindow() {
   try {
     const s = await api.getSettings();
     state.settings = s;
+    state.settingsLoaded = true;
   } catch (err) {
     console.warn('[floating] getSettings failed, using defaults:', err);
   }
@@ -80,6 +81,7 @@ async function _bootFloatingWindow() {
   registerHotkeysWatcherListener();
   registerThemesWatcherListener();
   if (typeof registerSnippetsWatcherListener === 'function') registerSnippetsWatcherListener();
+  if (typeof registerSettingsChangedListener === 'function') registerSettingsChangedListener();
   registerCloseFlush();
 
   return true;
@@ -100,9 +102,15 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Overlay titlebar applies to the MAIN window only (tauri.conf.json sets
   // titleBarStyle:Overlay for it). Floating windows return above and keep a
-  // native titlebar, so they must never get the traffic-light inset — which is
-  // why the inset is gated on BOTH .platform-mac AND .titlebar-overlay in CSS.
-  document.body.classList.add('titlebar-overlay');
+  // native titlebar, and the Starter Window uses a native titlebar too —
+  // gating on winLabel !== 'starter' ensures neither gets the inset.
+  const winApi = window.__TAURI__ && window.__TAURI__.window;
+  const winLabel = winApi && typeof winApi.getCurrentWindow === 'function'
+    ? winApi.getCurrentWindow().label
+    : null;
+  if (winLabel !== 'starter') {
+    document.body.classList.add('titlebar-overlay');
+  }
 
   // ── Seed the hotkey registry (EH-0016) ─────────────────
   // Initialise state.hotkeys from DEFAULT_HOTKEYS before any keydown fires
@@ -123,10 +131,19 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (typeof registerIndexStatusListener === 'function') registerIndexStatusListener();
   try {
     state.settings = await api.getSettings();
+    state.settingsLoaded = true;
     if (typeof applyTheme === 'function') applyTheme();
     if (typeof applyColorScheme === 'function') applyColorScheme();
     I18n.init((state.settings && state.settings.locale) || 'auto');
   } catch (_) { /* outside Tauri: the later block logs and falls back */ }
+
+  let noVaultMode = false;
+  try {
+    if (typeof api.getStartupFlags === 'function') {
+      const flags = await api.getStartupFlags();
+      noVaultMode = !!(flags && flags.no_vault_mode);
+    }
+  } catch (_) { /* outside Tauri */ }
 
   // ── Cold-start reopen of the last-active vault (EH-0001, single-vault) ──
   // On startup the backend reconciles and prunes jasper.json. pickBootVault
@@ -135,41 +152,46 @@ document.addEventListener('DOMContentLoaded', async () => {
   // vault as a convenience. Multi-different-vault reopen is deferred. Errors
   // here are non-fatal — we fall through to the readVaultTree path which shows
   // the "Open vault" placeholder when no vault is open.
-  try {
-    const vaults = await api.listVaults();
-    const target = pickBootVault(vaults);
-    if (target && typeof bootOpenVault === 'function') {
-      // Snapshot pre-paint -> open_vault -> real tree + config + workspace.
-      // The metadata index keeps building in the background (status bar).
-      await bootOpenVault(target);
-      await _bootPlugins(target.path);
-    } else if (target) {
-      const nodes = await api.openVault(target.id);
-      state.activeVaultId = target.id;
-      VAULT = nodes.map(n => toVaultNode(n, null));
-      // Load the per-vault config (EH-0015 §2) and apply appearance immediately
-      // so the first paint of an auto-opened vault uses its accent/font.
-      await _loadAndApplyVaultConfig();
-      // Load enabled plugins after the vault is fully open and config is loaded.
-      // Pass target.path so the plugin App gets the real vault name — settings
-      // (state.settings.vault_path) aren't fetched until later in init.
-      await _bootPlugins(target.path);
-    }
-  } catch (err) {
-    // NoVault/NotFound/NotFound are benign on first launch; log others quietly.
-    if (err && err.code !== 'NoVault' && err.code !== 'NotFound') {
-      console.warn('[startup] auto-open registered vault failed:', err);
+  if (!noVaultMode) {
+    try {
+      const vaults = await api.listVaults();
+      const target = pickBootVault(vaults);
+      if (target && typeof bootOpenVault === 'function') {
+        // Snapshot pre-paint -> open_vault -> real tree + config + workspace.
+        // The metadata index keeps building in the background (status bar).
+        await bootOpenVault(target);
+        await _bootPlugins(target.path);
+      } else if (target) {
+        const nodes = await api.openVault(target.id);
+        state.activeVaultId = target.id;
+        state.vaultOpen = true;
+        if (typeof updateVaultNameLabel === 'function') updateVaultNameLabel(target.path);
+        VAULT = nodes.map(n => toVaultNode(n, null));
+        // Load the per-vault config (EH-0015 §2) and apply appearance immediately
+        // so the first paint of an auto-opened vault uses its accent/font.
+        await _loadAndApplyVaultConfig();
+        // Load enabled plugins after the vault is fully open and config is loaded.
+        // Pass target.path so the plugin App gets the real vault name — settings
+        // (state.settings.vault_path) aren't fetched until later in init.
+        await _bootPlugins(target.path);
+      }
+    } catch (err) {
+      // NoVault/NotFound/NotFound are benign on first launch; log others quietly.
+      if (err && err.code !== 'NoVault' && err.code !== 'NotFound') {
+        console.warn('[startup] auto-open registered vault failed:', err);
+      }
     }
   }
 
   // Load the real vault tree from the backend before rendering (only if the
-  // auto-open above didn't already populate VAULT).
+  // auto-open above didn't already populate VAULT / open a vault).
   // api.readVaultTree() returns Vec<FileNode> with shape { kind, name, rel_path, depth }.
   // We normalise to the frontend VAULT shape ({ type, name, rel_path, depth, open }).
   // On NoVault the catch block leaves VAULT empty; renderFileTree() shows the placeholder.
-  if (VAULT.length === 0) {
+  if (!noVaultMode && !state.vaultOpen) {
     try {
       const nodes = await api.readVaultTree();
+      state.vaultOpen = true;
       VAULT = nodes.map(n => ({
         type:     n.kind,          // 'file' | 'folder' (Rust field is `kind`)
         name:     n.name,
@@ -193,6 +215,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   try {
     const s = await api.getSettings();
     state.settings = s;
+    state.settingsLoaded = true;
   } catch (err) {
     // Outside Tauri runtime (Playwright headless, dev browser) or first-run:
     // leave the stylesheet defaults in place.
@@ -220,10 +243,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Compile Language Layer across initial Static Strings
   translateDOMTree(document.body);
 
-  // No vault open on boot: surface the vault manager as the primary UI
-  // (non-dismissable — there is nothing to fall back to). The empty-state
-  // placeholder still renders behind it as the fallback surface.
-  if (VAULT.length === 0 && typeof openVaultManager === 'function') {
+  // No vault open on boot (unless launched with --no-vault): surface the vault
+  // manager as the primary UI (non-dismissable — with a "Browse without a vault"
+  // bypass). The empty-state placeholder still renders behind it as fallback.
+  if (!state.vaultOpen && !noVaultMode && typeof openVaultManager === 'function') {
     openVaultManager({ dismissable: false });
   }
 
@@ -261,6 +284,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   registerWorkspaceWatcherListener();
   registerThemesWatcherListener();
   if (typeof registerSnippetsWatcherListener === 'function') registerSnippetsWatcherListener();
+  if (typeof registerSettingsChangedListener === 'function') registerSettingsChangedListener();
   registerCliListener();
   // Guarded: headless fixtures that load main.js don't all load external_open.js.
   if (typeof registerExternalOpenListener === 'function') registerExternalOpenListener();
@@ -325,9 +349,8 @@ async function _bootPlugins(vaultPathHint) {
   }
 
   // Build the list of enabled plugin dirs from the manifest scan, applying
-  // the consent gate: core plugins (bundled with Jasper) load from
-  // core-plugins.json without an extra trust prompt. Community plugins
-  // (user-installed, synced) require per-device trust recorded in the global
+  // the consent gate. Core plugins are native features (never loaded from the
+  // vault). Community plugins (user-installed, synced) require per-device trust recorded in the global
   // jasper.json (api.isPluginTrusted, keyed by vault id) before their main.js
   // is evaluated — a synced .jasper/community-plugins.json enable-state alone
   // must NOT trigger code execution. Untrusted community plugins are skipped
@@ -344,11 +367,21 @@ async function _bootPlugins(vaultPathHint) {
   );
 
   if (untrustedIds.length > 0) {
-    const msg = I18n.t('notice.untrusted_plugins_skipped', { count: untrustedIds.length });
-    if (typeof showToast === 'function') {
-      showToast(msg);
-    } else {
-      console.warn('[plugins]', msg, untrustedIds);
+    // Split "never trusted" from "trusted, but main.js changed since" (e.g. a
+    // sync pulled an update): the latter needs a re-review, not a first trust.
+    let changedIds = [];
+    if (window.__TAURI__ && state.activeVaultId && typeof api.pluginTrustStatus === 'function') {
+      const statuses = await Promise.all(untrustedIds.map(id =>
+        api.pluginTrustStatus(state.activeVaultId, id).catch(() => 'untrusted')));
+      changedIds = untrustedIds.filter((_, i) => statuses[i] === 'changed');
+    }
+    const neverTrusted = untrustedIds.length - changedIds.length;
+    const msgs = [];
+    if (neverTrusted > 0) msgs.push(I18n.t('notice.untrusted_plugins_skipped', { count: neverTrusted }));
+    if (changedIds.length > 0) msgs.push(I18n.t('notice.changed_plugins_skipped', { names: changedIds.join(', ') }));
+    for (const msg of msgs) {
+      if (typeof showToast === 'function') showToast(msg);
+      else console.warn('[plugins]', msg, untrustedIds);
     }
   }
 

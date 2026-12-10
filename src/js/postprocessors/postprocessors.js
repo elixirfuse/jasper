@@ -52,8 +52,8 @@ function registerPostProcessor(proc) {
 // Failure isolation: a throw inside one processor's run() is logged to console
 // but does NOT abort the rest of the sweep — a broken mermaid diagram must not
 // prevent a future code-highlighter from running, nor blank the reading view.
-async function runPostProcessors(containerEl) {
-  if (!containerEl || _postProcessors.length === 0) return;
+async function runPostProcessors(containerEl, sourcePath) {
+  if (!containerEl) return;
   // Snapshot the array so a processor registering another mid-flight can't
   // mutate the iteration (no processor does this today, but the headless
   // test's _resetPostProcessors hook is the same concern inverted).
@@ -78,6 +78,30 @@ async function runPostProcessors(containerEl) {
       // view is already in the DOM with its pre-transform content, so the
       // user sees raw fence text — degraded but not blank.
       console.warn('[postprocessors] ' + proc.name + ' threw:', err);
+    }
+  }
+  await _runPluginPostProcessors(containerEl, sourcePath);
+}
+
+// Community-plugin processors (Plugin.registerMarkdownPostProcessor /
+// registerMarkdownCodeBlockProcessor) run last, on the same sanitized DOM the
+// built-ins saw. Plugins are per-device trusted code, so they get the live
+// container like in Obsidian. Same failure isolation as the built-ins.
+async function _runPluginPostProcessors(containerEl, sourcePath) {
+  const list = window.__pluginApp?.markdownPostProcessors;
+  if (!Array.isArray(list) || list.length === 0) return;
+  const ctx = {
+    sourcePath: sourcePath || containerEl.dataset?.path || '',
+    docId: '',
+    frontmatter: null,
+    addChild() {},
+    getSectionInfo() { return null; },
+  };
+  for (const fn of list.slice()) {
+    try {
+      await fn(containerEl, ctx);
+    } catch (err) {
+      console.warn('[postprocessors] plugin post-processor threw:', err);
     }
   }
 }

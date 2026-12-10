@@ -265,7 +265,8 @@ window.__TAURI__ = {
         return Promise.resolve({ kind: 'file', name, rel_path: rel, depth: 0 });
       }
       if (cmd === 'get_settings') {
-        return Promise.resolve({ accent_color: '#7c3aed', font_size: 16, vault_path: '' });
+        // Global keys only; accent/font moved to per-vault config (get_vault_config).
+        return Promise.resolve({ vault_path: '', locale: 'auto', theme: 'system', css_theme: 'jasper' });
       }
       return Promise.resolve(null);
     }

@@ -24,7 +24,7 @@ A minimal Jasper plugin:
 
 ```js
 // main.js — loaded from <vault>/.jasper/plugins/my-plugin/main.js
-const { Plugin } = require('obsidian');
+const { Plugin, Notice } = require('obsidian');
 
 module.exports = class MyPlugin extends Plugin {
   async onload() {
@@ -73,10 +73,10 @@ module.exports = class MyPlugin extends Plugin {
 |---|---|---|---|
 | `id` | string | **Yes** | Unique plugin identifier (e.g. `my-plugin`) |
 | `name` | string | **Yes** | Human-readable plugin name |
-| `version` | string | **Yes** | Semantic version (e.g. `1.0.0`) |
-| `author` | string | **Yes** | Plugin author name |
-| `description` | string | **Yes** | Short description of the plugin |
-| `minAppVersion` | string | **Yes** | Minimum Jasper version required |
+| `version` | string | No | Semantic version (e.g. `1.0.0`) |
+| `author` | string | No | Plugin author name |
+| `description` | string | No | Short description of the plugin |
+| `minAppVersion` | string | No | Minimum Obsidian API version; a warning is logged when newer than Jasper's `apiVersion` (`1.16.0`) |
 | `isDesktopOnly` | boolean | No | If `true`, plugin only loads on desktop (default: `false`) |
 
 **Unknown fields are preserved** through serde's `#[serde(flatten)]` catch-all — newer manifest keys added by future Jasper/Obsidian versions won't be silently dropped when the manifest is read and re-serialized.
@@ -95,7 +95,7 @@ Example:
 }
 ```
 
-If a required field is missing or empty, the plugin is skipped with a warning — it never bricks the vault open or blocks other plugins from loading.
+If `id` or `name` is missing or empty, or the plugin folder name differs from `id`, the plugin is skipped with a warning — it never bricks the vault open or blocks other plugins from loading. The folder rule is a security check: per-device trust is pinned per id against `.jasper/plugins/<id>/main.js`.
 
 ---
 
@@ -104,8 +104,8 @@ If a required field is missing or empty, the plugin is skipped with a warning �
 ```
 enablePlugin(id)
   → loadManifest()                    # parse manifest.json
-  → read main.js                      # read plugin source
-  → eval main.js                      # window.eval with require('obsidian')
+  → read_trusted_plugin_main(id)      # read main.js + verify pinned SHA-256 in one read
+  → eval main.js                      # indirect eval with require('obsidian')
   → new PluginClass(app, manifest)    # instantiate Plugin subclass
   → plugin.loadCSS()                  # inject styles.css (if present)
   → plugin.load()                     # → await onload()
@@ -296,7 +296,7 @@ const el = this.addRibbonIcon('star', 'My Plugin', (evt) => {
 });
 ```
 
-Returns the ribbon icon element. Auto-removed on unload.
+Returns the ribbon `<button>`, mounted in Jasper's left rail. Only icon ids registered with `addIcon()` render; Obsidian's bundled Lucide ids fall back to the title's first letter. Auto-removed on unload.
 
 #### `addStatusBarItem() → HTMLElement`
 
@@ -311,7 +311,7 @@ Returns the status bar element. Auto-removed on unload.
 
 #### `addCommand(command) → object`
 
-Register a command (appears in the command palette). Commands are auto-namespaced with the plugin id.
+Register a command (appears in the command palette). The id is namespaced `<pluginId>:<id>` and the display name `<Plugin name>: <name>`, as in Obsidian. `callback` and `checkCallback` are supported; commands whose `checkCallback(true)` returns false are hidden. `editorCallback` / `editorCheckCallback` commands are hidden (no Editor shim yet). The `hotkeys` field is not bound.
 
 ```js
 this.addCommand({
@@ -369,7 +369,7 @@ Register CodeMirror extensions for a specific view type.
 
 #### `registerMarkdownPostProcessor(postProcessor) → function`
 
-Register a post-processor that transforms rendered markdown HTML before it's shown in reading view.
+Register a post-processor that transforms the reading view (and page previews) after Jasper's built-in post-processors run on the sanitized DOM. `ctx.sourcePath` is set; `ctx.getSectionInfo()` returns `null`. Views already open are not re-rendered when a plugin registers.
 
 ```js
 this.registerMarkdownPostProcessor((el, ctx) => {
@@ -384,7 +384,7 @@ Returns the post-processor function. Auto-unregistered on unload.
 
 #### `registerMarkdownCodeBlockProcessor(language, handler)`
 
-Shorthand to register a post-processor scoped to a specific code block language.
+Shorthand to register a post-processor scoped to a specific code block language. As in Obsidian, the fenced `<pre>` is replaced by a `div.block-language-<lang>` container, which is passed as `el`. `sortOrder` is ignored.
 
 ```js
 this.registerMarkdownCodeBlockProcessor('my-lang', (source, el, ctx) => {
@@ -448,7 +448,7 @@ this.registerPropertyType('priority', 'number');
 
 #### `registerGlobalFunc(name, fn)`
 
-Register a function on the global `window` scope. Auto-removed on unload.
+Register a function on the global `window` scope. On unload the previous `window[name]` (if any) is restored.
 
 #### `registerInstanceFunc(name, fn)`
 
@@ -466,7 +466,7 @@ const data = await this.loadData();
 
 #### `async saveData(data)`
 
-Atomically write `data` to `<pluginDir>/data.json`.
+Atomically write `data` to `<pluginDir>/data.json`. Rejects on failure (as in Obsidian), so `await` it.
 
 ```js
 await this.saveData({ myKey: 'myValue' });
@@ -516,9 +516,9 @@ const url = this.app.vault.getResourcePath(file);
 Provides access to cached frontmatter, links, tags, and backlinks.
 
 ```js
-// Get cached metadata for a file
+// NOTE: metadataCache hooks are stubs today: getCache() returns null,
+// getFirstLinkpathDest() returns null, getBacklinksForFile() returns { data: {} }.
 const cache = this.app.metadataCache.getCache('path/to/note.md');
-// → { tags: [...], links: [...], frontmatter: {...} }
 
 // Resolve a wikilink to a file
 const file = this.app.metadataCache.getFirstLinkpathDest(
@@ -593,10 +593,8 @@ const ok = await this.app.fileManager.trashFile(note);
 // Generate a wikilink to a file
 const link = this.app.fileManager.generateMarkdownLink(file, sourcePath);
 
-// Process frontmatter
-this.app.fileManager.processFrontMatter(file, (frontmatter) => {
-  // modify frontmatter
-});
+// processFrontMatter is a no-op stub today (the callback is not invoked).
+this.app.fileManager.processFrontMatter(file, (frontmatter) => {});
 ```
 
 ### `app.setting` — Settings
@@ -675,13 +673,16 @@ const other = this.app.plugins.getPlugin('other-plugin');
 - `Pos` — Cursor position `{ line, ch }`
 - `Loc` — Location `{ line, col, offset }`
 
+### DOM helpers
+Obsidian's DOM prototype helpers and globals are available once a plugin loads: `empty`, `detach`, `insertAfter`, `indexOf`, `setChildrenInPlace`, `appendText`, `createEl`/`createDiv`/`createSpan`/`createSvg`, `doc`/`win`, `getText`/`setText`, `addClass(es)`/`removeClass(es)`/`toggleClass`/`hasClass`, `setAttr(s)`/`getAttr`, `matchParent`, `find`/`findAll`/`findAllSelf`, `getCssPropertyValue`, `isActiveElement`, `show`/`hide`/`toggle`/`toggleVisibility`/`isShown`, `setCssStyles`/`setCssProps`, `innerWidth`/`innerHeight`, `onClickEvent`, delegated `on`/`off`; globals `createEl`, `createDiv`, `createSpan`, `createSvg`, `createFragment`, `fish`, `fishAll`, `activeDocument`, `activeWindow`, `sleep`. `createEl(tag, info, callback)` accepts Obsidian's `DomElementInfo` (`cls`, `text`, `attr`, `title`, `href`, `type`, `placeholder`, `value`, `parent`, `prepend`) or a bare class string.
+
 ### Utilities
 - `apiVersion` — Emulated Obsidian API version string (`'1.16.0'`)
 - `requireApiVersion(version)` — Semver `>=` check against `apiVersion`
 - `Notice` — Toast notification (`noticeEl`, `messageEl`, `setMessage()`, `hide()`)
 - `debounce(fn, timeout, immediate)` — Debounce function
 - `normalizePath(path)` — Normalize file paths
-- `requestUrl(opts)` / `request(opts)` — HTTP fetch wrapper
+- `requestUrl(opts)` / `request(opts)` — Rust-proxied HTTP (string or `ArrayBuffer` body, `contentType`, `throw`)
 - `loadMermaid()` — Lazy-loads Pele (`vendor/pele.min.js`) and resolves a Pele-backed `window.mermaid` compatibility API (`initialize`, `render`, `parse`, `mermaidAPI`) with DOMPurify SVG sanitization
 - `loadPixi()` — Resolves `window.PIXI || null` (Jasper's Graph View uses Canvas 2D rather than PixiJS)
 - `addIcon(id, svg)`, `getIcon(id)`, `setIcon(parentEl, id)` — Icon registry
@@ -768,7 +769,8 @@ Obsidian 1.15–1.16 deprecated several legacy monkey-patches and helper methods
 
 - Plugins run at the same privilege level as Jasper's own frontend code (Tauri webview origin)
 - Only plugins the user explicitly enabled in Settings are loaded
-- Community plugin enable-state from synced vaults is **never auto-loaded** without per-device consent **and** a matching TOFU SHA-256 hash of `main.js` (revoked on uninstall)
+- Community plugin enable-state from synced vaults is **never auto-loaded** without per-device consent **and** a matching TOFU SHA-256 hash of `main.js` (revoked on uninstall). The loader receives `main.js` from `read_trusted_plugin_main`, which hashes the exact bytes it returns, and a plugin folder must be named exactly its manifest `id`
+- If a trusted plugin's `main.js` changes (e.g. a sync pulls an update) it stops loading and the user is told it changed; toggling it off and on in Settings re-trusts the new code
 - Re-installing or overwriting a plugin quarantines any pre-existing `data.json` to `data.json.bak` and validates nested filenames against Windows reserved/ADS/traversal rules
 - Icon, command, listener, and property-type registries use null-prototype maps (`Object.create(null)`) so plugin-supplied keys (`__proto__`, `constructor`, `toString`) cannot collide with `Object.prototype`
 - Plugin CSS is scoped to the plugin id, sanitized against `@import` and remote `url(...)` / `image-set(...)` (including CSS escape sequences), and auto-removed on unload
@@ -783,16 +785,17 @@ While Jasper targets Obsidian's plugin API surface (`apiVersion` `'1.16.0'`), se
 | Area | Obsidian Behavior | Jasper Behavior / Gap |
 |---|---|---|
 | **Config dir & `manifest.dir`** | `.obsidian/plugins/<id>/`; `manifest.dir` is vault-relative (`.obsidian/plugins/<id>`). | `.jasper/plugins/<id>/`; `manifest.dir` is an absolute filesystem path populated by `list_plugins`. |
-| **Manifest validation** | Requires valid `id` and string `name`; `version`, `author`, `description`, `minAppVersion` are optional/nullable. | `validate_manifest` requires all 6 fields (`id`, `name`, `version`, `author`, `description`, `minAppVersion`) to be non-empty strings. |
+| **Manifest validation** | Requires valid `id` and string `name`; `version`, `author`, `description`, `minAppVersion` are optional/nullable. | Same required fields (`id`, `name`), plus the plugin folder name must equal `id`. |
 | **Node.js / Electron `require()`** | Desktop Obsidian falls back to Electron/Node `require(pkg)` (`fs`, `path`, `child_process`, `electron`, etc.). | No Node.js or Electron runtime (Tauri webview). Only `'obsidian'` and the 7 stubbed `@codemirror/*` / `@lezer/*` modules resolve; anything else throws. |
 | **CodeMirror 6 & Lezer** | Exposes live CM6/Lezer instances (`13` modules + `12` deprecated aliases) wired to the active editor. | Exposes no-op stubs for 7 CM6/Lezer packages (`registerEditorExtension` stores extensions in an array without attaching them to Jasper's CM6 editor). |
-| **DOM prototype helpers** | Polyfills `HTMLElement.prototype.empty()`, `createEl()`, `createDiv()`, `createSpan()`, `addClass()`, `removeClass()`, `setText()`, `detach()`, etc. | Not polyfilled. Standard DOM APIs (`innerHTML = ''`, `document.createElement()`, `classList.add()`, `el.remove()`) must be used instead. |
+| **DOM prototype helpers** | Polyfills `HTMLElement.prototype.empty()`, `createEl()`, `createDiv()`, `createSpan()`, `addClass()`, `removeClass()`, `setText()`, `detach()`, etc. | Polyfilled by `src/js/obsidian/dom.js`, installed lazily on the first plugin load (vaults without plugins never touch the prototypes). Helpers are non-enumerable and skip any name already defined. `setText`/`createEl({ text })` use `textContent`, never HTML. `instanceOf` and `contains` monkey-patches are not provided (deprecated in Obsidian). |
 | **`requestUrl()` / `request()`** | Runs via Electron main-process `net.request` (bypasses browser CORS; returns `arrayBuffer` and `headers`). | Routes through Rust `plugin_request_url` (`ureq`, HTTP/HTTPS only, 5 MB cap, 30 s timeout) to bypass webview CORS while keeping `connect-src` locked down; returns `{ status, headers, text, json, arrayBuffer }` and throws on `>= 400` unless `throw: false` (`request()` returns `text`). |
 | **`app.workspace` & Views** | Full pane/leaf/tab tree, `MarkdownView` (`editor`, `file`, `getViewData`), `ItemView` (`containerEl`, `contentEl`), and `WorkspaceLeaf`. | `Workspace` extends `Events` (`'property-menu'` etc. supported), while leaf/active-file hooks (`_getLeavesOfType`, `_getActiveFile`, `_getActiveViewOfType`, `_getLeaf`, `_getRightLeaf`) fall back to no-op stubs returning `[]` or `null`; `MarkdownView`, `ItemView`, and `WorkspaceLeaf` are minimal class stubs. |
 | **`app.metadataCache` & `fileManager`** | Live frontmatter/link/tag cache with events and `processFrontMatter` YAML mutation. | `_metadataGetCache`, `_metadataResolveLink`, `_metadataGetBacklinks` fall back to empty/null stubs; `fileManager.createNewNote` and `trashFile` (resolving `boolean`) are wired, while `fileManager.processFrontMatter` is a no-op stub; `htmlToMarkdown` delegates to `window.JasperTurndown` when loaded. |
-| **`Plugin.addCommand()`** | Prefixes `command.id` with `<id>:` and `command.name` with `<name>: `. | Prefixes `command.id` with `<id>:` only; leaves `command.name` unchanged. |
-| **`Plugin.registerMarkdownCodeBlockProcessor()`** | `handler(source, el, ctx)` receives a container `div` to populate and supports `sortOrder`. | Passes the `<code>` element itself to `handler(block.textContent, block, ctx)` and ignores `sortOrder`. |
+| **`Plugin.addCommand()`** | Prefixes `command.id` with `<id>:` and `command.name` with `<name>: `; supports all callback kinds and `hotkeys`. | Same prefixes; `callback` and `checkCallback` supported; editor callbacks hidden; `hotkeys` not bound. |
+| **`Plugin.registerMarkdownCodeBlockProcessor()`** | `handler(source, el, ctx)` receives a container `div` to populate and supports `sortOrder`. | Same container contract; `sortOrder` ignored; `ctx.getSectionInfo()` returns `null`. |
 | **`Plugin.registerBasesView()`** | Takes `(viewId, registration)`. | Takes `(ctor)` and delegates to `app.viewRegistry.registerBasesView(ctor)`. |
-| **`Plugin.registerGlobalFunc()` / `registerInstanceFunc()`** | `registerGlobalFunc(fn)` uses `fn.name`; `registerInstanceFunc(type, fn)` attaches to a type. | `registerGlobalFunc(name, fn)` sets `window[name]`; `registerInstanceFunc(name, fn)` sets `this[name]`. |
+| **`Plugin.registerGlobalFunc()` / `registerInstanceFunc()`** | `registerGlobalFunc(fn)` uses `fn.name`; `registerInstanceFunc(type, fn)` attaches to a type. | `registerGlobalFunc(name, fn)` sets `window[name]` (prior value restored on unload); `registerInstanceFunc(name, fn)` sets `this[name]`. |
+| **Ribbon** | Left and right ribbons; Lucide icon set bundled. | One left rail; only `addIcon()`-registered ids render, else a letter fallback. |
 | **Lifecycle & CSS order** | `plugin.load()` runs before `plugin.loadCSS()`; `onUserDisable()` does not exist; `onExternalSettingsChange()` fires on `data.json` changes. | `loadCSS()` runs before `load()` and sanitizes remote `@import`/`url(...)`; `onUserDisable()` is a Jasper extension; `onExternalSettingsChange()` is not yet wired. |
 | **UI & Utility exports** | Exports 160+ symbols including `SettingGroup`, `ConfirmationModal`, `moment`, `parseYaml`/`stringifyYaml`, `SecretStorage`, `FuzzySuggestModal` filtering UI, `loadMermaid`, `loadPixi`, and interactive `Menu`. | Exports `SettingGroup`, `SearchComponent`, `ConfirmationModal`, `prepareSimpleSearch`, diacritic/transliteration-folded `prepareFuzzySearch`, `loadMermaid` (Pele-backed), `loadPixi` (`null` — Canvas 2D graph), and `registerPropertyType`; `FuzzySuggestModal`/`SuggestModal` expose `inputEl` without a built-in picker list; `Menu.showAtPosition()` logs to console; `moment` and `parseYaml`/`stringifyYaml` are not exported. |

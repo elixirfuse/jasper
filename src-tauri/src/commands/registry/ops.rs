@@ -4,9 +4,11 @@ use tauri::{AppHandle, State};
 use super::super::helpers::{
     flush_hotkeys, flush_types_config, flush_vault_config, flush_workspace, now_ms, open_vault_root,
 };
-use super::helpers::prepare_new_vault_dir;
-use super::helpers::teardown_current_vault;
-use super::types::{AddVaultResult, VaultRegistryView};
+use super::helpers::{
+    check_vault_nesting, inspect_vault_target_dir, prepare_new_vault_dir_with_mode,
+    resolve_vault_target_child, teardown_current_vault,
+};
+use super::types::{AddVaultResult, CreateVaultMode, VaultRegistryView, VaultTargetInfo};
 use crate::{
     config, delete_window_state, fsio, new_vault_id, save_global, vault_copy, AppState, FileNode,
     SettingsError, VaultError,
@@ -58,6 +60,7 @@ pub fn set_vault(
         id,
         case_insensitive,
     });
+    crate::commands::startup::promote_starter_window_inner(&app);
     Ok(tree)
 }
 
@@ -89,18 +92,19 @@ pub fn add_vault(
 
     let mut cfg = state.config.lock().unwrap();
     // #43: Check for nesting — iterate existing entries and reject if the new
-    // path is an ancestor or descendant of any registered vault.
+    // path is an ancestor or descendant of any registered vault (allowing exact
+    // same path so re-adding an already-registered vault dedups cleanly).
     // Temporary "open file from outside the vault" entries are excluded: they
     // are torn down on the next switch and must not block a real registration.
-    for entry in cfg.vaults.values().filter(|e| !e.temporary) {
-        let existing = PathBuf::from(&entry.path);
-        if canonical.starts_with(&existing) || existing.starts_with(&canonical) {
-            return Err(SettingsError::Io(format!(
-                "cannot register a vault nested inside another vault: {:?} and {:?}",
-                canon_str, entry.path
-            )));
-        }
-    }
+    check_vault_nesting(
+        &canonical,
+        cfg.vaults
+            .values()
+            .filter(|e| !e.temporary)
+            .map(|e| e.path.as_str()),
+        true,
+    )
+    .map_err(SettingsError::Io)?;
     let id = config::upsert_vault_by_path(&mut cfg, &canon_str, new_vault_id);
     // "Open folder as vault" on the current temporary vault's folder promotes
     // it to a permanent entry (and resumes normal `.jasper/` persistence).
@@ -112,6 +116,26 @@ pub fn add_vault(
         id,
         path: canon_str,
     })
+}
+
+/// Inspect a proposed `<parent>/<name>` vault target so the UI can explain
+/// existing-directory conflicts (empty, Jasper vault, Obsidian vault, or plain
+/// folder) and offer safe recovery options.
+#[tauri::command]
+pub fn inspect_vault_target(
+    parent: String,
+    name: String,
+    state: State<AppState>,
+) -> Result<VaultTargetInfo, VaultError> {
+    let existing: Vec<String> = {
+        let cfg = state.config.lock().unwrap();
+        cfg.vaults
+            .values()
+            .filter(|e| !e.temporary)
+            .map(|e| e.path.clone())
+            .collect()
+    };
+    inspect_vault_target_dir(&parent, &name, existing.iter().map(String::as_str))
 }
 
 /// Create a brand-new vault: make a fresh directory `name` under `parent`, seed
@@ -128,9 +152,19 @@ pub fn create_vault(
     name: String,
     copy_from: Option<String>,
     copy: Option<vault_copy::CopyCategories>,
+    mode: Option<CreateVaultMode>,
     state: State<AppState>,
     app: AppHandle,
 ) -> Result<Vec<FileNode>, VaultError> {
+    let mode = mode.unwrap_or_default();
+    if mode == CreateVaultMode::Overwrite {
+        let target = resolve_vault_target_child(&parent, &name)?;
+        if state.vault_root().is_some_and(|r| r == target) {
+            return Err(VaultError::InvalidPath(
+                "cannot overwrite the currently open vault".into(),
+            ));
+        }
+    }
     // Snapshot existing paths (and resolve the copy source by id) under the
     // lock, then drop it before touching the filesystem (never hold the config
     // guard across fs/open work).
@@ -166,7 +200,8 @@ pub fn create_vault(
         }
         None => None,
     };
-    let child = prepare_new_vault_dir(&parent, &name, existing.iter().map(String::as_str))?;
+    let child =
+        prepare_new_vault_dir_with_mode(&parent, &name, existing.iter().map(String::as_str), mode)?;
     let canon_str = child.to_string_lossy().into_owned();
     if let Some(plan) = &plan {
         // Best-effort: the vault already exists, so a copy failure is logged
@@ -202,6 +237,7 @@ pub fn create_vault(
         id,
         case_insensitive,
     });
+    crate::commands::startup::promote_starter_window_inner(&app);
     Ok(tree)
 }
 
@@ -298,6 +334,7 @@ pub fn open_vault(
     });
     // Per-device pre-paint cache for the next cold start (best-effort).
     crate::commands::startup::write_on_open(&app, &state, &snapshot_id, &tree);
+    crate::commands::startup::promote_starter_window_inner(&app);
     Ok(tree)
 }
 

@@ -402,11 +402,14 @@ fn find_mapping_colon(line: &str) -> Option<usize> {
     let mut in_double = false;
     let mut escaped = false;
     for (i, c) in line.char_indices() {
+        // A quote opens a quoted key only as the key's first character; one
+        // inside a plain key (`it's: x`) is literal and must not hide the colon.
+        let can_open = i == 0;
         match c {
             '\\' if in_double && !escaped => escaped = true,
             _ if escaped => escaped = false,
-            '\'' if !in_double => in_single = !in_single,
-            '"' if !in_single => in_double = !in_double,
+            '\'' if !in_double && (in_single || can_open) => in_single = !in_single,
+            '"' if !in_single && (in_double || can_open) => in_double = !in_double,
             ':' if !in_single && !in_double => {
                 let rest = &line[i + 1..];
                 if rest.is_empty() || rest.starts_with(' ') {
@@ -543,9 +546,13 @@ fn plain_scalar(t: &str) -> Option<Yaml> {
     if let Ok(i) = t.parse::<i64>() {
         return Some(Yaml::Int(i));
     }
-    if t.parse::<f64>().is_ok() && t.contains(['.', 'e', 'E', 'i', 'n']) {
-        // Floats and inf/nan; pure integers were handled above.
-        return Some(Yaml::Float(t.parse::<f64>().ok()?));
+    // Rust's f64 parser also accepts `inf`/`Infinity`/`NaN`, which YAML
+    // spells `.inf`/`.nan`; those words are strings (and a non-finite float
+    // would become JSON null, erasing the value).
+    if let Ok(f) = t.parse::<f64>() {
+        if f.is_finite() && t.contains(['.', 'e', 'E']) {
+            return Some(Yaml::Float(f));
+        }
     }
     Some(Yaml::Str(t.to_string()))
 }
@@ -707,7 +714,12 @@ fn emit_list_items(items: &[Yaml], indent: usize) -> String {
         match item {
             Yaml::Map(m) if m.is_empty() => out += &format!("{pad}- {{}}\n"),
             Yaml::List(l) if l.is_empty() => out += &format!("{pad}- []\n"),
-            Yaml::Map(_) | Yaml::List(_) => {
+            Yaml::List(_) => {
+                // A list cannot start on the dash's own line (`- - a`): the
+                // parser reads that as the plain string `- a`. Nest it below.
+                out += &format!("{pad}-\n{}", emit_nested(item, indent + 1));
+            }
+            Yaml::Map(_) => {
                 // Splice the nested block's first line after the dash;
                 // its remaining lines already align underneath.
                 let rendered = emit_nested(item, indent + 1);
@@ -756,8 +768,9 @@ fn emit_scalar_str_of(value: &Yaml) -> String {
 }
 
 fn emit_scalar_str(s: &str) -> String {
-    if is_wikilink_plain(s) {
-        // Wikilink text round-trips unquoted on purpose.
+    if is_wikilink_plain(s) && !s.contains(": ") && !s.contains(" #") {
+        // Wikilink text round-trips unquoted on purpose, unless it holds a
+        // mapping or comment marker (`[[n|Re: x]]` re-parsed as a map).
         return s.to_string();
     }
     if s.contains('\n') {
@@ -792,6 +805,17 @@ fn literal_block(s: &str, content_indent: usize) -> Option<String> {
         ("|-", s)
     };
     if s.split('\n').any(|l| !l.is_empty() && l.trim().is_empty()) {
+        return None;
+    }
+    // The parser takes the block's indent from its first non-empty line, so
+    // leading spaces there would be eaten; and a raw CR or other control
+    // character cannot survive a line-based block.
+    if s.split('\n')
+        .find(|l| !l.is_empty())
+        .is_some_and(|l| l.starts_with(' '))
+        || s.chars()
+            .any(|c| (c < ' ' && c != '\n' && c != '\t') || c == '\u{7f}')
+    {
         return None;
     }
     let pad = "  ".repeat(content_indent);
@@ -1144,3 +1168,7 @@ mod tests {
         assert_eq!(Yaml::Float(2.0).to_json().to_string(), "2.0");
     }
 }
+
+#[cfg(test)]
+#[path = "yaml_hostile_tests.rs"]
+mod hostile_tests;

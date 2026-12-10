@@ -52,7 +52,11 @@ fn is_windows_reserved(name: &str) -> bool {
     if bytes.len() < 3 {
         return false;
     }
-    let stem = &lower[..3];
+    // A title opening with a multi-byte character (`😀`, `日本`) has no
+    // char boundary at byte 3; slicing it panicked the whole import.
+    let Some(stem) = lower.get(..3) else {
+        return false;
+    };
     let digit_tail =
         matches!(stem, "com" | "lpt") && bytes.get(3).is_some_and(|b| b.is_ascii_digit());
     if !matches!(stem, "con" | "prn" | "aux" | "nul") && !digit_tail {
@@ -267,6 +271,14 @@ pub(crate) fn convert_date_string(date_string: &str, new_format: &str) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multibyte_titles_do_not_panic_the_reserved_name_check() {
+        assert_eq!(sanitize_file_name_keep_path("😀"), "😀");
+        assert_eq!(sanitize_file_name_keep_path("日本語"), "日本語");
+        assert!(!is_windows_reserved("a😀"));
+        assert!(is_windows_reserved("CON.txt"));
+    }
 
     #[test]
     fn converts_canonical_daily_note_titles() {

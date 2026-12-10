@@ -134,7 +134,14 @@ pub fn read_plugin_file(
                 meta.len()
             )));
         }
-        std::fs::read_to_string(&file_path).map_err(|e| VaultError::Io(e.to_string()))
+        let text =
+            std::fs::read_to_string(&file_path).map_err(|e| VaultError::Io(e.to_string()))?;
+        // Plugin CSS is injected as a <style>; neutralize remote fetch vectors
+        // here so the webview never receives them (JS keeps a second layer).
+        if filename.eq_ignore_ascii_case("styles.css") {
+            return Ok(jasper_ui::css::sanitize_css(&text));
+        }
+        Ok(text)
     })
 }
 
@@ -143,7 +150,9 @@ fn resolve_plugin_dir_from_abs(root: &Path, dir: &str) -> Result<PathBuf, VaultE
     let canon_dir =
         std::fs::canonicalize(Path::new(dir)).map_err(|e| VaultError::Io(e.to_string()))?;
     let allowed = std::fs::canonicalize(plugins_dir(root)).unwrap_or_else(|_| plugins_dir(root));
-    if !canon_dir.starts_with(&allowed) {
+    // Exactly one level below the plugins root: rejects the root itself (shared
+    // `.jasper/plugins/data.json`) and nested dirs that no scan would produce.
+    if canon_dir.parent() != Some(allowed.as_path()) {
         return Err(VaultError::OutsideVault);
     }
     Ok(canon_dir)
@@ -356,7 +365,7 @@ pub fn uninstall_plugin(state: State<AppState>, plugin_id: String) -> Result<(),
 /// as `data.json` (Obsidian 1.15.1 parity: prevents a hostile synced vault from
 /// pre-configuring a newly-installed plugin). When already trusted (update),
 /// existing `data.json` is preserved if the update bundle does not ship one.
-fn install_plugin_from_dir(
+pub(crate) fn install_plugin_from_dir(
     root: &Path,
     folder_path: &str,
     trusted_ids: &BTreeSet<String>,
@@ -444,20 +453,23 @@ fn install_plugin_from_dir(
     Ok(manifest)
 }
 
+/// Per-device trusted plugin ids for the open vault (empty if none).
+pub(crate) fn trusted_ids_for_open_vault(state: &AppState) -> BTreeSet<String> {
+    let vault_id = state.active_vault_id();
+    let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    vault_id
+        .as_deref()
+        .and_then(|vid| cfg.trusted_plugins.get(vid))
+        .cloned()
+        .unwrap_or_default()
+}
+
 #[tauri::command]
 pub fn install_plugin(
     state: State<AppState>,
     folder_path: String,
 ) -> Result<PluginManifest, VaultError> {
-    let trusted_ids = {
-        let vault_id = state.active_vault_id();
-        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
-        vault_id
-            .as_deref()
-            .and_then(|vid| cfg.trusted_plugins.get(vid))
-            .cloned()
-            .unwrap_or_default()
-    };
+    let trusted_ids = trusted_ids_for_open_vault(&state);
     with_root(&state, |root| {
         install_plugin_from_dir(root, &folder_path, &trusted_ids)
     })
@@ -471,8 +483,8 @@ pub fn install_plugin(
 // That ensures a synced vault cannot silently swap `main.js` under an
 // already-trusted plugin id.
 
-/// Compute lowercase hex SHA-256 of `<vault>/.jasper/plugins/<plugin_id>/main.js`.
-fn hash_plugin_main(root: &Path, plugin_id: &str) -> Result<String, VaultError> {
+/// Read `<vault>/.jasper/plugins/<plugin_id>/main.js` once, size-capped.
+fn read_plugin_main(root: &Path, plugin_id: &str) -> Result<Vec<u8>, VaultError> {
     let dir = resolve_plugin_dir(root, plugin_id)?;
     let dir_str = dir.to_string_lossy().into_owned();
     let main_path = resolve_plugin_file(root, &dir_str, MAIN_FILE)?;
@@ -484,49 +496,175 @@ fn hash_plugin_main(root: &Path, plugin_id: &str) -> Result<String, VaultError> 
         )));
     }
     let bytes = std::fs::read(&main_path).map_err(|e| VaultError::Io(e.to_string()))?;
-    let digest = Sha256::digest(&bytes);
+    // Re-check after read: the file may have grown between stat and read.
+    if bytes.len() as u64 > MAX_PLUGIN_FILE_SIZE {
+        return Err(VaultError::Io("plugin main.js too large".to_string()));
+    }
+    Ok(bytes)
+}
+
+/// Lowercase hex SHA-256.
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
     let mut hex = String::with_capacity(64);
     for b in digest {
         hex.push_str(&format!("{b:02x}"));
     }
-    Ok(hex)
+    hex
+}
+
+/// Compute lowercase hex SHA-256 of `<vault>/.jasper/plugins/<plugin_id>/main.js`.
+fn hash_plugin_main(root: &Path, plugin_id: &str) -> Result<String, VaultError> {
+    read_plugin_main(root, plugin_id).map(|b| sha256_hex(&b))
+}
+
+/// Per-device trust state of a community plugin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginTrustStatus {
+    /// Id trusted and `main.js` matches the pinned digest.
+    Trusted,
+    /// Never trusted on this device (or legacy unhashed entry).
+    Untrusted,
+    /// Trusted, but `main.js` changed (or vanished) since trust was recorded,
+    /// e.g. a sync client pulled an update. Needs review + re-trust.
+    Changed,
+}
+
+/// Pinned digest for `plugin_id`, or `None` when the id is not trusted (or the
+/// entry is a legacy unhashed one, which fails closed).
+fn pinned_hash<'a>(cfg: &'a GlobalConfig, vault_id: &str, plugin_id: &str) -> Option<&'a String> {
+    let is_id_trusted = cfg
+        .trusted_plugins
+        .get(vault_id)
+        .is_some_and(|set| set.contains(plugin_id));
+    if !is_id_trusted {
+        return None;
+    }
+    cfg.trusted_plugin_hashes
+        .get(vault_id)
+        .and_then(|map| map.get(plugin_id))
+}
+
+/// Pure trust classifier against a live `main.js` digest (`None` = unreadable).
+fn classify_trust(
+    cfg: &GlobalConfig,
+    vault_id: &str,
+    plugin_id: &str,
+    live: Option<&str>,
+) -> PluginTrustStatus {
+    match (pinned_hash(cfg, vault_id, plugin_id), live) {
+        (None, _) => PluginTrustStatus::Untrusted,
+        (Some(pinned), Some(live)) if pinned == live => PluginTrustStatus::Trusted,
+        (Some(_), _) => PluginTrustStatus::Changed,
+    }
+}
+
+/// Trust status for `plugin_id` in the vault at `vault_root`. Default-deny.
+fn plugin_trust_status_at(
+    cfg: &GlobalConfig,
+    vault_root: Option<&Path>,
+    vault_id: &str,
+    plugin_id: &str,
+) -> PluginTrustStatus {
+    let Some(root) = vault_root else {
+        return PluginTrustStatus::Untrusted;
+    };
+    if pinned_hash(cfg, vault_id, plugin_id).is_none() {
+        return PluginTrustStatus::Untrusted; // skip the read for the common case
+    }
+    let live = hash_plugin_main(root, plugin_id).ok();
+    classify_trust(cfg, vault_id, plugin_id, live.as_deref())
 }
 
 /// Pure trust predicate: requires both id membership and matching `main.js` SHA-256.
+#[cfg(test)]
 fn verify_plugin_trust(
     cfg: &GlobalConfig,
     vault_root: Option<&Path>,
     vault_id: &str,
     plugin_id: &str,
 ) -> bool {
-    let is_id_trusted = cfg
-        .trusted_plugins
-        .get(vault_id)
-        .is_some_and(|set| set.contains(plugin_id));
-    if !is_id_trusted {
-        return false;
+    plugin_trust_status_at(cfg, vault_root, vault_id, plugin_id) == PluginTrustStatus::Trusted
+}
+
+/// The open vault's `(root, id)` only when `vault_id` names it. Trust is keyed
+/// by vault id but hashed against the open vault's files; a mismatched id
+/// would compare one vault's pin against another vault's `main.js`.
+fn active_vault_for(state: &AppState, vault_id: &str) -> Option<PathBuf> {
+    match (state.active_vault_id(), state.vault_root()) {
+        (Some(active), Some(root)) if active == vault_id => Some(root),
+        _ => None,
     }
-    let pinned = cfg
-        .trusted_plugin_hashes
-        .get(vault_id)
-        .and_then(|map| map.get(plugin_id));
-    let (Some(pinned), Some(root)) = (pinned, vault_root) else {
-        return false; // fail-closed if unhashed legacy entry or no open vault
-    };
-    hash_plugin_main(root, plugin_id).is_ok_and(|live| &live == pinned)
 }
 
 /// Whether `plugin_id` is per-device trusted for `vault_id` and matches its
-/// pinned `main.js` SHA-256 digest. Default-deny.
+/// pinned `main.js` SHA-256 digest. Default-deny. `vault_id` must be the open vault.
 #[tauri::command]
 pub fn is_plugin_trusted(state: State<AppState>, vault_id: String, plugin_id: String) -> bool {
+    plugin_trust_status(state, vault_id, plugin_id) == PluginTrustStatus::Trusted
+}
+
+/// Like [`is_plugin_trusted`] but distinguishes "never trusted" from
+/// "trusted, but main.js changed since", so the UI can ask for a re-review.
+#[tauri::command]
+pub fn plugin_trust_status(
+    state: State<AppState>,
+    vault_id: String,
+    plugin_id: String,
+) -> PluginTrustStatus {
+    let root = active_vault_for(&state, &vault_id);
     let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
-    let root = state.vault_root();
-    verify_plugin_trust(&cfg, root.as_deref(), &vault_id, &plugin_id)
+    plugin_trust_status_at(&cfg, root.as_deref(), &vault_id, &plugin_id)
+}
+
+/// Verify-then-return in ONE read: the bytes hashed are the bytes evaluated.
+/// Checking trust with [`is_plugin_trusted`] and then reading `main.js`
+/// separately leaves a window where a sync client can swap the file.
+fn read_trusted_main_at(
+    cfg: &GlobalConfig,
+    root: &Path,
+    vault_id: &str,
+    plugin_id: &str,
+) -> Result<String, VaultError> {
+    if pinned_hash(cfg, vault_id, plugin_id).is_none() {
+        return Err(VaultError::InvalidPath(format!(
+            "plugin {plugin_id} is not trusted on this device"
+        )));
+    }
+    let bytes = read_plugin_main(root, plugin_id)?;
+    let live = sha256_hex(&bytes);
+    if classify_trust(cfg, vault_id, plugin_id, Some(&live)) != PluginTrustStatus::Trusted {
+        return Err(VaultError::InvalidPath(format!(
+            "plugin {plugin_id} main.js changed since it was trusted"
+        )));
+    }
+    String::from_utf8(bytes).map_err(|_| VaultError::Io("plugin main.js is not UTF-8".into()))
+}
+
+/// Return the source of a trusted plugin's `main.js` for the loader to
+/// evaluate, verified against its pinned SHA-256 in the same read.
+#[tauri::command]
+pub fn read_trusted_plugin_main(
+    state: State<AppState>,
+    plugin_id: String,
+) -> Result<String, VaultError> {
+    let (Some(vault_id), Some(root)) = (state.active_vault_id(), state.vault_root()) else {
+        return Err(VaultError::NoVault);
+    };
+    // Snapshot config so the lock isn't held across file IO.
+    let cfg = state
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    read_trusted_main_at(&cfg, &root, &vault_id, &plugin_id)
 }
 
 /// Record per-device trust and pin `main.js`'s SHA-256 digest for `plugin_id`
-/// under `vault_id`, then persist the global config.
+/// under `vault_id`, then persist the global config. Fails (recording
+/// nothing) when `vault_id` isn't the open vault or `main.js` can't be hashed:
+/// an id without a pin is never loadable, so recording it only misleads the UI.
 #[tauri::command]
 pub fn trust_plugin(
     app: AppHandle,
@@ -534,21 +672,19 @@ pub fn trust_plugin(
     vault_id: String,
     plugin_id: String,
 ) -> Result<(), SettingsError> {
-    let hash = state
-        .vault_root()
-        .and_then(|r| hash_plugin_main(&r, &plugin_id).ok());
+    let root = active_vault_for(&state, &vault_id)
+        .ok_or_else(|| SettingsError::Io("vault id does not match the open vault".into()))?;
+    let hash = hash_plugin_main(&root, &plugin_id).map_err(|e| SettingsError::Io(e.to_string()))?;
     let cfg_snapshot = {
         let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         cfg.trusted_plugins
             .entry(vault_id.clone())
             .or_default()
             .insert(plugin_id.clone());
-        if let Some(h) = hash {
-            cfg.trusted_plugin_hashes
-                .entry(vault_id)
-                .or_default()
-                .insert(plugin_id, h);
-        }
+        cfg.trusted_plugin_hashes
+            .entry(vault_id)
+            .or_default()
+            .insert(plugin_id, hash);
         cfg.clone()
     };
     save_global(&app, &cfg_snapshot)?;
@@ -586,6 +722,8 @@ pub struct PluginHttpRequest {
     pub method: Option<String>,
     pub headers: Option<BTreeMap<String, String>>,
     pub body: Option<String>,
+    /// Binary request body (`ArrayBuffer` in `requestUrl`). Wins over `body`.
+    pub body_bytes: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -594,7 +732,37 @@ pub struct PluginHttpResponse {
     pub status: u16,
     pub headers: BTreeMap<String, String>,
     pub text: String,
-    pub bytes: Vec<u8>,
+    /// Raw body, base64. A `Vec<u8>` would serialize as a JSON number array
+    /// (~4x the payload for a 5 MB response).
+    pub bytes_base64: String,
+}
+
+/// Standard base64 (RFC 4648, padded). Hand-rolled: `base64` is only a
+/// dev-dependency and this is the sole runtime use.
+fn base64_encode(input: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            T[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            T[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
 }
 
 fn validate_http_url(url: &str) -> Result<(), VaultError> {
@@ -635,7 +803,9 @@ pub async fn plugin_request_url(req: PluginHttpRequest) -> Result<PluginHttpResp
                 request = request.set(k, v);
             }
         }
-        let outcome = if let Some(body) = req.body {
+        let outcome = if let Some(bytes) = req.body_bytes {
+            request.send_bytes(&bytes)
+        } else if let Some(body) = req.body {
             request.send_string(&body)
         } else {
             request.call()
@@ -667,7 +837,7 @@ pub async fn plugin_request_url(req: PluginHttpRequest) -> Result<PluginHttpResp
             status,
             headers,
             text,
-            bytes: buf,
+            bytes_base64: base64_encode(&buf),
         })
     })
     .await
@@ -889,6 +1059,22 @@ mod tests {
     }
 
     #[test]
+    fn base64_encode_matches_rfc4648_vectors() {
+        for (i, o) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64_encode(i.as_bytes()), o);
+        }
+        assert_eq!(base64_encode(&[0xff, 0xfe, 0x00]), "//4A");
+    }
+
+    #[test]
     fn validate_http_url_allows_only_http_and_https() {
         assert!(validate_http_url("https://example.com/api").is_ok());
         assert!(validate_http_url("http://localhost:11434").is_ok());
@@ -989,6 +1175,84 @@ mod tests {
             r#"{"theme":"warm"}"#
         );
         assert!(!dest.join(DATA_BACKUP_FILE).exists());
+    }
+
+    fn trusted_cfg(root: &Path) -> GlobalConfig {
+        let mut cfg = GlobalConfig::default();
+        cfg.trusted_plugins
+            .entry("v1".into())
+            .or_default()
+            .insert("my-plugin".into());
+        cfg.trusted_plugin_hashes
+            .entry("v1".into())
+            .or_default()
+            .insert(
+                "my-plugin".into(),
+                hash_plugin_main(root, "my-plugin").unwrap(),
+            );
+        cfg
+    }
+
+    #[test]
+    fn read_trusted_main_returns_verified_source() {
+        let (_guard, root, _plugin_dir) = setup_vault();
+        let cfg = trusted_cfg(&root);
+        assert_eq!(
+            read_trusted_main_at(&cfg, &root, "v1", "my-plugin").unwrap(),
+            "console.log('hi');"
+        );
+    }
+
+    #[test]
+    fn read_trusted_main_rejects_untrusted_tampered_and_other_vault() {
+        let (_guard, root, plugin_dir) = setup_vault();
+        let cfg = trusted_cfg(&root);
+        // Pinned under v1 only.
+        assert!(read_trusted_main_at(&cfg, &root, "v2", "my-plugin").is_err());
+        assert!(read_trusted_main_at(&GlobalConfig::default(), &root, "v1", "my-plugin").is_err());
+        fs::write(plugin_dir.join("main.js"), "steal()").unwrap();
+        assert!(read_trusted_main_at(&cfg, &root, "v1", "my-plugin").is_err());
+    }
+
+    #[test]
+    fn trust_status_distinguishes_untrusted_and_changed() {
+        let (_guard, root, plugin_dir) = setup_vault();
+        let cfg = trusted_cfg(&root);
+        assert_eq!(
+            plugin_trust_status_at(&cfg, Some(&root), "v1", "my-plugin"),
+            PluginTrustStatus::Trusted
+        );
+        assert_eq!(
+            plugin_trust_status_at(&cfg, Some(&root), "v1", "other"),
+            PluginTrustStatus::Untrusted
+        );
+        assert_eq!(
+            plugin_trust_status_at(&cfg, None, "v1", "my-plugin"),
+            PluginTrustStatus::Untrusted
+        );
+        fs::write(plugin_dir.join("main.js"), "changed()").unwrap();
+        assert_eq!(
+            plugin_trust_status_at(&cfg, Some(&root), "v1", "my-plugin"),
+            PluginTrustStatus::Changed
+        );
+        fs::remove_file(plugin_dir.join("main.js")).unwrap();
+        assert_eq!(
+            plugin_trust_status_at(&cfg, Some(&root), "v1", "my-plugin"),
+            PluginTrustStatus::Changed
+        );
+    }
+
+    #[test]
+    fn resolve_plugin_dir_from_abs_rejects_root_and_nested() {
+        let (_guard, root, plugin_dir) = setup_vault();
+        let nested = plugin_dir.join("sub");
+        fs::create_dir_all(&nested).unwrap();
+        for bad in [plugins_dir(&root), nested] {
+            assert!(matches!(
+                resolve_plugin_dir_from_abs(&root, &bad.to_string_lossy()),
+                Err(VaultError::OutsideVault)
+            ));
+        }
     }
 
     #[test]

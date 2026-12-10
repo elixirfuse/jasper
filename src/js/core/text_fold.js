@@ -5,14 +5,16 @@
    CM6 find panel via window.foldSearchPattern). Mirrors
    src-tauri/src/unicode_fold.rs::fold so frontend and backend matching agree
    (`cafe` ~ `Café`, `lodz` ~ `Łódź`, `strasse` ~ `Straße`).
-   Scope: Latin diacritics + the common non-decomposing Latin letters below.
-   No CJK/Cyrillic transliteration (NFD still strips marks such as `й`→`и`).
+   Scope: Latin diacritics + the common non-decomposing Latin letters below,
+   plus Greek final sigma (ς→σ, so `Σ`/`σ`/`ς` all match). No CJK/Cyrillic
+   transliteration (NFD still strips marks such as `й`→`и`). Keep the table in
+   sync with crates/jasper-core/src/unicode_fold.rs::translit.
    ═══════════════════════════════════════════════════════ */
 
 'use strict';
 
-const _FOLD_TRANSLIT = { 'ß': 'ss', 'æ': 'ae', 'œ': 'oe', 'ø': 'o', 'đ': 'd', 'ð': 'd', 'ħ': 'h', 'ı': 'i', 'þ': 'th', 'ł': 'l' };
-const _FOLD_TRANSLIT_RE = /[ßæœøđðħıþł]/g;
+const _FOLD_TRANSLIT = { 'ß': 'ss', 'æ': 'ae', 'œ': 'oe', 'ø': 'o', 'đ': 'd', 'ð': 'd', 'ħ': 'h', 'ı': 'i', 'þ': 'th', 'ł': 'l', 'ς': 'σ' };
+const _FOLD_TRANSLIT_RE = /[ßæœøđðħıþłς]/g;
 const _FOLD_MARKS_RE = /[̀-ͯ]/g;
 const _ASCII_RE = /^[\x00-\x7f]*$/;
 

@@ -9,8 +9,8 @@
 mod common;
 
 use jasper_lib::{
-    new_vault_id, prune_missing, remove_vault_id, resolve_vault, should_show_starter,
-    upsert_vault_by_path, vaults_due_for_reopen, GlobalConfig,
+    new_vault_id, prune_missing, reconcile_legacy_vault_path, remove_vault_id, resolve_vault,
+    should_show_starter, upsert_vault_by_path, vaults_due_for_reopen, GlobalConfig,
 };
 
 // deterministic id generator for reproducible registry keys in tests
@@ -234,4 +234,50 @@ fn prune_drops_empty_path_entries() {
     let pruned = prune_missing(&mut cfg);
     assert_eq!(pruned, vec!["emptyid".to_owned()]);
     assert!(cfg.vaults.is_empty());
+}
+
+#[test]
+fn reconcile_legacy_vault_path_registers_only_when_empty_and_valid() {
+    let (_guard, root) = common::build_vault();
+    let canon = root.canonicalize().unwrap();
+    let mut cfg = GlobalConfig {
+        vault_path: canon.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+
+    assert!(reconcile_legacy_vault_path(&mut cfg, None, counter_gen()));
+    assert_eq!(cfg.vaults.len(), 1);
+    let entry = cfg.vaults.values().next().unwrap();
+    assert_eq!(entry.path, canon.to_string_lossy());
+    assert!(entry.open);
+
+    // Non-empty registry: skips reconciliation
+    let (_guard2, root2) = common::build_vault();
+    cfg.vault_path = root2.to_string_lossy().into_owned();
+    assert!(!reconcile_legacy_vault_path(&mut cfg, None, counter_gen()));
+    assert_eq!(cfg.vaults.len(), 1);
+
+    // Missing path: skips
+    let mut empty_missing = GlobalConfig {
+        vault_path: "/nonexistent/jasper/path".to_owned(),
+        ..Default::default()
+    };
+    assert!(!reconcile_legacy_vault_path(
+        &mut empty_missing,
+        None,
+        counter_gen()
+    ));
+    assert!(empty_missing.vaults.is_empty());
+
+    // Inside install_dir: skips
+    let mut empty_install = GlobalConfig {
+        vault_path: canon.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    assert!(!reconcile_legacy_vault_path(
+        &mut empty_install,
+        Some(&canon),
+        counter_gen()
+    ));
+    assert!(empty_install.vaults.is_empty());
 }

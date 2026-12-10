@@ -92,6 +92,7 @@ function _setColorMode(state, mode) {
   state.colorMode = mode;
   _applyGraphFilter(state);
   state.alpha = Math.max(state.alpha, 0.3);
+  _kickGraph(state);
   _renderGraphFilters(state);
 }
 
@@ -135,6 +136,7 @@ function _appendFilterRow(panel, state, key, label, color, count, hiddenSet, buc
     // it re-settles the changed spring set without snapping positions.
     _applyGraphFilter(state);
     state.alpha = Math.max(state.alpha, 0.3);
+    _kickGraph(state);
     _refreshFilterRowStates(state);
   });
   panel.appendChild(row);

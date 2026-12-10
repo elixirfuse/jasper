@@ -8,14 +8,15 @@
 //! the write through [`ImporterBase`].
 
 use crate::context::ImportContext;
-use crate::error::Result;
+use crate::error::{ImportError, Result};
 use crate::formats::FormatId;
 use crate::options::{DuplicateHandling, ImportOptions};
+use crate::source_ids::{self, SourceIdIndex};
 use crate::time::FileTimes;
 use crate::util;
 use crate::vault::{normalize_vault_path, parent_of, VaultWriter};
-use std::collections::HashSet;
-use std::sync::Mutex;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
 
 /// What happened to one note the importer planned to write.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +59,18 @@ pub struct NoteWrite {
     /// Template variables from the source row/note, exposed as
     /// `{{source.key}}` and merged into the variable namespace.
     pub template_variables: Option<serde_json::Map<String, serde_json::Value>>,
+    /// Stable id of the note in its source (see [`crate::source_ids`]).
+    /// Used only when the importer called `with_source_ids`; an invalid id
+    /// (empty, oversized, control characters) is ignored.
+    pub source_id: Option<String>,
+}
+
+/// How an importer records and matches source ids.
+#[derive(Debug, Clone, Copy)]
+struct SourceIds {
+    property: &'static str,
+    /// Stamp the id into written notes (the reference's `saveSourceId`).
+    save: bool,
 }
 
 /// Per-run state shared by all writes of one importer run.
@@ -71,6 +84,35 @@ pub struct ImporterBase {
     /// writes (same title in one batch) do not collide before the vault
     /// sees them.
     claimed: Mutex<HashSet<String>>,
+    /// `unique_path` resume points: first-choice path -> the suffix to
+    /// try first. Taken paths only accumulate during a run, so lower
+    /// suffixes stay taken; probing ` 1`, ` 2`... from the start on every
+    /// call made N same-named notes cost O(N^2) existence checks.
+    next_suffix: Mutex<HashMap<String, u32>>,
+    /// Attachments placed this run: (claim key of the first-choice path,
+    /// content hash) -> where they landed, so one attachment referenced
+    /// twice is shared wherever it landed.
+    placed: Mutex<HashMap<(String, u64), String>>,
+    /// Per first-choice attachment path: how many leading candidates
+    /// (`img.png`, `img 1.png`, ...) this run has claimed. Claims only
+    /// accumulate, so they are skipped without probing again; N same-named
+    /// attachments otherwise cost O(N^2) checks.
+    attachment_skip: Mutex<HashMap<String, u32>>,
+    source_ids: Option<SourceIds>,
+    /// Vault notes by recorded source id, scanned on first use.
+    id_index: OnceLock<SourceIdIndex>,
+}
+
+/// What an occupied attachment path holds, compared with the attachment
+/// about to be written (the reference's `AttachmentVerdict`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AttachmentVerdict {
+    /// These exact bytes: share the file.
+    Same,
+    /// This attachment as an earlier import wrote it, older than the source.
+    Stale,
+    /// Some other file that happens to have the name.
+    Another,
 }
 
 impl ImporterBase {
@@ -83,7 +125,101 @@ impl ImporterBase {
             title_template: opts.title_template.clone(),
             output_folder: opts.output_folder.clone(),
             claimed: Mutex::new(HashSet::new()),
+            next_suffix: Mutex::new(HashMap::new()),
+            placed: Mutex::new(HashMap::new()),
+            attachment_skip: Mutex::new(HashMap::new()),
+            source_ids: None,
+            id_index: OnceLock::new(),
         }
+    }
+
+    /// Record each note's source id under the frontmatter key `property`
+    /// (when `save`) and match earlier imports by it before their path, so
+    /// a note renamed in the source updates its earlier import in place.
+    pub fn with_source_ids(mut self, property: &'static str, save: bool) -> Self {
+        self.source_ids = Some(SourceIds { property, save });
+        self
+    }
+
+    /// The validated source id of a write, when this importer tracks ids.
+    fn source_id_of<'a>(&self, extra: &'a NoteWrite) -> Option<&'a str> {
+        self.source_ids?;
+        source_ids::valid_source_id(extra.source_id.as_deref()?)
+    }
+
+    /// The vault note an earlier import of this source note wrote, if any
+    /// (the reference's `previouslyImported`): first the one note recording
+    /// this source id, unless this run already took it; else the note at
+    /// the expected path, unless it records a different id. Notes imported
+    /// before ids were recorded still match by path.
+    pub fn previously_imported(
+        &self,
+        vault: &dyn VaultWriter,
+        desired_path: &str,
+        source_id: Option<&str>,
+    ) -> Option<String> {
+        let tracked = self
+            .source_ids
+            .zip(source_id.and_then(source_ids::valid_source_id));
+        if let Some((ids, id)) = tracked {
+            let index = self
+                .id_index
+                .get_or_init(|| SourceIdIndex::scan(vault, ids.property));
+            if let Some(path) = index.get(id) {
+                if !self.has_claimed(path) && vault.exists(path) && !vault.is_folder(path) {
+                    return Some(path.to_string());
+                }
+            }
+        }
+        // A second source note with this path needs its own file.
+        if self.has_claimed(desired_path)
+            || !vault.exists(desired_path)
+            || vault.is_folder(desired_path)
+        {
+            return None;
+        }
+        if let Some((ids, id)) = tracked {
+            let small = vault
+                .file_size(desired_path)
+                .is_some_and(|len| len <= source_ids::MAX_TEXT_FILE_SIZE);
+            if small {
+                if let Ok(bytes) = vault.read_file(desired_path) {
+                    let recorded =
+                        source_ids::recorded_id(&String::from_utf8_lossy(&bytes), ids.property);
+                    if recorded.is_some_and(|recorded| recorded != id) {
+                        return None;
+                    }
+                }
+            }
+        }
+        Some(desired_path.to_string())
+    }
+
+    /// Template the note, then stamp its source id when configured.
+    fn final_content(
+        &self,
+        title: &str,
+        path: &str,
+        content: &str,
+        extra: &NoteWrite,
+        source_id: Option<&str>,
+    ) -> String {
+        let rendered = self.apply_note_template(
+            title,
+            path,
+            content,
+            extra.template_variables.as_ref(),
+            extra.times,
+        );
+        match (self.source_ids, source_id) {
+            (Some(ids), Some(id)) if ids.save => source_ids::stamp(&rendered, ids.property, id),
+            _ => rendered,
+        }
+    }
+
+    /// How this run treats notes already in the vault.
+    pub fn duplicates(&self) -> DuplicateHandling {
+        self.duplicates
     }
 
     /// The user's chosen output folder (vault-relative; `""` = root).
@@ -117,14 +253,14 @@ impl ImporterBase {
         self.claimed
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(path.to_string())
+            .insert(claim_key(path))
     }
 
     fn has_claimed(&self, path: &str) -> bool {
         self.claimed
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .contains(path)
+            .contains(&claim_key(path))
     }
 
     /// Whether a path is taken either on disk or by an in-flight write.
@@ -160,20 +296,29 @@ impl ImporterBase {
             Some(idx) if idx > 0 => (&name[..idx], &name[idx..]),
             _ => (name, ""),
         };
-        for n in 1..100u32 {
-            let candidate = at(&format!("{stem} {n}{ext}"));
-            if !self.is_taken(vault, &candidate) {
-                return candidate;
+        let start = self
+            .next_suffix
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&candidate)
+            .copied()
+            .unwrap_or(1);
+        // No fixed ceiling: falling back to `name` once a ceiling was hit
+        // handed back a taken path and the write overwrote that note. The
+        // remembered resume point keeps the total search linear.
+        for n in start..u32::MAX {
+            let suffixed = at(&format!("{stem} {n}{ext}"));
+            if !self.is_taken(vault, &suffixed) {
+                // Resume at `n` itself: the caller may not use it.
+                self.next_suffix
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .insert(candidate, n);
+                return suffixed;
             }
         }
-        // Deterministic fallback: never fail an import over naming.
-        for n in 100..100_000u32 {
-            let candidate = at(&format!("{stem} {n}{ext}"));
-            if !self.is_taken(vault, &candidate) {
-                return candidate;
-            }
-        }
-        at(name)
+        // Unreachable in practice (4 billion siblings).
+        at(&format!("{stem} {}{ext}", u32::MAX))
     }
 
     /// Create nested folders for a sanitized relative path; returns the
@@ -261,71 +406,105 @@ impl ImporterBase {
         } else {
             format!("{parent}/{file_name}")
         };
-
-        let exists = vault.exists(&desired_path);
-        let target_path = if exists && self.duplicates == DuplicateHandling::CreateCopy {
-            self.unique_path(vault, parent, &file_name)
-        } else {
-            desired_path.clone()
+        let source_id = self.source_id_of(&extra);
+        let previous = match self.duplicates {
+            DuplicateHandling::CreateCopy => None,
+            _ => self.previously_imported(vault, &desired_path, source_id),
         };
-
-        if exists {
-            match self.duplicates {
-                DuplicateHandling::Skip => {
-                    let reason = "already in vault".to_string();
-                    ctx.report_skipped(title, Some(reason.clone()));
-                    return Ok(NoteOutcome::Skipped {
-                        path: target_path,
-                        reason,
-                    });
-                }
-                DuplicateHandling::Update => {
-                    let new_content = self.apply_note_template(
-                        title,
-                        &target_path,
-                        content,
-                        extra.template_variables.as_ref(),
-                        extra.times,
-                    );
-                    if vault
-                        .read_file(&target_path)
-                        .map(|old| old == new_content.as_bytes())
-                        .unwrap_or(false)
-                    {
-                        return Ok(NoteOutcome::Unchanged { path: target_path });
-                    }
-                    vault.write_file(&target_path, new_content.as_bytes(), extra.times)?;
-                    self.claim(&target_path);
-                    return Ok(NoteOutcome::Updated { path: target_path });
-                }
-                DuplicateHandling::CreateCopy => {
-                    // Fall through to create at target_path (already unique).
-                }
+        match previous {
+            Some(target_path) => {
+                self.write_planned_note(ctx, vault, title, &target_path, true, content, extra)
+            }
+            None => {
+                // A new note: the expected path when free, else a free
+                // sibling (a copy, another source note's file, or this
+                // run's own output).
+                let target_path = if self.is_taken(vault, &desired_path) {
+                    self.unique_path(vault, parent, &file_name)
+                } else {
+                    desired_path
+                };
+                self.write_planned_note(ctx, vault, title, &target_path, false, content, extra)
             }
         }
-
-        let new_content = self.apply_note_template(
-            title,
-            &target_path,
-            content,
-            extra.template_variables.as_ref(),
-            extra.times,
-        );
-        if !self.claim(&target_path) {
-            // Claimed earlier in this run (same name written twice in one
-            // batch): find a free sibling.
-            let free = self.unique_path(vault, parent, &file_name);
-            vault.write_file(&free, new_content.as_bytes(), extra.times)?;
-            self.claim(&free);
-            return Ok(NoteOutcome::Created { path: free });
-        }
-        vault.write_file(&target_path, new_content.as_bytes(), extra.times)?;
-        Ok(NoteOutcome::Created { path: target_path })
     }
 
-    /// Write one binary attachment, honoring duplicate handling. Returns
-    /// the path it landed at (or `None` when skipped). Existing same-name
-    /// bytes are reused instead of duplicated.
+    /// Write a note whose path the importer already planned (the
+    /// reference's `writePlannedNote`). `earlier` says the path holds this
+    /// note's earlier import (from [`Self::previously_imported`]): `Skip`
+    /// leaves it, `Update` rewrites it unless unchanged or edited in the
+    /// vault since. Otherwise the path is new and the note is created.
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_planned_note(
+        &self,
+        ctx: &ImportContext,
+        vault: &dyn VaultWriter,
+        title: &str,
+        target_path: &str,
+        earlier: bool,
+        content: &str,
+        extra: NoteWrite,
+    ) -> Result<NoteOutcome> {
+        let source_id = self.source_id_of(&extra);
+        let target_path = target_path.to_string();
+        // Taken for this run whatever happens next, so a second source note
+        // with the same name gets its own file.
+        self.claim(&target_path);
+        if !earlier {
+            let new_content = self.final_content(title, &target_path, content, &extra, source_id);
+            vault.write_file(&target_path, new_content.as_bytes(), extra.times)?;
+            return Ok(NoteOutcome::Created { path: target_path });
+        }
+        if self.duplicates == DuplicateHandling::Skip {
+            let reason = "already in vault".to_string();
+            ctx.report_skipped(title, Some(reason.clone()));
+            return Ok(NoteOutcome::Skipped {
+                path: target_path,
+                reason,
+            });
+        }
+        let new_content = self.final_content(title, &target_path, content, &extra, source_id);
+        if vault
+            .read_file(&target_path)
+            .map(|old| old == new_content.as_bytes())
+            .unwrap_or(false)
+        {
+            return Ok(NoteOutcome::Unchanged { path: target_path });
+        }
+        // An import writes the source's time onto the note, so a vault note
+        // at least as new as its source is either untouched since that
+        // import or edited by the user since; overwriting would lose the
+        // edit. Unknown times fall back to the content comparison above.
+        if let (Some(on_disk), Some(source)) =
+            (vault.modified_ms(&target_path), extra.times.modified_ms)
+        {
+            if on_disk >= source {
+                let reason = if on_disk == source {
+                    "unchanged since the last import"
+                } else {
+                    "edited in the vault since the last import"
+                };
+                ctx.report_skipped(title, Some(reason.to_string()));
+                return Ok(NoteOutcome::Skipped {
+                    path: target_path,
+                    reason: reason.to_string(),
+                });
+            }
+        }
+        vault.write_file(&target_path, new_content.as_bytes(), extra.times)?;
+        Ok(NoteOutcome::Updated { path: target_path })
+    }
+
+    /// Write one binary attachment. Returns the path it landed at.
+    ///
+    /// A name is not an identity, so each candidate (`img.png`, `img 1.png`,
+    /// ...) that is occupied is judged first, as the reference does:
+    /// identical bytes are shared; this attachment from an earlier import
+    /// (same creation time) is reused, or rewritten in place under `Update`
+    /// when the source is newer; anything else is passed over, never
+    /// touched. Passing over a stale copy instead left one more sibling per
+    /// re-import. The `Option` is kept for callers; this always returns
+    /// `Some` on success.
     pub fn write_attachment(
         &self,
         ctx: &ImportContext,
@@ -336,46 +515,108 @@ impl ImporterBase {
         times: FileTimes,
     ) -> Result<Option<String>> {
         let clean = util::sanitize_file_name(name, folder);
-        let desired = if folder.is_empty() {
-            clean.clone()
-        } else {
-            format!("{folder}/{clean}")
+        let at = |candidate: &str| -> String {
+            if folder.is_empty() {
+                candidate.to_string()
+            } else {
+                format!("{folder}/{candidate}")
+            }
         };
+        let desired = at(&clean);
+        let first_key = claim_key(&desired);
+        let placed_key = (first_key.clone(), content_hash(bytes));
 
-        if vault.exists(&desired) {
-            match self.duplicates {
-                DuplicateHandling::Skip => {
-                    ctx.report_skipped(&clean, Some("already in vault".into()));
-                    return Ok(None);
-                }
-                DuplicateHandling::CreateCopy => {
-                    if vault
-                        .read_file(&desired)
-                        .map(|old| old == bytes)
-                        .unwrap_or(false)
-                    {
-                        // Identical attachment; keep the existing file.
-                        return Ok(Some(desired));
-                    }
-                    let free = self.unique_path(vault, folder, &clean);
-                    vault.write_file(&free, bytes, times)?;
-                    self.claim(&free);
-                    ctx.report_attachment_success(&free);
-                    return Ok(Some(free));
-                }
-                DuplicateHandling::Update => {
-                    vault.write_file(&desired, bytes, times)?;
-                    self.claim(&desired);
-                    ctx.report_attachment_success(&desired);
-                    return Ok(Some(desired));
-                }
+        // Already placed this run (one attachment, several references).
+        let known = lock(&self.placed).get(&placed_key).cloned();
+        if let Some(path) = known {
+            if vault.read_file(&path).is_ok_and(|old| old == bytes) {
+                return Ok(Some(path));
             }
         }
 
-        vault.write_file(&desired, bytes, times)?;
-        self.claim(&desired);
-        ctx.report_attachment_success(&desired);
-        Ok(Some(desired))
+        let (stem, ext) = match clean.rfind('.') {
+            Some(idx) if idx > 0 => (&clean[..idx], &clean[idx..]),
+            _ => (clean.as_str(), ""),
+        };
+        let start = lock(&self.attachment_skip)
+            .get(&first_key)
+            .copied()
+            .unwrap_or(0);
+        let mut leading_claims = true;
+        for n in start..u32::MAX {
+            let candidate = if n == 0 {
+                desired.clone()
+            } else {
+                at(&format!("{stem} {n}{ext}"))
+            };
+            // This run's own output (or a planned note): never another
+            // attachment's file. Identical bytes were shared above.
+            if self.has_claimed(&candidate) {
+                if leading_claims {
+                    lock(&self.attachment_skip).insert(first_key.clone(), n + 1);
+                }
+                continue;
+            }
+            leading_claims = false;
+
+            if vault.exists(&candidate) {
+                match self.attachment_verdict(vault, &candidate, bytes, times) {
+                    AttachmentVerdict::Another => continue,
+                    AttachmentVerdict::Same => {}
+                    AttachmentVerdict::Stale => {
+                        // Skip leaves what is there even when the source
+                        // has moved on; Update brings it up to date.
+                        if self.duplicates == DuplicateHandling::Update {
+                            vault.write_file(&candidate, bytes, times)?;
+                            ctx.report_attachment_success(&candidate);
+                        }
+                    }
+                }
+            } else {
+                vault.write_file(&candidate, bytes, times)?;
+                ctx.report_attachment_success(&candidate);
+            }
+            self.claim(&candidate);
+            lock(&self.placed).insert(placed_key, candidate.clone());
+            return Ok(Some(candidate));
+        }
+        // Unreachable in practice (4 billion siblings).
+        Err(ImportError::other(format!(
+            "no free name for attachment {desired}"
+        )))
+    }
+
+    /// Judge a file already at an attachment's path.
+    fn attachment_verdict(
+        &self,
+        vault: &dyn VaultWriter,
+        path: &str,
+        bytes: &[u8],
+        times: FileTimes,
+    ) -> AttachmentVerdict {
+        let size_fits = vault
+            .file_size(path)
+            .is_none_or(|len| len == bytes.len() as u64);
+        if size_fits && vault.read_file(path).is_ok_and(|old| old == bytes) {
+            return AttachmentVerdict::Same;
+        }
+        // Create-copy never reuses a file whose bytes differ.
+        if self.duplicates == DuplicateHandling::CreateCopy {
+            return AttachmentVerdict::Another;
+        }
+        // An import stamps the source's creation time on the file and an
+        // edit does not change it, so a match is this attachment as an
+        // earlier import wrote it. Unknown times prove nothing.
+        match (times.created_ms, vault.created_ms(path)) {
+            (Some(source), Some(on_disk)) if source == on_disk => {}
+            _ => return AttachmentVerdict::Another,
+        }
+        match (times.modified_ms, vault.modified_ms(path)) {
+            (Some(source), Some(on_disk)) if source > on_disk => AttachmentVerdict::Stale,
+            // Not older than the source (or unknown): keep the vault's copy,
+            // which may carry the user's own edit.
+            _ => AttachmentVerdict::Same,
+        }
     }
 
     /// Ensure the parent folder of a note path exists, returning the
@@ -387,6 +628,27 @@ impl ImporterBase {
             None => Ok(String::new()),
         }
     }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Run-local content fingerprint; a hit is confirmed by comparing bytes.
+fn content_hash(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Claim-set key: macOS and Windows vaults are case-insensitive, so
+/// `Image.png` and `image.png` are one file there and must not both be
+/// handed out in one run (the reference lowercases its claims too).
+fn claim_key(path: &str) -> String {
+    normalize_vault_path(path)
+        .unwrap_or_else(|_| path.to_string())
+        .to_lowercase()
 }
 
 #[cfg(test)]
@@ -447,7 +709,8 @@ mod tests {
         assert!(matches!(out, NoteOutcome::Updated { .. }));
         assert_eq!(vault.read_file("N.md").unwrap(), b"new");
 
-        // Update with identical content -> unchanged
+        // Re-import (a new run) with identical content -> unchanged
+        let base = make_base(DuplicateHandling::Update);
         let out = base
             .write_note(&ctx, &vault, "", "N", "new", NoteWrite::default())
             .unwrap();
@@ -538,3 +801,15 @@ mod tests {
         assert_eq!(base.render_title("fallback", &empty_vars), "fallback");
     }
 }
+
+#[cfg(test)]
+#[path = "base_tests.rs"]
+mod extra_tests;
+
+#[cfg(test)]
+#[path = "base_attachment_tests.rs"]
+mod attachment_tests;
+
+#[cfg(test)]
+#[path = "base_source_id_tests.rs"]
+mod source_id_tests;

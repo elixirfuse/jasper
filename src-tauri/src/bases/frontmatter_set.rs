@@ -173,6 +173,54 @@ pub fn set_frontmatter_value(
     Ok(out)
 }
 
+/// Lowercased top-level keys of `content`'s frontmatter (same fence rules as
+/// [`set_frontmatter_value`]). Errors on an unterminated block.
+fn frontmatter_keys(content: &str) -> Result<Vec<String>, String> {
+    let lines: Vec<&str> = content.trim_start().split_inclusive('\n').collect();
+    if !lines.first().is_some_and(|l| bare(l) == "---") {
+        return Ok(Vec::new());
+    }
+    let close = lines
+        .iter()
+        .skip(1)
+        .position(|l| bare(l) == "---")
+        .ok_or_else(|| "frontmatter has no closing '---' fence".to_string())?
+        + 1;
+    Ok(lines[1..close]
+        .iter()
+        .filter_map(|l| line_key(l))
+        .map(str::to_lowercase)
+        .collect())
+}
+
+/// Add each `(key, value)` whose key is not already a top-level frontmatter
+/// key (case-insensitive, like Obsidian properties). Existing keys are never
+/// overwritten: template values are defaults. Entries with an invalid key or
+/// value (YAML indicators, control characters) are skipped rather than
+/// written, since template frontmatter is synced, untrusted input. Returns
+/// `None` when nothing was added. Replaces the ad-hoc YAML quoting that
+/// `src/js/ui/templates.js` used to do.
+pub fn add_missing_frontmatter_keys(
+    content: &str,
+    entries: &[(String, String)],
+) -> Result<Option<String>, String> {
+    let mut present = frontmatter_keys(content)?;
+    let mut out = content.to_string();
+    let mut changed = false;
+    for (key, value) in entries {
+        let lower = key.to_lowercase();
+        if present.contains(&lower) {
+            continue;
+        }
+        if let Ok(next) = set_frontmatter_value(&out, key, Some(value)) {
+            out = next;
+            present.push(lower);
+            changed = true;
+        }
+    }
+    Ok(changed.then_some(out))
+}
+
 #[cfg(test)]
 mod tests {
     use super::set_frontmatter_value as set;
@@ -264,5 +312,54 @@ mod tests {
         let out = set("---\n---\n", "status", Some("In progress")).unwrap();
         let fm = extract_frontmatter(&out).unwrap();
         assert_eq!(fm.get("status").map(String::as_str), Some("In progress"));
+    }
+
+    fn e(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn add_missing_keys_is_additive_and_case_insensitive() {
+        use super::add_missing_frontmatter_keys as add;
+        let src = "---\nTitle: Mine\n---\nbody\n";
+        let out = add(src, &e(&[("title", "T"), ("status", "todo")]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(out, "---\nTitle: Mine\nstatus: todo\n---\nbody\n");
+        assert_eq!(add(&out, &e(&[("STATUS", "x")])).unwrap(), None);
+    }
+
+    #[test]
+    fn add_missing_keys_prepends_quotes_and_skips_hostile_entries() {
+        use super::add_missing_frontmatter_keys as add;
+        let out = add(
+            "body\n",
+            &e(&[
+                ("a\nb", "x"),
+                ("ok", "v\ninjected: 1"),
+                ("note", "a: b"),
+                ("note", "dup"),
+            ]),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(out, "---\nnote: 'a: b'\n---\nbody\n");
+        let fm = extract_frontmatter(&out).unwrap();
+        assert_eq!(fm.get("note").map(String::as_str), Some("a: b"));
+        assert!(!out.contains("injected"));
+    }
+
+    #[test]
+    fn add_missing_keys_crlf_and_unterminated() {
+        use super::add_missing_frontmatter_keys as add;
+        let out = add("---\r\na: 1\r\n---\r\nx", &e(&[("b", "2")]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(out, "---\r\na: 1\r\nb: 2\r\n---\r\nx");
+        assert!(add("---\na: 1\nbody", &e(&[("b", "2")])).is_err());
+        assert_eq!(add("x", &[]).unwrap(), None);
     }
 }

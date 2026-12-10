@@ -29,29 +29,41 @@ async function requestUrl(opts) {
   let text = '';
   let arrayBuffer = new ArrayBuffer(0);
 
+  // Obsidian's `contentType` option sets Content-Type unless headers already do.
+  const reqHeaders = { ...(req.headers || {}) };
+  if (req.contentType && !Object.keys(reqHeaders).some(k => k.toLowerCase() === 'content-type')) {
+    reqHeaders['Content-Type'] = req.contentType;
+  }
+  // Binary bodies (ArrayBuffer / typed arrays) must stay bytes:
+  // JSON.stringify(arrayBuffer) is "{}".
+  const binaryBody = req.body instanceof ArrayBuffer
+    ? new Uint8Array(req.body)
+    : (ArrayBuffer.isView(req.body) ? new Uint8Array(req.body.buffer, req.body.byteOffset, req.body.byteLength) : null);
+
   if (window.__TAURI__?.core?.invoke) {
-    const body = typeof req.body === 'string'
+    const body = binaryBody ? null : (typeof req.body === 'string'
       ? req.body
-      : (req.body != null ? JSON.stringify(req.body) : null);
+      : (req.body != null ? JSON.stringify(req.body) : null));
     const res = await window.__TAURI__.core.invoke('plugin_request_url', {
       req: {
         url: req.url,
         method,
-        headers: req.headers || null,
+        headers: Object.keys(reqHeaders).length ? reqHeaders : null,
         body,
+        bodyBytes: binaryBody ? Array.from(binaryBody) : null,
       },
     });
     status = res.status;
     headers = res.headers || {};
     text = res.text || '';
-    arrayBuffer = new Uint8Array(res.bytes || []).buffer;
+    arrayBuffer = _base64ToArrayBuffer(res.bytesBase64 || '');
   } else {
     let resp;
     try {
       resp = await fetch(req.url, {
         method,
-        headers: req.headers || {},
-        body: req.body || undefined,
+        headers: reqHeaders,
+        body: binaryBody || req.body || undefined,
       });
     } catch (err) {
       console.warn(`[plugins] requestUrl to ${req.url} failed:`, err);
@@ -79,6 +91,13 @@ async function requestUrl(opts) {
     throw err;
   }
   return { status, headers, text, json, arrayBuffer };
+}
+
+function _base64ToArrayBuffer(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out.buffer;
 }
 
 async function request(opts) {
@@ -176,39 +195,12 @@ function parseFrontMatterAliases(frontmatter) {
 }
 
 // ── Search (Obsidian 1.15 diacritic + Latin transliteration folding) ─────
-
-const _SEARCH_TRANSLIT = {
-  '\u00f8': 'o', '\u00d8': 'o', // ø / Ø
-  '\u0142': 'l', '\u0141': 'l', // ł / Ł
-  '\u0111': 'd', '\u0110': 'd', // đ / Đ
-  '\u00f0': 'd', '\u00d0': 'd', // ð / Ð
-  '\u0127': 'h', '\u0126': 'h', // ħ / Ħ
-  '\u0131': 'i', '\u0130': 'i', // ı / İ
-  '\u00df': 'ss', '\u1e9e': 'ss', // ß / ẞ
-  '\u00e6': 'ae', '\u00c6': 'ae', // æ / Æ
-  '\u0153': 'oe', '\u0152': 'oe', // œ / Œ
-  '\u00fe': 'th', '\u00de': 'th', // þ / Þ
-  '\u03c2': '\u03c3', // Greek final sigma ς → σ
-};
-
+// Folding delegates to core/text_fold.js (loaded earlier in index.html), the
+// one JS fold table, mirrored by crates/jasper-core/src/unicode_fold.rs. A
+// second table here drifted from it (e.g. missing entries on one side).
 function _foldWithMap(str) {
-  const s = String(str ?? '');
-  let folded = '';
-  const starts = [];
-  const ends = [];
-  for (let i = 0; i < s.length;) {
-    const cp = s.codePointAt(i);
-    const step = cp > 0xffff ? 2 : 1;
-    const ch = String.fromCodePoint(cp);
-    const mapped = _SEARCH_TRANSLIT[ch] || ch.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-    for (let j = 0; j < mapped.length; j++) {
-      folded += mapped[j];
-      starts.push(i);
-      ends.push(i + step);
-    }
-    i += step;
-  }
-  return { folded, starts, ends };
+  const { text, starts, ends } = foldTextWithMap(str);
+  return { folded: text, starts, ends };
 }
 
 function _mergeMatches(ranges) {

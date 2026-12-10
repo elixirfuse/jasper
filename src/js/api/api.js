@@ -154,11 +154,33 @@ const api = {
   // name (InvalidPath).
   // Optional `copyFrom` (registry id) + `copy` ({settings, hotkeys, plugins,
   // themes, snippets} booleans) seed the new vault's .jasper/ from that vault.
-  createVault(parent, name, copyFrom = null, copy = null) {
+  // Optional `mode` ('strict' | 'use_existing' | 'overwrite') controls
+  // existing-directory conflict handling.
+  createVault(parent, name, copyFrom = null, copy = null, mode = null) {
     this._resourcePrefixCache = null; // token rotates on vault change (see getResourcePrefix)
     const args = { parent, name };
     if (copyFrom) { args.copyFrom = copyFrom; args.copy = copy || {}; }
+    if (mode) { args.mode = mode; }
     return window.__TAURI__.core.invoke('create_vault', args)
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Inspect a proposed `<parent>/<name>` target before resolving an AlreadyExists
+  // conflict in the vault creation modal.
+  inspectVaultTarget(parent, name) {
+    return window.__TAURI__.core.invoke('inspect_vault_target', { parent, name })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Resize and unlock the Starter Window when browsing without a vault.
+  promoteStarterWindow() {
+    return window.__TAURI__.core.invoke('promote_starter_window')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Launch-time flags (`{ no_vault_mode }`).
+  getStartupFlags() {
+    return window.__TAURI__.core.invoke('get_startup_flags')
       .catch(err => { throw _normaliseError(err); });
   },
 

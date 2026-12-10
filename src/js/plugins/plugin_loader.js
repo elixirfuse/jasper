@@ -6,8 +6,8 @@
    calls onload(), and manages teardown on vault close.
 
    Security model (consent gate, 2026-07-10):
-   - Core plugins (bundled with Jasper) load from .jasper/core-plugins.json
-     enable-state without an extra trust prompt — they ship with the app.
+   - Core plugins are native app features, never JS loaded from the vault, so
+     nothing discovered under .jasper/plugins/ bypasses the gate below.
    - Community plugins (user-installed under .jasper/plugins/) require
      PER-DEVICE trust recorded in the global app config (jasper.json's
      trusted_plugins map, keyed by vault id → trusted plugin ids). The
@@ -17,6 +17,9 @@
      trusted is skipped with a notice pointing to Settings → Community
      Plugins to review and trust it. This closes the synced-vault RCE
      path where a writable synced folder could plant + enable a plugin.
+   - main.js is fetched via read_trusted_plugin_main, which re-verifies the
+     pinned SHA-256 against the exact bytes it returns, so a sync client
+     swapping main.js between the trust check and eval cannot win the race.
    - Plugin network access (requestUrl) is governed by CSP connect-src
      in tauri.conf.json — see obsidian.js's requestUrl doc comment.
    - The eval context inherits the webview origin (tauri://localhost)
@@ -84,7 +87,7 @@ async function unloadAllPlugins(app) {
   for (const id of ids) {
     await _unloadOnePlugin(id);
   }
-  app._teardownPluginRegistrations();
+  app?._teardownPluginRegistrations?.();
 }
 
 // Reload all plugins: unload everything, then reload only those in
@@ -100,10 +103,10 @@ async function _loadOnePlugin(id, dir, app) {
   _loadingPlugins.add(id);
 
   try {
-    // 1. Read main.js from the plugin directory.
-    const code = await _readPluginFile(dir, 'main.js');
+    // 1. Read main.js, verified against its pinned hash in the same read.
+    const code = await _readTrustedPluginMain(id);
     if (!code) {
-      console.warn(`[plugins] ${id}: no main.js found, skipping`);
+      console.warn(`[plugins] ${id}: main.js missing, unreadable, or not trusted; skipping`);
       return;
     }
 
@@ -115,6 +118,19 @@ async function _loadOnePlugin(id, dir, app) {
     } catch (_) {
       manifest = null;
     }
+
+    // minAppVersion targets Obsidian's version; Jasper emulates apiVersion.
+    // Warn rather than skip: most plugins run fine one minor version ahead.
+    const minApp = manifest?.minAppVersion;
+    const reqVer = window.__obsidianModule?.requireApiVersion;
+    if (minApp && typeof reqVer === 'function' && !reqVer(String(minApp))) {
+      console.warn(`[plugins] ${id}: requires API ${minApp}, Jasper emulates ${window.__obsidianModule.apiVersion}; it may not work`);
+    }
+
+    // Obsidian's DOM prototype helpers (empty/createEl/...) are installed on
+    // the first real plugin load only, so plugin-free vaults never touch the
+    // shared prototypes (obsidian/dom.js).
+    window._installObsidianDomHelpers?.();
 
     // 3. Evaluate the plugin code. The code should export a Plugin
     //    subclass via module.exports (CommonJS) or a default export.
@@ -276,12 +292,18 @@ function _evalPlugin(code, id, pluginDir) {
 
   // Wrap the plugin code in an IIFE so `module`, `exports`, and
   // `require` are available. The code runs at webview origin privilege.
-  const wrapped = `(function(module,exports,require,console,setTimeout,setInterval,clearTimeout,clearInterval,Promise,Array,Object,String,Number,Boolean,RegExp,Error,Date,JSON,Math,parseInt,parseFloat,isNaN,isFinite,undefined){"use strict";\n${code}\nreturn module.exports;})`;
+  // No forced "use strict": Obsidian evaluates bundles as-is, and bundlers
+  // emit their own directive when the source is strict. sourceURL gives the
+  // plugin a readable name in devtools stack traces (ids are folder-safe).
+  const sourceUrl = `jasper-plugin://${encodeURIComponent(id)}/main.js`;
+  const wrapped = `(function(module,exports,require,console,setTimeout,setInterval,clearTimeout,clearInterval,Promise,Array,Object,String,Number,Boolean,RegExp,Error,Date,JSON,Math,parseInt,parseFloat,isNaN,isFinite,undefined){\n${code}\nreturn module.exports;})\n//# sourceURL=${sourceUrl}`;
 
   try {
     // Use indirect eval through Function to get the module's export.
     const fn = (0, eval)(wrapped);
-    const result = fn(
+    // CommonJS semantics: top-level `this` is module.exports.
+    const result = fn.call(
+      module.exports,
       module, exports, require,
       console, setTimeout, setInterval, clearTimeout, clearInterval,
       Promise, Array, Object, String, Number, Boolean, RegExp, Error,
@@ -316,6 +338,18 @@ async function _readPluginFile(dir, filename) {
   } catch (err) {
     // File doesn't exist or can't be read — not an error for optional
     // files like styles.css.
+    return null;
+  }
+}
+
+// Reads a trusted plugin's main.js through the verify-in-one-read command.
+// Returns null when untrusted, changed since trust, or outside Tauri.
+async function _readTrustedPluginMain(id) {
+  if (!window.__TAURI__?.core?.invoke) return null;
+  try {
+    return await window.__TAURI__.core.invoke('read_trusted_plugin_main', { pluginId: id });
+  } catch (err) {
+    console.warn(`[plugins] ${id}: verified main.js read refused:`, err);
     return null;
   }
 }
@@ -368,6 +402,7 @@ function unregisterPluginCommand(id) {
 async function _selectEnabledPlugins(installedPlugins, coreStates, communityIds, vaultId, isTrusted) {
   const enabledDirs = [];
   const untrustedIds = [];
+  const seen = new Set();
   const communitySet = new Set(communityIds || []);
   // SECURITY: every plugin discovered on disk lives under the (possibly synced,
   // attacker-writable) vault's .jasper/plugins/, so NONE may bypass the trust
@@ -377,6 +412,10 @@ async function _selectEnabledPlugins(installedPlugins, coreStates, communityIds,
   // the signature for call-site compatibility but is intentionally ignored.
   void coreStates;
   for (const p of installedPlugins || []) {
+    // Defense in depth: the Rust scan already drops folders whose name differs
+    // from manifest.id; never queue the same id twice either way.
+    if (!p || seen.has(p.id)) continue;
+    seen.add(p.id);
     if (communitySet.has(p.id)) {
       let trusted = false;
       if (vaultId) {

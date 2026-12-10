@@ -4,6 +4,8 @@ members = [
     "crates/jasper-core",
     "crates/jasper-gpu",
     "crates/jasper-import",
+    "crates/jasper-import-ffi",
+    "crates/jasper-ui",
 ]
 resolver = "2"
 

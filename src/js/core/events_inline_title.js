@@ -34,7 +34,9 @@ async function _commitInlineTitleRename(el) {
     return;
   }
   try {
-    const res = await api.renameEntry(oldRel, newRel, true);
+    const updateLinks = typeof _shouldUpdateLinksOnRename === 'function'
+      ? await _shouldUpdateLinksOnRename(oldRel, false) : true;
+    const res = await api.renameEntry(oldRel, newRel, updateLinks);
     tab.title = base;
     tab.path = newRel;
     el.textContent = base;

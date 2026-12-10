@@ -1,11 +1,16 @@
 name: Release
 
-# Push a tag like `v0.1.0` (matching the version in src-tauri/tauri.conf.json
-# and package.json) to trigger a build. Creates a DRAFT GitHub Release with
-# installers for macOS (Apple Silicon + Intel), Linux (deb/rpm/AppImage), and
-# Windows (msi/exe) attached — review and publish it manually from the
-# Releases page. Publishing it (not this workflow) is what triggers
-# .github/workflows/homebrew.yml to update the Homebrew Cask.
+# Push a tag like `v0.1.0` (matching the version in src-tauri/tauri.conf.json,
+# src-tauri/Cargo.toml and package.json) to trigger a build. Creates a DRAFT
+# GitHub Release with installers for macOS (Apple Silicon + Intel: .dmg/.app),
+# Linux (.deb/.rpm/.AppImage), and Windows (.msi/NSIS .exe) attached. Review
+# and publish it manually from the Releases page. Publishing it (not this
+# workflow) is what triggers .github/workflows/homebrew.yml.
+#
+# Signing is OPTIONAL and secret-driven: every signing path below turns on
+# only when its secrets exist, so unsigned builds keep working today and
+# signing starts the moment the secrets are added. See docs/RELEASE.md for
+# the secret names and how to produce each value.
 on:
   push:
     tags:
@@ -13,7 +18,33 @@ on:
   workflow_dispatch:
 
 jobs:
+  # Fails fast if the tag and the three version fields disagree. A mismatch
+  # silently ships installers named after the config version under a release
+  # named after the tag, which breaks the Homebrew Cask URL template.
+  verify-version:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check tag matches app version
+        run: |
+          set -euo pipefail
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          CONF_VERSION=$(jq -r .version src-tauri/tauri.conf.json)
+          PKG_VERSION=$(jq -r .version package.json)
+          CARGO_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -n1)
+          echo "tag=$TAG_VERSION conf=$CONF_VERSION package=$PKG_VERSION cargo=$CARGO_VERSION"
+          for v in "$CONF_VERSION" "$PKG_VERSION" "$CARGO_VERSION"; do
+            if [ "$v" != "$TAG_VERSION" ]; then
+              echo "::error::Version mismatch: tag $GITHUB_REF_NAME vs tauri.conf.json=$CONF_VERSION package.json=$PKG_VERSION Cargo.toml=$CARGO_VERSION"
+              exit 1
+            fi
+          done
+
   publish-tauri:
+    needs: verify-version
+    # Run on workflow_dispatch too, where verify-version is skipped.
+    if: ${{ !failure() && !cancelled() }}
     permissions:
       contents: write
     strategy:
@@ -24,7 +55,7 @@ jobs:
             args: '--target aarch64-apple-darwin'
           - platform: macos-latest # Intel
             args: '--target x86_64-apple-darwin'
-          - platform: ubuntu-22.04
+          - platform: ubuntu-22.04 # oldest supported glibc, widest Linux compat
             args: ''
           - platform: windows-latest
             args: ''
@@ -33,7 +64,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install Linux system dependencies
-        if: matrix.platform == 'ubuntu-22.04'
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -69,6 +100,128 @@ jobs:
 
       - name: Build the CodeMirror editor bundle
         run: npm run build:editor
+
+      # Exports signing env vars ONLY when the matching secrets are non-empty.
+      # Passing `${{ secrets.X }}` straight into tauri-action's env would set an
+      # EMPTY variable when the secret is missing, and the Tauri bundler treats
+      # a present-but-empty APPLE_CERTIFICATE / TAURI_SIGNING_PRIVATE_KEY as
+      # "sign with this" and fails. Conditional export keeps unsigned builds green.
+      - name: Configure optional signing (macOS, Linux, updater)
+        shell: bash
+        env:
+          # macOS: Developer ID Application cert (.p12, base64) + notarization.
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # Linux: GPG key embedded into the AppImage signature section.
+          LINUX_GPG_PRIVATE_KEY: ${{ secrets.LINUX_GPG_PRIVATE_KEY }}
+          LINUX_GPG_PASSPHRASE: ${{ secrets.LINUX_GPG_PASSPHRASE }}
+          LINUX_GPG_KEY_ID: ${{ secrets.LINUX_GPG_KEY_ID }}
+          # Updater (all platforms): minisign key for .sig files / latest.json.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          # No -u: an unset secret must read as empty, not abort.
+          set -eo pipefail
+
+          # Heredoc form so multi-line values (keys) survive GITHUB_ENV.
+          export_env() {
+            local name="$1" value="$2" delim
+            delim="EOF_$(openssl rand -hex 8)"
+            { echo "$name<<$delim"; echo "$value"; echo "$delim"; } >> "$GITHUB_ENV"
+          }
+
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            if [ -n "$APPLE_CERTIFICATE" ]; then
+              # The Tauri bundler imports this into a temporary keychain itself.
+              export_env APPLE_CERTIFICATE "$APPLE_CERTIFICATE"
+              export_env APPLE_CERTIFICATE_PASSWORD "$APPLE_CERTIFICATE_PASSWORD"
+              # Optional: inferred from the certificate when unset.
+              [ -n "$APPLE_SIGNING_IDENTITY" ] && export_env APPLE_SIGNING_IDENTITY "$APPLE_SIGNING_IDENTITY"
+
+              # Notarization: prefer an App Store Connect API key, fall back to
+              # Apple ID + app-specific password.
+              if [ -n "$APPLE_API_KEY" ] && [ -n "$APPLE_API_ISSUER" ] && [ -n "$APPLE_API_PRIVATE_KEY" ]; then
+                KEY_PATH="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY}.p8"
+                printf '%s\n' "$APPLE_API_PRIVATE_KEY" > "$KEY_PATH"
+                chmod 600 "$KEY_PATH"
+                export_env APPLE_API_KEY "$APPLE_API_KEY"
+                export_env APPLE_API_ISSUER "$APPLE_API_ISSUER"
+                export_env APPLE_API_KEY_PATH "$KEY_PATH"
+                echo "macOS: Developer ID signing + notarization (API key)."
+              elif [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
+                export_env APPLE_ID "$APPLE_ID"
+                export_env APPLE_PASSWORD "$APPLE_PASSWORD"
+                export_env APPLE_TEAM_ID "$APPLE_TEAM_ID"
+                echo "macOS: Developer ID signing + notarization (Apple ID)."
+              else
+                echo "::warning::macOS: signed but NOT notarized (no notarization secrets). Gatekeeper will still block first launch."
+              fi
+            else
+              # Ad-hoc signature. Without ANY signature, Apple Silicon reports a
+              # downloaded app as "damaged" with no override; ad-hoc downgrades
+              # that to the normal "unidentified developer" prompt.
+              export_env APPLE_SIGNING_IDENTITY "-"
+              echo "::notice::macOS: no APPLE_CERTIFICATE secret, using ad-hoc signing (not notarized)."
+            fi
+          fi
+
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            if [ -n "$LINUX_GPG_PRIVATE_KEY" ]; then
+              printf '%s\n' "$LINUX_GPG_PRIVATE_KEY" | gpg --batch --import
+              export_env SIGN "1"
+              export_env APPIMAGETOOL_FORCE_SIGN "1"
+              [ -n "$LINUX_GPG_KEY_ID" ] && export_env SIGN_KEY "$LINUX_GPG_KEY_ID"
+              [ -n "$LINUX_GPG_PASSPHRASE" ] && export_env APPIMAGETOOL_SIGN_PASSPHRASE "$LINUX_GPG_PASSPHRASE"
+              echo "Linux: AppImage GPG signing enabled."
+            else
+              echo "::notice::Linux: no LINUX_GPG_PRIVATE_KEY secret, AppImage unsigned."
+            fi
+          fi
+
+          # Only consumed when tauri.conf.json bundle.createUpdaterArtifacts is
+          # true. Flipping that on without this secret fails the build, which
+          # is the intended guard against shipping unsigned updates.
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            export_env TAURI_SIGNING_PRIVATE_KEY "$TAURI_SIGNING_PRIVATE_KEY"
+            export_env TAURI_SIGNING_PRIVATE_KEY_PASSWORD "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD"
+            echo "Updater: signing key present."
+          fi
+
+      # Windows Authenticode via a .pfx. Writes src-tauri/tauri.windows.conf.json,
+      # which the Tauri CLI auto-merges on Windows builds only (it is not
+      # committed). For cloud/HSM signing (Azure Artifact Signing etc.), replace
+      # this step with a `signCommand` override instead; see docs/RELEASE.md.
+      - name: Configure optional Windows code signing
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          WINDOWS_TIMESTAMP_URL: ${{ vars.WINDOWS_TIMESTAMP_URL || 'http://timestamp.digicert.com' }}
+        run: |
+          if (-not $env:WINDOWS_CERTIFICATE) {
+            Write-Output "::notice::Windows: no WINDOWS_CERTIFICATE secret, installers unsigned (SmartScreen will warn)."
+            exit 0
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP 'cert.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+          $pw = ConvertTo-SecureString -String $env:WINDOWS_CERTIFICATE_PASSWORD -Force -AsPlainText
+          $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $pw
+          Remove-Item $pfx
+          $conf = @{ bundle = @{ windows = @{
+            certificateThumbprint = $cert.Thumbprint
+            digestAlgorithm       = 'sha256'
+            timestampUrl          = $env:WINDOWS_TIMESTAMP_URL
+          } } } | ConvertTo-Json -Depth 5
+          Set-Content -Path src-tauri/tauri.windows.conf.json -Value $conf -Encoding utf8
+          Write-Output "Windows: Authenticode signing enabled."
 
       - uses: tauri-apps/tauri-action@v0
         env:

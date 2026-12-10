@@ -32,6 +32,9 @@ fn translit(c: char) -> Option<&'static str> {
         'ı' => "i",
         'þ' => "th",
         'ł' => "l",
+        // Greek final sigma: `Σ`/`σ`/`ς` all compare equal. Mirrors
+        // src/js/core/text_fold.js's _FOLD_TRANSLIT (keep both in sync).
+        'ς' => "σ",
         _ => return None,
     })
 }
@@ -117,6 +120,12 @@ mod tests {
         assert_eq!(fold("Straße"), "strasse");
         assert_eq!(fold("Ærø đ ð ħ ı œ þ"), "aero d d h i oe th");
         assert_eq!(fold("cafe\u{301}"), "cafe");
+    }
+
+    #[test]
+    fn folds_greek_final_sigma() {
+        assert_eq!(fold("ΟΔΟΣ"), "οδοσ");
+        assert_eq!(fold("οδος"), "οδοσ");
     }
 
     #[test]

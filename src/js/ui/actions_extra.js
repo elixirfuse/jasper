@@ -52,7 +52,10 @@ function _tabIsSourceMode(tab) {
 function _applySourceMode(leafId, tab, handle) {
   const source = _tabIsSourceMode(tab);
   const content = _leafEl(leafId, 'editor-content');
-  if (content) content.classList.toggle('is-source-mode', source);
+  if (content) {
+    content.classList.toggle('is-source-mode', source);
+    content.classList.toggle('is-live-preview', !source);
+  }
   if (handle && typeof handle.reconfigure === 'function') {
     handle.reconfigure({ mode: source ? 'source' : 'live' });
   }

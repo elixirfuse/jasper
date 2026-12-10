@@ -245,6 +245,20 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // Parse editor buffer in Rust for Live Preview (UTF-16 spans + vault link resolution).
+  parseLivePreview(content, sourceRel) {
+    return window.__TAURI__.core.invoke('parse_live_preview', {
+      content,
+      sourceRel: sourceRel || null,
+    }).catch(err => { throw _normaliseError(err); });
+  },
+
+  // Render a Markdown fragment (callout body / note embed) via Rust ammonia-sanitized pipeline.
+  renderMarkdownFragment(markdown) {
+    return window.__TAURI__.core.invoke('render_markdown_fragment', { markdown })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // Returns up to 200 ranked SearchHit objects for the given query string.
   searchVault(query) {
     return window.__TAURI__.core.invoke('search_vault', { query })

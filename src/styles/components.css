@@ -588,6 +588,7 @@
 .graph-loading {
   position: absolute;
   inset: 0;
+  padding: 16px;
   background: var(--graph-bg);
   z-index: var(--z-local);
 }
@@ -747,6 +748,7 @@
   align-items: center;
   justify-content: center;
   height: 100%;
+  padding: 16px;
   background: var(--canvas-bg);
 }
 /* Shown by _loadCanvasTab (view_mounts.js) while the tab's content is still
@@ -757,6 +759,7 @@
    group above; only per-view differences are set here. */
 .canvas-loading {
   height: 100%;
+  padding: 16px;
   background: var(--canvas-bg);
 }
 .canvas-empty-options {
@@ -1423,7 +1426,7 @@
   gap: 6px;
   padding: 4px 8px;
   border-bottom: 1px solid var(--border);
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
   color: var(--text-muted);
   flex-shrink: 0;
 }
@@ -1434,8 +1437,8 @@
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: var(--radius-xs);
-  font-size: var(--font-size-xs);
-  padding: 2px 4px;
+  font-size: var(--font-size-sm);
+  padding: 3px 6px;
 }
 .file-tree-filter-row {
   padding: 4px 8px 6px;

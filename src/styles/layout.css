@@ -203,7 +203,10 @@ body.platform-mac.titlebar-overlay .ribbon { padding-top: calc(8px + var(--heade
 
 /* Drag-to-reorder feedback */
 .tab-dragging { opacity: 0.4; }
-.tab.tab-drop-before { box-shadow: inset 2px 0 0 var(--accent); }
+.tab.tab-drop-before {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
 
 .tab-close {
   color: var(--text-muted);

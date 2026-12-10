@@ -26,6 +26,7 @@ function _bindCorePluginSearch() {
 // first-open panel looks correct before the async call resolves).
 function syncCorePluginUi() {
   if (typeof syncPublishPluginUi === 'function') syncPublishPluginUi();
+  if (typeof syncSlashCommandsUi === 'function') syncSlashCommandsUi();
   const s = state.corePluginStates;
   const unBtn = $('ribbon-unique-note-btn');
   if (unBtn) unBtn.hidden = !(s && s['unique-note-creator']);

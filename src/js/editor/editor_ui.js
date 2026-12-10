@@ -38,6 +38,7 @@ function mountEditor(leafId, docText) {
   // when the view is still connected to THIS host; otherwise destroy + recreate.
   let handle = editorHandles.get(leafId);
   if (handle && host.contains(handle._view().dom)) {
+    if (typeof closeSlashCommands === 'function') closeSlashCommands();
     handle.setDoc(docText || '');
     return handle;
   }
@@ -58,6 +59,7 @@ function mountEditor(leafId, docText) {
     initialDoc: docText || '',
     mode: initialMode,
     vim: state.vimMode,
+    slashSuggest: typeof createSlashSuggestHooks === 'function' ? createSlashSuggestHooks(leafId) : null,
     onChange: (doc) => onEditorDocChange(leafId, doc),
     onLinkClick: (href) => onEditorLinkClick(href),
     onTagClick: (tag) => {
@@ -187,6 +189,7 @@ function flushEditorSavesNow() {
 
 // Tear down `leafId`'s CM6 editor (called when leaving edit mode for reading/graph).
 function unmountEditor(leafId) {
+  if (typeof closeSlashCommands === 'function') closeSlashCommands();
   flushPendingSave(leafId); // don't lose a sub-500ms edit when leaving edit mode
   const handle = editorHandles.get(leafId);
   if (handle) {

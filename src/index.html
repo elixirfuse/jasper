@@ -796,7 +796,13 @@
        - view_registry.js before views.js: views.js calls registerView()/
          getView() (EH-0003 dynamic view-type dispatch) both at load time
          (registering the built-in markdown/empty/graph/canvas views) and at
-         render time. -->
+         render time.
+       - editor/editor_commands.js after editor/editor_ui.js: uses wrapSelection/
+         getEditorHandle at call time; handleExtraAction forwards to it.
+       - editor/slash_commands.js after ui/modals_switcher.js (uses
+         getAvailableCommands, fuzzyMatchWithRanges, highlightRangesHtml,
+         getCommandHotkeys, recordRecentCommand) and before actions.js /
+         events.js; editor_ui.js calls createSlashSuggestHooks at mount time. -->
   <script src="vendor/purify.min.js"></script>
   <script src="vendor/cm-editor.bundle.js"></script>
   <script src="vendor/turndown-gfm.bundle.js"></script>
@@ -852,6 +858,7 @@
   <script src="js/ui/file_recovery.js"></script>
   <script src="js/ui/word_count.js"></script>
   <script src="js/editor/editor_ui.js"></script>
+  <script src="js/editor/editor_commands.js"></script>
   <script src="js/canvas/camera.js"></script>
   <script src="js/graph/physics.js"></script>
   <script src="js/graph/colors.js"></script>
@@ -895,6 +902,7 @@
   <script src="js/ui/publish_settings.js"></script>
   <script src="js/ui/publish_progress.js"></script>
   <script src="js/ui/modals_switcher.js"></script>
+  <script src="js/editor/slash_commands.js"></script>
   <script src="js/ui/modals_note.js"></script>
   <script src="js/ui/modals_vault.js"></script>
   <script src="js/ui/actions.js"></script>

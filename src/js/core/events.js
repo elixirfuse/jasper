@@ -191,6 +191,10 @@ function bindEvents() {
   // open modal/context-menu regardless of the registry.
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') {
+      if (typeof isSlashCommandsOpen === 'function' && isSlashCommandsOpen()) {
+        closeSlashCommands();
+        return;
+      }
       closeSettings();
       closeQuickSwitcher();
       closeCommandPalette();

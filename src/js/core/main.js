@@ -52,6 +52,11 @@ async function _bootFloatingWindow() {
     console.warn('[floating] getVaultConfig failed:', err);
   }
   await loadHotkeys();
+  try {
+    state.corePluginStates = await api.getCorePlugins();
+  } catch (err) {
+    console.warn('[floating] getCorePlugins failed:', err);
+  }
 
   try {
     const s = await api.getSettings();
@@ -344,7 +349,10 @@ async function _bootPlugins(vaultPathHint) {
     state.corePluginStates = coreStates;
     if (typeof mountSidebarViews === 'function') mountSidebarViews();
     if (typeof syncCorePluginUi === 'function') syncCorePluginUi();
-  else if (typeof syncPublishPluginUi === 'function') syncPublishPluginUi();
+    else {
+      if (typeof syncPublishPluginUi === 'function') syncPublishPluginUi();
+      if (typeof syncSlashCommandsUi === 'function') syncSlashCommandsUi();
+    }
   } catch (err) {
     console.warn('[plugins] failed to read enable-state, skipping plugin load:', err);
     return;

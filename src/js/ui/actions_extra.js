@@ -211,6 +211,8 @@ function handleExtraAction(action, btn) {
     case 'webviewer-open-history':
       if (typeof openWebViewerHistoryPanel === 'function') openWebViewerHistoryPanel();
       return true;
-    default: return false;
+    default:
+      if (typeof handleEditorCommand === 'function' && handleEditorCommand(action)) return true;
+      return false;
   }
 }

@@ -40,6 +40,7 @@ import {
 import { findExtension } from "./find-panel.js";
 import { highlightCompletion } from "./highlight-complete.js";
 import { livePreviewExtension } from "./live-preview/index.js";
+import { slashSuggestExtension } from "./slash-suggest-ext.js";
 
 // ── Theme ───────────────────────────────────────────────
 // A minimal dark theme via EditorView.theme + a HighlightStyle for markdown.
@@ -274,8 +275,9 @@ function prefsExtensions(rawPrefs) {
 }
 
 // Base extensions shared by both edit modes.
-function baseExtensions({ onChange, onPaste }) {
+function baseExtensions({ onChange, onPaste, slashSuggest }) {
   return [
+    slashSuggestExtension(slashSuggest),
     history(),
     drawSelection(),
     highlightActiveLine(),
@@ -402,6 +404,7 @@ function create(parentEl, opts) {
     onTagClick,
     onExternalLinkClick,
     onPaste,
+    slashSuggest = null,
     parseLivePreview,
     renderMarkdownFragment,
     getActivePath,
@@ -425,7 +428,7 @@ function create(parentEl, opts) {
   const state = EditorState.create({
     doc: initialDoc,
     extensions: [
-      ...baseExtensions({ onChange, onPaste }),
+      ...baseExtensions({ onChange, onPaste, slashSuggest }),
       modeCompartment.of(livePreviewExt(mode, lpOpts)),
       vimCompartment.of(vimOn ? vim() : []),  // seed from caller so tabs opened while vim is on start in vim
       prefsCompartment.of(prefsExtensions(prefs)),

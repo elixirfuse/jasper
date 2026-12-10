@@ -75,7 +75,98 @@ function _bindQuickSwitcherKeys() {
 
 // ── Fuzzy matching helpers ────────────────────────────────
 // Folding (accents + transliteration) comes from core/text_fold.js's
-// foldText, shared with vault search highlighting and the file-tree filter.
+// foldText / foldTextWithMap, shared with vault search highlighting and the
+// file-tree filter.
+
+const RECENT_COMMANDS_KEY = 'jasper.recent-commands';
+const RECENT_COMMANDS_MAX = 100;
+
+function getRecentCommandIds() {
+  try {
+    const raw = localStorage.getItem(RECENT_COMMANDS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter(id => typeof id === 'string' && id) : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function recordRecentCommand(cmdId) {
+  if (!cmdId) return;
+  try {
+    const next = [cmdId, ...getRecentCommandIds().filter(id => id !== cmdId)].slice(0, RECENT_COMMANDS_MAX);
+    localStorage.setItem(RECENT_COMMANDS_KEY, JSON.stringify(next));
+  } catch (_) {}
+}
+
+// Merge contiguous or overlapping [start, end) ranges in-place.
+function _mergeMatchRanges(raw) {
+  if (!raw.length) return raw;
+  const out = [raw[0].slice()];
+  for (let i = 1; i < raw.length; i++) {
+    const last = out[out.length - 1];
+    if (raw[i][0] <= last[1]) last[1] = Math.max(last[1], raw[i][1]);
+    else out.push(raw[i].slice());
+  }
+  return out;
+}
+
+// Fuzzy match returning `{ score, matches: [[start, end], ...] }` mapped back
+// to original-text offsets, or `null` when unmatched.
+function fuzzyMatchWithRanges(query, text) {
+  const rawQuery = String(query == null ? '' : query).trim();
+  if (!rawQuery) return { score: 0, matches: [] };
+  const str = String(text == null ? '' : text);
+  const q = foldText(rawQuery).replace(/\s+/g, '');
+  if (!q) return { score: 0, matches: [] };
+  const { text: t, starts, ends } = foldTextWithMap(str);
+
+  const sub = t.indexOf(q);
+  if (sub >= 0) {
+    const boundary = sub === 0 || /[^a-z0-9]/.test(t[sub - 1]);
+    const score = 1000 + (boundary ? 200 : 0) - sub - (t.length - q.length) * 0.1;
+    const start = starts[sub];
+    const end = ends[sub + q.length - 1];
+    return { score, matches: start < end ? [[start, end]] : [] };
+  }
+
+  let score = 0, ti = 0, run = 0;
+  const rawRanges = [];
+  for (const qc of q) {
+    const found = t.indexOf(qc, ti);
+    if (found < 0) return null;
+    run = found === ti ? run + 1 : 0;
+    const boundary = found === 0 || /[^a-z0-9]/.test(t[found - 1]);
+    score += 1 + run * 5 + (boundary ? 8 : 0) - (found - ti) * 0.2;
+    rawRanges.push([starts[found], ends[found]]);
+    ti = found + 1;
+  }
+  return { score, matches: _mergeMatchRanges(rawRanges) };
+}
+
+// Render `text` with `[start, end)` `matches` (shifted by `offset`) wrapped in
+// `<span class="suggestion-highlight">…</span>`. Every segment is escaped.
+function highlightRangesHtml(text, matches, offset = 0) {
+  const str = String(text == null ? '' : text);
+  if (!matches || !matches.length) return _escapeHtml(str);
+  let out = '', pos = 0;
+  for (let i = 0; i < matches.length && pos < str.length; i++) {
+    let s = matches[i][0] + offset;
+    const e = matches[i][1] + offset;
+    if (e <= 0) continue;
+    if (s >= str.length) break;
+    if (s < pos) s = pos;
+    if (s > pos) out += _escapeHtml(str.slice(pos, s));
+    const end = Math.min(e, str.length);
+    if (end > s) {
+      out += '<span class="suggestion-highlight">' + _escapeHtml(str.slice(s, end)) + '</span>';
+      pos = end;
+    }
+  }
+  if (pos < str.length) out += _escapeHtml(str.slice(pos));
+  return out;
+}
 
 // Subsequence fuzzy score: -1 = no match. Higher is better. Rewards a
 // substring hit, consecutive runs, and matches at word starts.
@@ -285,17 +376,35 @@ function _commandIcon(cmdId) {
   }
 }
 
-function renderCommandResults(query) {
-  const results = $('cp-results');
+// Resolve display hotkey chords for a command entry, honoring explicit unbinds.
+function getCommandHotkeys(cmd) {
+  if (!cmd) return [];
+  const hasDefaults = typeof DEFAULT_HOTKEYS !== 'undefined' && DEFAULT_HOTKEYS;
+  const isRegistryCommand = cmd.id && hasDefaults && Object.prototype.hasOwnProperty.call(DEFAULT_HOTKEYS, cmd.id);
+  const liveChords = cmd.id && typeof state !== 'undefined' && state && state.hotkeys && state.hotkeys[cmd.id];
+  if (liveChords && liveChords.length) {
+    return typeof chordToDisplay === 'function' ? liveChords.map(chordToDisplay) : liveChords.slice();
+  }
+  if (isRegistryCommand) return [];
+  return cmd.shortcut ? [cmd.shortcut] : [];
+}
+
+// Collect translated built-in, Publish, and live plugin commands.
+function getAvailableCommands({ includeUnimplemented = false } = {}) {
   const pluginCmds = [];
   if (window._pluginCommands instanceof Map) {
     const cmds = window.__pluginApp?.commands;
     for (const c of window._pluginCommands.values()) {
       // Hide commands that can't run right now (checkCallback false) or at all
       // (editor-only callbacks without an Editor shim).
-      const runnable = typeof cmds?.isCommandAvailable === 'function'
-        ? cmds.isCommandAvailable(c?.id)
-        : typeof c?.callback === 'function';
+      let runnable;
+      if (typeof cmds?.isCommandAvailable === 'function') {
+        runnable = cmds.isCommandAvailable(c?.id);
+      } else if (typeof c?.checkCallback === 'function') {
+        try { runnable = !!c.checkCallback(true); } catch (_) { runnable = false; }
+      } else {
+        runnable = typeof c?.callback === 'function';
+      }
       if (c && c.id && c.name && runnable) {
         pluginCmds.push({ id: c.id, label: c.name, shortcut: '' });
       }
@@ -338,11 +447,18 @@ function renderCommandResults(query) {
       { id: 'webviewer-open-history', label: I18n.t('commands.webviewer-open-history'), shortcut: '' },
     );
   }
-  const commandsWithTranslatedLabels = COMMANDS.map(c => {
+  const base = (typeof COMMANDS !== 'undefined' && Array.isArray(COMMANDS) ? COMMANDS : []).map(c => {
     const translatedLabel = c.id ? I18n.t("commands." + c.id) : c.label;
     const label = (translatedLabel && translatedLabel !== "commands." + c.id) ? translatedLabel : c.label;
     return { ...c, label };
-  }).concat(publishCmds, corePluginCmds, pluginCmds);
+  });
+  const all = base.concat(publishCmds, corePluginCmds, pluginCmds);
+  return includeUnimplemented ? all : all.filter(c => !!c.id);
+}
+
+function renderCommandResults(query) {
+  const results = $('cp-results');
+  const commandsWithTranslatedLabels = getAvailableCommands({ includeUnimplemented: true });
 
   const filtered = query
     ? _fuzzyFilter(commandsWithTranslatedLabels, query, c => c.label)
@@ -355,18 +471,8 @@ function renderCommandResults(query) {
 
   results.innerHTML = filtered.map((c, i) => {
     const unimpl = !c.id;
-    // Trailing annotation: live chord from the registry for implemented commands
-    // (falls back to the static `shortcut` hint only for commands the registry
-    // doesn't track at all), "not available" badge for unimplemented. The
-    // registry is the single source of truth for display for any command it
-    // knows about — falling back to the static hint for a registry-known
-    // command with no live chords would show a shortcut that no longer works
-    // for a command the user explicitly unbound.
-    const isRegistryCommand = c.id && Object.prototype.hasOwnProperty.call(DEFAULT_HOTKEYS, c.id);
-    const liveChords = c.id && state.hotkeys && state.hotkeys[c.id];
-    const shortcut = liveChords && liveChords.length
-      ? _escapeHtml(liveChords.map(chordToDisplay).join(' / ')) // chord text isn't trusted
-      : isRegistryCommand ? '' : c.shortcut;
+    const hotkeys = getCommandHotkeys(c);
+    const shortcut = hotkeys.length ? _escapeHtml(hotkeys.join(' / ')) : '';
     const trailing = shortcut
       ? `<span class="cp-item-shortcut">${shortcut}</span>`
       : unimpl
@@ -387,6 +493,7 @@ function renderCommandResults(query) {
         // Unimplemented: the palette already labels these — do nothing on click.
         return;
       }
+      recordRecentCommand(cmdId);
       closeCommandPalette();
       handleAction(cmdId, null);
     });

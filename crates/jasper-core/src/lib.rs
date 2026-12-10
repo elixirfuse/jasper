@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod file_index;
 pub mod link_resolver;
 pub mod live_preview;
 pub mod nav_policy;

@@ -30,8 +30,10 @@ pub struct RenderedPublishPage {
 /// reading-view `innerHTML` sink unstripped. The builder starts from ammonia's
 /// defaults (drops `<script>`, event-handler attributes, `javascript:` URIs,
 /// keeps normal markdown-rendered tags) and additionally allows the `class`
-/// and `data-*` attribute prefixes so the unresolved-wikilink markup
-/// (`data-wikilink`, `wikilink-unresolved`) the frontend relies on survives.
+/// attribute plus — per tag, by name — the four `data-*` attributes the
+/// renderer itself emits, so the unresolved-wikilink markup (`data-wikilink`,
+/// `wikilink-unresolved`) the frontend relies on survives. Raw-HTML `data-*`
+/// written in a note is stripped (see the note at the builder below).
 /// The frontend additionally runs DOMPurify as defense-in-depth (§8 XSS gate).
 ///
 /// Media embeds (§3/§8): `audio`, `video`, and `source` are NOT in ammonia's
@@ -82,14 +84,24 @@ pub fn render(markdown: &str, resolve_wikilink: impl Fn(&str) -> Option<String>)
     // Sanitize: strip raw HTML / event-handler attributes / dangerous URIs
     // before the string leaves the backend. This is the primary XSS gate;
     // the frontend re-sanitizes with DOMPurify as defense-in-depth. We keep
-    // `class` and `data-*` attributes so frontend CSS hooks (broken-link
-    // styling, embed selectors) survive the sanitize pass. Ammonia passes
-    // relative URLs (e.g. `src="Notes/photo.png"`) through unchanged by
-    // default, so the vault-relative `src` emitted by `preprocess_links`
-    // reaches the frontend intact for its `jasper-vault://` rewrite.
+    // `class` so frontend CSS hooks survive the sanitize pass, and allow
+    // `data-*` ONLY by exact name on the tag that carries it — a blanket
+    // `data-` prefix looks inert, but the frontend's delegated `[data-action]`
+    // click handler (events.js) runs any surviving `data-action` as an app
+    // command, so a note's raw `<span data-action="create-base">` could drive
+    // the app on click (the CVE-2026-104077 shape: "just data" promoted into
+    // an action by a consumer). The frontend DOMPurify config mirrors these
+    // names (reading_view.js) — by name only, it has no per-tag form; this
+    // pass is what scopes each to its tag. Ammonia passes relative URLs (e.g.
+    // `src="Notes/photo.png"`) through unchanged, so the vault-relative `src`
+    // emitted by `preprocess_links` reaches the frontend for its rewrite.
     ammonia::Builder::default()
         .add_generic_attributes(&["class"])
-        .add_generic_attribute_prefixes(&["data-"])
+        // KEEP IN SYNC with the four emitted attributes above and with
+        // `_DOMPURIFY_MEDIA_CONFIG` (src/js/editor/reading_view.js).
+        .add_tag_attributes("a", &["data-wikilink"])
+        .add_tag_attributes("span", &["data-embed"])
+        .add_tag_attributes("div", &["data-callout", "data-callout-fold"])
         // Media embed tags (§3/§8): `audio`/`video`/`source` are absent from
         // ammonia's default tag set, and even after allowlisting the tags
         // themselves ammonia does not by default permit `src` on them — so a
@@ -601,3 +613,7 @@ fn size_img_tag(tag: &str) -> String {
     }
     new
 }
+
+#[cfg(test)]
+#[path = "render_tests.rs"]
+mod tests;

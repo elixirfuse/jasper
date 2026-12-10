@@ -243,6 +243,27 @@ fn scan_skips_folder_whose_name_differs_from_manifest_id() {
 }
 
 #[test]
+#[cfg(unix)] // needs no privilege to create a symlink; a Windows junction needs mklink
+fn scan_skips_symlinked_plugin_folder() {
+    // A plugin folder must be a real directory inside the vault. `Path::is_dir`
+    // follows links, so a symlink in a synced vault pointing outside it used to
+    // be scanned; the directory entry's own file type does not.
+    let vault = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    write_manifest(&outside.path().join("sample-plugin"), VALID_JSON);
+
+    let link = plugins_dir(vault.path()).join("sample-plugin");
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(outside.path().join("sample-plugin"), &link).unwrap();
+
+    let found = scan_plugins(vault.path());
+    assert!(
+        found.is_empty(),
+        "a symlinked plugin folder must not be scanned, got {found:?}"
+    );
+}
+
+#[test]
 fn scan_accepts_minimal_obsidian_manifest() {
     // Obsidian requires only id + name; optional fields default to "".
     let vault = tempfile::tempdir().unwrap();

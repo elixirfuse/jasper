@@ -1,15 +1,14 @@
 //! `import_dropped_path`: copy a file/folder dropped from the OS into the vault.
 //! The core (walk, caps, dedupe, symlink skip) lives in [`crate::folder_import`].
 
+use crate::session::Session;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use tauri::State;
-
-use super::helpers::{clone_root, record_write, run_mutation};
+use super::helpers::{clone_root, index_written, record_write, run_mutation};
 use crate::folder_import::{self, ImportReport, DEFAULT_IMPORT_LIMITS};
-use crate::{AppState, VaultError};
+use crate::VaultError;
 
 /// Import `src` (absolute path from a Tauri drag-drop event) into vault folder
 /// `dest` (`""` = root). `src` must have been delivered by a real OS drop in
@@ -23,7 +22,7 @@ use crate::{AppState, VaultError};
 pub fn import_dropped_path(
     src: String,
     dest: String,
-    state: State<AppState>,
+    state: Session,
 ) -> Result<ImportReport, VaultError> {
     let src = PathBuf::from(src);
     if !src.is_absolute() || !take_dropped(&src) {
@@ -40,21 +39,7 @@ pub fn import_dropped_path(
     let report = folder_import::import_path(&root, &src, &dest, &DEFAULT_IMPORT_LIMITS, &mut exec)?;
     // Index imported notes once (O(N) index + one link recompute), since their
     // own watcher events were echo-suppressed above.
-    let still_same_vault = state.vault_root().as_deref() == Some(root.as_path());
-    if still_same_vault {
-        let cache = Arc::clone(&state.cache);
-        let mut c = cache.write().unwrap_or_else(|e| e.into_inner());
-        let mut any = false;
-        for rel in &report.written {
-            if rel.ends_with(".md") || rel.ends_with(".canvas") {
-                let _ = c.index_path_no_recompute(&root, rel);
-                any = true;
-            }
-        }
-        if any {
-            c.recompute_links();
-        }
-    }
+    index_written(&state, &root, &report.written);
     Ok(report)
 }
 

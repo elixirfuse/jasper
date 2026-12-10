@@ -31,7 +31,7 @@ use crate::context::ImportContext;
 use crate::error::{ImportError, Result};
 use crate::formats::base::{ImporterBase, NoteOutcome, NoteWrite};
 use crate::formats::{FormatId, FormatImporter};
-use crate::model::{SourceFile, SourceRoot};
+use crate::model::{SourceEntry, SourceFile, SourceRoot};
 use crate::options::{DuplicateHandling, ImportOptions};
 use crate::time::FileTimes;
 use crate::util;
@@ -51,7 +51,7 @@ impl FormatImporter for OneNoteFileImporter {
     }
 
     fn extensions(&self) -> &'static [&'static str] {
-        &["onepkg2", "onepkg", "one"]
+        &["onepkg2", "onepkg", "one", "onex"]
     }
 
     fn default_output_folder(&self) -> &'static str {
@@ -76,21 +76,36 @@ impl FormatImporter for OneNoteFileImporter {
         let limits = CabinetLimits::default();
 
         // Sections come from picked packages and bare `.one` files, plus
-        // whatever a picked backup folder holds.
+        // whatever a picked folder holds. A OneNote backup folder keeps one
+        // subfolder per version (`1.0/`, `2.0/`, ...); only the version
+        // `find_backup_folder` selects is read, or every older copy of a
+        // section would be imported beside the newest.
+        let is_section_file = |file: &SourceFile| {
+            matches!(
+                file.extension.as_str(),
+                "onepkg2" | "onepkg" | "one" | "onex"
+            )
+        };
         let mut picked: Vec<&SourceFile> = Vec::new();
         let mut claimed: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for file in source.files() {
-            match file.extension.as_str() {
-                "onepkg2" | "onepkg" | "one" | "onex" if claimed.insert(file.fullpath.clone()) => {
-                    picked.push(file);
+        for entry in &source.entries {
+            let candidates: Vec<&SourceFile> = match entry {
+                SourceEntry::File(file) => vec![file],
+                SourceEntry::Folder(top_folder) => {
+                    let backup = backup_folder::find_backup_folder(top_folder);
+                    if std::ptr::eq(backup, top_folder) {
+                        top_folder.files()
+                    } else {
+                        backup
+                            .files()
+                            .into_iter()
+                            .filter(|file| file.extension == "one")
+                            .collect()
+                    }
                 }
-                _ => {}
-            }
-        }
-        for top_folder in source.folders() {
-            let backup = backup_folder::find_backup_folder(top_folder);
-            for file in backup.files() {
-                if file.extension == "one" && claimed.insert(file.fullpath.clone()) {
+            };
+            for file in candidates {
+                if is_section_file(file) && claimed.insert(file.fullpath.clone()) {
                     picked.push(file);
                 }
             }

@@ -26,7 +26,7 @@ registerView('graph', {
     editorContent?.classList.add('hidden');
     unmountEditor(leafId); // graph view owns the area
     viewGraph?.classList.remove('hidden');
-    if (titleEl) titleEl.textContent = 'Graph view';
+    if (titleEl) titleEl.textContent = I18n.t('view.graph_title');
     // Show a loading overlay over the canvas until drawGraph's async
     // edge/tag fetch resolves and real nodes are drawn (EH-0014, mirrors
     // canvas-loading) — graph.js hides it once _renderGraph runs, so a

@@ -115,7 +115,7 @@ function bindSnippetsControlEvents() {
 function registerSnippetsWatcherListener() {
   const eventApi = window.__TAURI__ && window.__TAURI__.event;
   if (!eventApi) return;
-  eventApi.listen('vault://snippets-changed', () => {
+  listenThisWindow('vault://snippets-changed', () => {
     applyCssSnippets();
     if (state.settingsOpen && state.activeSettingsTab === 'appearance') _initSnippetsControl();
   });

@@ -7,7 +7,8 @@
   placement resolution, workspace (de)serialization of sidebar `views`,
   mount placement into left/right DOM, move-between-sidebars persistence,
   pin toggle, bookmark toggle persistence (set_bookmarks invoke), HTML
-  escaping of untrusted bookmark titles, and core-plugin gating.
+  escaping of untrusted bookmark titles, core-plugin gating, and outgoing
+  links rendered from the Rust-resolved `resolved` field (one IPC call).
 
   RESIDUAL (manual, macOS runtime-only): views render live data from the real
   metadata cache; right-click a sidebar tab to move it; a pinned view stays on
@@ -74,7 +75,9 @@ function showToast() {}
 function handleAction() {}
 function openFileInEditor() {}
 const invocations = [];
-window.__TAURI__ = { core: { invoke: (cmd, args) => { invocations.push({ cmd, args }); return Promise.resolve(cmd === 'get_bookmarks' ? [] : null); } } };
+// Per-command canned replies; anything unlisted resolves to null.
+const stubReplies = { get_bookmarks: [] };
+window.__TAURI__ = { core: { invoke: (cmd, args) => { invocations.push({ cmd, args }); return Promise.resolve(cmd in stubReplies ? stubReplies[cmd] : null); } } };
 </script>
 <script src="../js/api/api.js"></script>
 <script src="../js/translations/translations.js"></script>
@@ -147,6 +150,32 @@ window.__TAURI__ = { core: { invoke: (cmd, args) => { invocations.push({ cmd, ar
     state.corePluginStates = { 'tags-view': false };
     mountSidebarViews();
     assert('disabled core plugin removes view', !document.getElementById('panel-tags') && !document.querySelector('[data-sidebar-view-tab="tags"]'));
+
+    // 11. Outgoing links render from Rust-resolved `resolved`, one IPC call
+    stubReplies.get_file_metadata = { links: [
+      { link: 'Target', display: 'Target', line_no: 1, resolved: 'notes/Target.md' },
+      { link: 'Target', display: 'dup', line_no: 2, resolved: 'notes/Target.md' },
+      { link: 'Missing', display: 'Missing', line_no: 3, resolved: null },
+    ] };
+    const ob = document.createElement('div');
+    const mark = invocations.length;
+    await _renderOutgoing(ob, { path: 'note.md', isCurrent: () => true });
+    const calls = invocations.slice(mark).map(i => i.cmd);
+    assert('outgoing: no per-link resolve_wikilink', calls.join() === 'get_file_metadata', calls.join());
+    const outRows = ob.querySelectorAll('.outgoing-item');
+    assert('outgoing: deduped, resolved first, unresolved styled',
+      outRows.length === 2 && outRows[0].dataset.path === 'notes/Target.md' && outRows[1].classList.contains('is-unresolved'),
+      ob.innerHTML);
+
+    // 12. Older backend without `resolved` still resolves per link
+    stubReplies.get_file_metadata = { links: [{ link: 'Old', display: 'Old', line_no: 1 }] };
+    stubReplies.resolve_wikilink = 'Old.md';
+    const ob2 = document.createElement('div');
+    const mark2 = invocations.length;
+    await _renderOutgoing(ob2, { path: 'note.md', isCurrent: () => true });
+    assert('outgoing: legacy fallback uses resolve_wikilink',
+      invocations.slice(mark2).some(i => i.cmd === 'resolve_wikilink') && ob2.querySelector('.outgoing-item').dataset.path === 'Old.md',
+      ob2.innerHTML);
   } catch (err) {
     assert('no exception', false, String(err && err.stack || err));
   }

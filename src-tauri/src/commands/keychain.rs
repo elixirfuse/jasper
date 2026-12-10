@@ -13,7 +13,7 @@ fn index_path(app: &AppHandle) -> Result<PathBuf, KeychainError> {
         .map_err(|e| KeychainError::Io(e.to_string()))
 }
 
-fn backend(app: &AppHandle) -> OsBackend {
+pub(crate) fn backend(app: &AppHandle) -> OsBackend {
     OsBackend {
         service: app.config().identifier.clone(),
     }

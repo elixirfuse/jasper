@@ -9,6 +9,7 @@
 //! `set_core_plugins`, `get_community_plugins`, `set_community_plugins`)
 //! that the settings panels call when the user toggles a plugin on/off.
 
+use crate::session::{Session, VaultSession};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -16,7 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, State};
+use tauri::AppHandle;
 
 use super::helpers::with_root;
 use crate::config::atomic_write_json;
@@ -24,7 +25,7 @@ use crate::plugins::{
     load_community_plugins, load_core_plugins, load_manifest, plugins_dir, save_community_plugins,
     save_core_plugins, scan_plugins, PluginManifest, MANIFEST_FILE,
 };
-use crate::{save_global, AppState, GlobalConfig, SettingsError, VaultError};
+use crate::{save_global, GlobalConfig, SettingsError, VaultError};
 
 /// Cap for single plugin code/asset reads (`main.js`, `styles.css`).
 const MAX_PLUGIN_FILE_SIZE: u64 = 10 * 1024 * 1024;
@@ -51,7 +52,7 @@ const MAX_COPY_DEPTH: usize = 32;
 /// doc comment) rather than surfaced as an error here — one broken plugin
 /// folder shouldn't block listing the rest.
 #[tauri::command]
-pub fn list_plugins(state: State<AppState>) -> Result<Vec<PluginManifest>, VaultError> {
+pub fn list_plugins(state: Session) -> Result<Vec<PluginManifest>, VaultError> {
     with_root(&state, |root| {
         Ok(scan_plugins(root)
             .into_iter()
@@ -68,17 +69,14 @@ pub fn list_plugins(state: State<AppState>) -> Result<Vec<PluginManifest>, Vault
 /// the full map with defaults injected for any missing keys, so the frontend
 /// always sees a complete picture even on first launch.
 #[tauri::command]
-pub fn get_core_plugins(state: State<AppState>) -> Result<BTreeMap<String, bool>, VaultError> {
+pub fn get_core_plugins(state: Session) -> Result<BTreeMap<String, bool>, VaultError> {
     with_root(&state, |root| Ok(load_core_plugins(root)))
 }
 
 /// Persist the core plugin enable state. The frontend sends the full map
 /// (not a delta) — this atomically writes `.jasper/core-plugins.json`.
 #[tauri::command]
-pub fn set_core_plugins(
-    state: State<AppState>,
-    states: BTreeMap<String, bool>,
-) -> Result<(), VaultError> {
+pub fn set_core_plugins(state: Session, states: BTreeMap<String, bool>) -> Result<(), VaultError> {
     with_root(&state, |root| {
         save_core_plugins(root, &states).map_err(|e| VaultError::Io(e.to_string()))
     })
@@ -87,14 +85,14 @@ pub fn set_core_plugins(
 /// Read the current community plugin enable state (list of enabled plugin
 /// ids). Returns an empty list on first launch or corrupt file.
 #[tauri::command]
-pub fn get_community_plugins(state: State<AppState>) -> Result<Vec<String>, VaultError> {
+pub fn get_community_plugins(state: Session) -> Result<Vec<String>, VaultError> {
     with_root(&state, |root| Ok(load_community_plugins(root)))
 }
 
 /// Persist the community plugin enable state. The frontend sends the full
 /// list of enabled ids — this atomically writes `.jasper/community-plugins.json`.
 #[tauri::command]
-pub fn set_community_plugins(state: State<AppState>, ids: Vec<String>) -> Result<(), VaultError> {
+pub fn set_community_plugins(state: Session, ids: Vec<String>) -> Result<(), VaultError> {
     with_root(&state, |root| {
         save_community_plugins(root, &ids).map_err(|e| VaultError::Io(e.to_string()))
     })
@@ -114,7 +112,7 @@ pub fn set_community_plugins(state: State<AppState>, ids: Vec<String>) -> Result
 /// addition to path-separator/`..` rejection.
 #[tauri::command]
 pub fn read_plugin_file(
-    state: State<AppState>,
+    state: Session,
     dir: String,
     filename: String,
 ) -> Result<String, VaultError> {
@@ -215,7 +213,7 @@ fn write_plugin_data_at(
 /// Returns `Ok(None)` when `data.json` does not yet exist.
 #[tauri::command]
 pub fn read_plugin_data(
-    state: State<AppState>,
+    state: Session,
     dir: String,
 ) -> Result<Option<serde_json::Value>, VaultError> {
     with_root(&state, |root| read_plugin_data_at(root, &dir))
@@ -224,7 +222,7 @@ pub fn read_plugin_data(
 /// Atomically serialize and write `data` to `<pluginDir>/data.json` for `Plugin.saveData()`.
 #[tauri::command]
 pub fn write_plugin_data(
-    state: State<AppState>,
+    state: Session,
     dir: String,
     data: serde_json::Value,
 ) -> Result<(), VaultError> {
@@ -338,7 +336,7 @@ fn copy_dir_recursive(
 /// and persists the updated enabled list separately (symmetric with the toggle
 /// flow). `NoVault` if no vault is open.
 #[tauri::command]
-pub fn uninstall_plugin(state: State<AppState>, plugin_id: String) -> Result<(), VaultError> {
+pub fn uninstall_plugin(state: Session, plugin_id: String) -> Result<(), VaultError> {
     with_root(&state, |root| {
         let target = resolve_plugin_dir(root, &plugin_id)?;
         if !target.exists() {
@@ -454,7 +452,7 @@ pub(crate) fn install_plugin_from_dir(
 }
 
 /// Per-device trusted plugin ids for the open vault (empty if none).
-pub(crate) fn trusted_ids_for_open_vault(state: &AppState) -> BTreeSet<String> {
+pub(crate) fn trusted_ids_for_open_vault(state: &VaultSession) -> BTreeSet<String> {
     let vault_id = state.active_vault_id();
     let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
     vault_id
@@ -465,10 +463,7 @@ pub(crate) fn trusted_ids_for_open_vault(state: &AppState) -> BTreeSet<String> {
 }
 
 #[tauri::command]
-pub fn install_plugin(
-    state: State<AppState>,
-    folder_path: String,
-) -> Result<PluginManifest, VaultError> {
+pub fn install_plugin(state: Session, folder_path: String) -> Result<PluginManifest, VaultError> {
     let trusted_ids = trusted_ids_for_open_vault(&state);
     with_root(&state, |root| {
         install_plugin_from_dir(root, &folder_path, &trusted_ids)
@@ -591,7 +586,7 @@ fn verify_plugin_trust(
 /// The open vault's `(root, id)` only when `vault_id` names it. Trust is keyed
 /// by vault id but hashed against the open vault's files; a mismatched id
 /// would compare one vault's pin against another vault's `main.js`.
-fn active_vault_for(state: &AppState, vault_id: &str) -> Option<PathBuf> {
+fn active_vault_for(state: &VaultSession, vault_id: &str) -> Option<PathBuf> {
     match (state.active_vault_id(), state.vault_root()) {
         (Some(active), Some(root)) if active == vault_id => Some(root),
         _ => None,
@@ -601,7 +596,7 @@ fn active_vault_for(state: &AppState, vault_id: &str) -> Option<PathBuf> {
 /// Whether `plugin_id` is per-device trusted for `vault_id` and matches its
 /// pinned `main.js` SHA-256 digest. Default-deny. `vault_id` must be the open vault.
 #[tauri::command]
-pub fn is_plugin_trusted(state: State<AppState>, vault_id: String, plugin_id: String) -> bool {
+pub fn is_plugin_trusted(state: Session, vault_id: String, plugin_id: String) -> bool {
     plugin_trust_status(state, vault_id, plugin_id) == PluginTrustStatus::Trusted
 }
 
@@ -609,7 +604,7 @@ pub fn is_plugin_trusted(state: State<AppState>, vault_id: String, plugin_id: St
 /// "trusted, but main.js changed since", so the UI can ask for a re-review.
 #[tauri::command]
 pub fn plugin_trust_status(
-    state: State<AppState>,
+    state: Session,
     vault_id: String,
     plugin_id: String,
 ) -> PluginTrustStatus {
@@ -645,10 +640,7 @@ fn read_trusted_main_at(
 /// Return the source of a trusted plugin's `main.js` for the loader to
 /// evaluate, verified against its pinned SHA-256 in the same read.
 #[tauri::command]
-pub fn read_trusted_plugin_main(
-    state: State<AppState>,
-    plugin_id: String,
-) -> Result<String, VaultError> {
+pub fn read_trusted_plugin_main(state: Session, plugin_id: String) -> Result<String, VaultError> {
     let (Some(vault_id), Some(root)) = (state.active_vault_id(), state.vault_root()) else {
         return Err(VaultError::NoVault);
     };
@@ -668,7 +660,7 @@ pub fn read_trusted_plugin_main(
 #[tauri::command]
 pub fn trust_plugin(
     app: AppHandle,
-    state: State<AppState>,
+    state: Session,
     vault_id: String,
     plugin_id: String,
 ) -> Result<(), SettingsError> {
@@ -695,7 +687,7 @@ pub fn trust_plugin(
 #[tauri::command]
 pub fn revoke_plugin_trust(
     app: AppHandle,
-    state: State<AppState>,
+    state: Session,
     vault_id: String,
     plugin_id: String,
 ) -> Result<(), SettingsError> {

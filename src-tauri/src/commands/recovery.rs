@@ -2,15 +2,16 @@
 //! `snapshot_hook` is called from `write_file` (throttled) and `delete_entry`
 //! (forced pre-image) so history accrues without any frontend involvement.
 
+use crate::session::{Session, VaultSession};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager};
 
 use super::helpers::with_root;
 use crate::plugins::load_core_plugins;
 use crate::recovery::{self, RecoverySettings, SnapshotFileInfo, SnapshotInfo};
-use crate::{fsio, save_global, AppState, VaultError};
+use crate::{fsio, save_global, VaultError};
 
 fn now_ms() -> u128 {
     SystemTime::now()
@@ -20,7 +21,7 @@ fn now_ms() -> u128 {
 }
 
 /// `<app_config_dir>/file-recovery/<vault_id>`, or None with no valid vault.
-fn base_dir(app: &AppHandle, state: &State<AppState>) -> Option<PathBuf> {
+fn base_dir(app: &AppHandle, state: &VaultSession) -> Option<PathBuf> {
     let vault_id = state.active_vault_id()?;
     if !recovery::valid_vault_id(&vault_id) {
         return None;
@@ -29,7 +30,7 @@ fn base_dir(app: &AppHandle, state: &State<AppState>) -> Option<PathBuf> {
     Some(dir.join("file-recovery").join(vault_id))
 }
 
-fn settings(state: &State<AppState>) -> RecoverySettings {
+fn settings(state: &VaultSession) -> RecoverySettings {
     let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
     cfg.file_recovery.clamped()
 }
@@ -38,7 +39,7 @@ fn settings(state: &State<AppState>) -> RecoverySettings {
 /// caller's write: snapshot errors are logged only.
 pub(crate) fn snapshot_hook(
     app: &AppHandle,
-    state: &State<AppState>,
+    state: &VaultSession,
     rel: &str,
     content: &str,
     force: bool,
@@ -61,14 +62,14 @@ pub(crate) fn snapshot_hook(
 }
 
 #[tauri::command]
-pub fn get_file_recovery_settings(state: State<AppState>) -> RecoverySettings {
+pub fn get_file_recovery_settings(state: Session) -> RecoverySettings {
     settings(&state)
 }
 
 #[tauri::command]
 pub fn set_file_recovery_settings(
     app: AppHandle,
-    state: State<AppState>,
+    state: Session,
     settings: RecoverySettings,
 ) -> Result<RecoverySettings, VaultError> {
     let clamped = settings.clamped();
@@ -82,18 +83,14 @@ pub fn set_file_recovery_settings(
 }
 
 #[tauri::command]
-pub fn list_recovery_files(app: AppHandle, state: State<AppState>) -> Vec<SnapshotFileInfo> {
+pub fn list_recovery_files(app: AppHandle, state: Session) -> Vec<SnapshotFileInfo> {
     base_dir(&app, &state)
         .map(|b| recovery::list_files(&b, now_ms(), settings(&state)))
         .unwrap_or_default()
 }
 
 #[tauri::command]
-pub fn list_file_snapshots(
-    app: AppHandle,
-    state: State<AppState>,
-    rel: String,
-) -> Vec<SnapshotInfo> {
+pub fn list_file_snapshots(app: AppHandle, state: Session, rel: String) -> Vec<SnapshotInfo> {
     base_dir(&app, &state)
         .map(|b| recovery::list_snapshots(&b, &rel))
         .unwrap_or_default()
@@ -103,7 +100,7 @@ pub fn list_file_snapshots(
 #[tauri::command]
 pub fn read_file_snapshot(
     app: AppHandle,
-    state: State<AppState>,
+    state: Session,
     rel: String,
     ts: u64,
 ) -> Result<String, VaultError> {
@@ -116,7 +113,7 @@ pub fn read_file_snapshot(
 #[tauri::command]
 pub fn restore_file_snapshot(
     app: AppHandle,
-    state: State<AppState>,
+    state: Session,
     rel: String,
     ts: u64,
 ) -> Result<(), VaultError> {
@@ -130,7 +127,7 @@ pub fn restore_file_snapshot(
 }
 
 #[tauri::command]
-pub fn clear_file_recovery(app: AppHandle, state: State<AppState>) -> Result<(), VaultError> {
+pub fn clear_file_recovery(app: AppHandle, state: Session) -> Result<(), VaultError> {
     let base = base_dir(&app, &state).ok_or(VaultError::NoVault)?;
     recovery::clear_all(&base).map_err(|e| VaultError::Io(e.to_string()))
 }

@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<!--
+  Security regression test — the delegated `[data-action]` /
+  `[data-table-action]` click handlers (core/events.js) must NOT run app
+  commands for content rendered from a note (`.reading-view-body`,
+  `.page-preview`).
+
+  Why this exists: both markdown sanitizers used to pass EVERY `data-*`
+  attribute through, and this handler turns any `[data-action]` element into
+  an app command — so a note's raw `<span data-action="create-base">` drove
+  the app on click (the CVE-2026-104077 shape: an attribute the sanitizer
+  treats as "just data", promoted into an action by a consumer). The
+  sanitizers now allowlist four attributes by name (parse/render.rs +
+  reading_view.js, each covered by its own test). This fixture covers the
+  second layer at the consumer, which must hold even if a `data-action`
+  survives the sanitizers through a plugin post-processor or a regression.
+
+  Loads the REAL core/events.js. Everything else bindEvents() wires is a
+  no-op stub, and `handleAction` (ui/actions.js) is replaced by a spy so the
+  test observes dispatches without running them.
+
+  Pass criteria (all assertions must print PASS):
+    1. A click on a planted `data-action` inside `.reading-view-body` —
+       including on a CHILD of the planted element — is not dispatched.
+    2. Same for `.page-preview` and for `data-table-action`.
+    3. Control: the identical markup OUTSIDE rendered note content still
+       dispatches, proving the delegation is live and the guard (not a dead
+       handler) is what blocked 1 and 2.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Security Headless Test — data-action guard</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; margin: 0; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre  { margin: 0; }
+    #output { position: absolute; top: 0; left: 0; right: 0; }
+  </style>
+</head>
+<body>
+
+<div id="output"></div>
+
+<script>
+'use strict';
+
+// ── Test harness ─────────────────────────────────────────
+const results = [];
+let failures  = 0;
+
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label +
+      (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  const summary = document.createElement('pre');
+  summary.style.marginTop = '1em';
+  summary.className = failures === 0 ? 'pass' : 'fail';
+  summary.textContent = failures === 0
+    ? `\nAll ${results.length} assertions passed.`
+    : `\n${failures} of ${results.length} assertions FAILED.`;
+  out.appendChild(summary);
+
+  window.__TEST_RESULT__   = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__  = results;
+}
+</script>
+
+<!-- Stubs for everything bindEvents() touches except the click delegation. -->
+<script>
+'use strict';
+
+const $ = id => document.getElementById(id);
+const state = { workspace: { activeLeafId: 'leaf-1' } };
+
+// Spy standing in for ui/actions.js::handleAction — records, never runs.
+let _dispatched = [];
+function handleAction(action) { _dispatched.push(action); }
+
+let _tableDispatched = [];
+function _handleTableAction(action) { _tableDispatched.push(action); }
+
+function bindTabDragEvents() {}
+function bindInlineTitleEvents() {}
+function bindSettingsEvents() {}
+function _bindSearchInput() {}
+function setupResize() {}
+function setupSplitResize() {}
+function setupTooltips() {}
+</script>
+
+<!-- modals_common.js: real hideContextMenu (the click handler calls it);
+     events.js: the unit under test. -->
+<script src="../js/ui/modals_common.js"></script>
+<script src="../js/core/events.js"></script>
+
+<script>
+'use strict';
+
+function click(id) {
+  document.getElementById(id).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+}
+
+function runTests() {
+  bindEvents();
+
+  // ── 1 + 2. Rendered note content never dispatches ────────────────────
+  const reading = document.createElement('div');
+  reading.className = 'reading-view-body';
+  reading.innerHTML =
+    '<span data-action="create-base" id="rv-span"><b id="rv-child">go</b></span>' +
+    '<button data-table-action="insert-row" id="rv-btn">t</button>';
+  document.body.appendChild(reading);
+
+  const preview = document.createElement('div');
+  preview.className = 'page-preview';
+  preview.innerHTML = '<a data-action="open-settings" id="pp-a">go</a>';
+  document.body.appendChild(preview);
+
+  // Click the CHILD of the planted element: closest() must find the planted
+  // ancestor, and the guard must reject it just the same.
+  click('rv-child');
+  click('rv-btn');
+  click('pp-a');
+
+  assert(
+    'reading view: click on a planted data-action is not dispatched',
+    _dispatched.length === 0,
+    `dispatched=${JSON.stringify(_dispatched)}`
+  );
+  assert(
+    'reading view: click on a planted data-table-action is not dispatched',
+    _tableDispatched.length === 0,
+    `dispatched=${JSON.stringify(_tableDispatched)}`
+  );
+  assert(
+    'page preview: click on a planted data-action is not dispatched',
+    _dispatched.length === 0,
+    `dispatched=${JSON.stringify(_dispatched)}`
+  );
+
+  // ── 3. Control: the same markup outside rendered content dispatches ──
+  const app = document.createElement('div');
+  app.innerHTML =
+    '<button data-action="create-base" id="app-btn">go</button>' +
+    '<button data-table-action="insert-row" id="app-tbtn">t</button>';
+  document.body.appendChild(app);
+
+  click('app-btn');
+  click('app-tbtn');
+
+  assert(
+    'control: app data-action outside rendered content IS dispatched',
+    _dispatched.length === 1 && _dispatched[0] === 'create-base',
+    `dispatched=${JSON.stringify(_dispatched)}`
+  );
+  assert(
+    'control: app data-table-action outside rendered content IS dispatched',
+    _tableDispatched.length === 1 && _tableDispatched[0] === 'insert-row',
+    `dispatched=${JSON.stringify(_tableDispatched)}`
+  );
+
+  printResults();
+}
+
+runTests();
+</script>
+</body>
+</html>

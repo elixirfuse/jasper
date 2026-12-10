@@ -18,6 +18,10 @@ function showToast(msg) {
 }
 
 // ── Context menu ──────────────────────────────────────────
+// `items[].label` and `items[].shortcut` are escaped HERE, at the sink — pass
+// RAW (unescaped) text. Escaping at the sink means a menu can gain a
+// vault-derived label (a file or tag name) without every caller having to
+// remember `_escapeHtml`.
 function showContextMenu(x, y, items) {
   const menu = $('context-menu');
   if (!menu) return;
@@ -31,7 +35,9 @@ function showContextMenu(x, y, items) {
     } else {
       const el = document.createElement('div');
       el.className = 'context-menu-item' + (item.danger ? ' danger' : '');
-      el.innerHTML = `<span>${item.label}</span>${item.shortcut ? `<span class="context-menu-shortcut">${item.shortcut}</span>` : ''}`;
+      const label = _escapeHtml(item.label);
+      const shortcut = item.shortcut ? _escapeHtml(item.shortcut) : '';
+      el.innerHTML = `<span>${label}</span>${shortcut ? `<span class="context-menu-shortcut">${shortcut}</span>` : ''}`;
       el.addEventListener('click', () => { item.action?.(); hideContextMenu(); });
       menu.appendChild(el);
     }

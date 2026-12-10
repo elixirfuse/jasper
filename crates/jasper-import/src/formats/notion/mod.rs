@@ -84,9 +84,10 @@ impl FormatImporter for NotionImporter {
             ImportOptions::bool_option(&format_opts, "parentsInSubfolders", true);
         let single_line_breaks =
             ImportOptions::bool_option(&format_opts, "singleLineBreaks", false);
-        // The attachment location: unset means a folder beside the notes;
-        // the reference's `./sub` shape writes beside each note, `/` in
-        // the note's own folder, and any other value is a vault path.
+        // The attachment location: unset means `<output>/Attachments`;
+        // `./` writes beside each note and `./sub` into a `sub/` folder
+        // beside each note; any other value (including `/`, the vault
+        // root) is a vault path.
         let attachment_path = match opts.attachments_subfolder.as_deref() {
             None => format!("{folder}/Attachments"),
             Some(path) => path.to_string(),

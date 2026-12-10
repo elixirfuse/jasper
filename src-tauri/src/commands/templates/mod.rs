@@ -5,11 +5,11 @@
 //!   - `{{date}}` / `{{date:format}}` → current date (default YYYY-MM-DD)
 //!   - `{{time}}` / `{{time:format}}` → current time (default HH:mm)
 
+use crate::session::Session;
 use serde::{Deserialize, Serialize};
-use tauri::State;
 
 use super::helpers::with_root;
-use crate::{fsio, AppState, VaultError};
+use crate::{fsio, VaultError};
 
 /// The template engine logic for expanding templates, substituting variables, and parsing frontmatter.
 pub mod engine;
@@ -40,7 +40,7 @@ pub fn expand_template(
     rel: String,
     title: String,
     at_cursor_start: bool,
-    state: State<AppState>,
+    state: Session,
 ) -> Result<TemplateExpansion, VaultError> {
     with_root(&state, |root| {
         let raw = fsio::read_file_at(root, &rel)?;
@@ -95,7 +95,7 @@ pub struct TemplateEntry {
 /// List all .md files inside the configured template folder.
 /// Returns an empty Vec if no template folder is configured.
 #[tauri::command]
-pub fn list_template_files(state: State<AppState>) -> Result<Vec<TemplateEntry>, VaultError> {
+pub fn list_template_files(state: Session) -> Result<Vec<TemplateEntry>, VaultError> {
     with_root(&state, |root| {
         let guard = state
             .active_vault_config

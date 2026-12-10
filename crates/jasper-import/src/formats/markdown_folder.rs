@@ -143,7 +143,9 @@ impl FormatImporter for MarkdownFolderImporter {
     }
 
     fn extensions(&self) -> &'static [&'static str] {
-        &["md", "markdown"]
+        // `.txt` and zipped folders are imported too; the picker filter
+        // must offer them.
+        &["md", "markdown", "txt", "zip"]
     }
 
     fn default_output_folder(&self) -> &'static str {

@@ -1,14 +1,15 @@
 //! `merge_notes` & `extract_note_section`: Note Composer.
 //! Core in [`crate::note_merge`] and [`crate::note_extract`].
 
+use crate::session::{Session, VaultSession};
 use std::sync::Arc;
 
-use tauri::{AppHandle, State};
+use tauri::AppHandle;
 
 use super::helpers::{clone_root, record_write, run_mutation, with_root};
 use crate::note_extract::{extract_section_at, ExtractReport, ExtractRequest};
 use crate::note_merge::{merge_notes_at, merge_single_note_at, MergeReport};
-use crate::{fsio, AppState, VaultError};
+use crate::{fsio, VaultError};
 
 fn parse_local_now(local_now: Option<[i64; 6]>) -> Option<(i64, u32, u32, u32, u32, u32)> {
     let [y, mo, d, h, mi, s] = local_now?;
@@ -22,7 +23,7 @@ fn parse_local_now(local_now: Option<[i64; 6]>) -> Option<(i64, u32, u32, u32, u
     ))
 }
 
-fn composer_config_from_state(state: &State<AppState>) -> (String, String, String, String, bool) {
+fn composer_config_from_state(state: &VaultSession) -> (String, String, String, String, bool) {
     let guard = state
         .active_vault_config
         .lock()
@@ -72,7 +73,7 @@ pub fn merge_notes(
     template: Option<String>,
     local_now: Option<[i64; 6]>,
     app: AppHandle,
-    state: State<AppState>,
+    state: Session,
 ) -> Result<MergeReport, VaultError> {
     if sources.len() > 500 {
         return Err(VaultError::InvalidPath(
@@ -151,7 +152,7 @@ pub fn extract_note_section(
     template: Option<String>,
     local_now: Option<[i64; 6]>,
     app: AppHandle,
-    state: State<AppState>,
+    state: Session,
 ) -> Result<ExtractReport, VaultError> {
     if source.ends_with(".md") {
         if let Ok(current) = with_root(&state, |root| fsio::read_file_at(root, &source)) {

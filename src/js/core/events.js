@@ -6,6 +6,17 @@
 
 'use strict';
 
+// True when `el` sits inside note content rendered from the vault (a reading
+// view body or a hover-preview popover). That content is untrusted: the
+// delegated `[data-action]` / `[data-table-action]` dispatch below must never
+// run app commands for it. Both sanitizers strip raw `data-*` from notes
+// (render.rs + reading_view.js allowlist exactly four attributes), so this is
+// the second layer — it holds even if a `data-action` survives them through a
+// plugin post-processor or a sanitizer regression.
+function _isRenderedNoteContent(el) {
+  return !!(el && typeof el.closest === 'function' && el.closest('.reading-view-body, .page-preview'));
+}
+
 function bindEvents() {
   // Call helper event binders from split events modules
   bindTabDragEvents();
@@ -30,6 +41,7 @@ function bindEvents() {
 
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
+    if (_isRenderedNoteContent(btn)) return;
     const action = btn.dataset.action;
 
     // Settings nav items handled separately below
@@ -257,7 +269,7 @@ function bindEvents() {
   // operates on the table at the cursor in the active editor leaf.
   document.addEventListener('click', e => {
     const btn = e.target.closest('[data-table-action]');
-    if (!btn) return;
+    if (!btn || _isRenderedNoteContent(btn)) return;
     const action = btn.dataset.tableAction;
     _handleTableAction(action);
   });

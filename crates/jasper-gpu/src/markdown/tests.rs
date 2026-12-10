@@ -197,3 +197,39 @@ fn inline_parser_matches_core_scanner_on_links_and_tags() {
         assert_eq!(gpu_tags, core_tags, "tags differ for {line:?}");
     }
 }
+
+/// The URL kept on a span must be the one that was classified: sanitizing
+/// after classifying turned `java\u{85}script:` (classified relative) into a
+/// stored `javascript:`.
+#[test]
+fn link_disposition_matches_the_stored_url() {
+    for src in [
+        "[x](java\u{85}script:alert(1))",
+        "![x](java\u{85}script:alert(1))",
+    ] {
+        let spans = parse_inlines(src);
+        let (url, disposition) = match &spans[0] {
+            InlineSpan::Link {
+                url, disposition, ..
+            }
+            | InlineSpan::Image {
+                url, disposition, ..
+            } => (url.clone(), disposition.clone()),
+            other => panic!("{other:?}"),
+        };
+        assert!(url.starts_with("javascript:"), "{url:?}");
+        assert!(
+            matches!(disposition, LinkDisposition::Blocked { .. }),
+            "{src:?} -> {disposition:?}"
+        );
+    }
+    // A raw form that is blocked stays blocked even if sanitizing cleans it.
+    let spans = parse_inlines("[x](https://example.com/\u{202E}exe)");
+    assert!(matches!(
+        &spans[0],
+        InlineSpan::Link {
+            disposition: LinkDisposition::Blocked { .. },
+            ..
+        }
+    ));
+}

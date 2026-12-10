@@ -5,7 +5,8 @@
 //! hazard rules.
 
 pub use jasper_core::security::{
-    ensure_parent_dirs, node_for, rel_of, resolve_in_vault, validate_component_name, FileNode,
+    ensure_parent_dirs, node_for, rel_of, resolve_dir_in_vault, resolve_in_vault,
+    validate_component_name, FileNode,
 };
 
 #[cfg(test)]
@@ -206,5 +207,22 @@ mod tests {
         let file_node = node_for(&root, &root.join("sub/note.md")).unwrap();
         assert_eq!(file_node.kind, "file");
         assert_eq!(file_node.name, "note.md");
+    }
+
+    #[test]
+    fn delete_and_rename_refuse_the_vault_root() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        fs::write(root.join("keep.md"), "x").unwrap();
+        for rel in ["", "."] {
+            assert!(crate::fsio::delete_at(&root, rel, "permanent").is_err());
+            assert!(crate::fsio::delete_at(&root, rel, "trash").is_err());
+            assert!(crate::fsio::rename_at(&root, rel, "moved").is_err());
+            assert!(crate::fsio::rename_at(&root, "keep.md", rel).is_err());
+        }
+        assert!(
+            root.join("keep.md").is_file(),
+            "vault contents were deleted"
+        );
     }
 }

@@ -1,5 +1,4 @@
-use crate::AppState;
-use tauri::State;
+use crate::session::VaultSession;
 
 /// Minimal frontmatter extraction: `---\n...\n---`.
 /// Returns `(frontmatter_raw, body)` where frontmatter_raw excludes the
@@ -321,7 +320,7 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 }
 
 /// Read the template folder and date/time format from per-vault config.
-pub(crate) fn template_config(state: &State<AppState>) -> (String, String, String) {
+pub(crate) fn template_config(state: &VaultSession) -> (String, String, String) {
     let guard = state
         .active_vault_config
         .lock()

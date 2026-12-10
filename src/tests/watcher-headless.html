@@ -5,11 +5,14 @@
 
   Pass criteria (all assertions must print PASS):
     1. registerWatcherListener() registers a listener via window.__TAURI__.event.listen.
-    2. Dispatching a fake vault://changed event re-runs renderFileTree():
+    2. Dispatching a fake vault://changed-batch event re-runs renderFileTree():
        the DOM tree node count changes when the mocked readVaultTree returns a
        different set of files.
-    3. A vault://changed for a path open in a dirty tab shows a conflict toast
+    3. A batch entry for a path open in a dirty tab shows a conflict toast
        instead of silently overwriting.
+    4. A batch of N paths triggers exactly ONE readVaultTree (tree reload) and
+       ONE sidebar refresh, while every clean open tab on a batch path is
+       re-read from disk.
 
   Exit code semantics for Playwright:
     window.__TEST_RESULT__ === 'PASS'  -> all good
@@ -99,6 +102,9 @@ function _teardownGraph() {}
 // canvas.js isn't loaded in this fixture; views.js's _finishTextViewMount
 // (leaving a canvas tab for 'md'/'empty') calls disposeCanvasLeaf (EH-0007).
 function disposeCanvasLeaf(_leafId) {}
+// sidebar_views.js isn't loaded; count calls to prove one refresh per batch.
+let _sidebarRefreshes = 0;
+function scheduleSidebarViewsRefresh() { _sidebarRefreshes++; }
 
 // Stub .inline-title query
 document.querySelector = (function(orig) {
@@ -219,33 +225,33 @@ registerWatcherListener();
 
 // Assertion 1: listener was registered for the correct event name.
 assert(
-  'registerWatcherListener registers "vault://changed" via __TAURI__.event.listen',
-  _capturedEvent && _capturedEvent.name === 'vault://changed',
+  'registerWatcherListener registers "vault://changed-batch" via __TAURI__.event.listen',
+  _capturedEvent && _capturedEvent.name === 'vault://changed-batch',
   _capturedEvent ? 'captured name: ' + _capturedEvent.name : 'no listener captured'
 );
 
 // ── Fire the fake event and await the async re-render ───────────────────
 async function runEventTest() {
   if (!_capturedEvent) {
-    assert('vault://changed callback fires and updates DOM tree', false, 'no listener was registered');
+    assert('vault://changed-batch callback fires and updates DOM tree', false, 'no listener was registered');
     printResults();
     return;
   }
 
-  const fakeEvent = { payload: { kind: 'created', rel_path: 'NewNote.md' } };
+  const fakeEvent = { payload: [{ kind: 'created', rel_path: 'NewNote.md' }] };
   // cb returns a Promise; await it.
   await _capturedEvent.cb(fakeEvent);
 
   const newCount = document.getElementById('file-tree').children.length;
   assert(
-    'DOM tree re-renders after vault://changed: node count increases from ' +
+    'DOM tree re-renders after vault://changed-batch: node count increases from ' +
       initialCount + ' to ' + newCount,
     newCount > initialCount,
     'initial=' + initialCount + ' after-event=' + newCount
   );
 
   // ── Conflict-signal test ──────────────────────────────────────────────
-  // Add a dirty tab for a file, then fire a vault://changed for that path.
+  // Add a dirty tab for a file, then fire a batch containing that path.
   // Expect a toast but no silent overwrite (tab stays dirty, content unchanged).
   const dirtyTab = {
     id: 'tab-conflict-test',
@@ -265,7 +271,7 @@ async function runEventTest() {
   };
 
   const toastsBefore = _toasts.length;
-  const conflictEvent = { payload: { kind: 'modified', rel_path: 'Conflict.md' } };
+  const conflictEvent = { payload: [{ kind: 'modified', rel_path: 'Conflict.md' }] };
   await _capturedEvent.cb(conflictEvent);
 
   const toastFired = _toasts.length > toastsBefore;
@@ -282,6 +288,48 @@ async function runEventTest() {
     dirtyTab.content === 'unsaved edits here' && dirtyTab.dirty === true,
     'content=' + dirtyTab.content + ' dirty=' + dirtyTab.dirty
   );
+
+  // ── Batch coalescing: N paths -> exactly ONE tree reload ──────────────
+  // Two clean tabs on batch paths must each be re-read (per-path work still
+  // runs), but readVaultTree / the sidebar refresh must run once in total.
+  const N = 50;
+  const leaf = getActiveLeaf(state.workspace);
+  leaf.tabs.push(
+    { id: 'clean-a', title: 'A', type: 'md', path: 'bulk/note-0.md', dirty: false, content: 'old' },
+    { id: 'clean-b', title: 'B', type: 'md', path: 'bulk/note-7.md', dirty: false, content: 'old' }
+  );
+  let treeReads = 0;
+  api.readVaultTree = function() {
+    treeReads++;
+    return Promise.resolve([{ kind: 'file', name: 'Welcome.md', rel_path: 'Welcome.md', depth: 0 }]);
+  };
+  const fileReads = [];
+  api.readFile = function(path) { fileReads.push(path); return Promise.resolve('new from disk'); };
+  const sidebarBefore = _sidebarRefreshes;
+  const bulk = [];
+  for (let i = 0; i < N; i++) bulk.push({ kind: 'modified', rel_path: 'bulk/note-' + i + '.md' });
+  await _capturedEvent.cb({ payload: bulk });
+  await new Promise(r => setTimeout(r, 0)); // let the readFile .then() settle
+
+  assert(
+    'A batch of ' + N + ' paths triggers exactly ONE tree reload',
+    treeReads === 1,
+    'readVaultTree calls=' + treeReads
+  );
+  assert(
+    'A batch of ' + N + ' paths triggers exactly ONE sidebar refresh',
+    _sidebarRefreshes - sidebarBefore === 1,
+    'scheduleSidebarViewsRefresh calls=' + (_sidebarRefreshes - sidebarBefore)
+  );
+  assert(
+    'Every clean tab on a batch path is re-read from disk',
+    fileReads.length === 2 && fileReads.includes('bulk/note-0.md') && fileReads.includes('bulk/note-7.md'),
+    'readFile calls=' + JSON.stringify(fileReads)
+  );
+
+  // An empty batch is a no-op (no reload).
+  await _capturedEvent.cb({ payload: [] });
+  assert('An empty batch does not reload the tree', treeReads === 1, 'readVaultTree calls=' + treeReads);
 
   printResults();
 }

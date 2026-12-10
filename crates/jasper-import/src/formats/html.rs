@@ -208,8 +208,18 @@ impl<'a> HtmlRun<'a> {
                 SourceEntry::File(file) => match file.extension.as_str() {
                     "zip" => self.expand_zip(file),
                     // Loose files keep their handed path (which may carry
-                    // subfolders) as their tree path.
-                    _ => self.push_file(&file.fullpath, file.clone()),
+                    // subfolders) as their tree path. A file picked from
+                    // disk carries an absolute path; mirroring that would
+                    // recreate `Users/<me>/Downloads/` in the vault, so it
+                    // contributes only its name.
+                    _ => {
+                        let tree_path = if std::path::Path::new(&file.fullpath).is_absolute() {
+                            file.name.as_str()
+                        } else {
+                            file.fullpath.as_str()
+                        };
+                        self.push_file(tree_path, file.clone())
+                    }
                 },
             }
         }

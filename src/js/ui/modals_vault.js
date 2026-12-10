@@ -19,6 +19,9 @@ function openVaultManager(opts) {
   const closeBtn = $('vault-manager-close');
   if (closeBtn) closeBtn.style.display = _vaultManagerDismissable ? '' : 'none';
   $('vault-manager-bypass')?.classList.toggle('hidden', _vaultManagerDismissable);
+  // Import writes into the open vault, so it needs one.
+  const importBtn = $('vault-import-btn');
+  if (importBtn) importBtn.disabled = !(typeof state !== 'undefined' && state.vaultOpen);
   _hideVaultCreateForm();
   $('vault-manager-modal').classList.remove('hidden');
   renderVaultManagerList();
@@ -72,10 +75,10 @@ async function renderVaultManagerList() {
   list.querySelectorAll('.vault-row').forEach(row => {
     const id = row.dataset.id;
     const main = row.querySelector('[data-role="open"]');
-    // Plain click and Cmd/Ctrl-click both REPLACE this window's vault: one
-    // process-wide vault identity means a second full-vault window is not
-    // supported (blocked on the per-window identity design). Cmd/Ctrl-click
-    // is the documented explicit "open here" gesture (vault.open_here_hint).
+    // One vault per window (Obsidian's model): a plain click opens the vault
+    // in its own window when this window already shows a vault (or focuses
+    // the window that has it); Cmd/Ctrl-click replaces this window's vault
+    // (vault.open_here_hint). With no vault here, a click opens it here.
     if (main) {
       main.title = I18n.t('vault.open_here_hint');
       main.addEventListener('click', e => _vaultManagerOpen(id, { replace: !!(e.metaKey || e.ctrlKey) }));
@@ -85,15 +88,28 @@ async function renderVaultManagerList() {
   });
 }
 
-// opts.replace (Cmd/Ctrl-click) is accepted for clarity; plain click already
-// replaces, so both go through the same single-window open path.
+// opts.replace (Cmd/Ctrl-click) forces "open in this window".
 async function _vaultManagerOpen(id, opts) {
-  void opts;
+  const replace = !!(opts && opts.replace);
+  const st = typeof state !== 'undefined' ? state : {};
+  const here = replace || !st.vaultOpen || st.activeVaultId === id ||
+    typeof api.openVaultWindow !== 'function';
   try {
+    if (!here) {
+      await api.openVaultWindow(id);
+      closeVaultManager(true);
+      return;
+    }
     const nodes = await api.openVault(id);
     await _applyOpenedVault(nodes, { id, path: _vaultPathById.get(id) || '' });
     closeVaultManager(true);
   } catch (err) {
+    // The backend focused the window that already has this vault open.
+    if (err && err.code === 'AlreadyExists') {
+      showToast(I18n.t('vault.open_elsewhere'));
+      closeVaultManager(true);
+      return;
+    }
     showToast(`${I18n.t('vault.open_failed')}: ${err.message || err.code}`);
   }
 }

@@ -120,3 +120,57 @@ fn a_renamed_page_updates_its_earlier_note() {
     import("Newer", DuplicateHandling::Skip);
     assert!(!vault.exists("Sec/Newer.md"));
 }
+
+#[test]
+fn a_backup_folder_pick_reads_only_the_selected_version() {
+    use crate::model::{SourceEntry, SourceFile, SourceFolder};
+    fn dir(name: &str, path: &str, children: Vec<SourceEntry>) -> SourceEntry {
+        SourceEntry::Folder(SourceFolder::new(name, path, children))
+    }
+    fn section(path: &str) -> SourceEntry {
+        // Not a real section: each picked file fails to parse and is
+        // reported once, which is what this test counts.
+        SourceEntry::File(SourceFile::from_bytes(path, b"not onenote".to_vec()))
+    }
+    let root = dir(
+        "OneNote",
+        "OneNote",
+        vec![
+            dir(
+                "15.0",
+                "OneNote/15.0",
+                vec![dir(
+                    "Backup",
+                    "OneNote/15.0/Backup",
+                    vec![section("OneNote/15.0/Backup/Work.one")],
+                )],
+            ),
+            dir(
+                "16.0",
+                "OneNote/16.0",
+                vec![dir(
+                    "Backup",
+                    "OneNote/16.0/Backup",
+                    vec![section("OneNote/16.0/Backup/Work.one")],
+                )],
+            ),
+        ],
+    );
+    let ctx = ImportContext::new();
+    OneNoteFileImporter
+        .import(
+            &ctx,
+            &SourceRoot::new(vec![root]),
+            &ImportOptions::default(),
+            &MemoryVaultWriter::new(),
+        )
+        .expect("per-file failures are not fatal");
+    let reported: Vec<String> = ctx
+        .log()
+        .iter()
+        .filter(|e| e.outcome == crate::error::LogOutcome::Failed)
+        .map(|e| e.name.clone())
+        .collect();
+    // One section, not one per backup version.
+    assert_eq!(reported.len(), 1, "{reported:?}");
+}

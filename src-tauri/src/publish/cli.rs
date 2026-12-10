@@ -1,10 +1,11 @@
 //! CLI execution helpers for `publish:*` verbs (`publish:site`, `publish:status`,
 //! `publish:list`, `publish:add`, `publish:remove`, `publish:open`).
 
+use crate::session::VaultSession;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
-use tauri::{AppHandle, Runtime, State};
+use tauri::{AppHandle, Runtime};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::cli::ops::VaultOp;
@@ -12,11 +13,9 @@ use crate::publish::{
     apply_publish_changes, load_manifest, load_publish_config, scan_changes, start_preview,
     validate_output_dir, ChangeAction, PublishSite,
 };
-use crate::{AppState, MetadataCache, VaultError};
+use crate::{MetadataCache, VaultError};
 
-fn resolve_cli_site(
-    state: &State<AppState>,
-) -> Result<(PathBuf, PublishSite, PathBuf), VaultError> {
+fn resolve_cli_site(state: &VaultSession) -> Result<(PathBuf, PublishSite, PathBuf), VaultError> {
     let root = state.vault_root().ok_or(VaultError::NoVault)?;
     let vault_id = state.active_vault_id().ok_or(VaultError::NoVault)?;
     let cfg = load_publish_config(&root);
@@ -43,7 +42,7 @@ fn resolve_cli_site(
     Ok((root, site, out_dir))
 }
 
-fn cache_snapshot(state: &State<AppState>, root: &std::path::Path) -> MetadataCache {
+fn cache_snapshot(state: &VaultSession, root: &std::path::Path) -> MetadataCache {
     let guard = state.cache.read().unwrap_or_else(|e| e.into_inner());
     if !guard.files.is_empty() {
         return guard.clone();
@@ -54,7 +53,7 @@ fn cache_snapshot(state: &State<AppState>, root: &std::path::Path) -> MetadataCa
 
 pub fn execute_publish_op<R: Runtime>(
     app: &AppHandle<R>,
-    state: &State<AppState>,
+    state: &VaultSession,
     op: &VaultOp,
 ) -> Result<String, VaultError> {
     let (root, site, out_dir) = resolve_cli_site(state)?;

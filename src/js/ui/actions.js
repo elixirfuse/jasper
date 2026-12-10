@@ -44,6 +44,12 @@ function handleAction(action, btn) {
     case 'open-external-file':
       openExternalFileFromPicker();
       break;
+    // "Import notes…" (ui/modals_import.js). From the vault manager the
+    // manager closes first so the import modal is not stacked under it.
+    case 'import-notes':
+      if (typeof closeVaultManager === 'function' && state.vaultOpen) closeVaultManager(true);
+      if (typeof openImportModal === 'function') openImportModal();
+      break;
 
     // ── Sidebar / panel toggles
     case 'toggle-left-sidebar':
@@ -270,12 +276,10 @@ function handleAction(action, btn) {
     }
 
     case 'cycle-sort-order': {
+      // VAULT is a depth-first flat list; sorting it in place scatters
+      // children away from their parent. The backend sorts per directory.
       state.treeSortMode = state.treeSortMode === 'alpha' ? 'alpha-desc' : 'alpha';
-      VAULT.sort((a, b) => {
-        const cmp = a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
-        return state.treeSortMode === 'alpha-desc' ? -cmp : cmp;
-      });
-      renderFileTree();
+      reloadVaultTree();
       break;
     }
 
@@ -405,37 +409,37 @@ function handleAction(action, btn) {
         const activeTab = leaf ? leaf.tabs.find(t => t.id === tabId) : null;
         const r = btn.getBoundingClientRect();
         showContextMenu(r.left, r.bottom + 4, [
-          { label: 'Close', action: () => {
+          { label: I18n.t('generic.close'), action: () => {
             closeTabInLeaf(state.workspace, leafId, tabId);
             _afterTreeMutation(leafId);
             requestSaveWorkspace();
           } },
-          { label: 'Close others', action: () => {
+          { label: I18n.t('menu.close_others'), action: () => {
             closeOtherTabs(state.workspace, leafId, tabId);
             renderTabs(leafId);
             renderEditorForActiveTab(leafId);
             requestSaveWorkspace();
           } },
-          { label: 'Close all', action: () => {
+          { label: I18n.t('menu.close_all'), action: () => {
             closeAllTabsInLeaf(state.workspace, leafId);
             _afterTreeMutation(leafId);
             requestSaveWorkspace();
           } },
           null,
-          { label: 'Split right', action: () => {
+          { label: I18n.t('commands.split-right'), action: () => {
             splitLeaf(state.workspace, leafId, 'horizontal');
             renderWorkspaceTree();
             requestSaveWorkspace();
           } },
-          { label: 'Split down', action: () => {
+          { label: I18n.t('commands.split-down'), action: () => {
             splitLeaf(state.workspace, leafId, 'vertical');
             renderWorkspaceTree();
             requestSaveWorkspace();
           } },
           null,
-          { label: 'Move to new window', action: () => showToast('Floating windows are not yet supported.') },
+          { label: I18n.t('menu.move_new_window'), action: () => showToast(I18n.t('toast.floating_unsupported')) },
           {
-            label: activeTab && activeTab.pinned ? 'Unpin' : 'Pin',
+            label: activeTab && activeTab.pinned ? I18n.t('menu.unpin') : I18n.t('menu.pin'),
             action: () => { togglePinTab(state.workspace, leafId, tabId); requestSaveWorkspace(); },
           },
           ...(activeTab && activeTab.path && typeof isPublishEnabled === 'function' && isPublishEnabled() ? [

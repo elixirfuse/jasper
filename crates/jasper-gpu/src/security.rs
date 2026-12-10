@@ -29,8 +29,6 @@ pub enum SecurityError {
     InvalidEditRange(String),
     #[error("invalid vault relative path: {0}")]
     InvalidVaultPath(String),
-    #[error("blocked URI scheme: {0}")]
-    BlockedUriScheme(String),
 }
 
 /// Validates Markdown link targets before any click/navigation/fetch action.

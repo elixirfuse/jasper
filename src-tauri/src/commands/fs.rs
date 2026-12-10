@@ -1,9 +1,10 @@
+use crate::session::{Session, VaultSession};
 use serde::Serialize;
 use std::sync::Arc;
-use tauri::{AppHandle, State};
+use tauri::AppHandle;
 
 use super::helpers::{clone_root, mutate_and_record, record_write, run_mutation, with_root};
-use crate::{fsio, metadata, AppState, FileNode, FileStat, VaultError};
+use crate::{fsio, metadata, FileNode, FileStat, VaultError};
 
 /// Extended rename result carrying the count of `[[wikilinks]]` rewritten.
 /// When link rewriting fails partway, the rename itself has already landed on
@@ -37,28 +38,32 @@ pub struct VaultFsInfo {
     pub case_insensitive: bool,
 }
 
-/// Re-read the currently open vault's tree.
+/// Re-read the currently open vault's tree. `sort` is the file explorer's
+/// sort mode; absent means the default name order.
 #[tauri::command]
-pub fn read_vault_tree(state: State<AppState>) -> Result<Vec<FileNode>, VaultError> {
+pub fn read_vault_tree(
+    state: Session,
+    sort: Option<fsio::TreeSort>,
+) -> Result<Vec<FileNode>, VaultError> {
     let root = state.vault_root().ok_or(VaultError::NoVault)?;
-    fsio::read_tree(&root)
+    fsio::read_tree_sorted(&root, sort.unwrap_or_default())
 }
 
 /// Read a file's contents.
 #[tauri::command]
-pub fn read_file(rel: String, state: State<AppState>) -> Result<String, VaultError> {
+pub fn read_file(rel: String, state: Session) -> Result<String, VaultError> {
     with_root(&state, |root| fsio::read_file_at(root, &rel))
 }
 
 /// File stat for a vault-relative path.
 #[tauri::command]
-pub fn get_file_stat(rel: String, state: State<AppState>) -> Result<FileStat, VaultError> {
+pub fn get_file_stat(rel: String, state: Session) -> Result<FileStat, VaultError> {
     with_root(&state, |root| fsio::stat_at(root, &rel))
 }
 
 /// Vault-wide filesystem info surfaced to the frontend.
 #[tauri::command]
-pub fn get_vault_fs_info(state: State<AppState>) -> VaultFsInfo {
+pub fn get_vault_fs_info(state: Session) -> VaultFsInfo {
     VaultFsInfo {
         case_insensitive: state.case_insensitive(),
     }
@@ -68,7 +73,7 @@ pub fn get_vault_fs_info(state: State<AppState>) -> VaultFsInfo {
 /// backlinks/tags/graph reflect the edit immediately instead of waiting for
 /// the debounced watcher — whose own reindex of this exact write is
 /// suppressed by `record_write`'s echo window and would otherwise never run.
-pub(super) fn reindex_after_write(state: &State<AppState>, rel: &str) {
+pub(super) fn reindex_after_write(state: &VaultSession, rel: &str) {
     if !rel.ends_with(".md") && !rel.ends_with(".canvas") {
         return;
     }
@@ -89,7 +94,7 @@ pub fn write_file(
     contents: String,
     mtime_ms: Option<u128>,
     app: AppHandle,
-    state: State<AppState>,
+    state: Session,
 ) -> Result<(), VaultError> {
     let rel_for_op = rel.clone();
     // File Recovery: keep the content for the (throttled) post-write snapshot.
@@ -110,7 +115,7 @@ pub fn create_note(
     rel: String,
     contents: String,
     mtime_ms: Option<u128>,
-    state: State<AppState>,
+    state: Session,
 ) -> Result<FileNode, VaultError> {
     let rel_for_op = rel.clone();
     let node = mutate_and_record(&state, &rel, move |root| {
@@ -137,7 +142,7 @@ pub fn create_note(
 #[tauri::command]
 pub fn create_attachment(
     request: tauri::ipc::Request<'_>,
-    state: State<AppState>,
+    state: Session,
 ) -> Result<FileNode, VaultError> {
     let contents = match request.body() {
         tauri::ipc::InvokeBody::Raw(bytes) => bytes.clone(),
@@ -172,7 +177,7 @@ pub fn create_attachment(
 
 /// Create a folder.
 #[tauri::command]
-pub fn create_folder(rel: String, state: State<AppState>) -> Result<FileNode, VaultError> {
+pub fn create_folder(rel: String, state: Session) -> Result<FileNode, VaultError> {
     let rel_for_op = rel.clone();
     mutate_and_record(&state, &rel, move |root| {
         fsio::create_folder_at(root, &rel_for_op)
@@ -189,7 +194,7 @@ pub fn create_folder(rel: String, state: State<AppState>) -> Result<FileNode, Va
 /// reading non-text attachments go through the same containment + cap as
 /// every other file read, instead of a non-existent `read_binary` command.
 #[tauri::command]
-pub fn read_file_binary(rel: String, state: State<AppState>) -> Result<Vec<u8>, VaultError> {
+pub fn read_file_binary(rel: String, state: Session) -> Result<Vec<u8>, VaultError> {
     with_root(&state, |root| fsio::read_file_binary_at(root, &rel))
 }
 
@@ -201,7 +206,7 @@ pub fn read_file_binary(rel: String, state: State<AppState>) -> Result<Vec<u8>, 
 #[tauri::command]
 pub fn write_file_binary(
     request: tauri::ipc::Request<'_>,
-    state: State<AppState>,
+    state: Session,
 ) -> Result<(), VaultError> {
     let contents = match request.body() {
         tauri::ipc::InvokeBody::Raw(bytes) => bytes.clone(),
@@ -231,7 +236,7 @@ pub fn rename_entry(
     from: String,
     to: String,
     update_links: Option<bool>,
-    state: State<AppState>,
+    state: Session,
 ) -> Result<RenameResultWithLinks, VaultError> {
     let do_rewrite = update_links.unwrap_or(true);
     let root = clone_root(&state)?;
@@ -302,7 +307,7 @@ pub fn delete_entry(
     rel: String,
     mode: String,
     app: AppHandle,
-    state: State<AppState>,
+    state: Session,
 ) -> Result<(), VaultError> {
     // File Recovery: force a pre-image snapshot of a note before it is
     // deleted (permanent deletes have no trash to fall back on).

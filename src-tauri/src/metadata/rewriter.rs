@@ -3,6 +3,7 @@ use std::path::Path;
 use super::resolver::strip_link_suffix;
 use crate::fsio::atomic_write;
 use crate::fsio::collect_md_files;
+use crate::fsio::MAX_TEXT_FILE_SIZE;
 use crate::parse::scanner::{scan, Span};
 
 /// Result of a [`rewrite_links`] pass.
@@ -38,6 +39,11 @@ pub enum RewriteError {
 ///
 /// Skips code spans/fences via the shared scanner. Matching is
 /// case-insensitive, matching [`resolve_target`](super::resolver::resolve_target).
+///
+/// Notes over [`MAX_TEXT_FILE_SIZE`] are skipped whole and their links left
+/// as written: the file is never read, let alone rewritten. This matches the
+/// metadata index and `rename_tag_in_vault`, which never see an oversized
+/// note's links or tags either.
 pub fn rewrite_links(
     root: &Path,
     old_rel: &str,
@@ -105,6 +111,14 @@ pub fn rewrite_links(
     let mut links_touched = 0usize;
     let mut touched_files = Vec::new();
     for abs in collect_md_files(root) {
+        // Stat before read — an uncapped `read_to_string` over every note in
+        // the vault is an OOM vector (`.md` files in a synced folder can be
+        // huge). An unreadable file is skipped by the read below anyway.
+        match std::fs::metadata(&abs) {
+            Ok(md) if md.len() > MAX_TEXT_FILE_SIZE => continue,
+            Ok(_) => {}
+            Err(_) => continue,
+        }
         let content = match std::fs::read_to_string(&abs) {
             Ok(c) => c,
             Err(_) => continue,

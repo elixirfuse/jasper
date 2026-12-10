@@ -1,11 +1,12 @@
+use crate::session::VaultSession;
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, State};
+use tauri::AppHandle;
 
 use super::super::helpers::{
     flush_hotkeys, flush_types_config, flush_vault_config, flush_workspace,
 };
 use super::types::{CreateVaultMode, VaultTargetInfo};
-use crate::{save_global, AppState, VaultError};
+use crate::{save_global, VaultError};
 
 /// Seed content for a freshly-created vault so it isn't empty on first open —
 /// mirrors the built-in Welcome shown on first run.
@@ -277,7 +278,7 @@ pub(crate) fn prepare_new_vault_dir_with_remover<'a>(
 /// [`close_vault`] and by vault-switch paths ([`open_vault`], [`set_vault`]) so
 /// switching vaults doesn't silently abandon the previous vault's unsaved state
 /// or leave its registry entry stuck at `open: true`.
-pub(crate) fn teardown_current_vault(state: &State<AppState>, app: &AppHandle) {
+pub(crate) fn teardown_current_vault(state: &VaultSession, app: &AppHandle) {
     let id = match state.active_vault_id() {
         Some(id) => id,
         None => return,
@@ -321,13 +322,47 @@ pub(crate) fn teardown_current_vault(state: &State<AppState>, app: &AppHandle) {
     state.index.cancel();
     // Tell the frontend no build is pending any more, or a close mid-build
     // would leave the status-bar "Indexing" indicator up forever.
-    {
-        use tauri::Emitter;
-        let _ = app.emit(crate::indexer::EVENT_READY, state.index.progress());
-    }
+    let _ = crate::session::emit_to_session(
+        app,
+        &state.label,
+        crate::indexer::EVENT_READY,
+        state.index.progress(),
+    );
     *state.active_vault_config.lock().unwrap() = serde_json::Map::new();
     state.pending_vault_config.lock().unwrap().clear();
     *state.active_types_config.lock().unwrap() = serde_json::Map::new();
     *state.watcher.lock().unwrap() = None;
     *state.mutator.lock().unwrap() = None;
+}
+
+/// A vault window was destroyed: release its session. When other vault
+/// windows remain (the user closed just this one), the vault is torn down and
+/// its registry `open` flag cleared, like Obsidian closing one vault window.
+/// When the app is quitting (or this was the last window), state is flushed
+/// but `open` stays set so the next launch reopens the vault.
+pub(crate) fn retire_session(session: &VaultSession, app: &AppHandle, keep_open: bool) {
+    if !keep_open {
+        teardown_current_vault(session, app);
+        return;
+    }
+    if session.active_vault_id().is_none() || session.active_vault_is_temporary() {
+        // Nothing to keep, or a temporary vault that must not survive a
+        // restart (startup also prunes these).
+        teardown_current_vault(session, app);
+        return;
+    }
+    for (what, r) in [
+        ("config", flush_vault_config(session)),
+        ("hotkeys", flush_hotkeys(session)),
+        ("workspace", flush_workspace(session)),
+        ("types config", flush_types_config(session)),
+    ] {
+        if let Err(e) = r {
+            eprintln!("[retire] {what} flush failed: {e:?}");
+        }
+    }
+    session.clear_identity();
+    session.index.cancel();
+    *session.watcher.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *session.mutator.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }

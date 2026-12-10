@@ -6,13 +6,14 @@
 use super::plugins::{install_plugin_from_dir, trusted_ids_for_open_vault};
 use crate::plugin_catalog::{self as cat, CatalogEntry, FetchError};
 use crate::plugins::{load_manifest, scan_plugins, PluginManifest};
-use crate::{AppState, VaultError};
+use crate::session::Session;
+use crate::VaultError;
 use serde::Serialize;
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager};
 
 /// The registry changes slowly; reuse a fetch for this long.
 const CATALOG_TTL: Duration = Duration::from_secs(15 * 60);
@@ -116,7 +117,7 @@ pub async fn plugin_catalog_list() -> Result<Vec<CatalogEntry>, VaultError> {
 #[tauri::command]
 pub async fn plugin_catalog_install(
     app: AppHandle,
-    state: State<'_, AppState>,
+    state: Session,
     id: String,
     repo: String,
 ) -> Result<PluginManifest, VaultError> {
@@ -188,9 +189,7 @@ pub struct PluginUpdate {
 /// Installed plugins that the catalog lists and whose repo manifest declares
 /// a newer version. A plugin whose check fails is skipped, not fatal.
 #[tauri::command]
-pub async fn plugin_catalog_check_updates(
-    state: State<'_, AppState>,
-) -> Result<Vec<PluginUpdate>, VaultError> {
+pub async fn plugin_catalog_check_updates(state: Session) -> Result<Vec<PluginUpdate>, VaultError> {
     let root = state.vault_root().ok_or(VaultError::NoVault)?;
     let catalog = catalog().await?;
     let candidates: Vec<(PluginManifest, String)> = scan_plugins(&root)

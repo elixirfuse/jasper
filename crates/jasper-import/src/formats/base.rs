@@ -204,12 +204,13 @@ impl ImporterBase {
         extra: &NoteWrite,
         source_id: Option<&str>,
     ) -> String {
-        let rendered = self.apply_note_template(
+        let rendered = self.render_with_source_id(
             title,
             path,
             content,
             extra.template_variables.as_ref(),
             extra.times,
+            source_id,
         );
         match (self.source_ids, source_id) {
             (Some(ids), Some(id)) if ids.save => source_ids::stamp(&rendered, ids.property, id),
@@ -227,9 +228,8 @@ impl ImporterBase {
         &self.output_folder
     }
 
-    /// Resolve the destination folder for the importer's default
-    /// subfolder: `<output_folder>/<default>` when an output folder was
-    /// configured as empty, else `<output_folder>` itself. Creates it.
+    /// Resolve the destination folder: `default_subfolder` when no output
+    /// folder was configured, else the output folder itself. Creates it.
     pub fn resolve_output_folder(
         &self,
         vault: &dyn VaultWriter,
@@ -256,7 +256,7 @@ impl ImporterBase {
             .insert(claim_key(path))
     }
 
-    fn has_claimed(&self, path: &str) -> bool {
+    pub(crate) fn has_claimed(&self, path: &str) -> bool {
         self.claimed
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -377,14 +377,46 @@ impl ImporterBase {
         vars: Option<&serde_json::Map<String, serde_json::Value>>,
         times: FileTimes,
     ) -> String {
+        self.render_with_source_id(title, target_path, content, vars, times, None)
+    }
+
+    /// [`Self::apply_note_template`] with the note's tracked source id, so
+    /// `{{sourceId}}` is filled for every format that records one.
+    fn render_with_source_id(
+        &self,
+        title: &str,
+        target_path: &str,
+        content: &str,
+        vars: Option<&serde_json::Map<String, serde_json::Value>>,
+        times: FileTimes,
+        source_id: Option<&str>,
+    ) -> String {
         let Some(template) = self.note_template.as_ref().filter(|t| !t.trim().is_empty()) else {
             return content.to_string();
         };
-        let mut namespace =
-            crate::template::base_variables(title, target_path, content, times, self.format.id());
+        // Format variables first, common ones last: per the template.rs
+        // contract the common names (`title`, `path`, ...) win collisions,
+        // and the format's own value stays reachable as `{{source.*}}`.
+        let mut namespace = serde_json::Map::new();
         if let Some(vars) = vars {
             crate::template::merge_variables(&mut namespace, vars);
         }
+        namespace.extend(crate::template::base_variables(
+            title,
+            target_path,
+            content,
+            times,
+            self.format.id(),
+        ));
+        let format_id = vars
+            .and_then(|v| v.get("sourceId"))
+            .and_then(|v| v.as_str())
+            .filter(|id| !id.is_empty());
+        let id = source_id
+            .filter(|id| !id.is_empty())
+            .or(format_id)
+            .unwrap_or("");
+        namespace.insert("sourceId".into(), serde_json::Value::String(id.to_string()));
         crate::template::render_template(template, &namespace)
     }
 

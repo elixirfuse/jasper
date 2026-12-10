@@ -146,8 +146,8 @@ function setupTagRenameEvents() {
     e.preventDefault();
     e.stopPropagation();
     showContextMenu(e.clientX, e.clientY, [
-      { label: _escapeHtml(I18n.t('tag_rename.rename')), action: () => promptRenameTag(tag) },
-      { label: _escapeHtml(I18n.t('tag_rename.move')), action: () => promptMoveTag(tag) },
+      { label: I18n.t('tag_rename.rename'), action: () => promptRenameTag(tag) },
+      { label: I18n.t('tag_rename.move'), action: () => promptMoveTag(tag) },
     ]);
   });
   document.addEventListener('dragstart', e => {

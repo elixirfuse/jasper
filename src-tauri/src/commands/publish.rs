@@ -1,11 +1,12 @@
 //! Tauri command handlers for Jasper Publish.
 
+use crate::session::{Session, VaultSession};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -20,7 +21,7 @@ use crate::publish::{
     load_publish_config, normalize_folder_filter, save_publish_config, start_preview,
     validate_base_url, validate_output_dir, validate_slug, PreviewStatus, PublishSite, SiteOptions,
 };
-use crate::{fsio, new_vault_id, save_global, AppState, VaultError};
+use crate::{fsio, new_vault_id, save_global, VaultError};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -45,7 +46,7 @@ pub struct PickedOutputDir {
     pub path: String,
 }
 
-fn preview_status_of(state: &AppState) -> PreviewStatus {
+fn preview_status_of(state: &VaultSession) -> PreviewStatus {
     state
         .publish
         .preview
@@ -56,7 +57,7 @@ fn preview_status_of(state: &AppState) -> PreviewStatus {
         .unwrap_or_else(PreviewStatus::stopped)
 }
 
-fn output_dir_for_site(state: &AppState, vault_id: &str, site_id: &str) -> Option<PathBuf> {
+fn output_dir_for_site(state: &VaultSession, vault_id: &str, site_id: &str) -> Option<PathBuf> {
     let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
     cfg.publish_targets
         .get(vault_id)
@@ -65,7 +66,7 @@ fn output_dir_for_site(state: &AppState, vault_id: &str, site_id: &str) -> Optio
 }
 
 fn resolve_site_and_dir(
-    state: &AppState,
+    state: &VaultSession,
     site_id: Option<&str>,
 ) -> Result<(PathBuf, String, PublishSite, PathBuf), VaultError> {
     let root = state.vault_root().ok_or(VaultError::NoVault)?;
@@ -86,7 +87,7 @@ fn resolve_site_and_dir(
     Ok((root, vault_id, site, canon_out))
 }
 
-fn build_config_view(state: &AppState) -> Result<PublishConfigView, VaultError> {
+fn build_config_view(state: &VaultSession) -> Result<PublishConfigView, VaultError> {
     let root = state.vault_root().ok_or(VaultError::NoVault)?;
     let vault_id = state.active_vault_id().ok_or(VaultError::NoVault)?;
     let cfg = load_publish_config(&root);
@@ -113,14 +114,14 @@ fn build_config_view(state: &AppState) -> Result<PublishConfigView, VaultError> 
 }
 
 #[tauri::command]
-pub fn publish_get_config(state: State<AppState>) -> Result<PublishConfigView, VaultError> {
+pub fn publish_get_config(state: Session) -> Result<PublishConfigView, VaultError> {
     build_config_view(&state)
 }
 
 #[tauri::command]
 pub async fn publish_pick_output_dir(
     app: AppHandle,
-    state: State<'_, AppState>,
+    state: Session,
     site_id: Option<String>,
 ) -> Result<Option<PickedOutputDir>, VaultError> {
     let root = clone_root(&state)?;
@@ -166,7 +167,7 @@ pub async fn publish_pick_output_dir(
 #[tauri::command]
 pub fn publish_create_site(
     app: AppHandle,
-    state: State<AppState>,
+    state: Session,
     name: String,
     slug: String,
     base_url: String,
@@ -230,7 +231,7 @@ pub fn publish_create_site(
 
 #[tauri::command]
 pub fn publish_update_site(
-    state: State<AppState>,
+    state: Session,
     site_id: String,
     name: String,
     slug: String,
@@ -260,7 +261,7 @@ pub fn publish_update_site(
 #[tauri::command]
 pub fn publish_delete_site(
     app: AppHandle,
-    state: State<AppState>,
+    state: Session,
     site_id: String,
 ) -> Result<PublishConfigView, VaultError> {
     let root = clone_root(&state)?;
@@ -308,7 +309,7 @@ pub fn publish_delete_site(
 
 #[tauri::command]
 pub fn publish_set_active_site(
-    state: State<AppState>,
+    state: Session,
     site_id: String,
 ) -> Result<PublishConfigView, VaultError> {
     let root = clone_root(&state)?;
@@ -323,7 +324,7 @@ pub fn publish_set_active_site(
 
 #[tauri::command]
 pub fn publish_set_filters(
-    state: State<AppState>,
+    state: Session,
     site_id: String,
     included: Vec<String>,
     excluded: Vec<String>,
@@ -349,7 +350,7 @@ pub fn publish_set_filters(
 
 #[tauri::command]
 pub fn publish_save_options(
-    state: State<AppState>,
+    state: Session,
     site_id: String,
     mut options: SiteOptions,
 ) -> Result<PublishConfigView, VaultError> {
@@ -380,7 +381,7 @@ pub fn publish_save_options(
 
 #[tauri::command]
 pub fn publish_scan_changes(
-    state: State<AppState>,
+    state: Session,
     site_id: Option<String>,
 ) -> Result<PublishScanResult, VaultError> {
     let (root, _, site, out_dir) = resolve_site_and_dir(&state, site_id.as_deref())?;
@@ -391,7 +392,7 @@ pub fn publish_scan_changes(
 
 #[tauri::command]
 pub fn publish_find_linked(
-    state: State<AppState>,
+    state: Session,
     site_id: Option<String>,
     selected_paths: Vec<String>,
 ) -> Result<Vec<String>, VaultError> {
@@ -409,7 +410,7 @@ pub fn publish_find_linked(
 #[tauri::command]
 pub async fn publish_apply_changes(
     app: AppHandle,
-    state: State<'_, AppState>,
+    state: Session,
     site_id: Option<String>,
     actions: Vec<ChangeAction>,
 ) -> Result<PublishApplySummary, VaultError> {
@@ -455,7 +456,7 @@ pub async fn publish_apply_changes(
 }
 
 #[tauri::command]
-pub fn publish_cancel(state: State<AppState>) {
+pub fn publish_cancel(state: Session) {
     if let Some(flag) = state
         .publish
         .running_cancel
@@ -469,7 +470,7 @@ pub fn publish_cancel(state: State<AppState>) {
 
 #[tauri::command]
 pub fn publish_compare_file(
-    state: State<AppState>,
+    state: Session,
     site_id: Option<String>,
     path: String,
 ) -> Result<CompareResult, VaultError> {
@@ -479,7 +480,7 @@ pub fn publish_compare_file(
 
 #[tauri::command]
 pub fn publish_restore_file(
-    state: State<AppState>,
+    state: Session,
     site_id: Option<String>,
     path: String,
 ) -> Result<(), VaultError> {
@@ -502,7 +503,7 @@ pub fn publish_restore_file(
 
 #[tauri::command]
 pub async fn publish_start_preview(
-    state: State<'_, AppState>,
+    state: Session,
     site_id: Option<String>,
 ) -> Result<PreviewStatus, VaultError> {
     let (_, _, site, out_dir) = resolve_site_and_dir(&state, site_id.as_deref())?;
@@ -538,7 +539,7 @@ pub async fn publish_start_preview(
 }
 
 #[tauri::command]
-pub fn publish_stop_preview(state: State<AppState>) -> PreviewStatus {
+pub fn publish_stop_preview(state: Session) -> PreviewStatus {
     if let Some(old) = state
         .publish
         .preview
@@ -552,14 +553,14 @@ pub fn publish_stop_preview(state: State<AppState>) -> PreviewStatus {
 }
 
 #[tauri::command]
-pub fn publish_preview_status(state: State<AppState>) -> PreviewStatus {
+pub fn publish_preview_status(state: Session) -> PreviewStatus {
     preview_status_of(&state)
 }
 
 #[tauri::command]
 pub async fn publish_open_preview(
     app: AppHandle,
-    state: State<'_, AppState>,
+    state: Session,
     site_id: Option<String>,
     path: Option<String>,
 ) -> Result<String, VaultError> {
@@ -596,7 +597,7 @@ pub async fn publish_open_preview(
 #[tauri::command]
 pub fn publish_open_output_folder(
     app: AppHandle,
-    state: State<AppState>,
+    state: Session,
     site_id: Option<String>,
 ) -> Result<(), VaultError> {
     let (_, _, _, out_dir) = resolve_site_and_dir(&state, site_id.as_deref())?;

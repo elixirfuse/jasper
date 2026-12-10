@@ -376,7 +376,7 @@ function _readBlobAndEmit(blob, filename, view, onPaste) {
       }
     })
     .catch((e) => {
-      if (typeof showToast === "function") showToast("Could not read the pasted image");
+      if (typeof showToast === "function") showToast(I18n.t("toast.paste_image_failed"));
       try { console.error("attachment blob read failed", e); } catch (_) {}
     });
 }

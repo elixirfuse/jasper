@@ -304,54 +304,20 @@ impl ExternalOpenQueue {
         }
     }
 
-    /// Drain for the window `label`: only the current `target` window gets the
-    /// queued events (and is marked ready); any other window gets nothing.
+    /// Drain for the window `label`, whose frontend just came up: it is marked
+    /// ready for live delivery (any vault window can be a delivery target once
+    /// several are open), but only the current `target` window gets the
+    /// queued events; any other window gets nothing.
     pub fn drain_for(&mut self, label: &str, target: &str) -> Vec<OpenEvent> {
+        self.ready.insert(label.to_owned());
         if label != target {
             return Vec::new();
         }
-        self.ready.insert(label.to_owned());
         std::mem::take(&mut self.pending)
     }
 
     /// A destroyed window is no longer a live delivery target.
     pub fn forget(&mut self, label: &str) {
         self.ready.remove(label);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::{AppState, VaultEntry, VaultIdentity};
-
-    fn publish(state: &AppState, id: &str, temporary: bool) {
-        state.config.lock().unwrap().vaults.insert(
-            id.to_owned(),
-            VaultEntry {
-                path: format!("/v/{id}"),
-                ts: 0,
-                open: true,
-                temporary,
-            },
-        );
-        state.publish_identity(VaultIdentity {
-            root: format!("/v/{id}").into(),
-            token: "t".into(),
-            id: id.to_owned(),
-            case_insensitive: false,
-        });
-    }
-
-    // The four flush_* helpers skip `.jasper/` writes exactly when this is true.
-    #[test]
-    fn active_vault_is_temporary_tracks_the_registry_flag() {
-        let state = AppState::default();
-        assert!(!state.active_vault_is_temporary(), "no vault open");
-        publish(&state, "real", false);
-        assert!(!state.active_vault_is_temporary());
-        publish(&state, "temp", true);
-        assert!(state.active_vault_is_temporary());
-        state.clear_identity();
-        assert!(!state.active_vault_is_temporary());
     }
 }

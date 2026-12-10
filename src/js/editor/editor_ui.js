@@ -65,6 +65,10 @@ function mountEditor(leafId, docText) {
     },
     onExternalLinkClick: (href) => {
       if (typeof href !== 'string' || !href) return;
+      if (/^https?:\/\//i.test(href)) {
+        onEditorLinkClick(href);
+        return;
+      }
       const a = document.createElement('a');
       a.href = href;
       a.rel = 'noopener noreferrer';

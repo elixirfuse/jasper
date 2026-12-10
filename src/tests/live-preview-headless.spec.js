@@ -1,0 +1,159 @@
+const { test, expect } = require('@playwright/test');
+
+const SAMPLE_DOC = [
+  '---',
+  'title: Test Note',
+  '---',
+  '',
+  '# Title Heading',
+  '## ',
+  '',
+  'Adjacent **first**, **second** and *italic* and ~~strike~~ and `code` and ==highlight== and ==🔴 重要なテキスト==.',
+  '',
+  '- [ ] todo item',
+  '- [x] done item',
+  '- bullet item',
+  '1. ordered item',
+  '',
+  'Link [[Target|Alias]] and [[Missing]] and [Docs](https://example.com) and #rust/live and %%secret%%.',
+  '',
+  '---',
+  '',
+  '> [!tip] Fast',
+  '> Rust powered',
+  '',
+  '| Name | Score |',
+  '| :--- | ---: |',
+  '| Alice | **100** |',
+  '',
+  '```js',
+  'const x = 1;',
+  '```',
+  '',
+  'End line',
+].join('\n');
+
+test.describe('Obsidian-parity Live Preview — headless', () => {
+  test('renders blocks & inlines, hides/reveals on focus, handles clicks & Rust reconciliation', async ({ page }) => {
+    const consoleErrors = [];
+    page.on('console', msg => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text());
+    });
+
+    await page.goto('/tests/live-preview-headless.html');
+
+    await page.evaluate((initialDoc) => {
+      window.__events = { links: [], tags: [], externals: [], rustCalls: 0 };
+      window.__ed = JasperEditor.create(document.getElementById('host'), {
+        initialDoc,
+        mode: 'live',
+        onLinkClick: (href) => window.__events.links.push(href),
+        onTagClick: (tag) => window.__events.tags.push(tag),
+        onExternalLinkClick: (url) => window.__events.externals.push(url),
+        parseLivePreview: async (content) => {
+          window.__events.rustCalls++;
+          // Simulate Rust resolving Target -> Notes/Target.md and Missing -> null,
+          // keeping the live fallback AST structure while testing async reconciliation.
+          return {
+            doc: null,
+            resolved_links: { Target: 'Notes/Target.md', Missing: null },
+            resource_prefix: 'jasper-vault://tok/',
+          };
+        },
+      });
+    }, SAMPLE_DOC);
+
+    // Wait for async Rust reconciliation effect to apply .is-unresolved.
+    await page.waitForSelector('.cm-lp-wikilink.is-unresolved', { timeout: 5000 });
+
+    // 1. Live mode class + frontmatter fold + headings + empty heading marker preserved.
+    await expect(page.locator('.cm-live-preview')).toHaveCount(1);
+    await expect(page.locator('.cm-lp-frontmatter-fold')).toHaveCount(1);
+    await expect(page.locator('.cm-lp-h1')).toContainText('Title Heading');
+    expect(await page.locator('.cm-lp-h1').textContent()).not.toContain('# ');
+    await expect(page.locator('.cm-lp-h2')).toContainText('##');
+
+    // 2. Adjacent bold delimiters do not cross-match; red highlight + CJK alignment.
+    const strongTexts = await page.locator('.cm-lp-strong').allTextContents();
+    expect(strongTexts).toEqual(['first', 'second']);
+    await expect(page.locator('.cm-lp-em')).toHaveText('italic');
+    await expect(page.locator('.cm-lp-strike')).toHaveText('strike');
+    await expect(page.locator('.cm-lp-inline-code')).toHaveText('code');
+    await expect(page.locator('.cm-lp-hl-red')).toHaveText('重要なテキスト');
+
+    // 3. Comment hidden when unfocused.
+    await expect(page.locator('.cm-lp-comment')).toHaveCount(0);
+
+    // 4. Bullet, ordered, and interactive task checkbox toggling.
+    await expect(page.locator('.cm-lp-bullet')).toHaveCount(1);
+    await expect(page.locator('.cm-lp-list-number')).toContainText('1.');
+    const checkboxes = page.locator('input.task-list-item-checkbox');
+    await expect(checkboxes).toHaveCount(2);
+    expect(await checkboxes.first().isChecked()).toBe(false);
+    await checkboxes.first().click();
+    expect(await page.evaluate(() => window.__ed.getDoc())).toContain('- [x] todo item');
+
+    // 5. Wikilinks, external link, and tag clicks.
+    const aliasLink = page.locator('.cm-lp-wikilink', { hasText: 'Alias' });
+    await expect(aliasLink).toBeVisible();
+    await aliasLink.click();
+    await page.locator('.cm-lp-link', { hasText: 'Docs' }).click();
+    await page.locator('.cm-lp-tag', { hasText: '#rust/live' }).click();
+    const ev = await page.evaluate(() => window.__events);
+    expect(ev.links).toEqual(['Target']);
+    expect(ev.externals).toEqual(['https://example.com']);
+    expect(ev.tags).toEqual(['rust/live']);
+    expect(ev.rustCalls).toBeGreaterThan(0);
+
+    // 6. Code block flair & HR & Callout & Table widgets.
+    await expect(page.locator('.code-block-flair')).toHaveText('js');
+    await expect(page.locator('.cm-lp-hr hr')).toHaveCount(1);
+    await expect(page.locator('.cm-callout .callout[data-callout="tip"]')).toHaveCount(1);
+    await expect(page.locator('.cm-table-widget table')).toHaveCount(1);
+
+    // 7. Click table cell '**100**' -> reveals raw table and places caret at cell start.
+    await page.locator('.cm-table-widget td', { hasText: '100' }).click();
+    await expect(page.locator('.cm-table-widget')).toHaveCount(0);
+    const caretSlice = await page.evaluate(() => {
+      const v = window.__ed._view();
+      const pos = v.state.selection.main.head;
+      return v.state.doc.sliceString(pos, pos + 7);
+    });
+    expect(caretSlice).toBe('**100**');
+
+    // 8. Move cursor into heading 1 -> reveals '# ' marker; move into red highlight -> reveals swatch; move into comment -> reveals '.cm-lp-comment'.
+    await page.evaluate(() => {
+      const v = window.__ed._view();
+      const doc = v.state.doc.toString();
+      v.focus();
+      v.dispatch({ selection: { anchor: doc.indexOf('# Title Heading') + 3 } });
+    });
+    await expect(page.locator('.cm-lp-h1')).toContainText('# Title Heading');
+
+    await page.evaluate(() => {
+      const v = window.__ed._view();
+      const doc = v.state.doc.toString();
+      v.focus();
+      v.dispatch({ selection: { anchor: doc.indexOf('重要なテキスト') + 1 } });
+    });
+    await expect(page.locator('.cm-highlight-color-widget[data-highlight="red"]')).toHaveCount(1);
+
+    await page.evaluate(() => {
+      const v = window.__ed._view();
+      const doc = v.state.doc.toString();
+      v.focus();
+      v.dispatch({ selection: { anchor: doc.indexOf('%%secret%%') + 3 } });
+    });
+    await expect(page.locator('.cm-lp-comment')).toContainText('%%secret%%');
+
+    // 9. Mode switch: live -> source -> live preserves doc.
+    const docBefore = await page.evaluate(() => window.__ed.getDoc());
+    await page.evaluate(() => window.__ed.reconfigure({ mode: 'source' }));
+    await expect(page.locator('.cm-live-preview')).toHaveCount(0);
+    await page.evaluate(() => window.__ed.reconfigure({ mode: 'live' }));
+    await expect(page.locator('.cm-live-preview')).toHaveCount(1);
+    expect(await page.evaluate(() => window.__ed.getDoc())).toBe(docBefore);
+
+    expect(consoleErrors).toEqual([]);
+  });
+});

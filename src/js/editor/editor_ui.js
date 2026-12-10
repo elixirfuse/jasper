@@ -46,11 +46,43 @@ function mountEditor(leafId, docText) {
     editorHandles.delete(leafId);
   }
 
+  const leaf = typeof findNodeById === 'function' && state.workspace
+    ? findNodeById(state.workspace.root, leafId)
+    : null;
+  const activeTab = leaf && leaf.tabs ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
+  const initialMode = (activeTab && typeof _tabIsSourceMode === 'function' && _tabIsSourceMode(activeTab))
+    ? 'source'
+    : 'live';
+
   handle = CM.create(host, {
     initialDoc: docText || '',
+    mode: initialMode,
     vim: state.vimMode,
     onChange: (doc) => onEditorDocChange(leafId, doc),
     onLinkClick: (href) => onEditorLinkClick(href),
+    onTagClick: (tag) => {
+      if (typeof _runVaultSearch === 'function') _runVaultSearch('tag:#' + tag);
+    },
+    onExternalLinkClick: (href) => {
+      if (typeof href !== 'string' || !href) return;
+      const a = document.createElement('a');
+      a.href = href;
+      a.rel = 'noopener noreferrer';
+      a.click();
+    },
+    parseLivePreview: (window.__TAURI__ && typeof api !== 'undefined' && typeof api.parseLivePreview === 'function')
+      ? (doc, rel) => api.parseLivePreview(doc, rel)
+      : undefined,
+    renderMarkdownFragment: (window.__TAURI__ && typeof api !== 'undefined' && typeof api.renderMarkdownFragment === 'function')
+      ? (md) => api.renderMarkdownFragment(md)
+      : undefined,
+    getActivePath: () => {
+      const curLeaf = typeof findNodeById === 'function' && state.workspace
+        ? findNodeById(state.workspace.root, leafId)
+        : null;
+      const curTab = curLeaf && curLeaf.tabs ? curLeaf.tabs.find(t => t.id === curLeaf.activeTabId) : null;
+      return curTab && curTab.path != null ? curTab.path : null;
+    },
     onPaste: (payload) => handleEditorPaste(leafId, payload),
     prefs: _editorPrefs(),
   });

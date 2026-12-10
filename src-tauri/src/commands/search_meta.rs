@@ -1,8 +1,9 @@
 use serde::Serialize;
+use std::collections::{HashMap, HashSet};
 use tauri::State;
 
 use super::helpers::{with_cache, with_cache_read, with_root};
-use crate::{metadata, parse, search, AppState, SearchHit, VaultError};
+use crate::{metadata, parse, search, AppState, SearchHit, VaultError, VAULT_SCHEME};
 
 /// One resolved link edge in the vault graph.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -236,4 +237,132 @@ pub fn get_file_metadata(
             frontmatter: md.frontmatter.clone(),
         })
     })
+}
+
+const LIVE_PREVIEW_MAX_BYTES: usize = 10 * 1024 * 1024;
+const FRAGMENT_MAX_BYTES: usize = 1024 * 1024;
+
+/// Response for `parse_live_preview`: parsed UTF-16 AST plus vault link resolution.
+#[derive(Debug, Clone, Serialize)]
+pub struct LivePreviewResponse {
+    pub doc: jasper_core::live_preview::LivePreviewDoc,
+    pub resolved_links: HashMap<String, Option<String>>,
+    pub resource_prefix: Option<String>,
+}
+
+/// Pure helper for parsing a live preview document and resolving its wikilinks.
+pub(crate) fn parse_live_preview_with_files(
+    content: &str,
+    _source_rel: Option<&str>,
+    vault_files: Option<&[String]>,
+    resource_prefix: Option<String>,
+) -> Result<LivePreviewResponse, VaultError> {
+    if content.len() > LIVE_PREVIEW_MAX_BYTES {
+        return Err(VaultError::Io("document exceeds 10 MB limit".into()));
+    }
+    let doc = jasper_core::live_preview::parse_document(content);
+    let mut resolved_links = HashMap::new();
+    if let Some(files) = vault_files {
+        let mut seen = HashSet::new();
+        for inline in &doc.inlines {
+            if let jasper_core::live_preview::LpInline::Wikilink { target, .. } = inline {
+                if seen.insert(target.clone()) {
+                    let resolved = metadata::resolve_target(target, files);
+                    resolved_links.insert(target.clone(), resolved);
+                }
+            }
+        }
+    }
+    Ok(LivePreviewResponse {
+        doc,
+        resolved_links,
+        resource_prefix,
+    })
+}
+
+/// Pure helper for rendering a small markdown fragment (callouts/embeds) safely.
+pub(crate) fn render_markdown_fragment_with_files(
+    markdown: &str,
+    vault_files: &[String],
+) -> Result<String, VaultError> {
+    if markdown.len() > FRAGMENT_MAX_BYTES {
+        return Err(VaultError::Io("fragment exceeds 1 MB limit".into()));
+    }
+    Ok(parse::render(markdown, |target| {
+        metadata::resolve_target(target, vault_files)
+    }))
+}
+
+/// Parse an editor buffer into Live Preview spans (UTF-16) and resolve vault links.
+#[tauri::command]
+pub fn parse_live_preview(
+    content: String,
+    source_rel: Option<String>,
+    state: State<AppState>,
+) -> Result<LivePreviewResponse, VaultError> {
+    let vault_files = state
+        .vault_root()
+        .map(|root| crate::fsio::collect_all_files(&root));
+    let resource_prefix = state
+        .session_token()
+        .map(|token| format!("{VAULT_SCHEME}://{token}/"));
+    parse_live_preview_with_files(
+        &content,
+        source_rel.as_deref(),
+        vault_files.as_deref(),
+        resource_prefix,
+    )
+}
+
+/// Render a markdown fragment (callout body / embed preview) to sanitized HTML.
+#[tauri::command]
+pub fn render_markdown_fragment(
+    markdown: String,
+    state: State<AppState>,
+) -> Result<String, VaultError> {
+    let vault_files = state
+        .vault_root()
+        .map(|root| crate::fsio::collect_all_files(&root))
+        .unwrap_or_default();
+    render_markdown_fragment_with_files(&markdown, &vault_files)
+}
+
+#[cfg(test)]
+mod live_preview_cmd_tests {
+    use super::*;
+
+    #[test]
+    fn resolves_present_and_missing_wikilinks() {
+        let files = vec!["Notes/Target.md".to_string(), "Assets/pic.png".to_string()];
+        let resp = parse_live_preview_with_files(
+            "See [[Target|Alias]] and [[Missing]] and ![[pic.png]]",
+            Some("Notes/Index.md"),
+            Some(&files),
+            Some("jasper-vault://tok/".to_string()),
+        )
+        .unwrap();
+        assert_eq!(
+            resp.resolved_links.get("Target"),
+            Some(&Some("Notes/Target.md".to_string()))
+        );
+        assert_eq!(resp.resolved_links.get("Missing"), Some(&None));
+        assert_eq!(
+            resp.resolved_links.get("pic.png"),
+            Some(&Some("Assets/pic.png".to_string()))
+        );
+        assert_eq!(resp.resource_prefix.as_deref(), Some("jasper-vault://tok/"));
+    }
+
+    #[test]
+    fn renders_and_sanitizes_fragment_html() {
+        let files = vec!["Notes/Target.md".to_string()];
+        let html = render_markdown_fragment_with_files(
+            "Hello [[Target]] <script>alert(1)</script> ==🔴 hi==",
+            &files,
+        )
+        .unwrap();
+        assert!(!html.contains("<script>"));
+        assert!(html.contains("Notes/Target.md"));
+        assert!(html.contains("hl-red"));
+    }
 }

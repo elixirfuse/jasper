@@ -131,6 +131,8 @@ pub fn run() {
             commands::read_file_binary,
             commands::write_file_binary,
             commands::render_markdown,
+            commands::parse_live_preview,
+            commands::render_markdown_fragment,
             commands::get_settings,
             commands::set_settings,
             commands::get_vault_config,

@@ -162,7 +162,7 @@ function _lbCollect(container) {
 
 function openImageLightbox(img) {
   if (!img) return;
-  const container = img.closest('.reading-view-body') || img.parentElement;
+  const container = img.closest('.reading-view-body, .cm-content') || img.parentElement;
   _lbBuild();
   _lbApplyLabels();
   _lb.images = _lbCollect(container);
@@ -288,7 +288,7 @@ function _lbOnPointerUp() {
 // (.page-preview) are transient popovers, so they're left alone.
 document.addEventListener('click', e => {
   if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-  const img = e.target && e.target.closest && e.target.closest('.reading-view-body img');
+  const img = e.target && e.target.closest && e.target.closest('.reading-view-body img, .cm-lp-image-embed img');
   if (!img || img.closest('a') || img.closest('.page-preview') || !img.getAttribute('src')) return;
   e.preventDefault();
   openImageLightbox(img);

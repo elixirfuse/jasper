@@ -39,6 +39,7 @@ import {
 } from "./paste-handler.js";
 import { findExtension } from "./find-panel.js";
 import { highlightCompletion } from "./highlight-complete.js";
+import { livePreviewExtension } from "./live-preview/index.js";
 
 // ── Theme ───────────────────────────────────────────────
 // A minimal dark theme via EditorView.theme + a HighlightStyle for markdown.
@@ -394,7 +395,29 @@ function baseExtensions({ onChange, onPaste }) {
  */
 function create(parentEl, opts) {
   if (!parentEl) throw new Error("JasperEditor.create: parentEl is required");
-  const { initialDoc = "", onChange, onLinkClick, onPaste, vim: vimOn = false, prefs } = opts || {};
+  const {
+    initialDoc = "",
+    onChange,
+    onLinkClick,
+    onTagClick,
+    onExternalLinkClick,
+    onPaste,
+    parseLivePreview,
+    renderMarkdownFragment,
+    getActivePath,
+    mode = "source",
+    vim: vimOn = false,
+    prefs,
+  } = opts || {};
+
+  const lpOpts = {
+    onLinkClick,
+    onTagClick,
+    onExternalLinkClick,
+    parseLivePreview,
+    renderMarkdownFragment,
+    getActivePath,
+  };
 
   // Clear any previous editor content (e.g. re-mounting a tab).
   parentEl.innerHTML = "";
@@ -403,7 +426,7 @@ function create(parentEl, opts) {
     doc: initialDoc,
     extensions: [
       ...baseExtensions({ onChange, onPaste }),
-      modeCompartment.of([]),                 // default: source mode (raw markdown)
+      modeCompartment.of(livePreviewExt(mode, lpOpts)),
       vimCompartment.of(vimOn ? vim() : []),  // seed from caller so tabs opened while vim is on start in vim
       prefsCompartment.of(prefsExtensions(prefs)),
     ],
@@ -444,11 +467,8 @@ function create(parentEl, opts) {
         view.dispatch({ effects: prefsCompartment.reconfigure(prefsExtensions(prefs)) });
       }
       if (mode !== undefined) {
-        // Both source and live use the same decoration set for now; the
-        // compartment is the extension point a future live-preview plugin
-        // would slot into. Source = [] (raw), live = [] (placeholder).
         view.dispatch({
-          effects: modeCompartment.reconfigure(livePreviewExt(mode)),
+          effects: modeCompartment.reconfigure(livePreviewExt(mode, lpOpts)),
         });
       }
       if (vimOn !== undefined) {
@@ -481,6 +501,11 @@ function create(parentEl, opts) {
      * in source mode, where links are plain text with no DOM element.
      */
     wikilinkAt(clientX, clientY) {
+      const domHit = document.elementFromPoint(clientX, clientY)?.closest?.("[data-wikilink]");
+      if (domHit && view.dom.contains(domHit)) {
+        const wl = domHit.getAttribute("data-wikilink");
+        if (wl) return wl;
+      }
       const pos = view.posAtCoords({ x: clientX, y: clientY });
       if (pos == null) return null;
       const line = view.state.doc.lineAt(pos);
@@ -503,11 +528,8 @@ function create(parentEl, opts) {
   };
 }
 
-// Placeholder for the live-preview decoration extension. A full live-preview
-// plugin (rich-text rendering of markdown syntax) is a large subsystem; the
-// compartment + this hook are in place so it can be added without restructuring.
-function livePreviewExt(mode) {
-  return mode === "live" ? [] : [];
+function livePreviewExt(mode, lpOpts) {
+  return mode === "live" ? livePreviewExtension(lpOpts) : [];
 }
 
 // Public surface (the IIFE bundle sets global-name=JasperEditor, so these

@@ -245,6 +245,10 @@ function handleAction(action, btn) {
     }
 
     case 'open-daily-note': {
+      if (typeof openPeriodicNote === 'function') {
+        openPeriodicNote('daily');
+        break;
+      }
       const today = new Date().toISOString().slice(0,10);
       const noteName = `Daily Note ${today}.md`;
       const displayName = `Daily Note ${today}`;
@@ -256,6 +260,26 @@ function handleAction(action, btn) {
       });
       break;
     }
+
+    case 'open-weekly-note':
+      if (typeof openPeriodicNote === 'function') openPeriodicNote('weekly');
+      break;
+
+    case 'open-monthly-note':
+      if (typeof openPeriodicNote === 'function') openPeriodicNote('monthly');
+      break;
+
+    case 'open-quarterly-note':
+      if (typeof openPeriodicNote === 'function') openPeriodicNote('quarterly');
+      break;
+
+    case 'open-prev-periodic-note':
+      if (typeof navigatePeriodicNote === 'function') navigatePeriodicNote('prev');
+      break;
+
+    case 'open-next-periodic-note':
+      if (typeof navigatePeriodicNote === 'function') navigatePeriodicNote('next');
+      break;
 
     case 'open-command-palette':
       openCommandPalette();

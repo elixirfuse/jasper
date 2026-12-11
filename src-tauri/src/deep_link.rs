@@ -67,6 +67,11 @@ pub enum DeepLink {
         vault: Option<String>,
         query: String,
     },
+    Periodic {
+        vault: Option<String>,
+        period: String,
+        date: Option<String>,
+    },
 }
 
 impl DeepLink {
@@ -74,7 +79,8 @@ impl DeepLink {
         match self {
             DeepLink::Open { vault, .. }
             | DeepLink::New { vault, .. }
-            | DeepLink::Search { vault, .. } => vault.as_deref(),
+            | DeepLink::Search { vault, .. }
+            | DeepLink::Periodic { vault, .. } => vault.as_deref(),
         }
     }
 }
@@ -306,6 +312,21 @@ pub fn parse(raw: &str, allow_obsidian: bool) -> Result<DeepLink, String> {
                 "query",
             )?,
         }),
+        "daily" | "weekly" | "monthly" | "quarterly" => {
+            let date = match param(&params, "date") {
+                Some(raw_date) => {
+                    let parsed = crate::periodic_notes::CivilDate::parse_iso(&raw_date)
+                        .ok_or("invalid date in periodic deep link")?;
+                    Some(parsed.to_iso())
+                }
+                None => None,
+            };
+            Ok(DeepLink::Periodic {
+                vault,
+                period: action,
+                date,
+            })
+        }
         other => Err(format!("unsupported deep-link action: {other}")),
     }
 }
@@ -431,5 +452,26 @@ mod tests {
         assert!(parse(&big, false).is_err());
         assert!(parse("jasper://open?file=%FF", false).is_err());
         assert!(is_jasper_uri("Jasper://x") && !is_jasper_uri("/tmp/x.md"));
+    }
+
+    #[test]
+    fn periodic_deep_links_parse_and_validate_date() {
+        assert_eq!(
+            p("jasper://weekly?vault=V&date=2026-12-09"),
+            DeepLink::Periodic {
+                vault: Some("V".into()),
+                period: "weekly".into(),
+                date: Some("2026-12-09".into()),
+            }
+        );
+        assert_eq!(
+            parse("obsidian://daily", true).unwrap(),
+            DeepLink::Periodic {
+                vault: None,
+                period: "daily".into(),
+                date: None,
+            }
+        );
+        assert!(parse("jasper://quarterly?date=2026-02-30", false).is_err());
     }
 }

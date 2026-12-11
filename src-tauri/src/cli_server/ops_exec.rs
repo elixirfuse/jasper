@@ -34,7 +34,10 @@ pub fn run_op<R: Runtime>(app: &AppHandle<R>, op: VaultOp) -> String {
             Err(e) => format!("error: {e:?}"),
         };
     }
-    match execute(&session, op) {
+    // first_day_of_week is a global (not per-vault) setting, so it is read from
+    // AppState here and handed to the per-session executor.
+    let first_day = crate::commands::periodic::first_day_from_state(&state);
+    match execute(&session, op, first_day) {
         Ok(m) => m,
         Err(e) => format!("error: {e:?}"),
     }
@@ -49,9 +52,42 @@ fn template_cfg(state: &VaultSession) -> TemplateCfg {
     }
 }
 
-fn execute(state: &VaultSession, op: VaultOp) -> Result<String, VaultError> {
+fn execute(state: &VaultSession, op: VaultOp, first_day: u32) -> Result<String, VaultError> {
     let root = clone_root(state)?;
     let tpl = template_cfg(state);
+    if matches!(
+        op,
+        VaultOp::PeriodicPath { .. }
+            | VaultOp::PeriodicRead { .. }
+            | VaultOp::PeriodicInsert { .. }
+    ) {
+        let cfg = crate::commands::periodic::periodic_config_from_state(state);
+        if !op.is_write() {
+            return crate::cli::ops_periodic::execute_periodic_op(
+                &root, &cfg, &tpl, first_day, &op,
+            )
+            .map(|r| r.message);
+        }
+        for p in crate::cli::ops_periodic::periodic_op_paths(&cfg, first_day, &op)? {
+            record_write(state, &p);
+        }
+        let r = root.clone();
+        let res = run_mutation(state, move || {
+            crate::cli::ops_periodic::execute_periodic_op(&r, &cfg, &tpl, first_day, &op)
+        })?;
+        if state.vault_root().as_deref() == Some(root.as_path()) {
+            let cache = Arc::clone(&state.cache);
+            for rel in &res.written {
+                if rel.ends_with(".md") || rel.ends_with(".canvas") {
+                    let _ = cache
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .index_path(&root, rel);
+                }
+            }
+        }
+        return Ok(res.message);
+    }
     if !op.is_write() {
         return execute_op(&root, &op, &tpl).map(|r| r.message);
     }

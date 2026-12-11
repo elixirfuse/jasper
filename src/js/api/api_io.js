@@ -297,6 +297,27 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // ── Periodic notes (daily, weekly, monthly, quarterly) ──
+  resolvePeriodicNote(period, date = null) {
+    return window.__TAURI__.core.invoke('resolve_periodic_note', { period, date })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  openOrCreatePeriodicNote(period, date = null, time = null) {
+    return window.__TAURI__.core.invoke('open_or_create_periodic_note', { period, date, time })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  navigatePeriodicNote(period, currentRel, direction, existingOnly = true) {
+    return window.__TAURI__.core.invoke('navigate_periodic_note', { period, currentRel, direction, existingOnly })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  listPeriodicNotes(period) {
+    return window.__TAURI__.core.invoke('list_periodic_notes', { period })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // Delete with optional confirmation gate. When `confirmNeeded` is omitted the
   // per-vault `confirm_delete` setting decides (Rust default true). A permanent
   // delete always confirms: it is the one mode with no recovery path.

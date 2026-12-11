@@ -17,8 +17,8 @@
 const DT_DEFAULT_FORMAT = 'YYYY-MM-DD';
 const DT_MAX_FORMAT_LEN = 64; // mirrors config/datetime.rs MAX_DATE_FORMAT_LEN
 
-// Longest tokens first so `MMMM` wins over `MM`. `[...]` is a literal escape.
-const _DT_TOKEN_RE = /\[([^\]]*)\]|YYYY|YY|MMMM|MMM|MM|M|DD|D|dddd|ddd|HH|H|hh|h|mm|ss|A|a/g;
+// Longest tokens first so `MMMM`/`GGGG` win over `MM`/`GG`. `[...]` is a literal escape.
+const _DT_TOKEN_RE = /\[([^\]]*)\]|YYYY|YY|GGGG|GG|gggg|gg|MMMM|MMM|MM|M|DD|D|WW|W|ww|w|dddd|ddd|HH|H|hh|h|mm|ss|Q|A|a/g;
 
 // Intl locale tag for names/week info. 'auto' uses the OS locale (full tag,
 // so en-GB vs en-US resolves its own first weekday / clock).
@@ -85,25 +85,71 @@ function dtToIso(date, withTime) {
   return withTime ? `${d}T${_p2(date.getHours())}:${_p2(date.getMinutes())}` : d;
 }
 
+// ISO 8601 week-year and week number (1..53). Uses UTC day math to avoid DST drift.
+function dtIsoWeek(date) {
+  const utc = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+  const dow = (new Date(utc).getUTCDay() + 6) % 7 + 1; // 1=Mon..7=Sun
+  const thu = new Date(utc + (4 - dow) * 86400000);
+  const year = thu.getUTCFullYear();
+  const jan1 = Date.UTC(year, 0, 1);
+  const week = Math.floor((thu.getTime() - jan1) / 86400000 / 7) + 1;
+  return { year, week };
+}
+
+// Locale week-year and week number for `firstDay` (0=Sun, 1=Mon, 6=Sat).
+function dtLocaleWeek(date, firstDay) {
+  const fd = Number.isInteger(firstDay) ? ((firstDay % 7) + 7) % 7 : 1;
+  if (fd === 1) return dtIsoWeek(date);
+  const utc = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+  const dow = (new Date(utc).getUTCDay() - fd + 7) % 7;
+  const weekStart = utc - dow * 86400000;
+  const weekEnd = weekStart + 6 * 86400000;
+  const startY = new Date(weekStart).getUTCFullYear();
+  const endY = new Date(weekEnd).getUTCFullYear();
+  const year = endY > startY ? endY : startY;
+  const jan1 = Date.UTC(year, 0, 1);
+  const jan1Dow = (new Date(jan1).getUTCDay() - fd + 7) % 7;
+  const week1Start = jan1 - jan1Dow * 86400000;
+  const week = Math.floor((weekStart - week1Start) / 86400000 / 7) + 1;
+  return { year, week };
+}
+
+function dtQuarter(date) {
+  return Math.floor(date.getMonth() / 3) + 1;
+}
+
 // Format `date` with moment-style tokens. Unknown characters pass through.
-function dtFormat(date, fmt, locale) {
+function dtFormat(date, fmt, locale, firstDayOpt) {
   locale = locale || _dtLocale();
   const name = (opts) => { try { return new Intl.DateTimeFormat(locale, opts).format(date); } catch (_) { return ''; } };
   const h = date.getHours();
   const h12 = h % 12 === 0 ? 12 : h % 12;
+  let isoW = null;
+  let locW = null;
+  const getIsoW = () => isoW || (isoW = dtIsoWeek(date));
+  const getLocW = () => locW || (locW = dtLocaleWeek(date, firstDayOpt !== undefined ? firstDayOpt : dtPrefs().firstDay));
   return String(fmt).replace(_DT_TOKEN_RE, (tok, lit) => {
     if (lit !== undefined) return lit;
     switch (tok) {
       case 'YYYY': return String(date.getFullYear()).padStart(4, '0');
       case 'YY':   return _p2(date.getFullYear() % 100);
+      case 'GGGG': return String(getIsoW().year).padStart(4, '0');
+      case 'GG':   return _p2(((getIsoW().year % 100) + 100) % 100);
+      case 'gggg': return String(getLocW().year).padStart(4, '0');
+      case 'gg':   return _p2(((getLocW().year % 100) + 100) % 100);
       case 'MMMM': return name({ month: 'long' });
       case 'MMM':  return name({ month: 'short' });
       case 'MM':   return _p2(date.getMonth() + 1);
       case 'M':    return String(date.getMonth() + 1);
       case 'DD':   return _p2(date.getDate());
       case 'D':    return String(date.getDate());
+      case 'WW':   return _p2(getIsoW().week);
+      case 'W':    return String(getIsoW().week);
+      case 'ww':   return _p2(getLocW().week);
+      case 'w':    return String(getLocW().week);
       case 'dddd': return name({ weekday: 'long' });
       case 'ddd':  return name({ weekday: 'short' });
+      case 'Q':    return String(dtQuarter(date));
       case 'HH':   return _p2(h);
       case 'H':    return String(h);
       case 'hh':   return _p2(h12);

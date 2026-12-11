@@ -54,6 +54,8 @@ function _handleCliSearch(p) { searches.push(p.query); }
 async function reloadVaultTree() { log.push('reload'); }
 function _uniqueUntitledName() { return 'Untitled.md'; }
 function _refreshOpenTabsFor(p) { log.push('refresh:' + p); }
+const periodicOpens = [];
+async function openPeriodicNote(period, date) { periodicOpens.push(period + ':' + date); }
 async function _dispatchCliEvent(name, payload) {
   if (name === 'cli://deep-link') await handleDeepLinkAction(payload);
 }
@@ -68,6 +70,10 @@ window.__TAURI__ = { core: { invoke: (cmd, args) => {
   if (cmd === 'create_note') {
     if (args.rel in files) return Promise.reject({ code: 'AlreadyExists' });
     files[args.rel] = args.contents; return Promise.resolve({ rel_path: args.rel });
+  }
+  if (cmd === 'resolve_periodic_note') {
+    const rel = 'Daily/' + args.date + '.md';
+    return Promise.resolve({ period: args.period, date: args.date, rel_path: rel, title: args.date, exists: rel in files });
   }
   if (cmd === 'handle_deep_link') return Promise.resolve([['cli://deep-link', JSON.stringify({ action: 'search', vault_id: null, query: 'from-click:' + args.url })]]);
   return Promise.resolve(null);
@@ -148,7 +154,21 @@ async function clickDialog(which) {
     assert('no vault -> toast, no action', toasts.some(t => t.includes('Open a vault')) && !searches.includes('q'));
     state.activeVaultId = 'v1';
 
-    // 10. in-app click interception
+    // 10. periodic: a missing note needs confirmation, an existing one opens directly
+    files['Daily/2026-01-02.md'] = 'x';
+    await handleDeepLinkAction({ action: 'periodic', vault_id: null, period: 'daily', date: '2026-01-02' });
+    assert('existing periodic note opens without a dialog', periodicOpens.includes('daily:2026-01-02') && !$('deep-link-confirm'));
+    p = handleDeepLinkAction({ action: 'periodic', vault_id: null, period: 'weekly', date: '1999-01-01' });
+    const pdlg = await clickDialog('cancel');
+    await p;
+    assert('missing periodic note asks first', !!pdlg && pdlg.textContent.includes('Daily/1999-01-01.md'));
+    assert('cancel creates no periodic note', !periodicOpens.includes('weekly:1999-01-01'));
+    p = handleDeepLinkAction({ action: 'periodic', vault_id: null, period: 'weekly', date: '1999-01-01' });
+    await clickDialog('ok');
+    await p;
+    assert('allow creates the periodic note', periodicOpens.includes('weekly:1999-01-01'));
+
+    // 11. in-app click interception
     setupDeepLinkClicks();
     const hrefBefore = location.href;
     $('lnk').click();

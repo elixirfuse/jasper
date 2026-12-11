@@ -78,7 +78,20 @@ pub fn substitute_template_vars(
     date_format: &str,
     time_format: &str,
 ) -> String {
-    let now = std::time::SystemTime::now();
+    let (date, hms) = crate::periodic_notes::now_utc_date_hms();
+    substitute_template_vars_for_date(content, title, date, hms, date_format, time_format, 1)
+}
+
+/// Substitute template variables using an explicit date/time and first day of week.
+pub fn substitute_template_vars_for_date(
+    content: &str,
+    title: &str,
+    date: crate::periodic_notes::CivilDate,
+    hms: (u32, u32, u32),
+    date_format: &str,
+    time_format: &str,
+    first_day: u32,
+) -> String {
     let mut out = String::with_capacity(content.len() + 64);
     let bytes = content.as_bytes();
     let len = bytes.len();
@@ -110,10 +123,14 @@ pub fn substitute_template_vars(
                     out.push_str(title);
                 } else if var_lower == "date" {
                     let fmt = var_fmt.unwrap_or(date_format);
-                    out.push_str(&format_time(now, fmt));
+                    out.push_str(&crate::periodic_notes::format_datetime(
+                        date, hms, fmt, first_day,
+                    ));
                 } else if var_lower == "time" {
                     let fmt = var_fmt.unwrap_or(time_format);
-                    out.push_str(&format_time(now, fmt));
+                    out.push_str(&crate::periodic_notes::format_datetime(
+                        date, hms, fmt, first_day,
+                    ));
                 } else {
                     // Unknown variable — keep verbatim
                     out.push_str(&content[start..i]);
@@ -225,7 +242,7 @@ pub fn substitute_composer_template(
 }
 
 /// Format a `SystemTime` according to a strftime-like format string.
-/// Supports: YYYY, YY, MM, DD, HH, mm, ss. All other characters pass through.
+#[cfg(test)]
 fn format_time(t: std::time::SystemTime, fmt: &str) -> String {
     let dur = t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     let secs = dur.as_secs();
@@ -476,10 +493,23 @@ mod tests {
 
     #[test]
     fn civil_from_days_known_date() {
-        // 2026-07-10 = days since epoch
-        let unix_epoch_days = 0;
-        let (y, m, d) = civil_from_days(unix_epoch_days);
-        assert_eq!((y, m, d), (1970, 1, 1));
+        let d = crate::periodic_notes::CivilDate::civil_from_days(0);
+        assert_eq!((d.year, d.month, d.day), (1970, 1, 1));
+    }
+
+    #[test]
+    fn substitute_for_explicit_date_and_week_tokens() {
+        let d = crate::periodic_notes::CivilDate::new(2026, 12, 9).unwrap();
+        let out = substitute_template_vars_for_date(
+            "# {{title}} ({{date:GGGG-[W]WW}}, Q{{date:Q}}) at {{time}}",
+            "2026-W50",
+            d,
+            (9, 15, 0),
+            "YYYY-MM-DD",
+            "HH:mm",
+            1,
+        );
+        assert_eq!(out, "# 2026-W50 (2026-W50, Q4) at 09:15");
     }
 
     #[test]

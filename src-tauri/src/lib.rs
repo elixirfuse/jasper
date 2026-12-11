@@ -59,6 +59,8 @@ pub mod obsidian_import;
 /// Markdown parsing helper utilities.
 pub mod parse;
 mod pending_config;
+/// Periodic notes (daily, weekly, monthly, quarterly) date math, formatting, and lookup.
+pub mod periodic_notes;
 /// Community plugin registry fetch + validation (Settings > Browse).
 pub mod plugin_catalog;
 /// Plugin discovery and manifest validation (EH-0003).

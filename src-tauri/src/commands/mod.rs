@@ -22,6 +22,8 @@ pub mod keychain;
 pub mod merge;
 /// Clipboard HTML -> Markdown for the editor paste handler.
 pub mod paste;
+/// Tauri command handlers for Periodic Notes (daily, weekly, monthly, quarterly).
+pub mod periodic;
 /// Community plugin catalog: browse, install, update (GitHub-only).
 pub mod plugin_catalog;
 /// Tauri command handlers for the plugin system (discovery/listing).
@@ -70,6 +72,7 @@ pub use importer::*;
 pub use keychain::*;
 pub use merge::*;
 pub use paste::*;
+pub use periodic::*;
 pub use plugin_catalog::*;
 pub use plugins::*;
 pub use publish::*;

@@ -29,6 +29,7 @@ const CORE_PLUGIN_ENTRIES = [
   { id: 'outgoing-links',       name: 'Outgoing links',       desc: 'Show outgoing links and detect unlinked mentions' },
   { id: 'outline',              name: 'Outline',              desc: 'Show the table of contents for the current note' },
   { id: 'page-preview',         name: 'Page preview',         desc: 'Hover an internal link to preview its content' },
+  { id: 'periodic-notes',       name: 'Periodic notes',       desc: 'Create and navigate daily, weekly, monthly, and quarterly notes' },
   { id: 'properties-view',      name: 'Properties view',      desc: 'Show the metadata for your files in the sidebar' },
   { id: 'publish',              name: 'Publish',              desc: 'Host your notes online as a website, wiki or documentation' },
   { id: 'quick-switcher',       name: 'Quick switcher',       desc: 'Jump to other files with your keyboard' },
@@ -56,7 +57,7 @@ SETTINGS_PANELS['core-plugins'] = `
       const defaultsOn = [
         'backlinks','bases','bookmarks','canvas','command-palette','daily-notes',
         'file-recovery','files','graph','note-composer','outgoing-links','outline',
-        'page-preview','quick-switcher','search','sync','tags-view','templates','word-count'
+        'page-preview','periodic-notes','quick-switcher','search','sync','tags-view','templates','word-count'
       ];
       const checked = defaultsOn.includes(e.id) ? 'checked' : '';
       return `

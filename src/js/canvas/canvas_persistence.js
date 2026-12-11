@@ -8,6 +8,12 @@
 const canvasSaveTimers = new Map();
 const CANVAS_SAVE_DELAY = 500;
 
+// Tab ids whose file failed to read or parse (set by view_mounts.js). Their
+// in-memory model is a placeholder, not the file's content, so writing it
+// back would replace the original. Kept out of the tab object so the flag is
+// never serialized into workspace.json.
+const canvasLoadFailedTabs = new Set();
+
 // Serialize the in-memory {nodes, edges} model back to a JSONCanvas JSON
 // string for writing to the .canvas file. Preserves only the spec fields the
 // normalizer kept (parseCanvasFile/_normalizeCanvasNode), so round-tripping
@@ -27,6 +33,7 @@ function scheduleCanvasSave(leafId) {
   const leaf = findNodeById(state.workspace.root, leafId);
   const tab = leaf ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
   if (!tab || tab.path == null) return; // only vault-backed canvas files persist
+  if (canvasLoadFailedTabs.has(tab.id)) return; // never overwrite an unreadable file
   if (!tab.dirty) {
     tab.dirty = true;
     renderTabs(leafId);
@@ -42,6 +49,7 @@ async function saveActiveCanvasTab(tabId, leafId) {
   const leaf = leafId ? findNodeById(state.workspace.root, leafId) : null;
   const tab = leaf ? leaf.tabs.find(t => t.id === tabId) : null;
   if (!tab || tab.path == null || !tab.dirty) return;
+  if (canvasLoadFailedTabs.has(tab.id)) return;
   const canvasState = CANVAS_STATE.get(leafId);
   if (!canvasState) return;
   const snapshot = serializeCanvasModel(canvasState);

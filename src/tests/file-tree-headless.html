@@ -233,6 +233,48 @@ async function runTests() {
   filterInput.remove();
   VAULT = savedVault;
 
+  // ── Review fix (2026-12-11): sidebar rename re-points open tabs. Without
+  // this, the next save of an open note writes to the old path. Covers a
+  // file (title follows only when it still matched the old basename), a
+  // folder rename (descendant tabs are re-prefixed), and an unrelated tab.
+  {
+    const mk = (id, path, title) => ({ id, type: 'md', path, title, dirty: false });
+    const fileTab   = mk('t-file', 'Notes/Old.md', 'Old');
+    const customTab = mk('t-custom', 'Notes/Old.md', 'My title');
+    const childTab  = mk('t-child', 'Dir/Inner/a.md', 'a');
+    const otherTab  = mk('t-other', 'Keep.md', 'Keep');
+    const leafA = { id: 'remap-leaf-a', kind: 'leaf', tabs: [fileTab, customTab], activeTabId: 't-file' };
+    const leafB = { id: 'remap-leaf-b', kind: 'leaf', tabs: [childTab, otherTab], activeTabId: 't-child' };
+    const root = { id: 'remap-root', kind: 'split', children: [leafA, leafB] };
+    // `state` is a const in this page (line ~98): assign its property, not window.state.
+    state.workspace = { root, activeLeafId: 'remap-leaf-a' };
+    window.renderTabs = () => {};
+
+    _remapOpenTabsForRename('Notes/Old.md', 'Notes/New.md');
+    assert(
+      'file rename re-points open tab path and follows a matching title',
+      fileTab.path === 'Notes/New.md' && fileTab.title === 'New',
+      `path=${fileTab.path} title=${fileTab.title}`,
+    );
+    assert(
+      'file rename keeps a user-set tab title',
+      customTab.path === 'Notes/New.md' && customTab.title === 'My title',
+      `path=${customTab.path} title=${customTab.title}`,
+    );
+
+    _remapOpenTabsForRename('Dir', 'Renamed');
+    assert(
+      'folder rename re-prefixes descendant tab paths',
+      childTab.path === 'Renamed/Inner/a.md',
+      `path=${childTab.path}`,
+    );
+    assert(
+      'rename leaves unrelated tab paths untouched',
+      otherTab.path === 'Keep.md',
+      `path=${otherTab.path}`,
+    );
+  }
+
   printResults();
 }
 

@@ -95,6 +95,7 @@ function _loadCanvasTab(leafId, tab) {
       try {
         model = parseCanvasFile(text);
       } catch (err) {
+        canvasLoadFailedTabs.add(tab.id);
         showToast(`Canvas parse failed: ${err.message}`);
       }
     }
@@ -116,7 +117,14 @@ function _loadCanvasTab(leafId, tab) {
 
   api.readFile(tab.path)
     .then(text => { tab.content = text; render(); })
-    .catch(err => { tab.content = ''; showToast(`Open failed: ${err.message || err.code}`); render(); });
+    .catch(err => {
+      // Unreadable is not the same as empty: block saves so the next edit
+      // cannot overwrite a file that may still hold content.
+      canvasLoadFailedTabs.add(tab.id);
+      tab.content = '';
+      showToast(`Open failed: ${err.message || err.code}`);
+      render();
+    });
 }
 
 registerView('base', {

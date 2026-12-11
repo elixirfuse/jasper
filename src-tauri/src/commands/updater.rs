@@ -82,8 +82,16 @@ fn guard_updater_window(window: &WebviewWindow, install: bool) -> Result<(), Str
     Ok(())
 }
 
+/// Returns true when an automatic startup check should be skipped because
+/// the user disabled automatic updates (`update_disabled == true`). Manual
+/// checks (`auto_check == false`) always proceed.
+pub(crate) fn should_skip_auto_update(update_disabled: bool, auto_check: bool) -> bool {
+    update_disabled && auto_check
+}
+
 /// Ask the configured update endpoint whether a newer signed release exists.
-/// Returns `None` when already up to date. On `Some`, stashes the `Update`
+/// Returns `None` when already up to date (or when `auto_check` is true and
+/// `update_disabled` is enabled in global config). On `Some`, stashes the `Update`
 /// handle under the calling window's label for a subsequent
 /// [`install_update`] call from that same window — checking again before
 /// installing simply replaces that window's stashed handle. `None` clears
@@ -92,8 +100,18 @@ fn guard_updater_window(window: &WebviewWindow, install: bool) -> Result<(), Str
 pub async fn check_for_update(
     app: AppHandle,
     window: WebviewWindow,
+    state: tauri::State<'_, crate::AppState>,
+    auto_check: Option<bool>,
 ) -> Result<Option<UpdateInfo>, String> {
     guard_updater_window(&window, false)?;
+
+    let update_disabled = {
+        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+        cfg.update_disabled
+    };
+    if should_skip_auto_update(update_disabled, auto_check.unwrap_or(false)) {
+        return Ok(None);
+    }
 
     let update = app
         .updater()
@@ -149,4 +167,17 @@ pub async fn install_update(app: AppHandle, window: WebviewWindow) -> Result<(),
         .map_err(|e| e.to_string())?;
 
     app.restart();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_skip_auto_update;
+
+    #[test]
+    fn skips_only_when_auto_check_and_disabled() {
+        assert!(should_skip_auto_update(true, true));
+        assert!(!should_skip_auto_update(true, false));
+        assert!(!should_skip_auto_update(false, true));
+        assert!(!should_skip_auto_update(false, false));
+    }
 }

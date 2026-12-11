@@ -164,6 +164,9 @@ function bindEvents() {
   $('help-modal')?.addEventListener('click', e => {
     if (e.target === $('help-modal')) $('help-modal').classList.add('hidden');
   });
+  $('update-dialog')?.addEventListener('click', e => {
+    if (e.target === $('update-dialog') && typeof closeUpdateDialog === 'function') closeUpdateDialog();
+  });
 
   // ── Input events
   $('qs-input')?.addEventListener('input', e => renderQuickSwitcherResults(e.target.value));
@@ -186,6 +189,7 @@ function bindEvents() {
       closeCommandPalette();
       closeNewNoteModal();
       $('help-modal')?.classList.add('hidden');
+      if (typeof closeUpdateDialog === 'function') closeUpdateDialog();
       hideContextMenu();
       return;
     }

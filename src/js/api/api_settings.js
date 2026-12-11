@@ -21,6 +21,22 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // Check whether a newer signed release is available (EH-0010).
+  // `opts.auto` indicates an automatic startup check (skipped by Rust when
+  // `update_disabled` is true). Returns UpdateInfo | null.
+  checkForUpdate(opts) {
+    return window.__TAURI__.core.invoke('check_for_update', {
+      autoCheck: !!(opts && opts.auto),
+    }).catch(err => { throw _normaliseError(err); });
+  },
+
+  // Download, verify, and install the pending update stashed by checkForUpdate
+  // in the main window, then restart Jasper.
+  installUpdate() {
+    return window.__TAURI__.core.invoke('install_update')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // Toggle just the CLI flag (EH-0006) and spawn/stop the socket daemon to
   // match. Cheaper than setSettings when only the CLI toggle changed.
   setCliEnabled(enabled) {

@@ -1088,6 +1088,14 @@
   color: var(--text-muted);
   margin-bottom: 16px;
 }
+.update-dialog-notes {
+  max-height: 160px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+}
+body.platform-mac .platform-non-mac-only {
+  display: none;
+}
 .confirm-dialog-actions {
   display: flex;
   gap: 8px;

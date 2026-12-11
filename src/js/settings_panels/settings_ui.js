@@ -204,11 +204,10 @@ function _applySettingsToPanel() {
     if (autoUp) autoUp.checked = !s.update_disabled;
     const gpu = $('setting-gpu');
     if (gpu) gpu.checked = !s.disable_gpu;
-    const frame = $('setting-frame');
-    if (frame) frame.checked = s.frame !== 'custom';
     const schemeSelect = $('setting-color-scheme');
     if (schemeSelect) schemeSelect.value = s.theme || 'system';
   }
+  if (typeof syncUpdateSettingsUi === 'function') syncUpdateSettingsUi();
 
   // ── Per-vault config — only when a vault is open ──
   const c = state.vaultConfig;

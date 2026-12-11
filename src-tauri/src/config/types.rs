@@ -89,16 +89,16 @@ pub struct GlobalConfig {
     /// Insider update channel toggle.
     #[serde(default)]
     pub insider: bool,
-    /// Disable automatic updates.
+    /// Skip automatic update checks on startup (manual checks still run).
     #[serde(default)]
     pub update_disabled: bool,
-    /// Disable hardware acceleration on startup.
+    /// Disable hardware acceleration on startup (Linux/Windows; hidden on macOS).
     #[serde(default)]
     pub disable_gpu: bool,
-    /// Window frame style.
+    /// Window frame style (retained for `jasper.json` schema compatibility; unused in UI).
     #[serde(default)]
     pub frame: FrameStyle,
-    /// Whether the CLI local-socket daemon should run (EH-0006, not yet wired).
+    /// Whether the CLI local-socket daemon should run (EH-0006).
     #[serde(default)]
     pub cli: bool,
 

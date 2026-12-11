@@ -121,11 +121,7 @@ function bindSettingsEvents() {
       if (!state.settings) state.settings = {};
       state.settings.disable_gpu = !e.target.checked;
       _persistSettings();
-    }
-    if (e.target.id === 'setting-frame') {
-      if (!state.settings) state.settings = {};
-      state.settings.frame = e.target.checked ? 'native' : 'custom';
-      _persistSettings();
+      if (typeof showToast === 'function') showToast(I18n.t('settings.appearance.gpu_restart_notice'));
     }
     // Show ribbon toggle: per-vault, persisted to app.json.
     if (e.target.id === 'toggle-ribbon-setting') {
@@ -201,6 +197,14 @@ function bindSettingsEvents() {
         if (typeof _applyFontFamily === 'function') _applyFontFamily('');
         _setVaultConfigKey('font_family', '');
       }
+      return;
+    }
+    if (e.target.closest('#setting-check-update')) {
+      if (typeof manualCheckForUpdate === 'function') manualCheckForUpdate();
+      return;
+    }
+    if (e.target.closest('#setting-install-update')) {
+      if (typeof openPendingUpdateDialog === 'function') openPendingUpdateDialog();
       return;
     }
     const btn = e.target.closest('#setting-register-cli');

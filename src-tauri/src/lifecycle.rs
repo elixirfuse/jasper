@@ -14,6 +14,8 @@ use crate::{
 /// registers custom plugins, protocols, state, commands, and starts the event loop.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    config::apply_disable_gpu_from_config();
+
     let builder = tauri::Builder::default();
 
     #[cfg(desktop)]

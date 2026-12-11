@@ -266,6 +266,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (typeof registerExternalOpenListener === 'function') registerExternalOpenListener();
   registerCloseFlush();
   await _replayPendingCliEvents();
+  if (typeof maybeAutoCheckForUpdate === 'function') maybeAutoCheckForUpdate();
 });
 
 // ── Plugin boot / shutdown (TODO.md §11) ──────────────────────────────────

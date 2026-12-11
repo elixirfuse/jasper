@@ -143,14 +143,14 @@ async function _fallbackOpenPeriodicNote(period, date) {
     if (e && e.code === 'AlreadyExists') {
       openFileInEditor(title, relPath);
     } else {
-      showToast(`Create failed: ${(e && (e.message || e.code)) || e}`);
+      showToast(I18n.t('periodic.create_failed', { message: (e && (e.message || e.code)) || e }));
       return null;
     }
   }
   if (created && templateWarning) {
     showToast(I18n.t('periodic.template_missing', { path: templateWarning }));
   } else if (created) {
-    showToast(`Created: ${title}.md`);
+    showToast(I18n.t('periodic.created', { name: `${title}.md` }));
   }
   if (created && typeof scheduleSidebarViewsRefresh === 'function') scheduleSidebarViewsRefresh();
   return { rel_path: relPath, title, created, template_warning: templateWarning };
@@ -177,7 +177,7 @@ async function openPeriodicNote(period, dateOrIso) {
         if (res.template_warning) {
           showToast(I18n.t('periodic.template_missing', { path: res.template_warning }));
         } else {
-          showToast(`Created: ${res.title}.md`);
+          showToast(I18n.t('periodic.created', { name: `${res.title}.md` }));
         }
         if (typeof scheduleSidebarViewsRefresh === 'function') scheduleSidebarViewsRefresh();
       }

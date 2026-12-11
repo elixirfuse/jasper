@@ -228,7 +228,7 @@ function bindSettingsEvents() {
         const v = e.target.value;
         const bad = /(^|[/\\])\.\.([/\\]|$)/.test(v) || v.startsWith('/') || v.includes('\\');
         if (bad) {
-          e.target.setCustomValidity('Folder must be a relative path inside the vault (no "..", leading "/", or "\\").');
+          e.target.setCustomValidity(I18n.t('settings.periodic.folder_invalid'));
           e.target.reportValidity();
         } else {
           e.target.setCustomValidity('');

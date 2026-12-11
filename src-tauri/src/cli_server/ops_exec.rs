@@ -62,6 +62,17 @@ fn execute(state: &VaultSession, op: VaultOp, first_day: u32) -> Result<String, 
             | VaultOp::PeriodicInsert { .. }
     ) {
         let cfg = crate::commands::periodic::periodic_config_from_state(state);
+        let period = match &op {
+            VaultOp::PeriodicPath { period, .. }
+            | VaultOp::PeriodicRead { period, .. }
+            | VaultOp::PeriodicInsert { period, .. } => *period,
+            _ => unreachable!("guarded by the matches! above"),
+        };
+        crate::cli::ops_periodic::ensure_period_enabled(
+            &cfg,
+            &crate::plugins::load_core_plugins(&root),
+            period,
+        )?;
         if !op.is_write() {
             return crate::cli::ops_periodic::execute_periodic_op(
                 &root, &cfg, &tpl, first_day, &op,

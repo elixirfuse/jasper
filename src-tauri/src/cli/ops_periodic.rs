@@ -1,12 +1,15 @@
 //! Execution helpers and tests for periodic CLI verbs (`daily:*`, `weekly:*`,
 //! `monthly:*`, `quarterly:*`).
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::ops::{insert_text, OpResult, TemplateCfg, VaultOp};
 use crate::commands::periodic::{ancestor_folders, ensure_ancestor_folders};
 use crate::commands::templates::engine::substitute_template_vars_for_date;
-use crate::periodic_notes::{now_local_date_hms, resolve_rel_path, CivilDate, PeriodicNotesConfig};
+use crate::periodic_notes::{
+    now_local_date_hms, resolve_rel_path, CivilDate, Period, PeriodicNotesConfig,
+};
 use crate::{fsio, security, VaultError};
 
 fn target_date_and_hms(date: Option<&str>) -> Result<(CivilDate, (u32, u32, u32)), VaultError> {
@@ -17,6 +20,31 @@ fn target_date_and_hms(date: Option<&str>) -> Result<(CivilDate, (u32, u32, u32)
         _ => today,
     };
     Ok((d, hms))
+}
+
+/// Refuse a periodic verb whose cadence is switched off, the same rule the GUI
+/// applies (`isPeriodicEnabled` in `ui/periodic_notes.js`): daily needs the
+/// `daily-notes` core plugin, the others `periodic-notes`, and each cadence
+/// its own `periodic_<period>_enabled` toggle.
+pub fn ensure_period_enabled(
+    cfg: &PeriodicNotesConfig,
+    core_plugins: &BTreeMap<String, bool>,
+    period: Period,
+) -> Result<(), VaultError> {
+    let plugin = if period == Period::Daily {
+        "daily-notes"
+    } else {
+        "periodic-notes"
+    };
+    let plugin_on = core_plugins.get(plugin) != Some(&false);
+    if plugin_on && cfg.for_period(period).enabled {
+        Ok(())
+    } else {
+        Err(VaultError::InvalidPath(format!(
+            "{} notes are disabled in this vault",
+            period.as_str()
+        )))
+    }
 }
 
 /// Echo-suppression paths for periodic write ops (ancestor dirs + note file).
@@ -117,7 +145,6 @@ pub fn execute_periodic_op(
 mod tests {
     use super::*;
     use crate::cli::ops::parse_op;
-    use crate::periodic_notes::Period;
     use serde_json::{Map, Value};
     use std::fs;
     use tempfile::tempdir;
@@ -211,5 +238,20 @@ mod tests {
         .unwrap();
         assert!(read_res.message.contains("# 2026-Q4"));
         assert!(read_res.message.contains("- Ship periodic notes"));
+    }
+
+    #[test]
+    fn disabled_cadence_or_core_plugin_is_refused() {
+        let mut map = Map::new();
+        map.insert("periodic_weekly_enabled".into(), Value::Bool(false));
+        let cfg = PeriodicNotesConfig::from_vault_config(&map);
+        let mut core = BTreeMap::new();
+        assert!(ensure_period_enabled(&cfg, &core, Period::Daily).is_ok());
+        assert!(ensure_period_enabled(&cfg, &core, Period::Weekly).is_err());
+        core.insert("daily-notes".to_owned(), false);
+        assert!(ensure_period_enabled(&cfg, &core, Period::Daily).is_err());
+        assert!(ensure_period_enabled(&cfg, &core, Period::Monthly).is_ok());
+        core.insert("periodic-notes".to_owned(), false);
+        assert!(ensure_period_enabled(&cfg, &core, Period::Monthly).is_err());
     }
 }

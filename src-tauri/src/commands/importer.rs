@@ -50,7 +50,7 @@ pub async fn import_pick_source(
     format: Option<String>,
     kind: String,
 ) -> Result<Option<PickedSource>, VaultError> {
-    clone_root(&state)?;
+    let root = clone_root(&state)?;
     let fmt = format.as_deref().map(parse_format_arg).transpose()?;
     let mut dialog = app.dialog().file();
     if let Some(f) = fmt {
@@ -75,6 +75,7 @@ pub async fn import_pick_source(
     let path = picked
         .into_path()
         .map_err(|_| VaultError::InvalidPath("picked path is not a local file".into()))?;
+    let path = crate::export_bridge::validate_import_source(&root, &path)?;
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())

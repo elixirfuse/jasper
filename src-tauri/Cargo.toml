@@ -31,6 +31,7 @@ jasper-ui = { path = "../crates/jasper-ui" }
 # Note import engine (Bear, Evernote, Notion zip, Logseq, ...). Pulls zip,
 # csv, bundled SQLite and html5ever into the release binary.
 jasper-import = { path = "../crates/jasper-import" }
+jasper-export = { path = "../crates/jasper-export" }
 tauri = { version = "2", features = ["unstable"] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }

@@ -5,6 +5,8 @@ pub mod config;
 /// "Open file from outside the vault" + OS file-association glue.
 /// `jasper://` deep links (OS-delivered + in-app link clicks).
 pub mod deep_link;
+/// Vault & note export commands (`jasper-export` engine).
+pub mod export;
 pub mod external_open;
 /// Import a file/folder dropped from the OS (Finder/Explorer) into the vault.
 pub mod folder_import;
@@ -64,6 +66,7 @@ pub(crate) use helpers::now_ms;
 pub use bases::*;
 pub use config::*;
 pub use deep_link::*;
+pub use export::*;
 pub use external_open::*;
 pub use folder_import::*;
 pub use fonts::*;

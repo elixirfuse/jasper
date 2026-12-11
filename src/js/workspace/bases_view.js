@@ -170,6 +170,14 @@ function _exportData(format, columns, rows) {
       break;
     default: return;
   }
+  if (window.__TAURI__ && typeof api.transferSaveTextExport === 'function') {
+    api.transferSaveTextExport(`export.${ext}`, ext, content)
+      .then(savedPath => {
+        if (savedPath) showToast(I18n.t('bases.exported'));
+      })
+      .catch(err => showToast(`${I18n.t('transfer.status_failed')}: ${(err && err.message) || err}`));
+    return;
+  }
   const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

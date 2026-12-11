@@ -150,11 +150,20 @@ function renderFileTree() {
         ...(isFile ? [
           { label: I18n.t('menu.open_new_tab'), action: () => openFileInEditor(openName, relPath, null, { newTab: true }) },
           { label: I18n.t('menu.open_right'), action: () => openFileInEditor(openName, relPath, null, { splitDirection: 'horizontal' }) },
+          ...(/\.md$/i.test(relPath) && typeof openExportModal === 'function' ? [
+            { label: I18n.t('file_tree.export_note'), action: () => openExportModal({ scope: 'single-note', scopePath: relPath }) },
+            { label: I18n.t('file_tree.export_pdf'), action: () => { if (typeof exportNoteToPdf === 'function') exportNoteToPdf(relPath); } },
+          ] : []),
           ...(typeof isPublishEnabled === 'function' && isPublishEnabled() ? [
             { label: I18n.t('publish.action_publish_file'), action: () => publishCurrentFile(relPath) },
           ] : []),
           null,
-        ] : []),
+        ] : [
+          ...(typeof openExportModal === 'function' ? [
+            { label: I18n.t('file_tree.export_folder'), action: () => openExportModal({ scope: 'folder', scopePath: relPath }) },
+            null,
+          ] : []),
+        ]),
         { label: I18n.t('menu.copy_path') },
         { label: I18n.t('menu.copy_relative_path') },
         null,
@@ -343,6 +352,7 @@ async function _applyOpenedVault(nodes, meta) {
   // Bookmarks are per-vault in-memory paths (data.js) with no cross-vault
   // meaning — clear them so previous-vault paths don't linger after the switch.
   if (state.bookmarks && typeof state.bookmarks.clear === 'function') state.bookmarks.clear();
+  if (typeof resetExportState === 'function') resetExportState();
   // Tear down the previous vault's plugins before opening the new one
   // (no-op when none are loaded; mirrors the CLI switch path).
   try { await _shutdownPlugins(); } catch (e) { console.error('[plugins] shutdown failed:', e); }

@@ -68,9 +68,12 @@ pub fn set_default_transport(transport: Arc<dyn HttpTransport>) -> bool {
     DEFAULT_TRANSPORT.set(transport).is_ok()
 }
 
-/// The installed default transport, if any.
+/// The installed default transport (per-format override, or process-wide fallback).
 pub fn default_transport() -> Option<Arc<dyn HttpTransport>> {
-    DEFAULT_TRANSPORT.get().cloned()
+    DEFAULT_TRANSPORT
+        .get()
+        .cloned()
+        .or_else(crate::http::default_transport)
 }
 
 /// Importer for Notion API (network picker; no file extensions).

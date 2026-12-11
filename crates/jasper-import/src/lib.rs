@@ -46,6 +46,11 @@ pub mod zipio;
 pub use context::{ImportContext, ImportHooks, ImportLogEntry, ImportStats};
 pub use error::{ImportError, Result};
 pub use formats::{detect_format, importer_for, FormatId, FormatImporter};
+pub use http::{
+    clear_default_transport as clear_default_http_transport,
+    default_transport as default_http_transport,
+    set_default_transport as set_default_http_transport, HttpRequest, HttpResponse, HttpTransport,
+};
 pub use model::{MemoryLoader, SourceEntry, SourceFile, SourceFolder, SourceLoader, SourceRoot};
 pub use options::{DuplicateHandling, ImportOptions};
 pub use options_spec::{

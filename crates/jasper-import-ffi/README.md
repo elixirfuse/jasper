@@ -11,6 +11,7 @@ authoritative C surface and is hand-written (no bindgen step).
 |---|---|
 | `jasper_import_version` | engine semver string |
 | `jasper_import_formats` | JSON array of formats (id, label, extensions, defaultFolder) |
+| `jasper_import_set_http_transport` | register/clear host HTTP callback for network importers |
 | `jasper_import_detect` | best-effort format detection from picked paths |
 | `jasper_import_run` | blocking run; returns run-result JSON |
 | `jasper_import_run_async` | worker-thread run with progress callback |

@@ -50,12 +50,13 @@ pub fn set_default_transport(transport: std::sync::Arc<dyn crate::http::HttpTran
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(transport);
 }
 
-/// The installed default transport, if any.
+/// The installed default transport (per-format override, or process-wide fallback).
 pub fn default_transport() -> Option<std::sync::Arc<dyn crate::http::HttpTransport>> {
     DEFAULT_TRANSPORT
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone()
+        .or_else(crate::http::default_transport)
 }
 
 /// Importer for Airtable (network picker; no file extensions).

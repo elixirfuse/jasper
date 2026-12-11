@@ -24,9 +24,11 @@
 //! be released with [`jasper_import_string_free`] (strings) or
 //! [`jasper_import_job_free`] (job handles).
 
+use base64::Engine as _;
 use jasper_import::{
-    detect_format, importer_for, FormatId, ImportContext, ImportHooks, ImportLogEntry,
-    ImportOptions, SourceRoot,
+    clear_default_http_transport, detect_format, importer_for, set_default_http_transport,
+    FormatId, HttpRequest, HttpResponse, HttpTransport, ImportContext, ImportError, ImportHooks,
+    ImportLogEntry, ImportOptions, SourceRoot,
 };
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::ptr;
@@ -37,6 +39,152 @@ use std::time::SystemTime;
 /// Progress callback: `kind` 0 = status, 1 = progress, 2 = log entry.
 pub type JasperImportProgressCb =
     extern "C" fn(kind: u32, a: u64, b: u64, message: *const c_char, user_data: *mut c_void);
+
+/// Host HTTP callback for network-backed importers (`notion-api`, `airtable-api`,
+/// `onenote`). Must return a NUL-terminated UTF-8 JSON string of shape:
+/// `{"status": 200, "headers": [["k", "v"]], "bodyBase64": "...", "error": null}`
+/// (or `"body"` string instead of `"bodyBase64"`), freed with `free_cb` when provided.
+pub type JasperImportHttpCb = unsafe extern "C" fn(
+    method: *const c_char,
+    url: *const c_char,
+    headers_json: *const c_char,
+    body_ptr: *const u8,
+    body_len: usize,
+    user_data: *mut c_void,
+) -> *mut c_char;
+
+/// Callback used to free the pointer returned by [`JasperImportHttpCb`].
+pub type JasperImportFreeFn = unsafe extern "C" fn(ptr: *mut c_char);
+
+struct FfiHttpTransport {
+    cb: JasperImportHttpCb,
+    free_cb: Option<JasperImportFreeFn>,
+    user_data: *mut c_void,
+}
+
+unsafe impl Send for FfiHttpTransport {}
+unsafe impl Sync for FfiHttpTransport {}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FfiHttpResponsePayload {
+    #[serde(default)]
+    status: u16,
+    #[serde(default)]
+    headers: Vec<(String, String)>,
+    #[serde(default)]
+    body_base64: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+impl HttpTransport for FfiHttpTransport {
+    fn request(&self, request: HttpRequest) -> jasper_import::Result<HttpResponse> {
+        let method = CString::new(request.method.replace('\0', ""))
+            .map_err(|e| ImportError::Network(format!("invalid HTTP method: {e}")))?;
+        let url = CString::new(request.url.replace('\0', ""))
+            .map_err(|e| ImportError::Network(format!("invalid URL: {e}")))?;
+        let headers_val = serde_json::Value::Array(
+            request
+                .headers
+                .iter()
+                .map(|(k, v)| serde_json::json!([k, v]))
+                .collect(),
+        );
+        let headers_c = CString::new(headers_val.to_string())
+            .map_err(|e| ImportError::Network(format!("invalid headers JSON: {e}")))?;
+        let (body_ptr, body_len) = match &request.body {
+            Some(bytes) if !bytes.is_empty() => (bytes.as_ptr(), bytes.len()),
+            _ => (ptr::null(), 0),
+        };
+
+        let raw_ptr = unsafe {
+            (self.cb)(
+                method.as_ptr(),
+                url.as_ptr(),
+                headers_c.as_ptr(),
+                body_ptr,
+                body_len,
+                self.user_data,
+            )
+        };
+        if raw_ptr.is_null() {
+            return Err(ImportError::Network(
+                "HTTP transport callback returned null".into(),
+            ));
+        }
+
+        let payload_str = unsafe {
+            let s = CStr::from_ptr(raw_ptr).to_string_lossy().into_owned();
+            if let Some(free_fn) = self.free_cb {
+                free_fn(raw_ptr);
+            }
+            s
+        };
+
+        let parsed: FfiHttpResponsePayload = serde_json::from_str(&payload_str)
+            .map_err(|e| ImportError::Network(format!("invalid FFI HTTP response JSON: {e}")))?;
+        if let Some(err) = parsed.error.filter(|e| !e.trim().is_empty()) {
+            return Err(ImportError::Network(err));
+        }
+        let body = if let Some(b64) = parsed.body_base64 {
+            let max_b64 = ((jasper_import::http::MAX_RESPONSE_BYTES / 3) + 2) * 4;
+            if b64.len() as u64 > max_b64 {
+                return Err(ImportError::Network(
+                    "HTTP response exceeded maximum allowed size".into(),
+                ));
+            }
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(b64.as_bytes())
+                .map_err(|e| ImportError::Network(format!("invalid base64 HTTP body: {e}")))?;
+            if decoded.len() as u64 > jasper_import::http::MAX_RESPONSE_BYTES {
+                return Err(ImportError::Network(
+                    "HTTP response exceeded maximum allowed size".into(),
+                ));
+            }
+            decoded
+        } else if let Some(text) = parsed.body {
+            if text.len() as u64 > jasper_import::http::MAX_RESPONSE_BYTES {
+                return Err(ImportError::Network(
+                    "HTTP response exceeded maximum allowed size".into(),
+                ));
+            }
+            text.into_bytes()
+        } else {
+            Vec::new()
+        };
+
+        Ok(HttpResponse {
+            status: parsed.status,
+            headers: parsed.headers,
+            body,
+        })
+    }
+}
+
+/// Register (or clear when `cb` is null) the host HTTP transport used by
+/// network-backed importers (`notion-api`, `airtable-api`, `onenote`).
+///
+/// # Safety
+/// If `cb` is non-null, it (and `free_cb` / `user_data` if provided) must
+/// remain valid and thread-safe for the lifetime of any running import.
+#[no_mangle]
+pub unsafe extern "C" fn jasper_import_set_http_transport(
+    cb: Option<JasperImportHttpCb>,
+    free_cb: Option<JasperImportFreeFn>,
+    user_data: *mut c_void,
+) {
+    match cb {
+        Some(cb) => set_default_http_transport(Arc::new(FfiHttpTransport {
+            cb,
+            free_cb,
+            user_data,
+        })),
+        None => clear_default_http_transport(),
+    }
+}
 
 /// Opaque background-job handle.
 pub struct JasperImportJob {
@@ -504,5 +652,45 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(out).unwrap();
         assert_eq!(parsed["ok"], serde_json::Value::Bool(false));
         assert!(parsed["error"].as_str().unwrap().contains("unknown format"));
+    }
+
+    #[test]
+    fn http_transport_bridge_roundtrip() {
+        unsafe extern "C" fn mock_http(
+            method: *const c_char,
+            url: *const c_char,
+            _headers_json: *const c_char,
+            _body_ptr: *const u8,
+            _body_len: usize,
+            _user_data: *mut c_void,
+        ) -> *mut c_char {
+            let m = CStr::from_ptr(method).to_str().unwrap();
+            let u = CStr::from_ptr(url).to_str().unwrap();
+            let payload = serde_json::json!({
+                "status": 200,
+                "headers": [["Content-Type", "application/json"]],
+                "bodyBase64": base64::engine::general_purpose::STANDARD.encode(
+                    format!("{{\"method\":\"{m}\",\"url\":\"{u}\"}}")
+                ),
+            });
+            CString::new(payload.to_string()).unwrap().into_raw()
+        }
+        unsafe extern "C" fn mock_free(ptr: *mut c_char) {
+            if !ptr.is_null() {
+                drop(CString::from_raw(ptr));
+            }
+        }
+
+        unsafe {
+            jasper_import_set_http_transport(Some(mock_http), Some(mock_free), ptr::null_mut())
+        };
+        let transport = jasper_import::default_http_transport().expect("transport installed");
+        let resp = transport
+            .request(HttpRequest::get("https://api.example.test/v1/pages"))
+            .unwrap();
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.json().unwrap()["method"], "GET");
+        unsafe { jasper_import_set_http_transport(None, None, ptr::null_mut()) };
+        assert!(jasper_import::default_http_transport().is_none());
     }
 }

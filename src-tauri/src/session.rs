@@ -66,6 +66,8 @@ pub struct VaultSession {
     pub(crate) active_types_config: Arc<Mutex<JsonMap>>,
     /// Picked import source and the running import, if any.
     pub(crate) import: crate::import_bridge::ImportSlots,
+    /// Picked export destination and the running export, if any.
+    pub(crate) export: crate::export_bridge::ExportSlots,
     /// Jasper Publish state for this vault (picked output dir, cancel token,
     /// preview server). Per session so one window's publish run or preview
     /// never acts on another window's vault.
@@ -90,6 +92,7 @@ impl VaultSession {
             active_workspace: Arc::new(Mutex::new(workspace::WorkspaceState::default_tree())),
             active_types_config: Arc::new(Mutex::new(JsonMap::new())),
             import: Default::default(),
+            export: Default::default(),
             publish: Default::default(),
         }
     }
@@ -149,6 +152,7 @@ impl VaultSession {
     pub(crate) fn clear_identity(&self) {
         *self.identity_guard() = None;
         self.import.reset();
+        self.export.reset();
         self.publish.reset();
     }
 }

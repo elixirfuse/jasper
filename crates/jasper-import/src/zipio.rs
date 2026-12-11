@@ -157,6 +157,41 @@ mod full {
             self.index.keys().cloned().collect()
         }
 
+        /// Inspect up to `limit` normalized file entry names without reading
+        /// every entry or decompressing payloads (for format auto-detection).
+        pub fn peek_entry_names(file: &SourceFile, limit: usize) -> Vec<String> {
+            let reader: Box<dyn ReadSeek> = match file.open_seekable() {
+                Some(Ok(r)) => r,
+                Some(Err(_)) => return Vec::new(),
+                None => match file.read_bytes() {
+                    Ok(bytes) => Box::new(std::io::Cursor::new(bytes)),
+                    Err(_) => return Vec::new(),
+                },
+            };
+            let Ok(mut archive) = zip::ZipArchive::new(reader) else {
+                return Vec::new();
+            };
+            let mut out = Vec::with_capacity(limit.min(archive.len()));
+            for i in 0..archive.len() {
+                if out.len() >= limit {
+                    break;
+                }
+                let Ok(f) = archive.by_index_raw(i) else {
+                    continue;
+                };
+                if f.is_dir() {
+                    continue;
+                }
+                let Ok(raw) = f.name() else {
+                    continue;
+                };
+                if let Some(name) = safe_entry_name(raw.as_ref()) {
+                    out.push(name);
+                }
+            }
+            out
+        }
+
         /// Adapt every file entry into a [`SourceFolder`] snapshot rooted at
         /// `root_name`. Nested paths become nested folders; bytes load lazily.
         pub fn to_source_folder(&self, root_name: &str) -> Result<SourceFolder> {
@@ -485,6 +520,9 @@ mod stub_impl {
             false
         }
         pub fn names(&self) -> Vec<String> {
+            Vec::new()
+        }
+        pub fn peek_entry_names(_file: &crate::model::SourceFile, _limit: usize) -> Vec<String> {
             Vec::new()
         }
         pub fn to_source_folder(&self, _root_name: &str) -> Result<SourceFolder> {

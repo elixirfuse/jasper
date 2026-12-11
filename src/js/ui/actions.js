@@ -466,6 +466,11 @@ function handleAction(action, btn) {
             label: activeTab && activeTab.pinned ? I18n.t('menu.unpin') : I18n.t('menu.pin'),
             action: () => { togglePinTab(state.workspace, leafId, tabId); requestSaveWorkspace(); },
           },
+          ...(activeTab && activeTab.type === 'md' && activeTab.path ? [
+            null,
+            { label: I18n.t('file_tree.export_note'), action: () => openExportModal({ scope: 'single-note', scopePath: activeTab.path }) },
+            { label: I18n.t('file_tree.export_pdf'), action: () => { if (typeof exportNoteToPdf === 'function') exportNoteToPdf(activeTab.path); } },
+          ] : []),
           ...(activeTab && activeTab.path && typeof isPublishEnabled === 'function' && isPublishEnabled() ? [
             null,
             { label: I18n.t('publish.action_publish_file'), action: () => publishCurrentFile(activeTab.path) },
@@ -532,6 +537,24 @@ function handleAction(action, btn) {
 
     case 'confirm-install-update':
       if (typeof confirmInstallUpdate === 'function') confirmInstallUpdate();
+      break;
+
+    case 'open-exporter':
+      if (typeof openExportModal === 'function') openExportModal({ scope: 'vault' });
+      break;
+
+    case 'export-current-note': {
+      const tab = typeof _activeTab === 'function' ? _activeTab() : null;
+      if (!tab || tab.type !== 'md' || !tab.path) {
+        showToast(I18n.t('pdf.no_active_note'));
+      } else if (typeof openExportModal === 'function') {
+        openExportModal({ scope: 'single-note', scopePath: tab.path });
+      }
+      break;
+    }
+
+    case 'export-pdf':
+      if (typeof exportNoteToPdf === 'function') exportNoteToPdf();
       break;
 
     default:

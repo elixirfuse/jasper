@@ -242,7 +242,7 @@ pub fn detect_format(source: &SourceRoot) -> Option<FormatId> {
     }
 
     // Extension-distribution detection.
-    let (jsons, htmls, enex, csvs, md, textbundle, tomboy) = (
+    let (jsons, htmls, enex, csvs, md, textbundle, tomboy, bear, onenote_file, sdocx, sqlite, zips) = (
         count(&|f| f.extension == "json"),
         count(&|f| matches!(f.extension.as_str(), "html" | "htm")),
         count(&|f| f.extension == "enex"),
@@ -250,10 +250,27 @@ pub fn detect_format(source: &SourceRoot) -> Option<FormatId> {
         count(&|f| matches!(f.extension.as_str(), "md" | "markdown")),
         count(&|f| matches!(f.extension.as_str(), "textbundle" | "textpack")),
         count(&|f| f.extension == "note"),
+        count(&|f| f.extension == "bear2bk"),
+        count(&|f| matches!(f.extension.as_str(), "one" | "onepkg" | "onepkg2")),
+        count(&|f| f.extension == "sdocx"),
+        count(&|f| matches!(f.extension.as_str(), "sqlite" | "store")),
+        count(&|f| f.extension == "zip"),
     );
 
     if enex > 0 {
         return Some(FormatId::EvernoteEnex);
+    }
+    if bear > 0 {
+        return Some(FormatId::Bear);
+    }
+    if onenote_file > 0 {
+        return Some(FormatId::OneNoteFile);
+    }
+    if sdocx > 0 {
+        return Some(FormatId::SamsungNotes);
+    }
+    if sqlite > 0 {
+        return Some(FormatId::AppleNotes);
     }
     if textbundle > 0 {
         return Some(FormatId::Textbundle);
@@ -264,6 +281,17 @@ pub fn detect_format(source: &SourceRoot) -> Option<FormatId> {
     if tomboy > 0 {
         return Some(FormatId::Tomboy);
     }
+
+    // Stream central-directory entry names for `.zip` containers (no full read).
+    if zips > 0 {
+        for file in files.iter().filter(|f| f.extension == "zip") {
+            let entries = crate::zipio::ZipSource::peek_entry_names(file, 128);
+            if let Some(detected) = classify_zip_entries(&entries) {
+                return Some(detected);
+            }
+        }
+    }
+
     if htmls > 0 && htmls >= jsons {
         return Some(FormatId::Html);
     }
@@ -277,6 +305,75 @@ pub fn detect_format(source: &SourceRoot) -> Option<FormatId> {
         return Some(FormatId::RoamJson);
     }
     None
+}
+
+fn classify_zip_entries(entries: &[String]) -> Option<FormatId> {
+    if entries.is_empty() {
+        return None;
+    }
+    let has_info_json = entries
+        .iter()
+        .any(|e| e == "info.json" || e.ends_with("/info.json"));
+    let has_text_md = entries.iter().any(|e| {
+        e == "text.md"
+            || e == "text.markdown"
+            || e.ends_with("/text.md")
+            || e.ends_with("/text.markdown")
+    });
+    if has_info_json && has_text_md {
+        return Some(FormatId::Textbundle);
+    }
+    if entries
+        .iter()
+        .any(|e| e == "Content.json" || e.ends_with("/Content.json") || e.ends_with(".sdocx"))
+    {
+        return Some(FormatId::SamsungNotes);
+    }
+    if entries
+        .iter()
+        .any(|e| (e.starts_with("Keep/") || e.contains("/Keep/")) && e.ends_with(".json"))
+    {
+        return Some(FormatId::KeepJson);
+    }
+    if entries.iter().any(|e| {
+        e == "database.sqlite" || e.ends_with("/database.sqlite") || e.contains(".textbundle/")
+    }) {
+        return Some(FormatId::Bear);
+    }
+    let has_notion_id_entry = entries.iter().any(|e| {
+        let is_doc = e.ends_with(".html") || e.ends_with(".htm") || e.ends_with(".csv");
+        let is_nested_export = e.starts_with("Export-") && e.ends_with(".zip");
+        is_nested_export || (is_doc && has_notion_hex_suffix(e))
+    });
+    if has_notion_id_entry {
+        return Some(FormatId::Notion);
+    }
+    if entries
+        .iter()
+        .any(|e| e.ends_with(".html") || e.ends_with(".htm"))
+    {
+        return Some(FormatId::Html);
+    }
+    if entries
+        .iter()
+        .any(|e| e.ends_with(".md") || e.ends_with(".markdown"))
+    {
+        return Some(FormatId::MarkdownFolder);
+    }
+    None
+}
+
+fn has_notion_hex_suffix(path: &str) -> bool {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let stem = file
+        .strip_suffix(".html")
+        .or_else(|| file.strip_suffix(".htm"))
+        .or_else(|| file.strip_suffix(".csv"))
+        .unwrap_or(file);
+    let Some((prefix, hex)) = stem.rsplit_once(' ') else {
+        return false;
+    };
+    !prefix.is_empty() && hex.len() == 32 && hex.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 #[cfg(test)]
@@ -317,5 +414,55 @@ mod tests {
             SourceFile::from_bytes("mystery.bin", b"\x00\x01".to_vec()),
         )]);
         assert_eq!(detect_format(&root), None);
+    }
+
+    #[test]
+    fn detects_bear_onenote_sdocx_and_sqlite() {
+        for (name, expected) in [
+            ("backup.bear2bk", FormatId::Bear),
+            ("Section.onepkg2", FormatId::OneNoteFile),
+            ("Notes.sdocx", FormatId::SamsungNotes),
+            ("NoteStore.sqlite", FormatId::AppleNotes),
+        ] {
+            let root = SourceRoot::new(vec![crate::model::SourceEntry::File(
+                SourceFile::from_bytes(name, Vec::new()),
+            )]);
+            assert_eq!(detect_format(&root), Some(expected), "{name}");
+        }
+    }
+
+    #[cfg(feature = "zip")]
+    #[test]
+    fn detects_zip_containers_without_full_decompression() {
+        let make_zip = |names: &[&str]| {
+            let entries: Vec<(String, Vec<u8>)> = names
+                .iter()
+                .map(|n| ((*n).to_string(), Vec::new()))
+                .collect();
+            let bytes = crate::zipio::write_zip(&entries).unwrap();
+            SourceRoot::new(vec![crate::model::SourceEntry::File(
+                SourceFile::from_bytes("export.zip", bytes),
+            )])
+        };
+
+        assert_eq!(
+            detect_format(&make_zip(&[
+                "Note.textbundle/info.json",
+                "Note.textbundle/text.markdown"
+            ])),
+            Some(FormatId::Textbundle)
+        );
+        assert_eq!(
+            detect_format(&make_zip(&["Takeout/Keep/Note1.json"])),
+            Some(FormatId::KeepJson)
+        );
+        assert_eq!(
+            detect_format(&make_zip(&["Home 0123456789abcdef0123456789abcdef.html"])),
+            Some(FormatId::Notion)
+        );
+        assert_eq!(
+            detect_format(&make_zip(&["database.sqlite", "info.json"])),
+            Some(FormatId::Bear)
+        );
     }
 }

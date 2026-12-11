@@ -142,6 +142,33 @@ pub trait HttpTransport: Send + Sync {
     fn request(&self, request: HttpRequest) -> Result<HttpResponse>;
 }
 
+static DEFAULT_HTTP_TRANSPORT: std::sync::Mutex<Option<std::sync::Arc<dyn HttpTransport>>> =
+    std::sync::Mutex::new(None);
+
+/// Install a process-wide fallback [`HttpTransport`] used by network importers
+/// (`notion-api`, `airtable-api`, `onenote`) when a per-format transport has
+/// not been installed.
+pub fn set_default_transport(transport: std::sync::Arc<dyn HttpTransport>) {
+    *DEFAULT_HTTP_TRANSPORT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(transport);
+}
+
+/// Clear the process-wide fallback [`HttpTransport`].
+pub fn clear_default_transport() {
+    *DEFAULT_HTTP_TRANSPORT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
+
+/// Read the process-wide fallback [`HttpTransport`], if installed.
+pub fn default_transport() -> Option<std::sync::Arc<dyn HttpTransport>> {
+    DEFAULT_HTTP_TRANSPORT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
 /// A canned-response transport for tests.
 pub struct MockTransport {
     #[allow(clippy::type_complexity)] // handler shape is the transport contract
@@ -221,5 +248,24 @@ mod tests {
         let snippet = msg.split_once(": ").unwrap().1.split_once(": ").unwrap().1;
         assert_eq!(snippet.chars().count(), 300);
         assert!(snippet.starts_with('x'));
+    }
+
+    #[test]
+    fn default_transport_fallback_roundtrip() {
+        struct ClearGuard;
+        impl Drop for ClearGuard {
+            fn drop(&mut self) {
+                clear_default_transport();
+            }
+        }
+        let _guard = ClearGuard;
+        let t = std::sync::Arc::new(MockTransport::always_json(
+            200,
+            serde_json::json!({"ok": 1}),
+        ));
+        set_default_transport(t);
+        assert!(default_transport().is_some());
+        clear_default_transport();
+        assert!(default_transport().is_none());
     }
 }

@@ -45,6 +45,26 @@ const char *jasper_import_version(void);
 const char *jasper_import_formats(void);
 
 /*
+ * Optional host HTTP transport callback for network-backed importers
+ * (notion-api, airtable-api, onenote). Must return a NUL-terminated UTF-8
+ * JSON string: {"status":200,"headers":[["k","v"]],"bodyBase64":"...","error":null}
+ * (or "body" string). If free_cb is non-NULL, it is called to release the
+ * returned pointer.
+ */
+typedef char *(*jasper_import_http_cb)(const char *method,
+                                       const char *url,
+                                       const char *headers_json,
+                                       const uint8_t *body_ptr,
+                                       uintptr_t body_len,
+                                       void *user_data);
+typedef void (*jasper_import_free_fn)(char *ptr);
+
+/* Register (or pass NULL cb to clear) the host HTTP transport. */
+void jasper_import_set_http_transport(jasper_import_http_cb cb,
+                                      jasper_import_free_fn free_cb,
+                                      void *user_data);
+
+/*
  * Best-effort format detection for picked paths.
  * paths_json: UTF-8 JSON array of path strings, NUL-terminated.
  * Returns {"format": "<id>" | null}; free with jasper_import_string_free.

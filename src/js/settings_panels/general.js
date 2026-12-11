@@ -32,6 +32,16 @@ SETTINGS_PANELS.general = `
         <label class="toggle"><input type="checkbox" id="setting-auto-update" aria-labelledby="setting-general-auto-update-lbl" aria-describedby="setting-general-auto-update-desc" checked /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
       </div>
     </div>
+    <div class="settings-item">
+      <div class="settings-item-info">
+        <div class="settings-item-label" id="setting-general-check-update-lbl" data-i18n-text="settings.general.check_updates">Check for updates</div>
+        <div class="settings-item-desc" id="setting-update-status" data-i18n-text="settings.general.check_updates_desc">Check for a newer version of Jasper.</div>
+      </div>
+      <div class="settings-item-control settings-item-control--row">
+        <button class="settings-btn primary hidden" id="setting-install-update" data-i18n-text="updater.install_btn">Install &amp; restart</button>
+        <button class="settings-btn" id="setting-check-update" data-i18n-text="settings.general.check_updates_btn" aria-labelledby="setting-general-check-update-lbl" aria-describedby="setting-update-status">Check for updates</button>
+      </div>
+    </div>
     <div class="settings-group-heading" data-i18n-text="settings.general.lang_section">Language</div>
     <div class="settings-item">
       <div class="settings-item-info">

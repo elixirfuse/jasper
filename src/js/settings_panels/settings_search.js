@@ -89,6 +89,7 @@ function renderSettingsSearch(query) {
   document.getElementById('settings-modal')?.classList.add('settings-searching');
 
   const tokens = _settingsSearchQuery.toLowerCase().split(/\s+/).filter(Boolean);
+  const isMac = document.body.classList.contains('platform-mac');
   content.innerHTML = '';
   let total = 0;
 
@@ -96,7 +97,11 @@ function renderSettingsSearch(query) {
     const tab = nav.dataset.tab;
     const title = nav.textContent.trim();
     const box = _panelFragment(tab);
-    const rows = box ? [...box.querySelectorAll('.settings-item')].filter(r => _rowMatches(r, tokens)) : [];
+    const rows = box
+      ? [...box.querySelectorAll('.settings-item')].filter(
+          r => (!isMac || !r.classList.contains('platform-non-mac-only')) && _rowMatches(r, tokens)
+        )
+      : [];
     const titleHit = tokens.every(t => title.toLowerCase().includes(t));
     if (!rows.length && !titleHit) return;
 

@@ -220,11 +220,10 @@ function _applySettingsToPanel() {
     if (autoUp) autoUp.checked = !s.update_disabled;
     const gpu = $('setting-gpu');
     if (gpu) gpu.checked = !s.disable_gpu;
-    const frame = $('setting-frame');
-    if (frame) frame.checked = s.frame !== 'custom';
     const schemeSelect = $('setting-color-scheme');
     if (schemeSelect) schemeSelect.value = s.theme || 'system';
   }
+  if (typeof syncUpdateSettingsUi === 'function') syncUpdateSettingsUi();
 
   // Vim keymap checkbox: per-device (localStorage), so reflect it even with no vault.
   const vimBox = $('setting-vim-mode');

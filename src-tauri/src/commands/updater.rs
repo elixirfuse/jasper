@@ -14,10 +14,12 @@
 //! Both `check_for_update` and `install_update` reject any window whose
 //! label starts with `floating-` — those windows are user-created pop-outs
 //! that shouldn't control the app's update lifecycle. `install_update`
-//! additionally requires a verified user gesture (the frontend must obtain
-//! explicit consent via a modal that cannot be triggered programmatically).
-//! This is enforced by requiring the call to come from the `main` window
-//! only — floating windows and other non-main contexts get a hard error.
+//! additionally requires the `main` window. The frontend only calls it from
+//! the update dialog, but that is NOT an enforced user gesture: plugins share
+//! the main webview's IPC and can invoke `check_for_update` then
+//! `install_update` directly. What bounds that is minisign verification
+//! (only a correctly signed release installs) plus the restart. Gating install
+//! behind a native Rust dialog, as `import_run` does, would close it.
 
 use serde::Serialize;
 use std::collections::HashMap;
@@ -82,8 +84,27 @@ fn guard_updater_window(window: &WebviewWindow, install: bool) -> Result<(), Str
     Ok(())
 }
 
+/// Returns true when an automatic startup check should be skipped because
+/// the user disabled automatic updates (`update_disabled == true`). Manual
+/// checks (`auto_check == false`) always proceed.
+pub(crate) fn should_skip_auto_update(update_disabled: bool, auto_check: bool) -> bool {
+    update_disabled && auto_check
+}
+
+/// True when `plugins.updater.pubkey` is missing, empty, or still the
+/// `PLACEHOLDER_...` value `tauri.conf.json` ships with. Automatic startup
+/// checks are skipped in that state: with no real signing key and no published
+/// `latest.json`, they would make a request on every launch that can never
+/// succeed. Manual checks still run so the failure stays visible.
+pub(crate) fn updater_key_is_placeholder(pubkey: Option<&str>) -> bool {
+    pubkey
+        .map(str::trim)
+        .is_none_or(|k| k.is_empty() || k.starts_with("PLACEHOLDER"))
+}
+
 /// Ask the configured update endpoint whether a newer signed release exists.
-/// Returns `None` when already up to date. On `Some`, stashes the `Update`
+/// Returns `None` when already up to date (or when `auto_check` is true and
+/// `update_disabled` is enabled in global config). On `Some`, stashes the `Update`
 /// handle under the calling window's label for a subsequent
 /// [`install_update`] call from that same window — checking again before
 /// installing simply replaces that window's stashed handle. `None` clears
@@ -92,8 +113,31 @@ fn guard_updater_window(window: &WebviewWindow, install: bool) -> Result<(), Str
 pub async fn check_for_update(
     app: AppHandle,
     window: WebviewWindow,
+    state: tauri::State<'_, crate::AppState>,
+    auto_check: Option<bool>,
 ) -> Result<Option<UpdateInfo>, String> {
     guard_updater_window(&window, false)?;
+
+    let update_disabled = {
+        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+        cfg.update_disabled
+    };
+    let auto_check = auto_check.unwrap_or(false);
+    if should_skip_auto_update(update_disabled, auto_check) {
+        return Ok(None);
+    }
+    if auto_check {
+        let pubkey = app
+            .config()
+            .plugins
+            .0
+            .get("updater")
+            .and_then(|u| u.get("pubkey"))
+            .and_then(|k| k.as_str());
+        if updater_key_is_placeholder(pubkey) {
+            return Ok(None);
+        }
+    }
 
     let update = app
         .updater()
@@ -149,4 +193,29 @@ pub async fn install_update(app: AppHandle, window: WebviewWindow) -> Result<(),
         .map_err(|e| e.to_string())?;
 
     app.restart();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{should_skip_auto_update, updater_key_is_placeholder};
+
+    #[test]
+    fn placeholder_or_missing_pubkey_blocks_auto_check() {
+        assert!(updater_key_is_placeholder(None));
+        assert!(updater_key_is_placeholder(Some("  ")));
+        assert!(updater_key_is_placeholder(Some(
+            "PLACEHOLDER_NOT_A_REAL_KEY__replace_with_output_of__cargo_tauri_signer_generate__before_any_release_build"
+        )));
+        assert!(!updater_key_is_placeholder(Some(
+            "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWdu"
+        )));
+    }
+
+    #[test]
+    fn skips_only_when_auto_check_and_disabled() {
+        assert!(should_skip_auto_update(true, true));
+        assert!(!should_skip_auto_update(true, false));
+        assert!(!should_skip_auto_update(false, true));
+        assert!(!should_skip_auto_update(false, false));
+    }
 }

@@ -136,9 +136,9 @@ function bindSettingsEvents() {
       if (typeof refreshSidebarViews === 'function') refreshSidebarViews();
     }
     // Global flags persisted to jasper.json via setSettings.
-    // setting-auto-update / setting-gpu / setting-frame are persisted to the
-    // global config but not yet acted on at startup. See the doc comments on
-    // GlobalConfig.update_disabled / disable_gpu / frame (config/types.rs).
+    // setting-auto-update gates the startup update check (core/updater.js);
+    // setting-gpu is applied by config/gpu.rs on the next launch. See the doc
+    // comments on GlobalConfig.update_disabled / disable_gpu (config/types.rs).
     if (e.target.id === 'setting-auto-update') {
       if (!state.settings) state.settings = {};
       state.settings.update_disabled = !e.target.checked;
@@ -148,11 +148,7 @@ function bindSettingsEvents() {
       if (!state.settings) state.settings = {};
       state.settings.disable_gpu = !e.target.checked;
       _persistSettings();
-    }
-    if (e.target.id === 'setting-frame') {
-      if (!state.settings) state.settings = {};
-      state.settings.frame = e.target.checked ? 'native' : 'custom';
-      _persistSettings();
+      if (typeof showToast === 'function') showToast(I18n.t('settings.appearance.gpu_restart_notice'));
     }
     // Show ribbon toggle: per-vault, persisted to app.json.
     if (e.target.id === 'toggle-ribbon-setting') {
@@ -278,6 +274,14 @@ function bindSettingsEvents() {
         if (typeof _applyFontFamily === 'function') _applyFontFamily('');
         _setVaultConfigKey('font_family', '');
       }
+      return;
+    }
+    if (e.target.closest('#setting-check-update')) {
+      if (typeof manualCheckForUpdate === 'function') manualCheckForUpdate();
+      return;
+    }
+    if (e.target.closest('#setting-install-update')) {
+      if (typeof openPendingUpdateDialog === 'function') openPendingUpdateDialog();
       return;
     }
     const btn = e.target.closest('#setting-register-cli');

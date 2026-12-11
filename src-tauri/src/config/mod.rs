@@ -9,7 +9,10 @@
 //!     hex chars (mirrors Obsidian's `ct(16)`).
 //!   - a `vault_path` convenience pointer (the registry is the source of truth).
 //!   - global flags from the EH-0015 schema (`insider`, `update_disabled`,
-//!     `disable_gpu`, `frame`, `cli`). Ad-block/icon are intentionally
+//!     `disable_gpu`, `frame`, `cli`). `update_disabled` skips automatic update
+//!     checks on startup; `disable_gpu` applies software-rendering env flags on
+//!     Linux/Windows before webview creation; `frame` is retained for schema
+//!     compatibility (unused in UI). Ad-block/icon are intentionally
 //!     omitted: those subsystems don't exist yet.
 //!
 //! **Appearance** (`accent_color`, `font_size`, `delete_mode`) is **per-vault**,
@@ -35,6 +38,8 @@
 
 /// Global date/time display preferences (format, first weekday, 24h clock).
 pub mod datetime;
+/// Pre-init software rendering flags from `jasper.json` (`disable_gpu`).
+pub mod gpu;
 /// Disk I/O helpers for loading and saving configuration files.
 pub mod io;
 /// Vault registry management (adding, removing, and resolving vaults).
@@ -48,6 +53,7 @@ pub mod window;
 mod tests;
 
 // Re-exports
+pub use gpu::apply_disable_gpu_from_config;
 pub use io::{
     load_global, load_settings, save_global, save_settings, MAX_VAULT_JSON_SIZE, VAULT_CONFIG_DIR,
 };

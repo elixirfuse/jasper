@@ -186,6 +186,9 @@ function bindEvents() {
       closeVaultManager();
     }
   });
+  $('update-dialog')?.addEventListener('click', e => {
+    if (e.target === $('update-dialog') && typeof closeUpdateDialog === 'function') closeUpdateDialog();
+  });
 
   // ── Input events
   $('qs-input')?.addEventListener('input', e => renderQuickSwitcherResults(e.target.value));
@@ -217,6 +220,7 @@ function bindEvents() {
       else $('note-composer-confirm-modal')?.classList.add('hidden');
       if (typeof closeWebViewerClearDataModal === 'function') closeWebViewerClearDataModal();
       else $('wv-clear-data-modal')?.classList.add('hidden');
+      if (typeof closeUpdateDialog === 'function') closeUpdateDialog();
       hideContextMenu();
       return;
     }

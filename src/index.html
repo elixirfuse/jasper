@@ -720,6 +720,19 @@
     </div>
   </div>
 
+  <!-- Self-updater consent modal (EH-0010) -->
+  <div class="modal-overlay hidden" id="update-dialog" role="dialog" aria-modal="true" aria-labelledby="update-dialog-title">
+    <div class="confirm-dialog">
+      <h2 id="update-dialog-title" class="confirm-dialog-title" data-i18n-text="updater.dialog_title">Update available</h2>
+      <p class="confirm-dialog-message" id="update-dialog-message"></p>
+      <p class="confirm-dialog-sub update-dialog-notes hidden" id="update-dialog-notes"></p>
+      <div class="confirm-dialog-actions">
+        <button class="settings-btn" id="update-dialog-later" data-action="close-update-dialog" data-i18n-text="updater.later_btn">Later</button>
+        <button class="settings-btn primary" id="update-dialog-install" data-action="confirm-install-update" data-i18n-text="updater.install_btn">Install &amp; restart</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Scripts: plain ordered tags share one global scope (no modules yet). -->
   <!-- Ordering is load-bearing below, not just cosmetic — a script may call a
        global defined by an earlier tag. Known constraints, keep this list in
@@ -939,8 +952,11 @@
   <script src="js/core/boot_select.js"></script>
   <!-- startup.js after views.js/file_tree.js/workspace.js (uses their globals at
        call time) and api.js (extends `api` at load); before main.js, whose boot
-       calls bootOpenVault/registerIndexStatusListener. -->
+       calls bootOpenVault/registerIndexStatusListener.
+       updater.js after api_settings.js/l10n.js/modals_common.js and before
+       main.js, which calls maybeAutoCheckForUpdate(). -->
   <script src="js/core/startup.js"></script>
+  <script src="js/core/updater.js"></script>
   <script src="js/core/main.js"></script>
 </body>
 </html>

@@ -526,6 +526,14 @@ function handleAction(action, btn) {
       if (typeof openCurrentFileInPublishedSite === 'function') openCurrentFileInPublishedSite();
       break;
 
+    case 'close-update-dialog':
+      if (typeof closeUpdateDialog === 'function') closeUpdateDialog();
+      break;
+
+    case 'confirm-install-update':
+      if (typeof confirmInstallUpdate === 'function') confirmInstallUpdate();
+      break;
+
     default:
       // Commands split into actions_extra.js (font size, view modes, merge).
       if (typeof handleExtraAction === 'function' && handleExtraAction(action, btn)) break;

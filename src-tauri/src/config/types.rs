@@ -89,24 +89,19 @@ pub struct GlobalConfig {
     /// Insider update channel toggle.
     #[serde(default)]
     pub insider: bool,
-    /// Disable automatic updates.
+    /// Skip the automatic update check on startup (manual checks still run).
     ///
-    /// Persisted but not yet acted on: there is no automatic update check to
-    /// gate. `check_for_update` only runs on demand, and `tauri.conf.json`
-    /// still carries a placeholder updater pubkey with no published
-    /// `latest.json`, so a startup check would make a network request on
-    /// every launch that can never succeed. Gate the startup check on this
-    /// flag when the signing key and endpoint are real.
+    /// The startup check is also a no-op while `tauri.conf.json` carries the
+    /// placeholder updater pubkey (see `commands/updater.rs`
+    /// `updater_key_is_placeholder`): with no real key and no published
+    /// `latest.json` it would make a request on every launch that can never
+    /// succeed.
     #[serde(default)]
     pub update_disabled: bool,
-    /// Disable hardware acceleration on startup.
-    ///
-    /// Persisted but not yet acted on. A GPU switch must be in place before
-    /// the webview starts (WebView2 `--disable-gpu` browser arg on Windows,
-    /// `WEBKIT_DISABLE_COMPOSITING_MODE` on Linux; WKWebView on macOS has no
-    /// switch). The `main` window is created from `tauri.conf.json` before
-    /// `setup` runs and before an `AppHandle` exists to locate this file, so
-    /// wiring it means creating the main window in code first.
+    /// Disable hardware acceleration on startup (Linux/Windows; WKWebView on
+    /// macOS has no switch). Applied by `config::gpu` from env vars set in
+    /// `lifecycle::run` before the Tauri builder exists, which is why it reads
+    /// `jasper.json` from a path it computes itself instead of an `AppHandle`.
     #[serde(default)]
     pub disable_gpu: bool,
     /// Window frame style.
@@ -114,11 +109,10 @@ pub struct GlobalConfig {
     /// Persisted but not yet acted on. `Custom` would need frameless windows
     /// plus in-app minimize/maximize/close controls on Windows and Linux,
     /// which Jasper does not have, so switching decorations off today would
-    /// strand users without a close button. Same window-creation dependency
-    /// as `disable_gpu`.
+    /// strand users without a close button.
     #[serde(default)]
     pub frame: FrameStyle,
-    /// Whether the CLI local-socket daemon should run (EH-0006, not yet wired).
+    /// Whether the CLI local-socket daemon should run (EH-0006).
     #[serde(default)]
     pub cli: bool,
 

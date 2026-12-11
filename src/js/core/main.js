@@ -306,6 +306,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   else if (typeof syncPublishPluginUi === 'function') syncPublishPluginUi();
   registerCloseFlush();
   await _replayPendingCliEvents();
+  if (typeof maybeAutoCheckForUpdate === 'function') maybeAutoCheckForUpdate();
 });
 
 // ── Plugin boot / shutdown (TODO.md §11) ──────────────────────────────────

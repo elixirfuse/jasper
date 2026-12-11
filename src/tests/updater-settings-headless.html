@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<!--
+  Headless acceptance test: updater wiring, disable_gpu gating, and hidden frame setting.
+  Run via Playwright (updater-settings-headless.spec.js).
+
+  Loads the REAL settings panels, settings_ui.js, settings_search.js,
+  settings_persistence.js, events_settings.js, updater.js, and all 13
+  translations, and imports #settings-modal and #update-dialog from ../index.html.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Headless Test: Updater, GPU &amp; Frame Settings</title>
+  <style>
+    body { font-family: monospace; padding: 1em; }
+    .hidden { display: none; }
+    .pass { color: #2e7d32; }
+    .fail { color: #c62828; font-weight: bold; }
+    pre { margin: 0; }
+  </style>
+</head>
+<body>
+<div id="output"></div>
+
+<script>
+'use strict';
+const $  = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+function _escapeHtml(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+let _hotkeyCaptureCancel = null;
+function _cancelHotkeyCapture() { _hotkeyCaptureCancel = null; }
+function renderHotkeysPanel() {}
+function _bindHotkeysPanel() {}
+function _initCorePluginsPanel() {}
+function _initCommunityPluginsPanel() {}
+function _setVaultConfigKey() {}
+function toggleVimMode() {}
+
+const toasts = [];
+function showToast(msg) { toasts.push(msg); }
+
+const state = {
+  settingsOpen: false,
+  activeSettingsTab: 'general',
+  // _persistSettings refuses to save before settings load (main 7789a5a).
+  settingsLoaded: true,
+  settings: {
+    locale: 'en',
+    theme: 'system',
+    update_disabled: false,
+    disable_gpu: false,
+    frame: 'native',
+    cli: false,
+    insider: false,
+    vault_path: '',
+  },
+  vaultConfig: null,
+};
+
+let checkCalls = [];
+let installCalls = 0;
+let setSettingsCalls = [];
+let nextCheckHandler = async () => null;
+let nextInstallHandler = async () => undefined;
+let windowLabel = 'main';
+
+window.__TAURI__ = {
+  window: {
+    getCurrentWindow: () => ({ label: windowLabel }),
+  },
+  core: {
+    invoke(cmd, args) {
+      switch (cmd) {
+        case 'check_for_update':
+          checkCalls.push(args || {});
+          return nextCheckHandler(args || {});
+        case 'install_update':
+          installCalls++;
+          return nextInstallHandler();
+        case 'set_settings':
+          setSettingsCalls.push(JSON.parse(JSON.stringify(args.settings)));
+          return Promise.resolve(undefined);
+        default:
+          return Promise.reject({ code: 'Unknown', message: 'unhandled cmd ' + cmd });
+      }
+    },
+  },
+};
+</script>
+
+<script src="../js/api/api.js"></script>
+<script src="../js/api/api_settings.js"></script>
+<script src="../js/translations/translations.js"></script>
+<script src="../js/core/l10n.js"></script>
+<script src="../js/settings_panels/settings_panels.js"></script>
+<script src="../js/settings_panels/general.js"></script>
+<script src="../js/settings_panels/editor.js"></script>
+<script src="../js/settings_panels/files.js"></script>
+<script src="../js/settings_panels/appearance.js"></script>
+<script src="../js/settings_panels/interface.js"></script>
+<script src="../js/settings_panels/hotkeys.js"></script>
+<script src="../js/settings_panels/keychain.js"></script>
+<script src="../js/settings_panels/core_plugins.js"></script>
+<script src="../js/settings_panels/community_plugins.js"></script>
+<script src="../js/settings_panels/settings_persistence.js"></script>
+<script src="../js/settings_panels/settings_ui.js"></script>
+<script src="../js/settings_panels/settings_search.js"></script>
+<script src="../js/core/events_settings.js"></script>
+<script src="../js/core/updater.js"></script>
+
+<script>
+'use strict';
+const results = [];
+let failures = 0;
+function assert(label, cond, detail) {
+  const pass = !!cond;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+function finish() {
+  const out = $('output');
+  for (const r of results) {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label + (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  }
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__ = results;
+}
+
+function searchSettings(q) {
+  const input = $('settings-search');
+  input.value = q;
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+async function run() {
+  const html = await (await fetch('../index.html')).text();
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  document.body.prepend(document.importNode(doc.getElementById('update-dialog'), true));
+  document.body.prepend(document.importNode(doc.getElementById('settings-modal'), true));
+  I18n.init('en');
+  translateDOMTree(document.body);
+  bindSettingsEvents();
+
+  // ── 1. Frame setting is removed from UI & search ───────────
+  assert('appearance panel has no #setting-frame', !SETTINGS_PANELS.appearance.includes('setting-frame'));
+  openSettings('appearance');
+  assert('rendered appearance panel has no #setting-frame', !$('setting-frame'));
+  searchSettings('native menus');
+  assert(
+    'searching "native menus" yields no results',
+    document.querySelectorAll('#settings-content .settings-search-result').length === 0
+  );
+  clearSettingsSearch();
+
+  // ── 2. Non-Mac GPU setting: searchable, reflects state, persists & toasts ─
+  document.body.classList.remove('platform-mac');
+  state.settings.disable_gpu = true;
+  selectSettingsTab('appearance');
+  const gpuToggle = $('setting-gpu');
+  assert('non-mac: #setting-gpu reflects !disable_gpu (false)', gpuToggle && gpuToggle.checked === false);
+
+  searchSettings('hardware');
+  assert(
+    'non-mac: searching "hardware" finds #setting-gpu',
+    !!$('setting-gpu') && document.querySelectorAll('#settings-content .settings-search-result').length > 0
+  );
+
+  toasts.length = 0;
+  setSettingsCalls = [];
+  $('setting-gpu').checked = true;
+  $('setting-gpu').dispatchEvent(new Event('change', { bubbles: true }));
+  await new Promise(r => setTimeout(r, 20));
+  assert('toggling #setting-gpu updates state.settings.disable_gpu', state.settings.disable_gpu === false);
+  assert(
+    'toggling #setting-gpu calls set_settings with disable_gpu=false',
+    setSettingsCalls.length === 1 && setSettingsCalls[0].disable_gpu === false,
+    JSON.stringify(setSettingsCalls)
+  );
+  assert(
+    'toggling #setting-gpu shows restart toast',
+    toasts.length === 1 && toasts[0] === I18n.t('settings.appearance.gpu_restart_notice'),
+    JSON.stringify(toasts)
+  );
+  clearSettingsSearch();
+
+  // ── 3. macOS: GPU row & Advanced heading hidden + excluded from search ─
+  document.body.classList.add('platform-mac');
+  selectSettingsTab('appearance');
+  const gpuRow = $('setting-gpu')?.closest('.settings-item');
+  const advHeading = document.querySelector('#settings-content .settings-group-heading.platform-non-mac-only');
+  assert('mac: GPU row has .platform-non-mac-only', !!gpuRow && gpuRow.classList.contains('platform-non-mac-only'));
+  assert('mac: Advanced heading has .platform-non-mac-only', !!advHeading);
+  searchSettings('hardware');
+  assert(
+    'mac: searching "hardware" yields no results',
+    !$('setting-gpu') && document.querySelectorAll('#settings-content .settings-search-result').length === 0
+  );
+  clearSettingsSearch();
+  document.body.classList.remove('platform-mac');
+
+  // ── 4. maybeAutoCheckForUpdate skips when update_disabled === true ─
+  checkCalls = [];
+  state.settings.update_disabled = true;
+  await maybeAutoCheckForUpdate();
+  assert('auto-check skipped when update_disabled=true', checkCalls.length === 0, JSON.stringify(checkCalls));
+
+  // ── 5. maybeAutoCheckForUpdate runs when enabled & swallows errors silently ─
+  state.settings.update_disabled = false;
+  toasts.length = 0;
+  nextCheckHandler = async () => { throw new Error('network down'); };
+  await maybeAutoCheckForUpdate();
+  assert(
+    'auto-check invokes check_for_update with autoCheck=true',
+    checkCalls.length === 1 && checkCalls[0].autoCheck === true,
+    JSON.stringify(checkCalls)
+  );
+  assert('auto-check error stays silent (no toast)', toasts.length === 0, JSON.stringify(toasts));
+  assert('auto-check error leaves #update-dialog hidden', $('update-dialog').classList.contains('hidden'));
+
+  // ── 6. Update available: safe notes rendering & install button visibility ─
+  selectSettingsTab('general');
+  nextCheckHandler = async () => ({
+    version: '0.2.0',
+    currentVersion: '0.1.0',
+    notes: '<img src=x onerror=alert(1)>',
+    date: '2026-12-09',
+  });
+  await maybeAutoCheckForUpdate();
+  const dialog = $('update-dialog');
+  const notesEl = $('update-dialog-notes');
+  const installSettingsBtn = $('setting-install-update');
+  assert('update available opens #update-dialog', !dialog.classList.contains('hidden'));
+  assert(
+    'update notes rendered as literal text (no HTML injection)',
+    notesEl.textContent === '<img src=x onerror=alert(1)>' && notesEl.querySelectorAll('img').length === 0,
+    notesEl.innerHTML
+  );
+  assert('settings install button becomes visible', installSettingsBtn && !installSettingsBtn.classList.contains('hidden'));
+  closeUpdateDialog();
+  assert('closeUpdateDialog hides modal', dialog.classList.contains('hidden'));
+
+  // ── 7. manualCheckForUpdate runs even when update_disabled === true ─
+  state.settings.update_disabled = true;
+  checkCalls = [];
+  nextCheckHandler = async () => null;
+  await manualCheckForUpdate();
+  assert(
+    'manual check calls check_for_update with autoCheck=false even when update_disabled=true',
+    checkCalls.length === 1 && checkCalls[0].autoCheck === false,
+    JSON.stringify(checkCalls)
+  );
+  assert(
+    'up-to-date status reflected in #setting-update-status',
+    $('setting-update-status').textContent === I18n.t('updater.up_to_date'),
+    $('setting-update-status').textContent
+  );
+  assert('install button hidden again when up to date', $('setting-install-update').classList.contains('hidden'));
+
+  nextCheckHandler = async () => Promise.reject('offline');
+  await manualCheckForUpdate();
+  assert(
+    'error status reflected in #setting-update-status',
+    $('setting-update-status').textContent === I18n.t('updater.failed', { message: 'offline' }),
+    $('setting-update-status').textContent
+  );
+
+  // ── 8. confirmInstallUpdate + #setting-auto-update persistence ─
+  nextCheckHandler = async () => ({ version: '0.2.0', currentVersion: '0.1.0', notes: '' });
+  await manualCheckForUpdate();
+  installCalls = 0;
+  nextInstallHandler = async () => undefined;
+  await confirmInstallUpdate();
+  assert('confirmInstallUpdate calls install_update', installCalls === 1);
+
+  setSettingsCalls = [];
+  const autoUp = $('setting-auto-update');
+  autoUp.checked = false;
+  autoUp.dispatchEvent(new Event('change', { bubbles: true }));
+  await new Promise(r => setTimeout(r, 20));
+  assert(
+    'toggling #setting-auto-update persists update_disabled=true',
+    state.settings.update_disabled === true &&
+      setSettingsCalls.length === 1 &&
+      setSettingsCalls[0].update_disabled === true,
+    JSON.stringify(setSettingsCalls)
+  );
+
+  // ── 9. All 16 locales define new keys & removed native_menus keys ─
+  const expectedLocales = ['en', 'es', 'zh', 'fr', 'de', 'ja', 'ko', 'pt', 'ru', 'it', 'tr', 'pl', 'hi', 'id', 'nl', 'vi'];
+  const requiredKeys = [
+    'settings.appearance.gpu_restart_notice',
+    'settings.general.check_updates',
+    'settings.general.check_updates_desc',
+    'settings.general.check_updates_btn',
+    'updater.checking',
+    'updater.up_to_date',
+    'updater.available',
+    'updater.failed',
+    'updater.install_btn',
+    'updater.installing',
+    'updater.later_btn',
+    'updater.dialog_title',
+    'updater.dialog_message',
+    'updater.install_failed',
+  ];
+  const missing = [];
+  const leftover = [];
+  for (const loc of expectedLocales) {
+    const dict = TRANSLATIONS[loc] || {};
+    for (const k of requiredKeys) {
+      if (!dict[k]) missing.push(`${loc}:${k}`);
+    }
+    if ('settings.appearance.native_menus_label' in dict || 'settings.appearance.native_menus_desc' in dict) {
+      leftover.push(loc);
+    }
+  }
+  assert('all 16 locales define every new updater/GPU key', missing.length === 0, JSON.stringify(missing));
+  assert('no locale retains removed native_menus keys', leftover.length === 0, JSON.stringify(leftover));
+
+  finish();
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+  run().catch(err => {
+    assert('run threw', false, String(err && err.stack || err));
+    finish();
+  });
+});
+</script>
+</body>
+</html>

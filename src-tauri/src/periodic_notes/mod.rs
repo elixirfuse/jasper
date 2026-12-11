@@ -4,6 +4,7 @@
 //! formatting and round-trip parsing, vault-relative path resolution, listing
 //! existing periodic notes, and previous/next existing-note navigation.
 
+pub mod clock;
 pub mod format;
 
 use std::path::Path;
@@ -13,6 +14,7 @@ use serde_json::{Map, Value};
 
 use crate::fsio;
 
+pub use clock::now_local_date_hms;
 pub use format::{
     format_date, format_datetime, is_valid_periodic_format, parse_periodic_date, resolve_rel_path,
 };

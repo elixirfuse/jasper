@@ -230,6 +230,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const s = await api.getSettings();
     state.settings = s;
     state.settingsLoaded = true;
+    if (typeof syncPeriodicWeekStart === 'function') syncPeriodicWeekStart();
   } catch (err) {
     // Outside Tauri runtime (Playwright headless, dev browser) or first-run:
     // leave the stylesheet defaults in place.

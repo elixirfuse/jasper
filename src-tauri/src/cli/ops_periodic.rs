@@ -6,11 +6,11 @@ use std::path::Path;
 use super::ops::{insert_text, OpResult, TemplateCfg, VaultOp};
 use crate::commands::periodic::{ancestor_folders, ensure_ancestor_folders};
 use crate::commands::templates::engine::substitute_template_vars_for_date;
-use crate::periodic_notes::{now_utc_date_hms, resolve_rel_path, CivilDate, PeriodicNotesConfig};
+use crate::periodic_notes::{now_local_date_hms, resolve_rel_path, CivilDate, PeriodicNotesConfig};
 use crate::{fsio, security, VaultError};
 
 fn target_date_and_hms(date: Option<&str>) -> Result<(CivilDate, (u32, u32, u32)), VaultError> {
-    let (today, hms) = now_utc_date_hms();
+    let (today, hms) = now_local_date_hms();
     let d = match date {
         Some(s) if !s.trim().is_empty() => CivilDate::parse_iso(s)
             .ok_or_else(|| VaultError::InvalidPath(format!("invalid date: {s}")))?,

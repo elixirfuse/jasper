@@ -313,6 +313,11 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  setLocaleFirstDay(day) {
+    return window.__TAURI__.core.invoke('set_locale_first_day', { day })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   listPeriodicNotes(period) {
     return window.__TAURI__.core.invoke('list_periodic_notes', { period })
       .catch(err => { throw _normaliseError(err); });

@@ -78,7 +78,7 @@ pub fn substitute_template_vars(
     date_format: &str,
     time_format: &str,
 ) -> String {
-    let (date, hms) = crate::periodic_notes::now_utc_date_hms();
+    let (date, hms) = crate::periodic_notes::now_local_date_hms();
     substitute_template_vars_for_date(content, title, date, hms, date_format, time_format, 1)
 }
 

@@ -115,6 +115,7 @@ function bindSettingsEvents() {
       _persistSettings();
       I18n.init(e.target.value);
       translateDOMTree(document.body);
+      if (typeof syncPeriodicWeekStart === 'function') syncPeriodicWeekStart();
       if (typeof refreshSidebarViews === 'function') refreshSidebarViews();
     }
     // Date & time display prefs (global, jasper.json). Display-only: the
@@ -130,6 +131,7 @@ function bindSettingsEvents() {
       }
       state.settings[DATETIME_KEYS[e.target.id]] = v;
       _persistSettings();
+      if (typeof syncPeriodicWeekStart === 'function') syncPeriodicWeekStart();
       if (typeof renderPropertiesPanel === 'function' && state.workspace) {
         try { renderPropertiesPanel(); } catch (_) { /* no active leaf */ }
       }

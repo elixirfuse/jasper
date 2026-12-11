@@ -1,6 +1,7 @@
 //! Tauri command handlers for Periodic Notes (daily, weekly, monthly, quarterly).
 
 use std::path::Path;
+use std::sync::atomic::Ordering;
 
 use serde::Serialize;
 use tauri::State;
@@ -10,7 +11,7 @@ use crate::session::{Session, VaultSession};
 use super::helpers::{clone_root, record_write, run_mutation, with_root};
 use crate::commands::templates::engine::{substitute_template_vars_for_date, template_config};
 use crate::periodic_notes::{
-    find_adjacent_existing, list_existing_notes, now_utc_date_hms, parse_periodic_date,
+    find_adjacent_existing, list_existing_notes, now_local_date_hms, parse_periodic_date,
     resolve_rel_path, CivilDate, Period, PeriodicNotesConfig,
 };
 use crate::{fsio, security, AppState, VaultError};
@@ -46,8 +47,35 @@ pub struct PeriodicListEntry {
 }
 
 pub(crate) fn first_day_from_state(app: &AppState) -> u32 {
-    let cfg = app.config.lock().unwrap_or_else(|e| e.into_inner());
-    crate::periodic_notes::first_day_from_str(&cfg.first_day_of_week)
+    let setting = app
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .first_day_of_week
+        .clone();
+    let hint = app.locale_first_day.load(Ordering::Relaxed);
+    resolve_first_day(&setting, hint)
+}
+
+/// An explicit setting wins; `auto` uses the webview's locale hint when one
+/// was reported, else Monday (ISO).
+fn resolve_first_day(setting: &str, locale_hint: u32) -> u32 {
+    match setting {
+        "auto" if locale_hint <= 6 => locale_hint,
+        s => crate::periodic_notes::first_day_from_str(s),
+    }
+}
+
+/// Record the first weekday the webview resolved for `auto` (0=Sun..6=Sat).
+/// Locale data lives in the webview (`Intl.Locale` week info); without this
+/// the CLI and Rust-side note names would always use Monday.
+#[tauri::command]
+pub fn set_locale_first_day(day: u32, app: State<AppState>) -> Result<(), VaultError> {
+    if day > 6 {
+        return Err(VaultError::InvalidPath(format!("invalid weekday: {day}")));
+    }
+    app.locale_first_day.store(day, Ordering::Relaxed);
+    Ok(())
 }
 
 pub(crate) fn periodic_config_from_state(state: &VaultSession) -> PeriodicNotesConfig {
@@ -67,7 +95,7 @@ fn parse_target_date(date: Option<String>) -> Result<CivilDate, VaultError> {
     match date {
         Some(s) if !s.trim().is_empty() => CivilDate::parse_iso(&s)
             .ok_or_else(|| VaultError::InvalidPath(format!("invalid ISO date: {s}"))),
-        _ => Ok(now_utc_date_hms().0),
+        _ => Ok(now_local_date_hms().0),
     }
 }
 
@@ -86,7 +114,7 @@ fn parse_target_hms(time: Option<String>) -> (u32, u32, u32) {
             }
         }
     }
-    now_utc_date_hms().1
+    now_local_date_hms().1
 }
 
 /// Ancestor folder paths (shallowest first) for `rel_path`.
@@ -316,4 +344,23 @@ pub fn list_periodic_notes(
             })
             .collect())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_first_day;
+
+    #[test]
+    fn explicit_setting_beats_locale_hint() {
+        assert_eq!(resolve_first_day("sunday", 1), 0);
+        assert_eq!(resolve_first_day("monday", 0), 1);
+        assert_eq!(resolve_first_day("saturday", 0), 6);
+    }
+
+    #[test]
+    fn auto_uses_hint_else_monday() {
+        assert_eq!(resolve_first_day("auto", 0), 0);
+        assert_eq!(resolve_first_day("auto", 5), 5);
+        assert_eq!(resolve_first_day("auto", u32::MAX), 1);
+    }
 }

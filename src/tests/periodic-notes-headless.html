@@ -266,6 +266,25 @@ const tick = (ms = 25) => new Promise(r => setTimeout(r, ms));
   assert('open-next-periodic-note with null shows no_next toast',
     /No next periodic note/i.test($('toast').textContent), $('toast').textContent);
 
+  // 3b. File-name month/weekday names are English whatever the UI language,
+  // matching Rust's tables; and the auto week start is pushed to Rust.
+  const savedSettings = { ...state.settings };
+  state.settings.locale = 'de';
+  const sep1 = new Date(2026, 8, 1);
+  const named = formatPeriodicPreview('monthly', 'MMMM MMM dddd ddd', sep1);
+  assert('periodic preview uses English names under a German UI',
+    named === 'September Sep Tuesday Tue', named);
+  state.settings.locale = 'en-US';
+  state.settings.first_day_of_week = 'auto';
+  invokeLog.length = 0;
+  syncPeriodicWeekStart();
+  await tick();
+  const pushed = invokeLog.find(e => e.cmd === 'set_locale_first_day');
+  assert('syncPeriodicWeekStart sends the resolved locale first day',
+    pushed && pushed.args.day === dtPrefs().firstDay && pushed.args.day === 0,
+    JSON.stringify(pushed));
+  Object.assign(state.settings, savedSettings);
+
   // 4. Settings -> Periodic notes panel & Settings Search
   openSettings('periodic-notes');
   await tick();

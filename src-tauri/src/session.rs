@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 use std::ops::Deref;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
@@ -174,6 +174,10 @@ pub struct AppState {
     pub(crate) external_open: Mutex<external_open::ExternalOpenQueue>,
     /// `--no-vault` / `JASPER_NO_VAULT=1`: no auto-open, no forced picker.
     pub(crate) no_vault_mode: AtomicBool,
+    /// First weekday (0=Sun..6=Sat) the webview resolved from its locale for
+    /// `first_day_of_week: "auto"`, so Rust names weeks the same way the UI
+    /// previews them. `u32::MAX` until a window reports it.
+    pub(crate) locale_first_day: AtomicU32,
 }
 
 impl Default for AppState {
@@ -187,6 +191,7 @@ impl Default for AppState {
             pending_cli_events: Mutex::new(Vec::new()),
             external_open: Mutex::new(external_open::ExternalOpenQueue::default()),
             no_vault_mode: AtomicBool::new(false),
+            locale_first_day: AtomicU32::new(u32::MAX),
         }
     }
 }

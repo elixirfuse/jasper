@@ -54,13 +54,32 @@ function validatePeriodicFormat(fmt) {
   return '';
 }
 
+// Month/weekday names in periodic file names are always English (en-US, so
+// `MMM` is "Sep" not en-GB "Sept"), matching Rust's periodic_notes/format.rs
+// tables. A synced vault must get the same file name for the same day on
+// every device and from the CLI, whatever each one's UI language is.
+const PERIODIC_NAME_LOCALE = 'en-US';
+
 function formatPeriodicPreview(period, fmt, date) {
   const d = date instanceof Date ? date : new Date();
   const useFmt = (typeof fmt === 'string' && !validatePeriodicFormat(fmt))
     ? fmt.trim()
     : (PERIODIC_DEFAULTS[period] || 'YYYY-MM-DD');
-  const prefs = typeof dtPrefs === 'function' ? dtPrefs() : { locale: 'en', firstDay: 1 };
-  return dtFormat(d, useFmt, prefs.locale, prefs.firstDay);
+  const prefs = typeof dtPrefs === 'function' ? dtPrefs() : { firstDay: 1 };
+  return dtFormat(d, useFmt, PERIODIC_NAME_LOCALE, prefs.firstDay);
+}
+
+// Tell Rust which weekday the locale starts on, so `first_day_of_week: auto`
+// names weeks (`ww`/`gggg`) the same in Rust-created notes, the CLI and this
+// preview. Locale week data only exists here (Intl). Best effort: on failure
+// Rust keeps its Monday default.
+function syncPeriodicWeekStart() {
+  if (typeof api === 'undefined' || typeof api.setLocaleFirstDay !== 'function') return;
+  if (typeof dtPrefs !== 'function') return;
+  try {
+    const p = api.setLocaleFirstDay(dtPrefs().firstDay);
+    if (p && typeof p.catch === 'function') p.catch(() => {});
+  } catch (_) { /* outside Tauri */ }
 }
 
 function _resolvePeriodicDateArg(dateOrIso) {

@@ -261,6 +261,7 @@ pub fn run() {
             commands::open_or_create_periodic_note,
             commands::navigate_periodic_note,
             commands::list_periodic_notes,
+            commands::set_locale_first_day,
             cli_server::register_cli,
             cli_server::take_pending_cli_events,
             commands::get_index_status,

@@ -34,7 +34,13 @@ fn default_hotkeys_has_expected_commands() {
     assert_eq!(m.get("open-settings").unwrap(), &vec!["mod+,".to_owned()]);
     // Spot-check count so a new command isn't silently forgotten.
     assert_eq!(m.get("reset-font-size").unwrap(), &vec!["mod+0".to_owned()]);
-    assert_eq!(m.len(), 15, "default command count changed: {m:?}");
+    assert!(m.contains_key("open-daily-note"));
+    assert!(m.contains_key("open-weekly-note"));
+    assert!(m.contains_key("open-monthly-note"));
+    assert!(m.contains_key("open-quarterly-note"));
+    assert!(m.contains_key("open-prev-periodic-note"));
+    assert!(m.contains_key("open-next-periodic-note"));
+    assert_eq!(m.len(), 21, "default command count changed: {m:?}");
 }
 
 #[test]

@@ -52,6 +52,8 @@ pub mod note_merge;
 pub mod obsidian_import;
 /// Markdown parsing helper utilities.
 pub mod parse;
+/// Periodic notes (daily, weekly, monthly, quarterly) date math, formatting, and lookup.
+pub mod periodic_notes;
 /// Plugin discovery and manifest validation (EH-0003).
 pub mod plugins;
 mod protocol;

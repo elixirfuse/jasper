@@ -73,6 +73,9 @@ function renderSettingsPanel(tab) {
   // of OS-installed fonts (EH-0005), fetched async so it never blocks the
   // panel from opening.
   if (tab === 'files' && typeof _initFileRecoverySettings === 'function') _initFileRecoverySettings();
+  if (tab === 'periodic-notes' && typeof _populatePeriodicTemplateSelects === 'function') {
+    _populatePeriodicTemplateSelects(state.vaultConfig);
+  }
   if (tab === 'appearance') {
     _populateFontFamilySelect();
     if (typeof _initThemesControl === 'function') _initThemesControl();
@@ -301,6 +304,10 @@ function _applySettingsToPanel() {
   // Default template for new notes: options are async (template folder scan).
   if (typeof _populateNewNoteTemplateSelect === 'function') {
     _populateNewNoteTemplateSelect(typeof c.new_note_template === 'string' ? c.new_note_template : '');
+  }
+  // Periodic notes (daily, weekly, monthly, quarterly).
+  if (typeof _applyPeriodicSettingsToPanel === 'function') {
+    _applyPeriodicSettingsToPanel(c);
   }
 }
 

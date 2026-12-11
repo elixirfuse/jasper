@@ -163,6 +163,10 @@ async function handleDeepLinkAction(p) {
       await _deepLinkNew(p);
     } else if (p.action === 'search') {
       _handleCliSearch({ query: p.query || '' });
+    } else if (p.action === 'periodic') {
+      if (typeof openPeriodicNote === 'function') {
+        await openPeriodicNote(p.period || 'daily', p.date || null);
+      }
     }
   } catch (err) {
     _deepLinkFail(err);

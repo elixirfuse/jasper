@@ -60,6 +60,13 @@ pub fn default_hotkeys() -> HotkeyMap {
     m.insert("increase-font-size".to_owned(), vec!["mod+=".to_owned()]);
     m.insert("decrease-font-size".to_owned(), vec!["mod+-".to_owned()]);
     m.insert("reset-font-size".to_owned(), vec!["mod+0".to_owned()]);
+    // Periodic notes (unbound by default; bindable in Hotkeys settings).
+    m.insert("open-daily-note".to_owned(), vec![]);
+    m.insert("open-weekly-note".to_owned(), vec![]);
+    m.insert("open-monthly-note".to_owned(), vec![]);
+    m.insert("open-quarterly-note".to_owned(), vec![]);
+    m.insert("open-prev-periodic-note".to_owned(), vec![]);
+    m.insert("open-next-periodic-note".to_owned(), vec![]);
     m
 }
 

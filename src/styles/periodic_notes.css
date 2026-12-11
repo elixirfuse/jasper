@@ -1,0 +1,233 @@
+/* ═══════════════════════════════════════════════════════
+   JASPER UI — periodic_notes.css
+   Periodic Notes settings preview/error + calendar sidebar view.
+   ═══════════════════════════════════════════════════════ */
+
+.periodic-preview-row {
+  margin-top: 2px;
+}
+
+.periodic-preview-row code {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+  color: var(--text);
+}
+
+.settings-item-error {
+  margin-top: 4px;
+  font-size: var(--font-size-xs);
+  color: var(--danger, #e05252);
+}
+
+.periodic-sidebar {
+  padding: var(--space-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  font-size: var(--font-size-sm);
+}
+
+.periodic-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.periodic-quick-btn,
+.periodic-quarter-btn {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+}
+
+.periodic-quick-btn:hover:not(:disabled),
+.periodic-quarter-btn:hover:not(:disabled) {
+  background: var(--hover-bg);
+}
+
+.periodic-quick-btn:disabled,
+.periodic-quarter-btn:disabled,
+.periodic-wk-btn:disabled,
+.periodic-day-btn:disabled,
+.periodic-cal-month:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.periodic-quick-label {
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+}
+
+.periodic-quick-value {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.periodic-quarter-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.periodic-quarter-btn {
+  align-items: center;
+  padding: 5px 4px;
+  font-weight: 600;
+}
+
+.periodic-quarter-btn.is-current {
+  border-color: var(--accent);
+}
+
+.periodic-sub-label {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  font-weight: 400;
+  color: var(--text-muted);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.periodic-cal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.periodic-cal-nav-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.periodic-cal-nav,
+.periodic-cal-today,
+.periodic-cal-month {
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+  position: relative;
+}
+
+.periodic-cal-nav {
+  width: 24px;
+  height: 24px;
+  font-size: var(--font-size-lg);
+  line-height: 1;
+}
+
+.periodic-cal-today {
+  font-size: var(--font-size-xs);
+  padding: 2px 6px;
+  color: var(--text-muted);
+}
+
+.periodic-cal-month {
+  font-weight: 600;
+  padding: 2px 6px;
+}
+
+.periodic-cal-nav:hover,
+.periodic-cal-today:hover,
+.periodic-cal-month:hover:not(:disabled) {
+  background: var(--hover-bg);
+}
+
+.periodic-cal-grid {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.periodic-cal-grid th {
+  padding: 2px 0;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+  font-weight: 500;
+}
+
+.periodic-cal-grid td {
+  padding: 1px;
+  text-align: center;
+}
+
+.periodic-wk-btn,
+.periodic-day-btn {
+  position: relative;
+  width: 100%;
+  height: 26px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.periodic-wk-btn {
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.periodic-day-btn.is-outside {
+  color: var(--text-faint);
+}
+
+.periodic-day-btn.is-today {
+  color: var(--accent-text, var(--accent));
+  font-weight: 700;
+  border-color: var(--accent);
+}
+
+.periodic-wk-btn:hover:not(:disabled),
+.periodic-day-btn:hover:not(:disabled) {
+  background: var(--hover-bg);
+}
+
+.has-note::after {
+  content: '';
+  position: absolute;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+  bottom: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.periodic-quick-btn.has-note::after,
+.periodic-quarter-btn.has-note::after {
+  bottom: auto;
+  top: 5px;
+  right: 5px;
+  left: auto;
+  transform: none;
+}

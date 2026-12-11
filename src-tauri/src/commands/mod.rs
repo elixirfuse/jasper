@@ -16,6 +16,8 @@ pub mod fs;
 pub mod helpers;
 /// Note Composer: merge several notes into one.
 pub mod merge;
+/// Tauri command handlers for Periodic Notes (daily, weekly, monthly, quarterly).
+pub mod periodic;
 /// Tauri command handlers for the plugin system (discovery/listing).
 pub mod plugins;
 /// Tauri command handlers for Jasper Publish.
@@ -57,6 +59,7 @@ pub use folder_import::*;
 pub use fonts::*;
 pub use fs::*;
 pub use merge::*;
+pub use periodic::*;
 pub use plugins::*;
 pub use publish::*;
 pub use recovery::*;

@@ -59,6 +59,7 @@ pub const CORE_PLUGIN_DEFAULTS: &[(&str, bool)] = &[
     ("outgoing-links", true),
     ("outline", true),
     ("page-preview", true),
+    ("periodic-notes", true),
     ("properties-view", false),
     ("publish", false),
     ("quick-switcher", true),

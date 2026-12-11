@@ -82,6 +82,7 @@ fn map_core_plugin(id: &str) -> Option<&'static str> {
         "canvas" => "canvas",
         "page-preview" => "page-preview",
         "daily-notes" => "daily-notes",
+        "periodic-notes" => "periodic-notes",
         "templates" => "templates",
         "note-composer" => "note-composer",
         "command-palette" => "command-palette",
@@ -220,6 +221,61 @@ pub fn map_config(src: &Map<String, Value>) -> Map<String, Value> {
     out
 }
 
+fn normalize_imported_template(raw: &str) -> String {
+    let t = raw.trim().trim_start_matches('/');
+    if t.is_empty() {
+        return String::new();
+    }
+    if t.to_ascii_lowercase().ends_with(".md") {
+        t.to_owned()
+    } else {
+        format!("{t}.md")
+    }
+}
+
+fn import_period_obj(period: &str, obj: &Map<String, Value>, out: &mut Map<String, Value>) {
+    if let Some(v) = obj.get("enabled").and_then(Value::as_bool) {
+        out.insert(format!("periodic_{period}_enabled"), Value::Bool(v));
+    }
+    if let Some(v) = obj
+        .get("format")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        out.insert(
+            format!("periodic_{period}_format"),
+            Value::String(v.to_owned()),
+        );
+    }
+    if let Some(v) = obj.get("folder").and_then(Value::as_str) {
+        out.insert(
+            format!("periodic_{period}_folder"),
+            Value::String(v.trim().trim_matches('/').to_owned()),
+        );
+    }
+    if let Some(v) = obj.get("template").and_then(Value::as_str) {
+        out.insert(
+            format!("periodic_{period}_template"),
+            Value::String(normalize_imported_template(v)),
+        );
+    }
+}
+
+/// Import `.obsidian/daily-notes.json` and `.obsidian/plugins/periodic-notes/data.json`
+/// (data-only JSON; never executes plugin code).
+fn import_periodic_configs(root: &Path, out: &mut Map<String, Value>) {
+    if let Some(Value::Object(m)) = read_json(root, "daily-notes.json") {
+        import_period_obj("daily", &m, out);
+    }
+    if let Some(Value::Object(m)) = read_json(root, "plugins/periodic-notes/data.json") {
+        for period in ["daily", "weekly", "monthly", "quarterly"] {
+            if let Some(Value::Object(p)) = m.get(period) {
+                import_period_obj(period, p, out);
+            }
+        }
+    }
+}
+
 /// Build an [`ImportReport`] from `<root>/.obsidian/`. Pure read; never writes.
 pub fn build_report(root: &Path) -> ImportReport {
     let mut r = ImportReport::default();
@@ -232,6 +288,7 @@ pub fn build_report(root: &Path) -> ImportReport {
         }
     }
     r.config = map_config(&merged);
+    import_periodic_configs(root, &mut r.config);
     crate::vault_config::validate_config(&mut r.config);
 
     // hotkeys.json
@@ -429,6 +486,38 @@ mod tests {
         );
         put(&root, "appearance.json", "not json");
         assert!(build_report(&root).config.is_empty());
+    }
+
+    #[test]
+    fn imports_daily_notes_and_periodic_notes_configs() {
+        let (_d, root) = vault();
+        put(
+            &root,
+            "daily-notes.json",
+            r#"{"format":"YYYY/MM/YYYY-MM-DD","folder":"Daily","template":"Templates/Daily"}"#,
+        );
+        fs::create_dir_all(root.join(".obsidian/plugins/periodic-notes")).unwrap();
+        put(
+            &root,
+            "plugins/periodic-notes/data.json",
+            r#"{
+              "weekly":{"enabled":true,"format":"GGGG-[W]WW","folder":"Weekly","template":"Templates/Weekly.md"},
+              "monthly":{"enabled":false,"format":"YYYY-MM","folder":"Monthly"},
+              "quarterly":{"enabled":true,"format":"../../bad","folder":"../escape"}
+            }"#,
+        );
+        let r = build_report(&root);
+        assert_eq!(r.config["periodic_daily_format"], "YYYY/MM/YYYY-MM-DD");
+        assert_eq!(r.config["periodic_daily_folder"], "Daily");
+        assert_eq!(r.config["periodic_daily_template"], "Templates/Daily.md");
+        assert_eq!(r.config["periodic_weekly_enabled"], true);
+        assert_eq!(r.config["periodic_weekly_folder"], "Weekly");
+        assert_eq!(r.config["periodic_weekly_template"], "Templates/Weekly.md");
+        assert_eq!(r.config["periodic_monthly_enabled"], false);
+        assert_eq!(r.config["periodic_monthly_folder"], "Monthly");
+        // Hostile quarterly values sanitized to defaults
+        assert_eq!(r.config["periodic_quarterly_format"], "YYYY-[Q]Q");
+        assert_eq!(r.config["periodic_quarterly_folder"], "");
     }
 
     #[test]

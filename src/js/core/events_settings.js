@@ -22,6 +22,10 @@ function bindSettingsEvents() {
       const readout = document.getElementById('font-size-value');
       if (readout) readout.textContent = e.target.value + 'px';
     }
+    const pm = /^periodic-(daily|weekly|monthly|quarterly)-format$/.exec(e.target.id);
+    if (pm && typeof _updatePeriodicFormatPreview === 'function') {
+      _updatePeriodicFormatPreview(pm[1], e.target.value);
+    }
   });
 
   // ── Appearance settings (color/font-size) — apply live + persist
@@ -93,6 +97,7 @@ function bindSettingsEvents() {
       _persistSettings();
       I18n.init(e.target.value);
       translateDOMTree(document.body);
+      if (typeof refreshSidebarViews === 'function') refreshSidebarViews();
     }
     // Date & time display prefs (global, jasper.json). Display-only: the
     // properties panel re-renders; stored frontmatter stays ISO. An invalid
@@ -110,6 +115,7 @@ function bindSettingsEvents() {
       if (typeof renderPropertiesPanel === 'function' && state.workspace) {
         try { renderPropertiesPanel(); } catch (_) { /* no active leaf */ }
       }
+      if (typeof refreshSidebarViews === 'function') refreshSidebarViews();
     }
     // Global flags persisted to jasper.json via setSettings.
     if (e.target.id === 'setting-auto-update') {
@@ -165,6 +171,37 @@ function bindSettingsEvents() {
     const configKey = EDITOR_CONFIG_MAP[e.target.id];
     if (configKey) {
       _setVaultConfigKey(configKey, e.target.type === 'checkbox' ? e.target.checked : e.target.value);
+    }
+    const periodicMatch = /^periodic-(daily|weekly|monthly|quarterly)-(enabled|format|folder|template)$/.exec(e.target.id);
+    if (periodicMatch) {
+      const [, p, field] = periodicMatch;
+      if (field === 'enabled') {
+        _setVaultConfigKey(`periodic_${p}_enabled`, e.target.checked);
+      } else if (field === 'format') {
+        const err = typeof _updatePeriodicFormatPreview === 'function'
+          ? _updatePeriodicFormatPreview(p, e.target.value)
+          : (typeof validatePeriodicFormat === 'function' ? validatePeriodicFormat(e.target.value) : '');
+        if (err) {
+          e.target.setCustomValidity(err);
+          e.target.reportValidity();
+        } else {
+          e.target.setCustomValidity('');
+          _setVaultConfigKey(`periodic_${p}_format`, e.target.value.trim());
+        }
+      } else if (field === 'folder') {
+        const v = e.target.value;
+        const bad = /(^|[/\\])\.\.([/\\]|$)/.test(v) || v.startsWith('/') || v.includes('\\');
+        if (bad) {
+          e.target.setCustomValidity('Folder must be a relative path inside the vault (no "..", leading "/", or "\\").');
+          e.target.reportValidity();
+        } else {
+          e.target.setCustomValidity('');
+          _setVaultConfigKey(`periodic_${p}_folder`, v.trim().replace(/^\/+|\/+$/g, ''));
+        }
+      } else if (field === 'template') {
+        _setVaultConfigKey(`periodic_${p}_template`, e.target.value);
+      }
+      if (typeof refreshSidebarViews === 'function') refreshSidebarViews();
     }
     // Base color scheme: global setting (light/dark/system), not per-vault.
     if (e.target.id === 'setting-color-scheme') {

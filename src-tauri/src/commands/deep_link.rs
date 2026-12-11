@@ -61,6 +61,9 @@ pub(crate) fn link_event(cfg: &GlobalConfig, link: &DeepLink) -> Result<OpenEven
         DeepLink::Search { query, .. } => serde_json::json!({
             "action": "search", "vault_id": vault_id, "query": query,
         }),
+        DeepLink::Periodic { period, date, .. } => serde_json::json!({
+            "action": "periodic", "vault_id": vault_id, "period": period, "date": date,
+        }),
     };
     Ok((DEEP_LINK_EVENT, payload.to_string()))
 }

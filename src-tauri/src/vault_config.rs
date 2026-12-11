@@ -180,6 +180,19 @@ pub fn inject_defaults(map: &mut Map<String, Value>) {
     // Default template applied to blank new notes ("" = none).
     map.entry("new_note_template")
         .or_insert_with(|| Value::String(String::new()));
+
+    // ── Periodic notes (app.json) ──
+    for period in crate::periodic_notes::Period::all() {
+        let p = period.as_str();
+        map.entry(format!("periodic_{p}_enabled"))
+            .or_insert_with(|| Value::Bool(true));
+        map.entry(format!("periodic_{p}_format"))
+            .or_insert_with(|| Value::String(period.default_format().to_owned()));
+        map.entry(format!("periodic_{p}_folder"))
+            .or_insert_with(|| Value::String(String::new()));
+        map.entry(format!("periodic_{p}_template"))
+            .or_insert_with(|| Value::String(String::new()));
+    }
 }
 
 /// Load and merge the per-vault config. Reads `appearance.json` then `app.json`
@@ -376,6 +389,47 @@ pub fn validate_config(merged: &mut Map<String, Value>) {
             merged.insert("new_note_template".into(), Value::String(String::new()));
         }
     }
+    // periodic_<period>_{enabled,format,folder,template}
+    for period in crate::periodic_notes::Period::all() {
+        let p = period.as_str();
+        let enabled_key = format!("periodic_{p}_enabled");
+        if let Some(v) = merged.get(&enabled_key) {
+            if !v.is_boolean() {
+                eprintln!("[vault_config] invalid {enabled_key}, using default");
+                merged.insert(enabled_key, Value::Bool(true));
+            }
+        }
+        let format_key = format!("periodic_{p}_format");
+        if let Some(v) = merged.get(&format_key) {
+            let ok = v
+                .as_str()
+                .is_some_and(crate::periodic_notes::is_valid_periodic_format);
+            if !ok {
+                eprintln!("[vault_config] invalid {format_key}, using default");
+                merged.insert(
+                    format_key,
+                    Value::String(period.default_format().to_owned()),
+                );
+            }
+        }
+        let folder_key = format!("periodic_{p}_folder");
+        if let Some(v) = merged.get(&folder_key) {
+            let ok = v
+                .as_str()
+                .is_some_and(|s| s.is_empty() || is_safe_subfolder(s));
+            if !ok {
+                eprintln!("[vault_config] invalid {folder_key}, using default");
+                merged.insert(folder_key, Value::String(String::new()));
+            }
+        }
+        let tpl_key = format!("periodic_{p}_template");
+        if let Some(v) = merged.get(&tpl_key) {
+            if !v.as_str().is_some_and(is_valid_note_template) {
+                eprintln!("[vault_config] invalid {tpl_key}, using default");
+                merged.insert(tpl_key, Value::String(String::new()));
+            }
+        }
+    }
 }
 
 /// Empty, or a safe relative path (see [`is_safe_subfolder`]) ending in `.md`
@@ -457,4 +511,61 @@ pub fn seed_defaults(
         }
     }
     write_object(root, APPEARANCE_STEM, &appearance)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn periodic_defaults_and_sanitization() {
+        let mut map = Map::new();
+        inject_defaults(&mut map);
+        assert_eq!(map["periodic_daily_enabled"], Value::Bool(true));
+        assert_eq!(
+            map["periodic_daily_format"],
+            Value::String("YYYY-MM-DD".into())
+        );
+        assert_eq!(
+            map["periodic_weekly_format"],
+            Value::String("GGGG-[W]WW".into())
+        );
+        assert_eq!(
+            map["periodic_monthly_format"],
+            Value::String("YYYY-MM".into())
+        );
+        assert_eq!(
+            map["periodic_quarterly_format"],
+            Value::String("YYYY-[Q]Q".into())
+        );
+
+        map.insert(
+            "periodic_weekly_enabled".into(),
+            Value::String("yes".into()),
+        );
+        map.insert(
+            "periodic_weekly_format".into(),
+            Value::String("../bad".into()),
+        );
+        map.insert(
+            "periodic_monthly_folder".into(),
+            Value::String("../../etc".into()),
+        );
+        map.insert(
+            "periodic_quarterly_template".into(),
+            Value::String("bad.txt".into()),
+        );
+        validate_config(&mut map);
+
+        assert_eq!(map["periodic_weekly_enabled"], Value::Bool(true));
+        assert_eq!(
+            map["periodic_weekly_format"],
+            Value::String("GGGG-[W]WW".into())
+        );
+        assert_eq!(map["periodic_monthly_folder"], Value::String(String::new()));
+        assert_eq!(
+            map["periodic_quarterly_template"],
+            Value::String(String::new())
+        );
+    }
 }

@@ -296,7 +296,7 @@ const el = this.addRibbonIcon('star', 'My Plugin', (evt) => {
 });
 ```
 
-Returns the ribbon `<button>`, mounted in Jasper's left rail. Only icon ids registered with `addIcon()` render; Obsidian's bundled Lucide ids fall back to the title's first letter. Auto-removed on unload.
+Returns the ribbon `<button>`, mounted in Jasper's left rail. Renders bundled Lucide icons (2,184 icons + 325 aliases) and `addIcon()`-registered SVGs via `DOMPurify`; unknown icon ids fall back to the title's first letter. Auto-removed on unload.
 
 #### `addStatusBarItem() → HTMLElement`
 
@@ -311,7 +311,7 @@ Returns the status bar element. Auto-removed on unload.
 
 #### `addCommand(command) → object`
 
-Register a command (appears in the command palette). The id is namespaced `<pluginId>:<id>` and the display name `<Plugin name>: <name>`, as in Obsidian. `callback` and `checkCallback` are supported; commands whose `checkCallback(true)` returns false are hidden. `editorCallback` / `editorCheckCallback` commands are hidden (no Editor shim yet). The `hotkeys` field is not bound.
+Register a command (appears in the command palette). The id is namespaced `<pluginId>:<id>` and the display name `<Plugin name>: <name>`, as in Obsidian. `callback`, `checkCallback`, `editorCallback`, and `editorCheckCallback` are all supported; `editor*` callbacks pass `(editor, view)` when a `MarkdownView` editor is active, and commands whose availability checks return `false` are hidden. The `hotkeys` field is not user-rebound yet.
 
 ```js
 this.addCommand({
@@ -367,9 +367,9 @@ Auto-unregistered on unload.
 
 Register CodeMirror extensions for a specific view type.
 
-#### `registerMarkdownPostProcessor(postProcessor) → function`
+#### `registerMarkdownPostProcessor(postProcessor, sortOrder) → function`
 
-Register a post-processor that transforms the reading view (and page previews) after Jasper's built-in post-processors run on the sanitized DOM. `ctx.sourcePath` is set; `ctx.getSectionInfo()` returns `null`. Views already open are not re-rendered when a plugin registers.
+Register a post-processor that transforms reading view and page previews after Jasper's built-in post-processors run on the sanitized DOM. Runs in ascending `sortOrder` (default `0`). `ctx` provides `sourcePath`, `frontmatter`, `getSectionInfo(el)`, and `addChild(child)` (unloading tracked `MarkdownRenderChild` instances on re-render). Registering or unloading triggers a debounced re-render of open reading views.
 
 ```js
 this.registerMarkdownPostProcessor((el, ctx) => {
@@ -377,32 +377,26 @@ this.registerMarkdownPostProcessor((el, ctx) => {
   el.querySelectorAll('.my-custom-class').forEach(span => {
     // transform
   });
-});
+}, 10);
 ```
 
 Returns the post-processor function. Auto-unregistered on unload.
 
-#### `registerMarkdownCodeBlockProcessor(language, handler)`
+#### `registerMarkdownCodeBlockProcessor(language, handler, sortOrder)`
 
-Shorthand to register a post-processor scoped to a specific code block language. As in Obsidian, the fenced `<pre>` is replaced by a `div.block-language-<lang>` container, which is passed as `el`. `sortOrder` is ignored.
+Shorthand to register a post-processor scoped to a specific code block language. As in Obsidian, the fenced `<pre>` is replaced by a `div.block-language-<lang>` container, which is passed as `el` alongside the full `ctx` and optional `sortOrder`.
 
 ```js
 this.registerMarkdownCodeBlockProcessor('my-lang', (source, el, ctx) => {
   // Process code block content
-});
+}, 10);
 ```
 
 ### Editor Registration
 
 #### `registerEditorExtension(ext)`
 
-Register a CodeMirror 6 extension on all editor views.
-
-```js
-this.registerEditorExtension(myExtension);
-```
-
-Auto-unregistered on unload.
+Register a CodeMirror 6 extension on all live editor views through Jasper's `pluginCompartment` and dynamically reconfigure open editors. Auto-unregistered and removed from active editors on unload.
 
 #### `registerEditorSuggest(suggest)`
 
@@ -513,54 +507,39 @@ const url = this.app.vault.getResourcePath(file);
 
 ### `app.metadataCache` — Metadata
 
-Provides access to cached frontmatter, links, tags, and backlinks.
+Synchronous local cache hydrated from Rust `get_vault_metadata_snapshot` on vault open (`parseYaml` frontmatter + UTF-16 `PosLoc`/`PosSpan` locations for `headings`, `links`, `embeds`, `tags`, `sections`, `listItems`, and `blocks`) and kept fresh via `get_file_cached_metadata` on watcher batches and local saves. Emits `'changed'` and `'resolved'`.
 
 ```js
-// NOTE: metadataCache hooks are stubs today: getCache() returns null,
-// getFirstLinkpathDest() returns null, getBacklinksForFile() returns { data: {} }.
 const cache = this.app.metadataCache.getCache('path/to/note.md');
+const fileCache = this.app.metadataCache.getFileCache(tFile);
 
 // Resolve a wikilink to a file
-const file = this.app.metadataCache.getFirstLinkpathDest(
+const dest = this.app.metadataCache.getFirstLinkpathDest(
   'Target Note',
   'path/to/source.md'
 );
 
-// Get backlinks for a file
+// Get backlinks for a file ({ data: Map<string, LinkCache[]> })
 const backlinks = this.app.metadataCache.getBacklinksForFile(file);
 ```
 
 ### `app.workspace` — Window Management
 
-`Workspace` extends `Events` (`on`, `off`, `offref`, `trigger`, `tryTrigger`), so workspace events such as `'property-menu'`, `'file-menu'`, and `'layout-change'` work directly with `this.registerEvent(...)`.
+`Workspace` extends `Events` (`on`, `off`, `offref`, `trigger`, `tryTrigger`), connected to Jasper's live workspace tree (`workspace_bridge.js`):
 
 ```js
-// Subscribe to workspace events (auto-cleaned via registerEvent)
-this.registerEvent(this.app.workspace.on('property-menu', (menu, key) => {
-  // add custom property actions
-}));
-
-// Get the active file
+// Active file / view / leaves
 const file = this.app.workspace.getActiveFile();
-
-// Get leaves of a specific view type
+const mdView = this.app.workspace.getActiveViewOfType(MarkdownView);
 const leaves = this.app.workspace.getLeavesOfType('markdown');
+const leaf = this.app.workspace.getLeaf('tab');
+const rightLeaf = this.app.workspace.getRightLeaf(false);
 
-// Get a new leaf (split pane)
-const leaf = this.app.workspace.getRightLeaf(false);
-
-// Iterate all root leaves
-this.app.workspace.iterateRootLeaves(leaf => {
-  // ...
-});
-
-// Register an on-layout-ready callback
-this.app.workspace.onLayoutReady(() => {
-  // Workspace layout is rendered
-});
-
-// Workspace container element
-const workspaceEl = this.app.workspace.containerEl;
+// Events: 'file-open', 'active-leaf-change', 'layout-change',
+// 'editor-change', 'file-menu', 'editor-menu', 'property-menu'
+this.registerEvent(this.app.workspace.on('editor-menu', (menu, editor, view) => {
+  menu.addItem(i => i.setTitle('Custom').onClick(() => {}));
+}));
 ```
 
 ### `app.commands` — Command Registry
@@ -593,8 +572,13 @@ const ok = await this.app.fileManager.trashFile(note);
 // Generate a wikilink to a file
 const link = this.app.fileManager.generateMarkdownLink(file, sourcePath);
 
-// processFrontMatter is a no-op stub today (the callback is not invoked).
-this.app.fileManager.processFrontMatter(file, (frontmatter) => {});
+// Atomically mutate YAML frontmatter using parseYaml / stringifyYaml
+await this.app.fileManager.processFrontMatter(file, (frontmatter) => {
+  frontmatter.status = 'done';
+});
+
+// Show Jasper's delete confirmation dialog before trashing
+const deleted = await this.app.fileManager.promptForDeletion(file);
 ```
 
 ### `app.setting` — Settings
@@ -635,58 +619,64 @@ const other = this.app.plugins.getPlugin('other-plugin');
 
 ### Settings UI
 - `SettingGroup` — Standalone setting section builder (`.setHeading()`, `.addClass()`, `.addSetting()`, `.addSearch()`, `.addSearchControl()`, works outside `SettingTab`)
-- `Setting` — Settings item builder (`.setName()`, `.setId()`, `.setClass()`, `.setHeading()`, `.setDisabled()`, `.addSearch()`, `.addToggle()`, `.addText()`, etc.)
-- `SettingTab` / `PluginSettingTab` — Settings tab base class
-- `TextComponent`, `SearchComponent` (`autocapitalize`/`autocorrect`/`spellcheck` off), `TextAreaComponent`, `ToggleComponent`, `DropdownComponent`, `ButtonComponent`, `SliderComponent`, `ColorComponent` (each supports `.setDisabled()`)
+- `Setting` — Settings item builder (`.setName()` / `.setDesc()` accept strings or `DocumentFragment`; supports `.setId()`, `.setClass()`, `.setHeading()`, `.setDisabled()`, `.addSearch()`, `.addToggle()`, `.addText()`, `.addExtraButton()`, `.addMomentFormat()`, `.addProgressBar()`, etc.)
+- `SettingTab` / `PluginSettingTab` / `SettingPage` — Settings tab base class
+- `BaseComponent`, `ValueComponent`, `AbstractTextComponent`, `TextComponent`, `SearchComponent`, `TextAreaComponent`, `ToggleComponent`, `DropdownComponent`, `ButtonComponent`, `SliderComponent`, `ColorComponent`, `ExtraButtonComponent`, `MomentFormatComponent`, `ProgressBarComponent`
 
-### Views
-- `MarkdownView` — Markdown editor view (stub)
-- `ItemView` — Custom item view base (stub)
-- `WorkspaceLeaf` — Workspace leaf class (stub)
+### Views & Editor
+- `View`, `ItemView`, `FileView`, `EditableFileView`, `TextFileView`, `MarkdownView` (`file`, `getViewData()`, `setViewData()`, `getMode()`, `editor`, `previewMode`) — Full view hierarchy
+- `WorkspaceLeaf` — Root and sidebar leaf with `getViewState()`, `setViewState()`, `openFile()`, `detach()`, `getRoot()`, `getContainer()`
+- `Editor` — CodeMirror 6 wrapper on `MarkdownView.editor` (`getValue`, `setValue`, `getLine`, `setLine`, `lineCount`, `lastLine`, `posToOffset`, `offsetToPos`, `getCursor`, `setCursor`, `listSelections`, `setSelections`, `somethingSelected`, `getSelection`, `replaceSelection`, `getRange`, `replaceRange`, `transaction`, `wordAt`, `getScrollInfo`, `scrollTo`, `scrollIntoView`, `focus`, `blur`, `hasFocus`, `undo`, `redo`, `exec`, `coordsAtPos`, `posAtCoords`, `cm`)
+- `PopoverSuggest`, `AbstractInputSuggest`, `EditorSuggest` — Interactive editor/input autocomplete popovers
+- `editorInfoField`, `editorViewField`, `editorEditorField`, `editorLivePreviewField`, `livePreviewState` — Obsidian CM6 `StateField`s synced on editor mount and tab switch
 
-### Modals
+### Modals & Menus
 - `Modal` — Base modal with `modalEl`, `titleEl`, `contentEl`, `scope`, `setTitle()`, `setContent()`, `open()`, `close()`, `onOpen()`, `onClose()`
 - `ConfirmationModal` & `ConfirmationButton` — Confirmation prompt with `.addClass()`, `.addCheckbox()`, `.addButton()`, `.addCancelButton()`
-- `FuzzySuggestModal` — Fuzzy-search selection modal (`inputEl` with `autocorrect="off"`)
-- `SuggestModal` — Suggestion selection modal (`inputEl` with `autocorrect="off"`)
-- `Menu` — Context menu builder
+- `FuzzySuggestModal` & `SuggestModal` — Interactive fuzzy/filtered pickers with keyboard navigation & click selection
+- `Menu` & `MenuItem` — Interactive context menu builder (`addItem`, `addSeparator`, `showAtPosition`, `showAtMouseEvent`, `hide`)
 
-### Markdown
-- `MarkdownRenderer` — Static `renderMarkdown()` for reading view rendering
+### Markdown & YAML
+- `MarkdownRenderer` — Static `render(app, md, el, sourcePath, comp)` and `renderMarkdown(...)`
 - `MarkdownPreviewRenderer` — `createCodeBlockPostProcessor()` helper
 - `MarkdownRenderChild` — Lifecycle child component bound to a `containerEl` (`extends Component`)
 - `getFrontMatterInfo(contents)` — Detect frontmatter boundaries in raw markdown
-- `parseFrontMatterEntries(contents)` — Parse YAML frontmatter key-value pairs
-- `parseFrontMatterAliases(frontmatter)` — Extract aliases from frontmatter object
-- `htmlToMarkdown(html)` — HTML→Markdown conversion via `window.JasperTurndown` when loaded (falls back to raw string)
+- `parseYaml(yaml)` / `stringifyYaml(obj)` — Vendored `js-yaml` with prototype-pollution key stripping (`__proto__`, `constructor`)
+- `parseFrontMatterEntries`, `parseFrontMatterEntry`, `parseFrontMatterStringArray`, `parseFrontMatterAliases`, `parseFrontMatterTags`, `getAllTags` — Frontmatter & tag helpers
+- `parseLinktext`, `getLinkpath`, `stripHeading`, `stripHeadingForLink`, `resolveSubpath` — Link path utilities
+- `htmlToMarkdown(html)` — HTML→Markdown conversion via `window.JasperTurndown` when loaded
+- `sanitizeHTMLToDom(html)` — DOMPurify-sanitized `DocumentFragment` helper
 
 ### Search
-- `prepareFuzzySearch(query)` → diacritic & Latin-transliteration-folded fuzzy scorer `(text) => { score, matched, matches } | null`
+- `prepareFuzzySearch(query)` / `fuzzySearch(query, text)` / `prepareQuery(query)` → diacritic & Latin-transliteration-folded fuzzy scoring + `renderMatches()` / `renderResults()`
 - `prepareSimpleSearch(query)` → whitespace-tokenized, diacritic/transliteration-folded scorer `(text) => { score, matched, matches } | null`
 - `sortSearchResults(results)` → sorted array by score descending
 
 ### Keyboard
-- `Keymap` — Utilities: `isModEvent()`, `isModifier()`, `interpret()`, `getModifiers()`
-- `Scope` — Keyboard scope with `register()` (returns eventRef) / `unregister()`
+- `Keymap` — Utilities: `isModEvent()`, `isModifier()`, `interpret()`, `getModifiers()`, `isEventInsideInput()`
+- `Scope` — Keyboard scope with `keys`, `register()` (returns eventRef) / `unregister()`
 
 ### Types
 - `Pos` — Cursor position `{ line, ch }`
 - `Loc` — Location `{ line, col, offset }`
 
 ### DOM helpers
-Obsidian's DOM prototype helpers and globals are available once a plugin loads: `empty`, `detach`, `insertAfter`, `indexOf`, `setChildrenInPlace`, `appendText`, `createEl`/`createDiv`/`createSpan`/`createSvg`, `doc`/`win`, `getText`/`setText`, `addClass(es)`/`removeClass(es)`/`toggleClass`/`hasClass`, `setAttr(s)`/`getAttr`, `matchParent`, `find`/`findAll`/`findAllSelf`, `getCssPropertyValue`, `isActiveElement`, `show`/`hide`/`toggle`/`toggleVisibility`/`isShown`, `setCssStyles`/`setCssProps`, `innerWidth`/`innerHeight`, `onClickEvent`, delegated `on`/`off`; globals `createEl`, `createDiv`, `createSpan`, `createSvg`, `createFragment`, `fish`, `fishAll`, `activeDocument`, `activeWindow`, `sleep`. `createEl(tag, info, callback)` accepts Obsidian's `DomElementInfo` (`cls`, `text`, `attr`, `title`, `href`, `type`, `placeholder`, `value`, `parent`, `prepend`) or a bare class string.
+Obsidian's DOM prototype helpers and globals are installed when a plugin loads (`src/js/obsidian/dom.js`): `empty`, `detach`, `insertAfter`, `indexOf`, `setChildrenInPlace`, `appendText`, `createEl`/`createDiv`/`createSpan`/`createSvg`, `doc`/`win`, `onNodeInserted`, `getText`/`setText`, `addClass(es)`/`removeClass(es)`/`toggleClass`/`hasClass`, `setAttr(s)`/`getAttr`, `matchParent`, `find`/`findAll`/`findAllSelf`, `getCssPropertyValue`, `isActiveElement`, `show`/`hide`/`toggle`/`toggleVisibility`/`isShown`, `setCssStyles`/`setCssProps`, `innerWidth`/`innerHeight`, `onClickEvent`, delegated `on`/`off` (on elements & `Document`), `String.prototype.contains`, `Array.prototype.contains`; globals `createEl`, `createDiv`, `createSpan`, `createSvg`, `createFragment`, `fish`, `fishAll`, `activeDocument`, `activeWindow`, `sleep`, plus minimal legacy `CodeMirror`/`CodeMirrorAdapter` shims. Helpers never parse HTML.
 
 ### Utilities
 - `apiVersion` — Emulated Obsidian API version string (`'1.16.0'`)
 - `requireApiVersion(version)` — Semver `>=` check against `apiVersion`
+- `moment` — Vendored `moment@2.30.1`
 - `Notice` — Toast notification (`noticeEl`, `messageEl`, `setMessage()`, `hide()`)
 - `debounce(fn, timeout, immediate)` — Debounce function
-- `normalizePath(path)` — Normalize file paths
+- `normalizePath(path)` — Normalize file paths (`''` → `'/'`, NFC normalization)
 - `requestUrl(opts)` / `request(opts)` — Rust-proxied HTTP (string or `ArrayBuffer` body, `contentType`, `throw`)
+- `arrayBufferToBase64`, `base64ToArrayBuffer`, `arrayBufferToHex`, `hexToArrayBuffer`, `getBlobArrayBuffer`
 - `loadMermaid()` — Lazy-loads Pele (`vendor/pele.min.js`) and resolves a Pele-backed `window.mermaid` compatibility API (`initialize`, `render`, `parse`, `mermaidAPI`) with DOMPurify SVG sanitization
-- `loadPixi()` — Resolves `window.PIXI || null` (Jasper's Graph View uses Canvas 2D rather than PixiJS)
-- `addIcon(id, svg)`, `getIcon(id)`, `setIcon(parentEl, id)` — Icon registry
-- `Platform` — `{ isDesktop, isDesktopApp, isMobile, isMobileApp, isMacOS, isWin, isLinux }`
+- `loadMathJax()`, `loadPdfJs()`, `loadPrism()`, `loadPixi()`
+- `addIcon(id, svg)`, `removeIcon(id)`, `getIcon(id)` (DOMPurify-sanitized `SVGSVGElement | null`), `getIconIds()`, `setIcon(parentEl, id)`
+- `setTooltip()`, `displayTooltip()`, `getLanguage()`
+- `Platform` — `{ isDesktop, isDesktopApp, isMobile, isMobileApp, isMacOS, isWin, isLinux, isSafari }`
 
 ---
 
@@ -694,24 +684,19 @@ Obsidian's DOM prototype helpers and globals are available once a plugin loads: 
 
 Plugins can `require()` these module paths in addition to `'obsidian'`:
 
-### CodeMirror 6
+### CodeMirror 6 & Lezer (Shared Live Bundle Instances)
 
-| Module | Exports |
-|---|---|
-| `@codemirror/view` | `EditorView`, `keymap`, `placeholder`, `ViewPlugin`, `Decoration`, `WidgetType` |
-| `@codemirror/state` | `EditorState`, `StateField`, `StateEffect`, `RangeSet`, `Text`, `EditorSelection` |
-| `@codemirror/language` | `syntaxTree`, `syntaxHighlighting`, `foldGutter`, `LanguageSupport`, `StreamLanguage` |
-| `@codemirror/commands` | `history`, `historyKeymap`, `indentMore`, `indentLess` |
+When `vendor/cm-editor.bundle.js` is loaded, `require()` returns the **exact live module namespaces** used by Jasper's own CM6 editor (so `EditorState`, `StateField`, `Decoration`, `ViewPlugin`, etc. share instance identity):
 
-### Lezer
+- Active CM6 packages: `@codemirror/view` (+ `PluginField`), `@codemirror/state`, `@codemirror/text`, `@codemirror/language` (+ `tokenClassNodeProp`), `@codemirror/commands`, `@codemirror/autocomplete`, `@codemirror/search`, `@codemirror/lint`
+- Active Lezer packages: `@lezer/common`, `@lezer/lr`, `@lezer/highlight`
+- Deprecated CM6 aliases (warn once per alias): `@codemirror/closebrackets`, `@codemirror/comment`, `@codemirror/fold`, `@codemirror/gutter`, `@codemirror/highlight`, `@codemirror/history`, `@codemirror/matchbrackets`, `@codemirror/panel`, `@codemirror/rangeset`, `@codemirror/rectangular-selection`, `@codemirror/stream-parser`, `@codemirror/tooltip`
 
-| Module | Exports |
-|---|---|
-| `@lezer/common` | `NodeType`, `NodeSet`, `Tree`, `TreeCursor`, `Input`, `parseMixed` |
-| `@lezer/lr` | `LRParser`, `ContextTracker` |
-| `@lezer/highlight` | `HighlightStyle`, `tags`, `classHighlightStyle` |
+### Safe Node Polyfills & Vault-Scoped `fs`
 
-These are stubs that prevent crashes — full module implementations that wire to Jasper's actual CodeMirror bundles are follow-on work.
+- Pure-JS browser polyfills (`path`, `events`, `buffer`, `util`, `url`, `querystring`, minimal `os.platform()`/`EOL`, and `node:` prefixes; frozen `process` with `env.NODE_ENV === 'production'` and global `Buffer`/`global`). Zero OS or IPC access.
+- `fs`, `fs/promises`, `node:fs`, `node:fs/promises`: strictly confined to the active vault root via `app.vault.adapter`. Paths escaping the vault (`../`, external Unix/Windows paths) throw `EACCES`; sync file I/O (`readFileSync`, `writeFileSync`) throws `ENOTSUP`.
+- **Blocked modules:** `child_process`, `electron`, `net`, `http`, `https`, `tls`, `crypto`, `vm`, and `@codemirror/collab` throw `require(...) is not supported`.
 
 ---
 
@@ -761,9 +746,7 @@ Jasper may add its own API methods (prefixed or namespaced) in future releases. 
 
 ### Deprecations (Obsidian 1.15–1.16)
 
-Obsidian 1.15–1.16 deprecated several legacy monkey-patches and helper methods that Jasper intentionally does **not** polyfill:
-- `Array.prototype.contains` / `String.prototype.contains` (1.15.1) — use standard `Array.prototype.includes` / `String.prototype.includes`.
-- `Node.prototype.instanceOf` / `UIEvent.prototype.instanceOf` (1.16.0) — use standard JavaScript `instanceof`.
+Obsidian 1.15–1.16 deprecated `Node.prototype.instanceOf` and `UIEvent.prototype.instanceOf`, which Jasper does **not** polyfill (use standard `instanceof`). (`String.prototype.contains` / `Array.prototype.contains` are polyfilled alongside DOM helpers because several popular plugins still call them.)
 
 ### Security
 
@@ -787,16 +770,16 @@ While Jasper targets Obsidian's plugin API surface (`apiVersion` `'1.16.0'`), se
 |---|---|---|
 | **Config dir & `manifest.dir`** | `.obsidian/plugins/<id>/`; `manifest.dir` is vault-relative (`.obsidian/plugins/<id>`). | `.jasper/plugins/<id>/`; `manifest.dir` is an absolute filesystem path populated by `list_plugins`. |
 | **Manifest validation** | Requires valid `id` and string `name`; `version`, `author`, `description`, `minAppVersion` are optional/nullable. | Same required fields (`id`, `name`), plus the plugin folder name must equal `id`. |
-| **Node.js / Electron `require()`** | Desktop Obsidian falls back to Electron/Node `require(pkg)` (`fs`, `path`, `child_process`, `electron`, etc.). | No Node.js or Electron runtime (Tauri webview). Only `'obsidian'` and the 7 stubbed `@codemirror/*` / `@lezer/*` modules resolve; anything else throws. |
-| **CodeMirror 6 & Lezer** | Exposes live CM6/Lezer instances (`13` modules + `12` deprecated aliases) wired to the active editor. | Exposes no-op stubs for 7 CM6/Lezer packages (`registerEditorExtension` stores extensions in an array without attaching them to Jasper's CM6 editor). |
-| **DOM prototype helpers** | Polyfills `HTMLElement.prototype.empty()`, `createEl()`, `createDiv()`, `createSpan()`, `addClass()`, `removeClass()`, `setText()`, `detach()`, etc. | Polyfilled by `src/js/obsidian/dom.js`, installed lazily on the first plugin load (vaults without plugins never touch the prototypes). Helpers are non-enumerable and skip any name already defined. `setText`/`createEl({ text })` use `textContent`, never HTML. `instanceOf` and `contains` monkey-patches are not provided (deprecated in Obsidian). |
+| **Node.js / Electron `require()`** | Desktop Obsidian falls back to Electron/Node `require(pkg)` (`fs`, `path`, `child_process`, `electron`, etc.). | No Electron/Node runtime. Provides pure-JS polyfills (`path`, `events`, `buffer`, `util`, `url`, `querystring`, minimal `os.platform()`/`EOL`) and vault-scoped async `fs`/`fs/promises` (`EACCES` outside vault, `ENOTSUP` for sync file I/O). `child_process`, `electron`, `net`, `http` throw. |
+| **CodeMirror 6 & Lezer** | Exposes live CM6/Lezer instances (`13` modules + `12` deprecated aliases) wired to the active editor. | Exposes shared live CM6/Lezer instances (`11` modules + `12` deprecated aliases; `@codemirror/collab` unsupported) plus `editorInfoField`, `editorViewField`, `editorEditorField`, `editorLivePreviewField`. `registerEditorExtension` updates `pluginCompartment` across open editors. |
+| **DOM prototype helpers** | Polyfills `HTMLElement.prototype.empty()`, `createEl()`, `createDiv()`, `createSpan()`, `addClass()`, `removeClass()`, `setText()`, `detach()`, etc. | Polyfilled by `src/js/obsidian/dom.js`, installed lazily on first plugin load: element helpers, `Document.on`/`off`, `Node.onNodeInserted`, `String`/`Array.prototype.contains`, globals `activeWindow`/`activeDocument`/`sleep`. Never parses HTML. |
 | **`requestUrl()` / `request()`** | Runs via Electron main-process `net.request` (bypasses browser CORS; returns `arrayBuffer` and `headers`). | Routes through Rust `plugin_request_url` (`ureq`, HTTP/HTTPS only, 5 MB cap, 30 s timeout) to bypass webview CORS while keeping `connect-src` locked down; returns `{ status, headers, text, json, arrayBuffer }` and throws on `>= 400` unless `throw: false` (`request()` returns `text`). |
-| **`app.workspace` & Views** | Full pane/leaf/tab tree, `MarkdownView` (`editor`, `file`, `getViewData`), `ItemView` (`containerEl`, `contentEl`), and `WorkspaceLeaf`. | `Workspace` extends `Events` (`'property-menu'` etc. supported), while leaf/active-file hooks (`_getLeavesOfType`, `_getActiveFile`, `_getActiveViewOfType`, `_getLeaf`, `_getRightLeaf`) fall back to no-op stubs returning `[]` or `null`; `MarkdownView`, `ItemView`, and `WorkspaceLeaf` are minimal class stubs. |
-| **`app.metadataCache` & `fileManager`** | Live frontmatter/link/tag cache with events and `processFrontMatter` YAML mutation. | `_metadataGetCache`, `_metadataResolveLink`, `_metadataGetBacklinks` fall back to empty/null stubs; `fileManager.createNewNote` and `trashFile` (resolving `boolean`) are wired, while `fileManager.processFrontMatter` is a no-op stub; `htmlToMarkdown` delegates to `window.JasperTurndown` when loaded. |
-| **`Plugin.addCommand()`** | Prefixes `command.id` with `<id>:` and `command.name` with `<name>: `; supports all callback kinds and `hotkeys`. | Same prefixes; `callback` and `checkCallback` supported; editor callbacks hidden; `hotkeys` not bound. |
-| **`Plugin.registerMarkdownCodeBlockProcessor()`** | `handler(source, el, ctx)` receives a container `div` to populate and supports `sortOrder`. | Same container contract; `sortOrder` ignored; `ctx.getSectionInfo()` returns `null`. |
+| **`app.workspace` & Views** | Full pane/leaf/tab tree, `MarkdownView` (`editor`, `file`, `getViewData`), `ItemView` (`containerEl`, `contentEl`), and `WorkspaceLeaf`. | Wired via `workspace_bridge.js`: `getActiveFile`, `getActiveViewOfType(MarkdownView)` with live `Editor`, `getLeavesOfType`, `getLeaf`, `getRightLeaf`/`getLeftLeaf`, `registerView` (root & sidebar mounting), and workspace events (`file-open`, `active-leaf-change`, `layout-change`, `editor-change`, `file-menu`, `editor-menu`). |
+| **`app.metadataCache` & `fileManager`** | Live frontmatter/link/tag cache with events and `processFrontMatter` YAML mutation. | Synchronous mirror hydrated from Rust `get_vault_metadata_snapshot` and updated incrementally via `get_file_cached_metadata` + watcher; `fileManager.processFrontMatter` (`parseYaml`/`stringifyYaml`), `renameFile`, `promptForDeletion`, and `trashFile` work. |
+| **`Plugin.addCommand()`** | Prefixes `command.id` with `<id>:` and `command.name` with `<name>: `; supports all callback kinds and `hotkeys`. | Same prefixes; `callback`, `checkCallback`, `editorCallback`, and `editorCheckCallback` work; per-plugin hotkey rebinding UI is not implemented. |
+| **`Plugin.registerMarkdownCodeBlockProcessor()`** | `handler(source, el, ctx)` receives a container `div` to populate and supports `sortOrder`. | Same container contract; honors `sortOrder`, `ctx.frontmatter`, `ctx.getSectionInfo()`, and `ctx.addChild()`; re-renders open reading views. |
 | **`Plugin.registerBasesView()`** | Takes `(viewId, registration)`. | Takes `(ctor)` and delegates to `app.viewRegistry.registerBasesView(ctor)`. |
 | **`Plugin.registerGlobalFunc()` / `registerInstanceFunc()`** | `registerGlobalFunc(fn)` uses `fn.name`; `registerInstanceFunc(type, fn)` attaches to a type. | `registerGlobalFunc(name, fn)` sets `window[name]` (prior value restored on unload); `registerInstanceFunc(name, fn)` sets `this[name]`. |
-| **Ribbon** | Left and right ribbons; Lucide icon set bundled. | One left rail; only `addIcon()`-registered ids render, else a letter fallback. |
-| **Lifecycle & CSS order** | `plugin.load()` runs before `plugin.loadCSS()`; `onUserDisable()` does not exist; `onExternalSettingsChange()` fires on `data.json` changes. | `loadCSS()` runs before `load()` and sanitizes remote `@import`/`url(...)`; `onUserDisable()` is a Jasper extension; `onExternalSettingsChange()` is not yet wired. |
-| **UI & Utility exports** | Exports 160+ symbols including `SettingGroup`, `ConfirmationModal`, `moment`, `parseYaml`/`stringifyYaml`, `SecretStorage`, `FuzzySuggestModal` filtering UI, `loadMermaid`, `loadPixi`, and interactive `Menu`. | Exports `SettingGroup`, `SearchComponent`, `ConfirmationModal`, `prepareSimpleSearch`, diacritic/transliteration-folded `prepareFuzzySearch`, `loadMermaid` (Pele-backed), `loadPixi` (`null` — Canvas 2D graph), and `registerPropertyType`; `FuzzySuggestModal`/`SuggestModal` expose `inputEl` without a built-in picker list; `Menu.showAtPosition()` logs to console; `moment` and `parseYaml`/`stringifyYaml` are not exported. |
+| **Ribbon & Icons** | Left and right ribbons; Lucide icon set bundled. | One left rail; bundled Lucide icons (2,184 + 325 aliases) and custom `addIcon()` SVGs render through `DOMPurify`, else a letter fallback. |
+| **Lifecycle & CSS order** | `plugin.load()` runs before `plugin.loadCSS()`; `onUserDisable()` does not exist; `onExternalSettingsChange()` fires on `data.json` changes. | `loadCSS()` runs before `load()` and sanitizes remote `@import`/`url(...)`; `onUserDisable()` is a Jasper extension; `vault://plugin-data-changed` triggers `onExternalSettingsChange()` and refreshes open setting tabs. |
+| **UI & Utility exports** | Exports 160+ symbols including `SecretStorage` alongside pickers, menus, YAML, and `moment`. | Exports `moment`, `parseYaml`/`stringifyYaml`, `getAllTags`/`parseFrontMatterTags`, `ExtraButtonComponent`/`MomentFormatComponent`/`ProgressBarComponent`, interactive `SuggestModal`/`FuzzySuggestModal`/`Menu`, `Editor`/`EditorSuggest`, `normalizePath` (`/` + NFC), `loadMermaid`/`loadMathJax`/`loadPdfJs`/`loadPrism`/`loadPixi`. `SecretStorage` is not implemented. |

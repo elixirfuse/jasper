@@ -241,6 +241,9 @@ one of them stays invisible to CI until someone bumps the file by hand.
 | CodeMirror 6 | `@codemirror/view` 6.43.4 | Eager (built bundle) | Editor only; never renders note HTML |
 | highlight bundle (`@lezer/highlight` 1.2.3 and grammars) | built | Eager | Emits class names only |
 | Turndown | 7.2.4 | Eager (built bundle) | HTML to Markdown conversion on paste |
+| Moment.js (`moment.min.js`) | 2.30.1 | Eager | Pure date/time utility for Obsidian plugin compatibility |
+| `js-yaml` (`js-yaml.bundle.js`) | 4.1.0 | Eager (built bundle) | JSON-schema YAML parsing/dumping (`parseYaml`/`stringifyYaml`); `__proto__`/`constructor` stripped |
+| Lucide (`lucide-icons.bundle.js`) | 1.91.0 | Eager (built icon data) | Bundled SVG paths (`2,184` icons); rendered via `DOMPurify` SVG profile in `setIcon()` / `getIcon()` |
 
 On the Rust side: tauri 2.13.0, wry 0.58.2, tauri-plugin-opener 2.7.3,
 tauri-plugin-dialog 2.9.0, ammonia 4.2.6, pulldown-cmark 0.12.2, url 2.5.9.

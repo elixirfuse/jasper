@@ -8,7 +8,9 @@
     "test:headed": "playwright test --headed",
     "build:editor": "esbuild src/js/editor/cm-editor.js --bundle --format=iife --global-name=JasperEditor --outfile=src/vendor/cm-editor.bundle.js --minify",
     "build:turndown": "esbuild src/js/editor/turndown-gfm.js --bundle --format=iife --global-name=JasperTurndown --outfile=src/vendor/turndown-gfm.bundle.js --minify",
-    "build:highlight": "esbuild src/js/postprocessors/highlight-grammars.js --bundle --format=iife --outfile=src/vendor/highlight.bundle.js --minify"
+    "build:highlight": "esbuild src/js/postprocessors/highlight-grammars.js --bundle --format=iife --outfile=src/vendor/highlight.bundle.js --minify",
+    "build:yaml": "esbuild src/js/obsidian/yaml-entry.js --bundle --format=iife --global-name=JasperYaml --outfile=src/vendor/js-yaml.bundle.js --minify",
+    "build:icons": "node scripts/build-lucide-icons.mjs"
   },
   "devDependencies": {
     "@codemirror/commands": "^6.8.0",
@@ -26,6 +28,9 @@
     "@playwright/test": "^1.44.0",
     "@replit/codemirror-vim": "^6.2.0",
     "esbuild": "^0.25.12",
+    "js-yaml": "^4.1.0",
+    "lucide": "^1.91.0",
+    "moment": "^2.30.1",
     "turndown": "^7.2.0",
     "turndown-plugin-gfm": "^1.0.2"
   }

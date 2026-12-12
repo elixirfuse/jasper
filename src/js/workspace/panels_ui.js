@@ -23,6 +23,7 @@ function setLeftPanel(open, opts) {
     state.workspace.leftSidebar = { collapsed: !open };
     if (!opts.silent) requestSaveWorkspace();
   }
+  if (!opts.silent) window.__pluginApp?.workspace?.trigger?.('layout-change');
 }
 
 // ── Right panel toggle (EH-0013 §6 right-sidedock) ──────
@@ -45,6 +46,7 @@ function setRightPanel(open, opts) {
     state.workspace.rightSidebar = { collapsed: !open };
     if (!opts.silent) requestSaveWorkspace();
   }
+  if (!opts.silent) window.__pluginApp?.workspace?.trigger?.('layout-change');
 }
 
 // ── Right-panel tab switching ────────────────────────────

@@ -146,6 +146,29 @@ function _installObsidianDomHelpers() {
   _defineHelper(NodeP, 'createSvg', createSvg);
   _defineGetter(NodeP, 'doc', function () { return this.ownerDocument || document; });
   _defineGetter(NodeP, 'win', function () { return (this.ownerDocument || document).defaultView || window; });
+  _defineHelper(NodeP, 'onNodeInserted', function (callback, once) {
+    if (typeof callback !== 'function') return () => {};
+    let disconnected = false;
+    const fire = () => {
+      if (disconnected) return;
+      callback();
+      if (once) stop();
+    };
+    let observer = null;
+    const stop = () => {
+      disconnected = true;
+      if (observer) { observer.disconnect(); observer = null; }
+    };
+    if (this.isConnected) {
+      queueMicrotask(fire);
+    } else if (typeof MutationObserver === 'function') {
+      observer = new MutationObserver(() => {
+        if (this.isConnected) fire();
+      });
+      observer.observe(document.documentElement || document, { childList: true, subtree: true });
+    }
+    return stop;
+  });
 
   // ── DocumentFragment (createFragment(cb) builds into one) ──
   _defineHelper(FragP, 'createEl', createEl);
@@ -217,8 +240,7 @@ function _installObsidianDomHelpers() {
     this.addEventListener('click', listener, options);
     this.addEventListener('auxclick', listener, options);
   });
-  // Delegated listeners: el.on('click', '.item', (evt, target) => ...).
-  _defineHelper(HtmlP, 'on', function (type, selector, listener, options) {
+  function _delegatedOn(type, selector, listener, options) {
     const handler = (evt) => {
       const target = evt.target instanceof Element ? evt.target.closest(selector) : null;
       if (target && this.contains(target)) listener.call(this, evt, target);
@@ -227,8 +249,8 @@ function _installObsidianDomHelpers() {
     if (!this[key]) Object.defineProperty(this, key, { value: [], configurable: true });
     this[key].push({ type, selector, listener, options, handler });
     this.addEventListener(type, handler, options);
-  });
-  _defineHelper(HtmlP, 'off', function (type, selector, listener, options) {
+  }
+  function _delegatedOff(type, selector, listener, options) {
     const list = this._obsidianDelegates;
     if (!list) return;
     for (let i = list.length - 1; i >= 0; i--) {
@@ -238,6 +260,18 @@ function _installObsidianDomHelpers() {
         list.splice(i, 1);
       }
     }
+  }
+  // Delegated listeners: el.on('click', '.item', (evt, target) => ...).
+  _defineHelper(HtmlP, 'on', _delegatedOn);
+  _defineHelper(HtmlP, 'off', _delegatedOff);
+  _defineHelper(Document.prototype, 'on', _delegatedOn);
+  _defineHelper(Document.prototype, 'off', _delegatedOff);
+
+  _defineHelper(String.prototype, 'contains', function (target) {
+    return this.includes(target);
+  });
+  _defineHelper(Array.prototype, 'contains', function (target) {
+    return this.includes(target);
   });
 
   // ── Globals ──
@@ -257,6 +291,14 @@ function _installObsidianDomHelpers() {
   defineGlobal('activeDocument', document);
   defineGlobal('activeWindow', window);
   defineGlobal('sleep', (ms) => new Promise(r => setTimeout(r, ms)));
+  defineGlobal('CodeMirror', {
+    defineMode() {},
+    defineMIME() {},
+    registerHelper() {},
+    modes: {},
+    mimeModes: {},
+  });
+  defineGlobal('CodeMirrorAdapter', { commands: {} });
 }
 
 window._installObsidianDomHelpers = _installObsidianDomHelpers;

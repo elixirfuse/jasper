@@ -226,7 +226,15 @@ pub fn write_plugin_data(
     dir: String,
     data: serde_json::Value,
 ) -> Result<(), VaultError> {
-    with_root(&state, |root| write_plugin_data_at(root, &dir, &data))
+    with_root(&state, |root| {
+        if let Ok(canon_dir) = resolve_plugin_dir_from_abs(root, &dir) {
+            if let Ok(rel_dir) = canon_dir.strip_prefix(root) {
+                let rel_data = rel_dir.join(DATA_FILE).to_string_lossy().replace('\\', "/");
+                super::helpers::record_write(&state, &rel_data);
+            }
+        }
+        write_plugin_data_at(root, &dir, &data)
+    })
 }
 
 /// Resolve `plugin_id` to a contained plugin directory `<vault>/.jasper/plugins/<id>`.
@@ -491,11 +499,30 @@ pub(crate) fn trusted_ids_for_open_vault(state: &VaultSession) -> BTreeSet<Strin
         .unwrap_or_default()
 }
 
+/// Result returned by [`install_plugin`]: manifest fields at the top level
+/// plus compatibility scan and `main.js` SHA-256 so the UI can confirm and pin
+/// the exact reviewed bytes.
+#[derive(Debug, Clone, Serialize)]
+pub struct InstalledPlugin {
+    #[serde(flatten)]
+    pub manifest: PluginManifest,
+    pub compat: crate::plugin_catalog::compat::Compat,
+    pub main_hash: String,
+}
+
 #[tauri::command]
-pub fn install_plugin(state: Session, folder_path: String) -> Result<PluginManifest, VaultError> {
+pub fn install_plugin(state: Session, folder_path: String) -> Result<InstalledPlugin, VaultError> {
     let trusted_ids = trusted_ids_for_open_vault(&state);
     with_root(&state, |root| {
-        install_plugin_from_dir(root, &folder_path, &trusted_ids)
+        let manifest = install_plugin_from_dir(root, &folder_path, &trusted_ids)?;
+        let bytes = read_plugin_main(root, &manifest.id)?;
+        let main_hash = sha256_hex(&bytes);
+        let compat = crate::plugin_catalog::compat::scan(&bytes, manifest.is_desktop_only);
+        Ok(InstalledPlugin {
+            manifest,
+            compat,
+            main_hash,
+        })
     })
 }
 
@@ -508,7 +535,7 @@ pub fn install_plugin(state: Session, folder_path: String) -> Result<PluginManif
 // already-trusted plugin id.
 
 /// Read `<vault>/.jasper/plugins/<plugin_id>/main.js` once, size-capped.
-fn read_plugin_main(root: &Path, plugin_id: &str) -> Result<Vec<u8>, VaultError> {
+pub(crate) fn read_plugin_main(root: &Path, plugin_id: &str) -> Result<Vec<u8>, VaultError> {
     let dir = resolve_plugin_dir(root, plugin_id)?;
     let dir_str = dir.to_string_lossy().into_owned();
     let main_path = resolve_plugin_file(root, &dir_str, MAIN_FILE)?;
@@ -528,7 +555,7 @@ fn read_plugin_main(root: &Path, plugin_id: &str) -> Result<Vec<u8>, VaultError>
 }
 
 /// Lowercase hex SHA-256.
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut hex = String::with_capacity(64);
     for b in digest {
@@ -682,20 +709,90 @@ pub fn read_trusted_plugin_main(state: Session, plugin_id: String) -> Result<Str
     read_trusted_main_at(&cfg, &root, &vault_id, &plugin_id)
 }
 
+/// Per-plugin trust status, live `main.js` SHA-256, and compatibility hint for
+/// Settings > Community plugins.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct PluginStatusInfo {
+    pub trust_status: PluginTrustStatus,
+    pub main_hash: Option<String>,
+    pub compat: crate::plugin_catalog::compat::Compat,
+}
+
+fn collect_plugin_statuses_at(
+    cfg: &GlobalConfig,
+    root: &Path,
+    vault_id: Option<&str>,
+) -> BTreeMap<String, PluginStatusInfo> {
+    let mut out = BTreeMap::new();
+    for p in scan_plugins(root) {
+        let m = p.manifest;
+        let bytes = read_plugin_main(root, &m.id).ok();
+        let main_hash = bytes.as_deref().map(sha256_hex);
+        let compat = bytes
+            .as_deref()
+            .map(|b| crate::plugin_catalog::compat::scan(b, m.is_desktop_only))
+            .unwrap_or_else(|| crate::plugin_catalog::compat::Compat {
+                desktop_only: m.is_desktop_only,
+                unsupported_modules: Vec::new(),
+            });
+        let trust_status = match vault_id {
+            Some(vid) => classify_trust(cfg, vid, &m.id, main_hash.as_deref()),
+            None => PluginTrustStatus::Untrusted,
+        };
+        out.insert(
+            m.id,
+            PluginStatusInfo {
+                trust_status,
+                main_hash,
+                compat,
+            },
+        );
+    }
+    out
+}
+
+/// Return per-plugin trust status, live `main.js` SHA-256, and compat scan
+/// for every installed plugin in the open vault.
+#[tauri::command]
+pub fn list_plugin_statuses(
+    state: Session,
+) -> Result<BTreeMap<String, PluginStatusInfo>, VaultError> {
+    let root = state.vault_root().ok_or(VaultError::NoVault)?;
+    let vault_id = state.active_vault_id();
+    let cfg = state
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    Ok(collect_plugin_statuses_at(&cfg, &root, vault_id.as_deref()))
+}
+
+fn verify_expected_hash(live: &str, expected: Option<&str>) -> Result<(), SettingsError> {
+    if let Some(exp) = expected {
+        if live != exp {
+            return Err(SettingsError::Io(
+                "plugin main.js changed since review".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Record per-device trust and pin `main.js`'s SHA-256 digest for `plugin_id`
-/// under `vault_id`, then persist the global config. Fails (recording
-/// nothing) when `vault_id` isn't the open vault or `main.js` can't be hashed:
-/// an id without a pin is never loadable, so recording it only misleads the UI.
+/// under `vault_id`, then persist the global config. When `expected_hash` is
+/// supplied, fails if `main.js` changed between review and trust click.
 #[tauri::command]
 pub fn trust_plugin(
     app: AppHandle,
     state: Session,
     vault_id: String,
     plugin_id: String,
+    expected_hash: Option<String>,
 ) -> Result<(), SettingsError> {
     let root = active_vault_for(&state, &vault_id)
         .ok_or_else(|| SettingsError::Io("vault id does not match the open vault".into()))?;
     let hash = hash_plugin_main(&root, &plugin_id).map_err(|e| SettingsError::Io(e.to_string()))?;
+    verify_expected_hash(&hash, expected_hash.as_deref())?;
     let cfg_snapshot = {
         let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         cfg.trusted_plugins
@@ -1326,5 +1423,33 @@ mod tests {
             .filter(|name| name.contains(".bak-"))
             .collect();
         assert!(leftovers.is_empty(), "leftover backups: {leftovers:?}");
+    }
+
+    #[test]
+    fn verify_expected_hash_rejects_mismatch_and_accepts_match() {
+        assert!(verify_expected_hash("abc", None).is_ok());
+        assert!(verify_expected_hash("abc", Some("abc")).is_ok());
+        assert!(verify_expected_hash("abc", Some("def")).is_err());
+    }
+
+    #[test]
+    fn collect_plugin_statuses_reports_trust_hash_and_compat() {
+        let (_guard, root, plugin_dir) = setup_vault();
+        fs::write(
+            plugin_dir.join(MANIFEST_FILE),
+            r#"{"id":"my-plugin","name":"My Plugin","version":"1.0.0","isDesktopOnly":true}"#,
+        )
+        .unwrap();
+        fs::write(plugin_dir.join(MAIN_FILE), "require('electron');").unwrap();
+        let cfg = trusted_cfg(&root);
+        let statuses = collect_plugin_statuses_at(&cfg, &root, Some("v1"));
+        let info = statuses.get("my-plugin").expect("status present");
+        assert_eq!(info.trust_status, PluginTrustStatus::Trusted);
+        assert!(info.main_hash.is_some());
+        assert!(info.compat.desktop_only);
+        assert_eq!(
+            info.compat.unsupported_modules,
+            vec!["electron".to_string()]
+        );
     }
 }

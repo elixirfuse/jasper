@@ -236,6 +236,16 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  getVaultMetadataSnapshot() {
+    return window.__TAURI__.core.invoke('get_vault_metadata_snapshot')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  getFileCachedMetadata(rel) {
+    return window.__TAURI__.core.invoke('get_file_cached_metadata', { rel })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // mode: "trash" | "permanent"
   deleteEntry(rel, mode = 'trash') {
     return window.__TAURI__.core.invoke('delete_entry', { rel, mode })

@@ -86,9 +86,9 @@ async function _installFromCatalog(entry, update) {
       return Boolean(update);
     }
     if (vaultId && (!update || wasEnabled)) {
-      // Same consent gate as Install from folder: trust (pins the new
+      // Same consent gate as Install from folder: trust (pins the reviewed
       // main.js hash) before the id is persisted as enabled.
-      await api.trustPlugin(vaultId, manifest.id);
+      await api.trustPlugin(vaultId, manifest.id, manifest.main_hash);
       if (!wasEnabled) {
         _communityEnabledSet.add(manifest.id);
         await api.setCommunityPlugins(Array.from(_communityEnabledSet));

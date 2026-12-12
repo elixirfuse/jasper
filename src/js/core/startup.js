@@ -77,6 +77,11 @@ function _onIndexReady(p) {
   if (typeof renderBacklinksPanel === 'function') renderBacklinksPanel();
   if (typeof scheduleSidebarViewsRefresh === 'function') scheduleSidebarViewsRefresh();
   _rerenderIndexedLeaves();
+  if (window.__pluginApp?.metadataCache && typeof api.getVaultMetadataSnapshot === 'function') {
+    api.getVaultMetadataSnapshot()
+      .then(snap => window.__pluginApp?.metadataCache?._loadSnapshot?.(snap))
+      .catch(() => {});
+  }
 }
 
 // Graph and Bases views restored at boot were mounted from a partial index;

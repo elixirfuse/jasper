@@ -8,9 +8,8 @@ fn cache_with_ideas() -> MetadataCache {
     c.files.insert(
         "Ideas.md".to_string(),
         FileMeta {
-            mtime: 0,
-            size: 0,
             hash: "h".to_string(),
+            ..Default::default()
         },
     );
     c.meta.insert("h".to_string(), FileMetadata::default());
@@ -70,17 +69,15 @@ fn bulk_remove_no_recompute_then_one_recompute_sweeps_meta_and_backlinks() {
     c.files.insert(
         "folder/a.md".to_string(),
         FileMeta {
-            mtime: 0,
-            size: 0,
             hash: "ha".to_string(),
+            ..Default::default()
         },
     );
     c.files.insert(
         "folder/b.md".to_string(),
         FileMeta {
-            mtime: 0,
-            size: 0,
             hash: "hb".to_string(),
+            ..Default::default()
         },
     );
     c.meta.insert(
@@ -175,17 +172,15 @@ fn draft_overlay_supersedes_on_disk_in_backlinks_not_graph() {
     c.files.insert(
         "Note.md".to_string(),
         FileMeta {
-            mtime: 0,
-            size: 0,
             hash: "h1".to_string(),
+            ..Default::default()
         },
     );
     c.files.insert(
         "Ideas.md".to_string(),
         FileMeta {
-            mtime: 0,
-            size: 0,
             hash: "h2".to_string(),
+            ..Default::default()
         },
     );
     c.meta.insert(
@@ -253,9 +248,8 @@ fn property_counts_counts_files_per_key() {
         c.files.insert(
             path.to_string(),
             FileMeta {
-                mtime: 0,
-                size: 0,
                 hash: hash.to_string(),
+                ..Default::default()
             },
         );
         c.meta.insert(

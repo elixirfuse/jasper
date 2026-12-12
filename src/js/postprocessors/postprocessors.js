@@ -83,23 +83,91 @@ async function runPostProcessors(containerEl, sourcePath) {
   await _runPluginPostProcessors(containerEl, sourcePath);
 }
 
+const _rvPluginChildren = new WeakMap();
+
+function _unloadPluginPostProcessorChildren(containerEl) {
+  const children = _rvPluginChildren.get(containerEl);
+  if (!children) return;
+  _rvPluginChildren.delete(containerEl);
+  for (const child of children.reverse()) {
+    try { child?.unload?.(); } catch (_) {}
+  }
+}
+
+function _lookupSectionText(sourcePath, containerEl) {
+  if (typeof containerEl?._sourceText === 'string') return containerEl._sourceText;
+  if (typeof state !== 'undefined' && state?.workspace?.root && typeof getAllLeafIds === 'function') {
+    for (const lid of getAllLeafIds(state.workspace.root)) {
+      const leaf = findNodeById(state.workspace.root, lid);
+      const tab = leaf?.tabs?.find(t => t.path === sourcePath && typeof t.content === 'string');
+      if (tab) return tab.content;
+    }
+  }
+  return null;
+}
+
 // Community-plugin processors (Plugin.registerMarkdownPostProcessor /
 // registerMarkdownCodeBlockProcessor) run last, on the same sanitized DOM the
 // built-ins saw. Plugins are per-device trusted code, so they get the live
 // container like in Obsidian. Same failure isolation as the built-ins.
 async function _runPluginPostProcessors(containerEl, sourcePath) {
+  _unloadPluginPostProcessorChildren(containerEl);
   const list = window.__pluginApp?.markdownPostProcessors;
   if (!Array.isArray(list) || list.length === 0) return;
+
+  const path = sourcePath || containerEl.dataset?.path || '';
+  const cache = path ? window.__pluginApp?.metadataCache?.getCache?.(path) : null;
+  const rawText = _lookupSectionText(path, containerEl);
+  const trackedChildren = [];
+  _rvPluginChildren.set(containerEl, trackedChildren);
+
+  const ordered = list
+    .map((entry, idx) => (typeof entry === 'function'
+      ? { fn: entry, sortOrder: typeof entry.sortOrder === 'number' ? entry.sortOrder : 0, idx }
+      : { fn: entry?.fn, sortOrder: typeof entry?.sortOrder === 'number' ? entry.sortOrder : 0, idx }))
+    .filter(e => typeof e.fn === 'function')
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.idx - b.idx);
+
   const ctx = {
-    sourcePath: sourcePath || containerEl.dataset?.path || '',
+    sourcePath: path,
     docId: '',
-    frontmatter: null,
-    addChild() {},
-    getSectionInfo() { return null; },
+    frontmatter: cache?.frontmatter || null,
+    addChild(child) {
+      if (child) {
+        trackedChildren.push(child);
+        try { child.load?.(); } catch (_) {}
+      }
+      return child;
+    },
+    getSectionInfo(el) {
+      const sections = (cache?.sections || []).filter(s => s.type !== 'yaml');
+      if (!sections.length || rawText == null) return null;
+      let sec = null;
+      if (el && el.className && /\bblock-language-/.test(el.className)) {
+        const codeSecs = sections.filter(s => s.type === 'code');
+        const domBlocks = Array.from(containerEl.querySelectorAll('pre, div[class*="block-language-"]'));
+        const idx = domBlocks.indexOf(el);
+        if (idx >= 0 && codeSecs[idx]) sec = codeSecs[idx];
+      }
+      if (!sec && el) {
+        let top = el;
+        while (top && top.parentElement && top.parentElement !== containerEl) {
+          top = top.parentElement;
+        }
+        const idx = Array.from(containerEl.children).indexOf(top);
+        if (idx >= 0 && sections[idx]) sec = sections[idx];
+      }
+      if (!sec) return null;
+      return {
+        text: rawText,
+        lineStart: sec.position.start.line,
+        lineEnd: sec.position.end.line,
+      };
+    },
   };
-  for (const fn of list.slice()) {
+  for (const item of ordered) {
     try {
-      await fn(containerEl, ctx);
+      await item.fn(containerEl, ctx);
     } catch (err) {
       console.warn('[postprocessors] plugin post-processor threw:', err);
     }

@@ -1,9 +1,7 @@
 //! Pre-enable compatibility hint for a downloaded plugin. Obsidian plugins
 //! are esbuild CommonJS bundles that leave their externals as literal
 //! `require("<module>")` calls, so a substring scan finds the modules a
-//! plugin asks the host for. Jasper's loader (`plugin_loader.js`) only
-//! answers `obsidian` and a few CodeMirror/Lezer stubs; anything else
-//! (`fs`, `electron`, `child_process`, ...) throws at load.
+//! plugin asks the host for.
 //!
 //! This is a heuristic, not a verdict: a guarded `require("electron")`
 //! behind `Platform.isDesktopApp` may never run, and a computed
@@ -12,16 +10,48 @@
 
 use serde::Serialize;
 
-/// Module ids `plugin_loader.js` resolves. Keep in step with its `require`.
+/// Module ids `plugin_loader.js` resolves safely (Obsidian, shared CM6/Lezer,
+/// and pure-JS sandbox-neutral polyfills). Keep in step with `plugin_loader.js`.
+/// Deliberately omits `fs`, `os`, `electron`, `child_process`, `net`, `http`, etc.
+/// so plugins needing OS/filesystem/Node features still surface a warning.
 const SUPPORTED: &[&str] = &[
     "obsidian",
-    "@codemirror/view",
-    "@codemirror/state",
-    "@codemirror/language",
+    "@codemirror/autocomplete",
+    "@codemirror/collab",
     "@codemirror/commands",
+    "@codemirror/language",
+    "@codemirror/lint",
+    "@codemirror/search",
+    "@codemirror/state",
+    "@codemirror/text",
+    "@codemirror/view",
+    "@codemirror/closebrackets",
+    "@codemirror/comment",
+    "@codemirror/fold",
+    "@codemirror/gutter",
+    "@codemirror/highlight",
+    "@codemirror/history",
+    "@codemirror/matchbrackets",
+    "@codemirror/panel",
+    "@codemirror/rangeset",
+    "@codemirror/rectangular-selection",
+    "@codemirror/stream-parser",
+    "@codemirror/tooltip",
     "@lezer/common",
     "@lezer/lr",
     "@lezer/highlight",
+    "path",
+    "node:path",
+    "events",
+    "node:events",
+    "util",
+    "node:util",
+    "buffer",
+    "node:buffer",
+    "url",
+    "node:url",
+    "querystring",
+    "node:querystring",
 ];
 const MAX_REPORTED: usize = 20;
 const MAX_MODULE_LEN: usize = 100;
@@ -31,7 +61,7 @@ pub struct Compat {
     /// `manifest.isDesktopOnly`: Obsidian's own hint that the plugin uses
     /// Node/Electron.
     pub desktop_only: bool,
-    /// Literal `require("x")` targets Jasper does not provide, sorted.
+    /// Literal `require("x")` targets Jasper does not provide (or warns on), sorted.
     pub unsupported_modules: Vec<String>,
 }
 
@@ -93,27 +123,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pure_obsidian_plugin_is_clean() {
-        let js =
-            br#"var o=require("obsidian");var v=require('@codemirror/view');require("./local")"#;
+    fn pure_obsidian_cm6_and_pure_js_polyfills_are_clean() {
+        let js = br#"var o=require("obsidian");var v=require('@codemirror/view');require("@codemirror/search");require("path");require("node:events");require("./local")"#;
         assert!(scan(js, false).is_clean());
     }
 
     #[test]
     fn node_and_electron_requires_are_reported() {
-        let js = br#"const fs=require("fs"),p=require( 'path' ),e=require(`electron`);
-            require("node:child_process");require("fs");require(name);require("@codemirror/search")"#;
+        let js = br#"const fs=require("fs"),e=require(`electron`);
+            require("node:child_process");require("fs");require(name);require("os")"#;
         let c = scan(js, true);
         assert!(c.desktop_only);
         assert_eq!(
             c.unsupported_modules,
-            [
-                "@codemirror/search",
-                "electron",
-                "fs",
-                "node:child_process",
-                "path"
-            ]
+            ["electron", "fs", "node:child_process", "os"]
         );
         assert!(!c.is_clean());
     }

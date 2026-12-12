@@ -3,7 +3,7 @@
 //! [`super::plugins::install_plugin_from_dir`] so synced `data.json`
 //! quarantine and the per-device SHA-256 trust gate apply unchanged.
 
-use super::plugins::{install_plugin_from_dir, trusted_ids_for_open_vault};
+use super::plugins::{install_plugin_from_dir, sha256_hex, trusted_ids_for_open_vault};
 use crate::plugin_catalog::compat::{self, Compat};
 use crate::plugin_catalog::flags::{self, Deprecations, Removed};
 use crate::plugin_catalog::{self as cat, CatalogEntry, FetchError};
@@ -185,52 +185,60 @@ pub async fn plugin_catalog_install(
         .join(format!("{id}-{nanos}"));
 
     let (dl_id, dl_repo, dl_tmp) = (id.clone(), repo.clone(), tmp.clone());
-    let downloaded = tokio::task::spawn_blocking(move || -> Result<Compat, VaultError> {
-        let (remote_id, version) = latest_manifest(&dl_repo)?;
-        if remote_id != dl_id {
-            return Err(VaultError::InvalidPath(
-                "repo manifest id does not match".into(),
-            ));
-        }
-        if lists.0.is_blocked(&dl_id, &version) {
-            return Err(VaultError::InvalidPath(format!(
-                "{dl_id} {version} is on Obsidian's deprecation list"
-            )));
-        }
-        download_release(&dl_tmp, &dl_repo, &version)?;
-        let m = load_manifest(&dl_tmp.join("manifest.json")).map_err(io)?;
-        if m.id != dl_id || m.version != version {
-            return Err(VaultError::InvalidPath(
-                "release manifest does not match".into(),
-            ));
-        }
-        // Already size-capped by download_release.
-        let js = std::fs::read(dl_tmp.join("main.js")).map_err(io)?;
-        Ok(compat::scan(&js, m.is_desktop_only))
-    })
-    .await
-    .map_err(io)?;
+    let downloaded =
+        tokio::task::spawn_blocking(move || -> Result<(Compat, String), VaultError> {
+            let (remote_id, version) = latest_manifest(&dl_repo)?;
+            if remote_id != dl_id {
+                return Err(VaultError::InvalidPath(
+                    "repo manifest id does not match".into(),
+                ));
+            }
+            if lists.0.is_blocked(&dl_id, &version) {
+                return Err(VaultError::InvalidPath(format!(
+                    "{dl_id} {version} is on Obsidian's deprecation list"
+                )));
+            }
+            download_release(&dl_tmp, &dl_repo, &version)?;
+            let m = load_manifest(&dl_tmp.join("manifest.json")).map_err(io)?;
+            if m.id != dl_id || m.version != version {
+                return Err(VaultError::InvalidPath(
+                    "release manifest does not match".into(),
+                ));
+            }
+            // Already size-capped by download_release.
+            let js = std::fs::read(dl_tmp.join("main.js")).map_err(io)?;
+            let main_hash = sha256_hex(&js);
+            Ok((compat::scan(&js, m.is_desktop_only), main_hash))
+        })
+        .await
+        .map_err(io)?;
 
-    let result = downloaded.and_then(|compat| {
+    let result = downloaded.and_then(|(compat, main_hash)| {
         // The user may have switched vaults during the download.
         if state.vault_root().as_deref() != Some(root.as_path()) {
             return Err(VaultError::NoVault);
         }
         let trusted = trusted_ids_for_open_vault(&state);
-        install_plugin_from_dir(&root, &tmp.to_string_lossy(), &trusted)
-            .map(|manifest| CatalogInstall { manifest, compat })
+        install_plugin_from_dir(&root, &tmp.to_string_lossy(), &trusted).map(|manifest| {
+            CatalogInstall {
+                manifest,
+                compat,
+                main_hash,
+            }
+        })
     });
     let _ = std::fs::remove_dir_all(&tmp);
     result
 }
 
 /// Install result: the manifest fields at the top level (as before) plus
-/// the compatibility hint the UI shows before trusting the plugin.
+/// the compatibility hint and `main.js` SHA-256 the UI uses to confirm and pin.
 #[derive(Debug, Clone, Serialize)]
 pub struct CatalogInstall {
     #[serde(flatten)]
     pub manifest: PluginManifest,
     pub compat: Compat,
+    pub main_hash: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

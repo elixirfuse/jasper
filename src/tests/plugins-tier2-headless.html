@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Tier 2 Editor Compatibility Headless Tests</title>
+</head>
+<body>
+<div id="output"></div>
+<div id="editor-host" style="height:240px;width:640px"></div>
+<div id="reading-host"></div>
+
+<script>
+'use strict';
+const results = [];
+let failures = 0;
+function assert(label, cond, detail) {
+  const pass = !!cond;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+window.state = {
+  activeVaultId: 'v1',
+  workspace: {
+    activeLeafId: 'leaf-1',
+    root: {
+      kind: 'leaf',
+      id: 'leaf-1',
+      tabs: [{ id: 't1', title: 'Note', type: 'md', path: 'Note.md', content: '---\ntitle: Test\n---\n# Heading\nBody text' }],
+      activeTabId: 't1',
+    },
+  },
+};
+window.getAllLeafIds = (n) => n?.kind === 'leaf' ? [n.id] : [];
+window.findNodeById = (n, id) => n?.id === id ? n : null;
+window._activeLeaf = () => state.workspace.root;
+window._activeTab = () => state.workspace.root.tabs[0];
+const _handles = new Map();
+window.getEditorHandle = (id) => _handles.get(id) || null;
+window._reconfigurePluginEditorExtensions = (exts) => {
+  const list = Array.isArray(exts) ? exts : [];
+  _handles.forEach(h => h.reconfigure({ pluginExtensions: list }));
+};
+</script>
+
+<script src="../vendor/purify.min.js"></script>
+<script src="../vendor/moment.min.js"></script>
+<script src="../vendor/js-yaml.bundle.js"></script>
+<script src="../vendor/lucide-icons.bundle.js"></script>
+<script src="../vendor/cm-editor.bundle.js"></script>
+<script src="../js/postprocessors/postprocessors.js"></script>
+<script src="../js/core/text_fold.js"></script>
+<script src="../js/plugins/plugins.js"></script>
+<script src="../js/obsidian/events.js"></script>
+<script src="../js/obsidian/files.js"></script>
+<script src="../js/obsidian/utils.js"></script>
+<script src="../js/obsidian/metadata_cache.js"></script>
+<script src="../js/obsidian/editor.js"></script>
+<script src="../js/obsidian/editor_suggest.js"></script>
+<script src="../js/obsidian/views.js"></script>
+<script src="../js/obsidian/workspace_bridge.js"></script>
+<script src="../js/obsidian/app.js"></script>
+<script src="../js/obsidian/settings.js"></script>
+<script src="../js/obsidian/settings_extra.js"></script>
+<script src="../js/obsidian/markdown.js"></script>
+<script src="../js/obsidian/ui.js"></script>
+<script src="../js/obsidian/hotkeys.js"></script>
+<script src="../js/obsidian/dom.js"></script>
+<script src="../js/obsidian/obsidian.js"></script>
+<script src="../js/plugins/node_polyfills.js"></script>
+<script src="../js/plugins/vault_fs_shim.js"></script>
+<script src="../js/plugins/plugin_loader.js"></script>
+
+<script>
+'use strict';
+(async function runTests() {
+  const app = new App();
+  window.__pluginApp = app;
+  app._fileList = ['Note.md'];
+  app.metadataCache._loadSnapshot({
+    files: {
+      'Note.md': {
+        frontmatterRaw: 'title: Test\n',
+        sections: [
+          { type: 'yaml', position: { start: { line: 0, col: 0, offset: 0 }, end: { line: 2, col: 3, offset: 19 } } },
+          { type: 'heading', position: { start: { line: 3, col: 0, offset: 20 }, end: { line: 3, col: 9, offset: 29 } } },
+          { type: 'paragraph', position: { start: { line: 4, col: 0, offset: 30 }, end: { line: 4, col: 9, offset: 39 } } },
+        ],
+      },
+    },
+  });
+
+  // ── 1. Shared CM6 & Lezer identity + deprecated alias warn-once ──────
+  {
+    const warns = [];
+    const origWarn = console.warn;
+    console.warn = (...args) => { warns.push(args.join(' ')); origWarn(...args); };
+    try {
+      const exported = _evalPlugin(`
+        const st = require('@codemirror/state');
+        const vw = require('@codemirror/view');
+        const lg = require('@codemirror/language');
+        const cm = require('@codemirror/commands');
+        const ac = require('@codemirror/autocomplete');
+        const sr = require('@codemirror/search');
+        const lt = require('@codemirror/lint');
+        const lc = require('@lezer/common');
+        const lr = require('@lezer/lr');
+        const lh = require('@lezer/highlight');
+        const dep1 = require('@codemirror/fold');
+        const dep2 = require('@codemirror/fold');
+        module.exports = { st, vw, lg, cm, ac, sr, lt, lc, lr, lh, dep1, dep2 };
+      `, 'cm-check', '/tmp/cm-check', app);
+
+      assert('@codemirror/state shares live EditorState identity',
+        exported.st.EditorState === JasperEditor.modules['@codemirror/state'].EditorState);
+      assert('@codemirror/view shares live EditorView identity',
+        exported.vw.EditorView === JasperEditor.modules['@codemirror/view'].EditorView);
+      assert('@codemirror/search, lint, autocomplete, language, commands match bundle',
+        exported.sr.SearchCursor === JasperEditor.modules['@codemirror/search'].SearchCursor &&
+        exported.lt.linter === JasperEditor.modules['@codemirror/lint'].linter &&
+        exported.ac.closeBrackets === JasperEditor.modules['@codemirror/autocomplete'].closeBrackets &&
+        exported.lg.syntaxTree === JasperEditor.modules['@codemirror/language'].syntaxTree &&
+        exported.cm.history === JasperEditor.modules['@codemirror/commands'].history);
+      assert('@lezer/common, lr, highlight share live identity',
+        exported.lc.Tree === JasperEditor.modules['@lezer/common'].Tree &&
+        exported.lr.LRParser === JasperEditor.modules['@lezer/lr'].LRParser &&
+        exported.lh.tags === JasperEditor.modules['@lezer/highlight'].tags);
+      assert('deprecated @codemirror/fold resolves and warns exactly once',
+        exported.dep1.foldService === JasperEditor.modules['@codemirror/language'].foldService &&
+        warns.filter(w => w.includes('@codemirror/fold')).length === 1);
+    } finally {
+      console.warn = origWarn;
+    }
+  }
+
+  // ── 2. Live CM6 EditorView + pluginCompartment + Editor shim + Obsidian fields
+  const host = document.getElementById('editor-host');
+  const handle = JasperEditor.create(host, {
+    initialDoc: '---\ntitle: Test\n---\n# Heading\nHello world',
+    onChange: () => {
+      window._triggerEditorSuggests?.('leaf-1');
+    },
+  });
+  _handles.set('leaf-1', handle);
+  window._syncEditorMetaFields?.('leaf-1', handle);
+
+  const mdView = app.workspace.getActiveViewOfType(window.__obsidianModule.MarkdownView);
+  const ed = mdView?.editor;
+  assert('MarkdownView.editor returns live Editor instance', ed instanceof window.__obsidianModule.Editor);
+  assert('editorInfoField / editorEditorField synced into CM6 state',
+    handle._view().state.field(JasperEditor.editorInfoField)?.file?.path === 'Note.md' &&
+    handle._view().state.field(JasperEditor.editorEditorField) === ed);
+
+  // registerEditorExtension attaches & reconfigures live editor, unloads cleanly
+  const { Plugin, EditorSuggest } = window.__obsidianModule;
+  const { StateField } = JasperEditor.modules['@codemirror/state'];
+  const p = new Plugin(app, { id: 'ext-plugin', dir: '/tmp/ep' });
+  await p.load();
+  const markerField = StateField.define({ create: () => 'PLUGIN_ACTIVE', update: v => v });
+  p.registerEditorExtension(markerField);
+  assert('registerEditorExtension injects extension via pluginCompartment',
+    handle._view().state.field(markerField, false) === 'PLUGIN_ACTIVE');
+
+  // Editor shim operations
+  assert('editor.lineCount & getLine work', ed.lineCount() === 5 && ed.getLine(4) === 'Hello world');
+  ed.setSelection({ line: 4, ch: 6 }, { line: 4, ch: 11 });
+  assert('editor.getSelection reads selected text', ed.getSelection() === 'world');
+  ed.replaceSelection('Jasper');
+  assert('editor.replaceSelection mutates live CM6 doc', ed.getLine(4) === 'Hello Jasper');
+  const off = ed.posToOffset({ line: 4, ch: 6 });
+  const round = ed.offsetToPos(off);
+  assert('posToOffset/offsetToPos round-trip', round.line === 4 && round.ch === 6);
+  ed.transaction({ changes: [{ from: { line: 4, ch: 0 }, to: { line: 4, ch: 5 }, insert: 'Hi' }] });
+  assert('editor.transaction applies CM change specs with Pos', ed.getLine(4) === 'Hi Jasper');
+
+  // editorCallback / editorCheckCallback
+  let ranCb = false;
+  app.commands.addCommand({
+    id: 'ed-test:chk',
+    name: 'Ed Check',
+    editorCheckCallback: (checking, editor, view) => {
+      if (checking) return editor === ed && view === mdView;
+      ranCb = editor.getLine(4);
+      return true;
+    },
+  });
+  assert('editorCheckCallback availability true with active editor', app.commands.isCommandAvailable('ed-test:chk') === true);
+  app.commands.executeCommandById('ed-test:chk');
+  assert('editorCheckCallback executes with (editor, mdView)', ranCb === 'Hi Jasper');
+
+  // EditorSuggest trigger + keyboard Enter selection
+  class MentionSuggest extends EditorSuggest {
+    onTrigger(cursor, editor) {
+      const line = editor.getLine(cursor.line).slice(0, cursor.ch);
+      const m = /@(\w*)$/.exec(line);
+      return m ? { start: { line: cursor.line, ch: m.index }, end: cursor, query: m[1] } : null;
+    }
+    getSuggestions(ctx) {
+      return ['alice', 'alicia'].filter(n => n.startsWith(ctx.query));
+    }
+    renderSuggestion(val, el) { el.textContent = '@' + val; }
+    selectSuggestion(val) {
+      this.context.editor.replaceRange('@' + val + ' ', this.context.start, this.context.end);
+      this.close();
+    }
+  }
+  const suggest = new MentionSuggest(app);
+  p.registerEditorSuggest(suggest);
+  ed.setValue('Ping @al');
+  ed.setCursor({ line: 0, ch: 8 });
+  await suggest.trigger(ed, mdView.file, false);
+  assert('EditorSuggest opens popover with matching items',
+    suggest.isOpen === true && suggest.suggestionsEl.querySelectorAll('.suggestion-item').length === 2);
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  assert('EditorSuggest Enter inserts chosen suggestion & closes',
+    ed.getValue() === 'Ping @alice ' && suggest.isOpen === false);
+
+  p.unload();
+  assert('Plugin unload removes CM6 extension from live editor',
+    handle._view().state.field(markerField, false) === undefined &&
+    app.workspace.editorSuggest._suggests.length === 0);
+
+  // ── 3. registerMarkdownPostProcessor: sortOrder, getSectionInfo, frontmatter, addChild
+  {
+    const p2 = new Plugin(app, { id: 'pp-plugin', dir: '/tmp/pp' });
+    await p2.load();
+    const order = [];
+    let gotSec = null, gotFm = null, childLoaded = 0, childUnloaded = 0;
+    p2.registerMarkdownPostProcessor((_el, _ctx) => { order.push('second'); }, 50);
+    p2.registerMarkdownPostProcessor((el, ctx) => {
+      order.push('first');
+      gotFm = ctx.frontmatter;
+      gotSec = ctx.getSectionInfo(el.querySelector('p'));
+      const child = new window.__obsidianModule.MarkdownRenderChild(el);
+      child.onload = () => childLoaded++;
+      child.onunload = () => childUnloaded++;
+      ctx.addChild(child);
+    }, -10);
+
+    const rHost = document.getElementById('reading-host');
+    rHost.dataset.path = 'Note.md';
+    rHost._sourceText = '---\ntitle: Test\n---\n# Heading\nBody text';
+    rHost.innerHTML = '<h1>Heading</h1><p>Body text</p>';
+    await runPostProcessors(rHost, 'Note.md');
+    assert('registerMarkdownPostProcessor respects ascending sortOrder',
+      JSON.stringify(order) === '["first","second"]');
+    assert('postProcessor ctx provides frontmatter & getSectionInfo',
+      gotFm?.title === 'Test' && gotSec?.lineStart === 4 && gotSec?.text.includes('Body text'));
+    assert('ctx.addChild loads child component', childLoaded === 1 && childUnloaded === 0);
+
+    await runPostProcessors(rHost, 'Note.md');
+    assert('re-running postProcessors unloads prior MarkdownRenderChild before reloading',
+      childUnloaded === 1 && childLoaded === 2);
+    p2.unload();
+  }
+
+  handle.destroy();
+
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const pre = document.createElement('pre');
+    pre.textContent = `${r.pass ? 'PASS' : 'FAIL'}  ${r.label}${r.detail ? ' (' + r.detail + ')' : ''}`;
+    out.appendChild(pre);
+  });
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__ = results;
+})();
+</script>
+</body>
+</html>

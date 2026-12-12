@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Tier 1 & Settings Security Headless Tests</title>
+</head>
+<body>
+<div id="output"></div>
+<aside id="ribbon"><div class="ribbon-icons"></div></aside>
+<aside id="left-panel"><div class="header-left"></div></aside>
+<aside id="right-panel"><div class="right-panel-tabs"></div></aside>
+<div id="workspace-host">
+  <div id="leaf-1-view-plugin" class="view-plugin hidden"></div>
+  <div id="leaf-1-editor-content"></div>
+  <div id="leaf-1-active-file-title"></div>
+  <div id="leaf-1-tabs"></div>
+</div>
+<div id="settings-content">
+  <div id="setting-community-current-desc"></div>
+  <input class="settings-search-input" type="text" />
+  <button id="setting-community-install-btn"></button>
+  <div id="community-plugins-list"></div>
+  <div id="community-plugins-empty" hidden></div>
+</div>
+<div id="context-menu" class="context-menu hidden"></div>
+<div id="toast"></div>
+
+<script>
+'use strict';
+const results = [];
+let failures = 0;
+function assert(label, cond, detail) {
+  const pass = !!cond;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+window.$ = (id) => document.getElementById(id);
+window._escapeHtml = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+window.showToast = () => {};
+window._routeError = () => {};
+window.renderTabs = () => {};
+window.renderEditorForActiveTab = () => {};
+window.requestSaveWorkspace = () => {};
+window.setRightPanel = (open) => { state.rightPanelOpen = !!open; };
+window.switchRightPanelView = (v) => { state.rightPanelView = v; };
+window.setLeftPanel = (open) => { state.leftPanelOpen = !!open; };
+window.state = {
+  activeVaultId: 'vault-1',
+  leftPanelOpen: false,
+  rightPanelOpen: false,
+  vaultConfig: { delete_mode: 'trash' },
+  settings: { vault_path: '/vault' },
+  workspace: {
+    activeLeafId: 'leaf-1',
+    root: {
+      kind: 'leaf',
+      id: 'leaf-1',
+      tabs: [{ id: 'tab-1', title: 'Alpha', type: 'md', path: 'folder/Alpha.md', content: '# Title\n[[Beta]]\n#tag1' }],
+      activeTabId: 'tab-1',
+    },
+  },
+};
+window.getAllLeafIds = (node) => node?.kind === 'leaf' ? [node.id] : [];
+window.findNodeById = (node, id) => node?.id === id ? node : null;
+window._activeLeaf = () => findNodeById(state.workspace.root, state.workspace.activeLeafId);
+window._activeTab = () => {
+  const l = _activeLeaf();
+  return l ? l.tabs.find(t => t.id === l.activeTabId) || null : null;
+};
+window._leafEl = (leafId, role) => document.getElementById(`${leafId}-${role}`);
+window.openFileInEditor = (_name, path) => {
+  const l = _activeLeaf();
+  l.tabs = [{ id: 'tab-open', title: path, type: 'md', path, content: '' }];
+  l.activeTabId = 'tab-open';
+  window._emitWorkspaceActiveChange?.();
+};
+window._loadedPluginsMock = {};
+window._getLoadedPlugin = (id) => window._loadedPluginsMock[id] || null;
+window._tauriListeners = {};
+window.listenThisWindow = (ev, cb) => { window._tauriListeners[ev] = cb; return Promise.resolve(() => {}); };
+window.__TAURI__ = { event: { listen: () => Promise.resolve(() => {}) }, window: { getCurrentWindow: () => ({ label: 'main' }) } };
+</script>
+
+<script src="../vendor/purify.min.js"></script>
+<script src="../vendor/moment.min.js"></script>
+<script src="../vendor/js-yaml.bundle.js"></script>
+<script src="../vendor/lucide-icons.bundle.js"></script>
+<script src="../js/translations/translations.js"></script>
+<script src="../js/core/l10n.js"></script>
+<script src="../js/workspace/view_registry.js"></script>
+<script src="../js/core/text_fold.js"></script>
+<script src="../js/core/listeners.js"></script>
+<script src="../js/plugins/plugins.js"></script>
+<script src="../js/obsidian/events.js"></script>
+<script src="../js/obsidian/files.js"></script>
+<script src="../js/obsidian/utils.js"></script>
+<script src="../js/obsidian/metadata_cache.js"></script>
+<script src="../js/obsidian/editor.js"></script>
+<script src="../js/obsidian/editor_suggest.js"></script>
+<script src="../js/obsidian/views.js"></script>
+<script src="../js/obsidian/workspace_bridge.js"></script>
+<script src="../js/obsidian/app.js"></script>
+<script src="../js/obsidian/settings.js"></script>
+<script src="../js/obsidian/settings_extra.js"></script>
+<script src="../js/obsidian/markdown.js"></script>
+<script src="../js/obsidian/ui.js"></script>
+<script src="../js/obsidian/hotkeys.js"></script>
+<script src="../js/obsidian/dom.js"></script>
+<script src="../js/obsidian/obsidian.js"></script>
+<script src="../js/plugins/node_polyfills.js"></script>
+<script src="../js/plugins/vault_fs_shim.js"></script>
+<script src="../js/plugins/plugin_loader.js"></script>
+<script src="../js/settings_panels/settings_ui_plugins.js"></script>
+
+<script>
+'use strict';
+(async function runTests() {
+ try {
+  I18n.init('en');
+  const {
+    App, TFile, ItemView, MarkdownView, SuggestModal, FuzzySuggestModal, Menu,
+    ExtraButtonComponent, Setting, moment, parseYaml, stringifyYaml,
+    getAllTags, parseFrontMatterTags, normalizePath, addIcon, setIcon, getIcon, getIconIds,
+  } = window.__obsidianModule;
+
+  // ── 1. Settings safety (folder install confirm, changed status, cancel uninstall, gen race)
+  {
+    const calls = { install: 0, uninstall: [], trust: [], enabled: null };
+    let deferredFirst = true;
+    window.api = {
+      listPlugins: async () => {
+        if (deferredFirst) {
+          deferredFirst = false;
+          await new Promise(r => setTimeout(r, 40));
+          return [{ id: 'stale', name: 'Stale', version: '1.0' }];
+        }
+        return [
+          { id: 'p-changed', name: 'Changed', version: '1.2.3', author: 'Alice', description: 'desc' },
+          { id: 'p-ok', name: 'Healthy', version: '2.0.0', author: 'Bob', description: 'ok' },
+        ];
+      },
+      getCommunityPlugins: async () => ['p-changed', 'p-ok'],
+      listPluginStatuses: async () => ({
+        'p-changed': { trust_status: 'changed', main_hash: 'deadbeef12345678', compat: { desktop_only: false, unsupported_modules: [] } },
+        'p-ok': { trust_status: 'trusted', main_hash: 'cafebabe99999999', compat: { desktop_only: false, unsupported_modules: [] } },
+      }),
+      installPlugin: async () => {
+        calls.install++;
+        return { id: 'p-folder', name: 'FolderPlugin', author: 'Carol', main_hash: '1234567890abcdef', compat: { desktop_only: false, unsupported_modules: [] } };
+      },
+      uninstallPlugin: async (id) => { calls.uninstall.push(id); },
+      revokePluginTrust: async () => {},
+      trustPlugin: async (vid, id, hash) => { calls.trust.push({ vid, id, hash }); },
+      setCommunityPlugins: async (arr) => { calls.enabled = arr; },
+    };
+
+    // Race check: start first slow render, immediately start second fast render.
+    const p1 = _initCommunityPluginsPanel();
+    const p2 = _initCommunityPluginsPanel();
+    await Promise.all([p1, p2]);
+    assert('settings race drops stale render', !document.querySelector('[data-plugin-id="stale"]'));
+
+    const changedCb = document.querySelector('input[data-plugin-id="p-changed"]');
+    const okCb = document.querySelector('input[data-plugin-id="p-ok"]');
+    const badge = document.querySelector('.plugin-status-badge.mod-warning');
+    const retrustBtn = document.querySelector('.community-retrust-btn[data-plugin-id="p-changed"]');
+    assert('changed plugin toggle is unchecked despite enabled list', changedCb && changedCb.checked === false);
+    assert('trusted plugin toggle is checked', okCb && okCb.checked === true);
+    assert('changed plugin renders warning badge + Re-trust button', !!badge && !!retrustBtn);
+
+    // Click Re-trust with confirm = true -> passes pinned hash.
+    window.confirm = () => true;
+    retrustBtn.click();
+    await new Promise(r => setTimeout(r, 20));
+    assert('Re-trust passes exact main_hash to trustPlugin',
+      calls.trust.some(c => c.id === 'p-changed' && c.hash === 'deadbeef12345678'));
+
+    // Click Uninstall and cancel -> never deletes.
+    window.confirm = () => false;
+    document.getElementById('setting-community-plugin-p-ok-uninstall').click();
+    await new Promise(r => setTimeout(r, 20));
+    assert('Cancel on uninstall does not call uninstallPlugin', calls.uninstall.length === 0);
+
+    // Folder install: decline confirm -> uninstalls staged folder & skips trustPlugin.
+    window.__TAURI__.dialog = { open: async () => '/tmp/folder-plugin' };
+    window.confirm = () => false;
+    document.getElementById('setting-community-install-btn').click();
+    await new Promise(r => setTimeout(r, 30));
+    assert('Declining folder install confirmation uninstalls staged plugin',
+      calls.uninstall.includes('p-folder') && !calls.trust.some(c => c.id === 'p-folder'));
+
+    // Folder install: accept confirm -> trusts with main_hash.
+    window.confirm = () => true;
+    document.getElementById('setting-community-install-btn').click();
+    await new Promise(r => setTimeout(r, 30));
+    assert('Accepting folder install confirmation passes main_hash to trustPlugin',
+      calls.trust.some(c => c.id === 'p-folder' && c.hash === '1234567890abcdef'));
+  }
+
+  // ── 2. MetadataCache + processFrontMatter + promptForDeletion
+  {
+    const files = new Map([
+      ['folder/Alpha.md', '---\ntitle: Alpha\ntags:\n  - work\n---\n# Heading 1\nSee [[Beta#H2|^blk]] #inline\n- [ ] task\n^blk\n'],
+      ['Beta.md', '# H2\nBacklink target\n'],
+    ]);
+    const invokeCalls = [];
+    window.api.readFile = async (rel) => {
+      if (!files.has(rel)) throw new Error('ENOENT: ' + rel);
+      return files.get(rel);
+    };
+    window.api.writeFile = async (rel, content) => { files.set(rel, content); return { mtime: 100 }; };
+    window.api.readFileBinary = async (rel) => new TextEncoder().encode(await window.api.readFile(rel));
+    window.api.writeFileBinary = async (rel, bytes) => { files.set(rel, new TextDecoder().decode(bytes)); };
+    window.api.deleteEntry = async (rel) => { files.delete(rel); return true; };
+    window.__TAURI__.core = {
+      invoke: async (cmd, args) => {
+        invokeCalls.push({ cmd, args });
+        if (cmd === 'read_file') return files.get(args.relPath) ?? '';
+        if (cmd === 'write_file') { files.set(args.relPath, args.content); return { mtime: 100 }; }
+        if (cmd === 'trash_entry' || cmd === 'delete_entry') { files.delete(args.relPath); return true; }
+        return null;
+      },
+    };
+    const app = new App();
+    window.__pluginApp = app;
+    app._fileList = ['folder/Alpha.md', 'Beta.md'];
+
+    let resolvedFired = 0;
+    const changedFiles = [];
+    app.metadataCache.on('resolved', () => resolvedFired++);
+    app.metadataCache.on('changed', (f) => changedFiles.push(f.path));
+
+    app.metadataCache._loadSnapshot({
+      fileStats: {
+        'folder/Alpha.md': { ctime: 10, mtime: 20, size: 80 },
+        'Beta.md': { ctime: 5, mtime: 15, size: 25 },
+      },
+      files: {
+        'folder/Alpha.md': {
+          frontmatterRaw: 'title: Alpha\ntags:\n  - work\n',
+          frontmatterPosition: { start: { line: 0, col: 0, offset: 0 }, end: { line: 3, col: 3, offset: 32 } },
+          headings: [{ heading: 'Heading 1', level: 1, position: { start: { line: 4, col: 0, offset: 33 }, end: { line: 4, col: 11, offset: 44 } } }],
+          links: [{ link: 'Beta#H2', original: '[[Beta#H2|^blk]]', displayText: '^blk', position: { start: { line: 5, col: 4, offset: 49 }, end: { line: 5, col: 20, offset: 65 } } }],
+          tags: [{ tag: '#inline', position: { start: { line: 5, col: 21, offset: 66 }, end: { line: 5, col: 28, offset: 73 } } }],
+          sections: [{ type: 'yaml', position: { start: { line: 0, col: 0, offset: 0 }, end: { line: 3, col: 3, offset: 32 } } }],
+          blocks: { blk: { id: 'blk', position: { start: { line: 7, col: 0, offset: 83 }, end: { line: 7, col: 4, offset: 87 } } } },
+        },
+        'Beta.md': { headings: [{ heading: 'H2', level: 1, position: { start: { line: 0, col: 0, offset: 0 }, end: { line: 0, col: 4, offset: 4 } } }] },
+      },
+      resolvedLinks: { 'folder/Alpha.md': { 'Beta.md': 1 }, 'Beta.md': {} },
+      unresolvedLinks: { 'folder/Alpha.md': {}, 'Beta.md': {} },
+    });
+
+    const alphaFile = new TFile(app.vault, 'folder/Alpha.md');
+    const alphaCache = app.metadataCache.getFileCache(alphaFile);
+    assert('MetadataCache._loadSnapshot fires resolved & parses YAML',
+      resolvedFired === 1 && alphaCache?.frontmatter?.title === 'Alpha');
+    assert('TFile.stat reads Snapshot stats', alphaFile.stat.size === 80 && alphaFile.stat.ctime === 10);
+    assert('getFirstLinkpathDest resolves Beta#H2 -> Beta.md',
+      app.metadataCache.getFirstLinkpathDest('Beta#H2', 'folder/Alpha.md')?.path === 'Beta.md');
+    const bl = app.metadataCache.getBacklinksForFile(new TFile(app.vault, 'Beta.md'));
+    assert('getBacklinksForFile returns { data: Map } with Alpha.md',
+      bl?.data instanceof Map && bl.data.get('folder/Alpha.md')?.[0]?.link === 'Beta#H2');
+    const allTags = getAllTags(alphaCache);
+    assert('getAllTags merges frontmatter + inline tags & parseFrontMatterTags works',
+      allTags.includes('#work') && allTags.includes('#inline') &&
+      parseFrontMatterTags(alphaCache.frontmatter).includes('#work'));
+
+    // processFrontMatter: update + create + remove
+    await app.fileManager.processFrontMatter(alphaFile, (fm) => { fm.status = 'done'; delete fm.title; });
+    assert('processFrontMatter updates existing YAML', files.get('folder/Alpha.md').includes('status: done') && !files.get('folder/Alpha.md').includes('title: Alpha'));
+    await app.fileManager.processFrontMatter(new TFile(app.vault, 'Beta.md'), (fm) => { fm.created = 2026; });
+    assert('processFrontMatter prepends YAML when absent', files.get('Beta.md').startsWith('---\ncreated: 2026\n---\n'));
+    await app.fileManager.processFrontMatter(new TFile(app.vault, 'Beta.md'), (fm) => { delete fm.created; });
+    assert('processFrontMatter removes frontmatter when emptied', files.get('Beta.md').startsWith('# H2'));
+    assert('MetadataCache triggers changed on file modify', changedFiles.includes('Beta.md'));
+
+    // promptForDeletion respects cancel & delete
+    window.confirm = () => false;
+    const cancelled = await app.fileManager.promptForDeletion(new TFile(app.vault, 'Beta.md'));
+    assert('promptForDeletion aborts when user cancels', cancelled === false && files.has('Beta.md'));
+    window.confirm = () => true;
+    const deleted = await app.fileManager.promptForDeletion(new TFile(app.vault, 'Beta.md'));
+    assert('promptForDeletion trashes file when confirmed', deleted === true && !files.has('Beta.md'));
+  }
+
+  // ── 3. Workspace + Views + Modals/Menu/Icons/Utils
+  {
+    const app = window.__pluginApp;
+    let fileOpens = 0, leafChanges = 0, layoutChanges = 0;
+    app.workspace.on('file-open', () => fileOpens++);
+    app.workspace.on('active-leaf-change', () => leafChanges++);
+    app.workspace.on('layout-change', () => layoutChanges++);
+
+    assert('workspace.getActiveFile returns active tab file',
+      app.workspace.getActiveFile()?.path === 'folder/Alpha.md');
+    assert('workspace.getActiveViewOfType(MarkdownView) returns MarkdownView',
+      app.workspace.getActiveViewOfType(MarkdownView) instanceof MarkdownView);
+
+    class DemoView extends ItemView {
+      constructor(leaf) { super(leaf); this.opened = false; }
+      getViewType() { return 'demo-view'; }
+      getDisplayText() { return 'Demo Panel'; }
+      async onOpen() { this.opened = true; this.contentEl.textContent = 'Mounted'; }
+    }
+    const { Plugin: PlugCls } = window.__obsidianModule;
+    const vp = new PlugCls(app, { id: 'vp', dir: '/tmp/vp' });
+    vp.registerView('demo-view', (leaf) => new DemoView(leaf));
+    const rightLeaf = app.workspace.getRightLeaf(false);
+    await rightLeaf.setViewState({ type: 'demo-view', active: true });
+    assert('registerView mounts sidebar view & getLeavesOfType finds it',
+      rightLeaf.view.opened === true && app.workspace.getLeavesOfType('demo-view').length === 1 &&
+      document.getElementById('panel-plugin-demo-view')?.textContent === 'Mounted');
+    assert('layout-change fires on plugin view mount', layoutChanges >= 1);
+
+    const rootLeaf = app.workspace.getLeaf('tab');
+    await rootLeaf.setViewState({ type: 'demo-view', active: true });
+    viewRegistry.get('demo-view').mount('leaf-1', { title: 'Demo' });
+    assert('registerView mounts main-pane view inside [view-plugin]',
+      document.getElementById('leaf-1-view-plugin')?.textContent === 'Mounted');
+    window.unregisterView('demo-view');
+
+    openFileInEditor('Alpha', 'folder/Alpha.md');
+    assert('workspace file-open & active-leaf-change fire on switch', fileOpens >= 1 || leafChanges >= 1);
+
+    // SuggestModal + FuzzySuggestModal
+    let chosen = null;
+    class TestFuzzy extends FuzzySuggestModal {
+      getItems() { return ['Apple', 'Banana', 'Cherry']; }
+      getItemText(x) { return x; }
+      onChooseItem(item) { chosen = item; }
+    }
+    const fm = new TestFuzzy(app);
+    fm.open();
+    fm.inputEl.value = 'nan';
+    fm.inputEl.dispatchEvent(new Event('input'));
+    await new Promise(r => setTimeout(r, 15));
+    fm.inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    assert('FuzzySuggestModal filters & Enter chooses item', chosen === 'Banana');
+
+    // Menu
+    let menuClicked = false;
+    const menu = new Menu().addItem(i => i.setTitle('Action').onClick(() => { menuClicked = true; }));
+    menu.showAtPosition({ x: 20, y: 20 });
+    document.querySelector('.plugin-menu .menu-item')?.click();
+    assert('Menu renders interactive item and fires onClick', menuClicked === true);
+
+    // Bundled Lucide icons + DOMPurify SVG sanitization
+    const iconBtn = document.createElement('button');
+    setIcon(iconBtn, 'file-text');
+    const iconSvg = getIcon('file-text');
+    assert('Bundled Lucide icon renders <svg> and obsidian.getIcon returns SVGElement',
+      !!iconBtn.querySelector('svg') && iconSvg instanceof SVGElement && getIconIds().length > 100);
+    addIcon('xss-icon', '<svg viewBox="0 0 10 10"><script>window.__ICON_XSS=1<\/script><circle cx="5" cy="5" r="4" onload="window.__ICON_XSS=2"/></svg>');
+    const xssEl = document.createElement('div');
+    setIcon(xssEl, 'xss-icon');
+    assert('setIcon strips <script> and onload via DOMPurify',
+      !!xssEl.querySelector('svg circle') && !xssEl.querySelector('script') && !window.__ICON_XSS &&
+      !xssEl.innerHTML.includes('onload'));
+
+    // Corpus-driven safe Obsidian API additions
+    window._installObsidianDomHelpers?.();
+    assert('DOM helpers add String/Array .contains and Node.onNodeInserted',
+      'hello world'.contains('world') && ['a', 'b'].contains('b') && typeof iconBtn.onNodeInserted === 'function');
+    app.vault.setConfig('tabSize', 2);
+    assert('Vault getConfig/setConfig & getFiles work',
+      app.vault.getConfig('tabSize') === 2 && app.vault.getFiles().length >= 1);
+    assert('App commands.commands, internalPlugins, scope.keys, embedRegistry, localStorage work',
+      typeof app.commands.commands === 'object' &&
+      app.internalPlugins.getPluginById('daily-notes')?.enabled !== undefined &&
+      Array.isArray(app.scope.keys) &&
+      typeof app.embedRegistry.embedByExtension.md === 'function' &&
+      (app.saveLocalStorage('k1', { ok: 1 }), app.loadLocalStorage('k1')?.ok === 1) &&
+      window.__obsidianModule.SettingPage === window.__obsidianModule.SettingTab);
+
+    // Utilities & ExtraButtonComponent & onExternalSettingsChange
+    assert('moment works', moment('2026-01-02').format('YYYY/MM') === '2026/01');
+    assert('normalizePath matches Obsidian', normalizePath('') === '/' && normalizePath('\\a\\\\b/') === 'a/b' && normalizePath('Cafe\u0301.md') === 'Caf\u00e9.md');
+    const sec = new Setting(document.createElement('div'));
+    let eb = null;
+    sec.addExtraButton(b => { eb = b; b.setIcon('settings').setTooltip('Tip'); });
+    assert('ExtraButtonComponent renders icon button', eb instanceof ExtraButtonComponent && !!eb.extraSettingsEl.querySelector('svg'));
+    const parsed = parseYaml('__proto__:\n  polluted: true\na: 1');
+    assert('parseYaml prevents __proto__ pollution', !Object.prototype.polluted && parsed.a === 1);
+
+    // onExternalSettingsChange via vault://plugin-data-changed listener
+    let extCalled = 0, tabRefreshed = 0;
+    const prevGetLoadedPlugin = window._getLoadedPlugin;
+    window._getLoadedPlugin = (id) => id === 'ext-p' ? {
+      onExternalSettingsChange: async () => { extCalled++; },
+      settingTab: { display: () => { tabRefreshed++; } },
+    } : null;
+    try {
+      state.settingsOpen = true;
+      state.activeSettingsTab = 'ext-p';
+      registerPluginDataWatcherListener();
+      await window._tauriListeners['vault://plugin-data-changed']?.({ payload: { plugin_id: 'ext-p' } });
+      assert('vault://plugin-data-changed triggers onExternalSettingsChange & open settingTab refresh',
+        extCalled === 1 && tabRefreshed === 1);
+    } finally {
+      window._getLoadedPlugin = prevGetLoadedPlugin;
+    }
+  }
+ } catch (err) {
+   console.error('runTests uncaught error:', err);
+   failures++;
+   results.push({ pass: false, label: 'Uncaught error in runTests', detail: err && (err.stack || err.message || String(err)) });
+ }
+
+  // Print summary
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const pre = document.createElement('pre');
+    pre.textContent = `${r.pass ? 'PASS' : 'FAIL'}  ${r.label}${r.detail ? ' (' + r.detail + ')' : ''}`;
+    out.appendChild(pre);
+  });
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__ = results;
+})();
+</script>
+</body>
+</html>

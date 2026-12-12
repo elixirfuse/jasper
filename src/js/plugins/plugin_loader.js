@@ -131,11 +131,12 @@ async function _loadOnePlugin(id, dir, app) {
     // the first real plugin load only, so plugin-free vaults never touch the
     // shared prototypes (obsidian/dom.js).
     window._installObsidianDomHelpers?.();
+    window.app = app;
 
     // 3. Evaluate the plugin code. The code should export a Plugin
     //    subclass via module.exports (CommonJS) or a default export.
     const pluginDir = dir;
-    const PluginClass = _evalPlugin(code, id, pluginDir);
+    const PluginClass = _evalPlugin(code, id, pluginDir, app);
 
     if (!PluginClass || typeof PluginClass !== 'function') {
       console.warn(`[plugins] ${id}: main.js did not export a Plugin class, got ${typeof PluginClass}`);
@@ -200,18 +201,45 @@ async function _unloadOnePlugin(id) {
 //   exports — alias for module.exports
 //   require — function that, when called as require('obsidian'), returns
 //             the Obsidian API shim (window.__obsidianModule).
-function _evalPlugin(code, id, pluginDir) {
+const _warnedDeprecatedCm6 = new Set();
+
+function _evalPlugin(code, id, pluginDir, app) {
   const module = { exports: {} };
   const exports = module.exports;
+  const poly = window.__jasperNodePolyfills || {};
+  const liveApp = app || window.__pluginApp || null;
 
   const require = function (name) {
     if (name === 'obsidian') {
       return window.__obsidianModule;
     }
-    // CodeMirror 6 module stubs — these are the five packages Obsidian
-    // ships to plugins (EH-0014 bite 1). Real implementations would
-    // require the CM6 bundles to be loaded; stubs prevent crashes for
-    // plugins that reference these.
+    const realModules = window.JasperEditor?.modules;
+    if (realModules && Object.prototype.hasOwnProperty.call(realModules, name)) {
+      return realModules[name];
+    }
+    const realAliases = window.JasperEditor?.deprecatedAliases;
+    if (realAliases && Object.prototype.hasOwnProperty.call(realAliases, name)) {
+      if (!_warnedDeprecatedCm6.has(name)) {
+        _warnedDeprecatedCm6.add(name);
+        console.warn(`[plugins] ${id}: '${name}' is a deprecated CodeMirror 6 alias; import from the active @codemirror/* packages instead`);
+      }
+      return realAliases[name];
+    }
+    const bare = typeof name === 'string' && name.startsWith('node:') ? name.slice(5) : name;
+    if (bare === 'fs/promises') {
+      if (typeof window._createVaultFsShim === 'function' && liveApp) {
+        return (liveApp._vaultFsShim ||= window._createVaultFsShim(liveApp)).promises;
+      }
+    }
+    if (bare === 'fs') {
+      if (typeof window._createVaultFsShim === 'function' && liveApp) {
+        return (liveApp._vaultFsShim ||= window._createVaultFsShim(liveApp));
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(poly, bare) && bare !== 'Buffer' && bare !== 'process') {
+      return poly[bare];
+    }
+    // Headless fallback stubs when cm-editor.bundle.js is not loaded.
     if (name === '@codemirror/view') {
       return (window.CodeMirrorViewModule ||= {
         EditorView: class EditorView {
@@ -296,7 +324,7 @@ function _evalPlugin(code, id, pluginDir) {
   // emit their own directive when the source is strict. sourceURL gives the
   // plugin a readable name in devtools stack traces (ids are folder-safe).
   const sourceUrl = `jasper-plugin://${encodeURIComponent(id)}/main.js`;
-  const wrapped = `(function(module,exports,require,console,setTimeout,setInterval,clearTimeout,clearInterval,Promise,Array,Object,String,Number,Boolean,RegExp,Error,Date,JSON,Math,parseInt,parseFloat,isNaN,isFinite,undefined){\n${code}\nreturn module.exports;})\n//# sourceURL=${sourceUrl}`;
+  const wrapped = `(function(module,exports,require,console,setTimeout,setInterval,clearTimeout,clearInterval,Promise,Array,Object,String,Number,Boolean,RegExp,Error,Date,JSON,Math,parseInt,parseFloat,isNaN,isFinite,Buffer,process,global,undefined){\n${code}\nreturn module.exports;})\n//# sourceURL=${sourceUrl}`;
 
   try {
     // Use indirect eval through Function to get the module's export.
@@ -308,6 +336,7 @@ function _evalPlugin(code, id, pluginDir) {
       console, setTimeout, setInterval, clearTimeout, clearInterval,
       Promise, Array, Object, String, Number, Boolean, RegExp, Error,
       Date, JSON, Math, parseInt, parseFloat, isNaN, isFinite,
+      poly.Buffer, poly.process, window,
       undefined
     );
     const exported = result || module.exports;

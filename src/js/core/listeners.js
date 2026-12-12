@@ -24,9 +24,25 @@ function registerWatcherListener() {
     await reloadVaultTree();
     if (typeof scheduleSidebarViewsRefresh === 'function') scheduleSidebarViewsRefresh();
 
-    // Plugin API contract (docs/PLUGIN.md): app.vault still gets one
-    // create/modify/delete/rename per file, after the tree (and so
-    // app._fileList) is fresh.
+    // Plugin API contract (docs/PLUGIN.md): refresh metadataCache mirror for
+    // modified/created/removed files, then fire app.vault events.
+    if (window.__pluginApp?.metadataCache && typeof api.getFileCachedMetadata === 'function') {
+      const mc = window.__pluginApp.metadataCache;
+      const seenPaths = new Set();
+      for (const change of changes) {
+        if (!change || !change.rel_path || seenPaths.has(change.rel_path)) continue;
+        seenPaths.add(change.rel_path);
+        if (change.kind === 'removed') {
+          mc._removeFile(change.rel_path);
+        } else if (change.rel_path.endsWith('.md') || change.rel_path.endsWith('.canvas')) {
+          try {
+            const upd = await api.getFileCachedMetadata(change.rel_path);
+            mc._updateFileFromDto(change.rel_path, upd);
+          } catch (_) {}
+        }
+      }
+    }
+
     if (window.__pluginApp?.vault) {
       const kindMap = { created: 'create', modified: 'modify', removed: 'delete', renamed: 'rename' };
       for (const change of changes) {
@@ -35,6 +51,27 @@ function registerWatcherListener() {
           window.__pluginApp.vault.trigger(evName, new TFile(window.__pluginApp.vault, change.rel_path));
         }
       }
+    }
+  });
+}
+
+// Subscribe to `vault://plugin-data-changed`: notify the loaded plugin's
+// onExternalSettingsChange() when its data.json changes on disk (e.g. via sync).
+function registerPluginDataWatcherListener() {
+  const eventApi = window.__TAURI__ && window.__TAURI__.event;
+  if (!eventApi) return;
+  listenThisWindow('vault://plugin-data-changed', async (event) => {
+    const pluginId = event?.payload?.plugin_id;
+    if (!pluginId) return;
+    const plugin = window._getLoadedPlugin?.(pluginId);
+    if (!plugin) return;
+    try {
+      await plugin.onExternalSettingsChange?.();
+    } catch (err) {
+      console.warn(`[plugins] ${pluginId}.onExternalSettingsChange() threw`, err);
+    }
+    if (state.settingsOpen && state.activeSettingsTab === pluginId && plugin.settingTab) {
+      try { plugin.settingTab.display(); } catch (_) {}
     }
   });
 }

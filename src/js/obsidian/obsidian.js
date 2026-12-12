@@ -1,18 +1,7 @@
 /* ═══════════════════════════════════════════════════════
    JASPER UI — obsidian.js
    Obsidian API shim: the module returned by `require('obsidian')` inside
-   a plugin's main.js. Mirrors the TS signatures from TODO.md §11's
-   collapsed appendix closely enough that plugins written for Obsidian's
-   API surface compile/run without modification.
-
-   Classes that are identical to Jasper's (Component, Plugin) are
-   re-exported from plugins.js via the global registry (they're already
-   attached to `window` so the loader can refer to them directly).
-
-   The `App` singleton provided to each plugin's constructor is wired
-   to Jasper's real UI primitives (workspace, commands, file tree, etc.)
-   so `addRibbonIcon()` actually renders a ribbon icon and
-   `addCommand()` actually registers a command in the hotkey registry.
+   a plugin's main.js.
    ═══════════════════════════════════════════════════════ */
 
 'use strict';
@@ -41,22 +30,27 @@ class MarkdownRenderChild extends window.Component {
 }
 
 const obsidian = {
-  // Base classes (referenced via window — plugins.js defines them globally)
+  // Base classes
   Component: window.Component,
   Plugin: window.Plugin,
   App,
   Vault,
   Events,
+  MetadataCache: typeof MetadataCache === 'function' ? MetadataCache : undefined,
   // Filesystem types
   TAbstractFile,
   TFile,
   TFolder,
   FileSystemAdapter,
   // Settings UI
+  BaseComponent,
+  ValueComponent,
+  AbstractTextComponent,
   Setting,
   SettingGroup,
   SettingTab,
   PluginSettingTab: SettingTab,
+  SettingPage: SettingTab,
   TextComponent,
   SearchComponent,
   TextAreaComponent,
@@ -65,32 +59,68 @@ const obsidian = {
   ButtonComponent,
   SliderComponent,
   ColorComponent,
+  ExtraButtonComponent,
+  MomentFormatComponent,
+  ProgressBarComponent,
   // Views
-  MarkdownView: class MarkdownView { getViewType() { return 'markdown'; } },
-  ItemView: class ItemView { getViewType() { return 'empty'; } },
-  // Modals
+  View,
+  ItemView,
+  FileView,
+  EditableFileView,
+  TextFileView,
+  MarkdownView,
+  Workspace,
+  WorkspaceLeaf,
+  // Editor
+  Editor: typeof Editor === 'function' ? Editor : class Editor {},
+  PopoverSuggest: typeof PopoverSuggest === 'function' ? PopoverSuggest : class PopoverSuggest {},
+  AbstractInputSuggest: typeof AbstractInputSuggest === 'function' ? AbstractInputSuggest : class AbstractInputSuggest {},
+  EditorSuggest: typeof EditorSuggest === 'function' ? EditorSuggest : class EditorSuggest {},
+  get editorInfoField() { return window.JasperEditor?.editorInfoField; },
+  get editorViewField() { return window.JasperEditor?.editorViewField; },
+  get editorEditorField() { return window.JasperEditor?.editorEditorField; },
+  get editorLivePreviewField() { return window.JasperEditor?.editorLivePreviewField; },
+  get livePreviewState() { return window.JasperEditor?.editorLivePreviewField; },
+  // Modals & Menus
   Modal,
   ConfirmationModal,
   ConfirmationButton,
   FuzzySuggestModal,
   SuggestModal,
   Menu,
-  // Markdown
+  MenuItem,
+  // Markdown & YAML
   MarkdownRenderer,
   MarkdownPreviewRenderer,
   MarkdownRenderChild,
   getFrontMatterInfo,
   parseFrontMatterEntries,
+  parseFrontMatterEntry,
+  parseFrontMatterStringArray,
   parseFrontMatterAliases,
+  parseFrontMatterTags,
+  getAllTags,
+  parseYaml,
+  stringifyYaml,
+  parseLinktext,
+  getLinkpath,
+  stripHeading,
+  stripHeadingForLink,
+  resolveSubpath,
   htmlToMarkdown: (html) => (
     typeof window.JasperTurndown?.htmlToMarkdown === 'function'
       ? window.JasperTurndown.htmlToMarkdown(String(html ?? ''))
       : String(html ?? '')
   ),
+  sanitizeHTMLToDom,
   // Search
   prepareFuzzySearch,
   prepareSimpleSearch,
+  fuzzySearch,
+  prepareQuery,
   sortSearchResults,
+  renderMatches,
+  renderResults,
   // Keyboard
   Keymap,
   Scope,
@@ -99,8 +129,7 @@ const obsidian = {
   Loc,
   // Misc
   Notice,
-  Workspace,
-  WorkspaceLeaf: class WorkspaceLeaf {},
+  get moment() { return window.moment; },
   // Utility
   apiVersion,
   requireApiVersion,
@@ -108,24 +137,39 @@ const obsidian = {
   requestUrl,
   request,
   debounce,
+  arrayBufferToBase64,
+  base64ToArrayBuffer,
+  arrayBufferToHex,
+  hexToArrayBuffer,
+  getBlobArrayBuffer,
   loadMermaid,
+  loadMathJax,
+  loadPdfJs,
+  loadPrism,
   loadPixi,
   addIcon,
-  getIcon,
+  removeIcon,
+  getIcon: getIconElement,
+  getIconIds,
   setIcon,
+  setTooltip,
+  displayTooltip,
+  getLanguage,
   Platform: {
     isDesktop: true,
     isDesktopApp: true,
     isMobile: false,
     isMobileApp: false,
+    isIosApp: false,
+    isAndroidApp: false,
+    isPhone: false,
+    isTablet: false,
     isMacOS: typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || ''),
     isWin: typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || ''),
     isLinux: typeof navigator !== 'undefined' && /Linux/i.test(navigator.platform || ''),
+    isSafari: typeof navigator !== 'undefined' && /^((?!chrome|android).)*safari/i.test(navigator.userAgent || ''),
   },
 };
 
-// Attach to window so the loader can inject it without a module system.
 window.__obsidian = obsidian;
-
-// Also attach as a globally-accessible module map the loader uses.
 window.__obsidianModule = obsidian;

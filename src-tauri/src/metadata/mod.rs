@@ -12,6 +12,7 @@ mod cache;
 mod parser;
 mod resolver;
 mod rewriter;
+mod rich_parser;
 mod tag_rename;
 mod tag_rename_fm;
 
@@ -19,6 +20,9 @@ mod tag_rename_fm;
 mod tests;
 
 // Re-export public types and functions
+pub use cache::types::{
+    BlockCache, HeadingCache, ListItemCache, PosLoc, PosSpan, RichLinkCache, SectionCache, TagCache,
+};
 pub use cache::{BacklinkHit, FileMeta, FileMetadata, LinkRef, MetadataCache};
 pub use resolver::resolve_target;
 pub(crate) use rewriter::rewrite_links_matcher;

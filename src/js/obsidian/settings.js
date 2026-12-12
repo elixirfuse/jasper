@@ -52,14 +52,16 @@ class Setting {
   setName(name) {
     const label = document.createElement('div');
     label.className = 'settings-item-label';
-    label.textContent = name;
+    if (name instanceof DocumentFragment || name instanceof Node) label.appendChild(name);
+    else label.textContent = name ?? '';
     this.infoEl.appendChild(label);
     return this;
   }
   setDesc(desc) {
     const el = document.createElement('div');
     el.className = 'settings-item-desc';
-    el.textContent = desc;
+    if (desc instanceof DocumentFragment || desc instanceof Node) el.appendChild(desc);
+    else el.textContent = desc ?? '';
     this.infoEl.appendChild(el);
     return this;
   }
@@ -234,6 +236,7 @@ class ToggleComponent {
   getValue() { return this.inputEl.checked; }
   setValue(v) { this.inputEl.checked = !!v; return this; }
   setDisabled(disabled) { this.disabled = !!disabled; this.inputEl.disabled = this.disabled; return this; }
+  setTooltip(tip) { if (this.inputEl?.parentElement) this.inputEl.parentElement.title = String(tip ?? ''); return this; }
   onChange(cb) {
     this.inputEl.addEventListener('change', () => cb(this.getValue()));
     return this;
@@ -275,8 +278,12 @@ class ButtonComponent {
     this.disabled = false;
   }
   setButtonText(text) { this.buttonEl.textContent = text; return this; }
-  setCta() { this.buttonEl.classList.add('primary'); return this; }
-  setWarning() { this.buttonEl.style.color = 'var(--warning)'; return this; }
+  setIcon(icon) { if (typeof setIcon === 'function') setIcon(this.buttonEl, icon); return this; }
+  setTooltip(tip) { this.buttonEl.title = String(tip ?? ''); this.buttonEl.setAttribute('aria-label', String(tip ?? '')); return this; }
+  setClass(cls) { if (cls) this.buttonEl.classList.add(cls); return this; }
+  setCta() { this.buttonEl.classList.add('primary', 'mod-cta'); return this; }
+  removeCta() { this.buttonEl.classList.remove('primary', 'mod-cta'); return this; }
+  setWarning() { this.buttonEl.classList.add('mod-warning'); this.buttonEl.style.color = 'var(--warning)'; return this; }
   setDisabled(disabled) { this.disabled = !!disabled; this.buttonEl.disabled = this.disabled; return this; }
   onClick(cb) {
     this.buttonEl.addEventListener('click', cb);

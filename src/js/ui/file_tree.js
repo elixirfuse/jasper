@@ -152,7 +152,7 @@ function renderFileTree() {
         && typeof startMergeCurrentFile === 'function')
         ? [{ label: I18n.t('note_composer.action_merge_file'), action: () => startMergeCurrentFile(relPath) }]
         : [];
-      showContextMenu(e.clientX, e.clientY, [
+      const menuItems = [
         ...mergeItems,
         ...singleMergeItem,
         ...(isFile ? [
@@ -188,7 +188,18 @@ function renderFileTree() {
         },
         null,
         { label: I18n.t('menu.reveal_finder') },
-      ]);
+      ];
+      if (window.__pluginApp?.workspace && typeof Menu === 'function') {
+        const pluginMenu = new Menu();
+        const tTarget = isFile
+          ? (window.__pluginApp.vault.getAbstractFileByPath(relPath) || new TFile(window.__pluginApp.vault, relPath))
+          : (window.__pluginApp.vault.getFolderByPath(relPath) || new TFolder(window.__pluginApp.vault, relPath));
+        window.__pluginApp.workspace.trigger('file-menu', pluginMenu, tTarget, 'file-explorer-context-menu', window.__pluginApp.workspace.activeLeaf);
+        if (pluginMenu._items.length > 0) {
+          menuItems.push(null, ...pluginMenu._toContextMenuItems());
+        }
+      }
+      showContextMenu(e.clientX, e.clientY, menuItems);
     });
 
     tree.appendChild(el);

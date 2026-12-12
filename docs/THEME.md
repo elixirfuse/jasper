@@ -69,10 +69,12 @@ WebKit fallback), `@media (prefers-reduced-motion: reduce)`, `@media (prefers-co
 and `@media (forced-colors: active)`.
 
 > **Note:** Standardized tokens and component specifications are documented in
-> [design-system/DESIGN.md](../design-system/DESIGN.md). Both `canvas/render.js`
-> (with luminance-adaptive `_contrastHeaderFg` on colored card headers) and
-> `graph/graph.js` read CSS tokens (`--canvas-*`, `--graph-*`) and redraw via
-> `_redrawThemedCanvases()` when the theme or color scheme changes.
+> [design-system/DESIGN.md](../design-system/DESIGN.md). `canvas/render.js`
+> renders boards as a DOM + SVG scene styled directly by `src/styles/canvas.css`
+> (`--canvas-*`, `--canvas-color-1..6`, `--canvas-dot-pattern`, `--zoom-multiplier`),
+> `canvas/canvas_export.js` reads `--canvas-*` tokens when rasterizing HD PNGs, and
+> `graph/graph.js` redraws via `_redrawThemedCanvases()` when the theme or color
+> scheme changes.
 
 ## Writing a community theme
 
@@ -199,6 +201,7 @@ names in the mapping table below.
 | `--z-local`, `--z-modal`, `--z-popover`, `--z-menu`, `--z-tooltip`, `--z-toast` | z-index layers |
 | `--graph-bg`, `--graph-label` | graph view surface and node labels |
 | `--canvas-bg`, `--canvas-card-bg`, `--canvas-card-border`, `--canvas-group-fill`, `--canvas-group-stroke`, `--canvas-edge`, `--canvas-header-fg` | JSONCanvas view surfaces and strokes |
+| `--canvas-color-1`..`--canvas-color-6`, `--canvas-dot-pattern` | JSON Canvas preset node/edge accents (`1`–`6`) and background dot grid (`src/styles/canvas.css`) |
 
 The shadcn-named raw tokens (`--background`, `--foreground`, `--card`,
 `--popover`, `--primary`, `--secondary`, `--muted`, `--muted-foreground`,

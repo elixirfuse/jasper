@@ -1,201 +1,268 @@
 /* ═══════════════════════════════════════════════════════
-   JASPER UI — canvas.js
-   .canvas (JSONCanvas) mount/draw orchestration — EH-0007 first
-   vertical slice.
+   JASPER UI — canvas/canvas.js
+   .canvas (JSON Canvas) per-leaf mount, draw orchestrator,
+   node/edge mutations, and HD PNG export.
    ═══════════════════════════════════════════════════════ */
 
 'use strict';
 
-// ── Rendering: per-leaf state ─────────────────────────────
-// leafId -> { model: {nodes,edges}, view: {offsetX,offsetY,scale}, canvas,
-// container, interactionCtl }. Keyed by leafId (not a bare module global) so
-// two split panes can each show their own canvas file with independent
-// pan/zoom, mirroring graph.js's `graphState` Map.
 const CANVAS_STATE = new Map();
 
 function _ensureCanvasState(leafId) {
   let s = CANVAS_STATE.get(leafId);
   if (!s) {
     s = {
+      leafId,
       model: { nodes: [], edges: [] },
-      view: { offsetX: 0, offsetY: 0, scale: 1 }, // camera: world = (screen - offset) / scale
+      view: { offsetX: 0, offsetY: 0, scale: 1 },
+      wrapperEl: null,
       canvas: null,
       container: null,
       interactionCtl: null,
-      // ResizeObserver on this leaf's container. Without it, canvas.width/height
-      // are captured once at mount and go stale after a split-drag or window
-      // resize, so rendering turns blurry/pixelated. Per-leaf so two canvas tabs
-      // each track their own pane; disconnected in disposeCanvasLeaf (mirrors
-      // graph.js's state.resizeObs).
       resizeObs: null,
+      _selection: null,
+      _selectedEdgeId: null,
+      editingNodeId: null,
+      editingEdgeId: null,
+      readonly: false,
+      snapToGrid: false,
+      _zCounter: 0,
+      _nodeEls: new Map(),
+      _edgeEls: new Map(),
+      _nodeById: new Map(),
+      _edgesByNode: new Map(),
+      _dirtyNodes: new Set(),
+      _dirtyEdges: new Set(),
+      _viewportDirty: false,
+      _menuDirty: false,
+      _rafId: 0,
+      _animRaf: 0,
+      filePath: null,
+      _hoverNodeId: null,
+      _lastMenuKey: '',
+      _domReady: false,
+      _isDragging: false,
+      _spaceDown: false,
+      _draftEdge: null,
     };
     CANVAS_STATE.set(leafId, s);
   }
   return s;
 }
 
-// Read-only accessor, exposed so a headless fixture can inspect view/model
-// state without canvas.js leaking bare globals that would collide across leaves.
 function _canvasStateFor(leafId) {
   return CANVAS_STATE.get(leafId) || null;
 }
 
-// Mount (or re-mount) `leafId`'s canvas view: stores the parsed `model`
-// ({nodes,edges} from parseCanvasFile), sizes `canvasEl` to `containerEl`,
-// (re)attaches pan/zoom interactions, and draws the first frame. Safe to call
-// again on the same leaf (e.g. re-opening a .canvas tab) — it replaces the
-// model and resets interactions rather than accumulating listeners.
-function mountCanvasScene(leafId, canvasEl, containerEl, model) {
+function _canvasMakeId(prefix) {
+  return prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+}
+
+function _rebuildCanvasIndexes(state) {
+  if (!state || !state.model) return;
+  const byId = state._nodeById || (state._nodeById = new Map());
+  const byEdge = state._edgesByNode || (state._edgesByNode = new Map());
+  byId.clear();
+  byEdge.clear();
+  for (const n of state.model.nodes || []) byId.set(n.id, n);
+  for (const e of state.model.edges || []) {
+    let s1 = byEdge.get(e.fromNode);
+    if (!s1) { s1 = new Set(); byEdge.set(e.fromNode, s1); }
+    s1.add(e);
+    let s2 = byEdge.get(e.toNode);
+    if (!s2) { s2 = new Set(); byEdge.set(e.toNode, s2); }
+    s2.add(e);
+  }
+}
+
+function requestCanvasFrame(state, opts) {
+  if (!state || !state.wrapperEl) return;
+  const o = opts || {};
+  if (o.viewport) state._viewportDirty = true;
+  if (o.allNodes) state._dirtyNodes.add('__all__');
+  else if (o.nodes) { for (const id of o.nodes) state._dirtyNodes.add(id); }
+  if (o.allEdges) state._dirtyEdges.add('__all__');
+  else if (o.edges) { for (const e of o.edges) state._dirtyEdges.add(e); }
+  if (o.menu) state._menuDirty = true;
+
+  if (state._rafId) return;
+  const sched = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn => setTimeout(fn, 16));
+  state._rafId = sched(() => {
+    state._rafId = 0;
+    if (!state.wrapperEl || !CANVAS_STATE.has(state.leafId)) return;
+    _ensureCanvasDom(state);
+    const vpDirty = state._viewportDirty;
+    const nodesDirty = state._dirtyNodes.size > 0;
+    const allEdges = state._dirtyEdges.has('__all__');
+    const edgeSubset = (!allEdges && state._dirtyEdges.size > 0) ? Array.from(state._dirtyEdges) : null;
+    const edgesDirty = state._dirtyEdges.size > 0;
+    const menuDirty = state._menuDirty || vpDirty;
+
+    state._viewportDirty = false;
+    state._dirtyNodes.clear();
+    state._dirtyEdges.clear();
+    state._menuDirty = false;
+
+    if (vpDirty) {
+      _syncCanvasViewport(state);
+      if (typeof _canvasSaveViewport === 'function') _canvasSaveViewport(state);
+    }
+    if (nodesDirty || (vpDirty && (state.model.nodes || []).length > 40)) _syncCanvasNodes(state, { isRaf: true });
+    if (edgesDirty || (vpDirty && (state.model.edges || []).length > 40)) _syncCanvasEdges(state, vpDirty ? null : edgeSubset);
+    if (typeof _syncCanvasInteractionLayer === 'function') _syncCanvasInteractionLayer(state);
+    if (menuDirty && typeof _syncCanvasSelectionMenu === 'function') _syncCanvasSelectionMenu(state.leafId, state);
+  });
+}
+
+function mountCanvasScene(leafId, sceneEl, containerEl, model, opts) {
   const state = _ensureCanvasState(leafId);
-  state.canvas = canvasEl || null;
+  state.leafId = leafId;
+  state.filePath = (opts && opts.filePath) || state.filePath || null;
+  state.wrapperEl = sceneEl || null;
+  state.canvas = state.wrapperEl;
   state.container = containerEl || null;
   state.model = model && typeof model === 'object'
-    ? { nodes: Array.isArray(model.nodes) ? model.nodes : [], edges: Array.isArray(model.edges) ? model.edges : [] }
+    ? {
+      nodes: Array.isArray(model.nodes) ? model.nodes : [],
+      edges: Array.isArray(model.edges) ? model.edges : [],
+      ...(model._extra ? { _extra: model._extra } : {}),
+    }
     : { nodes: [], edges: [] };
-  if (!state.canvas) return;
-  _resizeCanvasToContainer(state);
-  // _attachCanvasInteractions lives in canvas/interactions.js (loaded before
-  // this file); drawCanvasScene is passed in explicitly as its redraw
-  // callback rather than relying on interactions.js calling a global by name.
+  state._selection = null;
+  state._selectedEdgeId = null;
+  state.editingNodeId = null;
+  state.editingEdgeId = null;
+  state._hoverNodeId = null;
+  state._lastMenuKey = '';
+  state._domReady = false;
+  state._zCounter = state.model.nodes.length;
+  _rebuildCanvasIndexes(state);
+
+  if (!state.wrapperEl) return;
+
+  _ensureCanvasDom(state);
   _attachCanvasInteractions(leafId, state, drawCanvasScene);
+
+  const savedVp = typeof _canvasLoadViewport === 'function' ? _canvasLoadViewport(state.filePath) : null;
+  if (savedVp) {
+    Object.assign(state.view, savedVp);
+  } else if (opts && opts.fitView && state.model.nodes.length > 0 && state.container && state.container.clientWidth > 0 && state.container.clientHeight > 0) {
+    const bounds = _Camera.computeNodeBounds(state.model.nodes);
+    if (bounds) {
+      _Camera.zoomToFit(state.view, state.wrapperEl, bounds, 48, {
+        minScale: CANVAS_CONFIG.minScale,
+        maxScale: CANVAS_CONFIG.maxScale,
+      });
+    }
+  }
+
   drawCanvasScene(state);
-  // Keep the canvas backing store in sync with its container across split-drag
-  // and window resize. A prior observer from an earlier mount on this same leaf
-  // must be dropped first, or resizes fan out to stale callbacks. The initial
-  // fire has the size we just set, so the equality guard makes it a no-op.
+
   if (state.resizeObs) { state.resizeObs.disconnect(); state.resizeObs = null; }
   if (state.container && typeof ResizeObserver !== 'undefined') {
+    let lastW = state.container.clientWidth, lastH = state.container.clientHeight;
     state.resizeObs = new ResizeObserver(() => {
-      const c = state.container, cv = state.canvas;
-      if (!c || !cv) return;
+      const c = state.container;
+      if (!c) return;
       const w = c.clientWidth, h = c.clientHeight;
-      if (!w || !h || (w === cv.width && h === cv.height)) return; // no real change
-      _resizeCanvasToContainer(state);
+      if (!w || !h || (w === lastW && h === lastH)) return;
+      lastW = w; lastH = h;
       drawCanvasScene(state);
     });
     state.resizeObs.observe(state.container);
   }
 }
 
-// Tear down `leafId`'s canvas interaction listeners and drop its state. Call
-// on leaf close, mirroring graph.js's disposeGraphLeaf.
 function disposeCanvasLeaf(leafId) {
   const state = CANVAS_STATE.get(leafId);
   if (!state) return;
+  if (typeof _canvasCommitActiveEdit === 'function') _canvasCommitActiveEdit(state);
+  const cancel = typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : clearTimeout;
+  if (state._rafId) { cancel(state._rafId); state._rafId = 0; }
+  if (state._animRaf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(state._animRaf); state._animRaf = 0; }
   if (state.interactionCtl) { state.interactionCtl.abort(); state.interactionCtl = null; }
   if (state.resizeObs) { state.resizeObs.disconnect(); state.resizeObs = null; }
+  if (state.wrapperEl) {
+    if (typeof _cleanupMermaidDiagrams === 'function') _cleanupMermaidDiagrams(state.wrapperEl);
+    state.wrapperEl.textContent = '';
+  }
+  if (state._nodeEls) state._nodeEls.clear();
+  if (state._edgeEls) state._edgeEls.clear();
   CANVAS_STATE.delete(leafId);
 }
 
-function _resizeCanvasToContainer(state) {
-  const canvas = state.canvas, container = state.container;
-  if (!canvas || !container) return;
-  canvas.width = container.clientWidth || canvas.width || 1;
-  canvas.height = container.clientHeight || canvas.height || 1;
-}
-
-// ── Rendering: draw one frame ──────────────────────────────
-// Node/edge draw primitives (_drawGroupNode, _drawCanvasNode, _drawCanvasEdge,
-// color/text helpers) live in canvas/render.js (loaded before this file);
-// this function is just the per-frame orchestrator, drawing `state.model`
-// into `state.canvas` under the current camera transform (groups → edges →
-// cards, in that z-order). Pure/synchronous — callers (interactions,
-// mountCanvasScene) redraw on demand rather than running a continuous rAF
-// loop, since nothing here animates on its own (unlike graph.js's force
-// simulation).
 function drawCanvasScene(state) {
-  const canvas = state.canvas;
-  if (!canvas) return;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  const W = canvas.width, H = canvas.height;
-  ctx.clearRect(0, 0, W, H);
-  ctx.save();
-  ctx.translate(state.view.offsetX, state.view.offsetY);
-  ctx.scale(state.view.scale, state.view.scale);
-
-  const byId = Object.create(null);
-  for (const n of state.model.nodes) byId[n.id] = n;
-
-  // Groups draw first (background layer) so cards visually sit on top of them.
-  for (const n of state.model.nodes) {
-    if (n.type === 'group') _drawGroupNode(ctx, n);
-  }
-  // Edges next, so cards' fills occlude edge endpoints instead of edges
-  // drawing over card content.
-  for (const e of state.model.edges) {
-    const from = byId[e.fromNode], to = byId[e.toNode];
-    if (from && to) _drawCanvasEdge(ctx, from, to, e);
-  }
-  for (const n of state.model.nodes) {
-    if (n.type !== 'group') _drawCanvasNode(ctx, n);
-  }
-
-  ctx.restore();
+  if (!state || !state.wrapperEl) return;
+  _rebuildCanvasIndexes(state);
+  _ensureCanvasDom(state);
+  _syncCanvasViewport(state);
+  _syncCanvasNodes(state);
+  _syncCanvasEdges(state);
+  if (typeof _syncCanvasInteractionLayer === 'function') _syncCanvasInteractionLayer(state);
+  if (typeof _syncCanvasSelectionMenu === 'function') _syncCanvasSelectionMenu(state.leafId, state);
+  if (typeof _updateCanvasControlsUI === 'function') _updateCanvasControlsUI(state);
+  if (typeof _canvasSaveViewport === 'function') _canvasSaveViewport(state);
 }
 
-// ── Empty-state node creation ──────────────────────────────
-// Handlers for the canvas-add-blank/from-note/media buttons (actions.js
-// routes their data-action clicks here). Unlike interactions.js's
-// dblclick-create, a button click has no cursor position to place the new
-// node at, so all three drop the node at the current viewport's center.
 function _canvasDefaultPlacement(state) {
   const scale = state.view.scale || 1;
-  const w = (state.canvas && state.canvas.width) || 800;
-  const h = (state.canvas && state.canvas.height) || 600;
+  const w = (state.wrapperEl && state.wrapperEl.clientWidth) || 800;
+  const h = (state.wrapperEl && state.wrapperEl.clientHeight) || 600;
   return { x: (w / 2 - state.view.offsetX) / scale, y: (h / 2 - state.view.offsetY) / scale };
 }
 
-// The empty-state buttons only exist while .canvas-empty is showing (no
-// nodes yet), which means mountCanvasScene never ran for this leaf
-// (_loadCanvasTab skips it for an empty model — see view_mounts.js). Wire up
-// the scene canvas now, the same way opening a pre-populated .canvas file
-// would, then flip the empty/scene visibility.
 function _canvasRevealScene(leafId, state) {
-  const canvasEl = _leafEl(leafId, 'canvas-scene');
+  const sceneEl = _leafEl(leafId, 'canvas-scene');
   const emptyEl = _leafEl(leafId, 'canvas-empty');
   const container = _leafEl(leafId, 'view-canvas');
   emptyEl?.classList.add('hidden');
-  canvasEl?.classList.remove('hidden');
-  if (!state.canvas && canvasEl) mountCanvasScene(leafId, canvasEl, container, state.model);
+  sceneEl?.classList.remove('hidden');
+  if (!state.wrapperEl && sceneEl) mountCanvasScene(leafId, sceneEl, container, state.model);
 }
 
-// Shared infrastructure for canvas node creation: ensure state, compute default
-// placement, snapshot for undo, push the node, reveal the scene, redraw, and
-// schedule a debounced save. `createNode(state, pos)` returns the node literal
-// to push — extracted so every canvas-add path shares this 7-step sequence
-// rather than each duplicating the boilerplate (EH-0002).
 function _canvasAddNode(leafId, createNode) {
   const state = _ensureCanvasState(leafId);
+  if (state.readonly) return null;
   const pos = _canvasDefaultPlacement(state);
   if (typeof _canvasSnapshot === 'function') _canvasSnapshot(state);
-  state.model.nodes.push(createNode(state, pos));
+  const node = createNode(state, pos);
+  node._zIndex = ++state._zCounter;
+  state.model.nodes.push(node);
+  state._selection = new Set([node]);
+  state._selectedEdgeId = null;
   _canvasRevealScene(leafId, state);
   drawCanvasScene(state);
   if (typeof scheduleCanvasSave === 'function') scheduleCanvasSave(leafId);
+  return node;
 }
 
 function canvasAddBlankCard(leafId) {
-  _canvasAddNode(leafId, (_s, pos) => ({
-    id: 'n' + Date.now().toString(36),
+  const d = CANVAS_CONFIG.defaultTextNode;
+  return _canvasAddNode(leafId, (_s, pos) => ({
+    id: _canvasMakeId('n'),
     type: 'text',
-    x: pos.x - 125, y: pos.y - 30, width: 250, height: 60,
-    text: '', color: null,
+    x: Math.round(pos.x - d.width / 2),
+    y: Math.round(pos.y - d.height / 2),
+    width: d.width,
+    height: d.height,
+    text: '',
+    color: null,
   }));
 }
 
-// Shared by canvasAddFromNote/canvasAddMedia: both append a JSONCanvas
-// 'file' node (the spec makes no node-type distinction between an embedded
-// note and an embedded media file — only the referenced path's extension
-// differs), so the mutation logic is identical; only the quick-switcher
-// filter predicate differs.
 function _canvasAddFileNode(leafId, file) {
-  if (!file || !file.rel_path) return;
-  _canvasAddNode(leafId, (_s, pos) => ({
-    id: 'n' + Date.now().toString(36),
+  if (!file || !file.rel_path) return null;
+  const d = CANVAS_CONFIG.defaultFileNode;
+  return _canvasAddNode(leafId, (_s, pos) => ({
+    id: _canvasMakeId('n'),
     type: 'file',
-    x: pos.x - 100, y: pos.y - 60, width: 200, height: 120,
-    file: file.rel_path, subpath: null, color: null,
+    x: Math.round(pos.x - d.width / 2),
+    y: Math.round(pos.y - d.height / 2),
+    width: d.width,
+    height: d.height,
+    file: file.rel_path,
+    subpath: null,
+    color: null,
   }));
 }
 
@@ -207,13 +274,11 @@ function canvasAddFromNote(leafId) {
   });
 }
 
-// Extensions Jasper's own postprocessors/embeds already know how to render
-// inline (images, video, audio, PDF) — a reasonable "media" scope without
-// inventing a new file-type registry for this first slice.
 const CANVAS_MEDIA_EXTENSIONS = [
-  '.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp', '.bmp',
-  '.mp4', '.mov', '.webm', '.mp3', '.wav', '.ogg', '.m4a', '.pdf',
+  '.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp', '.bmp', '.avif',
+  '.mp4', '.mov', '.webm', '.mp3', '.wav', '.ogg', '.m4a', '.flac', '.pdf',
 ];
+
 function canvasAddMedia(leafId) {
   if (typeof openQuickSwitcher !== 'function') return;
   openQuickSwitcher({
@@ -222,27 +287,107 @@ function canvasAddMedia(leafId) {
   });
 }
 
-// ── HD PNG Export ───────────────────────────────────────────
-// Renders the current viewport at 2x resolution to an offscreen canvas,
-// then triggers a download.
-function exportCanvasPng(leafId, filename) {
-  const state = _canvasStateFor(leafId);
-  if (!state || !state.canvas) return;
-  const src = state.canvas;
-  const scale = 2;
-  const w = src.width * scale;
-  const h = src.height * scale;
-  const offscreen = document.createElement('canvas');
-  offscreen.width = w;
-  offscreen.height = h;
-  const ctx = offscreen.getContext('2d');
-  if (!ctx) return;
-  ctx.scale(scale, scale);
-  ctx.drawImage(src, 0, 0);
-  const a = document.createElement('a');
-  a.download = filename || 'canvas.png';
-  a.href = offscreen.toDataURL('image/png');
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
+function canvasAddLink(leafId, url) {
+  const state = _ensureCanvasState(leafId);
+  if (state.readonly) return;
+  const commitUrl = (raw) => {
+    const safe = typeof _canvasSafeHttpUrl === 'function' ? _canvasSafeHttpUrl(raw) : null;
+    if (!safe) {
+      if (typeof showToast === 'function') showToast('Enter a valid http:// or https:// URL');
+      return;
+    }
+    const d = CANVAS_CONFIG.defaultLinkNode;
+    _canvasAddNode(leafId, (_s, pos) => ({
+      id: _canvasMakeId('n'),
+      type: 'link',
+      x: Math.round(pos.x - d.width / 2),
+      y: Math.round(pos.y - d.height / 2),
+      width: d.width,
+      height: d.height,
+      url: safe,
+      color: null,
+    }));
+  };
+  if (typeof url === 'string') { commitUrl(url); return; }
+  _canvasRevealScene(leafId, state);
+  if (typeof _openCanvasInlinePrompt === 'function') {
+    const pos = _canvasDefaultPlacement(state);
+    const scale = state.view.scale || 1;
+    if (state.menuContainerEl) {
+      state.menuContainerEl.style.left = `${pos.x * scale + state.view.offsetX}px`;
+      state.menuContainerEl.style.top = `${Math.max(48, pos.y * scale + state.view.offsetY)}px`;
+    }
+    _openCanvasInlinePrompt(state, 'https://example.com', '', commitUrl);
+  }
+}
+
+function canvasAddGroup(leafId, rect) {
+  const state = _ensureCanvasState(leafId);
+  if (state.readonly) return null;
+  const sel = state._selection && state._selection.size ? Array.from(state._selection) : null;
+  let box = rect;
+  if (!box && sel) {
+    const b = _Camera.computeNodeBounds(sel);
+    if (b) box = { x: Math.round(b.minX - 24), y: Math.round(b.minY - 36), width: Math.round(b.width + 48), height: Math.round(b.height + 60) };
+  }
+  const d = CANVAS_CONFIG.defaultGroupNode;
+  return _canvasAddNode(leafId, (_s, pos) => ({
+    id: _canvasMakeId('n'),
+    type: 'group',
+    x: box ? box.x : Math.round(pos.x - d.width / 2),
+    y: box ? box.y : Math.round(pos.y - d.height / 2),
+    width: box ? box.width : d.width,
+    height: box ? box.height : d.height,
+    label: 'Group',
+    background: null,
+    backgroundStyle: null,
+    color: null,
+  }));
+}
+
+function _canvasDeleteSelection(leafId, state) {
+  if (state.readonly) return;
+  const sel = state._selection;
+  const edgeId = state._selectedEdgeId;
+  if ((!sel || sel.size === 0) && !edgeId) return;
+  if (typeof _canvasSnapshot === 'function') _canvasSnapshot(state);
+  if (sel && sel.size > 0) {
+    const removedIds = new Set(Array.from(sel).map(n => n.id));
+    state.model.nodes = state.model.nodes.filter(n => !removedIds.has(n.id));
+    state.model.edges = state.model.edges.filter(e => !removedIds.has(e.fromNode) && !removedIds.has(e.toNode));
+    state._selection = null;
+  } else if (edgeId) {
+    state.model.edges = state.model.edges.filter(e => e.id !== edgeId);
+    state._selectedEdgeId = null;
+  }
+  if (typeof scheduleCanvasSave === 'function') scheduleCanvasSave(leafId);
+  drawCanvasScene(state);
+}
+
+function _canvasDuplicateSelection(leafId, state) {
+  if (state.readonly || !state._selection || state._selection.size === 0) return;
+  if (typeof _canvasSnapshot === 'function') _canvasSnapshot(state);
+  const idMap = new Map();
+  const clones = [];
+  for (const orig of state._selection) {
+    const copy = { ...orig, id: _canvasMakeId('n'), x: Math.round(orig.x + 24), y: Math.round(orig.y + 24), _zIndex: ++state._zCounter };
+    if (orig._extra) copy._extra = { ...orig._extra };
+    idMap.set(orig.id, copy.id);
+    state.model.nodes.push(copy);
+    clones.push(copy);
+  }
+  for (const e of state.model.edges.slice()) {
+    if (idMap.has(e.fromNode) && idMap.has(e.toNode)) {
+      state.model.edges.push({
+        ...e,
+        id: _canvasMakeId('e'),
+        fromNode: idMap.get(e.fromNode),
+        toNode: idMap.get(e.toNode),
+        ...(e._extra ? { _extra: { ...e._extra } } : {}),
+      });
+    }
+  }
+  state._selection = new Set(clones);
+  if (typeof scheduleCanvasSave === 'function') scheduleCanvasSave(leafId);
+  drawCanvasScene(state);
 }

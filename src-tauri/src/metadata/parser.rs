@@ -52,8 +52,22 @@ pub fn hex_encode(bytes: &[u8]) -> String {
     s
 }
 
+fn push_canvas_path_link(links: &mut Vec<LinkRef>, node: &serde_json::Value, key: &str) {
+    if let Some(p) = node.get(key).and_then(|v| v.as_str()) {
+        let p = p.trim();
+        if !p.is_empty() {
+            links.push(LinkRef {
+                link: p.to_owned(),
+                display: p.to_owned(),
+                line: 0,
+            });
+        }
+    }
+}
+
 /// Links authored on a `.canvas` (JSONCanvas): `file` nodes link to their
-/// path, `text` nodes are scanned for `[[wikilinks]]`/tags like a note.
+/// path, `group` nodes link their `background` image path, and `text` nodes
+/// are scanned for `[[wikilinks]]`/tags like a note.
 /// Malformed JSON yields empty metadata rather than an error.
 pub fn parse_canvas(content: &str) -> FileMetadata {
     let mut meta = FileMetadata {
@@ -69,18 +83,8 @@ pub fn parse_canvas(content: &str) -> FileMetadata {
     };
     for node in nodes {
         match node.get("type").and_then(|t| t.as_str()) {
-            Some("file") => {
-                if let Some(f) = node.get("file").and_then(|f| f.as_str()) {
-                    let f = f.trim();
-                    if !f.is_empty() {
-                        meta.links.push(LinkRef {
-                            link: f.to_owned(),
-                            display: f.to_owned(),
-                            line: 0,
-                        });
-                    }
-                }
-            }
+            Some("file") => push_canvas_path_link(&mut meta.links, node, "file"),
+            Some("group") => push_canvas_path_link(&mut meta.links, node, "background"),
             Some("text") => {
                 if let Some(t) = node.get("text").and_then(|t| t.as_str()) {
                     let sub = parse_one(t);

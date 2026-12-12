@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Canvas Tier 1-3 Parity — Headless Tests</title>
+  <link rel="stylesheet" href="../styles/canvas.css" />
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; margin: 0; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre { margin: 0; }
+    .hidden { display: none !important; }
+    #stage { width: 800px; height: 600px; position: relative; }
+    .context-menu { position: fixed; z-index: 9999; background: #222; border: 1px solid #444; }
+  </style>
+</head>
+<body>
+<div id="output"></div>
+<div id="stage">
+  <div class="canvas-scene canvas-wrapper" id="scene" data-role="canvas-scene" tabindex="-1"></div>
+</div>
+<div id="context-menu" class="context-menu hidden"></div>
+
+<script>
+'use strict';
+const results = [];
+let failures = 0;
+function assert(label, cond, detail) {
+  const pass = !!cond;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label + (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  const sum = document.createElement('pre');
+  sum.className = failures === 0 ? 'pass' : 'fail';
+  sum.textContent = failures === 0 ? `\nAll ${results.length} assertions passed.` : `\n${failures} FAILED.`;
+  out.appendChild(sum);
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__ = results;
+}
+
+window.state = {
+  workspace: {
+    root: { id: 'leaf-1', kind: 'leaf', tabs: [{ id: 't1', type: 'canvas', path: 'Parity.canvas', dirty: false }], activeTabId: 't1' },
+    activeLeafId: 'leaf-1',
+  },
+};
+window.findNodeById = (root, id) => (root && root.id === id ? root : null);
+window._activeLeaf = () => window.state.workspace.root;
+window._leafEl = (_leafId, role) => document.querySelector(`[data-role="${role}"]`);
+window.renderTabs = () => {};
+window.showToast = () => {};
+window.api = { writeFile: () => Promise.resolve() };
+window.VAULT = [
+  { type: 'file', name: 'Note.md', rel_path: 'Notes/Note.md' },
+  { type: 'file', name: 'bg.png', rel_path: 'Assets/bg.png' },
+];
+window.__lastCtxItems = null;
+window.__ctxOpenCount = 0;
+window.hideContextMenu = () => {
+  document.getElementById('context-menu')?.classList.add('hidden');
+};
+window.showContextMenu = (_x, _y, items) => {
+  window.__lastCtxItems = items || [];
+  window.__ctxOpenCount++;
+  const el = document.getElementById('context-menu');
+  if (!el) return;
+  el.textContent = '';
+  el.classList.remove('hidden');
+  for (const item of items || []) {
+    if (!item) continue;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'context-menu-item';
+    b.textContent = item.label;
+    b.addEventListener('click', () => {
+      window.hideContextMenu();
+      item.action();
+    });
+    el.appendChild(b);
+  }
+};
+</script>
+
+<script src="../js/canvas/camera.js"></script>
+<script src="../js/canvas/geometry.js"></script>
+<script src="../js/canvas/node_embeds.js"></script>
+<script src="../js/canvas/node_content.js"></script>
+<script src="../js/canvas/render.js"></script>
+<script src="../js/canvas/canvas_edges.js"></script>
+<script src="../js/canvas/canvas_arrange.js"></script>
+<script src="../js/canvas/canvas_context_menu.js"></script>
+<script src="../js/canvas/canvas_clipboard.js"></script>
+<script src="../js/canvas/menu.js"></script>
+<script src="../js/canvas/interactions_keys.js"></script>
+<script src="../js/canvas/interactions.js"></script>
+<script src="../js/canvas/canvas_parser.js"></script>
+<script src="../js/canvas/canvas_persistence.js"></script>
+<script src="../js/canvas/canvas_undo.js"></script>
+<script src="../js/canvas/canvas_export.js"></script>
+<script src="../js/canvas/canvas.js"></script>
+
+<script>
+'use strict';
+
+(() => {
+  localStorage.clear();
+  const stage = document.getElementById('stage');
+  const scene = document.getElementById('scene');
+  const rect = scene.getBoundingClientRect();
+  const toScreenX = (wx, cs) => rect.left + wx * cs.view.scale + cs.view.offsetX;
+  const toScreenY = (wy, cs) => rect.top + wy * cs.view.scale + cs.view.offsetY;
+
+  const model = {
+    nodes: [
+      { id: 'g1', type: 'group', x: 0, y: 0, width: 520, height: 320, label: 'Group One', color: null },
+      { id: 'n1', type: 'text', x: 30, y: 50, width: 180, height: 80, text: 'Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6\nLine 7\nLine 8', color: null },
+      { id: 'n2', type: 'text', x: 260, y: 90, width: 140, height: 60, text: 'Second card', color: null },
+      { id: 'n3', type: 'text', x: 30, y: 190, width: 160, height: 60, text: 'Third card', color: null },
+    ],
+    edges: [
+      { id: 'e1', fromNode: 'n1', fromSide: 'right', fromEnd: 'none', toNode: 'n2', toSide: 'left', toEnd: 'arrow' },
+    ],
+  };
+
+  mountCanvasScene('leaf-1', scene, stage, model, { filePath: 'Parity.canvas' });
+  const cs = _canvasStateFor('leaf-1');
+
+  // 1. Click outside commits active text card edit
+  cs.editingNodeId = 'n1';
+  drawCanvasScene(cs);
+  const ta = scene.querySelector('.canvas-text-editor');
+  assert('editing renders textarea', !!ta);
+  if (ta) ta.value = 'Edited outside';
+  scene.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: 700, clientY: 500 }));
+  window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 700, clientY: 500 }));
+  assert('1. click outside commits active text edit', cs.model.nodes.find(n => n.id === 'n1').text === 'Edited outside' && cs.editingNodeId === null);
+
+  // 2. Wheel scroll inside focused scrollable card does not zoom; 2D wheel pans
+  const n1El = scene.querySelector('[data-node-id="n1"]');
+  const n1Content = n1El.querySelector('.canvas-node-content');
+  Object.defineProperty(n1Content, 'scrollHeight', { value: 300, configurable: true });
+  Object.defineProperty(n1Content, 'clientHeight', { value: 60, configurable: true });
+  cs._selection = new Set([cs.model.nodes.find(n => n.id === 'n1')]);
+  drawCanvasScene(cs);
+  const scaleBefore = cs.view.scale;
+  n1Content.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 30 }));
+  assert('2a. wheel inside focused scrollable card preserves scale', cs.view.scale === scaleBefore);
+  const offBeforeX = cs.view.offsetX;
+  scene.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaX: 25, deltaY: 15 }));
+  assert('2b. 2D wheel trackpad pans viewport', cs.view.offsetX === offBeforeX - 25);
+  cs.view.offsetX = 0; cs.view.offsetY = 0; cs.view.scale = 1;
+  drawCanvasScene(cs);
+
+  // 3. Unfocused group interior does not block node selection & .mod-group-selection drags multi-selection
+  cs._selection = null;
+  drawCanvasScene(cs);
+  const g1Container = scene.querySelector('[data-node-id="g1"] > .canvas-node-container');
+  assert('3a. unfocused group container has pointer-events: none', getComputedStyle(g1Container).pointerEvents === 'none');
+  cs._selection = new Set([cs.model.nodes.find(n => n.id === 'n1'), cs.model.nodes.find(n => n.id === 'n2')]);
+  drawCanvasScene(cs);
+  const groupSel = scene.querySelector('.canvas-selection.mod-group-selection');
+  const prevX1 = cs.model.nodes.find(n => n.id === 'n1').x;
+  const prevX2 = cs.model.nodes.find(n => n.id === 'n2').x;
+  groupSel.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: 100, clientY: 100 }));
+  window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 120, clientY: 100 }));
+  window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 120, clientY: 100 }));
+  assert('3b. .mod-group-selection drags multi-selection together', cs.model.nodes.find(n => n.id === 'n1').x === prevX1 + 20 && cs.model.nodes.find(n => n.id === 'n2').x === prevX2 + 20);
+  // Reset back
+  cs.model.nodes.find(n => n.id === 'n1').x = 30;
+  cs.model.nodes.find(n => n.id === 'n2').x = 260;
+  drawCanvasScene(cs);
+
+  // 4. PNG export helpers draw wrapped text & arrowheads without throwing
+  let exportOk = false;
+  try {
+    const c = document.createElement('canvas');
+    c.width = 400; c.height = 300;
+    const ctx = c.getContext('2d');
+    const lines = _drawExportWrappedText(ctx, 'Alpha Beta Gamma Delta\nSecond line', 10, 20, 90, 80, 14);
+    _drawExportArrowhead(ctx, { x: 100, y: 100 }, 'right', '#ffffff');
+    _renderCanvasTo2DContext(ctx, cs, { minX: 0, minY: 0, maxX: 400, maxY: 300, width: 400, height: 300 }, 16);
+    exportOk = lines >= 2;
+  } catch (_e) { exportOk = false; }
+  assert('4. PNG export wrapped text & arrowheads succeed', exportOk);
+
+  // 5. Single shared interaction layer
+  assert('5. single shared .canvas-node-interaction-layer', scene.querySelectorAll('.canvas-node-interaction-layer').length === 1);
+
+  // 6. Viewport culling on 60 nodes detaches off-screen nodes
+  const manyNodes = [];
+  for (let i = 0; i < 60; i++) {
+    manyNodes.push({
+      id: `m${i}`, type: 'text',
+      x: i < 5 ? i * 160 : 5000 + i * 200,
+      y: i < 5 ? 40 : 5000,
+      width: 120, height: 60, text: `Card ${i}`,
+    });
+  }
+  mountCanvasScene('leaf-cull', scene, stage, { nodes: manyNodes, edges: [] }, { filePath: 'Cull.canvas' });
+  const cullCs = _canvasStateFor('leaf-cull');
+  cullCs.view.offsetX = 0; cullCs.view.offsetY = 0; cullCs.view.scale = 1;
+  drawCanvasScene(cullCs);
+  const mountedCount = scene.querySelectorAll('.canvas-node').length;
+  assert('6. viewport culling on 60 nodes detaches off-screen nodes', mountedCount > 0 && mountedCount < 20, `mounted=${mountedCount}`);
+  disposeCanvasLeaf('leaf-cull');
+
+  // Re-mount main test board cleanly
+  mountCanvasScene('leaf-1', scene, stage, model, { filePath: 'Parity.canvas' });
+  const cs2 = _canvasStateFor('leaf-1');
+  cs2.view.offsetX = 0; cs2.view.offsetY = 0; cs2.view.scale = 1;
+  drawCanvasScene(cs2);
+
+  // 7. Placeholder zoom unmounts heavy content DOM & restores on zoom in
+  cs2.view.scale = 0.2;
+  drawCanvasScene(cs2);
+  const n1Plc = scene.querySelector('[data-node-id="n1"] .canvas-node-content');
+  const unmounted = n1Plc.childElementCount === 0 && !n1Plc.dataset.contentKey;
+  cs2.view.scale = 1;
+  drawCanvasScene(cs2);
+  const restored = scene.querySelector('[data-node-id="n1"] .canvas-node-content').childElementCount > 0;
+  assert('7. zoom below breakpoint unmounts content DOM and restores on zoom in', unmounted && restored);
+
+  // 8. Menu DOM caching preserves .canvas-menu node across pan frames
+  cs2._selection = new Set([cs2.model.nodes.find(n => n.id === 'n1')]);
+  drawCanvasScene(cs2);
+  const menuElBefore = scene.querySelector('.canvas-menu');
+  cs2.view.offsetX += 15;
+  _syncCanvasSelectionMenu('leaf-1', cs2);
+  const menuElAfter = scene.querySelector('.canvas-menu');
+  assert('8. menu DOM caching keeps same .canvas-menu node while panning', !!menuElBefore && menuElBefore === menuElAfter);
+  cs2.view.offsetX = 0;
+  drawCanvasScene(cs2);
+
+  // 9. Arrange ops: align-left, distribute-h, justify-w, grid, and group interior
+  const n1 = cs2.model.nodes.find(n => n.id === 'n1');
+  const n2 = cs2.model.nodes.find(n => n.id === 'n2');
+  const n3 = cs2.model.nodes.find(n => n.id === 'n3');
+  cs2._selection = new Set([n1, n2, n3]);
+  n1.x = 40; n2.x = 200; n3.x = 110;
+  _canvasArrangeNodes('leaf-1', cs2, 'align-left');
+  const alignedLeft = n1.x === 40 && n2.x === 40 && n3.x === 40;
+  n1.x = 20; n2.x = 150; n3.x = 400;
+  _canvasArrangeNodes('leaf-1', cs2, 'distribute-h');
+  const distOk = n2.x > n1.x && n3.x > n2.x;
+  _canvasArrangeNodes('leaf-1', cs2, 'justify-w');
+  const justOk = n1.width === n2.width && n2.width === n3.width;
+  _canvasArrangeNodes('leaf-1', cs2, 'grid');
+  const gridOk = n1.x !== n2.x || n1.y !== n2.y;
+  // Restore inside g1 and arrange g1 children by selecting g1 alone
+  n1.x = 30; n1.y = 50; n2.x = 260; n2.y = 90; n3.x = 30; n3.y = 190;
+  cs2._selection = new Set([cs2.model.nodes.find(n => n.id === 'g1')]);
+  _canvasArrangeNodes('leaf-1', cs2, 'align-right');
+  const groupAlignOk = (n1.x + n1.width) === 500 && (n2.x + n2.width) === 500;
+  assert('9. arrange ops (align/distribute/justify/grid/group) succeed', alignedLeft && distOk && justOk && gridOk && groupAlignOk);
+
+  // 10. Selected edge shows endpoint handles and reconnects to third node
+  cs2._selection = null;
+  cs2._selectedEdgeId = 'e1';
+  drawCanvasScene(cs2);
+  const toHandle = scene.querySelector('.canvas-edge-endpoint[data-end="to"]');
+  assert('10a. selected edge renders endpoint handle', !!toHandle);
+  toHandle.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: toScreenX(n2.x, cs2), clientY: toScreenY(n2.y + 30, cs2) }));
+  window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: toScreenX(n3.x, cs2), clientY: toScreenY(n3.y + 30, cs2) }));
+  window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: toScreenX(n3.x, cs2), clientY: toScreenY(n3.y + 30, cs2) }));
+  assert('10b. edge reconnect reattaches e1 to n3', cs2.model.edges.find(e => e.id === 'e1').toNode === 'n3');
+
+  // 11. Empty-space connection drop opens creation menu and creates connected card
+  cs2._selection = new Set([n1]);
+  drawCanvasScene(cs2);
+  const connPt = scene.querySelector('.canvas-node-interaction-layer .canvas-node-connection-point[data-side="right"]');
+  connPt.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: toScreenX(n1.x + n1.width, cs2), clientY: toScreenY(n1.y + 40, cs2) }));
+  window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: toScreenX(700, cs2), clientY: toScreenY(520, cs2) }));
+  window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: toScreenX(700, cs2), clientY: toScreenY(520, cs2) }));
+  const dropItem = document.querySelector('#context-menu .context-menu-item');
+  const countBeforeDrop = cs2.model.nodes.length;
+  if (dropItem) dropItem.click();
+  assert('11. empty-space connection drop creates connected card', cs2.model.nodes.length === countBeforeDrop + 1 && cs2.model.edges.length === 2);
+
+  // 12. Group background controls appear & cycle backgroundStyle
+  cs2.editingNodeId = null;
+  const g1 = cs2.model.nodes.find(n => n.id === 'g1');
+  g1.background = 'Assets/bg.png';
+  g1.backgroundStyle = 'cover';
+  cs2._selection = new Set([g1]);
+  drawCanvasScene(cs2);
+  const bgStyleBtn = scene.querySelector('.canvas-menu button[title*="Background style"]');
+  if (bgStyleBtn) bgStyleBtn.click();
+  const ratioAfter = g1.backgroundStyle === 'ratio';
+  const clearBgBtn = scene.querySelector('.canvas-menu button[title="Clear background"]');
+  if (clearBgBtn) clearBgBtn.click();
+  assert('12. group background controls cycle style and clear', ratioAfter && g1.background === null);
+
+  // 13. Clipboard copy/paste preserves intra-selection edges & drop creates file node
+  cs2.model.edges.push({ id: 'e_pair', fromNode: 'n1', fromSide: 'right', fromEnd: 'none', toNode: 'n2', toSide: 'left', toEnd: 'arrow' });
+  cs2._selection = new Set([n1, n2]);
+  _canvasCopySelection(cs2);
+  const nodesBeforePaste = cs2.model.nodes.length;
+  const edgesBeforePaste = cs2.model.edges.length;
+  _canvasPaste('leaf-1', cs2);
+  const pastedEdgesOk = cs2.model.nodes.length === nodesBeforePaste + 2 && cs2.model.edges.length === edgesBeforePaste + 1;
+
+  const dt = new DataTransfer();
+  dt.setData('application/x-jasper-file', JSON.stringify({ rel_path: 'Notes/Note.md', name: 'Note.md' }));
+  scene.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, clientX: 600, clientY: 120, dataTransfer: dt }));
+  const droppedFile = cs2.model.nodes.some(n => n.type === 'file' && n.file === 'Notes/Note.md');
+  assert('13. copy/paste preserves intra edges and file-tree drop adds file node', pastedEdgesOk && droppedFile);
+
+  // 14. Right-click opens context menu; right-drag pans without opening menu
+  const prevCtxCount = window.__ctxOpenCount;
+  scene.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 740, clientY: 540 }));
+  const openedOnRightClick = window.__ctxOpenCount === prevCtxCount + 1;
+  window.hideContextMenu();
+  const vpPreRightDrag = cs2.view.offsetX;
+  scene.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 2, clientX: 740, clientY: 540 }));
+  window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 780, clientY: 540 }));
+  window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 2, clientX: 780, clientY: 540 }));
+  scene.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 780, clientY: 540 }));
+  assert('14. right-click opens menu; right-drag pans cleanly', openedOnRightClick && cs2.view.offsetX === vpPreRightDrag + 40 && window.__ctxOpenCount === prevCtxCount + 1);
+
+  // 15. Viewport persistence & Shift+1 / Shift+2
+  localStorage.setItem('jasper-canvas-vp:Persist.canvas', JSON.stringify({ offsetX: 123, offsetY: -45, scale: 1.5 }));
+  mountCanvasScene('leaf-persist', scene, stage, { nodes: [ { id: 'p1', type: 'text', x: 0, y: 0, width: 100, height: 60, text: 'P' } ], edges: [] }, { fitView: true, filePath: 'Persist.canvas' });
+  const pCs = _canvasStateFor('leaf-persist');
+  const restoredVp = pCs.view.offsetX === 123 && pCs.view.offsetY === -45 && pCs.view.scale === 1.5;
+  window.state.workspace.root.id = 'leaf-persist';
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: '!', code: 'Digit1', shiftKey: true, bubbles: true }));
+  assert('15. per-canvas viewport persistence restores camera & Shift+1 triggers fit', restoredVp && typeof pCs._animRaf === 'number');
+
+  disposeCanvasLeaf('leaf-persist');
+  printResults();
+})();
+</script>
+</body>
+</html>

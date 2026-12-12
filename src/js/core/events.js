@@ -14,7 +14,7 @@
 // the second layer — it holds even if a `data-action` survives them through a
 // plugin post-processor or a sanitizer regression.
 function _isRenderedNoteContent(el) {
-  return !!(el && typeof el.closest === 'function' && el.closest('.reading-view-body, .page-preview'));
+  return !!(el && typeof el.closest === 'function' && el.closest('.reading-view-body, .page-preview, .canvas-node-markdown'));
 }
 
 function bindEvents() {

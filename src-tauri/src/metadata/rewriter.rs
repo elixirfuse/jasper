@@ -2,6 +2,7 @@ use std::path::Path;
 
 use super::resolver::strip_link_suffix;
 use crate::fsio::atomic_write;
+use crate::fsio::collect_canvas_files;
 use crate::fsio::collect_md_files;
 use crate::fsio::MAX_TEXT_FILE_SIZE;
 use crate::parse::scanner::{scan, Span};
@@ -135,10 +136,109 @@ pub fn rewrite_links(
             touched_files.push(rel.to_string_lossy().replace('\\', "/"));
         }
     }
+    rewrite_canvas_files(
+        root,
+        old_rel,
+        new_rel,
+        &matcher,
+        &mut links_touched,
+        &mut touched_files,
+    )?;
     Ok(RewriteReport {
         links_touched,
         touched_files,
     })
+}
+
+fn rewrite_canvas_files(
+    root: &Path,
+    old_rel: &str,
+    new_rel: &str,
+    matcher: &dyn Fn(&str) -> Option<String>,
+    links_touched: &mut usize,
+    touched_files: &mut Vec<String>,
+) -> Result<(), RewriteError> {
+    let old_rel_l = old_rel.to_lowercase();
+    let prefix_l = format!("{old_rel_l}/");
+    let rewrite_path = |p: &str| -> Option<String> {
+        let pl = p.to_lowercase();
+        if pl == old_rel_l {
+            Some(new_rel.to_string())
+        } else if !old_rel.is_empty() && pl.starts_with(&prefix_l) {
+            Some(format!("{}{}", new_rel, &p[old_rel.len()..]))
+        } else {
+            None
+        }
+    };
+
+    for abs in collect_canvas_files(root) {
+        match std::fs::metadata(&abs) {
+            Ok(md) if md.len() > MAX_TEXT_FILE_SIZE => continue,
+            Ok(_) => {}
+            Err(_) => continue,
+        }
+        let Ok(content) = std::fs::read_to_string(&abs) else {
+            continue;
+        };
+        let Ok(mut doc) = serde_json::from_str::<serde_json::Value>(&content) else {
+            continue;
+        };
+        let Some(nodes) = doc.get_mut("nodes").and_then(|v| v.as_array_mut()) else {
+            continue;
+        };
+        let mut file_count = 0usize;
+        for node in nodes {
+            let Some(kind) = node.get("type").and_then(|v| v.as_str()).map(str::to_owned) else {
+                continue;
+            };
+            match kind.as_str() {
+                "file" => {
+                    if let Some(next) = node
+                        .get("file")
+                        .and_then(|v| v.as_str())
+                        .and_then(&rewrite_path)
+                    {
+                        node["file"] = serde_json::Value::String(next);
+                        file_count += 1;
+                    }
+                }
+                "group" => {
+                    if let Some(next) = node
+                        .get("background")
+                        .and_then(|v| v.as_str())
+                        .and_then(&rewrite_path)
+                    {
+                        node["background"] = serde_json::Value::String(next);
+                        file_count += 1;
+                    }
+                }
+                "text" => {
+                    if let Some(txt) = node.get("text").and_then(|v| v.as_str()) {
+                        let (rewritten, n) = rewrite_text_with(txt, matcher);
+                        if n > 0 {
+                            node["text"] = serde_json::Value::String(rewritten);
+                            file_count += n;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if file_count == 0 {
+            continue;
+        }
+        let Ok(out) = serde_json::to_string_pretty(&doc) else {
+            continue;
+        };
+        if let Err(e) = atomic_write(&abs, &out) {
+            return Err(RewriteError::Io(e.to_string()));
+        }
+        *links_touched += file_count;
+        if let Ok(rel) = abs.strip_prefix(root) {
+            touched_files.push(rel.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    Ok(())
 }
 
 /// Vault-wide subpath-aware wikilink rewriter, skipping any `skip_rels`

@@ -1,235 +1,327 @@
 /* ═══════════════════════════════════════════════════════
    JASPER UI — canvas/render.js
-   Draw primitives for the .canvas (JSONCanvas) view — EH-0007.
-
-   Pure 2D-context drawing functions consumed by canvas.js's
-   drawCanvasScene() frame orchestrator. text/file/link cards share one
-   rounded-rect shell; file/link render as a labeled header for this first
-   slice — rendering their actual embedded content (markdown, images) is a
-   follow-on. Bezier edges mirror JSONCanvas's auto-side behavior (EH-0025's
-   V5() helper): an edge with no explicit fromSide/toSide picks whichever
-   side faces the other node.
+   DOM + SVG scene renderer for .canvas (JSON Canvas 1.0):
+   memoized DOM sync, shared interaction layer, & viewport culling.
    ═══════════════════════════════════════════════════════ */
 
 'use strict';
 
-// ── Colors ──────────────────────────────────────────────
-// JSONCanvas node/edge `color` is either a hex string or a 1-6 preset index
-// (Obsidian's built-in palette). An empty/unrecognized value falls back to
-// `fallback` rather than drawing in black, which would read as "broken".
-const CANVAS_COLOR_PRESETS = {
-  '1': '#e35b5b', '2': '#e0964f', '3': '#dcc23f',
-  '4': '#5cb85c', '5': '#4fa7d1', '6': '#a06fd1',
-};
-function _canvasResolveColor(color, fallback) {
-  if (!color) return fallback;
-  if (color.startsWith('#')) return color;
-  return CANVAS_COLOR_PRESETS[color] || fallback;
+const _SVG_NS = 'http://www.w3.org/2000/svg';
+const _CULL_NODE_THRESHOLD = 40;
+const _MAX_ATTACH_PER_FRAME = 12;
+
+function _svgEl(tag, attrs, cls) {
+  const el = document.createElementNS(_SVG_NS, tag);
+  if (cls) el.setAttribute('class', cls);
+  if (attrs) {
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+  }
+  return el;
 }
 
-function _canvasBasename(path) {
-  if (!path) return '';
-  const parts = String(path).split('/');
-  return parts[parts.length - 1] || path;
+function _applyCanvasColorClasses(el, color) {
+  if (!el) return;
+  const key = color || '';
+  if (el._lastColorKey === key) return;
+  el._lastColorKey = key;
+  for (const cls of Array.from(el.classList)) {
+    if (cls.startsWith('mod-canvas-color')) el.classList.remove(cls);
+  }
+  el.style.removeProperty('--canvas-color');
+  const norm = _canvasNormalizeColor(key);
+  el.classList.toggle('is-themed', !!norm);
+  if (!norm) return;
+  if (/^[1-6]$/.test(norm)) {
+    el.classList.add(`mod-canvas-color-${norm}`);
+  } else {
+    el.classList.add('mod-canvas-color-custom');
+    el.style.setProperty('--canvas-color', norm);
+  }
 }
 
-function _canvasTruncate(s, max) {
-  if (!s) return '';
-  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
-}
-
-function _roundRect(ctx, x, y, w, h, r) {
-  const rr = Math.max(0, Math.min(r, w / 2, h / 2));
-  ctx.beginPath();
-  ctx.moveTo(x + rr, y);
-  ctx.arcTo(x + w, y, x + w, y + h, rr);
-  ctx.arcTo(x + w, y + h, x, y + h, rr);
-  ctx.arcTo(x, y + h, x, y, rr);
-  ctx.arcTo(x, y, x + w, y, rr);
-  ctx.closePath();
-}
-
-function _canvasTheme() {
-  const cs = (typeof document !== 'undefined' && typeof getComputedStyle === 'function')
-    ? getComputedStyle(document.documentElement)
-    : null;
-  const get = (name, fallback) => {
-    const val = cs ? cs.getPropertyValue(name).trim() : '';
-    return val || fallback;
-  };
+function _canvasViewportWorldBBox(state, margin) {
+  const wrapper = state && state.wrapperEl;
+  if (!wrapper || wrapper.clientWidth <= 0 || wrapper.clientHeight <= 0) return null;
+  const s = state.view.scale || 1;
+  const ox = state.view.offsetX || 0;
+  const oy = state.view.offsetY || 0;
+  const m = margin || 0;
   return {
-    cardBg: get('--canvas-card-bg', '#1e1f22'),
-    cardBorder: get('--canvas-card-border', '#4c4f56'),
-    groupFill: get('--canvas-group-fill', 'rgba(255,255,255,0.03)'),
-    groupStroke: get('--canvas-group-stroke', 'rgba(255,255,255,0.18)'),
-    edge: get('--canvas-edge', 'rgba(180,182,188,0.55)'),
-    headerFg: get('--canvas-header-fg', '#0f1012'),
-    text: get('--text', 'rgba(220,221,222,0.9)'),
-    fontUi: get('--font-ui', '-apple-system, sans-serif'),
+    minX: (-ox - m) / s,
+    minY: (-oy - m) / s,
+    maxX: (wrapper.clientWidth - ox + m) / s,
+    maxY: (wrapper.clientHeight - oy + m) / s,
   };
 }
 
-function _drawGroupNode(ctx, n) {
-  const theme = _canvasTheme();
-  const stroke = _canvasResolveColor(n.color, theme.groupStroke);
-  ctx.save();
-  _roundRect(ctx, n.x, n.y, n.width, n.height, 10);
-  ctx.fillStyle = theme.groupFill;
-  ctx.fill();
-  ctx.strokeStyle = stroke;
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-  if (n.label) {
-    ctx.fillStyle = stroke;
-    ctx.font = `600 12px ${theme.fontUi}`;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'bottom';
-    ctx.fillText(n.label, n.x + 4, n.y - 4);
+function _boxIntersectsBBox(b, n) {
+  const w = n.width || 250, h = n.height || 60;
+  return n.x <= b.maxX && n.x + w >= b.minX && n.y <= b.maxY && n.y + h >= b.minY;
+}
+
+function _buildSharedInteractionLayer() {
+  const layerEl = document.createElement('div');
+  layerEl.className = 'canvas-node-interaction-layer hidden';
+  for (const dir of ['top', 'right', 'bottom', 'left', 'topright', 'bottomright', 'bottomleft', 'topleft']) {
+    const res = document.createElement('div');
+    res.className = 'canvas-node-resizer';
+    res.dataset.resize = dir;
+    layerEl.appendChild(res);
   }
-  ctx.restore();
-}
-
-function _drawCanvasNode(ctx, n) {
-  const theme = _canvasTheme();
-  const accent = _canvasResolveColor(n.color, theme.cardBorder);
-  ctx.save();
-  _roundRect(ctx, n.x, n.y, n.width, n.height, 6);
-  ctx.fillStyle = theme.cardBg;
-  ctx.fill();
-  ctx.strokeStyle = accent;
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-  ctx.clip();
-
-  if (n.type === 'text') {
-    ctx.fillStyle = theme.text;
-    ctx.font = `12px ${theme.fontUi}`;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
-    const pad = 10;
-    _wrapText(ctx, n.text || '', n.x + pad, n.y + pad, n.width - pad * 2, 16);
-  } else if (n.type === 'file') {
-    _drawNodeHeader(ctx, n, accent, _canvasTruncate(_canvasBasename(n.file) || 'File', 40), theme);
-  } else if (n.type === 'link') {
-    _drawNodeHeader(ctx, n, accent, _canvasTruncate(n.url || 'Link', 40), theme);
+  for (const side of ['top', 'right', 'bottom', 'left']) {
+    const pt = document.createElement('div');
+    pt.className = 'canvas-node-connection-point';
+    pt.dataset.side = side;
+    layerEl.appendChild(pt);
   }
-  ctx.restore();
+  return layerEl;
 }
 
-function _contrastHeaderFg(bgHex, fallback) {
-  const m = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.exec(String(bgHex || '').trim());
-  if (!m) return fallback;
-  let hex = m[1];
-  if (hex.length === 3) hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2];
-  const r = parseInt(hex.slice(0, 2), 16) / 255;
-  const g = parseInt(hex.slice(2, 4), 16) / 255;
-  const b = parseInt(hex.slice(4, 6), 16) / 255;
-  const toLin = c => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
-  const lum = 0.2126 * toLin(r) + 0.7152 * toLin(g) + 0.0722 * toLin(b);
-  return lum > 0.32 ? '#1f1d1a' : '#ffffff';
+function _ensureCanvasDom(state) {
+  const wrapper = state.wrapperEl;
+  if (!wrapper) return;
+  wrapper.classList.add('canvas-wrapper');
+  wrapper.setAttribute('role', 'region');
+  wrapper.setAttribute('aria-label', 'Canvas');
+  wrapper.tabIndex = -1;
+  if (state._domReady && state.canvasEl && state.canvasEl.parentNode === wrapper) return;
+
+  wrapper.textContent = '';
+  const patId = `canvas-dots-${String(state.leafId || 'default').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+
+  const bgSvg = _svgEl('svg', null, 'canvas-background');
+  const pattern = _svgEl('pattern', { id: patId, patternUnits: 'userSpaceOnUse', width: '20', height: '20' });
+  const dot = _svgEl('circle', { cx: '1', cy: '1', r: '1' });
+  pattern.appendChild(dot);
+  bgSvg.appendChild(pattern);
+  bgSvg.appendChild(_svgEl('rect', { x: '0', y: '0', width: '100%', height: '100%', fill: `url(#${patId})` }));
+  wrapper.appendChild(bgSvg);
+
+  const canvasEl = document.createElement('div');
+  canvasEl.className = 'canvas';
+  const linesSvg = _svgEl('svg', null, 'canvas-edges canvas-edges-lines');
+  const endsSvg = _svgEl('svg', null, 'canvas-edges canvas-edges-ends');
+  const snapsSvg = _svgEl('svg', null, 'canvas-snaps');
+  const edgeLabelsEl = document.createElement('div');
+  edgeLabelsEl.className = 'canvas-edge-labels';
+  const marqueeEl = document.createElement('div');
+  marqueeEl.className = 'canvas-selection hidden';
+  const groupSelEl = document.createElement('div');
+  groupSelEl.className = 'canvas-selection mod-group-selection hidden';
+  const interactionLayerEl = _buildSharedInteractionLayer();
+
+  canvasEl.appendChild(linesSvg);
+  canvasEl.appendChild(endsSvg);
+  canvasEl.appendChild(snapsSvg);
+  canvasEl.appendChild(edgeLabelsEl);
+  canvasEl.appendChild(marqueeEl);
+  canvasEl.appendChild(groupSelEl);
+  canvasEl.appendChild(interactionLayerEl);
+  wrapper.appendChild(canvasEl);
+
+  const menuContainer = document.createElement('div');
+  menuContainer.className = 'canvas-menu-container hidden';
+  wrapper.appendChild(menuContainer);
+
+  state.bgPatternEl = pattern;
+  state.bgDotEl = dot;
+  state.canvasEl = canvasEl;
+  state.edgeLinesSvg = linesSvg;
+  state.edgeEndsSvg = endsSvg;
+  state.snapsSvg = snapsSvg;
+  state.edgeLabelsEl = edgeLabelsEl;
+  state.marqueeEl = marqueeEl;
+  state.groupSelEl = groupSelEl;
+  state.interactionLayerEl = interactionLayerEl;
+  state.menuContainerEl = menuContainer;
+  state._nodeEls = new Map();
+  state._edgeEls = new Map();
+  state._domReady = true;
+
+  if (typeof _buildCanvasChrome === 'function') _buildCanvasChrome(state.leafId, state);
 }
 
-function _drawNodeHeader(ctx, n, accent, label, theme) {
-  const t = theme || _canvasTheme();
-  ctx.fillStyle = accent;
-  ctx.fillRect(n.x, n.y, n.width, 24);
-  ctx.fillStyle = _contrastHeaderFg(accent, t.headerFg);
-  ctx.font = `600 12px ${t.fontUi}`;
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(label, n.x + 10, n.y + 12);
+function _syncCanvasViewport(state) {
+  const wrapper = state.wrapperEl;
+  if (!wrapper || !state.canvasEl) return;
+  const scale = state.view.scale || 1;
+  const ox = state.view.offsetX || 0;
+  const oy = state.view.offsetY || 0;
+  state.canvasEl.style.transform = `translate(${ox}px, ${oy}px) scale(${scale})`;
+  wrapper.style.setProperty('--zoom-multiplier', String(Math.max(1, 1 / scale)));
+  wrapper.classList.toggle('mod-readonly', !!state.readonly);
+
+  if (state.bgPatternEl && state.bgDotEl) {
+    let step = CANVAS_CONFIG.gridSpacing * scale;
+    while (step < 10) step *= 2;
+    const r = Math.max(0.75, Math.min(1.5, scale));
+    state.bgPatternEl.setAttribute('width', String(step));
+    state.bgPatternEl.setAttribute('height', String(step));
+    state.bgPatternEl.setAttribute('x', String(((ox % step) + step) % step));
+    state.bgPatternEl.setAttribute('y', String(((oy % step) + step) % step));
+    state.bgDotEl.setAttribute('cx', String(r));
+    state.bgDotEl.setAttribute('cy', String(r));
+    state.bgDotEl.setAttribute('r', String(r));
+  }
 }
 
-// Greedy word-wrap: breaks `text` into `maxWidth`-fitting lines starting at
-// (x,y), each `lineHeight` apart. No clipping of its own — the caller's
-// ctx.clip() (the card shell) keeps overflow lines from bleeding past the
-// card edge rather than this function truncating line count.
-function _wrapText(ctx, text, x, y, maxWidth, lineHeight) {
-  const words = String(text).split(/\s+/).filter(Boolean);
-  let line = '';
-  let cy = y;
-  for (const word of words) {
-    const test = line ? `${line} ${word}` : word;
-    if (line && ctx.measureText(test).width > maxWidth) {
-      ctx.fillText(line, x, cy);
-      line = word;
-      cy += lineHeight;
-    } else {
-      line = test;
+function _createCanvasNodeEl(node) {
+  const nodeEl = document.createElement('div');
+  nodeEl.className = 'canvas-node';
+  if (node.type === 'group') nodeEl.classList.add('canvas-node-group');
+  nodeEl.dataset.nodeId = node.id;
+  nodeEl.dataset.nodeType = node.type;
+
+  const containerEl = document.createElement('div');
+  containerEl.className = 'canvas-node-container';
+  const contentEl = document.createElement('div');
+  contentEl.className = 'canvas-node-content';
+  const placeholderEl = document.createElement('div');
+  placeholderEl.className = 'canvas-node-placeholder';
+  const blockerEl = document.createElement('div');
+  blockerEl.className = 'canvas-node-content-blocker';
+  containerEl.appendChild(contentEl);
+  containerEl.appendChild(placeholderEl);
+  containerEl.appendChild(blockerEl);
+  nodeEl.appendChild(containerEl);
+  return nodeEl;
+}
+
+function _syncCanvasNodes(state, opts) {
+  const canvasEl = state.canvasEl;
+  if (!canvasEl) return;
+  const nodes = (state.model && state.model.nodes) || [];
+  const nodeEls = state._nodeEls;
+  const liveIds = state._nodeById && state._nodeById.size === nodes.length
+    ? state._nodeById
+    : new Set(nodes.map(n => n.id));
+
+  for (const [id, el] of nodeEls) {
+    if (!liveIds.has(id)) {
+      if (typeof _cleanupMermaidDiagrams === 'function') _cleanupMermaidDiagrams(el);
+      el.remove();
+      nodeEls.delete(id);
     }
   }
-  if (line) ctx.fillText(line, x, cy);
-}
 
-// ── Bezier edges ────────────────────────────────────────
-const CANVAS_SIDE_NORMALS = {
-  top: { x: 0, y: -1 }, bottom: { x: 0, y: 1 },
-  left: { x: -1, y: 0 }, right: { x: 1, y: 0 },
-};
+  const sel = state._selection;
+  const scale = state.view.scale || 1;
+  const singleSelected = sel && sel.size === 1;
+  const vpBox = nodes.length > _CULL_NODE_THRESHOLD ? _canvasViewportWorldBBox(state, 220) : null;
+  const isRaf = !!(opts && opts.isRaf);
+  let attachedThisFrame = 0;
+  let morePending = false;
 
-function _canvasAutoSide(from, to) {
-  const dx = (to.x + to.width / 2) - (from.x + from.width / 2);
-  const dy = (to.y + to.height / 2) - (from.y + from.height / 2);
-  if (Math.abs(dx) > Math.abs(dy)) return dx > 0 ? 'right' : 'left';
-  return dy > 0 ? 'bottom' : 'top';
-}
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    if (typeof n._zIndex !== 'number') n._zIndex = ++state._zCounter;
+    else if (n._zIndex > state._zCounter) state._zCounter = n._zIndex;
 
-function _canvasSidePoint(n, side) {
-  switch (side) {
-    case 'top': return { x: n.x + n.width / 2, y: n.y };
-    case 'bottom': return { x: n.x + n.width / 2, y: n.y + n.height };
-    case 'left': return { x: n.x, y: n.y + n.height / 2 };
-    default: return { x: n.x + n.width, y: n.y + n.height / 2 }; // 'right'
+    const isSel = !!(sel && sel.has(n));
+    const isEditing = state.editingNodeId === n.id;
+    const isVisible = !vpBox || isSel || isEditing || _boxIntersectsBBox(vpBox, n);
+
+    let el = nodeEls.get(n.id);
+    if (!isVisible) {
+      if (el && el.parentNode) el.remove();
+      continue;
+    }
+
+    if (!el || el.dataset.nodeType !== n.type) {
+      if (el) el.remove();
+      el = _createCanvasNodeEl(n);
+      nodeEls.set(n.id, el);
+    }
+    if (!el.parentNode) {
+      if (isRaf && attachedThisFrame >= _MAX_ATTACH_PER_FRAME) { morePending = true; continue; }
+      canvasEl.appendChild(el);
+      attachedThisFrame++;
+    }
+
+    const w = n.width || 250, h = n.height || 60;
+    const isFocused = (singleSelected && isSel) || isEditing;
+    const isPlaceholder = n.type !== 'group' && scale < CANVAS_CONFIG.zoomBreakpoint && !isEditing;
+    const zVal = n.type === 'group' ? -Math.max(1, Math.round(w * h)) : (isFocused ? state._zCounter + 1 : n._zIndex);
+
+    if (el._lastX !== n.x || el._lastY !== n.y) {
+      el.style.transform = `translate(${n.x}px, ${n.y}px)`;
+      el._lastX = n.x; el._lastY = n.y;
+    }
+    if (el._lastW !== w) {
+      el.style.width = `${w}px`;
+      el.style.setProperty('--canvas-node-width', `${w}px`);
+      el._lastW = w;
+    }
+    if (el._lastH !== h) {
+      el.style.height = `${h}px`;
+      el.style.setProperty('--canvas-node-height', `${h}px`);
+      el._lastH = h;
+    }
+    if (el._lastZ !== zVal) {
+      el.style.zIndex = String(zVal);
+      el._lastZ = zVal;
+    }
+
+    _applyCanvasColorClasses(el, n.color);
+    const flags = (isSel ? 1 : 0) | (isFocused ? 2 : 0) | (isEditing ? 4 : 0) | (isPlaceholder ? 8 : 0);
+    if (el._lastFlags !== flags) {
+      el.classList.toggle('is-selected', isSel);
+      el.classList.toggle('is-focused', isFocused);
+      el.classList.toggle('is-editing', isEditing);
+      el.classList.toggle('is-placeholder', isPlaceholder);
+      el.setAttribute('aria-selected', isSel ? 'true' : 'false');
+      el._lastFlags = flags;
+    }
+
+    if (typeof renderCanvasNodeContent === 'function') {
+      renderCanvasNodeContent(state, n, el, isPlaceholder);
+    }
+  }
+
+  if (morePending && typeof requestCanvasFrame === 'function') {
+    requestCanvasFrame(state, { allNodes: true });
+  }
+
+  if (state.groupSelEl) {
+    if (sel && sel.size > 1) {
+      const box = _Camera.computeNodeBounds(Array.from(sel));
+      if (box) {
+        state.groupSelEl.classList.remove('hidden');
+        state.groupSelEl.style.transform = `translate(${box.minX}px, ${box.minY}px)`;
+        state.groupSelEl.style.width = `${box.width}px`;
+        state.groupSelEl.style.height = `${box.height}px`;
+      }
+    } else {
+      state.groupSelEl.classList.add('hidden');
+    }
   }
 }
 
-function _drawCanvasEdge(ctx, from, to, e) {
-  const fromSide = e.fromSide || _canvasAutoSide(from, to);
-  const toSide = e.toSide || _canvasAutoSide(to, from);
-  const p1 = _canvasSidePoint(from, fromSide);
-  const p2 = _canvasSidePoint(to, toSide);
-  // Control-point reach scales with endpoint distance (clamped) so short
-  // edges curve gently and long edges don't fishhook.
-  const bend = Math.max(40, Math.min(120, Math.hypot(p2.x - p1.x, p2.y - p1.y) / 2));
-  const n1 = CANVAS_SIDE_NORMALS[fromSide];
-  const n2 = CANVAS_SIDE_NORMALS[toSide];
-  const c1 = { x: p1.x + n1.x * bend, y: p1.y + n1.y * bend };
-  const c2 = { x: p2.x + n2.x * bend, y: p2.y + n2.y * bend };
-
-  const theme = _canvasTheme();
-  const stroke = _canvasResolveColor(e.color, theme.edge);
-  ctx.save();
-  ctx.strokeStyle = stroke;
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(p1.x, p1.y);
-  ctx.bezierCurveTo(c1.x, c1.y, c2.x, c2.y, p2.x, p2.y);
-  ctx.stroke();
-  if (e.toEnd === 'arrow') _drawArrowhead(ctx, c2, p2, stroke);
-  if (e.fromEnd === 'arrow') _drawArrowhead(ctx, c1, p1, stroke);
-  // Edge label: draw text at the midpoint of the bezier.
-  if (e.label) {
-    const mx = (p1.x + p2.x + c1.x + c2.x) / 4;
-    const my = (p1.y + p2.y + c1.y + c2.y) / 4;
-    ctx.fillStyle = theme.text;
-    ctx.font = `11px ${theme.fontUi}`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(e.label, mx, my);
+function _syncCanvasInteractionLayer(state) {
+  const layer = state && state.interactionLayerEl;
+  if (!layer) return;
+  if (state.readonly || state.editingNodeId) {
+    layer.classList.add('hidden');
+    delete layer.dataset.targetNodeId;
+    return;
   }
-  ctx.restore();
-}
-
-function _drawArrowhead(ctx, from, tip, color) {
-  const angle = Math.atan2(tip.y - from.y, tip.x - from.x);
-  const size = 8;
-  ctx.save();
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.moveTo(tip.x, tip.y);
-  ctx.lineTo(tip.x - size * Math.cos(angle - Math.PI / 6), tip.y - size * Math.sin(angle - Math.PI / 6));
-  ctx.lineTo(tip.x - size * Math.cos(angle + Math.PI / 6), tip.y - size * Math.sin(angle + Math.PI / 6));
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
+  const sel = state._selection;
+  let target = null;
+  if (sel && sel.size === 1) {
+    target = Array.from(sel)[0];
+  } else if (state._hoverNodeId) {
+    target = state._nodeById ? state._nodeById.get(state._hoverNodeId) : null;
+  }
+  if (!target) {
+    layer.classList.add('hidden');
+    delete layer.dataset.targetNodeId;
+    return;
+  }
+  layer.classList.remove('hidden');
+  layer.dataset.targetNodeId = target.id;
+  layer.classList.toggle('is-selected', !!(sel && sel.has(target)));
+  layer.style.transform = `translate(${target.x}px, ${target.y}px)`;
+  layer.style.width = `${target.width || 250}px`;
+  layer.style.height = `${target.height || 60}px`;
+  layer.style.zIndex = String((state._zCounter || 1) + 2);
 }

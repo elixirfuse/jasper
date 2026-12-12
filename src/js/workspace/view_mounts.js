@@ -103,7 +103,7 @@ function _loadCanvasTab(leafId, tab) {
     const empty = model.nodes.length === 0;
     canvasEmpty?.classList.toggle('hidden', !empty);
     canvasEl?.classList.toggle('hidden', empty);
-    if (!empty) mountCanvasScene(leafId, canvasEl, container, model);
+    if (!empty) mountCanvasScene(leafId, canvasEl, container, model, { fitView: true, filePath: tab.path });
   };
 
   if (tab.content != null) { render(); return; }

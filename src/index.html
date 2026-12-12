@@ -455,7 +455,7 @@
              canvas.js's mountCanvasScene draws into canvas-scene under
              views.js's data-role lookup. -->
         <div class="editor-special hidden" data-role="view-canvas">
-          <canvas class="canvas-scene hidden" data-role="canvas-scene"></canvas>
+          <div class="canvas-scene canvas-wrapper hidden" data-role="canvas-scene" tabindex="-1"></div>
           <div class="canvas-loading hidden" data-role="canvas-loading" data-i18n-text="bases.loading">Loading...</div>
           <div class="canvas-empty" data-role="canvas-empty">
             <div class="canvas-empty-options">
@@ -895,11 +895,21 @@
   <script src="js/graph/interactions.js"></script>
   <script src="js/graph/graph.js"></script>
   <script src="js/graph/filters.js"></script>
-  <script src="js/canvas/interactions.js"></script>
+  <script src="js/canvas/geometry.js"></script>
+  <script src="js/canvas/node_embeds.js"></script>
+  <script src="js/canvas/node_content.js"></script>
   <script src="js/canvas/render.js"></script>
+  <script src="js/canvas/canvas_edges.js"></script>
+  <script src="js/canvas/canvas_arrange.js"></script>
+  <script src="js/canvas/canvas_context_menu.js"></script>
+  <script src="js/canvas/canvas_clipboard.js"></script>
+  <script src="js/canvas/menu.js"></script>
+  <script src="js/canvas/interactions_keys.js"></script>
+  <script src="js/canvas/interactions.js"></script>
   <script src="js/canvas/canvas_parser.js"></script>
   <script src="js/canvas/canvas_persistence.js"></script>
   <script src="js/canvas/canvas_undo.js"></script>
+  <script src="js/canvas/canvas_export.js"></script>
   <script src="js/canvas/canvas.js"></script>
   <script src="js/workspace/bases_view.js"></script>
   <script src="js/workspace/bases_groups.js"></script>

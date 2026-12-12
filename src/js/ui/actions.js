@@ -232,11 +232,15 @@ function handleAction(action, btn) {
     // nearly-identical switch cases differing only in the function name.
     case 'canvas-add-blank':
     case 'canvas-add-from-note':
-    case 'canvas-add-media': {
+    case 'canvas-add-media':
+    case 'canvas-add-link':
+    case 'canvas-add-group': {
       const CANVAS_ADD_DISPATCH = {
-        'canvas-add-blank':    canvasAddBlankCard,
-        'canvas-add-from-note':canvasAddFromNote,
-        'canvas-add-media':   canvasAddMedia,
+        'canvas-add-blank':     canvasAddBlankCard,
+        'canvas-add-from-note': canvasAddFromNote,
+        'canvas-add-media':     canvasAddMedia,
+        'canvas-add-link':      canvasAddLink,
+        'canvas-add-group':     canvasAddGroup,
       };
       const leaf = _activeLeaf();
       const fn = CANVAS_ADD_DISPATCH[action];

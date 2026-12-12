@@ -7,49 +7,48 @@
 
 const MAX_UNDO_DEPTH = 50;
 
-// Clone the current nodes + edges arrays (shallow clone of each object) so undo
-// can restore exact positions. Returns the snapshot WITHOUT pushing it — the
-// caller captures a pre-mutation snapshot at gesture start and only commits it
-// (via _canvasPushSnapshot) once the gesture actually mutates something, so a
-// bare click/pan doesn't pollute the undo stack.
-function _canvasCaptureSnapshot(state) {
-  const nodes = (state.model.nodes || []).map(n => ({ ...n }));
-  const edges = (state.model.edges || []).map(e => ({ ...e }));
-  return { nodes, edges };
+function _cloneCanvasEntry(entry) {
+  const copy = { ...entry };
+  if (entry._extra && typeof entry._extra === 'object') {
+    copy._extra = { ...entry._extra };
+  }
+  return copy;
 }
 
-// Push a captured snapshot onto the undo stack, cap it, and clear redo (a new
-// mutation invalidates the redo chain).
+function _canvasCaptureSnapshot(state) {
+  const nodes = (state.model.nodes || []).map(_cloneCanvasEntry);
+  const edges = (state.model.edges || []).map(_cloneCanvasEntry);
+  const snap = { nodes, edges };
+  if (state.model._extra && typeof state.model._extra === 'object') {
+    snap._extra = { ...state.model._extra };
+  }
+  return snap;
+}
+
 function _canvasPushSnapshot(state, snapshot) {
   state._undoStack ||= [];
   state._redoStack ||= [];
   state._undoStack.push(snapshot);
   while (state._undoStack.length > MAX_UNDO_DEPTH) state._undoStack.shift();
   state._redoStack.length = 0;
+  if (typeof _updateCanvasControlsUI === 'function') _updateCanvasControlsUI(state);
 }
 
-// Capture-and-commit in one step. Use ONLY when the caller knows a mutation is
-// happening right now (e.g. dblclick-create) — for drag/resize gestures capture
-// at start and push at end (didDrag) instead, so no-op clicks don't snapshot.
 function _canvasSnapshot(state) {
   _canvasPushSnapshot(state, _canvasCaptureSnapshot(state));
 }
 
-// Pop the latest snapshot from the undo stack (or the redo stack) and
-// restore it. Pushes the current state to the opposite stack so the
-// operation is reversible.
 function _canvasUndo(leafId) {
   const state = _canvasStateFor(leafId);
-  if (!state) return;
+  if (!state || state.readonly) return;
   if (!state._undoStack || state._undoStack.length === 0) return;
   _canvasSwapStack(state, '_undoStack', '_redoStack');
-  // Restored model differs from disk — persist it (debounced).
   if (typeof scheduleCanvasSave === 'function') scheduleCanvasSave(leafId);
 }
 
 function _canvasRedo(leafId) {
   const state = _canvasStateFor(leafId);
-  if (!state) return;
+  if (!state || state.readonly) return;
   if (!state._redoStack || state._redoStack.length === 0) return;
   _canvasSwapStack(state, '_redoStack', '_undoStack');
   if (typeof scheduleCanvasSave === 'function') scheduleCanvasSave(leafId);
@@ -59,15 +58,25 @@ function _canvasSwapStack(state, fromKey, toKey) {
   const from = state[fromKey];
   if (!from || from.length === 0) return;
   const snapshot = from.pop();
-  // Push current state to the opposite stack.
   const to = state[toKey];
-  to.push({
-    nodes: (state.model.nodes || []).map(n => ({ ...n })),
-    edges: (state.model.edges || []).map(e => ({ ...e })),
-  });
+  to.push(_canvasCaptureSnapshot(state));
   while (to.length > MAX_UNDO_DEPTH) to.shift();
-  // Restore snapshot.
-  state.model.nodes = snapshot.nodes.map(n => ({ ...n }));
-  state.model.edges = snapshot.edges.map(e => ({ ...e }));
+
+  const selectedIds = state._selection ? new Set(Array.from(state._selection).map(n => n.id)) : null;
+  state.model.nodes = snapshot.nodes.map(_cloneCanvasEntry);
+  state.model.edges = snapshot.edges.map(_cloneCanvasEntry);
+  if (snapshot._extra) state.model._extra = { ...snapshot._extra };
+  else delete state.model._extra;
+
+  if (selectedIds) {
+    const nextSel = new Set(state.model.nodes.filter(n => selectedIds.has(n.id)));
+    state._selection = nextSel.size ? nextSel : null;
+  }
+  if (state._selectedEdgeId && !state.model.edges.some(e => e.id === state._selectedEdgeId)) {
+    state._selectedEdgeId = null;
+  }
+  state.editingNodeId = null;
+  state.editingEdgeId = null;
   drawCanvasScene(state);
+  if (typeof _updateCanvasControlsUI === 'function') _updateCanvasControlsUI(state);
 }

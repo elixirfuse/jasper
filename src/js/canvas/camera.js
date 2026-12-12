@@ -29,13 +29,15 @@ const _Camera = {
 
   // Apply a wheel deltaY to the viewState, keeping the world point
   // under the cursor fixed. Returns the new scale.
-  applyWheelZoom(viewState, canvas, ev) {
+  applyWheelZoom(viewState, canvas, ev, bounds) {
     const rect = canvas.getBoundingClientRect();
     const cx = ev.clientX - rect.left;
     const cy = ev.clientY - rect.top;
     const factor = ev.deltaY < 0 ? this.ZOOM_FACTOR : 1 / this.ZOOM_FACTOR;
+    const minScale = (bounds && bounds.minScale != null) ? bounds.minScale : this.MIN_SCALE;
+    const maxScale = (bounds && bounds.maxScale != null) ? bounds.maxScale : this.MAX_SCALE;
     const oldScale = viewState.scale;
-    const newScale = Math.max(this.MIN_SCALE, Math.min(this.MAX_SCALE, oldScale * factor));
+    const newScale = Math.max(minScale, Math.min(maxScale, oldScale * factor));
     viewState.offsetX = cx - (cx - viewState.offsetX) * (newScale / oldScale);
     viewState.offsetY = cy - (cy - viewState.offsetY) * (newScale / oldScale);
     viewState.scale = newScale;
@@ -44,20 +46,59 @@ const _Camera = {
 
   // Zoom to fit all nodes in the viewport with some padding. Used on
   // initial render and when the user presses "fit all".
-  zoomToFit(viewState, canvas, bounds, padding) {
+  zoomToFit(viewState, canvas, bounds, padding, scaleBounds) {
     if (!canvas || !bounds || bounds.width <= 0 || bounds.height <= 0) return;
     const pad = padding || 40;
-    const cw = canvas.width;
-    const ch = canvas.height;
-    const availW = cw - pad * 2;
-    const availH = ch - pad * 2;
+    const cw = canvas.clientWidth || canvas.width || 0;
+    const ch = canvas.clientHeight || canvas.height || 0;
+    if (cw <= 0 || ch <= 0) return;
+    const availW = Math.max(1, cw - pad * 2);
+    const availH = Math.max(1, ch - pad * 2);
     const scaleX = availW / bounds.width;
     const scaleY = availH / bounds.height;
-    const newScale = Math.min(scaleX, scaleY, this.MAX_SCALE);
-    viewState.scale = Math.max(this.MIN_SCALE, newScale);
+    const minScale = (scaleBounds && scaleBounds.minScale != null) ? scaleBounds.minScale : this.MIN_SCALE;
+    const maxScale = (scaleBounds && scaleBounds.maxScale != null) ? scaleBounds.maxScale : this.MAX_SCALE;
+    const newScale = Math.min(scaleX, scaleY, maxScale);
+    viewState.scale = Math.max(minScale, newScale);
     // Center the bounding box.
     viewState.offsetX = pad - bounds.minX * viewState.scale + (availW - bounds.width * viewState.scale) / 2;
     viewState.offsetY = pad - bounds.minY * viewState.scale + (availH - bounds.height * viewState.scale) / 2;
+  },
+
+  animateTo(state, bounds, padding, scaleBounds) {
+    if (!state || !state.wrapperEl || !bounds) return;
+    if (state._animRaf) {
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(state._animRaf);
+      state._animRaf = 0;
+    }
+    const target = { offsetX: state.view.offsetX, offsetY: state.view.offsetY, scale: state.view.scale };
+    this.zoomToFit(target, state.wrapperEl, bounds, padding, scaleBounds);
+    if (typeof requestAnimationFrame !== 'function' || (typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)) {
+      state.view.offsetX = target.offsetX;
+      state.view.offsetY = target.offsetY;
+      state.view.scale = target.scale;
+      if (typeof drawCanvasScene === 'function') drawCanvasScene(state);
+      return;
+    }
+    const start = { offsetX: state.view.offsetX, offsetY: state.view.offsetY, scale: state.view.scale };
+    const t0 = performance.now();
+    const dur = 200;
+    const step = (now) => {
+      const p = Math.min(1, (now - t0) / dur);
+      const ease = 1 - Math.pow(1 - p, 3);
+      state.view.offsetX = start.offsetX + (target.offsetX - start.offsetX) * ease;
+      state.view.offsetY = start.offsetY + (target.offsetY - start.offsetY) * ease;
+      state.view.scale = start.scale + (target.scale - start.scale) * ease;
+      if (typeof _syncCanvasViewport === 'function') _syncCanvasViewport(state);
+      if (typeof _syncCanvasSelectionMenu === 'function') _syncCanvasSelectionMenu(state.leafId, state);
+      if (p < 1) {
+        state._animRaf = requestAnimationFrame(step);
+      } else {
+        state._animRaf = 0;
+        if (typeof drawCanvasScene === 'function') drawCanvasScene(state);
+      }
+    };
+    state._animRaf = requestAnimationFrame(step);
   },
 
   // Compute the bounding box of all nodes in world coordinates.

@@ -130,11 +130,17 @@ function runTests() {
   preview.innerHTML = '<a data-action="open-settings" id="pp-a">go</a>';
   document.body.appendChild(preview);
 
+  const canvasMd = document.createElement('div');
+  canvasMd.className = 'canvas-node-markdown';
+  canvasMd.innerHTML = '<span data-action="create-base" id="cm-span">go</span>';
+  document.body.appendChild(canvasMd);
+
   // Click the CHILD of the planted element: closest() must find the planted
   // ancestor, and the guard must reject it just the same.
   click('rv-child');
   click('rv-btn');
   click('pp-a');
+  click('cm-span');
 
   assert(
     'reading view: click on a planted data-action is not dispatched',
@@ -148,6 +154,11 @@ function runTests() {
   );
   assert(
     'page preview: click on a planted data-action is not dispatched',
+    _dispatched.length === 0,
+    `dispatched=${JSON.stringify(_dispatched)}`
+  );
+  assert(
+    'canvas node markdown: click on a planted data-action is not dispatched',
     _dispatched.length === 0,
     `dispatched=${JSON.stringify(_dispatched)}`
   );

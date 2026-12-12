@@ -205,6 +205,9 @@ class Vault extends Events {
   cachedRead(file) { return this.read(file); }
   async modify(file, data, _options) {
     await api.writeFile(file.path, data);
+    // Our own write is hidden from the watcher, so an open editor would keep
+    // the old text and save it back over this one.
+    if (typeof _refreshOpenTabsForPath === 'function') await _refreshOpenTabsForPath(file.path);
     if (file.path.endsWith('.md') && typeof this.app.metadataCache?._indexLocal === 'function') {
       this.app.metadataCache._indexLocal(file.path, String(data ?? ''));
     }

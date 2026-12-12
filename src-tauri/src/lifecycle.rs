@@ -43,6 +43,10 @@ pub fn run() {
         // always minisign-verify against `plugins.updater.pubkey`
         // (tauri.conf.json) before install — see commands/updater.rs.
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
         .manage(AppState::default())
         .plugin(nav_policy::init())
         // Deny device/sensor permissions (camera, microphone, …) in EVERY
@@ -188,6 +192,8 @@ pub fn run() {
             commands::search_vault,
             commands::resolve_wikilink,
             commands::get_backlinks,
+            commands::get_file_times,
+            commands::get_unlinked_mentions,
             commands::overlay_draft_links,
             commands::clear_draft_overlays,
             commands::get_graph_edges,
@@ -257,6 +263,8 @@ pub fn run() {
             commands::plugin_catalog_check_updates,
             commands::plugin_catalog_flagged,
             commands::check_for_update,
+            commands::get_autostart,
+            commands::set_autostart,
             commands::install_update,
             commands::expand_template,
             commands::merge_template_frontmatter,

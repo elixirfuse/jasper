@@ -13,6 +13,7 @@ Obsidian ground truth for this file lives in the local snapshot at `.agents/skil
 - [Plugin API](#plugin-api)
 - [App API](#app-api)
 - [Obsidian Module Exports](#obsidian-module-exports)
+- [User interface support](#user-interface-support)
 - [Require Module Map](#require-module-map)
 - [Enable-State Persistence](#enable-state-persistence)
 - [Forward & Backward Compatibility](#forward--backward-compatibility)
@@ -427,9 +428,9 @@ Register a CLI command handler for the CLI/TUI daemon.
 
 **Signature divergence from Obsidian** (documented since 1.12.2): Obsidian's is `(command, description, flags: CliFlags | null, handler)` — description text for help/completion output and a flags descriptor. Jasper's takes `(command, handler, completion, condition)` instead, so an Obsidian-written plugin calling the documented signature would have its `description` string interpreted as the handler. Also a **silent no-op today**: `app.cli` is never constructed, so `this.app?.cli?.registerHandler?.()` does nothing. See the [parity snapshot](#obsidian-api-parity-snapshot).
 
-#### `registerBasesView(ctor)`
+#### `registerBasesView(viewId, registration)`
 
-Register a view constructor for `.base` database views.
+Register a view type for `.base` database views (`registration.factory` is required). Returns `false` for a duplicate id or missing factory. Recorded only: Jasper's Bases renderer does not draw plugin views yet.
 
 #### `registerPropertyType(name, type)`
 
@@ -685,6 +686,32 @@ Obsidian's DOM prototype helpers and globals are installed when a plugin loads (
 
 ---
 
+## User interface support
+
+Checked 2026-12-12 against the twelve pages under [Plugins/User interface](https://docs.obsidian.md/plugins/ui) (local copy: `.agents/skills/obsidian-api/docs/plugins/User interface/`). "Works" means exercised in the real `index.html` in headless Chromium (`src/tests/plugin-wiring-headless.spec.js` and probes), not in the macOS webview.
+
+| Obsidian page | Status | Detail |
+|---|---|---|
+| Commands | Works | `addCommand` shows in the command palette. Editor callbacks and hotkeys: see [Plugin API](#plugin-api). |
+| Ribbon actions | Works | Buttons mount in the left rail. |
+| Status bar | Works | `addStatusBarItem()` returns a visible element. |
+| Modals | Works | `Modal`, `SuggestModal`, `FuzzySuggestModal`. |
+| Context menus | Works | `Menu`, `file-menu`, `editor-menu`. |
+| Settings | Works | Imperative `display()` and the 1.13 declarative `getSettingDefinitions()`: controls, `validate`, `visible`, `disabled`, groups, lists, sub-pages, `SettingPage`, `update()`, `refreshDomState()`. Tabs are listed in the Settings sidebar under Community plugins. |
+| Views | Works | `registerView` in root tabs and both sidebars; `getLeavesOfType`, `detachLeavesOfType`. |
+| Workspace | Partial | `createLeafInParent` ignores `index`. `setGroup` records the group; views are not linked. |
+| HTML elements | Works | `createEl` and friends; Obsidian CSS variables are defined for plugin `styles.css` (`styles/themes.css`), and a community theme's values win. |
+| Icons | Works | `setIcon` accepts Lucide ids and the older Obsidian ids (`dice`, `documents`, `paste`, ...). |
+| Right-to-left | **Not supported** | Jasper has no right-to-left interface language: `--direction` is always `1` and `.mod-rtl` is never set. |
+
+`Notice` stacks in the top right, accepts a `DocumentFragment`, keeps a live `noticeEl`, and closes on click or timeout (`0` stays).
+
+Differences from Obsidian in declarative settings: list rows reorder with up and down buttons, not by dragging; plugin settings are not indexed by the global settings search (rows are not searchable, only the tab name).
+
+Not exercised: `EditorSuggest`, `AbstractInputSuggest`, hover link sources, and the `file`/`folder` path suggestions.
+
+---
+
 ## Require Module Map
 
 Plugins can `require()` these module paths in addition to `'obsidian'`:
@@ -701,7 +728,7 @@ When `vendor/cm-editor.bundle.js` is loaded, `require()` returns the **exact liv
 
 - Pure-JS browser polyfills (`path`, `events`, `buffer`, `util`, `url`, `querystring`, minimal `os.platform()`/`EOL`, and `node:` prefixes; frozen `process` with `env.NODE_ENV === 'production'` and global `Buffer`/`global`). Zero OS or IPC access.
 - `fs`, `fs/promises`, `node:fs`, `node:fs/promises`: strictly confined to the active vault root via `app.vault.adapter`. Paths escaping the vault (`../`, external Unix/Windows paths) throw `EACCES`; sync file I/O (`readFileSync`, `writeFileSync`) throws `ENOTSUP`.
-- **Blocked modules:** `child_process`, `electron`, `net`, `http`, `https`, `tls`, `crypto`, `vm`, and `@codemirror/collab` throw `require(...) is not supported`.
+- **Blocked modules:** `child_process`, `electron`, `net`, `http`, `https`, `tls`, `crypto`, `vm`, and `@codemirror/collab` throw `require(...) is not supported`. One exception: `templater-obsidian` receives a `child_process` stand-in whose every function throws when called.
 
 ---
 
@@ -751,7 +778,7 @@ Jasper may add its own API methods (prefixed or namespaced) in future releases. 
 
 ### Deprecations (Obsidian 1.15–1.16)
 
-Obsidian 1.15–1.16 deprecated `Node.prototype.instanceOf` and `UIEvent.prototype.instanceOf`, which Jasper does **not** polyfill (use standard `instanceof`). (`String.prototype.contains` / `Array.prototype.contains` are polyfilled alongside DOM helpers because several popular plugins still call them.)
+Obsidian 1.15–1.16 deprecated `Node.prototype.instanceOf` and `UIEvent.prototype.instanceOf`; Jasper polyfills both because plugins still call them (use standard `instanceof` in new code). (`String.prototype.contains` / `Array.prototype.contains` are polyfilled alongside DOM helpers because several popular plugins still call them.)
 
 ### Security
 
@@ -793,7 +820,6 @@ Refreshed after the `plugin_safety_compatibility` merge — most of the 2026-12-
 | `FileManager` | `getAvailablePathForAttachment`, `getNewFileParent` |
 | `Menu` | `forEvent`, `hide`, `onHide`, `setNoIcon`, `setUseNativeMenu` |
 | `Modal` | `setCloseCallback`, `app`, `containerEl` |
-| `Setting` | `addComponent` |
 | `Plugin.registerCliHandler` | wrong signature + silent no-op (see signature-mismatch table above) |
 
 ### Parity positives (verified matches)
@@ -831,10 +857,12 @@ While Jasper targets Obsidian's plugin API surface (`apiVersion` `'1.16.0'`), se
 | **`requestUrl()` / `request()`** | Runs via Electron main-process `net.request` (bypasses browser CORS; returns `arrayBuffer` and `headers`). | Routes through Rust `plugin_request_url` (`ureq`, HTTP/HTTPS only, 5 MB cap, 30 s timeout) to bypass webview CORS while keeping `connect-src` locked down; returns `{ status, headers, text, json, arrayBuffer }` and throws on `>= 400` unless `throw: false` (`request()` returns `text`). |
 | **`app.workspace` & Views** | Full pane/leaf/tab tree, `MarkdownView` (`editor`, `file`, `getViewData`), `ItemView` (`containerEl`, `contentEl`), and `WorkspaceLeaf`. | Wired via `workspace_bridge.js`: `getActiveFile`, `getActiveViewOfType(MarkdownView)` with live `Editor`, `getLeavesOfType`, `getLeaf`, `getRightLeaf`/`getLeftLeaf`, `registerView` (root & sidebar mounting), and workspace events (`file-open`, `active-leaf-change`, `layout-change`, `editor-change`, `file-menu`, `editor-menu`). |
 | **`app.metadataCache` & `fileManager`** | Live frontmatter/link/tag cache with events and `processFrontMatter` YAML mutation. | Synchronous mirror hydrated from Rust `get_vault_metadata_snapshot` and updated incrementally via `get_file_cached_metadata` + watcher; `fileManager.processFrontMatter` (`parseYaml`/`stringifyYaml`), `renameFile`, `promptForDeletion`, and `trashFile` work. |
-| **`Plugin.addCommand()`** | Prefixes `command.id` with `<id>:` and `command.name` with `<name>: `; supports all callback kinds and `hotkeys`. | Same prefixes; `callback`, `checkCallback`, `editorCallback`, and `editorCheckCallback` work; per-plugin hotkey rebinding UI is not implemented. |
+| **`Plugin.addCommand()`** | Prefixes `command.id` with `<id>:` and `command.name` with `<name>: `; supports all callback kinds and `hotkeys`. | Same prefixes; `callback`, `checkCallback`, `editorCallback`, and `editorCheckCallback` work; `hotkeys` defaults fire and can be rebound under Settings > Hotkeys (built-in and user bindings win). |
 | **`Plugin.registerMarkdownCodeBlockProcessor()`** | `handler(source, el, ctx)` receives a container `div` to populate and supports `sortOrder`. | Same container contract; honors `sortOrder`, `ctx.frontmatter`, `ctx.getSectionInfo()`, and `ctx.addChild()`; re-renders open reading views. |
-| **`Plugin.registerBasesView()`** | Takes `(viewId, registration)`. | Takes `(ctor)` and delegates to `app.viewRegistry.registerBasesView(ctor)`. |
+| **`Plugin.registerBasesView()`** | Takes `(viewId, registration)` and renders the view. | Same signature; the registration is recorded but not rendered. |
 | **`Plugin.registerGlobalFunc()` / `registerInstanceFunc()`** | `registerGlobalFunc(fn)` uses `fn.name`; `registerInstanceFunc(type, fn)` attaches to a type. | `registerGlobalFunc(name, fn)` sets `window[name]` (prior value restored on unload); `registerInstanceFunc(name, fn)` sets `this[name]`. |
 | **Ribbon & Icons** | Left and right ribbons; Lucide icon set bundled. | One left rail; bundled Lucide icons (2,184 + 325 aliases) and custom `addIcon()` SVGs render through `DOMPurify`, else a letter fallback. |
 | **Lifecycle & CSS order** | `plugin.load()` runs before `plugin.loadCSS()`; `onUserDisable()` does not exist; `onExternalSettingsChange()` fires on `data.json` changes. | `loadCSS()` runs before `load()` and sanitizes remote `@import`/`url(...)`; `onUserDisable()` is a Jasper extension; `vault://plugin-data-changed` triggers `onExternalSettingsChange()` and refreshes open setting tabs. |
+| **`Platform.isDesktopApp`** | `true` on desktop (Electron). | Also `true`. Kept deliberately: plugins gate desktop UI on it, and reporting `false` would push them down mobile paths. Electron/Node needs are caught by the `require()` compat scan instead. |
+| **`MarkdownRenderer.render()`** | Appends rendered HTML to `el`. | Same; renders through the Rust sanitizer pipeline, plain text if IPC is unavailable. |
 | **UI & Utility exports** | Exports 160+ symbols including `SecretStorage` alongside pickers, menus, YAML, and `moment`. | Exports `moment`, `parseYaml`/`stringifyYaml`, `getAllTags`/`parseFrontMatterTags`, `ExtraButtonComponent`/`MomentFormatComponent`/`ProgressBarComponent`, interactive `SuggestModal`/`FuzzySuggestModal`/`Menu`, `Editor`/`EditorSuggest`, `normalizePath` (`/` + NFC), `loadMermaid`/`loadMathJax`/`loadPdfJs`/`loadPrism`/`loadPixi`. `SecretStorage` is not implemented. |

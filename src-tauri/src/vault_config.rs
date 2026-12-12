@@ -39,6 +39,9 @@ pub const APPEARANCE_KEYS: &[&str] = &[
     "font_size",
     "reading_font_preset",
     "font_family",
+    "interface_font",
+    "monospace_font",
+    "reduce_motion",
 ];
 
 /// Default `accent_color` (CSS hex). Jasper Terracotta.
@@ -263,6 +266,8 @@ const BOOL_KEYS: &[(&str, bool)] = &[
     ("show_inline_title", true),
     ("show_tab_title_bar", true),
     ("rtl_interface", false),
+    ("rtl_content", false),
+    ("indent_with_tabs", false),
 ];
 
 /// Per-vault enum keys: (key, allowed values, default = first entry). The
@@ -274,7 +279,27 @@ const ENUM_KEYS: &[(&str, &[&str])] = &[
     ("default_file_mode", &["last", "new_tab"]),
     ("default_note_location", &["vault", "current", "specific"]),
     ("new_link_format", &["shortest", "relative", "absolute"]),
+    ("reduce_motion", &["auto", "on", "off"]),
 ];
+
+/// Bound what a webview write may persist. Unknown keys stay allowed (a newer
+/// build's settings must survive), so their shape and size are what is checked.
+pub fn check_entry_size(key: &str, value: &Value) -> Result<(), String> {
+    const MAX_KEY_LEN: usize = 128;
+    const MAX_VALUE_LEN: usize = 64 * 1024;
+    let key_ok = !key.is_empty()
+        && key.len() <= MAX_KEY_LEN
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c));
+    if !key_ok {
+        return Err("invalid config key".into());
+    }
+    if value.to_string().len() > MAX_VALUE_LEN {
+        return Err(format!("config value for {key} is too large"));
+    }
+    Ok(())
+}
 
 /// Validate & sanitize a merged per-vault config map. Each known key whose
 /// value fails its type/range check is reset to its default with a warning
@@ -337,10 +362,26 @@ pub fn validate_config(merged: &mut Map<String, Value>) {
             );
         }
     }
-    // font_family: empty (system default) or a conservative family name. The
+    // excluded_files: a bounded list of bounded strings (matched per file).
+    if let Some(v) = merged.get("excluded_files") {
+        let ok = v.as_array().is_some_and(|list| {
+            list.len() <= 200
+                && list
+                    .iter()
+                    .all(|p| p.as_str().is_some_and(|p| p.len() <= 500))
+        });
+        if !ok {
+            eprintln!("[vault_config] invalid excluded_files, using default");
+            merged.insert("excluded_files".into(), Value::Array(Vec::new()));
+        }
+    }
+    // Font slots: empty (system default) or a conservative family name. The
     // value reaches a CSS custom property; mirror the frontend allowlist
     // (letters/numbers/space/_.-()'") with a length bound.
-    if let Some(v) = merged.get("font_family") {
+    for key in ["font_family", "interface_font", "monospace_font"] {
+        let Some(v) = merged.get(key) else {
+            continue;
+        };
         let ok = v.as_str().is_some_and(|s| {
             s.chars().count() <= 100
                 && s.chars().all(|c| {
@@ -349,8 +390,8 @@ pub fn validate_config(merged: &mut Map<String, Value>) {
                 })
         });
         if !ok {
-            eprintln!("[vault_config] invalid font_family, using default");
-            merged.insert("font_family".into(), Value::String(String::new()));
+            eprintln!("[vault_config] invalid {key}, using default");
+            merged.insert(key.into(), Value::String(String::new()));
         }
     }
     // delete_mode: must be one of the three known strings.

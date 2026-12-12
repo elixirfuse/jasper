@@ -58,6 +58,7 @@ class MetadataCache extends Events {
   }
 
   _loadSnapshot(snapshot) {
+    const before = new Map(this._caches);
     this._caches.clear();
     this._fileStats.clear();
     this.resolvedLinks = Object.create(null);
@@ -86,6 +87,14 @@ class MetadataCache extends Events {
     const unresolved = snapshot.unresolvedLinks || snapshot.unresolved_links || {};
     for (const [src, targets] of Object.entries(unresolved)) {
       this.unresolvedLinks[src] = { ...(targets || {}) };
+    }
+    // Plugins that already indexed (Dataview, Tasks) only re-read a file on its
+    // own event, and the full index can arrive after they load.
+    for (const [p, cache] of this._caches) {
+      if (JSON.stringify(before.get(p)) === JSON.stringify(cache)) continue;
+      const file = new TFile(this.app.vault, p);
+      this.trigger('changed', file, '', cache);
+      this.trigger('resolve', file);
     }
     this.trigger('resolved');
   }

@@ -27,7 +27,7 @@ pub mod frontmatter_set;
 /// Hand-rolled regex subset used by the `matches` filter operator — no
 /// `regex` crate dependency, same "avoid unnecessary dependencies"
 /// precedent as this module's hand-rolled YAML parser.
-mod regex_lite;
+pub(crate) mod regex_lite;
 
 mod property;
 mod schema;

@@ -184,12 +184,48 @@ function _isTextInput(target) {
   return false;
 }
 
+// ── Plugin command hotkeys ──────────────────────────────
+// A plugin's `command.hotkeys` defaults are read live and never copied into
+// state.hotkeys, so they are not persisted and vanish with the plugin. A user
+// override in state.hotkeys (including [] = unbound) replaces them.
+function _obsidianHotkeyToChord(hk) {
+  const key = typeof hk?.key === 'string' ? hk.key : '';
+  if (!key || key === '+') return null;
+  const mods = (Array.isArray(hk.modifiers) ? hk.modifiers : []).map(m => String(m).toLowerCase());
+  const parts = [];
+  if (mods.some(m => m === 'mod' || m === 'ctrl' || m === 'meta')) parts.push('Mod');
+  if (mods.includes('shift')) parts.push('Shift');
+  if (mods.includes('alt')) parts.push('Alt');
+  parts.push(key);
+  return parts.join('+');
+}
+
+function effectiveChords(commandId) {
+  if (state.hotkeys && Object.prototype.hasOwnProperty.call(state.hotkeys, commandId)) {
+    return state.hotkeys[commandId] || [];
+  }
+  const cmd = window._pluginCommands?.get(commandId);
+  return Array.isArray(cmd?.hotkeys) ? cmd.hotkeys.map(_obsidianHotkeyToChord).filter(Boolean) : [];
+}
+
+// Consulted after matchChord, so a built-in or user binding always wins over a
+// plugin default. Unavailable commands leave the key event alone.
+function _matchPluginDefault(event) {
+  for (const id of window._pluginCommands?.keys() || []) {
+    if (state.hotkeys && Object.prototype.hasOwnProperty.call(state.hotkeys, id)) continue;
+    if (!effectiveChords(id).some(c => _chordMatchesEvent(c, event))) continue;
+    if (window.__pluginApp?.commands?.isCommandAvailable?.(id) === false) continue;
+    return id;
+  }
+  return null;
+}
+
 // Wrap matchChord with the input guard. Returns the command id to run, or
 // null. This is what the global keydown handler calls.
 function dispatchCommand(event) {
   const modHeld = event.metaKey || event.ctrlKey;
   if (_isTextInput(event.target) && !modHeld) return null;
-  return matchChord(event);
+  return matchChord(event) || _matchPluginDefault(event);
 }
 
 // ── Registry mutation ───────────────────────────────────
@@ -251,9 +287,10 @@ function mergeHotkeys(overrides) {
         // Tolerate the single-string shape too.
         merged[id] = [v];
       }
-      // An empty array explicitly *clears* a binding (matches Obsidian).
+      // An empty array explicitly *clears* a binding (matches Obsidian). It
+      // stays in the map: dropping it would lose the unbind on the next save.
       if (Array.isArray(v) && v.length === 0) {
-        delete merged[id];
+        merged[id] = [];
       }
     }
   }
@@ -318,6 +355,10 @@ let _pendingHotkeyEdits = Object.create(null);
 function _applyHotkeysReload(diskMap) {
   mergeHotkeys(diskMap);
   for (const id of Object.keys(_pendingHotkeyEdits)) {
+    if (_pendingHotkeyEdits[id] === null) {
+      delete state.hotkeys[id];
+      continue;
+    }
     const chords = _pendingHotkeyEdits[id].slice();
     _stripChordFromOthers(id, chords);
     state.hotkeys[id] = chords;
@@ -327,7 +368,16 @@ function _applyHotkeysReload(diskMap) {
 // Restore one command to its default chord(s).
 function resetHotkey(commandId) {
   const def = DEFAULT_HOTKEYS[commandId];
-  if (def) setHotkey(commandId, def.slice());
+  if (def) {
+    setHotkey(commandId, def.slice());
+    return;
+  }
+  // No Jasper default (plugin or unbound command): drop the override so a
+  // plugin's own default applies again.
+  if (!state.hotkeys) return;
+  delete state.hotkeys[commandId];
+  _pendingHotkeyEdits[commandId] = null;
+  _requestSaveHotkeys();
 }
 
 // Restore every command to its default.

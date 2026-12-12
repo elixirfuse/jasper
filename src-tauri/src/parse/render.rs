@@ -415,16 +415,26 @@ fn emit_link(
     match resolve(target) {
         Some(href) => {
             if is_embed {
+                // A note embed keeps its `#subpath` so the frontend can
+                // transclude just that part.
+                let part = match target.find('#') {
+                    Some(i) if href.ends_with(".md") => &target[i..],
+                    _ => "",
+                };
                 out.push_str(&format!(
-                    "<img src=\"{}\" alt=\"{}\"{}>",
+                    "<img src=\"{}{}\" alt=\"{}\"{}>",
                     html_escape(&href),
+                    html_escape(part),
                     html_escape(alias),
                     if invert { " class=\"img-invert\"" } else { "" }
                 ));
             } else {
+                // Keep `#heading` / `#^block` so a click can scroll to it.
+                let subpath = target.find('#').map_or("", |i| &target[i..]);
                 out.push_str(&format!(
-                    "<a href=\"{}\">{}</a>",
+                    "<a href=\"{}{}\">{}</a>",
                     html_escape(&href),
+                    html_escape(subpath),
                     html_escape(alias)
                 ));
             }

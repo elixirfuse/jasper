@@ -255,7 +255,10 @@ pub fn rename_entry(
         let res = fsio::rename_at(&root, &from_for_worker, &to_for_worker)?;
         let (links_touched, refs, rewrite_err) = if do_rewrite {
             match metadata::rewrite_links(&root, &res.old_rel, &res.new_rel) {
-                Ok(report) => (report.links_touched, report.touched_files, None),
+                Ok(report) => {
+                    let failed = report.failure_message();
+                    (report.links_touched, report.touched_files, failed)
+                }
                 Err(e) => (0, Vec::new(), Some(format!("link rewrite failed: {e:?}"))),
             }
         } else {

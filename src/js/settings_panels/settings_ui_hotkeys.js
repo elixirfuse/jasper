@@ -22,7 +22,8 @@ function renderHotkeysPanel(filterText) {
     if (seen.has(id)) return;
     seen.add(id);
     if (filter && !label.toLowerCase().includes(filter) && !id.toLowerCase().includes(filter)) return;
-    const chords = (state.hotkeys && state.hotkeys[id]) || [];
+    const chords = effectiveChords(id);
+    const overridden = !!state.hotkeys && Object.prototype.hasOwnProperty.call(state.hotkeys, id);
     // `id`/`label` can come from an unknown command id in .jasper/hotkeys.json
     // (unknown ids pass through mergeHotkeys by design), and the chord display
     // string is derived from chord text that also isn't validated — none of
@@ -38,14 +39,14 @@ function renderHotkeysPanel(filterText) {
         <div class="hk-controls">
           <kbd class="hk-chord">${display}</kbd>
           <button class="hk-rebind-btn hk-action-btn" data-hk-rebind="${safeId}" title="Rebind" data-i18n-title="settings.hotkeys.rebind_title" data-i18n-aria-label="settings.hotkeys.rebind_title">+</button>
-          ${chords.length ? `<button class="hk-reset-btn hk-action-btn" data-hk-reset="${safeId}" title="Reset to default" data-i18n-title="settings.hotkeys.reset_title" data-i18n-aria-label="settings.hotkeys.reset_title">↺</button>` : ''}
+          ${chords.length || overridden ? `<button class="hk-reset-btn hk-action-btn" data-hk-reset="${safeId}" title="Reset to default" data-i18n-title="settings.hotkeys.reset_title" data-i18n-aria-label="settings.hotkeys.reset_title">↺</button>` : ''}
         </div>
       </div>`);
   };
   // Bound commands first (from the registry), then any palette commands not yet bound.
   if (state.hotkeys) {
     for (const id of Object.keys(state.hotkeys)) {
-      const label = _hotkeyLabel(id) || id;
+      const label = _hotkeyLabel(id) || window._pluginCommands?.get(id)?.name || id;
       pushRow(id, label);
     }
   }
@@ -55,6 +56,7 @@ function renderHotkeysPanel(filterText) {
       pushRow(c.id, label);
     }
   }
+  for (const c of window._pluginCommands?.values() || []) pushRow(c.id, c.name);
   panel.innerHTML = rows.length
     ? rows.join('')
     : `<div class="empty-state" data-i18n-text="settings.hotkeys.no_matching">${I18n.t("settings.hotkeys.no_matching")}</div>`;

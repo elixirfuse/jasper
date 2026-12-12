@@ -83,6 +83,16 @@ Object.assign(api, {
 
   // Install a `jasper` launcher on the user's PATH (EH-0006 register-cli).
   // Resolves to the installed symlink/PATH entry on success.
+  getAutostart() {
+    return window.__TAURI__.core.invoke('get_autostart')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  setAutostart(enabled) {
+    return window.__TAURI__.core.invoke('set_autostart', { enabled })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   registerCli() {
     return window.__TAURI__.core.invoke('register_cli')
       .catch(err => { throw _normaliseError(err); });

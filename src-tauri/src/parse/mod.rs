@@ -9,11 +9,13 @@ mod inline;
 mod render;
 /// Wikilink and tag scanner.
 pub mod scanner;
+mod subpath;
 
 pub use extract::extract;
 /// Frontmatter key/value parser and frontmatter skipper (shared by search, metadata, render).
 pub(crate) use extract::{extract_frontmatter, skip_frontmatter};
 pub use render::{render, render_for_publish, PublishHeading, RenderedPublishPage};
+pub use subpath::slice_subpath;
 
 /// Links and tags extracted from a markdown document.
 #[derive(Debug, PartialEq)]

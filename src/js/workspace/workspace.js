@@ -22,6 +22,27 @@ function _nextWorkspaceId(prefix) {
   return `${prefix}-${n}`;
 }
 
+// Restored ids must advance the counters, or the first new tab after a restart
+// reuses one and every lookup by id resolves to the older tab. Files already
+// saved with such a pair are repaired by renaming the later one.
+function _claimRestoredIds(root) {
+  const nodes = [];
+  (function walk(node) {
+    if (!node) return;
+    nodes.push(node, ...(node.tabs || []));
+    (node.children || []).forEach(walk);
+  })(root);
+  for (const { id } of nodes) {
+    const m = /^([a-z]+)-(\d+)$/.exec(id);
+    if (m) _idCounters[m[1]] = Math.max(_idCounters[m[1]] || 0, Number(m[2]));
+  }
+  const seen = new Set();
+  for (const item of nodes) {
+    if (seen.has(item.id)) item.id = _nextWorkspaceId(item.id.split('-')[0]);
+    seen.add(item.id);
+  }
+}
+
 // ── Constructors ─────────────────────────────────────────
 function createEmptyTab() {
   return { id: _nextWorkspaceId('tab'), title: 'New tab', type: 'empty', path: null, dirty: false, content: '' };
@@ -303,6 +324,7 @@ function _serializeTab(tab) {
   const out = { id: tab.id, title: tab.title, type: tab.type };
   if (tab.path != null) out.path = tab.path;
   if (tab.pinned) out.pinned = true;
+  if (tab.type === 'graph' && tab.center) out.center = tab.center; // local graph
   if (tab.type === 'webviewer') {
     if (typeof tab.url === 'string' && tab.url) out.url = tab.url;
     if (typeof tab.webMode === 'string' && tab.webMode) out.webMode = tab.webMode;
@@ -378,8 +400,11 @@ function _deserializeTab(raw) {
     path: typeof raw.path === 'string' ? raw.path : null,
     pinned: !!raw.pinned,
     dirty: false,
-    content: '',
+    // null = not read from disk yet. '' would mean an empty file, and a mounted
+    // editor or canvas could then save that over the real one.
+    content: typeof raw.path === 'string' ? null : '',
   };
+  if (type === 'graph' && typeof raw.center === 'string') tab.center = raw.center;
   if (type === 'webviewer') {
     if (typeof raw.url === 'string' && (/^https?:\/\//i.test(raw.url) || raw.url === 'about:blank')) {
       tab.url = raw.url;
@@ -445,6 +470,7 @@ function _deserializeFloatingWindow(raw) {
 function deserializeWorkspace(json) {
   const root = json && _deserializeNode(json.root);
   if (!root) return createEmptyWorkspace();
+  _claimRestoredIds(root);
   const activeLeafId = findNodeById(root, json.activeLeafId) ? json.activeLeafId : findFirstLeafId(root);
   const collapsed = !!(json.leftSidebar && json.leftSidebar.collapsed);
   // rightSidebar defaults to collapsed:true when the key is ABSENT — matches

@@ -2,6 +2,7 @@
 //! extraction/sanitization (`ureq` + `ammonia`).
 
 use std::io::Read;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -53,6 +54,48 @@ pub fn validate_web_url(raw: &str) -> Result<Url, String> {
     Ok(parsed)
 }
 
+/// True for addresses on the public internet. Loopback, private, link-local
+/// (cloud metadata lives there) and other reserved ranges are refused.
+fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            !(a == 0
+                || v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || (a == 100 && (64..128).contains(&b)))
+        }
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => is_public_ip(IpAddr::V4(v4)),
+            None => {
+                let first = v6.segments()[0];
+                !(v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_multicast()
+                    || (first & 0xfe00) == 0xfc00
+                    || (first & 0xffc0) == 0xfe80)
+            }
+        },
+    }
+}
+
+fn resolve_public(netloc: &str) -> std::io::Result<Vec<SocketAddr>> {
+    let addrs: Vec<SocketAddr> = netloc
+        .to_socket_addrs()?
+        .filter(|a| is_public_ip(a.ip()))
+        .collect();
+    if addrs.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "reader mode does not fetch local or private network addresses",
+        ));
+    }
+    Ok(addrs)
+}
+
 /// Fetch `url` via `ureq` (no webview cookies, 15s timeout, 5 MB cap), extract
 /// `<title>` and main content block, strip non-article blocks, and sanitize
 /// via `ammonia`.
@@ -61,8 +104,11 @@ pub fn fetch_reader_page(raw_url: &str) -> Result<ReaderPage, String> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err("reader mode requires an http or https URL".into());
     }
+    // The resolver runs for the first hop and every redirect, so the policy
+    // applies to the address actually connected to (no DNS rebinding gap).
     let agent = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(READER_TIMEOUT_SECS))
+        .resolver(resolve_public)
         .build();
     let resp = agent
         .get(url.as_str())
@@ -153,6 +199,29 @@ fn decode_basic_entities(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reader_refuses_local_and_private_destinations() {
+        for bad in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+        ] {
+            assert!(!super::is_public_ip(bad.parse().unwrap()), "{bad}");
+        }
+        for ok in ["1.1.1.1", "93.184.216.34", "2606:4700:4700::1111"] {
+            assert!(super::is_public_ip(ok.parse().unwrap()), "{ok}");
+        }
+        assert!(super::fetch_reader_page("http://127.0.0.1:9/").is_err());
+        assert!(super::resolve_public("localhost:80").is_err());
+    }
+
     use super::*;
 
     #[test]

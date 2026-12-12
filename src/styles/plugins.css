@@ -3,6 +3,40 @@
    Plugin modals, SuggestModal, EditorSuggest, Menu, ItemView, and badges.
    ═══════════════════════════════════════════════════════ */
 
+.notice-container {
+  position: fixed;
+  top: 48px;
+  right: 16px;
+  z-index: var(--z-toast);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.notice-container .notice {
+  pointer-events: auto;
+  background: var(--notice-background);
+  color: var(--notice-color);
+  border: var(--notice-border);
+  border-radius: var(--notice-radius);
+  padding: var(--notice-padding);
+  font-size: var(--notice-font-size);
+  line-height: var(--notice-line-height);
+  max-width: var(--notice-max-width);
+  box-shadow: var(--notice-shadow);
+  white-space: pre-wrap;
+  cursor: pointer;
+}
+
+/* Obsidian lays a row's controls out side by side; global button rules would stack them. */
+.plugin-setting-tab .settings-item-control { display: flex; align-items: center; gap: var(--space-2); }
+
+.setting-error { color: var(--destructive); font-size: var(--font-size-xs); }
+.settings-item.is-clickable { cursor: pointer; }
+.settings-item.is-disabled { opacity: 0.5; }
+
 .modal-container.plugin-modal {
   position: fixed;
   inset: 0;

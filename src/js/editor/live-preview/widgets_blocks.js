@@ -346,7 +346,9 @@ export class NoteEmbedWidget extends WidgetType {
     body.textContent = this.resolvedPath ? "Loading…" : "Not created yet";
     outer.append(title, body, makeEditButton(view, this.from));
     if (this.resolvedPath && typeof globalThis.api?.renderMarkdown === "function") {
-      globalThis.api.renderMarkdown(this.resolvedPath).then(async (html) => {
+      const hash = this.target.indexOf("#");
+      const subpath = hash < 0 ? null : this.target.slice(hash + 1).split("|")[0];
+      globalThis.api.renderMarkdown(this.resolvedPath, subpath).then(async (html) => {
         if (!body.isConnected) return;
         body.innerHTML = sanitizeFragmentHtml(html);
         if (typeof globalThis._rewriteMediaSrcs === "function") await globalThis._rewriteMediaSrcs(body);

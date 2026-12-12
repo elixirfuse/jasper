@@ -98,7 +98,7 @@ function mountEditor(leafId, docText) {
     host.addEventListener('contextmenu', (e) => {
       const ws = window.__pluginApp?.workspace;
       if (!ws || typeof Menu !== 'function') return;
-      const hasListeners = Array.isArray(ws._events?.['editor-menu']) && ws._events['editor-menu'].length > 0;
+      const hasListeners = Array.isArray(ws._listeners?.['editor-menu']) && ws._listeners['editor-menu'].length > 0;
       if (!hasListeners) return;
       const mdView = ws.getActiveViewOfType?.(typeof MarkdownView === 'function' ? MarkdownView : 'markdown');
       if (!mdView?.editor) return;
@@ -133,7 +133,7 @@ window._reconfigurePluginEditorExtensions = function _reconfigurePluginEditorExt
 const EDITOR_PREF_KEYS = [
   'show_line_numbers', 'fold_heading', 'fold_indent', 'show_indentation_guides',
   'spellcheck', 'auto_pair_brackets', 'smart_indent_lists',
-  'paste_html_to_markdown', 'readable_line_length',
+  'paste_html_to_markdown', 'readable_line_length', 'indent_with_tabs', 'rtl_content',
 ];
 function _editorPrefs() {
   const cfg = (typeof state !== 'undefined' && state.vaultConfig) || {};
@@ -372,18 +372,57 @@ async function onEditorLinkClick(href) {
     }
     return;
   }
+  const hash = target.indexOf('#');
+  const base = hash === -1 ? target : target.slice(0, hash);
+  const subpath = hash === -1 ? '' : target.slice(hash + 1);
   let rel;
-  if (window.__TAURI__) {
+  if (!base && subpath) {
+    rel = _activeTab()?.path ?? null; // [[#Heading]]: the current note
+  } else if (window.__TAURI__) {
     try {
-      rel = await api.resolveWikilink(target); // null = backend found no match
+      rel = await api.resolveWikilink(base); // null = backend found no match
     } catch (_) {
-      rel = _resolveWikilinkLocal(target); // IPC failed: degrade, don't drop the click
+      rel = _resolveWikilinkLocal(base); // IPC failed: degrade, don't drop the click
     }
   } else {
-    rel = _resolveWikilinkLocal(target); // headless
+    rel = _resolveWikilinkLocal(base); // headless
   }
   if (rel == null) return;
-  openFileInEditor(displayName(rel), rel);
+  let line = null;
+  if (subpath) {
+    const open = _activeTab();
+    let text = open?.path === rel ? open.content : null;
+    if (!text) {
+      try { text = await api.readFile(rel); } catch (_) { text = ''; }
+    }
+    line = _subpathLine(text, subpath);
+  }
+  openFileInEditor(displayName(rel), rel, line);
+  // Reading view has no line numbers; reading_view.js scrolls after rendering.
+  const tab = _activeTab();
+  if (subpath && tab?.readingView && tab.path === rel) {
+    tab._pendingSubpath = subpath;
+    if (typeof _scrollReadingSubpath === 'function') _scrollReadingSubpath(tab, _activeLeaf().id);
+  }
+}
+
+// 1-based line of a `#Heading` (last segment of `#A#B`) or `^block-id`
+// subpath, or null when the note has no such target.
+function _subpathLine(text, subpath) {
+  const lines = String(text || '').split('\n');
+  if (subpath.startsWith('^')) {
+    const id = subpath.slice(1).trim().toLowerCase();
+    const i = lines.findIndex(l => {
+      const m = /(?:^|\s)\^([A-Za-z0-9-]+)\s*$/.exec(l);
+      return !!m && m[1].toLowerCase() === id;
+    });
+    return i === -1 ? null : i + 1;
+  }
+  const want = subpath.split('#').pop().trim().toLowerCase();
+  const hit = typeof _parseOutline === 'function'
+    ? _parseOutline(text || '').find(h => h.text.trim().toLowerCase() === want)
+    : null;
+  return hit ? hit.line : null;
 }
 
 // Old linear stem scan over VAULT. Fallback resolver for the headless/no-Tauri

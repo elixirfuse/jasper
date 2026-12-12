@@ -1,10 +1,14 @@
 //! Search query representation and parser.
 
+use crate::bases::regex_lite::{self, ParsedPattern};
+
 /// Parsed representation of a search query.
 #[derive(Debug, Default, PartialEq, Clone)]
 pub struct ParsedQuery {
     /// Plain content terms (case-insensitive substring match).
     pub terms: Vec<String>,
+    /// `/pattern/` terms (case-insensitive, matched per line).
+    pub regexes: Vec<ParsedPattern>,
     /// path: operator — vault-relative path must contain this substring.
     pub path: Option<String>,
     /// file: operator — file basename must contain this substring.
@@ -64,6 +68,16 @@ pub fn parse_query(raw: &str) -> ParsedQuery {
             }
         } else if let Some(rest) = tok.strip_prefix("section:") {
             q.section = Some(rest.to_owned());
+        } else if let Some(pattern) = tok
+            .strip_prefix('/')
+            .and_then(|t| t.strip_suffix('/'))
+            .filter(|p| !p.is_empty())
+        {
+            match regex_lite::compile(pattern) {
+                Ok(re) => q.regexes.push(re.case_insensitive()),
+                // Unsupported syntax: search for the text as typed.
+                Err(_) => q.terms.push(tok.to_lowercase()),
+            }
         } else if !tok.is_empty() {
             q.terms.push(tok.to_lowercase());
         }
@@ -77,7 +91,17 @@ fn tokenize(s: &str) -> Vec<String> {
     let mut current = String::new();
     let mut in_quotes = false;
 
-    for ch in s.chars() {
+    let mut chars = s.char_indices();
+    while let Some((i, ch)) = chars.next() {
+        // A `/pattern/` token keeps its spaces and quotes verbatim.
+        if ch == '/' && current.is_empty() && !in_quotes {
+            if let Some(end) = regex_end(&s[i + 1..]) {
+                let stop = i + 1 + end;
+                tokens.push(s[i..=stop].to_owned());
+                while chars.next().is_some_and(|(j, _)| j < stop) {}
+                continue;
+            }
+        }
         match ch {
             '"' => {
                 in_quotes = !in_quotes;
@@ -96,4 +120,34 @@ fn tokenize(s: &str) -> Vec<String> {
         tokens.push(current);
     }
     tokens
+}
+
+/// Byte offset of the `/` closing a regex: unescaped and followed by
+/// whitespace or the end of the query.
+fn regex_end(rest: &str) -> Option<usize> {
+    let mut escaped = false;
+    let mut chars = rest.char_indices().peekable();
+    while let Some((i, ch)) = chars.next() {
+        if ch == '/' && !escaped && chars.peek().is_none_or(|(_, c)| c.is_whitespace()) {
+            return Some(i);
+        }
+        escaped = ch == '\\' && !escaped;
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_query;
+
+    #[test]
+    fn slash_terms_are_case_insensitive_regexes() {
+        let q = parse_query(r"/Due \d+/ milk /a b/");
+        assert_eq!(q.terms, ["milk"]);
+        assert_eq!(q.regexes.len(), 2);
+        assert!(q.regexes[0].is_match("due 42").unwrap());
+        assert!(q.regexes[1].is_match("x a b").unwrap());
+        // A path-like term is not a regex.
+        assert_eq!(parse_query("/usr/bin").terms, ["/usr/bin"]);
+    }
 }

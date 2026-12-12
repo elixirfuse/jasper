@@ -114,6 +114,7 @@ pub fn set_vault_config(
     if state.vault_root().is_none() {
         return Err(VaultError::NoVault);
     }
+    crate::vault_config::check_entry_size(&key, &value).map_err(VaultError::InvalidPath)?;
     let mut cfg = state.active_vault_config.lock().unwrap();
     cfg.insert(key.clone(), value);
     // Same validator `load` runs, so an out-of-range value never reaches

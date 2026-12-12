@@ -195,6 +195,12 @@ window.api = {
       try { mod.req(blocked); } catch (_) { threw = true; }
       assert(`require('${blocked}') throws`, threw === true);
     }
+
+    // Templater alone gets a child_process that loads and refuses to run.
+    const tpl = _evalPlugin("module.exports = require('child_process');", 'templater-obsidian', '', window.__pluginApp);
+    let refused = false;
+    try { tpl.exec('ls'); } catch (_) { refused = true; }
+    assert('templater child_process stub loads and refuses to run', typeof tpl.exec === 'function' && refused);
   }
 
   const out = document.getElementById('output');

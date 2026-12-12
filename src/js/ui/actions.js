@@ -160,7 +160,7 @@ function handleAction(action, btn) {
     case 'open-graph-view': {
       // Graph view opens as a new tab
       const leaf = _activeLeaf();
-      const existing = leaf.tabs.find(t => t.type === 'graph');
+      const existing = leaf.tabs.find(t => t.type === 'graph' && !t.center);
       if (existing) {
         leaf.activeTabId = existing.id;
       } else {
@@ -317,6 +317,12 @@ function handleAction(action, btn) {
         // Expand folders to reveal the active file
         _revealActiveFileInTree();
       }
+      break;
+    }
+
+    case 'collapse-all-folders': {
+      VAULT.forEach(n => { if (n.type === 'folder') n.open = false; });
+      renderFileTree();
       break;
     }
 

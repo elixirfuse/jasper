@@ -7,8 +7,8 @@
 //! Supported: literal characters, `.` (any char), `\c` (escaped literal),
 //! `*`/`+`/`?` quantifiers on the preceding atom (greedy, backtracking),
 //! `^`/`$` anchors, `[abc]`/`[^abc]`/`[a-z]` character classes, and `|`
-//! top-level alternation. NOT supported: groups `(...)`, backreferences,
-//! lazy quantifiers, `\d`/`\w`/`\s` shorthand classes. An unsupported
+//! top-level alternation, and `\d`/`\w`/`\s` (with negations) outside classes.
+//! NOT supported: groups `(...)`, backreferences, lazy quantifiers. An unsupported
 //! construct is a parse error (surfaced as [`super::BaseParseError::Filter`]),
 //! never a silently-wrong match.
 
@@ -141,6 +141,25 @@ fn parse_class(chars: &[char], i: &mut usize) -> Result<CharClass, BaseParseErro
     Ok(CharClass { negate, items })
 }
 
+/// `\d`, `\w`, `\s` and their negations.
+fn shorthand(c: char) -> Option<CharClass> {
+    let items = match c.to_ascii_lowercase() {
+        'd' => vec![ClassItem::Range('0', '9')],
+        'w' => vec![
+            ClassItem::Range('a', 'z'),
+            ClassItem::Range('A', 'Z'),
+            ClassItem::Range('0', '9'),
+            ClassItem::Char('_'),
+        ],
+        's' => vec![ClassItem::Char(' '), ClassItem::Char('\t')],
+        _ => return None,
+    };
+    Some(CharClass {
+        negate: c.is_ascii_uppercase(),
+        items,
+    })
+}
+
 fn parse_atoms(pattern: &str) -> Result<Vec<Atom>, BaseParseError> {
     let chars: Vec<char> = pattern.chars().collect();
     let mut atoms = Vec::new();
@@ -161,7 +180,7 @@ fn parse_atoms(pattern: &str) -> Result<Vec<Atom>, BaseParseError> {
                     BaseParseError::Filter("regex: trailing backslash".to_string())
                 })?;
                 i += 1;
-                AtomKind::Char(c)
+                shorthand(c).map_or(AtomKind::Char(c), AtomKind::Class)
             }
             c => {
                 i += 1;
@@ -318,6 +337,29 @@ pub fn compile(pattern: &str) -> Result<ParsedPattern, BaseParseError> {
         )));
     }
     parse_pattern(pattern)
+}
+
+impl ParsedPattern {
+    /// Lowercase the pattern's literals so it matches lowercased text. Done on
+    /// the parsed atoms: lowercasing the source would turn `\D` into `\d`.
+    pub fn case_insensitive(mut self) -> Self {
+        let lower = |c: char| c.to_lowercase().next().unwrap_or(c);
+        for atom in self.alts.iter_mut().flatten() {
+            match &mut atom.kind {
+                AtomKind::Any => {}
+                AtomKind::Char(c) => *c = lower(*c),
+                AtomKind::Class(cls) => {
+                    for item in &mut cls.items {
+                        match item {
+                            ClassItem::Char(c) => *c = lower(*c),
+                            ClassItem::Range(a, b) => (*a, *b) = (lower(*a), lower(*b)),
+                        }
+                    }
+                }
+            }
+        }
+        self
+    }
 }
 
 /// Convenience one-off: compile `pattern` then match `text`. Test-only — the

@@ -157,7 +157,7 @@ function _refreshCommunityOptionsButtons(listEl) {
   }
 }
 
-function _confirmCompatIfNeeded(manifest, compat) {
+async function _confirmCompatIfNeeded(manifest, compat) {
   if (!compat || (!compat.desktop_only && !(compat.unsupported_modules || []).length)) return true;
   if (typeof _confirmCatalogCompat === 'function') {
     return _confirmCatalogCompat({ name: manifest?.name || manifest?.id, compat }, manifest || {});
@@ -171,7 +171,7 @@ async function _handleCommunityToggle(cb, listEl) {
   const manifest = _communityPluginsList.find(p => p.id === id);
   const status = _communityStatusMap[id];
   if (cb.checked) {
-    if (!_confirmCompatIfNeeded(manifest, status?.compat)) {
+    if (!(await _confirmCompatIfNeeded(manifest, status?.compat))) {
       cb.checked = false;
       return;
     }
@@ -220,8 +220,8 @@ async function _handleCommunityRetrust(id) {
     id,
     hash: status.main_hash.slice(0, 12),
   });
-  if (!window.confirm || window.confirm(msg) !== true) return;
-  if (!_confirmCompatIfNeeded(manifest, status.compat)) return;
+  if (!window.confirm || (await window.confirm(msg)) !== true) return;
+  if (!(await _confirmCompatIfNeeded(manifest, status.compat))) return;
   try {
     if (state.activeVaultId) {
       await api.trustPlugin(state.activeVaultId, id, status.main_hash);
@@ -240,11 +240,13 @@ async function _handleCommunityUninstall(id) {
   if (!id || _uninstallingPluginIds.has(id)) return;
   const manifest = _communityPluginsList.find(p => p.id === id);
   const name = manifest ? (manifest.name || id) : id;
-  if (!window.confirm || window.confirm(
-    I18n.t('settings.community_plugins.confirm_uninstall', { name })) !== true) {
+  // Claimed before the await so a second click cannot open a second dialog.
+  _uninstallingPluginIds.add(id);
+  if (!window.confirm || (await window.confirm(
+    I18n.t('settings.community_plugins.confirm_uninstall', { name }))) !== true) {
+    _uninstallingPluginIds.delete(id);
     return;
   }
-  _uninstallingPluginIds.add(id);
   try {
     await api.uninstallPlugin(id);
     if (state.activeVaultId && typeof api.revokePluginTrust === 'function') {
@@ -278,7 +280,7 @@ function _bindCommunityListDelegation(listEl) {
       const pid = optBtn.getAttribute('data-plugin-id');
       const tabs = window.__pluginApp?.setting?._tabs || [];
       if (pid && tabs.find(t => t.id === pid) && typeof window.openSettings === 'function') {
-        window.openSettings(pid);
+        window.openSettings(`plugin:${pid}`);
       }
       return;
     }
@@ -394,8 +396,8 @@ async function _initCommunityPluginsPanel() {
           author: (installed.author && installed.author.trim()) || I18n.t('settings.community_plugins.default_author'),
           hash: (installed.main_hash || '').slice(0, 12),
         });
-        const accepted = window.confirm && window.confirm(confirmMsg) === true
-          && _confirmCompatIfNeeded(installed, installed.compat);
+        const accepted = window.confirm && (await window.confirm(confirmMsg)) === true
+          && await _confirmCompatIfNeeded(installed, installed.compat);
         if (!accepted) {
           if (!prevIds.has(installed.id)) {
             await api.uninstallPlugin(installed.id).catch(() => {});

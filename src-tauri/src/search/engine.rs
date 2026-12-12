@@ -91,7 +91,7 @@ fn is_atx_heading(line: &str) -> bool {
 
 /// Read a vault-relative file's text only when its size is within `max_bytes`.
 /// Bounds memory usage in search so an oversized/binary `.md` file cannot OOM.
-fn read_capped_text(path: &Path, max_bytes: u64) -> Option<String> {
+pub(super) fn read_capped_text(path: &Path, max_bytes: u64) -> Option<String> {
     let meta = std::fs::metadata(path).ok()?;
     if meta.len() > max_bytes {
         eprintln!(
@@ -191,7 +191,8 @@ fn scan_file(abs_path: &Path, rel_path: &str, query: &ParsedQuery) -> Vec<Search
     }
 
     // ── Content / line / section matching ────────────────────────────
-    if !query.terms.is_empty() || query.line.is_some() || query.section.is_some() {
+    let has_text = !query.terms.is_empty() || !query.regexes.is_empty();
+    if has_text || query.line.is_some() || query.section.is_some() {
         let lines: Vec<&str> = content.lines().collect();
         // Track current section heading.
         let mut current_section: Option<String> = None;
@@ -235,14 +236,20 @@ fn scan_file(abs_path: &Path, rel_path: &str, query: &ParsedQuery) -> Vec<Search
             }
 
             // ── term content match ────────────────────────────────────
-            if !query.terms.is_empty() {
+            if has_text {
                 // Accent/case-folded on both sides: `cafe` finds `Café`,
                 // `lodz` finds `Łódź`, `strasse` finds `Straße`.
                 let line_lower = fold(line_text);
+                let lower = line_text.to_lowercase();
                 if query
                     .terms
                     .iter()
                     .all(|t| line_lower.contains(fold(t).as_str()))
+                    // A blown step budget counts as no match.
+                    && query
+                        .regexes
+                        .iter()
+                        .all(|re| re.is_match(&lower).unwrap_or(false))
                 {
                     hits.push(SearchHit {
                         rel_path: rel_path.to_owned(),
@@ -274,7 +281,7 @@ fn scan_file(abs_path: &Path, rel_path: &str, query: &ParsedQuery) -> Vec<Search
 
     // If only path:/file: operators were used (no other operators or terms),
     // emit a file-level hit so the result appears.
-    let has_content_operators = !query.terms.is_empty()
+    let has_content_operators = has_text
         || query.line.is_some()
         || query.section.is_some()
         || query.tag.is_some()
@@ -294,6 +301,7 @@ fn scan_file(abs_path: &Path, rel_path: &str, query: &ParsedQuery) -> Vec<Search
     // single line holds them (Obsidian matches file names too). Skipped under
     // line:/section: since those scope the match to specific lines.
     if !query.terms.is_empty()
+        && query.regexes.is_empty()
         && query.line.is_none()
         && query.section.is_none()
         && !hits.iter().any(|h| h.matched_operator == "content")

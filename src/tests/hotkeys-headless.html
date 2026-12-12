@@ -298,8 +298,8 @@ async function runTests() {
   // and matching a cleared command safely returns null (no crash).
   mergeHotkeys({ 'toggle-bold': [] });
   assert(
-    "mergeHotkeys drops an explicitly-unbound command",
-    !Object.prototype.hasOwnProperty.call(state.hotkeys, 'toggle-bold'),
+    "mergeHotkeys keeps an explicitly-unbound command so the next save retains it",
+    state.hotkeys['toggle-bold']?.length === 0,
     'value=' + JSON.stringify(state.hotkeys['toggle-bold'])
   );
   assert(
@@ -307,6 +307,19 @@ async function runTests() {
     matchChord(keyEvt('b', { metaKey: true, shiftKey: true })) !== 'toggle-bold',
     'matched=' + matchChord(keyEvt('b', { metaKey: true, shiftKey: true }))
   );
+
+  // ── Plugin command defaults: read live, overridable, never persisted.
+  window._pluginCommands = new Map([['p:go', { id: 'p:go', hotkeys: [{ modifiers: ['Mod', 'Shift'], key: 'Y' }] }]]);
+  const plugKey = () => keyEvt('y', { metaKey: true, shiftKey: true });
+  assert("plugin default chord dispatches", dispatchCommand(plugKey()) === 'p:go');
+  assert("plugin default is not copied into state.hotkeys", !('p:go' in state.hotkeys));
+  setHotkey('p:go', []);
+  assert("unbinding a plugin command disables its default", dispatchCommand(plugKey()) === null);
+  resetHotkey('p:go');
+  assert("reset restores the plugin default", dispatchCommand(plugKey()) === 'p:go' && !('p:go' in state.hotkeys));
+  setHotkey('create-new-note', ['Mod+Shift+Y']);
+  assert("a user binding beats a plugin default", dispatchCommand(plugKey()) === 'create-new-note');
+  window._pluginCommands = new Map();
 
   // ── 10. setHotkey([]) preserves the key as a present empty array (not a
   // deleted key) — required for the unbind to round-trip through

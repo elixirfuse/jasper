@@ -9,10 +9,15 @@
 //!   `[key]`           — frontmatter YAML key exists (any truthy value)
 //!   `[key:value]`     — frontmatter key equals value (string comparison)
 //!   bare terms        — matched as case-insensitive substrings in content
+//!   `/regex/`         — case-insensitive per-line match (`bases::regex_lite` subset)
 
 mod engine;
+mod exclude;
+mod mentions;
 mod query;
 mod rank;
 
 pub use engine::{search_vault, SearchHit};
+pub use exclude::{excluded_patterns, is_excluded};
+pub use mentions::unlinked_mentions;
 pub use query::{parse_query, ParsedQuery, PropertyPredicate};

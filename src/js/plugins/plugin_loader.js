@@ -203,6 +203,20 @@ async function _unloadOnePlugin(id) {
 //             the Obsidian API shim (window.__obsidianModule).
 const _warnedDeprecatedCm6 = new Set();
 
+// Templater loads `child_process` at startup but only runs it for system
+// commands. These plugins get a stand-in that loads and throws when used, so
+// their other features work. Nothing is ever executed.
+const _LAZY_CHILD_PROCESS_PLUGINS = new Set(['templater-obsidian']);
+
+function _refusingChildProcess(id) {
+  const refuse = name => () => {
+    throw new Error(`[plugins] ${id}: child_process.${name} is not supported`);
+  };
+  return Object.freeze(Object.fromEntries(
+    ['exec', 'execSync', 'execFile', 'execFileSync', 'spawn', 'spawnSync', 'fork']
+      .map(name => [name, refuse(name)])));
+}
+
 function _evalPlugin(code, id, pluginDir, app) {
   const module = { exports: {} };
   const exports = module.exports;
@@ -226,6 +240,9 @@ function _evalPlugin(code, id, pluginDir, app) {
       return realAliases[name];
     }
     const bare = typeof name === 'string' && name.startsWith('node:') ? name.slice(5) : name;
+    if (bare === 'child_process' && _LAZY_CHILD_PROCESS_PLUGINS.has(id)) {
+      return _refusingChildProcess(id);
+    }
     if (bare === 'fs/promises') {
       if (typeof window._createVaultFsShim === 'function' && liveApp) {
         return (liveApp._vaultFsShim ||= window._createVaultFsShim(liveApp)).promises;

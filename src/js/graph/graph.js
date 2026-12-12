@@ -82,6 +82,8 @@ function _newGraphLeafState() {
     resolvedEdges: [],
     // The popover DOM (one per leaf) so toggling reuses the same node. Rebuilt
     // from the live folderColors/hiddenFolders on each open — never goes stale.
+    center: null,     // local graph: vault path of the centre note
+    depth: 1,         // local graph: link hops shown around `center`
     filtersPanel: null,
     // Cleanup for the document-level click-outside dismiss listener armed by
     // toggleGraphFilters, so _teardownGraph / a close can remove it (raw
@@ -99,6 +101,13 @@ function _ensureGraphState(leafId) {
   let s = graphState.get(leafId);
   if (!s) { s = _newGraphLeafState(); graphState.set(leafId, s); }
   return s;
+}
+
+// The note a leaf's active graph tab is scoped to, or null for the full graph.
+function _graphCenterFor(leafId) {
+  const root = typeof state !== 'undefined' ? state.workspace?.root : null;
+  const leaf = root && typeof findNodeById === 'function' ? findNodeById(root, leafId) : null;
+  return leaf?.tabs?.find(t => t.id === leaf.activeTabId)?.center || null;
 }
 
 // Read-only accessor for a leaf's graph state (null if that leaf has never
@@ -126,6 +135,12 @@ async function drawGraph(leafId) {
   const container = _leafEl(leafId, 'view-graph');
   if (!container || container.classList.contains('hidden')) return;
 
+  // The tab decides the scope: `center` is set for a local graph only. (The
+  // app `state` global is shadowed by this function's per-leaf `state`.)
+  const center = _graphCenterFor(leafId);
+  const recentred = state.center !== center;
+  state.center = center;
+
   // Reselecting an already-live graph tab (same canvas, loop still running):
   // hide the loading overlay (mount callback showed it) and skip the edge
   // re-fetch and node re-randomization below — nothing changed.
@@ -133,6 +148,10 @@ async function drawGraph(leafId) {
   // pending frame but must still not be rebuilt on reselect.
   if (state.canvas === canvas && state.kick) {
     _leafEl(leafId, 'graph-loading')?.classList.add('hidden');
+    if (recentred) {
+      _applyGraphFilter(state);
+      state.alpha = Math.max(state.alpha, 0.5);
+    }
     _kickGraph(state);
     return;
   }
@@ -191,6 +210,22 @@ async function drawGraph(leafId) {
   _attachGraphInteractions(leafId, state);
 }
 
+// Paths within `depth` links of `center`, following links in both directions.
+function _neighbourhood(edges, center, depth) {
+  const seen = new Set([center]);
+  let frontier = [center];
+  for (let d = 0; d < depth && frontier.length; d++) {
+    const from = new Set(frontier);
+    frontier = [];
+    for (const e of edges || []) {
+      for (const [a, b] of [[e.source, e.target], [e.target, e.source]]) {
+        if (from.has(a) && !seen.has(b)) { seen.add(b); frontier.push(b); }
+      }
+    }
+  }
+  return seen;
+}
+
 /// Recompute the active (filtered) node set + resolved edge pairs from the
 /// current `state.nodes` and the active color mode's hidden set. A node is
 /// hidden when its bucket in the ACTIVE mode is toggled off (folder mode →
@@ -207,7 +242,10 @@ function _applyGraphFilter(state) {
   const bucketOf = state.colorMode === 'tag'
     ? (n => n.tag)              // tagless → null bucket, never hidden
     : (n => n.folder);
+  const near = state.center ? _neighbourhood(state.edges, state.center, state.depth) : null;
   state.activeNodes = state.nodes.filter(n => {
+    if (near && !near.has(n.path)) return false;
+    if (state.revealed && !state.revealed.has(n.path)) return false;
     const b = bucketOf(n);
     return b === null || !hidden.has(b);
   });
@@ -233,6 +271,9 @@ function _applyGraphFilter(state) {
 /// the node fill, node stroke (via _lighten), and tooltip all agree on one
 /// color per node — drift here would split a node's fill from its ring.
 function _nodeColor(state, n) {
+  // A matching group wins over the folder/tag palette.
+  const group = _groupColor(n);
+  if (group) return group;
   if (state.colorMode === 'tag' && n.tag && state.tagColors[n.tag]) {
     return state.tagColors[n.tag];
   }
@@ -279,7 +320,7 @@ function _renderGraph(state, canvas, container) {
 
   // Build nodes from vault files — but only those that are real markdown files.
   // `.canvas` files are kept too (they can be linked), everything else is noise.
-  const files = VAULT.filter(f => f.type === 'file');
+  const files = VAULT.filter(f => f.type === 'file' && !_isExcluded(f.rel_path));
 
   // Node radius scales gently with the number of incoming edges (degree), so
   // hub notes read as bigger. Precompute target degree from the edge list.
@@ -308,6 +349,7 @@ function _renderGraph(state, canvas, container) {
       // tagless notes — _nodeColor then falls back to the folder color so an
       // untagged note still groups visually instead of going grey.
       tag: _primaryTagOf(state.fileTags[f.rel_path]),
+      tags: state.fileTags[f.rel_path] || [], // group queries match any tag
       degree: d, // read directly by the tooltip's orphan check — no parallel map
       // 6–14 px depending on degree; unlinked notes stay small.
       r: 6 + Math.min(8, d * 2),
@@ -491,4 +533,32 @@ function _teardownGraph(leafId) {
 function disposeGraphLeaf(leafId) {
   _teardownGraph(leafId);
   graphState.delete(leafId);
+}
+
+// Replay the vault's growth: notes appear oldest first over about 10 seconds.
+async function playGraphTimelapse(leafId) {
+  const st = _graphStateFor(leafId);
+  if (!st || !window.__TAURI__) return;
+  clearInterval(st.timelapse);
+  const times = await api.getFileTimes().catch(() => null);
+  if (!times) return;
+  const order = st.nodes.map(n => n.path)
+    .sort((a, b) => (times[a] || 0) - (times[b] || 0));
+  const step = Math.max(1, Math.ceil(order.length / 100));
+  let shown = 0;
+  st.revealed = new Set();
+  const tick = () => {
+    for (const path of order.slice(shown, shown + step)) st.revealed.add(path);
+    shown += step;
+    const done = shown >= order.length || !st.canvas?.isConnected;
+    if (done) {
+      clearInterval(st.timelapse);
+      st.revealed = null;
+    }
+    _applyGraphFilter(st);
+    st.alpha = Math.max(st.alpha, 0.3);
+    _kickGraph(st);
+  };
+  st.timelapse = setInterval(tick, 100);
+  tick();
 }

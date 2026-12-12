@@ -198,12 +198,24 @@ async function popOutLeaf(leafId) {
   // subtree both the backend and the persisted floatingWindows entry get.
   const snapshot = _serializeNode(leaf);
 
+  // The new window reads from disk, and text typed while it spawns lives only
+  // in this editor. Save before and after; a failed save keeps the pane.
+  const flush = async () => {
+    if (typeof saveActiveTab !== 'function') return true;
+    const dirty = leaf.tabs.filter(t => t.dirty && t.path && t.type !== 'canvas');
+    await Promise.all(dirty.map(t => saveActiveTab(t.id, leafId)));
+    return !dirty.some(t => t.dirty);
+  };
+  if (!(await flush())) return;
+
   try {
     await api.openFloatingLeaf(snapshot, bounds);
   } catch (err) {
     showToast(`Pop-out failed: ${err.message || err.code}`);
     return; // leaf stays put, nothing torn down, nothing persisted
   }
+
+  if (!(await flush())) return;
 
   // Spawn confirmed — now safe to tear down this window's live view state
   // (mirrors closeActiveTab's cleanup so no CM6/graph handle leaks), prune the
@@ -435,6 +447,8 @@ function openFileInEditor(name, path, lineNo, opts) {
   // rather than raw YAML in CM6.
   const isCanvas = typeof path === 'string' && path.endsWith('.canvas');
   const isBase = typeof path === 'string' && path.endsWith('.base');
+  // Images, audio, video and PDFs are previewed, never read as text.
+  const isMedia = typeof path === 'string' && _attachmentKind(path) !== null;
 
   // 'graph' tabs are excluded from path/title matching (they carry no
   // `path`, so they'd only ever match by title, which risks a false
@@ -462,7 +476,9 @@ function openFileInEditor(name, path, lineNo, opts) {
     ? { id, title: name, type: 'canvas', icon: 'canvas', path: path || null, dirty: false, content: null }
     : isBase
       ? { id, title: name, type: 'base', icon: 'base', path: path || null, dirty: false, content: null }
-      : { id, title: name, type: 'md', path: path || null, dirty: false, content: '' };
+      : isMedia
+        ? { id, title: name, type: 'attachment', path, dirty: false, content: null }
+        : { id, title: name, type: 'md', path: path || null, dirty: false, content: path ? null : '' };
   const cfg = state.vaultConfig || {};
   // Settings > Editor > Default view for new tabs. 'editing' leaves both
   // flags unset so the tab follows default_edit_mode.
@@ -479,7 +495,7 @@ function openFileInEditor(name, path, lineNo, opts) {
   if (background) {
     renderTabs(leaf.id);
     requestSaveWorkspace();
-    if (path && !isCanvas && !isBase) {
+    if (path && !isCanvas && !isBase && !isMedia) {
       api.readFile(path).then(text => {
         tab.content = text;
         tab._version = (tab._version || 0) + 1;
@@ -490,6 +506,8 @@ function openFileInEditor(name, path, lineNo, opts) {
   }
   leaf.activeTabId = id;
   renderTabs(leaf.id);
+  // The read below is this tab's load, so the md mount must not start another.
+  if (tab.type === 'md' && path) tab._loading = true;
   renderEditorForActiveTab(leaf.id);
   requestSaveWorkspace();
 
@@ -500,17 +518,24 @@ function openFileInEditor(name, path, lineNo, opts) {
   // query their own rows inside registerView('base').mount (_loadBaseTab),
   // which calls query_base directly rather than reading raw file text.
   if (path) {
-    if (!isCanvas && !isBase) {
+    if (!isCanvas && !isBase && !isMedia) {
       api.readFile(path)
         .then(text => {
+          tab._loading = false;
           tab.content = text;
           tab._version = (tab._version || 0) + 1;
-          if (leaf.activeTabId === tab.id) {
+          // A plugin may have switched this tab to its own view while the read
+          // was in flight; re-rendering would mount that view twice.
+          if (leaf.activeTabId === tab.id && tab.type === 'md') {
             renderEditorForActiveTab(leaf.id);
             if (lineNo && lineNo > 0) _scrollEditorToLine(lineNo, leaf.id);
+            window._offerNoteToPlugins?.(leaf.id, path);
           }
         })
-        .catch(err => showToast(`Open failed: ${err.message || err.code}`));
+        .catch(err => {
+          tab._loading = false;
+          showToast(`Open failed: ${err.message || err.code}`);
+        });
     }
 
     // Refresh the backlink count + backlinks list for the newly-active file (EH-0019).

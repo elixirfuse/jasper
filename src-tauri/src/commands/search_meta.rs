@@ -48,7 +48,17 @@ pub struct FileMetadataView {
 #[tauri::command]
 pub fn search_vault(query: String, state: Session) -> Result<Vec<SearchHit>, VaultError> {
     let parsed = search::parse_query(&query);
-    with_root(&state, |root| Ok(search::search_vault(root, &parsed)))
+    let excluded = excluded(&state);
+    with_root(&state, |root| {
+        let mut hits = search::search_vault(root, &parsed);
+        hits.retain(|h| !search::is_excluded(&h.rel_path, &excluded));
+        Ok(hits)
+    })
+}
+
+/// The open vault's excluded-file patterns.
+fn excluded(state: &Session) -> Vec<String> {
+    search::excluded_patterns(&state.active_vault_config.lock().unwrap())
 }
 
 /// Reads a markdown file, renders it to sanitized HTML, and returns the result.
@@ -58,8 +68,15 @@ pub fn search_vault(query: String, state: Session) -> Result<Vec<SearchHit>, Vau
 /// The file list comes from the session's cached `file_index`, not a per-call
 /// vault walk.
 #[tauri::command]
-pub fn render_markdown(rel: String, state: Session) -> Result<String, VaultError> {
-    let markdown = with_root(&state, |root| crate::fsio::read_file_at(root, &rel))?;
+pub fn render_markdown(
+    rel: String,
+    subpath: Option<String>,
+    state: Session,
+) -> Result<String, VaultError> {
+    let mut markdown = with_root(&state, |root| crate::fsio::read_file_at(root, &rel))?;
+    if let Some(subpath) = subpath {
+        markdown = parse::slice_subpath(&markdown, &subpath);
+    }
     let vault_files = with_root(&state, |root| Ok(state.file_index.get(root)))?;
     let html = parse::render(&markdown, |target| {
         metadata::resolve_target(target, &vault_files)
@@ -132,6 +149,35 @@ pub fn get_backlinks(
     Ok(hits)
 }
 
+/// Lines that mention `rel`'s file name without linking to it.
+#[tauri::command]
+pub fn get_unlinked_mentions(rel: String, state: Session) -> Result<Vec<SearchHit>, VaultError> {
+    let excluded = excluded(&state);
+    with_root(&state, |root| {
+        let mut hits = search::unlinked_mentions(root, &rel);
+        hits.retain(|h| !search::is_excluded(&h.rel_path, &excluded));
+        Ok(hits)
+    })
+}
+
+/// Creation time (ms since the epoch) of every note, for the graph timelapse.
+/// Falls back to mtime where the filesystem records no birth time.
+#[tauri::command]
+pub fn get_file_times(state: Session) -> Result<HashMap<String, u64>, VaultError> {
+    with_root(&state, |root| {
+        Ok(crate::fsio::collect_md_files(root)
+            .into_iter()
+            .filter_map(|path| {
+                let rel = path.strip_prefix(root).ok()?;
+                let meta = std::fs::metadata(&path).ok()?;
+                let time = meta.created().or_else(|_| meta.modified()).ok()?;
+                let ms = time.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
+                Some((rel.to_string_lossy().replace('\\', "/"), ms as u64))
+            })
+            .collect())
+    })
+}
+
 /// Overlay an unsaved editor buffer's `[[wikilink]]`s into the metadata
 /// cache's SEPARATE draft store, so `get_backlinks` reflects a draft edit
 /// before it's saved to disk (TODO.md §9, EH-0012). `rel` need not exist on
@@ -170,9 +216,13 @@ pub fn clear_draft_overlays(state: Session) -> Result<(), VaultError> {
 /// Return every resolved link edge in the vault.
 #[tauri::command]
 pub fn get_graph_edges(state: Session) -> Result<Vec<GraphEdge>, VaultError> {
+    let excluded = excluded(&state);
     with_cache_read(&state, |c| {
         Ok(c.graph_edges()
             .into_iter()
+            .filter(|(source, target, _)| {
+                !search::is_excluded(source, &excluded) && !search::is_excluded(target, &excluded)
+            })
             .map(|(source, target, weight)| GraphEdge {
                 source,
                 target,

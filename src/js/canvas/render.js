@@ -6,12 +6,12 @@
 
 'use strict';
 
-const _SVG_NS = 'http://www.w3.org/2000/svg';
+const _CANVAS_SVG_NS = 'http://www.w3.org/2000/svg';
 const _CULL_NODE_THRESHOLD = 40;
 const _MAX_ATTACH_PER_FRAME = 12;
 
 function _svgEl(tag, attrs, cls) {
-  const el = document.createElementNS(_SVG_NS, tag);
+  const el = document.createElementNS(_CANVAS_SVG_NS, tag);
   if (cls) el.setAttribute('class', cls);
   if (attrs) {
     for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));

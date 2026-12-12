@@ -71,9 +71,19 @@
     const mounted = _mountedRootViews.get(jasperLeafId);
     if (!mounted) return;
     _mountedRootViews.delete(jasperLeafId);
+    // A debounced TextFileView save must land now: onClose may clear the data
+    // the timer would otherwise write 500ms later.
+    const view = mounted.view;
+    let saved = null;
+    if (view._saveTimer) {
+      clearTimeout(view._saveTimer);
+      view._saveTimer = null;
+      saved = Promise.resolve(view.save?.()).catch(err => console.warn('[plugins] view.save failed', err));
+    }
     try { mounted.view.onClose?.(); } catch (err) { console.warn('[plugins] view.onClose threw', err); }
     try { mounted.view.unload?.(); } catch (err) { console.warn('[plugins] view.unload threw', err); }
     if (mounted.leaf) mounted.leaf._view = null;
+    return saved;
   }
 
   function _mountSidebarPluginView(leaf, viewState) {
@@ -168,17 +178,51 @@
     if (!jLeaf) return;
 
     const jType = _toJasperType(viewState.type);
-    if (jType === 'md' && viewState.state?.file) {
-      await leaf.openFile(viewState.state.file);
-      return;
+    const file = viewState.state?.file || null;
+    // Obsidian's setViewState replaces what the leaf shows, so switch the
+    // active tab in place. A file other than the active one opens normally first.
+    let tab = jLeaf.tabs.find(t => t.id === jLeaf.activeTabId);
+    if (file && tab?.path !== file) {
+      await leaf.openFile(file);
+      tab = jLeaf.tabs.find(t => t.id === jLeaf.activeTabId);
+      if (jType === 'md') return;
     }
-    const title = viewState.state?.title || viewState.type;
-    const id = typeof _nextWorkspaceId === 'function' ? _nextWorkspaceId('tab-plugin') : ('tab-' + Date.now());
-    jLeaf.tabs.push({ id, title, type: jType, icon: jType, viewState: viewState.state || {} });
-    jLeaf.activeTabId = id;
+    if (!tab) return;
+    if (tab.dirty && tab.type === 'md' && typeof saveActiveTab === 'function') {
+      await saveActiveTab(tab.id, jasperLeafId);
+      if (tab.dirty) return; // save failed: keep the editor and its text
+    }
+    if (jType === 'md') {
+      if (tab.type === 'md' || !tab.path) return;
+      // The plugin view may have rewritten the file, so reload before editing.
+      await _unmountRootPluginView(jasperLeafId);
+      try { tab.content = await api.readFile(tab.path); } catch (err) {
+        console.warn('[plugins] could not reopen as markdown', err);
+        return;
+      }
+      tab.type = 'md';
+      tab._version = (tab._version || 0) + 1;
+      delete tab.icon;
+      delete tab.viewState;
+    } else {
+      tab.type = jType;
+      tab.icon = jType;
+      tab.viewState = viewState.state || {};
+      if (!tab.path) tab.title = viewState.state?.title || viewState.type;
+    }
     if (typeof renderTabs === 'function') renderTabs(jasperLeafId);
     if (typeof renderEditorForActiveTab === 'function') renderEditorForActiveTab(jasperLeafId);
     if (typeof requestSaveWorkspace === 'function') requestSaveWorkspace();
+  };
+
+  // Obsidian opens a note through setViewState, which plugins patch to show
+  // their own view for some notes (Kanban). Unpatched, this changes nothing.
+  window._offerNoteToPlugins = function _offerNoteToPlugins(leafId, path) {
+    const jLeaf = state?.workspace ? findNodeById(state.workspace.root, leafId) : null;
+    const tab = jLeaf?.tabs.find(t => t.id === jLeaf.activeTabId);
+    if (!_app() || tab?.type !== 'md' || tab.path !== path) return;
+    _getOrCreateRootLeaf(leafId)?.setViewState({ type: 'markdown', state: { file: path } })
+      ?.catch?.(err => console.warn('[plugins] view switch failed', err));
   };
 
   window._detachPluginLeaf = function _detachPluginLeaf(leaf) {
@@ -200,7 +244,9 @@
 
   // Register a plugin viewCreator into Jasper's dynamic view_registry.js so
   // main-pane tabs with `tab.type === type` mount the plugin's ItemView.
-  window.registerView = function _registerPluginView(type, viewCreator) {
+  // Not window.registerView: view_registry.js loads later and declares a global
+  // of that name, which replaced this one and left plugin views blank.
+  window._registerPluginView = function _registerPluginView(type, viewCreator) {
     if (!type || typeof viewCreator !== 'function') return;
     if (typeof viewRegistry === 'undefined') return;
     viewRegistry.set(type, {
@@ -229,15 +275,26 @@
           tab.title = displayTitle;
           if (typeof renderTabs === 'function') renderTabs(leafId);
         }
-        _mountItemViewIntoHost(viewPlugin, view, leaf, { type, state: tab.viewState || {} });
+        // tab.path survives restarts (viewState does not), so it is what brings
+        // a file-backed view back.
+        const viewStateOut = { ...(tab.viewState || {}) };
+        if (tab.path) viewStateOut.file = tab.path;
+        _mountItemViewIntoHost(viewPlugin, view, leaf, { type, state: viewStateOut });
       },
       unmount(leafId) {
         _unmountRootPluginView(leafId);
       },
     });
+    // Workspace restore runs before plugins load: mount the tabs that were
+    // waiting for this view type.
+    for (const leafId of (typeof getAllLeafIds === 'function' && state?.workspace?.root ? getAllLeafIds(state.workspace.root) : [])) {
+      const jLeaf = findNodeById(state.workspace.root, leafId);
+      const active = jLeaf?.tabs.find(t => t.id === jLeaf.activeTabId);
+      if (active?.type === type && typeof renderEditorForActiveTab === 'function') renderEditorForActiveTab(leafId);
+    }
   };
 
-  window.unregisterView = function _unregisterPluginView(type) {
+  window._unregisterPluginView = function _unregisterPluginView(type) {
     for (const [leafId, mounted] of _mountedRootViews.entries()) {
       if (mounted.viewType === type) _unmountRootPluginView(leafId);
     }

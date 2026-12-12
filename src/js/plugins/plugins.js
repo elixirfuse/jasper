@@ -433,11 +433,12 @@ class Plugin extends Component {
     this.register(() => this.app?.cli?.unregisterHandler?.(command, condition));
   }
 
-  // Registers a view constructor for .base database views.
-  // Matches Obsidian (EH-0014 bite 2, method #17).
-  registerBasesView(ctor) {
-    this.app?.viewRegistry?.registerBasesView?.(ctor);
-    this.register(() => this.app?.viewRegistry?.unregisterBasesView?.(ctor));
+  // Registers a view type for .base database views. Returns false when the id
+  // is taken or the registration has no factory.
+  registerBasesView(viewId, registration) {
+    const added = this.app?.viewRegistry?.registerBasesView?.(viewId, registration) === true;
+    if (added) this.register(() => this.app?.viewRegistry?.unregisterBasesView?.(viewId));
+    return added;
   }
 
   // Registers an in-memory property type (Obsidian 1.16+; cleaned up on unload

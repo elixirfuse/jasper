@@ -54,6 +54,7 @@ permissions. Same-user processes are not told apart from the app.
 | Path handling | [`jasper-core/src/security.rs`](../crates/jasper-core/src/security.rs) | `resolve_in_vault`, Windows filename hazards | `fs_integration`, `nav_policy_integration` |
 | Navigation and egress | [`nav_policy.rs`](../src-tauri/src/nav_policy.rs) | One classifier for every webview; remote URLs go to the OS browser; unknown schemes ask first | `nav_policy` unit tests |
 | Web permissions | [`nav_policy.rs`](../src-tauri/src/nav_policy.rs), [`lifecycle.rs`](../src-tauri/src/lifecycle.rs) | Camera, microphone, display capture, geolocation, notifications and sensors denied in every webview | `nav_policy` unit tests |
+| Web viewer reader fetch | [`webviewer.rs`](../src-tauri/src/webviewer.rs) | `http(s)` only; loopback, private, link-local and reserved addresses refused at DNS resolution, so redirects and rebinding are covered; 5 MB cap; output sanitized | `webviewer` unit tests |
 | Deep links | [`deep_link.rs`](../src-tauri/src/deep_link.rs), [`commands/deep_link.rs`](../src-tauri/src/commands/deep_link.rs), [`core/deep_link.js`](../src/js/core/deep_link.js) | Four actions (`open`, `new`, `search`, and periodic `daily`/`weekly`/`monthly`/`quarterly`); writes, including creating a missing periodic note, need confirmation; dot-prefixed paths unreachable | `deep_link` unit tests, `deep-link-headless` |
 | Plugins | [`plugins/`](../src-tauri/src/plugins/), [`commands/plugins.rs`](../src-tauri/src/commands/plugins.rs), [`plugin_loader.js`](../src/js/plugins/plugin_loader.js) | Per-device consent, pinned `main.js` hash, folder name must equal id, real directories only | `plugins` unit tests, `plugin-consent-headless` |
 | Theme and snippet CSS | see table in [section 1](#1-trust-boundaries) | `@import` and off-origin `url()` rejected; CSP admits no remote style, image or font origin | `themes` unit tests, `themes-headless` |
@@ -203,12 +204,13 @@ not covered by tests.
 From [`tauri.conf.json`](../src-tauri/tauri.conf.json):
 
 ```
-default-src 'self'; img-src 'self' asset: http://asset.localhost data: jasper-vault:; media-src 'self' blob: jasper-vault:; frame-src 'self' jasper-vault:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-eval'; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'
+default-src 'self'; img-src 'self' asset: http://asset.localhost data: jasper-vault:; media-src 'self' blob: jasper-vault:; frame-src 'self' jasper-vault:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-eval'; worker-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'
 ```
 
 | Directive | Why it is what it is |
 |---|---|
 | `script-src 'self' 'unsafe-eval'` | No `'unsafe-inline'` for scripts, so an injected `javascript:` URL or `on*` handler cannot run. `'unsafe-eval'` is required by the plugin loader. It is the one deliberate relaxation |
+| `worker-src 'self' blob:` | `'self'` for pdf.js. `blob:` because plugins (Dataview) build their Web Workers at run time. A blob worker inherits this policy, so it gets no remote origin. It grants nothing that `'unsafe-eval'` had not already |
 | `connect-src 'self' ipc: http://ipc.localhost` | `fetch` and XHR reach only the app and IPC. No remote origin, ever |
 | `img-src`, `media-src`, `font-src` (default) | Only app assets, `data:` images and vault files. No remote origin. This is what makes theme CSS unable to exfiltrate |
 | `frame-src 'self' jasper-vault:` | No sanitizer emits an `iframe`. Vault responses are unframeable. Never add `http:` or `https:` |

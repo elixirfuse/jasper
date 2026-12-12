@@ -47,24 +47,31 @@ class Events {
 class Notice {
   constructor(message, timeoutMs = 5000) {
     this.hidden = false;
+    this._timer = null;
+    // Each notice owns its element: plugins keep it and edit it later
+    // (progress text, extra buttons), so it cannot be the shared app toast.
     this.noticeEl = this.messageEl = document.createElement('div');
-    this.noticeEl.className = 'notice-message';
-    this.setMessage(message, timeoutMs);
-  }
-  setMessage(message, timeoutMs = 5000) {
-    const text = String(message ?? '');
-    this.noticeEl.textContent = text;
-    if (typeof window._showNotice === 'function') {
-      window._showNotice(text, timeoutMs);
-    } else {
-      console.log('[notice]', text);
+    this.noticeEl.className = 'notice';
+    this.noticeEl.setAttribute('role', 'status');
+    this.noticeEl.addEventListener('click', () => this.hide());
+    let box = document.querySelector('.notice-container');
+    if (!box) {
+      box = document.createElement('div');
+      box.className = 'notice-container';
+      document.body.appendChild(box);
     }
+    box.appendChild(this.noticeEl);
+    this.setMessage(message);
+    if (timeoutMs > 0) this._timer = setTimeout(() => this.hide(), timeoutMs);
+  }
+  setMessage(message) {
+    if (message instanceof Node) this.noticeEl.replaceChildren(message);
+    else this.noticeEl.textContent = String(message ?? '');
     return this;
   }
   hide() {
     this.hidden = true;
-    if (typeof window._hideNotice === 'function') {
-      window._hideNotice();
-    }
+    clearTimeout(this._timer);
+    this.noticeEl.remove();
   }
 }

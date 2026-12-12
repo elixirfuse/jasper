@@ -180,7 +180,7 @@ async function runTests() {
   assert('target opened after merge', _opened.includes('Target.md'));
   // Declined confirm -> no invoke.
   _invokes.length = 0;
-  window.confirm = () => false;
+  window.confirm = async () => false; // as under Tauri
   row('Notes/A.md').dispatchEvent(new MouseEvent('click', { bubbles: true, metaKey: true }));
   startMergeSelectedNotes(); _pickMode.onPick({ name: 'Target.md', rel_path: 'Target.md' });
   await tick();

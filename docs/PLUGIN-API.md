@@ -2,6 +2,8 @@
 
 Jasper's plugin API is **Obsidian-compatible** — community plugins written for Obsidian's `Plugin` and `Component` classes should load and run with minimal or no modification.
 
+Obsidian ground truth for this file lives in the local snapshot at `.agents/skills/obsidian-api/docs/` (1,260 pages scraped from docs.obsidian.md on 2026-12-12; refresh with `scripts/scrape_obsidian_docs.py`). Use the `obsidian-api` skill for lookups, and keep the parity snapshot section below in sync with it after every refresh.
+
 ## Table of Contents
 
 - [Quick Start](#quick-start)
@@ -14,6 +16,7 @@ Jasper's plugin API is **Obsidian-compatible** — community plugins written for
 - [Require Module Map](#require-module-map)
 - [Enable-State Persistence](#enable-state-persistence)
 - [Forward & Backward Compatibility](#forward--backward-compatibility)
+- [Obsidian API parity snapshot](#obsidian-api-parity-snapshot)
 - [Known Inconsistencies with Obsidian](#known-inconsistencies-with-obsidian)
 
 ---
@@ -69,17 +72,17 @@ module.exports = class MyPlugin extends Plugin {
 
 `manifest.json` — the plugin descriptor loaded from `<pluginDir>/manifest.json`.
 
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | string | **Yes** | Unique plugin identifier (e.g. `my-plugin`) |
-| `name` | string | **Yes** | Human-readable plugin name |
-| `version` | string | No | Semantic version (e.g. `1.0.0`) |
-| `author` | string | No | Plugin author name |
-| `description` | string | No | Short description of the plugin |
-| `minAppVersion` | string | No | Minimum Obsidian API version; a warning is logged when newer than Jasper's `apiVersion` (`1.16.0`) |
-| `isDesktopOnly` | boolean | No | If `true`, plugin only loads on desktop (default: `false`) |
-
-**Unknown fields are preserved** through serde's `#[serde(flatten)]` catch-all — newer manifest keys added by future Jasper/Obsidian versions won't be silently dropped when the manifest is read and re-serialized.
+| Field | Type | Obsidian requires | Jasper requires | Description |
+|---|---|---|---|---|
+| `id` | string | **Yes** | **Yes** | Unique plugin identifier (e.g. `my-plugin`). Obsidian's community directory additionally requires lowercase letters + hyphens only, no `obsidian` substring, and cannot end with `plugin`; Jasper does not enforce these — any non-empty id whose folder name matches is accepted. |
+| `name` | string | **Yes** | **Yes** | Human-readable plugin name |
+| `version` | string | **Yes** | No | Semantic version (in Obsidian; treated as optional metadata by Jasper) |
+| `author` | string | **Yes** | No | Plugin author name |
+| `authorUrl` | string | No | No | URL to the author's website (accepted and preserved) |
+| `fundingUrl` | string or object | No | No | Single URL string, or an object of multiple funding URLs (Obsidian docs; accepted and preserved by Jasper) |
+| `description` | string | **Yes** | No | Short description of the plugin |
+| `minAppVersion` | string | **Yes** | No | Minimum Obsidian API version; a warning is logged when newer than Jasper's `apiVersion` (`1.16.0`) |
+| `isDesktopOnly` | boolean | **Yes** | No | If `true`, plugin only loads on desktop (Jasper is desktop-only anyway; catalog installs warn on `isDesktopOnly` plugins) |
 
 Example:
 
@@ -428,6 +431,8 @@ Register a handler for `obsidian://` protocol links.
 
 Register a CLI command handler for the CLI/TUI daemon.
 
+**Signature divergence from Obsidian** (documented since 1.12.2): Obsidian's is `(command, description, flags: CliFlags | null, handler)` — description text for help/completion output and a flags descriptor. Jasper's takes `(command, handler, completion, condition)` instead, so an Obsidian-written plugin calling the documented signature would have its `description` string interpreted as the handler. Also a **silent no-op today**: `app.cli` is never constructed, so `this.app?.cli?.registerHandler?.()` does nothing. See the [parity snapshot](#obsidian-api-parity-snapshot).
+
 #### `registerBasesView(ctor)`
 
 Register a view constructor for `.base` database views.
@@ -532,10 +537,12 @@ const backlinks = this.app.metadataCache.getBacklinksForFile(file);
 
 ### `app.workspace` — Window Management
 
-`Workspace` extends `Events` (`on`, `off`, `offref`, `trigger`, `tryTrigger`), so workspace events such as `'property-menu'`, `'file-menu'`, and `'layout-change'` work directly with `this.registerEvent(...)`.
+`Workspace` extends `Events` (`on`, `off`, `offref`, `trigger`, `tryTrigger`), so subscription plumbing works with `this.registerEvent(...)`. However, **no workspace event is emitted today** — there is no `trigger()` call site on `app.workspace` anywhere in `src/js`, so `'property-menu'`, `'file-menu'`, `'layout-change'`, etc. will never fire. See the [parity snapshot](#obsidian-api-parity-snapshot). `app.vault` events (`'create'`/`'modify'`/`'delete'`/`'rename'`) DO fire, via the watcher bridge.
 
 ```js
-// Subscribe to workspace events (auto-cleaned via registerEvent)
+// Subscribe to workspace events (auto-cleaned via registerEvent).
+// NOTE: the subscription API works, but no workspace event is emitted
+// today (see the parity snapshot) — this callback would never run.
 this.registerEvent(this.app.workspace.on('property-menu', (menu, key) => {
   // add custom property actions
 }));
@@ -629,7 +636,7 @@ const other = this.app.plugins.getPlugin('other-plugin');
 
 ### File Types
 - `TAbstractFile` — Abstract file base
-- `TFile` — Concrete file (has `basename`, `extension`)
+- `TFile` — Concrete file (has `basename`, `extension`; no `stat` yet — see parity snapshot)
 - `TFolder` — Folder (has `children`, `isRoot()`)
 - `FileSystemAdapter` — Low-level filesystem adapter
 
@@ -779,19 +786,65 @@ Obsidian 1.15–1.16 deprecated several legacy monkey-patches and helper methods
 
 ---
 
+## Obsidian API parity snapshot (2026-12-12)
+
+Ground truth for this section: the local docs snapshot in `.agents/skills/obsidian-api/docs/` (1,260 pages from docs.obsidian.md; newest documented API additions **1.12.2/1.12.3**; refresh with `scripts/scrape_obsidian_docs.py`). The snapshot is the **documented public API** only: some real `obsidian.d.ts` members are undocumented (`metadataCache.getBacklinksForFile`, `Platform.isMobileApp`), so "absent from the snapshot" ≠ "absent from Obsidian". Newest "introduced-in" markers predate jasper's emulated `apiVersion` `'1.16.0'`, and Obsidian 1.15–1.16's documented additions (`onUserEnable`, `onExternalSettingsChange`, `prepareFuzzySearch`, `SettingGroup`, diacritic-folded search) are all present in the snapshot.
+
+### Signature mismatches (breaks Obsidian-authored plugins)
+
+| API | Obsidian (documented) | Jasper |
+|---|---|---|
+| `Plugin.registerCliHandler` | `(command, description, flags: CliFlags \| null, handler)` (since 1.12.2) | `(command, handler, completion, condition)` — args shifted one slot; an Obsidian-authored call would feed `description` where jasper expects the handler. Also a silent no-op today: `app.cli` is never constructed (`app.cli?.registerHandler?.()` does nothing). |
+
+The only documented signature mismatch found by the 2026-12-12 audit. Every other emulated member name and signature checked (`addCommand`, `addRibbonIcon`, `addStatusBarItem`, `addSettingTab`, `registerView`, `registerExtensions`, `registerEditorExtension`, `registerEditorSuggest`, `registerHoverLinkSource`, `registerMarkdownPostProcessor`, `registerMarkdownCodeBlockProcessor`, `registerObsidianProtocolHandler`, `registerBasesView`, `loadData`/`saveData`, `removeCommand`, `onUserEnable`) matches Obsidian's documented signatures.
+
+### Members documented in Obsidian, missing from Jasper
+
+| Class | Documented in Obsidian, absent in Jasper |
+|---|---|
+| `App` | `isDarkMode`, `keymap`, `lastEvent`, `loadLocalStorage`, `saveLocalStorage`, `scope`, `renderContext`, `secretStorage` |
+| `Vault` | `adapter`, `getName`, `getFiles`, `getAllLoadedFiles`, `getAllFolders`, `getFileByPath`, `getFolderByPath`, `getRoot`, `recurseChildren` |
+| `Workspace` methods | `openLinkText`, `revealLeaf`, `getMostRecentLeaf`, `getLeftLeaf`, `getLeafById`, `getUnpinnedLeaf`, `detachLeavesOfType`, `createLeafBySplit`, `splitActiveLeaf`, `duplicateLeaf`, `ensureSideLeaf`, `getGroupLeaves`, `getLastOpenFiles`, `getLayout`, `changeLayout`, `moveLeafToPopout`, `openPopoutLeaf`, `handleLinkContextMenu`, `updateOptions`, `rootSplit`/`leftSplit`/`rightSplit`, `activeEditor`/`activeLeaf` |
+| `Workspace` events | **none are emitted today** — the subscription API exists (`Workspace extends Events`) but there is no `trigger()` call site on `app.workspace` in `src/js`, so Obsidian's event set (`active-leaf-change`, `css-change`, `editor-change`, `editor-drop`, `editor-menu`, `editor-paste`, `file-open`, `files-menu`, `file-menu`, `layout-change`, `property-menu`, `quick-preview`, `quit`, `resize`, `url-menu`, `window-close`, `window-open`) never fires |
+| `MetadataCache` | events `changed`/`deleted`/`resolve`/`resolved`, plus members `fileToLinktext`, `resolvedLinks`, `unresolvedLinks` |
+| `FileManager` | `renameFile`, `getAvailablePathForAttachment`, `getNewFileParent` |
+| `Menu` | `addItem`, `addSeparator`, `forEvent`, `hide`, `onHide`, `setNoIcon`, `setUseNativeMenu`, `showAtMouseEvent` |
+| `Modal` | `setCloseCallback`, `shouldRestoreSelection`, `app`, `containerEl` |
+| `Setting` | `addExtraButton`, `addMomentFormat`, `addProgressBar`, `addColorPicker`, `addComponent`, `setTooltip`, `then`, `infoEl` |
+| Setting components | `ExtraButtonComponent`, `MomentFormatComponent`, `ProgressBarComponent`, `AbstractTextComponent`, `AbstractInputSuggest`, `BaseComponent` are not exported |
+| `TFile` | `stat` (`FileStats`: `ctime`/`mtime`/`size`) |
+| Module exports | `EditorSuggest`, `parseYaml`, `stringifyYaml`, `moment`, plus the Setting components above |
+
+### Parity positives (verified matches)
+
+- **`Component`** surface is 1:1 with the documented API (load/unload idempotence, LIFO teardown, `register*` family, `addChild`/`removeChild`).
+- **`Vault` events work**: the watcher bridge (`src/js/core/listeners.js`) triggers `create`/`modify`/`delete`/`rename` on `app.vault` per file after each change batch.
+- **`requestUrl`/`request`** keep the documented request shape (`method`, `headers`, `body`, `contentType`, `throw`) with a Rust proxy standing in for Electron `net.request`.
+- **`prepareFuzzySearch`/`prepareSimpleSearch`** implement the 1.15 diacritic/Latin-transliteration folding semantics.
+- **Manifest forward-compat**: unknown fields survive round-trips via the Rust `#[serde(flatten)]` catch-all, and `authorUrl`/`fundingUrl` are accepted and preserved.
+- **`registerPropertyType`** mirrors the in-memory property-type registry (1.16-era, undocumented in the snapshot; Jasper's variant is also in-memory and unload-cleaned).
+- **DOM prototype helpers** cover the documented set (`createEl`, `addClass`, ...), installed lazily on first plugin load.
+- **`onUserEnable`** exists in both (documented in Obsidian); **`onExternalSettingsChange`** is documented in Obsidian but nothing in `src/js` dispatches it in Jasper.
+
+### versions.json
+
+Obsidian plugins can ship a `versions.json` at the repo root mapping plugin version → minimum app version (fallback lookup when the installed app is older than `manifest.minAppVersion`). Jasper documents the file format but **does not consult it**: the loader warns on `minAppVersion` only. Catalog installs could honor it when picking fallback versions; that is unimplemented.
+
+---
+
 ## Known Inconsistencies with Obsidian
 
-While Jasper targets Obsidian's plugin API surface (`apiVersion` `'1.16.0'`), several runtime and API differences remain. See [PLUGIN.md](./PLUGIN.md) for the full side-by-side comparison against Obsidian 1.15.1–1.16.0.
+While Jasper targets Obsidian's plugin API surface (`apiVersion` `'1.16.0'`), several runtime and API differences remain. See [PLUGIN.md](./PLUGIN.md) for the full side-by-side comparison against Obsidian 1.15.1–1.16.0, and the [parity snapshot](#obsidian-api-parity-snapshot) above for the 2026-12-12 member-level audit against the documented API.
 
 | Area | Obsidian Behavior | Jasper Behavior / Gap |
 |---|---|---|
 | **Config dir & `manifest.dir`** | `.obsidian/plugins/<id>/`; `manifest.dir` is vault-relative (`.obsidian/plugins/<id>`). | `.jasper/plugins/<id>/`; `manifest.dir` is an absolute filesystem path populated by `list_plugins`. |
-| **Manifest validation** | Requires valid `id` and string `name`; `version`, `author`, `description`, `minAppVersion` are optional/nullable. | Same required fields (`id`, `name`), plus the plugin folder name must equal `id`. |
+| **Manifest validation** | The directory requires `version`, `author`, `description`, `minAppVersion`, and `isDesktopOnly` in addition to `id`/`name`, and applies naming rules to `id` (lowercase + hyphens, no `obsidian` substring, cannot end with `plugin`). | Requires only `id` + `name` (+ folder name = `id`); the other fields are optional and preserved when present. Deliberately lenient so incomplete local plugins still load. |
 | **Node.js / Electron `require()`** | Desktop Obsidian falls back to Electron/Node `require(pkg)` (`fs`, `path`, `child_process`, `electron`, etc.). | No Node.js or Electron runtime (Tauri webview). Only `'obsidian'` and the 7 stubbed `@codemirror/*` / `@lezer/*` modules resolve; anything else throws. |
 | **CodeMirror 6 & Lezer** | Exposes live CM6/Lezer instances (`13` modules + `12` deprecated aliases) wired to the active editor. | Exposes no-op stubs for 7 CM6/Lezer packages (`registerEditorExtension` stores extensions in an array without attaching them to Jasper's CM6 editor). |
 | **DOM prototype helpers** | Polyfills `HTMLElement.prototype.empty()`, `createEl()`, `createDiv()`, `createSpan()`, `addClass()`, `removeClass()`, `setText()`, `detach()`, etc. | Polyfilled by `src/js/obsidian/dom.js`, installed lazily on the first plugin load (vaults without plugins never touch the prototypes). Helpers are non-enumerable and skip any name already defined. `setText`/`createEl({ text })` use `textContent`, never HTML. `instanceOf` and `contains` monkey-patches are not provided (deprecated in Obsidian). |
 | **`requestUrl()` / `request()`** | Runs via Electron main-process `net.request` (bypasses browser CORS; returns `arrayBuffer` and `headers`). | Routes through Rust `plugin_request_url` (`ureq`, HTTP/HTTPS only, 5 MB cap, 30 s timeout) to bypass webview CORS while keeping `connect-src` locked down; returns `{ status, headers, text, json, arrayBuffer }` and throws on `>= 400` unless `throw: false` (`request()` returns `text`). |
-| **`app.workspace` & Views** | Full pane/leaf/tab tree, `MarkdownView` (`editor`, `file`, `getViewData`), `ItemView` (`containerEl`, `contentEl`), and `WorkspaceLeaf`. | `Workspace` extends `Events` (`'property-menu'` etc. supported), while leaf/active-file hooks (`_getLeavesOfType`, `_getActiveFile`, `_getActiveViewOfType`, `_getLeaf`, `_getRightLeaf`) fall back to no-op stubs returning `[]` or `null`; `MarkdownView`, `ItemView`, and `WorkspaceLeaf` are minimal class stubs. |
+| **`app.workspace` & Views** | Full pane/leaf/tab tree, `MarkdownView` (`editor`, `file`, `getViewData`), `ItemView` (`containerEl`, `contentEl`), and `WorkspaceLeaf`. | `Workspace` extends `Events` but no workspace event is ever emitted (no `trigger()` call site exists); leaf/active-file hooks (`_getLeavesOfType`, `_getActiveFile`, `_getActiveViewOfType`, `_getLeaf`, `_getRightLeaf`) fall back to no-op stubs returning `[]` or `null`; `MarkdownView`, `ItemView`, and `WorkspaceLeaf` are minimal class stubs. |
 | **`app.metadataCache` & `fileManager`** | Live frontmatter/link/tag cache with events and `processFrontMatter` YAML mutation. | `_metadataGetCache`, `_metadataResolveLink`, `_metadataGetBacklinks` fall back to empty/null stubs; `fileManager.createNewNote` and `trashFile` (resolving `boolean`) are wired, while `fileManager.processFrontMatter` is a no-op stub; `htmlToMarkdown` delegates to `window.JasperTurndown` when loaded. |
 | **`Plugin.addCommand()`** | Prefixes `command.id` with `<id>:` and `command.name` with `<name>: `; supports all callback kinds and `hotkeys`. | Same prefixes; `callback` and `checkCallback` supported; editor callbacks hidden; `hotkeys` not bound. |
 | **`Plugin.registerMarkdownCodeBlockProcessor()`** | `handler(source, el, ctx)` receives a container `div` to populate and supports `sortOrder`. | Same container contract; `sortOrder` ignored; `ctx.getSectionInfo()` returns `null`. |

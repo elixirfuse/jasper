@@ -557,6 +557,46 @@ const FIXTURE_CANVAS = JSON.stringify({
     );
   }
 
+  // ── Review fix (2026-12-11): a canvas whose read failed must never be
+  // written back. The placeholder model is not the file's content, so a
+  // mutation + flush must produce zero writes, even if dirty is forced on.
+  {
+    const writes = [];
+    window.api = {
+      readFile: () => Promise.reject(new Error('EIO')),
+      writeFile: (path, data) => { writes.push({ path, data }); return Promise.resolve(); },
+    };
+    window.showToast = () => {};
+    window.renderTabs = () => {};
+    const tab = { id: 'broken-tab', type: 'canvas', path: 'Broken.canvas', content: null, dirty: false };
+    const leaf = { id: 'leaf-broken', kind: 'leaf', tabs: [tab], activeTabId: 'broken-tab' };
+    window.state = { workspace: { root: leaf, activeLeafId: 'leaf-broken' } };
+    window.findNodeById = (node, id) => (node && node.id === id ? node : null);
+
+    _loadCanvasTab('leaf-broken', tab);
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+
+    assert(
+      'failed canvas read marks the tab as load-failed',
+      canvasLoadFailedTabs.has('broken-tab'),
+      'set=' + JSON.stringify([...canvasLoadFailedTabs]),
+    );
+
+    const c3 = document.createElement('canvas');
+    container.appendChild(c3);
+    mountCanvasScene('leaf-broken', c3, container, parseCanvasFile(FIXTURE_CANVAS));
+    scheduleCanvasSave('leaf-broken');
+    tab.dirty = true; // force the save path too, not just the schedule guard
+    flushCanvasSave('leaf-broken');
+    await Promise.resolve(); await Promise.resolve();
+
+    assert(
+      'edit + flush on a load-failed canvas writes nothing',
+      writes.length === 0,
+      'writes=' + writes.length,
+    );
+  }
+
   printResults();
 })();
 </script>

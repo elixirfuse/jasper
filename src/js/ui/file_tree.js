@@ -265,6 +265,34 @@ document.addEventListener('keydown', e => {
 });
 
 // ── Rename with [[wikilink]] rewriting (EH-0019) ─────────
+// Point every open tab at `oldRel` (or under it, for a folder rename) to the
+// new path. Titles follow only when they still match the old basename, so a
+// user-set tab title is kept.
+function _remapOpenTabsForRename(oldRel, newRel) {
+  if (!state || !state.workspace || typeof getAllLeafIds !== 'function') return;
+  const prefix = oldRel + '/';
+  const oldBase = oldRel.split('/').pop().replace(/\.[^/.]+$/, '');
+  const newBase = newRel.split('/').pop().replace(/\.[^/.]+$/, '');
+  getAllLeafIds(state.workspace.root)
+    .map(id => findNodeById(state.workspace.root, id))
+    .filter(Boolean)
+    .forEach(leaf => {
+      let changed = false;
+      for (const t of leaf.tabs || []) {
+        if (typeof t.path !== 'string') continue;
+        if (t.path === oldRel) {
+          if (t.title === oldBase) t.title = newBase;
+          t.path = newRel;
+          changed = true;
+        } else if (t.path.startsWith(prefix)) {
+          t.path = newRel + t.path.slice(oldRel.length);
+          changed = true;
+        }
+      }
+      if (changed && typeof renderTabs === 'function') renderTabs(leaf.id);
+    });
+}
+
 // Prompt for a new name, rename on the backend (which also rewrites any
 // [[wikilinks]] pointing at the old name across the vault), refresh the tree,
 // and toast how many links were updated.
@@ -287,6 +315,10 @@ async function startRename(item, relPath, el) {
   try {
     const updateLinks = await _shouldUpdateLinksOnRename(relPath, isFolder);
     const res = await api.renameEntry(relPath, newRel, updateLinks);
+    // Re-point open tabs before anything else reads them: a later save would
+    // otherwise write to the old path (recreating the note) and the watcher
+    // and reading-view reads would miss the file.
+    _remapOpenTabsForRename(relPath, (res && res.new_rel) || newRel);
     if (res.links_rewritten > 0) {
       const key = res.links_rewritten === 1 ? 'toast.renamed_links_one' : 'toast.renamed_links_other';
       showToast(I18n.t(key, { count: res.links_rewritten }));

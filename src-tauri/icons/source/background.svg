@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="205 205 1638 1638">
+  <title>Charcoal</title>
+  <defs>
+    <linearGradient id="charcoal" x2="0" y2="1">
+      <stop stop-color="#242426"/><stop offset="1" stop-color="#1a1a1c"/>
+    </linearGradient>
+    <linearGradient id="coral" x1=".85" y1=".24" x2=".18" y2=".85">
+      <stop stop-color="#f26046"/><stop offset="1" stop-color="#df3b2c"/>
+    </linearGradient>
+    <linearGradient id="garnet" x1=".15" y1=".2" x2=".86" y2=".77">
+      <stop stop-color="#751116"/><stop offset="1" stop-color="#ac2021"/>
+    </linearGradient>
+    <linearGradient id="ridge" x2="0" y2="1">
+      <stop stop-color="#ff9270"/><stop offset=".45" stop-color="#ff795c"/><stop offset="1" stop-color="#dc4f39"/>
+    </linearGradient>
+    <radialGradient id="heart" cx="0" cy="0" r="1">
+      <stop stop-color="#b32420"/><stop offset=".565" stop-color="#b22420"/>
+      <stop offset=".57" stop-color="#ad201c"/><stop offset=".746" stop-color="#ad201c"/>
+      <stop offset=".75" stop-color="#a41d1a"/><stop offset="1" stop-color="#a41d1a"/>
+    </radialGradient>
+  </defs>
+  <rect id="tile" x="205" y="205" width="1638" height="1638" fill="url(#charcoal)"/>
+</svg>

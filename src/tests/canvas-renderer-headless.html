@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Obsidian-Parity Canvas Node Renderer — Headless Tests</title>
+  <link rel="stylesheet" href="../styles/canvas.css" />
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; margin: 0; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre { margin: 0; }
+    .hidden { display: none !important; }
+    #stage { width: 800px; height: 600px; position: relative; }
+  </style>
+</head>
+<body>
+<div id="output"></div>
+<div id="stage">
+  <div class="canvas-scene canvas-wrapper" id="scene" data-role="canvas-scene" tabindex="-1"></div>
+</div>
+
+<script>
+'use strict';
+const results = [];
+let failures = 0;
+function assert(label, cond, detail) {
+  const pass = !!cond;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label + (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  const sum = document.createElement('pre');
+  sum.className = failures === 0 ? 'pass' : 'fail';
+  sum.textContent = failures === 0 ? `\nAll ${results.length} assertions passed.` : `\n${failures} FAILED.`;
+  out.appendChild(sum);
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__ = results;
+}
+
+window.state = {
+  workspace: {
+    root: { id: 'leaf-1', kind: 'leaf', tabs: [{ id: 't1', type: 'canvas', path: 'Test.canvas', dirty: false }], activeTabId: 't1' },
+    activeLeafId: 'leaf-1',
+  },
+};
+window.findNodeById = (root, id) => (root && root.id === id ? root : null);
+window._activeLeaf = () => window.state.workspace.root;
+window._leafEl = (_leafId, role) => document.querySelector(`[data-role="${role}"]`);
+window.renderTabs = () => {};
+window.showToast = () => {};
+window.api = { writeFile: () => Promise.resolve() };
+window.VAULT = [
+  { type: 'file', name: 'Note.md', rel_path: 'Notes/Note.md' },
+];
+</script>
+
+<script src="../js/canvas/camera.js"></script>
+<script src="../js/canvas/geometry.js"></script>
+<script src="../js/canvas/node_embeds.js"></script>
+<script src="../js/canvas/node_content.js"></script>
+<script src="../js/canvas/render.js"></script>
+<script src="../js/canvas/canvas_edges.js"></script>
+<script src="../js/canvas/canvas_arrange.js"></script>
+<script src="../js/canvas/canvas_context_menu.js"></script>
+<script src="../js/canvas/canvas_clipboard.js"></script>
+<script src="../js/canvas/menu.js"></script>
+<script src="../js/canvas/interactions_keys.js"></script>
+<script src="../js/canvas/interactions.js"></script>
+<script src="../js/canvas/canvas_parser.js"></script>
+<script src="../js/canvas/canvas_persistence.js"></script>
+<script src="../js/canvas/canvas_undo.js"></script>
+<script src="../js/canvas/canvas_export.js"></script>
+<script src="../js/canvas/canvas.js"></script>
+
+<script>
+'use strict';
+
+(() => {
+  // 1. JSON Canvas compatibility: unknown fields, rgb colors, omitted defaults
+  const rawJson = JSON.stringify({
+    customRootFlag: true,
+    nodes: [
+      { id: 'g1', type: 'group', x: 0, y: 0, width: 500, height: 320, label: 'Grp', color: '255, 128, 0', customNodeMeta: 'keep' },
+      { id: 't1', type: 'text', x: 20, y: 40, width: 200, height: 80, text: '# Hello\nBody', color: '1', extraT: 7 },
+      { id: 'f1', type: 'file', x: 260, y: 40, width: 220, height: 120, file: 'Notes/Note.md', subpath: '#Section' },
+      { id: 'l1', type: 'link', x: 20, y: 180, width: 200, height: 100, url: 'https://obsidian.md' },
+      { id: 'badlink', type: 'link', x: 260, y: 180, width: 180, height: 80, url: 'javascript:alert(1)' },
+    ],
+    edges: [
+      { id: 'e1', fromNode: 't1', toNode: 'f1', label: 'links to', color: '5', customEdge: 42 },
+    ],
+  });
+  const model = parseCanvasFile(rawJson);
+  assert('color rgb(255, 128, 0) normalizes to #ff8000', model.nodes[0].color === '#ff8000', model.nodes[0].color);
+  assert('unknown root/node/edge fields retained', model._extra.customRootFlag === true && model.nodes[0]._extra.customNodeMeta === 'keep' && model.edges[0]._extra.customEdge === 42);
+
+  const stage = document.getElementById('stage');
+  const scene = document.getElementById('scene');
+  mountCanvasScene('leaf-1', scene, stage, model);
+  const cs = _canvasStateFor('leaf-1');
+
+  // 2. Round-trip serialize compatibility
+  const out = JSON.parse(serializeCanvasModel(cs));
+  assert('serialize preserves unknown root/node/edge fields', out.customRootFlag === true && out.nodes[0].customNodeMeta === 'keep' && out.edges[0].customEdge === 42);
+  assert('serialize omits default fromEnd/toEnd on e1', !('fromEnd' in out.edges[0]) && !('toEnd' in out.edges[0]), JSON.stringify(out.edges[0]));
+  assert('serialize orders group before cards', out.nodes[0].id === 'g1', out.nodes.map(n => n.id).join(','));
+
+  // 3. Geometry & Subpath extraction parity
+  const wide = { x: 0, y: 0, width: 400, height: 100 };
+  const below = { x: 100, y: 180, width: 100, height: 100 };
+  assert('auto-side accounts for aspect ratio', _canvasAutoSide(wide, below) === 'bottom', _canvasAutoSide(wide, below));
+  const bez = _canvasEdgeBezier({ x: 0, y: 0, width: 100, height: 60 }, { x: 200, y: 0, width: 100, height: 60 }, { fromEnd: 'none', toEnd: 'arrow' });
+  assert('bezier midpoint is exact cubic B(0.5)', Math.abs(bez.midpoint.x - 150) < 1e-6 && Math.abs(bez.midpoint.y - 30) < 1e-6, JSON.stringify(bez.midpoint));
+  assert('group containment helper works', _canvasGroupContainsNode(model.nodes[0], model.nodes[1]) === true);
+
+  const mdDoc = '# Intro\nFirst\n## Target\nInside target\n```\n## Not heading\n```\nStill inside\n## Next\nAfter\n\nPara block ^b1\n';
+  assert('subpath extracts #Target heading section', _canvasExtractSubpath(mdDoc, '#Target').includes('Still inside') && !_canvasExtractSubpath(mdDoc, '#Target').includes('After'));
+  assert('subpath extracts #^b1 block', _canvasExtractSubpath(mdDoc, '#^b1').trim() === 'Para block ^b1');
+
+  // 4. DOM + SVG rendering
+  assert('DOM nodes rendered for all 5 nodes', scene.querySelectorAll('.canvas-node').length === 5);
+  assert('SVG display path and arrowhead rendered', scene.querySelectorAll('.canvas-edges-lines path.canvas-display-path').length === 1 && scene.querySelectorAll('polygon.canvas-path-end').length === 1);
+  assert('Edge label wrapper rendered', scene.querySelector('.canvas-path-label')?.textContent === 'links to');
+  assert('File node label shows subpath', scene.querySelector('[data-node-id="f1"] .canvas-node-label')?.textContent.includes('Note › Section'));
+  assert('Safe link node has open anchor, javascript: link is blocked', !!scene.querySelector('[data-node-id="l1"] a.canvas-link-open') && !scene.querySelector('[data-node-id="badlink"] a'));
+
+  // 5. Zoom breakpoint placeholder
+  cs.view.scale = 0.2;
+  drawCanvasScene(cs);
+  assert('zoom below breakpoint toggles .is-placeholder on cards', scene.querySelector('[data-node-id="t1"]').classList.contains('is-placeholder'));
+  cs.view.scale = 1;
+  drawCanvasScene(cs);
+
+  // 6. Group drag moves contained children
+  const gEl = scene.querySelector('[data-node-id="g1"]');
+  const t1StartX = model.nodes.find(n => n.id === 't1').x;
+  gEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: 5, clientY: 5 }));
+  window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 35, clientY: 25 }));
+  window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 35, clientY: 25 }));
+  assert('dragging group moves contained child node', model.nodes.find(n => n.id === 't1').x === t1StartX + 30);
+
+  // 7. 8-way resize with 50px minimum clamp
+  cs._selection = new Set([cs.model.nodes.find(n => n.id === 't1')]);
+  drawCanvasScene(cs);
+  const resTopLeft = scene.querySelector('.canvas-node-interaction-layer .canvas-node-resizer[data-resize="topleft"]');
+  resTopLeft.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: 50, clientY: 60 }));
+  window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 500, clientY: 500 }));
+  window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 500, clientY: 500 }));
+  const t1Node = model.nodes.find(n => n.id === 't1');
+  assert('resize clamps width/height >= 50px', t1Node.width >= 50 && t1Node.height >= 50, `${t1Node.width}x${t1Node.height}`);
+
+  // 8. Undo / Redo restores geometry
+  _canvasUndo('leaf-1');
+  assert('undo restores pre-resize geometry', cs.model.nodes.find(n => n.id === 't1').width === 200);
+  _canvasRedo('leaf-1');
+  assert('redo reapplies resize geometry', cs.model.nodes.find(n => n.id === 't1').width === 50);
+
+  // 9. Connection-point drag creates new edge
+  cs._selection = new Set([cs.model.nodes.find(n => n.id === 'l1')]);
+  drawCanvasScene(cs);
+  const connPt = scene.querySelector('.canvas-node-interaction-layer .canvas-node-connection-point[data-side="right"]');
+  const f1Node = cs.model.nodes.find(n => n.id === 'f1');
+  const targetScreenX = scene.getBoundingClientRect().left + f1Node.x;
+  const targetScreenY = scene.getBoundingClientRect().top + f1Node.y + f1Node.height / 2;
+  connPt.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: 220, clientY: 230 }));
+  window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: targetScreenX, clientY: targetScreenY }));
+  window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: targetScreenX, clientY: targetScreenY }));
+  assert('connection drag creates new edge to snapped target node', cs.model.edges.length === 2 && cs.model.edges[1].fromNode === 'l1' && cs.model.edges[1].toNode === 'f1');
+
+  // 10. Cmd+D duplicates, Delete removes
+  cs._selection = new Set([cs.model.nodes.find(n => n.id === 'l1')]);
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', metaKey: true, bubbles: true }));
+  assert('Cmd+D duplicates selected node', cs.model.nodes.length === 6);
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }));
+  assert('Delete removes selected duplicate node', cs.model.nodes.length === 5);
+
+  // 11. Read-only blocks dblclick creation & Delete
+  cs.readonly = true;
+  drawCanvasScene(cs);
+  scene.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, clientX: 700, clientY: 500 }));
+  assert('readonly blocks double-click node creation', cs.model.nodes.length === 5);
+
+  disposeCanvasLeaf('leaf-1');
+  printResults();
+})();
+</script>
+</body>
+</html>

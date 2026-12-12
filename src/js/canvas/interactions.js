@@ -1,228 +1,363 @@
 /* ═══════════════════════════════════════════════════════
    JASPER UI — canvas/interactions.js
-   Canvas node hit-testing, node drag, multi-select, and resize via
-   the shared _Camera helper (canvas/camera.js) for zoom/pan.
-
-   Attached per-leaf via _attachCanvasInteractions(); the AbortController
-   pattern drops all listeners on teardown.
+   DOM/SVG canvas interactions: pan, zoom, node/group drag,
+   8-direction resize + snap, marquee, edge connect, dblclick.
    ═══════════════════════════════════════════════════════ */
 
 'use strict';
 
-// Attach pan/zoom + node-drag/resize listeners for one leaf's canvas.
-// `state` is a canvas.js CANVAS_STATE entry; `redraw` is drawCanvasScene.
 function _attachCanvasInteractions(leafId, state, redraw) {
   if (state.interactionCtl) state.interactionCtl.abort();
   const ctl = new AbortController();
   state.interactionCtl = ctl;
-  const canvas = state.canvas;
-  if (!canvas) return;
+  const wrapper = state.wrapperEl;
+  if (!wrapper) return;
   const signal = ctl.signal;
 
-  // Drag state: null when idle, { node, startX, startY, origX, origY } when
-  // dragging a single node, { nodeIds: Set, startX, startY, origPositions: Map }
-  // when dragging a multi-selection.
   let drag = null;
   let didDrag = false;
+  let prevEdgeClickId = null;
 
-  // ── Hit test ─────────────────────────────────────────────────
-  // Returns the topmost node at the given client coordinates, or null.
-  function _nodeAt(clientX, clientY) {
-    const { x, y } = _Camera.worldFromScreen(state.view, canvas, clientX, clientY);
-    // Nodes live at state.model.nodes (canvas.js _ensureCanvasState/drawCanvasScene);
-    // falling back to [] keeps hit-testing a safe no-op if state.model is absent.
+  function _nodeById(id) {
+    if (!id) return null;
+    if (state._nodeById && state._nodeById.has(id)) return state._nodeById.get(id);
+    return ((state.model && state.model.nodes) || []).find(n => n.id === id) || null;
+  }
+
+  function _interactionTargetNode(el) {
+    const layer = el && el.closest && el.closest('.canvas-node-interaction-layer');
+    if (layer && layer.dataset.targetNodeId) return _nodeById(layer.dataset.targetNodeId);
+    const nodeEl = el && el.closest && el.closest('.canvas-node');
+    return nodeEl ? _nodeById(nodeEl.dataset.nodeId) : null;
+  }
+
+  function _viewportFilterNodes(nodes) {
+    const box = typeof _canvasViewportWorldBBox === 'function' ? _canvasViewportWorldBBox(state, 200) : null;
+    if (!box) return nodes;
+    return nodes.filter(n => n.x <= box.maxX && n.x + (n.width || 250) >= box.minX && n.y <= box.maxY && n.y + (n.height || 60) >= box.minY);
+  }
+
+  function _incidentEdges(movedNodes) {
+    if (!state._edgesByNode) return null;
+    const set = new Set();
+    for (const n of movedNodes) {
+      const s = state._edgesByNode.get(n.id);
+      if (s) { for (const e of s) set.add(e); }
+    }
+    return Array.from(set);
+  }
+
+  function _nodeAt(clientX, clientY, includeUnfocusedGroups) {
+    const { x, y } = _Camera.worldFromScreen(state.view, wrapper, clientX, clientY);
     const nodes = (state.model && state.model.nodes) || [];
-    // Iterate in reverse so the last-drawn (topmost) wins.
-    for (let i = nodes.length - 1; i >= 0; i--) {
-      const n = nodes[i];
-      const w = n.width || 250, h = n.height || 60;
-      if (x >= n.x && x <= n.x + w && y >= n.y && y <= n.y + h) return n;
+    const sel = state._selection;
+    for (const wantGroup of [false, true]) {
+      for (let i = nodes.length - 1; i >= 0; i--) {
+        const n = nodes[i];
+        if ((n.type === 'group') !== wantGroup) continue;
+        if (wantGroup && !includeUnfocusedGroups && !(sel && sel.has(n))) continue;
+        if (x >= n.x && x <= n.x + (n.width || 250) && y >= n.y && y <= n.y + (n.height || 60)) return n;
+      }
     }
     return null;
   }
 
-  // Returns true if the given canvas-relative point is inside a resize
-  // handle zone on a node (bottom-right 12px corner).
-  function _resizeHandleAt(node, canvasX, canvasY) {
-    if (!node) return false;
-    const w = node.width || 250, h = node.height || 60;
-    const rx = node.x + w - 12, ry = node.y + h - 12;
-    return canvasX >= rx && canvasX <= rx + 12 && canvasY >= ry && canvasY <= ry + 12;
+  function _hitNode(ev) {
+    const el = ev.target && ev.target.closest && ev.target.closest('.canvas-node');
+    if (el && wrapper.contains(el)) return _nodeById(el.dataset.nodeId);
+    return _nodeAt(ev.clientX, ev.clientY, false);
   }
 
-  // ── Pointer events ───────────────────────────────────────────
-
-  canvas.addEventListener('mousedown', (ev) => {
-    const node = (ev.button === 0) ? _nodeAt(ev.clientX, ev.clientY) : null;
-    const world = _Camera.worldFromScreen(state.view, canvas, ev.clientX, ev.clientY);
-
-    // Capture the pre-mutation state for undo, but DON'T push it yet — only a
-    // gesture that actually moves/resizes (didDrag at mouseup) is a mutation.
-    // A bare click/pan must not pollute the undo stack.
-    const preSnapshot = (typeof _canvasCaptureSnapshot === 'function') ? _canvasCaptureSnapshot(state) : null;
-
-    if (node && _resizeHandleAt(node, world.x, world.y)) {
-      // Resize handle drag.
-      drag = { kind: 'resize', node, startX: ev.clientX, startY: ev.clientY, origW: node.width || 250, origH: node.height || 60, pre: preSnapshot };
-      didDrag = false;
-      canvas.style.cursor = 'nwse-resize';
-      ev.preventDefault();
-      ev.stopPropagation();
-      return;
-    }
-
-    if (node) {
-      // Node drag. If the node is already in the selection, drag all
-      // selected nodes; otherwise start a single-node drag.
-      const sel = state._selection;
-      if (sel && sel.has(node)) {
-        drag = { kind: 'multi', nodeIds: new Set(sel), origPositions: new Map(), pre: preSnapshot };
-        for (const n of sel) drag.origPositions.set(n, { x: n.x, y: n.y });
-      } else {
-        // Start fresh single-node selection + drag.
-        state._selection = new Set([node]);
-        drag = { kind: 'single', node, origX: node.x, origY: node.y, pre: preSnapshot };
+  function _collectDragNodes(baseList, includeGroupChildren) {
+    const set = new Set(baseList);
+    if (includeGroupChildren) {
+      const all = (state.model && state.model.nodes) || [];
+      for (const n of baseList) {
+        if (n.type !== 'group') continue;
+        for (const child of all) {
+          if (child !== n && _canvasGroupContainsNode(n, child)) set.add(child);
+        }
       }
-      drag.startX = ev.clientX;
-      drag.startY = ev.clientY;
+    }
+    return Array.from(set);
+  }
+
+  function _startMoveDrag(ev, primaryNode, selectionSet) {
+    const pre = typeof _canvasCaptureSnapshot === 'function' ? _canvasCaptureSnapshot(state) : null;
+    const moveNodes = _collectDragNodes(Array.from(selectionSet), !ev.altKey);
+    const origPositions = new Map();
+    for (const n of moveNodes) origPositions.set(n, { x: n.x, y: n.y });
+    state._isDragging = true;
+    drag = {
+      kind: 'move', primary: primaryNode, origPositions,
+      movedIds: moveNodes.map(n => n.id),
+      incidentEdges: _incidentEdges(moveNodes),
+      otherNodes: _viewportFilterNodes((state.model.nodes || []).filter(n => !origPositions.has(n))),
+      startX: ev.clientX, startY: ev.clientY, pre,
+    };
+    didDrag = false;
+    wrapper.classList.add('is-dragging');
+    ev.preventDefault();
+    redraw(state);
+  }
+
+  wrapper.addEventListener('mousedown', (ev) => {
+    const t = ev.target;
+    if (t && t.closest && t.closest('.canvas-controls, .canvas-card-menu, .canvas-menu-container, .canvas-text-editor, [contenteditable="true"], .canvas-link-open, .canvas-node-label')) {
+      return;
+    }
+    if (typeof _canvasCommitActiveEdit === 'function') _canvasCommitActiveEdit(state);
+
+    const ep = t && t.closest && t.closest('.canvas-edge-endpoint');
+    if (ep && ev.button === 0 && !state.readonly) {
+      const edge = (state.model.edges || []).find(e => e.id === ep.dataset.edgeId);
+      const anchorNode = edge ? _nodeById(ep.dataset.end === 'from' ? edge.toNode : edge.fromNode) : null;
+      if (edge && anchorNode) {
+        drag = _canvasStartReconnectDrag(state, wrapper, edge, ep.dataset.end, anchorNode, ev);
+        didDrag = false;
+        ev.preventDefault();
+        ev.stopPropagation();
+        return;
+      }
+    }
+
+    const resizer = t && t.closest && t.closest('.canvas-node-resizer');
+    if (resizer && ev.button === 0 && !state.readonly) {
+      const node = _interactionTargetNode(resizer);
+      if (node) {
+        const pre = typeof _canvasCaptureSnapshot === 'function' ? _canvasCaptureSnapshot(state) : null;
+        state._selection = new Set([node]);
+        state._selectedEdgeId = null;
+        state._isDragging = true;
+        drag = {
+          kind: 'resize', node, dir: resizer.dataset.resize,
+          incidentEdges: _incidentEdges([node]),
+          otherNodes: _viewportFilterNodes((state.model.nodes || []).filter(n => n !== node)),
+          startX: ev.clientX, startY: ev.clientY,
+          origX: node.x, origY: node.y, origW: node.width || 250, origH: node.height || 60, pre,
+        };
+        didDrag = false;
+        ev.preventDefault();
+        ev.stopPropagation();
+        redraw(state);
+        return;
+      }
+    }
+
+    const connPt = t && t.closest && t.closest('.canvas-node-connection-point');
+    if (connPt && ev.button === 0 && !state.readonly) {
+      const fromNode = _interactionTargetNode(connPt);
+      if (fromNode) {
+        drag = _canvasStartConnectDrag(state, wrapper, fromNode, connPt.dataset.side || 'right', ev);
+        didDrag = false;
+        ev.preventDefault();
+        ev.stopPropagation();
+        return;
+      }
+    }
+
+    if (t && t.closest && t.closest('.canvas-selection.mod-group-selection') && ev.button === 0 && !state.readonly && state._selection && state._selection.size > 1) {
+      const primary = Array.from(state._selection)[0];
+      _startMoveDrag(ev, primary, state._selection);
+      return;
+    }
+
+    const edgeG = t && t.closest && t.closest('.canvas-edges g[data-edge-id], .canvas-path-label-wrapper');
+    if (edgeG && ev.button === 0 && !state._spaceDown) {
+      const edgeId = edgeG.dataset.edgeId;
+      state._selection = null;
+      prevEdgeClickId = state._selectedEdgeId;
+      state._selectedEdgeId = edgeId;
+      ev.preventDefault();
+      redraw(state);
+      return;
+    }
+
+    const node = ev.button === 0 ? _hitNode(ev) : null;
+    if (ev.button === 1 || ev.button === 2 || (ev.button === 0 && state._spaceDown)) {
+      drag = { kind: 'pan', button: ev.button, startX: ev.clientX, startY: ev.clientY, origOffX: state.view.offsetX, origOffY: state.view.offsetY };
       didDrag = false;
-      canvas.style.cursor = 'move';
+      if (ev.button !== 2) wrapper.classList.add('is-dragging');
       ev.preventDefault();
       return;
     }
 
-    // Click on empty space: clear selection, start pan.
+    if (node && ev.button === 0) {
+      state._selectedEdgeId = null;
+      if (ev.shiftKey) {
+        state._selection ||= new Set();
+        if (state._selection.has(node)) state._selection.delete(node);
+        else state._selection.add(node);
+        if (state._selection.size === 0) state._selection = null;
+        redraw(state);
+        ev.preventDefault();
+        return;
+      }
+      if (!(state._selection && state._selection.has(node))) state._selection = new Set([node]);
+      if (node.type !== 'group') node._zIndex = ++state._zCounter;
+      if (state.readonly) { redraw(state); return; }
+      _startMoveDrag(ev, node, state._selection);
+      return;
+    }
+
+    if (ev.button === 0 && ev.shiftKey) {
+      const startWorld = _Camera.worldFromScreen(state.view, wrapper, ev.clientX, ev.clientY);
+      state._selectedEdgeId = null;
+      drag = { kind: 'marquee', startX: ev.clientX, startY: ev.clientY, startWorld };
+      didDrag = false;
+      ev.preventDefault();
+      return;
+    }
+
     state._selection = null;
-    drag = { kind: 'pan', startX: ev.clientX, startY: ev.clientY,
-             origOffX: state.view.offsetX, origOffY: state.view.offsetY };
+    state._selectedEdgeId = null;
+    drag = { kind: 'pan', startX: ev.clientX, startY: ev.clientY, origOffX: state.view.offsetX, origOffY: state.view.offsetY };
     didDrag = false;
-    canvas.style.cursor = 'grabbing';
+    wrapper.classList.add('is-dragging');
     ev.preventDefault();
+    redraw(state);
   }, { signal });
 
   window.addEventListener('mousemove', (ev) => {
     if (!drag) return;
     const dx = ev.clientX - drag.startX;
     const dy = ev.clientY - drag.startY;
-
     if (Math.abs(dx) + Math.abs(dy) > 2) didDrag = true;
+    const scale = state.view.scale || 1;
 
-    switch (drag.kind) {
-      case 'pan':
-        state.view.offsetX = drag.origOffX + dx;
-        state.view.offsetY = drag.origOffY + dy;
-        redraw(state);
-        break;
-      case 'single': {
-        const scale = state.view.scale || 1;
-        drag.node.x = drag.origX + dx / scale;
-        drag.node.y = drag.origY + dy / scale;
-        redraw(state);
-        break;
+    if (drag.kind === 'pan') {
+      if (drag.button === 2 && didDrag) wrapper.classList.add('is-dragging');
+      state.view.offsetX = drag.origOffX + dx;
+      state.view.offsetY = drag.origOffY + dy;
+      if (typeof requestCanvasFrame === 'function') requestCanvasFrame(state, { viewport: true, menu: true });
+      else { _syncCanvasViewport(state); _syncCanvasSelectionMenu(leafId, state); }
+      return;
+    }
+
+    if (drag.kind === 'move') {
+      const pOrig = drag.origPositions.get(drag.primary);
+      const candRect = { x: pOrig.x + dx / scale, y: pOrig.y + dy / scale, width: drag.primary.width || 250, height: drag.primary.height || 60 };
+      let snapDx = 0, snapDy = 0, guides = [];
+      if (!ev.altKey && !ev.metaKey) {
+        const snap = _canvasSnapPosition(candRect, drag.otherNodes, {
+          objectSnapDistance: CANVAS_CONFIG.objectSnapDistance, gridSpacing: CANVAS_CONFIG.gridSpacing, snapToGrid: state.snapToGrid,
+        });
+        snapDx = snap.dx; snapDy = snap.dy; guides = snap.guides;
       }
-      case 'multi': {
-        const scale = state.view.scale || 1;
-        for (const [n, orig] of drag.origPositions) {
-          n.x = orig.x + dx / scale;
-          n.y = orig.y + dy / scale;
-        }
-        redraw(state);
-        break;
+      for (const [n, orig] of drag.origPositions) {
+        n.x = Math.round(orig.x + dx / scale + snapDx);
+        n.y = Math.round(orig.y + dy / scale + snapDy);
       }
-      case 'resize': {
-        const scale = state.view.scale || 1;
-        drag.node.width = Math.max(60, drag.origW + dx / scale);
-        drag.node.height = Math.max(30, drag.origH + dy / scale);
-        redraw(state);
-        break;
+      _syncCanvasSnapGuides(state, guides);
+      if (typeof requestCanvasFrame === 'function') requestCanvasFrame(state, { nodes: drag.movedIds, edges: drag.incidentEdges });
+      else { _syncCanvasNodes(state); _syncCanvasEdges(state, drag.incidentEdges); }
+      return;
+    }
+
+    if (drag.kind === 'resize') {
+      const minD = CANVAS_CONFIG.minContainerDimension;
+      const dir = drag.dir;
+      let x = drag.origX, y = drag.origY, w = drag.origW, h = drag.origH;
+      const wdx = dx / scale, wdy = dy / scale;
+      if (dir.includes('right')) w = Math.max(minD, drag.origW + wdx);
+      if (dir.includes('bottom')) h = Math.max(minD, drag.origH + wdy);
+      if (dir.includes('left')) { w = Math.max(minD, drag.origW - wdx); x = drag.origX + drag.origW - w; }
+      if (dir.includes('top')) { h = Math.max(minD, drag.origH - wdy); y = drag.origY + drag.origH - h; }
+
+      let guides = [];
+      const ratio = drag.node._aspectRatio || 0;
+      if (!ev.altKey && !ev.metaKey && ratio === 0) {
+        const snap = _canvasSnapPosition({ x, y, width: w, height: h }, drag.otherNodes, {
+          objectSnapDistance: CANVAS_CONFIG.objectSnapDistance, gridSpacing: CANVAS_CONFIG.gridSpacing, snapToGrid: state.snapToGrid,
+        });
+        if (dir.includes('right')) w = Math.max(minD, w + snap.dx);
+        else if (dir.includes('left')) { const nw = Math.max(minD, w - snap.dx); x = drag.origX + drag.origW - nw; w = nw; }
+        if (dir.includes('bottom')) h = Math.max(minD, h + snap.dy);
+        else if (dir.includes('top')) { const nh = Math.max(minD, h - snap.dy); y = drag.origY + drag.origH - nh; h = nh; }
+        guides = snap.guides;
       }
+      if (ratio > 0 && !ev.shiftKey) {
+        if (dir === 'top' || dir === 'bottom') w = Math.max(minD, h * ratio);
+        else h = Math.max(minD, w / ratio);
+        if (dir.includes('left')) x = drag.origX + drag.origW - w;
+        if (dir.includes('top')) y = drag.origY + drag.origH - h;
+      }
+      drag.node.x = Math.round(x); drag.node.y = Math.round(y);
+      drag.node.width = Math.round(w); drag.node.height = Math.round(h);
+      _syncCanvasSnapGuides(state, guides);
+      if (typeof requestCanvasFrame === 'function') requestCanvasFrame(state, { nodes: [drag.node.id], edges: drag.incidentEdges });
+      else { _syncCanvasNodes(state); _syncCanvasEdges(state, drag.incidentEdges); }
+      return;
+    }
+
+    if (drag.kind === 'connect' || drag.kind === 'reconnect') {
+      _canvasMoveEdgeDrag(state, wrapper, drag, ev);
+      return;
+    }
+
+    if (drag.kind === 'marquee' && state.marqueeEl) {
+      const cur = _Camera.worldFromScreen(state.view, wrapper, ev.clientX, ev.clientY);
+      const minX = Math.min(drag.startWorld.x, cur.x), minY = Math.min(drag.startWorld.y, cur.y);
+      const width = Math.abs(cur.x - drag.startWorld.x), height = Math.abs(cur.y - drag.startWorld.y);
+      state.marqueeEl.classList.remove('hidden');
+      state.marqueeEl.style.transform = `translate(${minX}px, ${minY}px)`;
+      state.marqueeEl.style.width = `${width}px`; state.marqueeEl.style.height = `${height}px`;
+      const hits = (state.model.nodes || []).filter(n => _canvasRectsOverlap({ x: minX, y: minY, width, height }, n));
+      state._selection = hits.length ? new Set(hits) : null;
+      _syncCanvasNodes(state);
     }
   }, { signal });
 
-  window.addEventListener('mouseup', () => {
-    if (drag) {
-      canvas.style.cursor = drag.kind === 'resize' ? '' : 'grab';
-      // A mutation happened only if the pointer actually moved (didDrag) AND
-      // this gesture had a pre-snapshot (resize/single/multi — pan carries
-      // none). Commit the pre-snapshot to the undo stack and persist. A bare
-      // click or a pan reaches here with didDrag false or no pre → no undo
-      // entry, no save.
-      if (didDrag && drag.pre) {
-        if (typeof _canvasPushSnapshot === 'function') _canvasPushSnapshot(state, drag.pre);
-        if (typeof scheduleCanvasSave === 'function') scheduleCanvasSave(leafId);
-      }
+  let suppressContextMenu = false;
+  window.addEventListener('mouseup', (ev) => {
+    if (!drag) return;
+    wrapper.classList.remove('is-dragging');
+    state._isDragging = false;
+    _syncCanvasSnapGuides(state, []);
+    if (drag.button === 2 && didDrag) suppressContextMenu = true;
+
+    if (drag.kind === 'marquee' && state.marqueeEl) {
+      state.marqueeEl.classList.add('hidden');
+    } else if (drag.kind === 'connect' || drag.kind === 'reconnect') {
+      const curDrag = drag;
       drag = null;
+      if (_canvasFinishEdgeDrag(leafId, state, curDrag, didDrag, ev, redraw)) return;
+    } else if (didDrag && drag.pre) {
+      if (typeof _canvasPushSnapshot === 'function') _canvasPushSnapshot(state, drag.pre);
+      if (typeof scheduleCanvasSave === 'function') scheduleCanvasSave(leafId);
     }
+    drag = null;
+    redraw(state);
   }, { signal });
 
-  canvas.addEventListener('click', (ev) => {
+  wrapper.addEventListener('contextmenu', (ev) => {
+    ev.preventDefault();
+    if (suppressContextMenu) { suppressContextMenu = false; return; }
+    if (ev.target && ev.target.closest && ev.target.closest('.canvas-controls, .canvas-card-menu, .canvas-menu-container')) return;
+    if (typeof _openCanvasContextMenu !== 'function') return;
+    const edgeEl = ev.target && ev.target.closest && ev.target.closest('.canvas-edges g[data-edge-id], .canvas-path-label-wrapper');
+    const hitEdgeId = edgeEl ? edgeEl.dataset.edgeId : null;
+    const hitNode = hitEdgeId ? null : _hitNode(ev);
+    _openCanvasContextMenu(leafId, state, ev, hitNode, hitEdgeId);
+  }, { signal });
+
+  wrapper.addEventListener('click', (ev) => {
     if (didDrag) { didDrag = false; return; }
-    const node = _nodeAt(ev.clientX, ev.clientY);
-    if (node && typeof openFileInEditor === 'function' && node.file) {
-      openFileInEditor(node.file, node.file);
+    const edgeEl = ev.target && ev.target.closest && ev.target.closest('.canvas-edges g[data-edge-id], .canvas-path-label-wrapper');
+    if (edgeEl && !state.readonly && edgeEl.dataset.edgeId === prevEdgeClickId) {
+      state.editingEdgeId = edgeEl.dataset.edgeId;
+      redraw(state);
     }
   }, { signal });
 
-  // ── Double-click: create a new text node ─────────────────────
-  canvas.addEventListener('dblclick', (ev) => {
-    const node = _nodeAt(ev.clientX, ev.clientY);
-    if (node) return; // double-click on existing node is a no-op
-    const world = _Camera.worldFromScreen(state.view, canvas, ev.clientX, ev.clientY);
-    const id = 'n' + Date.now().toString(36);
-    const newNode = {
-      id,
-      type: 'text',
-      x: world.x - 125, y: world.y - 30,
-      width: 250, height: 60,
-      text: '',
-      color: null,
-    };
-    if (typeof _canvasSnapshot === 'function') _canvasSnapshot(state);
-    state.model.nodes.push(newNode);
-    redraw(state);
-  }, { signal });
-
-  // ── Undo / redo (canvas-scoped) ───────────────────────────────
-  // Cmd/Ctrl+Z and Cmd/Ctrl+Shift+Z, but ONLY when this leaf is the focused
-  // pane (a canvas view mounts no CM6 editor, so this doesn't fight the
-  // editor's own undo). Use the global _activeLeaf() accessor — the `state`
-  // param here is the canvas CANVAS_STATE entry, not the app state, and the
-  // app-state `const state` isn't on window. AbortController drops this on
-  // leaf teardown.
-  window.addEventListener('keydown', (ev) => {
-    if (typeof _activeLeaf !== 'function' || _activeLeaf()?.id !== leafId) return;
-    const mod = ev.metaKey || ev.ctrlKey;
-    if (!mod || (ev.key || '').toLowerCase() !== 'z') return;
-    ev.preventDefault();
-    if (ev.shiftKey) {
-      if (typeof _canvasRedo === 'function') _canvasRedo(leafId);
-    } else if (typeof _canvasUndo === 'function') {
-      _canvasUndo(leafId);
-    }
-  }, { signal });
-
-  // ── Wheel zoom via shared helper ──────────────────────────────
-
-  canvas.addEventListener('wheel', (ev) => {
-    ev.preventDefault();
-    _Camera.applyWheelZoom(state.view, canvas, ev);
-    redraw(state);
-  }, { signal, passive: false });
-
-  // ── Hover cursor ───────────────────────────────────────────────
-
-  canvas.addEventListener('mousemove', (ev) => {
-    if (drag) return;
-    const node = _nodeAt(ev.clientX, ev.clientY);
-    if (node) {
-      const world = _Camera.worldFromScreen(state.view, canvas, ev.clientX, ev.clientY);
-      canvas.style.cursor = _resizeHandleAt(node, world.x, world.y) ? 'nwse-resize' : 'pointer';
-    } else {
-      canvas.style.cursor = 'grab';
-    }
-  }, { signal });
-
-  canvas.addEventListener('mouseleave', () => {
-    if (!drag) canvas.style.cursor = '';
-  }, { signal });
+  if (typeof _attachCanvasKeyboard === 'function') _attachCanvasKeyboard(leafId, state, wrapper, redraw, signal);
+  if (typeof _attachCanvasWheelAndTouch === 'function') _attachCanvasWheelAndTouch(state, wrapper, redraw, signal);
+  if (typeof _attachCanvasClipboardAndDrop === 'function') _attachCanvasClipboardAndDrop(leafId, state, wrapper, signal);
+  if (typeof _attachCanvasDblClickAndHover === 'function') {
+    _attachCanvasDblClickAndHover(leafId, state, wrapper, redraw, {
+      interactionTargetNode: _interactionTargetNode,
+      hitNode: _hitNode,
+      isDragging: () => !!drag,
+    }, signal);
+  }
 }

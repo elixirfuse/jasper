@@ -8,14 +8,28 @@
 
 // ── Toast ─────────────────────────────────────────────────
 let toastTimer = null;
-function showToast(msg) {
+function showToast(msg, durationMs = 2500) {
   const toast = $('toast');
   if (!toast) return;
   toast.textContent = msg;
   toast.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toast.classList.remove('show'), 2500);
+  if (durationMs !== 0) {
+    const delay = typeof durationMs === 'number' && durationMs > 0 ? durationMs : 2500;
+    toastTimer = setTimeout(() => toast.classList.remove('show'), delay);
+  }
 }
+
+window._showNotice = function _showNotice(text, timeoutMs) {
+  const duration = typeof timeoutMs === 'number' && timeoutMs >= 0 ? timeoutMs : 5000;
+  showToast(text, duration);
+};
+
+window._hideNotice = function _hideNotice() {
+  const toast = $('toast');
+  if (toast) toast.classList.remove('show');
+  clearTimeout(toastTimer);
+};
 
 // ── Context menu ──────────────────────────────────────────
 // `items[].label` and `items[].shortcut` are escaped HERE, at the sink — pass
@@ -34,11 +48,13 @@ function showContextMenu(x, y, items) {
       menu.appendChild(sep);
     } else {
       const el = document.createElement('div');
-      el.className = 'context-menu-item' + (item.danger ? ' danger' : '');
+      el.className = 'context-menu-item' + (item.danger ? ' danger' : '') + (item.disabled ? ' disabled' : '');
       const label = _escapeHtml(item.label);
       const shortcut = item.shortcut ? _escapeHtml(item.shortcut) : '';
       el.innerHTML = `<span>${label}</span>${shortcut ? `<span class="context-menu-shortcut">${shortcut}</span>` : ''}`;
-      el.addEventListener('click', () => { item.action?.(); hideContextMenu(); });
+      if (!item.disabled) {
+        el.addEventListener('click', () => { item.action?.(); hideContextMenu(); });
+      }
       menu.appendChild(el);
     }
   });

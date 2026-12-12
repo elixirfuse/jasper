@@ -27,18 +27,14 @@
 
 'use strict';
 
-// Cache of the most recently fetched real edges, so re-entry (e.g. resizing
-// back into the graph tab) doesn't flash an empty edge set before the next
-// fetch resolves. Shape: GraphEdge[] = [{ source, target, weight }]. Shared
-// across leaves deliberately — it's the vault-wide link cache, not per-view.
-let graphEdges = [];
-
-// leafId -> { nodes, view, canvas, container, tooltip, animFrame, interactionCtl }
+// leafId -> { nodes, edges, view, canvas, container, tooltip, animFrame, ... }
 const graphState = new Map();
 
 function _newGraphLeafState() {
   return {
     nodes: [],                              // [{ x, y, vx, vy, name, path, r, degree }]
+    edges: [],                              // [{ source, target, weight }]
+    renderToken: 0,                         // invalidated on redraw or teardown
     view: { offsetX: 0, offsetY: 0, scale: 1 }, // camera: world = (screen - offset) / scale
     canvas: null,
     container: null,
@@ -114,8 +110,8 @@ function _graphStateFor(leafId) {
 
 /// Fetch real link edges from the metadata cache and (re)draw the graph for
 /// `leafId`. Called when that leaf's graph tab becomes active. Edges are
-/// stored on `graphEdges` before drawing so a synchronous re-draw can reuse
-/// them.
+/// stored per-leaf on `state.edges` so concurrent leaves and teardowns stay
+/// isolated.
 ///
 /// The canvas/container are resolved through `_leafEl` (views.js) — the
 /// workspace template uses data-role, not globally-unique ids, since every
@@ -142,18 +138,24 @@ async function drawGraph(leafId) {
   }
 
   if (state.animFrame) { cancelAnimationFrame(state.animFrame); state.animFrame = null; }
+  const token = ++state.renderToken;
   state.canvas = canvas;
   state.container = container;
 
   // Outside the Tauri runtime (headless tests) there is no edge source — draw
   // an empty graph so the canvas still initialises without throwing.
   if (window.__TAURI__ && typeof api !== 'undefined' && api.getGraphEdges) {
+    let fetchedEdges = [];
     try {
-      graphEdges = await api.getGraphEdges();
-      if (!Array.isArray(graphEdges)) graphEdges = [];
+      const rows = await api.getGraphEdges();
+      if (Array.isArray(rows)) fetchedEdges = rows;
     } catch (_e) {
-      graphEdges = []; // transient; draw with whatever we last had (now none)
+      fetchedEdges = []; // transient; draw empty edge set
     }
+    if (state.renderToken !== token || state.canvas !== canvas || !canvas.isConnected || container.classList.contains('hidden')) {
+      return;
+    }
+    state.edges = fetchedEdges;
     // Batched tag fetch (§12): one round-trip populates this leaf's fileTags
     // map, consumed by _renderGraph's tag-coloring pass. A failure is non-fatal
     // — tag mode just renders every node via the folder fallback (no tags to
@@ -162,15 +164,24 @@ async function drawGraph(leafId) {
     if (api.getFileTags) {
       try {
         const rows = await api.getFileTags();
+        if (state.renderToken !== token || state.canvas !== canvas || !canvas.isConnected || container.classList.contains('hidden')) {
+          return;
+        }
         const map = Object.create(null);
         if (Array.isArray(rows)) {
           for (const r of rows) if (r && r.path) map[r.path] = r.tags || [];
         }
         state.fileTags = map;
       } catch (_e) {
+        if (state.renderToken !== token || state.canvas !== canvas || !canvas.isConnected || container.classList.contains('hidden')) {
+          return;
+        }
         state.fileTags = {}; // tag mode falls back to folder colors
       }
     }
+  }
+  if (state.renderToken !== token || state.canvas !== canvas || !canvas.isConnected || container.classList.contains('hidden')) {
+    return;
   }
   // The fetch above (if any) has resolved: hide the loading overlay mount()
   // showed (view_mounts.js), so the canvas reads as "rendered" the instant
@@ -207,7 +218,7 @@ function _applyGraphFilter(state) {
   const byPath = {};
   for (const n of state.activeNodes) byPath[n.path] = n;
   const resolved = [];
-  for (const e of graphEdges) {
+  for (const e of (state.edges || [])) {
     const a = byPath[e.source];
     const b = byPath[e.target];
     if (a && b && a !== b) resolved.push({ a, b, w: e.weight || 1 });
@@ -228,7 +239,7 @@ function _nodeColor(state, n) {
   return state.folderColors[n.folder] || '#c04a27';
 }
 
-/// Synchronous canvas render using the current `graphEdges`. The animation
+/// Synchronous canvas render using the current `state.edges`. The animation
 /// loop lives here; it is cancelled by `_teardownGraph(leafId)` / a fresh
 /// `drawGraph(leafId)` call when leaving/re-entering that leaf's graph tab.
 function _renderGraph(state, canvas, container) {
@@ -273,7 +284,7 @@ function _renderGraph(state, canvas, container) {
   // Node radius scales gently with the number of incoming edges (degree), so
   // hub notes read as bigger. Precompute target degree from the edge list.
   const degree = {};
-  for (const e of graphEdges) {
+  for (const e of (state.edges || [])) {
     degree[e.target] = (degree[e.target] || 0) + e.weight;
     degree[e.source] = (degree[e.source] || 0) + e.weight;
   }
@@ -453,6 +464,7 @@ function _kickAllGraphs() {
 function _teardownGraph(leafId) {
   const state = graphState.get(leafId);
   if (!state) return;
+  state.renderToken++;
   if (state.animFrame) { cancelAnimationFrame(state.animFrame); state.animFrame = null; }
   state.kick = null;
   if (state.resizeObs) { state.resizeObs.disconnect(); state.resizeObs = null; }

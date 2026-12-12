@@ -447,7 +447,7 @@ window.unregisterPluginCommand = unregisterPluginCommand;
 // ── App-shim hook stubs ─────────────────────────────────────────────────
 // The Obsidian shim (obsidian.js) reads several window.* hooks under
 // `typeof === 'function'` guards (registerCommand, _getLeavesOfType,
-// _renderMarkdown, etc.). Until a real implementation is wired, these
+// _metadataGetCache, etc.). Until a real implementation is wired, these
 // explicit no-op stubs ensure plugin calls produce a predictable no-op PLUS
 // a console.warn breadcrumb (instead of a silent no-op that hides the gap).
 // Each guard (`if (typeof window.X !== 'function')`) means a future real
@@ -471,5 +471,4 @@ _definePluginStub('_getActiveViewOfType', null);
 _definePluginStub('_metadataGetCache', null);
 _definePluginStub('_metadataResolveLink', null);
 _definePluginStub('_metadataGetBacklinks', { data: {} });
-_definePluginStub('_renderMarkdown', null);
 _definePluginStub('registerView', undefined, () => {});

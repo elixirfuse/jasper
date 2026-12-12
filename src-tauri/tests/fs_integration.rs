@@ -343,3 +343,34 @@ fn binary_write_rejects_traversal() {
 // Size-cap (MAX_BINARY_FILE_SIZE = 100 MB) is a trivial `len > CONST` guard on
 // both paths; not exercised here because it needs a >100 MB allocation, which
 // is wasteful for CI. The read cap shares the same constant and pattern.
+
+#[test]
+fn create_note_rejects_existing_and_is_atomic_under_concurrency() {
+    let (_guard, root) = common::build_vault();
+    create_note_at(&root, "existing.md", "keep me", None).unwrap();
+    let err = create_note_at(&root, "existing.md", "overwrite", None);
+    assert!(matches!(err, Err(VaultError::AlreadyExists)), "got {err:?}");
+    assert_eq!(read_file_at(&root, "existing.md").unwrap(), "keep me");
+
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+    let mut handles = Vec::new();
+    for i in 0..8 {
+        let r = root.clone();
+        let b = std::sync::Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            b.wait();
+            create_note_at(&r, "race.md", &format!("writer-{i}"), None)
+        }));
+    }
+    let mut ok_count = 0;
+    let mut already_count = 0;
+    for h in handles {
+        match h.join().unwrap() {
+            Ok(_) => ok_count += 1,
+            Err(VaultError::AlreadyExists) => already_count += 1,
+            Err(other) => panic!("unexpected error: {other:?}"),
+        }
+    }
+    assert_eq!(ok_count, 1);
+    assert_eq!(already_count, 7);
+}

@@ -26,7 +26,7 @@ const CORE_PLUGIN_ENTRIES = [
   { id: 'format-converter',     name: 'Format converter',     desc: 'Convert Markdown from other apps to Jasper format' },
   { id: 'graph',                name: 'Graph view',           desc: 'Visualize the relationships between your notes' },
   { id: 'note-composer',        name: 'Note composer',        desc: 'Merge two notes or split one into two' },
-  { id: 'outgoing-links',       name: 'Outgoing links',       desc: 'Show outgoing links and detect unlinked mentions' },
+  { id: 'outgoing-links',       name: 'Outgoing links',       desc: 'Show outgoing links from the current file' },
   { id: 'outline',              name: 'Outline',              desc: 'Show the table of contents for the current note' },
   { id: 'page-preview',         name: 'Page preview',         desc: 'Hover an internal link to preview its content' },
   { id: 'periodic-notes',       name: 'Periodic notes',       desc: 'Create and navigate daily, weekly, monthly, and quarterly notes' },

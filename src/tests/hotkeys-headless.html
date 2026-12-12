@@ -370,6 +370,20 @@ async function runTests() {
     'toggle-italic=' + JSON.stringify(state.hotkeys['toggle-italic'])
   );
 
+  // ── 14. Escape can be bound and dispatched via dispatchCommand.
+  await initHotkeys();
+  setHotkey('close-tab', ['Escape']);
+  assert(
+    'dispatchCommand matches Escape when bound',
+    dispatchCommand(keyEvt('Escape')) === 'close-tab',
+    'matched=' + dispatchCommand(keyEvt('Escape'))
+  );
+  assert(
+    'dispatchCommand does not match Shift+Escape against bare Escape binding',
+    dispatchCommand(keyEvt('Escape', { shiftKey: true })) === null,
+    'matched=' + dispatchCommand(keyEvt('Escape', { shiftKey: true }))
+  );
+
   printResults();
 }
 

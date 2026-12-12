@@ -140,7 +140,7 @@ snippets loader**. Themes are never auto-imported.
 
 | Format | Obsidian (confirmed) | Jasper status |
 |---|---|---|
-| `.canvas` | JSON Canvas: `text`/`file`/`link`/`group` nodes, edges with side/end enums | **Compatible.** Unknown node types dropped; verify unknown extra fields round-trip on save. |
+| `.canvas` | JSON Canvas: `text`/`file`/`link`/`group` nodes, edges with side/end enums | **Compatible.** DOM+SVG renderer for `text`/`file`/`link`/`group` nodes and Bezier edges ([CANVAS.md](CANVAS.md)); unknown node types dropped; unknown extra fields round-trip on save. Rust indexes `file`, `group.background`, and `text` links/tags (`parse_canvas`) and updates them on rename (`rewrite_canvas_files`). |
 | `.base` | YAML; `file.*` props: `file, name, basename, fullname, path, folder, ext, ctime, mtime, size, links, backlinks, embeds, tags`; `file.name` = short name (stem for `.md`) | **Partial.** Only `file.name/path/ext/folder`; block-YAML only (no flow `[..]`/`{..}` or `\|`/`>` scalars). |
 | Path normalization | `normalizePath`: collapse `/`+`\`, strip edge slashes, NBSP/NNBSP→space, **NFC** | **Gap:** no NFC normalization (macOS NFD filenames vs NFC links). |
 | Wikilink resolution | linkpath → closest/shortest, proximity to source | Exact path → basename → stem; ties by depth then lexicographic. No source-relative proximity. |

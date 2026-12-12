@@ -159,7 +159,24 @@ pub fn create_note_at(
     if abs.exists() {
         return Err(VaultError::AlreadyExists);
     }
-    atomic_write_with_mtime(&abs, contents, mtime_ms)?;
+    // Atomically reserve the destination with O_EXCL so two concurrent
+    // creates on the same path cannot race past exists() and overwrite one
+    // another via atomic_write_with_mtime's rename.
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&abs)
+    {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(VaultError::AlreadyExists);
+        }
+        Err(e) => return Err(e.into()),
+    }
+    if let Err(e) = atomic_write_with_mtime(&abs, contents, mtime_ms) {
+        let _ = std::fs::remove_file(&abs);
+        return Err(e);
+    }
     node_for(root, &abs)
 }
 

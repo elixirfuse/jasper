@@ -14,7 +14,7 @@
 // the second layer — it holds even if a `data-action` survives them through a
 // plugin post-processor or a sanitizer regression.
 function _isRenderedNoteContent(el) {
-  return !!(el && typeof el.closest === 'function' && el.closest('.reading-view-body, .page-preview'));
+  return !!(el && typeof el.closest === 'function' && el.closest('.reading-view-body, .page-preview, .canvas-node-markdown'));
 }
 
 function bindEvents() {
@@ -205,24 +205,42 @@ function bindEvents() {
   // matched command id, which handleAction dispatches. Escape still closes any
   // open modal/context-menu regardless of the registry.
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
       if (typeof isSlashCommandsOpen === 'function' && isSlashCommandsOpen()) {
         closeSlashCommands();
         return;
       }
-      closeSettings();
-      closeQuickSwitcher();
-      closeCommandPalette();
-      closeNewNoteModal();
-      if (typeof closeVaultManager === 'function') closeVaultManager();
-      $('help-modal')?.classList.add('hidden');
-      if (typeof cancelNoteComposerConfirm === 'function') cancelNoteComposerConfirm();
-      else $('note-composer-confirm-modal')?.classList.add('hidden');
-      if (typeof closeWebViewerClearDataModal === 'function') closeWebViewerClearDataModal();
-      else $('wv-clear-data-modal')?.classList.add('hidden');
-      if (typeof closeUpdateDialog === 'function') closeUpdateDialog();
-      hideContextMenu();
-      return;
+      const overlayIds = [
+        'settings-modal',
+        'quick-switcher-modal',
+        'command-palette-modal',
+        'new-note-modal',
+        'vault-manager-modal',
+        'help-modal',
+        'note-composer-confirm-modal',
+        'wv-clear-data-modal',
+        'update-dialog',
+        'context-menu',
+      ];
+      const hadOverlay = overlayIds.some(id => {
+        const el = $(id);
+        return el && !el.classList.contains('hidden');
+      });
+      if (hadOverlay) {
+        closeSettings();
+        closeQuickSwitcher();
+        closeCommandPalette();
+        closeNewNoteModal();
+        if (typeof closeVaultManager === 'function') closeVaultManager();
+        $('help-modal')?.classList.add('hidden');
+        if (typeof cancelNoteComposerConfirm === 'function') cancelNoteComposerConfirm();
+        else $('note-composer-confirm-modal')?.classList.add('hidden');
+        if (typeof closeWebViewerClearDataModal === 'function') closeWebViewerClearDataModal();
+        else $('wv-clear-data-modal')?.classList.add('hidden');
+        if (typeof closeUpdateDialog === 'function') closeUpdateDialog();
+        hideContextMenu();
+        return;
+      }
     }
     // Allow keyboard confirmation along tree scopes and custom interactive elements
     if (e.key === 'Enter' || e.key === ' ') {

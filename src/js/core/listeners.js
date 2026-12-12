@@ -62,16 +62,23 @@ function _applyWatcherChangeToTabs(rel_path) {
   }
 }
 
+function _bumpTabVersion(tab) {
+  if (tab) tab._version = (tab._version || 0) + 1;
+}
+
 // Re-read a clean open tab's content from disk after an external change and,
 // if it's the visible active tab, re-render it. Async read is re-validated on
-// resolve (the user may have edited/closed/switched the tab meanwhile).
+// resolve (the user may have edited/closed/switched/saved the tab meanwhile).
 function _refreshCleanTabFromDisk(leaf, tab) {
   if (!tab.path) return;
+  const startVer = tab._version || 0;
   api.readFile(tab.path).then(text => {
     const live = (leaf.tabs || []).find(x => x.id === tab.id);
     if (!live || live.dirty || live.path !== tab.path) return;
+    if ((live._version || 0) !== startVer) return;
     if (live.content === text) return; // unchanged (e.g. our own echoed write)
     live.content = text;
+    _bumpTabVersion(live);
     live._renderedHtml = null;
     if (leaf.activeTabId === live.id && typeof renderEditorForActiveTab === 'function') {
       renderEditorForActiveTab(leaf.id);

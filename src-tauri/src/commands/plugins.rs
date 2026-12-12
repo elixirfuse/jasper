@@ -354,6 +354,32 @@ pub fn uninstall_plugin(state: Session, plugin_id: String) -> Result<(), VaultEr
 /// populated so the frontend can enable/trust/load without re-listing. `NoVault`
 /// if no vault is open; `NotFound` if the folder or its manifest is missing;
 /// `InvalidPath` if the manifest id isn't a safe folder name.
+/// Atomically swap `tmp` into `target` by moving any existing `target` to
+/// `backup` first and restoring `backup` if renaming `tmp` fails.
+fn swap_dir_with_backup(tmp: &Path, target: &Path, backup: &Path) -> std::io::Result<()> {
+    if backup.symlink_metadata().is_ok() {
+        let _ = std::fs::remove_dir_all(backup);
+    }
+    let had_existing = target.symlink_metadata().is_ok();
+    if had_existing {
+        std::fs::rename(target, backup)?;
+    }
+    match std::fs::rename(tmp, target) {
+        Ok(()) => {
+            if had_existing {
+                let _ = std::fs::remove_dir_all(backup);
+            }
+            Ok(())
+        }
+        Err(e) => {
+            if had_existing {
+                let _ = std::fs::rename(backup, target);
+            }
+            Err(e)
+        }
+    }
+}
+
 /// State-free core of [`install_plugin`]. Copies a validated local plugin
 /// folder into `<vault>/.jasper/plugins/<manifest.id>/`.
 ///
@@ -437,10 +463,13 @@ pub(crate) fn install_plugin_from_dir(
                     std::fs::copy(&existing_data, tmp.join(DATA_BACKUP_FILE))?;
                 }
             }
-            if target.exists() {
-                std::fs::remove_dir_all(&target)?;
-            }
-            std::fs::rename(&tmp, &target)
+            let backup = base.join(format!(
+                ".{}.bak-{}-{}",
+                manifest.id,
+                std::process::id(),
+                nanos
+            ));
+            swap_dir_with_backup(&tmp, &target, &backup)
         })
         .map_err(|e| {
             let _ = std::fs::remove_dir_all(&tmp); // don't leak the temp dir
@@ -1254,5 +1283,48 @@ mod tests {
         fs::write(src.path().join("CON.txt"), "bad").unwrap();
         let mut budget = CopyBudget::new();
         assert!(copy_dir_recursive(src.path(), dst.path(), 0, &mut budget).is_err());
+    }
+
+    #[test]
+    fn swap_dir_with_backup_restores_existing_when_rename_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("plug");
+        let missing_tmp = dir.path().join("missing-tmp");
+        let backup = dir.path().join(".plug.bak");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("main.js"), "original()").unwrap();
+
+        let res = swap_dir_with_backup(&missing_tmp, &target, &backup);
+        assert!(res.is_err());
+        assert_eq!(
+            fs::read_to_string(target.join("main.js")).unwrap(),
+            "original()"
+        );
+        assert!(!backup.exists());
+    }
+
+    #[test]
+    fn reinstall_plugin_replaces_files_without_leaving_backup_dir() {
+        let (_guard, root, _plugin_dir) = setup_vault();
+        let src = tempfile::tempdir().unwrap();
+        write_sample_plugin(src.path(), "reinstall-plug");
+        let trusted = BTreeSet::new();
+        install_plugin_from_dir(&root, &src.path().to_string_lossy(), &trusted).unwrap();
+
+        fs::write(src.path().join("main.js"), "console.log('v2');").unwrap();
+        install_plugin_from_dir(&root, &src.path().to_string_lossy(), &trusted).unwrap();
+
+        let dest = plugins_dir(&root).join("reinstall-plug");
+        assert_eq!(
+            fs::read_to_string(dest.join("main.js")).unwrap(),
+            "console.log('v2');"
+        );
+        let leftovers: Vec<_> = fs::read_dir(plugins_dir(&root))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".bak-"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover backups: {leftovers:?}");
     }
 }

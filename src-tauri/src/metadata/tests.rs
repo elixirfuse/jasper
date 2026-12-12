@@ -5,9 +5,12 @@ use super::rewriter::rewrite_text;
 use super::*;
 
 fn fixture() -> PathBuf {
+    static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
-        "jasper_meta_{}_{}",
+        "jasper_meta_{}_{}_{}",
         std::process::id(),
+        n,
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -469,4 +472,115 @@ fn parse_one_skips_frontmatter_links_and_keeps_body_line_numbers() {
     assert_eq!(meta.links.len(), 1);
     assert_eq!(meta.links[0].link, "Real");
     assert_eq!(meta.links[0].line, 5);
+}
+
+#[test]
+fn parse_canvas_indexes_group_background_alongside_file_and_text_links() {
+    let raw = serde_json::json!({
+        "nodes": [
+            { "id": "f1", "type": "file", "file": "Notes/Welcome.md", "x": 0, "y": 0, "width": 200, "height": 100 },
+            { "id": "g1", "type": "group", "label": "BG", "background": "Assets/bg.png", "x": 0, "y": 0, "width": 400, "height": 300 },
+            { "id": "t1", "type": "text", "text": "See [[Ideas]] #work", "x": 10, "y": 10, "width": 100, "height": 60 }
+        ],
+        "edges": []
+    })
+    .to_string();
+    let meta = crate::metadata::parser::parse_canvas(&raw);
+    let links: Vec<&str> = meta.links.iter().map(|l| l.link.as_str()).collect();
+    assert!(links.contains(&"Notes/Welcome.md"), "{links:?}");
+    assert!(links.contains(&"Assets/bg.png"), "{links:?}");
+    assert!(links.contains(&"Ideas"), "{links:?}");
+    assert!(meta.tags.iter().any(|t| t == "work"), "{:?}", meta.tags);
+}
+
+#[test]
+fn rewrite_links_updates_canvas_file_nodes_text_wikilinks_and_preserves_extra() {
+    let root = fixture();
+    let canvas_path = root.join("Board.canvas");
+    let raw = serde_json::json!({
+        "customRoot": 42,
+        "nodes": [
+            { "id": "f1", "type": "file", "file": "Notes/Welcome.md", "extraField": "keep", "x": 0, "y": 0, "width": 200, "height": 100 },
+            { "id": "t1", "type": "text", "text": "Link [[Notes/Welcome#Top|Alias]] and [[Welcome]]", "x": 10, "y": 10, "width": 100, "height": 60 }
+        ],
+        "edges": []
+    })
+    .to_string();
+    std::fs::write(&canvas_path, raw).unwrap();
+
+    let report = rewrite_links(&root, "Notes/Welcome.md", "Notes/Renamed.md").unwrap();
+    assert!(
+        report.touched_files.contains(&"Board.canvas".to_string()),
+        "{:?}",
+        report.touched_files
+    );
+    let updated: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&canvas_path).unwrap()).unwrap();
+    assert_eq!(updated["customRoot"], 42);
+    assert_eq!(updated["nodes"][0]["file"], "Notes/Renamed.md");
+    assert_eq!(updated["nodes"][0]["extraField"], "keep");
+    let text = updated["nodes"][1]["text"].as_str().unwrap();
+    assert!(text.contains("[[Notes/Renamed#Top|Alias]]"), "{text}");
+    assert!(text.contains("[[Renamed]]"), "{text}");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn rewrite_links_updates_canvas_group_background_and_image_file_node() {
+    let root = fixture();
+    let canvas_path = root.join("Media.canvas");
+    let raw = serde_json::json!({
+        "nodes": [
+            { "id": "g1", "type": "group", "background": "img/hero.png", "backgroundStyle": "ratio", "x": 0, "y": 0, "width": 400, "height": 300 },
+            { "id": "f1", "type": "file", "file": "img/hero.png", "x": 10, "y": 10, "width": 200, "height": 200 }
+        ],
+        "edges": []
+    })
+    .to_string();
+    std::fs::write(&canvas_path, raw).unwrap();
+
+    let report = rewrite_links(&root, "img/hero.png", "assets/banner.png").unwrap();
+    assert_eq!(report.links_touched, 2);
+    assert_eq!(report.touched_files, vec!["Media.canvas".to_string()]);
+    let updated: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&canvas_path).unwrap()).unwrap();
+    assert_eq!(updated["nodes"][0]["background"], "assets/banner.png");
+    assert_eq!(updated["nodes"][1]["file"], "assets/banner.png");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn rewrite_links_folder_rename_updates_canvas_and_skips_oversized() {
+    let root = fixture();
+    let canvas_path = root.join("FolderRef.canvas");
+    let raw = serde_json::json!({
+        "nodes": [
+            { "id": "f1", "type": "file", "file": "Notes/Welcome.md", "x": 0, "y": 0, "width": 200, "height": 100 },
+            { "id": "g1", "type": "group", "background": "Notes/bg.png", "x": 0, "y": 0, "width": 400, "height": 300 },
+            { "id": "t1", "type": "text", "text": "See [[Notes/Welcome]]", "x": 0, "y": 0, "width": 100, "height": 60 }
+        ],
+        "edges": []
+    })
+    .to_string();
+    std::fs::write(&canvas_path, raw).unwrap();
+
+    let big_canvas = root.join("Huge.canvas");
+    let mut big_str =
+        String::from(r#"{"nodes":[{"id":"f1","type":"file","file":"Notes/Welcome.md","pad":""#);
+    big_str.push_str(&"a".repeat(crate::fsio::MAX_TEXT_FILE_SIZE as usize));
+    big_str.push_str(r#"","x":0,"y":0,"width":10,"height":10}],"edges":[]}"#);
+    std::fs::write(&big_canvas, &big_str).unwrap();
+
+    let report = rewrite_links(&root, "Notes", "Archive").unwrap();
+    assert!(report
+        .touched_files
+        .contains(&"FolderRef.canvas".to_string()));
+    assert!(!report.touched_files.contains(&"Huge.canvas".to_string()));
+    let updated: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&canvas_path).unwrap()).unwrap();
+    assert_eq!(updated["nodes"][0]["file"], "Archive/Welcome.md");
+    assert_eq!(updated["nodes"][1]["background"], "Archive/bg.png");
+    assert_eq!(updated["nodes"][2]["text"], "See [[Archive/Welcome]]");
+    assert_eq!(std::fs::read_to_string(&big_canvas).unwrap(), big_str);
+    std::fs::remove_dir_all(&root).ok();
 }

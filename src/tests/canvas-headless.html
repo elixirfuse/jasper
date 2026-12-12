@@ -38,6 +38,7 @@
 <head>
   <meta charset="UTF-8" />
   <title>EH-0007 Headless Canvas — parse + render + pan/zoom</title>
+  <link rel="stylesheet" href="../styles/canvas.css" />
   <style>
     body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
     .pass { color: #4caf50; }
@@ -61,7 +62,7 @@
      canvasAddBlankCard wiring, not just call the JS function directly. -->
 <div class="workspace-leaf" data-leaf-id="leaf-click-test">
   <div data-role="view-canvas" style="width:400px;height:300px;">
-    <canvas class="canvas-scene hidden" data-role="canvas-scene"></canvas>
+    <div class="canvas-scene canvas-wrapper hidden" data-role="canvas-scene" tabindex="-1"></div>
     <div class="canvas-empty" data-role="canvas-empty">
       <div class="canvas-empty-options">
         <button class="canvas-add-btn" data-action="canvas-add-blank">Blank card</button>
@@ -78,7 +79,7 @@
      fetched via api.readFile. -->
 <div class="workspace-leaf" data-leaf-id="leaf-loading-test">
   <div data-role="view-canvas" style="width:400px;height:300px;">
-    <canvas class="canvas-scene hidden" data-role="canvas-scene"></canvas>
+    <div class="canvas-scene canvas-wrapper hidden" data-role="canvas-scene" tabindex="-1"></div>
     <div class="canvas-loading hidden" data-role="canvas-loading">Loading...</div>
     <div class="canvas-empty" data-role="canvas-empty">
       <div class="canvas-empty-options">
@@ -131,11 +132,21 @@ function printResults() {
      data-action click path, not a direct function call). -->
 <script src="../js/workspace/workspace.js"></script>
 <script src="../js/canvas/camera.js"></script>
-<script src="../js/canvas/interactions.js"></script>
+<script src="../js/canvas/geometry.js"></script>
+<script src="../js/canvas/node_embeds.js"></script>
+<script src="../js/canvas/node_content.js"></script>
 <script src="../js/canvas/render.js"></script>
+<script src="../js/canvas/canvas_edges.js"></script>
+<script src="../js/canvas/canvas_arrange.js"></script>
+<script src="../js/canvas/canvas_context_menu.js"></script>
+<script src="../js/canvas/canvas_clipboard.js"></script>
+<script src="../js/canvas/menu.js"></script>
+<script src="../js/canvas/interactions_keys.js"></script>
+<script src="../js/canvas/interactions.js"></script>
 <script src="../js/canvas/canvas_parser.js"></script>
 <script src="../js/canvas/canvas_persistence.js"></script>
 <script src="../js/canvas/canvas_undo.js"></script>
+<script src="../js/canvas/canvas_export.js"></script>
 <script src="../js/canvas/canvas.js"></script>
 <script src="../js/workspace/view_registry.js"></script>
 <script src="../js/workspace/views.js"></script>
@@ -240,7 +251,8 @@ const FIXTURE_CANVAS = JSON.stringify({
 
   // ── Acceptance 7: mountCanvasScene stores the model in per-leaf state and
   // draws a frame without throwing.
-  const canvasEl = document.createElement('canvas');
+  const canvasEl = document.createElement('div');
+  canvasEl.className = 'canvas-scene canvas-wrapper';
   const container = document.getElementById('canvas-container');
   container.appendChild(canvasEl);
 
@@ -257,9 +269,9 @@ const FIXTURE_CANVAS = JSON.stringify({
     mountThrew ? String(mountThrew) : 'nodes=' + (leafState && leafState.model.nodes.length),
   );
   assert(
-    'mountCanvasScene() sizes the canvas to its container',
-    canvasEl.width === container.clientWidth && canvasEl.height === container.clientHeight,
-    `canvas=${canvasEl.width}x${canvasEl.height} container=${container.clientWidth}x${container.clientHeight}`,
+    'mountCanvasScene() sizes the scene wrapper to its container',
+    canvasEl.clientWidth === container.clientWidth && canvasEl.clientHeight === container.clientHeight,
+    `scene=${canvasEl.clientWidth}x${canvasEl.clientHeight} container=${container.clientWidth}x${container.clientHeight}`,
   );
 
   // ── Helpers for synthetic pointer/wheel events ─────────────
@@ -348,7 +360,8 @@ const FIXTURE_CANVAS = JSON.stringify({
     window.findNodeById = (node, id) => (node && node.id === id ? node : null);
 
     // Mount a scene so CANVAS_STATE has an entry for this leaf to serialize.
-    const c2 = document.createElement('canvas');
+    const c2 = document.createElement('div');
+    c2.className = 'canvas-scene canvas-wrapper';
     container.appendChild(c2);
     mountCanvasScene('save-leaf', c2, container, parseCanvasFile(FIXTURE_CANVAS));
 
@@ -582,7 +595,8 @@ const FIXTURE_CANVAS = JSON.stringify({
       'set=' + JSON.stringify([...canvasLoadFailedTabs]),
     );
 
-    const c3 = document.createElement('canvas');
+    const c3 = document.createElement('div');
+    c3.className = 'canvas-scene canvas-wrapper';
     container.appendChild(c3);
     mountCanvasScene('leaf-broken', c3, container, parseCanvasFile(FIXTURE_CANVAS));
     scheduleCanvasSave('leaf-broken');

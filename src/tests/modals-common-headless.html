@@ -56,6 +56,7 @@
 
 <div id="tooltip" class="hidden"></div>
 <div id="context-menu" class="hidden"></div>
+<div id="toast" class="toast"></div>
 <div id="output"></div>
 
 <script>
@@ -103,6 +104,8 @@ function printResults() {
 <script src="../js/workspace/workspace.js"></script>
 <script src="../js/core/data.js"></script>
 <script src="../js/ui/modals_common.js"></script>
+<script src="../js/obsidian/events.js"></script>
+<script src="../js/obsidian/ui.js"></script>
 
 <script>
 'use strict';
@@ -277,6 +280,48 @@ async function runTests() {
   assert('context menu: item click still runs its action', ctxActionRan === true);
   assert('context menu: no handler ran from the label', window.__CTX_PWNED__ === undefined);
   hideContextMenu();
+
+  // ── 6. Obsidian Notice & Menu shims drive #toast and #context-menu ────
+  const toastEl = document.getElementById('toast');
+  const notice = new Notice('Plugin saved', 1000);
+  assert(
+    'Notice shows #toast with message text',
+    toastEl.classList.contains('show') && toastEl.textContent === 'Plugin saved',
+    `show=${toastEl.classList.contains('show')} text=${toastEl.textContent}`
+  );
+  notice.hide();
+  assert(
+    'Notice.hide() hides #toast',
+    !toastEl.classList.contains('show'),
+    `show=${toastEl.classList.contains('show')}`
+  );
+
+  let runClicked = 0;
+  let offClicked = 0;
+  const menu = new Menu()
+    .addItem(item => item.setTitle('Run').onClick(() => { runClicked++; }))
+    .addSeparator()
+    .addItem(item => item.setTitle('Off').setDisabled(true).onClick(() => { offClicked++; }));
+  menu.showAtPosition({ x: 10, y: 10 });
+  const menuItems = Array.from(ctxMenu.querySelectorAll('.context-menu-item'));
+  assert(
+    'Menu.showAtPosition renders items and separator in #context-menu',
+    !ctxMenu.classList.contains('hidden') && menuItems.length === 2
+      && !!ctxMenu.querySelector('.context-menu-separator')
+      && menuItems[1].classList.contains('disabled'),
+    ctxMenu.innerHTML
+  );
+  menuItems[1].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  assert('Menu disabled item does not fire onClick', offClicked === 0);
+  menuItems[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  assert(
+    'Menu enabled item fires onClick and hides menu',
+    runClicked === 1 && ctxMenu.classList.contains('hidden'),
+    `runClicked=${runClicked} hidden=${ctxMenu.classList.contains('hidden')}`
+  );
+  menu.showAtPosition({ x: 10, y: 10 });
+  menu.hide();
+  assert('Menu.hide() hides #context-menu', ctxMenu.classList.contains('hidden'));
 
   printResults();
 }

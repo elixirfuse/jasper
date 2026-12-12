@@ -350,3 +350,19 @@ fn new_note_folder_rejects_traversal_and_keeps_safe_paths() {
         assert_eq!(cfg["new_note_folder"], expected, "input {input}");
     }
 }
+
+#[test]
+fn font_size_rejects_u64_truncation_and_out_of_range_values() {
+    for (input, expected) in [
+        (json!(8u64), json!(8)),
+        (json!(72u64), json!(72)),
+        (json!(7u64), json!(16)),
+        (json!(73u64), json!(16)),
+        (json!(4_294_967_306u64), json!(16)), // (1 << 32) + 10 must not truncate to 10
+    ] {
+        let (_guard, root) = common::build_vault();
+        write_config_file(&root, "appearance", json!({ "font_size": input.clone() }));
+        let cfg = load_vault_config(&root).expect("load");
+        assert_eq!(cfg["font_size"], expected, "input {input}");
+    }
+}

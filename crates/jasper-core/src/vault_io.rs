@@ -243,6 +243,11 @@ pub fn collect_indexable_files(root: &Path) -> Vec<PathBuf> {
     collect_by_ext(root, &["md", "canvas"])
 }
 
+/// Walk `root`, collect `.canvas` file paths, skipping hidden segments.
+pub fn collect_canvas_files(root: &Path) -> Vec<PathBuf> {
+    collect_by_ext(root, &["canvas"])
+}
+
 fn collect_by_ext(root: &Path, exts: &[&str]) -> Vec<PathBuf> {
     WalkDir::new(root)
         .sort_by_file_name()

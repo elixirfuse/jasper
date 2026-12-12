@@ -244,3 +244,27 @@ document.addEventListener('click', e => {
   const target = pane && Array.from(pane.querySelectorAll('[id]')).find(el => el.id === id);
   if (target) target.scrollIntoView({ block: 'center' });
 });
+
+// Plugin API bridge (obsidian/markdown.js -> MarkdownRenderer.renderMarkdown).
+// Renders a markdown fragment via the backend pulldown-cmark + ammonia
+// pipeline when running in Tauri, then re-sanitizes, rewrites vault media
+// URLs, and runs post-processors; falls back to inert plain text if Tauri
+// IPC is unavailable or fails.
+window._renderMarkdown = async function _renderMarkdownForPlugin(markdown, el, sourcePath, _component) {
+  if (!el) return;
+  const md = String(markdown ?? '');
+  if (window.__TAURI__ && typeof api !== 'undefined' && typeof api.renderMarkdownFragment === 'function') {
+    try {
+      const html = await api.renderMarkdownFragment(md);
+      el.innerHTML = _sanitizeHtml(html);
+      await _rewriteMediaSrcs(el);
+      if (el.isConnected && typeof runPostProcessors === 'function') {
+        await runPostProcessors(el, sourcePath || '');
+      }
+      return;
+    } catch (_) {
+      // Fall back to inert plain text below on IPC failure.
+    }
+  }
+  el.textContent = md;
+};

@@ -394,7 +394,7 @@ TRANSLATIONS["nl"] = {
   "settings.core_plugins.plugin_name.note-composer": "Notitie-editor",
   "settings.core_plugins.plugin_desc.note-composer": "Voeg twee notities samen of splits er één in twee",
   "settings.core_plugins.plugin_name.outgoing-links": "Uitgaande links",
-  "settings.core_plugins.plugin_desc.outgoing-links": "Toon uitgaande links en detecteer niet-gelinkte vermeldingen",
+  "settings.core_plugins.plugin_desc.outgoing-links": "Toon uitgaande links vanuit het huidige bestand",
   "settings.core_plugins.plugin_name.outline": "Overzicht",
   "settings.core_plugins.plugin_desc.outline": "Toon de inhoudsopgave van de huidige notitie",
   "settings.core_plugins.plugin_name.page-preview": "Paginavoorbeeld",

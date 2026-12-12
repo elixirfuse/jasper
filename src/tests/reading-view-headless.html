@@ -483,6 +483,9 @@ window.__TAURI__ = {
         if (args && args.rel === 'Handout.md') return Promise.resolve(PDF_HTML);
         return Promise.resolve(MOCK_HTML);
       }
+      if (cmd === 'render_markdown_fragment') {
+        return Promise.resolve('<p><strong>Plugin</strong> <script>window.__fragXss=1<\/script>fragment</p>');
+      }
       if (cmd === 'get_resource_prefix') {
         return Promise.resolve('jasper-vault://test-token/');
       }
@@ -1152,6 +1155,20 @@ async function runTests() {
     'DOMPurify keeps class alongside the allowed data-* (callout styling hook)',
     !!sDiv && sDiv.getAttribute('class') === 'callout',
     'class=' + (sDiv && sDiv.getAttribute('class')),
+  );
+
+  // ── 9. Plugin MarkdownRenderer bridge (window._renderMarkdown) ─────────
+  const pluginHost = document.createElement('div');
+  assert(
+    'window._renderMarkdown is wired on reading_view.js load',
+    typeof window._renderMarkdown === 'function',
+  );
+  await window._renderMarkdown('**Plugin** fragment', pluginHost, 'Note.md', null);
+  assert(
+    'window._renderMarkdown renders sanitized fragment HTML into target element',
+    !!pluginHost.querySelector('strong') && pluginHost.textContent.includes('fragment')
+      && !pluginHost.querySelector('script') && window.__fragXss === undefined,
+    pluginHost.innerHTML,
   );
 
   printResults();

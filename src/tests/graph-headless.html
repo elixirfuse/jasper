@@ -927,6 +927,23 @@ function dispatchAt(type, clientX, clientY, opts) {
     JSON.stringify(_openCalls),
   );
 
+  // ── Acceptance 20: teardown mid-fetch aborts the pending drawGraph ──
+  {
+    let resolveEdges;
+    const origGetGraphEdges = api.getGraphEdges;
+    api.getGraphEdges = () => new Promise(r => { resolveEdges = r; });
+    const pendingDraw = drawGraph('leaf-test');
+    _teardownGraph('leaf-test');
+    resolveEdges(MOCK_EDGES);
+    await pendingDraw;
+    api.getGraphEdges = origGetGraphEdges;
+    assert(
+      'teardown mid-fetch prevents zombie rAF loop and interaction listeners',
+      leafState.animFrame === null && leafState.kick === null && leafState.interactionCtl === null,
+      'animFrame=' + leafState.animFrame + ' kick=' + !!leafState.kick + ' ctl=' + !!leafState.interactionCtl,
+    );
+  }
+
   printResults();
 })();
 </script>

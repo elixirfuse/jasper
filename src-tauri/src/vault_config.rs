@@ -317,10 +317,7 @@ pub fn validate_config(merged: &mut Map<String, Value>) {
     }
     // font_size: must be an integer in 8..=72.
     if let Some(v) = merged.get("font_size") {
-        let ok = v
-            .as_u64()
-            .map(|n| (8..=72).contains(&(n as u32)))
-            .unwrap_or(false);
+        let ok = v.as_u64().is_some_and(|n| (8..=72).contains(&n));
         if !ok {
             eprintln!("[vault_config] invalid font_size, using default");
             merged.insert("font_size".into(), Value::Number(DEFAULT_FONT_SIZE.into()));

@@ -96,6 +96,7 @@ function scheduleCanvasSave(leafId) {
   const tab = leaf ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
   if (!tab || tab.path == null) return; // only vault-backed canvas files persist
   if (canvasLoadFailedTabs.has(tab.id)) return; // never overwrite an unreadable file
+  tab._version = (tab._version || 0) + 1;
   if (!tab.dirty) {
     tab.dirty = true;
     renderTabs(leafId);
@@ -115,6 +116,7 @@ async function saveActiveCanvasTab(tabId, leafId) {
   try {
     await api.writeFile(tab.path, snapshot);
     if (serializeCanvasModel(canvasState) === snapshot) {
+      tab._version = (tab._version || 0) + 1;
       tab.dirty = false;
       renderTabs(leaf.id);
     }

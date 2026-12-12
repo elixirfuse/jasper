@@ -80,10 +80,19 @@ impl WorkerHandle {
         self.tx
             .send(job)
             .map_err(|_| VaultError::Io("mutation worker dropped job".into()))?;
-        // Wait for the worker to dequeue this job and signal it started
-        // (bounded by queue depth × execution time of jobs ahead).
-        if started_rx.recv().is_err() {
-            return Err(VaultError::Io("mutation worker disconnected".into()));
+        // Wait for the worker to dequeue this job and signal it started,
+        // bounded by the watchdog so a wedged earlier job cannot hang
+        // subsequent submitters forever.
+        match started_rx.recv_timeout(self.watchdog) {
+            Ok(()) => {}
+            Err(RecvTimeoutError::Timeout) => {
+                return Err(VaultError::Io(
+                    "watchdog: file mutation timed out waiting in queue".into(),
+                ));
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(VaultError::Io("mutation worker disconnected".into()));
+            }
         }
         // Now start the watchdog clock — only actual execution time counts.
         match reply_rx.recv_timeout(self.watchdog) {
@@ -155,7 +164,11 @@ impl FsioWorker {
                 for job in rx {
                     // Signal the submitter that this job has started executing
                     // so it only counts execution time against the watchdog (#36).
-                    let _ = job.started.send(());
+                    // If the submitter already timed out waiting in the queue,
+                    // skip running the stale mutation.
+                    if job.started.send(()).is_err() {
+                        continue;
+                    }
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job.run))
                         .unwrap_or_else(|payload| {
                             let msg = payload
@@ -367,6 +380,54 @@ mod tests {
         // After drop the thread has exited; submitting through a dropped worker
         // isn't possible (tx is taken), but we can assert the counter advanced.
         assert_eq!(counter.load(Ordering::SeqCst), 1);
+    }
+
+    // ── Queue wait timeout when an earlier job stalls ──
+    #[test]
+    fn queue_wait_times_out_and_skips_abandoned_job() {
+        let worker = FsioWorker::spawn_with_watchdog(Duration::from_millis(50));
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let (entered_tx, entered_rx) = mpsc::channel::<()>();
+        let handle1 = worker.tx.as_ref().unwrap().clone();
+        let w1 = WorkerHandle {
+            tx: handle1,
+            watchdog: Duration::from_millis(50),
+        };
+        let t1 = std::thread::spawn(move || {
+            w1.submit(move || {
+                let _ = entered_tx.send(());
+                let _ = release_rx.recv_timeout(Duration::from_secs(2));
+                Ok(())
+            })
+        });
+        entered_rx.recv().unwrap();
+
+        let second_ran = Arc::new(AtomicUsize::new(0));
+        let second_ran_bg = Arc::clone(&second_ran);
+        let start = std::time::Instant::now();
+        let res = worker.submit(move || {
+            second_ran_bg.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+        assert!(
+            matches!(res, Err(VaultError::Io(ref msg)) if msg.contains("watchdog")),
+            "expected queue watchdog timeout, got {res:?}"
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "queue wait took too long: {:?}",
+            start.elapsed()
+        );
+
+        let _ = release_tx.send(());
+        let _ = t1.join().unwrap();
+        // Flush a third job to ensure the worker finished draining job 2.
+        worker.submit(|| Ok(())).unwrap();
+        assert_eq!(
+            second_ran.load(Ordering::SeqCst),
+            0,
+            "abandoned second job must be skipped after queue timeout"
+        );
     }
 
     // Local Mutex import alias to avoid pulling std::sync::Mutex into the test

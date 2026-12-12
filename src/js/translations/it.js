@@ -404,7 +404,7 @@ TRANSLATIONS["it"] = {
   "settings.core_plugins.plugin_name.note-composer": "Compositore di note",
   "settings.core_plugins.plugin_desc.note-composer": "Unisci due note o dividi una nota a metà",
   "settings.core_plugins.plugin_name.outgoing-links": "Collegamenti in uscita",
-  "settings.core_plugins.plugin_desc.outgoing-links": "Mostra i collegamenti in uscita e rileva le menzioni non collegate",
+  "settings.core_plugins.plugin_desc.outgoing-links": "Mostra i collegamenti in uscita dal file corrente",
   "settings.core_plugins.plugin_name.outline": "Sumário",
   "settings.core_plugins.plugin_desc.outline": "Mostra la tavola dei contenuti per la nota corrente",
   "settings.core_plugins.plugin_name.page-preview": "Anteprima della pagina",

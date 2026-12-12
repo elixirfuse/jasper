@@ -404,7 +404,7 @@ TRANSLATIONS["ru"] = {
   "settings.core_plugins.plugin_name.note-composer": "Редактор заметок (Note composer)",
   "settings.core_plugins.plugin_desc.note-composer": "Объединять две заметки или разделять одну заметку на две части",
   "settings.core_plugins.plugin_name.outgoing-links": "Исходящие ссылки",
-  "settings.core_plugins.plugin_desc.outgoing-links": "Исходящие ссылки и обнаружение неупомянутых упоминаний",
+  "settings.core_plugins.plugin_desc.outgoing-links": "Показывать исходящие ссылки из текущего файла",
   "settings.core_plugins.plugin_name.outline": "Структура",
   "settings.core_plugins.plugin_desc.outline": "Показывать оглавление для текущей заметки",
   "settings.core_plugins.plugin_name.page-preview": "Предпросмотр страниц",

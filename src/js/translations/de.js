@@ -405,7 +405,7 @@ TRANSLATIONS["de"] = {
   "settings.core_plugins.plugin_name.note-composer": "Notizen-Komponist",
   "settings.core_plugins.plugin_desc.note-composer": "Führen Sie zwei Notizen zusammen oder teilen Sie eine Notiz in zwei Hälften",
   "settings.core_plugins.plugin_name.outgoing-links": "Ausgehende Links",
-  "settings.core_plugins.plugin_desc.outgoing-links": "Zeigt ausgehende Links an und erkennt nicht verlinkte Erwähnungen",
+  "settings.core_plugins.plugin_desc.outgoing-links": "Zeigt ausgehende Links der aktuellen Datei an",
   "settings.core_plugins.plugin_name.outline": "Gliederung",
   "settings.core_plugins.plugin_desc.outline": "Zeigt das Inhaltsverzeichnis für die aktuelle Notiz an",
   "settings.core_plugins.plugin_name.page-preview": "Seitenvorschau",

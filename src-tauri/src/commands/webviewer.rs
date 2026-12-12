@@ -4,7 +4,6 @@
 //! to avoid WebView2 deadlocks on Windows.
 
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Rect, WebviewBuilder, WebviewUrl};
-use tauri_plugin_opener::OpenerExt;
 
 use crate::webviewer::{fetch_reader_page, validate_label, validate_web_url, ReaderPage};
 
@@ -159,12 +158,7 @@ pub async fn webviewer_clear_data(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub async fn webviewer_open_external(app: AppHandle, url: String) -> Result<(), String> {
     let parsed = validate_web_url(&url)?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err("external open requires http or https".into());
-    }
-    app.opener()
-        .open_url(parsed.as_str(), None::<&str>)
-        .map_err(|e| e.to_string())
+    crate::nav_policy::open_external_http_url(&app, &parsed)
 }
 
 #[tauri::command]

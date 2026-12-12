@@ -63,5 +63,8 @@ class Notice {
   }
   hide() {
     this.hidden = true;
+    if (typeof window._hideNotice === 'function') {
+      window._hideNotice();
+    }
   }
 }

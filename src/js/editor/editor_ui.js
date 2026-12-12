@@ -292,7 +292,10 @@ const EDITOR_SAVE_DELAY = 500;
 function onEditorDocChange(leafId, doc) {
   const leaf = findNodeById(state.workspace.root, leafId);
   const tab = leaf ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
-  if (tab) tab.content = doc;
+  if (tab) {
+    tab.content = doc;
+    tab._version = (tab._version || 0) + 1;
+  }
   updateWordCountFromDoc(doc);
   if (typeof scheduleSidebarViewsRefresh === 'function') scheduleSidebarViewsRefresh();
   if (!tab || tab.path == null) return; // only vault-backed files persist
@@ -449,6 +452,7 @@ async function saveActiveTab(tabId, leafId) {
     if (typeof refreshCanvasFileEmbeds === 'function') refreshCanvasFileEmbeds(tab.path);
     // Only clear dirty if no newer edits arrived; otherwise a later debounce saves them.
     if (tab.content === snapshot) {
+      tab._version = (tab._version || 0) + 1;
       tab.dirty = false;
       renderTabs(leaf.id);
       if (leaf.activeTabId === tab.id) {

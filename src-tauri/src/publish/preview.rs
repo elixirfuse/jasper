@@ -20,6 +20,7 @@ use crate::VaultError;
 mod tests;
 
 const MAX_CONCURRENT_CONNS: usize = 16;
+const MAX_PREVIEW_FILE_BYTES: u64 = 100 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -109,7 +110,7 @@ pub async fn start_preview(
                     let root = canon_root.clone();
                     tokio::spawn(async move {
                         let _permit = permit;
-                        let _ = handle_connection(stream, &root).await;
+                        let _ = handle_connection(stream, &root, port).await;
                     });
                 }
             }
@@ -124,15 +125,42 @@ pub async fn start_preview(
     })
 }
 
-async fn handle_connection(mut stream: TcpStream, root: &Path) -> std::io::Result<()> {
+/// Validate that an HTTP `Host` header refers strictly to loopback (bare or
+/// with the preview server's bound port), defending against DNS rebinding.
+pub(crate) fn is_valid_loopback_host(raw: &str, port: u16) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.bytes().any(|b| b.is_ascii_whitespace()) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower == "localhost"
+        || lower == "127.0.0.1"
+        || lower == "[::1]"
+        || lower == format!("localhost:{port}")
+        || lower == format!("127.0.0.1:{port}")
+        || lower == format!("[::1]:{port}")
+}
+
+/// Reject preview assets exceeding `max` bytes before reading into memory.
+pub(crate) fn check_preview_file_size(len: u64, max: u64) -> Result<(), u16> {
+    if len > max {
+        Err(413)
+    } else {
+        Ok(())
+    }
+}
+
+async fn handle_connection(mut stream: TcpStream, root: &Path, port: u16) -> std::io::Result<()> {
     let mut reader = BufReader::new(&mut stream);
     let mut request_line = String::new();
     let n = reader.read_line(&mut request_line).await?;
     if n == 0 {
         return Ok(());
     }
-    // Drain request headers (capped)
+    // Drain request headers (capped) and validate Host against DNS rebinding.
     let mut header_line = String::new();
+    let mut host_header: Option<String> = None;
+    let mut duplicate_host = false;
     for _ in 0..64 {
         header_line.clear();
         if reader.read_line(&mut header_line).await? == 0
@@ -141,6 +169,36 @@ async fn handle_connection(mut stream: TcpStream, root: &Path) -> std::io::Resul
         {
             break;
         }
+        if let Some((name, val)) = header_line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("host") {
+                if host_header.is_some() {
+                    duplicate_host = true;
+                } else {
+                    host_header = Some(val.trim().to_owned());
+                }
+            }
+        }
+    }
+
+    let Some(host) = host_header.filter(|_| !duplicate_host) else {
+        return write_response(
+            &mut stream,
+            400,
+            "text/plain; charset=utf-8",
+            b"Bad Request",
+            true,
+        )
+        .await;
+    };
+    if !is_valid_loopback_host(&host, port) {
+        return write_response(
+            &mut stream,
+            403,
+            "text/plain; charset=utf-8",
+            b"Forbidden",
+            true,
+        )
+        .await;
     }
 
     let mut parts = request_line.split_whitespace();
@@ -153,6 +211,17 @@ async fn handle_connection(mut stream: TcpStream, root: &Path) -> std::io::Resul
     let path_only = raw_target.split('?').next().unwrap_or("/");
     match resolve_preview_file(root, path_only) {
         Ok(file_path) => {
+            let meta = tokio::fs::metadata(&file_path).await?;
+            if let Err(code) = check_preview_file_size(meta.len(), MAX_PREVIEW_FILE_BYTES) {
+                return write_response(
+                    &mut stream,
+                    code,
+                    "text/plain; charset=utf-8",
+                    b"Payload Too Large",
+                    method == "HEAD",
+                )
+                .await;
+            }
             let bytes = tokio::fs::read(&file_path).await?;
             let mime = mime_for_path(&file_path);
             write_response(&mut stream, 200, mime, &bytes, method == "HEAD").await
@@ -223,6 +292,7 @@ async fn write_response(
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        413 => "Payload Too Large",
         _ => "Error",
     };
     let head = format!(

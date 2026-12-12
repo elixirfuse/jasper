@@ -229,6 +229,23 @@ fn handle_navigation(webview: &Webview<Wry>, url: &Url) -> bool {
     }
 }
 
+/// Return `true` if `url` is an `http`/`https` URL that `classify` permits
+/// opening in the OS browser.
+pub fn can_open_external_http(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https") && classify(url) == NavDecision::OpenExternal
+}
+
+/// Open an `http`/`https` URL in the OS default browser only after checking
+/// [`classify`].
+pub fn open_external_http_url(app: &tauri::AppHandle, url: &Url) -> Result<(), String> {
+    if !can_open_external_http(url) {
+        return Err("navigation policy denied external open".into());
+    }
+    app.opener()
+        .open_url(url.as_str(), None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
 /// Best-effort hand-off to the OS default browser. Logs on failure; never
 /// panics (the navigation was already cancelled by the caller returning
 /// `false`).
@@ -619,5 +636,19 @@ mod tests {
                 "{kind}"
             );
         }
+    }
+
+    #[test]
+    fn can_open_external_http_enforces_nav_policy() {
+        assert!(can_open_external_http(&u("https://example.com")));
+        assert!(can_open_external_http(&u("http://example.org/path")));
+
+        assert!(!can_open_external_http(&u("https://tauri.localhost/")));
+        assert!(!can_open_external_http(&u("javascript:alert(1)")));
+        assert!(!can_open_external_http(&u("file:///etc/passwd")));
+        assert!(!can_open_external_http(&u("mailto:a@b.com")));
+        assert!(!can_open_external_http(&u("ftp://example.com")));
+        let bidi = Url::parse("https://example.com/\u{202E}evil").unwrap();
+        assert!(!can_open_external_http(&bidi));
     }
 }

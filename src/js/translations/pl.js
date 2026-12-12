@@ -404,7 +404,7 @@ TRANSLATIONS["pl"] = {
   "settings.core_plugins.plugin_name.note-composer": "Kompozytor notatek",
   "settings.core_plugins.plugin_desc.note-composer": "Połącz dwie notatki lub podziel jedną notatkę na dwie",
   "settings.core_plugins.plugin_name.outgoing-links": "Linki wychodzące",
-  "settings.core_plugins.plugin_desc.outgoing-links": "Pokazuj linki wychodzące i wykrywaj niepowiązane wzmianki",
+  "settings.core_plugins.plugin_desc.outgoing-links": "Pokazuj linki wychodzące z bieżącego pliku",
   "settings.core_plugins.plugin_name.outline": "Sumário",
   "settings.core_plugins.plugin_desc.outline": "Mostra la tavola dei contenuti per la nota corrente",
   "settings.core_plugins.plugin_name.page-preview": "Podgląd strony",

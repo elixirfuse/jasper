@@ -208,11 +208,26 @@ class Menu {
   }
   addSeparator() { this._items.push({ isSeparator: true }); return this; }
   showAtPosition(pos) {
-    // Stub: real impl creates a context menu div. For now, log.
+    if (typeof showContextMenu === 'function') {
+      const mapped = this._items.map(item => {
+        if (item.isSeparator) return null;
+        return {
+          label: String(item.title ?? ''),
+          disabled: !!item.disabled,
+          action: () => {
+            if (typeof item.onClick === 'function') item.onClick();
+          },
+        };
+      });
+      showContextMenu((pos && pos.x) || 0, (pos && pos.y) || 0, mapped);
+      return;
+    }
     console.log('[menu]', this._items);
   }
   showAtMouseEvent(evt) { this.showAtPosition({ x: evt.clientX, y: evt.clientY }); }
-  hide() {}
+  hide() {
+    if (typeof hideContextMenu === 'function') hideContextMenu();
+  }
 }
 
 // ── Type stubs ─────────────────────────────────────────────────────────

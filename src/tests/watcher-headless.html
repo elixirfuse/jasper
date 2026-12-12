@@ -331,6 +331,37 @@ async function runEventTest() {
   await _capturedEvent.cb({ payload: [] });
   assert('An empty batch does not reload the tree', treeReads === 1, 'readVaultTree calls=' + treeReads);
 
+  // ── Stale readFile response must not revert newer content after a clean save ──
+  const raceTab = {
+    id: 'clean-race',
+    title: 'Race',
+    type: 'md',
+    path: 'Race.md',
+    dirty: false,
+    content: 'v1',
+    _version: 1,
+  };
+  leaf.tabs.push(raceTab);
+  let resolveStaleRead;
+  api.readFile = function() {
+    return new Promise(resolve => { resolveStaleRead = resolve; });
+  };
+  api.readVaultTree = function() {
+    return Promise.resolve([{ kind: 'file', name: 'Race.md', rel_path: 'Race.md', depth: 0 }]);
+  };
+  await _capturedEvent.cb({ payload: [{ kind: 'modified', rel_path: 'Race.md' }] });
+  // Simulate a local edit + clean save while the watcher's readFile is still in flight.
+  raceTab.content = 'v2-saved';
+  _bumpTabVersion(raceTab);
+  raceTab.dirty = false;
+  resolveStaleRead('v1-stale-from-disk');
+  await new Promise(r => setTimeout(r, 0));
+  assert(
+    'Stale readFile response does not overwrite newer clean-saved content',
+    raceTab.content === 'v2-saved',
+    'content=' + raceTab.content
+  );
+
   printResults();
 }
 

@@ -141,6 +141,7 @@ async function _refreshOpenTabsForPath(relPath) {
   }
   for (const { leaf, tab } of matching) {
     tab.content = freshText;
+    tab._version = (tab._version || 0) + 1;
     tab.dirty = false;
     if (leaf.activeTabId === tab.id) {
       const handle = typeof getEditorHandle === 'function' ? getEditorHandle(leaf.id) : null;
@@ -312,6 +313,7 @@ function _runExtractPicker(ctx, defaultName) {
         editorSaveTimers.delete(leaf.id);
       }
       tab.content = report.new_source_content;
+      tab._version = (tab._version || 0) + 1;
       tab.dirty = false;
       renderTabs(leaf.id);
       const titleEl = _leafEl(leaf.id, 'active-file-title');

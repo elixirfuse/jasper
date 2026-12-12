@@ -394,7 +394,7 @@ TRANSLATIONS["vi"] = {
   "settings.core_plugins.plugin_name.note-composer": "Trình soạn ghi chú",
   "settings.core_plugins.plugin_desc.note-composer": "Gộp hai ghi chú hoặc tách một ghi chú thành hai",
   "settings.core_plugins.plugin_name.outgoing-links": "Liên kết đi",
-  "settings.core_plugins.plugin_desc.outgoing-links": "Hiển thị liên kết đi và phát hiện các đề cập chưa được liên kết",
+  "settings.core_plugins.plugin_desc.outgoing-links": "Hiển thị liên kết đi từ tệp hiện tại",
   "settings.core_plugins.plugin_name.outline": "Mục lục",
   "settings.core_plugins.plugin_desc.outline": "Hiển thị mục lục của ghi chú hiện tại",
   "settings.core_plugins.plugin_name.page-preview": "Xem trước trang",

@@ -405,7 +405,7 @@ TRANSLATIONS["zh"] = {
   "settings.core_plugins.plugin_name.note-composer": "笔记合并与拆分",
   "settings.core_plugins.plugin_desc.note-composer": "合并两个笔记或将一个笔记拆分为两个",
   "settings.core_plugins.plugin_name.outgoing-links": "出链",
-  "settings.core_plugins.plugin_desc.outgoing-links": "显示出链并检测未链接的提及",
+  "settings.core_plugins.plugin_desc.outgoing-links": "显示当前文件的出链",
   "settings.core_plugins.plugin_name.outline": "大纲视图",
   "settings.core_plugins.plugin_desc.outline": "显示当前笔记的目录",
   "settings.core_plugins.plugin_name.page-preview": "页面预览",

@@ -405,7 +405,7 @@ TRANSLATIONS["ko"] = {
   "settings.core_plugins.plugin_name.note-composer": "노트 합치기/나누기",
   "settings.core_plugins.plugin_desc.note-composer": "두 노트를 하나로 병합하거나 하나의 노트를 둘로 분할합니다",
   "settings.core_plugins.plugin_name.outgoing-links": "나가는 링크",
-  "settings.core_plugins.plugin_desc.outgoing-links": "현재 노트에서 나가는 링크를 표시하고 연결되지 않은 언급을 감지합니다",
+  "settings.core_plugins.plugin_desc.outgoing-links": "현재 파일에서 나가는 링크를 표시합니다",
   "settings.core_plugins.plugin_name.outline": "개요",
   "settings.core_plugins.plugin_desc.outline": "현재 노트의 목차를 표시합니다",
   "settings.core_plugins.plugin_name.page-preview": "페이지 미리보기",

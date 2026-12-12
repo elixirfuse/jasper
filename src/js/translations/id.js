@@ -394,7 +394,7 @@ TRANSLATIONS["id"] = {
   "settings.core_plugins.plugin_name.note-composer": "Penyusun catatan",
   "settings.core_plugins.plugin_desc.note-composer": "Gabungkan dua catatan atau pisahkan satu catatan menjadi dua",
   "settings.core_plugins.plugin_name.outgoing-links": "Tautan keluar",
-  "settings.core_plugins.plugin_desc.outgoing-links": "Tampilkan tautan keluar dan deteksi sebutan yang belum ditautkan",
+  "settings.core_plugins.plugin_desc.outgoing-links": "Tampilkan tautan keluar dari file saat ini",
   "settings.core_plugins.plugin_name.outline": "Garis besar",
   "settings.core_plugins.plugin_desc.outline": "Tampilkan daftar isi untuk catatan saat ini",
   "settings.core_plugins.plugin_name.page-preview": "Pratinjau halaman",

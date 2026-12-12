@@ -36,11 +36,14 @@
     .pass { color: #4caf50; }
     .fail { color: #f44336; font-weight: bold; }
     pre  { margin: 0; }
+    .hidden { display: none; }
     #output { position: absolute; top: 0; left: 0; right: 0; }
   </style>
 </head>
 <body>
 
+<div id="settings-modal" class="hidden"></div>
+<div id="context-menu" class="hidden"></div>
 <div id="output"></div>
 
 <script>
@@ -100,6 +103,12 @@ function _bindSearchInput() {}
 function setupResize() {}
 function setupSplitResize() {}
 function setupTooltips() {}
+function closeSettings() { $('settings-modal')?.classList.add('hidden'); }
+function closeQuickSwitcher() {}
+function closeCommandPalette() {}
+function closeNewNoteModal() {}
+let _escapeHotkeyCmd = null;
+function dispatchCommand(e) { return e.key === 'Escape' ? _escapeHotkeyCmd : null; }
 </script>
 
 <!-- modals_common.js: real hideContextMenu (the click handler calls it);
@@ -183,6 +192,27 @@ function runTests() {
     _tableDispatched.length === 1 && _tableDispatched[0] === 'insert-row',
     `dispatched=${JSON.stringify(_tableDispatched)}`
   );
+
+  // ── 4. Escape closes an open modal without firing bound Escape hotkeys,
+  // and dispatches the Escape hotkey when no overlay is open.
+  _dispatched = [];
+  _escapeHotkeyCmd = 'close-tab';
+  const modal = $('settings-modal');
+  modal.classList.remove('hidden');
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  assert(
+    'Escape closes an open overlay without dispatching hotkey',
+    modal.classList.contains('hidden') && _dispatched.length === 0,
+    `hidden=${modal.classList.contains('hidden')} dispatched=${JSON.stringify(_dispatched)}`
+  );
+
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  assert(
+    'Escape reaches hotkey dispatch when no overlay is open',
+    _dispatched.length === 1 && _dispatched[0] === 'close-tab',
+    `dispatched=${JSON.stringify(_dispatched)}`
+  );
+  _escapeHotkeyCmd = null;
 
   printResults();
 }

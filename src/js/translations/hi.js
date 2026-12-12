@@ -404,7 +404,7 @@ TRANSLATIONS["hi"] = {
   "settings.core_plugins.plugin_name.note-composer": "नोट कंपोजर",
   "settings.core_plugins.plugin_desc.note-composer": "दो नोट्स को मर्ज करें या एक नोट को दो में विभाजित करें",
   "settings.core_plugins.plugin_name.outgoing-links": "आउटगोइंग लिंक",
-  "settings.core_plugins.plugin_desc.outgoing-links": "आउटगोइंग लिंक दिखाएं और अनलिंक्ด उल्लेखों का पता लगाएं",
+  "settings.core_plugins.plugin_desc.outgoing-links": "वर्तमान फ़ाइल से आउटगोइंग लिंक दिखाएं",
   "settings.core_plugins.plugin_name.outline": "Sumário",
   "settings.core_plugins.plugin_desc.outline": "वर्तमान नोट के लिए सामग्री तालिका दिखाएं",
   "settings.core_plugins.plugin_name.page-preview": "पृष्ठ पूर्वावलोकन",

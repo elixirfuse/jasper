@@ -404,7 +404,7 @@ TRANSLATIONS["pt"] = {
   "settings.core_plugins.plugin_name.note-composer": "Compositor de notas",
   "settings.core_plugins.plugin_desc.note-composer": "Mesclar duas notas ou dividir uma nota em duas",
   "settings.core_plugins.plugin_name.outgoing-links": "Links de saída",
-  "settings.core_plugins.plugin_desc.outgoing-links": "Mostrar links de saída e detectar menções não vinculadas",
+  "settings.core_plugins.plugin_desc.outgoing-links": "Mostrar links de saída do arquivo atual",
   "settings.core_plugins.plugin_name.outline": "Sumário",
   "settings.core_plugins.plugin_desc.outline": "Mostrar o índice para a nota atual",
   "settings.core_plugins.plugin_name.page-preview": "Visualização de página",

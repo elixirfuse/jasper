@@ -404,7 +404,7 @@ TRANSLATIONS["tr"] = {
   "settings.core_plugins.plugin_name.note-composer": "Not oluşturucu",
   "settings.core_plugins.plugin_desc.note-composer": "İki notu birleştirin veya bir notu ikiye bölün",
   "settings.core_plugins.plugin_name.outgoing-links": "Giden bağlantılar",
-  "settings.core_plugins.plugin_desc.outgoing-links": "Giden bağlantıları gösterin ve bağlantısız bahsetmeleri tespit edin",
+  "settings.core_plugins.plugin_desc.outgoing-links": "Mevcut dosyadan giden bağlantıları göster",
   "settings.core_plugins.plugin_name.outline": "Sumário",
   "settings.core_plugins.plugin_desc.outline": "Mevcut not için içindekiler tablosunu göster",
   "settings.core_plugins.plugin_name.page-preview": "Sayfa önizlemesi",

@@ -405,7 +405,7 @@ TRANSLATIONS["ja"] = {
   "settings.core_plugins.plugin_name.note-composer": "ノートコンポーザー",
   "settings.core_plugins.plugin_desc.note-composer": "2つのノートをマージするか、1つのノートを2つに分割します",
   "settings.core_plugins.plugin_name.outgoing-links": "発信リンク",
-  "settings.core_plugins.plugin_desc.outgoing-links": "発信リンクを表示し、リンクされていないメンションを検出します",
+  "settings.core_plugins.plugin_desc.outgoing-links": "現在のファイルからの発信リンクを表示します",
   "settings.core_plugins.plugin_name.outline": "アウトライン",
   "settings.core_plugins.plugin_desc.outline": "現在のノートの目次を表示します",
   "settings.core_plugins.plugin_name.page-preview": "ページプレビュー",

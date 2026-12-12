@@ -124,14 +124,18 @@ function debounce(fn, timeout, immediate) {
 
 class MarkdownRenderer {
   static renderMarkdown(markdown, el, sourcePath, component) {
+    if (!el) return Promise.resolve();
     // Forward-compatible stub: delegates to Jasper's render pipeline
-    // when available, otherwise renders plain text.
+    // when available, otherwise renders plain text safely.
     if (typeof window._renderMarkdown === 'function') {
       return window._renderMarkdown(markdown, el, sourcePath, component);
     }
-    el.innerHTML = window.DOMPurify
-      ? DOMPurify.sanitize(markdown.replace(/</g, '&lt;'))
-      : _escapeHtml(markdown);
+    const text = String(markdown ?? '');
+    if (window.DOMPurify && typeof window.DOMPurify.sanitize === 'function') {
+      el.innerHTML = DOMPurify.sanitize(text.replace(/</g, '&lt;'));
+    } else {
+      el.textContent = text;
+    }
     return Promise.resolve();
   }
 }

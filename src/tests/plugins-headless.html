@@ -988,7 +988,19 @@ async function runTests() {
     assert('setIcon clears element for unknown icon once empty() exists', iconHost.textContent === '');
   }
 
+  // ── 22. MarkdownRenderer.renderMarkdown returns a Promise and renders safely ──
+  async function testMarkdownRendererFallback() {
+    const mdHost = document.createElement('div');
+    const p = MarkdownRenderer.renderMarkdown('Hello <script>window.__mdXss=1<\/script>**world**', mdHost, 'Note.md', null);
+    assert('MarkdownRenderer.renderMarkdown returns a Promise (not null)', p && typeof p.then === 'function');
+    await p;
+    assert('MarkdownRenderer.renderMarkdown populates target without executing scripts',
+      mdHost.textContent.includes('Hello') && !mdHost.querySelector('script') && window.__mdXss === undefined,
+      mdHost.innerHTML);
+  }
+
   testDomHelpers();
+  await testMarkdownRendererFallback();
   await testAsyncLoad();
   await testObsidian113To116Apis();
   await testReviewFixes();

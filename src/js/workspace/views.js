@@ -470,7 +470,10 @@ function openFileInEditor(name, path, lineNo, opts) {
     renderTabs(leaf.id);
     requestSaveWorkspace();
     if (path && !isCanvas && !isBase) {
-      api.readFile(path).then(text => { tab.content = text; })
+      api.readFile(path).then(text => {
+        tab.content = text;
+        tab._version = (tab._version || 0) + 1;
+      })
         .catch(err => showToast(`Open failed: ${err.message || err.code}`));
     }
     return;
@@ -491,6 +494,7 @@ function openFileInEditor(name, path, lineNo, opts) {
       api.readFile(path)
         .then(text => {
           tab.content = text;
+          tab._version = (tab._version || 0) + 1;
           if (leaf.activeTabId === tab.id) {
             renderEditorForActiveTab(leaf.id);
             if (lineNo && lineNo > 0) _scrollEditorToLine(lineNo, leaf.id);

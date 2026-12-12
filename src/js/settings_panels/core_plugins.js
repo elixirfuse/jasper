@@ -29,6 +29,7 @@ const CORE_PLUGIN_ENTRIES = [
   { id: 'outgoing-links',       name: 'Outgoing links',       desc: 'Show outgoing links and detect unlinked mentions' },
   { id: 'outline',              name: 'Outline',              desc: 'Show the table of contents for the current note' },
   { id: 'page-preview',         name: 'Page preview',         desc: 'Hover an internal link to preview its content' },
+  { id: 'periodic-notes',       name: 'Periodic notes',       desc: 'Create and navigate daily, weekly, monthly, and quarterly notes' },
   { id: 'properties-view',      name: 'Properties view',      desc: 'Show the metadata for your files in the sidebar' },
   { id: 'publish',              name: 'Publish',              desc: 'Host your notes online as a website, wiki or documentation' },
   { id: 'quick-switcher',       name: 'Quick switcher',       desc: 'Jump to other files with your keyboard' },
@@ -56,7 +57,7 @@ SETTINGS_PANELS['core-plugins'] = `
       const defaultsOn = [
         'backlinks','bases','bookmarks','canvas','command-palette','daily-notes',
         'file-recovery','files','graph','note-composer','outgoing-links','outline',
-        'page-preview','quick-switcher','search','sync','tags-view','templates','word-count'
+        'page-preview','periodic-notes','quick-switcher','search','sync','tags-view','templates','word-count'
       ];
       const checked = defaultsOn.includes(e.id) ? 'checked' : '';
       return `
@@ -65,7 +66,10 @@ SETTINGS_PANELS['core-plugins'] = `
           <div class="settings-item-label" id="setting-core-plugin-${e.id}-lbl" data-i18n-text="settings.core_plugins.plugin_name.${e.id}">${e.name}</div>
           <div class="settings-item-desc" id="setting-core-plugin-${e.id}-desc" data-i18n-text="settings.core_plugins.plugin_desc.${e.id}">${e.desc}</div>
         </div>
-        <div class="settings-item-control">
+        <div class="settings-item-control settings-item-control--actions">
+          ${['note-composer', 'unique-note-creator', 'web-viewer'].includes(e.id)
+            ? `<button type="button" class="core-plugin-options-btn settings-icon-btn" data-core-options-id="${e.id}" title="Options" data-i18n-title="settings.community_plugins.opt_title" aria-label="${e.name} options"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>`
+            : ''}
           <label class="toggle"><input type="checkbox" data-plugin-id="${e.id}" aria-labelledby="setting-core-plugin-${e.id}-lbl" aria-describedby="setting-core-plugin-${e.id}-desc" ${checked} /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
         </div>
       </div>`;

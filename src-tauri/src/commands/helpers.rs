@@ -1,16 +1,17 @@
+use crate::session::VaultSession;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager};
 
 use crate::{
     fsio, hotkeys, metadata, save_global, start_vault_watcher, types_config, vault_config,
-    workspace, AppState, FileNode, VaultError,
+    workspace, FileNode, VaultError,
 };
 
 /// Lock the vault root and run a closure against it; `NoVault` if none open.
 pub(crate) fn with_root<T>(
-    state: &State<AppState>,
+    state: &VaultSession,
     f: impl FnOnce(&Path) -> Result<T, VaultError>,
 ) -> Result<T, VaultError> {
     let root = state.vault_root().ok_or(VaultError::NoVault)?;
@@ -18,14 +19,34 @@ pub(crate) fn with_root<T>(
 }
 
 /// Helper to clone the current vault root.
-pub(crate) fn clone_root(state: &State<AppState>) -> Result<PathBuf, VaultError> {
+pub(crate) fn clone_root(state: &VaultSession) -> Result<PathBuf, VaultError> {
     state.vault_root().ok_or(VaultError::NoVault)
+}
+
+/// Index notes written by a bulk import once (O(N) index + ONE link
+/// recompute), since their own watcher events were echo-suppressed. Skipped
+/// when the window has since switched to another vault.
+pub(crate) fn index_written(state: &VaultSession, root: &Path, written: &[String]) {
+    if state.vault_root().as_deref() != Some(root) {
+        return;
+    }
+    let mut c = state.cache.write().unwrap_or_else(|e| e.into_inner());
+    let mut any = false;
+    for rel in written {
+        if rel.ends_with(".md") || rel.ends_with(".canvas") {
+            let _ = c.index_path_no_recompute(root, rel);
+            any = true;
+        }
+    }
+    if any {
+        c.recompute_links();
+    }
 }
 
 /// Log a file write to suppress the subsequent watcher echo.
 /// Prunes stale entries (older than [`crate::ECHO_WINDOW`]) before pushing so
 /// the vector is self-bounding even when the watcher fails to spawn (#30).
-pub(crate) fn record_write(state: &State<AppState>, rel: &str) {
+pub(crate) fn record_write(state: &VaultSession, rel: &str) {
     let mut rw = state.recently_written.lock().unwrap();
     let now = Instant::now();
     rw.retain(|(_, t)| now.duration_since(*t) < crate::ECHO_WINDOW);
@@ -33,7 +54,21 @@ pub(crate) fn record_write(state: &State<AppState>, rel: &str) {
 }
 
 /// Serialize a filesystem mutation through the worker.
-pub(crate) fn run_mutation<T, F>(state: &State<AppState>, f: F) -> Result<T, VaultError>
+pub(crate) fn run_mutation<T, F>(state: &VaultSession, f: F) -> Result<T, VaultError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, VaultError> + Send + 'static,
+{
+    let res = submit_mutation(state, f);
+    // Any mutation may have added/removed/renamed files. Invalidate even on
+    // Err: a watchdog timeout leaves the op still running on the worker.
+    state.file_index.invalidate();
+    res
+}
+
+/// [`run_mutation`] without the file-index invalidation, for callers that know
+/// the single path they touched and refresh the index precisely instead.
+fn submit_mutation<T, F>(state: &VaultSession, f: F) -> Result<T, VaultError>
 where
     T: Send + 'static,
     F: FnOnce() -> Result<T, VaultError> + Send + 'static,
@@ -64,7 +99,7 @@ where
 /// spurious frontend refreshes. A false suppression for a failed op is harmless
 /// (nothing changed on disk).
 pub(crate) fn mutate_and_record<T, F>(
-    state: &State<AppState>,
+    state: &VaultSession,
     rel: &str,
     f: F,
 ) -> Result<T, VaultError>
@@ -75,8 +110,15 @@ where
     let root = clone_root(state)?;
     let rel_str = rel.to_owned();
     record_write(state, &rel_str);
-    let res = run_mutation(state, move || f(&root))?;
-    Ok(res)
+    let root_for_op = root.clone();
+    let res = submit_mutation(state, move || f(&root_for_op));
+    // Keeps the cached file list when this was a content write to a file that
+    // is listed and still exists (autosave), so typing never forces a vault
+    // walk; a create/delete/folder op fails that check and invalidates.
+    state
+        .file_index
+        .apply_batch(&root, [("modified", rel_str.as_str())]);
+    res
 }
 
 /// Build the metadata cache for `root`, falling back to an empty cache on
@@ -95,7 +137,7 @@ fn build_cache_or_default(root: &Path) -> metadata::MetadataCache {
 /// index/remove). Read-only consumers should use [`with_cache_read`] so they
 /// take a shared guard and don't serialize against each other or the watcher.
 pub(crate) fn with_cache<T>(
-    state: &State<AppState>,
+    state: &VaultSession,
     f: impl FnOnce(&mut metadata::MetadataCache) -> Result<T, VaultError>,
 ) -> Result<T, VaultError> {
     let root = clone_root(state)?;
@@ -121,7 +163,7 @@ pub(crate) fn with_cache<T>(
 /// it, take the write guard, re-check `is_empty()` (a racing reader may already
 /// have built it), build, then re-acquire the read guard.
 pub(crate) fn with_cache_read<T>(
-    state: &State<AppState>,
+    state: &VaultSession,
     f: impl FnOnce(&metadata::MetadataCache) -> Result<T, VaultError>,
 ) -> Result<T, VaultError> {
     let root = clone_root(state)?;
@@ -158,7 +200,7 @@ fn read_or_build_cache<T>(
 /// Main logic for resolving and warming up state for a newly-opened vault.
 pub(crate) fn open_vault_root(
     path: &str,
-    state: &State<AppState>,
+    state: &VaultSession,
     app: &AppHandle,
 ) -> Result<(PathBuf, Vec<FileNode>, bool), VaultError> {
     let canonical = PathBuf::from(path).canonicalize()?;
@@ -220,6 +262,7 @@ pub(crate) fn open_vault_root(
         defaults
     });
     *state.active_vault_config.lock().unwrap() = new_cfg;
+    state.pending_vault_config.lock().unwrap().clear();
 
     // Load the per-vault hotkey map (EH-0016): defaults merged with any
     // `.jasper/hotkeys.json` overrides. A load failure is non-fatal — the
@@ -255,16 +298,22 @@ pub(crate) fn open_vault_root(
     let rw_arc = Arc::clone(&state.recently_written);
     let cache_arc = Arc::clone(&state.cache);
     let cfg_arc = Arc::clone(&state.active_vault_config);
+    let pending_arc = Arc::clone(&state.pending_vault_config);
     let hk_arc = Arc::clone(&state.active_hotkeys);
     let ws_arc = Arc::clone(&state.active_workspace);
+    let ty_arc = Arc::clone(&state.active_types_config);
     let new_watcher = start_vault_watcher(
         canonical.clone(),
         app.clone(),
+        state.label.clone(),
         rw_arc,
         cache_arc,
         cfg_arc,
+        pending_arc,
         hk_arc,
         ws_arc,
+        ty_arc,
+        Arc::clone(&state.file_index),
     );
     {
         let mut w = state.watcher.lock().unwrap();
@@ -295,6 +344,7 @@ pub(crate) fn open_vault_root(
     // Kick off the background index build (reads only under `canonical`).
     crate::indexer::spawn_build(
         app.clone(),
+        state.label.clone(),
         canonical.clone(),
         index_gen,
         Arc::clone(&state.cache),
@@ -336,7 +386,7 @@ fn legacy_appearance_map(app: &AppHandle) -> Option<serde_json::Map<String, serd
 }
 
 /// Shared flush body used by [`save_vault_config`] and [`close_vault`].
-pub(crate) fn flush_vault_config(state: &State<AppState>) -> Result<(), VaultError> {
+pub(crate) fn flush_vault_config(state: &VaultSession) -> Result<(), VaultError> {
     let root = clone_root(state)?;
     if state.active_vault_is_temporary() {
         // Temporary vault: keep edits in memory only, never create `.jasper/`
@@ -346,14 +396,20 @@ pub(crate) fn flush_vault_config(state: &State<AppState>) -> Result<(), VaultErr
     let snapshot = state.active_vault_config.lock().unwrap().clone();
     record_write(state, ".jasper/appearance.json");
     record_write(state, ".jasper/app.json");
+    let to_save = snapshot.clone();
     run_mutation(state, move || {
-        vault_config::split_save(&root, &snapshot).map_err(|e| VaultError::Io(e.to_string()))
+        vault_config::split_save(&root, &to_save).map_err(|e| VaultError::Io(e.to_string()))
     })?;
+    // Only after a successful write: a failed flush leaves the edits pending.
+    crate::pending_config::clear_flushed(
+        &mut state.pending_vault_config.lock().unwrap(),
+        &snapshot,
+    );
     Ok(())
 }
 
 /// Shared flush body used by [`save_hotkeys`] and [`close_vault`].
-pub(crate) fn flush_hotkeys(state: &State<AppState>) -> Result<(), VaultError> {
+pub(crate) fn flush_hotkeys(state: &VaultSession) -> Result<(), VaultError> {
     let root = clone_root(state)?;
     if state.active_vault_is_temporary() {
         // Temporary vault: keep edits in memory only, never create `.jasper/`
@@ -369,7 +425,7 @@ pub(crate) fn flush_hotkeys(state: &State<AppState>) -> Result<(), VaultError> {
 }
 
 /// Shared flush body used by [`save_workspace`] and [`close_vault`].
-pub(crate) fn flush_workspace(state: &State<AppState>) -> Result<(), VaultError> {
+pub(crate) fn flush_workspace(state: &VaultSession) -> Result<(), VaultError> {
     let root = clone_root(state)?;
     if state.active_vault_is_temporary() {
         // Temporary vault: keep edits in memory only, never create `.jasper/`
@@ -388,7 +444,7 @@ pub(crate) fn flush_workspace(state: &State<AppState>) -> Result<(), VaultError>
 ///
 /// [`save_types_config`]: crate::commands::save_types_config
 /// [`close_vault`]: crate::commands::close_vault
-pub(crate) fn flush_types_config(state: &State<AppState>) -> Result<(), VaultError> {
+pub(crate) fn flush_types_config(state: &VaultSession) -> Result<(), VaultError> {
     let root = clone_root(state)?;
     if state.active_vault_is_temporary() {
         // Temporary vault: keep edits in memory only, never create `.jasper/`

@@ -133,3 +133,38 @@ jobs:
 
       - name: Run Playwright headless suite
         run: npx playwright test
+
+  audit:
+    name: dependency audit (advisory)
+    runs-on: ubuntu-latest
+    # Advisory only: a published advisory against a dependency should be SEEN,
+    # never break unrelated work. Delete this line to make audits blocking.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+
+      - name: cargo audit
+        # Cargo.lock is git-ignored, so the build jobs resolve dependencies at
+        # run time; resolve the same way here and audit that result.
+        run: |
+          cargo generate-lockfile
+          cargo audit
+
+      - name: Setup node
+        uses: actions/setup-node@v5
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: npm audit
+        # package-lock.json is tracked, so this audits exactly what CI tests.
+        run: npm audit

@@ -8,6 +8,10 @@
 // text, proving the document-wide delegation in setupTooltips() covers
 // status-bar icons specifically (not just toolbar/rail buttons).
 //
+// Security addition: showContextMenu escapes `label`/`shortcut` at the sink —
+// a markup-looking label renders as text, creates no element, and the item's
+// action still fires on click.
+//
 // The HTML page at tests/modals-common-headless.html loads data.js ($ helper)
 // and modals_common.js (setupTooltips, the unit under test), dispatches real
 // mouseover/mouseout events, and measures the real #tooltip element's

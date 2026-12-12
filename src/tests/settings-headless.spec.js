@@ -1,10 +1,10 @@
-// EH-0009 headless acceptance test — settings persistence
-// Covers acceptance item 1: headless logic + Playwright + mock window.__TAURI__
-// verifying that:
-//   - applySettingsToDom sets --accent and --font-size CSS vars on init
-//   - A change event on the color input updates state.settings and calls api.setSettings
-//   - A change event on the font-size slider updates state.settings and calls api.setSettings
-//   - _persistSettings is a no-op when state.settings is null
+// Settings persistence headless test (per-vault config, EH-0015).
+// Runs settings-headless.html against a mock window.__TAURI__ and checks that:
+//   - applySettingsToDom sets --accent and --font-size-editor CSS vars
+//   - accent/font-size/attachment/delete-mode controls call set_vault_config
+//   - a non-accent color input does not touch accent_color
+//   - _persistSettings only sends set_settings once settings were loaded
+//   - the types.json registry round-trips
 //
 // RESIDUAL (manual, macOS runtime-only): change accent/font in the real app, restart,
 // values applied on first paint.

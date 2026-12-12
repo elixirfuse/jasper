@@ -275,6 +275,11 @@ fn queue_holds_events_until_target_window_drains() {
         q.drain_for("floating-1", "main").is_empty(),
         "other windows get nothing"
     );
+    assert_eq!(
+        q.deliver_or_queue("floating-1", ev.clone()),
+        Some(ev.clone()),
+        "a drained non-target window is still live for direct delivery"
+    );
     assert_eq!(q.drain_for("main", "main"), ev, "target drains the queue");
     assert_eq!(
         q.deliver_or_queue("main", ev.clone()),

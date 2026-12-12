@@ -219,16 +219,16 @@ fn progress_of(generation: u64, done: usize, total: usize, indexing: bool) -> In
 }
 
 /// Run [`run_build`] on a detached worker thread, emitting the progress/ready
-/// events to every window. The thread only reads files under `root` (via the
+/// events to the windows of the session owned by `owner`. The thread only reads files under `root` (via the
 /// containment-checked `index_path_no_recompute`) and writes the cache.
 pub fn spawn_build(
     app: tauri::AppHandle,
+    owner: String,
     root: PathBuf,
     generation: u64,
     cache: Arc<RwLock<MetadataCache>>,
     status: Arc<IndexStatus>,
 ) {
-    use tauri::Emitter;
     let status_for_err = Arc::clone(&status);
     let spawned = std::thread::Builder::new()
         .name("jasper-indexer".into())
@@ -238,7 +238,7 @@ pub fn spawn_build(
                     IndexEvent::Progress(p) => (EVENT_PROGRESS, p),
                     IndexEvent::Ready(p) => (EVENT_READY, p),
                 };
-                if let Err(e) = app.emit(name, payload) {
+                if let Err(e) = crate::session::emit_to_session(&app, &owner, name, payload) {
                     eprintln!("[indexer] emit {name} failed: {e:?}");
                 }
             });

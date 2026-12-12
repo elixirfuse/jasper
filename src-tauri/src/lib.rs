@@ -31,6 +31,8 @@ pub mod commands;
 mod config;
 /// `jasper://` deep-link parsing and validation (pure core).
 pub mod deep_link;
+/// Per-session export slots and destination/import boundary validators.
+pub mod export_bridge;
 /// "Open file from outside the vault" + OS file-association routing (pure core).
 pub mod external_open;
 /// Import a file/folder dropped from the OS into the vault (read-only source).
@@ -39,27 +41,43 @@ mod fsio;
 mod fsio_worker;
 /// Hotkey registry loading, merging, and saving.
 pub mod hotkeys;
+/// Bridge between the `jasper-import` engine and a vault session.
+pub mod import_bridge;
 /// Background metadata-index build with generation-tagged progress events.
 pub mod indexer;
+/// OS credential store secrets for Settings > Keychain.
+pub mod keychain;
 mod lifecycle;
 /// Frontmatter, tags, and link metadata extraction and caching.
 pub mod metadata;
 /// Navigation and link-opening policy rules.
 pub mod nav_policy;
+/// Note Composer extract: extract selection or heading into another note.
+pub mod note_extract;
 /// Note Composer merge: combine notes, union frontmatter, retarget links.
 pub mod note_merge;
 /// Read-only import of an Obsidian vault's `.obsidian/` config.
 pub mod obsidian_import;
 /// Markdown parsing helper utilities.
 pub mod parse;
+mod pending_config;
+/// Periodic notes (daily, weekly, monthly, quarterly) date math, formatting, and lookup.
+pub mod periodic_notes;
+/// Community plugin registry fetch + validation (Settings > Browse).
+pub mod plugin_catalog;
 /// Plugin discovery and manifest validation (EH-0003).
 pub mod plugins;
 mod protocol;
+/// Jasper Publish: local static site generator, diff/filter engine, and preview server.
+pub mod publish;
 /// File Recovery: local per-device note snapshots.
 pub mod recovery;
 /// Search indexing and query evaluation logic.
 pub mod search;
 mod security;
+/// Per-window vault sessions + the `Session` command extractor.
+pub mod session;
+pub use session::{AppState, Session, VaultSession};
 /// CSS snippets (`.jasper/snippets/*.css`) scan/read/enable-state.
 pub mod snippets;
 /// Per-device startup snapshot (pre-paint of chrome before `open_vault`).
@@ -76,6 +94,8 @@ mod vault_config;
 pub mod vault_copy;
 /// Vault filesystem watcher implementation using `notify-debouncer-full`.
 pub mod watcher;
+/// Web Viewer: child-webview validation and Reader Mode HTML fetch/sanitize.
+pub mod webviewer;
 /// Workspace tree and state management.
 pub mod workspace;
 
@@ -85,10 +105,10 @@ mod tests;
 // ── Public re-exports (keep existing import paths stable) ──
 pub use config::{
     delete_window_state, load_global, load_settings, load_window_state, new_vault_id,
-    prune_missing, prune_temporary, remove_vault_id, resolve_vault, save_global, save_settings,
-    save_window_state, should_show_starter, upsert_temporary_vault, upsert_vault_by_path,
-    vaults_due_for_reopen, FrameStyle, GlobalConfig, Settings, SettingsError, VaultEntry,
-    WindowState, VAULT_CONFIG_DIR,
+    prune_missing, prune_temporary, reconcile_legacy_vault_path, remove_vault_id, resolve_vault,
+    save_global, save_settings, save_window_state, should_show_starter, upsert_temporary_vault,
+    upsert_vault_by_path, vaults_due_for_reopen, FrameStyle, GlobalConfig, Settings, SettingsError,
+    VaultEntry, WindowState, VAULT_CONFIG_DIR,
 };
 pub use fsio::{
     atomic_write, atomic_write_bytes, atomic_write_bytes_with_mtime, atomic_write_with_mtime,
@@ -127,13 +147,11 @@ pub use workspace::{
 };
 
 pub use commands::{
-    AddVaultResult, FileMetadataView, GraphEdge, LinkRefView, RenameResultWithLinks, VaultFsInfo,
-    VaultRegistryView,
+    AddVaultResult, CreateVaultMode, FileMetadataView, GraphEdge, LinkRefView,
+    RenameResultWithLinks, VaultFsInfo, VaultRegistryView, VaultTargetInfo,
 };
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, RwLock};
-use std::time::Instant;
 
 // ── jasper-vault:// custom URI protocol (EH-0003) ───────
 /// Scheme name registered with Tauri for serving vault files to the webview.
@@ -141,56 +159,13 @@ pub const VAULT_SCHEME: &str = "jasper-vault";
 
 // ── State ───────────────────────────────────────────────
 /// The coherence-critical identity of the currently-open vault. Bundled so it
-/// swaps atomically — see [`AppState::identity`].
+/// swaps atomically — see [`crate::VaultSession::identity`].
 #[derive(Debug, Clone)]
 pub(crate) struct VaultIdentity {
     pub(crate) root: PathBuf,
     pub(crate) token: String,
     pub(crate) id: String,
     pub(crate) case_insensitive: bool,
-}
-
-/// Application state shared across command handlers.
-pub struct AppState {
-    /// Identity of the open vault (root, session token, registry id,
-    /// case-insensitivity) behind ONE lock, so a vault switch is a single
-    /// atomic publish — the protocol handler can never observe a new session
-    /// token paired with the previous vault's root (EH review #12). Published
-    /// as the LAST step of opening, after the data fields below
-    /// (cache/mutator/watcher/active_*) are warm; cleared on teardown.
-    pub(crate) identity: Mutex<Option<VaultIdentity>>,
-    pub(crate) watcher: Mutex<Option<WatcherHandle>>,
-    pub(crate) recently_written: Arc<Mutex<Vec<(String, Instant)>>>,
-    /// `RwLock` (not `Mutex`): read-only consumers (`query_base`,
-    /// `get_backlinks`, graph/tag reads) take a shared read guard via
-    /// `with_cache_read` so they no longer serialize against each other or the
-    /// watcher reindex; writers (`index_path`/`remove_path`/`build`/draft
-    /// overlays) take the write guard via `with_cache` (F10).
-    pub(crate) cache: Arc<RwLock<MetadataCache>>,
-    /// Generation/progress of the background index build that fills `cache`
-    /// after a vault opens (see `indexer`). While `is_indexing()`, cache
-    /// readers serve partial results instead of building synchronously.
-    pub(crate) index: Arc<indexer::IndexStatus>,
-    pub(crate) config: Mutex<GlobalConfig>,
-    pub(crate) mutator: Mutex<Option<FsioWorker>>,
-    pub(crate) active_vault_config: Arc<Mutex<serde_json::Map<String, serde_json::Value>>>,
-    pub(crate) active_hotkeys: Arc<Mutex<hotkeys::HotkeyMap>>,
-    pub(crate) active_workspace: Arc<Mutex<workspace::WorkspaceState>>,
-    /// Active vault's frontmatter property->widget-type registry
-    /// (`.jasper/types.json`), loaded during `open_vault_root` (EH-0006).
-    pub(crate) active_types_config: Arc<Mutex<serde_json::Map<String, serde_json::Value>>>,
-    pub(crate) cli_daemon: Mutex<Option<cli_server::CliDaemon>>,
-    /// CLI events resolved from this process's OWN argv on a cold start
-    /// (before any frontend listener could exist to receive a live emit).
-    /// The frontend pulls and clears this once, early in its own startup, via
-    /// `cli_server::take_pending_cli_events` — a push (emit) here would race
-    /// the webview's JS load and be silently lost.
-    pub(crate) pending_cli_events: Mutex<Vec<(&'static str, String)>>,
-    /// Externally-opened files (OS file association / Finder "Open with" /
-    /// second-instance argv) waiting for their target window's frontend to
-    /// come up. Separate from `pending_cli_events` because delivery is
-    /// window-targeted and must work with the CLI toggle off.
-    pub(crate) external_open: Mutex<external_open::ExternalOpenQueue>,
 }
 
 pub(crate) fn new_session_token() -> String {
@@ -202,86 +177,4 @@ pub(crate) fn new_session_token() -> String {
         out.push_str(&format!("{b:02x}"));
     }
     out
-}
-
-impl Default for AppState {
-    fn default() -> Self {
-        Self {
-            identity: Mutex::new(None),
-            watcher: Mutex::new(None),
-            recently_written: Arc::new(Mutex::new(Vec::new())),
-            cache: Arc::new(RwLock::new(MetadataCache::default())),
-            index: Arc::new(indexer::IndexStatus::default()),
-            config: Mutex::new(GlobalConfig::default()),
-            mutator: Mutex::new(None),
-            active_vault_config: Arc::new(Mutex::new(serde_json::Map::new())),
-            active_hotkeys: Arc::new(Mutex::new(hotkeys::default_hotkeys())),
-            active_workspace: Arc::new(Mutex::new(workspace::WorkspaceState::default_tree())),
-            active_types_config: Arc::new(Mutex::new(serde_json::Map::new())),
-            cli_daemon: Mutex::new(None),
-            pending_cli_events: Mutex::new(Vec::new()),
-            external_open: Mutex::new(external_open::ExternalOpenQueue::default()),
-        }
-    }
-}
-
-impl AppState {
-    /// Poison-tolerant lock on [`identity`](Self::identity): a panic elsewhere
-    /// shouldn't turn every vault-state read into a cascade of panics (EH
-    /// review #11) — recover the inner value instead.
-    fn identity_guard(&self) -> std::sync::MutexGuard<'_, Option<VaultIdentity>> {
-        self.identity.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Vault root, or `None` when no vault is open.
-    pub(crate) fn vault_root(&self) -> Option<PathBuf> {
-        self.identity_guard().as_ref().map(|i| i.root.clone())
-    }
-
-    /// Registry id of the open vault, or `None`.
-    pub(crate) fn active_vault_id(&self) -> Option<String> {
-        self.identity_guard().as_ref().map(|i| i.id.clone())
-    }
-
-    /// `jasper-vault://` session token of the open vault, or `None`.
-    pub(crate) fn session_token(&self) -> Option<String> {
-        self.identity_guard().as_ref().map(|i| i.token.clone())
-    }
-
-    /// Root + token together — the protocol handler needs both coherently, and
-    /// reading them from one lock is the whole point of bundling (#12).
-    pub(crate) fn root_and_token(&self) -> Option<(PathBuf, String)> {
-        self.identity_guard()
-            .as_ref()
-            .map(|i| (i.root.clone(), i.token.clone()))
-    }
-
-    /// Whether the open vault's filesystem is case-insensitive (false if none).
-    pub(crate) fn case_insensitive(&self) -> bool {
-        self.identity_guard()
-            .as_ref()
-            .map(|i| i.case_insensitive)
-            .unwrap_or(false)
-    }
-
-    /// Publish a freshly-opened vault's identity in one atomic swap.
-    pub(crate) fn publish_identity(&self, identity: VaultIdentity) {
-        *self.identity_guard() = Some(identity);
-    }
-
-    /// True when the open vault is a temporary "file from outside the vault"
-    /// parent folder. Its automatic `.jasper/` flushes are skipped so opening a
-    /// single file doesn't litter a random directory with config.
-    pub(crate) fn active_vault_is_temporary(&self) -> bool {
-        let Some(id) = self.active_vault_id() else {
-            return false;
-        };
-        let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
-        cfg.vaults.get(&id).is_some_and(|e| e.temporary)
-    }
-
-    /// Clear identity on teardown; a lingering `jasper-vault://` URL then 503s.
-    pub(crate) fn clear_identity(&self) {
-        *self.identity_guard() = None;
-    }
 }

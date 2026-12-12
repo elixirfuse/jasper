@@ -48,6 +48,9 @@ const COMMANDS = [
   { label: 'Open command palette',     shortcut: '⌘P',  id: 'open-command-palette' },
   { label: 'Open settings',            shortcut: '⌘,',  id: 'open-settings' },
   { label: 'Open file from outside the vault…', shortcut: '', id: 'open-external-file' },
+  { label: 'Import notes…',            shortcut: '',    id: 'import-notes' },
+  { label: 'Export vault…',            shortcut: '',    id: 'open-exporter' },
+  { label: 'Export current note…',     shortcut: '',    id: 'export-current-note' },
   { label: 'Close tab',                shortcut: '⌘W',  id: 'close-tab' },
   { label: 'New tab',                  shortcut: '',    id: 'new-tab' },
   { label: 'Split right',              shortcut: '',    id: 'split-right' },
@@ -66,13 +69,43 @@ const COMMANDS = [
   { label: 'Toggle right sidebar',     shortcut: '',    id: 'toggle-right-sidebar' },
   { label: 'Open graph view',          shortcut: '',    id: 'open-graph-view' },
   { label: 'Open today\'s daily note', shortcut: '',    id: 'open-daily-note' },
+  { label: 'Open current weekly note', shortcut: '',   id: 'open-weekly-note' },
+  { label: 'Open current monthly note', shortcut: '',  id: 'open-monthly-note' },
+  { label: 'Open current quarterly note', shortcut: '', id: 'open-quarterly-note' },
+  { label: 'Open previous periodic note', shortcut: '', id: 'open-prev-periodic-note' },
+  { label: 'Open next periodic note', shortcut: '',     id: 'open-next-periodic-note' },
   { label: 'Create new canvas',        shortcut: '',    id: 'create-canvas' },
   { label: 'Export canvas to PNG',     shortcut: '',    id: 'export-canvas-png' },
   { label: 'Search in vault',          shortcut: '⌘⇧F', id: 'search-in-vault' },
   { label: 'Open file recovery',       shortcut: '',    id: 'open-file-recovery' },
-  { label: 'Export to PDF',            shortcut: '',    id: null },
+  { label: 'Export to PDF',            shortcut: '',    id: 'export-pdf' },
   { label: 'Toggle bold',              shortcut: '⌘B',  id: 'toggle-bold' },
   { label: 'Toggle italic',            shortcut: '⌘I',  id: 'toggle-italic' },
+  { label: 'Insert template',          shortcut: '',    id: 'insert-template' },
+  { label: 'Create new base',          shortcut: '',    id: 'create-base' },
+  { label: 'Bookmark current file',    shortcut: '',    id: 'toggle-bookmark' },
+  { label: 'Toggle Advanced Tables',   shortcut: '',    id: 'toggle-advanced-tables' },
+  { label: 'Toggle strikethrough',     shortcut: '',    id: 'toggle-strikethrough' },
+  { label: 'Toggle highlight',         shortcut: '',    id: 'toggle-highlight' },
+  { label: 'Toggle code',              shortcut: '',    id: 'toggle-code' },
+  { label: 'Toggle comment',           shortcut: '',    id: 'toggle-comment' },
+  { label: 'Toggle blockquote',        shortcut: '',    id: 'toggle-blockquote' },
+  { label: 'Toggle bullet list',       shortcut: '',    id: 'toggle-bullet-list' },
+  { label: 'Toggle numbered list',     shortcut: '',    id: 'toggle-numbered-list' },
+  { label: 'Toggle checkbox status',   shortcut: '',    id: 'toggle-checklist' },
+  { label: 'Heading 1',                shortcut: '',    id: 'set-heading-1' },
+  { label: 'Heading 2',                shortcut: '',    id: 'set-heading-2' },
+  { label: 'Heading 3',                shortcut: '',    id: 'set-heading-3' },
+  { label: 'Insert callout',           shortcut: '',    id: 'insert-callout' },
+  { label: 'Insert code block',        shortcut: '',    id: 'insert-code-block' },
+  { label: 'Insert table',             shortcut: '',    id: 'insert-table' },
+  { label: 'Insert horizontal rule',   shortcut: '',    id: 'insert-horizontal-rule' },
+  { label: 'Insert math block',        shortcut: '',    id: 'insert-math-block' },
+  { label: 'Insert footnote',          shortcut: '',    id: 'insert-footnote' },
+  { label: 'Insert internal link',     shortcut: '',    id: 'insert-wikilink' },
+  { label: 'Insert external link',     shortcut: '',    id: 'insert-link' },
+  { label: 'Insert current date',      shortcut: '',    id: 'insert-current-date' },
+  { label: 'Insert current time',      shortcut: '',    id: 'insert-current-time' },
 
   { label: 'Fold all headings',        shortcut: '',    id: null },
   { label: 'Unfold all headings',      shortcut: '',    id: null },
@@ -95,6 +128,8 @@ const state = {
   // Loaded from the Rust backend on startup (EH-0009).
   // Shape mirrors the Rust Settings struct: { vault_path, insider, ... } (global flags).
   settings: null,
+  // True once state.settings came from get_settings (gates _persistSettings).
+  settingsLoaded: false,
   // Per-vault config (EH-0015 §2): the merged appearance+app map for the
   // currently-open vault. Loaded after a vault opens; hot-reloaded by the
   // `vault://config-changed` watcher event. null when no vault is open.
@@ -105,6 +140,9 @@ const state = {
   // as the key for the per-device plugin trust store (api.isPluginTrusted /
   // api.trustPlugin) so consent is scoped per vault, not global.
   activeVaultId: null,
+  // True once a vault has been opened (even if it contains 0 visible files),
+  // distinguishing an empty vault from "no vault open".
+  vaultOpen: false,
   // Vim keymap toggle (EH-0010). Persisted to localStorage['jasper.vim'].
   vimMode: false,
   // Hotkey registry (EH-0016). Shape: { commandId: [chord, ...] }. Seeded from

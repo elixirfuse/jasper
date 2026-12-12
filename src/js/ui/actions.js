@@ -28,12 +28,27 @@ function handleAction(action, btn) {
     case 'vault-create-confirm':
       _vaultManagerCreateConfirm();
       break;
+    case 'vault-create-use-existing':
+      _vaultManagerCreateConfirm('use_existing');
+      break;
+    case 'vault-create-overwrite':
+      _vaultManagerCreateConfirm('overwrite');
+      break;
+    case 'vault-browse-without':
+      _vaultManagerBrowseWithout();
+      break;
     case 'vault-open-folder':
       _vaultManagerOpenFolder();
       break;
     // "Open file from outside the vault…" (core/external_open.js)
     case 'open-external-file':
       openExternalFileFromPicker();
+      break;
+    // "Import notes…" (ui/modals_import.js). From the vault manager the
+    // manager closes first so the import modal is not stacked under it.
+    case 'import-notes':
+      if (typeof closeVaultManager === 'function' && state.vaultOpen) closeVaultManager(true);
+      if (typeof openImportModal === 'function') openImportModal();
       break;
 
     // ── Sidebar / panel toggles
@@ -230,6 +245,10 @@ function handleAction(action, btn) {
     }
 
     case 'open-daily-note': {
+      if (typeof openPeriodicNote === 'function') {
+        openPeriodicNote('daily');
+        break;
+      }
       const today = new Date().toISOString().slice(0,10);
       const noteName = `Daily Note ${today}.md`;
       const displayName = `Daily Note ${today}`;
@@ -241,6 +260,26 @@ function handleAction(action, btn) {
       });
       break;
     }
+
+    case 'open-weekly-note':
+      if (typeof openPeriodicNote === 'function') openPeriodicNote('weekly');
+      break;
+
+    case 'open-monthly-note':
+      if (typeof openPeriodicNote === 'function') openPeriodicNote('monthly');
+      break;
+
+    case 'open-quarterly-note':
+      if (typeof openPeriodicNote === 'function') openPeriodicNote('quarterly');
+      break;
+
+    case 'open-prev-periodic-note':
+      if (typeof navigatePeriodicNote === 'function') navigatePeriodicNote('prev');
+      break;
+
+    case 'open-next-periodic-note':
+      if (typeof navigatePeriodicNote === 'function') navigatePeriodicNote('next');
+      break;
 
     case 'open-command-palette':
       openCommandPalette();
@@ -261,12 +300,10 @@ function handleAction(action, btn) {
     }
 
     case 'cycle-sort-order': {
+      // VAULT is a depth-first flat list; sorting it in place scatters
+      // children away from their parent. The backend sorts per directory.
       state.treeSortMode = state.treeSortMode === 'alpha' ? 'alpha-desc' : 'alpha';
-      VAULT.sort((a, b) => {
-        const cmp = a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
-        return state.treeSortMode === 'alpha-desc' ? -cmp : cmp;
-      });
-      renderFileTree();
+      reloadVaultTree();
       break;
     }
 
@@ -396,39 +433,48 @@ function handleAction(action, btn) {
         const activeTab = leaf ? leaf.tabs.find(t => t.id === tabId) : null;
         const r = btn.getBoundingClientRect();
         showContextMenu(r.left, r.bottom + 4, [
-          { label: 'Close', action: () => {
+          { label: I18n.t('generic.close'), action: () => {
             closeTabInLeaf(state.workspace, leafId, tabId);
             _afterTreeMutation(leafId);
             requestSaveWorkspace();
           } },
-          { label: 'Close others', action: () => {
+          { label: I18n.t('menu.close_others'), action: () => {
             closeOtherTabs(state.workspace, leafId, tabId);
             renderTabs(leafId);
             renderEditorForActiveTab(leafId);
             requestSaveWorkspace();
           } },
-          { label: 'Close all', action: () => {
+          { label: I18n.t('menu.close_all'), action: () => {
             closeAllTabsInLeaf(state.workspace, leafId);
             _afterTreeMutation(leafId);
             requestSaveWorkspace();
           } },
           null,
-          { label: 'Split right', action: () => {
+          { label: I18n.t('commands.split-right'), action: () => {
             splitLeaf(state.workspace, leafId, 'horizontal');
             renderWorkspaceTree();
             requestSaveWorkspace();
           } },
-          { label: 'Split down', action: () => {
+          { label: I18n.t('commands.split-down'), action: () => {
             splitLeaf(state.workspace, leafId, 'vertical');
             renderWorkspaceTree();
             requestSaveWorkspace();
           } },
           null,
-          { label: 'Move to new window', action: () => showToast('Floating windows are not yet supported.') },
+          { label: I18n.t('menu.move_new_window'), action: () => showToast(I18n.t('toast.floating_unsupported')) },
           {
-            label: activeTab && activeTab.pinned ? 'Unpin' : 'Pin',
+            label: activeTab && activeTab.pinned ? I18n.t('menu.unpin') : I18n.t('menu.pin'),
             action: () => { togglePinTab(state.workspace, leafId, tabId); requestSaveWorkspace(); },
           },
+          ...(activeTab && activeTab.type === 'md' && activeTab.path ? [
+            null,
+            { label: I18n.t('file_tree.export_note'), action: () => openExportModal({ scope: 'single-note', scopePath: activeTab.path }) },
+            { label: I18n.t('file_tree.export_pdf'), action: () => { if (typeof exportNoteToPdf === 'function') exportNoteToPdf(activeTab.path); } },
+          ] : []),
+          ...(activeTab && activeTab.path && typeof isPublishEnabled === 'function' && isPublishEnabled() ? [
+            null,
+            { label: I18n.t('publish.action_publish_file'), action: () => publishCurrentFile(activeTab.path) },
+          ] : []),
         ]);
       }
       break;
@@ -453,6 +499,7 @@ function handleAction(action, btn) {
       // was none) — otherwise it leaks in editorHandles forever.
       unmountEditor(leafId);
       disposeGraphLeaf(leafId); // drop any graph state for the closed pane
+      if (typeof disposeWebViewerLeaf === 'function') disposeWebViewerLeaf(leafId);
       renderWorkspaceTree();
       requestSaveWorkspace();
       break;
@@ -470,6 +517,44 @@ function handleAction(action, btn) {
 
     case 'confirm-delete-accept':
       confirmDeleteAccept();
+      break;
+
+    case 'publish-view-changes':
+      if (typeof openPublishModal === 'function') openPublishModal();
+      break;
+
+    case 'publish-current-file':
+      if (typeof publishCurrentFile === 'function') publishCurrentFile();
+      break;
+
+    case 'publish-open-live':
+      if (typeof openCurrentFileInPublishedSite === 'function') openCurrentFileInPublishedSite();
+      break;
+
+    case 'close-update-dialog':
+      if (typeof closeUpdateDialog === 'function') closeUpdateDialog();
+      break;
+
+    case 'confirm-install-update':
+      if (typeof confirmInstallUpdate === 'function') confirmInstallUpdate();
+      break;
+
+    case 'open-exporter':
+      if (typeof openExportModal === 'function') openExportModal({ scope: 'vault' });
+      break;
+
+    case 'export-current-note': {
+      const tab = typeof _activeTab === 'function' ? _activeTab() : null;
+      if (!tab || tab.type !== 'md' || !tab.path) {
+        showToast(I18n.t('pdf.no_active_note'));
+      } else if (typeof openExportModal === 'function') {
+        openExportModal({ scope: 'single-note', scopePath: tab.path });
+      }
+      break;
+    }
+
+    case 'export-pdf':
+      if (typeof exportNoteToPdf === 'function') exportNoteToPdf();
       break;
 
     default:

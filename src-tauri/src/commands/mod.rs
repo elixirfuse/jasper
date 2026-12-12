@@ -5,6 +5,8 @@ pub mod config;
 /// "Open file from outside the vault" + OS file-association glue.
 /// `jasper://` deep links (OS-delivered + in-app link clicks).
 pub mod deep_link;
+/// Vault & note export commands (`jasper-export` engine).
+pub mod export;
 pub mod external_open;
 /// Import a file/folder dropped from the OS (Finder/Explorer) into the vault.
 pub mod folder_import;
@@ -14,10 +16,22 @@ pub mod fonts;
 pub mod fs;
 /// Helper utilities used across Tauri command handlers.
 pub mod helpers;
+/// Import notes from third-party exports (`jasper-import` engine).
+pub mod importer;
+/// Settings > Keychain: OS credential store secrets (write-only from JS).
+pub mod keychain;
 /// Note Composer: merge several notes into one.
 pub mod merge;
+/// Clipboard HTML -> Markdown for the editor paste handler.
+pub mod paste;
+/// Tauri command handlers for Periodic Notes (daily, weekly, monthly, quarterly).
+pub mod periodic;
+/// Community plugin catalog: browse, install, update (GitHub-only).
+pub mod plugin_catalog;
 /// Tauri command handlers for the plugin system (discovery/listing).
 pub mod plugins;
+/// Tauri command handlers for Jasper Publish.
+pub mod publish;
 /// Tauri command handlers for File Recovery snapshots/history.
 pub mod recovery;
 /// Tauri command handlers for managing the vault registry.
@@ -38,6 +52,8 @@ pub mod templates;
 pub mod themes;
 /// Tauri command handlers for the self-updater check/install flow (EH-0010).
 pub mod updater;
+/// Tauri command handlers for Web Viewer native child webviews.
+pub mod webviewer;
 /// Tauri command handlers for spawning detached floating windows (EH-0002).
 pub mod window;
 
@@ -50,12 +66,19 @@ pub(crate) use helpers::now_ms;
 pub use bases::*;
 pub use config::*;
 pub use deep_link::*;
+pub use export::*;
 pub use external_open::*;
 pub use folder_import::*;
 pub use fonts::*;
 pub use fs::*;
+pub use importer::*;
+pub use keychain::*;
 pub use merge::*;
+pub use paste::*;
+pub use periodic::*;
+pub use plugin_catalog::*;
 pub use plugins::*;
+pub use publish::*;
 pub use recovery::*;
 pub use registry::*;
 pub use search_meta::*;
@@ -66,4 +89,5 @@ pub use tags::*;
 pub use templates::*;
 pub use themes::*;
 pub use updater::*;
+pub use webviewer::*;
 pub use window::*;

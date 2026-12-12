@@ -22,7 +22,9 @@ const I18n = {
   
   t(key, variables = {}) {
     const dict = TRANSLATIONS[this.currentLocale] || TRANSLATIONS["en"];
-    let template = dict[key] || key;
+    // Fall back to English before the raw key: a key missing from one locale
+    // file would otherwise render as "menu.pin" in the UI.
+    let template = dict[key] || TRANSLATIONS["en"][key] || key;
     
     Object.keys(variables).forEach(v => {
       // split/join, not String.replace: replace() expands the regex engine's

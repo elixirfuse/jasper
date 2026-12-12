@@ -240,6 +240,82 @@ fn deeply_nested_unary_parse_errors_not_panics() {
 }
 
 #[test]
+fn deeply_nested_method_call_args_parse_errors_not_panics() {
+    // ~1000 nested `a.b(a.b(a.b(1)))` — the method-call argument path
+    // (`parse_postfix` -> `parse_args` -> `parse_expr`) recurses too, and
+    // must go through the same depth cap as parens/unary/lists.
+    let mut text = String::new();
+    for _ in 0..1000 {
+        text.push_str("a.b(");
+    }
+    text.push('1');
+    for _ in 0..1000 {
+        text.push(')');
+    }
+    let err = super::parse::parse_formula(&text).unwrap_err();
+    assert!(
+        matches!(err, BaseParseError::Formula(_)),
+        "expected depth-cap error, got {err:?}"
+    );
+}
+
+#[test]
+fn deeply_nested_index_parse_errors_not_panics() {
+    // ~1000 nested `a[a[a[1]]]` — the index-bracket path in `parse_postfix`.
+    let mut text = String::new();
+    for _ in 0..1000 {
+        text.push_str("a[");
+    }
+    text.push('1');
+    for _ in 0..1000 {
+        text.push(']');
+    }
+    let err = super::parse::parse_formula(&text).unwrap_err();
+    assert!(
+        matches!(err, BaseParseError::Formula(_)),
+        "expected depth-cap error, got {err:?}"
+    );
+}
+
+#[test]
+fn oversized_flat_chain_is_rejected_without_overflowing() {
+    // A flat `1+1+1+…` chain needs no nesting, so the depth cap never fires.
+    // Parsed without the token cap, the left-nested tree it builds overflows
+    // the stack when DROPPED (measured: 20,000 terms abort the process).
+    let mut text = String::new();
+    for _ in 0..200_000 {
+        text.push_str("1+");
+    }
+    text.push('1');
+    let err = super::parse::parse_formula(&text).unwrap_err();
+    assert!(
+        matches!(err, BaseParseError::Formula(_)),
+        "expected token-cap error, got {err:?}"
+    );
+}
+
+#[test]
+fn token_cap_admits_a_formula_exactly_at_the_limit() {
+    // 2048 numbers + 2047 `+` = 4095 tokens: the largest chain the cap admits.
+    let mut at_cap = String::new();
+    for _ in 0..2047 {
+        at_cap.push_str("1+");
+    }
+    at_cap.push('1');
+    assert!(
+        super::parse::parse_formula(&at_cap).is_ok(),
+        "a 4095-token formula must still parse"
+    );
+    // One more term (two more tokens) tips it over.
+    at_cap.push_str("+1");
+    let err = super::parse::parse_formula(&at_cap).unwrap_err();
+    assert!(
+        matches!(err, BaseParseError::Formula(_)),
+        "expected token-cap error, got {err:?}"
+    );
+}
+
+#[test]
 fn deeply_nested_list_parse_errors_not_panics() {
     // ~1000 nested `[...[...]]`.
     let mut text = String::new();

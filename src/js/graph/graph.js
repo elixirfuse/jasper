@@ -44,6 +44,11 @@ function _newGraphLeafState() {
     container: null,
     tooltip: null,
     animFrame: null,
+    // Schedules one redraw if none is pending (set by _renderGraph, cleared by
+    // _teardownGraph). The rAF loop stops once the sim settles; anything that
+    // changes what is drawn (pan, zoom, hover, filter, theme, resize) calls
+    // _kickGraph so an idle graph costs zero frames.
+    kick: null,
     interactionCtl: null,
     // Force-sim cooling (graph/physics.js). alpha starts hot (1.0) on each
     // _renderGraph rebuild and decays toward ALPHA_MIN each tick; once below
@@ -128,8 +133,11 @@ async function drawGraph(leafId) {
   // Reselecting an already-live graph tab (same canvas, loop still running):
   // hide the loading overlay (mount callback showed it) and skip the edge
   // re-fetch and node re-randomization below — nothing changed.
-  if (state.canvas === canvas && state.animFrame) {
+  // `kick` (not animFrame) marks a live render: a settled graph has no
+  // pending frame but must still not be rebuilt on reselect.
+  if (state.canvas === canvas && state.kick) {
     _leafEl(leafId, 'graph-loading')?.classList.add('hidden');
+    _kickGraph(state);
     return;
   }
 
@@ -253,6 +261,7 @@ function _renderGraph(state, canvas, container) {
       // Re-heat so centering gravity re-settles the (kept) positions to the new
       // frame without snapping them; mirrors the filter-toggle re-heat.
       state.alpha = Math.max(state.alpha, 0.5);
+      _kickGraph(state);
     });
     state.resizeObs.observe(container);
   }
@@ -317,6 +326,7 @@ function _renderGraph(state, canvas, container) {
   _applyGraphFilter(state);
 
   function frame() {
+    state.animFrame = null;
     ctx.clearRect(0, 0, W, H);
 
     // Apply the camera transform around the world draw. The drift physics
@@ -327,9 +337,9 @@ function _renderGraph(state, canvas, container) {
     ctx.scale(state.view.scale, state.view.scale);
 
     // Advance the force-directed sim (graph/physics.js) while it's still hot.
-    // Once alpha cools below ALPHA_MIN the sim is settled — skip physics but
-    // keep the redraw loop alive so pan/zoom stay responsive without paying
-    // O(n²) repulsion cost every frame on a still graph.
+    // Once alpha cools below ALPHA_MIN the sim is settled — skip physics and
+    // stop rescheduling (see the end of frame()); interactions redraw on
+    // demand through _kickGraph.
     if (state.alpha > ALPHA_MIN) {
       stepGraphPhysics(state.activeNodes, state.resolvedEdges, state.alpha, W, H);
       state.alpha *= state.alphaDecay;
@@ -411,9 +421,28 @@ function _renderGraph(state, canvas, container) {
     }
 
     ctx.restore();
-    state.animFrame = requestAnimationFrame(frame);
+    // Keep animating only while the sim is hot. A settled graph idles with no
+    // pending rAF; the last frame above already drew the final positions.
+    if (state.alpha > ALPHA_MIN) schedule();
   }
-  state.animFrame = requestAnimationFrame(frame);
+  function schedule() {
+    if (!state.animFrame) state.animFrame = requestAnimationFrame(frame);
+  }
+  state.kick = schedule;
+  schedule();
+}
+
+/// Request one redraw of a leaf's graph (accepts the state object). Restarts
+/// the loop if it went idle after settling; frame() keeps it running only while
+/// alpha is hot. No-op for a torn-down leaf.
+function _kickGraph(state) {
+  if (state && state.kick) state.kick();
+}
+
+/// Redraw every live graph leaf. Called from _redrawThemedCanvases (themes.js)
+/// so a theme/scheme change repaints idle graphs with the new label palette.
+function _kickAllGraphs() {
+  for (const s of graphState.values()) _kickGraph(s);
 }
 
 /// Tear down `leafId`'s graph tab: cancel its rAF loop, abort its interaction
@@ -425,6 +454,7 @@ function _teardownGraph(leafId) {
   const state = graphState.get(leafId);
   if (!state) return;
   if (state.animFrame) { cancelAnimationFrame(state.animFrame); state.animFrame = null; }
+  state.kick = null;
   if (state.resizeObs) { state.resizeObs.disconnect(); state.resizeObs = null; }
   if (state.interactionCtl) { state.interactionCtl.abort(); state.interactionCtl = null; }
   if (state.tooltip && state.tooltip.isConnected) state.tooltip.remove();

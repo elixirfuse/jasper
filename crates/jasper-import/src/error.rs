@@ -6,7 +6,8 @@ use std::fmt;
 pub type Result<T> = std::result::Result<T, ImportError>;
 
 /// The outcome class of one import-log entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum LogOutcome {
     /// Informational message.
     Message,

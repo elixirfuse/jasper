@@ -307,6 +307,8 @@
 .settings-subheader-title { font-size: var(--font-size-md); font-weight: 600; color: var(--text); }
 .settings-subheader-action { margin-right: var(--space-4); }
 .settings-empty-card { background: var(--panel-bg); border: 1px solid var(--border); border-radius: var(--radius-md); padding: var(--space-6); text-align: center; }
+.keychain-form-fields { display: flex; gap: var(--space-2); flex: 1; }
+.keychain-form-fields .settings-input { flex: 1; min-width: 0; }
 .settings-icon-btn { width: 22px; height: 22px; border-radius: var(--radius-xs); border: 1px solid var(--border); color: var(--text-muted); font-size: var(--font-size-xs); }
 .settings-icon-btn:hover { background: var(--hover-bg); color: var(--text); }
 .settings-icon-btn--danger { color: var(--warning); }
@@ -576,6 +578,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: var(--space-4);
   color: var(--text-muted);
   font-size: var(--font-size-sm);
 }
@@ -747,6 +750,7 @@
   align-items: center;
   justify-content: center;
   height: 100%;
+  padding: var(--space-4);
   background: var(--canvas-bg);
 }
 /* Shown by _loadCanvasTab (view_mounts.js) while the tab's content is still
@@ -761,6 +765,8 @@
 }
 .canvas-empty-options {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 16px;
 }
 .canvas-add-btn {
@@ -887,6 +893,59 @@
   font-size: var(--font-size-xs);
   color: var(--text-muted);
   margin-left: auto;
+}
+.qs-instructions {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border);
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+  background: var(--bg-secondary, var(--bg));
+}
+.qs-instruction kbd {
+  font-family: var(--font-mono);
+  font-size: var(--hotkey-font-size, var(--font-size-xs));
+  background: var(--hotkey-background);
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--hotkey-radius, var(--radius-xs));
+  color: var(--text);
+}
+.core-plugin-options-btn {
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.core-plugin-options-btn svg {
+  width: 15px;
+  height: 15px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.settings-subpanel-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.settings-subpanel-title {
+  margin: 0;
+}
+.confirm-dialog-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 14px;
+  font-size: var(--font-size-sm);
+  color: var(--text-muted);
+  cursor: pointer;
 }
 .cp-item-shortcut {
   font-size: var(--font-size-xs);
@@ -1088,6 +1147,14 @@
   color: var(--text-muted);
   margin-bottom: 16px;
 }
+.update-dialog-notes {
+  max-height: 160px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+}
+body.platform-mac .platform-non-mac-only {
+  display: none;
+}
 .confirm-dialog-actions {
   display: flex;
   gap: 8px;
@@ -1263,6 +1330,59 @@
   gap: 8px;
   margin-top: 8px;
 }
+.vault-create-conflict {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 10px 12px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.vault-create-conflict.hidden { display: none; }
+.vault-conflict-msg {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+}
+.vault-conflict-path {
+  font-size: 11px;
+  color: var(--text-muted);
+  word-break: break-all;
+}
+.vault-conflict-note {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.vault-conflict-note.hidden { display: none; }
+.vault-conflict-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+.vault-conflict-actions .hidden { display: none; }
+.vault-manager-bypass {
+  display: flex;
+  justify-content: center;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+.vault-manager-bypass.hidden { display: none; }
+.vault-bypass-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+}
+.vault-bypass-btn:hover {
+  color: var(--text);
+  background: var(--hover-bg);
+}
 /* The bottom-left vault-name status item is now a switcher trigger. */
 .vault-name[data-action] { cursor: pointer; }
 .vault-name[data-action]:hover { color: var(--text); }
@@ -1423,7 +1543,7 @@
   gap: 6px;
   padding: 4px 8px;
   border-bottom: 1px solid var(--border);
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
   color: var(--text-muted);
   flex-shrink: 0;
 }
@@ -1434,8 +1554,8 @@
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: var(--radius-xs);
-  font-size: var(--font-size-xs);
-  padding: 2px 4px;
+  font-size: var(--font-size-sm);
+  padding: 3px 6px;
 }
 .file-tree-filter-row {
   padding: 4px 8px 6px;
@@ -1518,4 +1638,120 @@ mark.fold-match {
 #panel-tags .count-item.tag-drop-target {
   outline: 1px dashed var(--accent);
   outline-offset: -1px;
+}
+
+/* ═══════════════════════════════════════════════════════
+   SLASH COMMANDS POPOVER (Obsidian suggestion-container parity)
+   ═══════════════════════════════════════════════════════ */
+.suggestion-container.slash-command-suggest {
+  position: fixed;
+  z-index: var(--z-popover, 200);
+  display: flex;
+  flex-direction: column;
+  width: min(360px, calc(100vw - 16px));
+  max-height: 300px;
+  overflow: hidden;
+  background: var(--popover, var(--modal-bg));
+  color: var(--popover-foreground, var(--text));
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+  font-family: var(--font-ui);
+}
+
+.slash-command-suggest .suggestion {
+  overflow-y: auto;
+  padding: 4px;
+}
+
+.slash-command-suggest .suggestion-item {
+  cursor: pointer;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm, 13px);
+  color: var(--text);
+  margin-bottom: 1px;
+}
+
+.slash-command-suggest .suggestion-item.mod-complex {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.slash-command-suggest .suggestion-item.is-selected {
+  background: var(--active-bg);
+}
+
+.slash-command-suggest .suggestion-content {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-inline-end: auto;
+}
+
+.slash-command-suggest .suggestion-title {
+  overflow-wrap: break-word;
+  line-height: 1.35;
+}
+
+.slash-command-suggest .suggestion-prefix {
+  color: var(--text-muted);
+}
+
+.slash-command-suggest .suggestion-prefix::after {
+  content: ": ";
+}
+
+.slash-command-suggest .suggestion-highlight {
+  font-weight: 700;
+  color: var(--accent-text, var(--accent));
+}
+
+.slash-command-suggest .suggestion-aux {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 4px;
+}
+
+.slash-command-suggest .suggestion-hotkey {
+  font-size: var(--font-size-xs, 11px);
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+  background: var(--secondary, var(--hover-bg));
+  border: 1px solid var(--border-subtle, var(--border));
+  border-radius: var(--radius-xs, 3px);
+  padding: 1px 5px;
+  white-space: nowrap;
+}
+
+/* Import modal: per-format options and the Advanced fields
+   (modals_import_options.js). */
+.import-options [data-role="options"] {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.import-advanced > summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 4px;
+}
+.import-advanced > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+.import-advanced textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  resize: vertical;
 }

@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use walkdir::{DirEntry, WalkDir};
 
 use crate::security::{
@@ -81,13 +81,36 @@ fn is_hidden(entry: &DirEntry) -> bool {
         .unwrap_or(false)
 }
 
+/// File-tree sort mode. The frontend's "change sort order" button cycles these;
+/// wire names match its `state.treeSortMode` values.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TreeSort {
+    #[default]
+    #[serde(rename = "alpha")]
+    Alpha,
+    #[serde(rename = "alpha-desc")]
+    AlphaDesc,
+}
+
 /// Walk `root` (already canonical) and return a flat, sorted node list.
 /// Hidden entries (dotfiles, `.trash`) and their subtrees are skipped.
 pub fn read_tree(root: &Path) -> Result<Vec<FileNode>, VaultError> {
+    read_tree_sorted(root, TreeSort::Alpha)
+}
+
+/// [`read_tree`] with an explicit sort mode. Sorting happens per directory
+/// inside the walk, so the result stays depth-first: every node's children
+/// follow it directly. Sorting the flat list afterwards would scatter them
+/// (the tree filter and renderer both rely on that adjacency).
+pub fn read_tree_sorted(root: &Path, sort: TreeSort) -> Result<Vec<FileNode>, VaultError> {
     let mut nodes = Vec::new();
 
-    let walker = WalkDir::new(root)
-        .sort_by_file_name()
+    let walker = WalkDir::new(root);
+    let walker = match sort {
+        TreeSort::Alpha => walker.sort_by_file_name(),
+        TreeSort::AlphaDesc => walker.sort_by(|a, b| b.file_name().cmp(a.file_name())),
+    };
+    let walker = walker
         .into_iter()
         .filter_entry(|e| e.depth() == 0 || !is_hidden(e));
 
@@ -164,42 +187,50 @@ pub fn read_tree_under(root: &Path, subdir: &str) -> Result<Vec<FileNode>, Vault
 /// Read a vault-relative file's text contents. Rejects files larger than
 /// [`MAX_TEXT_FILE_SIZE`] to prevent OOM.
 pub fn read_file_at(root: &Path, rel: &str) -> Result<String, VaultError> {
-    let abs = resolve_in_vault(root, rel)?;
-    let meta = std::fs::metadata(&abs).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => VaultError::NotFound,
-        _ => VaultError::Io(e.to_string()),
-    })?;
-    if meta.len() > MAX_TEXT_FILE_SIZE {
-        return Err(VaultError::Io(format!(
-            "file too large for text read ({} bytes, max {})",
-            meta.len(),
-            MAX_TEXT_FILE_SIZE
-        )));
-    }
-    std::fs::read_to_string(&abs).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => VaultError::NotFound,
-        _ => VaultError::Io(e.to_string()),
-    })
+    let bytes = read_capped(root, rel, MAX_TEXT_FILE_SIZE, "text")?;
+    String::from_utf8(bytes).map_err(|e| VaultError::Io(e.to_string()))
 }
 
 /// Read a vault-relative file's raw bytes. Rejects files larger than
 /// [`MAX_BINARY_FILE_SIZE`] to bound memory.
 pub fn read_file_binary_at(root: &Path, rel: &str) -> Result<Vec<u8>, VaultError> {
+    read_capped(root, rel, MAX_BINARY_FILE_SIZE, "binary")
+}
+
+/// Read at most `max` bytes of a regular file.
+///
+/// Only regular files: opening a FIFO blocks until a writer appears, and a
+/// device file can be endless. The size is checked again while reading, since
+/// the file can grow after `metadata` was taken.
+fn read_capped(root: &Path, rel: &str, max: u64, kind: &str) -> Result<Vec<u8>, VaultError> {
+    use std::io::Read;
     let abs = resolve_in_vault(root, rel)?;
-    let meta = std::fs::metadata(&abs).map_err(|e| match e.kind() {
+    let io_err = |e: std::io::Error| match e.kind() {
         std::io::ErrorKind::NotFound => VaultError::NotFound,
         _ => VaultError::Io(e.to_string()),
-    })?;
-    if meta.len() > MAX_BINARY_FILE_SIZE {
-        return Err(VaultError::Io(format!(
-            "file too large for binary read ({} bytes, max {MAX_BINARY_FILE_SIZE})",
-            meta.len()
-        )));
+    };
+    let meta = std::fs::metadata(&abs).map_err(io_err)?;
+    if !meta.is_file() {
+        return Err(VaultError::InvalidPath("not a regular file".into()));
     }
-    std::fs::read(&abs).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => VaultError::NotFound,
-        _ => VaultError::Io(e.to_string()),
-    })
+    let too_large = |len: u64| {
+        VaultError::Io(format!(
+            "file too large for {kind} read ({len} bytes, max {max})"
+        ))
+    };
+    if meta.len() > max {
+        return Err(too_large(meta.len()));
+    }
+    let mut buf = Vec::with_capacity(meta.len() as usize);
+    std::fs::File::open(&abs)
+        .map_err(io_err)?
+        .take(max + 1)
+        .read_to_end(&mut buf)
+        .map_err(io_err)?;
+    if buf.len() as u64 > max {
+        return Err(too_large(buf.len() as u64));
+    }
+    Ok(buf)
 }
 
 /// Walk `root`, collect `.md` file paths, skipping hidden segments.
@@ -258,3 +289,7 @@ pub fn collect_all_files(root: &Path) -> Vec<String> {
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "vault_io_tests.rs"]
+mod tests;

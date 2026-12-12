@@ -21,7 +21,7 @@ use crate::error::Result;
 use crate::formats::base::{ImporterBase, NoteWrite};
 use crate::formats::{FormatId, FormatImporter};
 use crate::model::{SourceFile, SourceRoot};
-use crate::options::ImportOptions;
+use crate::options::{DuplicateHandling, ImportOptions};
 use crate::time::FileTimes;
 use crate::util;
 use crate::vault::VaultWriter;
@@ -79,7 +79,6 @@ pub(crate) struct ConvertedPage {
     /// Vault-relative note path, `.md` included.
     path: String,
     markdown: String,
-    #[allow(dead_code)]
     uid: Option<String>,
     created_ms: Option<i64>,
     modified_ms: Option<i64>,
@@ -333,12 +332,25 @@ impl RoamJsonImporter {
         roam
     }
 
-    /// Parse one export file into pages; `None` when the JSON is not a
-    /// page array (reported per file, never fatal).
-    fn parse_pages(data: &str) -> Option<Vec<Value>> {
-        let parsed: Value = serde_json::from_str(data).ok()?;
-        let pages = parsed.as_array()?;
-        Some(pages.clone())
+    /// Parse one export file into pages; `Err` names why it is not a page
+    /// array (reported per file, never fatal).
+    fn parse_pages(data: &str) -> std::result::Result<Vec<Value>, String> {
+        const NOT_ROAM: &str = "not a Roam JSON export (expected an array of pages)";
+        let parsed: Value = serde_json::from_str(data).map_err(|e| {
+            // serde_json stops at 128 nested values (about 63 outline
+            // levels) to keep the parse off the stack limit. Say so rather
+            // than calling a deep but valid export "not a Roam export".
+            if e.to_string().contains("recursion limit") {
+                "Roam export nests blocks deeper than this importer supports (about 63 levels)"
+                    .to_string()
+            } else {
+                NOT_ROAM.to_string()
+            }
+        })?;
+        match parsed {
+            Value::Array(pages) => Ok(pages),
+            _ => Err(NOT_ROAM.to_string()),
+        }
     }
 
     fn import_graph(
@@ -359,12 +371,12 @@ impl RoamJsonImporter {
         vault.create_folder(&graph_folder)?;
 
         let data = file.read_text()?;
-        let Some(pages) = Self::parse_pages(&data) else {
-            ctx.report_failed(
-                &file.fullpath,
-                Some("not a Roam JSON export (expected an array of pages)".to_string()),
-            );
-            return Ok(());
+        let pages = match Self::parse_pages(&data) {
+            Ok(pages) => pages,
+            Err(reason) => {
+                ctx.report_failed(&file.fullpath, Some(reason));
+                return Ok(());
+            }
         };
 
         let converted = RoamGraphConverter::new(opts, graph_folder.as_str()).convert(&pages);
@@ -388,6 +400,7 @@ impl RoamJsonImporter {
                 &name,
                 &page.markdown,
                 NoteWrite {
+                    source_id: page.uid.clone(),
                     times,
                     template_variables: None,
                 },
@@ -404,6 +417,8 @@ impl RoamJsonImporter {
         }
 
         self.write_graph_base(
+            ctx,
+            base,
             vault,
             &graph_folder,
             &graph_name,
@@ -417,6 +432,8 @@ impl RoamJsonImporter {
     /// none.
     fn write_graph_base(
         &self,
+        ctx: &ImportContext,
+        base: &ImporterBase,
         vault: &dyn VaultWriter,
         graph_folder: &str,
         graph_name: &str,
@@ -433,7 +450,7 @@ impl RoamJsonImporter {
             ("name".to_string(), Yaml::Str("Table".to_string())),
             ("order".to_string(), Yaml::List(order)),
         ]);
-        let base = Yaml::Map(vec![
+        let view_doc = Yaml::Map(vec![
             (
                 "filters".to_string(),
                 Yaml::Str(format!("file.folder == \"{graph_folder}\"")),
@@ -445,11 +462,19 @@ impl RoamJsonImporter {
         } else {
             format!("{parent}/{graph_name}.base")
         };
-        let _ = vault.write_file(
+        // Skip mode leaves an earlier import's view (the user may have
+        // edited it) instead of overwriting it.
+        if base.duplicates() == DuplicateHandling::Skip && vault.exists(&path) {
+            ctx.report_skipped(&path, Some("already exists".to_string()));
+            return;
+        }
+        if let Err(err) = vault.write_file(
             &path,
-            crate::yaml::emit_document(&base).as_bytes(),
+            crate::yaml::emit_document(&view_doc).as_bytes(),
             FileTimes::default(),
-        );
+        ) {
+            ctx.report_failed_err(&path, err);
+        }
     }
 }
 
@@ -485,7 +510,7 @@ impl FormatImporter for RoamJsonImporter {
         opts: &ImportOptions,
         vault: &dyn VaultWriter,
     ) -> Result<()> {
-        let base = ImporterBase::new(FormatId::RoamJson, opts);
+        let base = ImporterBase::new(FormatId::RoamJson, opts).with_source_ids("roam-uid", true);
         let roam = Self::roam_options(opts);
         let output_root = base.resolve_output_folder(vault, self.default_output_folder())?;
 
@@ -526,6 +551,9 @@ fn walk_recordings(dir: &std::path::Path, prefix: &str, out: &mut Vec<(String, S
         }
     }
 }
+
+#[cfg(test)]
+mod hostile_tests;
 
 #[cfg(test)]
 mod tests {

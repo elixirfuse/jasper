@@ -1,5 +1,4 @@
-use crate::AppState;
-use tauri::State;
+use crate::session::VaultSession;
 
 /// Minimal frontmatter extraction: `---\n...\n---`.
 /// Returns `(frontmatter_raw, body)` where frontmatter_raw excludes the
@@ -79,7 +78,20 @@ pub fn substitute_template_vars(
     date_format: &str,
     time_format: &str,
 ) -> String {
-    let now = std::time::SystemTime::now();
+    let (date, hms) = crate::periodic_notes::now_local_date_hms();
+    substitute_template_vars_for_date(content, title, date, hms, date_format, time_format, 1)
+}
+
+/// Substitute template variables using an explicit date/time and first day of week.
+pub fn substitute_template_vars_for_date(
+    content: &str,
+    title: &str,
+    date: crate::periodic_notes::CivilDate,
+    hms: (u32, u32, u32),
+    date_format: &str,
+    time_format: &str,
+    first_day: u32,
+) -> String {
     let mut out = String::with_capacity(content.len() + 64);
     let bytes = content.as_bytes();
     let len = bytes.len();
@@ -111,10 +123,14 @@ pub fn substitute_template_vars(
                     out.push_str(title);
                 } else if var_lower == "date" {
                     let fmt = var_fmt.unwrap_or(date_format);
-                    out.push_str(&format_time(now, fmt));
+                    out.push_str(&crate::periodic_notes::format_datetime(
+                        date, hms, fmt, first_day,
+                    ));
                 } else if var_lower == "time" {
                     let fmt = var_fmt.unwrap_or(time_format);
-                    out.push_str(&format_time(now, fmt));
+                    out.push_str(&crate::periodic_notes::format_datetime(
+                        date, hms, fmt, first_day,
+                    ));
                 } else {
                     // Unknown variable — keep verbatim
                     out.push_str(&content[start..i]);
@@ -134,25 +150,125 @@ pub fn substitute_template_vars(
     out
 }
 
+/// Substitute Note Composer template variables (`{{fromTitle}}`, `{{newTitle}}`,
+/// `{{date}}`/`{{date:FORMAT}}`, `{{time}}`/`{{time:FORMAT}}`, `{{content}}`).
+/// If the template omits `{{content}}`, `\n\n{{content}}` is appended.
+/// Replaces `{{content}}` LAST so literal `{{...}}` inside the note body is
+/// never double-expanded.
+pub fn substitute_composer_template(
+    template: &str,
+    content: &str,
+    from_title: &str,
+    new_title: &str,
+    date_format: &str,
+    time_format: &str,
+    local_ymd_hms: Option<(i64, u32, u32, u32, u32, u32)>,
+) -> String {
+    let mut tpl = template.to_owned();
+    let has_content_var = tpl.to_ascii_lowercase().contains("{{content}}");
+    if !has_content_var {
+        if !tpl.ends_with('\n') {
+            tpl.push('\n');
+        }
+        tpl.push_str("\n{{content}}");
+    }
+
+    let now = std::time::SystemTime::now();
+    let (year, month, day, hours, minutes, seconds) = local_ymd_hms.unwrap_or_else(|| {
+        let dur = now
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let secs = dur.as_secs();
+        let days = (secs / 86400) as i64;
+        let tod = (secs % 86400) as u32;
+        let (y, m, d) = civil_from_days(days);
+        (y, m, d, tod / 3600, (tod % 3600) / 60, tod % 60)
+    });
+
+    let mut out = String::with_capacity(tpl.len() + content.len() + 32);
+    let bytes = tpl.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+
+    while i < len {
+        if i + 1 < len && bytes[i] == b'{' && bytes[i + 1] == b'{' {
+            let start = i;
+            i += 2;
+            let var_start = i;
+            while i + 1 < len && !(bytes[i] == b'}' && bytes[i + 1] == b'}') {
+                i += 1;
+            }
+            if i + 1 < len {
+                let var_content = &tpl[var_start..i];
+                i += 2;
+                let (var_name, var_fmt) = match var_content.find(':') {
+                    Some(colon) => (&var_content[..colon], Some(&var_content[colon + 1..])),
+                    None => (var_content, None),
+                };
+                match var_name.trim().to_ascii_lowercase().as_str() {
+                    "content" => out.push_str(content),
+                    "fromtitle" => out.push_str(from_title),
+                    "newtitle" => out.push_str(new_title),
+                    "date" => out.push_str(&format_tokens(
+                        year,
+                        month,
+                        day,
+                        hours,
+                        minutes,
+                        seconds,
+                        var_fmt.unwrap_or(date_format),
+                    )),
+                    "time" => out.push_str(&format_tokens(
+                        year,
+                        month,
+                        day,
+                        hours,
+                        minutes,
+                        seconds,
+                        var_fmt.unwrap_or(time_format),
+                    )),
+                    _ => out.push_str(&tpl[start..i]),
+                }
+                continue;
+            }
+            out.push_str(&tpl[start..]);
+            break;
+        }
+        let c = tpl[i..].chars().next().unwrap_or('\0');
+        out.push(c);
+        i += c.len_utf8();
+    }
+    out
+}
+
 /// Format a `SystemTime` according to a strftime-like format string.
-/// Supports: YYYY, YY, MM, DD, HH, mm, ss. All other characters pass through.
+#[cfg(test)]
 fn format_time(t: std::time::SystemTime, fmt: &str) -> String {
-    // Convert SystemTime to UTC datetime components
     let dur = t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     let secs = dur.as_secs();
-
-    // Days since Unix epoch
     let days = (secs / 86400) as i64;
     let time_of_day = (secs % 86400) as u32;
-
-    let hours = time_of_day / 3600;
-    let minutes = (time_of_day % 3600) / 60;
-    let seconds = time_of_day % 60;
-
-    // Convert days since epoch to year/month/day using a civil calendar
-    // algorithm (Howard Hinnant's formula).
     let (year, month, day) = civil_from_days(days);
+    format_tokens(
+        year,
+        month,
+        day,
+        time_of_day / 3600,
+        (time_of_day % 3600) / 60,
+        time_of_day % 60,
+        fmt,
+    )
+}
 
+fn format_tokens(
+    year: i64,
+    month: u32,
+    day: u32,
+    hours: u32,
+    minutes: u32,
+    seconds: u32,
+    fmt: &str,
+) -> String {
     let mut out = String::with_capacity(fmt.len() + 8);
     let chars: Vec<char> = fmt.chars().collect();
     let mut i = 0;
@@ -221,7 +337,7 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 }
 
 /// Read the template folder and date/time format from per-vault config.
-pub(crate) fn template_config(state: &State<AppState>) -> (String, String, String) {
+pub(crate) fn template_config(state: &VaultSession) -> (String, String, String) {
     let guard = state
         .active_vault_config
         .lock()
@@ -377,9 +493,53 @@ mod tests {
 
     #[test]
     fn civil_from_days_known_date() {
-        // 2026-07-10 = days since epoch
-        let unix_epoch_days = 0;
-        let (y, m, d) = civil_from_days(unix_epoch_days);
-        assert_eq!((y, m, d), (1970, 1, 1));
+        let d = crate::periodic_notes::CivilDate::civil_from_days(0);
+        assert_eq!((d.year, d.month, d.day), (1970, 1, 1));
+    }
+
+    #[test]
+    fn substitute_for_explicit_date_and_week_tokens() {
+        let d = crate::periodic_notes::CivilDate::new(2026, 12, 9).unwrap();
+        let out = substitute_template_vars_for_date(
+            "# {{title}} ({{date:GGGG-[W]WW}}, Q{{date:Q}}) at {{time}}",
+            "2026-W50",
+            d,
+            (9, 15, 0),
+            "YYYY-MM-DD",
+            "HH:mm",
+            1,
+        );
+        assert_eq!(out, "# 2026-W50 (2026-W50, Q4) at 09:15");
+    }
+
+    #[test]
+    fn composer_template_does_not_reexpand_content_braces() {
+        let out = substitute_composer_template(
+            "From [[{{fromTitle}}]] -> [[{{newTitle}}]] on {{date:YYYY-MM-DD}}\n\n{{content}}",
+            "Body with {{fromTitle}} literal",
+            "Source",
+            "Target",
+            "YYYY-MM-DD",
+            "HH:mm",
+            Some((2026, 12, 10, 9, 30, 0)),
+        );
+        assert_eq!(
+            out,
+            "From [[Source]] -> [[Target]] on 2026-12-10\n\nBody with {{fromTitle}} literal"
+        );
+    }
+
+    #[test]
+    fn composer_template_appends_content_when_missing() {
+        let out = substitute_composer_template(
+            "# Header",
+            "Hello",
+            "A",
+            "B",
+            "YYYY-MM-DD",
+            "HH:mm",
+            Some((2026, 12, 10, 9, 30, 0)),
+        );
+        assert_eq!(out, "# Header\n\nHello");
     }
 }

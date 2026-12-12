@@ -15,7 +15,8 @@
 //! file-association route and are honored only from the OS, never from a
 //! link inside a (possibly synced, untrusted) note.
 
-use tauri::{AppHandle, Manager, State};
+use crate::session::Session;
+use tauri::{AppHandle, Manager};
 
 use crate::cli::resolve_vault_by_basename;
 use crate::config::{resolve_vault, GlobalConfig};
@@ -61,6 +62,9 @@ pub(crate) fn link_event(cfg: &GlobalConfig, link: &DeepLink) -> Result<OpenEven
         DeepLink::Search { query, .. } => serde_json::json!({
             "action": "search", "vault_id": vault_id, "query": query,
         }),
+        DeepLink::Periodic { period, date, .. } => serde_json::json!({
+            "action": "periodic", "vault_id": vault_id, "period": period, "date": date,
+        }),
     };
     Ok((DEEP_LINK_EVENT, payload.to_string()))
 }
@@ -75,10 +79,7 @@ fn path_of(link: &DeepLink) -> Option<&str> {
 /// In-app click on a `jasper://` or `obsidian://` link. Returns the events
 /// for the calling window to dispatch (same shape as `open_external_file`).
 #[tauri::command]
-pub fn handle_deep_link(
-    url: String,
-    state: State<AppState>,
-) -> Result<Vec<(String, String)>, VaultError> {
+pub fn handle_deep_link(url: String, state: Session) -> Result<Vec<(String, String)>, VaultError> {
     let link = parse(&url, true).map_err(VaultError::InvalidPath)?;
     if path_of(&link).is_some() {
         return Err(VaultError::InvalidPath(

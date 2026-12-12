@@ -32,7 +32,10 @@ pub mod markdown_output;
 pub mod mime;
 pub mod model;
 pub mod options;
+pub mod options_spec;
 pub mod protobuf_lite;
+pub(crate) mod scan;
+pub mod source_ids;
 pub mod template;
 pub mod time;
 pub mod util;
@@ -43,8 +46,16 @@ pub mod zipio;
 pub use context::{ImportContext, ImportHooks, ImportLogEntry, ImportStats};
 pub use error::{ImportError, Result};
 pub use formats::{detect_format, importer_for, FormatId, FormatImporter};
+pub use http::{
+    clear_default_transport as clear_default_http_transport,
+    default_transport as default_http_transport,
+    set_default_transport as set_default_http_transport, HttpRequest, HttpResponse, HttpTransport,
+};
 pub use model::{MemoryLoader, SourceEntry, SourceFile, SourceFolder, SourceLoader, SourceRoot};
 pub use options::{DuplicateHandling, ImportOptions};
+pub use options_spec::{
+    spec_for, validate_format_options, FormatSpec, OptionKind, OptionSpec, PickKind, SharedSupport,
+};
 pub use time::FileTimes;
 pub use vault::{
     base_name, normalize_vault_path, parent_of, FsVaultWriter, MemoryVaultWriter, VaultWriter,

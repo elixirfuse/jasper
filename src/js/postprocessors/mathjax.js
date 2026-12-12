@@ -140,7 +140,11 @@ async function _processMathJax(containerEl) {
 // with the reading view's link posture: real math links are rare and always
 // http(s)/mailto; the lockdown's intent is that `\href` produces no anchor at
 // all, so stripping an unexpected one is correct, not lossy.
-const _MATH_SAFE_URL = /^(?:https?:|mailto:|tel:|#|\/)/i;
+//
+// A bare `/` is a same-origin path, but `//host/…` is protocol-relative: it
+// resolves against the app origin's scheme (`tauri://host/…`), so the lookahead
+// rejects the second slash.
+const _MATH_SAFE_URL = /^(?:https?:|mailto:|tel:|#|(?!\/\/)\/)/i;
 
 // Strip `on*` handlers and dangerous-scheme URL attributes from a typeset
 // MathJax subtree. Does NOT remove elements or touch `style`/`class`/`id`

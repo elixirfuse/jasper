@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Jasper headless: file-tree sort order</title>
+<!--
+  Drives the REAL `cycle-sort-order` action (ui/actions.js) through the real
+  reloadVaultTree (core/listeners.js) and api.readVaultTree (api/api_io.js).
+  The action must re-request the tree with the new sort mode instead of
+  sorting the depth-first VAULT list in place (which used to move children
+  away from their parent folder and break _treeFilterVisibleSet).
+-->
+</head>
+<body>
+<div id="output"></div>
+<script>
+'use strict';
+const results = [];
+let failures = 0;
+function check(label, pass, detail) {
+  results.push({ label, pass: !!pass, detail: pass ? '' : (detail || '') });
+  if (!pass) failures++;
+}
+function finish() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label + (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__ = results;
+}
+
+// ── Globals the action path touches ──
+const state = { treeSortMode: 'alpha', workspace: {} };
+let VAULT = [];
+let renderCount = 0;
+function renderFileTree() { renderCount++; }
+function toVaultNode(n, openFolders) {
+  return { type: n.kind, name: n.name, rel_path: n.rel_path, depth: n.depth,
+           open: n.kind === 'folder' && !!(openFolders && openFolders.has(n.rel_path)) };
+}
+const $ = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+
+// Backend stand-in: a depth-first walk sorted per directory, like
+// jasper_core::vault_io::read_tree_sorted.
+const FS = { a: { x: null, y: null }, b: { z: null }, 'c.md': null };
+function walk(dir, prefix, depth, desc, out) {
+  const names = Object.keys(dir).sort();
+  if (desc) names.reverse();
+  for (const name of names) {
+    const rel = prefix ? prefix + '/' + name : name;
+    const child = dir[name];
+    out.push({ kind: child ? 'folder' : 'file', name, rel_path: rel, depth });
+    if (child) walk(child, rel, depth + 1, desc, out);
+  }
+  return out;
+}
+const invokes = [];
+window.__TAURI__ = {
+  core: {
+    invoke(cmd, args) {
+      invokes.push({ cmd, args });
+      if (cmd === 'read_vault_tree') {
+        return Promise.resolve(walk(FS, '', 0, args && args.sort === 'alpha-desc', []));
+      }
+      return Promise.resolve(null);
+    },
+  },
+  event: { listen() { return Promise.resolve(() => {}); } },
+  window: { getCurrentWindow() { return { label: 'main' }; } },
+};
+</script>
+
+<script src="../js/translations/translations.js"></script>
+<script src="../js/core/l10n.js"></script>
+<script src="../js/api/api.js"></script>
+<script src="../js/api/api_io.js"></script>
+<script src="../js/core/listeners.js"></script>
+<script src="../js/ui/actions.js"></script>
+
+<script>
+'use strict';
+const tick = () => new Promise(r => setTimeout(r, 0));
+
+// Every node's nearest preceding shallower node must be its parent folder.
+function parentAdjacencyViolations(list) {
+  const bad = [];
+  const stack = [];
+  for (const n of list) {
+    while (stack.length && stack[stack.length - 1].depth >= n.depth) stack.pop();
+    const want = n.rel_path.includes('/') ? n.rel_path.slice(0, n.rel_path.lastIndexOf('/')) : null;
+    const got = stack.length ? stack[stack.length - 1].rel_path : null;
+    if (want !== got || (want && stack[stack.length - 1].depth !== n.depth - 1)) bad.push(n.rel_path);
+    if (n.type === 'folder') stack.push(n);
+  }
+  return bad;
+}
+
+async function runTests() {
+  VAULT = walk(FS, '', 0, false, []).map(n => toVaultNode(n, new Set(['a'])));
+
+  // 1. First click: alpha -> alpha-desc, tree re-requested with the mode.
+  invokes.length = 0;
+  handleAction('cycle-sort-order');
+  await tick(); await tick();
+  const call1 = invokes.find(c => c.cmd === 'read_vault_tree');
+  check('cycle re-requests the tree with sort=alpha-desc',
+    call1 && call1.args && call1.args.sort === 'alpha-desc', JSON.stringify(invokes));
+  check('state.treeSortMode is alpha-desc', state.treeSortMode === 'alpha-desc', state.treeSortMode);
+  const order1 = VAULT.map(n => n.rel_path).join(',');
+  check('VAULT is the per-directory descending order',
+    order1 === 'c.md,b,b/z,a,a/y,a/x', order1);
+  check('children stay directly under their parent (desc)',
+    parentAdjacencyViolations(VAULT).length === 0, parentAdjacencyViolations(VAULT).join(','));
+  check('open folders survive the reload',
+    VAULT.find(n => n.rel_path === 'a').open === true && VAULT.find(n => n.rel_path === 'b').open === false);
+  check('tree re-rendered', renderCount >= 1, String(renderCount));
+
+  // 2. Second click: back to alpha.
+  invokes.length = 0;
+  handleAction('cycle-sort-order');
+  await tick(); await tick();
+  const call2 = invokes.find(c => c.cmd === 'read_vault_tree');
+  check('second cycle re-requests with sort=alpha',
+    call2 && call2.args && call2.args.sort === 'alpha', JSON.stringify(invokes));
+  const order2 = VAULT.map(n => n.rel_path).join(',');
+  check('VAULT is the per-directory ascending order',
+    order2 === 'a,a/x,a/y,b,b/z,c.md', order2);
+  check('children stay directly under their parent (asc)',
+    parentAdjacencyViolations(VAULT).length === 0, parentAdjacencyViolations(VAULT).join(','));
+
+  // 3. Any other caller (watcher reload, rename) also sends the mode.
+  invokes.length = 0;
+  state.treeSortMode = 'alpha-desc';
+  await api.readVaultTree();
+  check('api.readVaultTree always sends the current mode',
+    invokes[0] && invokes[0].args && invokes[0].args.sort === 'alpha-desc', JSON.stringify(invokes));
+}
+
+runTests().catch(err => check('runTests threw', false, String(err && err.stack || err))).finally(finish);
+</script>
+</body>
+</html>

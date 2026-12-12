@@ -1,4 +1,4 @@
-//! Navigation & egress policy (external URL redirection and scheme protection).
+//! Navigation, egress and web-permission policy for the webviews.
 //!
 //! Tauri v2's `plugin::Builder::on_navigation` hook fires for *every* webview
 //! — including the config-declared `main` window — and returning `false`
@@ -24,7 +24,7 @@
 //! ([`crate::config::GlobalConfig::open_schemes`]).
 
 use tauri::plugin::{Builder, TauriPlugin};
-use tauri::{Manager, Url, Webview, Wry};
+use tauri::{Emitter, Manager, Url, Webview, Wry};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 
@@ -53,14 +53,28 @@ pub enum NavDecision {
     Deny,
 }
 
-/// Schemes that must never execute as a top-level navigation, regardless of
-/// CSP. `javascript:`/`vbscript:` are XSS vectors; `file:` is the
-/// CVE-2023-2110 path-traversal vector (all legitimate file access goes
-/// through the token-gated, contained `jasper-vault://` scheme instead);
-/// `data:` top-level navigation can carry HTML/JS (note `data:` is still
-/// permitted for embedded images via the CSP `img-src data:` directive, which
-/// does not route through this navigation handler).
-const DENIED_SCHEMES: &[&str] = &["javascript", "vbscript", "file", "data"];
+// Schemes that must never execute as a top-level navigation, regardless of
+// CSP, and the ones handed to the OS; both lists live in `jasper_core` so note
+// links and navigation agree. `javascript:`/`vbscript:` are XSS vectors;
+// `file:` is the CVE-2023-2110 path-traversal vector (all legitimate file
+// access goes through the token-gated, contained `jasper-vault://` scheme
+// instead); `data:` top-level navigation can carry HTML/JS (`data:` images
+// are still allowed by the CSP `img-src data:` directive, which does not route
+// through this navigation handler).
+use jasper_core::nav_policy::{DENIED_SCHEMES, EXTERNAL_SCHEMES};
+
+/// Whether `path` is the app's entry document on its own origin. Jasper is a
+/// single `index.html` SPA: it only ever navigates to itself (initial load,
+/// reload, `#fragment` links). Any other path under the app origin is a
+/// *rendered relative link* that fell through to default navigation — `[[Note]]`
+/// emits `<a href="Note.md">` — and would replace the running app with a 404
+/// page. A foreign host on the `tauri` scheme (`tauri://evil.example/…`) is
+/// never the app either.
+fn is_app_entry_path(path: &str) -> bool {
+    // `tauri` is not a special scheme, so a bare `tauri://localhost` keeps an
+    // EMPTY path where an `http(s)` URL would normalise to `/`.
+    path.is_empty() || path == "/" || path == "/index.html"
+}
 
 /// Classify an attempted navigation URL into a [`NavDecision`].
 ///
@@ -82,9 +96,19 @@ pub fn classify(url: &Url) -> NavDecision {
     }
 
     // Own / in-app schemes: never leave the webview.
+    if scheme == "tauri" {
+        // The app origin on macOS / Linux. Allow only the entry document — see
+        // [`is_app_entry_path`]. Denied, never OpenExternal: the OS browser must
+        // not be handed the app origin.
+        let is_app = url.host_str() == Some("localhost") && is_app_entry_path(url.path());
+        return if is_app {
+            NavDecision::Allow
+        } else {
+            NavDecision::Deny
+        };
+    }
     if scheme == "jasper-vault"
         || scheme == "about"
-        || scheme == "tauri"
         || scheme == "chrome"
         || scheme == "edge"
         || scheme == "ms-appx-web"
@@ -99,16 +123,67 @@ pub fn classify(url: &Url) -> NavDecision {
     // note link to http://127.0.0.1:PORT must go to the OS browser, never load
     // a local service inside the privileged webview.
     let loopback_ok = cfg!(debug_assertions) && LOCAL_HOSTS.contains(&host);
-    if (scheme == "https" || scheme == "http") && (host == "tauri.localhost" || loopback_ok) {
+    if (scheme == "https" || scheme == "http") && host == "tauri.localhost" {
+        // Windows form of the app origin: same entry-document-only rule.
+        return if is_app_entry_path(url.path()) {
+            NavDecision::Allow
+        } else {
+            NavDecision::Deny
+        };
+    }
+    if (scheme == "https" || scheme == "http") && loopback_ok {
         return NavDecision::Allow;
     }
 
     // Web/comms URLs: route to the OS browser, never load in-app.
-    if matches!(scheme, "http" | "https" | "mailto" | "tel" | "sms") {
+    if EXTERNAL_SCHEMES.contains(&scheme) {
         return NavDecision::OpenExternal;
     }
 
     // Any other scheme: ask before escalating to the OS.
+    NavDecision::ConfirmScheme(scheme.to_ascii_lowercase())
+}
+
+/// Navigation classifier scoped by webview label.
+///
+/// Child webviews (`wv-*`) created by Web Viewer are untrusted web sandboxes:
+/// - Allow `http://`, `https://`, and `about:blank`.
+/// - Hard-deny `javascript:`, `vbscript:`, `file:`, `data:`, BiDi obfuscation,
+///   and ALL app-internal origins (`tauri://`, `jasper-vault://`, `chrome://`,
+///   `edge://`, `ms-appx-web://`, `tauri.localhost`).
+/// - Hand `mailto:`/`tel:`/`sms:` to OS opener; confirm unknown schemes.
+pub fn classify_for_webview(label: &str, url: &Url) -> NavDecision {
+    if !label.starts_with("wv-") {
+        return classify(url);
+    }
+    if jasper_core::nav_policy::contains_obfuscated_uri_chars(url.as_str()) {
+        return NavDecision::Deny;
+    }
+    let scheme = url.scheme();
+    if DENIED_SCHEMES.contains(&scheme) {
+        return NavDecision::Deny;
+    }
+    let host = url.host_str().unwrap_or("");
+    if matches!(
+        scheme,
+        "jasper-vault" | "tauri" | "chrome" | "edge" | "ms-appx-web"
+    ) || host == "tauri.localhost"
+    {
+        return NavDecision::Deny;
+    }
+    if scheme == "about" {
+        return if url.as_str() == "about:blank" {
+            NavDecision::Allow
+        } else {
+            NavDecision::Deny
+        };
+    }
+    if matches!(scheme, "http" | "https") {
+        return NavDecision::Allow;
+    }
+    if matches!(scheme, "mailto" | "tel" | "sms") {
+        return NavDecision::OpenExternal;
+    }
     NavDecision::ConfirmScheme(scheme.to_ascii_lowercase())
 }
 
@@ -117,12 +192,22 @@ pub fn classify(url: &Url) -> NavDecision {
 /// cancels the in-app navigation and dispatches its side effect (opener or
 /// confirm dialog).
 ///
-/// Kept thin — all policy lives in [`classify`]. Reads the per-scheme
-/// remember-allowlist from [`AppState`] (fast path) and, on a confirmed
-/// "always", persists the new scheme via [`crate::save_global`].
+/// Kept thin — all policy lives in [`classify`] / [`classify_for_webview`].
 fn handle_navigation(webview: &Webview<Wry>, url: &Url) -> bool {
-    match classify(url) {
-        NavDecision::Allow => true,
+    let label = webview.label();
+    match classify_for_webview(label, url) {
+        NavDecision::Allow => {
+            if label.starts_with("wv-") && matches!(url.scheme(), "http" | "https") {
+                let _ = webview.window().emit(
+                    "webviewer://navigated",
+                    serde_json::json!({
+                        "label": label,
+                        "url": url.as_str(),
+                    }),
+                );
+            }
+            true
+        }
         NavDecision::OpenExternal => {
             open_external_best_effort(webview, url);
             false
@@ -219,6 +304,41 @@ fn remember_scheme_best_effort(webview: &Webview<Wry>, scheme: &str) {
     }
 }
 
+// ── Web permission policy ───────────────────────────────────────────────
+//
+// Tauri's app-level `Builder::on_permission_request` runs for EVERY webview,
+// including the config-declared `main` window (the per-webview builder hook is
+// builder-only, like `on_navigation`). Without a handler, web content's
+// permission requests fall through to the platform default — and wry's macOS
+// `requestMediaCapturePermission` delegate GRANTS camera and microphone access
+// to any script in the webview with no prompt (wry 0.58.2,
+// `wkwebview/class/wry_web_view_ui_delegate.rs`: `WKPermissionDecision::Grant`
+// when no handler is set). That is the mechanism of Obsidian's CVE-2023-33244 /
+// CVE-2023-27035: an embedded page reaching microphone, camera and notification
+// APIs it was never meant to have. Jasper has no remote frames today and
+// vault-served documents are `CSP: sandbox`ed, so nothing untrusted can
+// currently reach these APIs — this denies them so a future embedded-web
+// feature or an XSS cannot either. A feature that genuinely needs one (e.g. an
+// audio recorder) must allow it HERE, explicitly.
+
+/// Web permissions Jasper always denies, in every webview. Everything not
+/// listed keeps the platform default (`PermissionResponse::Default`), so
+/// clipboard, downloads and autoplay behave exactly as before.
+pub fn permission_response(
+    kind: tauri::webview::PermissionKind,
+) -> tauri::webview::PermissionResponse {
+    use tauri::webview::{PermissionKind, PermissionResponse};
+    match kind {
+        PermissionKind::Camera
+        | PermissionKind::Microphone
+        | PermissionKind::DisplayCapture
+        | PermissionKind::Geolocation
+        | PermissionKind::Notifications
+        | PermissionKind::Sensors => PermissionResponse::Deny,
+        _ => PermissionResponse::Default,
+    }
+}
+
 /// Build the navigation-policy plugin. Register after `.manage(AppState)` so
 /// the handler can read the scheme allowlist out of state.
 pub fn init() -> TauriPlugin<Wry> {
@@ -230,6 +350,7 @@ pub fn init() -> TauriPlugin<Wry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tauri::webview::PermissionResponse;
 
     fn u(s: &str) -> Url {
         Url::parse(s).unwrap()
@@ -259,6 +380,67 @@ mod tests {
         assert_eq!(
             classify(&u("https://tauri.localhost/index.html")),
             NavDecision::Allow
+        );
+    }
+
+    // ── App origin: entry document only ──
+    #[test]
+    fn allow_app_entry_document_only() {
+        // The SPA only ever navigates to itself: initial load, reload, and
+        // `#fragment` links all stay on the entry document.
+        assert_eq!(classify(&u("tauri://localhost/")), NavDecision::Allow);
+        // Bare origin: `tauri` is not a special scheme, so the path stays
+        // EMPTY instead of normalising to `/`. It is still the app.
+        assert_eq!(classify(&u("tauri://localhost")), NavDecision::Allow);
+        assert_eq!(
+            classify(&u("tauri://localhost#settings")),
+            NavDecision::Allow
+        );
+        assert_eq!(
+            classify(&u("tauri://localhost/index.html")),
+            NavDecision::Allow
+        );
+        assert_eq!(
+            classify(&u("tauri://localhost/index.html#settings")),
+            NavDecision::Allow
+        );
+        // Windows form of the app origin.
+        assert_eq!(
+            classify(&u("http://tauri.localhost/index.html")),
+            NavDecision::Allow
+        );
+        assert_eq!(classify(&u("https://tauri.localhost/")), NavDecision::Allow);
+    }
+
+    #[test]
+    fn deny_rendered_relative_link_on_app_origin() {
+        // `[[Note]]` renders as `<a href="Note.md">`. A navigation to that
+        // relative path would replace the running app with a 404 page, so it is
+        // denied — NOT OpenExternal: the OS browser must never be handed the
+        // app origin.
+        assert_eq!(classify(&u("tauri://localhost/Note.md")), NavDecision::Deny);
+        assert_eq!(
+            classify(&u("tauri://localhost/folder/Note.md?x=1#h")),
+            NavDecision::Deny
+        );
+        assert_eq!(
+            classify(&u("http://tauri.localhost/Note.md")),
+            NavDecision::Deny
+        );
+    }
+
+    #[test]
+    fn deny_foreign_host_on_tauri_scheme() {
+        // The scheme alone does not make a URL the app: any host other than
+        // `localhost` is denied, including lookalike subdomains.
+        assert_eq!(
+            classify(&u("tauri://evil.example/index.html")),
+            NavDecision::Deny
+        );
+        assert_eq!(classify(&u("tauri://evil.example/")), NavDecision::Deny);
+        assert_eq!(
+            classify(&u("tauri://localhost.evil.example/")),
+            NavDecision::Deny
         );
     }
 
@@ -353,5 +535,89 @@ mod tests {
     fn deny_bidi_and_obfuscated_urls() {
         let bidi_url = Url::parse("https://example.com/\u{202E}txt.exe").unwrap();
         assert_eq!(classify(&bidi_url), NavDecision::Deny);
+    }
+
+    #[test]
+    fn webviewer_child_allows_web_and_denies_app_internals() {
+        let lbl = "wv-leaf-1";
+        assert_eq!(
+            classify_for_webview(lbl, &u("https://example.com/a")),
+            NavDecision::Allow
+        );
+        assert_eq!(
+            classify_for_webview(lbl, &u("http://example.com/a")),
+            NavDecision::Allow
+        );
+        assert_eq!(
+            classify_for_webview(lbl, &u("about:blank")),
+            NavDecision::Allow
+        );
+        assert_eq!(
+            classify_for_webview(lbl, &u("about:config")),
+            NavDecision::Deny
+        );
+        assert_eq!(
+            classify_for_webview(lbl, &u("tauri://localhost")),
+            NavDecision::Deny
+        );
+        assert_eq!(
+            classify_for_webview(lbl, &u("https://tauri.localhost/index.html")),
+            NavDecision::Deny
+        );
+        assert_eq!(
+            classify_for_webview(lbl, &u("jasper-vault://tok/note.md")),
+            NavDecision::Deny
+        );
+        assert_eq!(
+            classify_for_webview(lbl, &u("file:///etc/passwd")),
+            NavDecision::Deny
+        );
+        assert_eq!(
+            classify_for_webview(lbl, &u("javascript:alert(1)")),
+            NavDecision::Deny
+        );
+        assert_eq!(
+            classify_for_webview(lbl, &u("mailto:a@b.com")),
+            NavDecision::OpenExternal
+        );
+    }
+
+    // ── Web permission policy ──
+    #[test]
+    fn device_permissions_are_denied() {
+        use tauri::webview::PermissionKind as K;
+        for kind in [
+            K::Camera,
+            K::Microphone,
+            K::DisplayCapture,
+            K::Geolocation,
+            K::Notifications,
+            K::Sensors,
+        ] {
+            assert_eq!(
+                permission_response(kind),
+                PermissionResponse::Deny,
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_permissions_keep_the_platform_default() {
+        use tauri::webview::PermissionKind as K;
+        for kind in [
+            K::ClipboardRead,
+            K::Midi,
+            K::Autoplay,
+            K::AutomaticDownloads,
+            K::PointerLock,
+            K::Other,
+        ] {
+            assert_eq!(
+                permission_response(kind),
+                PermissionResponse::Default,
+                "{kind}"
+            );
+        }
     }
 }

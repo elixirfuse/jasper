@@ -1,6 +1,7 @@
 //! Tauri glue for "open file from outside the vault" + OS file associations.
 //! The routing logic is pure and lives in [`crate::external_open`].
 
+use crate::session::Session;
 use std::path::{Path, PathBuf};
 
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -11,22 +12,89 @@ use crate::external_open::{
 };
 use crate::{new_vault_id, save_global, AppState, VaultError};
 
-/// Window that receives OS-originated opens: the Starter Window when it exists
-/// (it is the only visible window then, and is used as the full app once a
-/// vault is picked in it), otherwise "main".
-pub(crate) fn primary_window_label(app: &AppHandle) -> &'static str {
+/// Window that receives OS-originated opens with no better target: the
+/// Starter Window when it exists (it is the only visible window then), else
+/// the focused vault window (a focused floating window counts as its owner),
+/// else "main", else any open vault window.
+pub(crate) fn primary_window_label<R: tauri::Runtime>(app: &AppHandle<R>) -> String {
     if app.get_webview_window("starter").is_some() {
-        "starter"
-    } else {
-        "main"
+        return "starter".into();
     }
+    let windows = app.webview_windows();
+    let state = app.try_state::<AppState>();
+    let owner = |l: &str| match &state {
+        Some(s) => s.owner_label(l),
+        None => l.to_owned(),
+    };
+    if let Some((label, _)) = windows
+        .iter()
+        .find(|(_, w)| w.is_focused().unwrap_or(false))
+    {
+        let o = owner(label);
+        if windows.contains_key(&o) {
+            return o;
+        }
+    }
+    if windows.contains_key("main") {
+        return "main".into();
+    }
+    windows
+        .keys()
+        .filter(|l| !l.starts_with("floating-"))
+        .min()
+        .cloned()
+        .unwrap_or_else(|| "main".into())
+}
+
+/// Where an event should go: for `cli://open-vault` naming a vault already
+/// open in some window, that window (so a file in vault B never lands in vault
+/// A's window); otherwise the primary window.
+pub(crate) fn target_for_event<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    name: &str,
+    payload: &str,
+) -> String {
+    if name == "cli://open-vault" {
+        if let (Some(state), Ok(id)) = (
+            app.try_state::<AppState>(),
+            serde_json::from_str::<String>(payload),
+        ) {
+            if let Some(s) = state.session_for_vault(&id) {
+                if app.get_webview_window(&s.label).is_some() {
+                    return s.label.clone();
+                }
+            }
+        }
+    }
+    primary_window_label(app)
+}
+
+/// Target for a batch: the first `cli://open-vault` decides, else primary.
+fn delivery_target(app: &AppHandle, events: &[OpenEvent]) -> String {
+    events
+        .iter()
+        .find(|(n, _)| *n == "cli://open-vault")
+        .map(|(n, p)| target_for_event(app, n, p))
+        .unwrap_or_else(|| primary_window_label(app))
+}
+
+/// Vault id open in the primary window, for CLI dispatch ("the active vault").
+pub(crate) fn primary_vault_id<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<String> {
+    let state = app.try_state::<AppState>()?;
+    let s = state.existing_session(&primary_window_label(app))?;
+    s.active_vault_id()
 }
 
 /// Route validated canonical files under the registry lock and persist the
-/// registry if a temporary vault was added. The config guard is dropped before
-/// returning (never held across emits / IPC).
-fn route_locked(state: &AppState, app: &AppHandle, files: &[PathBuf]) -> RouteOutcome {
-    let active = state.active_vault_id();
+/// registry if a temporary vault was added. `active` is the vault open in the
+/// window the events will go to. The config guard is dropped before returning
+/// (never held across emits / IPC).
+fn route_locked(
+    state: &AppState,
+    app: &AppHandle,
+    active: Option<String>,
+    files: &[PathBuf],
+) -> RouteOutcome {
     let mut cfg = state.config.lock().unwrap();
     let out = route_files(
         &mut cfg,
@@ -41,6 +109,13 @@ fn route_locked(state: &AppState, app: &AppHandle, files: &[PathBuf]) -> RouteOu
         }
     }
     out
+}
+
+/// Vault id open in window `label`, if any.
+fn active_in(state: &AppState, label: &str) -> Option<String> {
+    state
+        .existing_session(label)
+        .and_then(|s| s.active_vault_id())
 }
 
 fn stringify(events: Vec<OpenEvent>) -> Vec<(String, String)> {
@@ -58,6 +133,7 @@ fn stringify(events: Vec<OpenEvent>) -> Vec<(String, String)> {
 #[tauri::command]
 pub fn open_external_file(
     path: String,
+    session: Session,
     state: State<AppState>,
     app: AppHandle,
 ) -> Result<Vec<(String, String)>, VaultError> {
@@ -66,7 +142,7 @@ pub fn open_external_file(
         .ok_or_else(|| {
             VaultError::InvalidPath("not an existing .md, .markdown, .base or .canvas file".into())
         })?;
-    let out = route_locked(&state, &app, &[file]);
+    let out = route_locked(&state, &app, session.active_vault_id(), &[file]);
     if let Some(err) = out.errors.into_iter().next() {
         return Err(VaultError::InvalidPath(err));
     }
@@ -83,7 +159,8 @@ pub(crate) fn handle_os_open(app: &AppHandle, files: Vec<PathBuf>) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
-    let out = route_locked(&state, app, &files);
+    let active = active_in(&state, &primary_window_label(app));
+    let out = route_locked(&state, app, active, &files);
     deliver_to_primary(app, &state, out.events, &out.errors);
 }
 
@@ -100,8 +177,8 @@ pub(crate) fn deliver_to_primary(
     for e in errors {
         eprintln!("[external-open] {e}");
     }
-    let target = primary_window_label(app);
-    if let Some(win) = app.get_webview_window(target) {
+    let target = delivery_target(app, &events);
+    if let Some(win) = app.get_webview_window(&target) {
         let _ = win.show();
         let _ = win.unminimize();
         let _ = win.set_focus();
@@ -110,7 +187,7 @@ pub(crate) fn deliver_to_primary(
         .external_open
         .lock()
         .unwrap()
-        .deliver_or_queue(target, events);
+        .deliver_or_queue(&target, events);
     // Payload carries the target label: JS `event.listen` is target-Any, so
     // every window hears the emit; only the target window acts on it.
     if let Some(events) = ready {
@@ -156,5 +233,11 @@ pub(crate) fn drain_external_for(
     label: &str,
 ) -> Vec<(String, String)> {
     let target = primary_window_label(app);
-    stringify(state.external_open.lock().unwrap().drain_for(label, target))
+    stringify(
+        state
+            .external_open
+            .lock()
+            .unwrap()
+            .drain_for(label, &target),
+    )
 }

@@ -114,6 +114,21 @@ async function _ensureDeepLinkFolders(rel) {
   }
 }
 
+// Periodic links (`jasper://daily?date=...`) open an existing note freely, but
+// any web page can fire them, so CREATING a missing note needs the same
+// in-app confirmation as a `new` write. Without it, a loop of dated links
+// silently fills the vault with notes.
+async function _deepLinkPeriodic(p) {
+  if (typeof openPeriodicNote !== 'function') return;
+  const period = p.period || 'daily';
+  const date = p.date || null;
+  if (typeof api.resolvePeriodicNote === 'function') {
+    const res = await api.resolvePeriodicNote(period, date);
+    if (res && !res.exists && !(await _deepLinkConfirmWrite(res.rel_path, 'create'))) return;
+  }
+  await openPeriodicNote(period, date);
+}
+
 async function _deepLinkNew(p) {
   const mode = p.mode || 'create';
   const base = p.file || (typeof _uniqueUntitledName === 'function' ? _uniqueUntitledName() : 'Untitled.md');
@@ -163,6 +178,8 @@ async function handleDeepLinkAction(p) {
       await _deepLinkNew(p);
     } else if (p.action === 'search') {
       _handleCliSearch({ query: p.query || '' });
+    } else if (p.action === 'periodic') {
+      await _deepLinkPeriodic(p);
     }
   } catch (err) {
     _deepLinkFail(err);

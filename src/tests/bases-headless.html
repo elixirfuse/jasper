@@ -281,6 +281,25 @@ const FIXTURE_RESULT = {
     'container.innerHTML=' + container.innerHTML + ' empty.className=' + empty.className,
   );
 
+  // ─────────────────────────────────────────────────────────
+  // Export escaping: frontmatter is untrusted synced input, so a cell must
+  // not become a spreadsheet formula or break the CSV/TSV/Markdown row.
+  // ─────────────────────────────────────────────────────────
+  const xcols = ['a', '=b'];
+  const xrows = [{ frontmatter: { a: '=HYPERLINK("http://x")', '=b': '-5' } },
+                 { frontmatter: { a: '@SUM(1)', '=b': 'line1\r\nline2' } },
+                 { frontmatter: { a: 42, '=b': 'x|y' } }];
+  const csv = _toCsv(xcols, xrows).split('\n');
+  assert('csv: formula cell neutralized and quoted', csv[1].startsWith('"\'=HYPERLINK(""http://x"")"'), csv[1]);
+  assert('csv: header formula neutralized', csv[0] === "a,'=b", csv[0]);
+  assert('csv: plain negative number kept', csv[1].endsWith(',-5'), csv[1]);
+  assert('csv: @ neutralized, CRLF cell quoted', csv[2].startsWith("'@SUM(1),\"line1\r"), JSON.stringify(csv[2]));
+  assert('csv: non-string value exported', csv[csv.length - 1].startsWith('42,'), csv[csv.length - 1]);
+  const tsv = _toTsv(xcols, xrows).split('\n');
+  assert('tsv: one line per row, formula neutralized', tsv.length === 4 && tsv[2].startsWith("'@SUM(1)\tline1 line2"), JSON.stringify(tsv));
+  const mdt = _toMarkdownTable(xcols, xrows).split('\n');
+  assert('md: newline cell stays on one row, pipe escaped', mdt.length === 5 && mdt[3].includes('line1 line2') && mdt[4].includes('x\\|y'), JSON.stringify(mdt));
+
   printResults();
 })();
 </script>

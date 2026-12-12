@@ -7,8 +7,11 @@
 
 Object.assign(api, {
   // Re-read the currently open vault's flat file tree; returns Vec<FileNode>.
+  // The backend sorts per directory by the explorer's sort mode, so every
+  // caller (watcher reload, rename, boot) gets the same depth-first order.
   readVaultTree() {
-    return window.__TAURI__.core.invoke('read_vault_tree')
+    const sort = (typeof state !== 'undefined' && state.treeSortMode) || 'alpha';
+    return window.__TAURI__.core.invoke('read_vault_tree', { sort })
       .catch(err => { throw _normaliseError(err); });
   },
 
@@ -118,6 +121,19 @@ Object.assign(api, {
   // Rename or move an entry within the vault.
   renameEntry(from, to, updateLinks = true) {
     return window.__TAURI__.core.invoke('rename_entry', { from, to, updateLinks })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Note Composer: merge one or more notes into target.
+  mergeNotes(sources, target, createTarget, deleteMode, extra) {
+    const args = Object.assign({ sources, target, createTarget, deleteMode }, extra || {});
+    return window.__TAURI__.core.invoke('merge_notes', args)
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Note Composer: extract UTF-16 selection range into target.
+  extractNoteSection(payload) {
+    return window.__TAURI__.core.invoke('extract_note_section', payload)
       .catch(err => { throw _normaliseError(err); });
   },
 
@@ -232,6 +248,20 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // Parse editor buffer in Rust for Live Preview (UTF-16 spans + vault link resolution).
+  parseLivePreview(content, sourceRel) {
+    return window.__TAURI__.core.invoke('parse_live_preview', {
+      content,
+      sourceRel: sourceRel || null,
+    }).catch(err => { throw _normaliseError(err); });
+  },
+
+  // Render a Markdown fragment (callout body / note embed) via Rust ammonia-sanitized pipeline.
+  renderMarkdownFragment(markdown) {
+    return window.__TAURI__.core.invoke('render_markdown_fragment', { markdown })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // Returns up to 200 ranked SearchHit objects for the given query string.
   searchVault(query) {
     return window.__TAURI__.core.invoke('search_vault', { query })
@@ -254,16 +284,55 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // Additively merge template frontmatter into a buffer (Rust-side YAML
+  // quoting/validation). Resolves to the new text, or null if nothing changed.
+  mergeTemplateFrontmatter(content, entries) {
+    return window.__TAURI__.core.invoke('merge_template_frontmatter', { content, entries })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // List .md files in the configured template folder.
   listTemplateFiles() {
     return window.__TAURI__.core.invoke('list_template_files')
       .catch(err => { throw _normaliseError(err); });
   },
 
-  // Delete with optional confirmation gate.
-  async deleteEntryConfirmed(rel, mode = null, confirmNeeded = true) {
-    const effectiveMode = mode || (state.vaultConfig && state.vaultConfig.delete_mode) || 'trash';
-    if (confirmNeeded) {
+  // ── Periodic notes (daily, weekly, monthly, quarterly) ──
+  resolvePeriodicNote(period, date = null) {
+    return window.__TAURI__.core.invoke('resolve_periodic_note', { period, date })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  openOrCreatePeriodicNote(period, date = null, time = null) {
+    return window.__TAURI__.core.invoke('open_or_create_periodic_note', { period, date, time })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  navigatePeriodicNote(period, currentRel, direction, existingOnly = true) {
+    return window.__TAURI__.core.invoke('navigate_periodic_note', { period, currentRel, direction, existingOnly })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  setLocaleFirstDay(day) {
+    return window.__TAURI__.core.invoke('set_locale_first_day', { day })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  listPeriodicNotes(period) {
+    return window.__TAURI__.core.invoke('list_periodic_notes', { period })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Delete with optional confirmation gate. When `confirmNeeded` is omitted the
+  // per-vault `confirm_delete` setting decides (Rust default true). A permanent
+  // delete always confirms: it is the one mode with no recovery path.
+  async deleteEntryConfirmed(rel, mode = null, confirmNeeded = undefined) {
+    const cfg = state.vaultConfig || {};
+    const effectiveMode = mode || cfg.delete_mode || 'system';
+    const ask = typeof confirmNeeded === 'boolean'
+      ? confirmNeeded
+      : (cfg.confirm_delete !== false || effectiveMode === 'permanent');
+    if (ask) {
       const confirmed = await showConfirmDeleteDialog(rel);
       if (!confirmed) return false;
     }

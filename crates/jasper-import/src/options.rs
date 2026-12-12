@@ -21,9 +21,9 @@ pub enum DuplicateHandling {
 /// across the FFI boundary.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ImportOptions {
-    /// Vault-relative destination folder for imported notes. Empty string
-    /// means the vault root. Importers append their default subfolder name
-    /// when this is empty and they need a dedicated folder.
+    /// Vault-relative destination folder for imported notes. When empty,
+    /// importers use their own default folder (`Evernote`, `Bear`, ...);
+    /// otherwise this folder is used as is, with no default appended.
     #[serde(default)]
     pub output_folder: String,
 
@@ -40,8 +40,11 @@ pub struct ImportOptions {
     #[serde(default)]
     pub title_template: Option<String>,
 
-    /// Where attachments are written relative to imported notes:
-    /// `""` (vault root), `"folder"`, or a subfolder name.
+    /// Where attachments go. Meaning is per format (see
+    /// [`crate::options_spec::SharedSupport::attachments_subfolder`] for
+    /// which formats read it): Apple Notes, Bear and HTML put it under the
+    /// output folder; Logseq, Samsung Notes and Notion treat it as a
+    /// vault path. Unset means the format's default location.
     #[serde(default)]
     pub attachments_subfolder: Option<String>,
 

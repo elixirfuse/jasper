@@ -179,38 +179,68 @@ export function _hasFileFlavor(dt) {
 }
 
 /**
+ * Convert sanitized HTML to Markdown. Prefers the Rust converter
+ * (`paste_html_to_markdown`: html5ever + a Turndown port, off the UI thread,
+ * depth-capped against hostile nesting); falls back to the vendored Turndown
+ * bundle when the command is unavailable or fails (headless tests, older
+ * backends).
+ * @param {string} cleanHtml
+ * @returns {Promise<string>}
+ */
+async function _htmlToMarkdown(cleanHtml) {
+  const invoke =
+    typeof window !== "undefined" && window.__TAURI__ && window.__TAURI__.core
+      ? window.__TAURI__.core.invoke
+      : null;
+  if (typeof invoke === "function") {
+    try {
+      const md = await invoke("paste_html_to_markdown", { html: cleanHtml });
+      if (typeof md === "string") return md;
+    } catch (_) {
+      // fall through to Turndown
+    }
+  }
+  if (
+    typeof window !== "undefined" &&
+    window.JasperTurndown &&
+    typeof window.JasperTurndown.htmlToMarkdown === "function"
+  ) {
+    try {
+      return window.JasperTurndown.htmlToMarkdown(cleanHtml);
+    } catch (_) {
+      return "";
+    }
+  }
+  return "";
+}
+
+/**
  * Handles HTML paste events by converting HTML to Markdown and inserting it.
  * Strips ephemeral `jasper-vault://<token>/` prefixes and routes `data:image/`
  * embeds to `onPaste` attachment creation (Obsidian 1.16 parity).
+ * `preventDefault` runs synchronously; conversion is async, so the returned
+ * promise resolves once the insert (or fallback) has been dispatched.
  * @param {string} html - The HTML content being pasted.
  * @param {EditorView} view - The CodeMirror editor view.
  * @param {ClipboardEvent} event - The paste event.
  * @param {Function} [onPaste] - Image callback, used to save pasted `data:` images as attachments.
+ * @returns {Promise<void>}
  */
-export function _handleHtmlPaste(html, view, event, onPaste) {
+export async function _handleHtmlPaste(html, view, event, onPaste) {
   event.preventDefault();
+  // Read the plain-text flavor now: clipboardData is only valid during the event.
+  const plainText = (event.clipboardData && event.clipboardData.getData("text/plain")) || "";
   let md = "";
   let dataImages = [];
   let linkPlaceholders = [];
-  // Skip the synchronous turndown pass for very large HTML — it would freeze
-  // the UI thread; the plain-text fallback below keeps the paste responsive.
+  // Very large HTML skips conversion (the DOMParser pre-pass still runs on the
+  // UI thread); the plain-text fallback below keeps the paste responsive.
   if (html.length <= _MAX_HTML_PASTE_BYTES) {
     const sanitized = _sanitizePastedHtml(html);
     dataImages = sanitized.dataImages;
     linkPlaceholders = sanitized.linkPlaceholders;
     const cleanHtml = sanitized.html;
-    if (
-      cleanHtml.trim() &&
-      typeof window !== "undefined" &&
-      window.JasperTurndown &&
-      typeof window.JasperTurndown.htmlToMarkdown === "function"
-    ) {
-      try {
-        md = window.JasperTurndown.htmlToMarkdown(cleanHtml);
-      } catch (_) {
-        md = "";
-      }
-    }
+    if (cleanHtml.trim()) md = await _htmlToMarkdown(cleanHtml);
   }
   if (md) {
     for (const { token, wikilink } of linkPlaceholders) {
@@ -220,8 +250,7 @@ export function _handleHtmlPaste(html, view, event, onPaste) {
     md = md.replace(/jasper-vault:\/\/[^\s/)]+\//gi, "");
     _insertAtSelection(view, md);
   } else if (dataImages.length === 0) {
-    const text = (event.clipboardData && event.clipboardData.getData("text/plain")) || "";
-    const fallback = (text || html).replace(/jasper-vault:\/\/[^\s/)]+\//gi, "");
+    const fallback = (plainText || html).replace(/jasper-vault:\/\/[^\s/)]+\//gi, "");
     // Bound the fallback insert: the turndown pass was skipped (oversize) so
     // the raw text/html lands in the buffer in one dispatch. Truncate to the
     // same cap that gates the turndown pass, or a multi-MB string freezes the
@@ -347,7 +376,7 @@ function _readBlobAndEmit(blob, filename, view, onPaste) {
       }
     })
     .catch((e) => {
-      if (typeof showToast === "function") showToast("Could not read the pasted image");
+      if (typeof showToast === "function") showToast(I18n.t("toast.paste_image_failed"));
       try { console.error("attachment blob read failed", e); } catch (_) {}
     });
 }

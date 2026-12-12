@@ -14,13 +14,12 @@ class WorkspaceRibbon {
   }
   addRibbonItemButton(pluginId, el) {
     el.dataset.pluginIcon = pluginId;
-    const container = document.querySelector(
-      this._side === 'left' ? '.workspace-sidedock-left' : '.workspace-sidedock-right'
-    );
-    if (container) {
-      const ribbonArea = container.querySelector('.dock-ribbon') || container;
-      ribbonArea.appendChild(el);
-    }
+    // Jasper has one rail (index.html `#ribbon .ribbon-icons`); there is no
+    // right ribbon, so right-ribbon items are tracked but not mounted.
+    const container = this._side === 'left'
+      ? document.querySelector('#ribbon .ribbon-icons')
+      : null;
+    if (container) container.appendChild(el);
     this._items.push({ pluginId, el });
     return el;
   }
@@ -221,7 +220,9 @@ class App {
         return await ws.vault.create(rel, content);
       },
       async trashFile(file) {
-        const useSystem = !(typeof state !== 'undefined' && state?.settings?.delete_mode === 'local');
+        // delete_mode is per-vault (state.vaultConfig); Rust default is 'system'.
+        const mode = (typeof state !== 'undefined' && state?.vaultConfig?.delete_mode) || 'system';
+        const useSystem = mode !== 'trash';
         try {
           await ws.vault.trash(file, useSystem);
           return true;
@@ -251,13 +252,34 @@ class App {
           window.unregisterPluginCommand(id);
         }
       },
+      // Obsidian semantics: `callback` runs unconditionally; `checkCallback`
+      // is asked checking=true for availability and runs with checking=false.
+      // `editorCallback`/`editorCheckCallback` need an Editor shim Jasper lacks.
+      isCommandAvailable(id) {
+        const cmd = this._map[id];
+        if (!cmd) return false;
+        if (typeof cmd.checkCallback === 'function') {
+          try { return !!cmd.checkCallback(true); } catch (_) { return false; }
+        }
+        return typeof cmd.callback === 'function';
+      },
       executeCommandById(id) {
         const cmd = this._map[id];
-        if (cmd?.callback) {
-          try { cmd.callback(); } catch (e) {
-            console.error('[plugins] command callback threw', e);
+        if (!cmd) return false;
+        try {
+          if (typeof cmd.checkCallback === 'function') {
+            if (!cmd.checkCallback(true)) return false;
+            cmd.checkCallback(false);
+            return true;
           }
+          if (typeof cmd.callback === 'function') {
+            cmd.callback();
+            return true;
+          }
+        } catch (e) {
+          console.error('[plugins] command callback threw', e);
         }
+        return false;
       },
       _teardownAll() {
         for (const id of Object.keys(this._map)) {

@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<!--
+  Periodic Notes (Daily, Weekly, Monthly, Quarterly) headless acceptance test.
+  Run via Playwright (periodic-notes-headless.spec.js).
+
+  Covers:
+    1. date_fmt.js ISO week / locale week / quarter / token formatting edge cases.
+    2. openPeriodicNote() / handleAction() for daily, weekly, monthly, quarterly:
+       folder routing, format expansion, per-period template (never new_note_template),
+       missing template warning toast, idempotent reopen, disabled cadence guard.
+    3. navigatePeriodicNote() prev / next + no-match toasts.
+    4. Settings -> Periodic notes panel: reflect config, live format preview,
+       invalid format & traversal folder rejection, template picker population,
+       persistence via _setVaultConfigKey, and Settings Search integration.
+    5. Periodic Notes sidebar calendar: quick-open buttons, Q1-Q4 strip, month
+       heading, Sunday-start week alignment, day buttons, and .has-note dots.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Headless Test — Periodic Notes</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
+    .hidden { display: none; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre { margin: 0; }
+  </style>
+</head>
+<body>
+<div id="output"></div>
+<div id="toast"></div>
+<div id="sidebar-host" class="sidebar-view">
+  <div id="panel-periodic-notes" class="panel-view active">
+    <div class="sidebar-view-body" data-role="sidebar-body"></div>
+  </div>
+</div>
+
+<script>
+'use strict';
+const results = [];
+let failures = 0;
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+function finish() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label + (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  window.__TEST_RESULT__   = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__  = results;
+}
+
+const $  = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+function _escapeHtml(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+function displayName(path) {
+  if (!path) return '';
+  const base = path.slice(path.lastIndexOf('/') + 1);
+  return base.replace(/\.(md|canvas)$/i, '');
+}
+let _hotkeyCaptureCancel = null;
+function _cancelHotkeyCapture() { _hotkeyCaptureCancel = null; }
+function renderHotkeysPanel() {}
+function _bindHotkeysPanel() {}
+function _initCorePluginsPanel() {}
+function _initCommunityPluginsPanel() {}
+function _persistSettings() {}
+function toggleVimMode() {}
+function renderFileTree() {}
+function scheduleSidebarViewsRefresh() {}
+function refreshSidebarViews() {}
+function _leafEl() { return null; }
+
+const state = {
+  settingsOpen: false,
+  activeSettingsTab: 'general',
+  settings: { locale: 'en', theme: 'system', first_day_of_week: 'monday' },
+  vaultConfig: {
+    new_note_template: 'Templates/DefaultNote.md',
+    periodic_daily_enabled: true,
+    periodic_daily_format: 'YYYY-MM-DD',
+    periodic_daily_folder: 'Journal/Daily',
+    periodic_daily_template: 'Templates/Daily.md',
+    periodic_weekly_enabled: true,
+    periodic_weekly_format: 'GGGG-[W]WW',
+    periodic_weekly_folder: 'Journal/Weekly',
+    periodic_weekly_template: '',
+    periodic_monthly_enabled: true,
+    periodic_monthly_format: 'YYYY-MM',
+    periodic_monthly_folder: 'Journal/Monthly',
+    periodic_monthly_template: '',
+    periodic_quarterly_enabled: true,
+    periodic_quarterly_format: 'YYYY-[Q]Q',
+    periodic_quarterly_folder: 'Journal/Quarterly',
+    periodic_quarterly_template: 'Templates/Missing.md',
+  },
+  corePluginStates: { 'daily-notes': true, 'periodic-notes': true },
+  workspace: { leftSidebar: { views: [] }, rightSidebar: { views: ['periodic-notes'] } },
+};
+let VAULT = [];
+let activePath = null;
+const opened = [];
+const persisted = [];
+const invokeLog = [];
+let existingListByPeriod = { daily: [], weekly: [], monthly: [], quarterly: [] };
+let navStubResult = null;
+
+function _activeLeaf() {
+  return {
+    id: 'leaf-1',
+    tabs: activePath ? [{ id: 'tab-1', type: 'md', path: activePath, title: displayName(activePath) }] : [],
+    activeTabId: activePath ? 'tab-1' : null,
+  };
+}
+function openFileInEditor(title, rel) {
+  activePath = rel;
+  opened.push({ title, rel });
+}
+function _setVaultConfigKey(k, v) {
+  persisted.push({ key: k, value: v });
+  state.vaultConfig[k] = v;
+}
+async function reloadVaultTree() { invokeLog.push({ cmd: 'reloadVaultTree', args: {} }); }
+
+window.__TAURI__ = {
+  core: {
+    invoke(cmd, args) {
+      invokeLog.push({ cmd, args: args || {} });
+      switch (cmd) {
+        case 'list_template_files':
+          return Promise.resolve([
+            { path: 'Templates/Daily.md', name: 'Daily' },
+            { path: 'Templates/Weekly.md', name: 'Weekly' },
+          ]);
+        case 'open_or_create_periodic_note': {
+          const p = args.period;
+          const d = dtParseIso(args.date);
+          const cfg = getPeriodicConfig(p);
+          const stem = formatPeriodicPreview(p, cfg.format, d);
+          const rel_path = cfg.folder ? `${cfg.folder}/${stem}.md` : `${stem}.md`;
+          const title = stem.split('/').pop();
+          const already = VAULT.some(n => n.rel_path === rel_path);
+          if (!already) VAULT.push({ type: 'file', name: `${title}.md`, depth: 1, rel_path });
+          const template_warning = (!already && cfg.template === 'Templates/Missing.md') ? cfg.template : null;
+          return Promise.resolve({ period: p, date: args.date, rel_path, title, created: !already, template_warning });
+        }
+        case 'navigate_periodic_note':
+          return Promise.resolve(navStubResult);
+        case 'list_periodic_notes':
+          return Promise.resolve(existingListByPeriod[args.period] || []);
+        default:
+          return Promise.resolve(null);
+      }
+    },
+  },
+};
+const tick = (ms = 25) => new Promise(r => setTimeout(r, ms));
+</script>
+
+<script src="../js/api/api.js"></script>
+<script src="../js/api/api_io.js"></script>
+<script src="../js/translations/translations.js"></script>
+<script src="../js/core/l10n.js"></script>
+<script src="../js/settings_panels/settings_panels.js"></script>
+<script src="../js/settings_panels/general.js"></script>
+<script src="../js/settings_panels/editor.js"></script>
+<script src="../js/settings_panels/files.js"></script>
+<script src="../js/settings_panels/periodic_notes.js"></script>
+<script src="../js/settings_panels/appearance.js"></script>
+<script src="../js/settings_panels/interface.js"></script>
+<script src="../js/settings_panels/hotkeys.js"></script>
+<script src="../js/settings_panels/keychain.js"></script>
+<script src="../js/settings_panels/core_plugins.js"></script>
+<script src="../js/settings_panels/community_plugins.js"></script>
+<script src="../js/settings_panels/settings_ui.js"></script>
+<script src="../js/settings_panels/settings_search.js"></script>
+<script src="../js/core/events_settings.js"></script>
+<script src="../js/ui/modals_common.js"></script>
+<script src="../js/ui/date_fmt.js"></script>
+<script src="../js/ui/templates.js"></script>
+<script src="../js/ui/periodic_notes.js"></script>
+<script src="../js/ui/periodic_sidebar.js"></script>
+<script src="../js/ui/actions.js"></script>
+
+<script>
+'use strict';
+(async function run() {
+  I18n.init('en');
+
+  // Import real #settings-modal markup from index.html.
+  const html = await (await fetch('../index.html')).text();
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  document.body.appendChild(document.importNode(doc.getElementById('settings-modal'), true));
+  bindSettingsEvents();
+
+  // 1. Date math & token formatting edge cases
+  assert('dtIsoWeek 2020-12-31 is 2020-W53',
+    JSON.stringify(dtIsoWeek(new Date(2020, 11, 31))) === '{"year":2020,"week":53}');
+  assert('dtIsoWeek 2021-01-01 is 2020-W53',
+    JSON.stringify(dtIsoWeek(new Date(2021, 0, 1))) === '{"year":2020,"week":53}');
+  assert('dtIsoWeek 2024-12-30 is 2025-W01',
+    JSON.stringify(dtIsoWeek(new Date(2024, 11, 30))) === '{"year":2025,"week":1}');
+  assert('dtIsoWeek 2026-12-09 is 2026-W50',
+    JSON.stringify(dtIsoWeek(new Date(2026, 11, 9))) === '{"year":2026,"week":50}');
+  assert('dtLocaleWeek Sun vs Mon on 2026-01-04',
+    dtLocaleWeek(new Date(2026, 0, 4), 0).week === 2 && dtLocaleWeek(new Date(2026, 0, 4), 1).week === 1);
+  assert('dtQuarter returns Q1..Q4',
+    dtQuarter(new Date(2026, 0, 1)) === 1 && dtQuarter(new Date(2026, 11, 9)) === 4);
+  assert('dtFormat formats GGGG-[W]WW and YYYY-[Q]Q with literal escapes',
+    dtFormat(new Date(2026, 11, 9), 'GGGG-[W]WW', 'en', 1) === '2026-W50' &&
+    dtFormat(new Date(2026, 11, 9), 'YYYY-[Q]Q', 'en', 1) === '2026-Q4');
+
+  // 2. Open/create across all 4 cadences via handleAction
+  invokeLog.length = 0; opened.length = 0;
+  handleAction('open-daily-note');
+  handleAction('open-weekly-note');
+  handleAction('open-monthly-note');
+  handleAction('open-quarterly-note');
+  await tick();
+
+  const openCalls = invokeLog.filter(c => c.cmd === 'open_or_create_periodic_note');
+  assert('all 4 periodic actions invoke open_or_create_periodic_note',
+    openCalls.map(c => c.args.period).join(',') === 'daily,weekly,monthly,quarterly',
+    JSON.stringify(openCalls));
+  assert('periodic notes never invoke expand_template with new_note_template',
+    invokeLog.filter(c => c.cmd === 'expand_template').length === 0);
+  assert('missing quarterly template surfaces non-blocking warning toast and still opens',
+    /Templates\/Missing\.md/.test($('toast').textContent) &&
+    opened.some(o => o.rel.startsWith('Journal/Quarterly/')),
+    $('toast').textContent);
+
+  // Disabled cadence guard
+  state.vaultConfig.periodic_monthly_enabled = false;
+  $('toast').textContent = '';
+  const disabledRes = await openPeriodicNote('monthly', '2026-12-01');
+  assert('disabled cadence returns null and shows toast',
+    disabledRes === null && /disabled/i.test($('toast').textContent),
+    $('toast').textContent);
+  state.vaultConfig.periodic_monthly_enabled = true;
+
+  // 3. Prev / next navigation
+  activePath = 'Journal/Weekly/2026-W50.md';
+  navStubResult = 'Journal/Weekly/2026-W49.md';
+  opened.length = 0;
+  handleAction('open-prev-periodic-note');
+  await tick();
+  assert('open-prev-periodic-note opens returned adjacent note',
+    opened.length === 1 && opened[0].rel === 'Journal/Weekly/2026-W49.md');
+
+  navStubResult = null;
+  $('toast').textContent = '';
+  handleAction('open-next-periodic-note');
+  await tick();
+  assert('open-next-periodic-note with null shows no_next toast',
+    /No next periodic note/i.test($('toast').textContent), $('toast').textContent);
+
+  // 3b. File-name month/weekday names are English whatever the UI language,
+  // matching Rust's tables; and the auto week start is pushed to Rust.
+  const savedSettings = { ...state.settings };
+  state.settings.locale = 'de';
+  const sep1 = new Date(2026, 8, 1);
+  const named = formatPeriodicPreview('monthly', 'MMMM MMM dddd ddd', sep1);
+  assert('periodic preview uses English names under a German UI',
+    named === 'September Sep Tuesday Tue', named);
+  state.settings.locale = 'en-US';
+  state.settings.first_day_of_week = 'auto';
+  invokeLog.length = 0;
+  syncPeriodicWeekStart();
+  await tick();
+  const pushed = invokeLog.find(e => e.cmd === 'set_locale_first_day');
+  assert('syncPeriodicWeekStart sends the resolved locale first day',
+    pushed && pushed.args.day === dtPrefs().firstDay && pushed.args.day === 0,
+    JSON.stringify(pushed));
+  Object.assign(state.settings, savedSettings);
+
+  // 3c. The created toast is translated, not hard-coded English.
+  I18n.init('de');
+  $('toast').textContent = '';
+  await openPeriodicNote('daily', '2025-03-04');
+  await tick();
+  assert('created toast follows the UI language',
+    $('toast').textContent === 'Erstellt: 2025-03-04.md', $('toast').textContent);
+  I18n.init('en');
+
+  // 4. Settings -> Periodic notes panel & Settings Search
+  openSettings('periodic-notes');
+  await tick();
+  assert('periodic-notes nav item exists and activates',
+    document.querySelector('.settings-nav-item[data-tab="periodic-notes"]')?.classList.contains('active'));
+  assert('periodic settings panel reflects stored config and live preview',
+    $('periodic-weekly-format').value === 'GGGG-[W]WW' &&
+    $('periodic-weekly-folder').value === 'Journal/Weekly' &&
+    /^\d{4}-W\d{2}$/.test($('periodic-weekly-preview').textContent));
+  assert('periodic template select keeps stale value Templates/Missing.md',
+    $('periodic-quarterly-template').value === 'Templates/Missing.md');
+
+  // Invalid format rejected without persisting
+  persisted.length = 0;
+  $('periodic-weekly-format').value = '../bad';
+  $('periodic-weekly-format').dispatchEvent(new Event('input', { bubbles: true }));
+  assert('live format preview shows validation error on bad format',
+    !$('periodic-weekly-format-error').classList.contains('hidden'));
+  $('periodic-weekly-format').dispatchEvent(new Event('change', { bubbles: true }));
+  assert('invalid format does not persist', persisted.length === 0);
+
+  // Traversal folder rejected
+  $('periodic-weekly-folder').value = '../../etc';
+  $('periodic-weekly-folder').dispatchEvent(new Event('change', { bubbles: true }));
+  assert('traversal folder does not persist', persisted.length === 0);
+
+  // Valid format persists
+  $('periodic-weekly-format').value = 'GGGG-[W]WW';
+  $('periodic-weekly-format').dispatchEvent(new Event('input', { bubbles: true }));
+  $('periodic-weekly-format').dispatchEvent(new Event('change', { bubbles: true }));
+  assert('valid format persists via _setVaultConfigKey',
+    persisted.some(p => p.key === 'periodic_weekly_format' && p.value === 'GGGG-[W]WW'));
+
+  // Settings Search finds Periodic notes
+  const sInput = $('settings-search');
+  sInput.value = 'Quarterly';
+  sInput.dispatchEvent(new Event('input', { bubbles: true }));
+  assert('settings search matches periodic-notes panel',
+    [...document.querySelectorAll('#settings-content .settings-search-heading')]
+      .some(h => h.dataset.searchTab === 'periodic-notes'));
+
+  // 5. Sidebar calendar: Sunday-start week alignment + Q1-Q4 + .has-note dots
+  state.settings.first_day_of_week = 'sunday';
+  window._periodicCalState.year = 2026;
+  window._periodicCalState.month = 11; // December 2026
+  existingListByPeriod = {
+    daily: [{ date: '2026-12-09', rel_path: 'Journal/Daily/2026-12-09.md', title: '2026-12-09' }],
+    weekly: [{ date: '2026-12-07', rel_path: 'Journal/Weekly/2026-W50.md', title: '2026-W50' }],
+    monthly: [{ date: '2026-12-01', rel_path: 'Journal/Monthly/2026-12.md', title: '2026-12' }],
+    quarterly: [{ date: '2026-10-01', rel_path: 'Journal/Quarterly/2026-Q4.md', title: '2026-Q4' }],
+  };
+  const sbBody = document.querySelector('#panel-periodic-notes .sidebar-view-body');
+  await window._renderPeriodicSidebar(sbBody, { isCurrent: () => true });
+
+  const qBtns = sbBody.querySelectorAll('.periodic-quarter-btn');
+  const wk50Btn = [...sbBody.querySelectorAll('.periodic-wk-btn')].find(b => b.textContent === 'W50');
+  const dec9Btn = sbBody.querySelector('.periodic-day-btn[data-periodic-date="2026-12-09"]');
+  const monthBtn = sbBody.querySelector('.periodic-cal-month');
+
+  assert('sidebar renders Q1..Q4 buttons and marks Q4 has-note',
+    qBtns.length === 4 && qBtns[3].classList.contains('has-note'));
+  assert('sidebar marks month heading and Dec 9 day button as has-note',
+    monthBtn.classList.contains('has-note') && dec9Btn.classList.contains('has-note'));
+  assert('Sunday-start calendar aligns Dec 6-12 row to W50 (anchored Wed Dec 9) with has-note dot',
+    !!wk50Btn && wk50Btn.dataset.periodicDate === '2026-12-09' && wk50Btn.classList.contains('has-note'),
+    wk50Btn ? `${wk50Btn.textContent} date=${wk50Btn.dataset.periodicDate}` : 'missing');
+
+  // Clicking Q2 in sidebar opens 2026-Q2
+  opened.length = 0;
+  qBtns[1].click();
+  await tick();
+  assert('clicking Q2 in sidebar opens 2026-Q2',
+    opened.some(o => o.rel === 'Journal/Quarterly/2026-Q2.md'), JSON.stringify(opened));
+
+  finish();
+})();
+</script>
+</body>
+</html>

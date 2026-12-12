@@ -159,6 +159,21 @@ fn path_traversal_is_rejected() {
     );
 }
 
+/// `""` and `"."` used to resolve to the vault root, so a permanent delete
+/// ran `remove_dir_all` on the whole vault.
+#[test]
+fn permanent_delete_of_the_vault_root_is_refused() {
+    let (_guard, root) = common::build_vault();
+    for rel in ["", ".", "./"] {
+        let result = delete_at(&root, rel, "permanent");
+        assert!(
+            matches!(result, Err(VaultError::InvalidPath(_))),
+            "{rel:?}: expected InvalidPath, got {result:?}"
+        );
+    }
+    assert!(root.join("root.md").exists(), "vault contents were deleted");
+}
+
 // ── read_tree hides hidden files ──────────────────────────
 
 #[test]

@@ -12,7 +12,7 @@ SETTINGS_PANELS.general = `
         <div class="settings-item-label" data-i18n-text="settings.general.app_version">App version</div>
       </div>
       <div class="settings-item-control">
-        <span class="settings-meta-value">0.1.0</span>
+        <span class="settings-meta-value" data-app-version></span>
       </div>
     </div>
     <div class="settings-item">
@@ -20,7 +20,7 @@ SETTINGS_PANELS.general = `
         <div class="settings-item-label" data-i18n-text="settings.general.installer_version">Installer version</div>
       </div>
       <div class="settings-item-control">
-        <span class="settings-meta-value">0.1.0</span>
+        <span class="settings-meta-value" data-app-version></span>
       </div>
     </div>
     <div class="settings-item">
@@ -30,6 +30,16 @@ SETTINGS_PANELS.general = `
       </div>
       <div class="settings-item-control">
         <label class="toggle"><input type="checkbox" id="setting-auto-update" aria-labelledby="setting-general-auto-update-lbl" aria-describedby="setting-general-auto-update-desc" checked /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
+      </div>
+    </div>
+    <div class="settings-item">
+      <div class="settings-item-info">
+        <div class="settings-item-label" id="setting-general-check-update-lbl" data-i18n-text="settings.general.check_updates">Check for updates</div>
+        <div class="settings-item-desc" id="setting-update-status" data-i18n-text="settings.general.check_updates_desc">Check for a newer version of Jasper.</div>
+      </div>
+      <div class="settings-item-control settings-item-control--row">
+        <button class="settings-btn primary hidden" id="setting-install-update" data-i18n-text="updater.install_btn">Install &amp; restart</button>
+        <button class="settings-btn" id="setting-check-update" data-i18n-text="settings.general.check_updates_btn" aria-labelledby="setting-general-check-update-lbl" aria-describedby="setting-update-status">Check for updates</button>
       </div>
     </div>
     <div class="settings-group-heading" data-i18n-text="settings.general.lang_section">Language</div>
@@ -54,6 +64,9 @@ SETTINGS_PANELS.general = `
           <option value="tr">Türkçe</option>
           <option value="pl">Polski</option>
           <option value="hi">हिन्दी</option>
+          <option value="id">Bahasa Indonesia</option>
+          <option value="vi">Tiếng Việt</option>
+          <option value="nl">Nederlands</option>
         </select>
       </div>
     </div>

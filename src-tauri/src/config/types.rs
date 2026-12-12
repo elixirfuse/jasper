@@ -59,7 +59,7 @@ fn default_css_theme() -> String {
 /// `#[serde(default)]` on every field means missing/older/partial files still
 /// deserialize cleanly (forward/backward compat) — an empty `{}` is a valid
 /// config that yields all defaults.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct GlobalConfig {
     /// Active interface locale (L10n).
     #[serde(default = "default_locale")]
@@ -89,16 +89,30 @@ pub struct GlobalConfig {
     /// Insider update channel toggle.
     #[serde(default)]
     pub insider: bool,
-    /// Disable automatic updates.
+    /// Skip the automatic update check on startup (manual checks still run).
+    ///
+    /// The startup check is also a no-op while `tauri.conf.json` carries the
+    /// placeholder updater pubkey (see `commands/updater.rs`
+    /// `updater_key_is_placeholder`): with no real key and no published
+    /// `latest.json` it would make a request on every launch that can never
+    /// succeed.
     #[serde(default)]
     pub update_disabled: bool,
-    /// Disable hardware acceleration on startup.
+    /// Disable hardware acceleration on startup (Linux/Windows; WKWebView on
+    /// macOS has no switch). Applied by `config::gpu` from env vars set in
+    /// `lifecycle::run` before the Tauri builder exists, which is why it reads
+    /// `jasper.json` from a path it computes itself instead of an `AppHandle`.
     #[serde(default)]
     pub disable_gpu: bool,
     /// Window frame style.
+    ///
+    /// Persisted but not yet acted on. `Custom` would need frameless windows
+    /// plus in-app minimize/maximize/close controls on Windows and Linux,
+    /// which Jasper does not have, so switching decorations off today would
+    /// strand users without a close button.
     #[serde(default)]
     pub frame: FrameStyle,
-    /// Whether the CLI local-socket daemon should run (EH-0006, not yet wired).
+    /// Whether the CLI local-socket daemon should run (EH-0006).
     #[serde(default)]
     pub cli: bool,
 
@@ -161,6 +175,13 @@ pub struct GlobalConfig {
     #[serde(default)]
     pub file_recovery: crate::recovery::RecoverySettings,
 
+    /// Per-device local output directories for Jasper Publish sites, keyed by
+    /// `vault_id -> site_id -> canonical_output_dir`. Kept in `jasper.json`
+    /// (never inside synced `.jasper/publish.json`) so a synced vault cannot
+    /// direct writes to arbitrary host paths on another device.
+    #[serde(default)]
+    pub publish_targets: BTreeMap<String, BTreeMap<String, String>>,
+
     /// Sync account session (EH-0009 REST handshake), if the user has
     /// signed in. `None` means signed out. This is a *session* token
     /// (server-revocable) — the sync passphrase and any key derived from it
@@ -168,6 +189,18 @@ pub struct GlobalConfig {
     #[cfg(feature = "sync")]
     #[serde(default)]
     pub sync_account: Option<crate::sync::rest::AccountSession>,
+}
+
+/// `Default` MUST equal deserializing `{}`: a derived `Default` would give
+/// `String::default()` ("") for `theme`/`css_theme`/`locale` instead of their
+/// field-specific serde defaults, and a fresh install (no `jasper.json`) goes
+/// through `GlobalConfig::default()`. Delegating to serde keeps the two in
+/// lockstep as fields are added.
+impl Default for GlobalConfig {
+    fn default() -> Self {
+        serde_json::from_value(serde_json::Value::Object(serde_json::Map::new()))
+            .expect("every GlobalConfig field has a serde default")
+    }
 }
 
 /// Backwards-compatibility alias. Historical code (and integration tests) refer

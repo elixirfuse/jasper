@@ -1,5 +1,10 @@
-use super::helpers::{is_inside_dir, prepare_new_vault_dir};
+use super::helpers::{
+    check_vault_nesting, inspect_vault_target_dir, is_inside_dir, prepare_new_vault_dir,
+    prepare_new_vault_dir_with_mode, prepare_new_vault_dir_with_remover,
+};
+use super::types::CreateVaultMode;
 use crate::VaultError;
+use std::path::Path;
 use tempfile::tempdir;
 
 // Covers the pure create-vault core: the security-relevant paths (name
@@ -85,4 +90,162 @@ fn is_inside_dir_catches_self_child_and_not_yet_existing() {
     assert!(is_inside_dir(&install.join("future-vault"), &install));
     assert!(!is_inside_dir(&sibling, &install));
     assert!(!is_inside_dir(&sibling.join("future-vault"), &install));
+}
+
+#[test]
+fn check_vault_nesting_respects_allow_same() {
+    let p = Path::new("/vaults/alpha");
+    assert!(check_vault_nesting(p, ["/vaults/alpha"], false).is_err());
+    assert!(check_vault_nesting(p, ["/vaults/alpha"], true).is_ok());
+    assert!(check_vault_nesting(Path::new("/vaults/alpha/sub"), ["/vaults/alpha"], true).is_err());
+    assert!(check_vault_nesting(Path::new("/vaults"), ["/vaults/alpha"], true).is_err());
+    assert!(check_vault_nesting(Path::new("/vaults/beta"), ["/vaults/alpha"], false).is_ok());
+}
+
+#[test]
+fn inspect_vault_target_dir_covers_states() {
+    let parent = tempdir().unwrap();
+    let p_canon = parent.path().canonicalize().unwrap();
+    let p = p_canon.to_string_lossy().into_owned();
+
+    // Missing target
+    let missing = inspect_vault_target_dir(&p, "fresh", std::iter::empty()).unwrap();
+    assert!(!missing.exists);
+    assert!(!missing.is_dir);
+    assert!(!missing.nested_conflict);
+
+    // Empty dir
+    std::fs::create_dir(p_canon.join("empty_dir")).unwrap();
+    let empty = inspect_vault_target_dir(&p, "empty_dir", std::iter::empty()).unwrap();
+    assert!(empty.exists && empty.is_dir && empty.is_empty);
+    assert_eq!(empty.entry_count, 0);
+    assert!(!empty.has_jasper && !empty.has_obsidian);
+
+    // Non-empty dir with .jasper and .obsidian, plus already_registered
+    let populated = p_canon.join("populated");
+    std::fs::create_dir_all(populated.join(".jasper")).unwrap();
+    std::fs::create_dir_all(populated.join(".obsidian")).unwrap();
+    std::fs::write(populated.join("note.md"), "hi").unwrap();
+    let reg = populated.to_string_lossy().into_owned();
+    let pop_info = inspect_vault_target_dir(&p, "populated", [reg.as_str()]).unwrap();
+    assert!(pop_info.exists && pop_info.is_dir && !pop_info.is_empty);
+    assert_eq!(pop_info.entry_count, 3);
+    assert!(pop_info.has_jasper && pop_info.has_obsidian);
+    assert!(pop_info.already_registered);
+    assert!(!pop_info.nested_conflict);
+
+    // Regular file
+    std::fs::write(p_canon.join("plain.txt"), "data").unwrap();
+    let file_info = inspect_vault_target_dir(&p, "plain.txt", std::iter::empty()).unwrap();
+    assert!(file_info.exists && !file_info.is_dir && !file_info.is_symlink);
+
+    // Nested conflict
+    let nested = inspect_vault_target_dir(&p, "fresh", [p.as_str()]).unwrap();
+    assert!(nested.nested_conflict);
+}
+
+#[test]
+fn prepare_new_vault_use_existing_preserves_and_seeds() {
+    let parent = tempdir().unwrap();
+    let p_canon = parent.path().canonicalize().unwrap();
+    let p = p_canon.to_string_lossy().into_owned();
+
+    // Non-empty dir keeps existing files and doesn't force Welcome.md
+    let existing_dir = p_canon.join("has_files");
+    std::fs::create_dir(&existing_dir).unwrap();
+    std::fs::write(existing_dir.join("Keep.md"), "keep me").unwrap();
+    let out = prepare_new_vault_dir_with_mode(
+        &p,
+        "has_files",
+        std::iter::empty(),
+        CreateVaultMode::UseExisting,
+    )
+    .unwrap();
+    assert_eq!(out, existing_dir);
+    assert_eq!(
+        std::fs::read_to_string(existing_dir.join("Keep.md")).unwrap(),
+        "keep me"
+    );
+    assert!(!existing_dir.join("Welcome.md").exists());
+
+    // Empty dir gets Welcome.md seeded
+    let empty_dir = p_canon.join("empty_existing");
+    std::fs::create_dir(&empty_dir).unwrap();
+    prepare_new_vault_dir_with_mode(
+        &p,
+        "empty_existing",
+        std::iter::empty(),
+        CreateVaultMode::UseExisting,
+    )
+    .unwrap();
+    assert!(empty_dir.join("Welcome.md").is_file());
+
+    // Regular file rejected
+    std::fs::write(p_canon.join("file_target"), "x").unwrap();
+    let err = prepare_new_vault_dir_with_mode(
+        &p,
+        "file_target",
+        std::iter::empty(),
+        CreateVaultMode::UseExisting,
+    );
+    assert!(matches!(err, Err(VaultError::InvalidPath(_))));
+}
+
+#[test]
+fn prepare_new_vault_overwrite_replaces_dir_and_rejects_file_or_symlink() {
+    let parent = tempdir().unwrap();
+    let p_canon = parent.path().canonicalize().unwrap();
+    let p = p_canon.to_string_lossy().into_owned();
+
+    // Non-empty dir replaced cleanly using injected remover
+    let target = p_canon.join("old_vault");
+    std::fs::create_dir(&target).unwrap();
+    std::fs::write(target.join("old.md"), "old").unwrap();
+    let out = prepare_new_vault_dir_with_remover(
+        &p,
+        "old_vault",
+        std::iter::empty(),
+        CreateVaultMode::Overwrite,
+        |dir| std::fs::remove_dir_all(dir).map_err(|e| VaultError::Io(e.to_string())),
+    )
+    .unwrap();
+    assert_eq!(out, target);
+    assert!(!target.join("old.md").exists());
+    assert!(target.join("Welcome.md").is_file());
+
+    // Regular file rejected without calling remover
+    std::fs::write(p_canon.join("file_target"), "x").unwrap();
+    let file_err = prepare_new_vault_dir_with_remover(
+        &p,
+        "file_target",
+        std::iter::empty(),
+        CreateVaultMode::Overwrite,
+        |_| unreachable!("remover must not run on file"),
+    );
+    assert!(matches!(file_err, Err(VaultError::InvalidPath(_))));
+
+    // Nested conflict rejected without calling remover
+    let nested_err = prepare_new_vault_dir_with_remover(
+        &p,
+        "old_vault",
+        [p.as_str()],
+        CreateVaultMode::Overwrite,
+        |_| unreachable!("remover must not run on nested conflict"),
+    );
+    assert!(matches!(nested_err, Err(VaultError::InvalidPath(_))));
+
+    // Symlink rejected without calling remover
+    #[cfg(unix)]
+    {
+        let link = p_canon.join("sym_target");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let sym_err = prepare_new_vault_dir_with_remover(
+            &p,
+            "sym_target",
+            std::iter::empty(),
+            CreateVaultMode::Overwrite,
+            |_| unreachable!("remover must not run on symlink"),
+        );
+        assert!(matches!(sym_err, Err(VaultError::InvalidPath(_))));
+    }
 }

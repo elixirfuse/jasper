@@ -2,6 +2,15 @@
 
 use crate::security::is_bidi_override;
 
+/// Schemes that must never be followed: script runners (`javascript`,
+/// `vbscript`), local files (`file`, the CVE-2023-2110 traversal vector), and
+/// inline documents (`data`). Shared by link classification here and the
+/// Tauri webview's navigation policy.
+pub const DENIED_SCHEMES: &[&str] = &["javascript", "vbscript", "file", "data"];
+
+/// Schemes handed to the OS (browser, mail, phone) rather than loaded in-app.
+pub const EXTERNAL_SCHEMES: &[&str] = &["http", "https", "mailto", "tel", "sms"];
+
 /// Classification of a Markdown link or URI target before navigation or fetch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkDisposition {
@@ -57,7 +66,10 @@ pub fn classify_uri(raw_url: &str) -> LinkDisposition {
             reason: "obfuscated, BiDi, or control-character URI".to_string(),
         };
     }
-    if trimmed.starts_with("//") {
+    // `//host`, and the backslash spellings browsers normalize to it
+    // (`\\host`, `/\host`, `\/host`), all point at another host.
+    let mut lead = trimmed.bytes();
+    if matches!(lead.next(), Some(b'/' | b'\\')) && matches!(lead.next(), Some(b'/' | b'\\')) {
         return LinkDisposition::Blocked {
             reason: "protocol-relative URL".to_string(),
         };
@@ -67,10 +79,21 @@ pub fn classify_uri(raw_url: &str) -> LinkDisposition {
     }
     if let Some((scheme, rest)) = split_uri_scheme(trimmed) {
         let lower = scheme.to_ascii_lowercase();
-        return match lower.as_str() {
-            "javascript" | "vbscript" | "data" | "file" | "about" => LinkDisposition::Blocked {
+        // One letter before the colon is a Windows drive (`C:/...`), not a
+        // URI scheme: opening it through the OS would launch a local file.
+        if lower.len() == 1 {
+            return LinkDisposition::Blocked {
+                reason: "Windows drive path".to_string(),
+            };
+        }
+        // `about:` is blocked in note links; the webview allows `about:blank`
+        // for its own navigation, so it is not in DENIED_SCHEMES.
+        if DENIED_SCHEMES.contains(&lower.as_str()) || lower == "about" {
+            return LinkDisposition::Blocked {
                 reason: format!("disallowed scheme `{lower}`"),
-            },
+            };
+        }
+        return match lower.as_str() {
             "https" | "http" if rest.starts_with("//") => LinkDisposition::ExternalHttp,
             "https" | "http" => LinkDisposition::Blocked {
                 reason: format!("malformed `{lower}` URL missing `//`"),
@@ -176,5 +199,40 @@ mod tests {
             classify_uri("//evil.example/payload"),
             LinkDisposition::Blocked { .. }
         ));
+    }
+
+    #[test]
+    fn blocks_backslash_host_links_and_windows_drive_paths() {
+        // Browsers read `\\` as `/`, so these all reach another host.
+        for raw in [
+            "\\\\evil.example/x",
+            "/\\evil.example/x",
+            "\\/evil.example/x",
+        ] {
+            assert!(
+                matches!(classify_uri(raw), LinkDisposition::Blocked { .. }),
+                "{raw:?}"
+            );
+        }
+        // A drive letter is not a URI scheme; handing it to the OS opens a file.
+        for raw in [
+            "C:/Windows/System32/calc.exe",
+            "c:\\Windows\\calc.exe",
+            "D:x.md",
+        ] {
+            assert!(
+                matches!(classify_uri(raw), LinkDisposition::Blocked { .. }),
+                "{raw:?}"
+            );
+        }
+        // Two-letter and longer schemes still ask for confirmation.
+        assert_eq!(
+            classify_uri("ms://x"),
+            LinkDisposition::ConfirmScheme {
+                scheme: "ms".to_string()
+            }
+        );
+        // A plain relative path with a backslash later on is still relative.
+        assert_eq!(classify_uri("Notes/a\\b.md"), LinkDisposition::Relative);
     }
 }

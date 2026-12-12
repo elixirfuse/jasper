@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<!--
+  Import-notes modal headless acceptance test (ui/modals_import.js).
+  Run via Playwright (import-headless.spec.js).
+
+  Covers: the palette entry opens the modal; pick -> detected format is
+  preselected -> run sends the chosen options; progress events drive the bar;
+  hostile export names/reasons/status render as text; Cancel calls
+  import_cancel; a fatal `error` shows with the partial counts; closing
+  mid-run cancels and detaches both event listeners; no vault = no modal.
+  Per-format options, advanced fields and the API-token flow (options come
+  from import_formats; the token goes to keychain_set and never into
+  import_run args); uncoded engine messages are shown; the tree reloads.
+
+  The native picker and the engine are Rust-side; here invoke and
+  __TAURI__.event are stubbed. Live check: run an import in `cargo tauri dev`.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Headless Test — Import notes</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre  { margin: 0; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+<div id="output"></div>
+<div id="toast"></div>
+<div class="modal-overlay hidden" id="command-palette-modal">
+  <input type="text" id="cp-input" />
+  <div id="cp-results"></div>
+</div>
+<div class="modal-overlay hidden" id="vault-manager-modal">
+  <button id="vault-manager-close"></button>
+  <div id="vault-manager-bypass"></div>
+  <div id="vault-list"></div>
+  <div id="vault-create-form"></div>
+  <div id="vault-manager-actions">
+    <button class="settings-btn" id="vault-import-btn" data-action="import-notes">Import notes</button>
+  </div>
+</div>
+
+<script>
+'use strict';
+const results = [];
+let failures = 0;
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+function finish() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label + (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  window.__TEST_RESULT__   = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__  = results;
+}
+
+// Globals from scripts this fixture does not load (file_tree.js, hotkeys.js).
+function _escapeHtml(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+let DEFAULT_HOTKEYS = {};
+function chordToDisplay(c) { return c; }
+
+// ── Tauri stub ───────────────────────────────────────────
+const invokeLog = [];
+const listeners = new Map(); // event name -> Set<handler>
+let pickResult = null;
+let runDeferred = null;
+let runReject = null;
+const FORMATS = [
+  { id: 'bear', label: 'Bear', extensions: ['bear2bk'], picks: ['file', 'folder'], defaultOutputFolder: 'Bear',
+    options: [
+      { key: 'flattenTags', type: 'bool', default: false },
+      { key: 'saveSourceId', type: 'bool', default: true },
+    ],
+    shared: { noteTemplate: true, titleTemplate: false, attachmentsSubfolder: true }, tokenName: null },
+  { id: 'logseq', label: 'Logseq', extensions: [], picks: ['folder'], defaultOutputFolder: 'Logseq',
+    options: [], shared: { noteTemplate: true }, tokenName: null },
+  { id: 'notion-api', label: 'Notion API', extensions: [], picks: [], defaultOutputFolder: 'Notion',
+    options: [
+      { key: 'root_page_id', type: 'text', default: '' },
+      { key: 'formula_strategy', type: 'choice', values: ['hybrid', 'static'], default: 'hybrid' },
+    ],
+    shared: { noteTemplate: true, titleTemplate: false, attachmentsSubfolder: false },
+    tokenName: 'import.notion-api.token' },
+];
+const keychainNames = [];
+let treeReloads = 0;
+async function reloadVaultTree() { treeReloads++; }
+function newRun() {
+  let resolve;
+  const p = new Promise(r => { resolve = r; });
+  runDeferred = { promise: p, resolve };
+}
+function emit(name, payload) {
+  (listeners.get(name) || new Set()).forEach(h => h({ event: name, payload }));
+}
+function listenerCount() {
+  let n = 0;
+  listeners.forEach(s => { n += s.size; });
+  return n;
+}
+function calls(cmd) { return invokeLog.filter(c => c.cmd === cmd); }
+
+window.__TAURI__ = {
+  core: {
+    invoke(cmd, args) {
+      invokeLog.push({ cmd, args: args || {} });
+      switch (cmd) {
+        case 'import_formats': return Promise.resolve(FORMATS);
+        case 'keychain_list': return Promise.resolve(keychainNames.slice());
+        case 'keychain_set': keychainNames.push(args.name); return Promise.resolve(null);
+        case 'import_pick_source': return Promise.resolve(pickResult);
+        case 'import_run':
+          if (runReject) { const r = runReject; runReject = null; return Promise.reject(r); }
+          return runDeferred.promise;
+        default: return Promise.resolve(null);
+      }
+    },
+  },
+  event: {
+    listen(name, handler) {
+      if (!listeners.has(name)) listeners.set(name, new Set());
+      listeners.get(name).add(handler);
+      return Promise.resolve(() => listeners.get(name).delete(handler));
+    },
+  },
+};
+</script>
+
+<script src="../js/api/api.js"></script>
+<script src="../js/api/api_settings.js"></script>
+<script src="../js/translations/translations.js"></script>
+<script src="../js/core/l10n.js"></script>
+<script src="../js/workspace/workspace.js"></script>
+<script src="../js/core/data.js"></script>
+<script src="../js/core/text_fold.js"></script>
+<script src="../js/ui/modals_common.js"></script>
+<script src="../js/ui/modals_switcher.js"></script>
+<script src="../js/ui/modals_vault.js"></script>
+<script src="../js/ui/modals_import_options.js"></script>
+<script src="../js/ui/modals_import.js"></script>
+<script src="../js/ui/actions.js"></script>
+
+<script>
+'use strict';
+const tick = (n = 4) => new Promise(r => {
+  let i = 0;
+  const step = () => (++i >= n ? r() : setTimeout(step, 0));
+  setTimeout(step, 0);
+});
+const q = sel => document.querySelector('#import-modal ' + sel);
+const visible = el => !!el && !el.classList.contains('hidden');
+const HOSTILE = '<img src=x onerror="window.__xss=1">.md';
+
+async function pickAndStart(dup) {
+  pickResult = { name: 'export.bear2bk', detectedFormat: 'bear' };
+  q('[data-role="pick-file"]').click();
+  await tick();
+  if (dup) q(`input[name="import-dup"][value="${dup}"]`).checked = true;
+  newRun();
+  q('[data-role="start"]').click();
+  await tick();
+}
+
+(async () => {
+  try {
+    I18n.init('en');
+    state.vaultOpen = true;
+
+    // 1. Command palette entry opens the modal.
+    assert('COMMANDS has import-notes', COMMANDS.some(c => c.id === 'import-notes'));
+    openCommandPalette();
+    renderCommandResults('Import notes');
+    const item = document.querySelector('#cp-results .cp-item[data-cmd-id="import-notes"]');
+    assert('palette lists the import command', !!item);
+    item.click();
+    await tick();
+    const modal = document.getElementById('import-modal');
+    assert('modal opens from the palette', visible(modal));
+    assert('import_formats invoked', calls('import_formats').length === 1);
+    const sel = q('[data-role="format"]');
+    assert('"Detect automatically" is first', sel.options[0].value === '' && /Detect/.test(sel.options[0].textContent));
+    assert('Start disabled before a pick', q('[data-role="start"]').disabled);
+
+    // Folder-only format disables Choose file.
+    sel.value = 'logseq'; sel.dispatchEvent(new Event('change'));
+    assert('folder-only format disables Choose file', q('[data-role="pick-file"]').disabled && !q('[data-role="pick-folder"]').disabled);
+    assert('output folder defaults to format', q('[data-role="output"]').value === 'Logseq');
+    sel.value = ''; sel.dispatchEvent(new Event('change'));
+
+    // 2. Pick with auto-detect: detected format preselected.
+    pickResult = { name: HOSTILE, detectedFormat: 'bear' };
+    q('[data-role="pick-file"]').click();
+    await tick();
+    const pickCall = calls('import_pick_source').pop();
+    assert('pick sends format:null kind:file', pickCall && pickCall.args.format === null && pickCall.args.kind === 'file',
+      JSON.stringify(pickCall && pickCall.args));
+    assert('detected format preselected', sel.value === 'bear', sel.value);
+    assert('picked name renders as text', !q('[data-role="picked"] img') && q('[data-role="picked"]').textContent.includes('<img'));
+    assert('Start enabled after a pick', !q('[data-role="start"]').disabled);
+
+    // Undetected source asks the user to choose.
+    sel.value = ''; sel.dispatchEvent(new Event('change'));
+    pickResult = { name: 'weird', detectedFormat: null };
+    q('[data-role="pick-folder"]').click();
+    await tick();
+    assert('undetected: asks to choose a format', /not detected/.test(q('[data-role="picked"]').textContent));
+    assert('undetected: Start disabled until a format is chosen', q('[data-role="start"]').disabled);
+
+    // 3. Run: options, progress, hostile log, result.
+    pickResult = { name: 'export.bear2bk', detectedFormat: 'bear' };
+    q('[data-role="pick-file"]').click();
+    await tick();
+    q('[data-role="output"]').value = 'Imports/Bear';
+    q('input[name="import-dup"][value="skip"]').checked = true;
+    // Bear's own options render from import_formats; title template does not apply.
+    const flatten = q('[data-opt="flattenTags"]');
+    assert('format options rendered', !!flatten && !!q('[data-opt="saveSourceId"]') && q('[data-opt="saveSourceId"]').checked);
+    assert('unsupported title template hidden', !visible(q('[data-role="adv-title"]')) && visible(q('[data-role="adv-attach"]')));
+    assert('API token field hidden for a file format', !visible(q('[data-role="token-section"]')));
+    flatten.checked = true;
+    q('[data-role="note-template"]').value = '{{title}}\n{{content}}';
+    q('[data-role="title-template"]').value = 'ignored';
+    q('[data-role="attachments"]').value = 'Media';
+    newRun();
+    q('[data-role="start"]').click();
+    await tick();
+    const runCall = calls('import_run').pop();
+    assert('import_run args', runCall && runCall.args.format === 'bear' &&
+      runCall.args.options.outputFolder === 'Imports/Bear' && runCall.args.options.duplicates === 'skip',
+      JSON.stringify(runCall && runCall.args));
+    const ro = runCall.args.options;
+    assert('format options sent', ro.formatOptions.flattenTags === true && ro.formatOptions.saveSourceId === true,
+      JSON.stringify(ro.formatOptions));
+    assert('advanced options sent only where supported', ro.noteTemplate === '{{title}}\n{{content}}' &&
+      ro.titleTemplate === null && ro.attachmentsSubfolder === 'Media', JSON.stringify(ro));
+    assert('running section shown', visible(q('[data-role="running"]')));
+    assert('two listeners attached', listenerCount() === 2, String(listenerCount()));
+
+    emit('vault://import-progress', { current: 3, total: 10, status: '<b>bold</b>' });
+    const bar = q('[data-role="bar"]');
+    assert('progress updates the bar', bar.max === 10 && bar.value === 3, `${bar.value}/${bar.max}`);
+    assert('status renders as text', !q('[data-role="status"] b') && q('[data-role="status"]').textContent.includes('<b>bold</b>'));
+    emit('vault://import-log', { outcome: 'failed', name: HOSTILE, reason: '<svg onload="window.__xss=3">' });
+    assert('live log row added as text', q('[data-role="live-log"]').textContent.includes('<img') && !q('[data-role="live-log"] img'));
+
+    runDeferred.resolve({
+      stats: { notes: 7, attachments: 2, skipped: 1, failed: 1, cancelled: false },
+      log: [
+        { outcome: 'message', name: 'note.md', reason: null, code: 'import.noteSuccess' },
+        { outcome: 'message', name: 'No bases matched', reason: null, code: null },
+        { outcome: 'skipped', name: 'dup.md', reason: 'already exists' },
+        { outcome: 'failed', name: HOSTILE, reason: '<img src=y onerror="window.__xss=2">' },
+      ],
+      logTruncated: 5,
+      error: null,
+    });
+    await tick();
+    assert('result shown', visible(q('[data-role="result"]')));
+    assert('summary has counts', /7 notes/.test(q('[data-role="summary"]').textContent) && /2 attachments/.test(q('[data-role="summary"]').textContent),
+      q('[data-role="summary"]').textContent);
+    assert('log lists skipped, failed and uncoded messages', q('[data-role="log"]').querySelectorAll('.import-log-row').length === 3);
+    assert('per-note success messages are not listed', !q('[data-role="log"]').textContent.includes('note.md'));
+    assert('tree reloaded after an import that wrote files', treeReloads === 1, String(treeReloads));
+    assert('hostile filename renders as text', q('[data-role="log"]').textContent.includes('<img src=x') && !modal.querySelector('img'));
+    assert('truncation note shown', /5 more/.test(q('[data-role="log"]').textContent));
+    assert('no error box on success', !visible(q('[data-role="error"]')));
+    assert('listeners detached after run', listenerCount() === 0, String(listenerCount()));
+
+    // 4. Cancel calls import_cancel.
+    q('[data-role="done"]').click();
+    handleAction('import-notes');
+    await tick();
+    await pickAndStart();
+    q('[data-role="cancel"]').click();
+    await tick();
+    assert('Cancel invokes import_cancel', calls('import_cancel').length === 1);
+    runDeferred.resolve({ stats: { notes: 1, attachments: 0, skipped: 0, failed: 0, cancelled: true }, log: [], logTruncated: 0, error: null });
+    await tick();
+    assert('cancelled summary', /cancelled/i.test(q('[data-role="summary"]').textContent));
+
+    // 5. Fatal error after a partial import.
+    q('[data-role="done"]').click();
+    handleAction('import-notes');
+    await tick();
+    await pickAndStart();
+    runDeferred.resolve({
+      stats: { notes: 4, attachments: 1, skipped: 0, failed: 0, cancelled: false },
+      log: [], logTruncated: 0, error: 'zip <corrupt>',
+    });
+    await tick();
+    assert('error shows partial counts', /4 notes/.test(q('[data-role="summary"]').textContent));
+    assert('error is displayed as text', visible(q('[data-role="error"]')) && q('[data-role="error"]').textContent.includes('zip <corrupt>'));
+
+    // 6. Rejected run (already running).
+    q('[data-role="done"]').click();
+    handleAction('import-notes');
+    await tick();
+    runReject = { code: 'AlreadyExists', message: 'already exists' };
+    await pickAndStart();
+    assert('already-running message', /already running/.test(q('[data-role="error"]').textContent));
+    assert('listeners detached after rejection', listenerCount() === 0);
+
+    // 7. Closing mid-run cancels and detaches.
+    q('[data-role="done"]').click();
+    handleAction('import-notes');
+    await tick();
+    await pickAndStart();
+    assert('listeners attached mid-run', listenerCount() === 2);
+    const cancelsBefore = calls('import_cancel').length;
+    q('[data-role="close"]').click();
+    await tick();
+    assert('close hides the modal', !visible(modal));
+    assert('close mid-run cancels the import', calls('import_cancel').length === cancelsBefore + 1);
+    assert('close mid-run detaches listeners', listenerCount() === 0, String(listenerCount()));
+    runDeferred.resolve({ stats: { notes: 9, attachments: 0, skipped: 0, failed: 0, cancelled: true }, log: [], logTruncated: 0, error: null });
+    await tick();
+    assert('late result ignored after close', !visible(modal) && !/9 notes/.test(q('[data-role="summary"]').textContent));
+
+    // 8. Vault manager button and no-vault guard.
+    state.vaultOpen = false;
+    openVaultManager({ dismissable: true });
+    await tick();
+    assert('vault manager import button disabled without a vault', document.getElementById('vault-import-btn').disabled);
+    closeVaultManager(true);
+    handleAction('import-notes');
+    await tick();
+    assert('no vault: modal stays closed', !visible(modal));
+    assert('no vault: toast shown', /Open a vault/.test(document.getElementById('toast').textContent));
+    state.vaultOpen = true;
+    openVaultManager({ dismissable: true });
+    await tick();
+    assert('vault manager import button enabled with a vault', !document.getElementById('vault-import-btn').disabled);
+
+    // 9. A pick the new format cannot read is dropped.
+    handleAction('import-notes');
+    await tick();
+    pickResult = { name: 'export.bear2bk', detectedFormat: 'bear' };
+    q('[data-role="pick-file"]').click();
+    await tick();
+    sel.value = 'logseq'; sel.dispatchEvent(new Event('change'));
+    assert('file pick dropped for a folder-only format', q('[data-role="start"]').disabled &&
+      /Nothing chosen/.test(q('[data-role="picked"]').textContent));
+
+    // 10. API format: token in the keychain, no source, no token in import_run.
+    sel.value = 'notion-api'; sel.dispatchEvent(new Event('change'));
+    assert('API format hides the source pickers', !visible(q('[data-role="source-section"]')));
+    assert('API format shows the token field', visible(q('[data-role="token-section"]')));
+    assert('API format: Start disabled without a token', q('[data-role="start"]').disabled);
+    assert('choice option renders', q('[data-opt="formula_strategy"]').tagName === 'SELECT');
+    q('[data-role="token"]').value = 'secret_abc';
+    q('[data-role="token-save"]').click();
+    await tick();
+    const setCall = calls('keychain_set').pop();
+    assert('token saved to the keychain under the format name', setCall &&
+      setCall.args.name === 'import.notion-api.token' && setCall.args.value === 'secret_abc');
+    assert('token input cleared after saving', q('[data-role="token"]').value === '');
+    assert('API format: Start enabled once a token is stored', !q('[data-role="start"]').disabled);
+    const reloadsBefore = treeReloads;
+    q('[data-opt="root_page_id"]').value = 'abc123';
+    q('[data-opt="formula_strategy"]').value = 'static';
+    newRun();
+    q('[data-role="start"]').click();
+    await tick();
+    const apiRun = calls('import_run').pop();
+    assert('API run sends its options', apiRun && apiRun.args.format === 'notion-api' &&
+      apiRun.args.options.formatOptions.root_page_id === 'abc123' &&
+      apiRun.args.options.formatOptions.formula_strategy === 'static', JSON.stringify(apiRun && apiRun.args));
+    assert('token never sent with import_run', !JSON.stringify(apiRun.args).includes('secret_abc'));
+    runDeferred.resolve({ stats: { notes: 0, attachments: 0, skipped: 0, failed: 0, cancelled: false }, log: [], logTruncated: 0, error: null });
+    await tick();
+    assert('no tree reload when nothing was written', treeReloads === reloadsBefore, String(treeReloads));
+    q('[data-role="done"]').click();
+
+    await tick(8);
+    assert('no injected handler ran', window.__xss === undefined);
+  } catch (e) {
+    assert('no exception', false, String(e && e.stack || e));
+  }
+  finish();
+})();
+</script>
+</body>
+</html>

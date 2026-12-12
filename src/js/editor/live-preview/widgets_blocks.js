@@ -1,0 +1,427 @@
+// Block & embed CM6 WidgetTypes for Live Preview.
+
+import { WidgetType } from "@codemirror/view";
+import { buildVaultMediaUrl, isSafeUrl, sanitizeFragmentHtml } from "./state.js";
+import { makeEditButton } from "./widgets_inline.js";
+
+export class FrontmatterFoldWidget extends WidgetType {
+  constructor(from, to) {
+    super();
+    this.from = from;
+    this.to = to;
+  }
+  eq(other) {
+    return other instanceof FrontmatterFoldWidget && other.from === this.from && other.to === this.to;
+  }
+  toDOM(view) {
+    const div = document.createElement("div");
+    div.className = "cm-lp-frontmatter-fold";
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "cm-lp-frontmatter-chip";
+    chip.textContent = "YAML";
+    chip.addEventListener("click", () => {
+      view.dispatch({ selection: { anchor: Math.min(this.from + 4, this.to) } });
+      view.focus();
+    });
+    div.appendChild(chip);
+    return div;
+  }
+  ignoreEvent() {
+    return false;
+  }
+}
+
+export class HrWidget extends WidgetType {
+  constructor(from, to) {
+    super();
+    this.from = from;
+    this.to = to;
+  }
+  eq(other) {
+    return other instanceof HrWidget && other.from === this.from && other.to === this.to;
+  }
+  toDOM(view) {
+    const div = document.createElement("div");
+    div.className = "cm-lp-hr";
+    div.appendChild(document.createElement("hr"));
+    div.addEventListener("click", () => {
+      view.dispatch({ selection: { anchor: this.from, head: this.to } });
+      view.focus();
+    });
+    return div;
+  }
+  ignoreEvent() {
+    return false;
+  }
+  get estimatedHeight() {
+    return 20;
+  }
+}
+
+export class MermaidBlockWidget extends WidgetType {
+  constructor(code, from, to) {
+    super();
+    this.code = code;
+    this.from = from;
+    this.to = to;
+    this._handle = null;
+  }
+  eq(other) {
+    return other instanceof MermaidBlockWidget && other.code === this.code && other.from === this.from;
+  }
+  toDOM(view) {
+    const wrap = document.createElement("div");
+    wrap.className = "cm-preview-code-block cm-embed-block cm-lang-mermaid";
+    const host = document.createElement("div");
+    host.className = "mermaid-diagram";
+    const fallbackPre = document.createElement("pre");
+    const fallbackCode = document.createElement("code");
+    fallbackCode.className = "language-mermaid";
+    fallbackCode.textContent = this.code;
+    fallbackPre.appendChild(fallbackCode);
+    wrap.appendChild(fallbackPre);
+    wrap.appendChild(makeEditButton(view, this.from));
+    wrap.addEventListener("click", (e) => {
+      if (e.target.closest(".cm-lp-edit-btn")) return;
+      view.dispatch({ selection: { anchor: this.from } });
+      view.focus();
+    });
+    this._mountMermaid(wrap, host, fallbackPre);
+    return wrap;
+  }
+  async _mountMermaid(wrap, host, fallbackPre) {
+    try {
+      if (typeof globalThis._ensureMermaidLoaded === "function") {
+        await globalThis._ensureMermaidLoaded();
+      }
+      if (!wrap.isConnected || !globalThis.pele?.mount) return;
+      fallbackPre.replaceWith(host);
+      this._handle = globalThis.pele.mount(host, this.code, {
+        links: false,
+        images: false,
+        sanitize: (svg) =>
+          typeof globalThis._sanitizeDiagramSvg === "function"
+            ? globalThis._sanitizeDiagramSvg(svg)
+            : sanitizeFragmentHtml(svg),
+        onError: () => {
+          host.classList.add("mermaid-diagram-error");
+          host.before(fallbackPre);
+        },
+      });
+    } catch (_) {}
+  }
+  destroy() {
+    if (this._handle && typeof this._handle.destroy === "function") {
+      try { this._handle.destroy(); } catch (_) {}
+      this._handle = null;
+    }
+  }
+  ignoreEvent() {
+    return false;
+  }
+  get estimatedHeight() {
+    return 140;
+  }
+}
+
+export class CalloutBlockWidget extends WidgetType {
+  constructor(callout, rawMarkdown, callbacks) {
+    super();
+    this.callout = callout;
+    this.rawMarkdown = rawMarkdown;
+    this.callbacks = callbacks;
+  }
+  eq(other) {
+    return other instanceof CalloutBlockWidget && other.rawMarkdown === this.rawMarkdown;
+  }
+  toDOM(view) {
+    const c = this.callout;
+    const outer = document.createElement("div");
+    outer.className = "cm-embed-block cm-callout";
+    const box = document.createElement("div");
+    box.className = "callout";
+    box.setAttribute("data-callout", c.callout_type);
+    if (c.fold) {
+      box.setAttribute("data-callout-fold", c.fold);
+      if (c.fold === "-") box.classList.add("is-collapsed");
+    }
+
+    const titleEl = document.createElement("div");
+    titleEl.className = "callout-title";
+    titleEl.setAttribute("dir", "auto");
+    const icon = document.createElement("span");
+    icon.className = "callout-icon";
+    icon.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`;
+    const titleInner = document.createElement("div");
+    titleInner.className = "callout-title-inner";
+    titleInner.textContent = c.title;
+    titleEl.append(icon, titleInner);
+
+    if (c.fold) {
+      const foldEl = document.createElement("span");
+      foldEl.className = "callout-fold";
+      foldEl.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>`;
+      titleEl.appendChild(foldEl);
+      titleEl.addEventListener("click", (e) => {
+        e.stopPropagation();
+        box.classList.toggle("is-collapsed");
+      });
+    }
+
+    const contentEl = document.createElement("div");
+    contentEl.className = "callout-content";
+    contentEl.setAttribute("dir", "auto");
+    const bodyText = stripQuotePrefixes(this.rawMarkdown.split("\n").slice(1).join("\n"));
+    if (bodyText.trim()) {
+      const p = document.createElement("p");
+      p.textContent = bodyText;
+      contentEl.appendChild(p);
+      this._upgradeBody(contentEl, bodyText);
+    }
+
+    box.append(titleEl, contentEl);
+    outer.append(box, makeEditButton(view, c.from));
+    outer.addEventListener("click", (e) => {
+      if (e.target.closest(".cm-lp-edit-btn") || e.target.closest(".callout-title") || e.target.closest("a")) return;
+      view.dispatch({ selection: { anchor: c.from } });
+      view.focus();
+    });
+    return outer;
+  }
+  async _upgradeBody(contentEl, bodyText) {
+    const fn = this.callbacks?.renderMarkdownFragment;
+    if (typeof fn !== "function") return;
+    try {
+      const html = await fn(bodyText);
+      if (contentEl.isConnected && html) {
+        contentEl.innerHTML = sanitizeFragmentHtml(html);
+      }
+    } catch (_) {}
+  }
+  ignoreEvent() {
+    return false;
+  }
+  get estimatedHeight() {
+    return 72;
+  }
+}
+
+export class TableBlockWidget extends WidgetType {
+  constructor(table, rawSlice, callbacks) {
+    super();
+    this.table = table;
+    this.rawSlice = rawSlice;
+    this.callbacks = callbacks;
+  }
+  eq(other) {
+    return other instanceof TableBlockWidget && other.rawSlice === this.rawSlice && other.table.from === this.table.from;
+  }
+  toDOM(view) {
+    const t = this.table;
+    const outer = document.createElement("div");
+    outer.className = "cm-embed-block cm-table-widget";
+    const wrapper = document.createElement("div");
+    wrapper.className = "table-wrapper";
+    const tableEl = document.createElement("table");
+
+    const thead = document.createElement("thead");
+    const hr = document.createElement("tr");
+    t.headers.forEach((cell, idx) => {
+      const th = document.createElement("th");
+      applyAlign(th, t.alignments[idx]);
+      renderCellText(th, cell.text);
+      th.addEventListener("click", (e) => {
+        e.stopPropagation();
+        view.dispatch({ selection: { anchor: cell.from } });
+        view.focus();
+      });
+      hr.appendChild(th);
+    });
+    thead.appendChild(hr);
+    tableEl.appendChild(thead);
+
+    const tbody = document.createElement("tbody");
+    for (const row of t.rows) {
+      const tr = document.createElement("tr");
+      row.forEach((cell, idx) => {
+        const td = document.createElement("td");
+        applyAlign(td, t.alignments[idx]);
+        renderCellText(td, cell.text);
+        td.addEventListener("click", (e) => {
+          e.stopPropagation();
+          view.dispatch({ selection: { anchor: cell.from } });
+          view.focus();
+        });
+        tr.appendChild(td);
+      });
+      tbody.appendChild(tr);
+    }
+    tableEl.appendChild(tbody);
+    wrapper.appendChild(tableEl);
+    outer.append(wrapper, makeEditButton(view, t.from));
+    return outer;
+  }
+  ignoreEvent() {
+    return false;
+  }
+  get estimatedHeight() {
+    return 44 + this.table.rows.length * 34;
+  }
+}
+
+export class ImageEmbedWidget extends WidgetType {
+  constructor(opts) {
+    super();
+    this.src = opts.src;
+    this.alt = opts.alt || "";
+    this.width = opts.width || null;
+    this.height = opts.height || null;
+    this.invert = !!opts.invert;
+    this.from = opts.from;
+    this.to = opts.to;
+    this.isBlock = !!opts.isBlock;
+  }
+  eq(other) {
+    return (
+      other instanceof ImageEmbedWidget &&
+      other.src === this.src &&
+      other.width === this.width &&
+      other.height === this.height &&
+      other.invert === this.invert &&
+      other.isBlock === this.isBlock
+    );
+  }
+  toDOM(view) {
+    const tag = this.isBlock ? "div" : "span";
+    const wrap = document.createElement(tag);
+    wrap.className = "cm-lp-image-embed" + (this.isBlock ? " cm-embed-block" : "");
+    if (!this.src || !isSafeUrl(this.src)) {
+      wrap.textContent = this.alt || "Image";
+      return wrap;
+    }
+    const img = document.createElement("img");
+    img.src = this.src;
+    img.alt = this.alt;
+    img.loading = "lazy";
+    if (this.width) img.width = this.width;
+    if (this.height) img.height = this.height;
+    if (this.invert) img.classList.add("img-invert");
+    wrap.appendChild(img);
+    wrap.appendChild(makeEditButton(view, this.from));
+    return wrap;
+  }
+  ignoreEvent() {
+    return false;
+  }
+  get estimatedHeight() {
+    return this.isBlock ? 180 : 24;
+  }
+}
+
+export class NoteEmbedWidget extends WidgetType {
+  constructor(target, resolvedPath, callbacks, from, to) {
+    super();
+    this.target = target;
+    this.resolvedPath = resolvedPath;
+    this.callbacks = callbacks;
+    this.from = from;
+    this.to = to;
+  }
+  eq(other) {
+    return other instanceof NoteEmbedWidget && other.target === this.target && other.resolvedPath === this.resolvedPath;
+  }
+  toDOM(view) {
+    const outer = document.createElement("div");
+    outer.className = "cm-embed-block cm-lp-note-embed internal-embed";
+    const title = document.createElement("div");
+    title.className = "cm-lp-note-embed-title";
+    title.textContent = this.target;
+    title.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.callbacks?.onLinkClick?.(this.target);
+    });
+    const body = document.createElement("div");
+    body.className = "cm-lp-note-embed-body markdown-rendered";
+    body.textContent = this.resolvedPath ? "Loading…" : "Not created yet";
+    outer.append(title, body, makeEditButton(view, this.from));
+    if (this.resolvedPath && typeof globalThis.api?.renderMarkdown === "function") {
+      globalThis.api.renderMarkdown(this.resolvedPath).then(async (html) => {
+        if (!body.isConnected) return;
+        body.innerHTML = sanitizeFragmentHtml(html);
+        if (typeof globalThis._rewriteMediaSrcs === "function") await globalThis._rewriteMediaSrcs(body);
+      }).catch(() => {
+        if (body.isConnected) body.textContent = "Preview unavailable";
+      });
+    }
+    return outer;
+  }
+  ignoreEvent() {
+    return false;
+  }
+  get estimatedHeight() {
+    return 96;
+  }
+}
+
+const IMG_EXT_RE = /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i;
+export function isImageTarget(target) {
+  const clean = (target || "").split("#")[0];
+  return IMG_EXT_RE.test(clean);
+}
+
+export function resolveEmbedMediaUrl(target, resolvedLinks, resourcePrefix) {
+  return buildVaultMediaUrl(target.split("#")[0], resolvedLinks, resourcePrefix);
+}
+
+function stripQuotePrefixes(s) {
+  return s.replace(/^[ \t]{0,3}(?:>[ \t]?)+/gm, "");
+}
+
+function applyAlign(el, align) {
+  if (align && align !== "none") el.style.textAlign = align;
+}
+
+function renderCellText(el, text) {
+  // Safe pure-DOM inline renderer for table cells (no raw innerHTML).
+  const re = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|==[^=]+==|~~[^~]+~~|\[\[[^\]]+\]\])/g;
+  let last = 0;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) el.appendChild(document.createTextNode(text.slice(last, m.index)));
+    const tok = m[0];
+    if (tok.startsWith("**")) {
+      const s = document.createElement("strong");
+      s.textContent = tok.slice(2, -2);
+      el.appendChild(s);
+    } else if (tok.startsWith("*")) {
+      const em = document.createElement("em");
+      em.textContent = tok.slice(1, -1);
+      el.appendChild(em);
+    } else if (tok.startsWith("`")) {
+      const c = document.createElement("code");
+      c.textContent = tok.slice(1, -1);
+      el.appendChild(c);
+    } else if (tok.startsWith("==")) {
+      const mk = document.createElement("mark");
+      mk.textContent = tok.slice(2, -2);
+      el.appendChild(mk);
+    } else if (tok.startsWith("~~")) {
+      const del = document.createElement("del");
+      del.textContent = tok.slice(2, -2);
+      el.appendChild(del);
+    } else if (tok.startsWith("[[")) {
+      const inner = tok.slice(2, -2);
+      const pipe = inner.indexOf("|");
+      const target = (pipe === -1 ? inner : inner.slice(0, pipe)).trim();
+      const label = pipe === -1 ? target : inner.slice(pipe + 1);
+      const sp = document.createElement("span");
+      sp.className = "cm-lp-wikilink";
+      sp.setAttribute("data-wikilink", target);
+      sp.textContent = label;
+      el.appendChild(sp);
+    }
+    last = m.index + tok.length;
+  }
+  if (last < text.length) el.appendChild(document.createTextNode(text.slice(last)));
+}

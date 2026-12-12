@@ -49,6 +49,7 @@ pub enum WorkspaceNode {
         id: String,
         direction: SplitDirection,
         children: Vec<WorkspaceNode>,
+        #[serde(deserialize_with = "lenient_sizes")]
         sizes: Vec<f32>,
         #[serde(flatten)]
         extra: serde_json::Map<String, serde_json::Value>,
@@ -62,6 +63,28 @@ pub enum WorkspaceNode {
         #[serde(flatten)]
         extra: serde_json::Map<String, serde_json::Value>,
     },
+}
+
+/// Split sizes where a `null` or non-finite entry (a NaN from the webview
+/// arrives as `null`) becomes the mean of the valid ones, or `1.0` if none
+/// is valid. Failing here would reset the whole saved layout.
+fn lenient_sizes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<f32>, D::Error> {
+    let raw: Vec<Option<f32>> = Deserialize::deserialize(d)?;
+    let valid: Vec<f32> = raw
+        .iter()
+        .flatten()
+        .copied()
+        .filter(|x| x.is_finite())
+        .collect();
+    let fill = if valid.is_empty() {
+        1.0
+    } else {
+        valid.iter().sum::<f32>() / valid.len() as f32
+    };
+    Ok(raw
+        .into_iter()
+        .map(|x| x.filter(|v| v.is_finite()).unwrap_or(fill))
+        .collect())
 }
 
 /// Sidebar persistence mirror (collapsed/expanded).
@@ -141,4 +164,37 @@ pub fn from_value(v: Value) -> WorkspaceState {
 pub fn to_value(state: &WorkspaceState) -> Value {
     serde_json::to_value(state)
         .unwrap_or_else(|_| serde_json::to_value(WorkspaceState::default_tree()).unwrap())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A NaN size reaches us as `null` (JSON has no NaN). One bad size must
+    /// not replace the whole saved layout with the default tree.
+    #[test]
+    fn null_split_size_keeps_the_layout() {
+        let v = json!({
+            "root": {
+                "kind": "split", "id": "s1", "direction": "horizontal",
+                "sizes": [null, 60.0],
+                "children": [
+                    {"kind": "leaf", "id": "a"},
+                    {"kind": "leaf", "id": "b"}
+                ]
+            },
+            "activeLeafId": "a"
+        });
+        let state = from_value(v);
+        match state.root {
+            WorkspaceNode::Split {
+                sizes, children, ..
+            } => {
+                assert_eq!(children.len(), 2);
+                assert_eq!(sizes, vec![60.0, 60.0]);
+            }
+            other => panic!("layout was reset: {other:?}"),
+        }
+    }
 }

@@ -82,6 +82,7 @@ fn map_core_plugin(id: &str) -> Option<&'static str> {
         "canvas" => "canvas",
         "page-preview" => "page-preview",
         "daily-notes" => "daily-notes",
+        "periodic-notes" => "periodic-notes",
         "templates" => "templates",
         "note-composer" => "note-composer",
         "command-palette" => "command-palette",
@@ -220,6 +221,61 @@ pub fn map_config(src: &Map<String, Value>) -> Map<String, Value> {
     out
 }
 
+fn normalize_imported_template(raw: &str) -> String {
+    let t = raw.trim().trim_start_matches('/');
+    if t.is_empty() {
+        return String::new();
+    }
+    if t.to_ascii_lowercase().ends_with(".md") {
+        t.to_owned()
+    } else {
+        format!("{t}.md")
+    }
+}
+
+fn import_period_obj(period: &str, obj: &Map<String, Value>, out: &mut Map<String, Value>) {
+    if let Some(v) = obj.get("enabled").and_then(Value::as_bool) {
+        out.insert(format!("periodic_{period}_enabled"), Value::Bool(v));
+    }
+    if let Some(v) = obj
+        .get("format")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        out.insert(
+            format!("periodic_{period}_format"),
+            Value::String(v.to_owned()),
+        );
+    }
+    if let Some(v) = obj.get("folder").and_then(Value::as_str) {
+        out.insert(
+            format!("periodic_{period}_folder"),
+            Value::String(v.trim().trim_matches('/').to_owned()),
+        );
+    }
+    if let Some(v) = obj.get("template").and_then(Value::as_str) {
+        out.insert(
+            format!("periodic_{period}_template"),
+            Value::String(normalize_imported_template(v)),
+        );
+    }
+}
+
+/// Import `.obsidian/daily-notes.json` and `.obsidian/plugins/periodic-notes/data.json`
+/// (data-only JSON; never executes plugin code).
+fn import_periodic_configs(root: &Path, out: &mut Map<String, Value>) {
+    if let Some(Value::Object(m)) = read_json(root, "daily-notes.json") {
+        import_period_obj("daily", &m, out);
+    }
+    if let Some(Value::Object(m)) = read_json(root, "plugins/periodic-notes/data.json") {
+        for period in ["daily", "weekly", "monthly", "quarterly"] {
+            if let Some(Value::Object(p)) = m.get(period) {
+                import_period_obj(period, p, out);
+            }
+        }
+    }
+}
+
 /// Build an [`ImportReport`] from `<root>/.obsidian/`. Pure read; never writes.
 pub fn build_report(root: &Path) -> ImportReport {
     let mut r = ImportReport::default();
@@ -232,6 +288,58 @@ pub fn build_report(root: &Path) -> ImportReport {
         }
     }
     r.config = map_config(&merged);
+    // Optional per-plugin JSON configs (`note-composer.json`, `zk-prefixer.json`, `webviewer.json`).
+    if let Some(Value::Object(nc)) = read_json(root, "note-composer.json") {
+        if let Some(v @ ("link" | "embed" | "none")) =
+            nc.get("replacementText").and_then(Value::as_str)
+        {
+            r.config
+                .insert("note_composer_replacement".into(), v.into());
+        }
+        if let Some(v) = nc.get("template").and_then(Value::as_str) {
+            r.config.insert(
+                "note_composer_template".into(),
+                v.trim_start_matches('/').into(),
+            );
+        }
+        if let Some(v) = nc.get("askBeforeMerging").and_then(Value::as_bool) {
+            r.config
+                .insert("note_composer_confirm_merge".into(), v.into());
+        }
+    }
+    if let Some(Value::Object(zk)) = read_json(root, "zk-prefixer.json") {
+        if let Some(v) = zk.get("folder").and_then(Value::as_str) {
+            r.config
+                .insert("unique_note_folder".into(), v.trim_matches('/').into());
+        }
+        if let Some(v) = zk.get("template").and_then(Value::as_str) {
+            r.config.insert(
+                "unique_note_template".into(),
+                v.trim_start_matches('/').into(),
+            );
+        }
+        if let Some(v) = zk
+            .get("format")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        {
+            r.config
+                .insert("unique_note_format".into(), v.trim().into());
+        }
+    }
+    if let Some(Value::Object(wv)) = read_json(root, "webviewer.json") {
+        if let Some(v) = wv.get("openExternalURLs").and_then(Value::as_bool) {
+            r.config
+                .insert("webviewer_open_external_urls".into(), v.into());
+        }
+        if let Some(v) = wv.get("markdownPath").and_then(Value::as_str) {
+            r.config.insert(
+                "webviewer_markdown_folder".into(),
+                v.trim_matches('/').into(),
+            );
+        }
+    }
+    import_periodic_configs(root, &mut r.config);
     crate::vault_config::validate_config(&mut r.config);
 
     // hotkeys.json
@@ -277,7 +385,8 @@ pub fn build_report(root: &Path) -> ImportReport {
     // types.json: identical `{ "types": {..} }` envelope.
     if let Some(Value::Object(mut env)) = read_json(root, "types.json") {
         if let Some(Value::Object(t)) = env.remove("types") {
-            r.types = t;
+            // Same untrusted-input cleanup as `.jasper/types.json` load.
+            r.types = crate::types_config::sanitize(t);
         }
     }
 
@@ -429,6 +538,67 @@ mod tests {
         );
         put(&root, "appearance.json", "not json");
         assert!(build_report(&root).config.is_empty());
+    }
+
+    #[test]
+    fn imports_core_plugin_json_configs_safely() {
+        let (_d, root) = vault();
+        put(
+            &root,
+            "note-composer.json",
+            r#"{"replacementText":"embed","template":"Templates/Merge.md","askBeforeMerging":false}"#,
+        );
+        put(
+            &root,
+            "zk-prefixer.json",
+            r#"{"folder":"Zettels/","template":"Templates/ZK","format":"YYYY-MM-DD-HHmm"}"#,
+        );
+        put(
+            &root,
+            "webviewer.json",
+            r#"{"openExternalURLs":false,"markdownPath":"Clippings/"}"#,
+        );
+        let r = build_report(&root);
+        assert_eq!(r.config["note_composer_replacement"], "embed");
+        assert_eq!(r.config["note_composer_template"], "Templates/Merge.md");
+        assert_eq!(r.config["note_composer_confirm_merge"], false);
+        assert_eq!(r.config["unique_note_folder"], "Zettels");
+        assert_eq!(r.config["unique_note_template"], "Templates/ZK");
+        assert_eq!(r.config["unique_note_format"], "YYYY-MM-DD-HHmm");
+        assert_eq!(r.config["webviewer_open_external_urls"], false);
+        assert_eq!(r.config["webviewer_markdown_folder"], "Clippings");
+    }
+
+    #[test]
+    fn imports_daily_notes_and_periodic_notes_configs() {
+        let (_d, root) = vault();
+        put(
+            &root,
+            "daily-notes.json",
+            r#"{"format":"YYYY/MM/YYYY-MM-DD","folder":"Daily","template":"Templates/Daily"}"#,
+        );
+        fs::create_dir_all(root.join(".obsidian/plugins/periodic-notes")).unwrap();
+        put(
+            &root,
+            "plugins/periodic-notes/data.json",
+            r#"{
+              "weekly":{"enabled":true,"format":"GGGG-[W]WW","folder":"Weekly","template":"Templates/Weekly.md"},
+              "monthly":{"enabled":false,"format":"YYYY-MM","folder":"Monthly"},
+              "quarterly":{"enabled":true,"format":"../../bad","folder":"../escape"}
+            }"#,
+        );
+        let r = build_report(&root);
+        assert_eq!(r.config["periodic_daily_format"], "YYYY/MM/YYYY-MM-DD");
+        assert_eq!(r.config["periodic_daily_folder"], "Daily");
+        assert_eq!(r.config["periodic_daily_template"], "Templates/Daily.md");
+        assert_eq!(r.config["periodic_weekly_enabled"], true);
+        assert_eq!(r.config["periodic_weekly_folder"], "Weekly");
+        assert_eq!(r.config["periodic_weekly_template"], "Templates/Weekly.md");
+        assert_eq!(r.config["periodic_monthly_enabled"], false);
+        assert_eq!(r.config["periodic_monthly_folder"], "Monthly");
+        // Hostile quarterly values sanitized to defaults
+        assert_eq!(r.config["periodic_quarterly_format"], "YYYY-[Q]Q");
+        assert_eq!(r.config["periodic_quarterly_folder"], "");
     }
 
     #[test]

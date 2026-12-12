@@ -267,7 +267,10 @@ pub fn decode_entities(raw: &str) -> String {
             continue;
         }
         let rest = &raw[i + 1..];
-        let semi = rest.find(';');
+        // Look for the `;` only within the longest entity body accepted
+        // below (10 bytes): searching the whole rest made a text of bare
+        // `&`s quadratic.
+        let semi = rest.as_bytes().iter().take(11).position(|b| *b == b';');
         let resolved = semi.and_then(|semi| {
             let body = &rest[..semi];
             if body.is_empty() || body.len() > 10 {
@@ -384,6 +387,28 @@ mod tests {
                 self_closing: true
             }]
         );
+    }
+
+    #[test]
+    fn many_unterminated_ampersands_decode_in_linear_time() {
+        // Each `&` used to scan the whole remaining text for a `;`, so a
+        // note of bare ampersands was quadratic (400k of them took
+        // seconds; a 10 MB note, hours).
+        let raw = "&".repeat(400_000) + ";";
+        let started = std::time::Instant::now();
+        let out = decode_entities(&raw);
+        assert_eq!(out, raw);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "took {:?}",
+            started.elapsed()
+        );
+        // A `;` past the entity-length window does not end an entity.
+        assert_eq!(
+            decode_entities("&amp_long_name_here;"),
+            "&amp_long_name_here;"
+        );
+        assert_eq!(decode_entities("&#x1F600;&lt;"), "\u{1F600}<");
     }
 
     #[test]

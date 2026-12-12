@@ -28,6 +28,16 @@ usage: jasper [vault=<id|name>] <verb> [key=value ...]
   property:set path=<p> key=<k> value=<v>
   base:views file=<p.base>
   files [ext=md]
+  <daily|weekly|monthly|quarterly>:path [date=YYYY-MM-DD]
+  <daily|weekly|monthly|quarterly>:read [date=YYYY-MM-DD]
+  <daily|weekly|monthly|quarterly>:append content=<t> [date=YYYY-MM-DD] [heading=<h>] [raw]
+  <daily|weekly|monthly|quarterly>:prepend content=<t> [date=YYYY-MM-DD] [heading=<h>] [raw]
+  publish:site
+  publish:status [new|changed|deleted] [total]
+  publish:list [total]
+  publish:add [file=<name>|path=<p>|changed]
+  publish:remove [file=<name>|path=<p>]
+  publish:open [file=<name>|path=<p>]
   help
 Writes target the vault open in Jasper. Without `raw`, \\n and \\t in
 content are decoded and newlines are added so text lands on its own lines.";
@@ -68,6 +78,45 @@ pub enum VaultOp {
     Files {
         ext: Option<String>,
     },
+    PublishSite,
+    PublishStatus {
+        new: bool,
+        changed: bool,
+        deleted: bool,
+        total: bool,
+    },
+    PublishList {
+        total: bool,
+    },
+    PublishAdd {
+        file: Option<String>,
+        path: Option<String>,
+        changed: bool,
+    },
+    PublishRemove {
+        file: Option<String>,
+        path: Option<String>,
+    },
+    PublishOpen {
+        file: Option<String>,
+        path: Option<String>,
+    },
+    PeriodicPath {
+        period: crate::periodic_notes::Period,
+        date: Option<String>,
+    },
+    PeriodicRead {
+        period: crate::periodic_notes::Period,
+        date: Option<String>,
+    },
+    PeriodicInsert {
+        period: crate::periodic_notes::Period,
+        date: Option<String>,
+        content: String,
+        heading: Option<String>,
+        raw: bool,
+        prepend: bool,
+    },
 }
 
 impl VaultOp {
@@ -75,7 +124,17 @@ impl VaultOp {
     pub fn is_write(&self) -> bool {
         !matches!(
             self,
-            VaultOp::Usage(_) | VaultOp::BaseViews { .. } | VaultOp::Files { .. }
+            VaultOp::Usage(_)
+                | VaultOp::BaseViews { .. }
+                | VaultOp::Files { .. }
+                | VaultOp::PublishSite
+                | VaultOp::PublishStatus { .. }
+                | VaultOp::PublishList { .. }
+                | VaultOp::PublishAdd { .. }
+                | VaultOp::PublishRemove { .. }
+                | VaultOp::PublishOpen { .. }
+                | VaultOp::PeriodicPath { .. }
+                | VaultOp::PeriodicRead { .. }
         )
     }
 }
@@ -89,6 +148,28 @@ const VERBS: &[&str] = &[
     "property:set",
     "base:views",
     "files",
+    "publish:site",
+    "publish:status",
+    "publish:list",
+    "publish:add",
+    "publish:remove",
+    "publish:open",
+    "daily:path",
+    "daily:read",
+    "daily:append",
+    "daily:prepend",
+    "weekly:path",
+    "weekly:read",
+    "weekly:append",
+    "weekly:prepend",
+    "monthly:path",
+    "monthly:read",
+    "monthly:append",
+    "monthly:prepend",
+    "quarterly:path",
+    "quarterly:read",
+    "quarterly:append",
+    "quarterly:prepend",
     "help",
 ];
 
@@ -139,6 +220,65 @@ pub fn parse_op(toks: &[String]) -> Option<VaultOp> {
             "base:views" => VaultOp::BaseViews {
                 file: need("file")?,
             },
+            "publish:site" => VaultOp::PublishSite,
+            "publish:status" => VaultOp::PublishStatus {
+                new: flag("new"),
+                changed: flag("changed"),
+                deleted: flag("deleted"),
+                total: flag("total"),
+            },
+            "publish:list" => VaultOp::PublishList {
+                total: flag("total"),
+            },
+            "publish:add" => {
+                let changed = flag("changed");
+                let file = get("file").filter(|s| !s.is_empty());
+                let path = get("path").filter(|s| !s.is_empty());
+                if !changed && file.is_none() && path.is_none() {
+                    return Err("file|path|changed".into());
+                }
+                VaultOp::PublishAdd {
+                    file,
+                    path,
+                    changed,
+                }
+            }
+            "publish:remove" => {
+                let file = get("file").filter(|s| !s.is_empty());
+                let path = get("path").filter(|s| !s.is_empty());
+                if file.is_none() && path.is_none() {
+                    return Err("file|path".into());
+                }
+                VaultOp::PublishRemove { file, path }
+            }
+            "publish:open" => VaultOp::PublishOpen {
+                file: get("file").filter(|s| !s.is_empty()),
+                path: get("path").filter(|s| !s.is_empty()),
+            },
+            v if v.contains(':') => {
+                if let Some((p_str, sub)) = v.split_once(':') {
+                    if let Some(period) = crate::periodic_notes::Period::parse(p_str) {
+                        let date = get("date").filter(|s| !s.is_empty());
+                        match sub {
+                            "path" => VaultOp::PeriodicPath { period, date },
+                            "read" => VaultOp::PeriodicRead { period, date },
+                            "append" | "prepend" => VaultOp::PeriodicInsert {
+                                period,
+                                date,
+                                content: get("content").ok_or("content")?,
+                                heading: get("heading").filter(|h| !h.is_empty()),
+                                raw: flag("raw"),
+                                prepend: sub == "prepend",
+                            },
+                            _ => unreachable!(),
+                        }
+                    } else {
+                        unreachable!()
+                    }
+                } else {
+                    unreachable!()
+                }
+            }
             _ => VaultOp::Files {
                 ext: get("ext").filter(|e| !e.is_empty()),
             },
@@ -381,6 +521,23 @@ pub fn execute_op(root: &Path, op: &VaultOp, tpl: &TemplateCfg) -> Result<OpResu
                 .map(|n| n.rel_path)
                 .collect::<Vec<_>>()
                 .join("\n");
+        }
+        VaultOp::PublishSite
+        | VaultOp::PublishStatus { .. }
+        | VaultOp::PublishList { .. }
+        | VaultOp::PublishAdd { .. }
+        | VaultOp::PublishRemove { .. }
+        | VaultOp::PublishOpen { .. } => {
+            return Err(VaultError::InvalidPath(
+                "publish commands require the app session".into(),
+            ));
+        }
+        VaultOp::PeriodicPath { .. }
+        | VaultOp::PeriodicRead { .. }
+        | VaultOp::PeriodicInsert { .. } => {
+            let def =
+                crate::periodic_notes::PeriodicNotesConfig::from_vault_config(&Default::default());
+            return super::ops_periodic::execute_periodic_op(root, &def, tpl, 1, op);
         }
     }
     Ok(out)

@@ -102,3 +102,46 @@ fn prose_sanitizer_keeps_rtl_marks_and_strips_overrides() {
         "שלום world مرحبا trojan!"
     );
 }
+
+#[test]
+fn rejects_paths_that_name_the_vault_root() {
+    // A path with no real component resolves to the root itself; a delete or
+    // rename on it would act on the whole vault.
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    for rel in ["", ".", "./", "./."] {
+        assert!(
+            matches!(
+                resolve_in_vault(&root, rel),
+                Err(VaultError::InvalidPath(_))
+            ),
+            "{rel:?} must not resolve to the vault root"
+        );
+    }
+    assert_eq!(resolve_dir_in_vault(&root, "").unwrap(), root);
+    fs::create_dir_all(root.join("sub")).unwrap();
+    assert_eq!(
+        resolve_dir_in_vault(&root, "sub").unwrap(),
+        root.join("sub")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn ensure_parent_dirs_creates_nothing_outside_the_vault() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("vault");
+    let outside = tmp.path().join("outside");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    let root = root.canonicalize().unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("ext")).unwrap();
+    assert!(matches!(
+        ensure_parent_dirs(&root, "ext/new/a.png"),
+        Err(VaultError::OutsideVault)
+    ));
+    assert!(
+        !outside.join("new").exists(),
+        "folder created outside the vault"
+    );
+}

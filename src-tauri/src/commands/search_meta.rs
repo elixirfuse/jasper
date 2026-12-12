@@ -1,8 +1,9 @@
+use crate::session::Session;
 use serde::Serialize;
-use tauri::State;
+use std::collections::{HashMap, HashSet};
 
 use super::helpers::{with_cache, with_cache_read, with_root};
-use crate::{metadata, parse, search, AppState, SearchHit, VaultError};
+use crate::{metadata, parse, search, SearchHit, VaultError, VAULT_SCHEME};
 
 /// One resolved link edge in the vault graph.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -18,6 +19,10 @@ pub struct LinkRefView {
     pub link: String,
     pub display: String,
     pub line_no: usize,
+    /// Vault-relative path the link resolves to (same resolver and file set as
+    /// `resolve_wikilink`), or `None` when unresolved. Lets the outgoing-links
+    /// panel render without one `resolve_wikilink` IPC call per link.
+    pub resolved: Option<String>,
 }
 
 /// One file's tags, surfaced to the frontend for graph tag-coloring (§12).
@@ -41,7 +46,7 @@ pub struct FileMetadataView {
 
 /// Search the open vault with a structured query string.
 #[tauri::command]
-pub fn search_vault(query: String, state: State<AppState>) -> Result<Vec<SearchHit>, VaultError> {
+pub fn search_vault(query: String, state: Session) -> Result<Vec<SearchHit>, VaultError> {
     let parsed = search::parse_query(&query);
     with_root(&state, |root| Ok(search::search_vault(root, &parsed)))
 }
@@ -50,11 +55,12 @@ pub fn search_vault(query: String, state: State<AppState>) -> Result<Vec<SearchH
 ///
 /// Resolves `[[wikilink]]`/`![[embed]]` targets against all vault files
 /// (attachments, canvases, notes) rather than just the markdown metadata cache.
-/// Walks the vault directory per render to resolve targets.
+/// The file list comes from the session's cached `file_index`, not a per-call
+/// vault walk.
 #[tauri::command]
-pub fn render_markdown(rel: String, state: State<AppState>) -> Result<String, VaultError> {
+pub fn render_markdown(rel: String, state: Session) -> Result<String, VaultError> {
     let markdown = with_root(&state, |root| crate::fsio::read_file_at(root, &rel))?;
-    let vault_files = with_root(&state, |root| Ok(crate::fsio::collect_all_files(root)))?;
+    let vault_files = with_root(&state, |root| Ok(state.file_index.get(root)))?;
     let html = parse::render(&markdown, |target| {
         metadata::resolve_target(target, &vault_files)
     });
@@ -68,14 +74,11 @@ pub fn render_markdown(rel: String, state: State<AppState>) -> Result<String, Va
 /// Strips `#heading` / `^block` / `|alias` suffixes and honors exact rel-path
 /// matches, both of which the old linear JS stem scan missed.
 #[tauri::command]
-pub fn resolve_wikilink(
-    target: String,
-    state: State<AppState>,
-) -> Result<Option<String>, VaultError> {
+pub fn resolve_wikilink(target: String, state: Session) -> Result<Option<String>, VaultError> {
     // Resolve against the whole vault (notes + canvases + attachments), not the
     // `.md`-only cache, so a `[[MyCanvas]]` click opens the canvas instead of
     // no-oping. Same file set `render_markdown` uses, so click and render agree.
-    let vault_files = with_root(&state, |root| Ok(crate::fsio::collect_all_files(root)))?;
+    let vault_files = with_root(&state, |root| Ok(state.file_index.get(root)))?;
     Ok(metadata::resolve_target(&target, &vault_files))
 }
 
@@ -88,7 +91,7 @@ pub fn resolve_wikilink(
 pub fn get_backlinks(
     rel: String,
     want_snippets: Option<bool>,
-    state: State<AppState>,
+    state: Session,
 ) -> Result<Vec<metadata::BacklinkHit>, VaultError> {
     let mut hits = with_cache_read(&state, |c| Ok(c.backlinks(&rel)))?;
     // The count badge (updateBacklinkCount) only needs `.length`, so it passes
@@ -142,11 +145,7 @@ pub fn get_backlinks(
 /// should call this with the active editor's current buffer before it
 /// re-fetches backlinks for any target.
 #[tauri::command]
-pub fn overlay_draft_links(
-    rel: String,
-    content: String,
-    state: State<AppState>,
-) -> Result<(), VaultError> {
+pub fn overlay_draft_links(rel: String, content: String, state: Session) -> Result<(), VaultError> {
     with_cache(&state, |c| {
         c.overlay_draft(&rel, &content);
         Ok(())
@@ -161,7 +160,7 @@ pub fn overlay_draft_links(
 /// still-dirty tabs, so a discarded/closed draft's links vanish on the next
 /// read (Finding 5).
 #[tauri::command]
-pub fn clear_draft_overlays(state: State<AppState>) -> Result<(), VaultError> {
+pub fn clear_draft_overlays(state: Session) -> Result<(), VaultError> {
     with_cache(&state, |c| {
         c.clear_draft_overlays();
         Ok(())
@@ -170,7 +169,7 @@ pub fn clear_draft_overlays(state: State<AppState>) -> Result<(), VaultError> {
 
 /// Return every resolved link edge in the vault.
 #[tauri::command]
-pub fn get_graph_edges(state: State<AppState>) -> Result<Vec<GraphEdge>, VaultError> {
+pub fn get_graph_edges(state: Session) -> Result<Vec<GraphEdge>, VaultError> {
     with_cache_read(&state, |c| {
         Ok(c.graph_edges()
             .into_iter()
@@ -189,7 +188,7 @@ pub fn get_graph_edges(state: State<AppState>) -> Result<Vec<GraphEdge>, VaultEr
 /// palette. Tags come back verbatim (no `#`, case preserved); the frontend
 /// lowercases for grouping.
 #[tauri::command]
-pub fn get_file_tags(state: State<AppState>) -> Result<Vec<FileTagsView>, VaultError> {
+pub fn get_file_tags(state: Session) -> Result<Vec<FileTagsView>, VaultError> {
     with_cache_read(&state, |c| {
         Ok(c.file_tags()
             .into_iter()
@@ -200,10 +199,10 @@ pub fn get_file_tags(state: State<AppState>) -> Result<Vec<FileTagsView>, VaultE
 
 /// Return the parsed metadata (tags, links, frontmatter) for a single file.
 #[tauri::command]
-pub fn get_file_metadata(
-    rel: String,
-    state: State<AppState>,
-) -> Result<FileMetadataView, VaultError> {
+pub fn get_file_metadata(rel: String, state: Session) -> Result<FileMetadataView, VaultError> {
+    // Fetched before the cache read guard so a cold-index walk never runs
+    // while holding the metadata lock.
+    let vault_files = with_root(&state, |root| Ok(state.file_index.get(root)))?;
     with_cache_read(&state, |c| {
         let Some(file_meta) = c.files.get(&rel) else {
             return Ok(FileMetadataView {
@@ -230,10 +229,134 @@ pub fn get_file_metadata(
                     link: l.link.clone(),
                     display: l.display.clone(),
                     line_no: l.line,
+                    resolved: metadata::resolve_target(&l.link, &vault_files),
                 })
                 .collect(),
             tags: md.tags.clone(),
             frontmatter: md.frontmatter.clone(),
         })
     })
+}
+
+const LIVE_PREVIEW_MAX_BYTES: usize = 10 * 1024 * 1024;
+const FRAGMENT_MAX_BYTES: usize = 1024 * 1024;
+
+/// Response for `parse_live_preview`: parsed UTF-16 AST plus vault link resolution.
+#[derive(Debug, Clone, Serialize)]
+pub struct LivePreviewResponse {
+    pub doc: jasper_core::live_preview::LivePreviewDoc,
+    pub resolved_links: HashMap<String, Option<String>>,
+    pub resource_prefix: Option<String>,
+}
+
+/// Pure helper for parsing a live preview document and resolving its wikilinks.
+pub(crate) fn parse_live_preview_with_files(
+    content: &str,
+    _source_rel: Option<&str>,
+    vault_files: Option<&[String]>,
+    resource_prefix: Option<String>,
+) -> Result<LivePreviewResponse, VaultError> {
+    if content.len() > LIVE_PREVIEW_MAX_BYTES {
+        return Err(VaultError::Io("document exceeds 10 MB limit".into()));
+    }
+    let doc = jasper_core::live_preview::parse_document(content);
+    let mut resolved_links = HashMap::new();
+    if let Some(files) = vault_files {
+        let mut seen = HashSet::new();
+        for inline in &doc.inlines {
+            if let jasper_core::live_preview::LpInline::Wikilink { target, .. } = inline {
+                if seen.insert(target.clone()) {
+                    let resolved = metadata::resolve_target(target, files);
+                    resolved_links.insert(target.clone(), resolved);
+                }
+            }
+        }
+    }
+    Ok(LivePreviewResponse {
+        doc,
+        resolved_links,
+        resource_prefix,
+    })
+}
+
+/// Pure helper for rendering a small markdown fragment (callouts/embeds) safely.
+pub(crate) fn render_markdown_fragment_with_files(
+    markdown: &str,
+    vault_files: &[String],
+) -> Result<String, VaultError> {
+    if markdown.len() > FRAGMENT_MAX_BYTES {
+        return Err(VaultError::Io("fragment exceeds 1 MB limit".into()));
+    }
+    Ok(parse::render(markdown, |target| {
+        metadata::resolve_target(target, vault_files)
+    }))
+}
+
+/// Parse an editor buffer into Live Preview spans (UTF-16) and resolve vault links.
+#[tauri::command]
+pub fn parse_live_preview(
+    content: String,
+    source_rel: Option<String>,
+    state: Session,
+) -> Result<LivePreviewResponse, VaultError> {
+    let vault_files = state.vault_root().map(|root| state.file_index.get(&root));
+    let resource_prefix = state
+        .session_token()
+        .map(|token| format!("{VAULT_SCHEME}://{token}/"));
+    parse_live_preview_with_files(
+        &content,
+        source_rel.as_deref(),
+        vault_files.as_deref().map(Vec::as_slice),
+        resource_prefix,
+    )
+}
+
+/// Render a markdown fragment (callout body / embed preview) to sanitized HTML.
+#[tauri::command]
+pub fn render_markdown_fragment(markdown: String, state: Session) -> Result<String, VaultError> {
+    let vault_files = state
+        .vault_root()
+        .map(|root| state.file_index.get(&root))
+        .unwrap_or_default();
+    render_markdown_fragment_with_files(&markdown, &vault_files)
+}
+
+#[cfg(test)]
+mod live_preview_cmd_tests {
+    use super::*;
+
+    #[test]
+    fn resolves_present_and_missing_wikilinks() {
+        let files = vec!["Notes/Target.md".to_string(), "Assets/pic.png".to_string()];
+        let resp = parse_live_preview_with_files(
+            "See [[Target|Alias]] and [[Missing]] and ![[pic.png]]",
+            Some("Notes/Index.md"),
+            Some(&files),
+            Some("jasper-vault://tok/".to_string()),
+        )
+        .unwrap();
+        assert_eq!(
+            resp.resolved_links.get("Target"),
+            Some(&Some("Notes/Target.md".to_string()))
+        );
+        assert_eq!(resp.resolved_links.get("Missing"), Some(&None));
+        assert_eq!(
+            resp.resolved_links.get("pic.png"),
+            Some(&Some("Assets/pic.png".to_string()))
+        );
+        assert_eq!(resp.resource_prefix.as_deref(), Some("jasper-vault://tok/"));
+    }
+
+    #[test]
+    fn renders_and_sanitizes_fragment_html() {
+        let files = vec!["Notes/Target.md".to_string()];
+        let html = render_markdown_fragment_with_files(
+            "Hello [[Target]] <script>alert(1)</script> ==🔴 hi==",
+            &files,
+        )
+        .unwrap();
+        assert!(!html.contains("<script>"));
+        assert!(html.contains("Notes/Target.md"));
+        assert!(html.contains("hl-red"));
+    }
 }

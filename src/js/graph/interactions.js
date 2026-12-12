@@ -82,6 +82,7 @@ function _attachGraphInteractions(leafId, state) {
     state.view.offsetY += dy;
     lastX = ev.clientX;
     lastY = ev.clientY;
+    _kickGraph(state);
   }, { signal });
 
   window.addEventListener('mouseup', () => {
@@ -105,6 +106,7 @@ function _attachGraphInteractions(leafId, state) {
     canvas.style.cursor = node ? 'pointer' : 'grab';
     if (node) _showGraphTooltip(state, ev.clientX, ev.clientY, node);
     else _hideGraphTooltip(state);
+    _kickGraph(state);
   }, { signal });
 
   canvas.addEventListener('click', (ev) => {
@@ -123,6 +125,7 @@ function _attachGraphInteractions(leafId, state) {
   canvas.addEventListener('wheel', (ev) => {
     ev.preventDefault();
     _Camera.applyWheelZoom(state.view, canvas, ev);
+    _kickGraph(state);
   }, { signal, passive: false });
 
   canvas.addEventListener('mouseleave', () => {

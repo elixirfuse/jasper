@@ -115,6 +115,8 @@ const $$ = sel => document.querySelectorAll(sel);
 
 <!-- Real modules under test: file_tree.js (contextmenu handler) and
      events_inline_title.js (focusout -> _commitInlineTitleRename). -->
+<script src="../js/translations/translations.js"></script>
+<script src="../js/core/l10n.js"></script>
 <script src="../js/workspace/workspace.js"></script>
 <script src="../js/core/text_fold.js"></script>
 <script src="../js/ui/file_tree.js"></script>
@@ -181,6 +183,55 @@ async function runTests() {
     _invocations.length === 0,
     '_invocations=' + JSON.stringify(_invocations)
   );
+
+  // ── Perf fix: renderFileTree's collapse visibility is one linear pass. It
+  // must render exactly the nodes the per-node isNodeVisible oracle allows,
+  // on a large flat folder plus nested open/closed folders.
+  const savedVault = VAULT;
+  const big = [];
+  big.push({ type: 'folder', name: 'Flat', rel_path: 'Flat', depth: 0, open: true });
+  for (let i = 0; i < 3000; i++) big.push({ type: 'file', name: `n${i}.md`, rel_path: `Flat/n${i}.md`, depth: 1 });
+  big.push({ type: 'folder', name: 'Closed', rel_path: 'Closed', depth: 0, open: false });
+  big.push({ type: 'file', name: 'hid.md', rel_path: 'Closed/hid.md', depth: 1 });
+  big.push({ type: 'folder', name: 'Open', rel_path: 'Open', depth: 0, open: true });
+  big.push({ type: 'folder', name: 'Sub', rel_path: 'Open/Sub', depth: 1, open: false });
+  big.push({ type: 'file', name: 'deep.md', rel_path: 'Open/Sub/deep.md', depth: 2 });
+  big.push({ type: 'file', name: 'shown.md', rel_path: 'Open/shown.md', depth: 1 });
+  big.push({ type: 'file', name: 'root.md', rel_path: 'root.md', depth: 0 });
+  VAULT = big;
+  const expected = VAULT.filter((_, i) => isNodeVisible(i)).map(n => n.rel_path);
+  const t0 = performance.now();
+  renderFileTree();
+  const ms = performance.now() - t0;
+  const rendered = [...document.querySelectorAll('#file-tree .file-item')].map(e => e.dataset.relPath);
+  assert(
+    'large flat folder: rendered rows match isNodeVisible exactly',
+    rendered.length === expected.length && rendered.every((p, i) => p === expected[i])
+      && !rendered.includes('Closed/hid.md') && !rendered.includes('Open/Sub/deep.md')
+      && rendered.includes('Open/shown.md'),
+    `rendered=${rendered.length} expected=${expected.length} ms=${ms.toFixed(1)}`
+  );
+
+  // Filter input is debounced: no re-render on the keystroke itself, one
+  // render ~120ms later.
+  const filterInput = document.createElement('input');
+  filterInput.id = 'file-tree-filter';
+  document.body.appendChild(filterInput);
+  const countRows = () => document.querySelectorAll('#file-tree .file-item').length;
+  filterInput.value = 'n2999';
+  filterInput.dispatchEvent(new Event('input', { bubbles: true }));
+  const immediate = countRows();
+  await new Promise(r => setTimeout(r, 200));
+  const after = countRows();
+  assert(
+    'filter input is debounced (unchanged synchronously, filtered after delay)',
+    immediate === expected.length && after === 2,
+    `immediate=${immediate} after=${after}`
+  );
+  filterInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert('Escape clears the filter immediately', countRows() === expected.length, 'rows=' + countRows());
+  filterInput.remove();
+  VAULT = savedVault;
 
   printResults();
 }

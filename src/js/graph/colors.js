@@ -139,18 +139,38 @@ function _hexToInt(hex) {
 // separate color per intensity. Falls back to the input unchanged if it
 // isn't a recognized hex (defensive — a malformed value shouldn't throw the
 // render loop).
+// Memo for _withAlpha/_lighten. The graph frame loop calls these per edge and
+// per node every frame with a handful of distinct (color, alpha) inputs, so
+// caching the formatted string skips the regex parse + string build. Cleared
+// when it grows past the cap so an accent change can't grow it unbounded.
+const _colorMemo = new Map();
+const _COLOR_MEMO_CAP = 1024;
+function _memoColor(key, compute) {
+  let v = _colorMemo.get(key);
+  if (v === undefined) {
+    if (_colorMemo.size >= _COLOR_MEMO_CAP) _colorMemo.clear();
+    v = compute();
+    _colorMemo.set(key, v);
+  }
+  return v;
+}
+
 function _withAlpha(hex, alpha) {
-  const n = _hexToInt(hex);
-  if (n === null) return hex;
-  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`;
+  return _memoColor(`a|${hex}|${alpha}`, () => {
+    const n = _hexToInt(hex);
+    if (n === null) return hex;
+    return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`;
+  });
 }
 
 // Lighten a #rgb / #rrggbb hex toward white by mixing ~22% white — used for the
 // linked-node stroke so it reads as a brighter shade of the same folder hue
 // rather than a separate color. Same defensive fallback as _withAlpha.
 function _lighten(hex) {
-  const n = _hexToInt(hex);
-  if (n === null) return hex;
-  const mix = c => Math.round(c + (255 - c) * 0.22);
-  return `rgb(${mix((n >> 16) & 255)},${mix((n >> 8) & 255)},${mix(n & 255)})`;
+  return _memoColor(`l|${hex}`, () => {
+    const n = _hexToInt(hex);
+    if (n === null) return hex;
+    const mix = c => Math.round(c + (255 - c) * 0.22);
+    return `rgb(${mix((n >> 16) & 255)},${mix((n >> 8) & 255)},${mix(n & 255)})`;
+  });
 }

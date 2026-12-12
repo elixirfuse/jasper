@@ -25,6 +25,28 @@ fn find_close(s: &str, from: usize) -> Option<usize> {
     s[from..].find("]]").map(|p| from + p + 2)
 }
 
+/// [`find_close`] with the last answer kept, so a run of unclosed `[[` does
+/// not search to the end of the text once per opener. Searches only move
+/// forward, and the first `]]` at or after `from` is the same answer for any
+/// later `from` up to it; "none after `from`" holds for every later `from`.
+#[derive(Default)]
+struct CloseFinder {
+    last: Option<(usize, Option<usize>)>,
+}
+
+impl CloseFinder {
+    fn find(&mut self, s: &str, from: usize) -> Option<usize> {
+        match self.last {
+            Some((f0, None)) if from >= f0 => return None,
+            Some((f0, Some(end))) if from >= f0 && from + 2 <= end => return Some(end),
+            _ => {}
+        }
+        let r = find_close(s, from);
+        self.last = Some((from, r));
+        r
+    }
+}
+
 fn count_nl(s: &str) -> usize {
     s.bytes().filter(|&b| b == b'\n').count()
 }
@@ -86,6 +108,7 @@ pub fn scan<F: FnMut(Span)>(s: &str, mut f: F) {
     let mut in_inline_code = false;
     let mut in_fenced = false;
     let mut fence_char = 0u8;
+    let mut closer = CloseFinder::default();
 
     while i < len {
         let b = bytes[i];
@@ -153,7 +176,7 @@ pub fn scan<F: FnMut(Span)>(s: &str, mut f: F) {
         }
 
         if b == b'!' && i + 2 < len && bytes[i + 1] == b'[' && bytes[i + 2] == b'[' {
-            if let Some(end) = find_close(s, i + 3) {
+            if let Some(end) = closer.find(s, i + 3) {
                 if text_start < i {
                     f(Span::Text(&s[text_start..i]));
                 }
@@ -175,7 +198,7 @@ pub fn scan<F: FnMut(Span)>(s: &str, mut f: F) {
         }
 
         if b == b'[' && i + 1 < len && bytes[i + 1] == b'[' {
-            if let Some(end) = find_close(s, i + 2) {
+            if let Some(end) = closer.find(s, i + 2) {
                 if text_start < i {
                     f(Span::Text(&s[text_start..i]));
                 }
@@ -262,5 +285,33 @@ mod tests {
             let elapsed = started.elapsed();
             assert!(elapsed.as_millis() < 500, "took {elapsed:?}");
         }
+    }
+
+    #[test]
+    fn finds_links_after_unclosed_openers() {
+        assert_eq!(collect("[[a]] [[ [[b]] ![[c]]").0, vec!["a", " [[b", "c"]);
+        assert_eq!(collect("[[ ]] [[x").0, vec![" "]);
+        assert!(collect("[[[[[[").0.is_empty());
+    }
+
+    /// Each unclosed `[[` used to search to the end of the text again.
+    /// Compare a small and a 4x input: linear time stays near 4x, quadratic
+    /// time is near 16x. Best of five runs to keep timer noise out.
+    #[test]
+    fn unclosed_openers_scan_in_linear_time() {
+        fn best(n: usize) -> std::time::Duration {
+            let text = "[[".repeat(n);
+            (0..5)
+                .map(|_| {
+                    let t = std::time::Instant::now();
+                    assert!(collect(&text).0.is_empty());
+                    t.elapsed()
+                })
+                .min()
+                .unwrap()
+        }
+        let small = best(16_000).as_nanos().max(1);
+        let large = best(64_000).as_nanos();
+        assert!(large / small < 10, "small {small} ns, large {large} ns");
     }
 }

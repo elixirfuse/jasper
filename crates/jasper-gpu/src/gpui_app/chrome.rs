@@ -274,6 +274,12 @@ pub(super) fn render_status_bar(
     let vis_lines = last_sample.visible_lines;
     let p95_us = view.session.telemetry.p95_total_us();
     let dropped = view.session.telemetry.dropped_frames(FrameBudget::Hz120);
+    let interval_drops = view.session.telemetry.dropped_intervals(FrameBudget::Hz120);
+    let gpu = view
+        .gpu_label
+        .as_deref()
+        .map(|label| format!(" | gpu {label}"))
+        .unwrap_or_default();
 
     div()
         .h(px(26.0))
@@ -287,10 +293,11 @@ pub(super) fn render_status_bar(
         .text_xs()
         .text_color(c(palette.text_muted))
         .child(format!(
-            "{} | lines {vis_lines}/{total_lines} | frame {latest_us}us (layout {}us, paint {}us, p95 {p95_us}us, 120Hz drops {dropped})",
+            "{} | lines {vis_lines}/{total_lines} | frame {latest_us}us (layout {}us, paint {}us, p95 {p95_us}us, 120Hz drops {dropped}) | interval {}us (drops {interval_drops}){gpu}",
             view.session.theme_id.label(),
             last_sample.layout_us,
             last_sample.paint_us,
+            last_sample.interval_us,
         ))
         .child("Zero HTML / Zero DOM / #![forbid(unsafe_code)]")
         .into_any_element()

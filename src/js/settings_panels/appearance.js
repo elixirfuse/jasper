@@ -25,13 +25,13 @@ SETTINGS_PANELS.appearance = `
         <div class="settings-item-desc" id="setting-appearance-accent-desc" data-i18n-text="settings.appearance.accent_color_desc">Choose the accent color used throughout the app.</div>
       </div>
       <div class="settings-item-control settings-item-control--row">
-        <div class="accent-swatches" role="group" aria-label="Accent color presets">
-          <button type="button" class="accent-swatch-btn" data-accent-swatch="#c04a27" title="Jasper" aria-label="Jasper" style="--swatch: #c04a27"></button>
-          <button type="button" class="accent-swatch-btn" data-accent-swatch="#1e7e5a" title="Malachite" aria-label="Malachite" style="--swatch: #1e7e5a"></button>
-          <button type="button" class="accent-swatch-btn" data-accent-swatch="#2d66c8" title="Lapis" aria-label="Lapis" style="--swatch: #2d66c8"></button>
-          <button type="button" class="accent-swatch-btn" data-accent-swatch="#9a6012" title="Ochre" aria-label="Ochre" style="--swatch: #9a6012"></button>
-          <button type="button" class="accent-swatch-btn" data-accent-swatch="#7c3aed" title="Amethyst" aria-label="Amethyst" style="--swatch: #7c3aed"></button>
-          <button type="button" class="accent-swatch-btn" data-accent-swatch="#575d68" title="Graphite" aria-label="Graphite" style="--swatch: #575d68"></button>
+        <div class="accent-swatches" role="group" aria-label="Accent color presets" data-i18n-aria-label="settings.appearance.accent_presets">
+          <button type="button" class="accent-swatch-btn" data-accent-swatch="#c04a27" title="Jasper" aria-label="Jasper" data-i18n-title="settings.appearance.accent_jasper" data-i18n-aria-label="settings.appearance.accent_jasper" style="--swatch: #c04a27"></button>
+          <button type="button" class="accent-swatch-btn" data-accent-swatch="#1e7e5a" title="Malachite" aria-label="Malachite" data-i18n-title="settings.appearance.accent_malachite" data-i18n-aria-label="settings.appearance.accent_malachite" style="--swatch: #1e7e5a"></button>
+          <button type="button" class="accent-swatch-btn" data-accent-swatch="#2d66c8" title="Lapis" aria-label="Lapis" data-i18n-title="settings.appearance.accent_lapis" data-i18n-aria-label="settings.appearance.accent_lapis" style="--swatch: #2d66c8"></button>
+          <button type="button" class="accent-swatch-btn" data-accent-swatch="#9a6012" title="Ochre" aria-label="Ochre" data-i18n-title="settings.appearance.accent_ochre" data-i18n-aria-label="settings.appearance.accent_ochre" style="--swatch: #9a6012"></button>
+          <button type="button" class="accent-swatch-btn" data-accent-swatch="#7c3aed" title="Amethyst" aria-label="Amethyst" data-i18n-title="settings.appearance.accent_amethyst" data-i18n-aria-label="settings.appearance.accent_amethyst" style="--swatch: #7c3aed"></button>
+          <button type="button" class="accent-swatch-btn" data-accent-swatch="#575d68" title="Graphite" aria-label="Graphite" data-i18n-title="settings.appearance.accent_graphite" data-i18n-aria-label="settings.appearance.accent_graphite" style="--swatch: #575d68"></button>
         </div>
         <input type="color" class="settings-color-input" id="accent-color-input" value="#c04a27" aria-labelledby="setting-appearance-accent-lbl" aria-describedby="setting-appearance-accent-desc" />
       </div>
@@ -77,7 +77,7 @@ SETTINGS_PANELS.appearance = `
         <div class="settings-item-desc" id="font-size-slider-desc" data-i18n-text="settings.appearance.font_size_desc">Font size in pixels that affects editing and reading views.</div>
       </div>
       <div class="settings-item-control settings-item-control--row">
-        <input type="range" class="settings-range" min="10" max="24" value="16" id="font-size-slider" aria-labelledby="font-size-slider-lbl" aria-describedby="font-size-slider-desc" />
+        <input type="range" class="settings-range" min="10" max="72" value="16" id="font-size-slider" aria-labelledby="font-size-slider-lbl" aria-describedby="font-size-slider-desc" />
         <span class="font-size-readout" id="font-size-value">16px</span>
       </div>
     </div>
@@ -93,20 +93,11 @@ SETTINGS_PANELS.appearance = `
       </div>
     </div>
     <div class="css-snippets-list" id="css-snippets-list" aria-labelledby="setting-appearance-snippets-lbl"></div>
-    <div class="settings-group-heading" data-i18n-text="settings.appearance.advanced_section">Advanced</div>
-    <div class="settings-item">
-      <div class="settings-item-info">
-        <div class="settings-item-label" id="setting-appearance-frame-lbl" data-i18n-text="settings.appearance.native_menus_label">Native menus</div>
-        <div class="settings-item-desc" id="setting-appearance-frame-desc" data-i18n-text="settings.appearance.native_menus_desc">Menus throughout the app will match the operating system.</div>
-      </div>
-      <div class="settings-item-control">
-        <label class="toggle"><input type="checkbox" id="setting-frame" aria-labelledby="setting-appearance-frame-lbl" aria-describedby="setting-appearance-frame-desc" checked /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
-      </div>
-    </div>
-    <div class="settings-item">
+    <div class="settings-group-heading platform-non-mac-only" data-i18n-text="settings.appearance.advanced_section">Advanced</div>
+    <div class="settings-item platform-non-mac-only">
       <div class="settings-item-info">
         <div class="settings-item-label" id="setting-appearance-gpu-lbl" data-i18n-text="settings.appearance.gpu_label">Hardware acceleration</div>
-        <div class="settings-item-desc" id="setting-appearance-gpu-desc" data-i18n-text="settings.appearance.gpu_desc">Turns on Hardware Acceleration, which uses your GPU to make Jasper smoother.</div>
+        <div class="settings-item-desc" id="setting-appearance-gpu-desc" data-i18n-text="settings.appearance.gpu_desc">Uses your GPU to accelerate rendering. Restart Jasper to apply changes.</div>
       </div>
       <div class="settings-item-control">
         <label class="toggle"><input type="checkbox" id="setting-gpu" aria-labelledby="setting-appearance-gpu-lbl" aria-describedby="setting-appearance-gpu-desc" checked /><span class="toggle-track"></span><span class="toggle-knob"></span></label>

@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<!--
+  Headless acceptance: Obsidian-parity Slash Commands.
+  Run via Playwright (slash-commands-headless.spec.js).
+
+  Loads the real bundled CM6 editor (vendor/cm-editor.bundle.js), plus
+  core/text_fold.js, ui/file_tree.js, workspace/workspace.js, core/data.js,
+  core/hotkeys.js, ui/modals_switcher.js, editor/editor_ui.js,
+  editor/editor_commands.js, editor/slash_commands.js, ui/actions.js,
+  ui/actions_extra.js.
+-->
+<html lang="en" data-theme="jasper" class="theme-dark">
+<head>
+  <meta charset="UTF-8" />
+  <title>Slash commands — headless</title>
+  <link rel="stylesheet" href="../styles/base.css" />
+  <link rel="stylesheet" href="../styles/themes.css" />
+  <link rel="stylesheet" href="../styles/components.css" />
+  <style>
+    body { margin: 0; padding: 16px; background: var(--bg); color: var(--text); }
+    .workspace-leaf { height: 260px; border: 1px solid var(--border); overflow: hidden; }
+    .editor-body { height: 240px; }
+    .cm-editor { height: 240px; }
+    .cm-scroller { overflow: auto; }
+  </style>
+</head>
+<body class="theme-dark">
+
+<div id="file-tree"></div>
+<div class="workspace-leaf" data-leaf-id="leaf-1">
+  <div data-role="tab-bar"></div>
+  <div data-role="editor-content">
+    <div class="editor-body" data-role="editor-body"></div>
+  </div>
+  <div data-role="active-file-title"></div>
+</div>
+<div id="word-count"></div>
+<div id="char-count"></div>
+<div id="quick-switcher-modal" class="hidden"><input id="qs-input" /><div id="qs-results"></div></div>
+<div id="command-palette-modal" class="hidden"><input id="cp-input" /><div id="cp-results"></div></div>
+<div id="new-note-modal" class="hidden"></div>
+<div id="settings-modal" class="hidden"></div>
+<div id="toast"></div>
+<div id="output"></div>
+
+<script>
+'use strict';
+function _leafEl(leafId, role) {
+  const leafNode = document.querySelector(`.workspace-leaf[data-leaf-id="${CSS.escape(String(leafId))}"]`);
+  return leafNode ? leafNode.querySelector(`[data-role="${role}"]`) : null;
+}
+function _activeLeaf() {
+  return findNodeById(state.workspace.root, state.workspace.activeLeafId);
+}
+function _activeTab() {
+  const leaf = _activeLeaf();
+  return leaf ? leaf.tabs.find(t => t.id === leaf.activeTabId) || null : null;
+}
+function renderTabs() {}
+function updateWordCountFromDoc() {}
+function showToast(msg) { window.__lastToast = msg; }
+function showContextMenu() {}
+function hideContextMenu() {}
+function isPublishEnabled() { return false; }
+function openFileInEditor() {}
+const api = {
+  writeFile: async () => {},
+  createAttachment: async () => ({ rel_path: 'img.png' }),
+  resolveWikilink: async () => null,
+};
+</script>
+
+<script src="../vendor/cm-editor.bundle.js"></script>
+<script src="../js/translations/translations.js"></script>
+<script src="../js/core/l10n.js"></script>
+<script src="../js/workspace/workspace.js"></script>
+<script src="../js/core/data.js"></script>
+<script src="../js/core/text_fold.js"></script>
+<script src="../js/ui/file_tree.js"></script>
+<script src="../js/core/hotkeys.js"></script>
+<script src="../js/ui/modals_switcher.js"></script>
+<script src="../js/editor/editor_ui.js"></script>
+<script src="../js/editor/editor_commands.js"></script>
+<script src="../js/editor/slash_commands.js"></script>
+<script src="../js/ui/actions.js"></script>
+<script src="../js/ui/actions_extra.js"></script>
+
+<script>
+'use strict';
+I18n.init('en');
+state.corePluginStates = { 'slash-commands': false };
+Object.assign(DEFAULT_HOTKEYS, {
+  'toggle-bold': ['mod+b'],
+  'toggle-italic': ['mod+i'],
+});
+state.hotkeys = {
+  'toggle-bold': ['mod+b'],
+  'toggle-italic': [],
+};
+state.workspace.root.tabs = [{ id: 'tab-1', title: 'Test', type: 'md', path: 'Test.md', content: '' }];
+state.workspace.root.activeTabId = 'tab-1';
+
+window._pluginCommands = new Map();
+window.__mountSlashEditor = function (initialDoc) {
+  const h = mountEditor('leaf-1', initialDoc || '');
+  h.focus();
+  return h;
+};
+window.__ready = true;
+</script>
+</body>
+</html>

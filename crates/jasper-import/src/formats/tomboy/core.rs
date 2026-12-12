@@ -14,6 +14,7 @@
 use super::xml::{XmlError, XmlEvent, XmlParser};
 use crate::time;
 use crate::util;
+use std::rc::Rc;
 
 /// How titles survive into the body: always, never, or only when
 /// sanitization for the file name would lose characters.
@@ -51,7 +52,10 @@ impl Default for TomboySettings {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContentSection {
     pub text: String,
-    pub xml_path: String,
+    /// Shared by every run of one element: an owned copy per run let a
+    /// deep path times many short lines allocate hundreds of times the
+    /// input size.
+    pub xml_path: Rc<str>,
 }
 
 /// One output line: the sections that produce it.
@@ -110,15 +114,16 @@ pub fn parse_tomboy_note(xml_content: &str) -> Result<TomboyNote, XmlError> {
             let sections = match &root {
                 ContentNode::Element { children, .. } => {
                     let mut sections = Vec::new();
+                    let root_path: Rc<str> = Rc::from("");
                     for child in children {
-                        sections.extend(extract_content_sections(child, "", 1));
+                        sections.extend(extract_content_sections(child, &root_path, 1));
                     }
                     sections
                 }
                 ContentNode::Text(text) => {
                     vec![ContentSection {
                         text: text.clone(),
-                        xml_path: String::new(),
+                        xml_path: Rc::from(""),
                     }]
                 }
             };
@@ -300,7 +305,7 @@ impl DocumentWalker {
 /// hostile tree cannot overflow the stack.
 fn extract_content_sections(
     node: &ContentNode,
-    current_path: &str,
+    current_path: &Rc<str>,
     depth: usize,
 ) -> Vec<ContentSection> {
     if depth > MAX_CONTENT_DEPTH {
@@ -312,15 +317,15 @@ fn extract_content_sections(
             if !text.is_empty() {
                 sections.push(ContentSection {
                     text: text.clone(),
-                    xml_path: current_path.to_string(),
+                    xml_path: Rc::clone(current_path),
                 });
             }
         }
         ContentNode::Element { name, children } => {
-            let new_path = if current_path.is_empty() {
-                name.clone()
+            let new_path: Rc<str> = if current_path.is_empty() {
+                Rc::from(name.as_str())
             } else {
-                format!("{current_path}/{name}")
+                Rc::from(format!("{current_path}/{name}"))
             };
             for child in children {
                 sections.extend(extract_content_sections(child, &new_path, depth + 1));
@@ -342,13 +347,13 @@ fn split_and_group_sections_into_lines(sections: &[ContentSection]) -> Vec<Conte
             if !piece.is_empty() {
                 expanded.push(ContentSection {
                     text: (*piece).to_string(),
-                    xml_path: section.xml_path.clone(),
+                    xml_path: Rc::clone(&section.xml_path),
                 });
             }
             if index < pieces.len() - 1 {
                 expanded.push(ContentSection {
                     text: "\n".to_string(),
-                    xml_path: "newline".to_string(),
+                    xml_path: Rc::from("newline"),
                 });
             }
         }
@@ -358,7 +363,7 @@ fn split_and_group_sections_into_lines(sections: &[ContentSection]) -> Vec<Conte
     let mut lines: Vec<ContentLine> = Vec::new();
     let mut current = ContentLine::default();
     for section in expanded {
-        if section.xml_path == "newline" {
+        if &*section.xml_path == "newline" {
             lines.push(std::mem::take(&mut current));
         } else {
             current.sections.push(section);
@@ -750,7 +755,10 @@ impl TomboyCoreConverter {
         if !processed_tags.is_empty() {
             let quoted: Vec<String> = processed_tags
                 .iter()
-                .map(|tag| format!("\"{tag}\""))
+                // A JSON string is a valid YAML double-quoted scalar: a
+                // `"` or line break in a tag can no longer end the string
+                // and inject frontmatter keys.
+                .map(|tag| serde_json::to_string(tag).unwrap_or_default())
                 .collect();
             frontmatter_lines.push(format!("tags: [{}]", quoted.join(", ")));
         }

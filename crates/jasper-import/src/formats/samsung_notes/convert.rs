@@ -80,6 +80,7 @@ fn render_text(source: &SamsungText, options: &ConvertOptions) -> Vec<Line> {
 
     let mut start = 0usize;
     let mut index = 0usize;
+    #[allow(clippy::explicit_counter_loop)] // index is reassigned inside the loop body
     for line_units in split_on_newline(&source.text) {
         let end = start + line_units.len();
         let format = paragraph_format(&source.paragraphs, index);
@@ -100,8 +101,8 @@ fn render_text(source: &SamsungText, options: &ConvertOptions) -> Vec<Line> {
             .chars()
             .filter(|c| *c != super::parse::OBJECT_CHARACTER)
             .collect();
-        let only_objects =
-            line_string.contains(super::parse::OBJECT_CHARACTER) && js_trim(&without_objects).is_empty();
+        let only_objects = line_string.contains(super::parse::OBJECT_CHARACTER)
+            && js_trim(&without_objects).is_empty();
 
         if only_objects && (!blocks.is_empty() || format.bullet.is_none()) {
             for object in &on_line {
@@ -119,7 +120,11 @@ fn render_text(source: &SamsungText, options: &ConvertOptions) -> Vec<Line> {
                 .trim_end_matches(is_js_space)
                 .to_string();
             if !text.is_empty() {
-                let escaped = if only_objects { text } else { escape_line_start(&text) };
+                let escaped = if only_objects {
+                    text
+                } else {
+                    escape_line_start(&text)
+                };
                 lines.push(prefix_line(&escaped, &format, heading));
             }
             for object in &blocks {
@@ -160,7 +165,11 @@ fn paragraph_format(records: &[SamsungParagraphFormat], index: usize) -> Paragra
         if record.record_type == super::parse::PARAGRAPH_INDENT {
             format.indent = record.first;
         } else if record.record_type == super::parse::PARAGRAPH_BULLET {
-            format.bullet = if record.first != 0 { Some(record.first) } else { None };
+            format.bullet = if record.first != 0 {
+                Some(record.first)
+            } else {
+                None
+            };
             format.number = if record.second != 0 { record.second } else { 1 };
         } else if record.record_type == super::parse::PARAGRAPH_STYLE {
             format.style = Some(record.first);
@@ -254,7 +263,7 @@ fn render_table(rows: &[Vec<SamsungText>], options: &ConvertOptions) -> String {
         // escape the pipe's own escape.
         let joined = lines.join("<br>");
         let stripped = strip_br_runs(&joined);
-        js_trim(&escape_cell_pipes(&stripped)).to_string()
+        js_trim(&escape_cell_pipes(stripped)).to_string()
     };
 
     let rendered: Vec<String> = rows
@@ -269,7 +278,11 @@ fn render_table(rows: &[Vec<SamsungText>], options: &ConvertOptions) -> String {
     };
     let separator = format!(
         "|{}|",
-        rows[0].iter().map(|_| " --- ").collect::<Vec<_>>().join("|")
+        rows[0]
+            .iter()
+            .map(|_| " --- ")
+            .collect::<Vec<_>>()
+            .join("|")
     );
     let mut out = vec![header.clone(), separator];
     out.extend(rendered.into_iter().skip(1));
@@ -406,6 +419,9 @@ struct OpenMarker {
     html: bool,
 }
 
+/// Most text units all spans of one text may restyle in total.
+const MAX_STYLE_UNIT_WRITES: usize = 64 * 1024 * 1024;
+
 /// Character styles, where the last span to cover a character decides it.
 struct Styles<'a> {
     source: &'a SamsungText,
@@ -420,19 +436,35 @@ impl<'a> Styles<'a> {
         let mut flags = vec![0u8; length];
         let mut links: Vec<Option<u16>> = vec![None; length];
         let mut urls: Vec<String> = Vec::new();
+        let mut url_index: HashMap<&str, u16> = HashMap::new();
+        // Span count and ranges come from the file: n spans each covering
+        // the whole text is O(n * len) unit writes, hours for a 10 MiB
+        // record. Real notes stay far below this; past it, spans are dropped.
+        let mut budget = MAX_STYLE_UNIT_WRITES;
 
         for span in &source.spans {
             let start = (span.start as usize).min(length);
             let end = (span.end as usize).min(length);
+            let cost = end.saturating_sub(start);
+            if cost > budget {
+                break;
+            }
+            budget -= cost;
             if span.span_type == SPAN_LINK {
                 if let Some(url) = &span.url {
-                    let idx = urls
-                        .iter()
-                        .position(|existing| existing == url)
-                        .unwrap_or_else(|| {
+                    // Indices are u16: a 65537th distinct URL used to wrap
+                    // to 0 and link to the first URL. Leave it unlinked.
+                    let idx = match url_index.get(url.as_str()) {
+                        Some(&idx) => idx,
+                        None => {
+                            let Ok(idx) = u16::try_from(urls.len()) else {
+                                continue;
+                            };
                             urls.push(url.clone());
-                            urls.len() - 1
-                        }) as u16;
+                            url_index.insert(url.as_str(), idx);
+                            idx
+                        }
+                    };
                     for link in links.iter_mut().take(end).skip(start) {
                         *link = Some(idx);
                     }
@@ -498,7 +530,8 @@ impl<'a> Styles<'a> {
                 next += 1;
             }
 
-            let run_is_object = next - at == 1 && units[at] == super::parse::OBJECT_CHARACTER as u16;
+            let run_is_object =
+                next - at == 1 && units[at] == super::parse::OBJECT_CHARACTER as u16;
             let run = if run_is_object {
                 match objects.get(&at) {
                     Some(object @ SamsungObject::Image { .. }) => render_object(object, options)
@@ -533,8 +566,15 @@ impl<'a> Styles<'a> {
                 // written as HTML instead.
                 let mid_word = out.len() > before
                     && at > start
+                    // Only the last character before `at` matters; decoding
+                    // the whole prefix per run was quadratic in the line.
+                    // Two units cover a surrogate pair.
                     && !is_js_space(
-                        self.source.slice_string(start, at).chars().next_back().unwrap_or(' '),
+                        self.source
+                            .slice_string(at.saturating_sub(2).max(start), at)
+                            .chars()
+                            .next_back()
+                            .unwrap_or(' '),
                     )
                     && run.chars().next().is_some_and(|c| !is_js_space(c));
 
@@ -586,7 +626,10 @@ fn close_markers(out: &mut String, open: &mut Vec<OpenMarker>, urls: &[String], 
         .rev()
         .take_while(|(_, c)| is_js_space(*c))
         .map(|(i, _)| i)
-        .next()
+        // The start of the run is the last index walking backwards; `next`
+        // kept only one space outside the closer (`**bold **`, which is not
+        // emphasis in markdown).
+        .last()
         .unwrap_or(out.len());
     let trailing = out[trailing_start..].to_string();
     out.truncate(trailing_start);

@@ -307,8 +307,8 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// The Tauri-registered handler. Bridges the Tauri `Request`/`Response` types
-/// to [`build_vault_response`] by reading the live token + vault root out of
-/// `AppState`. Returns `503` when no vault is open (the frontend never builds
+/// to [`build_vault_response`] by reading the requesting window's live token +
+/// vault root. Returns `503` when no vault is open (the frontend never builds
 /// resource URLs in that state, but the guard keeps the handler total).
 pub(crate) fn handle_vault_uri<R: Runtime>(
     ctx: UriSchemeContext<'_, R>,
@@ -322,11 +322,15 @@ pub(crate) fn handle_vault_uri<R: Runtime>(
             .unwrap();
     };
 
-    // Read root + token from the single identity lock. Reading them together
-    // is the whole point of bundling (#12): the pair is always coherent — never
-    // a freshly-rotated token paired with the previous vault's root. `None`
-    // means no vault open → 503 (transient — frontend isn't loading media then).
-    let Some((root, token)) = state.root_and_token() else {
+    // The vault is the REQUESTING window's (per-window sessions): a URL minted
+    // in one window never resolves against another window's vault, because
+    // the label comes from Tauri, not the request. Root + token come from one
+    // identity lock read so the pair is coherent (#12). `None` means no vault
+    // open in that window -> 503.
+    let Some((root, token)) = state
+        .existing_session(ctx.webview_label())
+        .and_then(|s| s.root_and_token())
+    else {
         return ResponseBuilder::new()
             .status(StatusCode::SERVICE_UNAVAILABLE)
             .body(Vec::new())

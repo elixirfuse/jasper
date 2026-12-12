@@ -1,0 +1,457 @@
+//! Per-window vault sessions.
+//!
+//! Each top-level window owns at most one open vault (Obsidian's model). Its
+//! per-vault state (identity, cache, watcher, mutation worker, active configs)
+//! lives in a [`VaultSession`] keyed by the window's label in
+//! [`AppState`]. Floating pop-out windows alias to the window that spawned
+//! them and share its session.
+//!
+//! Security: the session a command runs against is chosen from the calling
+//! webview's label as Tauri reports it (set in Rust when the window is built),
+//! never from a JS argument, so a window cannot address another window's
+//! vault root, session token, cache, or mutation worker. The
+//! `jasper-vault://` handler resolves the session the same way, so a media URL
+//! minted in one window does not resolve in another.
+
+use std::collections::HashMap;
+use std::ops::Deref;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Instant;
+
+use tauri::ipc::{CommandArg, CommandItem, InvokeError};
+use tauri::{Emitter, EventTarget, Manager, Runtime};
+
+use crate::{
+    cli_server, external_open, hotkeys, indexer, workspace, FsioWorker, GlobalConfig,
+    MetadataCache, VaultIdentity, WatcherHandle,
+};
+
+type JsonMap = serde_json::Map<String, serde_json::Value>;
+
+/// Everything that belongs to ONE open vault in ONE window.
+pub struct VaultSession {
+    /// Label of the window that owns this session (never a floating alias).
+    pub(crate) label: String,
+    /// Identity (root, token, id, case-insensitivity) behind ONE lock so a
+    /// vault switch is a single atomic publish: the protocol handler can never
+    /// observe a new session token paired with the previous vault's root
+    /// (EH review #12). Published as the LAST step of opening; cleared on
+    /// teardown.
+    pub(crate) identity: Mutex<Option<VaultIdentity>>,
+    pub(crate) watcher: Mutex<Option<WatcherHandle>>,
+    pub(crate) recently_written: Arc<Mutex<Vec<(String, Instant)>>>,
+    /// `RwLock`: read-only consumers share a read guard via `with_cache_read`;
+    /// writers take the write guard via `with_cache` (F10).
+    pub(crate) cache: Arc<RwLock<MetadataCache>>,
+    /// Generation/progress of the background index build for this session.
+    pub(crate) index: Arc<indexer::IndexStatus>,
+    /// Every vault file (notes, canvases, attachments) for link resolution,
+    /// so render/click stop walking the disk per call. Invalidated by
+    /// `run_mutation` and the watcher; keyed by root so a vault switch can't
+    /// serve the previous vault's list.
+    pub(crate) file_index: Arc<jasper_core::file_index::FileIndex>,
+    /// The process-wide registry/settings, shared by every session. Here so
+    /// per-vault code can read the registry without a second handle.
+    pub(crate) config: Arc<Mutex<GlobalConfig>>,
+    pub(crate) mutator: Mutex<Option<FsioWorker>>,
+    pub(crate) active_vault_config: Arc<Mutex<JsonMap>>,
+    /// `set_vault_config` edits not yet flushed (see `pending_config`). Lock
+    /// AFTER `active_vault_config`, never before.
+    pub(crate) pending_vault_config: Arc<Mutex<JsonMap>>,
+    pub(crate) active_hotkeys: Arc<Mutex<hotkeys::HotkeyMap>>,
+    pub(crate) active_workspace: Arc<Mutex<workspace::WorkspaceState>>,
+    /// `.jasper/types.json` property->widget-type registry (EH-0006).
+    pub(crate) active_types_config: Arc<Mutex<JsonMap>>,
+    /// Picked import source and the running import, if any.
+    pub(crate) import: crate::import_bridge::ImportSlots,
+    /// Picked export destination and the running export, if any.
+    pub(crate) export: crate::export_bridge::ExportSlots,
+    /// Jasper Publish state for this vault (picked output dir, cancel token,
+    /// preview server). Per session so one window's publish run or preview
+    /// never acts on another window's vault.
+    pub(crate) publish: crate::publish::PublishSlots,
+}
+
+impl VaultSession {
+    pub(crate) fn new(label: impl Into<String>, config: Arc<Mutex<GlobalConfig>>) -> Self {
+        Self {
+            label: label.into(),
+            identity: Mutex::new(None),
+            watcher: Mutex::new(None),
+            recently_written: Arc::new(Mutex::new(Vec::new())),
+            cache: Arc::new(RwLock::new(MetadataCache::default())),
+            index: Arc::new(indexer::IndexStatus::default()),
+            file_index: Arc::new(jasper_core::file_index::FileIndex::new()),
+            config,
+            mutator: Mutex::new(None),
+            active_vault_config: Arc::new(Mutex::new(JsonMap::new())),
+            pending_vault_config: Arc::new(Mutex::new(JsonMap::new())),
+            active_hotkeys: Arc::new(Mutex::new(hotkeys::default_hotkeys())),
+            active_workspace: Arc::new(Mutex::new(workspace::WorkspaceState::default_tree())),
+            active_types_config: Arc::new(Mutex::new(JsonMap::new())),
+            import: Default::default(),
+            export: Default::default(),
+            publish: Default::default(),
+        }
+    }
+
+    /// Poison-tolerant: a panic elsewhere shouldn't cascade into every
+    /// vault-state read (EH review #11).
+    fn identity_guard(&self) -> std::sync::MutexGuard<'_, Option<VaultIdentity>> {
+        self.identity.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Vault root, or `None` when no vault is open in this window.
+    pub(crate) fn vault_root(&self) -> Option<PathBuf> {
+        self.identity_guard().as_ref().map(|i| i.root.clone())
+    }
+
+    /// Registry id of this window's vault, or `None`.
+    pub(crate) fn active_vault_id(&self) -> Option<String> {
+        self.identity_guard().as_ref().map(|i| i.id.clone())
+    }
+
+    /// `jasper-vault://` session token of this window's vault, or `None`.
+    pub(crate) fn session_token(&self) -> Option<String> {
+        self.identity_guard().as_ref().map(|i| i.token.clone())
+    }
+
+    /// Root + token from one lock read, so the pair is always coherent (#12).
+    pub(crate) fn root_and_token(&self) -> Option<(PathBuf, String)> {
+        self.identity_guard()
+            .as_ref()
+            .map(|i| (i.root.clone(), i.token.clone()))
+    }
+
+    /// Whether this vault's filesystem is case-insensitive (false if none).
+    pub(crate) fn case_insensitive(&self) -> bool {
+        self.identity_guard()
+            .as_ref()
+            .map(|i| i.case_insensitive)
+            .unwrap_or(false)
+    }
+
+    /// Publish a freshly-opened vault's identity in one atomic swap.
+    pub(crate) fn publish_identity(&self, identity: VaultIdentity) {
+        *self.identity_guard() = Some(identity);
+    }
+
+    /// True when this window's vault is a temporary "file from outside the
+    /// vault" parent folder; its automatic `.jasper/` flushes are skipped.
+    pub(crate) fn active_vault_is_temporary(&self) -> bool {
+        let Some(id) = self.active_vault_id() else {
+            return false;
+        };
+        let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+        cfg.vaults.get(&id).is_some_and(|e| e.temporary)
+    }
+
+    /// Clear identity on teardown; a lingering `jasper-vault://` URL then 503s.
+    pub(crate) fn clear_identity(&self) {
+        *self.identity_guard() = None;
+        self.import.reset();
+        self.export.reset();
+        self.publish.reset();
+    }
+}
+
+/// Application state shared across command handlers: the process-wide
+/// registry plus one [`VaultSession`] per vault window.
+pub struct AppState {
+    /// Global registry + settings (`jasper.json`), shared with every session.
+    pub(crate) config: Arc<Mutex<GlobalConfig>>,
+    /// Owner window label -> session.
+    sessions: Mutex<HashMap<String, Arc<VaultSession>>>,
+    /// Floating window label -> owner window label.
+    aliases: Mutex<HashMap<String, String>>,
+    /// Set on `RunEvent::ExitRequested`: windows destroyed while quitting keep
+    /// their vault's registry `open` flag so the next launch reopens them.
+    pub(crate) exiting: AtomicBool,
+    pub(crate) cli_daemon: Mutex<Option<cli_server::CliDaemon>>,
+    /// CLI events resolved from this process's OWN argv on a cold start,
+    /// pulled once by the frontend (`cli_server::take_pending_cli_events`); a
+    /// live emit here would race the webview's JS load and be lost.
+    pub(crate) pending_cli_events: Mutex<Vec<(&'static str, String)>>,
+    /// OS-originated file opens waiting for their target window's frontend.
+    pub(crate) external_open: Mutex<external_open::ExternalOpenQueue>,
+    /// `--no-vault` / `JASPER_NO_VAULT=1`: no auto-open, no forced picker.
+    pub(crate) no_vault_mode: AtomicBool,
+    /// First weekday (0=Sun..6=Sat) the webview resolved from its locale for
+    /// `first_day_of_week: "auto"`, so Rust names weeks the same way the UI
+    /// previews them. `u32::MAX` until a window reports it.
+    pub(crate) locale_first_day: AtomicU32,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
+            config: Arc::new(Mutex::new(GlobalConfig::default())),
+            sessions: Mutex::new(HashMap::new()),
+            aliases: Mutex::new(HashMap::new()),
+            exiting: AtomicBool::new(false),
+            cli_daemon: Mutex::new(None),
+            pending_cli_events: Mutex::new(Vec::new()),
+            external_open: Mutex::new(external_open::ExternalOpenQueue::default()),
+            no_vault_mode: AtomicBool::new(false),
+            locale_first_day: AtomicU32::new(u32::MAX),
+        }
+    }
+}
+
+impl AppState {
+    fn sessions_guard(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<VaultSession>>> {
+        self.sessions.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn aliases_guard(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
+        self.aliases.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The owner label for `label` (itself unless it is a floating alias).
+    pub(crate) fn owner_label(&self, label: &str) -> String {
+        self.aliases_guard()
+            .get(label)
+            .cloned()
+            .unwrap_or_else(|| label.to_owned())
+    }
+
+    /// The session for window `label`, created empty (no vault) on first use.
+    pub(crate) fn session(&self, label: &str) -> Arc<VaultSession> {
+        let owner = self.owner_label(label);
+        self.sessions_guard()
+            .entry(owner.clone())
+            .or_insert_with(|| Arc::new(VaultSession::new(owner, Arc::clone(&self.config))))
+            .clone()
+    }
+
+    /// The session for window `label` if one exists. Never creates one, so
+    /// read-only paths (the media protocol) don't grow the map.
+    pub(crate) fn existing_session(&self, label: &str) -> Option<Arc<VaultSession>> {
+        let owner = self.owner_label(label);
+        self.sessions_guard().get(&owner).cloned()
+    }
+
+    /// The session that currently has vault `vault_id` open, if any.
+    pub(crate) fn session_for_vault(&self, vault_id: &str) -> Option<Arc<VaultSession>> {
+        self.sessions_guard()
+            .values()
+            .find(|s| s.active_vault_id().as_deref() == Some(vault_id))
+            .cloned()
+    }
+
+    /// Every session (snapshot; the map lock is not held by the caller).
+    pub(crate) fn all_sessions(&self) -> Vec<Arc<VaultSession>> {
+        self.sessions_guard().values().cloned().collect()
+    }
+
+    /// Make floating window `floating` share `parent`'s session. A parent that
+    /// is itself an alias resolves to its owner, so chains never form.
+    pub(crate) fn alias_window(&self, floating: &str, parent: &str) {
+        let owner = self.owner_label(parent);
+        if owner != floating {
+            self.aliases_guard().insert(floating.to_owned(), owner);
+        }
+    }
+
+    /// Drop window `label`. An alias is simply forgotten. An owner's session is
+    /// removed (with every alias pointing at it) and returned so the caller
+    /// can tear it down.
+    pub(crate) fn forget_window(&self, label: &str) -> Option<Arc<VaultSession>> {
+        if self.aliases_guard().remove(label).is_some() {
+            return None;
+        }
+        let removed = self.sessions_guard().remove(label);
+        if removed.is_some() {
+            self.aliases_guard().retain(|_, owner| owner != label);
+        }
+        removed
+    }
+
+    /// Labels that should receive events for the session owned by `owner`:
+    /// the owner window plus its floating aliases.
+    pub(crate) fn window_group(&self, owner: &str) -> Vec<String> {
+        let mut out = vec![owner.to_owned()];
+        out.extend(
+            self.aliases_guard()
+                .iter()
+                .filter(|(_, o)| o.as_str() == owner)
+                .map(|(l, _)| l.clone()),
+        );
+        out
+    }
+}
+
+/// True when an event listener target belongs to one of `labels`. `Any` and
+/// `App` targets are NOT matched: vault events go only to listeners that
+/// registered on their own window (see `src/js/core/scoped_events.js`).
+fn target_in(target: &EventTarget, labels: &[String]) -> bool {
+    match target {
+        EventTarget::AnyLabel { label }
+        | EventTarget::Window { label }
+        | EventTarget::Webview { label }
+        | EventTarget::WebviewWindow { label } => labels.iter().any(|l| l == label),
+        _ => false,
+    }
+}
+
+/// Emit `event` only to the windows of the session owned by `owner`. Use for
+/// every per-vault event (watcher, index progress, config hot-reload), so a
+/// window never sees another vault's file paths or reload triggers.
+pub(crate) fn emit_to_session<R: Runtime, S: serde::Serialize + Clone>(
+    app: &tauri::AppHandle<R>,
+    owner: &str,
+    event: &str,
+    payload: S,
+) -> tauri::Result<()> {
+    let labels = match app.try_state::<AppState>() {
+        Some(state) => state.window_group(owner),
+        None => vec![owner.to_owned()],
+    };
+    app.emit_filter(event, payload, |t| target_in(t, &labels))
+}
+
+/// Command extractor: the calling window's [`VaultSession`]. Resolved from the
+/// webview label Tauri attaches to the IPC message, so JS cannot choose it.
+#[derive(Clone)]
+pub struct Session(pub(crate) Arc<VaultSession>);
+
+impl Deref for Session {
+    type Target = VaultSession;
+    fn deref(&self) -> &VaultSession {
+        &self.0
+    }
+}
+
+impl<'de, R: Runtime> CommandArg<'de, R> for Session {
+    fn from_command(command: CommandItem<'de, R>) -> Result<Self, InvokeError> {
+        let webview = command.message.webview_ref();
+        let state = webview
+            .try_state::<AppState>()
+            .ok_or_else(|| InvokeError::from("AppState not managed"))?;
+        Ok(Session(state.session(webview.label())))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::VaultEntry;
+
+    fn open(state: &AppState, label: &str, id: &str) -> Arc<VaultSession> {
+        state.config.lock().unwrap().vaults.insert(
+            id.to_owned(),
+            VaultEntry {
+                path: format!("/v/{id}"),
+                ts: 0,
+                open: true,
+                temporary: false,
+            },
+        );
+        let s = state.session(label);
+        s.publish_identity(VaultIdentity {
+            root: format!("/v/{id}").into(),
+            token: format!("tok-{id}"),
+            id: id.to_owned(),
+            case_insensitive: false,
+        });
+        s
+    }
+
+    #[test]
+    fn two_windows_hold_independent_vaults() {
+        let state = AppState::default();
+        open(&state, "main", "a");
+        open(&state, "vault-1", "b");
+        let a = state.session("main");
+        let b = state.session("vault-1");
+        assert_eq!(a.vault_root(), Some(PathBuf::from("/v/a")));
+        assert_eq!(b.vault_root(), Some(PathBuf::from("/v/b")));
+        assert_eq!(a.session_token().as_deref(), Some("tok-a"));
+        assert_eq!(b.session_token().as_deref(), Some("tok-b"));
+        assert!(!Arc::ptr_eq(&a.cache, &b.cache));
+        assert!(!Arc::ptr_eq(&a.recently_written, &b.recently_written));
+        // The registry is shared, not copied.
+        assert!(Arc::ptr_eq(&a.config, &b.config));
+    }
+
+    #[test]
+    fn unknown_window_has_no_vault() {
+        let state = AppState::default();
+        open(&state, "main", "a");
+        assert!(state.session("stranger").vault_root().is_none());
+        assert!(state.existing_session("never-seen").is_none());
+    }
+
+    #[test]
+    fn floating_alias_resolves_to_parent_and_never_chains() {
+        let state = AppState::default();
+        open(&state, "main", "a");
+        state.alias_window("floating-0", "main");
+        state.alias_window("floating-1", "floating-0");
+        for l in ["floating-0", "floating-1"] {
+            assert_eq!(state.owner_label(l), "main");
+            assert_eq!(state.session(l).active_vault_id().as_deref(), Some("a"));
+        }
+        let mut group = state.window_group("main");
+        group.sort();
+        assert_eq!(group, vec!["floating-0", "floating-1", "main"]);
+    }
+
+    #[test]
+    fn forgetting_one_window_leaves_the_other() {
+        let state = AppState::default();
+        open(&state, "main", "a");
+        open(&state, "vault-1", "b");
+        state.alias_window("floating-0", "vault-1");
+        // Dropping an alias does not touch its owner.
+        assert!(state.forget_window("floating-0").is_none());
+        assert_eq!(
+            state.session("vault-1").active_vault_id().as_deref(),
+            Some("b")
+        );
+        // Dropping an owner returns its session and leaves the other intact.
+        state.alias_window("floating-1", "vault-1");
+        let gone = state.forget_window("vault-1").expect("owner session");
+        assert_eq!(gone.active_vault_id().as_deref(), Some("b"));
+        assert_eq!(state.owner_label("floating-1"), "floating-1");
+        assert_eq!(
+            state.session("main").active_vault_id().as_deref(),
+            Some("a")
+        );
+        assert!(state.session_for_vault("b").is_none());
+        assert_eq!(state.session_for_vault("a").unwrap().label, "main");
+    }
+
+    #[test]
+    fn session_events_only_match_the_window_group() {
+        let labels = vec!["main".to_owned(), "floating-0".to_owned()];
+        let wv = |l: &str| EventTarget::WebviewWindow { label: l.into() };
+        assert!(target_in(&wv("main"), &labels));
+        assert!(target_in(&wv("floating-0"), &labels));
+        assert!(!target_in(&wv("vault-1"), &labels));
+        assert!(!target_in(&EventTarget::Any, &labels));
+        assert!(!target_in(&EventTarget::App, &labels));
+    }
+
+    #[test]
+    fn active_vault_is_temporary_tracks_the_registry_flag() {
+        let state = AppState::default();
+        let s = state.session("main");
+        assert!(!s.active_vault_is_temporary(), "no vault open");
+        open(&state, "main", "real");
+        assert!(!s.active_vault_is_temporary());
+        state
+            .config
+            .lock()
+            .unwrap()
+            .vaults
+            .get_mut("real")
+            .unwrap()
+            .temporary = true;
+        assert!(s.active_vault_is_temporary());
+        s.clear_identity();
+        assert!(!s.active_vault_is_temporary());
+    }
+}

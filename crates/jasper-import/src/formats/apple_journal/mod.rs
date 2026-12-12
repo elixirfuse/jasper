@@ -24,6 +24,9 @@ use crate::vault::VaultWriter;
 mod convert;
 
 #[cfg(test)]
+#[path = "hostile_tests.rs"]
+mod hostile_tests;
+#[cfg(test)]
 #[path = "apple_journal_tests.rs"]
 mod tests;
 
@@ -123,6 +126,7 @@ fn import_entry(
         &file.basename,
         &md_content,
         NoteWrite {
+            source_id: None,
             times: file.times(),
             template_variables: None,
         },

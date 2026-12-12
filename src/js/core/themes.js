@@ -101,6 +101,8 @@ async function _injectThemeCss(dir, name) {
 }
 
 function _redrawThemedCanvases() {
+  // Graph leaves idle (no rAF) once settled, so repaint them explicitly.
+  if (typeof _kickAllGraphs === 'function') _kickAllGraphs();
   if (typeof CANVAS_STATE === 'undefined' || typeof drawCanvasScene !== 'function') return;
   for (const s of CANVAS_STATE.values()) drawCanvasScene(s);
 }

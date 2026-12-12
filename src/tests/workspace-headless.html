@@ -761,6 +761,28 @@ async function runTests() {
     );
   }
 
+  // ── 20. Web Viewer tab url/webMode round-trip ───────────────────────────
+  {
+    const wsWv = createEmptyWorkspace();
+    wsWv.root.tabs = [{
+      id: 'wv-1',
+      title: 'Example',
+      type: 'webviewer',
+      url: 'https://example.com',
+      webMode: 'reader',
+    }];
+    wsWv.root.activeTabId = 'wv-1';
+    const wvWire = serializeWorkspace(wsWv);
+    const wvRestored = deserializeWorkspace(wvWire);
+    assert(
+      'webviewer tab preserves url and webMode through serialize/deserialize',
+      wvRestored.root.tabs[0].type === 'webviewer' &&
+        wvRestored.root.tabs[0].url === 'https://example.com' &&
+        wvRestored.root.tabs[0].webMode === 'reader',
+      'tab=' + JSON.stringify(wvRestored.root.tabs[0])
+    );
+  }
+
   printResults();
 }
 

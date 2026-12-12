@@ -280,7 +280,7 @@ function setupSidebarViewEvents() {
     const side = _sidebarPlacement()[id];
     const target = side === 'left' ? 'right' : 'left';
     showContextMenu(e.clientX, e.clientY, [{
-      label: _escapeHtml(I18n.t(target === 'left' ? 'sidebar_views.move_left' : 'sidebar_views.move_right')),
+      label: I18n.t(target === 'left' ? 'sidebar_views.move_left' : 'sidebar_views.move_right'),
       action: () => moveSidebarView(id, target),
     }]);
   });

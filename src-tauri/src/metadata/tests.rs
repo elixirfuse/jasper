@@ -411,6 +411,26 @@ fn rewrite_links_report_names_the_touched_files() {
 }
 
 #[test]
+fn rewrite_links_skips_notes_over_the_text_size_cap() {
+    // Stat-before-read: a note just over MAX_TEXT_FILE_SIZE is skipped whole —
+    // never read into memory, never rewritten — so it stays out of the OOM
+    // vector an uncapped per-note `read_to_string` would be.
+    let root = fixture();
+    let big = root.join("huge.md");
+    let mut text = String::from("see [[Ideas]]\n");
+    text.push_str(&"x".repeat(crate::fsio::MAX_TEXT_FILE_SIZE as usize));
+    std::fs::write(&big, &text).unwrap();
+
+    let report = rewrite_links(&root, "Ideas.md", "Concepts.md").unwrap();
+    // Only the under-cap file was rewritten.
+    assert_eq!(report.touched_files, vec!["Notes/Welcome.md".to_string()]);
+    assert_eq!(report.links_touched, 1);
+    // The oversized note is byte-identical: its link was left as written.
+    assert_eq!(std::fs::read_to_string(&big).unwrap(), text);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
 fn graph_edges_flatten_resolved_map() {
     let root = fixture();
     let cache = MetadataCache::build(&root).unwrap();

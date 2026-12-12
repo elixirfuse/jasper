@@ -52,10 +52,29 @@ function _tabIsSourceMode(tab) {
 function _applySourceMode(leafId, tab, handle) {
   const source = _tabIsSourceMode(tab);
   const content = _leafEl(leafId, 'editor-content');
-  if (content) content.classList.toggle('is-source-mode', source);
+  if (content) {
+    content.classList.toggle('is-source-mode', source);
+    content.classList.toggle('is-live-preview', !source);
+  }
   if (handle && typeof handle.reconfigure === 'function') {
     handle.reconfigure({ mode: source ? 'source' : 'live' });
   }
+}
+
+// The vault's default_edit_mode changed (Settings or an app.json hot-reload):
+// re-run _applySourceMode on every mounted editor so tabs without an explicit
+// per-tab choice switch now, not only after their next remount. Tabs with
+// tab.sourceMode set are unaffected (_tabIsSourceMode prefers it); reading-view
+// panes have no visible editor to switch.
+function reapplyDefaultEditMode() {
+  if (typeof editorHandles === 'undefined' || !state.workspace) return;
+  editorHandles.forEach((handle, leafId) => {
+    const leaf = findNodeById(state.workspace.root, leafId);
+    const tab = leaf && leaf.tabs ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
+    if (!tab || tab.type !== 'md' || tab.readingView) return;
+    _applySourceMode(leafId, tab, handle);
+  });
+  updateViewModeStatus();
 }
 
 // mode: 'reading' | 'editing' | 'source'.
@@ -147,6 +166,53 @@ function handleExtraAction(action, btn) {
     case 'merge-selected-notes':
       if (typeof startMergeSelectedNotes === 'function') startMergeSelectedNotes();
       return true;
-    default: return false;
+    case 'note-composer-merge-file':
+      if (typeof startMergeCurrentFile === 'function') startMergeCurrentFile();
+      return true;
+    case 'note-composer-extract-selection':
+      if (typeof startExtractSelection === 'function') startExtractSelection();
+      return true;
+    case 'note-composer-extract-heading':
+      if (typeof startExtractHeading === 'function') startExtractHeading();
+      return true;
+    case 'unique-note-create':
+      if (typeof createUniqueNote === 'function') createUniqueNote({ newTab: !!(btn && btn._modClick) });
+      return true;
+    case 'unique-note-insert-link':
+      if (typeof insertUniqueInternalLink === 'function') insertUniqueInternalLink();
+      return true;
+    case 'random-note-open':
+      if (typeof openRandomNote === 'function') openRandomNote({ newTab: !!(btn && btn._modClick) });
+      return true;
+    case 'webviewer-open':
+      if (typeof openWebViewerHome === 'function') openWebViewerHome();
+      return true;
+    case 'webviewer-search':
+      if (typeof openWebViewerSearchPrompt === 'function') openWebViewerSearchPrompt();
+      return true;
+    case 'webviewer-toggle-reader':
+      if (typeof toggleActiveWebViewerReader === 'function') toggleActiveWebViewerReader();
+      return true;
+    case 'webviewer-focus-address-bar':
+      if (typeof focusActiveWebViewerAddressBar === 'function') focusActiveWebViewerAddressBar();
+      return true;
+    case 'webviewer-save-to-vault':
+      if (typeof saveActiveWebViewerToVault === 'function') saveActiveWebViewerToVault();
+      return true;
+    case 'webviewer-zoom-in':
+      if (typeof zoomActiveWebViewer === 'function') zoomActiveWebViewer(0.1);
+      return true;
+    case 'webviewer-zoom-reset':
+      if (typeof zoomActiveWebViewer === 'function') zoomActiveWebViewer(null);
+      return true;
+    case 'webviewer-zoom-out':
+      if (typeof zoomActiveWebViewer === 'function') zoomActiveWebViewer(-0.1);
+      return true;
+    case 'webviewer-open-history':
+      if (typeof openWebViewerHistoryPanel === 'function') openWebViewerHistoryPanel();
+      return true;
+    default:
+      if (typeof handleEditorCommand === 'function' && handleEditorCommand(action)) return true;
+      return false;
   }
 }

@@ -18,7 +18,7 @@
 // behaves exactly as in its own panel. Other panels (community plugins,
 // keychain, hotkeys) need panel-specific init that assumes the whole panel is
 // mounted, so their matches render as read-only "Show" rows that jump there.
-const _LIVE_SEARCH_PANELS = new Set(['general', 'appearance', 'interface', 'editor', 'files', 'core-plugins']);
+const _LIVE_SEARCH_PANELS = new Set(['general', 'appearance', 'interface', 'editor', 'files', 'periodic-notes', 'core-plugins']);
 
 let _settingsSearchQuery = '';
 let _settingsSearchBound = false;
@@ -59,11 +59,22 @@ function _panelFragment(tab) {
   return box;
 }
 
+function _rowGroupHeadingText(row) {
+  let prev = row.previousElementSibling;
+  while (prev) {
+    if (prev.classList.contains('settings-group-heading')) return prev.textContent || '';
+    prev = prev.previousElementSibling;
+  }
+  return '';
+}
+
 function _rowMatches(row, tokens) {
   const label = row.querySelector('.settings-item-label');
   const descs = row.querySelectorAll('.settings-item-desc');
   let text = label ? label.textContent : '';
   descs.forEach(d => { text += ' ' + d.textContent; });
+  const heading = _rowGroupHeadingText(row);
+  if (heading) text += ' ' + heading;
   text = text.toLowerCase();
   return tokens.every(t => text.includes(t));
 }
@@ -78,6 +89,7 @@ function renderSettingsSearch(query) {
   document.getElementById('settings-modal')?.classList.add('settings-searching');
 
   const tokens = _settingsSearchQuery.toLowerCase().split(/\s+/).filter(Boolean);
+  const isMac = document.body.classList.contains('platform-mac');
   content.innerHTML = '';
   let total = 0;
 
@@ -85,7 +97,11 @@ function renderSettingsSearch(query) {
     const tab = nav.dataset.tab;
     const title = nav.textContent.trim();
     const box = _panelFragment(tab);
-    const rows = box ? [...box.querySelectorAll('.settings-item')].filter(r => _rowMatches(r, tokens)) : [];
+    const rows = box
+      ? [...box.querySelectorAll('.settings-item')].filter(
+          r => (!isMac || !r.classList.contains('platform-non-mac-only')) && _rowMatches(r, tokens)
+        )
+      : [];
     const titleHit = tokens.every(t => title.toLowerCase().includes(t));
     if (!rows.length && !titleHit) return;
 
@@ -140,6 +156,9 @@ function renderSettingsSearch(query) {
   if (document.getElementById('setting-theme-select') && typeof _initThemesControl === 'function') _initThemesControl();
   if (document.getElementById('css-snippets-list') && typeof _initSnippetsControl === 'function') _initSnippetsControl();
   if (document.getElementById('file-recovery-interval') && typeof _initFileRecoverySettings === 'function') _initFileRecoverySettings();
+  if (content.querySelector('[id^="periodic-"][id$="-template"]') && typeof _populatePeriodicTemplateSelects === 'function') {
+    _populatePeriodicTemplateSelects(state.vaultConfig);
+  }
   if (content.querySelector('input[data-plugin-id]') && typeof _initCorePluginsPanel === 'function') _initCorePluginsPanel();
 }
 

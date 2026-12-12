@@ -60,7 +60,7 @@ Only visible blocks enter the GPU layout & shaping pipeline via GPUI `list()`.
 > Security boundary: `LinkPolicy::classify()` rejects obfuscated URIs (like `java\\tscript:` or BiDi overrides) before any action.
 
 1. Theme palettes guarantee >= 4.5:1 AA contrast across `bg`, `sidebar`, and `panel` (`ContrastMode::High` >= 7.0:1 AAA).
-2. Ring telemetry measures CPU-side render-to-prepaint (`layout_us`), prepaint-to-paint (`paint_us`, not GPU time), and visible line counts across 120 frames.
+2. Ring telemetry measures CPU-side render-to-prepaint (`layout_us`), prepaint-to-paint (`paint_us`, not GPU time), paint-to-paint `interval_us` (a GPU/vsync backpressure proxy), and visible line counts across 120 frames.
 3. Click **Open Vault...** in the sidebar to browse any real Jasper/Obsidian vault on disk.
 
 Return to [[Native GPU]] #performance #visibility

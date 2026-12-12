@@ -1,11 +1,11 @@
 //! Vault-wide tag rename / move / nest command (Tags view context menu).
 
+use crate::session::Session;
 use std::sync::Arc;
-use tauri::State;
 
 use super::helpers::{clone_root, record_write, run_mutation};
 use crate::metadata::{self, TagRenameOptions, TagRenameReport};
-use crate::{AppState, VaultError};
+use crate::VaultError;
 
 /// Rename tag `from` → `to` (nested `from/x` → `to/x`) in note bodies and
 /// frontmatter `tags:`. `dry_run` returns the would-change file list without
@@ -19,7 +19,7 @@ pub fn rename_tag(
     to: String,
     dry_run: Option<bool>,
     skip_paths: Option<Vec<String>>,
-    state: State<AppState>,
+    state: Session,
 ) -> Result<TagRenameReport, VaultError> {
     let root = clone_root(&state)?;
     let mut opts = TagRenameOptions {

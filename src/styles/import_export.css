@@ -1,0 +1,333 @@
+/* ═══════════════════════════════════════════════════════
+   JASPER UI — import_export.css
+   Unified Import & Export modal + PDF print stylesheet.
+   ═══════════════════════════════════════════════════════ */
+
+.transfer-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  background: var(--overlay-bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.transfer-overlay.hidden { display: none; }
+
+.transfer-modal {
+  width: min(820px, 95vw);
+  max-height: 88vh;
+  background: var(--modal-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: var(--text);
+}
+
+.transfer-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel-bg);
+}
+
+.transfer-modal-title-group {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.transfer-modal-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.transfer-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary, var(--bg));
+  border: 1px solid var(--border);
+}
+
+.transfer-tab {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 500;
+  padding: 5px 14px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.transfer-tab:hover { color: var(--text); }
+.transfer-tab.active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.transfer-tab:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.transfer-close-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 18px;
+}
+.transfer-close-btn:hover { background: var(--hover-bg); color: var(--text); }
+
+.transfer-error-banner {
+  margin: 12px 18px 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--danger-soft);
+  border: 1px solid var(--danger-border);
+  color: var(--destructive);
+  font-size: 13px;
+  user-select: text;
+}
+.transfer-error-banner.hidden { display: none; }
+
+.transfer-modal-body {
+  padding: 16px 18px 18px;
+  overflow-y: auto;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.transfer-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  background: var(--panel-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.transfer-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.transfer-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.transfer-row-label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 180px;
+  flex: 1 1 220px;
+}
+.transfer-row-label strong { font-size: 13px; font-weight: 500; }
+.transfer-row-label span { font-size: 12px; color: var(--text-muted); }
+
+.transfer-row-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.transfer-select,
+.transfer-input {
+  min-width: 220px;
+  max-width: 100%;
+  padding: 6px 10px;
+  font-size: 13px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+}
+
+.transfer-detect-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-text);
+  font-size: 13px;
+}
+
+.transfer-source-summary {
+  font-size: 12px;
+  color: var(--text-muted);
+  word-break: break-word;
+}
+
+.transfer-checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px 14px;
+}
+
+.transfer-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.transfer-check input { margin-top: 2px; }
+.transfer-check-desc {
+  display: block;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.transfer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.transfer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.transfer-progress-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--panel-bg);
+}
+
+.transfer-progress-bar {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--hover-bg);
+  overflow: hidden;
+}
+.transfer-progress-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  transition: width 120ms ease;
+}
+
+.transfer-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.transfer-log {
+  max-height: 170px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  padding: 6px 8px;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.transfer-log-row {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  word-break: break-word;
+}
+.transfer-log-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  flex: 0 0 auto;
+}
+.transfer-log-badge.is-message { background: var(--accent-soft); color: var(--accent-text); }
+.transfer-log-badge.is-skipped { background: var(--hover-bg); color: var(--text-muted); }
+.transfer-log-badge.is-failed  { background: var(--danger-soft); color: var(--destructive); }
+
+/* ── PDF / Print mode ─────────────────────────────────── */
+#jasper-print-root { display: none; }
+
+@media print {
+  body.jasper-printing .app-window,
+  body.jasper-printing .modal-overlay,
+  body.jasper-printing .publish-overlay,
+  body.jasper-printing .transfer-overlay,
+  body.jasper-printing .toast {
+    display: none !important;
+  }
+
+  body.jasper-printing {
+    background: #ffffff !important;
+    color: #111111 !important;
+    overflow: visible !important;
+  }
+
+  body.jasper-printing #jasper-print-root {
+    display: block !important;
+    max-width: 46rem;
+    margin: 0 auto;
+    padding: 0;
+    color: #111111;
+    background: #ffffff;
+    font-size: 11pt;
+    line-height: 1.55;
+  }
+
+  body.jasper-printing .jasper-print-title {
+    margin: 0 0 14pt;
+    font-size: 20pt;
+    border-bottom: 1px solid #d0d7de;
+    padding-bottom: 6pt;
+  }
+
+  body.jasper-printing h1,
+  body.jasper-printing h2,
+  body.jasper-printing h3,
+  body.jasper-printing pre,
+  body.jasper-printing table,
+  body.jasper-printing blockquote,
+  body.jasper-printing img {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}

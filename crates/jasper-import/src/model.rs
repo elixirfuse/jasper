@@ -12,10 +12,21 @@ use crate::time::FileTimes;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// A seekable byte stream, for formats (zip) that need random access.
+pub trait ReadSeek: std::io::Read + std::io::Seek + Send {}
+impl<T: std::io::Read + std::io::Seek + Send> ReadSeek for T {}
+
 /// Provides the bytes of a source file on demand.
 pub trait SourceLoader: Send + Sync {
     /// Load the full byte content of the file.
     fn read(&self) -> Result<Vec<u8>>;
+
+    /// Open the file as a seekable stream without loading it, when the
+    /// backing store allows it (disk files). `None` means callers fall back
+    /// to [`SourceLoader::read`].
+    fn open_seekable(&self) -> Option<Result<Box<dyn ReadSeek>>> {
+        None
+    }
 
     /// Birth/modification times when the host can provide them (disk files).
     fn times(&self) -> FileTimes {
@@ -65,9 +76,82 @@ impl FsLoader {
     }
 }
 
+/// Largest on-disk source file read into memory. It exists so a huge or
+/// endless file fails cleanly instead of exhausting memory. On-disk zips do
+/// not go through it: they are opened as a stream (`open_seekable`), so an
+/// export larger than this still imports.
+pub const MAX_SOURCE_FILE_BYTES: u64 = 4 << 30;
+
+/// Read a regular file, refusing anything else and anything over `cap`.
+/// `std::fs::read` on a FIFO blocks forever and on a device such as
+/// `/dev/zero` (reachable through a symlink in a picked folder) never ends.
+/// The type check runs on the opened handle (fstat), not the path, so a
+/// swap between stat and open cannot slip a special file past it.
+fn read_regular_capped(path: &Path, cap: u64) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let (file, meta) = open_regular(path)?;
+    if meta.len() > cap {
+        return Err(too_large(path, cap));
+    }
+    // The file can grow after the stat; take() bounds the read regardless.
+    let mut out = Vec::with_capacity(meta.len() as usize);
+    file.take(cap + 1).read_to_end(&mut out)?;
+    if out.len() as u64 > cap {
+        return Err(too_large(path, cap));
+    }
+    Ok(out)
+}
+
+/// Open `path` and confirm, on the opened handle, that it is a regular file.
+fn open_regular(path: &Path) -> Result<(std::fs::File, std::fs::Metadata)> {
+    let file = open_nonblocking(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(ImportError::invalid_data(format!(
+            "not a regular file: {}",
+            path.display()
+        )));
+    }
+    Ok((file, meta))
+}
+
+fn too_large(path: &Path, cap: u64) -> ImportError {
+    ImportError::invalid_data(format!(
+        "{} is larger than the {} MiB import limit",
+        path.display(),
+        cap >> 20
+    ))
+}
+
+/// Opening a FIFO for reading blocks until a writer appears, before any
+/// fstat can reject it, so open with O_NONBLOCK on Unix. Regular-file reads
+/// ignore the flag.
+#[cfg(unix)]
+fn open_nonblocking(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    // O_NONBLOCK: 0x4 on macOS/BSD, 0x800 on Linux/Android.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const O_NONBLOCK: i32 = 0o4000;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    const O_NONBLOCK: i32 = 0x0004;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn open_nonblocking(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
+}
+
 impl SourceLoader for FsLoader {
     fn read(&self) -> Result<Vec<u8>> {
-        Ok(std::fs::read(&self.path)?)
+        read_regular_capped(&self.path, MAX_SOURCE_FILE_BYTES)
+    }
+
+    fn open_seekable(&self) -> Option<Result<Box<dyn ReadSeek>>> {
+        Some(open_regular(&self.path).map(|(file, _)| Box::new(file) as Box<dyn ReadSeek>))
     }
 
     fn times(&self) -> FileTimes {
@@ -140,6 +224,12 @@ impl SourceFile {
         self.loader.read()
     }
 
+    /// Open the file as a seekable stream when its loader supports it (disk
+    /// files); `None` means read it whole with [`SourceFile::read_bytes`].
+    pub fn open_seekable(&self) -> Option<Result<Box<dyn ReadSeek>>> {
+        self.loader.open_seekable()
+    }
+
     /// Read the file as text with charset detection (BOM sniffing, HTML/XML
     /// charset declarations, UTF-16, legacy labels).
     pub fn read_text(&self) -> Result<String> {
@@ -203,7 +293,20 @@ impl SourceFolder {
                         children,
                     )));
                 } else {
-                    entries.push(SourceEntry::File(SourceFile::on_disk(&item.path())?));
+                    // A dangling symlink fails the stat in on_disk; keep it as
+                    // a file whose read reports the error, instead of letting
+                    // one broken link abort the whole folder snapshot.
+                    let file = SourceFile::on_disk(item.path()).unwrap_or_else(|_| {
+                        let path = item.path();
+                        SourceFile::new(
+                            path.to_string_lossy().into_owned(),
+                            Arc::new(FsLoader {
+                                path,
+                                times: FileTimes::default(),
+                            }),
+                        )
+                    });
+                    entries.push(SourceEntry::File(file));
                 }
             }
             entries.sort_by(|a, b| a.name().cmp(b.name()));
@@ -229,6 +332,27 @@ impl SourceFolder {
             fullpath: display,
             children,
         })
+    }
+
+    /// Recompute display paths from a parent prefix (test-tree builder
+    /// helper: nested `folder()` calls otherwise repeat bare names).
+    pub fn with_display_paths(mut self, parent: &str) -> Self {
+        self.fullpath = if parent.is_empty() {
+            self.name.clone()
+        } else {
+            format!("{parent}/{}", self.name)
+        };
+        let prefix = self.fullpath.clone();
+        for child in &mut self.children {
+            match child {
+                SourceEntry::Folder(f) => *f = f.clone().with_display_paths(&prefix),
+                SourceEntry::File(f) => {
+                    let display = format!("{prefix}/{}", f.name);
+                    f.fullpath = display;
+                }
+            }
+        }
+        self
     }
 
     /// Collect every file in this subtree, depth-first.
@@ -400,9 +524,79 @@ mod tests {
         std::fs::remove_dir_all(&tmp).ok();
     }
 
+    #[test]
+    fn capped_read_rejects_oversized_file() {
+        let tmp = tempfile_dir();
+        let p = tmp.join("big.bin");
+        std::fs::write(&p, vec![0u8; 2048]).unwrap();
+        assert_eq!(read_regular_capped(&p, 2048).unwrap().len(), 2048);
+        let err = read_regular_capped(&p, 1024).unwrap_err();
+        assert!(err.to_string().contains("limit"), "{err}");
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn directory_is_not_read_as_file() {
+        let tmp = tempfile_dir();
+        assert!(read_regular_capped(&tmp, 1024).is_err());
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fifo_is_refused_without_blocking() {
+        // Regression: std::fs::read on a FIFO with no writer blocks forever.
+        let tmp = tempfile_dir();
+        let fifo = tmp.join("pipe.md");
+        let status = std::process::Command::new("mkfifo").arg(&fifo).status();
+        if !matches!(status, Ok(s) if s.success()) {
+            return; // mkfifo unavailable on this host
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let p = fifo.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(SourceFile::on_disk(&p).map(|f| f.read_bytes().is_err()));
+        });
+        let refused = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("reading a FIFO must not block");
+        assert!(refused.unwrap(), "FIFO read must be refused");
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn endless_device_symlink_is_refused() {
+        let tmp = tempfile_dir();
+        std::os::unix::fs::symlink("/dev/zero", tmp.join("zero.md")).unwrap();
+        let folder = SourceFolder::from_disk(&tmp).unwrap();
+        assert!(folder.files()[0].read_bytes().is_err());
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_symlink_does_not_abort_snapshot() {
+        // Regression: one broken link failed SourceFolder::from_disk outright.
+        let tmp = tempfile_dir();
+        std::fs::write(tmp.join("a.md"), "A").unwrap();
+        std::os::unix::fs::symlink(tmp.join("missing"), tmp.join("b.md")).unwrap();
+        let folder = SourceFolder::from_disk(&tmp).unwrap();
+        let files = folder.files();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].read_text().unwrap(), "A");
+        assert!(files[1].read_bytes().is_err());
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// A fresh directory per call. Parallel tests can read the same clock
+    /// tick, so the pid and a counter keep the names apart.
     fn tempfile_dir() -> PathBuf {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "jasper-import-test-{}",
+            "jasper-import-test-{}-{n}-{}",
+            std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()

@@ -17,7 +17,12 @@
   <link rel="stylesheet" href="styles/canvas.css" />
   <link rel="stylesheet" href="styles/bases.css" />
   <link rel="stylesheet" href="styles/reading.css" />
+  <link rel="stylesheet" href="styles/live_preview.css" />
   <link rel="stylesheet" href="styles/date_picker.css" />
+  <link rel="stylesheet" href="styles/periodic_notes.css" />
+  <link rel="stylesheet" href="styles/publish.css" />
+  <link rel="stylesheet" href="styles/import_export.css" />
+  <link rel="stylesheet" href="styles/webviewer.css" />
 </head>
 <body class="theme-dark">
 
@@ -52,6 +57,21 @@
         </button>
         <button class="ribbon-icon" title="Toggle advanced tables" data-action="toggle-advanced-tables" data-i18n-title="ribbon.advanced_tables" data-i18n-aria-label="ribbon.advanced_tables">
           <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+        </button>
+        <button class="ribbon-icon" id="ribbon-export-btn" title="Export vault or notes" data-action="open-exporter" data-i18n-title="ribbon.export_vault" data-i18n-aria-label="ribbon.export_vault">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        </button>
+        <button class="ribbon-icon" id="ribbon-publish-btn" hidden title="Publish changes..." data-action="publish-view-changes" data-i18n-title="ribbon.publish_changes" data-i18n-aria-label="ribbon.publish_changes">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+        </button>
+        <button class="ribbon-icon" id="ribbon-unique-note-btn" hidden title="Create new unique note" data-action="unique-note-create" data-i18n-title="ribbon.unique_note" data-i18n-aria-label="ribbon.unique_note">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 8v13H3V8"/><path d="M1 3h22v5H1z"/><path d="M10 12h4"/></svg>
+        </button>
+        <button class="ribbon-icon" id="ribbon-random-note-btn" hidden title="Open random note" data-action="random-note-open" data-i18n-title="ribbon.random_note" data-i18n-aria-label="ribbon.random_note">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.2"/><circle cx="15.5" cy="8.5" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="8.5" cy="15.5" r="1.2"/><circle cx="15.5" cy="15.5" r="1.2"/></svg>
+        </button>
+        <button class="ribbon-icon" id="ribbon-web-viewer-btn" hidden title="Open web viewer" data-action="webviewer-open" data-i18n-title="ribbon.web_viewer" data-i18n-aria-label="ribbon.web_viewer">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
         </button>
       </div>
       <!-- Sidebar collapse at ribbon bottom -->
@@ -156,13 +176,13 @@
                 </button>
               </div>
               <div class="search-options-panel" id="search-options-panel">
-                <div class="search-options-title">Search options <span class="search-options-info">ⓘ</span></div>
-                <div class="search-option-item"><span class="search-option-key">path:</span> match path of the file</div>
-                <div class="search-option-item"><span class="search-option-key">file:</span> match file name</div>
-                <div class="search-option-item"><span class="search-option-key">tag:</span> search for tags</div>
-                <div class="search-option-item"><span class="search-option-key">line:</span> search keywords on same line</div>
-                <div class="search-option-item"><span class="search-option-key">section:</span> search keywords under same heading</div>
-                <div class="search-option-item"><span class="search-option-key">[property]</span> match property</div>
+                <div class="search-options-title"><span data-i18n-text="search.options_title">Search options</span> <span class="search-options-info">ⓘ</span></div>
+                <div class="search-option-item"><span class="search-option-key">path:</span> <span data-i18n-text="search.opt_path">match path of the file</span></div>
+                <div class="search-option-item"><span class="search-option-key">file:</span> <span data-i18n-text="search.opt_file">match file name</span></div>
+                <div class="search-option-item"><span class="search-option-key">tag:</span> <span data-i18n-text="search.opt_tag">search for tags</span></div>
+                <div class="search-option-item"><span class="search-option-key">line:</span> <span data-i18n-text="search.opt_line">search keywords on same line</span></div>
+                <div class="search-option-item"><span class="search-option-key">section:</span> <span data-i18n-text="search.opt_section">search keywords under same heading</span></div>
+                <div class="search-option-item"><span class="search-option-key">[property]</span> <span data-i18n-text="search.opt_property">match property</span></div>
               </div>
             </div>
             <div class="search-sort-row">
@@ -305,7 +325,7 @@
         <div class="status-left">
           <span class="vault-name" data-action="open-vault-manager" role="button" tabindex="0" title="Switch vault" data-i18n-title="vault.switch">
             <svg viewBox="0 0 24 24" class="status-icon"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
-            Jasper Vault
+            <span id="vault-name-label" data-i18n-text="vault.no_vault_label">No vault</span>
           </span>
         </div>
         <div class="status-right">
@@ -368,7 +388,7 @@
            written by null-guarded _leafEl(...,'active-file-title') calls and
            the show_tab_title_bar vault setting still targets it. -->
       <div class="tab-title-bar">
-        <span class="active-file-title" data-role="active-file-title">Welcome</span>
+        <span class="active-file-title" data-role="active-file-title" data-i18n-text="tabs.welcome">Welcome</span>
       </div>
 
       <div class="workspace-tab-container">
@@ -380,14 +400,14 @@
                (not a singular global): each pane can show a different file, so
                each pane shows that file's own properties. -->
           <div class="properties-panel hidden" data-role="properties-panel" aria-label="Note properties"></div>
-          <h1 class="inline-title" contenteditable="true" data-placeholder="Untitled" data-role="inline-title" data-i18n-placeholder="editor.placeholder">Welcome</h1>
+          <h1 class="inline-title" contenteditable="true" data-placeholder="Untitled" data-role="inline-title" data-i18n-placeholder="editor.placeholder" data-i18n-text="tabs.welcome">Welcome</h1>
           <div class="editor-body" contenteditable="true" data-role="editor-body">
-            <p>Welcome to your Jasper vault. Start typing here...</p>
-            <p>This is the Jasper note-taking app UI.</p>
+            <p data-i18n-text="welcome.body">Welcome to your Jasper vault. Start typing here...</p>
+            <p data-i18n-text="welcome.body_app">This is the Jasper note-taking app UI.</p>
             <ul>
-              <li>Use the left sidebar to navigate files</li>
-              <li>Click the ribbon icons to trigger actions</li>
-              <li>Open Settings with <kbd>Cmd+,</kbd></li>
+              <li data-i18n-text="welcome.tip_sidebar">Use the left sidebar to navigate files</li>
+              <li data-i18n-text="welcome.tip_ribbon">Click the ribbon icons to trigger actions</li>
+              <li><span data-i18n-text="welcome.tip_settings">Open Settings with</span> <kbd>Cmd+,</kbd></li>
             </ul>
           </div>
         </div>
@@ -464,6 +484,45 @@
           <div class="base-table-container" data-role="base-table-container"></div>
           <div class="base-empty hidden" data-role="base-empty"></div>
         </div>
+
+        <!-- Web Viewer view (shown when a webviewer tab is active). -->
+        <div class="editor-special hidden webviewer-pane" data-role="view-webviewer">
+          <div class="webviewer-toolbar" role="toolbar" aria-label="Web viewer" data-i18n-aria-label="settings.core_plugins.plugin_name.web-viewer">
+            <button type="button" class="wv-nav-btn" data-role="wv-back" title="Back" data-i18n-title="webviewer.back" data-i18n-aria-label="webviewer.back">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
+            </button>
+            <button type="button" class="wv-nav-btn" data-role="wv-forward" title="Forward" data-i18n-title="webviewer.forward" data-i18n-aria-label="webviewer.forward">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </button>
+            <button type="button" class="wv-nav-btn" data-role="wv-reload" title="Reload" data-i18n-title="webviewer.reload" data-i18n-aria-label="webviewer.reload">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            </button>
+            <input type="text" class="wv-address-input" data-role="wv-address" aria-label="Search or enter website URL..." data-i18n-aria-label="webviewer.address_placeholder" placeholder="Search or enter website URL..." data-i18n-placeholder="webviewer.address_placeholder" autocomplete="off" spellcheck="false" />
+            <button type="button" class="wv-nav-btn" data-role="wv-reader-btn" aria-pressed="false" title="Toggle reader mode" data-i18n-title="commands.webviewer-toggle-reader" data-i18n-aria-label="commands.webviewer-toggle-reader">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+            </button>
+            <button type="button" class="wv-nav-btn" data-role="wv-save-btn" title="Save to vault" data-i18n-title="commands.webviewer-save-to-vault" data-i18n-aria-label="commands.webviewer-save-to-vault">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M12 18v-6"/><path d="m9 15 3 3 3-3"/></svg>
+            </button>
+            <button type="button" class="wv-nav-btn" data-role="wv-zoom-out" title="Zoom out" data-i18n-title="commands.webviewer-zoom-out" data-i18n-aria-label="commands.webviewer-zoom-out">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
+            </button>
+            <button type="button" class="wv-nav-btn" data-role="wv-zoom-in" title="Zoom in" data-i18n-title="commands.webviewer-zoom-in" data-i18n-aria-label="commands.webviewer-zoom-in">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
+            </button>
+            <button type="button" class="wv-nav-btn" data-role="wv-ext-btn" title="Open in default browser" data-i18n-title="webviewer.open_external" data-i18n-aria-label="webviewer.open_external">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+            </button>
+          </div>
+          <div class="wv-body">
+            <div class="wv-viewport hidden" data-role="wv-viewport"></div>
+            <div class="wv-reader hidden" data-role="wv-reader"></div>
+            <div class="wv-blank" data-role="wv-blank">
+              <div class="wv-blank-title" data-i18n-text="webviewer.new_tab">New web viewer</div>
+              <div class="wv-blank-desc" data-i18n-text="webviewer.blank_hint">Enter a URL or search query in the address bar above.</div>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   </template>
@@ -497,6 +556,10 @@
           <button class="settings-nav-item" data-tab="files" role="tab" aria-selected="false">
             <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
             <span data-i18n-text="settings.tab_files">Files and links</span>
+          </button>
+          <button class="settings-nav-item" data-tab="periodic-notes" role="tab" aria-selected="false">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+            <span data-i18n-text="settings.tab_periodic_notes">Periodic notes</span>
           </button>
         </div>
         <div class="settings-section-label" id="settings-system-title" data-i18n-text="settings.section_system">System &amp; Plugins</div>
@@ -594,6 +657,15 @@
           <label class="vault-copy-option"><input type="checkbox" data-copy="snippets" checked /><span data-i18n-text="vault.copy_snippets">CSS snippets</span></label>
           <div class="vault-copy-note" data-i18n-text="vault.copy_plugins_note">Copied community plugins and CSS snippets stay off until you enable and trust them in the new vault.</div>
         </div>
+        <div class="vault-create-conflict hidden" id="vault-create-conflict">
+          <div class="vault-conflict-msg" id="vault-conflict-msg"></div>
+          <div class="vault-conflict-path" id="vault-conflict-path"></div>
+          <div class="vault-conflict-note hidden" id="vault-conflict-note" data-i18n-text="vault.overwrite_note">Moves the existing folder to Trash, then creates a fresh vault.</div>
+          <div class="vault-conflict-actions">
+            <button class="settings-btn primary" id="vault-conflict-open" data-action="vault-create-use-existing" data-i18n-text="vault.open_existing">Open existing folder</button>
+            <button class="settings-btn danger hidden" id="vault-conflict-overwrite" data-action="vault-create-overwrite" data-i18n-text="vault.overwrite_trash">Move to Trash &amp; overwrite</button>
+          </div>
+        </div>
         <div class="vault-create-actions">
           <button class="settings-btn" data-action="vault-create-cancel" data-i18n-text="generic.cancel">Cancel</button>
           <button class="settings-btn primary" data-action="vault-create-confirm" data-i18n-text="generic.create">Create</button>
@@ -603,6 +675,10 @@
         <button class="settings-btn primary" data-action="vault-create" data-i18n-text="vault.create_new">Create new vault</button>
         <button class="settings-btn" data-action="vault-open-folder" data-i18n-text="vault.open_folder">Open folder as vault</button>
         <button class="settings-btn" data-action="open-external-file" data-i18n-text="vault.open_file">Open file…</button>
+        <button class="settings-btn" id="vault-import-btn" data-action="import-notes" data-i18n-text="import.button">Import notes</button>
+      </div>
+      <div class="vault-manager-bypass hidden" id="vault-manager-bypass">
+        <button class="vault-bypass-btn" data-action="vault-browse-without" data-i18n-text="vault.browse_without">Browse without a vault</button>
       </div>
     </div>
   </div>
@@ -644,6 +720,19 @@
       <div class="confirm-dialog-actions">
         <button class="settings-btn" data-action="confirm-delete-cancel" data-i18n-text="generic.cancel">Cancel</button>
         <button class="settings-btn danger" data-action="confirm-delete-accept" data-i18n-text="generic.delete">Delete</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Self-updater consent modal (EH-0010) -->
+  <div class="modal-overlay hidden" id="update-dialog" role="dialog" aria-modal="true" aria-labelledby="update-dialog-title">
+    <div class="confirm-dialog">
+      <h2 id="update-dialog-title" class="confirm-dialog-title" data-i18n-text="updater.dialog_title">Update available</h2>
+      <p class="confirm-dialog-message" id="update-dialog-message"></p>
+      <p class="confirm-dialog-sub update-dialog-notes hidden" id="update-dialog-notes"></p>
+      <div class="confirm-dialog-actions">
+        <button class="settings-btn" id="update-dialog-later" data-action="close-update-dialog" data-i18n-text="updater.later_btn">Later</button>
+        <button class="settings-btn primary" id="update-dialog-install" data-action="confirm-install-update" data-i18n-text="updater.install_btn">Install &amp; restart</button>
       </div>
     </div>
   </div>
@@ -722,20 +811,34 @@
          (classic-script IIFE bundles injected via a <script> tag), the
          vendored pdfjs files are real ES modules, hence dynamic import()
          instead of a <script src> injection — see pdf.js's doc comment.
-       - core/text_fold.js before ui/modals_switcher.js, ui/search_ui.js and
-         ui/file_tree.js: they call its foldText()/highlightFoldedHtml() (the
+       - core/text_fold.js before ui/modals_switcher.js, ui/search_ui.js,
+         ui/file_tree.js and obsidian/markdown.js: they call its
+         foldText()/foldTextWithMap()/highlightFoldedHtml() (the
          ONE folding helper; do not copy it). The CM6 bundle reads its
          foldSearchPattern() global at find time, never at load.
        - view_registry.js before views.js: views.js calls registerView()/
          getView() (EH-0003 dynamic view-type dispatch) both at load time
          (registering the built-in markdown/empty/graph/canvas views) and at
-         render time. -->
+         render time.
+       - editor/editor_commands.js after editor/editor_ui.js: uses wrapSelection/
+         getEditorHandle at call time; handleExtraAction forwards to it.
+       - editor/slash_commands.js after ui/modals_switcher.js (uses
+         getAvailableCommands, fuzzyMatchWithRanges, highlightRangesHtml,
+         getCommandHotkeys, recordRecentCommand) and before actions.js /
+         events.js; editor_ui.js calls createSlashSuggestHooks at mount time.
+       - ui/periodic_notes.js after ui/date_fmt.js and ui/templates.js (calls
+         dtFormat/dtPrefs/dtToIso/dtParseIso) and before ui/actions.js.
+       - ui/periodic_sidebar.js after ui/sidebar_views.js (calls
+         registerSidebarView at load time). -->
   <script src="vendor/purify.min.js"></script>
   <script src="vendor/cm-editor.bundle.js"></script>
   <script src="vendor/turndown-gfm.bundle.js"></script>
   <script src="js/api/api.js"></script>
   <script src="js/api/api_io.js"></script>
   <script src="js/api/api_settings.js"></script>
+  <script src="js/api/api_publish.js"></script>
+  <script src="js/api/api_transfer.js"></script>
+  <script src="js/api/api_webviewer.js"></script>
   <script src="js/translations/translations.js"></script>
   <script src="js/core/l10n.js"></script>
   <script src="js/workspace/workspace.js"></script>
@@ -746,6 +849,7 @@
   <script src="js/settings_panels/general.js"></script>
   <script src="js/settings_panels/editor.js"></script>
   <script src="js/settings_panels/files.js"></script>
+  <script src="js/settings_panels/periodic_notes.js"></script>
   <script src="js/settings_panels/appearance.js"></script>
   <script src="js/settings_panels/interface.js"></script>
   <script src="js/settings_panels/hotkeys.js"></script>
@@ -758,6 +862,7 @@
   <script src="js/obsidian/markdown.js"></script>
   <script src="js/obsidian/ui.js"></script>
   <script src="js/obsidian/hotkeys.js"></script>
+  <script src="js/obsidian/dom.js"></script>
   <script src="js/obsidian/obsidian.js"></script>
   <script src="js/plugins/plugin_loader.js"></script>
   <script src="js/settings_panels/core_plugins.js"></script>
@@ -782,6 +887,7 @@
   <script src="js/ui/file_recovery.js"></script>
   <script src="js/ui/word_count.js"></script>
   <script src="js/editor/editor_ui.js"></script>
+  <script src="js/editor/editor_commands.js"></script>
   <script src="js/canvas/camera.js"></script>
   <script src="js/graph/physics.js"></script>
   <script src="js/graph/colors.js"></script>
@@ -799,6 +905,7 @@
   <script src="js/workspace/bases_groups.js"></script>
   <script src="js/workspace/bases_kanban.js"></script>
   <script src="js/ui/templates.js"></script>
+  <script src="js/ui/periodic_notes.js"></script>
   <script src="js/ui/advanced_tables.js"></script>
   <script src="js/workspace/view_registry.js"></script>
   <script src="js/workspace/panels_ui.js"></script>
@@ -806,6 +913,7 @@
        Properties, Bookmarks). Host before content: content registers views at load. -->
   <script src="js/ui/sidebar_views.js"></script>
   <script src="js/ui/sidebar_views_content.js"></script>
+  <script src="js/ui/periodic_sidebar.js"></script>
   <!-- Tags view Rename / Move to / drag-to-nest (delegated; after the view). -->
   <script src="js/ui/tag_rename.js"></script>
   <script src="js/workspace/views.js"></script>
@@ -815,15 +923,32 @@
   <script src="js/core/snippets.js"></script>
   <script src="js/settings_panels/settings_ui_hotkeys.js"></script>
   <script src="js/settings_panels/settings_ui_plugins.js"></script>
+  <script src="js/settings_panels/core_plugin_options.js"></script>
+  <script src="js/settings_panels/plugin_catalog_ui.js"></script>
   <script src="js/settings_panels/settings_ui.js"></script>
   <script src="js/settings_panels/settings_search.js"></script>
   <script src="js/ui/modals_common.js"></script>
+  <script src="js/ui/publish.js"></script>
+  <script src="js/ui/publish_review.js"></script>
+  <script src="js/ui/publish_settings.js"></script>
+  <script src="js/ui/publish_progress.js"></script>
   <script src="js/ui/modals_switcher.js"></script>
+  <script src="js/editor/slash_commands.js"></script>
   <script src="js/ui/modals_note.js"></script>
   <script src="js/ui/modals_vault.js"></script>
+  <script src="js/ui/modals_import_options.js"></script>
+  <script src="js/ui/modals_import.js"></script>
+  <script src="js/ui/export_pdf.js"></script>
+  <script src="js/ui/export_panel.js"></script>
+  <script src="js/ui/export_modal.js"></script>
   <script src="js/ui/actions.js"></script>
   <script src="js/ui/actions_extra.js"></script>
   <script src="js/ui/note_merge.js"></script>
+  <script src="js/ui/note_composer.js"></script>
+  <script src="js/ui/unique_note.js"></script>
+  <script src="js/ui/random_note.js"></script>
+  <script src="js/ui/webviewer_history.js"></script>
+  <script src="js/ui/webviewer.js"></script>
   <script src="js/ui/folder_drop.js"></script>
   <script src="js/core/events_tab_drag.js"></script>
   <script src="js/core/events_inline_title.js"></script>
@@ -835,8 +960,11 @@
   <script src="js/core/boot_select.js"></script>
   <!-- startup.js after views.js/file_tree.js/workspace.js (uses their globals at
        call time) and api.js (extends `api` at load); before main.js, whose boot
-       calls bootOpenVault/registerIndexStatusListener. -->
+       calls bootOpenVault/registerIndexStatusListener.
+       updater.js after api_settings.js/l10n.js/modals_common.js and before
+       main.js, which calls maybeAutoCheckForUpdate(). -->
   <script src="js/core/startup.js"></script>
+  <script src="js/core/updater.js"></script>
   <script src="js/core/main.js"></script>
 </body>
 </html>

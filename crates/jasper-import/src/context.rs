@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// One entry in the import log.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ImportLogEntry {
     pub outcome: LogOutcome,
     /// Affected item, or the standalone message for [`LogOutcome::Message`].
@@ -59,7 +59,8 @@ impl ImportLogEntry {
 }
 
 /// Snapshot of run counters, returned by [`ImportContext::stats`].
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Serialized in the FFI run-result JSON.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ImportStats {
     pub notes: u64,
     pub attachments: u64,
@@ -137,11 +138,18 @@ impl ImportContext {
         self.cancelled.load(Ordering::SeqCst)
     }
 
+    /// The attached hooks, cloned out so no lock is held while they run: a
+    /// hook that calls back into this context would otherwise deadlock on
+    /// the hooks mutex, and a panicking hook would poison it.
+    fn current_hooks(&self) -> Option<Arc<dyn ImportHooks>> {
+        self.hooks.lock().unwrap().clone()
+    }
+
     /// Publish a status line describing current activity.
     pub fn status(&self, message: impl Into<String>) {
         let message = message.into();
         *self.status.lock().unwrap() = message.clone();
-        if let Some(hooks) = self.hooks.lock().unwrap().as_ref() {
+        if let Some(hooks) = self.current_hooks() {
             hooks.on_status(&message);
         }
     }
@@ -203,7 +211,7 @@ impl ImportContext {
         }
         self.progress_current.store(current, Ordering::Relaxed);
         self.progress_total.store(total, Ordering::Relaxed);
-        if let Some(hooks) = self.hooks.lock().unwrap().as_ref() {
+        if let Some(hooks) = self.current_hooks() {
             hooks.on_progress(current, total);
         }
     }
@@ -228,7 +236,7 @@ impl ImportContext {
     }
 
     fn log_entry(&self, entry: ImportLogEntry) {
-        if let Some(hooks) = self.hooks.lock().unwrap().as_ref() {
+        if let Some(hooks) = self.current_hooks() {
             hooks.on_log(&entry);
         }
         self.log.lock().unwrap().push(entry);
@@ -301,5 +309,61 @@ mod tests {
         ctx.report_progress(5, 10);
         assert_eq!(ctx.stats().progress_current, 5);
         assert_eq!(ctx.stats().progress_total, 10);
+    }
+
+    /// A hook that calls back into the context it is attached to, the way
+    /// an FFI host relaying events through its own logging might.
+    struct ReentrantHooks {
+        ctx: std::sync::OnceLock<std::sync::Weak<ImportContext>>,
+    }
+
+    impl ImportHooks for ReentrantHooks {
+        fn on_status(&self, message: &str) {
+            if let Some(ctx) = self.ctx.get().and_then(|w| w.upgrade()) {
+                ctx.report_message(format!("status: {message}"));
+                ctx.report_progress(1, 2);
+            }
+        }
+    }
+
+    #[test]
+    fn hooks_may_call_back_into_the_context() {
+        // The hooks mutex was held across the callback, so a re-entrant
+        // call locked it again on the same thread and deadlocked.
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let hooks = Arc::new(ReentrantHooks {
+                ctx: std::sync::OnceLock::new(),
+            });
+            let ctx = Arc::new(ImportContext::with_hooks(hooks.clone()));
+            let _ = hooks.ctx.set(Arc::downgrade(&ctx));
+            ctx.status("working");
+            let _ = done_tx.send(ctx.log().len());
+        });
+        let logged = done_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("re-entrant hook deadlocked the context");
+        assert_eq!(logged, 1);
+    }
+
+    struct PanickingHooks;
+
+    impl ImportHooks for PanickingHooks {
+        fn on_status(&self, _message: &str) {
+            panic!("host hook failed");
+        }
+    }
+
+    #[test]
+    fn a_panicking_hook_does_not_poison_the_context() {
+        // A panic while the hooks guard was held poisoned it, and every later
+        // `lock().unwrap()` on the context then panicked too.
+        let ctx = ImportContext::with_hooks(Arc::new(PanickingHooks));
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ctx.status("x")));
+        assert!(caught.is_err());
+        ctx.report_message("still usable");
+        ctx.report_progress(1, 1);
+        assert_eq!(ctx.log().len(), 1);
+        assert_eq!(ctx.current_status(), "x");
     }
 }

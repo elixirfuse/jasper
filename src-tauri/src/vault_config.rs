@@ -34,7 +34,12 @@ use crate::config::{atomic_write_json, SettingsError, VAULT_CONFIG_DIR};
 
 /// Keys routed to `appearance.json` on save (the `AC` set analog, card EH-0015
 /// bite 2). `delete_mode` and all future editor/app keys go to `app.json`.
-pub const APPEARANCE_KEYS: &[&str] = &["accent_color", "font_size", "reading_font_preset"];
+pub const APPEARANCE_KEYS: &[&str] = &[
+    "accent_color",
+    "font_size",
+    "reading_font_preset",
+    "font_family",
+];
 
 /// Default `accent_color` (CSS hex). Jasper Terracotta.
 pub(crate) const DEFAULT_ACCENT: &str = "#c04a27";
@@ -170,6 +175,10 @@ pub fn inject_defaults(map: &mut Map<String, Value>) {
     map.entry("show_tab_title_bar")
         .or_insert_with(|| Value::Bool(true));
 
+    // Folder for new notes when default_note_location is "specific" ("" = root).
+    map.entry("new_note_folder")
+        .or_insert_with(|| Value::String(String::new()));
+
     // ── Templates (app.json) ──
     map.entry("template_folder_location")
         .or_insert_with(|| Value::String(DEFAULT_TEMPLATE_FOLDER.to_owned()));
@@ -180,6 +189,38 @@ pub fn inject_defaults(map: &mut Map<String, Value>) {
     // Default template applied to blank new notes ("" = none).
     map.entry("new_note_template")
         .or_insert_with(|| Value::String(String::new()));
+
+    // ── Core plugin options (app.json) ──
+    map.entry("note_composer_replacement")
+        .or_insert_with(|| Value::String("link".to_owned()));
+    map.entry("note_composer_template")
+        .or_insert_with(|| Value::String(String::new()));
+    map.entry("note_composer_confirm_merge")
+        .or_insert_with(|| Value::Bool(true));
+
+    map.entry("unique_note_folder")
+        .or_insert_with(|| Value::String(String::new()));
+    map.entry("unique_note_template")
+        .or_insert_with(|| Value::String(String::new()));
+    map.entry("unique_note_format")
+        .or_insert_with(|| Value::String("YYYYMMDDHHmm".to_owned()));
+
+    map.entry("webviewer_open_external_urls")
+        .or_insert_with(|| Value::Bool(true));
+    map.entry("webviewer_markdown_folder")
+        .or_insert_with(|| Value::String(String::new()));
+    // ── Periodic notes (app.json) ──
+    for period in crate::periodic_notes::Period::all() {
+        let p = period.as_str();
+        map.entry(format!("periodic_{p}_enabled"))
+            .or_insert_with(|| Value::Bool(true));
+        map.entry(format!("periodic_{p}_format"))
+            .or_insert_with(|| Value::String(period.default_format().to_owned()));
+        map.entry(format!("periodic_{p}_folder"))
+            .or_insert_with(|| Value::String(String::new()));
+        map.entry(format!("periodic_{p}_template"))
+            .or_insert_with(|| Value::String(String::new()));
+    }
 }
 
 /// Load and merge the per-vault config. Reads `appearance.json` then `app.json`
@@ -199,6 +240,42 @@ pub fn load(root: &Path) -> Result<Map<String, Value>, SettingsError> {
     Ok(merged)
 }
 
+/// Per-vault boolean keys and the default a non-bool value resets to. Keep in
+/// step with `inject_defaults` (plus `rtl_interface`, which has no injected
+/// default and is only written by the Interface toggle).
+const BOOL_KEYS: &[(&str, bool)] = &[
+    ("show_ribbon", true),
+    ("always_focus_new_tabs", true),
+    ("show_edit_mode_status", true),
+    ("readable_line_length", true),
+    ("strict_line_breaks", false),
+    ("fold_heading", true),
+    ("fold_indent", true),
+    ("show_line_numbers", false),
+    ("show_indentation_guides", true),
+    ("spellcheck", true),
+    ("auto_pair_brackets", true),
+    ("smart_indent_lists", true),
+    ("paste_html_to_markdown", true),
+    ("auto_update_links", false),
+    ("use_wikilinks", true),
+    ("confirm_delete", true),
+    ("show_inline_title", true),
+    ("show_tab_title_bar", true),
+    ("rtl_interface", false),
+];
+
+/// Per-vault enum keys: (key, allowed values, default = first entry). The
+/// allowed sets are exactly the Settings `<select>` option values.
+const ENUM_KEYS: &[(&str, &[&str])] = &[
+    ("default_view_mode", &["editing", "reading", "source"]),
+    ("default_edit_mode", &["live_preview", "source"]),
+    ("properties_display", &["visible", "source", "hidden"]),
+    ("default_file_mode", &["last", "new_tab"]),
+    ("default_note_location", &["vault", "current", "specific"]),
+    ("new_link_format", &["shortest", "relative", "absolute"]),
+];
+
 /// Validate & sanitize a merged per-vault config map. Each known key whose
 /// value fails its type/range check is reset to its default with a warning
 /// on stderr — this turns a hostile or corrupted `.jasper/*.json` from a
@@ -206,11 +283,27 @@ pub fn load(root: &Path) -> Result<Map<String, Value>, SettingsError> {
 /// shipping arbitrary values to the frontend (CSS injection, type-coercion
 /// vulnerabilities). Unknown keys pass through unmodified for forward-compat.
 pub fn validate_config(merged: &mut Map<String, Value>) {
-    // accent_color: must be a hex color string (#rgb, #rrggbb, #rrggbbaa).
+    for &(key, default) in BOOL_KEYS {
+        if merged.get(key).is_some_and(|v| !v.is_boolean()) {
+            eprintln!("[vault_config] invalid {key}, using default");
+            merged.insert(key.into(), Value::Bool(default));
+        }
+    }
+    for &(key, allowed) in ENUM_KEYS {
+        let ok = merged
+            .get(key)
+            .map(|v| v.as_str().is_some_and(|s| allowed.contains(&s)));
+        if ok == Some(false) {
+            eprintln!("[vault_config] invalid {key}, using default");
+            merged.insert(key.into(), Value::String(allowed[0].to_owned()));
+        }
+    }
+    // accent_color: #rgb or #rrggbb only. Matches the frontend's
+    // _HEX_COLOR_RE; <input type=color> cannot represent alpha, so an 8-digit
+    // value would pass here and then be silently dropped by the UI.
     if let Some(v) = merged.get("accent_color") {
         let ok = v.as_str().is_some_and(|s| {
-            s.len() >= 4
-                && s.len() <= 9
+            (s.len() == 4 || s.len() == 7)
                 && s.starts_with('#')
                 && s[1..].chars().all(|c| c.is_ascii_hexdigit())
         });
@@ -326,6 +419,17 @@ pub fn validate_config(merged: &mut Map<String, Value>) {
             );
         }
     }
+    // new_note_folder: empty string (vault root) or safe subfolder path.
+    if let Some(v) = merged.get("new_note_folder") {
+        let ok = v
+            .as_str()
+            .map(|s| s.is_empty() || is_safe_subfolder(s))
+            .unwrap_or(false);
+        if !ok {
+            eprintln!("[vault_config] invalid new_note_folder, using default");
+            merged.insert("new_note_folder".into(), Value::String(String::new()));
+        }
+    }
     // template_folder_location: empty string (none) or safe subfolder path.
     if let Some(v) = merged.get("template_folder_location") {
         let ok = v
@@ -376,6 +480,105 @@ pub fn validate_config(merged: &mut Map<String, Value>) {
             merged.insert("new_note_template".into(), Value::String(String::new()));
         }
     }
+    if let Some(v) = merged.get("note_composer_replacement") {
+        let ok = v
+            .as_str()
+            .is_some_and(|s| matches!(s, "link" | "embed" | "none"));
+        if !ok {
+            merged.insert(
+                "note_composer_replacement".into(),
+                Value::String("link".to_owned()),
+            );
+        }
+    }
+    for key in ["note_composer_template", "unique_note_template"] {
+        if let Some(v) = merged.get(key) {
+            if !v.as_str().is_some_and(is_valid_template_ref) {
+                merged.insert(key.into(), Value::String(String::new()));
+            }
+        }
+    }
+    for key in ["unique_note_folder", "webviewer_markdown_folder"] {
+        if let Some(v) = merged.get(key) {
+            let ok = v
+                .as_str()
+                .is_some_and(|s| s.is_empty() || is_safe_subfolder(s));
+            if !ok {
+                merged.insert(key.into(), Value::String(String::new()));
+            }
+        }
+    }
+    if let Some(v) = merged.get("unique_note_format") {
+        let ok = v.as_str().is_some_and(|s| {
+            !s.is_empty()
+                && s.chars().count() <= 64
+                && !s.chars().any(|c| c.is_control())
+                && !s.contains('/')
+                && !s.contains('\\')
+        });
+        if !ok {
+            merged.insert(
+                "unique_note_format".into(),
+                Value::String("YYYYMMDDHHmm".to_owned()),
+            );
+        }
+    }
+    for (key, default_val) in [
+        ("note_composer_confirm_merge", true),
+        ("webviewer_open_external_urls", true),
+    ] {
+        if let Some(v) = merged.get(key) {
+            if !v.is_boolean() {
+                merged.insert(key.into(), Value::Bool(default_val));
+            }
+        }
+    }
+    // periodic_<period>_{enabled,format,folder,template}
+    for period in crate::periodic_notes::Period::all() {
+        let p = period.as_str();
+        let enabled_key = format!("periodic_{p}_enabled");
+        if let Some(v) = merged.get(&enabled_key) {
+            if !v.is_boolean() {
+                eprintln!("[vault_config] invalid {enabled_key}, using default");
+                merged.insert(enabled_key, Value::Bool(true));
+            }
+        }
+        let format_key = format!("periodic_{p}_format");
+        if let Some(v) = merged.get(&format_key) {
+            let ok = v
+                .as_str()
+                .is_some_and(crate::periodic_notes::is_valid_periodic_format);
+            if !ok {
+                eprintln!("[vault_config] invalid {format_key}, using default");
+                merged.insert(
+                    format_key,
+                    Value::String(period.default_format().to_owned()),
+                );
+            }
+        }
+        let folder_key = format!("periodic_{p}_folder");
+        if let Some(v) = merged.get(&folder_key) {
+            let ok = v.as_str().is_some_and(|s| {
+                s.is_empty() || (is_safe_subfolder(s) && !s.split('/').any(|c| c.starts_with('.')))
+            });
+            if !ok {
+                eprintln!("[vault_config] invalid {folder_key}, using default");
+                merged.insert(folder_key, Value::String(String::new()));
+            }
+        }
+        let tpl_key = format!("periodic_{p}_template");
+        if let Some(v) = merged.get(&tpl_key) {
+            if !v.as_str().is_some_and(is_valid_note_template) {
+                eprintln!("[vault_config] invalid {tpl_key}, using default");
+                merged.insert(tpl_key, Value::String(String::new()));
+            }
+        }
+    }
+}
+
+/// Empty, or a safe vault-relative template path (with or without `.md`).
+fn is_valid_template_ref(s: &str) -> bool {
+    s.is_empty() || (is_safe_subfolder(s) && !s.contains(':') && !s.split('/').any(|c| c == "."))
 }
 
 /// Empty, or a safe relative path (see [`is_safe_subfolder`]) ending in `.md`
@@ -457,4 +660,107 @@ pub fn seed_defaults(
         }
     }
     write_object(root, APPEARANCE_STEM, &appearance)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_core_plugin_vault_config_keys() {
+        let mut m = Map::new();
+        inject_defaults(&mut m);
+        assert_eq!(m["note_composer_replacement"], "link");
+        assert_eq!(m["note_composer_confirm_merge"], true);
+        assert_eq!(m["unique_note_format"], "YYYYMMDDHHmm");
+        assert_eq!(m["webviewer_open_external_urls"], true);
+
+        m.insert(
+            "note_composer_replacement".into(),
+            Value::String("bogus".into()),
+        );
+        m.insert(
+            "note_composer_template".into(),
+            Value::String("../evil.md".into()),
+        );
+        m.insert(
+            "unique_note_folder".into(),
+            Value::String("/abs/dir".into()),
+        );
+        m.insert("unique_note_format".into(), Value::String("YYYY/MM".into()));
+        m.insert(
+            "webviewer_open_external_urls".into(),
+            Value::String("yes".into()),
+        );
+        m.insert(
+            "webviewer_markdown_folder".into(),
+            Value::String("a\\b".into()),
+        );
+        validate_config(&mut m);
+
+        assert_eq!(m["note_composer_replacement"], "link");
+        assert_eq!(m["note_composer_template"], "");
+        assert_eq!(m["unique_note_folder"], "");
+        assert_eq!(m["unique_note_format"], "YYYYMMDDHHmm");
+        assert_eq!(m["webviewer_open_external_urls"], true);
+        assert_eq!(m["webviewer_markdown_folder"], "");
+    }
+
+    #[test]
+    fn periodic_defaults_and_sanitization() {
+        let mut map = Map::new();
+        inject_defaults(&mut map);
+        assert_eq!(map["periodic_daily_enabled"], Value::Bool(true));
+        assert_eq!(
+            map["periodic_daily_format"],
+            Value::String("YYYY-MM-DD".into())
+        );
+        assert_eq!(
+            map["periodic_weekly_format"],
+            Value::String("GGGG-[W]WW".into())
+        );
+        assert_eq!(
+            map["periodic_monthly_format"],
+            Value::String("YYYY-MM".into())
+        );
+        assert_eq!(
+            map["periodic_quarterly_format"],
+            Value::String("YYYY-[Q]Q".into())
+        );
+
+        map.insert(
+            "periodic_weekly_enabled".into(),
+            Value::String("yes".into()),
+        );
+        map.insert(
+            "periodic_weekly_format".into(),
+            Value::String("../bad".into()),
+        );
+        map.insert(
+            "periodic_monthly_folder".into(),
+            Value::String("../../etc".into()),
+        );
+        map.insert(
+            "periodic_quarterly_template".into(),
+            Value::String("bad.txt".into()),
+        );
+        validate_config(&mut map);
+
+        assert_eq!(map["periodic_weekly_enabled"], Value::Bool(true));
+        assert_eq!(
+            map["periodic_weekly_format"],
+            Value::String("GGGG-[W]WW".into())
+        );
+        assert_eq!(map["periodic_monthly_folder"], Value::String(String::new()));
+        map.insert(
+            "periodic_daily_folder".into(),
+            Value::String(".jasper/plugins/x".into()),
+        );
+        validate_config(&mut map);
+        assert_eq!(map["periodic_daily_folder"], Value::String(String::new()));
+        assert_eq!(
+            map["periodic_quarterly_template"],
+            Value::String(String::new())
+        );
+    }
 }

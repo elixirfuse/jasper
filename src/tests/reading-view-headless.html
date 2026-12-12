@@ -445,6 +445,12 @@ document.head.appendChild = function (node) {
         ok.setAttribute('data-test', 'mj-ok');
         ok.setAttribute('href', 'https://example.com/');
         marker.appendChild(ok);
+        // Protocol-relative URL: it resolves against the APP origin's scheme,
+        // so it is a remote link in disguise — the sweep must reject it too.
+        const proto = document.createElement('a');
+        proto.setAttribute('data-test', 'mj-proto');
+        proto.setAttribute('href', '//evil.example/x');
+        marker.appendChild(proto);
         n.appendChild(marker);
       }
       return Promise.resolve();
@@ -893,12 +899,13 @@ async function runTests() {
 
   // ── 8a. Post-typeset injection sweep (security regression, §8 lockdown) ─
   // The stub's typesetPromise injects a poisoned <a href="java\tscript:…"
-  // onclick> (simulating a FAILED macro lockdown) plus a legit https anchor
-  // into each rendered span. _neutralizeMathJaxOutput (called by
-  // _processMathJax after typeset resolves) must strip the js-scheme href and
-  // the on* handler while leaving the https link intact — MathJax output
-  // bypasses DOMPurify, so this sweep is the only thing standing between
-  // untrusted note TeX and a live anchor in the tauri://localhost origin.
+  // onclick> (simulating a FAILED macro lockdown), a legit https anchor, and
+  // a protocol-relative `//host` anchor into each rendered span.
+  // _neutralizeMathJaxOutput (called by _processMathJax after typeset
+  // resolves) must strip the js-scheme href and the on* handler while leaving
+  // the https link intact — MathJax output bypasses DOMPurify, so this sweep
+  // is the only thing standing between untrusted note TeX and a live anchor
+  // in the tauri://localhost origin.
   const mjBad = rvMath ? rvMath.querySelectorAll('a[data-test="mj-bad"]') : [];
   const mjOk = rvMath ? rvMath.querySelectorAll('a[data-test="mj-ok"]') : [];
   let sweptClean = mjBad.length === 2 && mjOk.length === 2;
@@ -914,6 +921,14 @@ async function runTests() {
     'bad=' + mjBad.length + ' ok=' + mjOk.length +
       ' badHref=' + (mjBad[0] && mjBad[0].getAttribute('href')) +
       ' badOnclick=' + (mjBad[0] && mjBad[0].getAttribute('onclick')),
+  );
+
+  const mjProto = rvMath ? rvMath.querySelectorAll('a[data-test="mj-proto"]') : [];
+  assert(
+    'MathJax output sweep strips protocol-relative (//host) URLs',
+    mjProto.length === 2 &&
+      !mjProto[0].hasAttribute('href') && !mjProto[1].hasAttribute('href'),
+    'count=' + mjProto.length + ' href=' + (mjProto[0] && mjProto[0].getAttribute('href')),
   );
 
   // ── 8b. Lazy-load gate: a tab with no math never calls typesetPromise ──
@@ -1078,6 +1093,66 @@ async function runTests() {
     sortOrder: 100,
     run: () => Promise.resolve(),
   });
+
+  // ── 10. DOMPurify data-* allowlist (security regression) ─────────────
+  // A blanket data-* pass looks inert, but the frontend's delegated
+  // [data-action] click handler runs any surviving data-action as an app
+  // command, so a note's raw <span data-action="create-base"> drove the app
+  // on click (the CVE-2026-104077 shape). The sanitizer now admits only the
+  // four attributes the renderer emits, by name. This drives the REAL vendored
+  // DOMPurify with that config, proving the option semantics
+  // (ALLOW_DATA_ATTR: false + ADD_ATTR + ADD_URI_SAFE_ATTR) do what the
+  // reading_view.js comment claims on the vendored version.
+  const dirty =
+    '<div class="callout" data-callout="note" data-callout-fold="-" data-action="create-base" data-foo="1">d</div>' +
+    '<a href="#" data-wikilink="Some Note (draft)" data-action="open-settings" data-embed="x">l</a>' +
+    '<span class="embed-unresolved" data-embed="Gone.png" data-callout="note">e</span>' +
+    '<img src="photo.png" data-action="x">';
+  const clean = String(_sanitizeHtml(dirty));
+  const sandbox = document.createElement('div');
+  sandbox.innerHTML = clean;
+  const dataAttrs = function (el) {
+    return el ? el.getAttributeNames().filter(function (n) { return n.indexOf('data-') === 0; }).sort() : [];
+  };
+  const sDiv = sandbox.querySelector('div');
+  const sA = sandbox.querySelector('a');
+  const sSpan = sandbox.querySelector('span');
+  const sImg = sandbox.querySelector('img');
+  assert(
+    'DOMPurify strips raw data-action and unknown data-* from note HTML',
+    clean.indexOf('data-action') === -1 && clean.indexOf('data-foo') === -1,
+    clean,
+  );
+  assert(
+    'DOMPurify keeps the four renderer-emitted data-* with values untouched',
+    !!sDiv && dataAttrs(sDiv).join(',') === 'data-callout,data-callout-fold' &&
+      !!sA && sA.getAttribute('data-wikilink') === 'Some Note (draft)' &&
+      !!sSpan && sSpan.getAttribute('data-embed') === 'Gone.png',
+    'div=' + dataAttrs(sDiv).join(',') + ' a=' + dataAttrs(sA).join(',') +
+      ' span=' + dataAttrs(sSpan).join(',') + ' clean=' + clean,
+  );
+  // DOMPurify's allowlist is by NAME — it has no per-tag form — so the four
+  // names also survive on other tags here, unlike in ammonia (which scopes
+  // each to its tag; see parse/render.rs tests). Pinned deliberately so nobody
+  // assumes a parity that isn't there. It is acceptable because this pass only
+  // re-sanitizes output ammonia has already tag-scoped, and no consumer turns
+  // these four into a URL, frame or command.
+  assert(
+    'DOMPurify allowlist is by name, not by tag (ammonia provides the tag scoping)',
+    !!sA && sA.getAttribute('data-embed') === 'x' &&
+      !!sSpan && sSpan.getAttribute('data-callout') === 'note',
+    'a=' + dataAttrs(sA).join(',') + ' span=' + dataAttrs(sSpan).join(','),
+  );
+  assert(
+    'no other data-* survives on any tag (img keeps src, loses data-action)',
+    !!sImg && dataAttrs(sImg).length === 0 && !!sImg.getAttribute('src'),
+    'img=' + dataAttrs(sImg).join(','),
+  );
+  assert(
+    'DOMPurify keeps class alongside the allowed data-* (callout styling hook)',
+    !!sDiv && sDiv.getAttribute('class') === 'callout',
+    'class=' + (sDiv && sDiv.getAttribute('class')),
+  );
 
   printResults();
 }

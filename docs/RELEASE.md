@@ -222,3 +222,88 @@ curl https://github.com/<owner>/<repo>/releases/latest/download/latest.json
 - [ ] `latest.json` in the repo root is updated with the correct version and asset URLs
 - [ ] Draft release published and `latest.json` uploaded as an asset
 - [ ] Endpoint is reachable: `curl -I https://github.com/<owner>/<repo>/releases/latest/download/latest.json` returns 200
+
+---
+
+## 9. Installer code signing (optional, add later)
+
+`.github/workflows/release.yml` builds on every `v*.*.*` tag push and checks
+that the tag matches `tauri.conf.json`, `Cargo.toml` and `package.json`. Every
+signing path is secret-driven: with no secrets you get working unsigned
+installers, and adding the secrets below switches signing on with no workflow
+edit. The run log prints a notice per platform saying which mode it used.
+
+Add secrets under **Settings -> Secrets and variables -> Actions**.
+
+### Unsigned defaults (today)
+
+| Platform | Output | What users see |
+|---|---|---|
+| macOS | `.dmg` / `.app`, **ad-hoc signed** (`APPLE_SIGNING_IDENTITY=-`) | "unidentified developer" prompt; right-click -> Open, or System Settings -> Privacy & Security -> Open Anyway. Ad-hoc avoids the unrecoverable "app is damaged" error on Apple Silicon. |
+| Windows | `.msi` + NSIS `.exe`, unsigned | SmartScreen "Windows protected your PC" -> More info -> Run anyway |
+| Linux | `.deb`, `.rpm`, `.AppImage`, unsigned | Nothing; Linux has no OS-level gate |
+
+Note: `.dmg` is macOS-only. Linux ships `.AppImage` (portable), `.deb`, and `.rpm`.
+
+### macOS: Developer ID signing + notarization
+
+Needs a paid Apple Developer Program membership.
+
+1. Create a **Developer ID Application** certificate, export it from Keychain
+   Access as `.p12` with a password, then base64 it:
+   `openssl base64 -A -in cert.p12 -out cert-base64.txt`
+2. For notarization, prefer an App Store Connect API key (Users and Access ->
+   Integrations -> Keys, role "Developer"). Download the `.p8` once.
+
+| Secret | Value | Required |
+|---|---|---|
+| `APPLE_CERTIFICATE` | contents of `cert-base64.txt` | yes (turns signing on) |
+| `APPLE_CERTIFICATE_PASSWORD` | `.p12` export password | yes |
+| `APPLE_SIGNING_IDENTITY` | e.g. `Developer ID Application: Name (TEAMID)` | no, inferred from the cert |
+| `APPLE_API_KEY` | API key ID | notarization, option A |
+| `APPLE_API_ISSUER` | issuer UUID | notarization, option A |
+| `APPLE_API_PRIVATE_KEY` | full text of the `.p8` file | notarization, option A |
+| `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID` | Apple ID, app-specific password, team ID | notarization, option B |
+
+If a certificate is set but no notarization secrets are, the build is signed
+but not notarized and the log warns. Gatekeeper still blocks that on first launch,
+so set up notarization too.
+
+### Windows: Authenticode
+
+Option A, `.pfx` file (works only if your CA issues an exportable key):
+
+| Secret / variable | Value |
+|---|---|
+| `WINDOWS_CERTIFICATE` (secret) | base64 of the `.pfx` (`[Convert]::ToBase64String([IO.File]::ReadAllBytes("cert.pfx"))`) |
+| `WINDOWS_CERTIFICATE_PASSWORD` (secret) | `.pfx` password |
+| `WINDOWS_TIMESTAMP_URL` (repo **variable**, optional) | defaults to `http://timestamp.digicert.com` |
+
+The workflow imports the cert and writes an uncommitted
+`src-tauri/tauri.windows.conf.json` with the thumbprint, which Tauri merges on
+Windows builds only.
+
+Option B, cloud/HSM signing: since mid-2023, CAs issue new OV/EV code-signing keys
+only on hardware tokens or cloud HSMs, so a `.pfx` is often not available. For
+Azure Artifact Signing (formerly Trusted Signing), replace the
+"Configure optional Windows code signing" step with one that sets
+`bundle.windows.signCommand` (see the Tauri Windows signing guide) and provides
+the Azure credentials as secrets.
+
+### Linux: AppImage GPG signature
+
+| Secret | Value |
+|---|---|
+| `LINUX_GPG_PRIVATE_KEY` | `gpg --armor --export-secret-keys <KEYID>` output |
+| `LINUX_GPG_PASSPHRASE` | key passphrase |
+| `LINUX_GPG_KEY_ID` | optional, specific key ID |
+
+AppImage does not verify this signature automatically. It only helps users who
+check it manually against a key you publish. `.deb`/`.rpm` signing applies only
+if you host an apt/yum repository, which this setup does not do.
+
+### Updater signing
+
+`TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (sections 1-3)
+are exported the same way. They are used only once `createUpdaterArtifacts` is
+`true`. Turning that on without the secret fails the build on purpose.

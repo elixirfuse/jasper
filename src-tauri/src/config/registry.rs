@@ -1,6 +1,6 @@
 use super::types::{GlobalConfig, VaultEntry};
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Add or dedup a vault by canonical path. Returns the id.
@@ -167,6 +167,43 @@ pub fn prune_missing(cfg: &mut GlobalConfig) -> Vec<String> {
 /// cold-start branch in `lib.rs` stays testable without a live window.
 pub fn should_show_starter(cfg: &GlobalConfig) -> bool {
     cfg.vaults.is_empty() || !cfg.vaults.values().any(|e| e.open)
+}
+
+/// If the registry (`cfg.vaults`) is empty and a legacy/configured `vault_path`
+/// points to a valid directory outside `install_dir`, register it and mark it
+/// `open: true` so startup opens it cleanly instead of dropping into the empty
+/// vault prompt. Returns `true` when `cfg` was modified.
+pub fn reconcile_legacy_vault_path(
+    cfg: &mut GlobalConfig,
+    install_dir: Option<&Path>,
+    gen_id: impl Fn() -> String,
+) -> bool {
+    if !cfg.vaults.is_empty() {
+        return false;
+    }
+    let raw = cfg.vault_path.trim();
+    if raw.is_empty() {
+        return false;
+    }
+    let Ok(canonical) = PathBuf::from(raw).canonicalize() else {
+        return false;
+    };
+    if !canonical.is_dir() {
+        return false;
+    }
+    if let Some(install) = install_dir {
+        if let Ok(install_canon) = install.canonicalize() {
+            if canonical.starts_with(&install_canon) {
+                return false;
+            }
+        }
+    }
+    let canon_str = canonical.to_string_lossy().into_owned();
+    let id = upsert_vault_by_path(cfg, &canon_str, gen_id);
+    if let Some(entry) = cfg.vaults.get_mut(&id) {
+        entry.open = true;
+    }
+    true
 }
 
 /// Return the ids of vaults flagged `open: true` in the registry — the set

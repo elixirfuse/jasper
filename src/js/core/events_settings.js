@@ -22,6 +22,10 @@ function bindSettingsEvents() {
       const readout = document.getElementById('font-size-value');
       if (readout) readout.textContent = e.target.value + 'px';
     }
+    const pm = /^periodic-(daily|weekly|monthly|quarterly)-format$/.exec(e.target.id);
+    if (pm && typeof _updatePeriodicFormatPreview === 'function') {
+      _updatePeriodicFormatPreview(pm[1], e.target.value);
+    }
   });
 
   // ── Appearance settings (color/font-size) — apply live + persist
@@ -29,7 +33,8 @@ function bindSettingsEvents() {
   // setVaultConfig (Rust memory) and are flushed to disk by a 1s debounced
   // saveVaultConfig. Live CSS vars are applied immediately.
   document.addEventListener('change', e => {
-    if (e.target.type === 'color') {
+    // Match by id: plugin addColorPicker inputs also bubble 'change' here.
+    if (e.target.id === 'accent-color-input') {
       document.documentElement.style.setProperty('--accent', e.target.value);
       document.documentElement.style.setProperty('--toggle-on', e.target.value);
       if (typeof _syncAccentSwatches === 'function') _syncAccentSwatches(e.target.value);
@@ -69,12 +74,29 @@ function bindSettingsEvents() {
       // OutsideVault on the next paste.
       const bad = /(^|[/\\])\.\.([/\\]|$)/.test(v) || v.startsWith('/') || v.includes('\\');
       if (bad) {
-        e.target.setCustomValidity('Subfolder must be a relative path inside the vault (no "..", leading "/", or "\\").');
+        e.target.setCustomValidity(I18n.t('settings.files.subfolder_invalid'));
         e.target.reportValidity();
       } else {
         e.target.setCustomValidity('');
         _setVaultConfigKey('attachment_subfolder_path', v);
       }
+    }
+    if (e.target.id === 'note-folder-input') {
+      // Same input-time traversal guard as the attachment subfolder; the
+      // backend (vault_config new_note_folder) re-validates on load.
+      const v = e.target.value.trim().replace(/\/+$/, '');
+      const bad = /(^|[/\\])\.\.([/\\]|$)/.test(v) || v.startsWith('/') || v.includes('\\');
+      if (bad) {
+        e.target.setCustomValidity(I18n.t('settings.files.subfolder_invalid'));
+        e.target.reportValidity();
+      } else {
+        e.target.setCustomValidity('');
+        _setVaultConfigKey('new_note_folder', v);
+      }
+    }
+    if (e.target.id === 'setting-note-location') {
+      const row = document.getElementById('note-folder-row');
+      if (row) row.style.display = e.target.value === 'specific' ? '' : 'none';
     }
     if (e.target.id === 'attachment-format-input') {
       _setVaultConfigKey('attachment_file_format', e.target.value);
@@ -83,7 +105,7 @@ function bindSettingsEvents() {
     if (e.target.id === 'setting-cli-enabled') {
       if (state.settings) state.settings.cli = e.target.checked;
       api.setCliEnabled(e.target.checked).catch(err => {
-        showToast(`CLI toggle failed: ${err.message || err.code || err}`);
+        showToast(I18n.t('settings.general.cli_toggle_failed', { message: err.message || err.code || err }));
       });
     }
     // Locale select (L10n): save to state.settings.locale, persist, set attribute, and call translateDOMTree.
@@ -93,6 +115,8 @@ function bindSettingsEvents() {
       _persistSettings();
       I18n.init(e.target.value);
       translateDOMTree(document.body);
+      if (typeof syncPeriodicWeekStart === 'function') syncPeriodicWeekStart();
+      if (typeof refreshSidebarViews === 'function') refreshSidebarViews();
     }
     // Date & time display prefs (global, jasper.json). Display-only: the
     // properties panel re-renders; stored frontmatter stays ISO. An invalid
@@ -107,11 +131,16 @@ function bindSettingsEvents() {
       }
       state.settings[DATETIME_KEYS[e.target.id]] = v;
       _persistSettings();
+      if (typeof syncPeriodicWeekStart === 'function') syncPeriodicWeekStart();
       if (typeof renderPropertiesPanel === 'function' && state.workspace) {
         try { renderPropertiesPanel(); } catch (_) { /* no active leaf */ }
       }
+      if (typeof refreshSidebarViews === 'function') refreshSidebarViews();
     }
     // Global flags persisted to jasper.json via setSettings.
+    // setting-auto-update gates the startup update check (core/updater.js);
+    // setting-gpu is applied by config/gpu.rs on the next launch. See the doc
+    // comments on GlobalConfig.update_disabled / disable_gpu (config/types.rs).
     if (e.target.id === 'setting-auto-update') {
       if (!state.settings) state.settings = {};
       state.settings.update_disabled = !e.target.checked;
@@ -121,15 +150,12 @@ function bindSettingsEvents() {
       if (!state.settings) state.settings = {};
       state.settings.disable_gpu = !e.target.checked;
       _persistSettings();
-    }
-    if (e.target.id === 'setting-frame') {
-      if (!state.settings) state.settings = {};
-      state.settings.frame = e.target.checked ? 'native' : 'custom';
-      _persistSettings();
+      if (typeof showToast === 'function') showToast(I18n.t('settings.appearance.gpu_restart_notice'));
     }
     // Show ribbon toggle: per-vault, persisted to app.json.
     if (e.target.id === 'toggle-ribbon-setting') {
       _setVaultConfigKey('show_ribbon', e.target.checked);
+      _applyLayoutFlags(state.vaultConfig || {});
     }
 
     // ── Per-vault editor / files / appearance settings (app.json) ──
@@ -165,6 +191,53 @@ function bindSettingsEvents() {
     const configKey = EDITOR_CONFIG_MAP[e.target.id];
     if (configKey) {
       _setVaultConfigKey(configKey, e.target.type === 'checkbox' ? e.target.checked : e.target.value);
+      if (configKey === 'show_edit_mode_status' && typeof updateViewModeStatus === 'function') {
+        updateViewModeStatus();
+      }
+      if (configKey === 'default_edit_mode' && typeof reapplyDefaultEditMode === 'function') {
+        reapplyDefaultEditMode();
+      }
+      if (LAYOUT_FLAG_KEYS.includes(configKey)) {
+        _applyLayoutFlags(state.vaultConfig || {});
+      }
+      if (configKey === 'properties_display' && typeof renderAllPropertiesPanels === 'function') {
+        renderAllPropertiesPanels();
+      }
+      if (typeof EDITOR_PREF_KEYS !== 'undefined' && EDITOR_PREF_KEYS.includes(configKey)
+          && typeof applyEditorPrefs === 'function') {
+        applyEditorPrefs();
+      }
+    }
+    const periodicMatch = /^periodic-(daily|weekly|monthly|quarterly)-(enabled|format|folder|template)$/.exec(e.target.id);
+    if (periodicMatch) {
+      const [, p, field] = periodicMatch;
+      if (field === 'enabled') {
+        _setVaultConfigKey(`periodic_${p}_enabled`, e.target.checked);
+      } else if (field === 'format') {
+        const err = typeof _updatePeriodicFormatPreview === 'function'
+          ? _updatePeriodicFormatPreview(p, e.target.value)
+          : (typeof validatePeriodicFormat === 'function' ? validatePeriodicFormat(e.target.value) : '');
+        if (err) {
+          e.target.setCustomValidity(err);
+          e.target.reportValidity();
+        } else {
+          e.target.setCustomValidity('');
+          _setVaultConfigKey(`periodic_${p}_format`, e.target.value.trim());
+        }
+      } else if (field === 'folder') {
+        const v = e.target.value;
+        const bad = /(^|[/\\])\.\.([/\\]|$)/.test(v) || v.startsWith('/') || v.includes('\\');
+        if (bad) {
+          e.target.setCustomValidity(I18n.t('settings.periodic.folder_invalid'));
+          e.target.reportValidity();
+        } else {
+          e.target.setCustomValidity('');
+          _setVaultConfigKey(`periodic_${p}_folder`, v.trim().replace(/^\/+|\/+$/g, ''));
+        }
+      } else if (field === 'template') {
+        _setVaultConfigKey(`periodic_${p}_template`, e.target.value);
+      }
+      if (typeof refreshSidebarViews === 'function') refreshSidebarViews();
     }
     // Base color scheme: global setting (light/dark/system), not per-vault.
     if (e.target.id === 'setting-color-scheme') {
@@ -195,20 +268,30 @@ function bindSettingsEvents() {
       if (typeof _syncReadingPresets === 'function') _syncReadingPresets(preset);
       _setVaultConfigKey('reading_font_preset', preset);
       // Clear custom font_family override so the chosen preset takes effect.
+      // Check the saved value: the select shows "" when the saved family isn't
+      // installed on this device, yet the override still applies.
       const ffSelect = document.getElementById('font-family-select');
-      if (ffSelect && ffSelect.value) {
-        ffSelect.value = '';
+      if ((state.vaultConfig && state.vaultConfig.font_family) || (ffSelect && ffSelect.value)) {
+        if (ffSelect) ffSelect.value = '';
         if (typeof _applyFontFamily === 'function') _applyFontFamily('');
         _setVaultConfigKey('font_family', '');
       }
+      return;
+    }
+    if (e.target.closest('#setting-check-update')) {
+      if (typeof manualCheckForUpdate === 'function') manualCheckForUpdate();
+      return;
+    }
+    if (e.target.closest('#setting-install-update')) {
+      if (typeof openPendingUpdateDialog === 'function') openPendingUpdateDialog();
       return;
     }
     const btn = e.target.closest('#setting-register-cli');
     if (!btn) return;
     btn.disabled = true;
     api.registerCli()
-      .then(path => showToast(`CLI registered: ${path}`))
-      .catch(err => showToast(`Register CLI failed: ${err.message || err.code || err}`))
+      .then(path => showToast(I18n.t('settings.general.cli_registered', { path })))
+      .catch(err => showToast(I18n.t('settings.general.register_cli_failed', { message: err.message || err.code || err })))
       .finally(() => { btn.disabled = false; });
   });
 }

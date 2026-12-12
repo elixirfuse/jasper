@@ -5,11 +5,11 @@
 //!   - `{{date}}` / `{{date:format}}` → current date (default YYYY-MM-DD)
 //!   - `{{time}}` / `{{time:format}}` → current time (default HH:mm)
 
-use serde::Serialize;
-use tauri::State;
+use crate::session::Session;
+use serde::{Deserialize, Serialize};
 
 use super::helpers::with_root;
-use crate::{fsio, AppState, VaultError};
+use crate::{fsio, VaultError};
 
 /// The template engine logic for expanding templates, substituting variables, and parsing frontmatter.
 pub mod engine;
@@ -27,7 +27,7 @@ pub struct TemplateExpansion {
 }
 
 /// A single frontmatter entry for template-property injection.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct TemplateFrontmatterEntry {
     pub key: String,
     pub value: String,
@@ -40,7 +40,7 @@ pub fn expand_template(
     rel: String,
     title: String,
     at_cursor_start: bool,
-    state: State<AppState>,
+    state: Session,
 ) -> Result<TemplateExpansion, VaultError> {
     with_root(&state, |root| {
         let raw = fsio::read_file_at(root, &rel)?;
@@ -69,6 +69,20 @@ pub fn expand_template(
     })
 }
 
+/// Merge template frontmatter `entries` into the LIVE editor buffer
+/// `content` (not disk, which is stale until autosave). Additive only; see
+/// [`crate::bases::frontmatter_set::add_missing_frontmatter_keys`]. Returns
+/// `None` when no key was added.
+#[tauri::command]
+pub fn merge_template_frontmatter(
+    content: String,
+    entries: Vec<TemplateFrontmatterEntry>,
+) -> Result<Option<String>, VaultError> {
+    let pairs: Vec<(String, String)> = entries.into_iter().map(|e| (e.key, e.value)).collect();
+    crate::bases::frontmatter_set::add_missing_frontmatter_keys(&content, &pairs)
+        .map_err(VaultError::Bases)
+}
+
 /// A single template file entry returned to the frontend.
 #[derive(Debug, Serialize)]
 pub struct TemplateEntry {
@@ -81,7 +95,7 @@ pub struct TemplateEntry {
 /// List all .md files inside the configured template folder.
 /// Returns an empty Vec if no template folder is configured.
 #[tauri::command]
-pub fn list_template_files(state: State<AppState>) -> Result<Vec<TemplateEntry>, VaultError> {
+pub fn list_template_files(state: Session) -> Result<Vec<TemplateEntry>, VaultError> {
     with_root(&state, |root| {
         let guard = state
             .active_vault_config

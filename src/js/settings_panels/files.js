@@ -31,6 +31,15 @@ SETTINGS_PANELS.files = `
         </select>
       </div>
     </div>
+    <div class="settings-item" id="note-folder-row" style="display:none">
+      <div class="settings-item-info">
+        <div class="settings-item-label" id="setting-files-note-folder-lbl" data-i18n-text="settings.files.note_folder_label">Folder for new notes</div>
+        <div class="settings-item-desc" id="setting-files-note-folder-desc" data-i18n-text="settings.files.note_folder_desc">Vault-relative folder used when location is "Specific folder".</div>
+      </div>
+      <div class="settings-item-control">
+        <input type="text" class="settings-input" id="note-folder-input" aria-labelledby="setting-files-note-folder-lbl" aria-describedby="setting-files-note-folder-desc" placeholder="Inbox" />
+      </div>
+    </div>
     <div class="settings-item">
       <div class="settings-item-info">
         <div class="settings-item-label" id="setting-files-attachment-loc-lbl" data-i18n-text="settings.files.attachment_location_label">Default location for new attachments</div>
@@ -50,7 +59,7 @@ SETTINGS_PANELS.files = `
         <div class="settings-item-desc" id="setting-files-subfolder-desc" data-i18n-text="settings.files.subfolder_desc">Vault-relative path used when location is "Specific folder".</div>
       </div>
       <div class="settings-item-control">
-        <input type="text" class="settings-input" id="attachment-subfolder-input" aria-labelledby="setting-files-subfolder-lbl" aria-describedby="setting-files-subfolder-desc" placeholder="attachments" data-i18n-placeholder="settings.files.subfolder_label" />
+        <input type="text" class="settings-input" id="attachment-subfolder-input" aria-labelledby="setting-files-subfolder-lbl" aria-describedby="setting-files-subfolder-desc" placeholder="attachments" />
       </div>
     </div>
     <div class="settings-item">
@@ -69,7 +78,7 @@ SETTINGS_PANELS.files = `
         <div class="settings-item-desc" id="setting-files-template-folder-desc" data-i18n-text="settings.files.template_folder_desc">Files in this folder will be available as templates. Leave empty to disable.</div>
       </div>
       <div class="settings-item-control">
-        <input type="text" class="settings-input" id="template-folder-input" aria-labelledby="setting-files-template-folder-lbl" aria-describedby="setting-files-template-folder-desc" placeholder="templates" data-i18n-placeholder="settings.files.template_folder_label" />
+        <input type="text" class="settings-input" id="template-folder-input" aria-labelledby="setting-files-template-folder-lbl" aria-describedby="setting-files-template-folder-desc" placeholder="templates" />
       </div>
     </div>
     <div class="settings-item">

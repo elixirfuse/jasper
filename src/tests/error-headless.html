@@ -164,6 +164,10 @@ const state = {
 
 const $  = id => document.getElementById(id);
 const $$ = sel => document.querySelectorAll(sel);
+
+// _escapeHtml lives in ui/file_tree.js, which this fixture does not load;
+// modals_common.js (showContextMenu, showConfirmDeleteDialog) calls it.
+function _escapeHtml(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
 </script>
 
 <!-- Load api.js (provides the global `api`) -->
@@ -359,6 +363,42 @@ async function runTests() {
     _deleteInvocations.length === 1,
     'invocations=' + JSON.stringify(_deleteInvocations)
   );
+
+  // ── 6. confirmNeeded omitted: per-vault confirm_delete decides ───────────
+  const dlg = document.getElementById('confirm-delete-dialog');
+  const savedCfg = state.vaultConfig;
+  state.vaultConfig = { confirm_delete: false, delete_mode: 'trash' };
+  _deleteInvocations = [];
+  const offResult = await api.deleteEntryConfirmed('notes/off.md');
+  assert(
+    'confirm_delete=false skips the dialog when confirmNeeded is omitted',
+    offResult === true && _deleteInvocations.length === 1 && dlg.classList.contains('hidden'),
+    'result=' + offResult + ' invocations=' + _deleteInvocations.length
+  );
+
+  // ── 7. permanent mode always confirms, even with confirm_delete=false ────
+  state.vaultConfig = { confirm_delete: false, delete_mode: 'permanent' };
+  _deleteInvocations = [];
+  const permPromise = api.deleteEntryConfirmed('notes/perm.md');
+  assert(
+    'permanent delete shows the dialog even with confirm_delete=false',
+    !dlg.classList.contains('hidden') && _deleteInvocations.length === 0,
+    'dialog=' + dlg.className
+  );
+  confirmDeleteCancel();
+  await permPromise;
+
+  // ── 8. default (confirm_delete unset) still confirms ─────────────────────
+  state.vaultConfig = { delete_mode: 'trash' };
+  const defPromise = api.deleteEntryConfirmed('notes/def.md');
+  assert(
+    'confirm_delete unset defaults to showing the dialog',
+    !dlg.classList.contains('hidden'),
+    'dialog=' + dlg.className
+  );
+  confirmDeleteCancel();
+  await defPromise;
+  state.vaultConfig = savedCfg;
 
   printResults();
 }

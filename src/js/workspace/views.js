@@ -97,6 +97,7 @@ function _afterTreeMutation(leafId) {
     unmountEditor(leafId);
     disposeGraphLeaf(leafId); // drop any graph state for the vanished leaf
     disposeCanvasLeaf(leafId); // drop any canvas state for the vanished leaf
+    if (typeof disposeWebViewerLeaf === 'function') disposeWebViewerLeaf(leafId);
     renderWorkspaceTree();
   }
 }
@@ -164,6 +165,7 @@ function closeActiveTab() {
     unmountEditor(closedLeafId);
     disposeGraphLeaf(closedLeafId); // drop any graph state for the replaced leaf
     disposeCanvasLeaf(closedLeafId); // drop any canvas state for the replaced leaf
+    if (typeof disposeWebViewerLeaf === 'function') disposeWebViewerLeaf(closedLeafId);
   }
   _afterTreeMutation(closedLeafId);
   requestSaveWorkspace();
@@ -206,6 +208,7 @@ async function popOutLeaf(leafId) {
   unmountEditor(leafId);
   disposeGraphLeaf(leafId);
   disposeCanvasLeaf(leafId);
+  if (typeof disposeWebViewerLeaf === 'function') disposeWebViewerLeaf(leafId);
   closeLeaf(state.workspace, leafId);
   state.workspace.floatingWindows.push(Object.assign({ tree: snapshot }, bounds));
   _afterTreeMutation(leafId);
@@ -228,6 +231,7 @@ function renderEditorForActiveTab(leafId) {
   const viewGraph     = _leafEl(leafId, 'view-graph');
   const viewCanvas    = _leafEl(leafId, 'view-canvas');
   const viewBase      = _leafEl(leafId, 'view-base');
+  const viewWebviewer = _leafEl(leafId, 'view-webviewer');
 
   // Hide all special views first; whichever registered view owns this tab's
   // type re-shows its own region from inside mount() below.
@@ -235,6 +239,8 @@ function renderEditorForActiveTab(leafId) {
   viewGraph?.classList.add('hidden');
   viewCanvas?.classList.add('hidden');
   viewBase?.classList.add('hidden');
+  viewWebviewer?.classList.add('hidden');
+  if (tab.type !== 'webviewer' && typeof hideWebViewerLeaf === 'function') hideWebViewerLeaf(leafId);
 
   // The empty-tab action menu belongs only to the 'empty' view; clear it here
   // so every other view starts clean (the 'empty' mount re-adds it).
@@ -373,7 +379,7 @@ function _showTabOverflowMenu(leafId, anchorEl) {
     if (fullyVisible) return;
     const title = _tabDisplayTitle(tab);
     items.push({
-      label: _escapeHtml(title) + (tab.dirty ? ' •' : ''),
+      label: title + (tab.dirty ? ' •' : ''),
       action: () => {
         leaf.activeTabId = tab.id;
         renderTabs(leafId);
@@ -447,7 +453,28 @@ function openFileInEditor(name, path, lineNo, opts) {
     : isBase
       ? { id, title: name, type: 'base', icon: 'base', path: path || null, dirty: false, content: null }
       : { id, title: name, type: 'md', path: path || null, dirty: false, content: '' };
+  const cfg = state.vaultConfig || {};
+  // Settings > Editor > Default view for new tabs. 'editing' leaves both
+  // flags unset so the tab follows default_edit_mode.
+  if (tab.type === 'md' && tab.path) {
+    if (cfg.default_view_mode === 'reading') tab.readingView = true;
+    else if (cfg.default_view_mode === 'source') tab.sourceMode = true;
+  }
   leaf.tabs.push(tab);
+  // Settings > Editor > Always focus new tabs: off means an explicit
+  // "open in new tab" lands in the background. Plain opens and splits always
+  // focus (there is no other tab to stay on in a fresh split).
+  const background = opts.newTab && !opts.splitDirection && cfg.always_focus_new_tabs === false
+    && leaf.activeTabId != null;
+  if (background) {
+    renderTabs(leaf.id);
+    requestSaveWorkspace();
+    if (path && !isCanvas && !isBase) {
+      api.readFile(path).then(text => { tab.content = text; })
+        .catch(err => showToast(`Open failed: ${err.message || err.code}`));
+    }
+    return;
+  }
   leaf.activeTabId = id;
   renderTabs(leaf.id);
   renderEditorForActiveTab(leaf.id);

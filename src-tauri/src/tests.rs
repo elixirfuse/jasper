@@ -5,7 +5,7 @@ use crate::protocol::{
     ByteRange,
 };
 use std::fs;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::http::header;
 use tauri::http::Response;
 

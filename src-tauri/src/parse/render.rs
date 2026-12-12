@@ -1,4 +1,21 @@
-use pulldown_cmark::{Options, Parser};
+use pulldown_cmark::{CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use std::collections::HashMap;
+
+/// Heading metadata extracted while rendering a Markdown note for Publish.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublishHeading {
+    pub level: u8,
+    pub text: String,
+    pub id: String,
+}
+
+/// Result of rendering a Markdown note for Jasper Publish.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderedPublishPage {
+    pub html: String,
+    pub headings: Vec<PublishHeading>,
+    pub plain_excerpt: String,
+}
 
 /// Render `markdown` to sanitized HTML with resolved wikilinks.
 ///
@@ -13,8 +30,10 @@ use pulldown_cmark::{Options, Parser};
 /// reading-view `innerHTML` sink unstripped. The builder starts from ammonia's
 /// defaults (drops `<script>`, event-handler attributes, `javascript:` URIs,
 /// keeps normal markdown-rendered tags) and additionally allows the `class`
-/// and `data-*` attribute prefixes so the unresolved-wikilink markup
-/// (`data-wikilink`, `wikilink-unresolved`) the frontend relies on survives.
+/// attribute plus — per tag, by name — the four `data-*` attributes the
+/// renderer itself emits, so the unresolved-wikilink markup (`data-wikilink`,
+/// `wikilink-unresolved`) the frontend relies on survives. Raw-HTML `data-*`
+/// written in a note is stripped (see the note at the builder below).
 /// The frontend additionally runs DOMPurify as defense-in-depth (§8 XSS gate).
 ///
 /// Media embeds (§3/§8): `audio`, `video`, and `source` are NOT in ammonia's
@@ -65,14 +84,24 @@ pub fn render(markdown: &str, resolve_wikilink: impl Fn(&str) -> Option<String>)
     // Sanitize: strip raw HTML / event-handler attributes / dangerous URIs
     // before the string leaves the backend. This is the primary XSS gate;
     // the frontend re-sanitizes with DOMPurify as defense-in-depth. We keep
-    // `class` and `data-*` attributes so frontend CSS hooks (broken-link
-    // styling, embed selectors) survive the sanitize pass. Ammonia passes
-    // relative URLs (e.g. `src="Notes/photo.png"`) through unchanged by
-    // default, so the vault-relative `src` emitted by `preprocess_links`
-    // reaches the frontend intact for its `jasper-vault://` rewrite.
+    // `class` so frontend CSS hooks survive the sanitize pass, and allow
+    // `data-*` ONLY by exact name on the tag that carries it — a blanket
+    // `data-` prefix looks inert, but the frontend's delegated `[data-action]`
+    // click handler (events.js) runs any surviving `data-action` as an app
+    // command, so a note's raw `<span data-action="create-base">` could drive
+    // the app on click (the CVE-2026-104077 shape: "just data" promoted into
+    // an action by a consumer). The frontend DOMPurify config mirrors these
+    // names (reading_view.js) — by name only, it has no per-tag form; this
+    // pass is what scopes each to its tag. Ammonia passes relative URLs (e.g.
+    // `src="Notes/photo.png"`) through unchanged, so the vault-relative `src`
+    // emitted by `preprocess_links` reaches the frontend for its rewrite.
     ammonia::Builder::default()
         .add_generic_attributes(&["class"])
-        .add_generic_attribute_prefixes(&["data-"])
+        // KEEP IN SYNC with the four emitted attributes above and with
+        // `_DOMPURIFY_MEDIA_CONFIG` (src/js/editor/reading_view.js).
+        .add_tag_attributes("a", &["data-wikilink"])
+        .add_tag_attributes("span", &["data-embed"])
+        .add_tag_attributes("div", &["data-callout", "data-callout-fold"])
         // Media embed tags (§3/§8): `audio`/`video`/`source` are absent from
         // ammonia's default tag set, and even after allowlisting the tags
         // themselves ammonia does not by default permit `src` on them — so a
@@ -100,6 +129,212 @@ pub fn render(markdown: &str, resolve_wikilink: impl Fn(&str) -> Option<String>)
         .add_url_schemes(&["jasper-vault", "jasper", "obsidian"])
         .clean(&html_output)
         .to_string()
+}
+
+/// Render `markdown` to sanitized static-site HTML for Jasper Publish.
+///
+/// Shares the wikilink/comment/callout/highlight/footnote pipeline as [`render`],
+/// while additionally:
+/// - Resolving embeds separately from wikilinks so static asset paths work.
+/// - Converting soft line breaks to `<br>` when `strict_line_breaks == false`.
+/// - Emitting deterministic `id` attributes on `h1`..`h6` for the TOC outline.
+/// - Extracting a plain-text excerpt for search indexing & hover previews.
+pub fn render_for_publish(
+    markdown: &str,
+    strict_line_breaks: bool,
+    resolve_wikilink: impl Fn(&str) -> Option<String>,
+    resolve_embed: impl Fn(&str) -> Option<String>,
+) -> RenderedPublishPage {
+    let body = crate::parse::extract::skip_frontmatter(markdown);
+    let stripped = strip_comments(body);
+    let preprocessed = preprocess_links_split(&stripped, &resolve_wikilink, &resolve_embed);
+
+    let opts = Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TABLES
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_MATH
+        | Options::ENABLE_FOOTNOTES;
+    let parser = Parser::new_ext(&preprocessed, opts);
+    let mut events = super::inline::transform(parser);
+    if !strict_line_breaks {
+        for ev in &mut events {
+            if matches!(ev, Event::SoftBreak) {
+                *ev = Event::HardBreak;
+            }
+        }
+    }
+
+    let (events, headings, plain_excerpt) = annotate_headings_and_excerpt(events);
+    let mut html_output = String::with_capacity(preprocessed.len() + 128);
+    pulldown_cmark::html::push_html(&mut html_output, events.into_iter());
+    let html_output = apply_image_sizes(&html_output);
+
+    let clean_html = ammonia::Builder::default()
+        .add_generic_attributes(&["class"])
+        .add_tag_attributes("a", &["data-wikilink"])
+        .add_tag_attributes("span", &["data-embed"])
+        .add_tag_attributes("div", &["data-callout", "data-callout-fold", "dir", "id"])
+        .add_tag_attributes("sup", &["id"])
+        .add_tag_attributes("h1", &["id"])
+        .add_tag_attributes("h2", &["id"])
+        .add_tag_attributes("h3", &["id"])
+        .add_tag_attributes("h4", &["id"])
+        .add_tag_attributes("h5", &["id"])
+        .add_tag_attributes("h6", &["id"])
+        .add_tags(&["audio", "video", "source"])
+        .add_tag_attributes("audio", &["src", "controls"])
+        .add_tag_attributes("video", &["src", "controls"])
+        .add_tag_attributes("source", &["src"])
+        .id_prefix(Some(super::inline::ID_PREFIX))
+        .clean(&html_output)
+        .to_string();
+
+    RenderedPublishPage {
+        html: clean_html,
+        headings,
+        plain_excerpt,
+    }
+}
+
+fn heading_level_num(level: HeadingLevel) -> u8 {
+    match level {
+        HeadingLevel::H1 => 1,
+        HeadingLevel::H2 => 2,
+        HeadingLevel::H3 => 3,
+        HeadingLevel::H4 => 4,
+        HeadingLevel::H5 => 5,
+        HeadingLevel::H6 => 6,
+    }
+}
+
+fn slugify_heading(text: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    if trimmed.is_empty() {
+        "section".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn annotate_headings_and_excerpt<'a>(
+    events: Vec<Event<'a>>,
+) -> (Vec<Event<'a>>, Vec<PublishHeading>, String) {
+    let mut out = Vec::with_capacity(events.len() + 16);
+    let mut headings = Vec::new();
+    let mut used_ids: HashMap<String, usize> = HashMap::new();
+    let mut excerpt = String::new();
+    let mut in_code_block = false;
+    let mut i = 0;
+
+    while i < events.len() {
+        match &events[i] {
+            Event::Start(Tag::CodeBlock(_)) => {
+                in_code_block = true;
+                out.push(events[i].clone());
+                i += 1;
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                in_code_block = false;
+                out.push(events[i].clone());
+                i += 1;
+            }
+            Event::Start(Tag::Heading { level, .. }) => {
+                let lvl = heading_level_num(*level);
+                let mut inner = Vec::new();
+                let mut text = String::new();
+                i += 1;
+                while i < events.len() {
+                    if matches!(events[i], Event::End(TagEnd::Heading(_))) {
+                        i += 1;
+                        break;
+                    }
+                    match &events[i] {
+                        Event::Text(t) | Event::Code(t) => text.push_str(t),
+                        _ => {}
+                    }
+                    inner.push(events[i].clone());
+                    i += 1;
+                }
+                let base = format!("h-{}", slugify_heading(&text));
+                let count = used_ids.entry(base.clone()).or_insert(0);
+                *count += 1;
+                let raw_id = if *count == 1 {
+                    base
+                } else {
+                    format!("{base}-{}", *count)
+                };
+                let prefixed_id = format!("{}{}", super::inline::ID_PREFIX, raw_id);
+                headings.push(PublishHeading {
+                    level: lvl,
+                    text: text.trim().to_owned(),
+                    id: prefixed_id,
+                });
+                out.push(Event::Html(CowStr::from(format!(
+                    "<h{lvl} id=\"{raw_id}\">"
+                ))));
+                out.extend(inner);
+                out.push(Event::Html(CowStr::from(format!("</h{lvl}>"))));
+            }
+            Event::Text(t) if !in_code_block && excerpt.len() < 280 => {
+                if !excerpt.is_empty() && !excerpt.ends_with(' ') {
+                    excerpt.push(' ');
+                }
+                excerpt.push_str(t.trim());
+                out.push(events[i].clone());
+                i += 1;
+            }
+            _ => {
+                out.push(events[i].clone());
+                i += 1;
+            }
+        }
+    }
+    let clean_excerpt: String = excerpt
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(220)
+        .collect();
+    (out, headings, clean_excerpt)
+}
+
+fn preprocess_links_split(
+    s: &str,
+    resolve_wikilink: &impl Fn(&str) -> Option<String>,
+    resolve_embed: &impl Fn(&str) -> Option<String>,
+) -> String {
+    use crate::parse::scanner::{scan, Span};
+    let mut out = String::with_capacity(s.len() + 64);
+    scan(s, |span| match span {
+        Span::Text(t) => out.push_str(t),
+        Span::Tag { .. } => {}
+        Span::Link(link) => {
+            if link.is_embed {
+                emit_link(link.inner, true, &s[link.range], resolve_embed, &mut out);
+            } else {
+                emit_link(
+                    link.inner,
+                    false,
+                    &s[link.range],
+                    resolve_wikilink,
+                    &mut out,
+                );
+            }
+        }
+    });
+    out
 }
 
 /// Rewrite `![[embed]]` and `[[wikilink]]` syntax to HTML, skipping fenced and
@@ -378,3 +613,7 @@ fn size_img_tag(tag: &str) -> String {
     }
     new
 }
+
+#[cfg(test)]
+#[path = "render_tests.rs"]
+mod tests;

@@ -25,6 +25,26 @@ const _DOMPURIFY_MEDIA_CONFIG = {
   // (the backend's ammonia pass allows the same two). Clicks on them are
   // intercepted and validated by deep_link.js -> handle_deep_link.
   ALLOWED_URI_REGEXP: /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix|jasper|obsidian):|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i,
+  // data-* allowlist — mirrors the backend's ammonia config (parse/render.rs).
+  // The ONLY data-* attributes that survive are the four the renderer itself
+  // emits. DOMPurify passes every data-* attribute by default and never looks
+  // at the value ("it's always URI safe"), and the app's delegated
+  // [data-action] click handler (events.js) turns a surviving data-action into
+  // an app command — so a note's raw `<span data-action="create-base">` could
+  // drive the app on click. That is the CVE-2026-104077 shape: an attribute the
+  // sanitizer passes because it is "just data", promoted by a consumer into an
+  // action. ALLOW_DATA_ATTR: false turns off the blanket pass, ADD_ATTR
+  // re-admits the four by name, and ADD_URI_SAFE_ATTR keeps their values exempt
+  // from the URI check, as they were before.
+  // By NAME only: DOMPurify has no per-tag attribute form, so the four also
+  // survive on other tags here (ammonia is the layer that scopes each to its
+  // tag). That is fine: this pass only ever re-sanitizes output ammonia has
+  // already tag-scoped, and nothing promotes these four into a URL, a frame or
+  // a command (`data-wikilink` is a hover-preview lookup in page_preview.js;
+  // the rest are CSS hooks). Do not add a consumer that does.
+  ALLOW_DATA_ATTR: false,
+  ADD_ATTR: ['data-wikilink', 'data-embed', 'data-callout', 'data-callout-fold'],
+  ADD_URI_SAFE_ATTR: ['data-wikilink', 'data-embed', 'data-callout', 'data-callout-fold'],
 };
 
 // ── Reading-view helpers ──────────────────────────────────
@@ -70,7 +90,7 @@ async function _showReadingView(tab, leafId) {
     // no ```mermaid fence skip mermaid.js entirely (zero load cost).
     // Skip if the pane was detached during the media-src await (tab switch),
     // mirroring the fresh-fetch path's active-tab re-check below.
-    if (rv.isConnected) await runPostProcessors(rv);
+    if (rv.isConnected) await runPostProcessors(rv, tab.path);
     return;
   }
 
@@ -88,7 +108,7 @@ async function _showReadingView(tab, leafId) {
       // Post-processor sweep (§8 line 328) — fresh-fetch path. See the cached
       // path above for the rationale; both inject sites must run it so a
       // cache hit and a cache miss both render diagrams.
-      await runPostProcessors(rv);
+      await runPostProcessors(rv, tab.path);
     }
   } catch (err) {
     rv.innerHTML = `<p class="reading-view-error">Render failed: ${_escapeHtml(String(err.message || err.code))}</p>`;

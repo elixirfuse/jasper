@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Instant;
@@ -49,6 +49,12 @@ pub struct JasperGpuView {
     pub(super) vault_accent: Option<Rgba>,
     pub(super) status_notice: Option<StatusNotice>,
     pending_sample: Rc<RefCell<Option<FrameSample>>>,
+    /// When the previous frame's probe painted; feeds `FrameSample::interval_us`.
+    last_paint: Rc<Cell<Option<Instant>>>,
+    /// Status-bar GPU label from `Window::gpu_specs()`, probed once. gpui
+    /// 0.2.2 only reports it on Linux (Vulkan); `None` on macOS and Windows.
+    pub(super) gpu_label: Option<String>,
+    gpu_probed: bool,
     /// Bumped per navigation request; stale background results are dropped.
     pub(super) nav_generation: u64,
 }
@@ -76,6 +82,9 @@ impl JasperGpuView {
             vault_accent: None,
             status_notice: None,
             pending_sample: Rc::new(RefCell::new(None)),
+            last_paint: Rc::new(Cell::new(None)),
+            gpu_label: None,
+            gpu_probed: false,
             nav_generation: 0,
         }
     }
@@ -135,7 +144,20 @@ impl Default for JasperGpuView {
 }
 
 impl Render for JasperGpuView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.gpu_probed {
+            self.gpu_probed = true;
+            self.gpu_label = window.gpu_specs().map(|specs| {
+                // Software rasterizers (llvmpipe/lavapipe) are the usual reason
+                // a Linux run misses 120 Hz, so call it out explicitly.
+                if specs.is_software_emulated {
+                    format!("software rendering ({})", specs.device_name)
+                } else {
+                    specs.device_name
+                }
+            });
+        }
+
         if let Some(prev) = self.pending_sample.borrow_mut().take() {
             self.session.record_frame(prev);
         }
@@ -178,6 +200,7 @@ impl Render for JasperGpuView {
         let probe_prepaint = probe.clone();
         let probe_paint = probe;
         let pending_for_paint = self.pending_sample.clone();
+        let last_paint = self.last_paint.clone();
         let telemetry_probe = canvas(
             move |_bounds, _window, _cx| {
                 probe_prepaint.borrow_mut().prepaint_end = Some(Instant::now());
@@ -188,10 +211,12 @@ impl Render for JasperGpuView {
                 let prepaint_end = p.prepaint_end.unwrap_or(now);
                 let layout_us = prepaint_end.duration_since(p.frame_start).as_micros() as u64;
                 let paint_us = now.duration_since(prepaint_end).as_micros() as u64;
+                let interval_us = FrameSample::interval_from(last_paint.replace(Some(now)), now);
                 *pending_for_paint.borrow_mut() = Some(FrameSample {
                     parse_us: p.parse_us,
                     layout_us,
                     paint_us,
+                    interval_us,
                     visible_lines: p.visible_lines,
                     total_lines: p.total_lines,
                 });

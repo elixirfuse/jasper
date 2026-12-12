@@ -11,12 +11,17 @@
 // Opened non-dismissable when no vault is loaded (nothing to fall back to),
 // dismissable from the bottom-left vault-name switcher.
 let _vaultManagerDismissable = true;
+const _vaultPathById = new Map();
 
 function openVaultManager(opts) {
   opts = opts || {};
   _vaultManagerDismissable = opts.dismissable !== false;
   const closeBtn = $('vault-manager-close');
   if (closeBtn) closeBtn.style.display = _vaultManagerDismissable ? '' : 'none';
+  $('vault-manager-bypass')?.classList.toggle('hidden', _vaultManagerDismissable);
+  // Import writes into the open vault, so it needs one.
+  const importBtn = $('vault-import-btn');
+  if (importBtn) importBtn.disabled = !(typeof state !== 'undefined' && state.vaultOpen);
   _hideVaultCreateForm();
   $('vault-manager-modal').classList.remove('hidden');
   renderVaultManagerList();
@@ -42,6 +47,8 @@ async function renderVaultManagerList() {
   let vaults = [];
   try { vaults = await api.listVaults(); } catch (e) { console.error('listVaults failed:', e); }
   vaults = (vaults || []).slice().sort((a, b) => (b.ts || 0) - (a.ts || 0));
+  _vaultPathById.clear();
+  vaults.forEach(v => { if (v && v.id) _vaultPathById.set(v.id, v.path || ''); });
 
   if (!vaults.length) {
     list.innerHTML = `<div class="vault-empty" data-i18n-text="vault.none">No vaults yet. Create one or open a folder.</div>`;
@@ -68,10 +75,10 @@ async function renderVaultManagerList() {
   list.querySelectorAll('.vault-row').forEach(row => {
     const id = row.dataset.id;
     const main = row.querySelector('[data-role="open"]');
-    // Plain click and Cmd/Ctrl-click both REPLACE this window's vault: one
-    // process-wide vault identity means a second full-vault window is not
-    // supported (blocked on the per-window identity design). Cmd/Ctrl-click
-    // is the documented explicit "open here" gesture (vault.open_here_hint).
+    // One vault per window (Obsidian's model): a plain click opens the vault
+    // in its own window when this window already shows a vault (or focuses
+    // the window that has it); Cmd/Ctrl-click replaces this window's vault
+    // (vault.open_here_hint). With no vault here, a click opens it here.
     if (main) {
       main.title = I18n.t('vault.open_here_hint');
       main.addEventListener('click', e => _vaultManagerOpen(id, { replace: !!(e.metaKey || e.ctrlKey) }));
@@ -81,15 +88,28 @@ async function renderVaultManagerList() {
   });
 }
 
-// opts.replace (Cmd/Ctrl-click) is accepted for clarity; plain click already
-// replaces, so both go through the same single-window open path.
+// opts.replace (Cmd/Ctrl-click) forces "open in this window".
 async function _vaultManagerOpen(id, opts) {
-  void opts;
+  const replace = !!(opts && opts.replace);
+  const st = typeof state !== 'undefined' ? state : {};
+  const here = replace || !st.vaultOpen || st.activeVaultId === id ||
+    typeof api.openVaultWindow !== 'function';
   try {
+    if (!here) {
+      await api.openVaultWindow(id);
+      closeVaultManager(true);
+      return;
+    }
     const nodes = await api.openVault(id);
-    await _applyOpenedVault(nodes);
+    await _applyOpenedVault(nodes, { id, path: _vaultPathById.get(id) || '' });
     closeVaultManager(true);
   } catch (err) {
+    // The backend focused the window that already has this vault open.
+    if (err && err.code === 'AlreadyExists') {
+      showToast(I18n.t('vault.open_elsewhere'));
+      closeVaultManager(true);
+      return;
+    }
     showToast(`${I18n.t('vault.open_failed')}: ${err.message || err.code}`);
   }
 }
@@ -107,9 +127,16 @@ async function _vaultManagerRemove(id) {
 function _showVaultCreateForm() {
   $('vault-create-form')?.classList.remove('hidden');
   $('vault-manager-actions')?.classList.add('hidden');
+  _clearVaultCreateConflict();
   const nameEl = $('vault-create-name');
   const parentEl = $('vault-create-parent');
-  if (nameEl) nameEl.value = '';
+  if (nameEl) {
+    nameEl.value = '';
+    if (!nameEl._conflictBound) {
+      nameEl._conflictBound = true;
+      nameEl.addEventListener('input', _clearVaultCreateConflict);
+    }
+  }
   if (parentEl) parentEl.value = '';
   _populateVaultCopyFrom();
   setTimeout(() => nameEl && nameEl.focus(), 50);
@@ -154,28 +181,83 @@ function _vaultCopySelection() {
 function _hideVaultCreateForm() {
   $('vault-create-form')?.classList.add('hidden');
   $('vault-manager-actions')?.classList.remove('hidden');
+  _clearVaultCreateConflict();
+}
+
+function _clearVaultCreateConflict() {
+  $('vault-create-conflict')?.classList.add('hidden');
+  $('vault-conflict-overwrite')?.classList.add('hidden');
+  $('vault-conflict-note')?.classList.add('hidden');
+}
+
+function _showVaultCreateConflict(info) {
+  const box = $('vault-create-conflict');
+  if (!box) return;
+  let msgKey = 'vault.exists_folder';
+  if (info.has_jasper) msgKey = 'vault.exists_jasper';
+  else if (info.has_obsidian) msgKey = 'vault.exists_obsidian';
+  else if (info.is_empty) msgKey = 'vault.exists_empty';
+
+  const msgEl = $('vault-conflict-msg');
+  if (msgEl) msgEl.textContent = I18n.t(msgKey, { count: info.entry_count });
+  const pathEl = $('vault-conflict-path');
+  if (pathEl) pathEl.textContent = info.target_path || '';
+
+  const openBtn = $('vault-conflict-open');
+  if (openBtn) {
+    const openKey = info.is_empty ? 'vault.use_empty_folder' : 'vault.open_existing';
+    openBtn.setAttribute('data-i18n-text', openKey);
+    openBtn.textContent = I18n.t(openKey);
+  }
+  $('vault-conflict-overwrite')?.classList.toggle('hidden', !!info.is_empty);
+  $('vault-conflict-note')?.classList.toggle('hidden', !!info.is_empty);
+  box.classList.remove('hidden');
 }
 
 async function _vaultManagerBrowse() {
   try {
     const folder = await api.pickFolder();
-    if (folder) $('vault-create-parent').value = folder;
+    if (folder) {
+      $('vault-create-parent').value = folder;
+      _clearVaultCreateConflict();
+    }
   } catch (e) { console.error('pickFolder failed:', e); }
 }
 
-async function _vaultManagerCreateConfirm() {
+async function _vaultManagerCreateConfirm(mode) {
   const name = ($('vault-create-name')?.value || '').trim();
   const parent = ($('vault-create-parent')?.value || '').trim();
   if (!name) { showToast(I18n.t('vault.need_name')); return; }
   if (!parent) { showToast(I18n.t('vault.need_location')); return; }
   try {
     const { copyFrom, copy } = _vaultCopySelection();
-    const nodes = await api.createVault(parent, name, copyFrom, copy);
+    const nodes = mode
+      ? await api.createVault(parent, name, copyFrom, copy, mode)
+      : await api.createVault(parent, name, copyFrom, copy);
+    _clearVaultCreateConflict();
     await _applyOpenedVault(nodes);
     closeVaultManager(true);
   } catch (err) {
+    if (!mode && err && err.code === 'AlreadyExists' && typeof api.inspectVaultTarget === 'function') {
+      let info = null;
+      try { info = await api.inspectVaultTarget(parent, name); } catch (_) { info = null; }
+      if (info && info.exists) {
+        if (info.nested_conflict) { showToast(I18n.t('vault.exists_nested')); return; }
+        if (!info.is_dir || info.is_symlink) { showToast(I18n.t('vault.exists_not_dir')); return; }
+        _showVaultCreateConflict(info);
+        return;
+      }
+    }
     showToast(`${I18n.t('vault.create_failed')}: ${err.message || err.code}`);
   }
+}
+
+function _vaultManagerBrowseWithout() {
+  closeVaultManager(true);
+  if (typeof api.promoteStarterWindow === 'function') {
+    api.promoteStarterWindow().catch(() => {});
+  }
+  if (typeof updateVaultNameLabel === 'function') updateVaultNameLabel(null);
 }
 
 async function _vaultManagerOpenFolder() {

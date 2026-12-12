@@ -38,6 +38,7 @@ function mountEditor(leafId, docText) {
   // when the view is still connected to THIS host; otherwise destroy + recreate.
   let handle = editorHandles.get(leafId);
   if (handle && host.contains(handle._view().dom)) {
+    if (typeof closeSlashCommands === 'function') closeSlashCommands();
     handle.setDoc(docText || '');
     return handle;
   }
@@ -46,15 +47,115 @@ function mountEditor(leafId, docText) {
     editorHandles.delete(leafId);
   }
 
+  const leaf = typeof findNodeById === 'function' && state.workspace
+    ? findNodeById(state.workspace.root, leafId)
+    : null;
+  const activeTab = leaf && leaf.tabs ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
+  const initialMode = (activeTab && typeof _tabIsSourceMode === 'function' && _tabIsSourceMode(activeTab))
+    ? 'source'
+    : 'live';
+
   handle = CM.create(host, {
     initialDoc: docText || '',
+    mode: initialMode,
     vim: state.vimMode,
+    slashSuggest: typeof createSlashSuggestHooks === 'function' ? createSlashSuggestHooks(leafId) : null,
     onChange: (doc) => onEditorDocChange(leafId, doc),
     onLinkClick: (href) => onEditorLinkClick(href),
+    onTagClick: (tag) => {
+      if (typeof _runVaultSearch === 'function') _runVaultSearch('tag:#' + tag);
+    },
+    onExternalLinkClick: (href) => {
+      if (typeof href !== 'string' || !href) return;
+      if (/^https?:\/\//i.test(href)) {
+        onEditorLinkClick(href);
+        return;
+      }
+      const a = document.createElement('a');
+      a.href = href;
+      a.rel = 'noopener noreferrer';
+      a.click();
+    },
+    parseLivePreview: (window.__TAURI__ && typeof api !== 'undefined' && typeof api.parseLivePreview === 'function')
+      ? (doc, rel) => api.parseLivePreview(doc, rel)
+      : undefined,
+    renderMarkdownFragment: (window.__TAURI__ && typeof api !== 'undefined' && typeof api.renderMarkdownFragment === 'function')
+      ? (md) => api.renderMarkdownFragment(md)
+      : undefined,
+    getActivePath: () => {
+      const curLeaf = typeof findNodeById === 'function' && state.workspace
+        ? findNodeById(state.workspace.root, leafId)
+        : null;
+      const curTab = curLeaf && curLeaf.tabs ? curLeaf.tabs.find(t => t.id === curLeaf.activeTabId) : null;
+      return curTab && curTab.path != null ? curTab.path : null;
+    },
     onPaste: (payload) => handleEditorPaste(leafId, payload),
+    prefs: _editorPrefs(),
   });
   editorHandles.set(leafId, handle);
   return handle;
+}
+
+// Vault-config keys that drive the CM6 prefs compartment (cm-editor.js
+// prefsExtensions). Missing keys fall back to the bundle's DEFAULT_PREFS.
+const EDITOR_PREF_KEYS = [
+  'show_line_numbers', 'fold_heading', 'fold_indent', 'show_indentation_guides',
+  'spellcheck', 'auto_pair_brackets', 'smart_indent_lists',
+  'paste_html_to_markdown', 'readable_line_length',
+];
+function _editorPrefs() {
+  const cfg = (typeof state !== 'undefined' && state.vaultConfig) || {};
+  const prefs = {};
+  for (const k of EDITOR_PREF_KEYS) {
+    if (typeof cfg[k] === 'boolean') prefs[k] = cfg[k];
+  }
+  return prefs;
+}
+
+// Push the current vault prefs into every live editor (settings toggle or
+// config hot-reload). Handles whose reconfigure predates prefs are skipped.
+function applyEditorPrefs() {
+  const prefs = _editorPrefs();
+  editorHandles.forEach((handle) => {
+    if (handle && typeof handle.reconfigure === 'function') handle.reconfigure({ prefs });
+  });
+}
+
+// Build an internal link to vault file `targetRel` from note `sourceRel`,
+// honoring Settings > Files and links:
+//   use_wikilinks (default on): [[x]] vs [](x)
+//   new_link_format: shortest (basename unless another file shares it),
+//                    relative (from the source note's folder), absolute.
+// Wikilinks drop a note's .md (Obsidian style); markdown links keep it and
+// percent-encode spaces so the URL parses.
+function formatInternalLink(targetRel, sourceRel, opts) {
+  const cfg = (typeof state !== 'undefined' && state.vaultConfig) || {};
+  const embed = !!(opts && opts.embed);
+  const wiki = cfg.use_wikilinks !== false;
+  const fmt = cfg.new_link_format || 'shortest';
+  const base = _basenameOf(targetRel);
+  let path;
+  if (fmt === 'absolute') {
+    path = targetRel;
+  } else if (fmt === 'relative') {
+    const from = sourceRel && sourceRel.includes('/') ? sourceRel.split('/').slice(0, -1) : [];
+    const to = targetRel.split('/');
+    let i = 0;
+    while (i < from.length && i < to.length - 1 && from[i] === to[i]) i++;
+    path = [...Array(from.length - i).fill('..'), ...to.slice(i)].join('/');
+  } else {
+    const lower = base.toLowerCase();
+    const clash = typeof VAULT !== 'undefined' && VAULT.some(n =>
+      n.type === 'file' && n.rel_path !== targetRel && String(n.name).toLowerCase() === lower);
+    path = clash ? targetRel : base;
+  }
+  if (wiki) {
+    const shown = /\.md$/i.test(path) ? path.slice(0, -3) : path;
+    return `${embed ? '!' : ''}[[${shown}]]`;
+  }
+  const label = /\.md$/i.test(base) ? base.slice(0, -3) : base;
+  const url = path.split('/').map(encodeURIComponent).join('/');
+  return `${embed ? '!' : ''}[${embed ? '' : label}](${url})`;
 }
 
 // Immediately flush every pending debounced editor write, cancelling all
@@ -88,6 +189,7 @@ function flushEditorSavesNow() {
 
 // Tear down `leafId`'s CM6 editor (called when leaving edit mode for reading/graph).
 function unmountEditor(leafId) {
+  if (typeof closeSlashCommands === 'function') closeSlashCommands();
   flushPendingSave(leafId); // don't lose a sub-500ms edit when leaving edit mode
   const handle = editorHandles.get(leafId);
   if (handle) {
@@ -214,6 +316,18 @@ function onEditorDocChange(leafId, doc) {
 // rather than second-guessing it with the weaker scan.
 async function onEditorLinkClick(href) {
   const target = href;
+  if (/^https?:\/\//i.test(target)) {
+    if (typeof isWebViewerEnabled === 'function' && isWebViewerEnabled()
+      && (!state.vaultConfig || state.vaultConfig.webviewer_open_external_urls !== false)
+      && typeof openUrlInWebViewer === 'function') {
+      openUrlInWebViewer(target, { newTab: true });
+      return;
+    }
+    if (window.__TAURI__ && typeof api.webviewerOpenExternal === 'function') {
+      api.webviewerOpenExternal(target).catch(() => {});
+    }
+    return;
+  }
   let rel;
   if (window.__TAURI__) {
     try {
@@ -259,7 +373,7 @@ async function handleEditorPaste(leafId, payload) {
   // Guard oversize attachments before the IPC round-trip (the backend caps at
   // 100 MB too); a huge paste would otherwise buffer whole on both sides.
   if (bytes && bytes.length > 100 * 1024 * 1024) {
-    showToast('Image too large to attach (max 100 MB)');
+    showToast(I18n.t('toast.image_too_large'));
     return;
   }
 
@@ -292,7 +406,7 @@ async function handleEditorPaste(leafId, payload) {
   // auto-suffixes on a name clash (Pasted-…-2.png), so the embed must point at
   // the name that actually landed on disk, not the one we asked for.
   const justName = _basenameOf((node && node.rel_path) || rel);
-  const insert = `![[${justName}]]`;
+  const insert = formatInternalLink((node && node.rel_path) || rel, activeNotePath, { embed: true });
   // The write above is async; the leaf's editor may have been torn down while
   // we waited (tab closed, reading-view toggle, workspace re-render). A CM6
   // view whose DOM is detached — or already destroyed — throws on dispatch or

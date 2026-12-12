@@ -222,8 +222,10 @@ fn importing_the_same_tree_again_skips_and_reuses() {
     );
 
     // Skip mode mirrors a repeat import that leaves what it wrote alone.
-    let mut opts = ImportOptions::default();
-    opts.duplicates = DuplicateHandling::Skip;
+    let opts = ImportOptions {
+        duplicates: DuplicateHandling::Skip,
+        ..Default::default()
+    };
     let second = run_into(&vault, SourceRoot::new(vec![notes_tree()]), &opts);
     assert_eq!(second.stats().notes, 0);
     assert_eq!(second.stats().skipped, 3);
@@ -233,8 +235,10 @@ fn importing_the_same_tree_again_skips_and_reuses() {
     // Index.md counts as rewritten: the stored copy carries the repaired
     // wikilink from the first run's link pass, which the freshly
     // converted source content does not — the link pass restores it.
-    let mut update = ImportOptions::default();
-    update.duplicates = DuplicateHandling::Update;
+    let update = ImportOptions {
+        duplicates: DuplicateHandling::Update,
+        ..Default::default()
+    };
     let third = run_into(&vault, SourceRoot::new(vec![notes_tree()]), &update);
     assert_eq!(third.stats().notes, 1);
     assert_eq!(vault.file_count(), 3);
@@ -251,8 +255,10 @@ fn a_same_named_attachment_with_other_bytes_is_left_alone_under_skip() {
         .write_file("Markdown/Notes/cover.png", b"MINE", FileTimes::default())
         .unwrap();
 
-    let mut opts = ImportOptions::default();
-    opts.duplicates = DuplicateHandling::Skip;
+    let opts = ImportOptions {
+        duplicates: DuplicateHandling::Skip,
+        ..Default::default()
+    };
     let ctx = run_into(
         &vault,
         SourceRoot::new(vec![SourceEntry::Folder(SourceFolder::new(
@@ -263,12 +269,19 @@ fn a_same_named_attachment_with_other_bytes_is_left_alone_under_skip() {
         &opts,
     );
 
-    assert_eq!(ctx.stats().skipped, 1);
+    // An unrelated vault file is left alone and the source's own bytes
+    // land beside it, as the reference's "an unrelated same-sized
+    // attachment is left alone" expects; skipping left the import without
+    // its attachment (and any link pointing at the unrelated file).
+    assert_eq!(ctx.stats().attachments, 1);
     assert_eq!(
         vault.read_file("Markdown/Notes/cover.png").unwrap(),
         b"MINE"
     );
-    assert!(!vault.exists("Markdown/Notes/cover 1.png"));
+    assert_eq!(
+        vault.read_file("Markdown/Notes/cover 1.png").unwrap(),
+        b"SRC!"
+    );
 }
 
 #[test]
@@ -327,8 +340,10 @@ fn attachments_whose_names_sanitize_alike_get_their_own_candidates() {
     // A repeat import (folder reusing mode) finds both bytes already in
     // the vault and reuses them, so nothing new is written and both
     // copies keep their bytes.
-    let mut again = ImportOptions::default();
-    again.duplicates = DuplicateHandling::Update;
+    let again = ImportOptions {
+        duplicates: DuplicateHandling::Update,
+        ..Default::default()
+    };
     let second = run_into(&vault, source(), &again);
     assert_eq!(second.stats().skipped, 2, "both copies count as unchanged");
     assert_eq!(vault.file_count(), 2);

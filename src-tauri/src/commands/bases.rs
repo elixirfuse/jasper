@@ -1,13 +1,13 @@
+use crate::session::Session;
 use std::collections::HashMap;
 
 use serde::Serialize;
-use tauri::State;
 
 use super::helpers::{with_cache_read, with_root};
 use crate::bases::filter::{compile_filter_node, eval_compiled};
 use crate::bases::formula::FormulaContext;
 use crate::bases::{parse_base, resolve_property_value, FilterNode, SortSpec};
-use crate::{fsio, AppState, VaultError};
+use crate::{fsio, VaultError};
 
 mod group;
 mod write;
@@ -83,7 +83,7 @@ pub struct BaseQueryGroup {
 pub fn query_base(
     rel: String,
     view: Option<String>,
-    state: State<AppState>,
+    state: Session,
 ) -> Result<BaseQueryResult, VaultError> {
     let text = with_root(&state, |root| fsio::read_file_at(root, &rel))?;
     let schema = parse_base(&text).map_err(|e| VaultError::Bases(e.to_string()))?;

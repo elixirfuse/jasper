@@ -5,15 +5,18 @@ use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
 use crate::{
     cli, cli_server, commands,
     config::{
-        self, delete_window_state, load_global, save_global, should_show_starter, SettingsError,
+        self, delete_window_state, load_global, reconcile_legacy_vault_path, save_global,
+        should_show_starter, SettingsError,
     },
-    nav_policy, protocol, AppState, VAULT_SCHEME,
+    nav_policy, new_vault_id, protocol, AppState, VAULT_SCHEME,
 };
 
 /// The main entrypoint for the Jasper backend application. Initializes the Tauri builder,
 /// registers custom plugins, protocols, state, commands, and starts the event loop.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    config::apply_disable_gpu_from_config();
+
     let builder = tauri::Builder::default();
 
     #[cfg(desktop)]
@@ -42,6 +45,13 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::default())
         .plugin(nav_policy::init())
+        // Deny device/sensor permissions (camera, microphone, …) in EVERY
+        // webview. This is the app-level hook, so it also covers the
+        // config-declared `main` window, which the builder-only per-webview
+        // hook cannot reach. Without it wry's macOS delegate grants camera and
+        // microphone to any script without a prompt — see
+        // `nav_policy::permission_response` (CVE-2023-33244).
+        .on_permission_request(|_webview, kind| nav_policy::permission_response(kind))
         .register_uri_scheme_protocol(VAULT_SCHEME, protocol::handle_vault_uri)
         // Backstop cleanup for process-lifetime per-window maps: a closed window
         // must drop its stashed floating-subtree (#1) and pending-update handle
@@ -51,8 +61,29 @@ pub fn run() {
                 let label = window.label();
                 commands::window::forget_floating_subtree(label);
                 commands::updater::forget_pending_update(label);
-                if let Some(state) = window.app_handle().try_state::<AppState>() {
+                commands::webviewer::close_all_for_window(window.app_handle(), label);
+                commands::window::forget_boot_vault(label);
+                let app = window.app_handle();
+                if let Some(state) = app.try_state::<AppState>() {
                     state.external_open.lock().unwrap().forget(label);
+                    let group = state.window_group(label);
+                    if let Some(session) = state.forget_window(label) {
+                        // Pop-outs of this vault have nothing to show any more.
+                        for l in group.iter().filter(|l| *l != label) {
+                            if let Some(w) = app.get_webview_window(l) {
+                                let _ = w.close();
+                            }
+                        }
+                        // Other top-level windows still open = the user closed
+                        // just this vault; none left = the app is exiting.
+                        let others = app
+                            .webview_windows()
+                            .keys()
+                            .any(|l| l != label && !l.starts_with("floating-"));
+                        let quitting =
+                            state.exiting.load(std::sync::atomic::Ordering::Relaxed) || !others;
+                        commands::registry::helpers::retire_session(&session, app, quitting);
+                    }
                 }
             }
             // OS file/folder drop: allowlist the delivered paths so
@@ -75,10 +106,18 @@ pub fn run() {
             // argv. Show the full main window for it instead of the starter.
             let argv: Vec<String> = std::env::args().collect();
             let cwd = std::env::current_dir().ok();
+            let no_vault =
+                is_no_vault_launch(&argv, std::env::var("JASPER_NO_VAULT").ok().as_deref());
+            if let Some(state) = app.try_state::<AppState>() {
+                state
+                    .no_vault_mode
+                    .store(no_vault, std::sync::atomic::Ordering::Relaxed);
+            }
             let external_files =
                 crate::external_open::openable_files_from_args(&argv, cwd.as_deref());
             let deep_links = commands::deep_link::deep_links_from_args(&argv);
-            let show_starter = external_files.is_empty()
+            let show_starter = !no_vault
+                && external_files.is_empty()
                 && deep_links.is_empty()
                 && app
                     .try_state::<AppState>()
@@ -87,7 +126,11 @@ pub fn run() {
             if show_starter {
                 spawn_starter_window(app.handle());
             } else if let Some(main) = app.get_webview_window("main") {
+                commands::startup::enlarge_window_to_screen(&main);
                 let _ = main.show();
+                if !no_vault {
+                    reopen_vaults_on_cold_start(app.handle());
+                }
             }
             let cli_enabled = app
                 .try_state::<AppState>()
@@ -121,6 +164,8 @@ pub fn run() {
             commands::read_file_binary,
             commands::write_file_binary,
             commands::render_markdown,
+            commands::parse_live_preview,
+            commands::render_markdown_fragment,
             commands::get_settings,
             commands::set_settings,
             commands::get_vault_config,
@@ -150,6 +195,7 @@ pub fn run() {
             commands::get_file_tags,
             commands::rename_tag,
             commands::add_vault,
+            commands::inspect_vault_target,
             commands::create_vault,
             commands::remove_vault,
             commands::list_vaults,
@@ -186,6 +232,8 @@ pub fn run() {
             commands::uninstall_plugin,
             commands::install_plugin,
             commands::is_plugin_trusted,
+            commands::plugin_trust_status,
+            commands::read_trusted_plugin_main,
             commands::trust_plugin,
             commands::revoke_plugin_trust,
             commands::plugin_request_url,
@@ -198,20 +246,85 @@ pub fn run() {
             commands::query_base,
             commands::set_frontmatter_property,
             commands::list_system_fonts,
+            commands::keychain_list,
+            commands::keychain_set,
+            commands::keychain_delete,
+            commands::plugin_catalog_list,
+            commands::plugin_catalog_install,
+            commands::plugin_catalog_check_updates,
             commands::check_for_update,
             commands::install_update,
             commands::expand_template,
+            commands::merge_template_frontmatter,
             commands::list_template_files,
+            commands::resolve_periodic_note,
+            commands::open_or_create_periodic_note,
+            commands::navigate_periodic_note,
+            commands::list_periodic_notes,
+            commands::set_locale_first_day,
             cli_server::register_cli,
             cli_server::take_pending_cli_events,
             commands::get_index_status,
             commands::get_startup_snapshot,
+            commands::get_startup_flags,
+            commands::promote_starter_window,
             commands::import_dropped_path,
-            commands::merge_notes
+            commands::import_formats,
+            commands::import_pick_source,
+            commands::import_run,
+            commands::import_cancel,
+            commands::transfer_list_export_formats,
+            commands::transfer_pick_export_destination,
+            commands::transfer_run_export,
+            commands::transfer_cancel_export,
+            commands::transfer_reveal_output,
+            commands::transfer_save_text_export,
+            commands::open_vault_window,
+            commands::take_window_boot_vault,
+            commands::merge_notes,
+            commands::paste_html_to_markdown,
+            commands::extract_note_section,
+            commands::publish_get_config,
+            commands::publish_pick_output_dir,
+            commands::publish_create_site,
+            commands::publish_update_site,
+            commands::publish_delete_site,
+            commands::publish_set_active_site,
+            commands::publish_set_filters,
+            commands::publish_save_options,
+            commands::publish_scan_changes,
+            commands::publish_find_linked,
+            commands::publish_apply_changes,
+            commands::publish_cancel,
+            commands::publish_compare_file,
+            commands::publish_restore_file,
+            commands::publish_start_preview,
+            commands::publish_stop_preview,
+            commands::publish_preview_status,
+            commands::publish_open_preview,
+            commands::publish_open_output_folder,
+            commands::webviewer_ensure,
+            commands::webviewer_navigate,
+            commands::webviewer_set_bounds,
+            commands::webviewer_set_visible,
+            commands::webviewer_close,
+            commands::webviewer_nav_action,
+            commands::webviewer_set_zoom,
+            commands::webviewer_clear_data,
+            commands::webviewer_open_external,
+            commands::webviewer_fetch_reader
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|_app, _event| {
+            // Windows destroyed after this keep their vault's `open` flag.
+            if let tauri::RunEvent::ExitRequested { .. } = &_event {
+                if let Some(state) = _app.try_state::<AppState>() {
+                    state
+                        .exiting
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
             // macOS delivers Finder double-click / "Open With" / `open -a` of
             // an associated file as an Apple Event, not argv.
             #[cfg(target_os = "macos")]
@@ -238,12 +351,13 @@ fn spawn_starter_window(app: &AppHandle) {
     }
     let result = WebviewWindowBuilder::new(app, "starter", WebviewUrl::App("index.html".into()))
         .title("Jasper")
-        .inner_size(800.0, 650.0)
-        .resizable(false)
+        .inner_size(1440.0, 900.0)
+        .resizable(true)
         .center()
         .build();
-    if let Err(e) = result {
-        eprintln!("[startup] failed to spawn starter window: {e:?}");
+    match result {
+        Ok(win) => commands::startup::enlarge_window_to_screen(&win),
+        Err(e) => eprintln!("[startup] failed to spawn starter window: {e:?}"),
     }
 }
 
@@ -252,7 +366,8 @@ fn handle_second_instance<R: Runtime>(app: &tauri::AppHandle<R>, argv: Vec<Strin
     #[cfg(desktop)]
     {
         use tauri::Manager as _;
-        if let Some(win) = app.get_webview_window("main") {
+        let target = commands::external_open::primary_window_label(app);
+        if let Some(win) = app.get_webview_window(&target) {
             let _ = win.unminimize();
             let _ = win.set_focus();
         }
@@ -269,7 +384,7 @@ fn handle_second_instance<R: Runtime>(app: &tauri::AppHandle<R>, argv: Vec<Strin
     if !cfg.cli {
         return;
     }
-    let active_id = state.active_vault_id();
+    let active_id = commands::external_open::primary_vault_id(app);
     let request = cli::parse_cli_args(&argv, false);
     let outcome = cli::dispatch_request(&cfg, &request, &cwd, active_id.as_deref());
     match outcome {
@@ -340,18 +455,71 @@ fn startup_reconcile(app: &AppHandle) -> Result<(), SettingsError> {
         let _ = delete_window_state(app, id);
         crate::commands::startup::delete_snapshot(app, id);
     }
+    let install_dir = commands::registry::helpers::app_install_dir();
+    let reconciled = reconcile_legacy_vault_path(&mut cfg, install_dir.as_deref(), new_vault_id);
     if !stale.is_empty() {
         eprintln!(
             "[startup] pruned {} stale vault(s): {:?}",
             stale.len(),
             stale
         );
+    }
+    if reconciled || !stale.is_empty() {
         save_global(app, &cfg)?;
     }
     if let Some(state) = app.try_state::<AppState>() {
         *state.config.lock().unwrap() = cfg;
     }
     Ok(())
+}
+
+/// Cold-start reopen (Obsidian's model): every vault still flagged `open`
+/// from the last run gets its own window. The most recently used one goes to
+/// "main" (handed off via `take_window_boot_vault`, so the frontend does not
+/// guess); the rest each get a new window. Each window opens its vault into
+/// its own session, so the reopened vaults never share identity state.
+fn reopen_vaults_on_cold_start(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let ordered = {
+        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+        reopen_order(&cfg)
+    };
+    let Some((first, rest)) = ordered.split_first() else {
+        return;
+    };
+    commands::window::set_boot_vault("main", first);
+    for id in rest {
+        if let Err(e) = commands::window::spawn_vault_window(app, id) {
+            eprintln!("[startup] reopen of vault {id} failed: {e:?}");
+        }
+    }
+}
+
+/// Vaults due for reopen, most recently used first. Temporary vaults never
+/// reopen (startup prunes them; this is the belt to that brace).
+pub(crate) fn reopen_order(cfg: &config::GlobalConfig) -> Vec<String> {
+    let mut due: Vec<(String, u64)> = crate::vaults_due_for_reopen(cfg)
+        .into_iter()
+        .filter_map(|id| {
+            let e = cfg.vaults.get(&id)?;
+            (!e.temporary).then_some((id, e.ts))
+        })
+        .collect();
+    due.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    due.into_iter().map(|(id, _)| id).collect()
+}
+
+/// True when launched with `--no-vault` or `JASPER_NO_VAULT=1`/`true`.
+pub(crate) fn is_no_vault_launch(argv: &[String], env_val: Option<&str>) -> bool {
+    if argv.iter().any(|a| a == "--no-vault") {
+        return true;
+    }
+    matches!(
+        env_val.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "true")
+    )
 }
 
 pub(crate) fn sync_cli_daemon(app: &AppHandle, want_enabled: bool) {
@@ -369,5 +537,45 @@ pub(crate) fn sync_cli_daemon(app: &AppHandle, want_enabled: bool) {
         }
     } else if !want_enabled && guard.take().is_some() {
         eprintln!("[cli] daemon stopped");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_no_vault_launch, reopen_order};
+    use crate::{GlobalConfig, VaultEntry};
+
+    #[test]
+    fn reopen_order_is_newest_first_and_skips_closed_and_temporary() {
+        let mut cfg = GlobalConfig::default();
+        for (id, ts, open, temporary) in [
+            ("old", 1, true, false),
+            ("new", 9, true, false),
+            ("closed", 20, false, false),
+            ("temp", 30, true, true),
+        ] {
+            cfg.vaults.insert(
+                id.into(),
+                VaultEntry {
+                    path: format!("/v/{id}"),
+                    ts,
+                    open,
+                    temporary,
+                },
+            );
+        }
+        assert_eq!(reopen_order(&cfg), vec!["new", "old"]);
+    }
+
+    #[test]
+    fn no_vault_launch_detects_flag_and_env() {
+        let bare = vec!["jasper".to_string()];
+        assert!(!is_no_vault_launch(&bare, None));
+        assert!(!is_no_vault_launch(&bare, Some("0")));
+        assert!(!is_no_vault_launch(&bare, Some("false")));
+        assert!(is_no_vault_launch(&bare, Some("1")));
+        assert!(is_no_vault_launch(&bare, Some("TRUE")));
+        let flagged = vec!["jasper".to_string(), "--no-vault".to_string()];
+        assert!(is_no_vault_launch(&flagged, None));
     }
 }

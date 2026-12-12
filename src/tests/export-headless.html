@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Export &amp; PDF headless</title>
+  <link rel="stylesheet" href="../styles/base.css" />
+  <link rel="stylesheet" href="../styles/import_export.css" />
+</head>
+<body>
+<div id="output"></div>
+<div id="file-tree"></div>
+<div id="context-menu" class="hidden"></div>
+<div id="toast"></div>
+<span id="vault-name-label">DemoVault</span>
+
+<script>
+'use strict';
+const results = []; let failures = 0;
+function assert(label, condition, detail) {
+  const pass = !!condition; if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+function finish() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const l = document.createElement('pre');
+    l.textContent = (r.pass ? 'PASS ' : 'FAIL ') + r.label + (r.detail ? ' : ' + r.detail : '');
+    out.appendChild(l);
+  });
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__ = results;
+}
+const $ = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+function _escapeHtml(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+function showToast(msg) { const t = $('toast'); if (t) t.textContent = msg; }
+let lastContextMenuItems = [];
+function showContextMenu(x, y, items) { lastContextMenuItems = items || []; }
+function hideContextMenu() {}
+function openFileInEditor() {}
+function _activeTab() { return { id: 't1', type: 'md', path: 'Notes/Hello.md' }; }
+function _activeLeaf() { return { id: 'leaf-1', tabs: [_activeTab()], activeTabId: 't1' }; }
+
+let VAULT = [
+  { type: 'folder', name: 'Notes', rel_path: 'Notes', depth: 0, open: true },
+  { type: 'file', name: 'Hello.md', rel_path: 'Notes/Hello.md', depth: 1 },
+  { type: 'file', name: 'Home.md', rel_path: 'Home.md', depth: 0 },
+];
+const state = {
+  activeVaultId: 'v1',
+  vaultConfig: {},
+};
+
+const MOCK_EXPORT_FORMATS = [
+  { id: 'markdown-folder', label: 'Markdown folder', description: 'Standard MD folder', destinationKind: 'folder', defaultExtension: '', supportsMultiNote: true },
+  { id: 'markdown-zip', label: 'Markdown archive (.zip)', description: 'Standard MD zip', destinationKind: 'file', defaultExtension: 'zip', supportsMultiNote: true },
+  { id: 'html', label: 'HTML (single file)', description: 'Self-contained HTML', destinationKind: 'file', defaultExtension: 'html', supportsMultiNote: true },
+  { id: 'html-folder', label: 'HTML site (folder)', description: 'Multi-page HTML site', destinationKind: 'folder', defaultExtension: '', supportsMultiNote: true },
+  { id: 'textbundle', label: 'TextBundle (.textbundle)', description: 'TextBundle', destinationKind: 'folder', defaultExtension: 'textbundle', supportsMultiNote: true },
+  { id: 'textpack', label: 'TextPack (.textpack)', description: 'TextPack zip', destinationKind: 'file', defaultExtension: 'textpack', supportsMultiNote: true },
+  { id: 'evernote-enex', label: 'Evernote (.enex)', description: 'Evernote XML', destinationKind: 'file', defaultExtension: 'enex', supportsMultiNote: true },
+  { id: 'json', label: 'JSON archive (.json)', description: 'Structured JSON', destinationKind: 'file', defaultExtension: 'json', supportsMultiNote: true },
+  { id: 'csv', label: 'CSV table (.csv)', description: 'CSV table', destinationKind: 'file', defaultExtension: 'csv', supportsMultiNote: true },
+  { id: 'vault-zip', label: 'Vault backup (.zip)', description: 'Full vault zip', destinationKind: 'file', defaultExtension: 'zip', supportsMultiNote: true },
+];
+
+let transferProgressCb = null;
+const calls = [];
+let printCalls = 0;
+let importHandoffCount = 0;
+window.print = () => { printCalls++; };
+function openImportModal() { importHandoffCount++; }
+
+window.__TAURI__ = {
+  core: {
+    invoke: async (cmd, args) => {
+      calls.push({ cmd, args });
+      switch (cmd) {
+        case 'transfer_list_export_formats': return MOCK_EXPORT_FORMATS;
+        case 'transfer_pick_export_destination':
+          return { name: 'out.zip', path: '/tmp/out.zip' };
+        case 'transfer_run_export':
+          if (transferProgressCb) {
+            transferProgressCb({ payload: { direction: 'export', kind: 'status', status: 'Exporting Notes/Hello.md' } });
+            transferProgressCb({ payload: { direction: 'export', kind: 'progress', current: 1, total: 1 } });
+          }
+          return {
+            ok: true,
+            error: null,
+            durationMs: 9,
+            stats: { notes: 1, attachments: 0, skipped: 0, failed: 0, progressCurrent: 1, progressTotal: 1, cancelled: false },
+            outputPath: '/tmp/out.zip',
+            log: [{ outcome: 'message', name: 'Notes/Hello.md', reason: null, code: 'export.noteSuccess' }],
+            logTruncated: false,
+          };
+        case 'transfer_reveal_output': return null;
+        case 'render_markdown': return '<h1>Rendered</h1><p>Hello world</p>';
+        default: return null;
+      }
+    }
+  },
+  event: {
+    listen: async (name, cb) => {
+      if (name === 'transfer://progress') transferProgressCb = cb;
+      return () => { transferProgressCb = null; };
+    }
+  }
+};
+</script>
+<script src="../js/api/api.js"></script>
+<script src="../js/api/api_io.js"></script>
+<script src="../js/api/api_settings.js"></script>
+<script src="../js/api/api_transfer.js"></script>
+<script src="../js/translations/translations.js"></script>
+<script src="../js/translations/en.js"></script>
+<script src="../js/translations/es.js"></script>
+<script src="../js/translations/zh.js"></script>
+<script src="../js/translations/fr.js"></script>
+<script src="../js/translations/de.js"></script>
+<script src="../js/translations/ja.js"></script>
+<script src="../js/translations/ko.js"></script>
+<script src="../js/translations/pt.js"></script>
+<script src="../js/translations/ru.js"></script>
+<script src="../js/translations/it.js"></script>
+<script src="../js/translations/tr.js"></script>
+<script src="../js/translations/pl.js"></script>
+<script src="../js/translations/hi.js"></script>
+<script src="../js/translations/id.js"></script>
+<script src="../js/translations/vi.js"></script>
+<script src="../js/translations/nl.js"></script>
+<script src="../js/core/l10n.js"></script>
+<script src="../js/core/text_fold.js"></script>
+<script src="../js/ui/file_tree.js"></script>
+<script src="../js/ui/export_pdf.js"></script>
+<script src="../js/ui/export_panel.js"></script>
+<script src="../js/ui/export_modal.js"></script>
+<script>
+'use strict';
+(async function run() {
+  try {
+    I18n.init('en');
+
+    // 1. Verify all 16 translation files share every new export/pdf/transfer key.
+    const requiredKeys = Object.keys(TRANSLATIONS.en).filter(k =>
+      k.startsWith('transfer.') || k.startsWith('pdf.') ||
+      ['ribbon.export_vault', 'commands.open-exporter', 'commands.export-current-note',
+       'commands.export-pdf', 'file_tree.export_note', 'file_tree.export_folder',
+       'file_tree.export_pdf', 'bases.exported'].includes(k)
+    );
+    assert('new export/pdf i18n keys present in en.js', requiredKeys.length >= 45, `count=${requiredKeys.length}`);
+    for (const [lang, dict] of Object.entries(TRANSLATIONS)) {
+      const missing = requiredKeys.filter(k => !Object.prototype.hasOwnProperty.call(dict, k));
+      assert(`translation parity: ${lang}`, missing.length === 0, missing.join(','));
+    }
+
+    // 2. Open Export modal, check 10 export formats, scope switch, run export, Reveal output.
+    await openExportModal({ scope: 'vault' });
+    assert('export modal opens visible', !$('transfer-modal-overlay').classList.contains('hidden'));
+    const expOptions = $('exp-format-select').querySelectorAll('option');
+    assert('renders all 10 export formats', expOptions.length === 10, `count=${expOptions.length}`);
+
+    $('exp-scope-kind').value = 'single-note';
+    $('exp-scope-kind').dispatchEvent(new Event('change'));
+    await new Promise(r => setTimeout(r, 20));
+    assert('quick PDF button shown for single-note scope', !!$('exp-quick-pdf-btn'));
+
+    $('exp-pick-dest-btn').click();
+    await new Promise(r => setTimeout(r, 30));
+    $('exp-run-btn').click();
+    await new Promise(r => setTimeout(r, 40));
+    const expCall = calls.find(c => c.cmd === 'transfer_run_export');
+    assert('export run invoked with single-note scope', !!expCall && expCall.args.req.options.scope.kind === 'single-note');
+    assert('progress box renders export log', !!$('transfer-log-list'));
+    assert('reveal output button shown after export', !!$('exp-reveal-btn'));
+    $('exp-reveal-btn').click();
+    await new Promise(r => setTimeout(r, 20));
+    assert('reveal output invoked', calls.some(c => c.cmd === 'transfer_reveal_output'));
+
+    // 3. Import tab handoff closes export modal and opens import modal.
+    $('transfer-tab-import').click();
+    assert('clicking Import tab closes export modal & hands off',
+      $('transfer-modal-overlay').classList.contains('hidden') && importHandoffCount === 1);
+
+    // 4. Close via Escape & verify PDF export flow.
+    await openExportModal({ scope: 'single-note', scopePath: 'Notes/Hello.md' });
+    assert('scopeNotePath set on single-note open', _transferState.exp.scopeNotePath === 'Notes/Hello.md');
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    assert('modal closed on Escape', $('transfer-modal-overlay').classList.contains('hidden'));
+
+    const pdfOk = await exportNoteToPdf('Notes/Hello.md');
+    assert('exportNoteToPdf succeeded', pdfOk === true);
+    assert('window.print called once', printCalls === 1);
+    window.dispatchEvent(new Event('afterprint'));
+    assert('print class cleaned up after afterprint', !document.body.classList.contains('jasper-printing'));
+
+    // 5. File-tree context menu items for md file & folder.
+    renderFileTree();
+    const folderRow = $('file-tree').querySelector('.file-item[data-rel-path="Notes"]');
+    const fileRow = $('file-tree').querySelector('.file-item[data-rel-path="Notes/Hello.md"]');
+    assert('file tree rendered rows', !!folderRow && !!fileRow);
+    fileRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    assert('file context menu includes Export note & PDF',
+      lastContextMenuItems.some(i => i && i.label === I18n.t('file_tree.export_note')) &&
+      lastContextMenuItems.some(i => i && i.label === I18n.t('file_tree.export_pdf')));
+    folderRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    assert('folder context menu includes Export folder',
+      lastContextMenuItems.some(i => i && i.label === I18n.t('file_tree.export_folder')));
+
+    // 6. Reopen resets stale scopeNotePath, re-translates header, and resetExportState clears all slots.
+    I18n.init('es');
+    await openExportModal();
+    assert('reopen without scope resets stale scopeNotePath', _transferState.exp.scopeNotePath === '');
+    assert('modal header re-translates on locale change', $('transfer-modal-title').textContent === I18n.t('transfer.export_title'));
+    I18n.init('en');
+
+    _transferState.exp.pickedDest = { name: 'x.zip', path: '/tmp/x.zip' };
+    _transferState.progress.lastOutputPath = '/tmp/x.zip';
+    resetExportState();
+    assert('resetExportState closes modal and clears destination/output',
+      !_transferState.open && _transferState.exp.pickedDest === null && _transferState.progress.lastOutputPath === '');
+  } catch (err) {
+    assert('unexpected test error', false, String(err && err.stack || err));
+  } finally {
+    finish();
+  }
+})();
+</script>
+</body>
+</html>

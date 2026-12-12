@@ -181,6 +181,11 @@ const api = {
      registerCliListener() explicitly below. -->
 <script src="../js/translations/translations.js"></script>
 <script src="../js/core/l10n.js"></script>
+  <script>
+    // api.js (not loaded here) defines listenThisWindow; this fixture stubs
+    // only __TAURI__.event, which is the helper's own fallback path.
+    function listenThisWindow(name, handler) { return window.__TAURI__.event.listen(name, handler); }
+  </script>
   <script src="../js/core/listeners.js"></script>
 <script src="../js/core/main.js"></script>
 

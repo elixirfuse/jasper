@@ -170,6 +170,14 @@ function _exportData(format, columns, rows) {
       break;
     default: return;
   }
+  if (window.__TAURI__ && typeof api.transferSaveTextExport === 'function') {
+    api.transferSaveTextExport(`export.${ext}`, ext, content)
+      .then(savedPath => {
+        if (savedPath) showToast(I18n.t('bases.exported'));
+      })
+      .catch(err => showToast(`${I18n.t('transfer.status_failed')}: ${(err && err.message) || err}`));
+    return;
+  }
   const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -181,26 +189,40 @@ function _exportData(format, columns, rows) {
   URL.revokeObjectURL(url);
 }
 
+// Frontmatter values are untrusted synced input and may be non-strings.
+function _cellText(v) { return v == null ? '' : String(v); }
+// CSV/TSV formula injection: a spreadsheet evaluates a cell starting with
+// = + - @ (or TAB/CR) as a formula, e.g. =HYPERLINK(...) exfiltration. Prefix
+// with ' so it stays text; plain numbers (-5, +3.2) are left alone.
+function _neutralizeFormula(s) {
+  if (/^[=+\-@\t\r]/.test(s) && !/^[+-]?\d+(\.\d+)?$/.test(s)) return "'" + s;
+  return s;
+}
 function _toCsv(cols, rows) {
   const header = cols.map(c => _csvEscape(c)).join(',');
-  const body = rows.map(r => cols.map(c => _csvEscape(r.frontmatter[c] || '')).join(','));
+  const body = rows.map(r => cols.map(c => _csvEscape(r.frontmatter[c])).join(','));
   return [header, ...body].join('\n');
 }
-function _csvEscape(s) {
-  if (s.includes(',') || s.includes('"') || s.includes('\n')) {
+function _csvEscape(v) {
+  const s = _neutralizeFormula(_cellText(v));
+  if (/[",\r\n]/.test(s)) {
     return '"' + s.replace(/"/g, '""') + '"';
   }
   return s;
 }
+// TSV and Markdown have no quoting for line breaks: flatten them so one row
+// stays one line.
+function _flatCell(v) { return _cellText(v).replace(/\r\n|[\r\n\t]/g, ' '); }
 function _toTsv(cols, rows) {
-  const header = cols.join('\t');
-  const body = rows.map(r => cols.map(c => (r.frontmatter[c] || '').replace(/\t/g, ' ')).join('\t'));
+  const header = cols.map(c => _neutralizeFormula(_flatCell(c))).join('\t');
+  const body = rows.map(r => cols.map(c => _neutralizeFormula(_flatCell(r.frontmatter[c]))).join('\t'));
   return [header, ...body].join('\n');
 }
 function _toMarkdownTable(cols, rows) {
-  const header = '| ' + cols.join(' | ') + ' |';
+  const md = v => _flatCell(v).replace(/\|/g, '\\|');
+  const header = '| ' + cols.map(md).join(' | ') + ' |';
   const sep = '| ' + cols.map(() => '---').join(' | ') + ' |';
-  const body = rows.map(r => '| ' + cols.map(c => (r.frontmatter[c] || '').replace(/\|/g, '\\|')).join(' | ') + ' |');
+  const body = rows.map(r => '| ' + cols.map(c => md(r.frontmatter[c])).join(' | ') + ' |');
   return [header, sep, ...body].join('\n');
 }
 function _toJson(cols, rows) {

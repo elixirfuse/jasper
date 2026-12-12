@@ -1,5 +1,7 @@
 //! Zero-allocation frame-budget telemetry for GPU rendering observability.
 
+use std::time::Instant;
+
 /// Target frame durations in microseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameBudget {
@@ -24,11 +26,34 @@ pub struct FrameSample {
     /// CPU time from the probe's prepaint to its paint callback. GPU command
     /// submission and presentation happen later and are NOT included.
     pub paint_us: u64,
+    /// Wall time since the previous frame's paint callback. While frames run
+    /// back to back this includes GPU execution, compositor, and vsync waits
+    /// that the CPU stages above never see. It is a backpressure proxy, not
+    /// pure GPU time (gpui 0.2.2 exposes no GPU timestamps). `0` means no
+    /// previous frame or an idle gap; see [`FrameSample::interval_from`].
+    pub interval_us: u64,
     pub visible_lines: usize,
     pub total_lines: usize,
 }
 
 impl FrameSample {
+    /// Gaps longer than this (4x the 60 Hz budget) are idle time between
+    /// redraws, not frame cost, so they must not count as dropped frames.
+    pub const IDLE_GAP_US: u64 = 4 * FrameBudget::Hz60.max_us();
+
+    /// Interval between the previous paint and `now`, or `0` when there is no
+    /// previous paint or the gap is idle time.
+    pub fn interval_from(prev: Option<Instant>, now: Instant) -> u64 {
+        let Some(prev) = prev else { return 0 };
+        let us = now.saturating_duration_since(prev).as_micros();
+        let us = u64::try_from(us).unwrap_or(u64::MAX);
+        if us > Self::IDLE_GAP_US {
+            0
+        } else {
+            us
+        }
+    }
+
     pub const fn total_us(self) -> u64 {
         self.parse_us
             .saturating_add(self.layout_us)
@@ -114,6 +139,16 @@ impl FrameTelemetry {
             .count()
     }
 
+    /// Frames whose paint-to-paint interval blew the budget. Kept separate
+    /// from [`Self::dropped_frames`] because the interval overlaps the CPU
+    /// stages and adding them would double count.
+    pub fn dropped_intervals(&self, budget: FrameBudget) -> usize {
+        let max_us = budget.max_us();
+        self.samples()
+            .filter(|sample| sample.interval_us > max_us)
+            .count()
+    }
+
     fn samples(&self) -> impl Iterator<Item = FrameSample> + '_ {
         self.ring.iter().flatten().copied()
     }
@@ -131,6 +166,7 @@ mod tests {
                 parse_us: 100,
                 layout_us: 200,
                 paint_us: if i == 150 { 9_000 } else { 400 },
+                interval_us: 0,
                 visible_lines: 42,
                 total_lines: 5_000,
             });
@@ -140,5 +176,38 @@ mod tests {
         assert_eq!(tel.dropped_frames(FrameBudget::Hz120), 1);
         assert_eq!(tel.dropped_frames(FrameBudget::Hz60), 0);
         assert_eq!(tel.p95_total_us(), 700);
+    }
+
+    #[test]
+    fn interval_from_ignores_first_frame_and_idle_gaps() {
+        use std::time::Duration;
+        let t0 = Instant::now();
+        assert_eq!(FrameSample::interval_from(None, t0), 0);
+        let busy = t0 + Duration::from_micros(8_000);
+        assert_eq!(FrameSample::interval_from(Some(t0), busy), 8_000);
+        let at_limit = t0 + Duration::from_micros(FrameSample::IDLE_GAP_US);
+        assert_eq!(
+            FrameSample::interval_from(Some(t0), at_limit),
+            FrameSample::IDLE_GAP_US
+        );
+        let idle = t0 + Duration::from_micros(FrameSample::IDLE_GAP_US + 1);
+        assert_eq!(FrameSample::interval_from(Some(t0), idle), 0);
+        // Clock going backwards must not panic or wrap.
+        assert_eq!(FrameSample::interval_from(Some(busy), t0), 0);
+    }
+
+    #[test]
+    fn dropped_intervals_counts_only_over_budget_non_zero() {
+        let mut tel = FrameTelemetry::new();
+        for interval_us in [0, 8_000, 8_334, 20_000, 16_667] {
+            tel.record(FrameSample {
+                interval_us,
+                ..FrameSample::default()
+            });
+        }
+        assert_eq!(tel.dropped_intervals(FrameBudget::Hz120), 3);
+        assert_eq!(tel.dropped_intervals(FrameBudget::Hz60), 1);
+        // CPU-side drops are unaffected by the interval.
+        assert_eq!(tel.dropped_frames(FrameBudget::Hz120), 0);
     }
 }

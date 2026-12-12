@@ -51,7 +51,7 @@ fn notes_land_under_the_output_folder_by_title() {
     let content = String::from_utf8(vault.read_file("Tomboy/Simple note.md").unwrap()).unwrap();
     assert!(
         content.starts_with(
-            "---\ncreated: 2025-09-04T20:43:01\nchanged: 2025-09-04T20:43:28\n---\n\n"
+            "---\ntomboy-id: 7300325c\ncreated: 2025-09-04T20:43:01\nchanged: 2025-09-04T20:43:28\n---\n\n"
         ),
         "{content}"
     );
@@ -152,8 +152,10 @@ fn duplicate_handling_flows_through_the_base() {
     assert!(vault.exists("Tomboy/Same 1.md"));
 
     // Skip leaves what is there alone.
-    let mut skip_opts = ImportOptions::default();
-    skip_opts.duplicates = crate::options::DuplicateHandling::Skip;
+    let skip_opts = ImportOptions {
+        duplicates: crate::options::DuplicateHandling::Skip,
+        ..Default::default()
+    };
     let ctx = run_into(&vault, make_source(), &skip_opts);
     assert_eq!(ctx.stats().skipped, 1);
     assert_eq!(vault.file_count(), 2);

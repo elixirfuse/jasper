@@ -35,6 +35,11 @@ const ATTACHMENT_EXTS: [&str; 23] = [
     "pdf",
 ];
 
+/// Zips expanded inside the picked zip, at most. Takeout wraps its notes
+/// one level deep at most; without a cap a self-containing zip (zip quine)
+/// recursed until the stack overflowed.
+const MAX_NESTED_ZIP_DEPTH: usize = 3;
+
 fn is_attachment_ext(extension: &str) -> bool {
     ATTACHMENT_EXTS.contains(&extension)
 }
@@ -128,22 +133,32 @@ impl KeepRun {
             if is_attachment_ext(&file.extension) {
                 continue;
             }
-            self.handle_file(ctx, vault, file, false);
+            self.handle_file(ctx, vault, file, 0);
         }
         Ok(())
     }
 
+    /// `zip_depth` counts the zips enclosing `file` (0 for a loose pick).
     fn handle_file(
         &mut self,
         ctx: &ImportContext,
         vault: &dyn VaultWriter,
         file: &SourceFile,
-        from_zip: bool,
+        zip_depth: usize,
     ) {
+        let from_zip = zip_depth > 0;
         ctx.status(format!("Processing {}", file.name));
         match file.extension.as_str() {
+            "zip" if zip_depth > MAX_NESTED_ZIP_DEPTH => {
+                ctx.report_skipped(
+                    &file.fullpath,
+                    Some(format!(
+                        "zip nested more than {MAX_NESTED_ZIP_DEPTH} levels deep; not expanded"
+                    )),
+                );
+            }
             "zip" => {
-                if let Err(err) = self.read_zip_entries(ctx, vault, file) {
+                if let Err(err) = self.read_zip_entries(ctx, vault, file, zip_depth + 1) {
                     ctx.report_failed_err(&file.fullpath, err);
                 }
             }
@@ -169,9 +184,9 @@ impl KeepRun {
         ctx: &ImportContext,
         vault: &dyn VaultWriter,
         file: &SourceFile,
+        zip_depth: usize,
     ) -> Result<()> {
-        let bytes = file.read_bytes()?;
-        let zip = ZipSource::open(bytes)?;
+        let zip = ZipSource::from_source(file)?;
         let entries_folder = zip.to_source_folder(&file.name)?;
         let entries = entries_folder.files();
 
@@ -193,7 +208,7 @@ impl KeepRun {
             if is_attachment_ext(&entry.extension) {
                 continue;
             }
-            self.handle_file(ctx, vault, entry, true);
+            self.handle_file(ctx, vault, entry, zip_depth);
         }
         Ok(())
     }
@@ -267,6 +282,7 @@ impl KeepRun {
             &file.basename,
             &converted.content,
             NoteWrite {
+                source_id: None,
                 times: FileTimes::from_millis(Some(converted.ctime), Some(converted.mtime)),
                 template_variables: Some(convert::keep_template_variables(&note)),
             },
@@ -290,6 +306,10 @@ impl KeepRun {
         source_path.to_string()
     }
 }
+
+#[cfg(test)]
+#[path = "keep_json/hostile_tests.rs"]
+mod hostile_tests;
 
 #[cfg(test)]
 mod tests {

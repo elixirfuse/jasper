@@ -200,6 +200,10 @@
   api.trustPlugin = async (v, id) => { ap.push(['trust', id]); };
   api.setCommunityPlugins = async (ids) => { ap.push(['enable', ids.slice()]); };
   api.pluginCatalogCheckUpdates = async () => [{ id: 'p5', name: 'Plugin 5', repo: 'o/p5', current: '1.0.0', latest: '2.0.0' }];
+  api.pluginCatalogFlagged = async () => [
+    { id: 'old', name: 'Old <b>x</b>', version: '0.5.2', deprecated: true, removed_reason: null },
+    { id: 'gone', name: 'Gone', version: '1.0.0', deprecated: false, removed_reason: '<img src=x onerror=alert(1)>' },
+  ];
   state.activeVaultId = 'vault-1';
   _communityEnabledSet = new Set();
   document.getElementById('cat-host').innerHTML = SETTINGS_PANELS['community-plugins'];
@@ -223,7 +227,10 @@
   eq('9f install then trust then enable', ap, [['install', 'p59', 'o/p59'], ['trust', 'p59'], ['enable', ['p59']]]);
   ap.length = 0;
   $('community-updates-btn').click();
-  await new Promise(r => setTimeout(r, 0));
+  await new Promise(r => setTimeout(r, 10));
+  const flaggedRows = document.querySelectorAll('#community-updates .catalog-flagged');
+  eq('9i deprecated + removed plugins flagged', flaggedRows.length, 2);
+  eq('9j flagged text escaped', document.querySelector('#community-updates img, #community-updates b'), null);
   const upd = document.querySelector('.catalog-update-btn');
   eq('9g update offered', upd && upd.textContent.includes('settings.community_plugins.update_btn'), true);
   upd.click();

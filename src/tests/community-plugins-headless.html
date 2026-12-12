@@ -85,8 +85,16 @@ const _initialPlugins = JSON.parse(JSON.stringify(_stubPlugins));
 let uninstallCalls = [];
 let installCalls = [];
 
-// Always confirm destructive actions in the headless env (no real dialog).
-window.confirm = () => true;
+// Confirm answers: queued per scenario, default yes (no real dialog).
+let _confirmAnswers = [];
+let confirmCalls = [];
+window.confirm = (msg) => { confirmCalls.push(msg); return _confirmAnswers.length ? _confirmAnswers.shift() : true; };
+function showToast() {}
+
+// Catalog install stub: `compat` the Rust scan would report for the download.
+let _catalogCompat = { desktop_only: false, unsupported_modules: [] };
+let trustCalls = [];
+let setCommunityCalls = [];
 
 window.__TAURI__ = {
   core: {
@@ -100,8 +108,18 @@ window.__TAURI__ = {
             case 'get_community_plugins':
               resolve(['my-plugin']); // only my-plugin enabled
               break;
-            case 'set_community_plugins':
             case 'trust_plugin':
+              trustCalls.push(args.pluginId);
+              resolve(undefined);
+              break;
+            case 'set_community_plugins':
+              setCommunityCalls.push(args.ids || args.pluginIds || args);
+              resolve(undefined);
+              break;
+            case 'plugin_catalog_install':
+              resolve({ id: args.id, name: 'Cat Plugin', version: '2.0.0', author: 'A',
+                        dir: '/vault/.jasper/plugins/' + args.id, compat: _catalogCompat });
+              break;
             case 'revoke_plugin_trust':
               resolve(undefined);
               break;
@@ -137,6 +155,7 @@ window.__TAURI__ = {
 <script src="../js/api/api_settings.js"></script>
 <script src="../js/settings_panels/community_plugins.js"></script>
 <script src="../js/settings_panels/settings_ui_plugins.js"></script>
+<script src="../js/settings_panels/plugin_catalog_ui.js"></script>
 
 <script>
 'use strict';
@@ -239,6 +258,40 @@ async function runTests() {
     !!$('setting-community-plugin-new-plugin-ver')
       && list4.querySelectorAll('.settings-item').length === 4,
     'rows=' + list4.querySelectorAll('.settings-item').length);
+
+  // ── Scenario 5-8: catalog install consults the compat scan before trust ──
+  const entry = { id: 'cat-plugin', name: 'Cat Plugin', author: 'A', repo: 'o/cat-plugin' };
+  async function catalogRun(compat, answers, update) {
+    _catalogCompat = compat;
+    _confirmAnswers = answers.slice();
+    confirmCalls = []; trustCalls = []; uninstallCalls = []; setCommunityCalls = [];
+    _communityEnabledSet = new Set(update ? ['cat-plugin'] : []);
+    return _installFromCatalog(entry, update);
+  }
+  const NODE = { desktop_only: true, unsupported_modules: ['electron', 'fs'] };
+
+  let ok = await catalogRun({ desktop_only: false, unsupported_modules: [] }, [true], null);
+  assert('clean install: one confirm, trusted, enabled, kept',
+    ok === true && confirmCalls.length === 1 && trustCalls[0] === 'cat-plugin'
+      && setCommunityCalls.length === 1 && uninstallCalls.length === 0,
+    JSON.stringify({ ok, confirmCalls: confirmCalls.length, trustCalls, uninstallCalls }));
+
+  ok = await catalogRun(NODE, [true, false], null);
+  assert('flagged install declined: warning names modules, uninstalled, never trusted',
+    ok === false && confirmCalls.length === 2 && /electron, fs/.test(confirmCalls[1])
+      && trustCalls.length === 0 && setCommunityCalls.length === 0
+      && uninstallCalls.length === 1 && uninstallCalls[0] === 'cat-plugin',
+    JSON.stringify({ ok, confirmCalls, trustCalls, uninstallCalls }));
+
+  ok = await catalogRun(NODE, [true, true], null);
+  assert('flagged install accepted: trusted and enabled',
+    ok === true && trustCalls[0] === 'cat-plugin' && uninstallCalls.length === 0,
+    JSON.stringify({ ok, trustCalls, uninstallCalls }));
+
+  ok = await catalogRun(NODE, [true, false], { current: '1.0.0', latest: '2.0.0' });
+  assert('flagged update declined: files kept, not re-trusted',
+    trustCalls.length === 0 && uninstallCalls.length === 0,
+    JSON.stringify({ ok, trustCalls, uninstallCalls }));
 
   printResults();
 }

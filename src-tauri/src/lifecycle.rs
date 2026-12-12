@@ -252,6 +252,7 @@ pub fn run() {
             commands::plugin_catalog_list,
             commands::plugin_catalog_install,
             commands::plugin_catalog_check_updates,
+            commands::plugin_catalog_flagged,
             commands::check_for_update,
             commands::install_update,
             commands::expand_template,

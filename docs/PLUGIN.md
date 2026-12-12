@@ -150,18 +150,35 @@ Obsidian's community plugin directory is a **public, unauthenticated GitHub repo
 | **Version compatibility table** | `https://raw.githubusercontent.com/<repo>/HEAD/versions.json` | JSON map `{ "<pluginVersion>": "<minAppVersion>" }` |
 | **Release artifacts** | `https://github.com/<repo>/releases/download/<version>/manifest.json`<br>`https://github.com/<repo>/releases/download/<version>/main.js`<br>`https://github.com/<repo>/releases/download/<version>/styles.css` | `manifest.json` + `main.js` required; `styles.css` optional (404 ignored) |
 
-### Can Jasper Pull From It?
+### Jasper's Catalog Install (implemented)
 
-**Yes.** The catalog and release assets are public static files on GitHub. Jasper already has the local install shell (`install_plugin` atomic swap into `.jasper/plugins/<id>/`, `uninstall_plugin`, `trust_plugin` per-device consent gate, and the "Browse" / "Check for updates" UI buttons in `src/js/settings_panels/community_plugins.js`).
+Settings > Community plugins > **Browse** and **Check for updates** use Obsidian's registry directly. Every fetch happens in Rust (`src-tauri/src/plugin_catalog.rs`, `commands/plugin_catalog.rs`) and only when the user acts. Nothing runs in the background, and the webview CSP `connect-src` stays closed.
 
-To pull directly from Obsidian's marketplace without weakening Jasper's webview CSP:
+| Step | What Jasper does |
+|---|---|
+| Network policy | HTTPS only; `ALLOWED_HOSTS` = `raw.githubusercontent.com`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`; ureq redirects disabled and every hop re-checked; no credentials or custom ports |
+| Size caps | catalog 16 MB, `manifest.json` 256 KB, `main.js` 32 MB, `styles.css` 8 MB, kill-lists 2 MB |
+| Catalog | `plugin_catalog_list`: `community-plugins.json`, cached 15 min; entries with an invalid id/repo are dropped and display fields clipped |
+| Install / update | `plugin_catalog_install(id, repo)`: `repo` must be the one the registry lists for `id`. It reads `<repo>/HEAD/manifest.json` for the version, refuses a version on the **deprecation list**, then downloads `manifest.json`, `main.js` and optional `styles.css` from that release tag. The release manifest's id and version must match. The files are staged in the app cache dir, then installed through `install_plugin_from_dir` (atomic swap, `data.json` quarantine) |
+| Compat hint | The same call returns `compat: { desktop_only, unsupported_modules }`. It comes from a substring scan of `main.js` for literal `require("x")` calls that `plugin_loader.js` cannot satisfy (`fs`, `electron`, `@codemirror/search`, ...), plus `manifest.isDesktopOnly`. It is a heuristic: a guarded require may never run, and a computed one goes unseen |
+| Consent | Install confirms first (name, author, repo). If `compat` is not clean, a second confirm warns before anything executes. Declining a fresh install uninstalls it; declining an update leaves the new files untrusted, so the plugin stays off. Accepting calls `trust_plugin`, which pins the SHA-256 of the new `main.js`, then enables the plugin |
+| Updates | `plugin_catalog_check_updates`: installed plugins the catalog lists whose repo manifest declares a newer, non-deprecated version |
+| Kill-lists | `plugin_catalog_flagged` runs with Check for updates. It flags installed plugins whose **exact installed version** is in `community-plugin-deprecation.json` (`{ id: [versions] }`), or whose id is in `community-plugins-removed.json` (`[{ id, name, reason }]`), showing the registry's reason. Nothing is disabled automatically: most removals are archived repos, and the user decides. A removed plugin cannot be newly installed anyway, because install requires a catalog listing |
 
-1. **Fetch in Rust, not in the webview:** Keep `tauri.conf.json` `connect-src` restricted to `'self' ipc: http://ipc.localhost`. Expose Tauri commands (e.g. `fetch_plugin_catalog`, `install_marketplace_plugin`, `check_plugin_updates`) using Rust HTTP (`ureq` with TLS, now a regular dependency in `Cargo.toml` powering `plugin_request_url`).
-2. **Enforce strict host + path allowlists and size caps in Rust:**
-   - Only allow HTTPS requests to `raw.githubusercontent.com` (catalog + `versions.json`) and `github.com` / GitHub release CDN redirects (`objects.githubusercontent.com`) when downloading a specific `<repo>`'s release assets.
-   - Cap downloaded `manifest.json` (`256 KB`), `main.js` / `styles.css` (e.g. `1–5 MB`), and catalog JSON, and validate `manifest.id === catalogEntry.id` (matching Obsidian's `"Plugin ID mismatch"` check).
-   - Consult `community-plugin-deprecation.json` and `versions.json` against Jasper's `apiVersion` (`1.16.0`).
-3. **Install through the existing security boundary:**
-   - Stage into `.tmp-*` and atomically rename into `<vault>/.jasper/plugins/<id>/` (reusing `resolve_plugin_dir` + `load_manifest` validation).
-   - Require explicit user action in the Browse modal to call `trust_plugin(vaultId, id)` + `setCommunityPlugins(...)` before `_bootPlugins` evaluates `main.js`.
-4. **Surface compatibility warnings before install:** Because Jasper lacks Node.js and real CM6 module bindings, the Browse UI should warn when a plugin has `isDesktopOnly: true` or statically references `require('electron')` / `require('fs')` / `@codemirror/*`, until Jasper ships fuller `app.workspace` / `app.metadataCache` bindings.
+Live check of the real endpoints: `cargo test -p jasper --lib plugin_catalog -- --ignored`.
+
+### Security Model vs Obsidian
+
+| Control | Obsidian | Jasper |
+|---|---|---|
+| Code signing of plugins | None | None (neither app has an author key infrastructure; GitHub release assets are unsigned) |
+| Review | Manual review once, when a plugin is first added to `obsidian-releases`; updates are not re-reviewed | Relies on the same registry; no review of its own |
+| Integrity of downloads | HTTPS from GitHub; no hash check (inferred, not observed in `app.js`) | HTTPS with a host allowlist and size caps; id/version cross-checks against the registry and release manifest |
+| Pinning after install | None: a changed `main.js` (update, sync, tampering) just runs | Per-device TOFU SHA-256 of `main.js`; a changed file stops loading until the user re-trusts it |
+| Execution gate | Vault-level Restricted Mode, stored in the vault (so it syncs) | Per-device trust store outside the vault, keyed by vault id; a synced `community-plugins.json` cannot enable code |
+| Deprecated versions | `community-plugin-deprecation.json` consulted (`kc(id, version)` in `app.js`) | Refused on install/update; installed ones flagged |
+| Removed plugins | `community-plugins-removed.json` is published; app use not confirmed | Not installable (not in catalog); installed ones flagged with the reason |
+| Runtime privilege | Full Node.js + Electron (filesystem, processes, network) | Webview only, no Node.js; but full Tauri IPC and the app origin |
+| Sandboxing | None | None. Plugins share the app origin and can call any IPC command the frontend can. Isolating them (iframe or worker plus a message bridge) would be a redesign, not a patch |
+
+Takeaway: a malicious plugin is game over in both apps. Jasper narrows the window: no Node, no silent code swaps after trust, and no sync-delivered enablement. What remains is the trust decision itself. The next meaningful step would be plugin isolation from IPC.

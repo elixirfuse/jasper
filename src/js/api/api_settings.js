@@ -36,6 +36,11 @@ Object.assign(api, {
     return window.__TAURI__.core.invoke('plugin_catalog_check_updates')
       .catch(err => { throw _normaliseError(err); });
   },
+  // Installed plugins Obsidian deprecated (this version) or removed.
+  pluginCatalogFlagged() {
+    return window.__TAURI__.core.invoke('plugin_catalog_flagged')
+      .catch(err => { throw _normaliseError(err); });
+  },
 
   // ── Keychain (Settings > Keychain) ───────────────────
   // Secrets live in the OS credential store. Write-only by design: there is

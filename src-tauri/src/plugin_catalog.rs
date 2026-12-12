@@ -3,6 +3,8 @@
 //!
 //! Network surface, all user-initiated (nothing runs in the background):
 //! - catalog: `raw.githubusercontent.com/obsidianmd/obsidian-releases/HEAD/community-plugins.json`
+//! - kill-lists: `community-plugin-deprecation.json` and
+//!   `community-plugins-removed.json` from the same repo (see [`flags`])
 //! - latest manifest of a plugin: `raw.githubusercontent.com/<repo>/HEAD/manifest.json`
 //! - release files: `github.com/<repo>/releases/download/<version>/<file>`,
 //!   which GitHub redirects to its release-asset CDN.
@@ -13,6 +15,12 @@
 //! `version` come from a remote JSON file, so both are validated before they
 //! are spliced into a URL. Installing still goes through the folder-install
 //! path (data.json quarantine) and the per-device SHA-256 trust gate.
+//!
+//! [`flags`] adds Obsidian's deprecation and removal lists (same host);
+//! [`compat`] scans a downloaded `main.js` for modules Jasper cannot provide.
+
+pub mod compat;
+pub mod flags;
 
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;

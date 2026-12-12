@@ -22,6 +22,8 @@ pub mod importer;
 pub mod keychain;
 /// Note Composer: merge several notes into one.
 pub mod merge;
+/// Batched Obsidian-compatible metadata cache snapshot IPC.
+pub mod meta_snapshot;
 /// Clipboard HTML -> Markdown for the editor paste handler.
 pub mod paste;
 /// Tauri command handlers for Periodic Notes (daily, weekly, monthly, quarterly).
@@ -74,6 +76,7 @@ pub use fs::*;
 pub use importer::*;
 pub use keychain::*;
 pub use merge::*;
+pub use meta_snapshot::*;
 pub use paste::*;
 pub use periodic::*;
 pub use plugin_catalog::*;

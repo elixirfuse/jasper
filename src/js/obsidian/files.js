@@ -27,6 +27,14 @@ class TFile extends TAbstractFile {
     const dot = this.name.lastIndexOf('.');
     this.extension = dot === -1 ? '' : this.name.slice(dot + 1);
     this.basename = dot === -1 ? this.name : this.name.slice(0, dot);
+    const cachedStat = vault?.app?.metadataCache?._fileStats?.get(path);
+    if (cachedStat) {
+      this.stat = {
+        ctime: cachedStat.ctime || 0,
+        mtime: cachedStat.mtime || 0,
+        size: cachedStat.size || 0,
+      };
+    }
   }
 }
 
@@ -38,12 +46,21 @@ class TFolder extends TAbstractFile {
   isRoot() { return this.path === '' || this.path === '/'; }
 }
 
+function _normVaultRel(p) {
+  if (typeof normalizePath === 'function') {
+    const n = normalizePath(p);
+    return n === '/' ? '' : n;
+  }
+  return String(p || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+}
+
 // ── Vault ──────────────────────────────────────────────────────────────
 
 class Vault extends Events {
   constructor(app) {
     super();
     this.app = app;
+    this.adapter = new FileSystemAdapter(app);
   }
   getName() {
     return this.app.vaultName || '';
@@ -52,7 +69,7 @@ class Vault extends Events {
     const root = new TFolder(this, '/');
     root.children = (this.app._fileList || []).map(p => {
       if (p.endsWith('/')) {
-        const f = new TFolder(this, p);
+        const f = new TFolder(this, p.slice(0, -1));
         f.parent = root;
         return f;
       }
@@ -63,22 +80,36 @@ class Vault extends Events {
     return root;
   }
   getAbstractFileByPath(path) {
+    const norm = _normVaultRel(path);
+    if (!norm) return this.getRoot();
     const list = this.app._fileList || [];
-    if (list.includes(path)) return new TFile(this, path);
-    const dir = path.endsWith('/') ? path : path + '/';
-    if (list.some(p => p.startsWith(dir))) return new TFolder(this, path);
+    if (list.includes(norm)) return new TFile(this, norm);
+    const dir = norm + '/';
+    if (list.some(p => p === dir || p.startsWith(dir))) return new TFolder(this, norm);
     return null;
   }
   getFileByPath(path) {
+    const norm = _normVaultRel(path);
     const list = this.app._fileList || [];
-    if (list.includes(path)) return new TFile(this, path);
+    if (norm && list.includes(norm)) return new TFile(this, norm);
     return null;
   }
   getFolderByPath(path) {
-    const dir = path.endsWith('/') ? path : path + '/';
+    const norm = _normVaultRel(path);
+    if (!norm) return this.getRoot();
+    const dir = norm + '/';
     const list = this.app._fileList || [];
-    if (list.some(p => p.startsWith(dir))) return new TFolder(this, path);
+    if (list.some(p => p === dir || p.startsWith(dir))) return new TFolder(this, norm);
     return null;
+  }
+  static recurseChildren(root, callback) {
+    if (!root || typeof callback !== 'function') return;
+    callback(root);
+    if (root instanceof TFolder || Array.isArray(root.children)) {
+      for (const child of root.children || []) {
+        Vault.recurseChildren(child, callback);
+      }
+    }
   }
   recurseChildren(root, callback) {
     for (const child of root.children) {
@@ -96,32 +127,73 @@ class Vault extends Events {
       .filter(p => !p.endsWith('/'))
       .map(p => new TFile(this, p));
   }
-  // NOTE: every Vault mutation routes through the `api.*` wrappers
-  // (api_io.js) — NOT raw invokeApi. Two parallel invoke surfaces (the shim
-  // calling invoke('rename_file', ...) while the real wrapper calls
-  // invoke('rename_entry', ...)) is how the original shim ended up calling
-  // non-existent commands (rename_file, delete_trash, read_binary,
-  // write_binary) and sending wrong arg names (content vs contents). Routing
-  // through api.* gives one source of truth for command names and arg shapes.
-  // The `options.mtime` param is intentionally dropped: the api wrappers
-  // don't accept it, and birthtime/mtime is handled separately on the backend
-  // (EH-0011's set_modified path). Passing it through here would re-introduce
-  // the arg-shape divergence the wrapper consolidation fixed.
-  async create(path, data, options) {
-    await api.createNote(path, data);
-    return new TFile(this, path);
+  getFiles() {
+    return this.getAllFiles();
   }
-  async createBinary(path, data, options) {
-    // Raw IPC body (not a JSON int-array) — api.createAttachment sends the
-    // bytes as a raw body + percent-encoded rel header, avoiding the ~4×
-    // serialization blowup Array.from(bytes) would impose on a multi-MB write.
-    await api.createAttachment(path, new Uint8Array(data));
-    return new TFile(this, path);
+  getConfig(key) {
+    if (this._configOverrides && Object.prototype.hasOwnProperty.call(this._configOverrides, key)) {
+      return this._configOverrides[key];
+    }
+    const vc = (typeof state !== 'undefined' && state?.vaultConfig) || {};
+    const map = {
+      accentColor: vc.accent_color,
+      theme: vc.theme || vc.color_scheme,
+      cssTheme: vc.css_theme || '',
+      vimMode: !!vc.vim_mode,
+      spellcheck: vc.spellcheck ?? true,
+      readableLineLength: vc.readable_line_length ?? true,
+      attachmentFolderPath: vc.attachment_subfolder_path || '',
+      newFileLocation: vc.new_file_location || 'root',
+      useTab: vc.use_tab ?? true,
+      tabSize: vc.tab_size ?? 4,
+      livePreview: vc.live_preview ?? true,
+      strictLineBreaks: !!vc.strict_line_breaks,
+    };
+    return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : vc[key];
+  }
+  setConfig(key, value) {
+    this._configOverrides ||= Object.create(null);
+    this._configOverrides[key] = value;
+  }
+  getAllLoadedFiles() {
+    const root = this.getRoot();
+    return [root, ...root.children];
+  }
+  // NOTE: every Vault mutation routes through the `api.*` wrappers
+  // (api_io.js) — NOT raw invokeApi.
+  async create(path, data = '', _options) {
+    const rel = _normVaultRel(path);
+    await api.createNote(rel, data);
+    if (Array.isArray(this.app._fileList) && !this.app._fileList.includes(rel)) {
+      this.app._fileList.push(rel);
+    }
+    if (rel.endsWith('.md') && typeof this.app.metadataCache?._indexLocal === 'function') {
+      this.app.metadataCache._indexLocal(rel, String(data ?? ''));
+    }
+    const f = new TFile(this, rel);
+    this.trigger('create', f);
+    return f;
+  }
+  async createBinary(path, data, _options) {
+    const rel = _normVaultRel(path);
+    await api.createAttachment(rel, new Uint8Array(data));
+    if (Array.isArray(this.app._fileList) && !this.app._fileList.includes(rel)) {
+      this.app._fileList.push(rel);
+    }
+    const f = new TFile(this, rel);
+    this.trigger('create', f);
+    return f;
   }
   async createFolder(path) {
-    await api.createFolder(path);
-    const dir = path.endsWith('/') ? path : path + '/';
-    return new TFolder(this, dir);
+    const rel = _normVaultRel(path);
+    await api.createFolder(rel);
+    const dir = rel.endsWith('/') ? rel : rel + '/';
+    if (Array.isArray(this.app._fileList) && !this.app._fileList.includes(dir)) {
+      this.app._fileList.push(dir);
+    }
+    const folder = new TFolder(this, rel);
+    this.trigger('create', folder);
+    return folder;
   }
   async read(file) {
     return await api.readFile(file.path);
@@ -131,11 +203,16 @@ class Vault extends Events {
     return bytes.buffer;
   }
   cachedRead(file) { return this.read(file); }
-  async modify(file, data, options) {
+  async modify(file, data, _options) {
     await api.writeFile(file.path, data);
+    if (file.path.endsWith('.md') && typeof this.app.metadataCache?._indexLocal === 'function') {
+      this.app.metadataCache._indexLocal(file.path, String(data ?? ''));
+    }
+    this.trigger('modify', file);
   }
-  async modifyBinary(file, data, options) {
+  async modifyBinary(file, data, _options) {
     await api.writeFileBinary(file.path, new Uint8Array(data));
+    this.trigger('modify', file);
   }
   async append(file, data, options) {
     const existing = await this.read(file);
@@ -147,19 +224,44 @@ class Vault extends Events {
     await this.modify(file, result, options);
     return result;
   }
+  // Programmatic delete matching Obsidian's Vault.delete(file, force) signature;
+  // interactive confirmation lives in app.fileManager.promptForDeletion(file).
   async delete(file, permanent) {
     await api.deleteEntry(file.path, permanent ? 'permanent' : 'trash');
+    if (Array.isArray(this.app._fileList)) {
+      this.app._fileList = this.app._fileList.filter(p => p !== file.path && !p.startsWith(file.path + '/'));
+    }
+    this.app.metadataCache?._removeFile?.(file.path);
+    this.trigger('delete', file);
   }
   async trash(file, system) {
     await api.deleteEntry(file.path, system ? 'system' : 'trash');
+    if (Array.isArray(this.app._fileList)) {
+      this.app._fileList = this.app._fileList.filter(p => p !== file.path && !p.startsWith(file.path + '/'));
+    }
+    this.app.metadataCache?._removeFile?.(file.path);
+    this.trigger('delete', file);
   }
   async rename(file, newPath) {
-    await api.renameEntry(file.path, newPath, true);
+    const oldPath = file.path;
+    const normNew = _normVaultRel(newPath);
+    await api.renameEntry(oldPath, normNew, true);
+    file.path = normNew;
+    file.name = normNew.split('/').pop() || '';
+    const dot = file.name.lastIndexOf('.');
+    file.extension = dot === -1 ? '' : file.name.slice(dot + 1);
+    file.basename = dot === -1 ? file.name : file.name.slice(0, dot);
+    if (Array.isArray(this.app._fileList)) {
+      const idx = this.app._fileList.indexOf(oldPath);
+      if (idx !== -1) this.app._fileList[idx] = normNew;
+      else if (!this.app._fileList.includes(normNew)) this.app._fileList.push(normNew);
+    }
+    this.trigger('rename', file, oldPath);
   }
-  async copy(file) {
+  async copy(file, newPath) {
     const data = await this.read(file);
-    const newPath = file.path.replace(/(\.\w+)$/, ' (copy)$1');
-    return await this.create(newPath, data);
+    const target = newPath ? _normVaultRel(newPath) : file.path.replace(/(\.\w+)$/, ' (copy)$1');
+    return await this.create(target, data);
   }
   getResourcePath(file) {
     const prefix = this.app._resourceToken || '';
@@ -177,19 +279,93 @@ class Vault extends Events {
 class FileSystemAdapter {
   constructor(app) { this.app = app; }
   getName() { return 'jasper-fs'; }
-  getFilePath(file, internal) { return file?.path || ''; }
-  getFullPath(path) { return path; }
-  getResourcePath(path) { return path; }
-  async read(path) { return this.app.vault.read(new TFile(this.app.vault, path)); }
-  async readBinary(path) { return this.app.vault.readBinary(new TFile(this.app.vault, path)); }
-  async write(path, data) { return this.app.vault.modify(new TFile(this.app.vault, path), data); }
+  getBasePath() { return this.app._vaultRoot || ''; }
+  getFilePath(file) { return file?.path || ''; }
+  getFullPath(path) {
+    const norm = _normVaultRel(path);
+    const base = this.getBasePath().replace(/\/+$/, '');
+    return base ? (norm ? `${base}/${norm}` : base) : norm;
+  }
+  getResourcePath(path) {
+    return this.app.vault.getResourcePath(new TFile(this.app.vault, _normVaultRel(path)));
+  }
+  async read(path) { return this.app.vault.read(new TFile(this.app.vault, _normVaultRel(path))); }
+  async readBinary(path) { return this.app.vault.readBinary(new TFile(this.app.vault, _normVaultRel(path))); }
+  async write(path, data) {
+    const norm = _normVaultRel(path);
+    const exists = (this.app._fileList || []).includes(norm);
+    if (exists) return this.app.vault.modify(new TFile(this.app.vault, norm), data);
+    await this.app.vault.create(norm, data);
+  }
+  async writeBinary(path, data) {
+    const norm = _normVaultRel(path);
+    const exists = (this.app._fileList || []).includes(norm);
+    if (exists) return this.app.vault.modifyBinary(new TFile(this.app.vault, norm), data);
+    await this.app.vault.createBinary(norm, data);
+  }
+  async append(path, data) {
+    const norm = _normVaultRel(path);
+    const exists = await this.exists(norm);
+    if (!exists) return this.write(norm, data);
+    const cur = await this.read(norm);
+    return this.write(norm, cur + data);
+  }
+  async mkdir(path) {
+    const norm = _normVaultRel(path);
+    if (!norm) return;
+    await this.app.vault.createFolder(norm);
+  }
+  async remove(path) {
+    await this.app.vault.delete(new TFile(this.app.vault, _normVaultRel(path)), false);
+  }
+  async rmdir(path, _recursive) {
+    await this.app.vault.delete(new TFolder(this.app.vault, _normVaultRel(path)), false);
+  }
+  async rename(oldPath, newPath) {
+    await this.app.vault.rename(new TFile(this.app.vault, _normVaultRel(oldPath)), _normVaultRel(newPath));
+  }
+  async copy(oldPath, newPath) {
+    const data = await this.read(oldPath);
+    await this.write(newPath, data);
+  }
+  async stat(path) {
+    const norm = _normVaultRel(path);
+    const list = this.app._fileList || [];
+    if (list.includes(norm)) {
+      const st = this.app.metadataCache?._fileStats?.get(norm);
+      return { type: 'file', ctime: st?.ctime || 0, mtime: st?.mtime || 0, size: st?.size || 0 };
+    }
+    const dir = norm ? norm + '/' : '';
+    if (!norm || list.some(p => p === dir || p.startsWith(dir))) {
+      return { type: 'folder', ctime: 0, mtime: 0, size: 0 };
+    }
+    return null;
+  }
   async exists(path) {
-    try { await this.app.vault.read(new TFile(this.app.vault, path)); return true; }
+    const norm = _normVaultRel(path);
+    if (!norm) return true;
+    const list = this.app._fileList || [];
+    const dir = norm + '/';
+    if (list.includes(norm) || list.some(p => p === dir || p.startsWith(dir))) return true;
+    try { await api.readFile(norm); return true; }
     catch (_) { return false; }
   }
   async list(path) {
-    const dir = path.endsWith('/') ? path : path + '/';
-    const all = (this.app._fileList || []).filter(p => p.startsWith(dir));
-    return { files: all.filter(p => !p.endsWith('/')), folders: [] };
+    const norm = _normVaultRel(path);
+    const prefix = norm ? norm + '/' : '';
+    const files = [];
+    const folderSet = new Set();
+    for (const p of this.app._fileList || []) {
+      if (!p.startsWith(prefix)) continue;
+      const rest = p.slice(prefix.length);
+      if (!rest) continue;
+      const slash = rest.indexOf('/');
+      if (slash === -1) {
+        files.push(p);
+      } else {
+        folderSet.add(prefix + rest.slice(0, slash));
+      }
+    }
+    return { files, folders: Array.from(folderSet).sort() };
   }
 }

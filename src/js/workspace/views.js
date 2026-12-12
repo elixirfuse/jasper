@@ -80,6 +80,7 @@ function renderWorkspaceTree() {
       if (typeof showToast === 'function') showToast(I18n.t('workspace.leaf_render_failed'));
     }
   });
+  window.__pluginApp?.workspace?.trigger?.('layout-change');
 }
 
 // After a mutation that MIGHT have closed/replaced a leaf (closeTabInLeaf,
@@ -98,8 +99,10 @@ function _afterTreeMutation(leafId) {
     disposeGraphLeaf(leafId); // drop any graph state for the vanished leaf
     disposeCanvasLeaf(leafId); // drop any canvas state for the vanished leaf
     if (typeof disposeWebViewerLeaf === 'function') disposeWebViewerLeaf(leafId);
+    if (typeof window._unmountPluginViewInLeaf === 'function') window._unmountPluginViewInLeaf(leafId);
     renderWorkspaceTree();
   }
+  window.__pluginApp?.workspace?.trigger?.('layout-change');
 }
 
 function _buildWorkspaceNode(node) {
@@ -232,6 +235,7 @@ function renderEditorForActiveTab(leafId) {
   const viewCanvas    = _leafEl(leafId, 'view-canvas');
   const viewBase      = _leafEl(leafId, 'view-base');
   const viewWebviewer = _leafEl(leafId, 'view-webviewer');
+  const viewPlugin    = _leafEl(leafId, 'view-plugin');
 
   // Hide all special views first; whichever registered view owns this tab's
   // type re-shows its own region from inside mount() below.
@@ -240,7 +244,12 @@ function renderEditorForActiveTab(leafId) {
   viewCanvas?.classList.add('hidden');
   viewBase?.classList.add('hidden');
   viewWebviewer?.classList.add('hidden');
+  viewPlugin?.classList.add('hidden');
   if (tab.type !== 'webviewer' && typeof hideWebViewerLeaf === 'function') hideWebViewerLeaf(leafId);
+  const prevReg = getView(tab.type);
+  if (!prevReg?._isPluginView && typeof window._unmountPluginViewInLeaf === 'function') {
+    window._unmountPluginViewInLeaf(leafId);
+  }
 
   // The empty-tab action menu belongs only to the 'empty' view; clear it here
   // so every other view starts clean (the 'empty' mount re-adds it).
@@ -264,6 +273,7 @@ function renderEditorForActiveTab(leafId) {
   leafNode?.querySelectorAll('[data-action="toggle-reading-view"]').forEach(b => { b.disabled = !canRead; });
   if (leafId === _activeLeaf().id) {
     document.querySelectorAll('#header-tabs [data-action="toggle-reading-view"]').forEach(b => { b.disabled = !canRead; });
+    window._emitWorkspaceActiveChange?.();
   }
 }
 

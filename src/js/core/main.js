@@ -86,6 +86,7 @@ async function _bootFloatingWindow() {
   registerHotkeysWatcherListener();
   registerThemesWatcherListener();
   if (typeof registerSnippetsWatcherListener === 'function') registerSnippetsWatcherListener();
+  if (typeof registerPluginDataWatcherListener === 'function') registerPluginDataWatcherListener();
   if (typeof registerSettingsChangedListener === 'function') registerSettingsChangedListener();
   registerCloseFlush();
 
@@ -299,6 +300,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   registerWorkspaceWatcherListener();
   registerThemesWatcherListener();
   if (typeof registerSnippetsWatcherListener === 'function') registerSnippetsWatcherListener();
+  if (typeof registerPluginDataWatcherListener === 'function') registerPluginDataWatcherListener();
   if (typeof registerSettingsChangedListener === 'function') registerSettingsChangedListener();
   registerCliListener();
   // Guarded: headless fixtures that load main.js don't all load external_open.js.
@@ -337,13 +339,24 @@ async function _bootPlugins(vaultPathHint) {
   const app = window.__pluginApp;
 
   // Sync App state from Jasper's current context.
-  const vaultName = (vaultPathHint || state.settings?.vault_path || '').split('/').pop() || '';
+  const vaultRoot = vaultPathHint || state.settings?.vault_path || '';
+  const vaultName = vaultRoot.split(/[\\/]/).filter(Boolean).pop() || '';
   const fileList = _vaultPluginFileList();
   try {
     const prefix = await api.getResourcePrefix();
-    app._syncFromJasper(vaultName, fileList, prefix || '', '');
+    app._syncFromJasper(vaultName, fileList, prefix || '', vaultRoot);
   } catch (_) {
-    app._syncFromJasper(vaultName, fileList, '', '');
+    app._syncFromJasper(vaultName, fileList, '', vaultRoot);
+  }
+
+  // Pre-load the synchronous JS MetadataCache mirror before plugins run onload().
+  if (window.__TAURI__ && app.metadataCache && typeof api.getVaultMetadataSnapshot === 'function') {
+    try {
+      const snap = await api.getVaultMetadataSnapshot();
+      app.metadataCache._loadSnapshot(snap);
+    } catch (err) {
+      console.warn('[plugins] getVaultMetadataSnapshot failed:', err);
+    }
   }
 
   // Read core + community enable-state and collect enabled plugin dirs.
@@ -410,6 +423,7 @@ async function _bootPlugins(vaultPathHint) {
 
   try {
     await window._loadPlugins(enabledDirs, app);
+    window._emitWorkspaceActiveChange?.(true);
   } catch (err) {
     console.error('[plugins] _bootPlugins failed:', err);
   }

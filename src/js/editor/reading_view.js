@@ -210,9 +210,25 @@ function _exitReadingView(leafId) {
   const rv = editorContent ? editorContent.querySelector('.reading-view-body') : null;
   if (rv) {
     if (typeof _cleanupMermaidDiagrams === 'function') _cleanupMermaidDiagrams(rv);
+    if (typeof _unloadPluginPostProcessorChildren === 'function') _unloadPluginPostProcessorChildren(rv);
     rv.classList.add('hidden');
   }
 }
+
+let _rerenderRvTimer = null;
+window._rerenderOpenReadingViews = function _rerenderOpenReadingViews() {
+  clearTimeout(_rerenderRvTimer);
+  _rerenderRvTimer = setTimeout(() => {
+    if (typeof state === 'undefined' || !state?.workspace?.root || typeof getAllLeafIds !== 'function') return;
+    for (const leafId of getAllLeafIds(state.workspace.root)) {
+      const leaf = findNodeById(state.workspace.root, leafId);
+      const tab = leaf ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
+      if (tab && tab.readingView && tab.path != null) {
+        _showReadingView(tab, leafId);
+      }
+    }
+  }, 30);
+};
 
 // Toggle reading view for the active tab and re-render. Called by the
 // 'Toggle reading view' command (⌘E) in actions.js.

@@ -272,12 +272,22 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
-  // Record per-device trust for `pluginId` under `vaultId`, persisting to
-  // jasper.json. Called when the user explicitly enables a community plugin
-  // in Settings (an intentional per-device action). Idempotent.
-  trustPlugin(vaultId, pluginId) {
-    return window.__TAURI__.core.invoke('trust_plugin', { vaultId, pluginId })
+  // Per-plugin { trust_status, main_hash, compat } map for every installed
+  // plugin in the open vault.
+  listPluginStatuses() {
+    return window.__TAURI__.core.invoke('list_plugin_statuses')
       .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Record per-device trust for `pluginId` under `vaultId`, persisting to
+  // jasper.json. When `expectedHash` is given, rejects if main.js changed
+  // between review and trust click.
+  trustPlugin(vaultId, pluginId, expectedHash) {
+    return window.__TAURI__.core.invoke('trust_plugin', {
+      vaultId,
+      pluginId,
+      expectedHash: expectedHash || null,
+    }).catch(err => { throw _normaliseError(err); });
   },
 
   // Revoke per-device trust and pinned hash for `pluginId` under `vaultId`.

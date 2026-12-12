@@ -355,7 +355,7 @@ class Plugin extends Component {
 
   // Obsidian contract: handler(source, el, ctx) receives a fresh container
   // div that REPLACES the <pre>, not the <code> element itself.
-  registerMarkdownCodeBlockProcessor(language, handler) {
+  registerMarkdownCodeBlockProcessor(language, handler, sortOrder) {
     const lang = String(language ?? '');
     const esc = (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(lang) : lang.replace(/[^\w-]/g, '\\$&');
     return this.registerMarkdownPostProcessor((el, ctx) => {
@@ -373,16 +373,22 @@ class Plugin extends Component {
           console.error(`[plugins] code block processor (${lang}) threw`, err);
         }
       });
-    });
+    }, sortOrder);
   }
 
-  registerMarkdownPostProcessor(postProcessor) {
+  registerMarkdownPostProcessor(postProcessor, sortOrder) {
+    if (typeof postProcessor !== 'function') return postProcessor;
+    if (typeof sortOrder === 'number') {
+      try { postProcessor.sortOrder = sortOrder; } catch (_) {}
+    }
     this.app?.markdownPostProcessors?.push?.(postProcessor);
+    window._rerenderOpenReadingViews?.();
     this.register(() => {
       const list = this.app?.markdownPostProcessors;
       if (!list) return;
       const idx = list.indexOf(postProcessor);
       if (idx !== -1) list.splice(idx, 1);
+      window._rerenderOpenReadingViews?.();
     });
     return postProcessor;
   }

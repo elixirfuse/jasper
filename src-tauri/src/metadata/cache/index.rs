@@ -175,6 +175,12 @@ impl MetadataCache {
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_millis())
             .unwrap_or(0);
+        let ctime = fs_meta
+            .created()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis())
+            .unwrap_or(mtime);
         let size = fs_meta.len();
         if let Some(prev) = self.files.get(rel) {
             if prev.mtime == mtime && prev.size == size {
@@ -206,8 +212,15 @@ impl MetadataCache {
             parse_one(&content)
         };
         self.meta.insert(hash.clone(), parsed);
-        self.files
-            .insert(rel.to_owned(), FileMeta { mtime, size, hash });
+        self.files.insert(
+            rel.to_owned(),
+            FileMeta {
+                mtime,
+                ctime,
+                size,
+                hash,
+            },
+        );
         Ok(true)
     }
 

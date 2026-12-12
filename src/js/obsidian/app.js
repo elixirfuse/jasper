@@ -1,11 +1,12 @@
 /* ═══════════════════════════════════════════════════════
    JASPER UI — obsidian/app.js
-   Part of the Obsidian API shim.
+   Part of the Obsidian API shim: Workspace, MetadataCache, FileManager,
+   commands, statusBar, setting, viewRegistry, and App singleton.
    ═══════════════════════════════════════════════════════ */
 
 'use strict';
 
-// ── Workspace / Leaf / Ribbon ─────────────────────────────────────────
+// ── Workspace / Ribbon ──────────────────────────────────────────────────
 
 class WorkspaceRibbon {
   constructor(side) {
@@ -14,8 +15,6 @@ class WorkspaceRibbon {
   }
   addRibbonItemButton(pluginId, el) {
     el.dataset.pluginIcon = pluginId;
-    // Jasper has one rail (index.html `#ribbon .ribbon-icons`); there is no
-    // right ribbon, so right-ribbon items are tracked but not mounted.
     const container = this._side === 'left'
       ? document.querySelector('#ribbon .ribbon-icons')
       : null;
@@ -39,7 +38,7 @@ class WorkspaceRibbon {
   }
 }
 
-// ── App singleton ───────────────────────────────────────────────────────
+// ── Workspace ───────────────────────────────────────────────────────────
 
 class Workspace extends Events {
   constructor(app) {
@@ -59,8 +58,17 @@ class Workspace extends Events {
       },
     };
     this.hoverLinkSources = [];
+    this.rootSplit = { id: 'root', type: 'split' };
+    this.leftSplit = { id: 'left', type: 'sidedock', get collapsed() { return typeof state !== 'undefined' ? !state.leftPanelOpen : false; } };
+    this.rightSplit = { id: 'right', type: 'sidedock', get collapsed() { return typeof state !== 'undefined' ? !state.rightPanelOpen : true; } };
   }
 
+  get layoutReady() {
+    return this._layoutReady;
+  }
+  get activeLeaf() {
+    return this.getLeaf(false);
+  }
   getLeavesOfType(viewType) {
     if (typeof window._getLeavesOfType === 'function') {
       return window._getLeavesOfType(viewType) || [];
@@ -73,11 +81,43 @@ class Workspace extends Events {
     }
     return null;
   }
+  getLeftLeaf(split) {
+    if (typeof window._getLeftLeaf === 'function') {
+      return window._getLeftLeaf(split);
+    }
+    return null;
+  }
   getLeaf(mode) {
     if (typeof window._getLeaf === 'function') {
       return window._getLeaf(mode);
     }
     return null;
+  }
+  getMostRecentLeaf(_root) {
+    return this.getLeaf(false);
+  }
+  getUnpinnedLeaf(_type) {
+    return this.getLeaf(false);
+  }
+  setActiveLeaf(leaf, _params) {
+    if (typeof window._setActiveLeaf === 'function') {
+      window._setActiveLeaf(leaf);
+    }
+  }
+  revealLeaf(leaf) {
+    if (typeof window._revealLeaf === 'function') {
+      window._revealLeaf(leaf);
+    }
+  }
+  detachLeavesOfType(viewType) {
+    if (typeof window._detachLeavesOfType === 'function') {
+      window._detachLeavesOfType(viewType);
+    }
+  }
+  async openLinkText(linktext, sourcePath, newLeaf, _openViewState) {
+    if (typeof window._openLinkText === 'function') {
+      return await window._openLinkText(linktext, sourcePath, newLeaf);
+    }
   }
   iterateRootLeaves(callback) {
     if (typeof window._iterateRootLeaves === 'function') {
@@ -111,6 +151,13 @@ class Workspace extends Events {
       this._layoutReadyCallbacks.push(callback);
     }
   }
+  registerHoverLinkSource(source, info) {
+    this.hoverLinkSources.push({ source, displayText: info?.displayText || source, info });
+  }
+  unregisterHoverLinkSource(source) {
+    const idx = this.hoverLinkSources.findIndex(e => e.source === source);
+    if (idx !== -1) this.hoverLinkSources.splice(idx, 1);
+  }
   _flushLayoutReady() {
     this._layoutReady = true;
     const queue = this._layoutReadyCallbacks.slice();
@@ -123,58 +170,67 @@ class Workspace extends Events {
   }
   registerEditorExtension(ext) {
     this._editorExtensions.push(ext);
+    window._reconfigurePluginEditorExtensions?.(this._editorExtensions.slice());
   }
   unregisterEditorExtension(ext) {
     const idx = this._editorExtensions.indexOf(ext);
     if (idx !== -1) this._editorExtensions.splice(idx, 1);
+    window._reconfigurePluginEditorExtensions?.(this._editorExtensions.slice());
+  }
+  updateOptions() {
+    window._reconfigurePluginEditorExtensions?.(this._editorExtensions.slice());
   }
   get containerEl() {
     return document.querySelector('.workspace') || document.body;
   }
 }
 
+// ── App singleton ───────────────────────────────────────────────────────
+
 class App {
   constructor() {
     this.vault = new Vault(this);
-
-    // Workspace extends Events so workspace.on('property-menu', ...) /
-    // registerEvent() work identically to Obsidian 1.16+.
     const ws = this;
+    this.scope = typeof Scope === 'function' ? new Scope() : null;
     this.workspace = new Workspace(this);
-
-    // Metadata cache extends Events and delegates to Jasper's metadata
-    // subsystem when available.
-    this.metadataCache = Object.assign(new Events(), {
-      getCache(path) {
-        if (typeof window._metadataGetCache === 'function') {
-          return window._metadataGetCache(path);
-        }
-        return null;
-      },
-      getFileCache(file) {
-        const path = typeof file === 'string' ? file : file?.path;
-        return this.getCache(path);
-      },
-      getFirstLinkpathDest(linkpath, sourcePath) {
-        if (typeof window._metadataResolveLink === 'function') {
-          const resolved = window._metadataResolveLink(linkpath, sourcePath);
-          if (resolved) return new TFile(ws.vault, resolved);
-        }
-        return null;
-      },
-      getBacklinksForFile(file) {
-        const path = typeof file === 'string' ? file : file?.path;
-        if (typeof window._metadataGetBacklinks === 'function') {
-          return window._metadataGetBacklinks(path);
-        }
-        return { data: {} };
-      },
-      getLinks() { return {}; },
-      getAllLinkResolutions() { return {}; },
+    const defaultEmbeds = Object.create(null);
+    class _MarkdownEmbedSubView {}
+    class _MarkdownEmbedEditor extends _MarkdownEmbedSubView {}
+    const noopEmbed = (ctx) => ({
+      containerEl: ctx?.containerEl || document.createElement('div'),
+      editable: false,
+      editMode: null,
+      showEditor() { this.editMode ||= new _MarkdownEmbedEditor(); },
+      load() {},
+      onload() {},
+      unload() {},
+      onunload() {},
     });
+    for (const ext of ['md', 'canvas', 'png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'pdf']) {
+      defaultEmbeds[ext] = noopEmbed;
+    }
+    this.embedRegistry = {
+      embedByExtension: defaultEmbeds,
+      registerExtension(ext, factory) { this.embedByExtension[ext] = factory; },
+      unregisterExtension(ext) { delete this.embedByExtension[ext]; },
+    };
+    this.hotkeyManager = {
+      customKeys: Object.create(null),
+      defaultKeys: Object.create(null),
+      addDefaultHotkeys() {},
+      removeDefaultHotkeys() {},
+      getHotkeys(id) { return this.defaultKeys[id] || []; },
+      getBakedHotkeys(id) { return this.defaultKeys[id] || []; },
+    };
+    this.metadataCache = typeof MetadataCache === 'function'
+      ? new MetadataCache(this)
+      : Object.assign(new Events(), {
+          getCache: () => null,
+          getFileCache: () => null,
+          getFirstLinkpathDest: () => null,
+          getBacklinksForFile: () => ({ data: new Map() }),
+        });
 
-    // In-memory plugin-registered property types (Obsidian 1.16+; never written
-    // to types.json; null-prototype avoids __proto__/constructor collisions).
     this._propertyTypes = Object.create(null);
     this.metadataTypeManager = {
       registerPropertyType(name, type) {
@@ -201,14 +257,18 @@ class App {
           ? { name: entry.name, expected: { type: entry.type } }
           : { name: String(name ?? ''), expected: null };
       },
+      get properties() { return ws._propertyTypes; },
+      getAllProperties() { return { ...ws._propertyTypes }; },
+      setType(name, type) { this.registerPropertyType(name, type); },
     };
 
-    // File manager: link generation, note creation, trashing, frontmatter.
     this.fileManager = {
       generateMarkdownLink(file, sourcePath, subpath, alias) {
-        const name = file?.name || file?.path || '';
-        const stem = name.replace(/\.md$/, '');
-        return alias ? `[[${file.path}|${alias}]]` : `[[${stem}]]`;
+        const target = ws.metadataCache?.fileToLinktext
+          ? ws.metadataCache.fileToLinktext(file, sourcePath || '', true)
+          : (file?.name || file?.path || '').replace(/\.md$/, '');
+        const sub = subpath ? String(subpath) : '';
+        return alias ? `[[${target}${sub}|${alias}]]` : `[[${target}${sub}]]`;
       },
       async createNewNote(folder, filename = 'Untitled', content = '') {
         const rawDir = typeof folder === 'string' ? folder : (folder?.path || '');
@@ -217,10 +277,20 @@ class App {
         const fileWithExt = /\.[a-z0-9]+$/i.test(base) ? base : `${base}.md`;
         const joined = dir ? `${dir}/${fileWithExt}` : fileWithExt;
         const rel = typeof normalizePath === 'function' ? normalizePath(joined) : joined.replace(/\/+/g, '/');
-        return await ws.vault.create(rel, content);
+        return await ws.vault.create(rel === '/' ? fileWithExt : rel, content);
+      },
+      async createNewMarkdownFile(folder, filename = 'Untitled', content = '') {
+        return await this.createNewNote(folder, filename, content);
+      },
+      async renameFile(file, newPath) {
+        if (!file || !file.path) return;
+        const oldPath = file.path;
+        await ws.vault.rename(file, newPath);
+        if (typeof _remapOpenTabsForRename === 'function') {
+          _remapOpenTabsForRename(oldPath, file.path);
+        }
       },
       async trashFile(file) {
-        // delete_mode is per-vault (state.vaultConfig); Rust default is 'system'.
         const mode = (typeof state !== 'undefined' && state?.vaultConfig?.delete_mode) || 'system';
         const useSystem = mode !== 'trash';
         try {
@@ -230,18 +300,54 @@ class App {
           return false;
         }
       },
-      processFrontMatter() {},
-      promptForDeletion() { return Promise.resolve(true); },
+      async processFrontMatter(file, fn, options) {
+        if (!file || file.extension !== 'md' || typeof fn !== 'function') return;
+        await ws.vault.process(file, (content) => {
+          const info = getFrontMatterInfo(content);
+          let fm = {};
+          if (info.exists && info.frontmatter) {
+            try {
+              const parsed = typeof parseYaml === 'function' ? parseYaml(info.frontmatter) : null;
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) fm = parsed;
+            } catch (_) {
+              fm = {};
+            }
+          }
+          fn(fm);
+          const keys = Object.keys(fm);
+          if (keys.length === 0) {
+            return info.exists ? content.slice(info.contentStart?.offset ?? info.to) : content;
+          }
+          let yamlText = typeof stringifyYaml === 'function' ? stringifyYaml(fm) : '';
+          if (yamlText && !yamlText.endsWith('\n')) yamlText += '\n';
+          if (info.exists) {
+            const body = content.slice(info.contentStart?.offset ?? info.to);
+            return `---\n${yamlText}---\n${body}`;
+          }
+          return `---\n${yamlText}---\n${content}`;
+        }, options);
+      },
+      async promptForDeletion(file) {
+        if (!file?.path) return false;
+        if (typeof showConfirmDeleteDialog === 'function' && document.getElementById('confirm-delete-dialog')) {
+          const ok = await showConfirmDeleteDialog(file.path);
+          if (!ok) return false;
+        } else if (typeof window.confirm === 'function') {
+          if (!window.confirm(`Delete "${file.path}"?`)) return false;
+        }
+        return await this.trashFile(file);
+      },
     };
 
-    // Set configDir on vault so plugins can find their data.json.
     this.vault.configDir = '.jasper';
     this.commands = {
       _map: Object.create(null),
+      get commands() { return this._map; },
+      findCommand(id) { return this._map[id] || null; },
+      listCommands() { return Object.values(this._map); },
       addCommand(cmd) {
         if (!cmd || !cmd.id) return;
         this._map[cmd.id] = cmd;
-        // Register with Jasper's hotkey/command registry
         if (typeof window.registerPluginCommand === 'function') {
           window.registerPluginCommand(cmd);
         }
@@ -252,12 +358,19 @@ class App {
           window.unregisterPluginCommand(id);
         }
       },
-      // Obsidian semantics: `callback` runs unconditionally; `checkCallback`
-      // is asked checking=true for availability and runs with checking=false.
-      // `editorCallback`/`editorCheckCallback` need an Editor shim Jasper lacks.
       isCommandAvailable(id) {
         const cmd = this._map[id];
         if (!cmd) return false;
+        if (typeof cmd.editorCheckCallback === 'function') {
+          const mdView = ws.workspace.getActiveViewOfType(typeof MarkdownView === 'function' ? MarkdownView : 'markdown');
+          const ed = mdView?.editor || null;
+          if (!ed) return false;
+          try { return !!cmd.editorCheckCallback(true, ed, mdView); } catch (_) { return false; }
+        }
+        if (typeof cmd.editorCallback === 'function') {
+          const mdView = ws.workspace.getActiveViewOfType(typeof MarkdownView === 'function' ? MarkdownView : 'markdown');
+          return !!mdView?.editor;
+        }
         if (typeof cmd.checkCallback === 'function') {
           try { return !!cmd.checkCallback(true); } catch (_) { return false; }
         }
@@ -267,6 +380,20 @@ class App {
         const cmd = this._map[id];
         if (!cmd) return false;
         try {
+          if (typeof cmd.editorCheckCallback === 'function') {
+            const mdView = ws.workspace.getActiveViewOfType(typeof MarkdownView === 'function' ? MarkdownView : 'markdown');
+            const ed = mdView?.editor || null;
+            if (!ed || !cmd.editorCheckCallback(true, ed, mdView)) return false;
+            cmd.editorCheckCallback(false, ed, mdView);
+            return true;
+          }
+          if (typeof cmd.editorCallback === 'function') {
+            const mdView = ws.workspace.getActiveViewOfType(typeof MarkdownView === 'function' ? MarkdownView : 'markdown');
+            const ed = mdView?.editor || null;
+            if (!ed) return false;
+            cmd.editorCallback(ed, mdView);
+            return true;
+          }
           if (typeof cmd.checkCallback === 'function') {
             if (!cmd.checkCallback(true)) return false;
             cmd.checkCallback(false);
@@ -298,22 +425,17 @@ class App {
     };
     this.setting = {
       _tabs: [],
-      addSettingTab(tab) {
-        this._tabs.push(tab);
-      },
+      addSettingTab(tab) { this._tabs.push(tab); },
       removeSettingTab(tab) {
         const idx = this._tabs.indexOf(tab);
         if (idx !== -1) this._tabs.splice(idx, 1);
       },
       open(tab) {
-        // Open settings panel to this tab
         if (typeof window.openSettings === 'function') {
           window.openSettings(tab?.id || 'plugin');
         }
       },
-      openTabById(id) {
-        this.open({ id });
-      },
+      openTabById(id) { this.open({ id }); },
     };
     this.viewRegistry = {
       _views: {},
@@ -325,16 +447,23 @@ class App {
       },
       unregisterView(type) {
         delete this._views[type];
+        if (typeof window.unregisterView === 'function') {
+          window.unregisterView(type);
+        }
       },
       getViewCreator(type) {
         return this._views[type];
       },
       _teardownAll() {
+        for (const type of Object.keys(this._views)) {
+          if (typeof window.unregisterView === 'function') {
+            window.unregisterView(type);
+          }
+        }
         this._views = {};
       },
     };
     this.markdownPostProcessors = [];
-    // Community plugin manager facade (Obsidian app.plugins).
     this.plugins = {
       get plugins() {
         return typeof window._getLoadedPluginsMap === 'function' ? window._getLoadedPluginsMap() : {};
@@ -346,15 +475,60 @@ class App {
         return typeof window._getLoadedPlugin === 'function' ? window._getLoadedPlugin(id) : null;
       },
     };
-    // Fields plugins may access; populated by the loader after construction.
+    const coreNames = [
+      'daily-notes', 'switcher', 'global-search', 'graph', 'backlink',
+      'outline', 'tag-pane', 'canvas', 'bases', 'page-preview',
+      'note-composer', 'command-palette', 'markdown-importer',
+    ];
+    const internalPluginsMap = Object.create(null);
+    for (const cid of coreNames) {
+      internalPluginsMap[cid] = {
+        enabled: typeof state !== 'undefined' && state?.corePluginStates ? !!state.corePluginStates[cid] : true,
+        instance: {
+          id: cid,
+          get options() {
+            const vc = (typeof state !== 'undefined' && state?.vaultConfig) || {};
+            if (cid === 'daily-notes') {
+              return {
+                folder: vc.daily_notes_folder || '',
+                format: vc.daily_notes_format || 'YYYY-MM-DD',
+                template: vc.daily_notes_template || '',
+              };
+            }
+            return {};
+          },
+        },
+      };
+    }
+    this.internalPlugins = {
+      plugins: internalPluginsMap,
+      getPluginById(id) { return internalPluginsMap[id] || null; },
+    };
     this.vaultName = '';
     this._fileList = [];
     this._resourceToken = '';
     this._vaultRoot = '';
   }
 
-  // Called by the loader to sync the App's view of the world with Jasper's
-  // current state. Called after vault open and on vault change.
+  loadLocalStorage(key) {
+    try {
+      const vid = (typeof state !== 'undefined' && state?.activeVaultId) || 'default';
+      const raw = window.localStorage?.getItem(`jasper-plugin-ls:${vid}:${key}`);
+      if (raw == null) return null;
+      try { return JSON.parse(raw); } catch (_) { return raw; }
+    } catch (_) {
+      return null;
+    }
+  }
+  saveLocalStorage(key, value) {
+    try {
+      const vid = (typeof state !== 'undefined' && state?.activeVaultId) || 'default';
+      const lsKey = `jasper-plugin-ls:${vid}:${key}`;
+      if (value === null || value === undefined) window.localStorage?.removeItem(lsKey);
+      else window.localStorage?.setItem(lsKey, JSON.stringify(value));
+    } catch (_) {}
+  }
+
   _syncFromJasper(vaultName, fileList, resourceToken, vaultRoot) {
     this.vaultName = vaultName || '';
     this._fileList = fileList || [];
@@ -362,8 +536,6 @@ class App {
     this._vaultRoot = vaultRoot || '';
   }
 
-  // Full teardown: unloads every command, ribbon item, view, and post-
-  // processor registered by plugins. Called on vault close.
   _teardownPluginRegistrations() {
     this.commands._teardownAll();
     this.workspace.leftRibbon._teardownAll();

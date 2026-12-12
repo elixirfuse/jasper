@@ -1,0 +1,398 @@
+/* ═══════════════════════════════════════════════════════
+   JASPER UI — obsidian/metadata_cache.js
+   Synchronous MetadataCache mirror backed by Rust snapshot + watcher/save
+   updates, with pure-JS fallback indexing for headless tests.
+   ═══════════════════════════════════════════════════════ */
+
+'use strict';
+
+function _loc(line, col, offset) {
+  return { line, col, offset };
+}
+
+function _span(sl, sc, so, el, ec, eo) {
+  return { start: _loc(sl, sc, so), end: _loc(el, ec, eo) };
+}
+
+function _isUriLike(target) {
+  return /^[a-z][a-z0-9+.-]*:/i.test(target);
+}
+
+class MetadataCache extends Events {
+  constructor(app) {
+    super();
+    this.app = app;
+    this._caches = new Map();
+    this._fileStats = new Map();
+    this.resolvedLinks = Object.create(null);
+    this.unresolvedLinks = Object.create(null);
+  }
+
+  _hydrateDto(dto) {
+    if (!dto || typeof dto !== 'object') return null;
+    let frontmatter;
+    if (typeof dto.frontmatterRaw === 'string') {
+      try {
+        const parsed = typeof parseYaml === 'function' ? parseYaml(dto.frontmatterRaw) : null;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          frontmatter = parsed;
+        }
+      } catch (_) {
+        // Fall back to simple key/value map from Rust when YAML has quirks.
+      }
+    }
+    if (!frontmatter && dto.frontmatterFallback && typeof dto.frontmatterFallback === 'object') {
+      frontmatter = { ...dto.frontmatterFallback };
+    }
+    const cache = {};
+    if (frontmatter) cache.frontmatter = frontmatter;
+    if (dto.frontmatterPosition) cache.frontmatterPosition = dto.frontmatterPosition;
+    if (Array.isArray(dto.headings) && dto.headings.length) cache.headings = dto.headings;
+    if (Array.isArray(dto.links) && dto.links.length) cache.links = dto.links;
+    if (Array.isArray(dto.embeds) && dto.embeds.length) cache.embeds = dto.embeds;
+    if (Array.isArray(dto.tags) && dto.tags.length) cache.tags = dto.tags;
+    if (Array.isArray(dto.sections) && dto.sections.length) cache.sections = dto.sections;
+    if (Array.isArray(dto.listItems) && dto.listItems.length) cache.listItems = dto.listItems;
+    if (dto.blocks && Object.keys(dto.blocks).length) cache.blocks = dto.blocks;
+    return cache;
+  }
+
+  _loadSnapshot(snapshot) {
+    this._caches.clear();
+    this._fileStats.clear();
+    this.resolvedLinks = Object.create(null);
+    this.unresolvedLinks = Object.create(null);
+    if (!snapshot || typeof snapshot !== 'object') return;
+
+    const stats = snapshot.fileStats || snapshot.file_stats || {};
+    for (const [p, st] of Object.entries(stats)) {
+      if (st && typeof st === 'object') {
+        this._fileStats.set(p, {
+          ctime: Number(st.ctime) || 0,
+          mtime: Number(st.mtime) || 0,
+          size: Number(st.size) || 0,
+        });
+      }
+    }
+    const files = snapshot.files || {};
+    for (const [p, dto] of Object.entries(files)) {
+      const hydrated = this._hydrateDto(dto);
+      if (hydrated) this._caches.set(p, hydrated);
+    }
+    const resolved = snapshot.resolvedLinks || snapshot.resolved_links || {};
+    for (const [src, targets] of Object.entries(resolved)) {
+      this.resolvedLinks[src] = { ...(targets || {}) };
+    }
+    const unresolved = snapshot.unresolvedLinks || snapshot.unresolved_links || {};
+    for (const [src, targets] of Object.entries(unresolved)) {
+      this.unresolvedLinks[src] = { ...(targets || {}) };
+    }
+    this.trigger('resolved');
+  }
+
+  _updateFileFromDto(path, updateDto) {
+    if (!path) return;
+    if (!updateDto || !updateDto.cache) {
+      this._removeFile(path);
+      return;
+    }
+    if (updateDto.stat) {
+      this._fileStats.set(path, {
+        ctime: Number(updateDto.stat.ctime) || 0,
+        mtime: Number(updateDto.stat.mtime) || 0,
+        size: Number(updateDto.stat.size) || 0,
+      });
+    }
+    const hydrated = this._hydrateDto(updateDto.cache);
+    if (hydrated) {
+      this._caches.set(path, hydrated);
+    }
+    if (updateDto.resolved && Object.keys(updateDto.resolved).length) {
+      this.resolvedLinks[path] = { ...updateDto.resolved };
+    } else {
+      delete this.resolvedLinks[path];
+    }
+    if (updateDto.unresolved && Object.keys(updateDto.unresolved).length) {
+      this.unresolvedLinks[path] = { ...updateDto.unresolved };
+    } else {
+      delete this.unresolvedLinks[path];
+    }
+    const file = new TFile(this.app.vault, path);
+    this.trigger('changed', file, '', hydrated || {});
+    this.trigger('resolve', file);
+    this.trigger('resolved');
+  }
+
+  _removeFile(path) {
+    if (!path) return;
+    const prev = this._caches.get(path) || null;
+    this._caches.delete(path);
+    this._fileStats.delete(path);
+    delete this.resolvedLinks[path];
+    delete this.unresolvedLinks[path];
+    for (const src of Object.keys(this.resolvedLinks)) {
+      if (this.resolvedLinks[src] && Object.prototype.hasOwnProperty.call(this.resolvedLinks[src], path)) {
+        delete this.resolvedLinks[src][path];
+      }
+    }
+    const file = new TFile(this.app.vault, path);
+    this.trigger('deleted', file, prev);
+    this.trigger('resolved');
+  }
+
+  // Lightweight JS fallback parser for headless tests / immediate post-save
+  // updates before Rust watcher settles.
+  _indexLocal(path, content) {
+    if (!path || typeof content !== 'string') return null;
+    const lines = content.split('\n');
+    const lineOffsets = [];
+    let acc = 0;
+    for (const l of lines) {
+      lineOffsets.push(acc);
+      acc += l.length + 1;
+    }
+
+    const cache = {};
+    const sections = [];
+    const headings = [];
+    const links = [];
+    const embeds = [];
+    const tags = [];
+    const listItems = [];
+    const blocks = {};
+
+    let startLine = 0;
+    const fmInfo = typeof getFrontMatterInfo === 'function' ? getFrontMatterInfo(content) : null;
+    if (fmInfo && fmInfo.exists) {
+      try {
+        const parsed = typeof parseYaml === 'function' ? parseYaml(fmInfo.frontmatter) : null;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          cache.frontmatter = parsed;
+        }
+      } catch (_) {}
+      const endLine = fmInfo.contentStart?.line ? Math.max(0, fmInfo.contentStart.line - 2) : 0;
+      const fmPos = _span(0, 0, 0, endLine, (lines[endLine] || '').length, fmInfo.to || 0);
+      cache.frontmatterPosition = fmPos;
+      sections.push({ type: 'yaml', position: fmPos });
+      startLine = Math.min(lines.length, endLine + 1);
+    }
+
+    let inFence = false;
+    let paraStart = -1;
+    const flushPara = (endL) => {
+      if (paraStart === -1) return;
+      sections.push({
+        type: 'paragraph',
+        position: _span(paraStart, 0, lineOffsets[paraStart], endL, lines[endL].length, lineOffsets[endL] + lines[endL].length),
+      });
+      paraStart = -1;
+    };
+
+    for (let i = startLine; i < lines.length; i++) {
+      const line = lines[i];
+      const trimmed = line.trim();
+      if (/^(`{3,}|~{3,})/.test(trimmed)) {
+        flushPara(i - 1);
+        if (!inFence) {
+          inFence = true;
+          const startL = i;
+          while (i + 1 < lines.length && !/^(`{3,}|~{3,})/.test(lines[i + 1].trim())) i++;
+          if (i + 1 < lines.length) i++;
+          inFence = false;
+          sections.push({
+            type: 'code',
+            position: _span(startL, 0, lineOffsets[startL], i, lines[i].length, lineOffsets[i] + lines[i].length),
+          });
+        }
+        continue;
+      }
+      if (!trimmed) {
+        flushPara(i - 1);
+        continue;
+      }
+      const hm = trimmed.match(/^(#{1,6})\s+(.+?)\s*$/);
+      if (hm) {
+        flushPara(i - 1);
+        const pos = _span(i, 0, lineOffsets[i], i, line.length, lineOffsets[i] + line.length);
+        headings.push({ heading: hm[2].replace(/\s+\^[a-zA-Z0-9-]+$/, '').trim(), level: hm[1].length, position: pos });
+        sections.push({ type: 'heading', position: pos });
+      } else {
+        if (paraStart === -1) paraStart = i;
+        const lm = line.match(/^(\s*)(?:[-*+]|\d+[.)])\s+(?:\[(.)\]\s+)?/);
+        if (lm) {
+          listItems.push({
+            position: _span(i, 0, lineOffsets[i], i, line.length, lineOffsets[i] + line.length),
+            parent: -i,
+            ...(lm[2] !== undefined ? { task: lm[2] } : {}),
+          });
+        }
+      }
+      const bm = line.match(/\s\^([a-zA-Z0-9-]+)\s*$/);
+      if (bm) {
+        blocks[bm[1]] = {
+          id: bm[1],
+          position: _span(i, 0, lineOffsets[i], i, line.length, lineOffsets[i] + line.length),
+        };
+      }
+      const strippedInline = line.replace(/`[^`]*`/g, (m) => ' '.repeat(m.length));
+      for (const m of strippedInline.matchAll(/(!)?\[\[([^\]]+)\]\]/g)) {
+        const inner = m[2];
+        const pipe = inner.indexOf('|');
+        const link = (pipe === -1 ? inner : inner.slice(0, pipe)).trim();
+        const displayText = (pipe === -1 ? inner : inner.slice(pipe + 1)).trim();
+        if (!link) continue;
+        const col = m.index || 0;
+        const entry = {
+          link,
+          original: m[0],
+          displayText,
+          position: _span(i, col, lineOffsets[i] + col, i, col + m[0].length, lineOffsets[i] + col + m[0].length),
+        };
+        if (m[1]) embeds.push(entry);
+        else links.push(entry);
+      }
+      for (const m of strippedInline.matchAll(/(?:^|[\s(])(#([a-zA-Z_\p{L}][a-zA-Z0-9_/\-\p{L}]*))/gu)) {
+        const col = (m.index || 0) + m[0].indexOf('#');
+        tags.push({
+          tag: m[1],
+          position: _span(i, col, lineOffsets[i] + col, i, col + m[1].length, lineOffsets[i] + col + m[1].length),
+        });
+      }
+    }
+    flushPara(lines.length - 1);
+
+    if (headings.length) cache.headings = headings;
+    if (links.length) cache.links = links;
+    if (embeds.length) cache.embeds = embeds;
+    if (tags.length) cache.tags = tags;
+    if (sections.length) cache.sections = sections;
+    if (listItems.length) cache.listItems = listItems;
+    if (Object.keys(blocks).length) cache.blocks = blocks;
+
+    this._caches.set(path, cache);
+    this._fileStats.set(path, {
+      ctime: this._fileStats.get(path)?.ctime || Date.now(),
+      mtime: Date.now(),
+      size: content.length,
+    });
+    const resMap = {};
+    const unresMap = {};
+    for (const ref of links) {
+      const dest = this.getFirstLinkpathDest(ref.link, path);
+      if (dest) resMap[dest.path] = (resMap[dest.path] || 0) + 1;
+      else unresMap[ref.link] = (unresMap[ref.link] || 0) + 1;
+    }
+    if (Object.keys(resMap).length) this.resolvedLinks[path] = resMap;
+    else delete this.resolvedLinks[path];
+    if (Object.keys(unresMap).length) this.unresolvedLinks[path] = unresMap;
+    else delete this.unresolvedLinks[path];
+
+    const file = new TFile(this.app.vault, path);
+    this.trigger('changed', file, content, cache);
+    this.trigger('resolve', file);
+    this.trigger('resolved');
+    return cache;
+  }
+
+  getCache(path) {
+    if (typeof path !== 'string' || !path) return null;
+    return this._caches.get(path) || null;
+  }
+
+  getFileCache(file) {
+    const path = typeof file === 'string' ? file : file?.path;
+    return this.getCache(path);
+  }
+
+  getFirstLinkpathDest(linkpath, sourcePath = '') {
+    if (typeof linkpath !== 'string') return null;
+    let raw = linkpath.trim();
+    const pipe = raw.indexOf('|');
+    if (pipe !== -1) raw = raw.slice(0, pipe).trim();
+    const hash = raw.indexOf('#');
+    if (hash !== -1) raw = raw.slice(0, hash).trim();
+    const caret = raw.indexOf('^');
+    if (caret !== -1) raw = raw.slice(0, caret).trim();
+    if (!raw || _isUriLike(raw)) return null;
+
+    const clean = raw.replace(/^\/+/, '');
+    const files = (this.app._fileList || []).filter(p => !p.endsWith('/'));
+    if (!files.length) return null;
+
+    const lower = clean.toLowerCase();
+    const lowerMd = lower.endsWith('.md') ? lower : lower + '.md';
+
+    // 1. Exact path match
+    for (const p of files) {
+      const pl = p.toLowerCase();
+      if (pl === lower || pl === lowerMd) return new TFile(this.app.vault, p);
+    }
+
+    // 2. Relative to sourcePath folder
+    if (sourcePath && sourcePath.includes('/')) {
+      const dir = sourcePath.slice(0, sourcePath.lastIndexOf('/') + 1).toLowerCase();
+      for (const p of files) {
+        const pl = p.toLowerCase();
+        if (pl === dir + lower || pl === dir + lowerMd) return new TFile(this.app.vault, p);
+      }
+    }
+
+    // 3. Basename / stem match (shortest path wins)
+    const candidates = files.filter(p => {
+      const base = p.split('/').pop().toLowerCase();
+      const stem = base.endsWith('.md') ? base.slice(0, -3) : base;
+      return base === lower || stem === lower;
+    });
+    if (candidates.length) {
+      candidates.sort((a, b) => a.length - b.length || a.localeCompare(b));
+      return new TFile(this.app.vault, candidates[0]);
+    }
+    return null;
+  }
+
+  fileToLinktext(file, sourcePath = '', omitMdExtension = true) {
+    if (!file || !file.path) return '';
+    void sourcePath;
+    const isMd = file.extension === 'md' || file.path.toLowerCase().endsWith('.md');
+    const strip = (p) => (omitMdExtension && isMd && p.toLowerCase().endsWith('.md') ? p.slice(0, -3) : p);
+    const targetName = (file.name || file.path.split('/').pop()).toLowerCase();
+    const files = (this.app._fileList || []).filter(p => !p.endsWith('/'));
+    const sameName = files.filter(p => p.split('/').pop().toLowerCase() === targetName);
+    if (sameName.length <= 1) {
+      return strip(file.name || file.path.split('/').pop());
+    }
+    return strip(file.path);
+  }
+
+  getBacklinksForFile(file) {
+    const targetPath = typeof file === 'string' ? file : file?.path;
+    const data = new Map();
+    if (!targetPath) return { data };
+    for (const [src, targets] of Object.entries(this.resolvedLinks)) {
+      if (!targets || !Object.prototype.hasOwnProperty.call(targets, targetPath)) continue;
+      const cache = this._caches.get(src);
+      const refs = [];
+      for (const list of [cache?.links, cache?.embeds]) {
+        if (!Array.isArray(list)) continue;
+        for (const ref of list) {
+          const dest = this.getFirstLinkpathDest(ref.link, src);
+          if (dest && dest.path === targetPath) refs.push(ref);
+        }
+      }
+      data.set(src, refs);
+    }
+    return { data };
+  }
+
+  getCachedFiles() {
+    return Array.from(this._caches.keys());
+  }
+
+  getLinks() {
+    return this.resolvedLinks;
+  }
+
+  getAllLinkResolutions() {
+    return this.resolvedLinks;
+  }
+}

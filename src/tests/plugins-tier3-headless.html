@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Tier 3 Node Polyfills & Vault FS Headless Tests</title>
+</head>
+<body>
+<div id="output"></div>
+
+<script>
+'use strict';
+const results = [];
+let failures = 0;
+function assert(label, cond, detail) {
+  const pass = !!cond;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+
+const memFiles = new Map([
+  ['Notes/Alpha.md', 'Hello Tier 3'],
+]);
+window.api = {
+  readFile: async (rel) => {
+    if (!memFiles.has(rel)) throw new Error('ENOENT: ' + rel);
+    return memFiles.get(rel);
+  },
+  writeFile: async (rel, data) => { memFiles.set(rel, String(data)); },
+  readFileBinary: async (rel) => {
+    const str = await window.api.readFile(rel);
+    return new TextEncoder().encode(str);
+  },
+  writeFileBinary: async (rel, bytes) => {
+    memFiles.set(rel, new TextDecoder().decode(bytes));
+  },
+  createNote: async (rel, data) => { memFiles.set(rel, String(data)); },
+  createAttachment: async (rel, bytes) => {
+    memFiles.set(rel, new TextDecoder().decode(bytes));
+  },
+  createFolder: async (_rel) => {},
+  deleteEntry: async (rel) => { memFiles.delete(rel); },
+  renameEntry: async (oldRel, newRel) => {
+    const val = memFiles.get(oldRel);
+    memFiles.delete(oldRel);
+    memFiles.set(newRel, val);
+  },
+};
+</script>
+
+<script src="../vendor/purify.min.js"></script>
+<script src="../vendor/moment.min.js"></script>
+<script src="../vendor/js-yaml.bundle.js"></script>
+<script src="../vendor/lucide-icons.bundle.js"></script>
+<script src="../js/core/text_fold.js"></script>
+<script src="../js/plugins/plugins.js"></script>
+<script src="../js/obsidian/events.js"></script>
+<script src="../js/obsidian/files.js"></script>
+<script src="../js/obsidian/utils.js"></script>
+<script src="../js/obsidian/metadata_cache.js"></script>
+<script src="../js/obsidian/editor.js"></script>
+<script src="../js/obsidian/editor_suggest.js"></script>
+<script src="../js/obsidian/views.js"></script>
+<script src="../js/obsidian/workspace_bridge.js"></script>
+<script src="../js/obsidian/app.js"></script>
+<script src="../js/obsidian/settings.js"></script>
+<script src="../js/obsidian/settings_extra.js"></script>
+<script src="../js/obsidian/markdown.js"></script>
+<script src="../js/obsidian/ui.js"></script>
+<script src="../js/obsidian/hotkeys.js"></script>
+<script src="../js/obsidian/dom.js"></script>
+<script src="../js/obsidian/obsidian.js"></script>
+<script src="../js/plugins/node_polyfills.js"></script>
+<script src="../js/plugins/vault_fs_shim.js"></script>
+<script src="../js/plugins/plugin_loader.js"></script>
+
+<script>
+'use strict';
+(async function runTests() {
+  const { App } = window.__obsidianModule;
+  const app = new App();
+  window.__pluginApp = app;
+  app._vaultRoot = '/vault';
+  app._fileList = ['Notes/Alpha.md'];
+  app.metadataCache._fileStats.set('Notes/Alpha.md', { ctime: 1000, mtime: 2000, size: 13 });
+
+  // ── 1. Pure-JS Node polyfills + Buffer + frozen process ────────────────
+  {
+    const mod = _evalPlugin(`
+      const path = require('path');
+      const nodePath = require('node:path');
+      const { EventEmitter } = require('events');
+      const { Buffer: ModBuf } = require('buffer');
+      const util = require('util');
+      const url = require('url');
+      const qs = require('querystring');
+      const os = require('os');
+
+      const ee = new EventEmitter();
+      let heard = 0;
+      ee.once('ping', () => { heard++; });
+      ee.emit('ping');
+      ee.emit('ping');
+
+      const b1 = Buffer.from('aGVsbG8=', 'base64');
+      const promisified = util.promisify((x, cb) => cb(null, x * 2));
+      const parsedUrl = new url.URL('https://example.com/a?x=1');
+      const parsedQs = qs.parse('a=1&b=two');
+
+      let envMutated = false;
+      try { process.env.SECRET = 'x'; envMutated = !!process.env.SECRET; } catch (_) {}
+
+      module.exports = {
+        pathJoin: path.join('a', 'b', '..', 'c.md'),
+        nodePathSame: path.posix === nodePath.posix || path.join === nodePath.join,
+        pathExt: path.extname('/dir/file.tar.gz'),
+        heard,
+        bufUtf8: b1.toString('utf8'),
+        bufGlobalMatch: Buffer === ModBuf,
+        promisified,
+        urlHost: parsedUrl.host,
+        qsB: parsedQs.b,
+        osPlatform: os.platform(),
+        osEol: os.EOL,
+        osReleaseMissing: typeof os.userInfo,
+        nodeEnv: process.env.NODE_ENV,
+        procFrozen: Object.isFrozen(process),
+        envMutated,
+      };
+    `, 't3-poly', '/vault/.jasper/plugins/t3-poly', app);
+
+    assert('path & node:path join/extname match', mod.pathJoin === 'a/c.md' && mod.nodePathSame && mod.pathExt === '.gz');
+    assert('events.EventEmitter once/emit works', mod.heard === 1);
+    assert('Buffer & require("buffer").Buffer decode base64->utf8', mod.bufUtf8 === 'hello' && mod.bufGlobalMatch);
+    assert('util.promisify resolves callback value', (await mod.promisified(21)) === 42);
+    assert('url & querystring work', mod.urlHost === 'example.com' && mod.qsB === 'two');
+    assert('minimal os exposes platform/EOL without userInfo()', typeof mod.osPlatform === 'string' && mod.osEol === '\n' && mod.osReleaseMissing === 'undefined');
+    assert('process is frozen with NODE_ENV=production', mod.procFrozen && mod.nodeEnv === 'production' && mod.envMutated === false);
+  }
+
+  // ── 2. Strictly vault-scoped fs / fs/promises & blocked OS modules ──────
+  {
+    const mod = _evalPlugin(`
+      const fs = require('fs');
+      const fsp = require('fs/promises');
+      const fspNode = require('node:fs/promises');
+      module.exports = { fs, fsp, fspNode, req: require };
+    `, 't3-fs', '/vault/.jasper/plugins/t3-fs', app);
+
+    const txtRel = await mod.fsp.readFile('Notes/Alpha.md', 'utf8');
+    const txtAbs = await mod.fspNode.readFile('/vault/Notes/Alpha.md', 'utf8');
+    assert('fs/promises.readFile reads vault-relative and /vault/-prefixed paths',
+      txtRel === 'Hello Tier 3' && txtAbs === 'Hello Tier 3');
+
+    await mod.fsp.writeFile('Notes/Beta.md', 'Written via fsp');
+    await mod.fsp.appendFile('Notes/Beta.md', '!');
+    assert('fs/promises.writeFile + appendFile persist inside vault',
+      (await mod.fsp.readFile('Notes/Beta.md', 'utf8')) === 'Written via fsp!');
+
+    const st = await mod.fsp.stat('/vault/Notes/Alpha.md');
+    const entries = await mod.fsp.readdir('Notes');
+    assert('fs/promises stat & readdir inspect vault entries',
+      st.isFile() && !st.isDirectory() && entries.includes('Alpha.md') && entries.includes('Beta.md'));
+
+    assert('fs.existsSync & readdirSync reflect vault index',
+      mod.fs.existsSync('Notes/Alpha.md') === true && mod.fs.readdirSync('Notes').includes('Alpha.md'));
+
+    // Outside-vault confinement -> EACCES
+    for (const badPath of ['/etc/passwd', '../outside.txt', 'C:\\Windows\\System32\\drivers\\etc\\hosts']) {
+      let code = null;
+      try {
+        await mod.fsp.readFile(badPath, 'utf8');
+      } catch (e) {
+        code = e.code;
+      }
+      assert(`fs/promises rejects outside path ${badPath} with EACCES`, code === 'EACCES', 'code=' + code);
+
+      let syncCode = null;
+      try {
+        mod.fs.statSync(badPath);
+      } catch (e) {
+        syncCode = e.code;
+      }
+      assert(`fs.statSync rejects outside path ${badPath} with EACCES`, syncCode === 'EACCES', 'code=' + syncCode);
+    }
+
+    // Sync file I/O -> ENOTSUP
+    let rCode = null, wCode = null;
+    try { mod.fs.readFileSync('Notes/Alpha.md'); } catch (e) { rCode = e.code; }
+    try { mod.fs.writeFileSync('Notes/Beta.md', 'x'); } catch (e) { wCode = e.code; }
+    assert('fs.readFileSync & writeFileSync throw ENOTSUP', rCode === 'ENOTSUP' && wCode === 'ENOTSUP');
+
+    // Blocked dangerous modules -> throw
+    for (const blocked of ['child_process', 'node:child_process', 'electron', 'net', 'http']) {
+      let threw = false;
+      try { mod.req(blocked); } catch (_) { threw = true; }
+      assert(`require('${blocked}') throws`, threw === true);
+    }
+  }
+
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const pre = document.createElement('pre');
+    pre.textContent = `${r.pass ? 'PASS' : 'FAIL'}  ${r.label}${r.detail ? ' (' + r.detail + ')' : ''}`;
+    out.appendChild(pre);
+  });
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__ = results;
+})();
+</script>
+</body>
+</html>

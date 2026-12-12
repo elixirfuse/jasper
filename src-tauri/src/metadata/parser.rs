@@ -2,6 +2,7 @@ use crate::parse::extract as extract_meta;
 use crate::parse::extract_frontmatter;
 use crate::parse::scanner::{scan, Span};
 
+use super::rich_parser::extract_rich;
 use super::{FileMetadata, LinkRef};
 
 /// Parse a single file's content into [`FileMetadata`].
@@ -34,10 +35,20 @@ pub fn parse_one(content: &str) -> FileMetadata {
         }
     });
 
+    let rich = extract_rich(content);
     FileMetadata {
         links,
         tags: doc.tags,
         frontmatter,
+        headings: rich.headings,
+        rich_links: rich.rich_links,
+        embeds: rich.embeds,
+        rich_tags: rich.rich_tags,
+        sections: rich.sections,
+        list_items: rich.list_items,
+        blocks: rich.blocks,
+        frontmatter_raw: rich.frontmatter_raw,
+        frontmatter_position: rich.frontmatter_position,
     }
 }
 
@@ -70,11 +81,7 @@ fn push_canvas_path_link(links: &mut Vec<LinkRef>, node: &serde_json::Value, key
 /// are scanned for `[[wikilinks]]`/tags like a note.
 /// Malformed JSON yields empty metadata rather than an error.
 pub fn parse_canvas(content: &str) -> FileMetadata {
-    let mut meta = FileMetadata {
-        links: Vec::new(),
-        tags: Vec::new(),
-        frontmatter: None,
-    };
+    let mut meta = FileMetadata::default();
     let Ok(doc) = serde_json::from_str::<serde_json::Value>(content) else {
         return meta;
     };

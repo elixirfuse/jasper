@@ -1,10 +1,77 @@
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
+/// 0-based position in a file (matches Obsidian's `Loc`).
+#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
+pub struct PosLoc {
+    pub line: usize,
+    pub col: usize,
+    pub offset: usize,
+}
+
+/// Start/end position span (matches Obsidian's `Pos`).
+#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
+pub struct PosSpan {
+    pub start: PosLoc,
+    pub end: PosLoc,
+}
+
+/// Markdown heading entry (matches Obsidian's `HeadingCache`).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct HeadingCache {
+    pub heading: String,
+    pub level: u8,
+    pub position: PosSpan,
+}
+
+/// Inline `#tag` occurrence (matches Obsidian's `TagCache`, `tag` includes `#`).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct TagCache {
+    pub tag: String,
+    pub position: PosSpan,
+}
+
+/// Link or embed occurrence (matches Obsidian's `LinkCache`/`EmbedCache`).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RichLinkCache {
+    pub link: String,
+    pub original: String,
+    pub display_text: String,
+    pub position: PosSpan,
+}
+
+/// Top-level block section (matches Obsidian's `SectionCache`).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct SectionCache {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub position: PosSpan,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+}
+
+/// List item metadata (matches Obsidian's `ListItemCache`).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ListItemCache {
+    pub position: PosSpan,
+    pub parent: isize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+}
+
+/// Block ID entry (`^block-id`, matches Obsidian's `BlockCache`).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct BlockCache {
+    pub id: String,
+    pub position: PosSpan,
+}
+
 /// File fingerprint: enough to detect a content change without re-parsing.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct FileMeta {
     pub mtime: u128,
+    pub ctime: u128,
     pub size: u64,
     /// Hex SHA-256 of the file contents (dedup key for [`FileMetadata`]).
     pub hash: String,
@@ -27,6 +94,15 @@ pub struct FileMetadata {
     pub links: Vec<LinkRef>,
     pub tags: Vec<String>,
     pub frontmatter: Option<HashMap<String, String>>,
+    pub headings: Vec<HeadingCache>,
+    pub rich_links: Vec<RichLinkCache>,
+    pub embeds: Vec<RichLinkCache>,
+    pub rich_tags: Vec<TagCache>,
+    pub sections: Vec<SectionCache>,
+    pub list_items: Vec<ListItemCache>,
+    pub blocks: HashMap<String, BlockCache>,
+    pub frontmatter_raw: Option<String>,
+    pub frontmatter_position: Option<PosSpan>,
 }
 
 /// A single backlink hit returned to the frontend.

@@ -1,11 +1,12 @@
 /* ═══════════════════════════════════════════════════════
    JASPER UI — obsidian/ui.js
-   Part of the Obsidian API shim.
+   Part of the Obsidian API shim: Modal, ConfirmationModal, SuggestModal,
+   FuzzySuggestModal, Menu, Pos/Loc, and Lucide/custom icon registry.
    ═══════════════════════════════════════════════════════ */
 
 'use strict';
 
-// ── UI components ──────────────────────────────────────────────────────
+// ── Modals ─────────────────────────────────────────────────────────────
 
 class Modal {
   constructor(app) {
@@ -23,12 +24,18 @@ class Modal {
     this.modalEl.appendChild(this.contentEl);
     this.containerEl.appendChild(this.modalEl);
     this.shouldRestoreSelection = false;
+    this._onBackdropClick = (e) => { if (e.target === this.containerEl) this.close(); };
+    this._onEscKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); this.close(); } };
   }
   open() {
     document.body.appendChild(this.containerEl);
+    this.containerEl.addEventListener('mousedown', this._onBackdropClick);
+    document.addEventListener('keydown', this._onEscKey);
     this.onOpen();
   }
   close() {
+    this.containerEl.removeEventListener('mousedown', this._onBackdropClick);
+    document.removeEventListener('keydown', this._onEscKey);
     this.containerEl.remove();
     this.onClose();
   }
@@ -71,41 +78,18 @@ class ConfirmationButton {
   static create(containerEl, onClose) {
     return new ConfirmationButton(containerEl, onClose);
   }
-  setButtonText(text) {
-    this.buttonEl.textContent = String(text ?? '');
-    return this;
-  }
-  setCta() {
-    this.buttonEl.classList.add('primary', 'mod-cta');
-    return this;
-  }
+  setButtonText(text) { this.buttonEl.textContent = String(text ?? ''); return this; }
+  setCta() { this.buttonEl.classList.add('primary', 'mod-cta'); return this; }
   setWarning() {
     this.buttonEl.classList.add('mod-warning');
     this.buttonEl.style.color = 'var(--warning)';
     return this;
   }
-  setCancel() {
-    this.isCancel = true;
-    this.buttonEl.classList.add('mod-cancel');
-    return this;
-  }
-  setInitialFocus() {
-    this.isInitialFocus = true;
-    return this;
-  }
-  setDisabled(disabled) {
-    this.disabled = !!disabled;
-    this.buttonEl.disabled = this.disabled;
-    return this;
-  }
-  onClick(cb) {
-    this._onClick = cb;
-    return this;
-  }
-  then(cb) {
-    if (typeof cb === 'function') cb(this);
-    return this;
-  }
+  setCancel() { this.isCancel = true; this.buttonEl.classList.add('mod-cancel'); return this; }
+  setInitialFocus() { this.isInitialFocus = true; return this; }
+  setDisabled(disabled) { this.disabled = !!disabled; this.buttonEl.disabled = this.disabled; return this; }
+  onClick(cb) { this._onClick = cb; return this; }
+  then(cb) { if (typeof cb === 'function') cb(this); return this; }
 }
 
 class ConfirmationModal extends Modal {
@@ -117,10 +101,7 @@ class ConfirmationModal extends Modal {
     this.buttonContainerEl.className = 'modal-button-container';
     this.modalEl.appendChild(this.buttonContainerEl);
   }
-  addClass(cls) {
-    if (cls) this.modalEl.classList.add(cls);
-    return this;
-  }
+  addClass(cls) { if (cls) this.modalEl.classList.add(cls); return this; }
   addCheckbox(labelText, onChange) {
     const label = document.createElement('label');
     label.className = 'mod-checkbox';
@@ -153,30 +134,6 @@ class ConfirmationModal extends Modal {
   }
 }
 
-class FuzzySuggestModal extends Modal {
-  constructor(app) {
-    super(app);
-    this.limit = 20;
-    this.inputEl = _createPromptInput();
-    this.modalEl.insertBefore(this.inputEl, this.contentEl);
-  }
-  getItems() { return []; }
-  getItemText(item) { return item; }
-  onChooseItem(item) {}
-}
-
-class SuggestModal extends Modal {
-  constructor(app) {
-    super(app);
-    this.limit = 20;
-    this.inputEl = _createPromptInput();
-    this.modalEl.insertBefore(this.inputEl, this.contentEl);
-  }
-  getSuggestions(query) { return []; }
-  renderSuggestion(value, el) { el.textContent = value; }
-  onChooseSuggestion(item) {}
-}
-
 function _createPromptInput() {
   const input = document.createElement('input');
   input.type = 'text';
@@ -187,58 +144,282 @@ function _createPromptInput() {
   return input;
 }
 
-class Menu {
-  constructor() {
-    this._items = [];
+class SuggestModal extends Modal {
+  constructor(app) {
+    super(app);
+    this.limit = 100;
+    this.emptyStateText = 'No results found';
+    this.modalEl.classList.add('prompt');
+    this.inputEl = _createPromptInput();
+    this.resultContainerEl = document.createElement('div');
+    this.resultContainerEl.className = 'prompt-results';
+    this.instructionsEl = document.createElement('div');
+    this.instructionsEl.className = 'prompt-instructions';
+    this.modalEl.insertBefore(this.inputEl, this.contentEl);
+    this.modalEl.insertBefore(this.resultContainerEl, this.contentEl);
+    this.modalEl.appendChild(this.instructionsEl);
+    this._suggestions = [];
+    this._selectedIdx = 0;
+    this._querySeq = 0;
+    this.inputEl.addEventListener('input', () => this._updateSuggestions());
+    this.inputEl.addEventListener('keydown', (e) => this._handleKeydown(e));
   }
-  addItem(cb) {
-    const item = {
-      setTitle(title) { this.title = title; return this; },
-      setIcon(icon) { this.icon = icon; return this; },
-      setActive(active) { this.active = active; return this; },
-      setChecked(checked) { this.checked = checked; return this; },
-      setDisabled(disabled) { this.disabled = disabled; return this; },
-      setSection(section) { this.section = section; return this; },
-      onClick(callback) { this.onClick = callback; return this; },
-      setSubmenu() { return this; },
-    };
-    cb(item);
-    this._items.push(item);
+  setPlaceholder(placeholder) {
+    this.inputEl.placeholder = String(placeholder ?? '');
     return this;
   }
-  addSeparator() { this._items.push({ isSeparator: true }); return this; }
-  showAtPosition(pos) {
-    if (typeof showContextMenu === 'function') {
-      const mapped = this._items.map(item => {
-        if (item.isSeparator) return null;
-        return {
-          label: String(item.title ?? ''),
-          disabled: !!item.disabled,
-          action: () => {
-            if (typeof item.onClick === 'function') item.onClick();
-          },
-        };
-      });
-      showContextMenu((pos && pos.x) || 0, (pos && pos.y) || 0, mapped);
+  setInstructions(instructions) {
+    this.instructionsEl.innerHTML = '';
+    if (!Array.isArray(instructions)) return this;
+    for (const inst of instructions) {
+      const row = document.createElement('div');
+      row.className = 'prompt-instruction';
+      const cmd = document.createElement('span');
+      cmd.className = 'prompt-instruction-command';
+      cmd.textContent = inst?.command || '';
+      const purpose = document.createElement('span');
+      purpose.textContent = inst?.purpose || '';
+      row.appendChild(cmd);
+      row.appendChild(purpose);
+      this.instructionsEl.appendChild(row);
+    }
+    return this;
+  }
+  onOpen() {
+    this.inputEl.value = '';
+    this._updateSuggestions();
+    setTimeout(() => this.inputEl.focus(), 0);
+  }
+  async _updateSuggestions() {
+    const seq = ++this._querySeq;
+    const query = this.inputEl.value || '';
+    let list = [];
+    try {
+      const res = this.getSuggestions(query);
+      list = res && typeof res.then === 'function' ? await res : res;
+    } catch (err) {
+      console.warn('[plugins] SuggestModal.getSuggestions threw', err);
+      list = [];
+    }
+    if (seq !== this._querySeq) return;
+    this._suggestions = Array.isArray(list) ? list.slice(0, this.limit > 0 ? this.limit : list.length) : [];
+    this._selectedIdx = 0;
+    this._renderList();
+  }
+  _renderList() {
+    this.resultContainerEl.innerHTML = '';
+    if (!this._suggestions.length) {
+      const empty = document.createElement('div');
+      empty.className = 'suggestion-empty';
+      empty.textContent = this.emptyStateText;
+      this.resultContainerEl.appendChild(empty);
       return;
     }
-    console.log('[menu]', this._items);
+    this._suggestions.forEach((item, idx) => {
+      const row = document.createElement('div');
+      row.className = 'suggestion-item' + (idx === this._selectedIdx ? ' is-selected' : '');
+      row.addEventListener('mouseenter', () => { this._setSelected(idx); });
+      row.addEventListener('click', (e) => { this.selectSuggestion(item, e); });
+      this.renderSuggestion(item, row);
+      this.resultContainerEl.appendChild(row);
+    });
   }
-  showAtMouseEvent(evt) { this.showAtPosition({ x: evt.clientX, y: evt.clientY }); }
-  hide() {
-    if (typeof hideContextMenu === 'function') hideContextMenu();
+  _setSelected(idx) {
+    if (!this._suggestions.length) return;
+    this._selectedIdx = Math.max(0, Math.min(idx, this._suggestions.length - 1));
+    const rows = this.resultContainerEl.querySelectorAll('.suggestion-item');
+    rows.forEach((r, i) => r.classList.toggle('is-selected', i === this._selectedIdx));
+    rows[this._selectedIdx]?.scrollIntoView?.({ block: 'nearest' });
+  }
+  _handleKeydown(e) {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (this._suggestions.length) this._setSelected((this._selectedIdx + 1) % this._suggestions.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (this._suggestions.length) this._setSelected((this._selectedIdx - 1 + this._suggestions.length) % this._suggestions.length);
+    } else if (e.key === 'Enter') {
+      const chosen = this._suggestions[this._selectedIdx];
+      if (chosen !== undefined) {
+        e.preventDefault();
+        this.selectSuggestion(chosen, e);
+      }
+    }
+  }
+  selectSuggestion(value, evt) {
+    this.close();
+    this.onChooseSuggestion(value, evt);
+  }
+  getSuggestions(_query) { return []; }
+  renderSuggestion(value, el) { el.textContent = String(value ?? ''); }
+  onChooseSuggestion(_item, _evt) {}
+}
+
+class FuzzySuggestModal extends SuggestModal {
+  getSuggestions(query) {
+    const items = this.getItems() || [];
+    const q = String(query ?? '');
+    if (!q.trim()) {
+      return items.map(item => ({ item, match: { score: 0, matches: [] } }));
+    }
+    const search = prepareFuzzySearch(q);
+    const out = [];
+    for (const item of items) {
+      const text = String(this.getItemText(item) ?? '');
+      const match = search(text);
+      if (match) out.push({ item, match });
+    }
+    out.sort((a, b) => (b.match.score || 0) - (a.match.score || 0));
+    return out;
+  }
+  renderSuggestion(match, el) {
+    const text = String(this.getItemText(match.item) ?? '');
+    if (typeof renderMatches === 'function') renderMatches(el, text, match.match?.matches || []);
+    else el.textContent = text;
+  }
+  onChooseSuggestion(match, evt) {
+    this.onChooseItem(match.item, evt);
+  }
+  getItems() { return []; }
+  getItemText(item) { return String(item ?? ''); }
+  onChooseItem(_item, _evt) {}
+}
+
+// ── Menu & MenuItem ────────────────────────────────────────────────────
+
+class MenuItem {
+  constructor() {
+    this.title = '';
+    this.icon = '';
+    this.active = false;
+    this.checked = false;
+    this.disabled = false;
+    this.isWarning = false;
+    this.isLabel = false;
+    this.section = '';
+    this._onClick = null;
+    this._submenu = null;
+  }
+  setTitle(title) { this.title = title; return this; }
+  setIcon(icon) { this.icon = icon; return this; }
+  setActive(active) { this.active = !!active; return this; }
+  setChecked(checked) { this.checked = !!checked; return this; }
+  setDisabled(disabled) { this.disabled = !!disabled; return this; }
+  setSection(section) { this.section = section; return this; }
+  setIsLabel(isLabel) { this.isLabel = !!isLabel; return this; }
+  setWarning(isWarning) { this.isWarning = !!isWarning; return this; }
+  onClick(callback) { this._onClick = callback; return this; }
+  setSubmenu(cb) {
+    const sub = new Menu();
+    if (typeof cb === 'function') cb(sub);
+    this._submenu = sub;
+    return this;
   }
 }
 
-// ── Type stubs ─────────────────────────────────────────────────────────
+class Menu {
+  constructor() {
+    this._items = [];
+    this._domEl = null;
+    this._cleanup = null;
+  }
+  addItem(cb) {
+    const item = new MenuItem();
+    if (typeof cb === 'function') cb(item);
+    this._items.push(item);
+    return this;
+  }
+  addSeparator() {
+    this._items.push({ isSeparator: true });
+    return this;
+  }
+  _toContextMenuItems() {
+    return this._items.map(item => {
+      if (item.isSeparator) return null;
+      return {
+        label: String(item.title ?? ''),
+        disabled: !!(item.disabled || item.isLabel),
+        danger: !!item.isWarning,
+        action: () => {
+          if (typeof item._onClick === 'function') item._onClick(new MouseEvent('click'));
+        },
+      };
+    });
+  }
+  showAtPosition(pos) {
+    const x = (pos && pos.x) || 0;
+    const y = (pos && pos.y) || 0;
+    if (typeof showContextMenu === 'function' && document.getElementById('context-menu')) {
+      showContextMenu(x, y, this._toContextMenuItems());
+      return this;
+    }
+    this.hide();
+    const menu = document.createElement('div');
+    menu.className = 'menu plugin-menu context-menu';
+    menu.style.left = `${x}px`;
+    menu.style.top = `${y}px`;
+    for (const item of this._items) {
+      if (item.isSeparator) {
+        const sep = document.createElement('div');
+        sep.className = 'menu-separator context-menu-separator';
+        menu.appendChild(sep);
+        continue;
+      }
+      const el = document.createElement('div');
+      el.className = 'menu-item context-menu-item'
+        + (item.disabled ? ' is-disabled disabled' : '')
+        + (item.isWarning ? ' is-warning danger' : '')
+        + (item.checked ? ' is-checked' : '');
+      if (item.icon) {
+        const iconSpan = document.createElement('span');
+        iconSpan.className = 'menu-item-icon';
+        setIcon(iconSpan, item.icon);
+        el.appendChild(iconSpan);
+      }
+      const titleSpan = document.createElement('span');
+      titleSpan.className = 'menu-item-title';
+      titleSpan.textContent = String(item.title ?? '');
+      el.appendChild(titleSpan);
+      if (!item.disabled && !item.isLabel) {
+        el.addEventListener('click', (evt) => {
+          this.hide();
+          if (typeof item._onClick === 'function') item._onClick(evt);
+        });
+      }
+      menu.appendChild(el);
+    }
+    document.body.appendChild(menu);
+    this._domEl = menu;
+    const onDown = (e) => { if (!menu.contains(e.target)) this.hide(); };
+    const onKey = (e) => { if (e.key === 'Escape') this.hide(); };
+    setTimeout(() => {
+      document.addEventListener('mousedown', onDown);
+      document.addEventListener('keydown', onKey);
+    }, 0);
+    this._cleanup = () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+    return this;
+  }
+  showAtMouseEvent(evt) {
+    return this.showAtPosition({ x: evt?.clientX || 0, y: evt?.clientY || 0 });
+  }
+  hide() {
+    if (this._cleanup) { this._cleanup(); this._cleanup = null; }
+    if (this._domEl) { this._domEl.remove(); this._domEl = null; }
+    if (typeof hideContextMenu === 'function') hideContextMenu();
+    return this;
+  }
+}
+
+// ── Types & Icons ──────────────────────────────────────────────────────
 
 class Pos {
   constructor(line, ch) { this.line = line || 0; this.ch = ch || 0; }
 }
 
 const Loc = { line: 0, col: 0, offset: 0 };
-
-// ── Icon utilities ─────────────────────────────────────────────────────
 
 // Null prototype: plugin-supplied ids like `constructor`/`toString` must not
 // hit Object.prototype members.
@@ -248,20 +429,47 @@ function addIcon(iconId, svgContent) {
   _iconRegistry[iconId] = svgContent;
 }
 
+function removeIcon(iconId) {
+  delete _iconRegistry[iconId];
+}
+
+function _lookupIconSvg(iconId) {
+  if (typeof iconId !== 'string' || !iconId) return '';
+  if (typeof _iconRegistry[iconId] === 'string') return _iconRegistry[iconId];
+  const lucide = window.__jasperLucideIcons;
+  if (!lucide) return '';
+  const stripped = iconId.startsWith('lucide-') ? iconId.slice(7) : iconId;
+  const inner = Object.prototype.hasOwnProperty.call(lucide, stripped) ? lucide[stripped] : null;
+  if (typeof inner !== 'string' || !inner) return '';
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="svg-icon lucide-${stripped.replace(/[^a-z0-9-]/gi, '')}">${inner}</svg>`;
+}
+
 function getIcon(iconId) {
-  return typeof _iconRegistry[iconId] === 'string' ? _iconRegistry[iconId] : '';
+  return _lookupIconSvg(iconId);
+}
+
+// Obsidian's `require('obsidian').getIcon(id)` returns a live SVGSVGElement (or null).
+function getIconElement(iconId) {
+  const svg = _lookupIconSvg(iconId);
+  if (typeof svg !== 'string' || !svg) return null;
+  if (typeof DOMPurify === 'undefined' || !DOMPurify?.sanitize) return null;
+  const tpl = document.createElement('template');
+  tpl.innerHTML = DOMPurify.sanitize(svg, { USE_PROFILES: { svg: true, svgFilters: true } });
+  const el = tpl.content.querySelector('svg');
+  return el || null;
+}
+
+function getIconIds() {
+  const custom = Object.keys(_iconRegistry);
+  const lucide = window.__jasperLucideIcons ? Object.keys(window.__jasperLucideIcons).map(k => `lucide-${k}`) : [];
+  return custom.concat(lucide);
 }
 
 function setIcon(parentEl, iconId) {
   if (!parentEl) return;
-  const svg = _iconRegistry[iconId];
+  const svg = _lookupIconSvg(iconId);
   if (typeof svg !== 'string' || !svg) { parentEl.empty?.(); return; }
-  // Plugin-registered SVG is untrusted markup at an innerHTML sink (§8
-  // defense-in-depth). DOMPurify's SVG profile keeps <svg>/<path> but strips
-  // <script>, on* handlers, <foreignObject>. Sanitize at the sink, not at
-  // addIcon store time — never trust a cached, pre-sanitized string. If
-  // DOMPurify is missing (degraded serve, stripped vendor dir), drop the icon
-  // rather than inject raw markup.
+  // Always sanitize at the innerHTML sink via DOMPurify SVG profile.
   if (typeof DOMPurify !== 'undefined' && DOMPurify && DOMPurify.sanitize) {
     parentEl.innerHTML = DOMPurify.sanitize(svg, {
       USE_PROFILES: { svg: true, svgFilters: true },

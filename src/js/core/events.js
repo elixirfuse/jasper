@@ -147,6 +147,7 @@ function bindEvents() {
       updateBacklinkCount();
       renderBacklinksPanel();
       if (typeof refreshSidebarViews === 'function') refreshSidebarViews();
+      window._emitWorkspaceActiveChange?.();
       requestSaveWorkspace();
     }
   });

@@ -8,10 +8,10 @@
 // ── Utility functions ──────────────────────────────────────────────────
 
 function normalizePath(path) {
-  if (!path) return '';
-  let p = path.replace(/\/+/g, '/');
-  if (p.length > 1 && p.endsWith('/')) p = p.slice(0, -1);
-  return p;
+  if (!path) return '/';
+  let p = String(path).replace(/([\\/])+/g, '/').replace(/(^\/+|\/+$)/g, '');
+  if (p === '') return '/';
+  return typeof p.normalize === 'function' ? p.normalize('NFC') : p;
 }
 
 // Plugin network access: under Tauri, routes through Rust `plugin_request_url`
@@ -123,6 +123,9 @@ function debounce(fn, timeout, immediate) {
 // ── Markdown / frontmatter utilities ───────────────────────────────────
 
 class MarkdownRenderer {
+  static render(_app, markdown, el, sourcePath, component) {
+    return this.renderMarkdown(markdown, el, sourcePath, component);
+  }
   static renderMarkdown(markdown, el, sourcePath, component) {
     if (!el) return Promise.resolve();
     // Forward-compatible stub: delegates to Jasper's render pipeline

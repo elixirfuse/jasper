@@ -1,0 +1,131 @@
+/* ═══════════════════════════════════════════════════════
+   JASPER UI — styles/plugins.css
+   Plugin modals, SuggestModal, EditorSuggest, Menu, ItemView, and badges.
+   ═══════════════════════════════════════════════════════ */
+
+.modal-container.plugin-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 950;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.52);
+}
+
+.modal-container.plugin-modal .modal {
+  background: var(--bg-secondary, #1e1e1e);
+  color: var(--text, #efece7);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  border-radius: 10px;
+  padding: 16px;
+  min-width: 360px;
+  max-width: min(580px, 90vw);
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+}
+
+.modal-container.plugin-modal .modal-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.modal-container.plugin-modal .modal-content {
+  overflow-y: auto;
+}
+
+.modal-container.plugin-modal .prompt-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+  background: var(--bg-primary, #141414);
+  color: inherit;
+  font-size: 13px;
+}
+
+.modal-container.plugin-modal .prompt-results,
+.plugin-editor-suggest .suggestion {
+  max-height: 280px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.suggestion-item {
+  padding: 6px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.suggestion-item.is-selected,
+.suggestion-item:hover {
+  background: var(--bg-hover, rgba(255, 255, 255, 0.08));
+}
+
+.suggestion-empty {
+  padding: 10px;
+  font-size: 12px;
+  color: var(--text-muted, #888);
+}
+
+.prompt-instructions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--text-muted, #888);
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  padding-top: 6px;
+}
+
+.plugin-editor-suggest {
+  position: fixed;
+  z-index: 980;
+  min-width: 220px;
+  max-width: 380px;
+  background: var(--bg-secondary, #1e1e1e);
+  color: var(--text, #efece7);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+  border-radius: 8px;
+  padding: 4px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+.menu.plugin-menu {
+  position: fixed;
+  z-index: 990;
+  min-width: 180px;
+  background: var(--bg-secondary, #1e1e1e);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+  border-radius: 8px;
+  padding: 4px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+.menu.plugin-menu .menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.plugin-status-badge.mod-warning {
+  color: var(--warning, #e57373);
+  font-weight: 500;
+  margin-top: 2px;
+}
+
+.view-plugin-pane,
+.plugin-sidebar-view {
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  padding: 12px;
+  box-sizing: border-box;
+}

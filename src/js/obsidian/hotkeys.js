@@ -48,6 +48,9 @@ class Scope {
     this._keys = [];
     this._callbacks = {};
   }
+  get keys() {
+    return this._keys;
+  }
   register(keys, type, callback) {
     const ref = { scope: this, keys, type, callback };
     this._keys.push(ref);

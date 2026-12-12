@@ -41,6 +41,15 @@ import { findExtension } from "./find-panel.js";
 import { highlightCompletion } from "./highlight-complete.js";
 import { livePreviewExtension } from "./live-preview/index.js";
 import { slashSuggestExtension } from "./slash-suggest-ext.js";
+import {
+  modules,
+  deprecatedAliases,
+  setEditorMetaEffect,
+  editorInfoField,
+  editorViewField,
+  editorEditorField,
+  editorLivePreviewField,
+} from "./cm-plugin-bridge.js";
 
 // ── Theme ───────────────────────────────────────────────
 // A minimal dark theme via EditorView.theme + a HighlightStyle for markdown.
@@ -110,6 +119,8 @@ const modeCompartment = new Compartment();
 const vimCompartment = new Compartment();
 //   prefsCompartment: per-vault editor settings (prefsExtensions below)
 const prefsCompartment = new Compartment();
+//   pluginCompartment: community plugin registerEditorExtension() extensions
+const pluginCompartment = new Compartment();
 
 // ── Nested code-fence languages (EH-0010 §8 line 334) ──────────────────
 // LanguageDescription entries the markdown() extension consults to pick a
@@ -411,6 +422,7 @@ function create(parentEl, opts) {
     mode = "source",
     vim: vimOn = false,
     prefs,
+    pluginExtensions = [],
   } = opts || {};
 
   const lpOpts = {
@@ -429,9 +441,14 @@ function create(parentEl, opts) {
     doc: initialDoc,
     extensions: [
       ...baseExtensions({ onChange, onPaste, slashSuggest }),
+      editorInfoField,
+      editorViewField,
+      editorEditorField,
+      editorLivePreviewField,
       modeCompartment.of(livePreviewExt(mode, lpOpts)),
       vimCompartment.of(vimOn ? vim() : []),  // seed from caller so tabs opened while vim is on start in vim
       prefsCompartment.of(prefsExtensions(prefs)),
+      pluginCompartment.of(Array.isArray(pluginExtensions) ? pluginExtensions : []),
     ],
   });
 
@@ -465,19 +482,32 @@ function create(parentEl, opts) {
      * Reconfigure the editor mode + vim state without rebuilding the view.
      * @param {object} cfg { mode?: 'source'|'live', vim?: boolean, prefs?: object }
      */
-    reconfigure({ mode, vim: vimOn, prefs } = {}) {
+    reconfigure({ mode, vim: vimOn, prefs, pluginExtensions } = {}) {
       if (prefs !== undefined) {
         view.dispatch({ effects: prefsCompartment.reconfigure(prefsExtensions(prefs)) });
       }
       if (mode !== undefined) {
         view.dispatch({
-          effects: modeCompartment.reconfigure(livePreviewExt(mode, lpOpts)),
+          effects: [
+            modeCompartment.reconfigure(livePreviewExt(mode, lpOpts)),
+            setEditorMetaEffect.of({ livePreview: mode === "live" }),
+          ],
         });
       }
       if (vimOn !== undefined) {
         view.dispatch({
           effects: vimCompartment.reconfigure(vimOn ? vim() : []),
         });
+      }
+      if (pluginExtensions !== undefined) {
+        view.dispatch({
+          effects: pluginCompartment.reconfigure(Array.isArray(pluginExtensions) ? pluginExtensions : []),
+        });
+      }
+    },
+    setEditorMeta(meta) {
+      if (meta && typeof meta === "object") {
+        view.dispatch({ effects: setEditorMetaEffect.of(meta) });
       }
     },
     /** Focus the editor. */
@@ -540,5 +570,27 @@ function livePreviewExt(mode, lpOpts) {
 // EditorSelection is re-exported so callers (editor_ui.js wrapSelection) can
 // build ranges via a named factory instead of reaching through a live
 // selection's .constructor (an undocumented CM6 internal).
-export { create, getCM, EditorSelection, DEFAULT_PREFS };
-export default { create, getCM, EditorSelection, DEFAULT_PREFS };
+export {
+  create,
+  getCM,
+  EditorSelection,
+  DEFAULT_PREFS,
+  modules,
+  deprecatedAliases,
+  editorInfoField,
+  editorViewField,
+  editorEditorField,
+  editorLivePreviewField,
+};
+export default {
+  create,
+  getCM,
+  EditorSelection,
+  DEFAULT_PREFS,
+  modules,
+  deprecatedAliases,
+  editorInfoField,
+  editorViewField,
+  editorEditorField,
+  editorLivePreviewField,
+};

@@ -91,10 +91,42 @@ function mountEditor(leafId, docText) {
     },
     onPaste: (payload) => handleEditorPaste(leafId, payload),
     prefs: _editorPrefs(),
+    pluginExtensions: window.__pluginApp?.workspace?._editorExtensions?.slice() || [],
   });
+  if (!host.dataset.pluginMenuBound) {
+    host.dataset.pluginMenuBound = '1';
+    host.addEventListener('contextmenu', (e) => {
+      const ws = window.__pluginApp?.workspace;
+      if (!ws || typeof Menu !== 'function') return;
+      const hasListeners = Array.isArray(ws._events?.['editor-menu']) && ws._events['editor-menu'].length > 0;
+      if (!hasListeners) return;
+      const mdView = ws.getActiveViewOfType?.(typeof MarkdownView === 'function' ? MarkdownView : 'markdown');
+      if (!mdView?.editor) return;
+      const menu = new Menu();
+      ws.trigger('editor-menu', menu, mdView.editor, mdView);
+      if (menu._items.length > 0) {
+        e.preventDefault();
+        menu.showAtMouseEvent(e);
+      }
+    });
+  }
   editorHandles.set(leafId, handle);
+  window._syncEditorMetaFields?.(leafId, handle);
   return handle;
 }
+
+window._reconfigurePluginEditorExtensions = function _reconfigurePluginEditorExtensions(exts) {
+  const list = Array.isArray(exts) ? exts : [];
+  editorHandles.forEach((handle) => {
+    if (handle && typeof handle.reconfigure === 'function') {
+      try {
+        handle.reconfigure({ pluginExtensions: list });
+      } catch (err) {
+        console.warn('[plugins] editor extension reconfigure failed', err);
+      }
+    }
+  });
+};
 
 // Vault-config keys that drive the CM6 prefs compartment (cm-editor.js
 // prefsExtensions). Missing keys fall back to the bundle's DEFAULT_PREFS.
@@ -298,6 +330,15 @@ function onEditorDocChange(leafId, doc) {
   }
   updateWordCountFromDoc(doc);
   if (typeof scheduleSidebarViewsRefresh === 'function') scheduleSidebarViewsRefresh();
+  if (window.__pluginApp?.workspace && leafId === _activeLeaf()?.id) {
+    const mdView = window.__pluginApp.workspace.getActiveViewOfType?.(typeof MarkdownView === 'function' ? MarkdownView : 'markdown');
+    if (mdView?.editor) {
+      window.__pluginApp.workspace.trigger('editor-change', mdView.editor, mdView);
+    }
+  }
+  if (typeof window._triggerEditorSuggests === 'function') {
+    window._triggerEditorSuggests(leafId);
+  }
   if (!tab || tab.path == null) return; // only vault-backed files persist
   if (!tab.dirty) {
     tab.dirty = true;
@@ -450,6 +491,9 @@ async function saveActiveTab(tabId, leafId) {
   try {
     await api.writeFile(tab.path, snapshot);
     if (typeof refreshCanvasFileEmbeds === 'function') refreshCanvasFileEmbeds(tab.path);
+    if (window.__pluginApp?.metadataCache && tab.path.endsWith('.md')) {
+      window.__pluginApp.metadataCache._indexLocal?.(tab.path, snapshot);
+    }
     // Only clear dirty if no newer edits arrived; otherwise a later debounce saves them.
     if (tab.content === snapshot) {
       tab._version = (tab._version || 0) + 1;

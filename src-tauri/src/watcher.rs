@@ -53,6 +53,12 @@ pub struct VaultWorkspaceChangedPayload {
     pub workspace: serde_json::Value,
 }
 
+/// Payload emitted to the frontend when a plugin's `data.json` changes on disk.
+#[derive(Debug, Clone, Serialize)]
+pub struct PluginDataChangedPayload {
+    pub plugin_id: String,
+}
+
 /// Debouncer type returned by the watcher.
 pub type WatcherHandle = notify_debouncer_full::Debouncer<
     notify_debouncer_full::notify::RecommendedWatcher,
@@ -101,6 +107,7 @@ pub(crate) fn start_vault_watcher(
             let mut types_dirty = false;
             let mut themes_dirty = false;
             let mut snippets_dirty = false;
+            let mut plugin_data_dirty: Vec<(String, String)> = Vec::new();
             for ev in events {
                 use notify_debouncer_full::notify::event::ModifyKind;
                 use notify_debouncer_full::notify::EventKind;
@@ -138,6 +145,8 @@ pub(crate) fn start_vault_watcher(
                         // CSS snippet add/edit/remove or a synced enable-state
                         // change. Same pre-filter rationale as themes above.
                         snippets_dirty = true;
+                    } else if let Some(pid) = plugin_data_id(&rel_path) {
+                        plugin_data_dirty.push((pid.to_owned(), rel_path));
                     } else if is_config_file(&rel_path) {
                         config_dirty = true;
                     } else {
@@ -278,6 +287,30 @@ pub(crate) fn start_vault_watcher(
                     eprintln!("[watcher] snippets-changed emit error: {:?}", e);
                 }
             }
+            if !plugin_data_dirty.is_empty() {
+                let mut seen_pids = std::collections::HashSet::new();
+                for (plugin_id, rel) in plugin_data_dirty {
+                    if !seen_pids.insert(plugin_id.clone()) {
+                        continue;
+                    }
+                    let is_echo = {
+                        let rw = recently_written.lock().unwrap_or_else(|e| e.into_inner());
+                        rw.iter()
+                            .any(|(p, t)| p == &rel && now.duration_since(*t) < ECHO_WINDOW)
+                    };
+                    if !is_echo {
+                        let payload = PluginDataChangedPayload { plugin_id };
+                        if let Err(e) = crate::session::emit_to_session(
+                            &app,
+                            &owner,
+                            "vault://plugin-data-changed",
+                            &payload,
+                        ) {
+                            eprintln!("[watcher] plugin-data-changed emit error: {:?}", e);
+                        }
+                    }
+                }
+            }
             // Before echo filtering on purpose: the app's own creates/renames
             // are suppressed from `to_emit` but still change the file set.
             file_index.apply_batch(
@@ -379,6 +412,13 @@ pub(crate) fn reload_types_config(
     }
 }
 
+/// Extract `<id>` when `rel` is `.jasper/plugins/<id>/data.json` (single segment).
+pub fn plugin_data_id(rel: &str) -> Option<&str> {
+    let rest = rel.strip_prefix(".jasper/plugins/")?;
+    let id = rest.strip_suffix("/data.json")?;
+    (!id.is_empty() && !id.contains('/')).then_some(id)
+}
+
 /// Check if the given relative path matches a known vault configuration file.
 pub fn is_config_file(rel: &str) -> bool {
     matches!(rel, ".jasper/app.json" | ".jasper/appearance.json")
@@ -469,5 +509,16 @@ mod tests {
         put_types(dir.path(), "{not json");
         reload_types_config(dir.path(), &active);
         assert_eq!(*active.lock().unwrap(), current);
+    }
+
+    #[test]
+    fn plugin_data_id_matches_only_direct_plugin_data_json() {
+        assert_eq!(
+            plugin_data_id(".jasper/plugins/reading-time/data.json"),
+            Some("reading-time")
+        );
+        assert_eq!(plugin_data_id(".jasper/plugins/a/b/data.json"), None);
+        assert_eq!(plugin_data_id(".jasper/plugins//data.json"), None);
+        assert_eq!(plugin_data_id(".jasper/plugins/reading-time/main.js"), None);
     }
 }

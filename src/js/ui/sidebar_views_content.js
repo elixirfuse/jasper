@@ -224,6 +224,17 @@ function setupSidebarViewRowEvents() {
     if (row) { e.preventDefault(); _activateSidebarRow(row); }
   });
   document.addEventListener('contextmenu', e => {
+    const heading = e.target.closest('.sidebar-view .outline-item');
+    if (!heading) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const link = `[[${displayName(heading.dataset.path)}#${heading.textContent}]]`;
+    showContextMenu(e.clientX, e.clientY, [{
+      label: I18n.t('outline.copy_link'),
+      action: () => navigator.clipboard.writeText(link).catch(err => console.warn('[outline] copy failed', err)),
+    }]);
+  });
+  document.addEventListener('contextmenu', e => {
     const row = e.target.closest('.sidebar-view [data-bookmark-path]');
     if (!row) return;
     e.preventDefault();

@@ -451,6 +451,62 @@
   --highlight-purple:          rgba(150, 100, 240, 0.24);
 }
 
+/* ── Obsidian variables for plugin styles ──
+   Plugin CSS is written against these names. Derived from the raw palette, never
+   from the aliases the community layer below rewrites (that would be a var()
+   cycle), and zero specificity so a community theme's own values win. */
+:where(body) {
+  --background-primary:           var(--background);
+  --background-primary-alt:       var(--card);
+  --background-secondary:         var(--card);
+  --background-secondary-alt:     var(--secondary);
+  --background-modifier-border:   color-mix(in oklab, var(--foreground) 12%, transparent);
+  --background-modifier-border-hover: color-mix(in oklab, var(--foreground) 24%, transparent);
+  --background-modifier-hover:    var(--secondary);
+  --background-modifier-error:    var(--destructive);
+  --background-modifier-success:  var(--success);
+  --text-normal:                  var(--foreground);
+  --text-accent:                  var(--accent-text, var(--accent));
+  --text-accent-hover:            var(--accent);
+  --text-on-accent:               var(--primary-foreground);
+  --text-error:                   var(--destructive);
+  --text-success:                 var(--success);
+  --text-warning:                 var(--warning-amber);
+  --interactive-normal:           var(--secondary);
+  --interactive-hover:            color-mix(in oklab, var(--foreground) 8%, var(--secondary));
+  --interactive-accent:           var(--accent);
+  --interactive-accent-hover:     color-mix(in oklab, var(--foreground) 12%, var(--accent));
+  --color-accent:                 var(--accent);
+  --color-red:                    var(--destructive);
+  --color-orange:                 #e0843f;
+  --color-yellow:                 var(--warning-amber);
+  --color-green:                  var(--success);
+  --color-cyan:                   var(--info);
+  --color-blue:                   #4f8fe0;
+  --color-purple:                 #9a6fe0;
+  --color-pink:                   #d9699c;
+  --font-interface:               var(--font-ui);
+  --font-text:                    var(--font-editor);
+  --font-monospace:               var(--font-mono);
+  --font-ui-smaller:              12px;
+  --font-ui-small:                13px;
+  --font-ui-medium:               15px;
+  --font-ui-large:                20px;
+  --icon-size-xs:                 14px;
+  --icon-size-s:                  16px;
+  --icon-size-m:                  18px;
+  --icon-size-l:                  18px;
+  --icon-size:                    var(--icon-size-m);
+  --size-2-1: 2px; --size-2-2: 4px; --size-2-3: 6px;
+  --size-4-1: 4px; --size-4-2: 8px; --size-4-3: 12px; --size-4-4: 16px;
+  --size-4-5: 20px; --size-4-6: 24px; --size-4-8: 32px; --size-4-12: 48px;
+  --radius-s:                     4px;
+  --radius-m:                     8px;
+  --radius-l:                     12px;
+  /* Jasper has no right-to-left interface language. */
+  --direction:                    1;
+}
+
 /* ── Obsidian → Jasper compatibility alias layer (community themes) ── */
 body.theme-community {
   --bg:             var(--background-primary, var(--background));

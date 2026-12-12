@@ -129,7 +129,9 @@ async function _refreshOpenTabsForPath(relPath) {
     const leaf = findNodeById(state.workspace.root, leafId);
     if (!leaf) continue;
     for (const t of leaf.tabs) {
-      if (t.path === relPath) matching.push({ leaf, tab: t });
+      // Note tabs only: a plugin view on this file (Kanban) saves through
+      // here too, and re-mounting it on its own write would reset it.
+      if (t.path === relPath && t.type === 'md') matching.push({ leaf, tab: t });
     }
   }
   if (!matching.length) return;
@@ -141,6 +143,7 @@ async function _refreshOpenTabsForPath(relPath) {
   }
   for (const { leaf, tab } of matching) {
     tab.content = freshText;
+    tab._renderedHtml = null;
     tab._version = (tab._version || 0) + 1;
     tab.dirty = false;
     if (leaf.activeTabId === tab.id) {

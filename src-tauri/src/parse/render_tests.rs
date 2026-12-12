@@ -51,3 +51,12 @@ fn renderer_emitted_data_attributes_survive() {
     let folded = render("> [!note]- Title\n> Body", |_| None);
     assert!(folded.contains("data-callout-fold=\"-\""), "{folded}");
 }
+
+#[test]
+fn resolved_link_keeps_its_subpath() {
+    let html = super::render("[[Note#My Heading]] [[Note#^b1|x]]", |_| {
+        Some("N/Note.md".into())
+    });
+    assert!(html.contains("href=\"N/Note.md#My Heading\""), "{html}");
+    assert!(html.contains("href=\"N/Note.md#^b1\""), "{html}");
+}

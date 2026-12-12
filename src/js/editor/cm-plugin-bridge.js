@@ -26,7 +26,8 @@ if (!cmView.PluginField) {
 export const setEditorMetaEffect = cmStateNs.StateEffect.define();
 
 export const editorInfoField = cmStateNs.StateField.define({
-  create: () => null,
+  // Never null, as in Obsidian: plugins read `.file` off it unguarded.
+  create: () => ({ file: null }),
   update(val, tr) {
     for (const e of tr.effects) {
       if (e.is(setEditorMetaEffect) && e.value && "info" in e.value) {

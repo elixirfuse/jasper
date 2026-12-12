@@ -174,3 +174,65 @@ function _lighten(hex) {
     return `rgb(${mix((n >> 16) & 255)},${mix((n >> 8) & 255)},${mix(n & 255)})`;
   });
 }
+
+// ── Groups (color by query) ──
+// Stored per vault as `graph_groups`: [{ query, color }]. The vault file is
+// synced input, so entries are type-checked and only #rrggbb colors are used.
+function _graphGroups() {
+  const raw = typeof state !== 'undefined' && state.vaultConfig && state.vaultConfig.graph_groups;
+  return Array.isArray(raw)
+    ? raw.filter(g => g && typeof g.query === 'string' && /^#[0-9a-f]{6}$/i.test(g.color))
+    : [];
+}
+
+function _saveGraphGroups(groups) {
+  state.vaultConfig = Object.assign({}, state.vaultConfig, { graph_groups: groups });
+  if (!window.__TAURI__) return;
+  api.setVaultConfig('graph_groups', groups)
+    .then(() => api.saveVaultConfig())
+    .catch(err => console.warn('[graph] saving groups failed:', err));
+}
+
+// `tag:#x` (nested tags included), `path:x`, or a name/path substring.
+function _matchesGraphQuery(query, node) {
+  const q = query.trim().toLowerCase();
+  if (!q) return false;
+  if (q.startsWith('tag:')) {
+    const tag = q.slice(4).replace(/^#/, '');
+    return !!tag && (node.tags || []).some(t => {
+      const have = t.toLowerCase();
+      return have === tag || have.startsWith(tag + '/');
+    });
+  }
+  const path = (node.path || '').toLowerCase();
+  return path.includes(q.startsWith('path:') ? q.slice(5) : q);
+}
+
+function _groupColor(node) {
+  const hit = _graphGroups().find(g => _matchesGraphQuery(g.query, node));
+  return hit ? hit.color : null;
+}
+
+// Settings > Files and links > Excluded files. Mirrors search/exclude.rs.
+function _isExcluded(path) {
+  const list = typeof state !== 'undefined' && state.vaultConfig && state.vaultConfig.excluded_files;
+  if (!Array.isArray(list) || !path) return false;
+  return list.some(raw => {
+    if (typeof raw !== 'string') return false;
+    if (raw.includes('*')) {
+      // Split on the stars and find the parts in order: no regex, no backtracking.
+      const parts = raw.split('*');
+      if (!path.startsWith(parts[0])) return false;
+      let at = parts[0].length;
+      for (const part of parts.slice(1, -1)) {
+        const found = path.indexOf(part, at);
+        if (found < 0) return false;
+        at = found + part.length;
+      }
+      const last = parts[parts.length - 1];
+      return path.length - last.length >= at && path.endsWith(last);
+    }
+    const p = raw.replace(/\/+$/, '');
+    return !!p && (path === p || path.startsWith(p + '/'));
+  });
+}

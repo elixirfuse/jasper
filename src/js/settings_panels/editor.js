@@ -129,6 +129,24 @@ SETTINGS_PANELS.editor = `
     </div>
     <div class="settings-item">
       <div class="settings-item-info">
+        <div class="settings-item-label" id="setting-indent-tabs-lbl" data-i18n-text="settings.editor.indent_tabs_label">Indent using tabs</div>
+        <div class="settings-item-desc" id="setting-indent-tabs-desc" data-i18n-text="settings.editor.indent_tabs_desc">Insert a tab character instead of spaces.</div>
+      </div>
+      <div class="settings-item-control">
+        <label class="toggle"><input type="checkbox" id="setting-indent-tabs" aria-labelledby="setting-indent-tabs-lbl" aria-describedby="setting-indent-tabs-desc" /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
+      </div>
+    </div>
+    <div class="settings-item">
+      <div class="settings-item-info">
+        <div class="settings-item-label" id="setting-rtl-content-lbl" data-i18n-text="settings.editor.rtl_content_label">Right-to-left notes</div>
+        <div class="settings-item-desc" id="setting-rtl-content-desc" data-i18n-text="settings.editor.rtl_content_desc">Lay out note text right to left. A note can override this with a direction property.</div>
+      </div>
+      <div class="settings-item-control">
+        <label class="toggle"><input type="checkbox" id="setting-rtl-content" aria-labelledby="setting-rtl-content-lbl" aria-describedby="setting-rtl-content-desc" /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
+      </div>
+    </div>
+    <div class="settings-item">
+      <div class="settings-item-info">
         <div class="settings-item-label" id="setting-editor-smart-lists-lbl" data-i18n-text="settings.editor.smart_lists_label">Smart lists</div>
         <div class="settings-item-desc" id="setting-editor-smart-lists-desc" data-i18n-text="settings.editor.smart_lists_desc">Automatically set indentation and place list items correctly.</div>
       </div>

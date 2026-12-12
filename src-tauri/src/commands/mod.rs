@@ -1,3 +1,5 @@
+/// Launch-on-startup toggle.
+pub mod autostart;
 /// Tauri command handlers for `.base` database view queries.
 pub mod bases;
 /// Tauri command handlers for per-vault and global settings configuration.
@@ -65,6 +67,7 @@ pub(crate) use helpers::now_ms;
 
 // Glob export each command module to automatically expose all commands,
 // their Tauri macro-generated wrapper functions, and associated structs.
+pub use autostart::*;
 pub use bases::*;
 pub use config::*;
 pub use deep_link::*;

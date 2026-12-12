@@ -46,13 +46,16 @@ const CORE_PLUGIN_ENTRIES = [
   { id: 'workspaces',           name: 'Workspaces',           desc: 'Save and load workspace layouts' },
 ];
 
+// Listed for Obsidian parity but nothing reads them yet, so no toggle is shown.
+const CORE_PLUGIN_UNIMPLEMENTED = ['audio-recorder'];
+
 // Build the static HTML. Checked state defaults to the Rust shipped
 // default (same as CORE_PLUGIN_DEFAULTS) so a first-open panel looks
 // correct before the async getCorePlugins() call resolves. Each toggle
 // carries data-plugin-id so _initCorePluginsPanel() can find and wire it.
 SETTINGS_PANELS['core-plugins'] = `
     <input type="text" class="settings-search-input" placeholder="Search plugins..." data-i18n-placeholder="settings.core_plugins.search_placeholder" />
-    ${CORE_PLUGIN_ENTRIES.map(e => {
+    ${CORE_PLUGIN_ENTRIES.filter(e => !CORE_PLUGIN_UNIMPLEMENTED.includes(e.id)).map(e => {
       // Shipped defaults from Rust CORE_PLUGIN_DEFAULTS — keep in sync.
       const defaultsOn = [
         'backlinks','bases','bookmarks','canvas','command-palette','daily-notes',
@@ -67,7 +70,7 @@ SETTINGS_PANELS['core-plugins'] = `
           <div class="settings-item-desc" id="setting-core-plugin-${e.id}-desc" data-i18n-text="settings.core_plugins.plugin_desc.${e.id}">${e.desc}</div>
         </div>
         <div class="settings-item-control settings-item-control--actions">
-          ${['note-composer', 'unique-note-creator', 'web-viewer'].includes(e.id)
+          ${['note-composer', 'unique-note-creator', 'web-viewer', 'quick-switcher', 'backlinks', 'command-palette'].includes(e.id)
             ? `<button type="button" class="core-plugin-options-btn settings-icon-btn" data-core-options-id="${e.id}" title="Options" data-i18n-title="settings.community_plugins.opt_title" aria-label="${e.name} options"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>`
             : ''}
           <label class="toggle"><input type="checkbox" data-plugin-id="${e.id}" aria-labelledby="setting-core-plugin-${e.id}-lbl" aria-describedby="setting-core-plugin-${e.id}-desc" ${checked} /><span class="toggle-track"></span><span class="toggle-knob"></span></label>

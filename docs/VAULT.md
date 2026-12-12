@@ -200,6 +200,9 @@ a follow-up):
   plugins, types and a `skipped` list; changes nothing.
 - `import_obsidian_config` — merges those into `.jasper/` and saves.
 
+The UI is Settings > General > Import Obsidian settings, which previews and
+asks before applying.
+
 Guarantees (see `src-tauri/src/obsidian_import.rs`, unit-tested): `.obsidian/` is
 only read; files are size-capped and symlink-contained; all mapped values go
 through the same validation as native config; **community plugins, themes and

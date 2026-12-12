@@ -155,6 +155,12 @@ document.addEventListener('change', e => {
 // Returns true when the action was handled here.
 function handleExtraAction(action, btn) {
   switch (action) {
+    case 'open-local-graph':   openLocalGraph(); return true;
+    case 'toggle-zen-mode':         toggleZenMode(); return true;
+    case 'start-presentation':      startPresentation(); return true;
+    case 'save-workspace-layout':   saveWorkspaceLayout(); return true;
+    case 'load-workspace-layout':   loadWorkspaceLayout(); return true;
+    case 'delete-workspace-layout': deleteWorkspaceLayout(); return true;
     case 'increase-font-size': adjustEditorFontSize(1); return true;
     case 'decrease-font-size': adjustEditorFontSize(-1); return true;
     case 'reset-font-size':    adjustEditorFontSize(null); return true;
@@ -215,4 +221,24 @@ function handleExtraAction(action, btn) {
       if (typeof handleEditorCommand === 'function' && handleEditorCommand(action)) return true;
       return false;
   }
+}
+
+// Graph scoped to the active note. One local-graph tab per pane, re-centred on
+// whatever note it is opened from.
+function openLocalGraph() {
+  const leaf = _activeLeaf();
+  const note = leaf.tabs.find(t => t.id === leaf.activeTabId);
+  const center = note?.type === 'md' ? note.path : null;
+  if (!center) return;
+  let tab = leaf.tabs.find(t => t.type === 'graph' && t.center);
+  if (!tab) {
+    tab = { id: _nextWorkspaceId('tab-graph'), type: 'graph', icon: 'graph' };
+    leaf.tabs.push(tab);
+  }
+  tab.center = center;
+  tab.title = `${I18n.t('view.local_graph_title')}: ${displayName(center)}`;
+  leaf.activeTabId = tab.id;
+  renderTabs(leaf.id);
+  renderEditorForActiveTab(leaf.id);
+  requestSaveWorkspace();
 }

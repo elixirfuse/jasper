@@ -143,6 +143,9 @@
   line-height: 1.4;
 }
 
+/* Plugin `Setting`s create both nodes up front, often leaving one unused. */
+.settings-item-label:empty, .settings-item-desc:empty { display: none; }
+
 .settings-item-control { flex-shrink: 0; }
 
 /* Toggle */
@@ -672,6 +675,14 @@
   padding: 2px 4px 6px;
   border-bottom: 1px solid var(--border);
   margin-bottom: 4px;
+}
+.graph-filters-depth {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 4px 6px;
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
 }
 .graph-filters-mode-btn {
   flex: 1 1 0;
@@ -1755,3 +1766,28 @@ mark.fold-match {
   font-size: 12px;
   resize: vertical;
 }
+
+.unlinked-title { padding: 12px 8px 4px; }
+
+.markdown-embed { border-left: 2px solid var(--accent); padding-left: 12px; margin: 8px 0; }
+.markdown-embed-title { display: block; font-size: 0.85em; }
+
+.graph-group-row { display: flex; gap: 6px; align-items: center; margin: 4px 0; }
+.graph-group-row input[type="text"] { flex: 1; min-width: 0; }
+.graph-group-row input[type="color"] { width: 24px; height: 24px; padding: 0; }
+
+/* Zen mode: only the panes stay. The header keeps its height so the window
+   can still be dragged. */
+body.zen-mode .ribbon,
+body.zen-mode .left-panel,
+body.zen-mode .right-panel,
+body.zen-mode .status-bar { display: none !important; }
+body.zen-mode .header-bar > * { visibility: hidden; }
+
+.slides-overlay { position: fixed; inset: 0; z-index: 2000; background: var(--bg); display: flex; flex-direction: column; justify-content: center; align-items: center; outline: none; }
+.slides-overlay .slides-body { max-width: 900px; max-height: 85vh; width: 90%; overflow: auto; font-size: 1.6em; }
+.slides-counter { position: absolute; right: 16px; bottom: 12px; opacity: 0.6; }
+
+.ribbon-user-hidden { display: none !important; }
+
+.attachment-preview { max-width: 100%; }

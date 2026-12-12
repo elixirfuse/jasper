@@ -22,10 +22,42 @@ function openSettings(tabId) {
   if (search) search.focus();
 }
 
+// Plugin tabs get their own sidebar entries, keyed `plugin:<id>` so a plugin
+// named like a built-in panel ("editor") cannot shadow it.
+let _shownPluginTab = null;
+
+function _pluginSettingTabs() {
+  return window.__pluginApp?.setting?._tabs || [];
+}
+
+function _renderPluginNav() {
+  const list = $('settings-plugin-tabs');
+  if (!list) return;
+  list.replaceChildren(..._pluginSettingTabs().map(t => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'settings-nav-item';
+    b.dataset.tab = `plugin:${t.id}`;
+    b.setAttribute('role', 'tab');
+    b.textContent = t.name;
+    return b;
+  }));
+  const empty = !list.childElementCount;
+  list.classList.toggle('hidden', empty);
+  $('settings-plugins-title')?.classList.toggle('hidden', empty);
+}
+
+function _hidePluginSettingTab() {
+  const tab = _shownPluginTab;
+  _shownPluginTab = null;
+  try { tab?._hide?.(); } catch (err) { console.error('[settings] plugin SettingTab.hide() threw:', err); }
+}
+
 // Activate a settings tab: nav highlight + aria-selected, state, and render.
 // Shared by the nav click handler (events.js), openSettings, keyboard arrow
 // navigation and search-result "jump" (settings_search.js).
 function selectSettingsTab(tab) {
+  _renderPluginNav();
   $$('.settings-nav-item').forEach(b => {
     const on = b.dataset.tab === tab;
     b.classList.toggle('active', on);
@@ -37,6 +69,7 @@ function selectSettingsTab(tab) {
 
 function closeSettings() {
   _cancelHotkeyCapture();
+  _hidePluginSettingTab();
   state.settingsOpen = false;
   $('settings-modal').classList.add('hidden');
 }
@@ -47,21 +80,22 @@ function renderSettingsPanel(tab) {
   // itself, so switching tabs (or re-rendering this one) without doing so
   // would leave it attached to `document` and hijack the next keystroke.
   _cancelHotkeyCapture();
+  _hidePluginSettingTab();
   const content = $('settings-content');
   if (typeof tab === 'string' && tab.startsWith('core-plugin:') && typeof renderCorePluginOptionsPanel === 'function') {
     if (renderCorePluginOptionsPanel(tab.slice('core-plugin:'.length), content)) return;
   }
-  const pluginTab = !SETTINGS_PANELS[tab]
-    ? window.__pluginApp?.setting?._tabs?.find(t => t.id === tab)
-    : null;
+  const pluginId = String(tab).startsWith('plugin:') ? tab.slice(7) : null;
+  const pluginTab = pluginId ? _pluginSettingTabs().find(t => t.id === pluginId) : null;
   if (pluginTab) {
-    content.innerHTML = '';
+    content.replaceChildren(pluginTab.containerEl);
+    _shownPluginTab = pluginTab;
     try {
-      pluginTab.display();
+      if (pluginTab._show) pluginTab._show();
+      else pluginTab.display();
     } catch (err) {
       console.error('[settings] plugin SettingTab.display() threw:', err);
     }
-    if (pluginTab.containerEl) content.appendChild(pluginTab.containerEl);
     return;
   }
   content.innerHTML = SETTINGS_PANELS[tab] || `<div class="empty-state">Panel not yet implemented</div>`;
@@ -103,15 +137,26 @@ function renderSettingsPanel(tab) {
 // — the dropdown then just shows the placeholder, same as before this
 // existed. Family names are untrusted OS data on principle, so they go
 // through the shared escaper (_escapeHtml, file_tree.js) before innerHTML.
+// The three font slots: select id -> vault config key and applier.
+const _FONT_SLOTS = [
+  { id: 'font-family-select', key: 'font_family', apply: v => _applyFontFamily(v) },
+  { id: 'interface-font-select', key: 'interface_font', apply: v => _applyFontVar('--font-ui', v) },
+  { id: 'monospace-font-select', key: 'monospace_font', apply: v => _applyFontVar('--font-mono', v) },
+];
+
 async function _populateFontFamilySelect() {
-  const select = $('font-family-select');
-  if (!select || !window.__TAURI__) return;
+  const slots = _FONT_SLOTS.filter(slot => $(slot.id));
+  if (!slots.length || !window.__TAURI__) return;
   try {
     const families = await api.listSystemFonts();
     const options = families.map(
       f => `<option value="${_escapeHtml(f)}">${_escapeHtml(f)}</option>`
-    );
-    select.innerHTML = select.querySelector('option[value=""]').outerHTML + options.join('');
+    ).join('');
+    slots.forEach(slot => {
+      const select = $(slot.id);
+      if (!select) return; // panel switched while listing fonts
+      select.innerHTML = select.querySelector('option[value=""]').outerHTML + options;
+    });
   } catch (err) {
     console.warn('[settings] listSystemFonts failed:', err);
   }
@@ -123,11 +168,32 @@ async function _populateFontFamilySelect() {
   // other appearance control uses (_setVaultConfigKey -> setVaultConfig +
   // debounced saveVaultConfig). `onchange =` (not addEventListener) keeps this
   // idempotent across panel re-opens instead of stacking duplicate handlers.
-  select.value = (state.vaultConfig && state.vaultConfig.font_family) || '';
-  select.onchange = () => {
-    _applyFontFamily(select.value);
-    _setVaultConfigKey('font_family', select.value);
-  };
+  slots.forEach(slot => {
+    const select = $(slot.id);
+    if (!select) return; // panel switched while listing fonts
+    select.value = (state.vaultConfig && state.vaultConfig[slot.key]) || '';
+    select.onchange = () => {
+      slot.apply(select.value);
+      _setVaultConfigKey(slot.key, select.value);
+    };
+  });
+}
+
+// Override a font stack variable, or drop the override for an empty/invalid name.
+function _applyFontVar(name, value) {
+  const root = document.documentElement;
+  if (typeof value === 'string' && _FONT_FAMILY_RE.test(value)) {
+    root.style.setProperty(name, '"' + value.replace(/"/g, '\\"') + '"');
+  } else {
+    root.style.removeProperty(name);
+  }
+}
+
+// 'auto' (default) follows the OS preference through CSS alone.
+function _applyReduceMotion(value) {
+  const root = document.documentElement;
+  if (value === 'on' || value === 'off') root.dataset.reduceMotion = value;
+  else delete root.dataset.reduceMotion;
 }
 
 // Font-family names arrive from a per-vault JSON config that may be synced or
@@ -206,6 +272,11 @@ function _applySettingsToPanel() {
   }
   const cliBox = $('setting-cli-enabled');
   if (cliBox) cliBox.checked = !!(s && s.cli);
+  const startupBox = $('setting-autostart');
+  if (startupBox && window.__TAURI__ && typeof api.getAutostart === 'function') {
+    api.getAutostart().then(on => { startupBox.checked = on === true; })
+      .catch(err => console.warn('[settings] getAutostart failed:', err));
+  }
   const localeSelect = $('setting-locale');
   if (localeSelect) localeSelect.value = (s && s.locale) || 'auto';
   // Date & time prefs (global). Empty/absent -> the Rust defaults.
@@ -277,6 +348,11 @@ function _applySettingsToPanel() {
   _reflectToggle('setting-auto-pair', c.auto_pair_brackets);
   _reflectToggle('setting-smart-lists', c.smart_indent_lists);
   _reflectToggle('setting-paste-html', c.paste_html_to_markdown);
+  _reflectToggle('setting-indent-tabs', c.indent_with_tabs === true);
+  _reflectToggle('setting-rtl-content', c.rtl_content === true);
+  _reflectSelect('setting-reduce-motion', c.reduce_motion || 'auto');
+  const excluded = document.getElementById('excluded-files-input');
+  if (excluded) excluded.value = Array.isArray(c.excluded_files) ? c.excluded_files.join('\n') : '';
 
   // ── Files settings ──
   _reflectSelect('setting-default-file', c.default_file_mode);
@@ -388,6 +464,10 @@ function applySettingsToDom(settings) {
   // Text font family (EH-0005): restore the saved choice on startup / vault
   // open. Absent or invalid reverts to the stylesheet's own font vars.
   _applyFontFamily(settings.font_family);
+  _applyFontVar('--font-ui', settings.interface_font);
+  _applyFontVar('--font-mono', settings.monospace_font);
+  _applyReduceMotion(settings.reduce_motion);
+  if (typeof applyRibbonLayout === 'function') applyRibbonLayout(settings);
   // Interface direction (Settings > Interface > Right-to-left interface).
   if (typeof applyInterfaceDirection === 'function') applyInterfaceDirection(settings);
   _applyLayoutFlags(settings);

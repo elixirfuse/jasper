@@ -101,6 +101,13 @@ function bindSettingsEvents() {
     if (e.target.id === 'attachment-format-input') {
       _setVaultConfigKey('attachment_file_format', e.target.value);
     }
+    if (e.target.id === 'setting-autostart') {
+      const box = e.target;
+      api.setAutostart(box.checked).catch(err => {
+        box.checked = !box.checked;
+        showToast(I18n.t('settings.general.autostart_failed', { message: err.message || err.code || err }));
+      });
+    }
     // CLI enable toggle (EH-0006): spawn/stop the socket daemon on the backend.
     if (e.target.id === 'setting-cli-enabled') {
       if (state.settings) state.settings.cli = e.target.checked;
@@ -177,6 +184,9 @@ function bindSettingsEvents() {
       'setting-auto-pair':         'auto_pair_brackets',
       'setting-smart-lists':       'smart_indent_lists',
       'setting-paste-html':        'paste_html_to_markdown',
+      'setting-indent-tabs':       'indent_with_tabs',
+      'setting-rtl-content':       'rtl_content',
+      'setting-reduce-motion':     'reduce_motion',
       'setting-default-file':      'default_file_mode',
       'setting-note-location':     'default_note_location',
       'setting-link-format':       'new_link_format',
@@ -188,6 +198,9 @@ function bindSettingsEvents() {
       'template-folder-input':     'template_folder_location',
       'new-note-template-select':  'new_note_template',
     };
+    if (e.target.id === 'excluded-files-input') {
+      _setVaultConfigKey('excluded_files', e.target.value.split('\n').map(s => s.trim()).filter(Boolean));
+    }
     const configKey = EDITOR_CONFIG_MAP[e.target.id];
     if (configKey) {
       _setVaultConfigKey(configKey, e.target.type === 'checkbox' ? e.target.checked : e.target.value);
@@ -200,6 +213,8 @@ function bindSettingsEvents() {
       if (LAYOUT_FLAG_KEYS.includes(configKey)) {
         _applyLayoutFlags(state.vaultConfig || {});
       }
+      if (configKey === 'reduce_motion') _applyReduceMotion(e.target.value);
+      if (configKey === 'rtl_content') window._rerenderOpenReadingViews?.();
       if (configKey === 'properties_display' && typeof renderAllPropertiesPanels === 'function') {
         renderAllPropertiesPanels();
       }
@@ -284,6 +299,10 @@ function bindSettingsEvents() {
     }
     if (e.target.closest('#setting-install-update')) {
       if (typeof openPendingUpdateDialog === 'function') openPendingUpdateDialog();
+      return;
+    }
+    if (e.target.closest('#setting-import-obsidian')) {
+      importObsidianSettings();
       return;
     }
     const btn = e.target.closest('#setting-register-cli');

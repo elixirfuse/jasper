@@ -33,6 +33,29 @@ function _renderGraphFilters(state) {
   folderBtn.addEventListener('click', () => _setColorMode(state, 'folder'));
   tagBtn.addEventListener('click', () => _setColorMode(state, 'tag'));
 
+  if (state.center) {
+    const row = document.createElement('label');
+    row.className = 'graph-filters-depth';
+    const name = document.createElement('span');
+    name.textContent = `${I18n.t('graph.depth')}: ${state.depth}`;
+    const range = document.createElement('input');
+    range.type = 'range';
+    range.min = '1';
+    range.max = '5';
+    range.value = String(state.depth);
+    range.addEventListener('input', () => {
+      state.depth = Number(range.value);
+      name.textContent = `${I18n.t('graph.depth')}: ${state.depth}`;
+      _applyGraphFilter(state);
+      state.alpha = Math.max(state.alpha, 0.3);
+      _kickGraph(state);
+    });
+    row.append(name, range);
+    panel.appendChild(row);
+  }
+
+  _appendGroupRows(panel, state);
+
   // ── Bucket rows for the active mode ──
   // Count notes per bucket over the FULL node set (not activeNodes — hidden
   // buckets still need to show their real count, or un-hiding would feel
@@ -69,6 +92,65 @@ function _renderGraphFilters(state) {
         state.folderColors[folder], count, state.hiddenFolders, 'folder');
     });
   }
+}
+
+// Group editor plus the timelapse button.
+function _appendGroupRows(panel, state) {
+  const groups = _graphGroups();
+  const commit = next => {
+    _saveGraphGroups(next);
+    state.alpha = Math.max(state.alpha, 0.1);
+    _kickGraph(state);
+  };
+  groups.forEach((group, i) => {
+    const row = document.createElement('div');
+    row.className = 'graph-group-row';
+    const color = document.createElement('input');
+    color.type = 'color';
+    color.value = group.color;
+    const query = document.createElement('input');
+    query.type = 'text';
+    query.value = group.query;
+    query.placeholder = 'tag:#idea, path:Projects';
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.textContent = '\u00d7';
+    remove.title = I18n.t('graph.remove_group');
+    const update = () => commit(_graphGroups().map((g, j) =>
+      j === i ? { query: query.value, color: color.value } : g));
+    color.addEventListener('change', update);
+    query.addEventListener('change', update);
+    remove.addEventListener('click', ev => {
+      ev.stopPropagation(); // the re-render detaches this button before the dismiss check
+      commit(_graphGroups().filter((_, j) => j !== i));
+      _renderGraphFilters(state);
+    });
+    row.append(color, query, remove);
+    panel.appendChild(row);
+  });
+  // Not mode pills: a different class keeps them out of the Color-by toggle.
+  const button = label => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'settings-btn';
+    btn.textContent = label;
+    return btn;
+  };
+  const add = button(I18n.t('graph.add_group'));
+  add.addEventListener('click', ev => {
+    ev.stopPropagation();
+    commit([..._graphGroups(), { query: '', color: TAG_PALETTE[groups.length % TAG_PALETTE.length] }]);
+    _renderGraphFilters(state);
+  });
+  const play = button(I18n.t('graph.timelapse'));
+  play.addEventListener('click', () => {
+    const leaf = state.container?.closest('[data-leaf-id]');
+    if (leaf) playGraphTimelapse(leaf.dataset.leafId);
+  });
+  const actions = document.createElement('div');
+  actions.className = 'graph-group-row';
+  actions.append(add, play);
+  panel.appendChild(actions);
 }
 
 // Build one Color-by pill button. `active` drives the .active class + the

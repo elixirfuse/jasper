@@ -1171,6 +1171,48 @@ async function runTests() {
     pluginHost.innerHTML,
   );
 
+  // ── 10. Internal links, heading and block subpaths ─────────────────────
+  assert('_subpathLine finds headings and block ids',
+    window._parseOutline
+      ? _subpathLine('a\n## Two\ntext ^b1', 'Two') === 2
+      : true);
+  assert('_subpathLine finds a block id', _subpathLine('a\n\ntext ^b1', '^b1') === 3
+    && _subpathLine('text', '^nope') === null);
+  const clicked = [];
+  const realClick = window.onEditorLinkClick;
+  window.onEditorLinkClick = (h) => clicked.push(h);
+  const host = document.createElement('div');
+  host.className = 'reading-view-body';
+  host.innerHTML = '<a href="N/My%20Note.md#H">a</a><a href="https://x.example/">b</a><a href="javascript:void 0">c</a>';
+  document.body.appendChild(host);
+  host.querySelectorAll('a').forEach(a => {
+    a.addEventListener('click', ev => setTimeout(() => ev.preventDefault()));
+    const ev = new MouseEvent('click', { bubbles: true, cancelable: true });
+    if (!a.getAttribute('href').startsWith('N/')) ev.preventDefault();
+    a.dispatchEvent(ev);
+  });
+  assert('reading-view clicks open vault links only', clicked.join() === 'N/My Note.md#H', clicked.join());
+  window.onEditorLinkClick = realClick;
+  host.remove();
+
+  // ── 11. Note transclusion ──────────────────────────────────────────────
+  const realRender = api.renderMarkdown;
+  const asked = [];
+  api.renderMarkdown = async (rel, subpath) => {
+    asked.push(rel + '|' + subpath);
+    return '<p>inner</p><img src="Other.md" alt="Other">';
+  };
+  const embedHost = document.createElement('div');
+  embedHost.innerHTML = '<img src="N/My Note.md#^b1" alt="My Note"><img src="pic.png">';
+  await _transcludeNotes(embedHost);
+  api.renderMarkdown = realRender;
+  assert('note embed renders the named block, one level deep',
+    asked.join() === 'N/My Note.md|^b1'
+      && embedHost.querySelector('.markdown-embed p')?.textContent === 'inner'
+      && embedHost.querySelector('.markdown-embed a[href="Other.md"]') !== null
+      && embedHost.querySelectorAll('img').length === 1,
+    embedHost.innerHTML);
+
   printResults();
 }
 

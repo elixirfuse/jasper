@@ -70,8 +70,8 @@ function registerPluginDataWatcherListener() {
     } catch (err) {
       console.warn(`[plugins] ${pluginId}.onExternalSettingsChange() threw`, err);
     }
-    if (state.settingsOpen && state.activeSettingsTab === pluginId && plugin.settingTab) {
-      try { plugin.settingTab.display(); } catch (_) {}
+    if (state.settingsOpen && state.activeSettingsTab === `plugin:${pluginId}` && plugin.settingTab) {
+      try { plugin.settingTab._show ? plugin.settingTab._show() : plugin.settingTab.display(); } catch (_) {}
     }
   });
 }

@@ -309,10 +309,12 @@ class MenuItem {
   setIsLabel(isLabel) { this.isLabel = !!isLabel; return this; }
   setWarning(isWarning) { this.isWarning = !!isWarning; return this; }
   onClick(callback) { this._onClick = callback; return this; }
+  // Obsidian takes no argument and returns the submenu to fill. With a
+  // callback the item is returned, for chaining.
   setSubmenu(cb) {
-    const sub = new Menu();
-    if (typeof cb === 'function') cb(sub);
-    this._submenu = sub;
+    this._submenu ||= new Menu();
+    if (typeof cb !== 'function') return this._submenu;
+    cb(this._submenu);
     return this;
   }
 }
@@ -333,8 +335,15 @@ class Menu {
     this._items.push({ isSeparator: true });
     return this;
   }
+  // Jasper's menus are one level deep: a submenu's entries follow their
+  // parent, which becomes a heading.
+  _flatItems() {
+    return this._items.flatMap(item => (item._submenu?._items.length
+      ? [Object.assign(item, { isLabel: true }), ...item._submenu._flatItems()]
+      : [item]));
+  }
   _toContextMenuItems() {
-    return this._items.map(item => {
+    return this._flatItems().map(item => {
       if (item.isSeparator) return null;
       return {
         label: String(item.title ?? ''),
@@ -358,7 +367,7 @@ class Menu {
     menu.className = 'menu plugin-menu context-menu';
     menu.style.left = `${x}px`;
     menu.style.top = `${y}px`;
-    for (const item of this._items) {
+    for (const item of this._flatItems()) {
       if (item.isSeparator) {
         const sep = document.createElement('div');
         sep.className = 'menu-separator context-menu-separator';
@@ -433,12 +442,42 @@ function removeIcon(iconId) {
   delete _iconRegistry[iconId];
 }
 
+// Icon ids from before Obsidian moved to Lucide; plugins still pass them.
+const _LEGACY_ICONS = {
+  'dice': 'dices', 'document': 'file', 'documents': 'files',
+  'paste': 'clipboard-paste', 'calendar-with-checkmark': 'calendar-check', 'checkmark': 'check',
+  'check-in-circle': 'check-circle-2', 'check-small': 'check', 'cross-in-box': 'x-square',
+  'gear': 'settings', 'go-to-file': 'file-input', 'note-glyph': 'file',
+  'magnifying-glass': 'search', 'bullet-list': 'list', 'number-list-glyph': 'list-ordered',
+  'checkbox-glyph': 'check-square', 'code-glyph': 'code', 'quote-glyph': 'quote',
+  'link-glyph': 'link', 'image-glyph': 'image', 'bold-glyph': 'bold',
+  'italic-glyph': 'italic', 'strikethrough-glyph': 'strikethrough', 'heading-glyph': 'heading',
+  'help': 'help-circle', 'switch': 'repeat', 'popup-open': 'external-link',
+  'open-vault': 'vault', 'vertical-split': 'separator-vertical', 'horizontal-split': 'separator-horizontal',
+  'left-arrow': 'arrow-left', 'right-arrow': 'arrow-right', 'up-chevron-glyph': 'chevron-up',
+  'down-chevron-glyph': 'chevron-down', 'left-arrow-with-tail': 'arrow-left', 'right-arrow-with-tail': 'arrow-right',
+  'up-arrow-with-tail': 'arrow-up', 'down-arrow-with-tail': 'arrow-down', 'any-key': 'keyboard',
+  'audio-file': 'file-audio', 'image-file': 'file-image', 'pdf-file': 'file-text',
+  'create-new': 'file-plus', 'microphone': 'mic', 'paper-plane': 'send',
+  'reset': 'rotate-ccw', 'stacked-levels': 'layers', 'sheets-in-box': 'archive',
+  'three-horizontal-bars': 'menu', 'vertical-three-dots': 'more-vertical', 'horizontal-three-dots': 'more-horizontal',
+  'enter': 'corner-down-left', 'install': 'download', 'uninstall': 'trash-2',
+  'lines-of-text': 'align-left', 'price-tag-glyph': 'tag', 'tag-glyph': 'tag',
+  'hashtag': 'hash', 'percent-sign-glyph': 'percent', 'graph-glyph': 'git-fork',
+  'dot-network': 'git-fork', 'star-glyph': 'star', 'broken-link': 'unlink',
+  'exit-fullscreen': 'minimize', 'expand-vertically': 'chevrons-up-down', 'forward-arrow': 'forward',
+  'two-columns': 'columns-2', 'world': 'globe', 'clock-glyph': 'clock',
+  'question-mark-glyph': 'help-circle',
+};
+
 function _lookupIconSvg(iconId) {
   if (typeof iconId !== 'string' || !iconId) return '';
   if (typeof _iconRegistry[iconId] === 'string') return _iconRegistry[iconId];
   const lucide = window.__jasperLucideIcons;
   if (!lucide) return '';
-  const stripped = iconId.startsWith('lucide-') ? iconId.slice(7) : iconId;
+  const bare = iconId.startsWith('lucide-') ? iconId.slice(7) : iconId;
+  const stripped = !Object.prototype.hasOwnProperty.call(lucide, bare)
+    && Object.prototype.hasOwnProperty.call(_LEGACY_ICONS, bare) ? _LEGACY_ICONS[bare] : bare;
   const inner = Object.prototype.hasOwnProperty.call(lucide, stripped) ? lucide[stripped] : null;
   if (typeof inner !== 'string' || !inner) return '';
   return `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="svg-icon lucide-${stripped.replace(/[^a-z0-9-]/gi, '')}">${inner}</svg>`;

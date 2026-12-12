@@ -66,6 +66,8 @@ tauri-plugin-single-instance = "2"
 # mismatch. Pre-approved for this card only per the board's per-card
 # dependency allowlist.
 tauri-plugin-updater = "2"
+# Launch on system startup (LaunchAgent / registry / .desktop entry).
+tauri-plugin-autostart = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "macros", "sync"] }
 # Native OS font enumeration for the Appearance settings font picker
 # (EH-0005/TODO §16). Default features pull in the per-platform system font

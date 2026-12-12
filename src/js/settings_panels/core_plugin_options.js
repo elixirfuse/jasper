@@ -6,7 +6,19 @@
 
 'use strict';
 
-const CORE_PLUGIN_OPTIONS_IDS = new Set(['note-composer', 'unique-note-creator', 'web-viewer']);
+const CORE_PLUGIN_OPTIONS_IDS = new Set(['note-composer', 'unique-note-creator', 'web-viewer', 'quick-switcher', 'backlinks', 'command-palette']);
+
+// Sub-panels that are a single default-on toggle.
+const CORE_PLUGIN_TOGGLES = {
+  'quick-switcher': {
+    key: 'quick_switcher_show_attachments', i18n: 'quick_switcher.opt_attachments',
+    label: 'Show attachments', desc: 'List images, PDFs and other files, not only notes.',
+  },
+  backlinks: {
+    key: 'backlinks_unlinked', i18n: 'backlinks.opt_unlinked',
+    label: 'Show unlinked mentions', desc: 'List notes that name the open note without linking to it.',
+  },
+};
 const WV_LOCAL_OPTIONS_KEY = 'jasper.webviewer.options';
 const WV_SEARCH_ENGINES = {
   duckduckgo: { name: 'DuckDuckGo', url: 'https://duckduckgo.com/?q=%s' },
@@ -52,8 +64,24 @@ function _coreOptHeaderHtml(pluginId) {
 function renderCorePluginOptionsPanel(pluginId, contentEl) {
   if (!contentEl || !CORE_PLUGIN_OPTIONS_IDS.has(pluginId)) return false;
   const vc = state.vaultConfig || {};
+  const toggle = CORE_PLUGIN_TOGGLES[pluginId];
 
-  if (pluginId === 'note-composer') {
+  if (toggle) {
+    contentEl.innerHTML = _coreOptHeaderHtml(pluginId) + `
+      <div class="settings-item">
+        <div class="settings-item-info">
+          <div class="settings-item-label" id="core-opt-toggle-lbl" data-i18n-text="${toggle.i18n}">${toggle.label}</div>
+          <div class="settings-item-desc" data-i18n-text="${toggle.i18n}_desc">${toggle.desc}</div>
+        </div>
+        <div class="settings-item-control">
+          <label class="toggle"><input type="checkbox" id="core-opt-toggle" aria-labelledby="core-opt-toggle-lbl" ${vc[toggle.key] !== false ? 'checked' : ''} /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
+        </div>
+      </div>`;
+    $('core-plugin-back-btn')?.addEventListener('click', () => renderSettingsPanel('core-plugins'));
+    $('core-opt-toggle')?.addEventListener('change', e => _setVaultConfigKey(toggle.key, e.target.checked));
+  } else if (pluginId === 'command-palette') {
+    _renderPinnedCommandOptions(contentEl);
+  } else if (pluginId === 'note-composer') {
     const rep = ['link', 'embed', 'none'].includes(vc.note_composer_replacement) ? vc.note_composer_replacement : 'link';
     const tpl = typeof vc.note_composer_template === 'string' ? vc.note_composer_template : '';
     const ask = vc.note_composer_confirm_merge !== false;
@@ -314,4 +342,39 @@ function openWebViewerClearDataModal() {
   translateDOMTree(modal);
   modal.classList.remove('hidden');
   setTimeout(() => $('wv-clear-cancel')?.focus(), 0);
+}
+
+function _renderPinnedCommandOptions(contentEl) {
+  const commands = getAvailableCommands().filter(c => c.id);
+  const label = id => commands.find(c => c.id === id)?.label || id;
+  const pinned = _pinnedCommandIds();
+  const rows = pinned.map(id => `
+      <div class="settings-item">
+        <div class="settings-item-info"><div class="settings-item-label">${_escapeHtml(label(id))}</div></div>
+        <div class="settings-item-control">
+          <button type="button" class="settings-btn" data-unpin="${_escapeHtml(id)}" data-i18n-text="command_palette.opt_unpin">Unpin</button>
+        </div>
+      </div>`).join('');
+  const options = commands.filter(c => !pinned.includes(c.id))
+    .map(c => `<option value="${_escapeHtml(c.id)}">${_escapeHtml(c.label)}</option>`).join('');
+  contentEl.innerHTML = _coreOptHeaderHtml('command-palette') + rows + `
+      <div class="settings-item">
+        <div class="settings-item-info">
+          <div class="settings-item-label" id="cp-opt-pin-lbl" data-i18n-text="command_palette.opt_pin">Pin a command</div>
+          <div class="settings-item-desc" data-i18n-text="command_palette.opt_pin_desc">Pinned commands are listed first.</div>
+        </div>
+        <div class="settings-item-control">
+          <select class="settings-select settings-select--wide" id="cp-opt-pin" aria-labelledby="cp-opt-pin-lbl"><option value=""></option>${options}</select>
+        </div>
+      </div>`;
+  const save = next => {
+    _setVaultConfigKey('pinned_commands', next);
+    state.vaultConfig = Object.assign({}, state.vaultConfig, { pinned_commands: next });
+    _renderPinnedCommandOptions(contentEl);
+    translateDOMTree(contentEl);
+  };
+  $('core-plugin-back-btn')?.addEventListener('click', () => renderSettingsPanel('core-plugins'));
+  $('cp-opt-pin')?.addEventListener('change', e => { if (e.target.value) save([...pinned, e.target.value]); });
+  contentEl.querySelectorAll('[data-unpin]').forEach(btn =>
+    btn.addEventListener('click', () => save(pinned.filter(id => id !== btn.dataset.unpin))));
 }

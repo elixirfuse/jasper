@@ -27,10 +27,10 @@ import { css } from "@codemirror/lang-css";
 import { html } from "@codemirror/lang-html";
 import {
   HighlightStyle, syntaxHighlighting, LanguageDescription, LanguageSupport,
-  foldGutter, foldKeymap, foldService, foldNodeProp,
+  foldGutter, foldKeymap, foldService, foldNodeProp, indentUnit,
 } from "@codemirror/language";
 import { tags as t } from "@lezer/highlight";
-import { vim, getCM } from "@replit/codemirror-vim";
+import { vim, getCM, Vim } from "@replit/codemirror-vim";
 import {
   _handleImagePaste,
   _handleImageDrop,
@@ -186,7 +186,19 @@ const DEFAULT_PREFS = Object.freeze({
   smart_indent_lists: true,
   paste_html_to_markdown: true,
   readable_line_length: true,
+  indent_with_tabs: false,
+  rtl_content: false,
 });
+
+// Text direction of a note: its `direction` frontmatter property, else the
+// vault default. `null` inherits from the interface.
+function noteDirection(text, rtlDefault) {
+  const head = String(text).slice(0, 4096);
+  const block = /^---\r?\n([\s\S]*?)\r?\n---/.exec(head);
+  const m = block && /^direction:[ \t]*["']?(ltr|rtl)\b/m.exec(block[1]);
+  if (m) return m[1];
+  return rtlDefault ? "rtl" : null;
+}
 
 function normalizePrefs(raw) {
   const out = { ...DEFAULT_PREFS };
@@ -276,6 +288,11 @@ function prefsExtensions(rawPrefs) {
     })));
   }
   if (p.show_indentation_guides) exts.push(indentGuides);
+  exts.push(indentUnit.of(p.indent_with_tabs ? "\t" : "  "));
+  exts.push(EditorView.contentAttributes.compute(["doc"], (state) => {
+    const dir = noteDirection(state.doc.sliceString(0, 4096), p.rtl_content);
+    return dir ? { dir } : {};
+  }));
   exts.push(EditorView.contentAttributes.of({ spellcheck: p.spellcheck ? "true" : "false" }));
   if (p.auto_pair_brackets) exts.push(closeBrackets(), keymap.of(closeBracketsKeymap));
   if (p.smart_indent_lists) exts.push(Prec.high(keymap.of(markdownKeymap)));
@@ -573,8 +590,10 @@ function livePreviewExt(mode, lpOpts) {
 export {
   create,
   getCM,
+  Vim,
   EditorSelection,
   DEFAULT_PREFS,
+  noteDirection,
   modules,
   deprecatedAliases,
   editorInfoField,
@@ -585,8 +604,10 @@ export {
 export default {
   create,
   getCM,
+  Vim,
   EditorSelection,
   DEFAULT_PREFS,
+  noteDirection,
   modules,
   deprecatedAliases,
   editorInfoField,

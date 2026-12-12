@@ -100,6 +100,40 @@ function _createChild(factory) {
   };
 }
 
+// The CodeMirror 5 mode registry, which Obsidian still exposes: plugins define
+// stream modes on it and wrap them in CM6's StreamLanguage (Templater).
+function _createModeRegistry() {
+  const modes = {};
+  const mimeModes = {};
+  const resolve = spec => {
+    const found = typeof spec === 'string' && mimeModes[spec] ? mimeModes[spec] : spec;
+    return typeof found === 'string' ? { name: found } : (found || {});
+  };
+  return {
+    modes,
+    mimeModes,
+    Pass: {},
+    defineMode(name, factory) { modes[name] = factory; },
+    defineMIME(mime, spec) { mimeModes[mime] = spec; },
+    registerHelper() {},
+    getMode(config, spec) {
+      const info = resolve(spec);
+      const factory = modes[info.name];
+      if (!factory) return { name: 'null', token: stream => { stream.skipToEnd(); return null; } };
+      const mode = factory({ indentUnit: 4, ...config }, info);
+      mode.name = info.name;
+      return mode;
+    },
+    startState(mode, a, b) { return mode.startState ? mode.startState(a, b) : true; },
+    copyState(mode, state) {
+      if (mode.copyState) return mode.copyState(state);
+      if (!state || typeof state !== 'object') return state;
+      return Object.fromEntries(Object.entries(state)
+        .map(([k, v]) => [k, Array.isArray(v) ? [...v] : v]));
+    },
+  };
+}
+
 function _installObsidianDomHelpers() {
   if (_obsidianDomInstalled) return;
   _obsidianDomInstalled = true;
@@ -168,6 +202,17 @@ function _installObsidianDomHelpers() {
       observer.observe(document.documentElement || document, { childList: true, subtree: true });
     }
     return stop;
+  });
+
+  // Obsidian's cross-window `instanceof`. One window here, so plain is right.
+  function instanceOf(type) { return this instanceof type; }
+  _defineHelper(NodeP, 'instanceOf', instanceOf);
+  _defineHelper(UIEvent.prototype, 'instanceOf', instanceOf);
+
+  // Obsidian moves views between its own windows. Jasper's pop-outs are
+  // separate webviews, so a node never migrates: return the unsubscribe only.
+  _defineHelper(NodeP, 'onWindowMigrated', function () {
+    return () => {};
   });
 
   // ── DocumentFragment (createFragment(cb) builds into one) ──
@@ -273,6 +318,14 @@ function _installObsidianDomHelpers() {
   _defineHelper(Array.prototype, 'contains', function (target) {
     return this.includes(target);
   });
+  // Obsidian's other Array extensions. obsidian-kanban calls remove() in
+  // onunload, so a missing one leaves the plugin half torn down.
+  _defineHelper(Array.prototype, 'remove', function (target) {
+    for (let i = this.length - 1; i >= 0; i--) if (this[i] === target) this.splice(i, 1);
+  });
+  _defineHelper(Array.prototype, 'first', function () { return this[0]; });
+  _defineHelper(Array.prototype, 'last', function () { return this[this.length - 1]; });
+  _defineHelper(Array.prototype, 'unique', function () { return Array.from(new Set(this)); });
 
   // ── Globals ──
   const g = window;
@@ -291,14 +344,10 @@ function _installObsidianDomHelpers() {
   defineGlobal('activeDocument', document);
   defineGlobal('activeWindow', window);
   defineGlobal('sleep', (ms) => new Promise(r => setTimeout(r, ms)));
-  defineGlobal('CodeMirror', {
-    defineMode() {},
-    defineMIME() {},
-    registerHelper() {},
-    modes: {},
-    mimeModes: {},
-  });
-  defineGlobal('CodeMirrorAdapter', { commands: {} });
+  defineGlobal('CodeMirror', _createModeRegistry());
+  // The same Vim object Jasper's editor runs, so plugin ex-commands and
+  // mappings (obsidian-outliner) apply to the live keymap.
+  defineGlobal('CodeMirrorAdapter', { commands: {}, Vim: window.JasperEditor?.Vim });
 }
 
 window._installObsidianDomHelpers = _installObsidianDomHelpers;

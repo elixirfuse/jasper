@@ -27,6 +27,11 @@ impl MetadataCache {
         Ok(cache)
     }
 
+    /// Fingerprint of the content last indexed for `rel`, if any.
+    pub fn content_hash(&self, rel: &str) -> Option<&str> {
+        self.files.get(rel).map(|f| f.hash.as_str())
+    }
+
     /// (Re)index a single vault-relative path and refresh the link maps. Use
     /// this for one-off invalidations (a save, a watcher event). Bulk callers
     /// should loop [`index_path_no_recompute`](Self::index_path_no_recompute)

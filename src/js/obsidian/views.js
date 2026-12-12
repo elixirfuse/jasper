@@ -274,6 +274,8 @@ class WorkspaceLeaf {
   set view(v) {
     this._view = v || null;
   }
+  // Recorded only: Jasper has no linked-view groups.
+  setGroup(group) { this.group = group; }
   getViewState() {
     if (this._view) {
       return {

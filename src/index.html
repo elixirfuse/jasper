@@ -30,7 +30,7 @@
   <!-- ═══════════════════════════════════════════
        WINDOW CHROME
   ═══════════════════════════════════════════ -->
-  <div class="app-window">
+  <div class="app-window app-container">
 
     <!-- Traffic lights handled by the OS window chrome -->
 
@@ -151,6 +151,9 @@
                 </button>
                 <button class="panel-tool" title="Auto-reveal current file" aria-label="Auto-reveal current file" data-action="toggle-auto-reveal" data-i18n-title="panel_tool.auto_reveal" data-i18n-aria-label="panel_tool.auto_reveal">
                   <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7z"/></svg>
+                </button>
+                <button class="panel-tool" title="Collapse all" aria-label="Collapse all" data-action="collapse-all-folders" data-i18n-title="panel_tool.collapse_all" data-i18n-aria-label="panel_tool.collapse_all">
+                  <svg viewBox="0 0 24 24"><polyline points="7 18 12 13 17 18"/><polyline points="7 6 12 11 17 6"/></svg>
                 </button>
                 <button class="panel-tool" title="Expand all" aria-label="Expand all" data-action="expand-all-folders" data-i18n-title="panel_tool.expand_all" data-i18n-aria-label="panel_tool.expand_all">
                   <svg viewBox="0 0 24 24"><polyline points="7 13 12 18 17 13"/><polyline points="7 6 12 11 17 6"/></svg>
@@ -585,6 +588,8 @@
             <span data-i18n-text="settings.tab_community_plugins">Community plugins</span>
           </button>
         </div>
+        <div class="settings-section-label hidden" id="settings-plugins-title" data-i18n-text="settings.tab_community_plugins">Community plugins</div>
+        <div class="settings-tablist hidden" id="settings-plugin-tabs" role="tablist" aria-orientation="vertical" aria-labelledby="settings-plugins-title"></div>
       </div>
       <div class="settings-content" id="settings-content" role="tabpanel">
         <!-- Injected by JS -->
@@ -850,6 +855,7 @@
   <script src="js/core/l10n.js"></script>
   <script src="js/workspace/workspace.js"></script>
   <script src="js/workspace/workspace_persistence.js"></script>
+  <script src="js/workspace/workspace_layouts.js"></script>
   <script src="js/core/data.js"></script>
   <script src="js/core/text_fold.js"></script>
   <script src="js/settings_panels/settings_panels.js"></script>
@@ -873,6 +879,7 @@
   <script src="js/obsidian/app.js"></script>
   <script src="js/obsidian/settings.js"></script>
   <script src="js/obsidian/settings_extra.js"></script>
+  <script src="js/obsidian/settings_declarative.js"></script>
   <script src="js/obsidian/markdown.js"></script>
   <script src="js/obsidian/ui.js"></script>
   <script src="js/obsidian/hotkeys.js"></script>
@@ -939,6 +946,9 @@
        Properties, Bookmarks). Host before content: content registers views at load. -->
   <script src="js/ui/sidebar_views.js"></script>
   <script src="js/ui/sidebar_views_content.js"></script>
+  <script src="js/ui/view_extras.js"></script>
+  <script src="js/ui/obsidian_import.js"></script>
+  <script src="js/ui/ribbon_custom.js"></script>
   <script src="js/ui/periodic_sidebar.js"></script>
   <!-- Tags view Rename / Move to / drag-to-nest (delegated; after the view). -->
   <script src="js/ui/tag_rename.js"></script>

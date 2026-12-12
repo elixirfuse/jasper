@@ -318,8 +318,9 @@ pub(crate) fn start_vault_watcher(
                 raw_batch.iter().map(|(k, p)| (*k, p.as_str())),
             );
             let rw = recently_written.lock().unwrap_or_else(|e| e.into_inner());
-            let to_emit = filter_watcher_batch(&raw_batch, &rw, now);
+            let mut to_emit = filter_watcher_batch(&raw_batch, &rw, now);
             drop(rw);
+            revive_external_edits(&root_for_cb, &cache, &raw_batch, &mut to_emit);
 
             // #9: a bulk external change (git checkout, sync client writing
             // hundreds of files) can flood one batch. Reindexing file-by-file
@@ -436,6 +437,39 @@ pub fn build_change_batch(to_emit: &[(&'static str, String)]) -> Vec<FsChangedPa
         .collect()
 }
 
+/// Echo suppression is time-based, so an outside edit landing within
+/// [`ECHO_WINDOW`] of our own write to the same file looks like an echo. Our
+/// writes reindex the cache themselves, so a suppressed note whose disk content
+/// differs from the cached fingerprint was changed by someone else.
+fn revive_external_edits<'a>(
+    root: &std::path::Path,
+    cache: &RwLock<MetadataCache>,
+    batch: &[(&'a str, String)],
+    to_emit: &mut Vec<(&'a str, String)>,
+) {
+    for (_, rel) in batch {
+        if !(rel.ends_with(".md") || rel.ends_with(".canvas"))
+            || rel.split('/').any(|seg| seg.starts_with('.'))
+            || to_emit.iter().any(|(_, p)| p == rel)
+            // Deletions and rename sources are left suppressed: the app's
+            // own rename re-keys the cache only after the rewrite finishes.
+            || !root.join(rel).is_file()
+        {
+            continue;
+        }
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut c = cache.write().unwrap_or_else(|e| e.into_inner());
+            let before = c.content_hash(rel).map(str::to_owned);
+            before.is_some()
+                && c.index_path(root, rel).is_ok()
+                && c.content_hash(rel) != before.as_deref()
+        }));
+        if res.unwrap_or(false) {
+            to_emit.push(("modified", rel.clone()));
+        }
+    }
+}
+
 /// Filter a batch of filesystem events, skipping hidden files and echo writes.
 pub fn filter_watcher_batch<'a>(
     batch: &[(&'a str, String)],
@@ -520,5 +554,29 @@ mod tests {
         assert_eq!(plugin_data_id(".jasper/plugins/a/b/data.json"), None);
         assert_eq!(plugin_data_id(".jasper/plugins//data.json"), None);
         assert_eq!(plugin_data_id(".jasper/plugins/reading-time/main.js"), None);
+    }
+}
+
+#[cfg(test)]
+mod echo_tests {
+    use super::*;
+
+    #[test]
+    fn suppressed_event_is_revived_only_when_content_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        // Vault roots are canonical in production (macOS /var is a symlink).
+        let root = dir.path().canonicalize().unwrap();
+        let note = root.join("a.md");
+        std::fs::write(&note, "ours").unwrap();
+        let cache = RwLock::new(MetadataCache::build(&root).unwrap());
+        let batch = vec![("modified", "a.md".to_string())];
+
+        let mut emit = Vec::new();
+        revive_external_edits(&root, &cache, &batch, &mut emit);
+        assert!(emit.is_empty(), "a plain echo stays suppressed");
+
+        std::fs::write(&note, "someone else's longer text").unwrap();
+        revive_external_edits(&root, &cache, &batch, &mut emit);
+        assert_eq!(emit, batch);
     }
 }

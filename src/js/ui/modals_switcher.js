@@ -278,7 +278,9 @@ function renderQuickSwitcherResults(query) {
   const results = $('qs-results');
   results.setAttribute('role', 'listbox');
   const pickMode = _qsPickMode;
-  const allFiles = VAULT.filter(f => f.type === 'file');
+  // Quick switcher option "Show attachments" (on unless switched off).
+  const notesOnly = !pickMode && state.vaultConfig?.quick_switcher_show_attachments === false;
+  const allFiles = VAULT.filter(f => f.type === 'file' && (!notesOnly || /\.(md|canvas|base)$/i.test(f.name)));
   const files = pickMode && typeof pickMode.filter === 'function'
     ? allFiles.filter(pickMode.filter)
     : allFiles;
@@ -468,7 +470,7 @@ function renderCommandResults(query) {
 
   const filtered = query
     ? _fuzzyFilter(commandsWithTranslatedLabels, query, c => c.label)
-    : commandsWithTranslatedLabels;
+    : _pinnedFirst(commandsWithTranslatedLabels);
 
   if (!filtered.length) {
     results.innerHTML = `<div class="cp-item cp-empty" data-i18n-text="commands.no_matching">${I18n.t("commands.no_matching")}</div>`;
@@ -504,4 +506,16 @@ function renderCommandResults(query) {
       handleAction(cmdId, null);
     });
   });
+}
+
+// Command palette option "Pinned commands": listed first, in pin order.
+function _pinnedCommandIds() {
+  const raw = state.vaultConfig && state.vaultConfig.pinned_commands;
+  return Array.isArray(raw) ? raw.filter(id => typeof id === 'string') : [];
+}
+
+function _pinnedFirst(commands) {
+  const ids = _pinnedCommandIds();
+  const rank = c => { const i = ids.indexOf(c.id); return i < 0 ? ids.length : i; };
+  return commands.slice().sort((a, b) => rank(a) - rank(b));
 }

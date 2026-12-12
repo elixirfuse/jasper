@@ -354,6 +354,7 @@ pub fn merge_single_note_at(
             src_res.deleted = true;
             match metadata::rewrite_links(root, source, target) {
                 Ok(rep) => {
+                    src_res.error = rep.failure_message();
                     src_res.links_rewritten = rep.links_touched;
                     touched.extend(rep.touched_files);
                 }
@@ -439,6 +440,7 @@ pub fn merge_notes_at(
         r.deleted = true;
         match metadata::rewrite_links(root, &r.source, target) {
             Ok(rep) => {
+                r.error = rep.failure_message();
                 r.links_rewritten = rep.links_touched;
                 report.touched.extend(rep.touched_files);
             }

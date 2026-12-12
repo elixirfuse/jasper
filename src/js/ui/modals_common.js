@@ -20,17 +20,6 @@ function showToast(msg, durationMs = 2500) {
   }
 }
 
-window._showNotice = function _showNotice(text, timeoutMs) {
-  const duration = typeof timeoutMs === 'number' && timeoutMs >= 0 ? timeoutMs : 5000;
-  showToast(text, duration);
-};
-
-window._hideNotice = function _hideNotice() {
-  const toast = $('toast');
-  if (toast) toast.classList.remove('show');
-  clearTimeout(toastTimer);
-};
-
 // ── Context menu ──────────────────────────────────────────
 // `items[].label` and `items[].shortcut` are escaped HERE, at the sink — pass
 // RAW (unescaped) text. Escaping at the sink means a menu can gain a

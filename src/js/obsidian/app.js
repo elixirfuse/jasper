@@ -93,6 +93,11 @@ class Workspace extends Events {
     }
     return null;
   }
+  createLeafInParent(parent, _index) {
+    if (parent === this.rightSplit) return this.getRightLeaf(false);
+    if (parent === this.leftSplit) return this.getLeftLeaf(false);
+    return this.getLeaf(true);
+  }
   getMostRecentLeaf(_root) {
     return this.getLeaf(false);
   }
@@ -141,6 +146,14 @@ class Workspace extends Events {
     }
     return null;
   }
+  // The focused Markdown editor (Templater reads `.file` and `.editor` off it).
+  // Settable: Obsidian plugins assign it for their own embedded editors (Kanban).
+  get activeEditor() {
+    if (this._activeEditor) return this._activeEditor;
+    const view = this.getActiveViewOfType(MarkdownView);
+    return view?.editor ? view : null;
+  }
+  set activeEditor(value) { this._activeEditor = value; }
   getActiveMarkdownView() {
     return this.getActiveViewOfType?.('markdown') || null;
   }
@@ -333,7 +346,7 @@ class App {
           const ok = await showConfirmDeleteDialog(file.path);
           if (!ok) return false;
         } else if (typeof window.confirm === 'function') {
-          if (!window.confirm(`Delete "${file.path}"?`)) return false;
+          if (!(await window.confirm(`Delete "${file.path}"?`))) return false;
         }
         return await this.trashFile(file);
       },
@@ -432,23 +445,32 @@ class App {
       },
       open(tab) {
         if (typeof window.openSettings === 'function') {
-          window.openSettings(tab?.id || 'plugin');
+          const own = this._tabs.some(t => t.id === tab?.id);
+          window.openSettings(own ? `plugin:${tab.id}` : (tab?.id || 'general'));
         }
       },
       openTabById(id) { this.open({ id }); },
     };
     this.viewRegistry = {
       _views: {},
+      // Recorded only: Jasper's Bases renderer does not draw plugin views.
+      _basesViews: Object.create(null),
+      registerBasesView(id, registration) {
+        if (!id || typeof registration?.factory !== 'function' || this._basesViews[id]) return false;
+        this._basesViews[id] = registration;
+        return true;
+      },
+      unregisterBasesView(id) { delete this._basesViews[id]; },
       registerView(type, viewCreator) {
         this._views[type] = viewCreator;
-        if (typeof window.registerView === 'function') {
-          window.registerView(type, viewCreator);
+        if (typeof window._registerPluginView === 'function') {
+          window._registerPluginView(type, viewCreator);
         }
       },
       unregisterView(type) {
         delete this._views[type];
-        if (typeof window.unregisterView === 'function') {
-          window.unregisterView(type);
+        if (typeof window._unregisterPluginView === 'function') {
+          window._unregisterPluginView(type);
         }
       },
       getViewCreator(type) {
@@ -456,8 +478,8 @@ class App {
       },
       _teardownAll() {
         for (const type of Object.keys(this._views)) {
-          if (typeof window.unregisterView === 'function') {
-            window.unregisterView(type);
+          if (typeof window._unregisterPluginView === 'function') {
+            window._unregisterPluginView(type);
           }
         }
         this._views = {};
@@ -491,7 +513,9 @@ class App {
             if (cid === 'daily-notes') {
               return {
                 folder: vc.daily_notes_folder || '',
-                format: vc.daily_notes_format || 'YYYY-MM-DD',
+                // Empty when unset, as in Obsidian: consumers apply their own
+                // default, and periodic-notes treats any value as a custom one.
+                format: vc.daily_notes_format || '',
                 template: vc.daily_notes_template || '',
               };
             }

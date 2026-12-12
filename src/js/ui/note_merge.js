@@ -110,7 +110,8 @@ function startMergeSelectedNotes(opts) {
 
 async function _confirmAndMerge(sources, target, createTarget) {
   const msg = I18n.t('merge.confirm', { count: sources.length, target: displayName(target) });
-  if (!window.confirm(msg)) return null;
+  // Tauri's dialog plugin makes window.confirm return a Promise: always await it.
+  if (!(await window.confirm(msg))) return null;
   const mode = (state.vaultConfig && state.vaultConfig.delete_mode) || 'system';
   let report;
   try {

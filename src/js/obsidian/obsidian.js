@@ -50,7 +50,7 @@ const obsidian = {
   SettingGroup,
   SettingTab,
   PluginSettingTab: SettingTab,
-  SettingPage: SettingTab,
+  SettingPage: typeof SettingPage === 'function' ? SettingPage : SettingTab,
   TextComponent,
   SearchComponent,
   TextAreaComponent,

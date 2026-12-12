@@ -147,6 +147,15 @@ SETTINGS_PANELS.files = `
         </select>
       </div>
     </div>
+      <div class="settings-item">
+        <div class="settings-item-info">
+          <div class="settings-item-label" id="excluded-files-lbl" data-i18n-text="settings.files.excluded_label">Excluded files</div>
+          <div class="settings-item-desc" id="excluded-files-desc" data-i18n-text="settings.files.excluded_desc">One folder, file or * pattern per line. Left out of search, unlinked mentions and the graph.</div>
+        </div>
+        <div class="settings-item-control">
+          <textarea class="settings-input" id="excluded-files-input" rows="3" spellcheck="false" aria-labelledby="excluded-files-lbl" aria-describedby="excluded-files-desc"></textarea>
+        </div>
+      </div>
       <div class="settings-group-heading" data-i18n-text="settings.files.recovery_section">File recovery</div>
     <div class="settings-item">
       <div class="settings-item-info">

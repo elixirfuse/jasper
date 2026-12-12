@@ -19,6 +19,17 @@ pub struct RewriteReport {
     /// the old stem would always come back empty since the content has
     /// already been rewritten to the new stem by the time it runs.
     pub touched_files: Vec<String>,
+    /// Vault-relative paths that had links to rewrite but could not be
+    /// written. The other files were still updated.
+    pub failed_files: Vec<String>,
+}
+
+impl RewriteReport {
+    /// User-facing summary of a partial failure, or `None` if all writes landed.
+    pub fn failure_message(&self) -> Option<String> {
+        (!self.failed_files.is_empty())
+            .then(|| format!("link rewrite failed for: {}", self.failed_files.join(", ")))
+    }
 }
 
 /// Errors from the rewrite pass (currently only IO, surfaced via [`VaultError`]).
@@ -65,6 +76,7 @@ pub fn rewrite_links(
             return Ok(RewriteReport {
                 links_touched: 0,
                 touched_files: Vec::new(),
+                failed_files: Vec::new(),
             });
         }
         let new_stem = Path::new(new_rel)
@@ -92,6 +104,7 @@ pub fn rewrite_links(
             return Ok(RewriteReport {
                 links_touched: 0,
                 touched_files: Vec::new(),
+                failed_files: Vec::new(),
             });
         }
         // Folder rename: rewrite path-form links under the `old_rel/` prefix.
@@ -111,6 +124,7 @@ pub fn rewrite_links(
 
     let mut links_touched = 0usize;
     let mut touched_files = Vec::new();
+    let mut failed_files = Vec::new();
     for abs in collect_md_files(root) {
         // Stat before read — an uncapped `read_to_string` over every note in
         // the vault is an OOM vector (`.md` files in a synced folder can be
@@ -128,13 +142,18 @@ pub fn rewrite_links(
         if count == 0 {
             continue;
         }
+        let Ok(rel) = abs.strip_prefix(root) else {
+            continue;
+        };
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        // Keep going: stopping here would leave more links stale and lose the
+        // record of what was already rewritten.
+        if atomic_write(&abs, &rewritten).is_err() {
+            failed_files.push(rel);
+            continue;
+        }
         links_touched += count;
-        if let Err(e) = atomic_write(&abs, &rewritten) {
-            return Err(RewriteError::Io(e.to_string()));
-        }
-        if let Ok(rel) = abs.strip_prefix(root) {
-            touched_files.push(rel.to_string_lossy().replace('\\', "/"));
-        }
+        touched_files.push(rel);
     }
     rewrite_canvas_files(
         root,
@@ -143,10 +162,12 @@ pub fn rewrite_links(
         &matcher,
         &mut links_touched,
         &mut touched_files,
-    )?;
+        &mut failed_files,
+    );
     Ok(RewriteReport {
         links_touched,
         touched_files,
+        failed_files,
     })
 }
 
@@ -157,7 +178,8 @@ fn rewrite_canvas_files(
     matcher: &dyn Fn(&str) -> Option<String>,
     links_touched: &mut usize,
     touched_files: &mut Vec<String>,
-) -> Result<(), RewriteError> {
+    failed_files: &mut Vec<String>,
+) {
     let old_rel_l = old_rel.to_lowercase();
     let prefix_l = format!("{old_rel_l}/");
     let rewrite_path = |p: &str| -> Option<String> {
@@ -230,15 +252,17 @@ fn rewrite_canvas_files(
         let Ok(out) = serde_json::to_string_pretty(&doc) else {
             continue;
         };
-        if let Err(e) = atomic_write(&abs, &out) {
-            return Err(RewriteError::Io(e.to_string()));
+        let Ok(rel) = abs.strip_prefix(root) else {
+            continue;
+        };
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        if atomic_write(&abs, &out).is_err() {
+            failed_files.push(rel);
+            continue;
         }
         *links_touched += file_count;
-        if let Ok(rel) = abs.strip_prefix(root) {
-            touched_files.push(rel.to_string_lossy().replace('\\', "/"));
-        }
+        touched_files.push(rel);
     }
-    Ok(())
 }
 
 /// Vault-wide subpath-aware wikilink rewriter, skipping any `skip_rels`
@@ -251,12 +275,16 @@ pub(crate) fn rewrite_links_matcher(
 ) -> RewriteReport {
     let mut links_touched = 0usize;
     let mut touched_files = Vec::new();
+    let mut failed_files = Vec::new();
     for abs in collect_md_files(root) {
         let rel = match abs.strip_prefix(root) {
             Ok(r) => r.to_string_lossy().replace('\\', "/"),
             Err(_) => continue,
         };
         if skip_rels.contains(&rel.as_str()) {
+            continue;
+        }
+        if std::fs::metadata(&abs).map_or(true, |md| md.len() > MAX_TEXT_FILE_SIZE) {
             continue;
         }
         let Ok(content) = std::fs::read_to_string(&abs) else {
@@ -293,11 +321,14 @@ pub(crate) fn rewrite_links_matcher(
         if atomic_write(&abs, &out).is_ok() {
             links_touched += count;
             touched_files.push(rel);
+        } else {
+            failed_files.push(rel);
         }
     }
     RewriteReport {
         links_touched,
         touched_files,
+        failed_files,
     }
 }
 

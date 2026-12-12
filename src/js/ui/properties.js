@@ -113,22 +113,32 @@ function renderBacklinksPanel() {
       if (!isCurrent()) return; // superseded by a newer render
       if (!Array.isArray(hits) || hits.length === 0) {
         list.innerHTML = `<div class="empty-state" data-i18n-text="backlinks.no_backlinks">${I18n.t('backlinks.no_backlinks')}</div>`;
-        return;
+      } else {
+        list.innerHTML = hits.map(h => _backlinkRow(h.source_path, h)).join('');
       }
-      const parts = [];
-      for (const h of hits) {
-        const file = _escapeHtml(_basename(h.source_path));
-        const snippet = _escapeHtml(h.snippet || '');
-        parts.push(
-          `<div class="backlink-item" data-path="${_escapeHtml(h.source_path)}" data-line="${Number(h.line_no) || 0}">` +
-          `<div class="backlink-file">${file}</div>` +
-          (snippet ? `<div class="backlink-snippet">${snippet}</div>` : '') +
-          `</div>`,
-        );
-      }
-      list.innerHTML = parts.join('');
+      _appendUnlinkedMentions(list, tab.path, isCurrent);
     })
     .catch(() => { /* transient; leave the previous list */ });
+}
+
+function _backlinkRow(path, h) {
+  const snippet = _escapeHtml(h.snippet || '');
+  return `<div class="backlink-item" data-path="${_escapeHtml(path)}" data-line="${Number(h.line_no) || 0}">` +
+    `<div class="backlink-file">${_escapeHtml(_basename(path))}</div>` +
+    (snippet ? `<div class="backlink-snippet">${snippet}</div>` : '') +
+    `</div>`;
+}
+
+// Loaded after the linked hits: this one reads every note in the vault.
+function _appendUnlinkedMentions(list, rel, isCurrent) {
+  if (typeof api.getUnlinkedMentions !== 'function') return;
+  if (state.vaultConfig?.backlinks_unlinked === false) return;
+  api.getUnlinkedMentions(rel).then(hits => {
+    if (!isCurrent() || !Array.isArray(hits) || hits.length === 0) return;
+    list.insertAdjacentHTML('beforeend',
+      `<div class="panel-title unlinked-title" data-i18n-text="backlinks.unlinked">${I18n.t('backlinks.unlinked')}</div>` +
+      hits.map(h => _backlinkRow(h.rel_path, h)).join(''));
+  }).catch(() => {});
 }
 
 // Filename helper: basename without extension. 'notes/foo.md' → 'foo'.

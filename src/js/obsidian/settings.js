@@ -12,6 +12,7 @@ class SettingTab {
     this.app = app;
     this.plugin = plugin;
     this.containerEl = document.createElement('div');
+    this.containerEl.className = 'plugin-setting-tab';
   }
   get id() { return this.plugin?.manifest?.id || 'plugin-settings'; }
   get name() { return this.plugin?.manifest?.name || 'Plugin'; }
@@ -31,6 +32,14 @@ class Setting {
     this.infoEl.className = 'settings-item-info';
     this.controlEl = document.createElement('div');
     this.controlEl.className = 'settings-item-control';
+    // Obsidian creates both up front; plugins read and mutate them directly,
+    // sometimes before (or without ever) calling setName/setDesc.
+    this.nameEl = document.createElement('div');
+    this.nameEl.className = 'settings-item-label';
+    this.descEl = document.createElement('div');
+    this.descEl.className = 'settings-item-desc';
+    this.infoEl.appendChild(this.nameEl);
+    this.infoEl.appendChild(this.descEl);
     this.settingEl.appendChild(this.infoEl);
     this.settingEl.appendChild(this.controlEl);
     containerEl.appendChild(this.settingEl);
@@ -50,19 +59,18 @@ class Setting {
     return this;
   }
   setName(name) {
-    const label = document.createElement('div');
-    label.className = 'settings-item-label';
-    if (name instanceof DocumentFragment || name instanceof Node) label.appendChild(name);
-    else label.textContent = name ?? '';
-    this.infoEl.appendChild(label);
+    if (name instanceof Node) this.nameEl.replaceChildren(name);
+    else this.nameEl.textContent = name ?? '';
     return this;
   }
   setDesc(desc) {
-    const el = document.createElement('div');
-    el.className = 'settings-item-desc';
-    if (desc instanceof DocumentFragment || desc instanceof Node) el.appendChild(desc);
-    else el.textContent = desc ?? '';
-    this.infoEl.appendChild(el);
+    if (desc instanceof Node) this.descEl.replaceChildren(desc);
+    else this.descEl.textContent = desc ?? '';
+    return this;
+  }
+  addComponent(cb) {
+    const comp = cb(this.controlEl);
+    if (comp) this.components.push(comp);
     return this;
   }
   setTooltip(tip) {

@@ -73,6 +73,41 @@ SETTINGS_PANELS.appearance = `
     </div>
     <div class="settings-item">
       <div class="settings-item-info">
+        <div class="settings-item-label" id="interface-font-select-lbl" data-i18n-text="settings.appearance.interface_font_label">Interface font</div>
+        <div class="settings-item-desc" id="interface-font-select-desc" data-i18n-text="settings.appearance.interface_font_desc">Font for menus, sidebars and buttons.</div>
+      </div>
+      <div class="settings-item-control">
+        <select class="settings-select" id="interface-font-select" aria-labelledby="interface-font-select-lbl" aria-describedby="interface-font-select-desc">
+          <option value="" data-i18n-text="settings.appearance.font_family_default">System default</option>
+        </select>
+      </div>
+    </div>
+    <div class="settings-item">
+      <div class="settings-item-info">
+        <div class="settings-item-label" id="monospace-font-select-lbl" data-i18n-text="settings.appearance.monospace_font_label">Monospace font</div>
+        <div class="settings-item-desc" id="monospace-font-select-desc" data-i18n-text="settings.appearance.monospace_font_desc">Font for code and source mode.</div>
+      </div>
+      <div class="settings-item-control">
+        <select class="settings-select" id="monospace-font-select" aria-labelledby="monospace-font-select-lbl" aria-describedby="monospace-font-select-desc">
+          <option value="" data-i18n-text="settings.appearance.font_family_default">System default</option>
+        </select>
+      </div>
+    </div>
+    <div class="settings-item">
+      <div class="settings-item-info">
+        <div class="settings-item-label" id="setting-reduce-motion-lbl" data-i18n-text="settings.appearance.reduce_motion_label">Reduce motion</div>
+        <div class="settings-item-desc" id="setting-reduce-motion-desc" data-i18n-text="settings.appearance.reduce_motion_desc">Turn off interface animations.</div>
+      </div>
+      <div class="settings-item-control">
+        <select class="settings-select" id="setting-reduce-motion" aria-labelledby="setting-reduce-motion-lbl" aria-describedby="setting-reduce-motion-desc">
+          <option value="auto" data-i18n-text="settings.appearance.reduce_motion_auto">Follow system</option>
+          <option value="on" data-i18n-text="settings.appearance.reduce_motion_on">On</option>
+          <option value="off" data-i18n-text="settings.appearance.reduce_motion_off">Off</option>
+        </select>
+      </div>
+    </div>
+    <div class="settings-item">
+      <div class="settings-item-info">
         <div class="settings-item-label" id="font-size-slider-lbl" data-i18n-text="settings.appearance.font_size_label">Font size</div>
         <div class="settings-item-desc" id="font-size-slider-desc" data-i18n-text="settings.appearance.font_size_desc">Font size in pixels that affects editing and reading views.</div>
       </div>

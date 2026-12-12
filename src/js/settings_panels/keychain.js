@@ -89,7 +89,7 @@ function _initKeychainPanel() {
     const btn = e.target.closest('.keychain-delete-btn');
     if (!btn) return;
     const name = btn.getAttribute('data-name');
-    if (!window.confirm(I18n.t('settings.keychain.delete_confirm', { name }))) return;
+    if (!(await window.confirm(I18n.t('settings.keychain.delete_confirm', { name })))) return;
     try {
       await api.keychainDelete(name);
       _refreshKeychain();

@@ -26,7 +26,7 @@ registerView('graph', {
     editorContent?.classList.add('hidden');
     unmountEditor(leafId); // graph view owns the area
     viewGraph?.classList.remove('hidden');
-    if (titleEl) titleEl.textContent = I18n.t('view.graph_title');
+    if (titleEl) titleEl.textContent = tab.center ? tab.title : I18n.t('view.graph_title');
     // Show a loading overlay over the canvas until drawGraph's async
     // edge/tag fetch resolves and real nodes are drawn (EH-0014, mirrors
     // canvas-loading) — graph.js hides it once _renderGraph runs, so a
@@ -218,6 +218,27 @@ registerView('empty', {
   icon: TAB_ICONS.md,
 });
 
+// Read a tab that has no text yet, then mount it if it is still showing. A
+// failed read leaves content null, so no editor mounts and nothing can save.
+function _loadMarkdownTab(leafId, tab) {
+  if (tab._loading) return;
+  tab._loading = true;
+  api.readFile(tab.path)
+    .then(text => {
+      if (tab.content == null) tab.content = text;
+      tab._loading = false;
+      const leaf = findNodeById(state.workspace.root, leafId);
+      if (leaf?.activeTabId === tab.id && tab.type === 'md') {
+        renderEditorForActiveTab(leafId);
+        window._offerNoteToPlugins?.(leafId, tab.path);
+      }
+    })
+    .catch(err => {
+      tab._loading = false;
+      showToast(`Open failed: ${err.message || err.code}`);
+    });
+}
+
 registerView('md', {
   mount(leafId, tab) {
     const titleEl       = _leafEl(leafId, 'active-file-title');
@@ -237,8 +258,14 @@ registerView('md', {
       _exitReadingView(leafId);
       // Vault-backed tab: mount the CM6 editor with the tab's markdown.
       // Pathless tabs (e.g. Welcome) keep their seeded HTML untouched.
-      if (tab.path != null) {
-        const handle = mountEditor(leafId, tab.content || '');
+      if (tab.path != null && tab.content === null) {
+        // Drop the previous tab's editor without flushing: its pending save is
+        // keyed by its own tab, and this one has nothing to show yet.
+        editorHandles.get(leafId)?.destroy();
+        editorHandles.delete(leafId);
+        _loadMarkdownTab(leafId, tab);
+      } else if (tab.path != null) {
+        const handle = mountEditor(leafId, tab.content);
         // Apply per-tab vim setting if present.
         if (handle && tab.vim != null) {
           handle.reconfigure({ vim: tab.vim });
@@ -252,6 +279,53 @@ registerView('md', {
       }
     }
     _finishTextViewMount(leafId, isFocused);
+  },
+  icon: TAB_ICONS.md,
+});
+
+// ── Attachments ──────────────────────────────────────────
+const _ATTACHMENT_KINDS = [
+  ['img', /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i],
+  ['audio', /\.(mp3|wav|m4a|ogg|flac)$/i],
+  ['video', /\.(mp4|webm|mov|ogv)$/i],
+  ['pdf', /\.pdf$/i],
+];
+
+function _attachmentKind(path) {
+  const hit = _ATTACHMENT_KINDS.find(([, re]) => re.test(path));
+  return hit ? hit[0] : null;
+}
+
+// Shares the reading view's container, so media URLs, the image lightbox and
+// the PDF post-processor work as they do for embeds.
+registerView('attachment', {
+  async mount(leafId, tab) {
+    const titleEl = _leafEl(leafId, 'active-file-title');
+    if (titleEl) titleEl.textContent = tab.title;
+    unmountEditor(leafId);
+    _leafEl(leafId, 'editor-body')?.classList.add('hidden');
+    const editorContent = _leafEl(leafId, 'editor-content');
+    let rv = editorContent?.querySelector('.reading-view-body');
+    if (!rv && editorContent) {
+      rv = document.createElement('div');
+      rv.className = 'reading-view-body';
+      editorContent.appendChild(rv);
+    }
+    if (rv) {
+      rv.classList.remove('hidden');
+      rv.removeAttribute('dir');
+      const kind = _attachmentKind(tab.path || '');
+      // A PDF starts as an <img>: the post-processor swaps in its first page.
+      const el = document.createElement(kind === 'audio' || kind === 'video' ? kind : 'img');
+      if (kind === 'audio' || kind === 'video') el.controls = true;
+      el.setAttribute('src', tab.path);
+      el.setAttribute('alt', tab.title);
+      el.className = 'attachment-preview';
+      rv.replaceChildren(el);
+      _finishTextViewMount(leafId, leafId === state.workspace.activeLeafId);
+      await _rewriteMediaSrcs(rv);
+      if (rv.isConnected) await runPostProcessors(rv, tab.path);
+    }
   },
   icon: TAB_ICONS.md,
 });

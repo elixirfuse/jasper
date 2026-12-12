@@ -281,19 +281,24 @@ async function runTests() {
   assert('context menu: no handler ran from the label', window.__CTX_PWNED__ === undefined);
   hideContextMenu();
 
-  // ── 6. Obsidian Notice & Menu shims drive #toast and #context-menu ────
-  const toastEl = document.getElementById('toast');
-  const notice = new Notice('Plugin saved', 1000);
+  // ── 6. Obsidian Notice and Menu shims ────────────────────────────────
+  const first = new Notice('Plugin saved', 1000);
+  const frag = document.createDocumentFragment();
+  frag.append('from a fragment');
+  const second = new Notice(frag, 0);
   assert(
-    'Notice shows #toast with message text',
-    toastEl.classList.contains('show') && toastEl.textContent === 'Plugin saved',
-    `show=${toastEl.classList.contains('show')} text=${toastEl.textContent}`
+    'notices stack, each with its own element',
+    first.noticeEl.isConnected && second.noticeEl.isConnected
+      && first.noticeEl.textContent === 'Plugin saved'
+      && second.noticeEl.textContent === 'from a fragment',
+    `first=${first.noticeEl.textContent} second=${second.noticeEl.textContent}`
   );
-  notice.hide();
+  first.hide();
+  second.noticeEl.click();
   assert(
-    'Notice.hide() hides #toast',
-    !toastEl.classList.contains('show'),
-    `show=${toastEl.classList.contains('show')}`
+    'hide() and click remove a notice',
+    !first.noticeEl.isConnected && !second.noticeEl.isConnected,
+    'still connected'
   );
 
   let runClicked = 0;

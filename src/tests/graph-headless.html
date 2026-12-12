@@ -944,7 +944,24 @@ function dispatchAt(type, clientX, clientY, opts) {
     );
   }
 
-  printResults();
+  // ── Local graph neighbourhood ──
+  const ring = [{ source: 'a', target: 'b' }, { source: 'c', target: 'b' }, { source: 'c', target: 'd' }];
+  const near = (d) => [..._neighbourhood(ring, 'a', d)].sort().join();
+  assert('local graph depth follows links both ways', near(1) === 'a,b' && near(2) === 'a,b,c' && near(3) === 'a,b,c,d',
+    near(1) + ' / ' + near(2));
+
+  // Group queries.
+assert('graph group queries match tag, path and name', _matchesGraphQuery('tag:#a', { path: 'x.md', tags: ['A/b'] })
+  && _matchesGraphQuery('path:proj', { path: 'Projects/x.md' })
+  && !_matchesGraphQuery('tag:a', { path: 'a.md', tags: [] })
+  && !_matchesGraphQuery('  ', { path: 'a.md' }));
+
+// Excluded files.
+window.state = { vaultConfig: { excluded_files: ['Archive/', '*.tmp.md'] } };
+assert('excluded patterns match folder prefixes and globs', _isExcluded('Archive/a.md') && _isExcluded('x/y.tmp.md')
+  && !_isExcluded('Archived.md') && !_isExcluded('a.md'));
+
+printResults();
 })();
 </script>
 

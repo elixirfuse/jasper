@@ -464,9 +464,13 @@ pub fn execute_op(root: &Path, op: &VaultOp, tpl: &TemplateCfg) -> Result<OpResu
             // reported in the reply (same contract as `RenameResultWithLinks`).
             out.message = match metadata::rewrite_links(root, &res.old_rel, &res.new_rel) {
                 Ok(rep) => {
+                    let failed = rep
+                        .failure_message()
+                        .map(|m| format!(", but {m}"))
+                        .unwrap_or_default();
                     out.refs = rep.touched_files;
                     format!(
-                        "moved {} -> {} ({} link(s) updated)",
+                        "moved {} -> {} ({} link(s) updated){failed}",
                         res.old_rel, res.new_rel, rep.links_touched
                     )
                 }

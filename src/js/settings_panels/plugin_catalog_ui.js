@@ -52,7 +52,7 @@ function _renderCatalogResults(installedIds) {
 
 // Second confirm when the Rust scan found Node/Electron requires or the
 // manifest is desktop-only. A heuristic: true when clean or accepted.
-function _confirmCatalogCompat(manifest, entry) {
+async function _confirmCatalogCompat(manifest, entry) {
   const c = manifest && manifest.compat;
   if (!c || (!c.desktop_only && !(c.unsupported_modules || []).length)) return true;
   const parts = [];
@@ -60,7 +60,7 @@ function _confirmCatalogCompat(manifest, entry) {
   if ((c.unsupported_modules || []).length) {
     parts.push(I18n.t('settings.community_plugins.compat_modules', { modules: c.unsupported_modules.join(', ') }));
   }
-  return window.confirm(I18n.t('settings.community_plugins.compat_warning',
+  return await window.confirm(I18n.t('settings.community_plugins.compat_warning',
     { name: manifest.name || entry.name, details: parts.join('; ') }));
 }
 
@@ -70,7 +70,7 @@ async function _installFromCatalog(entry, update) {
   const msg = update
     ? I18n.t('settings.community_plugins.update_confirm', { name: entry.name, current: update.current, latest: update.latest })
     : I18n.t('settings.community_plugins.catalog_install_confirm', { name: entry.name, author: entry.author || '?', repo: entry.repo });
-  if (!window.confirm(msg)) return false;
+  if (!(await window.confirm(msg))) return false;
   try {
     // Fields of the installed manifest plus `compat` (plugin_catalog.rs).
     const manifest = await api.pluginCatalogInstall(entry.id, entry.repo);
@@ -78,7 +78,7 @@ async function _installFromCatalog(entry, update) {
     const wasEnabled = _communityEnabledSet.has(manifest.id);
     // Files are on disk but nothing has run yet: trust is what lets main.js
     // execute, so the compatibility warning has to come before it.
-    if (!_confirmCatalogCompat(manifest, entry)) {
+    if (!(await _confirmCatalogCompat(manifest, entry))) {
       // A declined fresh install is removed. A declined update keeps the new
       // files untrusted, so the plugin stays off until re-enabled.
       if (!update) await api.uninstallPlugin(manifest.id);

@@ -153,6 +153,14 @@ Object.assign(api, {
 
   // Returns BacklinkHit[] for the given file. Pass wantSnippets=false for the
   // count-only path (the badge) so the backend skips reading source files.
+  getFileTimes() {
+    return window.__TAURI__.core.invoke('get_file_times')
+  },
+
+  getUnlinkedMentions(rel) {
+    return window.__TAURI__.core.invoke('get_unlinked_mentions', { rel })
+  },
+
   getBacklinks(rel, wantSnippets = true) {
     return window.__TAURI__.core.invoke('get_backlinks', { rel, wantSnippets })
       .catch(err => { throw _normaliseError(err); });
@@ -253,8 +261,8 @@ Object.assign(api, {
   },
 
   // Read `rel` and return sanitized HTML with resolved wikilinks.
-  renderMarkdown(rel) {
-    return window.__TAURI__.core.invoke('render_markdown', { rel })
+  renderMarkdown(rel, subpath = null) {
+    return window.__TAURI__.core.invoke('render_markdown', { rel, subpath })
       .catch(err => { throw _normaliseError(err); });
   },
 

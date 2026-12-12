@@ -110,6 +110,15 @@ SETTINGS_PANELS.general = `
     <div class="settings-group-heading" data-i18n-text="settings.general.advanced_section">Advanced</div>
     <div class="settings-item">
       <div class="settings-item-info">
+        <div class="settings-item-label" id="setting-autostart-lbl" data-i18n-text="settings.general.autostart">Launch on system startup</div>
+        <div class="settings-item-desc" id="setting-autostart-desc" data-i18n-text="settings.general.autostart_desc">Open Jasper when you sign in to your computer.</div>
+      </div>
+      <div class="settings-item-control">
+        <label class="toggle"><input type="checkbox" id="setting-autostart" aria-labelledby="setting-autostart-lbl" aria-describedby="setting-autostart-desc" /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
+      </div>
+    </div>
+    <div class="settings-item">
+      <div class="settings-item-info">
         <div class="settings-item-label" id="setting-general-cli-lbl" data-i18n-text="settings.general.cli">Command line interface (CLI)</div>
         <div class="settings-item-desc" id="setting-general-cli-desc" data-i18n-text="settings.general.cli_desc">Run a local socket so the <code>jasper</code> command can open files, search, and run commands in this instance.</div>
       </div>
@@ -124,6 +133,15 @@ SETTINGS_PANELS.general = `
       </div>
       <div class="settings-item-control">
         <button class="settings-btn" id="setting-register-cli" data-i18n-text="settings.general.register_btn" aria-labelledby="setting-general-reg-cli-lbl" aria-describedby="setting-general-reg-cli-desc">Register</button>
+      </div>
+    </div>
+    <div class="settings-item">
+      <div class="settings-item-info">
+        <div class="settings-item-label" id="setting-obsidian-lbl" data-i18n-text="settings.general.obsidian">Import Obsidian settings</div>
+        <div class="settings-item-desc" id="setting-obsidian-desc" data-i18n-text="settings.general.obsidian_desc">Copy settings, hotkeys and property types from this vault's .obsidian folder. Plugins and themes are not imported.</div>
+      </div>
+      <div class="settings-item-control">
+        <button class="settings-btn" id="setting-import-obsidian" data-i18n-text="settings.general.obsidian_btn" aria-labelledby="setting-obsidian-lbl" aria-describedby="setting-obsidian-desc">Import</button>
       </div>
     </div>
   `;

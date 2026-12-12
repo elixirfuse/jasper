@@ -107,7 +107,7 @@ async function applyTagRename(fromRaw, toRaw) {
     }
     let msg = I18n.t('tag_rename.confirm', { from, to, count: n });
     if (skipped.length) msg += '\n\n' + I18n.t('tag_rename.confirm_skipped', { count: skipped.length });
-    if (!window.confirm(msg)) return null;
+    if (!(await window.confirm(msg))) return null;
     // Re-read the dirty set: the user may have typed since the dry run.
     const res = await api.renameTag(from, to, { skipPaths: _dirtyTabPaths() });
     _afterTagRename(res);

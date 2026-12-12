@@ -78,11 +78,15 @@ async function _showReadingView(tab, leafId) {
   }
   if (!rv) return;
   rv.classList.remove('hidden');
+  const dir = window.JasperEditor?.noteDirection?.(tab.content || '', state.vaultConfig?.rtl_content);
+  if (dir) rv.dir = dir;
+  else rv.removeAttribute('dir');
 
   // Use cached rendered HTML when available; otherwise fetch from backend.
   if (tab._renderedHtml != null) {
     if (typeof _cleanupMermaidDiagrams === 'function') _cleanupMermaidDiagrams(rv);
     rv.innerHTML = _sanitizeHtml(tab._renderedHtml);
+    await _transcludeNotes(rv);
     await _rewriteMediaSrcs(rv);
     // Post-processor sweep (§8 line 328): runs after sanitize + media-src
     // rewrite, on every inject from the RAW cached HTML — same contract as
@@ -91,6 +95,7 @@ async function _showReadingView(tab, leafId) {
     // Skip if the pane was detached during the media-src await (tab switch),
     // mirroring the fresh-fetch path's active-tab re-check below.
     if (rv.isConnected) await runPostProcessors(rv, tab.path);
+    _scrollReadingSubpath(tab, leafId);
     return;
   }
 
@@ -104,16 +109,84 @@ async function _showReadingView(tab, leafId) {
     if (activeTab && activeTab.id === tab.id && activeTab.readingView) {
       if (typeof _cleanupMermaidDiagrams === 'function') _cleanupMermaidDiagrams(rv);
       rv.innerHTML = _sanitizeHtml(html);
+      await _transcludeNotes(rv);
       await _rewriteMediaSrcs(rv);
       // Post-processor sweep (§8 line 328) — fresh-fetch path. See the cached
       // path above for the rationale; both inject sites must run it so a
       // cache hit and a cache miss both render diagrams.
       await runPostProcessors(rv, tab.path);
+      _scrollReadingSubpath(tab, leafId);
     }
   } catch (err) {
     rv.innerHTML = `<p class="reading-view-error">Render failed: ${_escapeHtml(String(err.message || err.code))}</p>`;
   }
 }
+
+// `![[Note]]` arrives from the backend as an <img> pointing at a .md file.
+// Swap each for the rendered note, or the heading/block named after `#`.
+// One level only: an embed inside an embed becomes a link, so a cycle ends.
+const _NOTE_SRC = /^([^#]+\.md)(?:#(.*))?$/i;
+async function _transcludeNotes(container) {
+  const embeds = Array.from(container.querySelectorAll('img'))
+    .filter(img => _NOTE_SRC.test(img.getAttribute('src') || ''));
+  await Promise.all(embeds.map(async img => {
+    const src = img.getAttribute('src');
+    const [, path, subpath] = src.match(_NOTE_SRC);
+    if (!_isVaultRelativePath(path)) return;
+    const box = document.createElement('div');
+    box.className = 'markdown-embed';
+    const title = document.createElement('a');
+    title.className = 'markdown-embed-title';
+    title.setAttribute('href', src);
+    title.textContent = img.getAttribute('alt') || path;
+    const body = document.createElement('div');
+    img.replaceWith(box);
+    box.append(title, body);
+    try {
+      body.innerHTML = _sanitizeHtml(await api.renderMarkdown(path, subpath || null));
+    } catch (_) { return; }
+    body.querySelectorAll('img').forEach(inner => {
+      const nested = inner.getAttribute('src') || '';
+      if (!_NOTE_SRC.test(nested)) return;
+      const a = document.createElement('a');
+      a.setAttribute('href', nested);
+      a.textContent = inner.getAttribute('alt') || nested;
+      inner.replaceWith(a);
+    });
+  }));
+}
+
+// Scroll `leafId`'s reading view to the heading or block a link asked for.
+// A no-op (leaving the request pending) until the note has rendered.
+function _scrollReadingSubpath(tab, leafId) {
+  const subpath = tab._pendingSubpath;
+  const rv = _leafEl(leafId, 'editor-content')?.querySelector('.reading-view-body');
+  if (!subpath || !rv || tab._renderedHtml == null) return;
+  const block = subpath.startsWith('^');
+  const want = block ? subpath.toLowerCase() : subpath.split('#').pop().trim().toLowerCase();
+  const found = Array.from(rv.querySelectorAll(block ? 'p, li, blockquote' : 'h1, h2, h3, h4, h5, h6'))
+    .find(el => {
+      const text = el.textContent.trim().toLowerCase();
+      return block ? text.endsWith(want) : text === want;
+    });
+  if (!found) return;
+  delete tab._pendingSubpath;
+  found.scrollIntoView({ block: 'start' });
+}
+
+// Internal links in a reading view. External schemes are left to their own
+// handlers (webviewer.js, deep_link.js, nav policy).
+document.addEventListener('click', e => {
+  const a = e.target && e.target.closest && e.target.closest('.reading-view-body a');
+  if (!a || a.classList.contains('footnote-link') || a.classList.contains('footnote-backref')) return;
+  let href = a.getAttribute('data-wikilink') || a.getAttribute('href') || '';
+  // Canonicalise before the scheme check: `java\tscript:` is still a scheme.
+  const bare = href.replace(/[\u0000-\u0020]/g, '');
+  if (!bare || bare === '#' || bare.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(bare)) return;
+  e.preventDefault();
+  try { href = decodeURIComponent(href); } catch (_) { /* a literal '%' in a name */ }
+  if (typeof onEditorLinkClick === 'function') onEditorLinkClick(href);
+});
 
 // Rewrite every media element's vault-relative `src` (or `href` on <source>)
 // to a `jasper-vault://<token>/<path>` URL the protocol handler will serve.
@@ -272,10 +345,13 @@ window._renderMarkdown = async function _renderMarkdownForPlugin(markdown, el, s
   if (window.__TAURI__ && typeof api !== 'undefined' && typeof api.renderMarkdownFragment === 'function') {
     try {
       const html = await api.renderMarkdownFragment(md);
-      el.innerHTML = _sanitizeHtml(html);
-      await _rewriteMediaSrcs(el);
-      if (el.isConnected && typeof runPostProcessors === 'function') {
-        await runPostProcessors(el, sourcePath || '');
+      // Obsidian appends to `el`. When it already has content, render into a
+      // wrapper so post-processors never run twice over what was there.
+      const target = el.firstChild ? el.appendChild(document.createElement('div')) : el;
+      target.innerHTML = _sanitizeHtml(html);
+      await _rewriteMediaSrcs(target);
+      if (target.isConnected && typeof runPostProcessors === 'function') {
+        await runPostProcessors(target, sourcePath || '');
       }
       return;
     } catch (_) {

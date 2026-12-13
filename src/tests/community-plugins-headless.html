@@ -226,8 +226,11 @@ async function runTests() {
   const delBtn = $('setting-community-plugin-third-party-uninstall');
   assert('uninstall button exists per plugin row', !!delBtn);
   if (delBtn) delBtn.click();
-  // Handler is async (invoke + re-render); wait for it to settle.
-  await new Promise(r => setTimeout(r, 60));
+  // Handler is async (invoke + re-render). Poll for the row to disappear
+  // (bounded at 2 s) instead of a fixed 60 ms sleep.
+  for (let i = 0; i < 100 && $('setting-community-plugin-third-party-ver'); i++) {
+    await new Promise(r => setTimeout(r, 20));
+  }
 
   assert('uninstall drives uninstall_plugin with the plugin id',
     uninstallCalls.length === 1 && uninstallCalls[0] === 'third-party',

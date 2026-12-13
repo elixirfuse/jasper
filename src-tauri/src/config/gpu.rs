@@ -135,6 +135,9 @@ mod tests {
         );
     }
 
+    // Unix-only: `/custom/xdg` is not absolute on Windows, so the XDG branch
+    // falls back to HOME there and the expectations below do not apply.
+    #[cfg(unix)]
     #[test]
     fn preinit_config_path_linux_resolves_xdg_and_home() {
         let abs_xdg = OsStr::new("/custom/xdg");

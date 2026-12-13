@@ -119,7 +119,15 @@ async function _processPdfEmbeds(containerEl) {
 async function _renderPdfEmbed(imgEl, pdfjsLib) {
   const src = imgEl.getAttribute('src');
   if (!src) return;
+  const canvas = await _pdfFirstPageCanvas(src, pdfjsLib);
+  if (canvas && imgEl.isConnected) imgEl.replaceWith(canvas);
+}
 
+// Rasterize page 1 of the PDF at `src` into a detached <canvas>, or resolve
+// null on any failure. Shared by the reading-view sweep above and the editing
+// view's PDF embed widget (live-preview/widgets_media.js via
+// window._renderPdfPreview), so both get the same sandboxing.
+async function _pdfFirstPageCanvas(src, pdfjsLib) {
   try {
     // See the module doc comment: `url` fetches bytes via the page's
     // fetch/XHR stack, which the CSP connect-src directive governs. This is
@@ -142,19 +150,30 @@ async function _renderPdfEmbed(imgEl, pdfjsLib) {
     canvas.style.height = 'auto';
 
     const ctx = canvas.getContext('2d');
-    if (!ctx) return; // canvas 2D context unavailable — leave <img> in place
+    if (!ctx) return null; // canvas 2D context unavailable
     // No annotationMode/renderInteractiveForms option is passed: this call
     // rasterizes page content only. There is no AnnotationLayer step here at
     // all, which is what keeps forms non-interactive and hyperlinks
     // non-navigable (see the module doc comment's Security section).
     await page.render({ canvasContext: ctx, viewport }).promise;
-
-    imgEl.replaceWith(canvas);
+    return canvas;
   } catch (_err) {
-    // Degrade: leave the original <img> (broken-image icon) rather than
-    // throwing out of the post-processor sweep.
+    // Degrade: callers keep their fallback rather than throwing.
+    return null;
   }
 }
+
+// Editing-view entry point: lazy-loads pdf.js on first use, then renders.
+window._renderPdfPreview = async function _renderPdfPreview(src) {
+  if (typeof src !== 'string' || !src) return null;
+  let pdfjsLib;
+  try {
+    pdfjsLib = await _ensurePdfjsLoaded();
+  } catch (_err) {
+    return null;
+  }
+  return _pdfFirstPageCanvas(src, pdfjsLib);
+};
 
 // Dynamically import vendor/pdfjs.min.mjs the first time it's needed, and
 // cache the in-flight promise so concurrent callers await the same load.

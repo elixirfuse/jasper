@@ -11,6 +11,11 @@ name: Release
 # only when its secrets exist, so unsigned builds keep working today and
 # signing starts the moment the secrets are added. See docs/RELEASE.md for
 # the secret names and how to produce each value.
+#
+# Manual runs (workflow_dispatch) are a build-only dry run: installers are
+# attached to the workflow run as artifacts and NO release or tag is created.
+# (tauri-action used to take the branch name as the tag, so a manual run on
+# main created a release and tag named `main`.)
 on:
   push:
     tags:
@@ -41,10 +46,45 @@ jobs:
             fi
           done
 
+      # The updater pubkey baked into a public build is the only key its
+      # updater will ever trust. Shipping the placeholder (or no updater
+      # artifacts) leaves every user of that build unable to auto-update, with
+      # a failed update check on each launch. Refuse to tag-release until the
+      # real key is configured (docs/RELEASE.md sections 1-3).
+      - name: Check updater signing is configured
+        env:
+          HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          set -euo pipefail
+          PUBKEY=$(jq -r '.plugins.updater.pubkey // ""' src-tauri/tauri.conf.json)
+          ARTIFACTS=$(jq -r '.bundle.createUpdaterArtifacts' src-tauri/tauri.conf.json)
+          fail=0
+          if [ -z "$PUBKEY" ] || [[ "$PUBKEY" == *PLACEHOLDER* ]]; then
+            echo "::error::tauri.conf.json plugins.updater.pubkey is the placeholder. Generate a key with 'cargo tauri signer generate' and paste the PUBLIC key in."
+            fail=1
+          fi
+          if [ "$ARTIFACTS" != "true" ]; then
+            echo "::error::tauri.conf.json bundle.createUpdaterArtifacts is '$ARTIFACTS', must be true so the release carries signed updates and latest.json."
+            fail=1
+          fi
+          if [ "$HAS_SIGNING_KEY" != "true" ]; then
+            echo "::error::secret TAURI_SIGNING_PRIVATE_KEY is not set, so updates cannot be signed."
+            fail=1
+          fi
+          exit "$fail"
+
+  # The full CI suite (fmt, clippy, tests on all three OSes, Playwright) on the
+  # tagged commit. Installers are built only if it passes.
+  ci:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   publish-tauri:
-    needs: verify-version
-    # Run on workflow_dispatch too, where verify-version is skipped.
-    if: ${{ !failure() && !cancelled() }}
+    needs: [verify-version, ci]
+    # Run on workflow_dispatch too, where verify-version is skipped. `ci` is
+    # never skipped, so a red suite always stops the build.
+    if: ${{ !failure() && !cancelled() && needs.ci.result == 'success' }}
     permissions:
       contents: write
     strategy:
@@ -100,6 +140,12 @@ jobs:
 
       - name: Build the CodeMirror editor bundle
         run: npm run build:editor
+
+      # Fails if Cargo.toml and the committed Cargo.lock disagree. `tauri build`
+      # runs a plain `cargo build`, which would otherwise silently re-resolve
+      # and ship dependency versions nobody tested or audited.
+      - name: Check Cargo.lock is up to date
+        run: cargo metadata --locked --format-version 1 > /dev/null
 
       # Exports signing env vars ONLY when the matching secrets are non-empty.
       # Passing `${{ secrets.X }}` straight into tauri-action's env would set an
@@ -223,13 +269,26 @@ jobs:
           Set-Content -Path src-tauri/tauri.windows.conf.json -Value $conf -Encoding utf8
           Write-Output "Windows: Authenticode signing enabled."
 
+      # With tagName and releaseName empty (manual runs) tauri-action only
+      # builds: no release, no tag.
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: 'Jasper ${{ github.ref_name }}'
+          tagName: ${{ github.event_name == 'push' && github.ref_name || '' }}
+          releaseName: ${{ github.event_name == 'push' && format('Jasper {0}', github.ref_name) || '' }}
           releaseBody: 'See the assets below to download and install this version.'
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
+
+      - name: Upload dry-run installers
+        if: github.event_name != 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: jasper-${{ runner.os }}-${{ strategy.job-index }}
+          path: |
+            target/release/bundle/
+            target/*/release/bundle/
+          if-no-files-found: error
+          retention-days: 7

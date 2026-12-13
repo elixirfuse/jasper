@@ -265,6 +265,7 @@ TRANSLATIONS["ko"] = {
   "bases.kanban_move_failed": "카드를 이동할 수 없습니다: ${message}",
   "bases.kanban_link_error": "이동했지만 링크 업데이트에 실패했습니다: ${message}",
   "bases.kanban_unsaved": "카드를 이동하기 전에 이 노트를 저장하세요.",
+  "unsaved.discard_confirm": "일부 변경 사항을 저장할 수 없습니다. 계속하고 변경 사항을 버리시겠습니까?",
   "bases.kanban_no_group": "열을 표시하려면 이 뷰에 groupBy 속성을 추가하세요.",
   "generic.close": "닫기",
   "generic.blank": "비어 있음",

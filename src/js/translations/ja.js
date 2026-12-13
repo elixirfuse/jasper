@@ -265,6 +265,7 @@ TRANSLATIONS["ja"] = {
   "bases.kanban_move_failed": "カードを移動できませんでした: ${message}",
   "bases.kanban_link_error": "移動しましたが、リンクの更新に失敗しました: ${message}",
   "bases.kanban_unsaved": "カードを移動する前にこのノートを保存してください。",
+  "unsaved.discard_confirm": "一部の変更を保存できませんでした。続行して変更を破棄しますか？",
   "bases.kanban_no_group": "列を表示するには、このビューに groupBy プロパティを追加してください。",
   "generic.close": "閉じる",
   "generic.blank": "未設定",

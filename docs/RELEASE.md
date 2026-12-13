@@ -154,9 +154,21 @@ git push origin v0.2.0
 ```
 
 Pushing a `v*.*.*` tag triggers `.github/workflows/release.yml`, which:
+- Fails before building if the tag and the three version fields disagree, or if
+  updater signing is not set up (placeholder `pubkey`, `createUpdaterArtifacts`
+  not `true`, or no `TAURI_SIGNING_PRIVATE_KEY` secret)
+- Runs the full CI suite (`ci.yml`) on the tagged commit; installers are built
+  only if it passes
+- Fails if `Cargo.lock` is out of date with the manifests (it is committed, and
+  builds use exactly those versions)
 - Builds the app for macOS (aarch64 + x86_64), Linux (x86_64), and Windows (x86_64)
 - Signs each artifact with the private key from `TAURI_SIGNING_PRIVATE_KEY`
 - Creates a **draft** GitHub Release with all artifacts attached
+
+To test the installer builds without releasing anything, run the Release
+workflow manually (Actions -> Release -> Run workflow). A manual run builds every
+platform, attaches the installers to the run as artifacts (kept 7 days), and
+creates no release or tag.
 
 ### Publish the release
 

@@ -48,6 +48,8 @@ pub mod indexer;
 /// OS credential store secrets for Settings > Keychain.
 pub mod keychain;
 mod lifecycle;
+/// Serializes vault open/close/switch now that they run off the main thread.
+mod lifecycle_gate;
 /// Frontmatter, tags, and link metadata extraction and caching.
 pub mod metadata;
 /// Navigation and link-opening policy rules.
@@ -70,6 +72,8 @@ pub mod plugins;
 mod protocol;
 /// Jasper Publish: local static site generator, diff/filter engine, and preview server.
 pub mod publish;
+/// App-menu Quit (Cmd+Q) through each window's close path.
+mod quit;
 /// File Recovery: local per-device note snapshots.
 pub mod recovery;
 /// Search indexing and query evaluation logic.

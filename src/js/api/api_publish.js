@@ -6,6 +6,12 @@
 
 'use strict';
 
+// Every command that edits `.jasper/publish.json` goes through one chain, so
+// two edits sent in a row are applied in the order they were sent.
+function _publishWrite(run) {
+  return _serialWrite('.jasper/publish.json', run);
+}
+
 Object.assign(api, {
   publishGetConfig() {
     return window.__TAURI__.core.invoke('publish_get_config')
@@ -19,45 +25,45 @@ Object.assign(api, {
   },
 
   publishCreateSite(name, slug, baseUrl) {
-    return window.__TAURI__.core.invoke('publish_create_site', {
+    return _publishWrite(() => window.__TAURI__.core.invoke('publish_create_site', {
       name,
       slug,
       baseUrl: baseUrl || '',
-    }).catch(err => { throw _normaliseError(err); });
+    })).catch(err => { throw _normaliseError(err); });
   },
 
   publishUpdateSite(siteId, name, slug, baseUrl) {
-    return window.__TAURI__.core.invoke('publish_update_site', {
+    return _publishWrite(() => window.__TAURI__.core.invoke('publish_update_site', {
       siteId,
       name,
       slug,
       baseUrl: baseUrl || '',
-    }).catch(err => { throw _normaliseError(err); });
+    })).catch(err => { throw _normaliseError(err); });
   },
 
   publishDeleteSite(siteId) {
-    return window.__TAURI__.core.invoke('publish_delete_site', { siteId })
+    return _publishWrite(() => window.__TAURI__.core.invoke('publish_delete_site', { siteId }))
       .catch(err => { throw _normaliseError(err); });
   },
 
   publishSetActiveSite(siteId) {
-    return window.__TAURI__.core.invoke('publish_set_active_site', { siteId })
+    return _publishWrite(() => window.__TAURI__.core.invoke('publish_set_active_site', { siteId }))
       .catch(err => { throw _normaliseError(err); });
   },
 
   publishSetFilters(siteId, included, excluded) {
-    return window.__TAURI__.core.invoke('publish_set_filters', {
+    return _publishWrite(() => window.__TAURI__.core.invoke('publish_set_filters', {
       siteId,
       included,
       excluded,
-    }).catch(err => { throw _normaliseError(err); });
+    })).catch(err => { throw _normaliseError(err); });
   },
 
   publishSaveOptions(siteId, options) {
-    return window.__TAURI__.core.invoke('publish_save_options', {
+    return _publishWrite(() => window.__TAURI__.core.invoke('publish_save_options', {
       siteId,
       options,
-    }).catch(err => { throw _normaliseError(err); });
+    })).catch(err => { throw _normaliseError(err); });
   },
 
   publishScanChanges(siteId) {

@@ -442,6 +442,7 @@ function create(parentEl, opts) {
     slashSuggest = null,
     parseLivePreview,
     renderMarkdownFragment,
+    renderMarkdown,
     getActivePath,
     mode = "source",
     vim: vimOn = false,
@@ -455,6 +456,7 @@ function create(parentEl, opts) {
     onExternalLinkClick,
     parseLivePreview,
     renderMarkdownFragment,
+    renderMarkdown,
     getActivePath,
   };
 

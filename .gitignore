@@ -1,7 +1,7 @@
 # Rust / Cargo
 /target/
 **/target/
-Cargo.lock
+# Cargo.lock is committed: this workspace ships an app, and CI/release build with --locked.
 **/*.rs.bk
 
 # Python

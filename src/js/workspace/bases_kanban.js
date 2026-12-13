@@ -132,7 +132,9 @@ async function _baseKanbanMoveCard(leafId, path, group) {
           if (!e || e.code !== 'AlreadyExists') throw e;
         }
       }
-      const res = await api.renameEntry(path, to, true);
+      const res = typeof _renameWithOpenTabs === 'function'
+        ? await _renameWithOpenTabs(path, to, () => api.renameEntry(path, to, true))
+        : await api.renameEntry(path, to, true);
       const newRel = (res && res.new_rel) || to;
       open.forEach(({ t }) => { t.path = newRel; });
       if (res && res.link_rewrite_error) {

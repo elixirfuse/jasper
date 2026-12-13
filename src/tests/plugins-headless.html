@@ -1271,8 +1271,57 @@ async function runTests() {
   await testObsidian113To116Apis();
   await testReviewFixes();
   await testObsidianCompatAdditions();
+  await testCancelledLoad();
 
   printResults();
+}
+
+// Race regression (2026-12-13): unloadAllPlugins (vault switch) while a load is
+// still awaiting must leave nothing loaded and nothing registered behind.
+async function testCancelledLoad() {
+  const prevTauri = window.__TAURI__;
+  let releaseMain;
+  let releaseOnload;
+  const src = 'const { Plugin } = require("obsidian"); module.exports = class extends Plugin {'
+    + ' async onload() { window.__cxOnload = (window.__cxOnload || 0) + 1;'
+    + '   await new Promise(r => { window.__cxRelease = r; });'
+    + '   this.register(() => { window.__cxTornDown = true; }); } };';
+  try {
+    window.__TAURI__ = { core: { invoke: async (cmd, args) => {
+      if (cmd === 'read_trusted_plugin_main') {
+        if (args.pluginId === 'cxa') {
+          const quick = 'const { Plugin } = require("obsidian"); module.exports = class extends Plugin { onload() { window.__cxOnload = 1; } };';
+          return new Promise(r => { releaseMain = () => r(quick); });
+        }
+        return src;
+      }
+      if (cmd === 'read_plugin_file') return args.filename === 'manifest.json' ? '{"name":"CX"}' : null;
+      return null;
+    } } };
+    const app3 = new App();
+
+    // (a) Unloaded while main.js is being read: never comes up afterwards.
+    const pa = loadPlugins([{ id: 'cxa', dir: '/tmp/cxa' }], app3);
+    await new Promise(r => setTimeout(r, 0));
+    await unloadAllPlugins(app3);
+    releaseMain();
+    await pa;
+    assert('a plugin unloaded while loading does not come up afterwards',
+      !_loadedPlugins.has('cxa') && !window.__cxOnload, 'onload=' + window.__cxOnload);
+
+    // (b) Unloaded while an async onload is awaiting: what onload registers
+    // after that is torn down too.
+    const pb = loadPlugins([{ id: 'cxb', dir: '/tmp/cxb' }], app3);
+    for (let i = 0; i < 20 && !window.__cxRelease; i++) await new Promise(r => setTimeout(r, 0));
+    await unloadAllPlugins(app3);
+    window.__cxRelease();
+    await pb;
+    assert('registrations made by an onload that outlived its unload are torn down',
+      !_loadedPlugins.has('cxb') && window.__cxTornDown === true, 'tornDown=' + window.__cxTornDown);
+  } finally {
+    window.__TAURI__ = prevTauri;
+    delete window.__cxOnload; delete window.__cxRelease; delete window.__cxTornDown;
+  }
 }
 
 runTests();

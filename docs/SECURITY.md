@@ -284,9 +284,9 @@ content first gains code execution. That is why the controls above matter.
   folder is one the user picked in the native dialog, so this is a
   self-inflicted slowdown, not an attack path. File contents are read later
   under the crate's caps ([README](../crates/jasper-import/README.md)).
-- **`Cargo.lock` is git-ignored.** CI and release builds resolve dependencies
-  when they run. A build is therefore not reproducible, and the advisory job
-  audits a lockfile it generates itself.
+- **`Cargo.lock` is committed** and CI and release builds use `--locked`, so a
+  release ships the dependency versions CI tested and the audit job checked.
+  Run `cargo update` deliberately and commit the result to move them.
 - **Path validation followed by open is a time-of-check to time-of-use race.**
   This is accepted for a local single-user app and documented in `security.rs`.
 - **`build_vault_response` reads up to 100 MB into memory.** Streaming is the

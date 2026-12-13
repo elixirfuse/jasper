@@ -264,6 +264,7 @@ TRANSLATIONS["hi"] = {
   "bases.kanban_move_failed": "कार्ड नहीं ले जाया जा सका: ${message}",
   "bases.kanban_link_error": "ले जाया गया, लेकिन लिंक अपडेट विफल रहा: ${message}",
   "bases.kanban_unsaved": "इसका कार्ड ले जाने से पहले यह नोट सहेजें।",
+  "unsaved.discard_confirm": "कुछ परिवर्तन सहेजे नहीं जा सके। जारी रखें और उन्हें खो दें?",
   "bases.kanban_no_group": "कॉलम दिखाने के लिए इस दृश्य में groupBy प्रॉपर्टी जोड़ें।",
   "generic.close": "बंद करें",
   "generic.blank": "खाली",

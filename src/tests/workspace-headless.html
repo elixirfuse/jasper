@@ -188,6 +188,7 @@ window.__TAURI__ = {
 <script src="../js/core/events_inline_title.js"></script>
 <script src="../js/core/events_settings.js"></script>
 <script src="../js/core/events.js"></script>
+<script src="../js/ui/note_composer.js"></script>
 
 <script>
 'use strict';
@@ -279,6 +280,112 @@ async function runTests() {
     ws4.root.kind === 'leaf' && ws4.root.id === ws4l1,
     'root=' + JSON.stringify({ kind: ws4.root.kind, id: ws4.root.id })
   );
+
+  // ── 4b. Data-loss regression (2026-12-13): closing a pane (or "Close all")
+  // writes the pane's pending debounced save BEFORE the leaf leaves the tree.
+  {
+    const realWrite = api.writeFile;
+    const writes = [];
+    api.writeFile = (p, c) => { writes.push({ p, c }); return Promise.resolve(); };
+    state.workspace = createInitialWorkspace();
+    const keep = state.workspace.root.id;
+    const gone = splitLeaf(state.workspace, keep, 'horizontal');
+    const leaf = findNodeById(state.workspace.root, gone);
+    leaf.tabs = [{ id: 'pend', type: 'md', title: 'n', path: 'n.md', content: 'last keystrokes', dirty: true }];
+    leaf.activeTabId = 'pend';
+    editorSaveTimers.set(gone, setTimeout(() => {}, 60000)); // the pending 500ms debounce
+    closeLeaf(state.workspace, gone);
+    assert('closeLeaf writes the pane\'s pending edit before removing it',
+      writes.length === 1 && writes[0].p === 'n.md' && writes[0].c === 'last keystrokes',
+      JSON.stringify(writes));
+    api.writeFile = realWrite;
+  }
+
+  // ── 4c. Data-loss regression (2026-12-13): one note in two panes. A save in
+  // one pane updates the other pane's clean copy, so typing there next does
+  // not save its stale text over these edits.
+  {
+    const realWrite = api.writeFile;
+    api.writeFile = () => Promise.resolve();
+    state.workspace = createInitialWorkspace();
+    const L = state.workspace.root.id;
+    const R = splitLeaf(state.workspace, L, 'horizontal');
+    const left = findNodeById(state.workspace.root, L);
+    const right = findNodeById(state.workspace.root, R);
+    left.tabs = [{ id: 'sl', type: 'md', title: 'n', path: 'split.md', content: 'v1 + left edits', dirty: true }];
+    left.activeTabId = 'sl';
+    right.tabs = [{ id: 'sr', type: 'md', title: 'n', path: 'split.md', content: 'v1', dirty: false }];
+    right.activeTabId = 'sr';
+    const loaded = [];
+    editorHandles.set(R, { _tabId: 'sr', loadDoc: (t) => loaded.push(t), destroy() {} });
+    await saveActiveTab('sl', L);
+    assert('a save updates the same note\'s clean copy in the other pane',
+      right.tabs[0].content === 'v1 + left edits' && !right.tabs[0].dirty, JSON.stringify(right.tabs[0]));
+    assert('the other pane\'s live editor is reloaded (not edited)', loaded.join('|') === 'v1 + left edits', JSON.stringify(loaded));
+    editorHandles.delete(R);
+    api.writeFile = realWrite;
+  }
+
+  // ── 4d. Data-loss regressions (2026-12-13): rename / delete / plugin write
+  // while a note is open.
+  {
+    const realWrite = api.writeFile, realRename = api.renameEntry, realRead = api.readFile;
+    const writes = [];
+    api.writeFile = (p, c) => { writes.push(p + '=' + c); return Promise.resolve(); };
+
+    // Rename: saves first, holds saves while the rename runs, then saves the
+    // text typed meanwhile to the NEW path (never the old one).
+    state.workspace = createInitialWorkspace();
+    const L = state.workspace.root.id;
+    const leaf = state.workspace.root;
+    const tab = { id: 'rn', type: 'md', title: 'r', path: 'r.md', content: 'A', dirty: true };
+    leaf.tabs = [tab]; leaf.activeTabId = 'rn';
+    let finishRename;
+    api.renameEntry = () => new Promise(r => { finishRename = r; });
+    const pending = _renameWithOpenTabs('r.md', 's.md', () => api.renameEntry('r.md', 's.md', true));
+    await new Promise(r => setTimeout(r, 0));
+    tab.content = 'A typed during rename'; tab.dirty = true;
+    await saveActiveTab('rn', L); // the debounce firing mid-rename
+    assert('no save to the old path while the rename is in flight',
+      !writes.includes('r.md=A typed during rename'), writes.join(' | '));
+    finishRename({ new_rel: 's.md', links_rewritten: 0 });
+    await pending;
+    await new Promise(r => setTimeout(r, 0));
+    assert('rename saves first, re-points the tab, then saves to the new path',
+      writes[0] === 'r.md=A' && tab.path === 's.md' && writes.includes('s.md=A typed during rename'), writes.join(' | '));
+
+    // Delete: the tab closes and its pending save never recreates the file.
+    writes.length = 0;
+    state.workspace = createInitialWorkspace();
+    const D = state.workspace.root.id;
+    state.workspace.root.tabs = [
+      { id: 'keep', type: 'md', title: 'k', path: 'k.md', content: '', dirty: false },
+      { id: 'del', type: 'md', title: 'd', path: 'gone/d.md', content: 'x', dirty: true },
+    ];
+    state.workspace.root.activeTabId = 'del';
+    editorSaveTimers.set(D, setTimeout(() => saveActiveTab('del', D), 0));
+    _closeTabsForDeletedPath('gone');
+    await new Promise(r => setTimeout(r, 5));
+    assert('deleting a folder closes its notes\' tabs without writing them back',
+      !state.workspace.root.tabs.some(t => t.id === 'del') && writes.length === 0, writes.join(' | '));
+
+    // Plugin Vault.modify read-back: typing during the read survives.
+    state.workspace = createInitialWorkspace();
+    const P = state.workspace.root.id;
+    const ptab = { id: 'pl', type: 'md', title: 'p', path: 'p.md', content: 'old', dirty: false, _version: 1 };
+    state.workspace.root.tabs = [ptab]; state.workspace.root.activeTabId = 'pl';
+    let finishRead;
+    api.readFile = () => new Promise(r => { finishRead = r; });
+    const refresh = _refreshOpenTabsForPath('p.md');
+    await new Promise(r => setTimeout(r, 0));
+    ptab.content = 'old + typing'; ptab._version = 2; ptab.dirty = true;
+    finishRead('plugin text');
+    await refresh;
+    assert('plugin write read-back keeps keystrokes typed meanwhile',
+      ptab.content === 'old + typing' && ptab.dirty === true, JSON.stringify(ptab));
+
+    api.writeFile = realWrite; api.renameEntry = realRename; api.readFile = realRead;
+  }
 
   // ── 5. closeLeaf removing the middle of 3 leaves re-equalizes the remaining 2 ──
   const ws5 = createInitialWorkspace();

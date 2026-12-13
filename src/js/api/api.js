@@ -81,9 +81,34 @@ function _routeError(err) {
   }
 }
 
+// One write in flight per key (a vault-relative path). Write commands run off
+// the main thread, so two invokes for the same file race to the backend's
+// mutation queue: an older autosave could land after a newer one and win.
+// Only the sender knows the order (the backend parses an async command's
+// arguments on its runtime), so chain them here. Used for note writes and for
+// every `.jasper/*` setter that sends the full new state or a delta
+// (bookmarks, plugin enable lists, plugin data, snippets, publish config).
+const _writeChains = new Map();
+function _serialWrite(key, run) {
+  const prev = _writeChains.get(key) || Promise.resolve();
+  const next = prev.catch(() => {}).then(run);
+  _writeChains.set(key, next);
+  const done = () => { if (_writeChains.get(key) === next) _writeChains.delete(key); };
+  next.then(done, done);
+  return next;
+}
+
 // All invoke paths live here; callers never spell out a command string.
 const api = {
   _resourcePrefixCache: null,
+  // Resolves once every chained write already issued has settled. The write
+  // commands resolve the vault root when they run, off the main thread, so a
+  // write still in flight when the window switches vaults would land in the
+  // NEW vault. The vault switch waits on this before it opens the next vault.
+  waitForPendingWrites() {
+    return Promise.all([..._writeChains.values()].map(p => p.catch(() => {})));
+  },
+
   // ── Vault lifecycle ────────────────────────────────────
   // Open a vault by absolute path; returns Vec<FileNode>.
   // (Native folder-picker dialog is a follow-up: needs tauri-plugin-dialog.)
@@ -97,7 +122,10 @@ const api = {
   // register and open it. Falls back to window.prompt when the Tauri dialog
   // plugin is unavailable (e.g. during headless Playwright tests, which inject
   // their own stub).
-  async selectVault() {
+  // opts.beforeOpen: awaited after a folder is picked, before the backend
+  // switches this window's vault (flush the outgoing vault's saves there);
+  // resolving false cancels.
+  async selectVault(opts) {
     let path = null;
     const dialog = window.__TAURI__ && window.__TAURI__.dialog;
     if (dialog && typeof dialog.open === 'function') {
@@ -111,6 +139,8 @@ const api = {
     // Register (dedups by canonical path) then open via the registry flow so
     // the vault is tracked in jasper.json and flagged open.
     const added = await this.addVault(path);
+    // beforeOpen resolving false cancels, like dismissing the picker.
+    if (opts && typeof opts.beforeOpen === 'function' && (await opts.beforeOpen()) === false) return null;
     return this.openVault(added.id);
   },
 

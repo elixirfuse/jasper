@@ -265,6 +265,7 @@ TRANSLATIONS["es"] = {
   "bases.kanban_move_failed": "No se pudo mover la tarjeta: ${message}",
   "bases.kanban_link_error": "Movida, pero falló la actualización de enlaces: ${message}",
   "bases.kanban_unsaved": "Guarda esta nota antes de mover su tarjeta.",
+  "unsaved.discard_confirm": "Algunos cambios no se pudieron guardar. ¿Continuar y perderlos?",
   "bases.kanban_no_group": "Añade una propiedad groupBy a esta vista para mostrar columnas.",
   "generic.close": "Cerrar",
   "generic.blank": "Vacío",

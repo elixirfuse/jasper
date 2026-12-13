@@ -20,11 +20,17 @@ use crate::VaultError;
 const MAX_RETURNED_LOG_ENTRIES: usize = 500;
 
 /// Clears an active transfer slot on drop so panics or early returns never wedge future runs.
-struct ActiveSlotGuard<'a, T>(&'a std::sync::Mutex<Option<T>>);
+/// Clears it only while it still holds THIS run: a vault teardown `reset()`
+/// can empty the slot mid-run and a newer export can take it, and the old
+/// run finishing must not wipe the newer run's cancel handle.
+struct ActiveSlotGuard<'a, T>(&'a std::sync::Mutex<Option<Arc<T>>>, Arc<T>);
 
 impl<T> Drop for ActiveSlotGuard<'_, T> {
     fn drop(&mut self) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &self.1)) {
+            *slot = None;
+        }
     }
 }
 
@@ -287,7 +293,7 @@ pub async fn transfer_run_export(
         }
         *active = Some(Arc::clone(&ctx));
     }
-    let active_guard = ActiveSlotGuard(&state.export.active_export);
+    let active_guard = ActiveSlotGuard(&state.export.active_export, Arc::clone(&ctx));
 
     let started = Instant::now();
     let dest_clone = dest.clone();
@@ -429,16 +435,30 @@ pub async fn transfer_save_text_export(
 #[cfg(test)]
 mod tests {
     use super::ActiveSlotGuard;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn active_slot_guard_clears_slot_on_panic() {
-        let slot = Mutex::new(Some("busy"));
+        let run = Arc::new("busy");
+        let slot = Mutex::new(Some(Arc::clone(&run)));
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = ActiveSlotGuard(&slot);
+            let _guard = ActiveSlotGuard(&slot, Arc::clone(&run));
             panic!("boom");
         }));
         assert!(res.is_err());
         assert!(slot.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn finishing_run_leaves_a_newer_runs_slot_alone() {
+        let old = Arc::new("old");
+        let slot = Mutex::new(Some(Arc::clone(&old)));
+        let guard = ActiveSlotGuard(&slot, Arc::clone(&old));
+        // Teardown reset, then a newer export takes the slot.
+        let newer = Arc::new("newer");
+        *slot.lock().unwrap() = Some(Arc::clone(&newer));
+        drop(guard);
+        let cur = slot.lock().unwrap().clone();
+        assert!(cur.is_some_and(|c| Arc::ptr_eq(&c, &newer)));
     }
 }

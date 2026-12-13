@@ -371,3 +371,31 @@ fn ctrl_r_enters_search_mode_and_render_search_line_highlights_match() {
     assert!(rendered.contains("git "));
     assert!(rendered.contains("\x1b[33mlog\x1b[0m"));
 }
+
+#[test]
+fn line_and_history_are_capped() {
+    let mut session = TuiSession::new();
+    for _ in 0..(super::buffer::MAX_LINE_CHARS + 50) {
+        session.apply(Key::Char('x'));
+    }
+    assert_eq!(session.buffer().len(), super::buffer::MAX_LINE_CHARS);
+
+    let mut session = TuiSession::new();
+    for i in 0..(super::session::MAX_HISTORY + 5) {
+        for c in format!("cmd {i}").chars() {
+            session.apply(Key::Char(c));
+        }
+        session.apply(Key::Enter);
+    }
+    let h = session.history();
+    assert_eq!(h.len(), super::session::MAX_HISTORY);
+    assert_eq!(
+        h.first().map(String::as_str),
+        Some("cmd 5"),
+        "oldest drop first"
+    );
+    assert_eq!(
+        h.last().map(String::as_str),
+        Some(format!("cmd {}", super::session::MAX_HISTORY + 4).as_str())
+    );
+}

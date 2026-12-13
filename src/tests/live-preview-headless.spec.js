@@ -156,4 +156,62 @@ test.describe('Obsidian-parity Live Preview — headless', () => {
 
     expect(consoleErrors).toEqual([]);
   });
+
+  test('note, video, audio and PDF embeds settle instead of "Loading…" forever', async ({ page }) => {
+    const consoleErrors = [];
+    page.on('console', msg => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text());
+    });
+    // A vault-relative src would load against the app origin before the
+    // resource prefix arrives. jasper-vault:// itself cannot load headless.
+    const appOriginMedia = [];
+    page.on('request', r => { if (/\/tests\/(clip|song|doc)\./.test(r.url())) appOriginMedia.push(r.url()); });
+    await page.goto('/tests/live-preview-headless.html');
+
+    const doc = ['Intro line', '', '![[Note]]', '', '![[clip.mp4]]', '', '![[song.mp3]]', '', '![[doc.pdf]]', '', 'End'].join('\n');
+    await page.evaluate((initialDoc) => {
+      window.__rendered = [];
+      // Stand-in for pdf.js: the widget must hand it the vault URL.
+      window._renderPdfPreview = async (src) => {
+        window.__pdfSrc = src;
+        const c = document.createElement('canvas');
+        c.className = 'pdf-embed-canvas';
+        return c;
+      };
+      window.__ed = JasperEditor.create(document.getElementById('host'), {
+        initialDoc,
+        mode: 'live',
+        onLinkClick: () => {},
+        parseLivePreview: async () => ({
+          doc: null,
+          resolved_links: {
+            Note: 'Notes/Note.md',
+            'clip.mp4': 'media/clip.mp4',
+            'song.mp3': 'media/song.mp3',
+            'doc.pdf': 'media/doc.pdf',
+          },
+          resource_prefix: 'jasper-vault://tok/',
+        }),
+        renderMarkdown: async (rel, subpath) => {
+          window.__rendered.push([rel, subpath]);
+          return '<p>embedded body</p>';
+        },
+      });
+    }, doc);
+
+    // Note embed: rendered through the callback, not a never-sent globalThis.api call.
+    await expect(page.locator('.cm-lp-note-embed-body')).toHaveText('embedded body');
+    expect(await page.evaluate(() => window.__rendered)).toEqual([['Notes/Note.md', null]]);
+
+    // Media: real <video>/<audio> elements on the vault URL, never a note card.
+    await expect(page.locator('.cm-lp-media-embed video')).toHaveAttribute('src', 'jasper-vault://tok/media/clip.mp4');
+    await expect(page.locator('.cm-lp-media-embed audio')).toHaveAttribute('src', 'jasper-vault://tok/media/song.mp3');
+    await expect(page.locator('.cm-lp-media-embed.is-pdf .pdf-embed-canvas')).toHaveCount(1);
+    expect(await page.evaluate(() => window.__pdfSrc)).toBe('jasper-vault://tok/media/doc.pdf');
+    await expect(page.locator('.cm-lp-note-embed')).toHaveCount(1);
+    await expect(page.getByText('Loading…')).toHaveCount(0);
+
+    expect(appOriginMedia).toEqual([]);
+    expect(consoleErrors.filter(m => !m.includes('ERR_UNKNOWN_URL_SCHEME'))).toEqual([]);
+  });
 });

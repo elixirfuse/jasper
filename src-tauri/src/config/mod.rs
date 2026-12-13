@@ -65,6 +65,8 @@ pub use registry::{
 pub use types::{FrameStyle, GlobalConfig, Settings, SettingsError, VaultEntry, WindowState};
 pub use window::{delete_window_state, load_window_state, save_window_state};
 
-pub(crate) use io::{atomic_write_json, read_capped_json};
+#[cfg(test)]
+pub(crate) use io::persist_to;
+pub(crate) use io::{atomic_write_json, persist, read_capped_json};
 #[cfg(test)]
 pub(crate) use window::window_state_path;

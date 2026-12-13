@@ -36,16 +36,27 @@ pub struct TemplateFrontmatterEntry {
 /// Expand a template file: read it, substitute `{{title}}`/`{{date}}`/`{{time}}`,
 /// and return the body + any parsed frontmatter.
 #[tauri::command]
-pub fn expand_template(
+pub async fn expand_template(
     rel: String,
     title: String,
     at_cursor_start: bool,
     state: Session,
 ) -> Result<TemplateExpansion, VaultError> {
-    with_root(&state, |root| {
-        let raw = fsio::read_file_at(root, &rel)?;
-        let (_folder, date_fmt, time_fmt) = engine::template_config(&state);
-        let expanded = engine::substitute_template_vars(&raw, &title, &date_fmt, &time_fmt);
+    // Reads a vault file: off the main thread (see helpers::blocking).
+    super::helpers::blocking(move || expand_template_in(&state, &rel, &title, at_cursor_start))
+        .await
+}
+
+fn expand_template_in(
+    state: &Session,
+    rel: &str,
+    title: &str,
+    at_cursor_start: bool,
+) -> Result<TemplateExpansion, VaultError> {
+    with_root(state, |root| {
+        let raw = fsio::read_file_at(root, rel)?;
+        let (_folder, date_fmt, time_fmt) = engine::template_config(state);
+        let expanded = engine::substitute_template_vars(&raw, title, &date_fmt, &time_fmt);
 
         if at_cursor_start {
             // Replace entire document — frontmatter stays inline.
@@ -95,55 +106,58 @@ pub struct TemplateEntry {
 /// List all .md files inside the configured template folder.
 /// Returns an empty Vec if no template folder is configured.
 #[tauri::command]
-pub fn list_template_files(state: Session) -> Result<Vec<TemplateEntry>, VaultError> {
-    with_root(&state, |root| {
-        let guard = state
-            .active_vault_config
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let folder = guard
-            .get("template_folder_location")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_owned();
-        drop(guard);
+pub async fn list_template_files(state: Session) -> Result<Vec<TemplateEntry>, VaultError> {
+    crate::commands::helpers::blocking(move || {
+        with_root(&state, |root| {
+            let guard = state
+                .active_vault_config
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let folder = guard
+                .get("template_folder_location")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_owned();
+            drop(guard);
 
-        if folder.is_empty() {
-            return Ok(Vec::new());
-        }
+            if folder.is_empty() {
+                return Ok(Vec::new());
+            }
 
-        // Walk only the template folder (not the whole vault) and filter for
-        // .md files. A missing/misconfigured folder yields an empty list.
-        let nodes = fsio::read_tree_under(root, &folder).unwrap_or_default();
-        let folder_prefix = if folder.ends_with('/') {
-            folder.clone()
-        } else {
-            format!("{}/", folder)
-        };
+            // Walk only the template folder (not the whole vault) and filter for
+            // .md files. A missing/misconfigured folder yields an empty list.
+            let nodes = fsio::read_tree_under(root, &folder).unwrap_or_default();
+            let folder_prefix = if folder.ends_with('/') {
+                folder.clone()
+            } else {
+                format!("{}/", folder)
+            };
 
-        let mut templates: Vec<TemplateEntry> = nodes
-            .iter()
-            .filter(|n| {
-                n.kind == "file"
-                    && n.rel_path.starts_with(&folder_prefix)
-                    && n.name.ends_with(".md")
-            })
-            .map(|n| {
-                let name = n
-                    .rel_path
-                    .strip_prefix(&folder_prefix)
-                    .unwrap_or(&n.rel_path)
-                    .strip_suffix(".md")
-                    .unwrap_or(&n.rel_path)
-                    .to_owned();
-                TemplateEntry {
-                    path: n.rel_path.clone(),
-                    name,
-                }
-            })
-            .collect();
+            let mut templates: Vec<TemplateEntry> = nodes
+                .iter()
+                .filter(|n| {
+                    n.kind == "file"
+                        && n.rel_path.starts_with(&folder_prefix)
+                        && n.name.ends_with(".md")
+                })
+                .map(|n| {
+                    let name = n
+                        .rel_path
+                        .strip_prefix(&folder_prefix)
+                        .unwrap_or(&n.rel_path)
+                        .strip_suffix(".md")
+                        .unwrap_or(&n.rel_path)
+                        .to_owned();
+                    TemplateEntry {
+                        path: n.rel_path.clone(),
+                        name,
+                    }
+                })
+                .collect();
 
-        templates.sort_by_key(|a| a.name.to_lowercase());
-        Ok(templates)
+            templates.sort_by_key(|a| a.name.to_lowercase());
+            Ok(templates)
+        })
     })
+    .await
 }

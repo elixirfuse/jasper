@@ -15,7 +15,8 @@ use std::sync::{Arc, Mutex};
 
 pub use config::{
     load_publish_config, normalize_folder_filter, publish_config_path, save_publish_config,
-    validate_base_url, validate_output_dir, validate_slug, PublishConfig, PublishSite, SiteOptions,
+    update_publish_config, validate_base_url, validate_output_dir, validate_slug, PublishConfig,
+    PublishSite, SiteOptions,
 };
 pub use diff::{
     compare_published_file, evaluate_publish_flag, find_linked_files, is_supported_publish_file,
@@ -33,6 +34,9 @@ pub struct PublishSlots {
     pub pending_output_dir: Mutex<Option<PathBuf>>,
     pub running_cancel: Mutex<Option<Arc<AtomicBool>>>,
     pub preview: Mutex<Option<PreviewHandle>>,
+    /// Held for each load-edit-save of `publish.json`
+    /// (`config::update_publish_config`).
+    pub config_lock: Mutex<()>,
 }
 
 impl PublishSlots {

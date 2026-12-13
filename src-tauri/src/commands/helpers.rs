@@ -5,9 +5,78 @@ use std::time::Instant;
 use tauri::{AppHandle, Manager};
 
 use crate::{
-    fsio, hotkeys, metadata, save_global, start_vault_watcher, types_config, vault_config,
-    workspace, FileNode, VaultError,
+    fsio, hotkeys, metadata, start_vault_watcher, types_config, vault_config, workspace, FileNode,
+    VaultError,
 };
+
+/// Run a command body on the blocking thread pool and await it.
+///
+/// A plain `#[tauri::command] fn` runs on the MAIN thread, and
+/// `#[tauri::command(async)]` runs on an async runtime worker; neither may
+/// wait seconds (the 60 s mutation watchdog, a whole-vault pass). Bodies that
+/// can, run here instead. A panic is re-raised, as when the body ran inline.
+pub(crate) async fn blocking<T, F>(f: F) -> T
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    match tokio::task::spawn_blocking(f).await {
+        Ok(v) => v,
+        Err(e) => std::panic::resume_unwind(e.into_panic()),
+    }
+}
+
+/// The vault a command started in, for the steps that run AFTER its mutation.
+///
+/// Commands run off the main thread, so the window can switch vaults while a
+/// mutation waits in the worker queue (up to the 60 s watchdog). A later step
+/// that re-reads `vault_root()` / `active_vault_id()` then acts on the NEXT
+/// vault: the old note's text went into the new vault's File Recovery history
+/// and its path into the new vault's link cache. Capture this once, before
+/// the mutation, and hand it to those steps.
+pub(crate) struct VaultStamp {
+    generation: u64,
+    pub(crate) root: PathBuf,
+    pub(crate) id: String,
+}
+
+impl VaultStamp {
+    /// `None` with no vault open. The generation is read BEFORE the identity
+    /// (as in `flush_slot`): an open or close bumps it first, so a switch at
+    /// any later point is seen by [`VaultStamp::is_current`].
+    pub(crate) fn capture(state: &VaultSession) -> Option<Self> {
+        let generation = state.index.progress().generation;
+        let (root, id) = state.root_and_id()?;
+        Some(Self {
+            generation,
+            root,
+            id,
+        })
+    }
+
+    /// Whether the window still has this stamp's vault open.
+    pub(crate) fn is_current(&self, state: &VaultSession) -> bool {
+        state.index.is_current(self.generation)
+    }
+}
+
+/// Run `f` against the metadata cache only while `stamp`'s vault is still the
+/// one open; returns whether it ran. The check is made UNDER the write lock:
+/// an open bumps the generation and only then resets the cache (also under
+/// this lock), so a current generation here means any reset is still to come
+/// and will discard what `f` wrote, never the other way round.
+pub(crate) fn cache_write_if_current(
+    state: &VaultSession,
+    stamp: &VaultStamp,
+    f: impl FnOnce(&mut metadata::MetadataCache, &Path),
+) -> bool {
+    let mut cache = state.cache.write().unwrap_or_else(|e| e.into_inner());
+    if !stamp.is_current(state) {
+        return false;
+    }
+    f(&mut cache, &stamp.root);
+    true
+}
 
 /// Lock the vault root and run a closure against it; `NoVault` if none open.
 pub(crate) fn with_root<T>(
@@ -67,8 +136,9 @@ where
 }
 
 /// [`run_mutation`] without the file-index invalidation, for callers that know
-/// the single path they touched and refresh the index precisely instead.
-fn submit_mutation<T, F>(state: &VaultSession, f: F) -> Result<T, VaultError>
+/// the single path they touched and refresh the index precisely instead, or
+/// that only write dot-paths (`.jasper/*`), which the file list never holds.
+pub(crate) fn submit_mutation<T, F>(state: &VaultSession, f: F) -> Result<T, VaultError>
 where
     T: Send + 'static,
     F: FnOnce() -> Result<T, VaultError> + Send + 'static,
@@ -88,6 +158,27 @@ where
         .map(|w| w.handle())
         .ok_or(VaultError::NoVault)?;
     handle.submit_val(f)
+}
+
+/// Run one change to a `.jasper/*` file as a single job on the mutation
+/// worker, against the vault open when the command started.
+///
+/// For the setters that used to write straight to disk from the main thread
+/// (bookmarks, plugin enable lists, plugin data, snippets, publish config).
+/// The worker gives them what the main thread no longer does: the 60 s
+/// watchdog (the frontend chains these per file and a vault switch waits for
+/// the chain, so a call must always settle), a load-edit-save that no other
+/// mutation of this vault can interleave with, and a place in the queue that
+/// vault teardown drains. Order between two calls for the same file is the
+/// SENDER's job (`_serialWrite` in `api.js`): an async command's arguments are
+/// parsed on the runtime, so arrival order is not visible here.
+pub(crate) fn jasper_job<T, F>(state: &VaultSession, f: F) -> Result<T, VaultError>
+where
+    T: Send + 'static,
+    F: FnOnce(&Path) -> Result<T, VaultError> + Send + 'static,
+{
+    let root = clone_root(state)?;
+    submit_mutation(state, move || f(&root))
 }
 
 /// Serialize a mutation and record a watcher-echo suppression log.
@@ -121,19 +212,41 @@ where
     res
 }
 
-/// Build the metadata cache for `root`, falling back to an empty cache on
-/// failure. A failed build is non-fatal: callers fall through with an empty
-/// cache so `f` sees no links rather than erroring the whole command (matches
-/// the original `get_backlinks` behaviour; the watcher warms it on next reindex).
-fn build_cache_or_default(root: &Path) -> metadata::MetadataCache {
-    metadata::MetadataCache::build(root).unwrap_or_else(|e| {
-        eprintln!("[cache] lazy rebuild failed: {e:?}");
-        metadata::MetadataCache::default()
-    })
+/// Build a cold metadata cache for `root` in place, synchronously. A failed
+/// build is non-fatal: the cache stays empty so the caller sees no links
+/// rather than erroring the whole command (matches the original
+/// `get_backlinks` behaviour), and the next access tries again.
+fn lazy_build(
+    cache: &mut metadata::MetadataCache,
+    root: &Path,
+    index: &crate::indexer::IndexStatus,
+) {
+    // Read before the walk: if the window switches vaults meanwhile, the mark
+    // lands on the old generation and the new one still builds.
+    let generation = index.progress().generation;
+    match metadata::MetadataCache::build(root) {
+        Ok(built) => {
+            *cache = built;
+            index.mark_built(generation);
+        }
+        Err(e) => {
+            eprintln!("[cache] lazy rebuild failed: {e:?}");
+            *cache = metadata::MetadataCache::default();
+        }
+    }
+}
+
+/// Whether an access should build the cache itself. Empty alone does not say
+/// "cold": a vault with no notes is empty after its build too, and treating
+/// that as cold walked the whole vault, under the write lock, on every
+/// access. While the background build runs, an empty cache is "not indexed
+/// yet": building here would duplicate it synchronously.
+fn needs_lazy_build(cache: &metadata::MetadataCache, index: &crate::indexer::IndexStatus) -> bool {
+    cache.files.is_empty() && !index.is_indexing() && !index.is_built()
 }
 
 /// Run a closure against the metadata cache with a WRITE guard, building it
-/// lazily if empty. Use for consumers that mutate the cache (draft overlays,
+/// lazily if cold. Use for consumers that mutate the cache (draft overlays,
 /// index/remove). Read-only consumers should use [`with_cache_read`] so they
 /// take a shared guard and don't serialize against each other or the watcher.
 pub(crate) fn with_cache<T>(
@@ -145,10 +258,8 @@ pub(crate) fn with_cache<T>(
     // Poison-tolerant (#11): one panicked handler holding this lock shouldn't
     // turn every later cache access into a panic for the rest of the session.
     let mut guard = cache.write().unwrap_or_else(|e| e.into_inner());
-    // While the background build runs, an empty cache is "not indexed yet",
-    // not "cold": building here would duplicate it synchronously.
-    if guard.files.is_empty() && !state.index.is_indexing() {
-        *guard = build_cache_or_default(&root);
+    if needs_lazy_build(&guard, &state.index) {
+        lazy_build(&mut guard, &root, &state.index);
     }
     f(&mut guard)
 }
@@ -158,19 +269,18 @@ pub(crate) fn with_cache<T>(
 /// this instead of [`with_cache`] so they no longer serialize against each
 /// other or the watcher reindex — only writers block.
 ///
-/// The lazy build-if-empty still needs exclusive access, so this does a
-/// double-checked init: take the read guard; only if the cache is empty, drop
-/// it, take the write guard, re-check `is_empty()` (a racing reader may already
-/// have built it), build, then re-acquire the read guard.
+/// The lazy build-if-cold still needs exclusive access, so this does a
+/// double-checked init: take the read guard; only if the cache is cold, drop
+/// it, take the write guard, re-check (a racing reader may already have built
+/// it), build, then re-acquire the read guard. While the background build
+/// runs, readers get partial results (indexer module docs); the frontend
+/// re-queries on `vault://index-ready`.
 pub(crate) fn with_cache_read<T>(
     state: &VaultSession,
     f: impl FnOnce(&metadata::MetadataCache) -> Result<T, VaultError>,
 ) -> Result<T, VaultError> {
     let root = clone_root(state)?;
-    // Partial results while the background build runs (indexer module docs);
-    // the frontend re-queries on `vault://index-ready`.
-    let allow_build = !state.index.is_indexing();
-    read_or_build_cache(&state.cache, &root, allow_build, f)
+    read_or_build_cache(&state.cache, &root, &state.index, f)
 }
 
 /// Shared read-guard + double-checked lazy build, split out from
@@ -178,19 +288,19 @@ pub(crate) fn with_cache_read<T>(
 fn read_or_build_cache<T>(
     cache: &RwLock<metadata::MetadataCache>,
     root: &Path,
-    allow_build: bool,
+    index: &crate::indexer::IndexStatus,
     f: impl FnOnce(&metadata::MetadataCache) -> Result<T, VaultError>,
 ) -> Result<T, VaultError> {
     {
         let guard = cache.read().unwrap_or_else(|e| e.into_inner());
-        if !guard.files.is_empty() || !allow_build {
+        if !needs_lazy_build(&guard, index) {
             return f(&guard);
         }
     }
     {
         let mut w = cache.write().unwrap_or_else(|e| e.into_inner());
-        if w.files.is_empty() {
-            *w = build_cache_or_default(root);
+        if needs_lazy_build(&w, index) {
+            lazy_build(&mut w, root, index);
         }
     }
     let guard = cache.read().unwrap_or_else(|e| e.into_inner());
@@ -249,9 +359,8 @@ pub(crate) fn open_vault_root(
         }
     }
     if !already_migrated && !is_temporary {
-        let mut cfg = state.config.lock().unwrap();
-        cfg.legacy_appearance_migrated = true;
-        if let Err(e) = save_global(app, &cfg) {
+        state.config.lock().unwrap().legacy_appearance_migrated = true;
+        if let Err(e) = crate::config::persist(app, &state.config) {
             eprintln!("[vault] legacy-migration flag persist failed: {e:?}");
         }
     }
@@ -314,6 +423,7 @@ pub(crate) fn open_vault_root(
         ws_arc,
         ty_arc,
         Arc::clone(&state.file_index),
+        crate::watcher::WatchGen::new(Arc::clone(&state.index), index_gen),
     );
     {
         let mut w = state.watcher.lock().unwrap();
@@ -387,57 +497,42 @@ fn legacy_appearance_map(app: &AppHandle) -> Option<serde_json::Map<String, serd
 
 /// Shared flush body used by [`save_vault_config`] and [`close_vault`].
 pub(crate) fn flush_vault_config(state: &VaultSession) -> Result<(), VaultError> {
-    let root = clone_root(state)?;
-    if state.active_vault_is_temporary() {
-        // Temporary vault: keep edits in memory only, never create `.jasper/`
-        // in the user's folder (see `AppState::active_vault_is_temporary`).
-        return Ok(());
-    }
-    let snapshot = state.active_vault_config.lock().unwrap().clone();
-    record_write(state, ".jasper/appearance.json");
-    record_write(state, ".jasper/app.json");
-    let to_save = snapshot.clone();
-    run_mutation(state, move || {
-        vault_config::split_save(&root, &to_save).map_err(|e| VaultError::Io(e.to_string()))
-    })?;
+    let flushed = flush_slot(
+        state,
+        &state.active_vault_config,
+        &[".jasper/appearance.json", ".jasper/app.json"],
+        |root, cfg| vault_config::split_save(root, cfg).map_err(|e| VaultError::Io(e.to_string())),
+    )?;
     // Only after a successful write: a failed flush leaves the edits pending.
-    crate::pending_config::clear_flushed(
-        &mut state.pending_vault_config.lock().unwrap(),
-        &snapshot,
-    );
+    if let Some(snapshot) = flushed {
+        crate::pending_config::clear_flushed(
+            &mut state.pending_vault_config.lock().unwrap(),
+            &snapshot,
+        );
+    }
     Ok(())
 }
 
 /// Shared flush body used by [`save_hotkeys`] and [`close_vault`].
 pub(crate) fn flush_hotkeys(state: &VaultSession) -> Result<(), VaultError> {
-    let root = clone_root(state)?;
-    if state.active_vault_is_temporary() {
-        // Temporary vault: keep edits in memory only, never create `.jasper/`
-        // in the user's folder (see `AppState::active_vault_is_temporary`).
-        return Ok(());
-    }
-    let snapshot = state.active_hotkeys.lock().unwrap().clone();
-    record_write(state, ".jasper/hotkeys.json");
-    run_mutation(state, move || {
-        hotkeys::save(&root, &snapshot).map_err(|e| VaultError::Io(e.to_string()))
-    })?;
-    Ok(())
+    flush_slot(
+        state,
+        &state.active_hotkeys,
+        &[".jasper/hotkeys.json"],
+        |root, map| hotkeys::save(root, map).map_err(|e| VaultError::Io(e.to_string())),
+    )
+    .map(drop)
 }
 
 /// Shared flush body used by [`save_workspace`] and [`close_vault`].
 pub(crate) fn flush_workspace(state: &VaultSession) -> Result<(), VaultError> {
-    let root = clone_root(state)?;
-    if state.active_vault_is_temporary() {
-        // Temporary vault: keep edits in memory only, never create `.jasper/`
-        // in the user's folder (see `AppState::active_vault_is_temporary`).
-        return Ok(());
-    }
-    let snapshot = state.active_workspace.lock().unwrap().clone();
-    record_write(state, ".jasper/workspace.json");
-    run_mutation(state, move || {
-        workspace::save(&root, &snapshot).map_err(|e| VaultError::Io(e.to_string()))
-    })?;
-    Ok(())
+    flush_slot(
+        state,
+        &state.active_workspace,
+        &[".jasper/workspace.json"],
+        |root, ws| workspace::save(root, ws).map_err(|e| VaultError::Io(e.to_string())),
+    )
+    .map(drop)
 }
 
 /// Shared flush body used by [`save_types_config`] and [`close_vault`].
@@ -445,18 +540,58 @@ pub(crate) fn flush_workspace(state: &VaultSession) -> Result<(), VaultError> {
 /// [`save_types_config`]: crate::commands::save_types_config
 /// [`close_vault`]: crate::commands::close_vault
 pub(crate) fn flush_types_config(state: &VaultSession) -> Result<(), VaultError> {
+    flush_slot(
+        state,
+        &state.active_types_config,
+        &[".jasper/types.json"],
+        |root, map| types_config::save(root, map).map_err(|e| VaultError::Io(e.to_string())),
+    )
+    .map(drop)
+}
+
+/// Write one in-memory `.jasper/*` slot to disk through the mutation worker.
+/// Returns the snapshot written, or `None` when nothing was written
+/// (temporary vault, or the window switched vaults before the job ran).
+///
+/// The save commands run off the main thread, so a flush can now overlap a
+/// vault switch, which loads the NEXT vault's state into these same slots.
+/// Two rules keep that safe:
+/// - The snapshot is taken when the job RUNS on the worker, so flushes land
+///   in order and an older snapshot never overwrites a newer one.
+/// - The vault generation is read before the root, and checked AFTER the
+///   snapshot: an open bumps it before loading anything into the slots, so a
+///   matching generation proves the snapshot is this root's vault.
+fn flush_slot<T, F>(
+    state: &VaultSession,
+    slot: &Arc<std::sync::Mutex<T>>,
+    files: &[&str],
+    save: F,
+) -> Result<Option<T>, VaultError>
+where
+    T: Clone + Send + 'static,
+    F: FnOnce(&Path, &T) -> Result<(), VaultError> + Send + 'static,
+{
+    let generation = state.index.progress().generation;
     let root = clone_root(state)?;
     if state.active_vault_is_temporary() {
         // Temporary vault: keep edits in memory only, never create `.jasper/`
         // in the user's folder (see `AppState::active_vault_is_temporary`).
-        return Ok(());
+        return Ok(None);
     }
-    let snapshot = state.active_types_config.lock().unwrap().clone();
-    record_write(state, ".jasper/types.json");
-    run_mutation(state, move || {
-        types_config::save(&root, &snapshot).map_err(|e| VaultError::Io(e.to_string()))
-    })?;
-    Ok(())
+    for f in files {
+        record_write(state, f);
+    }
+    let (slot, index) = (Arc::clone(slot), Arc::clone(&state.index));
+    // `.jasper/*` only: never in the file list, so no index invalidation
+    // (this runs on every tab switch; invalidating forced a vault walk).
+    submit_mutation(state, move || {
+        let snapshot = slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if !index.is_current(generation) {
+            return Ok(None);
+        }
+        save(&root, &snapshot)?;
+        Ok(Some(snapshot))
+    })
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -467,53 +602,5 @@ pub(crate) fn now_ms() -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn read_or_build_warms_empty_cache_under_read_path() {
-        // F10: with_cache_read serves reads under a shared guard but must still
-        // lazily build a cold (empty) cache via the double-checked write path.
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        std::fs::write(root.join("A.md"), "see [[B]]\n").unwrap();
-        std::fs::write(root.join("B.md"), "hi\n").unwrap();
-
-        let cache = RwLock::new(metadata::MetadataCache::default());
-        assert!(cache.read().unwrap().files.is_empty());
-
-        // First read on an empty cache builds it under the read path.
-        let n = read_or_build_cache(&cache, &root, true, |c| Ok(c.files.len())).unwrap();
-        assert_eq!(n, 2, "read path should have built the 2-file cache");
-        assert!(
-            !cache.read().unwrap().files.is_empty(),
-            "cache stays warm after the lazy build"
-        );
-
-        // Second read hits the fast path (already warm) and resolves links.
-        let has_bl = read_or_build_cache(&cache, &root, true, |c| {
-            Ok(c.backlinks("B.md").iter().any(|b| b.source_path == "A.md"))
-        })
-        .unwrap();
-        assert!(has_bl, "warm cache resolves the A->B backlink");
-    }
-
-    #[test]
-    fn read_while_indexing_serves_partial_without_building() {
-        // Background build in flight (allow_build = false): an empty cache is
-        // returned as-is (partial result) instead of a duplicate sync build.
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        std::fs::write(root.join("A.md"), "see [[B]]\n").unwrap();
-        std::fs::write(root.join("B.md"), "hi\n").unwrap();
-
-        let cache = RwLock::new(metadata::MetadataCache::default());
-        let n =
-            read_or_build_cache(&cache, &root, false, |c| Ok(c.backlinks("B.md").len())).unwrap();
-        assert_eq!(n, 0, "no backlinks yet while indexing");
-        assert!(
-            cache.read().unwrap().files.is_empty(),
-            "reader must not build the cache while the background build runs"
-        );
-    }
-}
+#[path = "helpers_tests.rs"]
+mod tests;

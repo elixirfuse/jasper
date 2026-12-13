@@ -225,16 +225,43 @@ function registerWorkspaceWatcherListener() {
   listenThisWindow('vault://workspace-changed', (event) => {
     const doc = (event && event.payload && event.payload.workspace) || null;
     if (!doc) return;
-    // Floating windows are per-device session state, not synced layout: this
-    // window's live children (spawned at boot or via popOutLeaf) must survive a
-    // hot-reload of workspace.json from another device. Keep the live list;
-    // never adopt the disk doc's floatingWindows (would orphan live windows and
-    // clone another machine's layout onto this one).
-    const localFloating = state.workspace.floatingWindows;
-    state.workspace = deserializeWorkspace(doc);
-    state.workspace.floatingWindows = localFloating;
-    renderWorkspaceTree();
+    _applyWorkspaceReload(doc).catch(err => console.warn('[workspace] reload failed:', err));
   });
+}
+
+function _anyTabDirty(node) {
+  if (!node) return false;
+  if (node.tabs && node.tabs.some(t => t.dirty)) return true;
+  return !!(node.children && node.children.some(_anyTabDirty));
+}
+
+// Adopt a workspace.json changed outside this window (another synced device).
+// deserializeWorkspace yields content-less clean tabs, so swapping it in with
+// edits still pending would drop that text. Write pending edits first; if any
+// tab is still dirty (a save failed, or typing went on meanwhile) keep the
+// local layout: the next local layout save then wins, which loses a layout
+// change from the other device, never text. Resolves whether it adopted.
+async function _applyWorkspaceReload(doc) {
+  try {
+    await Promise.all([
+      typeof flushEditorSavesNow === 'function' ? flushEditorSavesNow() : null,
+      typeof flushAllCanvasSavesNow === 'function' ? flushAllCanvasSavesNow() : null,
+    ]);
+  } catch (err) {
+    console.warn('[workspace] flush before reload failed:', err);
+  }
+  if (_anyTabDirty(state.workspace && state.workspace.root)) return false;
+  // Floating windows are per-device session state, not synced layout: this
+  // window's live children (spawned at boot or via popOutLeaf) must survive a
+  // hot-reload of workspace.json from another device. Keep the live list;
+  // never adopt the disk doc's floatingWindows (would orphan live windows and
+  // clone another machine's layout onto this one).
+  const localFloating = state.workspace.floatingWindows;
+  if (typeof _disposeAllLeafViews === 'function') _disposeAllLeafViews();
+  state.workspace = deserializeWorkspace(doc);
+  state.workspace.floatingWindows = localFloating;
+  renderWorkspaceTree();
+  return true;
 }
 
 async function _handleCliOpenVault(vaultId) {
@@ -244,18 +271,22 @@ async function _handleCliOpenVault(vaultId) {
     // debounces) against the OLD vault before switching — the previous
     // hotkeys/workspace-only flush left editor/canvas edits to misdirect onto
     // the new vault (or get dropped). Shared with the UI switch path.
-    await flushAllDebouncedSaves();
+    // _prepareVaultSwitch (file_tree.js) also tears down the OLD vault's
+    // plugins before switching context so a pending onload/onunload doesn't
+    // run against the new vault's App state, and blocks saves until the new
+    // workspace is in place.
+    if (!(await _prepareVaultSwitch())) return; // kept unsaved edits
+    let nodes;
+    try {
+      nodes = await api.openVault(vaultId);
+    } catch (err) {
+      await _abortVaultSwitch();
+      throw err;
+    }
+    _dropOldVaultSaves();
     // Clear per-vault in-memory bookmarks (see _applyOpenedVault) so
     // previous-vault paths don't linger after the switch.
     if (state.bookmarks && typeof state.bookmarks.clear === 'function') state.bookmarks.clear();
-    // Tear down the OLD vault's plugins before switching context so a pending
-    // onload/onunload doesn't run against the new vault's App state. Mirrors
-    // the cold-start ordering (open -> config -> boot) in reverse on the way
-    // out. _shutdownPlugins is internally guarded and a no-op when nothing is
-    // loaded, but wrap it so a plugin unload throwing can't abort the switch.
-    try { await _shutdownPlugins(); } catch (e) { console.warn('[cli] shutdown plugins failed:', e); }
-    if (typeof disposeAllWebViewers === 'function') disposeAllWebViewers();
-    const nodes = await api.openVault(vaultId);
     state.activeVaultId = vaultId;
     state.vaultOpen = true;
     if (typeof updateVaultNameLabel === 'function' && typeof api.listVaults === 'function') {
@@ -267,7 +298,11 @@ async function _handleCliOpenVault(vaultId) {
         .catch(() => {});
     }
     VAULT = nodes.map(n => toVaultNode(n, null));
-    await _loadAndApplyVaultConfig();
+    try {
+      await _loadAndApplyVaultConfig();
+    } finally {
+      state.vaultSwitching = false;
+    }
     // Boot the NEW vault's plugins after the vault is open and per-vault config
     // is loaded (same ordering as the cold-start reopen in main.js). Failure
     // here is non-fatal: _bootPlugins is internally try/catch-guarded, this is
@@ -413,9 +448,22 @@ async function flushAllDebouncedSaves() {
   }
 }
 
+// After a flush: true when nothing is left unsaved, or the user agreed to drop
+// what could not be written (disk full, permissions). Every save path catches
+// its own error and only toasts, so without this a quit or vault switch
+// silently discarded the text of a failed save.
+function _confirmDiscardUnsaved() {
+  if (!_anyTabDirty(state.workspace && state.workspace.root)) return true;
+  return window.confirm(I18n.t('unsaved.discard_confirm')) === true;
+}
+
 // Flush every pending write before the window closes, plus tear down plugins.
 async function _flushAllPendingSaves() {
   await flushAllDebouncedSaves();
+  await _runQuitHandlers();
+}
+
+async function _runQuitHandlers() {
   // Workspace 'quit' goes out after the app's own saves and before plugins
   // unload, so a handler still has a live plugin to clean up with. This is
   // the awaited close path; a bare beforeunload listener would not be.
@@ -440,7 +488,9 @@ function registerCloseFlush() {
     if (closing) return;
     event.preventDefault();
     closing = true;
-    await _flushAllPendingSaves();
+    await flushAllDebouncedSaves();
+    if (!_confirmDiscardUnsaved()) { closing = false; return; } // keep the window
+    await _runQuitHandlers();
     await appWindow.destroy();
   }).catch(err => console.warn('[quit] onCloseRequested wiring failed:', err));
 }

@@ -52,6 +52,11 @@ pub struct IndexStatus {
     ready_gen: AtomicU64,
     done: AtomicUsize,
     total: AtomicUsize,
+    /// `generation + 1` of the last generation whose FULL build finished
+    /// (background or lazy); 0 = none. Not the same as ready: "ready" also
+    /// covers "no build ran" (no thread, no vault), where the lazy build in
+    /// `with_cache*` still has to run.
+    built: AtomicU64,
 }
 
 /// Snapshot returned by `get_index_status` and carried by both events.
@@ -120,6 +125,19 @@ impl IndexStatus {
     /// published a higher ready generation, which must not be rolled back.
     fn mark_ready(&self, generation: u64) {
         self.ready_gen.fetch_max(generation, Ordering::SeqCst);
+    }
+
+    /// A full build of `generation` finished, so its cache is complete even
+    /// when it holds no file (a vault with no notes). `fetch_max`: a late
+    /// build of an older generation never hides a newer one's.
+    pub fn mark_built(&self, generation: u64) {
+        self.built.fetch_max(generation + 1, Ordering::SeqCst);
+    }
+
+    /// True once the CURRENT generation's cache came from a full build. An
+    /// empty cache is then "no notes", not "cold".
+    pub fn is_built(&self) -> bool {
+        self.built.load(Ordering::SeqCst) == self.generation.load(Ordering::SeqCst) + 1
     }
 
     pub fn progress(&self) -> IndexProgress {
@@ -200,7 +218,9 @@ pub fn run_build(
         }
         c.recompute_links();
         // Marked under the lock so a reader that sees "ready" also sees the
-        // recomputed link maps.
+        // recomputed link maps. Built first: a reader must never see "ready,
+        // empty, not built" and start a second, synchronous build.
+        status.mark_built(generation);
         status.mark_ready(generation);
     }
     emit(IndexEvent::Ready(progress_of(

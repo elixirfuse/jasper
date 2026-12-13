@@ -265,6 +265,7 @@ TRANSLATIONS["de"] = {
   "bases.kanban_move_failed": "Karte konnte nicht verschoben werden: ${message}",
   "bases.kanban_link_error": "Verschoben, aber Link-Aktualisierung fehlgeschlagen: ${message}",
   "bases.kanban_unsaved": "Speichere diese Notiz, bevor du ihre Karte verschiebst.",
+  "unsaved.discard_confirm": "Einige Änderungen konnten nicht gespeichert werden. Fortfahren und sie verwerfen?",
   "bases.kanban_no_group": "Füge dieser Ansicht eine groupBy-Eigenschaft hinzu, um Spalten anzuzeigen.",
   "generic.close": "Schließen",
   "generic.blank": "Leer",

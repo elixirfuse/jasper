@@ -282,6 +282,9 @@ class Vault extends Events {
     await this.modify(file, existing + data, options);
   }
   async process(file, fn, options) {
+    // Start from what the user typed, not the last autosave: the refresh after
+    // modify() reloads the editor from this result. note_composer.js loads later.
+    if (typeof _saveOpenTabsForPath === 'function') await _saveOpenTabsForPath(file.path);
     const existing = await this.read(file);
     const result = fn(existing);
     await this.modify(file, result, options);
@@ -291,6 +294,7 @@ class Vault extends Events {
   // interactive confirmation lives in app.fileManager.promptForDeletion(file).
   async delete(file, permanent) {
     await api.deleteEntry(file.path, permanent ? 'permanent' : 'trash');
+    if (typeof _closeTabsForDeletedPath === 'function') _closeTabsForDeletedPath(file.path);
     if (Array.isArray(this.app._fileList)) {
       this.app._fileList = this.app._fileList.filter(p => p !== file.path && !p.startsWith(file.path + '/'));
     }
@@ -299,6 +303,7 @@ class Vault extends Events {
   }
   async trash(file, system) {
     await api.deleteEntry(file.path, system ? 'system' : 'trash');
+    if (typeof _closeTabsForDeletedPath === 'function') _closeTabsForDeletedPath(file.path);
     if (Array.isArray(this.app._fileList)) {
       this.app._fileList = this.app._fileList.filter(p => p !== file.path && !p.startsWith(file.path + '/'));
     }
@@ -308,7 +313,13 @@ class Vault extends Events {
   async rename(file, newPath) {
     const oldPath = file.path;
     const normNew = _normVaultRel(newPath);
-    await api.renameEntry(oldPath, normNew, true);
+    // Re-point open tabs (and hold their saves meanwhile), or the next save
+    // writes the old path and recreates the note. file_tree.js loads later.
+    if (typeof _renameWithOpenTabs === 'function') {
+      await _renameWithOpenTabs(oldPath, normNew, () => api.renameEntry(oldPath, normNew, true));
+    } else {
+      await api.renameEntry(oldPath, normNew, true);
+    }
     file.path = normNew;
     file.name = normNew.split('/').pop() || '';
     const dot = file.name.lastIndexOf('.');

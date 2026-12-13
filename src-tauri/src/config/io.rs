@@ -56,10 +56,8 @@ pub(crate) fn atomic_write_json(path: &Path, json: &str) -> Result<(), SettingsE
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
+    // Not the clock alone: see `tmp_suffix` (same-tick writers collided).
+    let nanos = crate::fsio::tmp_suffix();
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("tmp");
     let ext = path
         .extension()
@@ -135,6 +133,37 @@ pub fn save_global(app: &tauri::AppHandle, cfg: &GlobalConfig) -> Result<(), Set
 fn save_global_to(path: &Path, cfg: &GlobalConfig) -> Result<(), SettingsError> {
     let json = serde_json::to_string_pretty(cfg)?;
     atomic_write_json(path, &json)
+}
+
+/// Orders every [`persist`] of `jasper.json`. Taken BEFORE the config lock.
+static PERSIST_ORDER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Persist the LIVE global config: the way to save it once the app is running.
+///
+/// Config is changed from several threads (commands on the main thread,
+/// commands on the blocking pool, dialog callbacks). Each used to clone a
+/// snapshot under the config lock and write it after releasing the lock, so
+/// an older snapshot could be written after a newer one and undo its change
+/// on disk (a revoked plugin trust came back after a restart). Here the
+/// snapshot is taken INSIDE the ordering lock, so the last write always
+/// carries the newest state.
+///
+/// The caller must NOT hold the config lock (lock order: ordering, config).
+pub(crate) fn persist(
+    app: &tauri::AppHandle,
+    config: &std::sync::Mutex<GlobalConfig>,
+) -> Result<(), SettingsError> {
+    persist_to(&global_config_path(app)?, config)
+}
+
+/// [`persist`] to an explicit path (no `AppHandle`, so it is unit-testable).
+pub(crate) fn persist_to(
+    path: &Path,
+    config: &std::sync::Mutex<GlobalConfig>,
+) -> Result<(), SettingsError> {
+    let _order = PERSIST_ORDER.lock().unwrap_or_else(|e| e.into_inner());
+    let snapshot = config.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    save_global_to(path, &snapshot)
 }
 
 // ── Back-compat load_settings / save_settings ───────────

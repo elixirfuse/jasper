@@ -123,16 +123,22 @@ pub(crate) fn build_file_update(cache: &MetadataCache, rel: &str) -> FileMetadat
 }
 
 #[tauri::command]
-pub fn get_vault_metadata_snapshot(state: Session) -> Result<VaultMetadataSnapshot, VaultError> {
-    with_cache_read(&state, |c| Ok(build_snapshot(c)))
+pub async fn get_vault_metadata_snapshot(
+    state: Session,
+) -> Result<VaultMetadataSnapshot, VaultError> {
+    crate::commands::helpers::blocking(move || with_cache_read(&state, |c| Ok(build_snapshot(c))))
+        .await
 }
 
 #[tauri::command]
-pub fn get_file_cached_metadata(
+pub async fn get_file_cached_metadata(
     rel: String,
     state: Session,
 ) -> Result<FileMetadataUpdateDto, VaultError> {
-    with_cache_read(&state, |c| Ok(build_file_update(c, &rel)))
+    crate::commands::helpers::blocking(move || {
+        with_cache_read(&state, |c| Ok(build_file_update(c, &rel)))
+    })
+    .await
 }
 
 #[cfg(test)]

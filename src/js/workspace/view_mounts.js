@@ -55,6 +55,11 @@ registerView('canvas', {
     // Leaving the graph tab: cancel the rAF loop AND abort the interaction
     // listeners (one call drops every handler drawGraph attached).
     _teardownGraph(leafId);
+    // The leaf's canvas state still holds the PREVIOUS canvas tab's model.
+    // Save it and drop it before this tab loads, or its pending save would
+    // serialize this tab's model into the previous file.
+    const prev = typeof _canvasStateFor === 'function' ? _canvasStateFor(leafId) : null;
+    if (prev && prev.tabId !== tab.id && typeof disposeCanvasLeaf === 'function') disposeCanvasLeaf(leafId);
     _loadCanvasTab(leafId, tab);
   },
   icon: TAB_ICONS.canvas,
@@ -103,7 +108,7 @@ function _loadCanvasTab(leafId, tab) {
     const empty = model.nodes.length === 0;
     canvasEmpty?.classList.toggle('hidden', !empty);
     canvasEl?.classList.toggle('hidden', empty);
-    if (!empty) mountCanvasScene(leafId, canvasEl, container, model, { fitView: true, filePath: tab.path });
+    if (!empty) mountCanvasScene(leafId, canvasEl, container, model, { fitView: true, filePath: tab.path, tabId: tab.id });
   };
 
   if (tab.content != null) { render(); return; }
@@ -305,6 +310,11 @@ registerView('attachment', {
     unmountEditor(leafId);
     _leafEl(leafId, 'editor-body')?.classList.add('hidden');
     const editorContent = _leafEl(leafId, 'editor-content');
+    // Hides the inline title (and properties): it still held the previous
+    // note's name. views.js's mount prologue removes the class again.
+    editorContent?.classList.add('has-attachment');
+    const inlineTitleEl = _leafEl(leafId, 'inline-title');
+    if (inlineTitleEl) inlineTitleEl.textContent = tab.title;
     let rv = editorContent?.querySelector('.reading-view-body');
     if (!rv && editorContent) {
       rv = document.createElement('div');

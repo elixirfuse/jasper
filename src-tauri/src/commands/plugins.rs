@@ -19,13 +19,13 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::AppHandle;
 
-use super::helpers::with_root;
+use super::helpers::{jasper_job, with_root};
 use crate::config::atomic_write_json;
 use crate::plugins::{
     load_community_plugins, load_core_plugins, load_manifest, plugins_dir, save_community_plugins,
     save_core_plugins, scan_plugins, PluginManifest, MANIFEST_FILE,
 };
-use crate::{save_global, GlobalConfig, SettingsError, VaultError};
+use crate::{GlobalConfig, SettingsError, VaultError};
 
 /// Cap for single plugin code/asset reads (`main.js`, `styles.css`).
 const MAX_PLUGIN_FILE_SIZE: u64 = 10 * 1024 * 1024;
@@ -52,50 +52,74 @@ const MAX_COPY_DEPTH: usize = 32;
 /// doc comment) rather than surfaced as an error here — one broken plugin
 /// folder shouldn't block listing the rest.
 #[tauri::command]
-pub fn list_plugins(state: Session) -> Result<Vec<PluginManifest>, VaultError> {
-    with_root(&state, |root| {
-        Ok(scan_plugins(root)
-            .into_iter()
-            .map(|p| {
-                let mut m = p.manifest;
-                m.dir = p.dir.to_string_lossy().into_owned();
-                m
-            })
-            .collect())
+pub async fn list_plugins(state: Session) -> Result<Vec<PluginManifest>, VaultError> {
+    crate::commands::helpers::blocking(move || {
+        with_root(&state, |root| {
+            Ok(scan_plugins(root)
+                .into_iter()
+                .map(|p| {
+                    let mut m = p.manifest;
+                    m.dir = p.dir.to_string_lossy().into_owned();
+                    m
+                })
+                .collect())
+        })
     })
+    .await
 }
 
 /// Read the current core plugin enable state (id -> enabled bool). Returns
 /// the full map with defaults injected for any missing keys, so the frontend
 /// always sees a complete picture even on first launch.
 #[tauri::command]
-pub fn get_core_plugins(state: Session) -> Result<BTreeMap<String, bool>, VaultError> {
-    with_root(&state, |root| Ok(load_core_plugins(root)))
+pub async fn get_core_plugins(state: Session) -> Result<BTreeMap<String, bool>, VaultError> {
+    crate::commands::helpers::blocking(move || {
+        with_root(&state, |root| Ok(load_core_plugins(root)))
+    })
+    .await
 }
 
 /// Persist the core plugin enable state. The frontend sends the full map
 /// (not a delta) — this atomically writes `.jasper/core-plugins.json`.
 #[tauri::command]
-pub fn set_core_plugins(state: Session, states: BTreeMap<String, bool>) -> Result<(), VaultError> {
-    with_root(&state, |root| {
-        save_core_plugins(root, &states).map_err(|e| VaultError::Io(e.to_string()))
+pub async fn set_core_plugins(
+    state: Session,
+    states: BTreeMap<String, bool>,
+) -> Result<(), VaultError> {
+    crate::commands::helpers::blocking(move || {
+        let session = state.clone();
+        jasper_job(&state, move |root| {
+            // Same lock as the import's merge, so a replace never lands inside it.
+            let _guard = session
+                .core_plugins_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            save_core_plugins(root, &states).map_err(|e| VaultError::Io(e.to_string()))
+        })
     })
+    .await
 }
 
 /// Read the current community plugin enable state (list of enabled plugin
 /// ids). Returns an empty list on first launch or corrupt file.
 #[tauri::command]
-pub fn get_community_plugins(state: Session) -> Result<Vec<String>, VaultError> {
-    with_root(&state, |root| Ok(load_community_plugins(root)))
+pub async fn get_community_plugins(state: Session) -> Result<Vec<String>, VaultError> {
+    crate::commands::helpers::blocking(move || {
+        with_root(&state, |root| Ok(load_community_plugins(root)))
+    })
+    .await
 }
 
 /// Persist the community plugin enable state. The frontend sends the full
 /// list of enabled ids — this atomically writes `.jasper/community-plugins.json`.
 #[tauri::command]
-pub fn set_community_plugins(state: Session, ids: Vec<String>) -> Result<(), VaultError> {
-    with_root(&state, |root| {
-        save_community_plugins(root, &ids).map_err(|e| VaultError::Io(e.to_string()))
+pub async fn set_community_plugins(state: Session, ids: Vec<String>) -> Result<(), VaultError> {
+    crate::commands::helpers::blocking(move || {
+        jasper_job(&state, move |root| {
+            save_community_plugins(root, &ids).map_err(|e| VaultError::Io(e.to_string()))
+        })
     })
+    .await
 }
 
 /// Read a text file from an installed plugin's directory (e.g. `main.js`,
@@ -111,36 +135,39 @@ pub fn set_community_plugins(state: Session, ids: Vec<String>) -> Result<(), Vau
 /// names like `CON.js`, NTFS ADS `main.js:hidden`, trailing dots/spaces) in
 /// addition to path-separator/`..` rejection.
 #[tauri::command]
-pub fn read_plugin_file(
+pub async fn read_plugin_file(
     state: Session,
     dir: String,
     filename: String,
 ) -> Result<String, VaultError> {
-    // Validate filename is a simple leaf name — no path separators.
-    if filename.contains('/') || filename.contains('\\') || filename.contains("..") {
-        return Err(VaultError::InvalidPath(
-            "filename must be a simple leaf name".to_string(),
-        ));
-    }
-    with_root(&state, |root| {
-        let file_path = resolve_plugin_file(root, &dir, &filename)?;
-        // Stat before read to bound memory.
-        let meta = std::fs::metadata(&file_path).map_err(|_| VaultError::NotFound)?;
-        if meta.len() > MAX_PLUGIN_FILE_SIZE {
-            return Err(VaultError::Io(format!(
-                "plugin file too large: {} bytes (max {MAX_PLUGIN_FILE_SIZE})",
-                meta.len()
-            )));
+    crate::commands::helpers::blocking(move || {
+        // Validate filename is a simple leaf name — no path separators.
+        if filename.contains('/') || filename.contains('\\') || filename.contains("..") {
+            return Err(VaultError::InvalidPath(
+                "filename must be a simple leaf name".to_string(),
+            ));
         }
-        let text =
-            std::fs::read_to_string(&file_path).map_err(|e| VaultError::Io(e.to_string()))?;
-        // Plugin CSS is injected as a <style>; neutralize remote fetch vectors
-        // here so the webview never receives them (JS keeps a second layer).
-        if filename.eq_ignore_ascii_case("styles.css") {
-            return Ok(jasper_ui::css::sanitize_css(&text));
-        }
-        Ok(text)
+        with_root(&state, |root| {
+            let file_path = resolve_plugin_file(root, &dir, &filename)?;
+            // Stat before read to bound memory.
+            let meta = std::fs::metadata(&file_path).map_err(|_| VaultError::NotFound)?;
+            if meta.len() > MAX_PLUGIN_FILE_SIZE {
+                return Err(VaultError::Io(format!(
+                    "plugin file too large: {} bytes (max {MAX_PLUGIN_FILE_SIZE})",
+                    meta.len()
+                )));
+            }
+            let text =
+                std::fs::read_to_string(&file_path).map_err(|e| VaultError::Io(e.to_string()))?;
+            // Plugin CSS is injected as a <style>; neutralize remote fetch vectors
+            // here so the webview never receives them (JS keeps a second layer).
+            if filename.eq_ignore_ascii_case("styles.css") {
+                return Ok(jasper_ui::css::sanitize_css(&text));
+            }
+            Ok(text)
+        })
     })
+    .await
 }
 
 /// Canonicalize `dir` and verify it lives under `<vault>/.jasper/plugins`.
@@ -212,29 +239,37 @@ fn write_plugin_data_at(
 /// Read and parse `<pluginDir>/data.json` for `Plugin.loadData()`.
 /// Returns `Ok(None)` when `data.json` does not yet exist.
 #[tauri::command]
-pub fn read_plugin_data(
+pub async fn read_plugin_data(
     state: Session,
     dir: String,
 ) -> Result<Option<serde_json::Value>, VaultError> {
-    with_root(&state, |root| read_plugin_data_at(root, &dir))
+    crate::commands::helpers::blocking(move || {
+        with_root(&state, |root| read_plugin_data_at(root, &dir))
+    })
+    .await
 }
 
 /// Atomically serialize and write `data` to `<pluginDir>/data.json` for `Plugin.saveData()`.
 #[tauri::command]
-pub fn write_plugin_data(
+pub async fn write_plugin_data(
     state: Session,
     dir: String,
     data: serde_json::Value,
 ) -> Result<(), VaultError> {
-    with_root(&state, |root| {
-        if let Ok(canon_dir) = resolve_plugin_dir_from_abs(root, &dir) {
-            if let Ok(rel_dir) = canon_dir.strip_prefix(root) {
-                let rel_data = rel_dir.join(DATA_FILE).to_string_lossy().replace('\\', "/");
-                super::helpers::record_write(&state, &rel_data);
+    crate::commands::helpers::blocking(move || {
+        // Recorded BEFORE the write is queued (watcher echo suppression).
+        with_root(&state, |root| {
+            if let Ok(canon_dir) = resolve_plugin_dir_from_abs(root, &dir) {
+                if let Ok(rel_dir) = canon_dir.strip_prefix(root) {
+                    let rel_data = rel_dir.join(DATA_FILE).to_string_lossy().replace('\\', "/");
+                    super::helpers::record_write(&state, &rel_data);
+                }
             }
-        }
-        write_plugin_data_at(root, &dir, &data)
+            Ok(())
+        })?;
+        jasper_job(&state, move |root| write_plugin_data_at(root, &dir, &data))
     })
+    .await
 }
 
 /// Resolve `plugin_id` to a contained plugin directory `<vault>/.jasper/plugins/<id>`.
@@ -344,14 +379,17 @@ fn copy_dir_recursive(
 /// and persists the updated enabled list separately (symmetric with the toggle
 /// flow). `NoVault` if no vault is open.
 #[tauri::command]
-pub fn uninstall_plugin(state: Session, plugin_id: String) -> Result<(), VaultError> {
-    with_root(&state, |root| {
-        let target = resolve_plugin_dir(root, &plugin_id)?;
-        if !target.exists() {
-            return Ok(()); // idempotent no-op
-        }
-        std::fs::remove_dir_all(&target).map_err(|e| VaultError::Io(e.to_string()))
+pub async fn uninstall_plugin(state: Session, plugin_id: String) -> Result<(), VaultError> {
+    crate::commands::helpers::blocking(move || {
+        with_root(&state, |root| {
+            let target = resolve_plugin_dir(root, &plugin_id)?;
+            if !target.exists() {
+                return Ok(()); // idempotent no-op
+            }
+            std::fs::remove_dir_all(&target).map_err(|e| VaultError::Io(e.to_string()))
+        })
     })
+    .await
 }
 
 /// Install a community plugin from a user-chosen local `folder_path` by copying
@@ -511,19 +549,25 @@ pub struct InstalledPlugin {
 }
 
 #[tauri::command]
-pub fn install_plugin(state: Session, folder_path: String) -> Result<InstalledPlugin, VaultError> {
-    let trusted_ids = trusted_ids_for_open_vault(&state);
-    with_root(&state, |root| {
-        let manifest = install_plugin_from_dir(root, &folder_path, &trusted_ids)?;
-        let bytes = read_plugin_main(root, &manifest.id)?;
-        let main_hash = sha256_hex(&bytes);
-        let compat = crate::plugin_catalog::compat::scan(&bytes, manifest.is_desktop_only);
-        Ok(InstalledPlugin {
-            manifest,
-            compat,
-            main_hash,
+pub async fn install_plugin(
+    state: Session,
+    folder_path: String,
+) -> Result<InstalledPlugin, VaultError> {
+    crate::commands::helpers::blocking(move || {
+        let trusted_ids = trusted_ids_for_open_vault(&state);
+        with_root(&state, |root| {
+            let manifest = install_plugin_from_dir(root, &folder_path, &trusted_ids)?;
+            let bytes = read_plugin_main(root, &manifest.id)?;
+            let main_hash = sha256_hex(&bytes);
+            let compat = crate::plugin_catalog::compat::scan(&bytes, manifest.is_desktop_only);
+            Ok(InstalledPlugin {
+                manifest,
+                compat,
+                main_hash,
+            })
         })
     })
+    .await
 }
 
 // ── Per-device plugin consent (EH-0003 consent gate + TOFU SHA-256) ──────
@@ -652,21 +696,35 @@ fn active_vault_for(state: &VaultSession, vault_id: &str) -> Option<PathBuf> {
 /// Whether `plugin_id` is per-device trusted for `vault_id` and matches its
 /// pinned `main.js` SHA-256 digest. Default-deny. `vault_id` must be the open vault.
 #[tauri::command]
-pub fn is_plugin_trusted(state: Session, vault_id: String, plugin_id: String) -> bool {
-    plugin_trust_status(state, vault_id, plugin_id) == PluginTrustStatus::Trusted
+pub async fn is_plugin_trusted(state: Session, vault_id: String, plugin_id: String) -> bool {
+    crate::commands::helpers::blocking(move || {
+        trust_status_of(&state, &vault_id, &plugin_id) == PluginTrustStatus::Trusted
+    })
+    .await
+}
+
+/// Body of the two trust-status commands. The config is SNAPSHOTTED: holding
+/// the global config lock across the `main.js` read + hash would, on a
+/// stalled vault, hang every other thread that touches the config.
+fn trust_status_of(state: &VaultSession, vault_id: &str, plugin_id: &str) -> PluginTrustStatus {
+    let root = active_vault_for(state, vault_id);
+    let cfg = state
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    plugin_trust_status_at(&cfg, root.as_deref(), vault_id, plugin_id)
 }
 
 /// Like [`is_plugin_trusted`] but distinguishes "never trusted" from
 /// "trusted, but main.js changed since", so the UI can ask for a re-review.
 #[tauri::command]
-pub fn plugin_trust_status(
+pub async fn plugin_trust_status(
     state: Session,
     vault_id: String,
     plugin_id: String,
 ) -> PluginTrustStatus {
-    let root = active_vault_for(&state, &vault_id);
-    let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
-    plugin_trust_status_at(&cfg, root.as_deref(), &vault_id, &plugin_id)
+    crate::commands::helpers::blocking(move || trust_status_of(&state, &vault_id, &plugin_id)).await
 }
 
 /// Verify-then-return in ONE read: the bytes hashed are the bytes evaluated.
@@ -696,17 +754,23 @@ fn read_trusted_main_at(
 /// Return the source of a trusted plugin's `main.js` for the loader to
 /// evaluate, verified against its pinned SHA-256 in the same read.
 #[tauri::command]
-pub fn read_trusted_plugin_main(state: Session, plugin_id: String) -> Result<String, VaultError> {
-    let (Some(vault_id), Some(root)) = (state.active_vault_id(), state.vault_root()) else {
-        return Err(VaultError::NoVault);
-    };
-    // Snapshot config so the lock isn't held across file IO.
-    let cfg = state
-        .config
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    read_trusted_main_at(&cfg, &root, &vault_id, &plugin_id)
+pub async fn read_trusted_plugin_main(
+    state: Session,
+    plugin_id: String,
+) -> Result<String, VaultError> {
+    crate::commands::helpers::blocking(move || {
+        let (Some(vault_id), Some(root)) = (state.active_vault_id(), state.vault_root()) else {
+            return Err(VaultError::NoVault);
+        };
+        // Snapshot config so the lock isn't held across file IO.
+        let cfg = state
+            .config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        read_trusted_main_at(&cfg, &root, &vault_id, &plugin_id)
+    })
+    .await
 }
 
 /// Per-plugin trust status, live `main.js` SHA-256, and compatibility hint for
@@ -754,17 +818,20 @@ fn collect_plugin_statuses_at(
 /// Return per-plugin trust status, live `main.js` SHA-256, and compat scan
 /// for every installed plugin in the open vault.
 #[tauri::command]
-pub fn list_plugin_statuses(
+pub async fn list_plugin_statuses(
     state: Session,
 ) -> Result<BTreeMap<String, PluginStatusInfo>, VaultError> {
-    let root = state.vault_root().ok_or(VaultError::NoVault)?;
-    let vault_id = state.active_vault_id();
-    let cfg = state
-        .config
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    Ok(collect_plugin_statuses_at(&cfg, &root, vault_id.as_deref()))
+    crate::commands::helpers::blocking(move || {
+        let root = state.vault_root().ok_or(VaultError::NoVault)?;
+        let vault_id = state.active_vault_id();
+        let cfg = state
+            .config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        Ok(collect_plugin_statuses_at(&cfg, &root, vault_id.as_deref()))
+    })
+    .await
 }
 
 fn verify_expected_hash(live: &str, expected: Option<&str>) -> Result<(), SettingsError> {
@@ -793,7 +860,7 @@ pub fn trust_plugin(
         .ok_or_else(|| SettingsError::Io("vault id does not match the open vault".into()))?;
     let hash = hash_plugin_main(&root, &plugin_id).map_err(|e| SettingsError::Io(e.to_string()))?;
     verify_expected_hash(&hash, expected_hash.as_deref())?;
-    let cfg_snapshot = {
+    {
         let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         cfg.trusted_plugins
             .entry(vault_id.clone())
@@ -803,9 +870,8 @@ pub fn trust_plugin(
             .entry(vault_id)
             .or_default()
             .insert(plugin_id, hash);
-        cfg.clone()
-    };
-    save_global(&app, &cfg_snapshot)?;
+    }
+    crate::config::persist(&app, &state.config)?;
     Ok(())
 }
 
@@ -817,7 +883,7 @@ pub fn revoke_plugin_trust(
     vault_id: String,
     plugin_id: String,
 ) -> Result<(), SettingsError> {
-    let cfg_snapshot = {
+    {
         let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(set) = cfg.trusted_plugins.get_mut(&vault_id) {
             set.remove(&plugin_id);
@@ -825,9 +891,8 @@ pub fn revoke_plugin_trust(
         if let Some(map) = cfg.trusted_plugin_hashes.get_mut(&vault_id) {
             map.remove(&plugin_id);
         }
-        cfg.clone()
-    };
-    save_global(&app, &cfg_snapshot)?;
+    }
+    crate::config::persist(&app, &state.config)?;
     Ok(())
 }
 

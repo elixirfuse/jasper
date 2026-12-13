@@ -385,6 +385,57 @@ const FIXTURE_CANVAS = JSON.stringify({
     disposeCanvasLeaf('save-leaf');
   }
 
+  // ── Data-loss regression (2026-12-13): one leaf, two canvas tabs. The
+  // leaf's single CANVAS_STATE entry is swapped to tab B's model; a save still
+  // pending for tab A must not write B's model into A's file. Dispose must
+  // save pending edits (not drop them), and undo history must not cross files.
+  {
+    const writes = [];
+    window.api = { writeFile: (path, data) => { writes.push({ path, data }); return Promise.resolve(); } };
+    window.renderTabs = () => {};
+    window.showToast = () => {};
+    const tabA = { id: 'xa', type: 'canvas', path: 'A.canvas', dirty: false };
+    const tabB = { id: 'xb', type: 'canvas', path: 'B.canvas', dirty: false };
+    const leaf = { id: 'swap-leaf', kind: 'leaf', tabs: [tabA, tabB], activeTabId: 'xa' };
+    window.state = { workspace: { root: leaf } };
+    window.findNodeById = (node, id) => (node && node.id === id ? node : null);
+    const modelB = { nodes: [{ id: 'only', type: 'text', text: 'B', x: 0, y: 0, width: 10, height: 10 }], edges: [] };
+
+    const cA = document.createElement('div');
+    cA.className = 'canvas-scene canvas-wrapper';
+    container.appendChild(cA);
+    mountCanvasScene('swap-leaf', cA, container, parseCanvasFile(FIXTURE_CANVAS), { tabId: 'xa' });
+    _canvasStateFor('swap-leaf')._undoStack = ['snapshot-of-A'];
+    scheduleCanvasSave('swap-leaf'); // edit in A, 500ms timer pending
+
+    // Tab switch without a flush: B's model replaces A's in the leaf state.
+    leaf.activeTabId = 'xb';
+    mountCanvasScene('swap-leaf', cA, container, modelB, { tabId: 'xb' });
+    assert('undo history is reset when the leaf shows another canvas',
+      (_canvasStateFor('swap-leaf')._undoStack || []).length === 0);
+
+    await saveActiveCanvasTab('xa', 'swap-leaf'); // what A's stale timer runs
+    const wroteBIntoA = writes.some(w => w.path === 'A.canvas' && JSON.parse(w.data).nodes.length === 1);
+    assert('stale save for tab A never writes tab B\'s model into A.canvas', !wroteBIntoA,
+      JSON.stringify(writes.map(w => w.path)));
+    clearTimeout(canvasSaveTimers.get('swap-leaf'));
+    canvasSaveTimers.delete('swap-leaf');
+    disposeCanvasLeaf('swap-leaf');
+
+    // Dispose with a pending save writes it instead of dropping it.
+    writes.length = 0;
+    tabA.dirty = false;
+    leaf.activeTabId = 'xa';
+    mountCanvasScene('swap-leaf', cA, container, parseCanvasFile(FIXTURE_CANVAS), { tabId: 'xa' });
+    scheduleCanvasSave('swap-leaf');
+    leaf.activeTabId = 'xb'; // e.g. switching to a note: dispose runs after activeTabId moved
+    disposeCanvasLeaf('swap-leaf');
+    await Promise.resolve(); await Promise.resolve();
+    assert('dispose saves the pending canvas edit to its own file',
+      writes.length === 1 && writes[0].path === 'A.canvas' && JSON.parse(writes[0].data).nodes.length === 3,
+      JSON.stringify(writes.map(w => w.path)));
+  }
+
   // ── EH-0002 bite 3: clicking the real Blank-card button (data-action=
   // "canvas-add-blank") drives the actual delegated-click -> handleAction ->
   // canvasAddBlankCard path (not a direct function call), against the

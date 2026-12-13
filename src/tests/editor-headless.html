@@ -657,6 +657,22 @@ async function runTests() {
     'mountCalls=' + JSON.stringify(mountCalls.map(c => ({ leafId: c.leafId, tabId: c.tab && c.tab.id })))
   );
 
+  // Perf regression (2026-12-13): keystrokes in one frame cost one count, of
+  // the latest text.
+  {
+    const realRender = window._renderWordCount;
+    const counted = [];
+    window._renderWordCount = (t) => counted.push(t);
+    updateWordCountFromDoc('a');
+    updateWordCountFromDoc('a b');
+    updateWordCountFromDoc('a b c');
+    const sync = counted.length;
+    await new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
+    window._renderWordCount = realRender;
+    assert('word count runs once per frame, on the latest text',
+      sync === 0 && counted.join('|') === 'a b c', 'sync=' + sync + ' counted=' + counted.join('|'));
+  }
+
   printResults();
 }
 

@@ -124,6 +124,10 @@ function _escapeHtml(s) {
 // _applyOpenedVault (file_tree.js) — record the tree it was handed.
 let appliedTrees = [];
 async function _applyOpenedVault(nodes) { appliedTrees.push(nodes); return; }
+// file_tree.js vault-switch helpers: log into invokeLog so a test can check
+// the outgoing vault is flushed BEFORE the backend open call.
+async function _prepareVaultSwitch() { invokeLog.push({ cmd: '__prepare_switch', args: {} }); return true; }
+async function _abortVaultSwitch() { invokeLog.push({ cmd: '__abort_switch', args: {} }); }
 
 // ── Tauri stub ───────────────────────────────────────────
 const invokeLog = [];
@@ -295,6 +299,44 @@ window.__TAURI__ = {
     mockOpenElsewhere = false;
     state.vaultOpen = false;
     state.activeVaultId = null;
+  }
+
+  // ── 2c. Data-loss regression: the outgoing vault is flushed BEFORE the
+  //        backend switches the window's root (write_file resolves against the
+  //        CURRENT root, so a flush after open_vault writes into the new vault).
+  try {
+    resetMock();
+    state.vaultOpen = true;
+    state.activeVaultId = 'idB';
+    await _vaultManagerOpen('idA', { replace: true });
+    const order = invokeLog.map(c => c.cmd).filter(c => c === '__prepare_switch' || c === 'open_vault');
+    assert('row open: prepare runs before open_vault', JSON.stringify(order) === '["__prepare_switch","open_vault"]', JSON.stringify(order));
+
+    resetMock();
+    $('vault-create-name').value = 'Delta';
+    $('vault-create-parent').value = '/home/me';
+    await _vaultManagerCreateConfirm();
+    const corder = invokeLog.map(c => c.cmd).filter(c => c === '__prepare_switch' || c === 'create_vault');
+    assert('create: prepare runs before create_vault', JSON.stringify(corder) === '["__prepare_switch","create_vault"]', JSON.stringify(corder));
+
+    resetMock();
+    await _vaultManagerOpenFolder();
+    const forder = invokeLog.map(c => c.cmd).filter(c => c === '__prepare_switch' || c === 'add_vault' || c === 'open_vault');
+    assert('open folder: prepare runs after the picker, before open_vault',
+      JSON.stringify(forder) === '["add_vault","__prepare_switch","open_vault"]', JSON.stringify(forder));
+
+    // Backend kept the old vault: the switch is rolled back.
+    resetMock();
+    mockOpenElsewhere = true;
+    await _vaultManagerOpen('idA', { replace: true });
+    assert('failed open rolls the switch back', invokeLog.some(c => c.cmd === '__abort_switch'));
+  } catch (e) {
+    assert('scenario 2c threw: ' + (e && e.message), false);
+  } finally {
+    mockOpenElsewhere = false;
+    state.vaultOpen = false;
+    state.activeVaultId = null;
+    closeVaultManager(true);
   }
 
   // ── 3. Create sub-form confirm invokes create_vault { parent, name } ──────

@@ -28,7 +28,8 @@
 //! use a short timeout instead of waiting 60s.
 
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::fsio::VaultError;
 
@@ -56,6 +57,23 @@ struct Job {
 pub struct WorkerHandle {
     tx: mpsc::Sender<Job>,
     watchdog: Duration,
+    running: RunningSince,
+}
+
+/// When the job the worker is executing right now started (`None` while
+/// idle). Written only by the worker thread, so it can never be left set
+/// after the job really finished.
+type RunningSince = Arc<Mutex<Option<Instant>>>;
+
+/// True while the running job has outlived the watchdog (a stalled network
+/// mount). Every job queued behind it would wait a full watchdog only to be
+/// skipped, so submitters fail fast instead: without this, vault teardown's
+/// four back-to-back flushes froze the app for about four minutes.
+fn is_wedged(running: &RunningSince, watchdog: Duration) -> bool {
+    running
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some_and(|t| t.elapsed() >= watchdog)
 }
 
 impl WorkerHandle {
@@ -70,6 +88,11 @@ impl WorkerHandle {
     where
         F: FnOnce() -> Result<(), VaultError> + Send + 'static,
     {
+        if is_wedged(&self.running, self.watchdog) {
+            return Err(VaultError::Io(
+                "watchdog: an earlier file mutation is still stuck; try again later".into(),
+            ));
+        }
         let (reply_tx, reply_rx) = mpsc::channel();
         let (started_tx, started_rx) = mpsc::channel();
         let job = Job {
@@ -139,6 +162,7 @@ pub struct FsioWorker {
     tx: Option<mpsc::Sender<Job>>,
     join: Option<std::thread::JoinHandle<()>>,
     watchdog: Duration,
+    running: RunningSince,
 }
 
 impl FsioWorker {
@@ -150,6 +174,8 @@ impl FsioWorker {
     /// Spawn a worker with a custom watchdog (used by tests to avoid a 60s wait).
     pub fn spawn_with_watchdog(watchdog: Duration) -> Self {
         let (tx, rx) = mpsc::channel::<Job>();
+        let running: RunningSince = Arc::default();
+        let worker_running = Arc::clone(&running);
         let join = std::thread::Builder::new()
             .name("jasper-fsio-worker".into())
             .spawn(move || {
@@ -169,6 +195,8 @@ impl FsioWorker {
                     if job.started.send(()).is_err() {
                         continue;
                     }
+                    *worker_running.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some(Instant::now());
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job.run))
                         .unwrap_or_else(|payload| {
                             let msg = payload
@@ -178,6 +206,7 @@ impl FsioWorker {
                                 .unwrap_or_else(|| "mutation job panicked".into());
                             Err(VaultError::Io(msg))
                         });
+                    *worker_running.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     // A timed-out caller has already dropped its receiver; the
                     // late send is harmless (Err, ignored).
                     let _ = job.reply.send(result);
@@ -188,6 +217,7 @@ impl FsioWorker {
             tx: Some(tx),
             join: Some(join),
             watchdog,
+            running,
         }
     }
 
@@ -202,6 +232,7 @@ impl FsioWorker {
                 .clone()
                 .expect("FsioWorker::handle called on a live (non-dropped) worker"),
             watchdog: self.watchdog,
+            running: Arc::clone(&self.running),
         }
     }
 
@@ -392,6 +423,7 @@ mod tests {
         let w1 = WorkerHandle {
             tx: handle1,
             watchdog: Duration::from_millis(50),
+            running: Arc::clone(&worker.running),
         };
         let t1 = std::thread::spawn(move || {
             w1.submit(move || {
@@ -421,6 +453,12 @@ mod tests {
 
         let _ = release_tx.send(());
         let _ = t1.join().unwrap();
+        // t1's submit returned at the watchdog, so the stalled job may still be
+        // finishing; until it does, submits fail fast (see `is_wedged`).
+        let idle_by = std::time::Instant::now() + Duration::from_secs(2);
+        while worker.running.lock().unwrap().is_some() && std::time::Instant::now() < idle_by {
+            std::thread::yield_now();
+        }
         // Flush a third job to ensure the worker finished draining job 2.
         worker.submit(|| Ok(())).unwrap();
         assert_eq!(
@@ -428,6 +466,42 @@ mod tests {
             0,
             "abandoned second job must be skipped after queue timeout"
         );
+    }
+
+    // ── A wedged job makes later submits fail fast, then recovers ──
+    #[test]
+    fn submit_fails_fast_while_a_job_is_wedged() {
+        let watchdog = Duration::from_millis(100);
+        let worker = FsioWorker::spawn_with_watchdog(watchdog);
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let stuck = worker.submit(move || {
+            let _ = release_rx.recv_timeout(Duration::from_secs(5));
+            Ok(())
+        });
+        assert!(matches!(stuck, Err(VaultError::Io(ref m)) if m.contains("watchdog")));
+
+        // The stuck job is past the watchdog: four teardown-style flushes
+        // must not each wait out a full watchdog in the queue.
+        let start = std::time::Instant::now();
+        for _ in 0..4 {
+            assert!(worker.submit(|| Ok(())).is_err());
+        }
+        assert!(
+            start.elapsed() < watchdog,
+            "submits waited behind a wedged job: {:?}",
+            start.elapsed()
+        );
+
+        // Once it finishes, the worker accepts work again.
+        release_tx.send(()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while is_wedged(&worker.running, watchdog) {
+            assert!(std::time::Instant::now() < deadline, "never un-wedged");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        worker
+            .submit(|| Ok(()))
+            .expect("worker recovers after the job ends");
     }
 
     // Local Mutex import alias to avoid pulling std::sync::Mutex into the test

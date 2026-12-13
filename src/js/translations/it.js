@@ -264,6 +264,7 @@ TRANSLATIONS["it"] = {
   "bases.kanban_move_failed": "Impossibile spostare la scheda: ${message}",
   "bases.kanban_link_error": "Spostata, ma l'aggiornamento dei link non è riuscito: ${message}",
   "bases.kanban_unsaved": "Salva questa nota prima di spostarne la scheda.",
+  "unsaved.discard_confirm": "Alcune modifiche non sono state salvate. Continuare e perderle?",
   "bases.kanban_no_group": "Aggiungi una proprietà groupBy a questa vista per mostrare le colonne.",
   "generic.close": "Chiudi",
   "generic.blank": "Vuoto",

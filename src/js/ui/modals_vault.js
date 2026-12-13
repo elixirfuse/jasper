@@ -100,10 +100,13 @@ async function _vaultManagerOpen(id, opts) {
       closeVaultManager(true);
       return;
     }
+    // Flush + unload the outgoing vault BEFORE the backend switches roots.
+    if (!(await _prepareVaultSwitch())) return;
     const nodes = await api.openVault(id);
     await _applyOpenedVault(nodes, { id, path: _vaultPathById.get(id) || '' });
     closeVaultManager(true);
   } catch (err) {
+    await _abortVaultSwitch();
     // The backend focused the window that already has this vault open.
     if (err && err.code === 'AlreadyExists') {
       showToast(I18n.t('vault.open_elsewhere'));
@@ -231,6 +234,7 @@ async function _vaultManagerCreateConfirm(mode) {
   if (!parent) { showToast(I18n.t('vault.need_location')); return; }
   try {
     const { copyFrom, copy } = _vaultCopySelection();
+    if (!(await _prepareVaultSwitch())) return; // before the backend opens the new vault
     const nodes = mode
       ? await api.createVault(parent, name, copyFrom, copy, mode)
       : await api.createVault(parent, name, copyFrom, copy);
@@ -238,6 +242,7 @@ async function _vaultManagerCreateConfirm(mode) {
     await _applyOpenedVault(nodes);
     closeVaultManager(true);
   } catch (err) {
+    await _abortVaultSwitch();
     if (!mode && err && err.code === 'AlreadyExists' && typeof api.inspectVaultTarget === 'function') {
       let info = null;
       try { info = await api.inspectVaultTarget(parent, name); } catch (_) { info = null; }
@@ -262,11 +267,13 @@ function _vaultManagerBrowseWithout() {
 
 async function _vaultManagerOpenFolder() {
   try {
-    const nodes = await api.selectVault();
+    // beforeOpen runs after the picker, so cancelling it unloads nothing.
+    const nodes = await api.selectVault({ beforeOpen: _prepareVaultSwitch });
     if (!nodes) return; // cancelled
     await _applyOpenedVault(nodes);
     closeVaultManager(true);
   } catch (err) {
+    await _abortVaultSwitch();
     showToast(`${I18n.t('vault.open_failed')}: ${err.message || err.code}`);
   }
 }

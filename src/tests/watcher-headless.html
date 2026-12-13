@@ -362,6 +362,120 @@ async function runEventTest() {
     'content=' + raceTab.content
   );
 
+  // ── Data-loss regression (2026-12-13): a workspace.json changed on another
+  // device must not discard unsaved editor text when it replaces the layout.
+  {
+    const writes = [];
+    const realWrite = api.writeFile;
+    api.writeFile = (p, c) => { writes.push({ p, c }); return Promise.resolve(); };
+    const other = serializeWorkspace(createInitialWorkspace());
+    const ws = createInitialWorkspace();
+    const lf = ws.root;
+    lf.tabs = [{ id: 'u1', type: 'md', title: 'u', path: 'u.md', content: 'unsaved words', dirty: true }];
+    lf.activeTabId = 'u1';
+    state.workspace = ws;
+    // Leak regression: the replaced tree's live editor is destroyed.
+    let destroyedEditor = false;
+    editorHandles.set(lf.id, { _tabId: 'u1', destroy() { destroyedEditor = true; } });
+    const adopted = await _applyWorkspaceReload(other);
+    assert('external workspace reload destroys the replaced panes\' editors',
+      destroyedEditor && !editorHandles.has(lf.id));
+    assert('external workspace reload writes unsaved text before replacing tabs',
+      writes.some(w => w.p === 'u.md' && w.c === 'unsaved words'), JSON.stringify(writes));
+    assert('external workspace reload is adopted once nothing is dirty', adopted && state.workspace !== ws);
+
+    // The save fails: keep the local layout (and the text) instead.
+    api.writeFile = () => Promise.reject({ code: 'Io', message: 'disk full' });
+    const ws2 = createInitialWorkspace();
+    ws2.root.tabs = [{ id: 'u2', type: 'md', title: 'u', path: 'u.md', content: 'still unsaved', dirty: true }];
+    ws2.root.activeTabId = 'u2';
+    state.workspace = ws2;
+    const adopted2 = await _applyWorkspaceReload(other);
+    assert('external workspace reload is skipped while a tab cannot be saved',
+      !adopted2 && state.workspace === ws2 && ws2.root.tabs[0].content === 'still unsaved');
+    api.writeFile = realWrite;
+  }
+
+  // ── Ordering regression (2026-12-13): write commands run off the main
+  // thread, so saves to one path are chained: the second invoke is not issued
+  // until the first settles (an older autosave can never land last).
+  {
+    const realInvoke = window.__TAURI__.core.invoke;
+    const issued = [];
+    let releaseFirst;
+    window.__TAURI__.core.invoke = (cmd, args) => {
+      if (cmd !== 'write_file') return realInvoke(cmd, args);
+      issued.push(args.rel + ':' + args.contents);
+      if (args.contents === 'old') return new Promise(r => { releaseFirst = r; });
+      return Promise.resolve(null);
+    };
+    const p1 = api.writeFile('same.md', 'old');
+    const p2 = api.writeFile('same.md', 'new');
+    const p3 = api.writeFile('other.md', 'x');
+    await new Promise(r => setTimeout(r, 0));
+    assert('second write to the same path waits for the first',
+      issued.join(',') === 'same.md:old,other.md:x', issued.join(','));
+    releaseFirst(null);
+    await Promise.all([p1, p2, p3]);
+    assert('queued write runs after the first settles',
+      issued.join(',') === 'same.md:old,other.md:x,same.md:new', issued.join(','));
+
+    // Vault switch waits for a write already in flight before opening the
+    // next vault (write_file resolves its root off the main thread).
+    let releaseLate;
+    window.__TAURI__.core.invoke = (cmd, args) => {
+      if (cmd !== 'write_file') return realInvoke(cmd, args);
+      return new Promise(r => { releaseLate = r; });
+    };
+    api.writeFile('late.md', 'x');
+    state.workspace = createInitialWorkspace();
+    state.vaultSwitching = false;
+    let prepared = false;
+    const prep = _prepareVaultSwitch().then(() => { prepared = true; });
+    await new Promise(r => setTimeout(r, 5));
+    const waited = !prepared;
+    releaseLate(null);
+    await prep;
+    state.vaultSwitching = false;
+    assert('vault switch waits for a write already in flight', waited && prepared);
+    window.__TAURI__.core.invoke = realInvoke;
+  }
+
+  // ── Data-loss regression (2026-12-13): quit / vault switch with a save that
+  // failed must ask before dropping the text, and cancelling keeps it.
+  {
+    const realWrite = api.writeFile;
+    api.writeFile = () => Promise.reject({ code: 'Io', message: 'disk full' });
+    const ws3 = createInitialWorkspace();
+    ws3.root.tabs = [{ id: 'q1', type: 'md', title: 'q', path: 'q.md', content: 'text', dirty: true }];
+    ws3.root.activeTabId = 'q1';
+    state.workspace = ws3;
+    let destroyed = false;
+    let closeCb = null;
+    window.__TAURI__.window = { getCurrentWindow: () => ({
+      onCloseRequested(cb) { closeCb = cb; return Promise.resolve(() => {}); },
+      destroy() { destroyed = true; return Promise.resolve(); },
+    }) };
+    const realConfirm = window.confirm;
+    let asked = 0;
+    window.confirm = () => { asked++; return false; };
+    registerCloseFlush();
+    await closeCb({ preventDefault() {} });
+    assert('quit with a failed save asks, and cancel keeps the window', asked === 1 && !destroyed, 'asked=' + asked);
+    window.confirm = () => true;
+    await closeCb({ preventDefault() {} });
+    assert('quit proceeds once losing the unsaved text is accepted', destroyed);
+
+    window.confirm = () => false;
+    state.vaultSwitching = false;
+    const switched = await _prepareVaultSwitch();
+    assert('vault switch with a failed save is cancelled when the user keeps the text',
+      switched === false && !state.vaultSwitching);
+    window.confirm = realConfirm;
+    api.writeFile = realWrite;
+    delete window.__TAURI__.window;
+  }
+
   printResults();
 }
 

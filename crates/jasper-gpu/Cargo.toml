@@ -32,8 +32,8 @@ thiserror = "2"
 gpui = { version = "0.2.2", optional = true }
 
 # Not used directly. A version cap: gpui 0.2.2 pulls xattr 0.2.3, which needs
-# libc::ENOATTR, removed for Linux in libc 0.2.190. Cargo.lock is git-ignored,
-# so only a manifest bound holds it. Drop once gpui moves off xattr 0.2.
+# libc::ENOATTR, removed for Linux in libc 0.2.190. Kept as a manifest bound so
+# a `cargo update` cannot lift it. Drop once gpui moves off xattr 0.2.
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = { version = ">=0.2, <0.2.190", optional = true }
 

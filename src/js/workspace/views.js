@@ -266,7 +266,7 @@ function renderEditorForActiveTab(leafId) {
   // The empty-tab action menu belongs only to the 'empty' view; clear it here
   // so every other view starts clean (the 'empty' mount re-adds it).
   if (editorContent) {
-    editorContent.classList.remove('has-empty-menu');
+    editorContent.classList.remove('has-empty-menu', 'has-attachment');
     editorContent.querySelector('.empty-tab-menu')?.remove();
   }
 

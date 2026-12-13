@@ -60,3 +60,37 @@ fn resolved_link_keeps_its_subpath() {
     assert!(html.contains("href=\"N/Note.md#My Heading\""), "{html}");
     assert!(html.contains("href=\"N/Note.md#^b1\""), "{html}");
 }
+
+#[test]
+fn media_embeds_render_as_audio_and_video_elements() {
+    // An `<img>` for a video showed one still frame, and a click opened the
+    // image viewer. Audio/video embeds get their own element with controls.
+    let resolve = |t: &str| Some(t.to_string());
+    let html = render("![[clips/My Clip.MP4]]\n\n![[song.mp3]]", resolve);
+    assert!(
+        html.contains("<video src=\"clips/My Clip.MP4\" controls"),
+        "video embed not rendered as <video>: {html}"
+    );
+    assert!(
+        html.contains("<audio src=\"song.mp3\" controls"),
+        "audio embed not rendered as <audio>: {html}"
+    );
+    assert!(
+        !html.contains("<img"),
+        "media embed still emitted <img>: {html}"
+    );
+}
+
+#[test]
+fn pdf_and_image_embeds_stay_img() {
+    // The PDF post-processor selects `img[src$=".pdf"]`; images are unchanged.
+    let html = render("![[doc.pdf]]\n\n![[pic.png]]", |t| Some(t.to_string()));
+    assert!(
+        html.contains("<img src=\"doc.pdf\""),
+        "pdf embed changed: {html}"
+    );
+    assert!(
+        html.contains("<img src=\"pic.png\""),
+        "image embed changed: {html}"
+    );
+}

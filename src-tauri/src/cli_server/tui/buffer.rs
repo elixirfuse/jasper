@@ -1,3 +1,6 @@
+/// Longest line the TUI keeps (chars), far past any real command.
+pub const MAX_LINE_CHARS: usize = 4096;
+
 /// A single-line, cursor-addressable text buffer. All positions are in
 /// `char`s (not bytes), so cursor arithmetic works correctly with
 /// multi-byte UTF-8 input.
@@ -33,8 +36,13 @@ impl LineBuffer {
         self.chars.is_empty()
     }
 
-    /// Insert `c` at the cursor and advance the cursor past it.
+    /// Insert `c` at the cursor and advance the cursor past it. Ignored once
+    /// the line holds [`MAX_LINE_CHARS`]: the keys come from a local socket
+    /// client, which must not grow the buffer without bound.
     pub fn insert(&mut self, c: char) {
+        if self.chars.len() >= MAX_LINE_CHARS {
+            return;
+        }
         self.chars.insert(self.cursor, c);
         self.cursor += 1;
     }

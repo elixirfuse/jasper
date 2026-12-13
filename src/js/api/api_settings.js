@@ -236,7 +236,7 @@ Object.assign(api, {
   // Persist the full core plugin enable-state map to
   // .jasper/core-plugins.json.
   setCorePlugins(states) {
-    return window.__TAURI__.core.invoke('set_core_plugins', { states })
+    return _serialWrite('.jasper/core-plugins.json', () => window.__TAURI__.core.invoke('set_core_plugins', { states }))
       .catch(err => { throw _normaliseError(err); });
   },
 
@@ -250,7 +250,7 @@ Object.assign(api, {
   // Persist the community plugin enabled-ids list to
   // .jasper/community-plugins.json.
   setCommunityPlugins(ids) {
-    return window.__TAURI__.core.invoke('set_community_plugins', { ids })
+    return _serialWrite('.jasper/community-plugins.json', () => window.__TAURI__.core.invoke('set_community_plugins', { ids }))
       .catch(err => { throw _normaliseError(err); });
   },
 
@@ -338,7 +338,7 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
   setCssSnippetEnabled(name, enabled) {
-    return window.__TAURI__.core.invoke('set_css_snippet_enabled', { name, enabled })
+    return _serialWrite('.jasper/snippets.json', () => window.__TAURI__.core.invoke('set_css_snippet_enabled', { name, enabled }))
       .catch(err => { throw _normaliseError(err); });
   },
   openSnippetsFolder() {

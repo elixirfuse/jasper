@@ -264,6 +264,7 @@ TRANSLATIONS["ru"] = {
   "bases.kanban_move_failed": "Не удалось переместить карточку: ${message}",
   "bases.kanban_link_error": "Перемещено, но обновить ссылки не удалось: ${message}",
   "bases.kanban_unsaved": "Сохраните заметку, прежде чем перемещать её карточку.",
+  "unsaved.discard_confirm": "Некоторые изменения не удалось сохранить. Продолжить и потерять их?",
   "bases.kanban_no_group": "Добавьте свойство groupBy в это представление, чтобы показать столбцы.",
   "generic.close": "Закрыть",
   "generic.blank": "Пусто",

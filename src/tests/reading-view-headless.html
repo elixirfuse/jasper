@@ -1213,6 +1213,32 @@ async function runTests() {
       && embedHost.querySelectorAll('img').length === 1,
     embedHost.innerHTML);
 
+  // ── 12. Stale render regression (2026-12-13): note A's render still awaiting
+  // its media rewrite must not run post-processors once note B took the pane
+  // (the .reading-view-body element is reused, so isConnected stays true).
+  {
+    const leafId = getActiveLeaf(state.workspace).id;
+    const tA = { id: 'stA', type: 'md', path: 'A.md', content: 'a', readingView: true, _renderedHtml: '<p>A</p>' };
+    const tB = { id: 'stB', type: 'md', path: 'B.md', content: 'b', readingView: true, _renderedHtml: '<p>B</p>' };
+    const realRewrite = window._rewriteMediaSrcs, realPP = window.runPostProcessors;
+    const ran = [];
+    let releaseA;
+    let first = true;
+    window._rewriteMediaSrcs = () => {
+      if (first) { first = false; return new Promise(r => { releaseA = r; }); }
+      return Promise.resolve();
+    };
+    window.runPostProcessors = async (_el, path) => { ran.push(path); };
+    const pA = _showReadingView(tA, leafId);
+    await new Promise(r => setTimeout(r, 0));
+    await _showReadingView(tB, leafId);
+    releaseA();
+    await pA;
+    window._rewriteMediaSrcs = realRewrite; window.runPostProcessors = realPP;
+    assert('a superseded reading render runs no post-processors on the next note',
+      ran.join(',') === 'B.md', ran.join(','));
+  }
+
   printResults();
 }
 

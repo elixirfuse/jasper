@@ -1,12 +1,12 @@
 use crate::session::VaultSession;
 use std::path::{Path, PathBuf};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 use super::super::helpers::{
     flush_hotkeys, flush_types_config, flush_vault_config, flush_workspace,
 };
 use super::types::{CreateVaultMode, VaultTargetInfo};
-use crate::{save_global, VaultError};
+use crate::VaultError;
 
 /// Seed content for a freshly-created vault so it isn't empty on first open —
 /// mirrors the built-in Welcome shown on first run.
@@ -273,6 +273,42 @@ pub(crate) fn prepare_new_vault_dir_with_remover<'a>(
     Ok(child)
 }
 
+/// Run a vault lifecycle body (open, close, switch, create, registry removal)
+/// on the blocking pool, as the one lifecycle operation in flight
+/// (`lifecycle_gate`). Sessions of windows destroyed since the last one are
+/// torn down first.
+///
+/// These bodies used to be sync commands on the main thread and were the
+/// app's longest freezes (flushes behind the 60 s mutation watchdog, the tree
+/// read, the worker join). Nothing in `body` may wait for the main thread: no
+/// window getter (`is_resizable`, `current_monitor`, ...), no dialog.
+pub(crate) async fn lifecycle<T, F>(app: &AppHandle, body: F) -> T
+where
+    T: Send + 'static,
+    F: FnOnce(&AppHandle, &crate::AppState) -> T + Send + 'static,
+{
+    let app = app.clone();
+    super::super::helpers::blocking(move || {
+        let app_state = app.state::<crate::AppState>();
+        app_state.lifecycle.run(
+            |session, keep_open| retire_session(session, &app, keep_open),
+            || body(&app, &app_state),
+        )
+    })
+    .await
+}
+
+/// Tear down every session queued by a destroyed window, on this thread.
+pub(crate) fn drain_retiring(app: &AppHandle) {
+    let Some(app_state) = app.try_state::<crate::AppState>() else {
+        return;
+    };
+    app_state.lifecycle.run(
+        |session, keep_open| retire_session(session, app, keep_open),
+        || (),
+    );
+}
+
 /// Teardown the currently-open vault: flush config/hotkeys/workspace, clear the
 /// registry `open` flag, persist, and reset all in-memory vault state. Used by
 /// [`close_vault`] and by vault-switch paths ([`open_vault`], [`set_vault`]) so
@@ -304,11 +340,19 @@ pub(crate) fn teardown_current_vault(state: &VaultSession, app: &AppHandle) {
     } else if let Some(entry) = cfg.vaults.get_mut(&id) {
         entry.open = false;
     }
-    if let Err(e) = save_global(app, &cfg) {
+    drop(cfg);
+    if let Err(e) = crate::config::persist(app, &state.config) {
         eprintln!("[teardown] persist failed: {e:?}");
     }
-    drop(cfg);
-    crate::commands::webviewer::close_all_webviews(app);
+    // Only this window's web viewers (and its floating pop-outs'): closing
+    // one window's vault must not close another window's viewers.
+    let group = app
+        .try_state::<crate::AppState>()
+        .map(|s| s.window_group(&state.label))
+        .unwrap_or_else(|| vec![state.label.clone()]);
+    for label in &group {
+        crate::commands::webviewer::close_all_for_window(app, label);
+    }
     if was_temporary {
         let _ = crate::delete_window_state(app, &id);
     }
@@ -335,7 +379,8 @@ pub(crate) fn teardown_current_vault(state: &VaultSession, app: &AppHandle) {
     *state.mutator.lock().unwrap() = None;
 }
 
-/// A vault window was destroyed: release its session. When other vault
+/// A vault window was destroyed: release its session. Runs under the lifecycle
+/// gate, through [`lifecycle`] / [`drain_retiring`] only. When other vault
 /// windows remain (the user closed just this one), the vault is torn down and
 /// its registry `open` flag cleared, like Obsidian closing one vault window.
 /// When the app is quitting (or this was the last window), state is flushed

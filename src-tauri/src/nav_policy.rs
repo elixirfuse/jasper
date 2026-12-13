@@ -305,8 +305,9 @@ fn remember_scheme_best_effort(webview: &Webview<Wry>, scheme: &str) {
         return;
     };
     // Mutate the in-memory config under its lock (single source of truth),
-    // then persist the snapshot.
-    let cfg_snapshot = {
+    // release it, then persist: this runs on a dialog callback thread, so
+    // the save must be ordered against saves from other threads.
+    {
         let mut g = match state.config.lock() {
             Ok(g) => g,
             Err(_) => return,
@@ -314,9 +315,8 @@ fn remember_scheme_best_effort(webview: &Webview<Wry>, scheme: &str) {
         if !g.open_schemes.insert(scheme.to_string()) {
             return; // already remembered
         }
-        g.clone()
-    };
-    if let Err(e) = crate::save_global(app, &cfg_snapshot) {
+    }
+    if let Err(e) = crate::config::persist(app, &state.config) {
         eprintln!("[nav_policy] failed to persist open_schemes: {e:?}");
     }
 }

@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # release.yml calls this whole workflow and refuses to build installers
+  # unless it passes, so a tag can never ship code that is red here.
+  workflow_call:
 
 # Cancel superseded runs on the same branch/PR.
 concurrency:
@@ -19,6 +22,11 @@ jobs:
       matrix:
         platform: [ubuntu-22.04, macos-latest, windows-latest]
     runs-on: ${{ matrix.platform }}
+    env:
+      # No debug info in test binaries. With it, linking the workspace's test
+      # executables ran the ubuntu runner out of disk/memory and `ld` died
+      # with SIGBUS (signal 7). Backtraces still carry function names.
+      CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
       - uses: actions/checkout@v5
 
@@ -54,13 +62,13 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: cargo clippy (workspace)
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: cargo clippy (jasper sync feature)
-        run: cargo clippy -p jasper --features sync --all-targets -- -D warnings
+        run: cargo clippy --locked -p jasper --features sync --all-targets -- -D warnings
 
       - name: cargo test (workspace)
-        run: cargo test --workspace --all-targets
+        run: cargo test --locked --workspace --all-targets
 
   jasper-gpu-native:
     name: jasper-gpu native (${{ matrix.platform }})
@@ -105,10 +113,10 @@ jobs:
           workspaces: '. -> target'
 
       - name: cargo clippy (jasper-gpu --features gpui)
-        run: cargo clippy -p jasper-gpu --features gpui --all-targets -- -D warnings
+        run: cargo clippy --locked -p jasper-gpu --features gpui --all-targets -- -D warnings
 
       - name: cargo test (jasper-gpu --features gpui)
-        run: cargo test -p jasper-gpu --features gpui --lib
+        run: cargo test --locked -p jasper-gpu --features gpui --lib
 
   frontend:
     name: frontend (playwright, headless)
@@ -150,11 +158,8 @@ jobs:
         run: cargo install cargo-audit --locked
 
       - name: cargo audit
-        # Cargo.lock is git-ignored, so the build jobs resolve dependencies at
-        # run time; resolve the same way here and audit that result.
-        run: |
-          cargo generate-lockfile
-          cargo audit
+        # Audits the committed Cargo.lock, the one every build uses (--locked).
+        run: cargo audit
 
       - name: Setup node
         uses: actions/setup-node@v5

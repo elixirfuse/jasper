@@ -188,6 +188,41 @@ window.__TAURI__ = {
     w = lastSet();
     assert('Clear writes empty value', w && w.args.key === 'due' && w.args.value === '');
     assert('cleared button shows placeholder', btn('due').classList.contains('is-empty'));
+
+    // ── Data-loss regression (2026-12-13): the note is open with unsaved
+    // edits. The backend write is echo-suppressed, so the editor buffer must
+    // be saved BEFORE the write and reloaded AFTER it, or the next autosave
+    // puts the old frontmatter back.
+    const order = [];
+    const openTab = { id: 't1', path: 'note.md', dirty: true };
+    const openLeaf = { id: 'L1', tabs: [openTab] };
+    window._baseOpenTabsFor = (p) => (p === 'note.md' ? [{ leaf: openLeaf, t: openTab }] : []);
+    window.saveActiveTab = async (tabId) => { order.push('save:' + tabId); openTab.dirty = false; };
+    window._refreshCleanTabFromDisk = (leaf, t) => { order.push('refresh:' + t.id); };
+    const setCount = () => _invocations.filter(i => i.cmd === 'set_frontmatter_property').length;
+    const origInvoke = window.__TAURI__.core.invoke;
+    window.__TAURI__.core.invoke = (cmd, args) => {
+      if (cmd === 'set_frontmatter_property') order.push('set');
+      return origInvoke(cmd, args);
+    };
+    btn('due').click();
+    key('ArrowRight'); key('Enter');
+    await tick();
+    assert('dirty open tab is saved before the write and reloaded after it',
+      order.join(',') === 'save:t1,set,refresh:t1', order.join(','));
+
+    // Save fails (tab stays dirty): nothing is written underneath it.
+    order.length = 0;
+    openTab.dirty = true;
+    window.saveActiveTab = async () => { order.push('save-failed'); };
+    const n = setCount();
+    btn('due').click();
+    key('ArrowRight'); key('Enter');
+    await tick();
+    assert('failed save writes nothing underneath the unsaved buffer',
+      setCount() === n && !order.includes('set'), order.join(','));
+    window.__TAURI__.core.invoke = origInvoke;
+    delete window._baseOpenTabsFor; delete window.saveActiveTab; delete window._refreshCleanTabFromDisk;
   } catch (e) {
     assert('no exception', false, String(e && e.stack || e));
   }

@@ -106,3 +106,46 @@ fn config_round_trip_and_corrupt_fallback() {
     assert_eq!(loaded.sites[0].slug, "my-notes");
     assert_eq!(loaded.sites[0].options.site_name, "My Notes");
 }
+
+/// Two publish commands that overlap (they run on different threads) must
+/// both land. The first edit is held open while the second runs, which is
+/// the interleaving that used to drop the second one's change.
+#[test]
+fn overlapping_config_updates_both_survive() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let lock = std::sync::Mutex::new(());
+    let site = |id: &str| PublishSite {
+        id: id.into(),
+        slug: id.into(),
+        name: id.into(),
+        base_url: String::new(),
+        options: SiteOptions::default(),
+        included_folders: Vec::new(),
+        excluded_folders: Vec::new(),
+    };
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            update_publish_config(root, &lock, |cfg| {
+                cfg.sites.push(site("first"));
+                entered_tx.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                Ok(())
+            })
+            .unwrap();
+        });
+        entered_rx.recv().unwrap();
+        update_publish_config(root, &lock, |cfg| {
+            cfg.sites.push(site("second"));
+            Ok(())
+        })
+        .unwrap();
+    });
+    let ids: Vec<String> = load_publish_config(root)
+        .sites
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(ids, ["first", "second"]);
+}

@@ -8,11 +8,21 @@
 
 const CANVAS_STATE = new Map();
 
+// The tab a leaf's canvas state belongs to. A leaf has ONE state but can hold
+// several canvas tabs; saves must target the tab whose model is in the state,
+// never whatever tab is active by the time a debounce fires.
+function _canvasActiveTabId(leafId) {
+  if (typeof findNodeById !== 'function' || typeof state === 'undefined' || !state.workspace) return null;
+  const leaf = findNodeById(state.workspace.root, leafId);
+  return leaf ? leaf.activeTabId || null : null;
+}
+
 function _ensureCanvasState(leafId) {
   let s = CANVAS_STATE.get(leafId);
   if (!s) {
     s = {
       leafId,
+      tabId: _canvasActiveTabId(leafId),
       model: { nodes: [], edges: [] },
       view: { offsetX: 0, offsetY: 0, scale: 1 },
       wrapperEl: null,
@@ -117,6 +127,13 @@ function requestCanvasFrame(state, opts) {
 function mountCanvasScene(leafId, sceneEl, containerEl, model, opts) {
   const state = _ensureCanvasState(leafId);
   state.leafId = leafId;
+  const tabId = (opts && opts.tabId) || state.tabId || _canvasActiveTabId(leafId);
+  if (state.tabId && tabId !== state.tabId) {
+    // Another canvas file: its undo history must not replay into this one.
+    state._undoStack = [];
+    state._redoStack = [];
+  }
+  state.tabId = tabId;
   state.filePath = (opts && opts.filePath) || state.filePath || null;
   state.wrapperEl = sceneEl || null;
   state.canvas = state.wrapperEl;
@@ -176,7 +193,10 @@ function mountCanvasScene(leafId, sceneEl, containerEl, model, opts) {
 function disposeCanvasLeaf(leafId) {
   const state = CANVAS_STATE.get(leafId);
   if (!state) return;
-  if (typeof _canvasCommitActiveEdit === 'function') _canvasCommitActiveEdit(state);
+  // Commit an in-progress edit AND write any pending debounced save now: the
+  // timer would otherwise fire after CANVAS_STATE is gone and drop the edits.
+  if (typeof flushCanvasSave === 'function') flushCanvasSave(leafId);
+  else if (typeof _canvasCommitActiveEdit === 'function') _canvasCommitActiveEdit(state);
   const cancel = typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : clearTimeout;
   if (state._rafId) { cancel(state._rafId); state._rafId = 0; }
   if (state._animRaf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(state._animRaf); state._animRaf = 0; }

@@ -16,12 +16,15 @@ use crate::VaultError;
 /// (e.g. the same family surfaced once per weight/style source); dedup
 /// happens here rather than trusting the source to already be clean.
 #[tauri::command]
-pub fn list_system_fonts() -> Result<Vec<String>, VaultError> {
-    let source = SystemSource::new();
-    let families = source
-        .all_families()
-        .map_err(|e| VaultError::Io(format!("font enumeration failed: {e}")))?;
-    Ok(normalize_families(families))
+pub async fn list_system_fonts() -> Result<Vec<String>, VaultError> {
+    crate::commands::helpers::blocking(move || {
+        let source = SystemSource::new();
+        let families = source
+            .all_families()
+            .map_err(|e| VaultError::Io(format!("font enumeration failed: {e}")))?;
+        Ok(normalize_families(families))
+    })
+    .await
 }
 
 /// Sort case-insensitively and drop case-variant duplicates. Pulled out of
@@ -46,9 +49,11 @@ mod tests {
     /// Linux, Windows) ships at least a handful of system fonts, so an empty
     /// result here means the query itself is broken, not that the host has
     /// no fonts.
-    #[test]
-    fn list_system_fonts_is_nonempty_deduped_and_sorted() {
-        let families = list_system_fonts().expect("font enumeration should succeed on CI");
+    #[tokio::test]
+    async fn list_system_fonts_is_nonempty_deduped_and_sorted() {
+        let families = list_system_fonts()
+            .await
+            .expect("font enumeration should succeed on CI");
         assert!(
             !families.is_empty(),
             "expected at least one system font family"

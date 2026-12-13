@@ -48,8 +48,15 @@
 const _loadedPlugins = new Map();
 
 // Track which plugin ids are currently loading (to prevent double-load
-// from concurrent calls).
-const _loadingPlugins = new Set();
+// from concurrent calls): id -> the in-flight load's promise.
+const _loadingPlugins = new Map();
+
+// Bumped by unloadAllPlugins. A load still awaiting (main.js read, loadCSS,
+// an async onload) when everything is unloaded, as on a vault switch, was not
+// in _loadedPlugins yet, so the unload missed it and it came up afterwards,
+// running against the next vault. Each load and each loadPlugins loop
+// carries the generation it started in and stops once it moves on.
+let _pluginLoadGen = 0;
 
 // ── Public API ──────────────────────────────────────────────────────────
 
@@ -64,11 +71,17 @@ async function loadPlugins(pluginDirs, app) {
   // Sort by id for deterministic load order.
   const sorted = [...pluginDirs].sort((a, b) => a.id.localeCompare(b.id));
 
+  const gen = _pluginLoadGen;
   for (const { id, dir } of sorted) {
+    if (gen !== _pluginLoadGen) return; // everything was unloaded meanwhile
+    // An earlier load of this id may still be finishing (or cancelling
+    // itself after an unload): wait for it rather than skip the plugin.
+    if (_loadingPlugins.has(id)) await _loadingPlugins.get(id);
+    if (gen !== _pluginLoadGen) return;
     if (_loadedPlugins.has(id)) continue;
-    if (_loadingPlugins.has(id)) continue;
     await _loadOnePlugin(id, dir, app);
   }
+  if (gen !== _pluginLoadGen) return;
 
   // Emit plugin-load event and flush queued onLayoutReady callbacks.
   if (typeof app?.workspace?.onLayoutReady === 'function') {
@@ -83,6 +96,7 @@ async function loadPlugins(pluginDirs, app) {
 // last-in-first-out). Calls onunload(), then the Component unload chain
 // (children, events, intervals). Clears CSS injection.
 async function unloadAllPlugins(app) {
+  _pluginLoadGen++; // cancels loads still in flight (see _pluginLoadGen)
   const ids = [..._loadedPlugins.keys()].reverse();
   for (const id of ids) {
     await _unloadOnePlugin(id);
@@ -99,12 +113,30 @@ async function reloadPlugins(pluginDirs, app) {
 
 // ── Single-plugin load/unload ───────────────────────────────────────────
 
-async function _loadOnePlugin(id, dir, app) {
-  _loadingPlugins.add(id);
+function _loadOnePlugin(id, dir, app) {
+  const p = _loadOnePluginInner(id, dir, app, _pluginLoadGen);
+  _loadingPlugins.set(id, p);
+  const done = () => { if (_loadingPlugins.get(id) === p) _loadingPlugins.delete(id); };
+  p.then(done, done);
+  return p;
+}
 
+// Tear down a load that was cancelled part-way. Component.unload() returns
+// early unless _loaded is set, which is false before load() and again after an
+// unload that ran while onload was still awaiting; what was registered since
+// (the CSS <style>, late onload registrations) would stay live.
+function _teardownCancelledLoad(id, instance) {
+  if (_loadedPlugins.get(id) === instance) _loadedPlugins.delete(id);
+  instance._loaded = true;
+  try { instance.unload(); } catch (err) { console.error(`[plugins] ${id}: unload after cancelled load threw`, err); }
+}
+
+async function _loadOnePluginInner(id, dir, app, gen) {
+  const cancelled = () => gen !== _pluginLoadGen;
   try {
     // 1. Read main.js, verified against its pinned hash in the same read.
     const code = await _readTrustedPluginMain(id);
+    if (cancelled()) return;
     if (!code) {
       console.warn(`[plugins] ${id}: main.js missing, unreadable, or not trusted; skipping`);
       return;
@@ -118,6 +150,7 @@ async function _loadOnePlugin(id, dir, app) {
     } catch (_) {
       manifest = null;
     }
+    if (cancelled()) return;
 
     // minAppVersion targets Obsidian's version; Jasper emulates apiVersion.
     // Warn rather than skip: most plugins run fine one minor version ahead.
@@ -153,12 +186,14 @@ async function _loadOnePlugin(id, dir, app) {
 
     // 5. Load CSS (inside Plugin.register() so it auto-removes on unload).
     await instance.loadCSS();
+    if (cancelled()) { _teardownCancelledLoad(id, instance); return; }
 
     _loadedPlugins.set(id, instance);
 
     try {
       // Plugin.load() is async — it awaits onload(), then loads children.
       await instance.load();
+      if (cancelled()) { _teardownCancelledLoad(id, instance); return; }
       console.log(`[plugins] loaded: ${id} (${manifest?.name || id})`);
     } catch (err) {
       console.error(`[plugins] ${id}: onload() threw`, err);
@@ -168,8 +203,6 @@ async function _loadOnePlugin(id, dir, app) {
     }
   } catch (err) {
     console.error(`[plugins] ${id}: failed to load`, err);
-  } finally {
-    _loadingPlugins.delete(id);
   }
 }
 

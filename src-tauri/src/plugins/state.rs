@@ -138,6 +138,22 @@ pub fn load_core_plugins(root: &Path) -> BTreeMap<String, bool> {
     states
 }
 
+/// Change `.jasper/core-plugins.json`: load, apply `f`, save, under `lock`
+/// (`VaultSession::core_plugins_lock`). The Obsidian import merges toggles
+/// into the file on the blocking pool while the settings panel can replace
+/// it from the main thread; unlocked, a replace that landed between the
+/// import's load and its save was dropped.
+pub fn update_core_plugins(
+    root: &Path,
+    lock: &std::sync::Mutex<()>,
+    f: impl FnOnce(&mut BTreeMap<String, bool>),
+) -> Result<(), SettingsError> {
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let mut states = load_core_plugins(root);
+    f(&mut states);
+    save_core_plugins(root, &states)
+}
+
 /// Atomically write `.jasper/core-plugins.json` as a JSON id->bool map.
 pub fn save_core_plugins(
     root: &Path,

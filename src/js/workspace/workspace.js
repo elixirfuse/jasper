@@ -188,9 +188,19 @@ function splitLeaf(workspace, leafId, direction) {
 // is itself removed from its parent (recursively). Closing the last leaf in
 // the whole tree resets to a fresh single empty leaf — the app must never
 // have zero panes.
+// Write a leaf's pending debounced editor/canvas saves while its tabs are still
+// in the tree: once the leaf is gone the timer's lookup finds nothing and the
+// last ~500ms of edits are dropped (the quit flush cannot find them either).
+// Same as closeTabInLeaf; both helpers load later (editor_ui.js, canvas).
+function _flushLeafSaves(leafId) {
+  if (typeof flushPendingSave === 'function') flushPendingSave(leafId);
+  if (typeof flushCanvasSave === 'function') flushCanvasSave(leafId);
+}
+
 function closeLeaf(workspace, leafId) {
   const path = findPath(workspace.root, leafId);
   if (!path.length) return;
+  _flushLeafSaves(leafId);
   const leafFrame = path[path.length - 1];
 
   if (!leafFrame.parent) {
@@ -254,6 +264,7 @@ function closeTabInLeaf(workspace, leafId, tabId) {
 function closeOtherTabs(workspace, leafId, keepTabId) {
   const leaf = findNodeById(workspace.root, leafId);
   if (!leaf || leaf.kind !== 'leaf') return;
+  _flushLeafSaves(leafId);
   leaf.tabs = leaf.tabs.filter(t => t.id === keepTabId);
   leaf.activeTabId = keepTabId;
 }

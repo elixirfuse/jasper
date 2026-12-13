@@ -46,14 +46,17 @@ pub struct FileMetadataView {
 
 /// Search the open vault with a structured query string.
 #[tauri::command]
-pub fn search_vault(query: String, state: Session) -> Result<Vec<SearchHit>, VaultError> {
-    let parsed = search::parse_query(&query);
-    let excluded = excluded(&state);
-    with_root(&state, |root| {
-        let mut hits = search::search_vault(root, &parsed);
-        hits.retain(|h| !search::is_excluded(&h.rel_path, &excluded));
-        Ok(hits)
+pub async fn search_vault(query: String, state: Session) -> Result<Vec<SearchHit>, VaultError> {
+    crate::commands::helpers::blocking(move || {
+        let parsed = search::parse_query(&query);
+        let excluded = excluded(&state);
+        with_root(&state, |root| {
+            let mut hits = search::search_vault(root, &parsed);
+            hits.retain(|h| !search::is_excluded(&h.rel_path, &excluded));
+            Ok(hits)
+        })
     })
+    .await
 }
 
 /// The open vault's excluded-file patterns.
@@ -68,20 +71,23 @@ fn excluded(state: &Session) -> Vec<String> {
 /// The file list comes from the session's cached `file_index`, not a per-call
 /// vault walk.
 #[tauri::command]
-pub fn render_markdown(
+pub async fn render_markdown(
     rel: String,
     subpath: Option<String>,
     state: Session,
 ) -> Result<String, VaultError> {
-    let mut markdown = with_root(&state, |root| crate::fsio::read_file_at(root, &rel))?;
-    if let Some(subpath) = subpath {
-        markdown = parse::slice_subpath(&markdown, &subpath);
-    }
-    let vault_files = with_root(&state, |root| Ok(state.file_index.get(root)))?;
-    let html = parse::render(&markdown, |target| {
-        metadata::resolve_target(target, &vault_files)
-    });
-    Ok(html)
+    crate::commands::helpers::blocking(move || {
+        let mut markdown = with_root(&state, |root| crate::fsio::read_file_at(root, &rel))?;
+        if let Some(subpath) = subpath {
+            markdown = parse::slice_subpath(&markdown, &subpath);
+        }
+        let vault_files = with_root(&state, |root| Ok(state.file_index.get(root)))?;
+        let html = parse::render(&markdown, |target| {
+            metadata::resolve_target(target, &vault_files)
+        });
+        Ok(html)
+    })
+    .await
 }
 
 /// Resolve a raw `[[wikilink]]` target to its vault-relative path via the same
@@ -91,12 +97,18 @@ pub fn render_markdown(
 /// Strips `#heading` / `^block` / `|alias` suffixes and honors exact rel-path
 /// matches, both of which the old linear JS stem scan missed.
 #[tauri::command]
-pub fn resolve_wikilink(target: String, state: Session) -> Result<Option<String>, VaultError> {
-    // Resolve against the whole vault (notes + canvases + attachments), not the
-    // `.md`-only cache, so a `[[MyCanvas]]` click opens the canvas instead of
-    // no-oping. Same file set `render_markdown` uses, so click and render agree.
-    let vault_files = with_root(&state, |root| Ok(state.file_index.get(root)))?;
-    Ok(metadata::resolve_target(&target, &vault_files))
+pub async fn resolve_wikilink(
+    target: String,
+    state: Session,
+) -> Result<Option<String>, VaultError> {
+    crate::commands::helpers::blocking(move || {
+        // Resolve against the whole vault (notes + canvases + attachments), not the
+        // `.md`-only cache, so a `[[MyCanvas]]` click opens the canvas instead of
+        // no-oping. Same file set `render_markdown` uses, so click and render agree.
+        let vault_files = with_root(&state, |root| Ok(state.file_index.get(root)))?;
+        Ok(metadata::resolve_target(&target, &vault_files))
+    })
+    .await
 }
 
 /// Return the backlinks for a file.
@@ -105,77 +117,89 @@ pub fn resolve_wikilink(target: String, state: Session) -> Result<Option<String>
 /// is filled here by reading the source files (#25). Backlink sets are small
 /// and a source that links many times is read once (memoised by path).
 #[tauri::command]
-pub fn get_backlinks(
+pub async fn get_backlinks(
     rel: String,
     want_snippets: Option<bool>,
     state: Session,
 ) -> Result<Vec<metadata::BacklinkHit>, VaultError> {
-    let mut hits = with_cache_read(&state, |c| Ok(c.backlinks(&rel)))?;
-    // The count badge (updateBacklinkCount) only needs `.length`, so it passes
-    // `want_snippets: false` to skip the per-source file reads below entirely.
-    if want_snippets == Some(false) {
-        return Ok(hits);
-    }
-    with_root(&state, |root| {
-        let mut file_lines: std::collections::HashMap<String, Vec<String>> =
-            std::collections::HashMap::new();
-        for hit in &mut hits {
-            if hit.line_no == 0 {
-                continue;
-            }
-            // A draft-overlay hit already carries its snippet captured from the
-            // unsaved buffer (#8). Its `line_no` is in the draft's coordinate
-            // space, so re-reading disk at that line would yield a wrong/blank
-            // preview (or read a file that doesn't exist yet). Trust the
-            // overlay's snippet and skip the disk read for this hit.
-            if !hit.snippet.is_empty() {
-                continue;
-            }
-            let lines = file_lines
-                .entry(hit.source_path.clone())
-                .or_insert_with(|| {
-                    crate::fsio::read_file_at(root, &hit.source_path)
-                        .unwrap_or_default()
-                        .lines()
-                        .map(str::to_owned)
-                        .collect()
-                });
-            if let Some(line) = lines.get(hit.line_no - 1) {
-                hit.snippet = line.trim().to_owned();
-            }
+    crate::commands::helpers::blocking(move || {
+        let mut hits = with_cache_read(&state, |c| Ok(c.backlinks(&rel)))?;
+        // The count badge (updateBacklinkCount) only needs `.length`, so it passes
+        // `want_snippets: false` to skip the per-source file reads below entirely.
+        if want_snippets == Some(false) {
+            return Ok(hits);
         }
-        Ok(())
-    })?;
-    Ok(hits)
+        with_root(&state, |root| {
+            let mut file_lines: std::collections::HashMap<String, Vec<String>> =
+                std::collections::HashMap::new();
+            for hit in &mut hits {
+                if hit.line_no == 0 {
+                    continue;
+                }
+                // A draft-overlay hit already carries its snippet captured from the
+                // unsaved buffer (#8). Its `line_no` is in the draft's coordinate
+                // space, so re-reading disk at that line would yield a wrong/blank
+                // preview (or read a file that doesn't exist yet). Trust the
+                // overlay's snippet and skip the disk read for this hit.
+                if !hit.snippet.is_empty() {
+                    continue;
+                }
+                let lines = file_lines
+                    .entry(hit.source_path.clone())
+                    .or_insert_with(|| {
+                        crate::fsio::read_file_at(root, &hit.source_path)
+                            .unwrap_or_default()
+                            .lines()
+                            .map(str::to_owned)
+                            .collect()
+                    });
+                if let Some(line) = lines.get(hit.line_no - 1) {
+                    hit.snippet = line.trim().to_owned();
+                }
+            }
+            Ok(())
+        })?;
+        Ok(hits)
+    })
+    .await
 }
 
 /// Lines that mention `rel`'s file name without linking to it.
 #[tauri::command]
-pub fn get_unlinked_mentions(rel: String, state: Session) -> Result<Vec<SearchHit>, VaultError> {
-    let excluded = excluded(&state);
-    with_root(&state, |root| {
-        let mut hits = search::unlinked_mentions(root, &rel);
-        hits.retain(|h| !search::is_excluded(&h.rel_path, &excluded));
-        Ok(hits)
+pub async fn get_unlinked_mentions(
+    rel: String,
+    state: Session,
+) -> Result<Vec<SearchHit>, VaultError> {
+    crate::commands::helpers::blocking(move || {
+        let excluded = excluded(&state);
+        with_root(&state, |root| {
+            let mut hits = search::unlinked_mentions(root, &rel);
+            hits.retain(|h| !search::is_excluded(&h.rel_path, &excluded));
+            Ok(hits)
+        })
     })
+    .await
 }
 
 /// Creation time (ms since the epoch) of every note, for the graph timelapse.
 /// Falls back to mtime where the filesystem records no birth time.
 #[tauri::command]
-pub fn get_file_times(state: Session) -> Result<HashMap<String, u64>, VaultError> {
-    with_root(&state, |root| {
-        Ok(crate::fsio::collect_md_files(root)
-            .into_iter()
-            .filter_map(|path| {
-                let rel = path.strip_prefix(root).ok()?;
-                let meta = std::fs::metadata(&path).ok()?;
-                let time = meta.created().or_else(|_| meta.modified()).ok()?;
-                let ms = time.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
-                Some((rel.to_string_lossy().replace('\\', "/"), ms as u64))
-            })
-            .collect())
+pub async fn get_file_times(state: Session) -> Result<HashMap<String, u64>, VaultError> {
+    crate::commands::helpers::blocking(move || {
+        with_root(&state, |root| {
+            Ok(crate::fsio::collect_md_files(root)
+                .into_iter()
+                .filter_map(|path| {
+                    let rel = path.strip_prefix(root).ok()?;
+                    let meta = std::fs::metadata(&path).ok()?;
+                    let time = meta.created().or_else(|_| meta.modified()).ok()?;
+                    let ms = time.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
+                    Some((rel.to_string_lossy().replace('\\', "/"), ms as u64))
+                })
+                .collect())
+        })
     })
+    .await
 }
 
 /// Overlay an unsaved editor buffer's `[[wikilink]]`s into the metadata
@@ -191,11 +215,18 @@ pub fn get_file_times(state: Session) -> Result<HashMap<String, u64>, VaultError
 /// should call this with the active editor's current buffer before it
 /// re-fetches backlinks for any target.
 #[tauri::command]
-pub fn overlay_draft_links(rel: String, content: String, state: Session) -> Result<(), VaultError> {
-    with_cache(&state, |c| {
-        c.overlay_draft(&rel, &content);
-        Ok(())
+pub async fn overlay_draft_links(
+    rel: String,
+    content: String,
+    state: Session,
+) -> Result<(), VaultError> {
+    crate::commands::helpers::blocking(move || {
+        with_cache(&state, |c| {
+            c.overlay_draft(&rel, &content);
+            Ok(())
+        })
     })
+    .await
 }
 
 /// Clear every draft overlay from the cache's separate draft store.
@@ -206,30 +237,37 @@ pub fn overlay_draft_links(rel: String, content: String, state: Session) -> Resu
 /// still-dirty tabs, so a discarded/closed draft's links vanish on the next
 /// read (Finding 5).
 #[tauri::command]
-pub fn clear_draft_overlays(state: Session) -> Result<(), VaultError> {
-    with_cache(&state, |c| {
-        c.clear_draft_overlays();
-        Ok(())
+pub async fn clear_draft_overlays(state: Session) -> Result<(), VaultError> {
+    crate::commands::helpers::blocking(move || {
+        with_cache(&state, |c| {
+            c.clear_draft_overlays();
+            Ok(())
+        })
     })
+    .await
 }
 
 /// Return every resolved link edge in the vault.
 #[tauri::command]
-pub fn get_graph_edges(state: Session) -> Result<Vec<GraphEdge>, VaultError> {
-    let excluded = excluded(&state);
-    with_cache_read(&state, |c| {
-        Ok(c.graph_edges()
-            .into_iter()
-            .filter(|(source, target, _)| {
-                !search::is_excluded(source, &excluded) && !search::is_excluded(target, &excluded)
-            })
-            .map(|(source, target, weight)| GraphEdge {
-                source,
-                target,
-                weight,
-            })
-            .collect())
+pub async fn get_graph_edges(state: Session) -> Result<Vec<GraphEdge>, VaultError> {
+    crate::commands::helpers::blocking(move || {
+        let excluded = excluded(&state);
+        with_cache_read(&state, |c| {
+            Ok(c.graph_edges()
+                .into_iter()
+                .filter(|(source, target, _)| {
+                    !search::is_excluded(source, &excluded)
+                        && !search::is_excluded(target, &excluded)
+                })
+                .map(|(source, target, weight)| GraphEdge {
+                    source,
+                    target,
+                    weight,
+                })
+                .collect())
+        })
     })
+    .await
 }
 
 /// Return every `(path, tags)` pair for indexed `.md` files, for graph
@@ -238,54 +276,63 @@ pub fn get_graph_edges(state: Session) -> Result<Vec<GraphEdge>, VaultError> {
 /// palette. Tags come back verbatim (no `#`, case preserved); the frontend
 /// lowercases for grouping.
 #[tauri::command]
-pub fn get_file_tags(state: Session) -> Result<Vec<FileTagsView>, VaultError> {
-    with_cache_read(&state, |c| {
-        Ok(c.file_tags()
-            .into_iter()
-            .map(|(path, tags)| FileTagsView { path, tags })
-            .collect())
+pub async fn get_file_tags(state: Session) -> Result<Vec<FileTagsView>, VaultError> {
+    crate::commands::helpers::blocking(move || {
+        with_cache_read(&state, |c| {
+            Ok(c.file_tags()
+                .into_iter()
+                .map(|(path, tags)| FileTagsView { path, tags })
+                .collect())
+        })
     })
+    .await
 }
 
 /// Return the parsed metadata (tags, links, frontmatter) for a single file.
 #[tauri::command]
-pub fn get_file_metadata(rel: String, state: Session) -> Result<FileMetadataView, VaultError> {
-    // Fetched before the cache read guard so a cold-index walk never runs
-    // while holding the metadata lock.
-    let vault_files = with_root(&state, |root| Ok(state.file_index.get(root)))?;
-    with_cache_read(&state, |c| {
-        let Some(file_meta) = c.files.get(&rel) else {
-            return Ok(FileMetadataView {
-                tags: Vec::new(),
-                links: Vec::new(),
-                frontmatter: None,
-                link_count: 0,
-            });
-        };
-        let Some(md) = c.meta.get(&file_meta.hash) else {
-            return Ok(FileMetadataView {
-                tags: Vec::new(),
-                links: Vec::new(),
-                frontmatter: None,
-                link_count: 0,
-            });
-        };
-        Ok(FileMetadataView {
-            link_count: md.links.len(),
-            links: md
-                .links
-                .iter()
-                .map(|l| LinkRefView {
-                    link: l.link.clone(),
-                    display: l.display.clone(),
-                    line_no: l.line,
-                    resolved: metadata::resolve_target(&l.link, &vault_files),
-                })
-                .collect(),
-            tags: md.tags.clone(),
-            frontmatter: md.frontmatter.clone(),
+pub async fn get_file_metadata(
+    rel: String,
+    state: Session,
+) -> Result<FileMetadataView, VaultError> {
+    crate::commands::helpers::blocking(move || {
+        // Fetched before the cache read guard so a cold-index walk never runs
+        // while holding the metadata lock.
+        let vault_files = with_root(&state, |root| Ok(state.file_index.get(root)))?;
+        with_cache_read(&state, |c| {
+            let Some(file_meta) = c.files.get(&rel) else {
+                return Ok(FileMetadataView {
+                    tags: Vec::new(),
+                    links: Vec::new(),
+                    frontmatter: None,
+                    link_count: 0,
+                });
+            };
+            let Some(md) = c.meta.get(&file_meta.hash) else {
+                return Ok(FileMetadataView {
+                    tags: Vec::new(),
+                    links: Vec::new(),
+                    frontmatter: None,
+                    link_count: 0,
+                });
+            };
+            Ok(FileMetadataView {
+                link_count: md.links.len(),
+                links: md
+                    .links
+                    .iter()
+                    .map(|l| LinkRefView {
+                        link: l.link.clone(),
+                        display: l.display.clone(),
+                        line_no: l.line,
+                        resolved: metadata::resolve_target(&l.link, &vault_files),
+                    })
+                    .collect(),
+                tags: md.tags.clone(),
+                frontmatter: md.frontmatter.clone(),
+            })
         })
     })
+    .await
 }
 
 const LIVE_PREVIEW_MAX_BYTES: usize = 10 * 1024 * 1024;
@@ -344,31 +391,40 @@ pub(crate) fn render_markdown_fragment_with_files(
 
 /// Parse an editor buffer into Live Preview spans (UTF-16) and resolve vault links.
 #[tauri::command]
-pub fn parse_live_preview(
+pub async fn parse_live_preview(
     content: String,
     source_rel: Option<String>,
     state: Session,
 ) -> Result<LivePreviewResponse, VaultError> {
-    let vault_files = state.vault_root().map(|root| state.file_index.get(&root));
-    let resource_prefix = state
-        .session_token()
-        .map(|token| format!("{VAULT_SCHEME}://{token}/"));
-    parse_live_preview_with_files(
-        &content,
-        source_rel.as_deref(),
-        vault_files.as_deref().map(Vec::as_slice),
-        resource_prefix,
-    )
+    crate::commands::helpers::blocking(move || {
+        let vault_files = state.vault_root().map(|root| state.file_index.get(&root));
+        let resource_prefix = state
+            .session_token()
+            .map(|token| format!("{VAULT_SCHEME}://{token}/"));
+        parse_live_preview_with_files(
+            &content,
+            source_rel.as_deref(),
+            vault_files.as_deref().map(Vec::as_slice),
+            resource_prefix,
+        )
+    })
+    .await
 }
 
 /// Render a markdown fragment (callout body / embed preview) to sanitized HTML.
 #[tauri::command]
-pub fn render_markdown_fragment(markdown: String, state: Session) -> Result<String, VaultError> {
-    let vault_files = state
-        .vault_root()
-        .map(|root| state.file_index.get(&root))
-        .unwrap_or_default();
-    render_markdown_fragment_with_files(&markdown, &vault_files)
+pub async fn render_markdown_fragment(
+    markdown: String,
+    state: Session,
+) -> Result<String, VaultError> {
+    crate::commands::helpers::blocking(move || {
+        let vault_files = state
+            .vault_root()
+            .map(|root| state.file_index.get(&root))
+            .unwrap_or_default();
+        render_markdown_fragment_with_files(&markdown, &vault_files)
+    })
+    .await
 }
 
 #[cfg(test)]

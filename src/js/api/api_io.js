@@ -67,7 +67,7 @@ Object.assign(api, {
 
   // Overwrite an *existing* file.
   writeFile(rel, contents) {
-    return window.__TAURI__.core.invoke('write_file', { rel, contents })
+    return _serialWrite(rel, () => window.__TAURI__.core.invoke('write_file', { rel, contents }))
       .catch(err => { throw _normaliseError(err); });
   },
 
@@ -87,9 +87,9 @@ Object.assign(api, {
   // overwrites instead of creating-new-with-suffix. Size-capped at 100 MB.
   writeFileBinary(rel, bytes) {
     const body = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-    return window.__TAURI__.core.invoke('write_file_binary', body, {
+    return _serialWrite(rel, () => window.__TAURI__.core.invoke('write_file_binary', body, {
       headers: { rel: encodeURIComponent(rel) },
-    }).catch(err => { throw _normaliseError(err); });
+    })).catch(err => { throw _normaliseError(err); });
   },
 
   // Create a new note; errors if the path already exists. Returns FileNode.
@@ -199,7 +199,7 @@ Object.assign(api, {
 
   // Persist the full bookmarks `items` array.
   setBookmarks(items) {
-    return window.__TAURI__.core.invoke('set_bookmarks', { items })
+    return _serialWrite('.jasper/bookmarks.json', () => window.__TAURI__.core.invoke('set_bookmarks', { items }))
       .catch(err => { throw _normaliseError(err); });
   },
 

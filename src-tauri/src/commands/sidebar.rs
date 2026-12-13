@@ -7,7 +7,7 @@ use crate::session::Session;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::helpers::{with_cache_read, with_root};
+use super::helpers::{jasper_job, with_cache_read, with_root};
 use crate::bookmarks::{load_bookmarks, save_bookmarks};
 use crate::VaultError;
 
@@ -19,25 +19,34 @@ pub struct PropertyCountView {
 
 /// Every frontmatter key in the vault with the number of files using it.
 #[tauri::command]
-pub fn get_all_properties(state: Session) -> Result<Vec<PropertyCountView>, VaultError> {
-    with_cache_read(&state, |c| {
-        Ok(c.property_counts()
-            .into_iter()
-            .map(|(key, count)| PropertyCountView { key, count })
-            .collect())
+pub async fn get_all_properties(state: Session) -> Result<Vec<PropertyCountView>, VaultError> {
+    crate::commands::helpers::blocking(move || {
+        with_cache_read(&state, |c| {
+            Ok(c.property_counts()
+                .into_iter()
+                .map(|(key, count)| PropertyCountView { key, count })
+                .collect())
+        })
     })
+    .await
 }
 
 /// Sanitized bookmark items (Obsidian `bookmarks.json` `items` array).
 #[tauri::command]
-pub fn get_bookmarks(state: Session) -> Result<Vec<Value>, VaultError> {
-    with_root(&state, |root| Ok(load_bookmarks(root)))
+pub async fn get_bookmarks(state: Session) -> Result<Vec<Value>, VaultError> {
+    crate::commands::helpers::blocking(move || with_root(&state, |root| Ok(load_bookmarks(root))))
+        .await
 }
 
-/// Persist the full bookmark item list (not a delta).
+/// Persist the full bookmark item list (not a delta). The frontend sends
+/// these one at a time (`_serialWrite`), so the last list sent is the one
+/// kept.
 #[tauri::command]
-pub fn set_bookmarks(state: Session, items: Vec<Value>) -> Result<(), VaultError> {
-    with_root(&state, |root| {
-        save_bookmarks(root, items).map_err(|e| VaultError::Io(e.to_string()))
+pub async fn set_bookmarks(state: Session, items: Vec<Value>) -> Result<(), VaultError> {
+    crate::commands::helpers::blocking(move || {
+        jasper_job(&state, move |root| {
+            save_bookmarks(root, items).map_err(|e| VaultError::Io(e.to_string()))
+        })
     })
+    .await
 }

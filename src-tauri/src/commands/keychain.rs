@@ -27,12 +27,22 @@ pub fn keychain_list(app: AppHandle) -> Result<Vec<String>, KeychainError> {
 
 /// Store (or overwrite) a secret in the OS credential store.
 #[tauri::command]
-pub fn keychain_set(app: AppHandle, name: String, value: String) -> Result<(), KeychainError> {
-    keychain::set(&backend(&app), &index_path(&app)?, &name, &value)
+pub async fn keychain_set(
+    app: AppHandle,
+    name: String,
+    value: String,
+) -> Result<(), KeychainError> {
+    crate::commands::helpers::blocking(move || {
+        keychain::set(&backend(&app), &index_path(&app)?, &name, &value)
+    })
+    .await
 }
 
 /// Remove a secret from the OS credential store and the name index.
 #[tauri::command]
-pub fn keychain_delete(app: AppHandle, name: String) -> Result<(), KeychainError> {
-    keychain::delete(&backend(&app), &index_path(&app)?, &name)
+pub async fn keychain_delete(app: AppHandle, name: String) -> Result<(), KeychainError> {
+    crate::commands::helpers::blocking(move || {
+        keychain::delete(&backend(&app), &index_path(&app)?, &name)
+    })
+    .await
 }

@@ -265,6 +265,7 @@ TRANSLATIONS["vi"] = {
   "bases.kanban_move_failed": "Không thể di chuyển thẻ: ${message}",
   "bases.kanban_link_error": "Đã di chuyển, nhưng cập nhật liên kết thất bại: ${message}",
   "bases.kanban_unsaved": "Hãy lưu ghi chú này trước khi di chuyển thẻ của nó.",
+  "unsaved.discard_confirm": "Không thể lưu một số thay đổi. Tiếp tục và mất các thay đổi đó?",
   "bases.kanban_no_group": "Thêm thuộc tính groupBy vào chế độ xem này để hiển thị các cột.",
   "generic.close": "Đóng",
   "generic.blank": "Trống",

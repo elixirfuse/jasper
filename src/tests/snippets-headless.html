@@ -81,6 +81,8 @@ window.__TAURI__ = {
     bindSnippetsControlEvents();
     syncedCb.checked = true;
     syncedCb.dispatchEvent(new Event('change', { bubbles: true }));
+    // Sent through the per-file write chain (api.js): issued on a later microtask.
+    await api.waitForPendingWrites();
     const call = invocations.find(i => i.cmd === 'set_css_snippet_enabled');
     assert('toggle invokes set_css_snippet_enabled', call && call.args.name === 'synced' && call.args.enabled === true);
 

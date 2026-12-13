@@ -66,6 +66,22 @@ pub fn atomic_write_bytes_with_mtime(
 /// `u64::try_from` range check, `UNIX_EPOCH + Duration`) lives in exactly one
 /// place — a previous version had it copy-pasted between the text and binary
 /// paths, which is how the Windows `File::open` regression slipped in.
+/// Suffix for a temp-file name, unique within this process.
+///
+/// The clock alone is not: macOS reports time in microseconds, so two threads
+/// writing in the same tick built the same name and the second failed its
+/// `create_new` with "File exists". The counter separates them; the clock
+/// keeps the name apart from a leftover of an earlier run.
+pub(crate) fn tmp_suffix() -> String {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{nanos}-{seq}")
+}
+
 fn write_via_tmp(target: &Path, contents: &[u8], mtime_ms: Option<u128>) -> Result<(), VaultError> {
     let parent = target
         .parent()
@@ -77,11 +93,7 @@ fn write_via_tmp(target: &Path, contents: &[u8], mtime_ms: Option<u128>) -> Resu
     let original_btime = std::fs::metadata(target)
         .ok()
         .and_then(|m| m.created().ok());
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|e| VaultError::Io(e.to_string()))?
-        .as_nanos();
-    let tmp = parent.join(format!(".jasper-tmp-{nanos}"));
+    let tmp = parent.join(format!(".jasper-tmp-{}", tmp_suffix()));
     // Open with create_new (O_EXCL) so any pre-existing file or symlink at the
     // temp path fails — a symlink placed by an attacker cannot redirect the write.
     let mut f = std::fs::OpenOptions::new()

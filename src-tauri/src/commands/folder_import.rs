@@ -19,28 +19,32 @@ use crate::VaultError;
 /// import can't trip the worker's 60s watchdog or starve editor saves. The
 /// echo-suppression entry is recorded BEFORE each mutation (CLAUDE.md rule).
 #[tauri::command]
-pub fn import_dropped_path(
+pub async fn import_dropped_path(
     src: String,
     dest: String,
     state: Session,
 ) -> Result<ImportReport, VaultError> {
-    let src = PathBuf::from(src);
-    if !src.is_absolute() || !take_dropped(&src) {
-        return Err(VaultError::InvalidPath(
-            "import source was not delivered by an OS drop".into(),
-        ));
-    }
-    let root = clone_root(&state)?;
-    let mut exec = |op: folder_import::ExecOp| {
-        record_write(&state, op.rel());
-        let r = root.clone();
-        run_mutation(&state, move || op.apply(&r))
-    };
-    let report = folder_import::import_path(&root, &src, &dest, &DEFAULT_IMPORT_LIMITS, &mut exec)?;
-    // Index imported notes once (O(N) index + one link recompute), since their
-    // own watcher events were echo-suppressed above.
-    index_written(&state, &root, &report.written);
-    Ok(report)
+    crate::commands::helpers::blocking(move || {
+        let src = PathBuf::from(src);
+        if !src.is_absolute() || !take_dropped(&src) {
+            return Err(VaultError::InvalidPath(
+                "import source was not delivered by an OS drop".into(),
+            ));
+        }
+        let root = clone_root(&state)?;
+        let mut exec = |op: folder_import::ExecOp| {
+            record_write(&state, op.rel());
+            let r = root.clone();
+            run_mutation(&state, move || op.apply(&r))
+        };
+        let report =
+            folder_import::import_path(&root, &src, &dest, &DEFAULT_IMPORT_LIMITS, &mut exec)?;
+        // Index imported notes once (O(N) index + one link recompute), since their
+        // own watcher events were echo-suppressed above.
+        index_written(&state, &root, &report.written);
+        Ok(report)
+    })
+    .await
 }
 
 // ── Drop allowlist ───────────────────────────────────────

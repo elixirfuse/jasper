@@ -153,3 +153,66 @@ fn global_config_default_matches_empty_json() {
     assert_eq!(def.css_theme, "jasper");
     assert_eq!(def.locale, "auto");
 }
+
+/// Config is saved from several threads. Each one changes it under the
+/// config lock, releases, then persists. Whatever order the writes land in,
+/// the file must end up equal to memory: an older snapshot written after a
+/// newer one would undo a change on disk (a revoked plugin trust returning
+/// after a restart).
+#[test]
+fn concurrent_persists_leave_the_newest_config_on_disk() {
+    use std::sync::{Arc, Barrier, Mutex};
+    const THREADS: usize = 8;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("jasper.json");
+    let config = Arc::new(Mutex::new(GlobalConfig::default()));
+    for round in 0..40 {
+        let start = Arc::new(Barrier::new(THREADS));
+        let handles: Vec<_> = (0..THREADS)
+            .map(|t| {
+                let (config, path, start) = (config.clone(), path.clone(), start.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    config
+                        .lock()
+                        .unwrap()
+                        .open_schemes
+                        .insert(format!("scheme-{round}-{t}"));
+                    persist_to(&path, &config).unwrap();
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        let raw = std::fs::read_to_string(&path).unwrap();
+        let on_disk: GlobalConfig = serde_json::from_str(&raw).unwrap();
+        assert_eq!(
+            on_disk.open_schemes,
+            config.lock().unwrap().open_schemes,
+            "round {round}: an older snapshot was written last"
+        );
+    }
+}
+
+/// Two writers to one destination must both succeed. The temp name used to
+/// come from the clock alone, and macOS reports microseconds: writers in the
+/// same tick shared a name and the loser failed with "File exists".
+#[test]
+fn concurrent_atomic_writes_to_one_file_all_succeed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.json");
+    let start = std::sync::Arc::new(std::sync::Barrier::new(8));
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let (path, start) = (path.clone(), start.clone());
+            std::thread::spawn(move || {
+                start.wait();
+                (0..200).all(|_| atomic_write_json(&path, "{}").is_ok())
+            })
+        })
+        .collect();
+    for h in handles {
+        assert!(h.join().unwrap(), "a concurrent write failed");
+    }
+}

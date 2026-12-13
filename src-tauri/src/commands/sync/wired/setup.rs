@@ -23,6 +23,21 @@ use super::{
     DeletedPage, SyncConfig, SyncError, SyncPreview,
 };
 
+/// [`SyncSlots::stop_and_wait`] off the async runtime: the join can take one
+/// git network timeout (120 s), and a runtime worker parked that long
+/// starves every other async command. A panic inside it is re-raised here,
+/// exactly as when it ran inline.
+///
+/// [`SyncSlots::stop_and_wait`]: crate::sync::cloud::runner::SyncSlots::stop_and_wait
+async fn stop_and_wait(state: &Session) {
+    let session = state.clone();
+    if let Err(e) = tokio::task::spawn_blocking(move || session.sync.stop_and_wait()).await {
+        if e.is_panic() {
+            std::panic::resume_unwind(e.into_panic());
+        }
+    }
+}
+
 // ── commands ──────────────────────────────────────────────────────────
 
 #[tauri::command]
@@ -89,7 +104,7 @@ pub async fn sync_connect(
         return Err(SyncError::Cancelled);
     }
 
-    state.sync.stop_and_wait();
+    stop_and_wait(&state).await;
     let connected = connect(&app, &id, &dir, &remote, username, &password);
     // Sync runs again whatever happened: with the new remote when it was
     // saved, with the one before it when not.
@@ -156,7 +171,7 @@ fn connect(
 pub async fn sync_disconnect(app: AppHandle, state: Session) -> Result<(), SyncError> {
     let id = vault_id(&state)?;
     let dir = dir(&app, &state)?;
-    state.sync.stop_and_wait();
+    stop_and_wait(&state).await;
     for name in [state::CONFIG_FILE, state::STATE_FILE] {
         let _ = std::fs::remove_file(dir.join(name));
     }
@@ -176,7 +191,7 @@ pub async fn sync_set_config(
     let id = vault_id(&state)?;
     let dir = dir(&app, &state)?;
     // The thread saves its own copy of the settings when a guard pauses it.
-    state.sync.stop_and_wait();
+    stop_and_wait(&state).await;
     let saved = load_settings(&dir).and_then(|settings| {
         let mut settings = settings.ok_or(SyncError::NotConnected)?;
         config.apply_to(&mut settings)?;
@@ -201,7 +216,7 @@ pub async fn sync_reset_state(app: AppHandle, state: Session) -> Result<SyncStat
         return Err(SyncError::NotConnected);
     }
     // Or the thread saves the state again right after it was set aside.
-    state.sync.stop_and_wait();
+    stop_and_wait(&state).await;
     let stamp = crate::commands::helpers::now_ms();
     let aside = dir.join(format!("state-unreadable-{stamp}.json"));
     let _ = std::fs::rename(state::state_path(&dir), aside);

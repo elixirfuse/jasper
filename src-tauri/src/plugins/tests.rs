@@ -276,3 +276,32 @@ fn scan_accepts_minimal_obsidian_manifest() {
     assert_eq!(found[0].manifest.version, "");
     assert_eq!(found[0].manifest.min_app_version, "");
 }
+
+/// The Obsidian import merges core-plugin toggles while the settings panel
+/// can write the file from another thread. The first update is held open
+/// while the second runs: both changes must be in the file afterwards.
+#[test]
+fn overlapping_core_plugin_updates_both_survive() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let lock = std::sync::Mutex::new(());
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            update_core_plugins(root, &lock, |states| {
+                states.insert("from-import".into(), true);
+                entered_tx.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            })
+            .unwrap();
+        });
+        entered_rx.recv().unwrap();
+        update_core_plugins(root, &lock, |states| {
+            states.insert("from-settings".into(), true);
+        })
+        .unwrap();
+    });
+    let states = load_core_plugins(root);
+    assert_eq!(states.get("from-import"), Some(&true));
+    assert_eq!(states.get("from-settings"), Some(&true));
+}

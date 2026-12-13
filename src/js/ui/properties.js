@@ -302,15 +302,41 @@ function _bindPropertyDatePicker(panel) {
       anchor: btn, value, kind,
       onCommit: (iso) => {
         if (path == null) return;
-        btn.dataset.propValue = iso;
-        btn.textContent = iso ? dtDisplay(iso, kind) : I18n.t('date_picker.empty');
-        btn.classList.toggle('is-empty', !iso);
-        api.setFrontmatterProperty(path, key, iso).catch(err => {
-          if (typeof showToast === 'function') showToast(err && err.message ? err.message : String(err));
-        });
+        const show = (v) => {
+          btn.dataset.propValue = v;
+          btn.textContent = v ? dtDisplay(v, kind) : I18n.t('date_picker.empty');
+          btn.classList.toggle('is-empty', !v);
+        };
+        show(iso);
+        _commitPropertyDate(path, key, iso).then(ok => { if (!ok) show(value); });
       },
     });
   });
+}
+
+// set_frontmatter_property rewrites the file underneath any open tab of this
+// note and suppresses its own watcher echo, so nothing refreshes the editor
+// buffer: the next autosave would write the OLD frontmatter back over the new
+// value. Save unsaved edits first, then reload the (now clean) tabs from disk,
+// as the kanban view does. Resolves false when nothing was written.
+async function _commitPropertyDate(path, key, iso) {
+  // Defined in bases_kanban.js / editor_ui.js / listeners.js (load later).
+  const open = typeof _baseOpenTabsFor === 'function' ? _baseOpenTabsFor(path) : [];
+  for (const { leaf, t } of open) {
+    if (t.dirty && typeof saveActiveTab === 'function') await saveActiveTab(t.id, leaf.id);
+  }
+  // A failed save already toasted; writing underneath would be overwritten.
+  if (open.some(({ t }) => t.dirty)) return false;
+  try {
+    await api.setFrontmatterProperty(path, key, iso);
+  } catch (err) {
+    if (typeof showToast === 'function') showToast(err && err.message ? err.message : String(err));
+    return false;
+  }
+  if (typeof _refreshCleanTabFromDisk === 'function') {
+    open.forEach(({ leaf, t }) => _refreshCleanTabFromDisk(leaf, t));
+  }
+  return true;
 }
 
 // _escapeHtml is defined once in file_tree.js (loads before this file).

@@ -431,6 +431,24 @@
   overflow-y: auto;
 }
 
+.cm-lp-media-embed video,
+.cm-lp-media-embed .pdf-embed-canvas {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius-sm, 4px);
+}
+.cm-lp-media-embed audio {
+  display: block;
+  width: 100%;
+}
+.cm-lp-media-embed.is-pdf {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 4px);
+  padding: 10px 14px;
+  background: var(--panel-bg);
+}
+
 .cm-lp-frontmatter-fold {
   padding: 2px 0 8px;
 }

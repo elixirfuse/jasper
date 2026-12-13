@@ -25,9 +25,21 @@ function updateWordCount() {
 }
 
 // Count from an explicit doc string (used by CM6's onChange, before the handle
-// would be re-read).
+// would be re-read). Coalesced to one count per frame: the split runs over the
+// whole note, and doing it on every keystroke of a large note (or every key
+// repeat) stalled typing. The latest doc wins.
+let _pendingWordCountDoc = null;
 function updateWordCountFromDoc(doc) {
-  _renderWordCount(doc || '');
+  const first = _pendingWordCountDoc === null;
+  _pendingWordCountDoc = doc || '';
+  if (!first) return;
+  const run = () => {
+    const text = _pendingWordCountDoc;
+    _pendingWordCountDoc = null;
+    if (text !== null) _renderWordCount(text);
+  };
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+  else setTimeout(run, 0);
 }
 
 function _renderWordCount(text) {

@@ -40,9 +40,13 @@ fn floating_subtrees() -> &'static Mutex<HashMap<String, Value>> {
 /// resize it back.
 // Tauri command arguments map 1:1 to the JS invoke payload plus injected
 // handles; bundling them into a struct would change the IPC shape.
+//
+// `async`: `WebviewWindowBuilder::build()` deadlocks on Windows when called
+// from a synchronous command (those run on the main thread, which the build
+// needs to pump). An async command runs on the async runtime instead.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
-pub fn open_floating_leaf(
+pub async fn open_floating_leaf(
     subtree: Value,
     x: f64,
     y: f64,
@@ -51,7 +55,7 @@ pub fn open_floating_leaf(
     maximized: bool,
     app: AppHandle,
     webview: tauri::Webview,
-    state: State<AppState>,
+    state: State<'_, AppState>,
 ) -> Result<String, String> {
     let n = WINDOW_COUNTER.fetch_add(1, Ordering::SeqCst);
     let label = format!("floating-{n}");
@@ -163,6 +167,16 @@ pub(crate) fn set_boot_vault(label: &str, id: &str) {
         .insert(label.to_owned(), id.to_owned());
 }
 
+/// A window spawned for vault `id` that has not taken its handoff yet.
+fn pending_boot_window(id: &str) -> Option<String> {
+    boot_vaults()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(_, v)| v.as_str() == id)
+        .map(|(label, _)| label.clone())
+}
+
 pub fn forget_boot_vault(label: &str) {
     boot_vaults()
         .lock()
@@ -208,21 +222,33 @@ pub(crate) fn spawn_vault_window(app: &AppHandle, id: &str) -> Result<String, Va
 /// when no live window has it.
 pub(crate) fn focus_vault_window(app: &AppHandle, state: &AppState, id: &str) -> Option<String> {
     let session = state.session_for_vault(id)?;
-    let win = app.get_webview_window(&session.label)?;
+    focus_window(app, &session.label).then(|| session.label.clone())
+}
+
+/// Bring window `label` to the front; false when it does not exist. Sends
+/// only (no window getter), so it is safe under the lifecycle gate.
+pub(crate) fn focus_window(app: &AppHandle, label: &str) -> bool {
+    let Some(win) = app.get_webview_window(label) else {
+        return false;
+    };
     let _ = win.unminimize();
     let _ = win.show();
     let _ = win.set_focus();
-    Some(session.label.clone())
+    true
 }
 
 /// "Open in new window" from the vault switcher: focus the window that
 /// already has vault `id` open (a vault is never open in two windows: two
 /// watchers and mutation workers on one folder would race), else spawn one.
 /// Returns the label of the window showing the vault.
+///
+/// `async` for the same Windows build deadlock as [`open_floating_leaf`]. It
+/// publishes no vault identity (the new window does that itself through
+/// `open_vault`, under the lifecycle gate), so it needs no gate of its own.
 #[tauri::command]
-pub fn open_vault_window(
+pub async fn open_vault_window(
     id: String,
-    state: State<AppState>,
+    state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<String, VaultError> {
     let known = state
@@ -234,8 +260,19 @@ pub fn open_vault_window(
     if !known {
         return Err(VaultError::NotFound);
     }
+    // Check-then-spawn is one step: the vault is in no session until the new
+    // window boots and opens it, so two quick calls would otherwise both
+    // spawn, and the loser would sit vault-less (`open_vault` refuses it).
+    static SPAWNING: Mutex<()> = Mutex::new(());
+    let _spawning = SPAWNING.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(label) = focus_vault_window(&app, &state, &id) {
         return Ok(label);
+    }
+    if let Some(label) = pending_boot_window(&id) {
+        if let Some(win) = app.get_webview_window(&label) {
+            let _ = win.set_focus();
+            return Ok(label);
+        }
     }
     spawn_vault_window(&app, &id)
 }

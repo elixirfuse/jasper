@@ -36,9 +36,12 @@ async function _commitInlineTitleRename(el) {
   try {
     const updateLinks = typeof _shouldUpdateLinksOnRename === 'function'
       ? await _shouldUpdateLinksOnRename(oldRel, false) : true;
-    const res = await api.renameEntry(oldRel, newRel, updateLinks);
+    // Also re-points this note's tabs in other panes, and holds their saves
+    // while the rename runs (see _renameWithOpenTabs in file_tree.js).
+    const res = await _renameWithOpenTabs(oldRel, newRel,
+      () => api.renameEntry(oldRel, newRel, updateLinks));
     tab.title = base;
-    tab.path = newRel;
+    tab.path = (res && res.new_rel) || newRel;
     el.textContent = base;
     if (res && res.link_rewrite_error) {
       showToast(`Renamed, but link update failed: ${res.link_rewrite_error}`);

@@ -265,6 +265,7 @@ TRANSLATIONS["nl"] = {
   "bases.kanban_move_failed": "Kaart kon niet worden verplaatst: ${message}",
   "bases.kanban_link_error": "Verplaatst, maar links bijwerken is mislukt: ${message}",
   "bases.kanban_unsaved": "Sla deze notitie op voordat je de kaart verplaatst.",
+  "unsaved.discard_confirm": "Sommige wijzigingen konden niet worden opgeslagen. Doorgaan en ze kwijtraken?",
   "bases.kanban_no_group": "Voeg een groupBy-eigenschap toe aan deze weergave om kolommen te tonen.",
   "generic.close": "Sluiten",
   "generic.blank": "Leeg",

@@ -176,12 +176,3 @@ pub fn close_all_for_window(app: &AppHandle, window_label: &str) {
         }
     }
 }
-
-/// Close all child webviews (`wv-*`) across the app (used on vault teardown).
-pub fn close_all_webviews(app: &AppHandle) {
-    for (label, wv) in app.webviews() {
-        if label.starts_with("wv-") {
-            let _ = wv.close();
-        }
-    }
-}

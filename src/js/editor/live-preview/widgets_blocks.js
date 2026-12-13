@@ -345,10 +345,20 @@ export class NoteEmbedWidget extends WidgetType {
     body.className = "cm-lp-note-embed-body markdown-rendered";
     body.textContent = this.resolvedPath ? "Loading…" : "Not created yet";
     outer.append(title, body, makeEditButton(view, this.from));
-    if (this.resolvedPath && typeof globalThis.api?.renderMarkdown === "function") {
+    // `api` is a top-level `const` in a classic script, so it is NOT a
+    // globalThis property: reading `globalThis.api` here was always undefined,
+    // the request never went out and the card said "Loading…" forever. The
+    // renderer arrives through the editor's callbacks (editor_ui.js) instead.
+    const renderMarkdown = this.callbacks?.renderMarkdown;
+    if (!this.resolvedPath) {
+      // Unresolved: the "Not created yet" text stays.
+    } else if (!/\.md$/i.test(this.resolvedPath) || typeof renderMarkdown !== "function") {
+      // A canvas/base/other file has no Markdown to transclude: title only.
+      body.remove();
+    } else {
       const hash = this.target.indexOf("#");
       const subpath = hash < 0 ? null : this.target.slice(hash + 1).split("|")[0];
-      globalThis.api.renderMarkdown(this.resolvedPath, subpath).then(async (html) => {
+      renderMarkdown(this.resolvedPath, subpath).then(async (html) => {
         if (!body.isConnected) return;
         body.innerHTML = sanitizeFragmentHtml(html);
         if (typeof globalThis._rewriteMediaSrcs === "function") await globalThis._rewriteMediaSrcs(body);

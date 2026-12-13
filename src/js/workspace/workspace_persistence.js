@@ -8,11 +8,33 @@
 const WORKSPACE_SAVE_DEBOUNCE_MS = 1000;
 let _workspaceSaveTimer = null;
 
+// Tear down every leaf's per-view state (CM6 editor, graph rAF + listeners,
+// canvas, web viewer, plugin view) before state.workspace is REPLACED. Only
+// _afterTreeMutation pruned these, and only for one closed leaf: swapping the
+// whole tree (vault switch, external workspace.json reload) left the old
+// leaves' editors, rAF loops and observers alive for the session. Pending
+// saves are flushed by the disposers; callers flush or block them first.
+function _disposeAllLeafViews() {
+  if (!state.workspace || !state.workspace.root || typeof getAllLeafIds !== 'function') return;
+  for (const leafId of getAllLeafIds(state.workspace.root)) {
+    try {
+      if (typeof unmountEditor === 'function') unmountEditor(leafId);
+      if (typeof disposeGraphLeaf === 'function') disposeGraphLeaf(leafId);
+      if (typeof disposeCanvasLeaf === 'function') disposeCanvasLeaf(leafId);
+      if (typeof disposeWebViewerLeaf === 'function') disposeWebViewerLeaf(leafId);
+      if (typeof window._unmountPluginViewInLeaf === 'function') window._unmountPluginViewInLeaf(leafId);
+    } catch (err) {
+      console.warn('[workspace] leaf dispose failed', leafId, err);
+    }
+  }
+}
+
 // Load the per-vault workspace split-tree from the backend after a vault opens.
 async function loadWorkspace() {
   if (!window.__TAURI__) return;
   try {
     const doc = await api.getWorkspace();
+    _disposeAllLeafViews(); // the outgoing tree's views (saves are blocked mid-switch)
     state.workspace = deserializeWorkspace(doc);
     _applyDefaultFileMode(state.workspace);
     setLeftPanel(!state.workspace.leftSidebar.collapsed, { silent: true });
@@ -80,6 +102,9 @@ function requestSaveWorkspace() {
 
 // Flush layout tree and state to backend.
 function _flushWorkspaceToBackend() {
+  // Mid vault switch: the old layout must not reach the new vault's
+  // workspace.json (see _prepareVaultSwitch in file_tree.js).
+  if (state.vaultSwitching) return Promise.resolve();
   return Promise.all([
     api.setWorkspace(serializeWorkspace(state.workspace)).catch(err => {
       if (!err || err.code !== 'NoVault') console.warn('[workspace] setWorkspace failed:', err);

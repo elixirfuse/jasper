@@ -10,7 +10,7 @@ use crate::external_open::{
     arg_to_path, openable_files_from_args, route_files, validate_openable_file, Guards, OpenEvent,
     RouteOutcome,
 };
-use crate::{new_vault_id, save_global, AppState, VaultError};
+use crate::{new_vault_id, AppState, VaultError};
 
 /// Window that receives OS-originated opens with no better target: the
 /// Starter Window when it exists (it is the only visible window then), else
@@ -95,16 +95,18 @@ fn route_locked(
     active: Option<String>,
     files: &[PathBuf],
 ) -> RouteOutcome {
-    let mut cfg = state.config.lock().unwrap();
-    let out = route_files(
-        &mut cfg,
-        files,
-        active.as_deref(),
-        &Guards::current(),
-        new_vault_id,
-    );
+    let out = {
+        let mut cfg = state.config.lock().unwrap();
+        route_files(
+            &mut cfg,
+            files,
+            active.as_deref(),
+            &Guards::current(),
+            new_vault_id,
+        )
+    };
     if out.registry_changed {
-        if let Err(e) = save_global(app, &cfg) {
+        if let Err(e) = crate::config::persist(app, &state.config) {
             eprintln!("[external-open] registry persist failed: {e:?}");
         }
     }

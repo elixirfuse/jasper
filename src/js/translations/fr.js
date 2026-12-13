@@ -265,6 +265,7 @@ TRANSLATIONS["fr"] = {
   "bases.kanban_move_failed": "Impossible de déplacer la carte : ${message}",
   "bases.kanban_link_error": "Déplacée, mais la mise à jour des liens a échoué : ${message}",
   "bases.kanban_unsaved": "Enregistrez cette note avant de déplacer sa carte.",
+  "unsaved.discard_confirm": "Certaines modifications n'ont pas pu être enregistrées. Continuer et les perdre ?",
   "bases.kanban_no_group": "Ajoutez une propriété groupBy à cette vue pour afficher des colonnes.",
   "generic.close": "Fermer",
   "generic.blank": "Vide",

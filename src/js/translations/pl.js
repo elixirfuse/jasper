@@ -264,6 +264,7 @@ TRANSLATIONS["pl"] = {
   "bases.kanban_move_failed": "Nie można przenieść karty: ${message}",
   "bases.kanban_link_error": "Przeniesiono, ale aktualizacja linków nie powiodła się: ${message}",
   "bases.kanban_unsaved": "Zapisz tę notatkę przed przeniesieniem jej karty.",
+  "unsaved.discard_confirm": "Nie udało się zapisać niektórych zmian. Kontynuować i je utracić?",
   "bases.kanban_no_group": "Dodaj właściwość groupBy do tego widoku, aby wyświetlić kolumny.",
   "generic.close": "Zamknij",
   "generic.blank": "Puste",

@@ -421,6 +421,17 @@ fn emit_link(
                     Some(i) if href.ends_with(".md") => &target[i..],
                     _ => "",
                 };
+                // Audio/video get their own element: as an `<img>` a video
+                // showed one still frame and a click opened the image viewer.
+                // `src` stays vault-relative for _rewriteMediaSrcs; ammonia
+                // and DOMPurify both allow `src`/`controls` on these tags.
+                if let Some(tag) = media_tag(&href) {
+                    out.push_str(&format!(
+                        "<{tag} src=\"{}\" controls></{tag}>",
+                        html_escape(&href)
+                    ));
+                    return;
+                }
                 out.push_str(&format!(
                     "<img src=\"{}{}\" alt=\"{}\"{}>",
                     html_escape(&href),
@@ -467,6 +478,21 @@ fn is_image_target(target: &str) -> bool {
     target
         .rsplit_once('.')
         .is_some_and(|(_, ext)| EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e)))
+}
+
+/// `"audio"` / `"video"` for a media embed target, else `None`. Extension
+/// sets match the attachment view (`view_mounts.js::_ATTACHMENT_KINDS`).
+fn media_tag(path: &str) -> Option<&'static str> {
+    const AUDIO: [&str; 5] = ["mp3", "wav", "m4a", "ogg", "flac"];
+    const VIDEO: [&str; 4] = ["mp4", "webm", "mov", "ogv"];
+    let (_, ext) = path.rsplit_once('.')?;
+    if AUDIO.iter().any(|e| ext.eq_ignore_ascii_case(e)) {
+        Some("audio")
+    } else if VIDEO.iter().any(|e| ext.eq_ignore_ascii_case(e)) {
+        Some("video")
+    } else {
+        None
+    }
 }
 
 fn html_escape(s: &str) -> String {

@@ -91,9 +91,16 @@ function serializeCanvasModel(canvasState) {
   return JSON.stringify(payload, null, '\t');
 }
 
+// The tab owning the leaf's canvas model (see _canvasActiveTabId in canvas.js).
+function _canvasOwnerTabId(leafId, leaf) {
+  const cs = typeof CANVAS_STATE !== 'undefined' ? CANVAS_STATE.get(leafId) : null;
+  return (cs && cs.tabId) || (leaf ? leaf.activeTabId : null);
+}
+
 function scheduleCanvasSave(leafId) {
   const leaf = findNodeById(state.workspace.root, leafId);
-  const tab = leaf ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
+  const ownerId = _canvasOwnerTabId(leafId, leaf);
+  const tab = leaf ? leaf.tabs.find(t => t.id === ownerId) : null;
   if (!tab || tab.path == null) return; // only vault-backed canvas files persist
   if (canvasLoadFailedTabs.has(tab.id)) return; // never overwrite an unreadable file
   tab._version = (tab._version || 0) + 1;
@@ -110,8 +117,12 @@ async function saveActiveCanvasTab(tabId, leafId) {
   const tab = leaf ? leaf.tabs.find(t => t.id === tabId) : null;
   if (!tab || tab.path == null || !tab.dirty) return;
   if (canvasLoadFailedTabs.has(tab.id)) return;
+  if (state.vaultSwitching) return; // see _prepareVaultSwitch (file_tree.js)
   const canvasState = CANVAS_STATE.get(leafId);
   if (!canvasState) return;
+  // The leaf's state now holds ANOTHER canvas's model: writing it here would
+  // put that canvas's content into this tab's file.
+  if (canvasState.tabId && canvasState.tabId !== tab.id) return;
   const snapshot = serializeCanvasModel(canvasState);
   try {
     await api.writeFile(tab.path, snapshot);
@@ -133,7 +144,8 @@ function flushCanvasSave(leafId) {
   clearTimeout(t);
   canvasSaveTimers.delete(leafId);
   const leaf = findNodeById(state.workspace.root, leafId);
-  if (leaf && leaf.activeTabId) saveActiveCanvasTab(leaf.activeTabId, leafId);
+  const ownerId = _canvasOwnerTabId(leafId, leaf);
+  if (leaf && ownerId) saveActiveCanvasTab(ownerId, leafId);
 }
 
 function flushAllCanvasSavesNow() {

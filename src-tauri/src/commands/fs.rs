@@ -3,7 +3,10 @@ use serde::Serialize;
 use std::sync::Arc;
 use tauri::AppHandle;
 
-use super::helpers::{clone_root, mutate_and_record, record_write, run_mutation, with_root};
+use super::helpers::{
+    cache_write_if_current, clone_root, mutate_and_record, record_write, run_mutation, with_root,
+    VaultStamp,
+};
 use crate::{fsio, metadata, FileNode, FileStat, VaultError};
 
 /// Extended rename result carrying the count of `[[wikilinks]]` rewritten.
@@ -41,24 +44,31 @@ pub struct VaultFsInfo {
 /// Re-read the currently open vault's tree. `sort` is the file explorer's
 /// sort mode; absent means the default name order.
 #[tauri::command]
-pub fn read_vault_tree(
+pub async fn read_vault_tree(
     state: Session,
     sort: Option<fsio::TreeSort>,
 ) -> Result<Vec<FileNode>, VaultError> {
-    let root = state.vault_root().ok_or(VaultError::NoVault)?;
-    fsio::read_tree_sorted(&root, sort.unwrap_or_default())
+    crate::commands::helpers::blocking(move || {
+        let root = state.vault_root().ok_or(VaultError::NoVault)?;
+        fsio::read_tree_sorted(&root, sort.unwrap_or_default())
+    })
+    .await
 }
 
 /// Read a file's contents.
 #[tauri::command]
-pub fn read_file(rel: String, state: Session) -> Result<String, VaultError> {
-    with_root(&state, |root| fsio::read_file_at(root, &rel))
+pub async fn read_file(rel: String, state: Session) -> Result<String, VaultError> {
+    crate::commands::helpers::blocking(move || {
+        with_root(&state, |root| fsio::read_file_at(root, &rel))
+    })
+    .await
 }
 
 /// File stat for a vault-relative path.
 #[tauri::command]
-pub fn get_file_stat(rel: String, state: Session) -> Result<FileStat, VaultError> {
-    with_root(&state, |root| fsio::stat_at(root, &rel))
+pub async fn get_file_stat(rel: String, state: Session) -> Result<FileStat, VaultError> {
+    crate::commands::helpers::blocking(move || with_root(&state, |root| fsio::stat_at(root, &rel)))
+        .await
 }
 
 /// Vault-wide filesystem info surfaced to the frontend.
@@ -73,56 +83,87 @@ pub fn get_vault_fs_info(state: Session) -> VaultFsInfo {
 /// backlinks/tags/graph reflect the edit immediately instead of waiting for
 /// the debounced watcher — whose own reindex of this exact write is
 /// suppressed by `record_write`'s echo window and would otherwise never run.
+///
+/// For callers bound to one vault for their whole life (the sync thread's
+/// `SessionIo`). A command captures a [`VaultStamp`] BEFORE its mutation and
+/// calls [`reindex_written`] instead.
+#[cfg(feature = "sync")]
 pub(crate) fn reindex_after_write(state: &VaultSession, rel: &str) {
+    if let Some(stamp) = VaultStamp::capture(state) {
+        reindex_written(state, &stamp, rel);
+    }
+}
+
+/// [`reindex_after_write`] for the vault the write went to: a no-op once the
+/// window has switched vaults (the cache is then another vault's).
+pub(crate) fn reindex_written(state: &VaultSession, stamp: &VaultStamp, rel: &str) {
     if !rel.ends_with(".md") && !rel.ends_with(".canvas") {
         return;
     }
-    let Ok(root) = clone_root(state) else {
-        return;
-    };
-    let _ = state
-        .cache
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .index_path(&root, rel);
+    cache_write_if_current(state, stamp, |cache, root| {
+        let _ = cache.index_path(root, rel);
+    });
 }
 
 /// Write/overwrite a file.
 #[tauri::command]
-pub fn write_file(
+pub async fn write_file(
     rel: String,
     contents: String,
     mtime_ms: Option<u128>,
     app: AppHandle,
     state: Session,
 ) -> Result<(), VaultError> {
+    crate::commands::helpers::blocking(move || {
+        write_file_sync(rel, contents, mtime_ms, &app, &state)
+    })
+    .await
+}
+
+/// Body of [`write_file`], for callers already off the main thread.
+pub(crate) fn write_file_sync(
+    rel: String,
+    contents: String,
+    mtime_ms: Option<u128>,
+    app: &AppHandle,
+    state: &VaultSession,
+) -> Result<(), VaultError> {
     let rel_for_op = rel.clone();
     // File Recovery: keep the content for the (throttled) post-write snapshot.
     let snap = rel.ends_with(".md").then(|| contents.clone());
-    mutate_and_record(&state, &rel, move |root| {
+    // Before the mutation: the steps after it must act on THIS vault.
+    let stamp = VaultStamp::capture(state);
+    mutate_and_record(state, &rel, move |root| {
         fsio::write_file_at(root, &rel_for_op, &contents, mtime_ms)
     })?;
-    reindex_after_write(&state, &rel);
+    let Some(stamp) = stamp else { return Ok(()) };
+    reindex_written(state, &stamp, &rel);
     if let Some(c) = snap {
-        super::recovery::snapshot_hook(&app, &state, &rel, &c, false);
+        super::recovery::snapshot_for(app, state, &stamp, &rel, &c, false);
     }
     Ok(())
 }
 
 /// Create a new note.
 #[tauri::command]
-pub fn create_note(
+pub async fn create_note(
     rel: String,
     contents: String,
     mtime_ms: Option<u128>,
     state: Session,
 ) -> Result<FileNode, VaultError> {
-    let rel_for_op = rel.clone();
-    let node = mutate_and_record(&state, &rel, move |root| {
-        fsio::create_note_at(root, &rel_for_op, &contents, mtime_ms)
-    })?;
-    reindex_after_write(&state, &rel);
-    Ok(node)
+    crate::commands::helpers::blocking(move || {
+        let rel_for_op = rel.clone();
+        let stamp = VaultStamp::capture(&state);
+        let node = mutate_and_record(&state, &rel, move |root| {
+            fsio::create_note_at(root, &rel_for_op, &contents, mtime_ms)
+        })?;
+        if let Some(stamp) = &stamp {
+            reindex_written(&state, stamp, &rel);
+        }
+        Ok(node)
+    })
+    .await
 }
 
 /// Create a new binary attachment (image/audio/video bytes). Byte-array twin
@@ -139,8 +180,11 @@ pub fn create_note(
 /// percent-encoded `rel` header so a unicode filename survives the ASCII-only
 /// header; it is percent-decoded here with the same helper the protocol handler
 /// uses. mtime is intentionally not preserved for a freshly pasted attachment.
+///
+/// `async` (body on the blocking pool): the bytes and `rel` are copied out of
+/// the borrowed request first, then the write waits on the mutation worker.
 #[tauri::command]
-pub fn create_attachment(
+pub async fn create_attachment(
     request: tauri::ipc::Request<'_>,
     state: Session,
 ) -> Result<FileNode, VaultError> {
@@ -168,20 +212,25 @@ pub fn create_attachment(
         .and_then(|v| v.to_str().ok())
         .ok_or_else(|| VaultError::InvalidPath("create_attachment missing rel header".into()))?;
     let rel = crate::protocol::percent_decode_path(rel_encoded);
-    let rel_for_op = rel.clone();
-    let node = mutate_and_record(&state, &rel, move |root| {
-        fsio::create_attachment_at(root, &rel_for_op, &contents, None)
-    })?;
-    Ok(node)
+    crate::commands::helpers::blocking(move || {
+        let rel_for_op = rel.clone();
+        mutate_and_record(&state, &rel, move |root| {
+            fsio::create_attachment_at(root, &rel_for_op, &contents, None)
+        })
+    })
+    .await
 }
 
 /// Create a folder.
 #[tauri::command]
-pub fn create_folder(rel: String, state: Session) -> Result<FileNode, VaultError> {
-    let rel_for_op = rel.clone();
-    mutate_and_record(&state, &rel, move |root| {
-        fsio::create_folder_at(root, &rel_for_op)
+pub async fn create_folder(rel: String, state: Session) -> Result<FileNode, VaultError> {
+    crate::commands::helpers::blocking(move || {
+        let rel_for_op = rel.clone();
+        mutate_and_record(&state, &rel, move |root| {
+            fsio::create_folder_at(root, &rel_for_op)
+        })
     })
+    .await
 }
 
 /// Read a vault-relative file's raw bytes (binary twin of [`read_file`]).
@@ -194,8 +243,11 @@ pub fn create_folder(rel: String, state: Session) -> Result<FileNode, VaultError
 /// reading non-text attachments go through the same containment + cap as
 /// every other file read, instead of a non-existent `read_binary` command.
 #[tauri::command]
-pub fn read_file_binary(rel: String, state: Session) -> Result<Vec<u8>, VaultError> {
-    with_root(&state, |root| fsio::read_file_binary_at(root, &rel))
+pub async fn read_file_binary(rel: String, state: Session) -> Result<Vec<u8>, VaultError> {
+    crate::commands::helpers::blocking(move || {
+        with_root(&state, |root| fsio::read_file_binary_at(root, &rel))
+    })
+    .await
 }
 
 /// Overwrite an existing file with raw bytes (binary twin of [`write_file`]),
@@ -203,8 +255,11 @@ pub fn read_file_binary(rel: String, state: Session) -> Result<Vec<u8>, VaultErr
 /// JSON int-array) plus a percent-encoded `rel` header — same contract as
 /// [`create_attachment`], but overwrites instead of creating-new-with-suffix.
 /// Size-capped at 100 MB to match the attachment write path.
+///
+/// `async` like [`create_attachment`]: request parts are copied out before
+/// the body moves to the blocking pool.
 #[tauri::command]
-pub fn write_file_binary(
+pub async fn write_file_binary(
     request: tauri::ipc::Request<'_>,
     state: Session,
 ) -> Result<(), VaultError> {
@@ -222,22 +277,25 @@ pub fn write_file_binary(
         .and_then(|v| v.to_str().ok())
         .ok_or_else(|| VaultError::InvalidPath("write_file_binary missing rel header".into()))?;
     let rel = crate::protocol::percent_decode_path(rel_encoded);
-    let rel_for_op = rel.clone();
-    // Core does the size cap + containment + exists-gate + atomic write.
-    mutate_and_record(&state, &rel, move |root| {
-        fsio::write_file_binary_at(root, &rel_for_op, &contents)
-    })?;
-    Ok(())
+    crate::commands::helpers::blocking(move || {
+        let rel_for_op = rel.clone();
+        // Core does the size cap + containment + exists-gate + atomic write.
+        mutate_and_record(&state, &rel, move |root| {
+            fsio::write_file_binary_at(root, &rel_for_op, &contents)
+        })
+    })
+    .await
 }
 
 /// Rename or move an entry.
 #[tauri::command]
-pub fn rename_entry(
+pub async fn rename_entry(
     from: String,
     to: String,
     update_links: Option<bool>,
     state: Session,
 ) -> Result<RenameResultWithLinks, VaultError> {
+    crate::commands::helpers::blocking(move || {
     let do_rewrite = update_links.unwrap_or(true);
     let root = clone_root(&state)?;
     let reindex_root = root.clone();
@@ -302,47 +360,54 @@ pub fn rename_entry(
         links_rewritten: outcome.links_touched,
         link_rewrite_error: outcome.rewrite_err,
     })
+    })
+    .await
 }
 
 /// Delete an entry.
 #[tauri::command]
-pub fn delete_entry(
+pub async fn delete_entry(
     rel: String,
     mode: String,
     app: AppHandle,
     state: Session,
 ) -> Result<(), VaultError> {
-    // File Recovery: force a pre-image snapshot of a note before it is
-    // deleted (permanent deletes have no trash to fall back on).
-    if rel.ends_with(".md") {
-        if let Ok(current) = with_root(&state, |root| fsio::read_file_at(root, &rel)) {
-            super::recovery::snapshot_hook(&app, &state, &rel, &current, true);
+    crate::commands::helpers::blocking(move || {
+        // File Recovery: force a pre-image snapshot of a note before it is
+        // deleted (permanent deletes have no trash to fall back on).
+        if rel.ends_with(".md") {
+            if let Ok(current) = with_root(&state, |root| fsio::read_file_at(root, &rel)) {
+                super::recovery::snapshot_hook(&app, &state, &rel, &current, true);
+            }
         }
-    }
-    let rel_for_op = rel.clone();
-    mutate_and_record(&state, &rel, move |root| {
-        fsio::delete_at(root, &rel_for_op, &mode)
-    })?;
-    // Purge the cache: the exact path (a deleted note) and, for a deleted
-    // folder, every entry nested under it — otherwise their backlinks/tags
-    // linger in the cache indefinitely (worse than merely stale: the files no
-    // longer exist to ever refresh the entry).
-    {
-        let mut cache = state.cache.write().unwrap_or_else(|e| e.into_inner());
-        let prefix = format!("{rel}/");
-        let stale: Vec<String> = cache
-            .files
-            .keys()
-            .filter(|p| **p == rel || p.starts_with(&prefix))
-            .cloned()
-            .collect();
-        // Purge without recompute per file, then recompute ONCE (F4): looping
-        // remove_path would run the O(total links) recompute + meta orphan-sweep
-        // for every deleted entry — O(N) full recomputes for an N-file folder.
-        for p in stale {
-            cache.remove_path_no_recompute(&p);
+        let rel_for_op = rel.clone();
+        let deleted_in = clone_root(&state)?;
+        mutate_and_record(&state, &rel, move |root| {
+            fsio::delete_at(root, &rel_for_op, &mode)
+        })?;
+        // Purge the cache: the exact path (a deleted note) and, for a deleted
+        // folder, every entry nested under it — otherwise their backlinks/tags
+        // linger in the cache indefinitely (worse than merely stale: the files no
+        // longer exist to ever refresh the entry). Off the main thread now, so
+        // skip it when the window switched vaults meanwhile (another cache).
+        if state.vault_root().as_deref() == Some(deleted_in.as_path()) {
+            let mut cache = state.cache.write().unwrap_or_else(|e| e.into_inner());
+            let prefix = format!("{rel}/");
+            let stale: Vec<String> = cache
+                .files
+                .keys()
+                .filter(|p| **p == rel || p.starts_with(&prefix))
+                .cloned()
+                .collect();
+            // Purge without recompute per file, then recompute ONCE (F4): looping
+            // remove_path would run the O(total links) recompute + meta orphan-sweep
+            // for every deleted entry — O(N) full recomputes for an N-file folder.
+            for p in stale {
+                cache.remove_path_no_recompute(&p);
+            }
+            cache.recompute_links();
         }
-        cache.recompute_links();
-    }
-    Ok(())
+        Ok(())
+    })
+    .await
 }

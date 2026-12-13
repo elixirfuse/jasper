@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<!--
+  Order regression test: the `.jasper/*` setters are chained per file on the
+  sending side (`_serialWrite` in api/api.js).
+
+  Why this exists: these commands run off the main thread, and the backend
+  parses an async command's arguments on its runtime, so it never sees the
+  order two calls were sent in. Two `setBookmarks` calls in a row could be
+  written in either order, leaving the older list on disk. The sender is the
+  only place the order exists, so each wrapper holds its next invoke until
+  the previous one for the same file has settled. `api.waitForPendingWrites`
+  covers the same chains, which is what a vault switch waits on.
+
+  Loads the REAL api/api.js, api_io.js, api_settings.js, api_publish.js and
+  plugins/plugins.js. `invoke` is a stub that records every call and settles
+  only when the test says so.
+
+  Pass criteria (all assertions must print PASS):
+    1. A second call for the same file is not sent until the first settles,
+       and `waitForPendingWrites` pends until both have.
+    2. Calls for different files are not held up by each other.
+    3. A failed call does not block the next one, and its caller still gets
+       the normalised error.
+    4. The publish commands share one chain; snippet toggles share one chain.
+    5. A plugin's `saveData` calls are sent in call order.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Headless Test: serial .jasper setters</title>
+  <style>
+    body { font-family: monospace; padding: 1em; background: #111; color: #eee; margin: 0; }
+    .pass { color: #4caf50; }
+    .fail { color: #f44336; font-weight: bold; }
+    pre  { margin: 0; }
+  </style>
+</head>
+<body>
+<div id="output"></div>
+
+<script>
+'use strict';
+
+const results = [];
+let failures  = 0;
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.className = r.pass ? 'pass' : 'fail';
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label +
+      (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  window.__TEST_DETAILS__  = results;
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_RESULT__   = failures === 0 ? 'PASS' : 'FAIL';
+}
+
+// Every invoke is recorded and stays pending until the test settles it.
+const sent = [];
+window.__TAURI__ = {
+  core: {
+    invoke(cmd, args) {
+      return new Promise((resolve, reject) => sent.push({ cmd, args, resolve, reject }));
+    },
+  },
+};
+const sentCmds = () => sent.map(c => c.cmd).join(',');
+// Promise chains advance on microtasks; a macrotask lets all of them run.
+const settle = () => new Promise(r => setTimeout(r, 0));
+</script>
+<script src="../js/api/api.js"></script>
+<script src="../js/api/api_io.js"></script>
+<script src="../js/api/api_settings.js"></script>
+<script src="../js/api/api_publish.js"></script>
+<script src="../js/plugins/plugins.js"></script>
+<script>
+'use strict';
+
+(async function run() {
+  try {
+    // 1. Same file: the second call waits for the first.
+    let firstDone = false, secondDone = false, waitDone = false;
+    api.setBookmarks(['old']).then(() => { firstDone = true; });
+    api.setBookmarks(['new']).then(() => { secondDone = true; });
+    api.waitForPendingWrites().then(() => { waitDone = true; });
+    await settle();
+    assert('only the first set_bookmarks is sent', sentCmds() === 'set_bookmarks', sentCmds());
+    assert('the first call carries the first list', sent[0].args.items[0] === 'old');
+    assert('waitForPendingWrites pends while a write is in flight', !waitDone);
+    sent[0].resolve();
+    await settle();
+    assert('the first call resolved', firstDone);
+    assert('the second set_bookmarks is sent after the first settles',
+      sentCmds() === 'set_bookmarks,set_bookmarks', sentCmds());
+    assert('the second call carries the second list', sent[1] && sent[1].args.items[0] === 'new');
+    assert('waitForPendingWrites still pends for the queued write', !waitDone);
+    sent[1].resolve();
+    await settle();
+    assert('the second call resolved', secondDone);
+    assert('waitForPendingWrites resolves once both settled', waitDone);
+    sent.length = 0;
+
+    // 2. Different files do not wait on each other.
+    api.setCorePlugins({ graph: true });
+    api.setCommunityPlugins(['a']);
+    await settle();
+    assert('different files are sent at once',
+      sentCmds() === 'set_core_plugins,set_community_plugins', sentCmds());
+    sent.forEach(c => c.resolve());
+    await settle();
+    sent.length = 0;
+
+    // 3. A failure does not block the next call.
+    let failure = null, afterFailure = false;
+    api.setCommunityPlugins(['a']).catch(err => { failure = err; });
+    api.setCommunityPlugins(['a', 'b']).then(() => { afterFailure = true; });
+    await settle();
+    sent[0].reject({ code: 'Io', message: 'disk full' });
+    await settle();
+    assert('the failed call rejects with the normalised error',
+      failure && failure.code === 'Io', JSON.stringify(failure));
+    assert('the next call is still sent', sent.length === 2, sentCmds());
+    sent[1].resolve();
+    await settle();
+    assert('the next call resolves', afterFailure);
+    sent.length = 0;
+
+    // 4. Publish commands share one chain; so do snippet toggles.
+    api.publishSetFilters('s', ['a'], []);
+    api.publishSaveOptions('s', {});
+    api.publishSetActiveSite('s');
+    await settle();
+    assert('publish edits are sent one at a time', sentCmds() === 'publish_set_filters', sentCmds());
+    sent[0].resolve();
+    await settle();
+    sent[1] && sent[1].resolve();
+    await settle();
+    assert('publish edits keep their order',
+      sentCmds() === 'publish_set_filters,publish_save_options,publish_set_active_site', sentCmds());
+    sent.forEach(c => c.resolve());
+    await settle();
+    sent.length = 0;
+
+    api.setCssSnippetEnabled('one', true);
+    api.setCssSnippetEnabled('two', true);
+    await settle();
+    assert('snippet toggles are sent one at a time', sent.length === 1, sentCmds());
+    sent[0].resolve();
+    await settle();
+    assert('the second toggle follows', sent.length === 2 && sent[1].args.name === 'two', sentCmds());
+    sent.forEach(c => c.resolve());
+    await settle();
+    sent.length = 0;
+
+    // 5. Plugin data: saveData calls are sent in call order, and a vault
+    // switch (waitForPendingWrites) waits for them.
+    const plugin = new Plugin({}, { id: 'p', dir: 'p' });
+    let pluginWait = false;
+    plugin.saveData({ n: 1 });
+    plugin.saveData({ n: 2 });
+    api.waitForPendingWrites().then(() => { pluginWait = true; });
+    await settle();
+    assert('only the first write_plugin_data is sent',
+      sent.length === 1 && sent[0].args.data.n === 1, sentCmds());
+    assert('waitForPendingWrites covers plugin data', !pluginWait);
+    sent[0].resolve();
+    await settle();
+    assert('the second write_plugin_data follows',
+      sent.length === 2 && sent[1].args.data.n === 2, sentCmds());
+    sent[1].resolve();
+    await settle();
+    assert('waitForPendingWrites resolves after plugin data', pluginWait);
+  } catch (err) {
+    assert('test body ran without throwing', false, String(err && err.stack || err));
+  }
+  printResults();
+})();
+</script>
+</body>
+</html>

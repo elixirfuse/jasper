@@ -80,122 +80,125 @@ pub struct BaseQueryGroup {
 /// formula AST evaluator is a separate slice of this card) — this command
 /// is filter evaluation only.
 #[tauri::command]
-pub fn query_base(
+pub async fn query_base(
     rel: String,
     view: Option<String>,
     state: Session,
 ) -> Result<BaseQueryResult, VaultError> {
-    let text = with_root(&state, |root| fsio::read_file_at(root, &rel))?;
-    let schema = parse_base(&text).map_err(|e| VaultError::Bases(e.to_string()))?;
-    let selected = view
-        .as_deref()
-        .and_then(|name| schema.views.iter().find(|v| v.name == name))
-        .or_else(|| schema.views.first())
-        .ok_or(VaultError::NotFound)?;
-    let view_name = selected.name.clone();
-    let view_order = selected.order.clone();
+    crate::commands::helpers::blocking(move || {
+        let text = with_root(&state, |root| fsio::read_file_at(root, &rel))?;
+        let schema = parse_base(&text).map_err(|e| VaultError::Bases(e.to_string()))?;
+        let selected = view
+            .as_deref()
+            .and_then(|name| schema.views.iter().find(|v| v.name == name))
+            .or_else(|| schema.views.first())
+            .ok_or(VaultError::NotFound)?;
+        let view_name = selected.name.clone();
+        let view_order = selected.order.clone();
 
-    let combined: Option<FilterNode> = match (&schema.filters, &selected.filters) {
-        (Some(global), Some(view)) => Some(FilterNode::And(vec![global.clone(), view.clone()])),
-        (Some(global), None) => Some(global.clone()),
-        (None, Some(view)) => Some(view.clone()),
-        (None, None) => None,
-    };
-    let limit = selected.limit;
+        let combined: Option<FilterNode> = match (&schema.filters, &selected.filters) {
+            (Some(global), Some(view)) => Some(FilterNode::And(vec![global.clone(), view.clone()])),
+            (Some(global), None) => Some(global.clone()),
+            (None, Some(view)) => Some(view.clone()),
+            (None, None) => None,
+        };
+        let limit = selected.limit;
 
-    // Parse/validate every filter leaf ONCE, up front — not per file. A
-    // genuinely unparseable leaf (or invalid regex) errors here, before the
-    // per-file loop, preserving the old "unparseable leaf errors the query"
-    // behavior without re-parsing on every file.
-    let compiled = match &combined {
-        Some(node) => {
-            Some(compile_filter_node(node).map_err(|e| VaultError::Bases(e.to_string()))?)
-        }
-        None => None,
-    };
-
-    let mut rows = with_cache_read(&state, |cache| {
-        let empty: HashMap<String, String> = HashMap::new();
-        let mut out = Vec::new();
-        for (path, file_meta) in &cache.files {
-            // Evaluate against a BORROW of the cached frontmatter; only clone
-            // into a row on a match (non-matches never allocate).
-            let frontmatter = cache
-                .meta
-                .get(&file_meta.hash)
-                .and_then(|m| m.frontmatter.as_ref())
-                .unwrap_or(&empty);
-            let matched = match &compiled {
-                Some(node) => eval_compiled(node, path, frontmatter)
-                    .map_err(|e| VaultError::Bases(e.to_string()))?,
-                None => true,
-            };
-            if matched {
-                out.push(BaseQueryRow {
-                    path: path.clone(),
-                    frontmatter: frontmatter.clone(),
-                });
+        // Parse/validate every filter leaf ONCE, up front — not per file. A
+        // genuinely unparseable leaf (or invalid regex) errors here, before the
+        // per-file loop, preserving the old "unparseable leaf errors the query"
+        // behavior without re-parsing on every file.
+        let compiled = match &combined {
+            Some(node) => {
+                Some(compile_filter_node(node).map_err(|e| VaultError::Bases(e.to_string()))?)
             }
-        }
-        Ok(out)
-    })?;
+            None => None,
+        };
 
-    rows.sort_by(|a, b| a.path.cmp(&b.path));
+        let mut rows = with_cache_read(&state, |cache| {
+            let empty: HashMap<String, String> = HashMap::new();
+            let mut out = Vec::new();
+            for (path, file_meta) in &cache.files {
+                // Evaluate against a BORROW of the cached frontmatter; only clone
+                // into a row on a match (non-matches never allocate).
+                let frontmatter = cache
+                    .meta
+                    .get(&file_meta.hash)
+                    .and_then(|m| m.frontmatter.as_ref())
+                    .unwrap_or(&empty);
+                let matched = match &compiled {
+                    Some(node) => eval_compiled(node, path, frontmatter)
+                        .map_err(|e| VaultError::Bases(e.to_string()))?,
+                    None => true,
+                };
+                if matched {
+                    out.push(BaseQueryRow {
+                        path: path.clone(),
+                        frontmatter: frontmatter.clone(),
+                    });
+                }
+            }
+            Ok(out)
+        })?;
 
-    // Derive the column set from the FULL matched row set BEFORE applying
-    // `view.limit`: truncating first would drop the frontmatter keys of later
-    // rows from the no-order fallback union, silently shrinking the header.
-    let columns = if !view_order.is_empty() {
-        view_order.clone()
-    } else {
-        rows.iter()
-            .flat_map(|r| r.frontmatter.keys().cloned())
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect()
-    };
+        rows.sort_by(|a, b| a.path.cmp(&b.path));
 
-    let total_rows = rows.len();
+        // Derive the column set from the FULL matched row set BEFORE applying
+        // `view.limit`: truncating first would drop the frontmatter keys of later
+        // rows from the no-order fallback union, silently shrinking the header.
+        let columns = if !view_order.is_empty() {
+            view_order.clone()
+        } else {
+            rows.iter()
+                .flat_map(|r| r.frontmatter.keys().cloned())
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect()
+        };
 
-    // Resolve `file.*` pseudo-field columns into each row's frontmatter under
-    // the exact column key, so the frontend's `row.frontmatter[col]` lookup
-    // finds them (frontmatter carries no `file.name`/`file.path`/etc. key).
-    project_file_columns(&mut rows, &columns);
+        let total_rows = rows.len();
 
-    // Resolve `formula.*` columns by evaluating each row's frontmatter
-    // against the schema's named formulas. This is done AFTER
-    // project_file_columns so formulas that reference `file.*` pseudo-fields
-    // (via the frontmatter) see the populated values.
-    project_formula_columns(&mut rows, &columns, &schema.formulas);
+        // Resolve `file.*` pseudo-field columns into each row's frontmatter under
+        // the exact column key, so the frontend's `row.frontmatter[col]` lookup
+        // finds them (frontmatter carries no `file.name`/`file.path`/etc. key).
+        project_file_columns(&mut rows, &columns);
 
-    // ── Sort, then limit ──────────────────────────────────────
-    // Limit AFTER sorting so `limit: N` keeps the top N by the view's sort
-    // (it previously truncated the path-ordered set, then sorted the rest).
-    apply_sort_and_limit(&mut rows, &selected.sort, limit);
+        // Resolve `formula.*` columns by evaluating each row's frontmatter
+        // against the schema's named formulas. This is done AFTER
+        // project_file_columns so formulas that reference `file.*` pseudo-fields
+        // (via the frontmatter) see the populated values.
+        project_formula_columns(&mut rows, &columns, &schema.formulas);
 
-    // ── Group & Summarise ─────────────────────────────────────
-    let groups = if let Some(ref gb) = selected.group_by {
-        group_and_summarise(
-            &rows,
-            gb,
-            &selected.summaries,
-            &schema.formulas,
-            &view_order,
-            &selected.group_order,
-        )
-    } else {
-        Vec::new()
-    };
+        // ── Sort, then limit ──────────────────────────────────────
+        // Limit AFTER sorting so `limit: N` keeps the top N by the view's sort
+        // (it previously truncated the path-ordered set, then sorted the rest).
+        apply_sort_and_limit(&mut rows, &selected.sort, limit);
 
-    Ok(BaseQueryResult {
-        view_name,
-        columns,
-        rows: if groups.is_empty() { rows } else { Vec::new() },
-        groups,
-        view_type: selected.view_type.clone(),
-        total_rows,
-        group_by: selected.group_by.as_ref().map(|g| g.property.clone()),
+        // ── Group & Summarise ─────────────────────────────────────
+        let groups = if let Some(ref gb) = selected.group_by {
+            group_and_summarise(
+                &rows,
+                gb,
+                &selected.summaries,
+                &schema.formulas,
+                &view_order,
+                &selected.group_order,
+            )
+        } else {
+            Vec::new()
+        };
+
+        Ok(BaseQueryResult {
+            view_name,
+            columns,
+            rows: if groups.is_empty() { rows } else { Vec::new() },
+            groups,
+            view_type: selected.view_type.clone(),
+            total_rows,
+            group_by: selected.group_by.as_ref().map(|g| g.property.clone()),
+        })
     })
+    .await
 }
 
 /// Resolve EVERY column through [`resolve_property_value`] and store it under

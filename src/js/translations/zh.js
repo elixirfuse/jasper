@@ -265,6 +265,7 @@ TRANSLATIONS["zh"] = {
   "bases.kanban_move_failed": "无法移动卡片：${message}",
   "bases.kanban_link_error": "已移动，但链接更新失败：${message}",
   "bases.kanban_unsaved": "移动卡片前请先保存此笔记。",
+  "unsaved.discard_confirm": "部分更改无法保存。继续并丢失这些更改？",
   "bases.kanban_no_group": "为此视图添加 groupBy 属性以显示列。",
   "generic.close": "关闭",
   "generic.blank": "无绑定",

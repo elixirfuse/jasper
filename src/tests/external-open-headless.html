@@ -66,6 +66,10 @@ function closeVaultManager() { _calls.closeVaultManager++; }
 async function _loadAndApplyVaultConfig() {}
 async function _shutdownPlugins() {}
 async function _bootPlugins() {}
+// file_tree.js vault-switch helpers (not loaded here).
+async function _prepareVaultSwitch() { return true; }
+async function _abortVaultSwitch() {}
+function _dropOldVaultSaves() {}
 const $ = id => document.getElementById(id);
 const $$ = sel => document.querySelectorAll(sel);
 

@@ -78,6 +78,14 @@ async function _showReadingView(tab, leafId) {
   }
   if (!rv) return;
   rv.classList.remove('hidden');
+  // The pane's .reading-view-body is reused across its tabs, so isConnected
+  // stays true after a switch to another note. A render still awaiting
+  // transclusion / media rewrite then ran its post-processors (plugins get
+  // `tab.path` as sourcePath) over the NEXT note's DOM. Each render takes a
+  // token; any await it resumes from with a newer token stops there.
+  const token = (rv._renderToken || 0) + 1;
+  rv._renderToken = token;
+  const current = () => rv._renderToken === token && rv.isConnected;
   const dir = window.JasperEditor?.noteDirection?.(tab.content || '', state.vaultConfig?.rtl_content);
   if (dir) rv.dir = dir;
   else rv.removeAttribute('dir');
@@ -87,15 +95,16 @@ async function _showReadingView(tab, leafId) {
     if (typeof _cleanupMermaidDiagrams === 'function') _cleanupMermaidDiagrams(rv);
     rv.innerHTML = _sanitizeHtml(tab._renderedHtml);
     await _transcludeNotes(rv);
+    if (!current()) return;
     await _rewriteMediaSrcs(rv);
     // Post-processor sweep (§8 line 328): runs after sanitize + media-src
     // rewrite, on every inject from the RAW cached HTML — same contract as
     // _rewriteMediaSrcs. The registry gates on selectors; reading views with
     // no ```mermaid fence skip mermaid.js entirely (zero load cost).
-    // Skip if the pane was detached during the media-src await (tab switch),
-    // mirroring the fresh-fetch path's active-tab re-check below.
-    if (rv.isConnected) await runPostProcessors(rv, tab.path);
-    _scrollReadingSubpath(tab, leafId);
+    // Skip if another render took the pane during the awaits (tab switch).
+    if (!current()) return;
+    await runPostProcessors(rv, tab.path);
+    if (current()) _scrollReadingSubpath(tab, leafId);
     return;
   }
 
@@ -106,18 +115,21 @@ async function _showReadingView(tab, leafId) {
     // Only inject if this tab is still that leaf's active reading tab.
     const leaf = findNodeById(state.workspace.root, leafId);
     const activeTab = leaf ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
-    if (activeTab && activeTab.id === tab.id && activeTab.readingView) {
+    if (activeTab && activeTab.id === tab.id && activeTab.readingView && current()) {
       if (typeof _cleanupMermaidDiagrams === 'function') _cleanupMermaidDiagrams(rv);
       rv.innerHTML = _sanitizeHtml(html);
       await _transcludeNotes(rv);
+      if (!current()) return;
       await _rewriteMediaSrcs(rv);
+      if (!current()) return;
       // Post-processor sweep (§8 line 328) — fresh-fetch path. See the cached
       // path above for the rationale; both inject sites must run it so a
       // cache hit and a cache miss both render diagrams.
       await runPostProcessors(rv, tab.path);
-      _scrollReadingSubpath(tab, leafId);
+      if (current()) _scrollReadingSubpath(tab, leafId);
     }
   } catch (err) {
+    if (!current()) return;
     rv.innerHTML = `<p class="reading-view-error">Render failed: ${_escapeHtml(String(err.message || err.code))}</p>`;
   }
 }

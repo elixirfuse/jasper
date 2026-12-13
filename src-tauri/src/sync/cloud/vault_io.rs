@@ -13,7 +13,7 @@ use tauri::AppHandle;
 
 use super::io::{stat_of, walk_folder, IoError, LocalStat, VaultIo, CLOSED};
 use super::keys::{is_markdown, SyncFilter};
-use crate::commands::helpers::{mutate_and_record, run_mutation};
+use crate::commands::helpers::{mutate_and_record, run_mutation, submit_mutation};
 use crate::session::VaultSession;
 use crate::VaultError;
 
@@ -155,13 +155,20 @@ impl VaultIo for SessionIo {
         }
         self.keep(rel);
         let (root, written, bytes) = (self.root.clone(), rel.to_owned(), bytes.to_vec());
-        run_mutation(&self.session, move || {
+        let op_root = root.clone();
+        let res = submit_mutation(&self.session, move || {
             // A new folder arrives with its first file.
-            crate::security::ensure_parent_dirs(&root, &written)?;
-            let abs = crate::security::resolve_in_vault(&root, &written)?;
+            crate::security::ensure_parent_dirs(&op_root, &written)?;
+            let abs = crate::security::resolve_in_vault(&op_root, &written)?;
             crate::fsio::atomic_write_bytes_with_mtime(&abs, &bytes, mtime_ms.map(u128::from))
-        })
-        .map_err(|e| e.to_string())?;
+        });
+        // Precise refresh instead of a full invalidation: an overwrite of a
+        // listed file keeps the list, a new file (not listed yet) drops it.
+        // Runs on Err too: a watchdog timeout leaves the write in flight.
+        self.session
+            .file_index
+            .apply_batch(&root, [("modified", rel)]);
+        res.map_err(|e| e.to_string())?;
         self.own(rel);
         self.lookup(rel)?
             .ok_or_else(|| "vanished after write".to_owned())

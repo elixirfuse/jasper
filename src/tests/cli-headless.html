@@ -121,6 +121,10 @@ function showToast(msg) { _calls.showToast.push(msg); }
 // Stubs main.js also names (unused by the cli handlers but referenced at load).
 function applySettingsToDom() {}
 function _loadAndApplyVaultConfig() { return Promise.resolve(); }
+// file_tree.js vault-switch helpers (not loaded here).
+async function _prepareVaultSwitch() { return true; }
+async function _abortVaultSwitch() {}
+function _dropOldVaultSaves() {}
 function updateWordCount() {}
 function bindEvents() {}
 function renderSettingsPanel() {}

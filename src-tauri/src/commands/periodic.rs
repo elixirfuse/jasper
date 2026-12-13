@@ -8,7 +8,7 @@ use tauri::State;
 
 use crate::session::{Session, VaultSession};
 
-use super::helpers::{clone_root, record_write, run_mutation, with_root};
+use super::helpers::{record_write, run_mutation, with_root};
 use crate::commands::templates::engine::{substitute_template_vars_for_date, template_config};
 use crate::periodic_notes::{
     find_adjacent_existing, list_existing_notes, now_local_date_hms, parse_periodic_date,
@@ -148,202 +148,218 @@ pub(crate) fn ensure_ancestor_folders(root: &Path, rel_path: &str) -> Result<(),
 
 /// Resolve the vault-relative path and existence of a periodic note without writing.
 #[tauri::command]
-pub fn resolve_periodic_note(
+pub async fn resolve_periodic_note(
     period: String,
     date: Option<String>,
-    app: State<AppState>,
+    app: State<'_, AppState>,
     state: Session,
 ) -> Result<PeriodicResolveResult, VaultError> {
-    let p = parse_period(&period)?;
-    let target = parse_target_date(date)?;
     let first_day = first_day_from_state(&app);
-    let all_cfg = periodic_config_from_state(&state);
-    let cfg = all_cfg.for_period(p);
-    let (rel_path, title) = resolve_rel_path(cfg, p, target, first_day)?;
-    let exists = with_root(&state, |root| {
-        Ok(security::resolve_in_vault(root, &rel_path).is_ok_and(|abs| abs.is_file()))
-    })?;
-    Ok(PeriodicResolveResult {
-        period: p.as_str().to_owned(),
-        date: target.to_iso(),
-        rel_path,
-        title,
-        exists,
+    // The existence check touches the vault: off the main thread.
+    crate::commands::helpers::blocking(move || {
+        let p = parse_period(&period)?;
+        let target = parse_target_date(date)?;
+        let all_cfg = periodic_config_from_state(&state);
+        let cfg = all_cfg.for_period(p);
+        let (rel_path, title) = resolve_rel_path(cfg, p, target, first_day)?;
+        let exists = with_root(&state, |root| {
+            Ok(security::resolve_in_vault(root, &rel_path).is_ok_and(|abs| abs.is_file()))
+        })?;
+        Ok(PeriodicResolveResult {
+            period: p.as_str().to_owned(),
+            date: target.to_iso(),
+            rel_path,
+            title,
+            exists,
+        })
     })
+    .await
 }
 
 /// Open an existing periodic note or create it (creating folders and expanding its template).
 #[tauri::command]
-pub fn open_or_create_periodic_note(
+pub async fn open_or_create_periodic_note(
     period: String,
     date: Option<String>,
     time: Option<String>,
-    app: State<AppState>,
+    app: State<'_, AppState>,
     state: Session,
 ) -> Result<PeriodicOpenResult, VaultError> {
-    let p = parse_period(&period)?;
-    let target = parse_target_date(date)?;
-    let hms = parse_target_hms(time);
     let first_day = first_day_from_state(&app);
-    let all_cfg = periodic_config_from_state(&state);
-    let cfg = all_cfg.for_period(p).clone();
-    let (rel_path, title) = resolve_rel_path(&cfg, p, target, first_day)?;
-    let root = clone_root(&state)?;
+    crate::commands::helpers::blocking(move || {
+        let p = parse_period(&period)?;
+        let target = parse_target_date(date)?;
+        let hms = parse_target_hms(time);
+        let all_cfg = periodic_config_from_state(&state);
+        let cfg = all_cfg.for_period(p).clone();
+        let (rel_path, title) = resolve_rel_path(&cfg, p, target, first_day)?;
+        // One identity read for the whole command: the create and the reindex
+        // after it must be the same vault even if the window switches.
+        let stamp = super::helpers::VaultStamp::capture(&state).ok_or(VaultError::NoVault)?;
+        let root = stamp.root.clone();
 
-    match security::resolve_in_vault(&root, &rel_path) {
-        Ok(abs) if abs.is_file() => {
-            return Ok(PeriodicOpenResult {
-                period: p.as_str().to_owned(),
-                date: target.to_iso(),
-                rel_path,
-                title,
-                created: false,
-                template_warning: None,
-            });
-        }
-        Ok(abs) if abs.exists() => return Err(VaultError::AlreadyExists),
-        Err(VaultError::OutsideVault) => return Err(VaultError::OutsideVault),
-        Err(VaultError::InvalidPath(msg)) => return Err(VaultError::InvalidPath(msg)),
-        _ => {}
-    }
-
-    let mut template_warning = None;
-    let contents = if cfg.template.is_empty() {
-        String::new()
-    } else {
-        match fsio::read_file_at(&root, &cfg.template) {
-            Ok(raw) => {
-                let (_tpl_folder, date_fmt, time_fmt) = template_config(&state);
-                substitute_template_vars_for_date(
-                    &raw, &title, target, hms, &date_fmt, &time_fmt, first_day,
-                )
+        match security::resolve_in_vault(&root, &rel_path) {
+            Ok(abs) if abs.is_file() => {
+                return Ok(PeriodicOpenResult {
+                    period: p.as_str().to_owned(),
+                    date: target.to_iso(),
+                    rel_path,
+                    title,
+                    created: false,
+                    template_warning: None,
+                });
             }
-            Err(_) => {
-                template_warning = Some(cfg.template.clone());
-                String::new()
+            Ok(abs) if abs.exists() => return Err(VaultError::AlreadyExists),
+            Err(VaultError::OutsideVault) => return Err(VaultError::OutsideVault),
+            Err(VaultError::InvalidPath(msg)) => return Err(VaultError::InvalidPath(msg)),
+            _ => {}
+        }
+
+        let mut template_warning = None;
+        let contents = if cfg.template.is_empty() {
+            String::new()
+        } else {
+            match fsio::read_file_at(&root, &cfg.template) {
+                Ok(raw) => {
+                    let (_tpl_folder, date_fmt, time_fmt) = template_config(&state);
+                    substitute_template_vars_for_date(
+                        &raw, &title, target, hms, &date_fmt, &time_fmt, first_day,
+                    )
+                }
+                Err(_) => {
+                    template_warning = Some(cfg.template.clone());
+                    String::new()
+                }
             }
-        }
-    };
+        };
 
-    for dir in ancestor_folders(&rel_path) {
-        record_write(&state, &dir);
-    }
-    record_write(&state, &rel_path);
-
-    let root_for_op = root.clone();
-    let rel_for_op = rel_path.clone();
-    let create_res = run_mutation(&state, move || {
-        ensure_ancestor_folders(&root_for_op, &rel_for_op)?;
-        fsio::create_note_at(&root_for_op, &rel_for_op, &contents, None)
-    });
-
-    match create_res {
-        Ok(_) => {
-            super::fs::reindex_after_write(&state, &rel_path);
-            Ok(PeriodicOpenResult {
-                period: p.as_str().to_owned(),
-                date: target.to_iso(),
-                rel_path,
-                title,
-                created: true,
-                template_warning,
-            })
+        for dir in ancestor_folders(&rel_path) {
+            record_write(&state, &dir);
         }
-        Err(VaultError::AlreadyExists)
-            if security::resolve_in_vault(&root, &rel_path).is_ok_and(|abs| abs.is_file()) =>
-        {
-            Ok(PeriodicOpenResult {
-                period: p.as_str().to_owned(),
-                date: target.to_iso(),
-                rel_path,
-                title,
-                created: false,
-                template_warning: None,
-            })
+        record_write(&state, &rel_path);
+
+        let root_for_op = root.clone();
+        let rel_for_op = rel_path.clone();
+        let create_res = run_mutation(&state, move || {
+            ensure_ancestor_folders(&root_for_op, &rel_for_op)?;
+            fsio::create_note_at(&root_for_op, &rel_for_op, &contents, None)
+        });
+
+        match create_res {
+            Ok(_) => {
+                super::fs::reindex_written(&state, &stamp, &rel_path);
+                Ok(PeriodicOpenResult {
+                    period: p.as_str().to_owned(),
+                    date: target.to_iso(),
+                    rel_path,
+                    title,
+                    created: true,
+                    template_warning,
+                })
+            }
+            Err(VaultError::AlreadyExists)
+                if security::resolve_in_vault(&root, &rel_path).is_ok_and(|abs| abs.is_file()) =>
+            {
+                Ok(PeriodicOpenResult {
+                    period: p.as_str().to_owned(),
+                    date: target.to_iso(),
+                    rel_path,
+                    title,
+                    created: false,
+                    template_warning: None,
+                })
+            }
+            Err(e) => Err(e),
         }
-        Err(e) => Err(e),
-    }
+    })
+    .await
 }
 
 /// Navigate to the previous or next periodic note from `current_rel`.
 #[tauri::command]
-pub fn navigate_periodic_note(
+pub async fn navigate_periodic_note(
     period: String,
     current_rel: String,
     direction: String,
     existing_only: bool,
-    app: State<AppState>,
+    app: State<'_, AppState>,
     state: Session,
 ) -> Result<Option<String>, VaultError> {
-    let forward = match direction.trim().to_ascii_lowercase().as_str() {
-        "next" => true,
-        "prev" | "previous" => false,
-        _ => {
-            return Err(VaultError::InvalidPath(format!(
-                "invalid navigation direction: {direction}"
-            )))
-        }
-    };
-    let period_opt = if period.trim().eq_ignore_ascii_case("auto") {
-        None
-    } else {
-        Some(parse_period(&period)?)
-    };
     let first_day = first_day_from_state(&app);
-    let all_cfg = periodic_config_from_state(&state);
+    crate::commands::helpers::blocking(move || {
+        let forward = match direction.trim().to_ascii_lowercase().as_str() {
+            "next" => true,
+            "prev" | "previous" => false,
+            _ => {
+                return Err(VaultError::InvalidPath(format!(
+                    "invalid navigation direction: {direction}"
+                )))
+            }
+        };
+        let period_opt = if period.trim().eq_ignore_ascii_case("auto") {
+            None
+        } else {
+            Some(parse_period(&period)?)
+        };
+        let all_cfg = periodic_config_from_state(&state);
 
-    with_root(&state, |root| {
-        if existing_only {
-            return Ok(find_adjacent_existing(
-                root,
-                &all_cfg,
-                period_opt,
-                &current_rel,
-                forward,
-                first_day,
-            ));
-        }
-        let detected = match period_opt {
-            Some(p) => parse_periodic_date(&current_rel, all_cfg.for_period(p), p, first_day)
-                .map(|d| (p, d)),
-            None => Period::all()
-                .into_iter()
-                .filter(|&p| all_cfg.for_period(p).enabled)
-                .find_map(|p| {
-                    parse_periodic_date(&current_rel, all_cfg.for_period(p), p, first_day)
-                        .map(|d| (p, d))
-                }),
-        };
-        let Some((p, date)) = detected else {
-            return Ok(None);
-        };
-        let stepped = date.step(p, if forward { 1 } else { -1 });
-        let (rel, _) = resolve_rel_path(all_cfg.for_period(p), p, stepped, first_day)?;
-        Ok(Some(rel))
+        with_root(&state, |root| {
+            if existing_only {
+                return Ok(find_adjacent_existing(
+                    root,
+                    &all_cfg,
+                    period_opt,
+                    &current_rel,
+                    forward,
+                    first_day,
+                ));
+            }
+            let detected = match period_opt {
+                Some(p) => parse_periodic_date(&current_rel, all_cfg.for_period(p), p, first_day)
+                    .map(|d| (p, d)),
+                None => Period::all()
+                    .into_iter()
+                    .filter(|&p| all_cfg.for_period(p).enabled)
+                    .find_map(|p| {
+                        parse_periodic_date(&current_rel, all_cfg.for_period(p), p, first_day)
+                            .map(|d| (p, d))
+                    }),
+            };
+            let Some((p, date)) = detected else {
+                return Ok(None);
+            };
+            let stepped = date.step(p, if forward { 1 } else { -1 });
+            let (rel, _) = resolve_rel_path(all_cfg.for_period(p), p, stepped, first_day)?;
+            Ok(Some(rel))
+        })
     })
+    .await
 }
 
 /// List all existing periodic notes for a cadence, newest first.
 #[tauri::command]
-pub fn list_periodic_notes(
+pub async fn list_periodic_notes(
     period: String,
-    app: State<AppState>,
+    app: State<'_, AppState>,
     state: Session,
 ) -> Result<Vec<PeriodicListEntry>, VaultError> {
-    let p = parse_period(&period)?;
     let first_day = first_day_from_state(&app);
-    let all_cfg = periodic_config_from_state(&state);
-    let cfg = all_cfg.for_period(p);
-    with_root(&state, |root| {
-        Ok(list_existing_notes(root, cfg, p, first_day)
-            .into_iter()
-            .map(|(date, rel_path, title)| PeriodicListEntry {
-                date: date.to_iso(),
-                rel_path,
-                title,
-            })
-            .collect())
+    crate::commands::helpers::blocking(move || {
+        let p = parse_period(&period)?;
+        let all_cfg = periodic_config_from_state(&state);
+        let cfg = all_cfg.for_period(p);
+        with_root(&state, |root| {
+            Ok(list_existing_notes(root, cfg, p, first_day)
+                .into_iter()
+                .map(|(date, rel_path, title)| PeriodicListEntry {
+                    date: date.to_iso(),
+                    rel_path,
+                    title,
+                })
+                .collect())
+        })
     })
+    .await
 }
 
 #[cfg(test)]

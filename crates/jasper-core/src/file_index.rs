@@ -83,20 +83,23 @@ impl FileIndex {
         I: IntoIterator<Item = (&'a str, &'a str)>,
     {
         let mut g = self.lock();
-        let Some((cached_root, list)) = &g.entry else {
-            return;
-        };
-        if cached_root != root {
-            return;
-        }
-        let stale = batch.into_iter().any(|(kind, rel)| {
-            if is_hidden(rel) {
-                return false;
+        let stale = match &g.entry {
+            Some((cached_root, list)) if cached_root == root => {
+                batch.into_iter().any(|(kind, rel)| {
+                    // Linear `contains`: the list is in walk order, not
+                    // globally sorted, and a batch is small next to the disk
+                    // walk it saves.
+                    !is_hidden(rel)
+                        && (kind != "modified"
+                            || !root.join(rel).is_file()
+                            || !list.iter().any(|p| p == rel))
+                })
             }
-            // Linear `contains`: the list is in walk order, not globally
-            // sorted, and a batch is small next to the disk walk it saves.
-            kind != "modified" || !root.join(rel).is_file() || !list.iter().any(|p| p == rel)
-        });
+            // Nothing cached for this root, but a `get` may be walking right
+            // now; without a generation bump it would cache a list from
+            // before this change (e.g. missing a just-created file).
+            _ => batch.into_iter().any(|(_, rel)| !is_hidden(rel)),
+        };
         if stale {
             g.generation = g.generation.wrapping_add(1);
             g.entry = None;

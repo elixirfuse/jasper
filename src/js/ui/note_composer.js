@@ -135,6 +135,9 @@ async function _refreshOpenTabsForPath(relPath) {
     }
   }
   if (!matching.length) return;
+  // Typing that lands while the file is read back must survive: a tab whose
+  // version moved since here keeps its (dirty) buffer and saves it.
+  const startVer = new Map(matching.map(({ tab }) => [tab, tab._version || 0]));
   let freshText;
   try {
     freshText = await api.readFile(relPath);
@@ -142,19 +145,21 @@ async function _refreshOpenTabsForPath(relPath) {
     return;
   }
   for (const { leaf, tab } of matching) {
+    if ((tab._version || 0) !== startVer.get(tab)) continue;
     tab.content = freshText;
     tab._renderedHtml = null;
     tab._version = (tab._version || 0) + 1;
     tab.dirty = false;
     if (leaf.activeTabId === tab.id) {
       const handle = typeof getEditorHandle === 'function' ? getEditorHandle(leaf.id) : null;
-      if (handle && typeof handle.setDoc === 'function') {
-        handle.setDoc(freshText);
+      if (handle && typeof handle.loadDoc === 'function') {
+        // loadDoc is not an edit: no dirty flag, no save, and Cmd+Z cannot
+        // turn the note back into the pre-write text (setDoc was undoable).
+        handle.loadDoc(freshText);
         if (typeof editorSaveTimers !== 'undefined') {
           clearTimeout(editorSaveTimers.get(leaf.id));
           editorSaveTimers.delete(leaf.id);
         }
-        tab.dirty = false;
         renderTabs(leaf.id);
       } else if (typeof renderEditorForActiveTab === 'function') {
         renderTabs(leaf.id);
@@ -162,6 +167,18 @@ async function _refreshOpenTabsForPath(relPath) {
       }
     } else {
       renderTabs(leaf.id);
+    }
+  }
+}
+
+// Write any unsaved edits of `relPath`'s open tabs, so a read-modify-write
+// (Vault.process) starts from what the user actually typed.
+async function _saveOpenTabsForPath(relPath) {
+  if (!relPath || !state.workspace || typeof saveActiveTab !== 'function') return;
+  for (const leafId of getAllLeafIds(state.workspace.root)) {
+    const leaf = findNodeById(state.workspace.root, leafId);
+    for (const t of (leaf && leaf.tabs) || []) {
+      if (t.path === relPath && t.dirty) await saveActiveTab(t.id, leafId);
     }
   }
 }

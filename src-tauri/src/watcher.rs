@@ -11,6 +11,7 @@ use tauri::AppHandle;
 use tauri::Manager;
 
 use crate::hotkeys;
+use crate::indexer::IndexStatus;
 use crate::metadata::MetadataCache;
 use crate::vault_config;
 use crate::workspace;
@@ -83,6 +84,7 @@ pub(crate) fn start_vault_watcher(
     active_workspace: Arc<Mutex<workspace::WorkspaceState>>,
     active_types: Arc<Mutex<serde_json::Map<String, serde_json::Value>>>,
     file_index: Arc<jasper_core::file_index::FileIndex>,
+    gen: WatchGen,
 ) -> Option<WatcherHandle> {
     let root_for_cb = Arc::new(root.clone());
     let mut debouncer = match new_debouncer(
@@ -96,6 +98,11 @@ pub(crate) fn start_vault_watcher(
                     return;
                 }
             };
+            // A previous vault's callback still running after a switch: every
+            // Arc below is shared with the window's NEXT vault. See WatchGen.
+            if !gen.live() {
+                return;
+            }
             let now = Instant::now();
             // Prune stale echo entries once per batch.
             {
@@ -170,18 +177,18 @@ pub(crate) fn start_vault_watcher(
                                 // local edits win per key; see pending_config.
                                 let mut ac =
                                     active_config.lock().unwrap_or_else(|e| e.into_inner());
+                                if !gen.live() {
+                                    return;
+                                }
                                 let pending =
                                     pending_config.lock().unwrap_or_else(|e| e.into_inner());
                                 crate::pending_config::overlay(&mut merged, &pending);
                                 *ac = merged.clone();
                             }
                             let payload = VaultConfigChangedPayload { config: merged };
-                            if let Err(e) = crate::session::emit_to_session(
-                                &app,
-                                &owner,
-                                "vault://config-changed",
-                                &payload,
-                            ) {
+                            if let Err(e) =
+                                emit_if_live(&gen, &app, &owner, "vault://config-changed", &payload)
+                            {
                                 eprintln!("[watcher] config-changed emit error: {:?}", e);
                             }
                         }
@@ -202,13 +209,12 @@ pub(crate) fn start_vault_watcher(
                     match hotkeys::load(&root_for_cb) {
                         Ok(merged) => {
                             let value = hotkeys::to_value(&merged);
-                            {
-                                let mut hk =
-                                    active_hotkeys.lock().unwrap_or_else(|e| e.into_inner());
-                                *hk = merged;
+                            if !swap_if_live(&gen, &active_hotkeys, merged) {
+                                return;
                             }
                             let payload = VaultHotkeysChangedPayload { hotkeys: value };
-                            if let Err(e) = crate::session::emit_to_session(
+                            if let Err(e) = emit_if_live(
+                                &gen,
                                 &app,
                                 &owner,
                                 "vault://hotkeys-changed",
@@ -234,13 +240,12 @@ pub(crate) fn start_vault_watcher(
                     match workspace::load(&root_for_cb) {
                         Ok(loaded) => {
                             let value = workspace::to_value(&loaded);
-                            {
-                                let mut ws =
-                                    active_workspace.lock().unwrap_or_else(|e| e.into_inner());
-                                *ws = loaded;
+                            if !swap_if_live(&gen, &active_workspace, loaded) {
+                                return;
                             }
                             let payload = VaultWorkspaceChangedPayload { workspace: value };
-                            if let Err(e) = crate::session::emit_to_session(
+                            if let Err(e) = emit_if_live(
+                                &gen,
                                 &app,
                                 &owner,
                                 "vault://workspace-changed",
@@ -266,7 +271,7 @@ pub(crate) fn start_vault_watcher(
                 // save_types_config. No event: the properties panel re-fetches
                 // load_types_config on every render.
                 if !is_echo {
-                    reload_types_config(&root_for_cb, &active_types);
+                    reload_types_config(&root_for_cb, &active_types, &gen);
                 }
             }
             if themes_dirty {
@@ -274,18 +279,14 @@ pub(crate) fn start_vault_watcher(
                 // (only the user / editor does), so a re-emit is always a real
                 // external change. The frontend re-scans + re-applies. Payload
                 // is empty — the frontend calls list_themes itself.
-                if let Err(e) =
-                    crate::session::emit_to_session(&app, &owner, "vault://themes-changed", ())
-                {
+                if let Err(e) = emit_if_live(&gen, &app, &owner, "vault://themes-changed", ()) {
                     eprintln!("[watcher] themes-changed emit error: {:?}", e);
                 }
             }
             if snippets_dirty {
                 // Every window re-lists and re-applies (idempotent), which is
                 // also how floating pop-outs stay in sync with the main window.
-                if let Err(e) =
-                    crate::session::emit_to_session(&app, &owner, "vault://snippets-changed", ())
-                {
+                if let Err(e) = emit_if_live(&gen, &app, &owner, "vault://snippets-changed", ()) {
                     eprintln!("[watcher] snippets-changed emit error: {:?}", e);
                 }
             }
@@ -302,7 +303,8 @@ pub(crate) fn start_vault_watcher(
                     };
                     if !is_echo {
                         let payload = PluginDataChangedPayload { plugin_id };
-                        if let Err(e) = crate::session::emit_to_session(
+                        if let Err(e) = emit_if_live(
+                            &gen,
                             &app,
                             &owner,
                             "vault://plugin-data-changed",
@@ -312,6 +314,9 @@ pub(crate) fn start_vault_watcher(
                         }
                     }
                 }
+            }
+            if !gen.live() {
+                return;
             }
             // Before echo filtering on purpose: the app's own creates/renames
             // are suppressed from `to_emit` but still change the file set.
@@ -337,65 +342,15 @@ pub(crate) fn start_vault_watcher(
             let rw = recently_written.lock().unwrap_or_else(|e| e.into_inner());
             let mut to_emit = filter_watcher_batch(&raw_batch, &rw, now);
             drop(rw);
-            revive_external_edits(&root_for_cb, &cache, &raw_batch, &mut to_emit);
-
-            // #9: a bulk external change (git checkout, sync client writing
-            // hundreds of files) can flood one batch. Reindexing file-by-file
-            // serializes N lock+read cycles against every backlinks/graph/bases
-            // command; above a threshold do ONE full rebuild under a single lock.
-            // ponytail: fixed threshold; make adaptive only if bulk-change latency shows up.
-            let md_count = to_emit.iter().filter(|(_, p)| p.ends_with(".md")).count();
-            if md_count > WATCHER_REBUILD_THRESHOLD {
-                // #8: catch_unwind so a parse panic on one attacker-written file
-                // can't unwind out of the debouncer callback and silently kill
-                // watching for the rest of the session.
-                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    match MetadataCache::build(&root_for_cb) {
-                        Ok(fresh) => {
-                            *cache.write().unwrap_or_else(|e| e.into_inner()) = fresh;
-                        }
-                        Err(e) => eprintln!("[watcher] bulk cache rebuild failed: {e:?}"),
-                    }
-                }));
-                if res.is_err() {
-                    eprintln!("[watcher] panic during bulk cache rebuild; watcher stays alive");
-                }
-            } else {
-                for (kind, rel_path) in &to_emit {
-                    if !rel_path.ends_with(".md") && !rel_path.ends_with(".canvas") {
-                        continue;
-                    }
-                    // #8: same catch_unwind guard — a panic in index_path/parse
-                    // (deep nesting, etc. on a synced/attacker-written file) must
-                    // not unwind out of this callback and kill file watching.
-                    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        let mut c = cache.write().unwrap_or_else(|e| e.into_inner());
-                        match *kind {
-                            "removed" => c.remove_path(rel_path),
-                            "created" | "modified" => {
-                                if let Err(e) = c.index_path(&root_for_cb, rel_path) {
-                                    eprintln!(
-                                        "[watcher] cache reindex of {rel_path} failed: {e:?}"
-                                    );
-                                }
-                            }
-                            _ => {}
-                        }
-                    }));
-                    if res.is_err() {
-                        eprintln!("[watcher] panic reindexing {rel_path}; watcher stays alive");
-                    }
-                }
-            }
+            revive_external_edits(&root_for_cb, &cache, &raw_batch, &mut to_emit, &gen);
+            reindex_batch(&root_for_cb, &cache, &to_emit, &gen);
 
             // ONE event per debounced batch, regardless of which reindex path
             // ran. Per-file events made the frontend re-read and re-render the
             // whole tree once per file (a 500-file checkout = 500 reloads).
             let batch = build_change_batch(&to_emit);
             if !batch.is_empty() {
-                if let Err(e) =
-                    crate::session::emit_to_session(&app, &owner, "vault://changed-batch", &batch)
-                {
+                if let Err(e) = emit_if_live(&gen, &app, &owner, "vault://changed-batch", &batch) {
                     eprintln!("[watcher] emit error: {:?}", e);
                 }
             }
@@ -423,10 +378,124 @@ const TYPES_REL: &str = ".jasper/types.json";
 pub(crate) fn reload_types_config(
     root: &std::path::Path,
     active_types: &Mutex<serde_json::Map<String, serde_json::Value>>,
+    gen: &WatchGen,
 ) {
     match crate::types_config::load(root) {
-        Ok(fresh) => *active_types.lock().unwrap_or_else(|e| e.into_inner()) = fresh,
+        Ok(fresh) => {
+            swap_if_live(gen, active_types, fresh);
+        }
         Err(e) => eprintln!("[watcher] types.json reload failed: {e:?}"),
+    }
+}
+
+/// The vault generation a watcher was started for ([`IndexStatus`]).
+///
+/// Dropping a notify `Debouncer` only flags its thread to stop (0.3.2: no
+/// join), so a callback already running keeps going after the window switched
+/// vaults, and every Arc it writes (cache, active config/hotkeys/workspace/
+/// types) is shared with the window's NEXT vault. `teardown` cancels and
+/// `open_vault_root` begins a new generation BEFORE resetting that state, so a
+/// write re-checked under its lock (like the indexer's chunks) is never stale.
+#[derive(Clone)]
+pub(crate) struct WatchGen {
+    index: Arc<IndexStatus>,
+    generation: u64,
+}
+
+impl WatchGen {
+    pub(crate) fn new(index: Arc<IndexStatus>, generation: u64) -> Self {
+        Self { index, generation }
+    }
+
+    pub(crate) fn live(&self) -> bool {
+        self.index.is_current(self.generation)
+    }
+}
+
+/// Replace `*slot` with `value` unless the watcher's vault is gone (checked
+/// under the lock). Returns whether it wrote.
+pub(crate) fn swap_if_live<T>(gen: &WatchGen, slot: &Mutex<T>, value: T) -> bool {
+    let mut g = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if !gen.live() {
+        return false;
+    }
+    *g = value;
+    true
+}
+
+fn emit_if_live<S: Serialize + Clone>(
+    gen: &WatchGen,
+    app: &AppHandle,
+    owner: &str,
+    event: &str,
+    payload: S,
+) -> tauri::Result<()> {
+    if !gen.live() {
+        return Ok(());
+    }
+    crate::session::emit_to_session(app, owner, event, payload)
+}
+
+/// Bring the metadata cache up to date with one echo-filtered batch. Every
+/// cache write re-checks `gen` under the write lock.
+pub(crate) fn reindex_batch(
+    root_for_cb: &std::path::Path,
+    cache: &RwLock<MetadataCache>,
+    to_emit: &[(&'static str, String)],
+    gen: &WatchGen,
+) {
+    // #9: a bulk external change (git checkout, sync client writing
+    // hundreds of files) can flood one batch. Reindexing file-by-file
+    // serializes N lock+read cycles against every backlinks/graph/bases
+    // command; above a threshold do ONE full rebuild under a single lock.
+    // ponytail: fixed threshold; make adaptive only if bulk-change latency shows up.
+    let md_count = to_emit.iter().filter(|(_, p)| p.ends_with(".md")).count();
+    if md_count > WATCHER_REBUILD_THRESHOLD {
+        // #8: catch_unwind so a parse panic on one attacker-written file
+        // can't unwind out of the debouncer callback and silently kill
+        // watching for the rest of the session.
+        let res =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match MetadataCache::build(
+                root_for_cb,
+            ) {
+                Ok(fresh) => {
+                    let mut c = cache.write().unwrap_or_else(|e| e.into_inner());
+                    if gen.live() {
+                        *c = fresh;
+                    }
+                }
+                Err(e) => eprintln!("[watcher] bulk cache rebuild failed: {e:?}"),
+            }));
+        if res.is_err() {
+            eprintln!("[watcher] panic during bulk cache rebuild; watcher stays alive");
+        }
+    } else {
+        for (kind, rel_path) in to_emit {
+            if !rel_path.ends_with(".md") && !rel_path.ends_with(".canvas") {
+                continue;
+            }
+            // #8: same catch_unwind guard — a panic in index_path/parse
+            // (deep nesting, etc. on a synced/attacker-written file) must
+            // not unwind out of this callback and kill file watching.
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut c = cache.write().unwrap_or_else(|e| e.into_inner());
+                if !gen.live() {
+                    return;
+                }
+                match *kind {
+                    "removed" => c.remove_path(rel_path),
+                    "created" | "modified" => {
+                        if let Err(e) = c.index_path(root_for_cb, rel_path) {
+                            eprintln!("[watcher] cache reindex of {rel_path} failed: {e:?}");
+                        }
+                    }
+                    _ => {}
+                }
+            }));
+            if res.is_err() {
+                eprintln!("[watcher] panic reindexing {rel_path}; watcher stays alive");
+            }
+        }
     }
 }
 
@@ -463,6 +532,7 @@ fn revive_external_edits<'a>(
     cache: &RwLock<MetadataCache>,
     batch: &[(&'a str, String)],
     to_emit: &mut Vec<(&'a str, String)>,
+    gen: &WatchGen,
 ) {
     for (_, rel) in batch {
         if !(rel.ends_with(".md") || rel.ends_with(".canvas"))
@@ -476,6 +546,9 @@ fn revive_external_edits<'a>(
         }
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut c = cache.write().unwrap_or_else(|e| e.into_inner());
+            if !gen.live() {
+                return false;
+            }
             let before = c.content_hash(rel).map(str::to_owned);
             before.is_some()
                 && c.index_path(root, rel).is_ok()
@@ -510,90 +583,5 @@ pub fn filter_watcher_batch<'a>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::{json, Map, Value};
-
-    fn put_types(root: &std::path::Path, body: &str) {
-        std::fs::create_dir_all(root.join(".jasper")).unwrap();
-        std::fs::write(root.join(TYPES_REL), body).unwrap();
-    }
-
-    #[test]
-    fn reload_types_config_adopts_external_edit() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut stale = Map::new();
-        stale.insert("due".into(), json!("text"));
-        let active = Mutex::new(stale);
-        put_types(dir.path(), r#"{"types":{"due":"date","tags":"tags"}}"#);
-        reload_types_config(dir.path(), &active);
-        let got = active.lock().unwrap();
-        assert_eq!(got.get("due"), Some(&Value::from("date")));
-        assert_eq!(got.get("tags"), Some(&Value::from("tags")));
-    }
-
-    #[test]
-    fn build_change_batch_is_one_ordered_array() {
-        assert!(build_change_batch(&[]).is_empty());
-        let to_emit = vec![
-            ("created", "a.md".to_string()),
-            ("removed", "dir/b.md".to_string()),
-            ("renamed", "c.canvas".to_string()),
-        ];
-        let v = serde_json::to_value(build_change_batch(&to_emit)).unwrap();
-        assert_eq!(
-            v,
-            json!([
-                {"kind": "created", "rel_path": "a.md"},
-                {"kind": "removed", "rel_path": "dir/b.md"},
-                {"kind": "renamed", "rel_path": "c.canvas"},
-            ])
-        );
-    }
-
-    #[test]
-    fn reload_types_config_keeps_registry_on_parse_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut current = Map::new();
-        current.insert("due".into(), json!("date"));
-        let active = Mutex::new(current.clone());
-        put_types(dir.path(), "{not json");
-        reload_types_config(dir.path(), &active);
-        assert_eq!(*active.lock().unwrap(), current);
-    }
-
-    #[test]
-    fn plugin_data_id_matches_only_direct_plugin_data_json() {
-        assert_eq!(
-            plugin_data_id(".jasper/plugins/reading-time/data.json"),
-            Some("reading-time")
-        );
-        assert_eq!(plugin_data_id(".jasper/plugins/a/b/data.json"), None);
-        assert_eq!(plugin_data_id(".jasper/plugins//data.json"), None);
-        assert_eq!(plugin_data_id(".jasper/plugins/reading-time/main.js"), None);
-    }
-}
-
-#[cfg(test)]
-mod echo_tests {
-    use super::*;
-
-    #[test]
-    fn suppressed_event_is_revived_only_when_content_changed() {
-        let dir = tempfile::tempdir().unwrap();
-        // Vault roots are canonical in production (macOS /var is a symlink).
-        let root = dir.path().canonicalize().unwrap();
-        let note = root.join("a.md");
-        std::fs::write(&note, "ours").unwrap();
-        let cache = RwLock::new(MetadataCache::build(&root).unwrap());
-        let batch = vec![("modified", "a.md".to_string())];
-
-        let mut emit = Vec::new();
-        revive_external_edits(&root, &cache, &batch, &mut emit);
-        assert!(emit.is_empty(), "a plain echo stays suppressed");
-
-        std::fs::write(&note, "someone else's longer text").unwrap();
-        revive_external_edits(&root, &cache, &batch, &mut emit);
-        assert_eq!(emit, batch);
-    }
-}
+#[path = "watcher_tests.rs"]
+mod tests;

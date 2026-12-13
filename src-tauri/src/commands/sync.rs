@@ -57,8 +57,11 @@ pub(crate) fn forget(app: &tauri::AppHandle, vault_id: &str) {
         let open_in = app
             .try_state::<crate::AppState>()
             .and_then(|state| state.session_for_vault(vault_id));
-        let (app, vault_id, wait) = (app.clone(), vault_id.to_owned(), open_in.is_some());
-        let remove = move || {
+        let (app, vault_id) = (app.clone(), vault_id.to_owned());
+        // Never on the caller's thread, which is a command on the main
+        // thread: this waits for the sync thread (up to one network timeout),
+        // deletes a bare clone and talks to the OS keychain.
+        std::thread::spawn(move || {
             // Its sync thread saves the state as it leaves: it has to be
             // gone, or the folder comes back with that state in it.
             if let Some(session) = &open_in {
@@ -68,14 +71,7 @@ pub(crate) fn forget(app: &tauri::AppHandle, vault_id: &str) {
                 let _ = std::fs::remove_dir_all(dir.join("sync").join(&vault_id));
             }
             wired::forget_password(&app, &vault_id);
-        };
-        // Waiting for a thread is not for the caller, which is a command on
-        // the main thread. A vault open nowhere has none to wait for.
-        if wait {
-            std::thread::spawn(remove);
-        } else {
-            remove();
-        }
+        });
     }
     #[cfg(not(feature = "sync"))]
     let _ = (app, vault_id);

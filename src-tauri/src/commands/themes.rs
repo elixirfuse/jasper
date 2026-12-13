@@ -22,17 +22,20 @@ use crate::VaultError;
 /// `NoVault` if no vault is open. A malformed/foreign-named theme is silently
 /// skipped by [`scan_themes`] rather than surfaced as an error here.
 #[tauri::command]
-pub fn list_themes(state: Session) -> Result<Vec<ThemeManifest>, VaultError> {
-    with_root(&state, |root| {
-        Ok(scan_themes(root)
-            .into_iter()
-            .map(|t| {
-                let mut m = t.manifest;
-                m.dir = t.dir.to_string_lossy().into_owned();
-                m
-            })
-            .collect())
+pub async fn list_themes(state: Session) -> Result<Vec<ThemeManifest>, VaultError> {
+    crate::commands::helpers::blocking(move || {
+        with_root(&state, |root| {
+            Ok(scan_themes(root)
+                .into_iter()
+                .map(|t| {
+                    let mut m = t.manifest;
+                    m.dir = t.dir.to_string_lossy().into_owned();
+                    m
+                })
+                .collect())
+        })
     })
+    .await
 }
 
 /// Read a community theme's `theme.css`. `dir` is the absolute theme folder
@@ -45,24 +48,29 @@ pub fn list_themes(state: Session) -> Result<Vec<ThemeManifest>, VaultError> {
 /// it references a remote resource ([`contains_remote_reference`]) — defense in
 /// depth over the CSP, mirroring Obsidian's no-remote-resources theme policy.
 #[tauri::command]
-pub fn read_theme_css(state: Session, dir: String) -> Result<String, VaultError> {
-    with_root(&state, |root| {
-        let file_path = resolve_theme_css(root, &dir)?;
-        let meta = std::fs::metadata(&file_path).map_err(|_| VaultError::NotFound)?;
-        if meta.len() > MAX_THEME_CSS_SIZE {
-            return Err(VaultError::Io(format!(
-                "theme.css too large: {} bytes (max {MAX_THEME_CSS_SIZE})",
-                meta.len()
-            )));
-        }
-        let css = std::fs::read_to_string(&file_path).map_err(|e| VaultError::Io(e.to_string()))?;
-        if contains_remote_reference(&css) {
-            return Err(VaultError::InvalidPath(
-                "theme.css references a remote resource (@import or off-origin url())".to_string(),
-            ));
-        }
-        Ok(css)
+pub async fn read_theme_css(state: Session, dir: String) -> Result<String, VaultError> {
+    crate::commands::helpers::blocking(move || {
+        with_root(&state, |root| {
+            let file_path = resolve_theme_css(root, &dir)?;
+            let meta = std::fs::metadata(&file_path).map_err(|_| VaultError::NotFound)?;
+            if meta.len() > MAX_THEME_CSS_SIZE {
+                return Err(VaultError::Io(format!(
+                    "theme.css too large: {} bytes (max {MAX_THEME_CSS_SIZE})",
+                    meta.len()
+                )));
+            }
+            let css =
+                std::fs::read_to_string(&file_path).map_err(|e| VaultError::Io(e.to_string()))?;
+            if contains_remote_reference(&css) {
+                return Err(VaultError::InvalidPath(
+                    "theme.css references a remote resource (@import or off-origin url())"
+                        .to_string(),
+                ));
+            }
+            Ok(css)
+        })
     })
+    .await
 }
 
 /// Resolve `<dir>/theme.css` to a contained, validated path. `root` MUST be

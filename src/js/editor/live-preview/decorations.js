@@ -33,6 +33,7 @@ import {
   resolveEmbedMediaUrl,
   TableBlockWidget,
 } from "./widgets_blocks.js";
+import { MediaEmbedWidget, mediaEmbedKind } from "./widgets_media.js";
 
 const DECO_HIDE = Decoration.replace({});
 
@@ -117,6 +118,16 @@ function buildBlockDecorations(state) {
             from: inl.from,
             to: inl.to,
             isBlock: true,
+          }));
+        } else if (mediaEmbedKind(inl.target)) {
+          // Audio/video/PDF: a Markdown render of a binary file has nothing to show.
+          pushBlockReplace(line.from, line.to, new MediaEmbedWidget({
+            kind: mediaEmbedKind(inl.target),
+            target: inl.target,
+            src: resolveEmbedMediaUrl(inl.target, resolvedLinks, resourcePrefix),
+            callbacks: cfg,
+            from: inl.from,
+            to: inl.to,
           }));
         } else {
           const resolved = Object.prototype.hasOwnProperty.call(resolvedLinks, inl.target)

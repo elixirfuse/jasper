@@ -515,11 +515,17 @@ class Plugin extends Component {
 
   async saveData(data) {
     if (!this.manifest?.dir) return;
+    const dir = this.manifest.dir;
+    const write = () => window.__TAURI__?.core?.invoke?.('write_plugin_data', { dir, data });
     try {
-      await window.__TAURI__?.core?.invoke?.('write_plugin_data', {
-        dir: this.manifest.dir,
-        data,
-      });
+      // Chained per plugin so two saves land in call order, and so a vault
+      // switch (waitForPendingWrites) waits for a save made in onunload.
+      // Guarded typeof: some fixtures load this file without api.js.
+      if (typeof _serialWrite === 'function') {
+        await _serialWrite(`.jasper/plugins/${dir}/data.json`, write);
+      } else {
+        await write();
+      }
     } catch (err) {
       // Rethrow (Obsidian rejects too): swallowing makes the plugin believe
       // its settings were persisted when they weren't.

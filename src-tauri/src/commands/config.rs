@@ -3,8 +3,7 @@ use tauri::AppHandle;
 
 use super::helpers::{flush_hotkeys, flush_types_config, flush_vault_config, flush_workspace};
 use crate::{
-    hotkeys, save_global, sync_cli_daemon, workspace, Settings, SettingsError, VaultError,
-    VAULT_SCHEME,
+    hotkeys, sync_cli_daemon, workspace, Settings, SettingsError, VaultError, VAULT_SCHEME,
 };
 
 /// Return the current in-memory global config.
@@ -25,11 +24,11 @@ pub fn set_settings(
         merge_webview_settings(&mut cfg, settings);
         (cfg.cli, cfg.clone())
     };
-    // #41: Persist first, then sync the daemon. If save_global fails, the
+    // #41: Persist first, then sync the daemon. If the save fails, the
     // running daemon state doesn't diverge from on-disk config. The config lock
     // is already dropped so sync_cli_daemon's bounded thread-join doesn't
     // block other commands.
-    save_global(&app, &cfg_snapshot)?;
+    crate::config::persist(&app, &state.config)?;
     broadcast_settings(&app, &cfg_snapshot);
     sync_cli_daemon(&app, cli);
     Ok(())
@@ -78,9 +77,9 @@ pub fn set_cli_enabled(enabled: bool, state: Session, app: AppHandle) -> Result<
     let snapshot = {
         let mut cfg = state.config.lock().unwrap();
         cfg.cli = enabled;
-        save_global(&app, &cfg)?;
         cfg.clone()
     };
+    crate::config::persist(&app, &state.config)?;
     broadcast_settings(&app, &snapshot);
     sync_cli_daemon(&app, enabled);
     Ok(())
@@ -134,8 +133,8 @@ pub fn set_vault_config(
 
 /// Flush the active vault config to disk.
 #[tauri::command]
-pub fn save_vault_config(state: Session) -> Result<(), VaultError> {
-    flush_vault_config(&state)
+pub async fn save_vault_config(state: Session) -> Result<(), VaultError> {
+    crate::commands::helpers::blocking(move || flush_vault_config(&state)).await
 }
 
 /// Return the factory-default hotkey map (no vault required). The frontend
@@ -171,8 +170,8 @@ pub fn set_hotkeys(
 
 /// Flush the active hotkey map.
 #[tauri::command]
-pub fn save_hotkeys(state: Session) -> Result<(), VaultError> {
-    flush_hotkeys(&state)
+pub async fn save_hotkeys(state: Session) -> Result<(), VaultError> {
+    crate::commands::helpers::blocking(move || flush_hotkeys(&state)).await
 }
 
 /// Return the active vault's workspace split-tree.
@@ -196,11 +195,14 @@ pub fn set_workspace(tree: serde_json::Value, state: Session) -> Result<(), Vaul
 
 /// Flush the active workspace tree.
 #[tauri::command]
-pub fn save_workspace(state: Session, app: tauri::AppHandle) -> Result<(), VaultError> {
-    flush_workspace(&state)?;
-    // Keep the per-device startup snapshot's layout current (best-effort).
-    super::startup::refresh_workspace(&app, &state);
-    Ok(())
+pub async fn save_workspace(state: Session, app: tauri::AppHandle) -> Result<(), VaultError> {
+    crate::commands::helpers::blocking(move || {
+        flush_workspace(&state)?;
+        // Keep the per-device startup snapshot's layout current (best-effort).
+        super::startup::refresh_workspace(&app, &state);
+        Ok(())
+    })
+    .await
 }
 
 /// Return the active vault's frontmatter property->widget-type registry
@@ -230,8 +232,8 @@ pub fn set_types_config(
 
 /// Flush the active types registry to disk.
 #[tauri::command]
-pub fn save_types_config(state: Session) -> Result<(), VaultError> {
-    flush_types_config(&state)
+pub async fn save_types_config(state: Session) -> Result<(), VaultError> {
+    crate::commands::helpers::blocking(move || flush_types_config(&state)).await
 }
 
 // ── Sync session persistence (TODO.md §15, feature-gated) ────────────
@@ -245,8 +247,8 @@ pub fn save_sync_session(
     session: Option<crate::sync::rest::AccountSession>,
     state: Session,
 ) -> Result<(), SettingsError> {
-    let snapshot = store_sync_session(&state.config, session);
-    crate::config::save_global(&app, &snapshot)
+    store_sync_session(&state.config, session);
+    crate::config::persist(&app, &state.config)
 }
 
 /// Write the session into the LIVE in-memory config and return a snapshot to
@@ -277,57 +279,66 @@ pub fn get_sync_session(
 
 /// Whether the open vault contains an `.obsidian/` folder (passive check).
 #[tauri::command]
-pub fn detect_obsidian_vault(state: Session) -> Result<bool, VaultError> {
-    super::helpers::with_root(&state, |root| Ok(crate::obsidian_import::detect(root)))
+pub async fn detect_obsidian_vault(state: Session) -> Result<bool, VaultError> {
+    crate::commands::helpers::blocking(move || {
+        super::helpers::with_root(&state, |root| Ok(crate::obsidian_import::detect(root)))
+    })
+    .await
 }
 
 /// Preview what importing `.obsidian/` would change, without applying anything.
 #[tauri::command]
-pub fn preview_obsidian_import(
+pub async fn preview_obsidian_import(
     state: Session,
 ) -> Result<crate::obsidian_import::ImportReport, VaultError> {
-    super::helpers::with_root(&state, |root| {
-        Ok(crate::obsidian_import::build_report(root))
+    crate::commands::helpers::blocking(move || {
+        super::helpers::with_root(&state, |root| {
+            Ok(crate::obsidian_import::build_report(root))
+        })
     })
+    .await
 }
 
 /// Apply the `.obsidian/` import into the active vault's `.jasper/` config
 /// (config keys, hotkeys, property types, core-plugin toggles) and persist.
 /// `.obsidian/` is never modified. Community plugins/themes are never enabled.
 #[tauri::command]
-pub fn import_obsidian_config(
+pub async fn import_obsidian_config(
     state: Session,
 ) -> Result<crate::obsidian_import::ImportReport, VaultError> {
-    let root = state.vault_root().ok_or(VaultError::NoVault)?;
-    let report = crate::obsidian_import::build_report(&root);
-    {
-        let mut cfg = state.active_vault_config.lock().unwrap();
-        for (k, v) in &report.config {
-            cfg.insert(k.clone(), v.clone());
+    crate::commands::helpers::blocking(move || {
+        let root = state.vault_root().ok_or(VaultError::NoVault)?;
+        let report = crate::obsidian_import::build_report(&root);
+        {
+            let mut cfg = state.active_vault_config.lock().unwrap();
+            for (k, v) in &report.config {
+                cfg.insert(k.clone(), v.clone());
+            }
         }
-    }
-    {
-        let mut hk = state.active_hotkeys.lock().unwrap();
-        for (k, v) in &report.hotkeys {
-            hk.insert(k.clone(), v.clone());
+        {
+            let mut hk = state.active_hotkeys.lock().unwrap();
+            for (k, v) in &report.hotkeys {
+                hk.insert(k.clone(), v.clone());
+            }
         }
-    }
-    if !report.types.is_empty() {
-        let mut t = state.active_types_config.lock().unwrap();
-        for (k, v) in &report.types {
-            t.entry(k.clone()).or_insert_with(|| v.clone());
+        if !report.types.is_empty() {
+            let mut t = state.active_types_config.lock().unwrap();
+            for (k, v) in &report.types {
+                t.entry(k.clone()).or_insert_with(|| v.clone());
+            }
         }
-    }
-    if !report.core_plugins.is_empty() {
-        let mut states = crate::plugins::load_core_plugins(&root);
-        states.extend(report.core_plugins.clone());
-        crate::plugins::save_core_plugins(&root, &states)
+        if !report.core_plugins.is_empty() {
+            crate::plugins::update_core_plugins(&root, &state.core_plugins_lock, |states| {
+                states.extend(report.core_plugins.clone())
+            })
             .map_err(|e| VaultError::Io(e.to_string()))?;
-    }
-    flush_vault_config(&state)?;
-    flush_hotkeys(&state)?;
-    flush_types_config(&state)?;
-    Ok(report)
+        }
+        flush_vault_config(&state)?;
+        flush_hotkeys(&state)?;
+        flush_types_config(&state)?;
+        Ok(report)
+    })
+    .await
 }
 
 #[cfg(test)]

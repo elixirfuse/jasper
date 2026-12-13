@@ -19,6 +19,18 @@ pub fn run() {
 
     let builder = tauri::Builder::default();
 
+    // macOS: the default menu's Quit ends the process without any window
+    // close event, skipping every save flush. Swap it for one that closes
+    // the windows through their close path (`quit.rs`).
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .menu(crate::quit::app_menu)
+        .on_menu_event(|app, event| {
+            if event.id() == crate::quit::QUIT_MENU_ID {
+                crate::quit::request_quit(app);
+            }
+        });
+
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
         // OS file association / "Open with" on Windows/Linux while already
@@ -56,7 +68,7 @@ pub fn run() {
         // microphone to any script without a prompt — see
         // `nav_policy::permission_response` (CVE-2023-33244).
         .on_permission_request(|_webview, kind| nav_policy::permission_response(kind))
-        .register_uri_scheme_protocol(VAULT_SCHEME, protocol::handle_vault_uri)
+        .register_asynchronous_uri_scheme_protocol(VAULT_SCHEME, protocol::handle_vault_uri)
         // Backstop cleanup for process-lifetime per-window maps: a closed window
         // must drop its stashed floating-subtree (#1) and pending-update handle
         // (#2), which are otherwise never removed and leak for the process run.
@@ -70,6 +82,7 @@ pub fn run() {
                 let app = window.app_handle();
                 if let Some(state) = app.try_state::<AppState>() {
                     state.external_open.lock().unwrap().forget(label);
+                    let quit_requested = state.take_quit_requested(label);
                     let group = state.window_group(label);
                     if let Some(session) = state.forget_window(label) {
                         // Pop-outs of this vault have nothing to show any more.
@@ -84,9 +97,32 @@ pub fn run() {
                             .webview_windows()
                             .keys()
                             .any(|l| l != label && !l.starts_with("floating-"));
-                        let quitting =
-                            state.exiting.load(std::sync::atomic::Ordering::Relaxed) || !others;
-                        commands::registry::helpers::retire_session(&session, app, quitting);
+                        let quitting = crate::quit::keeps_vault_open(
+                            state.exiting.load(std::sync::atomic::Ordering::Relaxed),
+                            others,
+                            quit_requested,
+                        );
+                        // The teardown (flushes behind the mutation
+                        // watchdog, the worker join) is queued, not run here.
+                        // Quitting: the process ends once this handler
+                        // returns, so it has to finish first, on this thread.
+                        // Otherwise the window just closed and the app lives
+                        // on: never make the main thread wait for it. Either
+                        // way the next lifecycle operation drains the queue
+                        // before its own body.
+                        state.lifecycle.queue_retire(session, quitting);
+                        if quitting {
+                            commands::registry::helpers::drain_retiring(app);
+                        } else {
+                            let app = app.clone();
+                            let spawned = std::thread::Builder::new()
+                                .name("jasper-retire".into())
+                                .spawn(move || commands::registry::helpers::drain_retiring(&app));
+                            if let Err(e) = spawned {
+                                eprintln!("[retire] no thread, tearing down inline: {e:?}");
+                                commands::registry::helpers::drain_retiring(window.app_handle());
+                            }
+                        }
                     }
                 }
             }
@@ -446,7 +482,12 @@ fn handle_second_instance<R: Runtime>(app: &tauri::AppHandle<R>, argv: Vec<Strin
         // A relaunch `jasper append ...` still applies; there is no reply
         // channel, so the result only goes to stderr.
         cli::DispatchOutcome::Op(op) => {
-            eprintln!("[cli] {}", crate::cli_server::ops_exec::run_op(app, op));
+            // Not on this callback's thread (the main thread on Windows): the
+            // op queues a file mutation and can wait out the 60 s watchdog.
+            let app = app.clone();
+            std::thread::spawn(move || {
+                eprintln!("[cli] {}", crate::cli_server::ops_exec::run_op(&app, op));
+            });
         }
     }
 }

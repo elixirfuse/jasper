@@ -195,7 +195,7 @@ function renderFileTree() {
           label: I18n.t('generic.delete'),
           danger: true,
           action: () => api.deleteEntryConfirmed(relPath)
-            .then(ok => { if (ok) reloadVaultTree(); })
+            .then(ok => { if (ok) { _closeTabsForDeletedPath(relPath); reloadVaultTree(); } })
             .catch(err => showToast(I18n.t('toast.delete_failed', { reason: err.message || err.code }))),
         },
         null,
@@ -324,6 +324,55 @@ function _remapOpenTabsForRename(oldRel, newRel) {
     });
 }
 
+// Open tabs showing `rel` or anything under it (a folder): [{ leaf, t }].
+function _openTabsUnder(rel) {
+  if (!state || !state.workspace || typeof getAllLeafIds !== 'function') return [];
+  const prefix = rel + '/';
+  return getAllLeafIds(state.workspace.root)
+    .map(id => findNodeById(state.workspace.root, id))
+    .filter(Boolean)
+    .flatMap(leaf => (leaf.tabs || []).map(t => ({ leaf, t })))
+    .filter(({ t }) => typeof t.path === 'string' && (t.path === rel || t.path.startsWith(prefix)));
+}
+
+// Every rename goes through here. The tabs keep the OLD path until the backend
+// rename resolves, which takes seconds with a vault-wide link rewrite (or
+// while the update-links prompt is up): a save in that window wrote the old
+// path and recreated the note beside the renamed one. Save first, hold saves
+// while the rename runs (saveActiveTab skips `_renaming` tabs and keeps them
+// dirty), re-point the tabs on success, then save what was typed meanwhile.
+async function _renameWithOpenTabs(oldRel, newRel, run) {
+  const open = _openTabsUnder(oldRel);
+  for (const { leaf, t } of open) {
+    if (t.dirty && typeof saveActiveTab === 'function') await saveActiveTab(t.id, leaf.id);
+  }
+  open.forEach(({ t }) => { t._renaming = true; });
+  try {
+    const res = await run();
+    _remapOpenTabsForRename(oldRel, (res && res.new_rel) || newRel);
+    return res;
+  } finally {
+    open.forEach(({ t }) => { delete t._renaming; });
+    for (const { leaf, t } of open) {
+      if (t.dirty && typeof saveActiveTab === 'function') saveActiveTab(t.id, leaf.id);
+    }
+  }
+}
+
+// After a confirmed delete: close the deleted file's tabs (and those under a
+// deleted folder). Their unsaved edits are dropped on purpose: a pending or
+// later save would write the path again and bring the note back.
+function _closeTabsForDeletedPath(rel) {
+  const open = _openTabsUnder(rel);
+  open.forEach(({ t }) => { t.dirty = false; });
+  for (const { leaf, t } of open) {
+    if (typeof closeTabInLeaf !== 'function') break;
+    closeTabInLeaf(state.workspace, leaf.id, t.id);
+    if (typeof _afterTreeMutation === 'function') _afterTreeMutation(leaf.id);
+  }
+  if (open.length && typeof requestSaveWorkspace === 'function') requestSaveWorkspace();
+}
+
 // Prompt for a new name, rename on the backend (which also rewrites any
 // [[wikilinks]] pointing at the old name across the vault), refresh the tree,
 // and toast how many links were updated.
@@ -345,11 +394,11 @@ async function startRename(item, relPath, el) {
   if (!window.__TAURI__) return; // headless: no backend
   try {
     const updateLinks = await _shouldUpdateLinksOnRename(relPath, isFolder);
-    const res = await api.renameEntry(relPath, newRel, updateLinks);
-    // Re-point open tabs before anything else reads them: a later save would
+    // Re-points open tabs before anything else reads them: a later save would
     // otherwise write to the old path (recreating the note) and the watcher
     // and reading-view reads would miss the file.
-    _remapOpenTabsForRename(relPath, (res && res.new_rel) || newRel);
+    const res = await _renameWithOpenTabs(relPath, newRel,
+      () => api.renameEntry(relPath, newRel, updateLinks));
     if (res.links_rewritten > 0) {
       const key = res.links_rewritten === 1 ? 'toast.renamed_links_one' : 'toast.renamed_links_other';
       showToast(I18n.t(key, { count: res.links_rewritten }));
@@ -405,15 +454,61 @@ function updateVaultNameLabel(vaultPath) {
 // selectVault) to the UI: tear down the old vault's plugins, swap VAULT, load
 // the per-vault config, boot plugins, re-render. Shared by the placeholder,
 // the vault manager, and cold-start so the open ceremony lives in one place.
-async function _applyOpenedVault(nodes, meta) {
-  // Flush every pending debounced write against the OUTGOING vault before the
-  // VAULT swap below — otherwise a rebind / layout change / sub-500ms edit made
-  // just before switching is dropped, or worse, flushed after the switch when
-  // the backend's active_hotkeys/active_vault_config already point at the new
-  // vault (misdirected write). The CLI switch path (_handleCliOpenVault) does
-  // the same; this is the choke point for every UI open (vault manager, folder
-  // picker, create). Guarded typeof: listeners.js loads after this file.
+// Run BEFORE the backend open call (open_vault / create_vault / selectVault).
+// write_file takes only a vault-relative path and resolves it against the
+// window session's CURRENT root, so anything flushed after open_vault returns
+// lands in the NEW vault, overwriting its same-named note (and its
+// workspace.json with the old layout). Plugins unload here too: an onunload
+// saveData after the switch would write into the new vault's .jasper/.
+// Mirrors _handleCliOpenVault. `vaultSwitching` makes every save a no-op until
+// _applyOpenedVault / _abortVaultSwitch clears it, so a keystroke typed while
+// the open is in flight cannot be written into the wrong vault either.
+let _vaultSwitchPrepared = false;
+// Resolves false (nothing torn down) when a save failed and the user chose to
+// keep the unsaved edits; callers then leave the current vault open.
+async function _prepareVaultSwitch() {
+  // Guarded typeof: listeners.js / main.js load after this file.
   if (typeof flushAllDebouncedSaves === 'function') await flushAllDebouncedSaves();
+  if (typeof _confirmDiscardUnsaved === 'function' && !_confirmDiscardUnsaved()) return false;
+  state.vaultSwitching = true;
+  // Saves started earlier (a debounce that already fired) are not awaited by
+  // the flush; they must land before the backend switches vaults.
+  if (typeof api.waitForPendingWrites === 'function') await api.waitForPendingWrites();
+  _vaultSwitchPrepared = true;
+  try { if (typeof _shutdownPlugins === 'function') await _shutdownPlugins(); } catch (e) { console.error('[plugins] shutdown failed:', e); }
+  // A plugin may call saveData() in onunload without awaiting it. That write
+  // must reach the old vault before the backend opens the next one.
+  if (typeof api.waitForPendingWrites === 'function') await api.waitForPendingWrites();
+  if (typeof disposeAllWebViewers === 'function') disposeAllWebViewers();
+  return true;
+}
+
+// The backend kept the old vault (open failed, AlreadyExists, create conflict):
+// re-enable saves and bring the old vault's plugins back.
+async function _abortVaultSwitch() {
+  state.vaultSwitching = false;
+  if (!_vaultSwitchPrepared) return;
+  _vaultSwitchPrepared = false;
+  if (state.vaultOpen && typeof _bootPlugins === 'function') {
+    try { await _bootPlugins(); } catch (e) { console.error('[plugins] reboot failed:', e); }
+  }
+}
+
+// After the backend switched: cancel saves still queued for the OLD vault's
+// tabs (vaultSwitching blocked them; they would otherwise fire into the new
+// vault once it is cleared). Those tabs are replaced with the new workspace.
+function _dropOldVaultSaves() {
+  if (typeof editorSaveTimers !== 'undefined') { editorSaveTimers.forEach(t => clearTimeout(t)); editorSaveTimers.clear(); }
+  if (typeof canvasSaveTimers !== 'undefined') { canvasSaveTimers.forEach(t => clearTimeout(t)); canvasSaveTimers.clear(); }
+  _vaultSwitchPrepared = false;
+}
+
+async function _applyOpenedVault(nodes, meta) {
+  // The outgoing vault was flushed by _prepareVaultSwitch before the backend
+  // switched. Do NOT flush here: the backend already points at the new vault.
+  // Drop saves queued for the old vault's tabs during the open (vaultSwitching
+  // blocked them); those tabs are discarded with the old workspace below.
+  _dropOldVaultSaves();
   // Bookmarks are per-vault in-memory paths (data.js) with no cross-vault
   // meaning — clear them so previous-vault paths don't linger after the switch.
   if (state.bookmarks && typeof state.bookmarks.clear === 'function') state.bookmarks.clear();
@@ -439,8 +534,14 @@ async function _applyOpenedVault(nodes, meta) {
   updateVaultNameLabel(vaultPath);
   VAULT = nodes.map(n => toVaultNode(n, null));
   // Load the per-vault config (EH-0015 §2) so appearance/delete-mode controls
-  // apply and persist for this session.
-  await _loadAndApplyVaultConfig();
+  // apply and persist for this session. The new workspace replaces the old
+  // vault's tabs here, so saves are safe again afterwards (finally: a failed
+  // config load must not leave every save disabled).
+  try {
+    await _loadAndApplyVaultConfig();
+  } finally {
+    state.vaultSwitching = false;
+  }
   // Boot this vault's plugins (open -> config -> plugins ordering).
   await _bootPlugins(vaultPath);
   renderFileTree();

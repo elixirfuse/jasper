@@ -140,9 +140,13 @@ window.__TAURI__ = { core: { invoke: (cmd, args) => { invocations.push({ cmd, ar
     // 9. Bookmarks persistence + escaping
     state.bookmarkItems = [];
     assert('toggle adds bookmark', toggleBookmarkForPath('a.md') === true && state.bookmarks.has('a.md'));
+    // setBookmarks sends through the per-file write chain (api.js), so the
+    // invoke is issued on a later microtask.
+    await api.waitForPendingWrites();
     const setCall = invocations.filter(i => i.cmd === 'set_bookmarks').pop();
     assert('set_bookmarks invoked with items', setCall && setCall.args.items.length === 1 && setCall.args.items[0].path === 'a.md');
     assert('toggle removes bookmark', toggleBookmarkForPath('a.md') === false && !state.bookmarks.has('a.md'));
+    await api.waitForPendingWrites();
     const html = _bookmarkRowsHtml([{ type: 'file', path: 'x.md', title: '<img src=x onerror=alert(1)>' }, { type: 'group', title: 'G', items: [{ type: 'search', query: '"q' }] }], 0);
     assert('bookmark titles escaped', !html.includes('<img') && html.includes('&lt;img') && html.includes('data-search="&quot;q"'), html);
 

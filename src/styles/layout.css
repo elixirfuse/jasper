@@ -578,6 +578,10 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
 .editor-content.has-empty-menu > .inline-title,
 .editor-content.has-empty-menu > .editor-body,
 .editor-content.has-empty-menu > .properties-panel { display: none; }
+/* An attachment tab (image/audio/video/PDF) has no note title to edit; the
+   inline title otherwise kept the previous note's name above the file. */
+.editor-content.has-attachment > .inline-title,
+.editor-content.has-attachment > .properties-panel { display: none; }
 .empty-tab-menu {
   display: flex;
   flex-direction: column;

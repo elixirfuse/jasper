@@ -265,6 +265,7 @@ TRANSLATIONS["id"] = {
   "bases.kanban_move_failed": "Kartu tidak dapat dipindahkan: ${message}",
   "bases.kanban_link_error": "Dipindahkan, tetapi pembaruan tautan gagal: ${message}",
   "bases.kanban_unsaved": "Simpan catatan ini sebelum memindahkan kartunya.",
+  "unsaved.discard_confirm": "Beberapa perubahan tidak dapat disimpan. Lanjutkan dan kehilangan perubahan tersebut?",
   "bases.kanban_no_group": "Tambahkan properti groupBy ke tampilan ini untuk menampilkan kolom.",
   "generic.close": "Tutup",
   "generic.blank": "Kosong",

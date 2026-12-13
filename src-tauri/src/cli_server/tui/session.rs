@@ -1,6 +1,10 @@
-use super::buffer::LineBuffer;
+use super::buffer::{LineBuffer, MAX_LINE_CHARS};
 use super::history::{history_search, history_search_before, HistoryMatch, SearchState};
 use super::key::Key;
+
+/// Most submitted lines kept; the oldest drop first. A long-lived session
+/// (or a scripted client) must not grow history without bound.
+pub const MAX_HISTORY: usize = 1000;
 
 /// Outcome of applying one [`Key`] to a [`TuiSession`], telling the I/O
 /// shell (bite 2) what to do next.
@@ -94,6 +98,9 @@ impl TuiSession {
             return;
         }
         if self.history.last().map(String::as_str) != Some(line) {
+            if self.history.len() >= MAX_HISTORY {
+                self.history.remove(0);
+            }
             self.history.push(line.to_string());
         }
     }
@@ -315,6 +322,9 @@ impl TuiSession {
                 SessionEvent::Redraw
             }
             Key::Char(c) => {
+                if state.query.chars().count() >= MAX_LINE_CHARS {
+                    return SessionEvent::Ignored;
+                }
                 state.query.push(c);
                 state.upper_bound = self.history.len();
                 SessionEvent::Redraw

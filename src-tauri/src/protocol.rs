@@ -306,41 +306,54 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-/// The Tauri-registered handler. Bridges the Tauri `Request`/`Response` types
-/// to [`build_vault_response`] by reading the requesting window's live token +
-/// vault root. Returns `503` when no vault is open (the frontend never builds
-/// resource URLs in that state, but the guard keeps the handler total).
+/// The Tauri-registered handler (asynchronous form). Bridges the Tauri
+/// `Request`/`Response` types to [`build_vault_response`] by reading the
+/// requesting window's live token + vault root. Responds `503` when no vault
+/// is open (the frontend never builds resource URLs in that state, but the
+/// guard keeps the handler total).
+///
+/// The webview calls this on the MAIN thread. Only the identity lookup runs
+/// there; the file read (up to 100 MB, or a stalled network mount) runs on
+/// the blocking pool, so a media load can no longer freeze every window.
 pub(crate) fn handle_vault_uri<R: Runtime>(
     ctx: UriSchemeContext<'_, R>,
     request: tauri::http::Request<Vec<u8>>,
-) -> Response<Vec<u8>> {
-    let app = ctx.app_handle();
-    let Some(state) = app.try_state::<AppState>() else {
-        return ResponseBuilder::new()
+    responder: tauri::UriSchemeResponder,
+) {
+    let unavailable = || {
+        ResponseBuilder::new()
             .status(StatusCode::SERVICE_UNAVAILABLE)
             .body(Vec::new())
-            .unwrap();
+            .unwrap()
+    };
+    let app = ctx.app_handle();
+    let Some(state) = app.try_state::<AppState>() else {
+        responder.respond(unavailable());
+        return;
     };
 
     // The vault is the REQUESTING window's (per-window sessions): a URL minted
     // in one window never resolves against another window's vault, because
     // the label comes from Tauri, not the request. Root + token come from one
-    // identity lock read so the pair is coherent (#12). `None` means no vault
-    // open in that window -> 503.
+    // identity lock read so the pair is coherent (#12), and are captured HERE,
+    // before the read is handed off: a vault switch during the read then
+    // serves (at worst) the vault the token was minted for, never the next
+    // one. `None` means no vault open in that window -> 503.
     let Some((root, token)) = state
         .existing_session(ctx.webview_label())
         .and_then(|s| s.root_and_token())
     else {
-        return ResponseBuilder::new()
-            .status(StatusCode::SERVICE_UNAVAILABLE)
-            .body(Vec::new())
-            .unwrap();
+        responder.respond(unavailable());
+        return;
     };
 
     let uri = request.uri().to_string();
     let range = request
         .headers()
         .get(header::RANGE)
-        .and_then(|v| v.to_str().ok());
-    build_vault_response(&uri, range, &token, &root)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    tauri::async_runtime::spawn_blocking(move || {
+        responder.respond(build_vault_response(&uri, range.as_deref(), &token, &root));
+    });
 }

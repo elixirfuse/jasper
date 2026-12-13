@@ -120,3 +120,36 @@ fn modified_on_deleted_file_invalidates() {
     idx.apply_batch(v.path(), [("modified", "pic.png")]);
     assert!(!idx.get(v.path()).iter().any(|p| p == "pic.png"));
 }
+
+#[test]
+fn batch_racing_a_walk_with_nothing_cached_is_not_cached() {
+    let v = vault();
+    let idx = FileIndex::new();
+    // Cold index: a create lands while the first walk is in flight.
+    idx.get_with(v.path(), |r| {
+        let list = crate::vault_io::collect_all_files(r);
+        fs::write(r.join("New.md"), "").unwrap();
+        idx.apply_batch(r, [("created", "New.md")]);
+        list
+    });
+    assert!(
+        idx.get(v.path()).iter().any(|p| p == "New.md"),
+        "a walk that raced a create must not be cached"
+    );
+}
+
+#[test]
+fn hidden_batch_with_nothing_cached_keeps_the_walk() {
+    let v = vault();
+    let idx = FileIndex::new();
+    idx.get_with(v.path(), |r| {
+        idx.apply_batch(r, [("modified", ".jasper/workspace.json")]);
+        crate::vault_io::collect_all_files(r)
+    });
+    let walks = Cell::new(0);
+    idx.get_with(v.path(), |r| {
+        walks.set(1);
+        crate::vault_io::collect_all_files(r)
+    });
+    assert_eq!(walks.get(), 0, "dot-path churn must not discard the walk");
+}

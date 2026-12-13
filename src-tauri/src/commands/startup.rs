@@ -78,6 +78,20 @@ pub(crate) fn promote_starter_window_inner(app: &AppHandle) {
     }
 }
 
+/// [`promote_starter_window_inner`] from any thread.
+///
+/// It reads window state (`is_resizable`, the monitor), and off the main
+/// thread each of those getters blocks until the main thread answers. Vault
+/// opens run on the blocking pool, and on exit the main thread waits for the
+/// lifecycle gate, so the promote is handed to the main thread instead (where
+/// getters are answered inline) and never runs under the gate.
+pub(crate) fn promote_starter_window_on_main(app: &AppHandle) {
+    let handle = app.clone();
+    if let Err(e) = app.run_on_main_thread(move || promote_starter_window_inner(&handle)) {
+        eprintln!("[startup] starter promote not dispatched: {e:?}");
+    }
+}
+
 /// Tauri command wrapper around [`promote_starter_window_inner`].
 #[tauri::command]
 pub fn promote_starter_window(app: AppHandle) {

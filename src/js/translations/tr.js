@@ -264,6 +264,7 @@ TRANSLATIONS["tr"] = {
   "bases.kanban_move_failed": "Kart taşınamadı: ${message}",
   "bases.kanban_link_error": "Taşındı, ancak bağlantı güncellemesi başarısız oldu: ${message}",
   "bases.kanban_unsaved": "Kartını taşımadan önce bu notu kaydedin.",
+  "unsaved.discard_confirm": "Bazı değişiklikler kaydedilemedi. Devam edip bunları kaybetmek istiyor musunuz?",
   "bases.kanban_no_group": "Sütunları göstermek için bu görünüme bir groupBy özelliği ekleyin.",
   "generic.close": "Kapat",
   "generic.blank": "Boş",

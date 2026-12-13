@@ -13,7 +13,7 @@
 //! `jasper-vault://` handler resolves the session the same way, so a media URL
 //! minted in one window does not resolve in another.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32};
@@ -72,6 +72,9 @@ pub struct VaultSession {
     /// preview server). Per session so one window's publish run or preview
     /// never acts on another window's vault.
     pub(crate) publish: crate::publish::PublishSlots,
+    /// Held for each load-edit-save of `.jasper/core-plugins.json`
+    /// (`plugins::update_core_plugins`).
+    pub(crate) core_plugins_lock: Mutex<()>,
     /// Cloud sync for this vault: the background thread, when one is running.
     #[cfg(feature = "sync")]
     pub(crate) sync: crate::sync::cloud::runner::SyncSlots,
@@ -97,6 +100,7 @@ impl VaultSession {
             import: Default::default(),
             export: Default::default(),
             publish: Default::default(),
+            core_plugins_lock: Mutex::new(()),
             #[cfg(feature = "sync")]
             sync: Default::default(),
         }
@@ -121,6 +125,13 @@ impl VaultSession {
     /// `jasper-vault://` session token of this window's vault, or `None`.
     pub(crate) fn session_token(&self) -> Option<String> {
         self.identity_guard().as_ref().map(|i| i.token.clone())
+    }
+
+    /// Root + registry id from one lock read, so the pair is always coherent.
+    pub(crate) fn root_and_id(&self) -> Option<(PathBuf, String)> {
+        self.identity_guard()
+            .as_ref()
+            .map(|i| (i.root.clone(), i.id.clone()))
     }
 
     /// Root + token from one lock read, so the pair is always coherent (#12).
@@ -175,9 +186,18 @@ pub struct AppState {
     sessions: Mutex<HashMap<String, Arc<VaultSession>>>,
     /// Floating window label -> owner window label.
     aliases: Mutex<HashMap<String, String>>,
+    /// Serializes every vault open, close and switch, and holds the sessions
+    /// of destroyed windows until they are torn down (`lifecycle_gate`).
+    pub(crate) lifecycle: crate::lifecycle_gate::LifecycleGate,
     /// Set on `RunEvent::ExitRequested`: windows destroyed while quitting keep
     /// their vault's registry `open` flag so the next launch reopens them.
     pub(crate) exiting: AtomicBool,
+    /// Windows the app-menu Quit asked to close (`quit.rs`). Each keeps its
+    /// vault's `open` flag when destroyed, even while other windows are still
+    /// open. Per window, so one that refused (kept unsaved text) is not left
+    /// treated as quitting when the user later closes it on purpose: the next
+    /// Quit replaces the set.
+    quit_requested: Mutex<HashSet<String>>,
     pub(crate) cli_daemon: Mutex<Option<cli_server::CliDaemon>>,
     /// CLI events resolved from this process's OWN argv on a cold start,
     /// pulled once by the frontend (`cli_server::take_pending_cli_events`); a
@@ -199,7 +219,9 @@ impl Default for AppState {
             config: Arc::new(Mutex::new(GlobalConfig::default())),
             sessions: Mutex::new(HashMap::new()),
             aliases: Mutex::new(HashMap::new()),
+            lifecycle: Default::default(),
             exiting: AtomicBool::new(false),
+            quit_requested: Mutex::new(HashSet::new()),
             cli_daemon: Mutex::new(None),
             pending_cli_events: Mutex::new(Vec::new()),
             external_open: Mutex::new(external_open::ExternalOpenQueue::default()),
@@ -210,6 +232,25 @@ impl Default for AppState {
 }
 
 impl AppState {
+    /// Record the windows a Quit is closing (replaces any earlier Quit's set).
+    #[cfg(target_os = "macos")]
+    pub(crate) fn mark_quit_requested(&self, labels: &[String]) {
+        let mut set = self
+            .quit_requested
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        set.clear();
+        set.extend(labels.iter().cloned());
+    }
+
+    /// Whether Quit asked `label` to close; clears the entry either way.
+    pub(crate) fn take_quit_requested(&self, label: &str) -> bool {
+        self.quit_requested
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(label)
+    }
+
     fn sessions_guard(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<VaultSession>>> {
         self.sessions.lock().unwrap_or_else(|e| e.into_inner())
     }

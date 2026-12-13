@@ -8,10 +8,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Manager};
 
-use super::helpers::with_root;
+use super::helpers::{with_root, VaultStamp};
 use crate::plugins::load_core_plugins;
 use crate::recovery::{self, RecoverySettings, SnapshotFileInfo, SnapshotInfo};
-use crate::{fsio, save_global, VaultError};
+use crate::{fsio, VaultError};
 
 fn now_ms() -> u128 {
     SystemTime::now()
@@ -22,12 +22,16 @@ fn now_ms() -> u128 {
 
 /// `<app_config_dir>/file-recovery/<vault_id>`, or None with no valid vault.
 fn base_dir(app: &AppHandle, state: &VaultSession) -> Option<PathBuf> {
-    let vault_id = state.active_vault_id()?;
-    if !recovery::valid_vault_id(&vault_id) {
-        return None;
-    }
-    let dir = app.path().app_config_dir().ok()?;
-    Some(dir.join("file-recovery").join(vault_id))
+    base_dir_for(app, &state.active_vault_id()?)
+}
+
+fn base_dir_for(app: &AppHandle, vault_id: &str) -> Option<PathBuf> {
+    recovery_base(&app.path().app_config_dir().ok()?, vault_id)
+}
+
+/// The history folder of vault `vault_id` under `config_dir`.
+fn recovery_base(config_dir: &std::path::Path, vault_id: &str) -> Option<PathBuf> {
+    recovery::valid_vault_id(vault_id).then(|| config_dir.join("file-recovery").join(vault_id))
 }
 
 fn settings(state: &VaultSession) -> RecoverySettings {
@@ -37,6 +41,9 @@ fn settings(state: &VaultSession) -> RecoverySettings {
 
 /// Best-effort snapshot of `content` for a markdown `rel`. Never fails the
 /// caller's write: snapshot errors are logged only.
+///
+/// Reads the vault identity NOW: for a pre-image taken right before a
+/// mutation. A snapshot taken AFTER a mutation goes through [`snapshot_for`].
 pub(crate) fn snapshot_hook(
     app: &AppHandle,
     state: &VaultSession,
@@ -44,16 +51,28 @@ pub(crate) fn snapshot_hook(
     content: &str,
     force: bool,
 ) {
+    if let Some(stamp) = VaultStamp::capture(state) {
+        snapshot_for(app, state, &stamp, rel, content, force);
+    }
+}
+
+/// [`snapshot_hook`] into the history of the vault `stamp` was captured in,
+/// whatever the window has open by now: `content` is that vault's note.
+pub(crate) fn snapshot_for(
+    app: &AppHandle,
+    state: &VaultSession,
+    stamp: &VaultStamp,
+    rel: &str,
+    content: &str,
+    force: bool,
+) {
     if !rel.ends_with(".md") {
         return;
     }
-    let Some(root) = state.vault_root() else {
-        return;
-    };
-    if load_core_plugins(&root).get("file-recovery") == Some(&false) {
+    if load_core_plugins(&stamp.root).get("file-recovery") == Some(&false) {
         return;
     }
-    let Some(base) = base_dir(app, state) else {
+    let Some(base) = base_dir_for(app, &stamp.id) else {
         return;
     };
     if let Err(e) = recovery::snapshot(&base, rel, content, now_ms(), settings(state), force) {
@@ -73,12 +92,11 @@ pub fn set_file_recovery_settings(
     settings: RecoverySettings,
 ) -> Result<RecoverySettings, VaultError> {
     let clamped = settings.clamped();
-    let snapshot = {
+    {
         let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         cfg.file_recovery = clamped;
-        cfg.clone()
-    };
-    save_global(&app, &snapshot).map_err(|e| VaultError::Io(e.to_string()))?;
+    }
+    crate::config::persist(&app, &state.config).map_err(|e| VaultError::Io(e.to_string()))?;
     Ok(clamped)
 }
 
@@ -111,23 +129,29 @@ pub fn read_file_snapshot(
 /// Restore a snapshot over the live file. The current content is force-
 /// snapshotted first, so a restore is itself undoable from the history.
 #[tauri::command]
-pub fn restore_file_snapshot(
+pub async fn restore_file_snapshot(
     app: AppHandle,
     state: Session,
     rel: String,
     ts: u64,
 ) -> Result<(), VaultError> {
-    let base = base_dir(&app, &state).ok_or(VaultError::NoVault)?;
-    let content = recovery::read_snapshot(&base, &rel, u128::from(ts))
-        .map_err(|e| VaultError::Io(e.to_string()))?;
-    if let Ok(current) = with_root(&state, |root| fsio::read_file_at(root, &rel)) {
-        snapshot_hook(&app, &state, &rel, &current, true);
-    }
-    super::fs::write_file(rel, content, None, app.clone(), state)
+    crate::commands::helpers::blocking(move || {
+        let base = base_dir(&app, &state).ok_or(VaultError::NoVault)?;
+        let content = recovery::read_snapshot(&base, &rel, u128::from(ts))
+            .map_err(|e| VaultError::Io(e.to_string()))?;
+        if let Ok(current) = with_root(&state, |root| fsio::read_file_at(root, &rel)) {
+            snapshot_hook(&app, &state, &rel, &current, true);
+        }
+        super::fs::write_file_sync(rel, content, None, &app, &state)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn clear_file_recovery(app: AppHandle, state: Session) -> Result<(), VaultError> {
-    let base = base_dir(&app, &state).ok_or(VaultError::NoVault)?;
-    recovery::clear_all(&base).map_err(|e| VaultError::Io(e.to_string()))
+pub async fn clear_file_recovery(app: AppHandle, state: Session) -> Result<(), VaultError> {
+    crate::commands::helpers::blocking(move || {
+        let base = base_dir(&app, &state).ok_or(VaultError::NoVault)?;
+        recovery::clear_all(&base).map_err(|e| VaultError::Io(e.to_string()))
+    })
+    .await
 }

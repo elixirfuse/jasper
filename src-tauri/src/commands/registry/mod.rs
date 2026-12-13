@@ -1,5 +1,6 @@
 pub mod helpers;
 pub mod ops;
+pub(crate) mod switch;
 pub mod types;
 
 #[cfg(test)]

@@ -126,3 +126,55 @@ fn host_and_size_helpers_reject_invalid_inputs() {
         Err(413)
     );
 }
+
+#[tokio::test]
+async fn preview_server_rejects_an_unbounded_request_line() {
+    let tmp = tempdir().unwrap();
+    std::fs::write(tmp.path().join("index.html"), "hi").unwrap();
+    let handle = start_preview("s".into(), tmp.path().to_path_buf())
+        .await
+        .unwrap();
+    let mut sock = TcpStream::connect(("127.0.0.1", handle.port))
+        .await
+        .unwrap();
+    // 20 KiB with no newline: without the cap the server keeps buffering.
+    sock.write_all(&vec![b'A'; 20 * 1024]).await.unwrap();
+    let mut resp = String::new();
+    // The server answers 400 and closes. Closing with unread input can reach
+    // the client as a reset that eats the 400, so only require that the
+    // connection ENDS well inside the 10 s connection timeout.
+    let read = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        sock.read_to_string(&mut resp),
+    )
+    .await
+    .expect("server must stop reading an over-long line, not keep buffering");
+    assert!(
+        read.is_err() || resp.is_empty() || resp.starts_with("HTTP/1.1 400"),
+        "got {resp:?}"
+    );
+}
+
+#[tokio::test]
+async fn preview_stop_wins_while_every_permit_is_held() {
+    let tmp = tempdir().unwrap();
+    std::fs::write(tmp.path().join("index.html"), "hi").unwrap();
+    let handle = start_preview("s".into(), tmp.path().to_path_buf())
+        .await
+        .unwrap();
+    let port = handle.port;
+    // Idle clients hold all 16 permits, plus one more waiting.
+    let mut idle = Vec::new();
+    for _ in 0..=MAX_CONCURRENT_CONNS {
+        idle.push(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    handle.stop();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    // The accept loop ended and dropped the listener: no new connections.
+    assert!(
+        TcpStream::connect(("127.0.0.1", port)).await.is_err(),
+        "listener still alive after stop"
+    );
+    drop(idle);
+}

@@ -96,6 +96,10 @@ function mountEditor(leafId, docText) {
     renderMarkdownFragment: (window.__TAURI__ && typeof api !== 'undefined' && typeof api.renderMarkdownFragment === 'function')
       ? (md) => api.renderMarkdownFragment(md)
       : undefined,
+    // Note embeds (live-preview NoteEmbedWidget): render a vault note to HTML.
+    renderMarkdown: (window.__TAURI__ && typeof api !== 'undefined' && typeof api.renderMarkdown === 'function')
+      ? (rel, subpath) => api.renderMarkdown(rel, subpath)
+      : undefined,
     getActivePath: () => {
       const curLeaf = typeof findNodeById === 'function' && state.workspace
         ? findNodeById(state.workspace.root, leafId)
@@ -540,6 +544,28 @@ function _scrollEditorToLine(lineNo, leafId) {
   if (handle && handle.scrollToLine) handle.scrollToLine(lineNo);
 }
 
+// The same note open in another pane keeps its own copy of the text, and the
+// watcher echo of this write is suppressed, so that copy went stale: the next
+// keystroke there saved the old text over this pane's edits. Hand the saved
+// text to every other CLEAN tab of the path (a dirty one was edited in both
+// panes at once; leave it). loadDoc is not an edit: no dirty, no save.
+function _syncSiblingTabs(savedTab, text) {
+  if (typeof getAllLeafIds !== 'function' || !state.workspace) return;
+  for (const id of getAllLeafIds(state.workspace.root)) {
+    const leaf = findNodeById(state.workspace.root, id);
+    for (const t of (leaf && leaf.tabs) || []) {
+      if (t === savedTab || t.path !== savedTab.path || t.dirty || t.content === text) continue;
+      t.content = text;
+      t._version = (t._version || 0) + 1;
+      t._renderedHtml = null;
+      if (leaf.activeTabId !== t.id) continue;
+      const handle = editorHandles.get(id);
+      if (handle && handle._tabId === t.id && typeof handle.loadDoc === 'function') handle.loadDoc(text);
+      else if (!handle && typeof renderEditorForActiveTab === 'function') renderEditorForActiveTab(id);
+    }
+  }
+}
+
 // Debounced write target (EH-0006). Persists a real-file tab's raw text and
 // clears its dirty flag. On failure the tab stays dirty and an error surfaces.
 // Never re-injects the editor body — doing so mid-typing would reset the caret.
@@ -547,6 +573,12 @@ async function saveActiveTab(tabId, leafId) {
   const leaf = leafId ? findNodeById(state.workspace.root, leafId) : _activeLeaf();
   const tab = leaf ? leaf.tabs.find(t => t.id === tabId) : null;
   if (!tab || tab.path == null || !tab.dirty) return;
+  // Mid vault switch the backend may already point at the new vault; a write
+  // here would land the old vault's text there (see _prepareVaultSwitch).
+  if (state.vaultSwitching) return;
+  // A rename of this note is in flight: its path is about to change. Stay
+  // dirty; _renameWithOpenTabs saves it to the new path afterwards.
+  if (tab._renaming) return;
   const snapshot = tab.content; // body may keep changing while the write is in flight
   try {
     await api.writeFile(tab.path, snapshot);
@@ -554,6 +586,7 @@ async function saveActiveTab(tabId, leafId) {
     if (window.__pluginApp?.metadataCache && tab.path.endsWith('.md')) {
       window.__pluginApp.metadataCache._indexLocal?.(tab.path, snapshot);
     }
+    _syncSiblingTabs(tab, snapshot);
     // Only clear dirty if no newer edits arrived; otherwise a later debounce saves them.
     if (tab.content === snapshot) {
       tab._version = (tab._version || 0) + 1;

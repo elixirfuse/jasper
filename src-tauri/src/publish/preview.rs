@@ -6,10 +6,11 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use percent_encoding::percent_decode_str;
 use serde::Serialize;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, Semaphore};
 
@@ -21,6 +22,12 @@ mod tests;
 
 const MAX_CONCURRENT_CONNS: usize = 16;
 const MAX_PREVIEW_FILE_BYTES: u64 = 100 * 1024 * 1024;
+/// Longest request or header line read; a local client must not grow a
+/// line buffer without bound.
+const MAX_LINE_BYTES: u64 = 8 * 1024;
+/// Whole-connection budget, so an idle or trickling client cannot hold one
+/// of the 16 permits forever.
+const CONN_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -98,22 +105,29 @@ pub async fn start_preview(
 
     tokio::spawn(async move {
         loop {
-            tokio::select! {
-                _ = shutdown_rx.changed() => {
-                    if *shutdown_rx.borrow() {
-                        break;
-                    }
-                }
-                accept_res = listener.accept() => {
-                    let Ok((stream, _)) = accept_res else { break; };
-                    let Ok(permit) = Arc::clone(&sem).acquire_owned().await else { break; };
-                    let root = canon_root.clone();
-                    tokio::spawn(async move {
-                        let _permit = permit;
-                        let _ = handle_connection(stream, &root, port).await;
-                    });
-                }
-            }
+            // Take the permit BEFORE accepting, and race both waits against
+            // shutdown: with all 16 permits held, a stop must still end the
+            // loop (and drop the listener) instead of waiting for a permit.
+            let permit = tokio::select! {
+                _ = shutdown_rx.wait_for(|stop| *stop) => break,
+                p = Arc::clone(&sem).acquire_owned() => match p {
+                    Ok(p) => p,
+                    Err(_) => break,
+                },
+            };
+            let stream = tokio::select! {
+                _ = shutdown_rx.wait_for(|stop| *stop) => break,
+                accept_res = listener.accept() => match accept_res {
+                    Ok((stream, _)) => stream,
+                    Err(_) => break,
+                },
+            };
+            let root = canon_root.clone();
+            tokio::spawn(async move {
+                let _permit = permit;
+                let _ = tokio::time::timeout(CONN_TIMEOUT, handle_connection(stream, &root, port))
+                    .await;
+            });
         }
     });
 
@@ -150,23 +164,42 @@ pub(crate) fn check_preview_file_size(len: u64, max: u64) -> Result<(), u16> {
     }
 }
 
+/// `read_line` capped at [`MAX_LINE_BYTES`]. `Ok(None)` for a line that hit
+/// the cap without ending, which the caller answers with 400.
+async fn read_capped_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    buf: &mut String,
+) -> std::io::Result<Option<usize>> {
+    let n = reader.take(MAX_LINE_BYTES).read_line(buf).await?;
+    if n as u64 >= MAX_LINE_BYTES && !buf.ends_with('\n') {
+        return Ok(None);
+    }
+    Ok(Some(n))
+}
+
 async fn handle_connection(mut stream: TcpStream, root: &Path, port: u16) -> std::io::Result<()> {
     let mut reader = BufReader::new(&mut stream);
     let mut request_line = String::new();
-    let n = reader.read_line(&mut request_line).await?;
-    if n == 0 {
-        return Ok(());
+    let mut too_long = false;
+    match read_capped_line(&mut reader, &mut request_line).await? {
+        Some(0) => return Ok(()),
+        Some(_) => {}
+        None => too_long = true,
     }
     // Drain request headers (capped) and validate Host against DNS rebinding.
     let mut header_line = String::new();
     let mut host_header: Option<String> = None;
     let mut duplicate_host = false;
     for _ in 0..64 {
+        if too_long {
+            break;
+        }
         header_line.clear();
-        if reader.read_line(&mut header_line).await? == 0
-            || header_line == "\r\n"
-            || header_line == "\n"
-        {
+        let Some(n) = read_capped_line(&mut reader, &mut header_line).await? else {
+            too_long = true;
+            break;
+        };
+        if n == 0 || header_line == "\r\n" || header_line == "\n" {
             break;
         }
         if let Some((name, val)) = header_line.split_once(':') {
@@ -180,6 +213,17 @@ async fn handle_connection(mut stream: TcpStream, root: &Path, port: u16) -> std
         }
     }
 
+    drop(reader);
+    if too_long {
+        return write_response(
+            &mut stream,
+            400,
+            "text/plain; charset=utf-8",
+            b"Bad Request",
+            true,
+        )
+        .await;
+    }
     let Some(host) = host_header.filter(|_| !duplicate_host) else {
         return write_response(
             &mut stream,

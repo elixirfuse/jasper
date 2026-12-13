@@ -179,6 +179,26 @@ pub fn save_publish_config(vault_root: &Path, cfg: &PublishConfig) -> Result<(),
         .map_err(|e| VaultError::Io(e.to_string()))
 }
 
+/// Change `publish.json`: load, apply `f`, save, all under `lock`
+/// ([`super::PublishSlots::config_lock`]). `f` returning `Err` saves nothing.
+///
+/// The publish commands run on different threads (the main thread and the
+/// blocking pool). Each used to load, edit and save on its own, so two that
+/// overlapped both started from the same file and the second save dropped the
+/// first one's change (a new site vanished when options were saved at the
+/// same moment).
+pub fn update_publish_config<T>(
+    vault_root: &Path,
+    lock: &std::sync::Mutex<()>,
+    f: impl FnOnce(&mut PublishConfig) -> Result<T, VaultError>,
+) -> Result<T, VaultError> {
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cfg = load_publish_config(vault_root);
+    let out = f(&mut cfg)?;
+    save_publish_config(vault_root, &cfg)?;
+    Ok(out)
+}
+
 fn sanitize_config(cfg: &mut PublishConfig) {
     for site in &mut cfg.sites {
         site.options.sanitize();

@@ -265,6 +265,7 @@ TRANSLATIONS["en"] = {
   "bases.kanban_move_failed": "Couldn't move card: ${message}",
   "bases.kanban_link_error": "Moved, but link update failed: ${message}",
   "bases.kanban_unsaved": "Save this note before moving its card.",
+  "unsaved.discard_confirm": "Some changes could not be saved. Continue and lose them?",
   "bases.kanban_no_group": "Add a groupBy property to this view to show columns.",
   "generic.close": "Close",
   "generic.blank": "Blank",

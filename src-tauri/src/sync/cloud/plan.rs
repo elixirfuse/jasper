@@ -1,0 +1,337 @@
+//! The decision for one path, given three things: the base (the remote state
+//! this device last agreed on), the file on disk, and the remote's newest
+//! version. Comparing them is the whole of Obsidian's client-side sync; the
+//! rules below are its, with the differences spelled out where they exist.
+//!
+//! Planning reads as little as it can. A file whose size and modification
+//! time still match the base is known to be unchanged without being opened,
+//! and content is hashed only where the decision actually depends on it.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::io::{IoError, LocalStat, VaultIo};
+use super::keys::{is_markdown, throttle_secs, SyncFilter};
+use super::object::hash_hex;
+use super::remote::{RemoteEntry, RemoteView};
+use super::state::{BaseEntry, Origin};
+
+/// A file modified this recently is left alone: it is probably still being
+/// written, and half a file must never become a version.
+pub const FLUX_WINDOW_MS: u64 = 5_000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Local {
+    Missing,
+    /// Same size and modification time as when it was last synced.
+    Unchanged,
+    /// Different from the base, or never synced. `hash` is set only when
+    /// planning had to read the file.
+    Changed {
+        stat: LocalStat,
+        hash: Option<String>,
+    },
+    /// Changed again right after a sync; waits for the per-file throttle.
+    Held,
+    InFlux,
+    TooLarge {
+        size: u64,
+    },
+    /// Could not be read: permissions, a broken link, or gone mid-scan.
+    Unreadable(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    Nothing,
+    /// The remote changed and the local file did not: take the remote version.
+    Download,
+    /// Deleted on another device and untouched here.
+    DeleteLocal,
+    Upload {
+        prev: Option<String>,
+        prev_path: Option<String>,
+    },
+    /// Deleted here: tell the other devices.
+    Tombstone {
+        prev: String,
+    },
+    /// Both changed and it is Markdown: three-way merge against `base`, the
+    /// version both started from.
+    Merge {
+        base: Origin,
+    },
+    /// Both changed with nothing to merge against, or not Markdown.
+    BothChanged,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Planned {
+    pub path: String,
+    pub local: Local,
+    pub action: Action,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Plan {
+    pub items: Vec<Planned>,
+    /// Some file was still being written or throttled: look again shortly.
+    pub retry_soon: bool,
+}
+
+pub fn classify(
+    stat: Option<&LocalStat>,
+    base: Option<&BaseEntry>,
+    max_bytes: u64,
+    now_ms: u64,
+    forced: bool,
+) -> Local {
+    // Synced a moment ago and changed again: hold it until the throttle ends.
+    let throttled = |size: u64| {
+        !forced
+            && base.is_some_and(|b| now_ms.saturating_sub(b.synced_ms) < throttle_secs(size) * 1000)
+    };
+    let Some(stat) = stat else {
+        return match base {
+            Some(b) if !b.deleted && throttled(b.lsize) => Local::Held,
+            _ => Local::Missing,
+        };
+    };
+    if base.is_some_and(|b| !b.deleted && b.lsize == stat.size && b.lmtime == stat.mtime_ms) {
+        return Local::Unchanged;
+    }
+    if stat.size > max_bytes {
+        Local::TooLarge { size: stat.size }
+    } else if stat.mtime_ms <= now_ms && now_ms - stat.mtime_ms < FLUX_WINDOW_MS {
+        // A modification time in the future (a fast clock on another
+        // machine) is not "being written now".
+        Local::InFlux
+    } else if throttled(stat.size) {
+        Local::Held
+    } else {
+        Local::Changed {
+            stat: stat.clone(),
+            hash: None,
+        }
+    }
+}
+
+pub fn decide(
+    path: &str,
+    local: &Local,
+    base: Option<&BaseEntry>,
+    remote: Option<&RemoteEntry>,
+) -> Action {
+    use Action::*;
+    let base_id = base.map(|b| b.id.clone());
+    let remote_changed = remote.map(|r| r.id.as_str()) != base.map(|b| b.id.as_str());
+
+    if !remote_changed {
+        return match local {
+            Local::Unchanged => Nothing,
+            Local::Missing => match base {
+                Some(b) if !b.deleted => Tombstone { prev: b.id.clone() },
+                _ => Nothing,
+            },
+            Local::Changed { .. } => Upload {
+                prev: base_id,
+                prev_path: None,
+            },
+            _ => Nothing,
+        };
+    }
+    let Some(remote) = remote else {
+        // The remote holds nothing for this path and this device has a copy:
+        // the copy is all there is, so put it back.
+        return match local {
+            Local::Changed { .. } | Local::Unchanged => Upload {
+                prev: None,
+                prev_path: None,
+            },
+            _ => Nothing,
+        };
+    };
+    if remote.deleted {
+        return match local {
+            // Deleted elsewhere but edited here since: the edit survives.
+            Local::Changed { .. } => Upload {
+                prev: Some(remote.id.clone()),
+                prev_path: None,
+            },
+            Local::Unchanged => DeleteLocal,
+            _ => Nothing,
+        };
+    }
+    match local {
+        // Untouched here, or deleted here while it was edited there: the
+        // remote version wins and a deletion never outranks an edit.
+        Local::Unchanged | Local::Missing => Download,
+        Local::Changed {
+            hash: Some(hash), ..
+        } if *hash == remote.hash => Nothing,
+        Local::Changed { .. } if is_markdown(path) && base.is_some_and(|b| !b.deleted) => {
+            let b = base.unwrap_or_else(|| unreachable!("guarded by the arm"));
+            Merge {
+                base: Origin {
+                    id: b.id.clone(),
+                    dev: b.dev.clone(),
+                    hash: b.hash.clone(),
+                },
+            }
+        }
+        Local::Changed { .. } => BothChanged,
+        _ => Nothing,
+    }
+}
+
+/// Hash a file, or report why it could not be read.
+fn hash_of(io: &dyn VaultIo, path: &str, max_bytes: u64) -> Result<String, String> {
+    match io.read(path, max_bytes) {
+        Ok(bytes) => Ok(hash_hex(&bytes)),
+        Err(IoError::TooLarge) => Err("larger than the size limit".into()),
+        Err(IoError::NotFound) => Err("gone".into()),
+        Err(IoError::Io(e)) => Err(e),
+    }
+}
+
+/// What a plan is built from.
+pub struct PlanInput<'a> {
+    pub io: &'a dyn VaultIo,
+    pub filter: &'a SyncFilter,
+    /// The remote state this device last agreed on, per path.
+    pub base: &'a BTreeMap<String, BaseEntry>,
+    pub remote: &'a RemoteView,
+    /// The vault as the scan just saw it.
+    pub scan: &'a [LocalStat],
+    pub max_bytes: u64,
+    pub now_ms: u64,
+    /// A sync the user asked for by name skips the per-file throttle.
+    pub forced: bool,
+}
+
+pub fn build(input: &PlanInput) -> Plan {
+    let PlanInput {
+        io,
+        filter,
+        base,
+        remote,
+        scan,
+        max_bytes,
+        now_ms,
+        forced,
+    } = *input;
+    let on_disk: BTreeMap<&str, &LocalStat> = scan.iter().map(|s| (s.rel.as_str(), s)).collect();
+    let mut paths: BTreeSet<&str> = BTreeSet::new();
+    paths.extend(on_disk.keys().copied());
+    paths.extend(base.keys().map(String::as_str));
+    paths.extend(remote.entries.keys().map(String::as_str));
+
+    let mut plan = Plan::default();
+    for path in paths {
+        // A path the filter no longer lets through is frozen: never read,
+        // never planned, and its base entry stays so other devices keep theirs.
+        if !filter.allows(path) {
+            continue;
+        }
+        let base = base.get(path);
+        let remote = remote.entries.get(path);
+        let mut local = classify(on_disk.get(path).copied(), base, max_bytes, now_ms, forced);
+        let mut action = decide(path, &local, base, remote);
+
+        // Two devices changed the same file. Reading it settles whether both
+        // wrote the same text.
+        let contested = remote.is_some_and(|r| !r.deleted)
+            && remote.map(|r| r.id.as_str()) != base.map(|b| b.id.as_str());
+        if contested {
+            if let Local::Changed { stat, hash: None } = local {
+                match hash_of(io, path, max_bytes) {
+                    Ok(hash) => {
+                        if remote.is_some_and(|r| r.hash == hash) {
+                            action = Action::Nothing;
+                        }
+                        local = Local::Changed {
+                            stat,
+                            hash: Some(hash),
+                        };
+                    }
+                    Err(why) => {
+                        local = Local::Unreadable(why);
+                        action = Action::Nothing;
+                    }
+                }
+            }
+        }
+        plan.retry_soon |= matches!(local, Local::Held | Local::InFlux);
+        plan.items.push(Planned {
+            path: path.to_owned(),
+            local,
+            action,
+        });
+    }
+    follow_renames(io, base, &mut plan, max_bytes);
+    plan
+}
+
+/// A rename on this device reaches the engine as one file gone and another
+/// appeared. When the new file has exactly the content the old one was last
+/// synced with, the two are linked, so the file's history follows it.
+fn follow_renames(
+    io: &dyn VaultIo,
+    base: &BTreeMap<String, BaseEntry>,
+    plan: &mut Plan,
+    max_bytes: u64,
+) {
+    let vanished: Vec<(String, String)> = plan
+        .items
+        .iter()
+        .filter_map(|item| match (&item.action, base.get(&item.path)) {
+            (Action::Tombstone { .. }, Some(b)) if !b.deleted && !b.hash.is_empty() => {
+                Some((b.hash.clone(), item.path.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    if vanished.is_empty() {
+        return;
+    }
+    let mut by_hash: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (hash, path) in &vanished {
+        by_hash.entry(hash).or_default().push(path);
+    }
+    for item in &mut plan.items {
+        let Action::Upload {
+            prev: None,
+            prev_path: None,
+        } = &item.action
+        else {
+            continue;
+        };
+        let Local::Changed { stat, .. } = &item.local else {
+            continue;
+        };
+        let stat = stat.clone();
+        let hash = match hash_of(io, &item.path, max_bytes) {
+            Ok(hash) if hash == hash_hex(b"") => continue,
+            Ok(hash) => hash,
+            Err(why) => {
+                item.local = Local::Unreadable(why);
+                item.action = Action::Nothing;
+                continue;
+            }
+        };
+        item.local = Local::Changed {
+            stat,
+            hash: Some(hash.clone()),
+        };
+        if let Some(old) = by_hash.get_mut(hash.as_str()).and_then(|v| v.pop()) {
+            let prev = base.get(old).map(|b| b.id.clone());
+            item.action = Action::Upload {
+                prev,
+                prev_path: Some((*old).to_owned()),
+            };
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "plan_tests.rs"]
+mod tests;

@@ -7,6 +7,8 @@ use notify_debouncer_full::{
 };
 use serde::Serialize;
 use tauri::AppHandle;
+#[cfg(feature = "sync")]
+use tauri::Manager;
 
 use crate::hotkeys;
 use crate::metadata::MetadataCache;
@@ -317,6 +319,21 @@ pub(crate) fn start_vault_watcher(
                 &root_for_cb,
                 raw_batch.iter().map(|(k, p)| (*k, p.as_str())),
             );
+            // Before echo filtering too: a change the app itself made is
+            // still one for sync to look at.
+            #[cfg(feature = "sync")]
+            if !raw_batch.is_empty() {
+                if let Some(state) = app.try_state::<crate::AppState>() {
+                    if let Some(session) = state.existing_session(&owner) {
+                        session.sync.changed(
+                            &raw_batch
+                                .iter()
+                                .map(|(_, p)| p.as_str())
+                                .collect::<Vec<_>>(),
+                        );
+                    }
+                }
+            }
             let rw = recently_written.lock().unwrap_or_else(|e| e.into_inner());
             let mut to_emit = filter_watcher_batch(&raw_batch, &rw, now);
             drop(rw);

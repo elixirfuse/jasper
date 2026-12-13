@@ -33,6 +33,8 @@ function bindEvents() {
   if (typeof bindSnippetsControlEvents === 'function') bindSnippetsControlEvents();
   if (typeof bindFileRecoveryEvents === 'function') bindFileRecoveryEvents();
   if (typeof setupDeepLinkClicks === 'function') setupDeepLinkClicks();
+  // Asks once whether this build has sync; shows nothing when it does not.
+  if (typeof initSyncUi === 'function') initSyncUi();
 
   // ── SINGLE delegated click handler for ALL data-action buttons
   document.addEventListener('click', e => {
@@ -222,6 +224,8 @@ function bindEvents() {
         'wv-clear-data-modal',
         'update-dialog',
         'context-menu',
+        'sync-log-modal',
+        'sync-deleted-modal',
       ];
       const hadOverlay = overlayIds.some(id => {
         const el = $(id);
@@ -239,6 +243,7 @@ function bindEvents() {
         if (typeof closeWebViewerClearDataModal === 'function') closeWebViewerClearDataModal();
         else $('wv-clear-data-modal')?.classList.add('hidden');
         if (typeof closeUpdateDialog === 'function') closeUpdateDialog();
+        if (typeof closeSyncDialogs === 'function') closeSyncDialogs();
         hideContextMenu();
         return;
       }

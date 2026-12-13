@@ -6,7 +6,7 @@ use crate::keychain::{self, KeychainError, OsBackend};
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 
-fn index_path(app: &AppHandle) -> Result<PathBuf, KeychainError> {
+pub(crate) fn index_path(app: &AppHandle) -> Result<PathBuf, KeychainError> {
     app.path()
         .app_config_dir()
         .map(|d| d.join("keychain.json"))

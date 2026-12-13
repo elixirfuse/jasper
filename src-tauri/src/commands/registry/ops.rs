@@ -72,6 +72,8 @@ pub fn set_vault(
         id,
         case_insensitive,
     });
+    // With the identity published, sync can start for this vault.
+    crate::commands::sync::start(&state, &app);
     crate::commands::startup::promote_starter_window_inner(&app);
     Ok(tree)
 }
@@ -249,6 +251,8 @@ pub fn create_vault(
         id,
         case_insensitive,
     });
+    // With the identity published, sync can start for this vault.
+    crate::commands::sync::start(&state, &app);
     crate::commands::startup::promote_starter_window_inner(&app);
     Ok(tree)
 }
@@ -267,6 +271,7 @@ pub fn remove_vault(id: String, state: Session, app: AppHandle) -> Result<bool, 
     if removed {
         let _ = delete_window_state(&app, &id);
         crate::commands::startup::delete_snapshot(&app, &id);
+        crate::commands::sync::forget(&app, &id);
     }
     Ok(removed)
 }
@@ -350,6 +355,8 @@ pub fn open_vault(
     });
     // Per-device pre-paint cache for the next cold start (best-effort).
     crate::commands::startup::write_on_open(&app, &state, &snapshot_id, &tree);
+    // With the identity published, sync can start for this vault.
+    crate::commands::sync::start(&state, &app);
     crate::commands::startup::promote_starter_window_inner(&app);
     Ok(tree)
 }

@@ -1,0 +1,214 @@
+//! The vault as the engine sees it in the running app. Reads go to disk
+//! through the app's own contained readers. Writes go through the session's
+//! mutation queue like every other change, but are not echo-suppressed: the
+//! watcher then reindexes and refreshes open notes exactly as it does for a
+//! file another program changed.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use tauri::AppHandle;
+
+use super::io::{stat_of, walk_folder, IoError, LocalStat, VaultIo, CLOSED};
+use super::keys::{is_markdown, SyncFilter};
+use crate::commands::helpers::{mutate_and_record, run_mutation};
+use crate::session::VaultSession;
+use crate::VaultError;
+
+pub struct SessionIo {
+    session: Arc<VaultSession>,
+    app: AppHandle,
+    root: PathBuf,
+    /// How this vault deletes files, as its settings say.
+    delete_mode: String,
+    /// Paths written through this IO, so the runner can tell its own writes
+    /// from the user's.
+    own: Arc<Mutex<Vec<(String, Instant)>>>,
+    /// The session token when this IO was made. The window can switch to
+    /// another vault while a cycle runs; its worker then belongs to that
+    /// vault, so nothing more may go through it.
+    token: String,
+    /// Set when the sync thread that owns this IO is told to stop.
+    stop: Option<Arc<AtomicBool>>,
+}
+
+impl SessionIo {
+    /// `None` when no vault is open in the session any more.
+    pub fn new(
+        session: Arc<VaultSession>,
+        app: AppHandle,
+        own: Arc<Mutex<Vec<(String, Instant)>>>,
+    ) -> Option<Self> {
+        let (root, token) = (session.vault_root()?, session.session_token()?);
+        let delete_mode = session
+            .active_vault_config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get("delete_mode")
+            .and_then(serde_json::Value::as_str)
+            .filter(|mode| matches!(*mode, "permanent" | "trash" | "system"))
+            .unwrap_or(crate::vault_config::DEFAULT_DELETE_MODE)
+            .to_owned();
+        Some(Self {
+            session,
+            app,
+            root,
+            delete_mode,
+            own,
+            token,
+            stop: None,
+        })
+    }
+
+    /// Close this IO as soon as `stop` is set. A cycle is not interrupted
+    /// from outside; it ends at its next step in the vault, so a stopped
+    /// thread writes nothing more and whoever waits for it waits less.
+    pub fn until(mut self, stop: Arc<AtomicBool>) -> Self {
+        self.stop = Some(stop);
+        self
+    }
+
+    /// The window still has the vault this IO was made for, and nobody
+    /// stopped the sync it works for.
+    fn open(&self) -> bool {
+        !self
+            .stop
+            .as_ref()
+            .is_some_and(|stop| stop.load(Ordering::SeqCst))
+            && self.session.session_token().as_deref() == Some(self.token.as_str())
+    }
+
+    fn own(&self, rel: &str) {
+        self.own
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((rel.to_owned(), Instant::now()));
+    }
+
+    /// A copy of a note in File Recovery before sync replaces or removes it.
+    /// The remote keeps every version, but it is not at hand once a vault is
+    /// disconnected or a disk is offline.
+    fn keep(&self, rel: &str) {
+        if !is_markdown(rel) || !self.open() {
+            return;
+        }
+        if let Ok(current) = crate::fsio::read_file_at(&self.root, rel) {
+            crate::commands::recovery::snapshot_hook(&self.app, &self.session, rel, &current, true);
+        }
+    }
+
+    fn lookup(&self, rel: &str) -> Result<Option<LocalStat>, String> {
+        if !self.open() {
+            return Err(CLOSED.into());
+        }
+        match std::fs::symlink_metadata(self.root.join(rel)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.to_string()),
+            Ok(_) => {}
+        }
+        // A symlink is followed only as far as the vault: the resolver refuses one that leaves it.
+        let abs = crate::security::resolve_in_vault(&self.root, rel).map_err(|e| e.to_string())?;
+        stat_of(&abs, rel)
+    }
+}
+
+fn read_error(error: VaultError) -> IoError {
+    match error {
+        VaultError::NotFound => IoError::NotFound,
+        VaultError::Io(message) if message.starts_with("file too large") => IoError::TooLarge,
+        other => IoError::Io(other.to_string()),
+    }
+}
+
+impl VaultIo for SessionIo {
+    fn vault_label(&self) -> String {
+        self.root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("Vault")
+            .to_owned()
+    }
+
+    fn scan(&self, filter: &SyncFilter) -> Result<Vec<LocalStat>, String> {
+        if !self.open() {
+            return Err(CLOSED.into());
+        }
+        walk_folder(&self.root, filter)
+    }
+
+    fn stat(&self, rel: &str) -> Result<Option<LocalStat>, String> {
+        self.lookup(rel)
+    }
+
+    fn read(&self, rel: &str, max: u64) -> Result<Vec<u8>, IoError> {
+        if !self.open() {
+            return Err(IoError::Io(CLOSED.into()));
+        }
+        jasper_core::vault_io::read_capped(&self.root, rel, max, "sync").map_err(read_error)
+    }
+
+    fn write(&self, rel: &str, bytes: &[u8], mtime_ms: Option<u64>) -> Result<LocalStat, String> {
+        if !self.open() {
+            return Err(CLOSED.into());
+        }
+        self.keep(rel);
+        let (root, written, bytes) = (self.root.clone(), rel.to_owned(), bytes.to_vec());
+        run_mutation(&self.session, move || {
+            // A new folder arrives with its first file.
+            crate::security::ensure_parent_dirs(&root, &written)?;
+            let abs = crate::security::resolve_in_vault(&root, &written)?;
+            crate::fsio::atomic_write_bytes_with_mtime(&abs, &bytes, mtime_ms.map(u128::from))
+        })
+        .map_err(|e| e.to_string())?;
+        self.own(rel);
+        self.lookup(rel)?
+            .ok_or_else(|| "vanished after write".to_owned())
+    }
+
+    fn delete(&self, rel: &str) -> Result<(), String> {
+        if !self.open() {
+            return Err(CLOSED.into());
+        }
+        self.keep(rel);
+        let (root, rel, mode) = (self.root.clone(), rel.to_owned(), self.delete_mode.clone());
+        run_mutation(&self.session, move || {
+            match crate::fsio::delete_at(&root, &rel, &mode) {
+                // Already gone is the outcome that was wanted.
+                Err(VaultError::NotFound) => Ok(()),
+                other => other,
+            }
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    fn restore(&self, rel: &str, bytes: &[u8]) -> Result<LocalStat, String> {
+        if !self.open() {
+            return Err(CLOSED.into());
+        }
+        self.keep(rel);
+        let (written, bytes) = (rel.to_owned(), bytes.to_vec());
+        // A restore is one of the app's own saves: it suppresses its watcher
+        // echo and reindexes the note like a save does.
+        mutate_and_record(&self.session, rel, move |root| {
+            crate::security::ensure_parent_dirs(root, &written)?;
+            let abs = crate::security::resolve_in_vault(root, &written)?;
+            crate::fsio::atomic_write_bytes_with_mtime(&abs, &bytes, None)
+        })
+        .map_err(|e| e.to_string())?;
+        crate::commands::fs::reindex_after_write(&self.session, rel);
+        self.own(rel);
+        self.lookup(rel)?
+            .ok_or_else(|| "vanished after write".to_owned())
+    }
+
+    fn preserve(&self, rel: &str, bytes: &[u8]) {
+        if !self.open() {
+            return;
+        }
+        if let Ok(text) = std::str::from_utf8(bytes) {
+            crate::commands::recovery::snapshot_hook(&self.app, &self.session, rel, text, true);
+        }
+    }
+}

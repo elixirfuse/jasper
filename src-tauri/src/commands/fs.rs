@@ -73,7 +73,7 @@ pub fn get_vault_fs_info(state: Session) -> VaultFsInfo {
 /// backlinks/tags/graph reflect the edit immediately instead of waiting for
 /// the debounced watcher — whose own reindex of this exact write is
 /// suppressed by `record_write`'s echo window and would otherwise never run.
-pub(super) fn reindex_after_write(state: &VaultSession, rel: &str) {
+pub(crate) fn reindex_after_write(state: &VaultSession, rel: &str) {
     if !rel.ends_with(".md") && !rel.ends_with(".canvas") {
         return;
     }

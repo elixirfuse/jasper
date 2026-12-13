@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<!--
+  Sync + version history headless test (api_sync.js, ui/sync_ui.js,
+  settings_panels/sync.js, ui/version_history.js).
+  Run via Playwright (sync-headless.spec.js).
+
+  Covers, against stubbed invoke:
+  - a build without the `sync` feature shows nothing of sync;
+  - the status-bar button for each state, driven by vault://sync-status;
+  - its menu (pause, resume, resume anyway) and what each sends;
+  - the sync log and the deleted files (two-step restore, Show more);
+  - the settings panel: connect form for git and WebDAV, preview before the
+    native confirmation, the password never read back, options saved and the
+    backend's clamps reflected, devices, disconnect, unreadable settings;
+  - the unified version history: one timeline for local snapshots and remote
+    versions, badges, day groups, diff against the file on disk, restore,
+    Load more, a remote that cannot be read.
+  Everything that comes from a remote (paths, device names, version text) is
+  checked to land as text, never as markup.
+
+  RESIDUAL (manual, in a build with `sync`): the native OK/Cancel dialog on
+  connect and on a password change; the real keychain write; a real private
+  repository and a real WebDAV share end to end; the menu opening upwards
+  from the status bar (showContextMenu is stubbed here).
+-->
+<html lang="en">
+<head><meta charset="UTF-8" /><title>Sync headless</title><style>.hidden{display:none}</style></head>
+<body>
+  <!-- The status-bar button and the settings tab, as index.html has them. -->
+  <button class="status-btn hidden" id="sync-status-btn" title="Sync" data-action="sync-menu"></button>
+  <button class="settings-nav-item hidden" data-tab="sync" role="tab"><span>Sync</span></button>
+  <div id="settings-content"></div>
+  <div id="output"></div>
+<script>
+'use strict';
+const results = []; let failures = 0;
+function assert(label, condition, detail) { const pass = !!condition; if (!pass) failures++; results.push({ pass, label, detail: detail || '' }); }
+function finish() {
+  const out = document.getElementById('output');
+  results.forEach(r => { const l = document.createElement('pre'); l.textContent = (r.pass ? 'PASS ' : 'FAIL ') + r.label + (r.detail ? ' : ' + r.detail : ''); out.appendChild(l); });
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL'; window.__TEST_FAILURES__ = failures; window.__TEST_DETAILS__ = results;
+}
+function _escapeHtml(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+const toasts = []; function showToast(m) { toasts.push(String(m)); }
+let menu = null; function showContextMenu(x, y, items) { menu = items; }
+
+const invocations = [];
+const listeners = {};
+// What each command answers; a test sets what it needs.
+const behaviour = {};
+window.__TAURI__ = {
+  event: { listen: (name, cb) => { listeners[name] = cb; return Promise.resolve(() => {}); } },
+  core: { invoke: (cmd, args) => {
+    invocations.push({ cmd, args: args || {} });
+    const answer = behaviour[cmd];
+    return answer ? answer(args || {}) : Promise.reject(new Error('unexpected command: ' + cmd));
+  } },
+};
+const tick = () => new Promise(r => setTimeout(r, 20));
+const last = cmd => [...invocations].reverse().find(i => i.cmd === cmd);
+const count = cmd => invocations.filter(i => i.cmd === cmd).length;
+const emit = status => listeners['vault://sync-status']({ payload: status });
+const menuItem = label => (menu || []).filter(Boolean).find(item => item.label === label);
+const button = (root, text) => [...root.querySelectorAll('button')].find(b => b.textContent === text);
+const submit = form => form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+const noInputHas = value => [...document.querySelectorAll('input')].every(i => i.value !== value);
+
+const HOSTILE = '<img src=x onerror=window.__xss=1>';
+const base = () => ({ phase: 'idle', pause_reason: null, last_sync_ms: Date.now() - 5 * 60000, last_error: null,
+  device_name: 'Laptop', device_id: 'me', devices: [], log: [], deleted: [] });
+</script>
+<script src="../js/api/api.js"></script>
+<script src="../js/api/api_sync.js"></script>
+<script src="../js/translations/translations.js"></script>
+<script src="../js/core/l10n.js"></script>
+<script src="../js/api/api_io.js"></script>
+<script src="../js/settings_panels/settings_panels.js"></script>
+<script src="../js/settings_panels/sync.js"></script>
+<script src="../js/ui/file_recovery.js"></script>
+<script src="../js/ui/version_history.js"></script>
+<script src="../js/ui/sync_ui.js"></script>
+<script>
+'use strict';
+(async () => {
+  try {
+    I18n.init('en');
+    const nav = document.querySelector('.settings-nav-item[data-tab="sync"]');
+    const btn = document.getElementById('sync-status-btn');
+
+    // ── A build without the feature ──
+    behaviour.sync_capabilities = () => Promise.resolve({ available: false });
+    await initSyncUi();
+    assert('without the feature the tab stays hidden', nav.classList.contains('hidden'));
+    assert('without the feature the status button stays hidden', btn.classList.contains('hidden'));
+    assert('without the feature nothing else is asked', count('sync_status') === 0);
+
+    behaviour.sync_capabilities = () => Promise.resolve({ available: true });
+    _syncUi.started = false; api._syncCaps = null; // asked again, as another build would answer
+    behaviour.sync_status = () => Promise.resolve({ ...base(), phase: 'off' });
+    await initSyncUi(); await tick();
+    assert('with the feature the tab is shown', !nav.classList.contains('hidden'));
+    assert('the status is listened for on this window', typeof listeners['vault://sync-status'] === 'function');
+    assert('a vault that syncs with nothing shows no button', btn.classList.contains('hidden'));
+
+    // ── Status button ──
+    behaviour.sync_status = () => Promise.resolve(base());
+    await refreshSyncStatus();
+    assert('a syncing vault shows the button', !btn.classList.contains('hidden') && !btn.classList.contains('syncing'));
+    assert('the title says when it last synced', btn.title === I18n.t('sync.status.synced', { time: I18n.t('sync.time.minutes_ago', { count: 5 }) }), btn.title);
+    assert('the generic tooltip no longer re-applies', !btn.hasAttribute('data-i18n-title'));
+    emit({ ...base(), phase: 'syncing' });
+    assert('syncing spins the button', btn.classList.contains('syncing') && btn.title === I18n.t('sync.status.syncing'));
+    emit({ ...base(), phase: 'paused', pause_reason: 'empty-vault' });
+    assert('a pause names its reason and does not spin', !btn.classList.contains('syncing') && btn.title === I18n.t('sync.status.paused') + ' — ' + I18n.t('sync.pause.empty-vault'), btn.title);
+    emit({ ...base(), phase: 'error', last_error: 'git: command not found' });
+    assert('an error is named', btn.title === I18n.t('sync.status.error'));
+    emit({ ...base(), phase: 'off' });
+    assert('turning sync off hides the button again', btn.classList.contains('hidden'));
+    assert('never synced says so', syncStatusLabel({ phase: 'idle', last_sync_ms: 0 }) === I18n.t('sync.status.waiting'));
+    assert('an unknown pause reads as the error pause', syncPauseLabel('nonsense') === I18n.t('sync.pause.error'));
+    assert('just now', syncRelativeTime(Date.now()) === I18n.t('sync.time.just_now'));
+    assert('hours', syncRelativeTime(Date.now() - 3 * 3600000) === I18n.t('sync.time.hours_ago', { count: 3 }));
+    assert('nothing to tell the time of', syncRelativeTime(0) === '');
+
+    // ── Menu ──
+    behaviour.sync_now = () => Promise.resolve({ ...base(), phase: 'syncing' });
+    behaviour.sync_resume = () => Promise.resolve({ ...base(), phase: 'idle' });
+    behaviour.sync_status = () => Promise.resolve(base());
+    await refreshSyncStatus();
+    openSyncMenu(btn);
+    assert('the menu leads with the status', menu[0].disabled && menu[0].label === btn.title);
+    assert('idle offers Pause, Sync log, Deleted files and settings', !!menuItem(I18n.t('sync.pause')) && !!menuItem(I18n.t('sync.log')) && !!menuItem(I18n.t('sync.deleted_files')) && !!menuItem(I18n.t('sync.settings')));
+    assert('idle offers no Resume', !menuItem(I18n.t('sync.resume')) && !menuItem(I18n.t('sync.resume_anyway')));
+    menuItem(I18n.t('sync.sync_now')).action(); await tick();
+    assert('Sync now reaches the thread', !!last('sync_now'));
+    assert('and its answer is applied at once', btn.classList.contains('syncing'));
+    emit({ ...base(), phase: 'paused', pause_reason: 'mass-deletion' });
+    openSyncMenu(btn);
+    assert('a safety pause offers Resume anyway and no plain Resume', !!menuItem(I18n.t('sync.resume_anyway')) && !menuItem(I18n.t('sync.resume')));
+    menuItem(I18n.t('sync.resume_anyway')).action();
+    assert('Resume anyway names the guard', last('sync_resume').args.approve === 'mass-deletion');
+    emit({ ...base(), phase: 'paused', pause_reason: 'user' });
+    openSyncMenu(btn);
+    assert('a pause by the user offers Resume, not Resume anyway', !!menuItem(I18n.t('sync.resume')) && !menuItem(I18n.t('sync.resume_anyway')));
+    menuItem(I18n.t('sync.resume')).action();
+    assert('Resume sends no guard', last('sync_resume').args.approve === null);
+
+    // ── Sync log ──
+    emit({ ...base(), log: [
+      { ts: 1, code: 'downloaded', count: 3 },
+      { ts: 2, code: 'upload-failed', path: HOSTILE, detail: 'boom', error: true },
+      { ts: 3, code: 'paused', detail: 'user' },
+      { ts: 4, code: 'something-new', path: 'x.md', detail: 'y' },
+    ] });
+    openSyncLog();
+    const log = document.getElementById('sync-log-modal');
+    const rows = [...log.querySelectorAll('.sync-log-row')];
+    assert('the log has a row per entry, newest on top', rows.length === 4 && rows[0].textContent.includes('something-new x.md y'));
+    assert('a pause in the log names its reason', rows[1].textContent.includes(I18n.t('sync.log.paused', { detail: I18n.t('sync.pause.user') })) && !rows[1].classList.contains('is-error'));
+    assert('a failure is marked', rows[2].classList.contains('is-error') && rows[2].textContent.includes('boom'));
+    assert('a count is summarised', rows[3].textContent.includes(I18n.t('sync.log.downloaded', { count: 3 })));
+    assert('a path from the remote is text only', !log.querySelector('img') && !window.__xss);
+    emit({ ...base(), log: [{ ts: 9, code: 'error', detail: 'offline', error: true }] });
+    assert('an open log follows the status', log.querySelectorAll('.sync-log-row').length === 1 && log.textContent.includes(I18n.t('sync.log.error', { detail: 'offline' })));
+    closeSyncDialogs();
+    assert('the Escape helper closes the dialogs', log.classList.contains('hidden'));
+    assert('a log line is plain text', _syncLogText({ code: 'conflict-copy', path: 'a.md', detail: 'a (2).md' }) === I18n.t('sync.log.conflict-copy', { path: 'a.md', detail: 'a (2).md' }));
+
+    // ── Deleted files ──
+    const files = Array.from({ length: 60 }, (_, i) => ({ path: i === 0 ? HOSTILE : 'gone-' + i + '.md', deleted_ms: Date.now() - 3600000, device: i === 0 ? '<b>Phone</b>' : 'Phone' }));
+    behaviour.sync_deleted = () => Promise.resolve({ files });
+    behaviour.sync_restore_deleted = (args) => { files.splice(files.findIndex(f => f.path === args.rel), 1); return Promise.resolve(); };
+    await openDeletedFiles();
+    const del = document.getElementById('sync-deleted-modal');
+    const delRows = () => [...del.querySelectorAll('.sync-deleted-row')];
+    assert('the first fifty deleted files are listed', delRows().length === 50);
+    assert('paths and device names from the remote are text only', !del.querySelector('img, b') && !window.__xss && del.querySelector('.sync-deleted-path').textContent === HOSTILE);
+    assert('each says when and by whom', delRows()[1].textContent.includes(I18n.t('sync.deleted.by', { device: 'Phone' })));
+    assert('the rest wait behind Show more', !!del.querySelector('.sync-show-more'));
+    del.querySelector('.sync-show-more').click();
+    assert('Show more reveals the rest', delRows().length === 60 && !del.querySelector('.sync-show-more'));
+    const restore = delRows()[2].querySelector('button');
+    restore.click(); await tick();
+    assert('the first click only arms', count('sync_restore_deleted') === 0 && restore.textContent === I18n.t('sync.deleted.restore_confirm'));
+    restore.click(); await tick();
+    assert('the second restores that file', last('sync_restore_deleted').args.rel === 'gone-2.md');
+    assert('a restored file leaves the list and says so', delRows().length === 59 && toasts.includes(I18n.t('sync.deleted.restored', { path: 'gone-2.md' })));
+    closeSyncDialogs();
+
+    // ── Settings panel ──
+    const content = document.getElementById('settings-content');
+    const render = async () => { content.innerHTML = SETTINGS_PANELS.sync; await _initSyncPanel(); translateDOMTree(content); };
+    let connected = null;
+    const gitRemote = { kind: 'git', url: 'https://example.com/you/notes.git', branch: 'main', mirror: false };
+    const gitConfig = { remote: gitRemote, device_name: 'Laptop', conflict: 'merge', has_password: false,
+      filter: { excluded_folders: ['Private/', 'Drafts/'], types: { image: true, audio: true, video: false, pdf: true, other: false } },
+      max_file_mb: 20, history_days: 30, poll_secs: 60 };
+    behaviour.sync_config = () => Promise.resolve(connected);
+    behaviour.sync_preview = () => Promise.resolve({ devices: [{ id: 'd1', name: HOSTILE, label: 'Notes', app: 'Jasper' }], files: 12, other_vault: true });
+    // Connecting waits on the native confirmation; answered by hand here.
+    let answerConnect = null;
+    behaviour.sync_connect = () => new Promise(resolve => { answerConnect = () => { connected = gitConfig; resolve(base()); }; });
+    await render();
+    assert('not connected: the connect form is shown and the options are not', !!content.querySelector('#sync-connect-form') && content.querySelector('#sync-options').classList.contains('hidden'));
+    assert('git comes first, readable copies on', content.querySelector('#sync-kind').value === 'git' && !content.querySelector('[data-sync-kind="git"]').classList.contains('hidden') && content.querySelector('[data-sync-kind="web-dav"]').classList.contains('hidden') && content.querySelector('#sync-mirror').checked === true);
+    submit(content.querySelector('#sync-connect-form')); await tick();
+    assert('no address: nothing is asked of the remote', count('sync_preview') === 0 && content.querySelector('#sync-message').textContent === I18n.t('sync.error.url_required'));
+    content.querySelector('#sync-url').value = ' https://example.com/you/notes.git ';
+    content.querySelector('#sync-mirror').checked = false;
+    submit(content.querySelector('#sync-connect-form')); await tick(); await tick();
+    const looked = last('sync_preview').args;
+    assert('the remote is looked at first, trimmed, as typed', looked.remote.kind === 'git' && looked.remote.url === 'https://example.com/you/notes.git' && looked.remote.branch === 'main' && looked.remote.mirror === false && looked.password === '');
+    const box = content.querySelector('#sync-preview');
+    assert('the preview names the devices and the files, as text', !box.classList.contains('hidden') && box.textContent.includes(I18n.t('sync.preview_one_device', { name: HOSTILE })) && box.textContent.includes(I18n.t('sync.preview_files', { count: 12 })) && !box.querySelector('img'));
+    assert('a vault of another name is called out', box.textContent.includes(I18n.t('sync.preview_other_vault')));
+    assert('no cloud-folder warning for an ordinary folder', !box.textContent.includes(I18n.t('sync.preview_cloud_folder')));
+    assert('connecting sends what was previewed', last('sync_connect').args.remote.url === looked.remote.url);
+    assert('until it is confirmed, nothing counts as connected', !content.querySelector('.sync-where') && !!content.querySelector('#sync-connect-form') && content.querySelector('#sync-message').textContent === I18n.t('sync.connecting'));
+    answerConnect(); await tick(); await tick();
+    assert('connected: the remote is named', content.querySelector('.sync-where').textContent === gitRemote.url && content.querySelector('.sync-where-detail').textContent === I18n.t('sync.on_branch', { branch: 'main' }));
+    assert('connected: no password to change for git', !content.querySelector('#sync-new-password'));
+    const opt = id => content.querySelector('#' + id);
+    assert('connected: the options are shown and reflect the settings', !opt('sync-options').classList.contains('hidden') && opt('sync-device-name').value === 'Laptop' && opt('sync-excluded').value === 'Private/\nDrafts/' && opt('sync-type-video').checked === false && opt('sync-type-pdf').checked === true && opt('sync-max-mb').value === '20' && opt('sync-history-days').value === '30');
+    emit({ ...base(), devices: [{ id: 'me', name: 'Laptop', label: 'Vault', app: 'Jasper' }, { id: 'd1', name: HOSTILE, label: 'Notes', app: 'Jasper' }] });
+    const devices = [...content.querySelectorAll('.sync-device')];
+    assert('the devices on the remote are listed, as text', devices.length === 2 && !content.querySelector('#sync-state').querySelector('img'));
+    assert('only this device is marked as such', devices[0].querySelectorAll('.count-item-badge').length === 1 && devices[1].querySelectorAll('.count-item-badge').length === 0);
+    emit({ ...base(), phase: 'error', last_error: 'remote: host unreachable' });
+    assert('the last error is shown in the panel', content.querySelector('#sync-state .sync-error').textContent === 'remote: host unreachable');
+    emit(base());
+
+    behaviour.sync_set_config = (args) => Promise.resolve({ ...args.config, poll_secs: 5 });
+    opt('sync-device-name').value = 'Desk';
+    opt('sync-conflict').value = 'conflict-file';
+    opt('sync-excluded').value = 'Private\n\n Drafts ';
+    opt('sync-type-image').checked = false;
+    opt('sync-poll-secs').value = '0';
+    opt('sync-type-image').dispatchEvent(new Event('change', { bubbles: true })); await tick();
+    const saved = last('sync_set_config').args.config;
+    assert('a change saves every option', saved.device_name === 'Desk' && saved.conflict === 'conflict-file' && saved.filter.excluded_folders.join('|') === 'Private|Drafts' && saved.filter.types.image === false && saved.filter.types.video === false && saved.filter.types.pdf === true);
+    assert('the remote is sent back unchanged', JSON.stringify(saved.remote) === JSON.stringify(gitRemote));
+    assert("the backend's clamp is reflected", opt('sync-poll-secs').value === '5');
+
+    behaviour.sync_pause = () => Promise.resolve({ ...base(), phase: 'paused', pause_reason: 'user' });
+    button(content.querySelector('#sync-state'), I18n.t('sync.pause')).click(); await tick();
+    assert('Pause reaches the thread', last('sync_pause').args.paused === true);
+    assert('paused by the user: Resume, not Resume anyway', !!button(content, I18n.t('sync.resume')) && !button(content, I18n.t('sync.resume_anyway')));
+    behaviour.sync_resume = () => Promise.resolve({ ...base(), phase: 'paused', pause_reason: 'empty-vault' });
+    button(content, I18n.t('sync.resume')).click(); await tick();
+    assert('Resume sends no guard', last('sync_resume').args.approve === null);
+    assert('a safety pause offers Resume only anyway', !!button(content, I18n.t('sync.resume_anyway')) && !button(content, I18n.t('sync.resume')));
+    button(content, I18n.t('sync.resume_anyway')).click();
+    assert('and it names the guard', last('sync_resume').args.approve === 'empty-vault');
+
+    behaviour.sync_disconnect = () => { connected = null; return Promise.resolve(); };
+    const disconnect = button(content, I18n.t('sync.disconnect'));
+    disconnect.click(); await tick();
+    assert('the first click only arms', count('sync_disconnect') === 0 && disconnect.textContent === I18n.t('sync.disconnect_confirm'));
+    disconnect.click(); await tick();
+    assert('the second forgets the remote and returns to the form', count('sync_disconnect') === 1 && !!content.querySelector('#sync-connect-form'));
+
+    // WebDAV, with a password
+    const davRemote = { kind: 'web-dav', url: 'https://cloud.example.com/dav/me/', username: 'alice' };
+    behaviour.sync_preview = () => Promise.resolve({ devices: [], files: 0, other_vault: false });
+    behaviour.sync_connect = (args) => { connected = { ...gitConfig, remote: args.remote, has_password: true }; return Promise.resolve(base()); };
+    opt('sync-kind').value = 'web-dav';
+    opt('sync-kind').dispatchEvent(new Event('change', { bubbles: true }));
+    assert('WebDAV swaps the git rows for its own', content.querySelector('[data-sync-kind="git"]').classList.contains('hidden') && !content.querySelector('[data-sync-kind="web-dav"]').classList.contains('hidden') && opt('sync-url').placeholder === I18n.t('sync.url_placeholder_webdav'));
+    opt('sync-url').value = davRemote.url;
+    opt('sync-username').value = davRemote.username;
+    opt('sync-password').value = 's3cret!';
+    submit(content.querySelector('#sync-connect-form')); await tick(); await tick();
+    const dav = last('sync_connect').args;
+    assert('the password goes to the backend, with the user name', dav.password === 's3cret!' && dav.username === 'alice' && dav.remote.kind === 'web-dav' && dav.remote.url === davRemote.url);
+    assert('and is not left in the page', noInputHas('s3cret!'));
+    assert('connected WebDAV: the user and the stored password are named', content.querySelector('.sync-where-detail').textContent === I18n.t('sync.signed_in_as', { name: 'alice' }) + ' · ' + I18n.t('sync.password_stored_short'));
+    opt('sync-new-password').value = 'n3wer';
+    button(content, I18n.t('sync.save_password')).click(); await tick(); await tick();
+    const changed = last('sync_connect').args;
+    assert('a new password goes through the confirmed path, for the same remote', changed.password === 'n3wer' && changed.username === 'alice' && changed.remote.url === davRemote.url);
+    assert('and is not left in the page', noInputHas('n3wer'));
+
+    behaviour.sync_disconnect = () => { connected = null; return Promise.resolve(); };
+    const davDisconnect = button(content, I18n.t('sync.disconnect'));
+    davDisconnect.click(); await tick();
+    davDisconnect.click(); await tick();
+    assert('WebDAV disconnects the same two-step way', connected === null && !!content.querySelector('#sync-connect-form'));
+    opt('sync-kind').value = 'web-dav';
+    opt('sync-kind').dispatchEvent(new Event('change', { bubbles: true }));
+    opt('sync-url').value = davRemote.url;
+    opt('sync-password').value = 'wr0ng';
+    behaviour.sync_preview = () => Promise.reject({ code: 'Unauthorized', message: '401' });
+    const connects = count('sync_connect');
+    submit(content.querySelector('#sync-connect-form')); await tick(); await tick();
+    assert('rejected credentials are said in words and nothing is connected', content.querySelector('#sync-message').textContent === I18n.t('sync.error.unauthorized') && count('sync_connect') === connects);
+    behaviour.sync_preview = () => Promise.resolve({ devices: [], files: 0, other_vault: false, cloud_folder: true });
+    behaviour.sync_connect = () => Promise.reject({ code: 'Cancelled' });
+    submit(content.querySelector('#sync-connect-form')); await tick(); await tick();
+    assert('a confirmation that was declined is no error', count('sync_connect') === connects + 1 && content.querySelector('#sync-message').textContent === '');
+    assert('the form stays as it was, so it can be tried again', !!content.querySelector('#sync-connect-form') && !content.querySelector('#sync-preview').classList.contains('hidden'));
+    assert('a vault in a folder another program syncs is warned about', content.querySelector('#sync-preview').textContent.includes(I18n.t('sync.preview_cloud_folder')));
+
+    behaviour.sync_config = () => Promise.reject({ code: 'Invalid', message: 'the sync settings are unreadable' });
+    await render();
+    assert('unreadable settings are said, with the way out', content.querySelector('.sync-error').textContent === 'the sync settings are unreadable' && !!button(content, I18n.t('sync.disconnect')));
+    behaviour.sync_config = () => Promise.reject({ code: 'NoVault', message: 'no vault is open' });
+    await render();
+    assert('with no vault open: say so, no form', content.querySelector('.settings-empty-card').textContent === I18n.t('sync.no_vault') && !content.querySelector('#sync-connect-form'));
+
+    // ── Version history ──
+    const now = Date.now();
+    const snapNew = now - 2 * 3600000, snapOld = now - 2 * 86400000;
+    const version = (id, dev, device, ts, extra) => ({ id, path: 'Notes/a.md', dev, device, ts, mtime: 0, size: 3, deleted: false, prev_path: null, ...extra });
+    const page1 = { versions: [
+      version('V9', 'me', 'Laptop', now - 60000),
+      version('V8', 'd1', HOSTILE, now - 3 * 3600000),
+      version('V7', 'd1', 'Phone', snapOld - 60000, { deleted: true }),
+      version('V6', 'd1', 'Phone', snapOld - 120000, { path: 'Old Name.md', prev_path: 'Old Name.md' }),
+    ], next: { path: 'Notes/a.md', before: 'V6' } };
+    const historyArgs = [];
+    behaviour.sync_status = () => Promise.resolve(base());
+    behaviour.list_file_snapshots = () => Promise.resolve([{ ts: snapNew, size: 12 }, { ts: snapOld, size: 8 }]);
+    behaviour.read_file_snapshot = (args) => Promise.resolve(args.ts === snapNew ? 'line one\nline two\n' : 'line one\n');
+    behaviour.read_file = () => Promise.resolve('line one\nline two\nline three\n');
+    behaviour.sync_history = (args) => { historyArgs.push(args); return Promise.resolve(args.before ? { versions: [version('V5', 'me', 'Laptop', snapOld - 300000)], next: null } : page1); };
+    behaviour.sync_read_version = (args) => Promise.resolve(args.version.id === 'V9' ? HOSTILE + '\nline two' : 'older');
+    behaviour.sync_diff = () => Promise.resolve([{ kind: 'same', text: 'line one' }, { kind: 'del', text: HOSTILE }, { kind: 'add', text: 'line two' }]);
+    behaviour.sync_restore = () => Promise.resolve();
+    await refreshSyncStatus();
+    await openVersionHistory('Notes/a.md');
+    const modal = document.getElementById('file-recovery-modal');
+    const preview = modal.querySelector('[data-role="preview"]');
+    const rowsOf = () => [...modal.querySelectorAll('[data-recovery-index]')];
+    assert('local snapshots and remote versions share one timeline, newest first', rowsOf().length === 6 && rowsOf()[0].querySelector('.file-recovery-badge').textContent === 'Laptop');
+    assert('the timeline reads: remote, local, remote, local, deletion, renamed', rowsOf()[1].querySelector('.file-recovery-badge').textContent === I18n.t('history.local') && Number(rowsOf()[1].dataset.recoveryTs) === snapNew && Number(rowsOf()[3].dataset.recoveryTs) === snapOld && rowsOf()[5].querySelectorAll('.file-recovery-badge').length === 1);
+    assert('the newest is selected and was read from the remote', rowsOf()[0].classList.contains('active') && last('sync_read_version').args.version.id === 'V9' && historyArgs[0].before === null);
+    assert('version text is shown as text only', preview.textContent.startsWith('<img') && !modal.querySelector('img') && !window.__xss);
+    assert('a remote version names its device, as text', rowsOf()[2].querySelector('.file-recovery-badge').textContent === HOSTILE);
+    assert("this device's versions are marked", rowsOf()[0].querySelectorAll('.file-recovery-badge').length === 2 && rowsOf()[2].querySelectorAll('.file-recovery-badge').length === 1);
+    assert('a version from before a rename says where it came from', rowsOf()[5].textContent.includes(I18n.t('history.renamed_from', { path: 'Old Name.md' })));
+    const days = [...modal.querySelectorAll('.file-recovery-day')].map(d => d.textContent);
+    assert('versions are grouped by day', days.length === 2 && days[0] === I18n.t('history.today') && days[1] !== I18n.t('history.today'), days.join(' / '));
+    assert('the title names the history and the file', modal.querySelector('#file-recovery-title').textContent === I18n.t('history.title') && modal.querySelector('[data-role="subtitle"]').textContent === 'Notes/a.md');
+
+    modal.querySelector('[data-recovery="diff"]').click(); await tick();
+    let diff = [...modal.querySelectorAll('.publish-diff-line')];
+    assert('a remote version is compared by the backend', last('sync_diff').args.rel === 'Notes/a.md' && last('sync_diff').args.version.id === 'V9');
+    assert('changes are rows of text, added and removed marked', diff.length === 3 && diff[0].textContent === '  line one' && diff[1].classList.contains('is-del') && diff[1].textContent === '- ' + HOSTILE && diff[2].classList.contains('is-add') && !modal.querySelector('.publish-diff-line img'));
+    assert('the toggle now offers to hide them', modal.querySelector('[data-recovery="diff"]').textContent === I18n.t('history.hide_changes') && modal.querySelector('[data-recovery="diff"]').getAttribute('aria-pressed') === 'true');
+    rowsOf()[4].click(); await tick();
+    assert('a deletion has nothing to show, compare or restore', preview.textContent === I18n.t('history.is_deletion') && modal.querySelector('[data-recovery="restore"]').disabled && modal.querySelector('[data-recovery="diff"]').classList.contains('hidden'));
+    assert('and nothing is fetched for it', count('sync_read_version') === 1 && count('sync_diff') === 1);
+    rowsOf()[1].click(); await tick();
+    diff = [...modal.querySelectorAll('.publish-diff-line')];
+    assert('a local snapshot is compared here with the file on disk', diff.length === 3 && !diff[0].classList.contains('is-add') && !diff[0].classList.contains('is-del') && diff[2].classList.contains('is-add') && diff[2].textContent === '+ line three');
+    modal.querySelector('[data-recovery="diff"]').click(); await tick();
+    assert('hiding the changes shows the text again', modal.querySelectorAll('.publish-diff-line').length === 0 && preview.textContent === 'line one\nline two\n');
+    rowsOf()[2].click(); await tick();
+    assert('another device\'s version is read by its own device and id', last('sync_read_version').args.version.dev === 'd1' && last('sync_read_version').args.version.id === 'V8' && preview.textContent === 'older');
+    const putBack = modal.querySelector('[data-recovery="restore"]');
+    putBack.click();
+    assert('the first click only arms', count('sync_restore') === 0 && putBack.textContent === I18n.t('file_recovery.restore_confirm'));
+    putBack.click(); await tick(); await tick();
+    assert('the second puts that version back as the file', last('sync_restore').args.rel === 'Notes/a.md' && last('sync_restore').args.version.id === 'V8' && toasts.includes(I18n.t('history.restored')));
+    const more = modal.querySelector('[data-recovery="more"]');
+    assert('older versions wait behind Load more', !!more);
+    more.click(); await tick(); await tick();
+    assert('Load more asks where the last page stopped', historyArgs[historyArgs.length - 1].before.before === 'V6');
+    assert('and appends them', rowsOf().length === 7 && !modal.querySelector('[data-recovery="more"]'));
+
+    behaviour.sync_history = () => Promise.reject({ code: 'Remote', message: 'offline' });
+    await openVersionHistory('Notes/a.md'); await tick();
+    assert('when the remote cannot be read the local snapshots are still shown', rowsOf().length === 2 && modal.querySelector('[data-role="list"]').textContent.includes(I18n.t('history.sync_unavailable')));
+    assert('and nothing further is asked of it', !modal.querySelector('[data-recovery="more"]'));
+    behaviour.sync_history = () => Promise.resolve({ versions: [version('V1', 'd1', 'Phone', now)], next: null });
+    behaviour.sync_read_version = () => Promise.reject({ code: 'NotText' });
+    await openVersionHistory('Notes/a.md'); await tick();
+    assert('a version that is not text says so, and can still be put back', preview.textContent === I18n.t('history.no_text') && !modal.querySelector('[data-recovery="restore"]').disabled);
+    assert('a remote that can be read again leaves no warning behind', !modal.querySelector('[data-role="list"]').textContent.includes(I18n.t('history.sync_unavailable')));
+    behaviour.sync_history = () => Promise.resolve({ versions: [], next: null });
+    behaviour.list_file_snapshots = () => Promise.resolve([]);
+    await openVersionHistory('Notes/a.md'); await tick();
+    assert('nothing at all says so', rowsOf().length === 0 && modal.querySelector('[data-role="list"]').textContent === I18n.t('history.no_versions') && modal.querySelector('.file-recovery-footer').classList.contains('hidden'));
+    closeFileRecovery();
+
+    // ── The diff and the day groups, on their own ──
+    const shape = lines => lines.map(l => (l.kind === 'same' ? ' ' : l.kind === 'add' ? '+' : '-') + l.text).join('|');
+    assert('no difference, and line endings as the backend sees them', shape(_lineDiff('a\r\nb\n', 'a\r\nb')) === ' a| b');
+    assert('an insertion', shape(_lineDiff('a\nc\n', 'a\nb\nc\n')) === ' a|+b| c');
+    assert('a removal', shape(_lineDiff('a\nb\nc', 'a\nc')) === ' a|-b| c');
+    assert('a replacement: the old line before the new one', shape(_lineDiff('a\nx\nc', 'a\ny\nc')) === ' a|-x|+y| c');
+    assert('a missing file is every line removed', shape(_lineDiff('a\nb', '')) === '-a|-b');
+    assert('empty against empty', _lineDiff('', '').length === 0);
+    assert('a change far into a long text is still found', _lineDiff('l\n'.repeat(3000) + 'x', 'l\n'.repeat(3000) + 'y').filter(l => l.kind !== 'same').length === 2);
+    assert('too many changed lines to compare', _lineDiff('a\n'.repeat(900), 'b\n'.repeat(900)) === null);
+    assert('a long unchanged text costs one comparison of heads', _lineDiff('l\n'.repeat(3000), 'l\n'.repeat(3000)).every(l => l.kind === 'same'));
+    assert('today', _dayLabel(Date.now()) === I18n.t('history.today'));
+    assert('yesterday', _dayLabel(Date.now() - 86400000) === I18n.t('history.yesterday'));
+    assert('an older day is a date', !['history.today', 'history.yesterday'].includes(_dayLabel(Date.now() - 5 * 86400000)) && _dayLabel(0).length > 0);
+  } catch (err) { assert('no exception', false, String(err && err.stack || err)); }
+  finish();
+})();
+</script>
+</body>
+</html>

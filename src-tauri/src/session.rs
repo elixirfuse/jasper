@@ -72,6 +72,9 @@ pub struct VaultSession {
     /// preview server). Per session so one window's publish run or preview
     /// never acts on another window's vault.
     pub(crate) publish: crate::publish::PublishSlots,
+    /// Cloud sync for this vault: the background thread, when one is running.
+    #[cfg(feature = "sync")]
+    pub(crate) sync: crate::sync::cloud::runner::SyncSlots,
 }
 
 impl VaultSession {
@@ -94,6 +97,8 @@ impl VaultSession {
             import: Default::default(),
             export: Default::default(),
             publish: Default::default(),
+            #[cfg(feature = "sync")]
+            sync: Default::default(),
         }
     }
 
@@ -151,6 +156,10 @@ impl VaultSession {
     /// Clear identity on teardown; a lingering `jasper-vault://` URL then 503s.
     pub(crate) fn clear_identity(&self) {
         *self.identity_guard() = None;
+        // The thread may still be in a cycle; with the identity cleared it
+        // can no longer write to any vault, and it leaves when it finishes.
+        #[cfg(feature = "sync")]
+        self.sync.stop();
         self.import.reset();
         self.export.reset();
         self.publish.reset();

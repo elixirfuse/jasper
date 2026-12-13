@@ -48,6 +48,8 @@ pub mod sidebar;
 pub mod snippets;
 /// Fast startup: background index status + per-device startup snapshot.
 pub mod startup;
+/// Tauri command handlers for cloud sync and version history.
+pub mod sync;
 /// Tauri command handler for vault-wide tag rename / move / nest.
 pub mod tags;
 /// Tauri command handlers for the template system (substitution, listing).
@@ -91,6 +93,7 @@ pub use search_meta::*;
 pub use sidebar::*;
 pub use snippets::*;
 pub use startup::*;
+pub use sync::*;
 pub use tags::*;
 pub use templates::*;
 pub use themes::*;

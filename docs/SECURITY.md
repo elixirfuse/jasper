@@ -11,7 +11,8 @@ with a set of smaller hardening items.
 
 Related pages: [VAULT.md §4](VAULT.md#4-security-comparison) (vault-settings
 comparison), [THEME.md](THEME.md) (theme CSS), [PLUGIN-API.md](PLUGIN-API.md)
-and [PLUGIN.md](PLUGIN.md) (plugin trust model),
+and [PLUGIN.md](PLUGIN.md) (plugin trust model), [SYNC.md](SYNC.md) (cloud
+sync and version history),
 [RELEASE.md §8](RELEASE.md) (release checklist).
 
 ## 1. Trust boundaries
@@ -33,6 +34,7 @@ from that rule.
 | Clipboard HTML | Copied from a browser or another app. | [`paste-handler.js`](../src/js/editor/paste-handler.js) |
 | Data a plugin fetches through `plugin_request_url` | Remote server. | [`commands/plugins.rs`](../src-tauri/src/commands/plugins.rs) |
 | The update manifest and artifacts | Release endpoint. | [`commands/updater.rs`](../src-tauri/src/commands/updater.rs) |
+| A sync remote: a private git repository or a WebDAV share (only in a build with the `sync` feature) | Whoever can write to that storage, or a compromised account, can put any object there. | [`sync/cloud/`](../src-tauri/src/sync/cloud/): every object is size-capped, validated and hash-checked before it is used |
 
 Trusted without checks: the app's own code, the libraries under
 [`src/vendor/`](../src/vendor/), and plugins the user has consented to. A
@@ -65,6 +67,7 @@ permissions. Same-user processes are not told apart from the app.
 | Importers | [`jasper-import`](../crates/jasper-import/), [`import_bridge/`](../src-tauri/src/import_bridge/) | Source path chosen by a native picker opened in Rust (never from JS); per-file and per-entry size caps, depth and step budgets in the crate; writes go through the mutation worker, refuse `..`, symlinks and dot-prefixed paths (`.jasper/`), and stop when the window's vault changes. Airtable and Notion API: token written once via `keychain_set`, read only in Rust by `import_run`, and spent only after a native OK/Cancel dialog (script in the window, plugins included, can call `import_run` but cannot click it); https-only `ureq` transport, no auth header on redirect, 200 MB response cap. OneNote Graph is not offered | crate tests, `import_bridge_integration` |
 | Exporters | [`jasper-export`](../crates/jasper-export/), [`export_bridge.rs`](../src-tauri/src/export_bridge.rs), [`commands/export.rs`](../src-tauri/src/commands/export.rs) | Destination chosen via native Rust dialog; `validate_export_dest` rejects symlinks, the vault root, and paths inside the active vault; `ExportSlots::reset` cancels active exports on vault teardown; `transfer_save_text_export` caps payloads at `MAX_TEXT_FILE_SIZE` | `jasper-export` crate tests, `export_bridge` tests, `export-headless` |
 | Dependency advisories | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) `audit` job | `cargo audit` and `npm audit`, advisory only | CI |
+| Cloud sync and version history | [`sync/cloud/`](../src-tauri/src/sync/cloud/), [`commands/sync.rs`](../src-tauri/src/commands/sync.rs), [`sync_ui.js`](../src/js/ui/sync_ui.js), [`version_history.js`](../src/js/ui/version_history.js) | Absent unless built with the `sync` feature. One unreadable remote document fails the cycle. So does a folder the vault scan cannot read. `.jasper/` and dot-prefixed paths never sync in either direction. Empty-vault and mass-deletion pauses stop a cycle before anything changes. Downloads go through the mutation queue. Connecting, and storing or replacing a password, is confirmed in a native dialog. The WebDAV password lives in the keychain and no command returns it. `git` runs with hooks and prompts off, and only the `https`, `ssh` and `file` transports. WebDAV is https-only except loopback and follows no redirects. See [SYNC.md](SYNC.md) | `sync::cloud` unit tests (git over local bare repositories, WebDAV against an in-test server), `sync-headless` |
 
 ## 3. The eight Obsidian CVEs
 
@@ -306,6 +309,26 @@ content first gains code execution. That is why the controls above matter.
   CVE-2023-33244, CVE-2023-27035 and CVE-2026-104077.
 - **The frontend does not normalise Unicode in paths** (see
   [VAULT.md](VAULT.md)).
+- **Synced content is readable by the storage provider.** There is no
+  end-to-end encryption yet ([SYNC.md §9](SYNC.md#9-not-in-this-version)).
+  Anyone who can read the private repository or the WebDAV share can read the
+  vault. That includes every earlier version and every deleted file kept for
+  the retention period. The native dialog on connect says so before anything
+  is sent.
+- **The `sync` feature adds network and process surface, and only when
+  compiled in.** The app then runs the user's own `git` against a remote they
+  typed, and speaks HTTPS to a WebDAV share. Git credentials come from the
+  user's own setup (a credential helper, an ssh agent), which Jasper neither
+  reads nor controls.
+- **Connecting a vault to a remote is confirmed in a native dialog, not in
+  the page.** A plugin, or any script in the window, can call `sync_connect`
+  and `sync_set_config` over the IPC they share. The dialog is the one thing
+  such a script cannot click. Keep it Rust-side, as with an API import.
+- **Sync has not been run against a real remote in a real app.** The two
+  backends are tested over local bare repositories and an in-test WebDAV
+  server, and once against `rclone serve webdav`. A real private repository, a
+  real WebDAV share with stored credentials, and the keychain write are still
+  to be checked in `cargo tauri dev --features sync`.
 
 ## 10. Reporting
 

@@ -94,6 +94,9 @@ function renderSettingsSearch(query) {
   let total = 0;
 
   document.querySelectorAll('.settings-nav-item[data-tab]').forEach(nav => {
+    // A tab this build does not show (sync without the feature) is not
+    // searched either.
+    if (nav.classList.contains('hidden')) return;
     const tab = nav.dataset.tab;
     const title = nav.textContent.trim();
     const box = _panelFragment(tab);

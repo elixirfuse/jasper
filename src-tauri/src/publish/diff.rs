@@ -439,7 +439,7 @@ fn image_mime(ext: &str) -> &'static str {
 }
 
 /// Simple Myers/LCS line diff (capped at 4000 lines per side to stay O(1) ms).
-fn compute_line_diff(old_text: &str, new_text: &str) -> Vec<DiffLine> {
+pub(crate) fn compute_line_diff(old_text: &str, new_text: &str) -> Vec<DiffLine> {
     let old_lines: Vec<&str> = old_text.lines().take(4000).collect();
     let new_lines: Vec<&str> = new_text.lines().take(4000).collect();
     let n = old_lines.len();

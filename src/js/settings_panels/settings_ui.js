@@ -127,6 +127,7 @@ function renderSettingsPanel(tab) {
     _initCommunityPluginsPanel();
   }
   if (tab === 'keychain' && typeof _initKeychainPanel === 'function') _initKeychainPanel();
+  if (tab === 'sync' && typeof _initSyncPanel === 'function') _initSyncPanel();
   translateDOMTree(content);
 }
 

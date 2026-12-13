@@ -266,6 +266,39 @@ pub fn run() {
             commands::get_autostart,
             commands::set_autostart,
             commands::install_update,
+            commands::sync_capabilities,
+            #[cfg(feature = "sync")]
+            commands::sync_status,
+            #[cfg(feature = "sync")]
+            commands::sync_config,
+            #[cfg(feature = "sync")]
+            commands::sync_preview,
+            #[cfg(feature = "sync")]
+            commands::sync_connect,
+            #[cfg(feature = "sync")]
+            commands::sync_disconnect,
+            #[cfg(feature = "sync")]
+            commands::sync_set_config,
+            #[cfg(feature = "sync")]
+            commands::sync_reset_state,
+            #[cfg(feature = "sync")]
+            commands::sync_pause,
+            #[cfg(feature = "sync")]
+            commands::sync_resume,
+            #[cfg(feature = "sync")]
+            commands::sync_now,
+            #[cfg(feature = "sync")]
+            commands::sync_deleted,
+            #[cfg(feature = "sync")]
+            commands::sync_history,
+            #[cfg(feature = "sync")]
+            commands::sync_read_version,
+            #[cfg(feature = "sync")]
+            commands::sync_diff,
+            #[cfg(feature = "sync")]
+            commands::sync_restore,
+            #[cfg(feature = "sync")]
+            commands::sync_restore_deleted,
             commands::expand_template,
             commands::merge_template_frontmatter,
             commands::list_template_files,

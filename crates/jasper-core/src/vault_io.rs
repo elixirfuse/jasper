@@ -202,7 +202,7 @@ pub fn read_file_binary_at(root: &Path, rel: &str) -> Result<Vec<u8>, VaultError
 /// Only regular files: opening a FIFO blocks until a writer appears, and a
 /// device file can be endless. The size is checked again while reading, since
 /// the file can grow after `metadata` was taken.
-fn read_capped(root: &Path, rel: &str, max: u64, kind: &str) -> Result<Vec<u8>, VaultError> {
+pub fn read_capped(root: &Path, rel: &str, max: u64, kind: &str) -> Result<Vec<u8>, VaultError> {
     use std::io::Read;
     let abs = resolve_in_vault(root, rel)?;
     let io_err = |e: std::io::Error| match e.kind() {

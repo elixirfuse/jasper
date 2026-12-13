@@ -402,6 +402,11 @@ function handleAction(action, btn) {
       break;
     }
 
+    // The menu behind the status-bar sync button (ui/sync_ui.js).
+    case 'sync-menu':
+      if (typeof openSyncMenu === 'function') openSyncMenu(btn);
+      break;
+
     case 'search-in-vault':
       // Open the left panel on the search view (mirrors toggle-panel's body).
       setLeftPanel(true);
@@ -476,6 +481,12 @@ function handleAction(action, btn) {
             label: activeTab && activeTab.pinned ? I18n.t('menu.unpin') : I18n.t('menu.pin'),
             action: () => { togglePinTab(state.workspace, leafId, tabId); requestSaveWorkspace(); },
           },
+          // The file's history: local snapshots, and its synced versions
+          // when the vault syncs.
+          ...(activeTab && activeTab.path ? [
+            null,
+            { label: I18n.t('history.open'), action: () => { if (typeof openFileRecovery === 'function') openFileRecovery(activeTab.path); } },
+          ] : []),
           ...(activeTab && activeTab.type === 'md' && activeTab.path ? [
             null,
             { label: I18n.t('file_tree.export_note'), action: () => openExportModal({ scope: 'single-note', scopePath: activeTab.path }) },

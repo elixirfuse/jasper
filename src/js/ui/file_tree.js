@@ -165,6 +165,11 @@ function renderFileTree() {
           ...(typeof isPublishEnabled === 'function' && isPublishEnabled() ? [
             { label: I18n.t('publish.action_publish_file'), action: () => publishCurrentFile(relPath) },
           ] : []),
+          // Notes keep local snapshots; anything else has a history only
+          // while the vault syncs.
+          ...(/\.md$/i.test(relPath) || (typeof syncConnected === 'function' && syncConnected())
+            ? [{ label: I18n.t('history.open'), action: () => { if (typeof openFileRecovery === 'function') openFileRecovery(relPath); } }]
+            : []),
           null,
         ] : [
           ...(typeof openExportModal === 'function' ? [
@@ -374,6 +379,8 @@ function renderFileTreePlaceholder(tree) {
 }
 
 function updateVaultNameLabel(vaultPath) {
+  // Every vault open and close passes here: the sync state is the vault's.
+  if (typeof refreshSyncStatus === 'function') refreshSyncStatus();
   const el = $('vault-name-label');
   if (!el) return;
   const parts = String(vaultPath || '').split(/[\\/]/).filter(Boolean);

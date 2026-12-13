@@ -15,3 +15,8 @@ pub mod transport;
 /// WebSocket op protocol (pull/push/delta framing) + delta reconciliation
 /// utilities (2026-07-10).
 pub mod ws;
+
+/// Cloud-provider sync (private git, WebDAV): the engine, remote layout and
+/// version history described in `docs/SYNC.md`. Unlike `rest`/`ws`/`transport`
+/// above, it needs no Jasper-operated server.
+pub mod cloud;

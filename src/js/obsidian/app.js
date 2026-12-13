@@ -104,6 +104,47 @@ class Workspace extends Events {
   getUnpinnedLeaf(_type) {
     return this.getLeaf(false);
   }
+  // Documented Workspace members (previously absent). getLeafById matches
+  // against the bridge's WorkspaceLeaf objects (root + sidebar); null when no
+  // leaf with that id is live. getLastOpenFiles lists the path of every open
+  // tab that has one, across all leaves. Obsidian orders by recency and keeps
+  // closed files too; jasper has no recency stamp, so the approximation is
+  // the active leaf first and, within a leaf, its active tab first.
+  getLeafById(id) {
+    if (id == null) return null;
+    let found = null;
+    if (typeof window._iterateAllLeaves === 'function') {
+      window._iterateAllLeaves(leaf => { if (!found && leaf && leaf.id === id) found = leaf; });
+    }
+    return found;
+  }
+  getLastOpenFiles() {
+    const out = [];
+    const wsState = (typeof state !== 'undefined' && state && state.workspace) || null;
+    if (wsState && wsState.root && typeof getAllLeafIds === 'function' && typeof findNodeById === 'function') {
+      const first = (isFirst) => (a, b) => Number(isFirst(b)) - Number(isFirst(a));
+      const leaves = getAllLeafIds(wsState.root)
+        .map(id => findNodeById(wsState.root, id))
+        .filter(Boolean)
+        .sort(first(l => l.id === wsState.activeLeafId));
+      for (const leaf of leaves) {
+        const tabs = (leaf.tabs || []).slice().sort(first(t => t.id === leaf.activeTabId));
+        for (const tab of tabs) {
+          if (typeof tab.path === 'string' && tab.path && !out.includes(tab.path)) out.push(tab.path);
+        }
+      }
+      return out;
+    }
+    // No workspace state (headless fixtures): one file per live leaf.
+    if (typeof window._iterateAllLeaves === 'function') {
+      window._iterateAllLeaves(leaf => {
+        const vs = leaf && typeof leaf.getViewState === 'function' ? leaf.getViewState() : null;
+        const file = vs && vs.state ? vs.state.file : null;
+        if (file && !out.includes(file)) out.push(file);
+      });
+    }
+    return out;
+  }
   setActiveLeaf(leaf, _params) {
     if (typeof window._setActiveLeaf === 'function') {
       window._setActiveLeaf(leaf);
@@ -206,6 +247,7 @@ class App {
     const ws = this;
     this.scope = typeof Scope === 'function' ? new Scope() : null;
     this.workspace = new Workspace(this);
+    this._wireWorkspaceEvents();
     const defaultEmbeds = Object.create(null);
     class _MarkdownEmbedSubView {}
     class _MarkdownEmbedEditor extends _MarkdownEmbedSubView {}
@@ -294,6 +336,65 @@ class App {
       },
       async createNewMarkdownFile(folder, filename = 'Untitled', content = '') {
         return await this.createNewNote(folder, filename, content);
+      },
+      // Documented FileManager members. getAvailablePathForAttachment resolves
+      // a unique attachment destination per the vault's attachment settings,
+      // creating the parent folder when missing; getNewFileParent returns the
+      // TFolder new notes should land in per the new-file location setting.
+      // Both read vault.getConfig, so a plugin's setConfig override and the
+      // user's settings resolve the same way.
+      async getAvailablePathForAttachment(filename, sourcePath) {
+        // Obsidian's attachmentFolderPath encoding (see Vault.getConfig):
+        // '/' root, './' the note's folder, './x' a subfolder of it, 'x' a
+        // vault folder.
+        const cfg = String(ws.vault.getConfig('attachmentFolderPath') || '/');
+        const src = typeof sourcePath === 'string' ? sourcePath : '';
+        const srcDir = src ? _normVaultRel(src).split('/').slice(0, -1).join('/') : '';
+        let dir = '';
+        if (cfg.startsWith('./')) {
+          const sub = _normVaultRel(cfg.slice(2));
+          dir = [srcDir, sub].filter(Boolean).join('/');
+        } else if (cfg !== '/') {
+          dir = _normVaultRel(cfg);
+        }
+        if (dir && !this._dirExists(dir)) {
+          try { await ws.vault.createFolder(dir); } catch (_) { /* exists */ }
+        }
+        const clean = String(filename || 'attachment').replace(/[\\/:]/g, '-').trim() || 'attachment';
+        const dot = clean.lastIndexOf('.');
+        const stem = dot > 0 ? clean.slice(0, dot) : clean;
+        const ext = dot > 0 ? clean.slice(dot) : '';
+        let candidate = dir ? `${dir}/${clean}` : clean;
+        let n = 1;
+        while (this._pathTaken(candidate)) {
+          candidate = dir ? `${dir}/${stem} ${n}${ext}` : `${stem} ${n}${ext}`;
+          n += 1;
+        }
+        return candidate;
+      },
+      // Mirrors the app's own _newNoteFolder (modals_note.js): root, the
+      // source note's folder, or the configured folder. A folder that does
+      // not exist yet falls back to the root, as there is no TFolder for it.
+      getNewFileParent(sourcePath, _newFilePath) {
+        const loc = (ws.vault && ws.vault.getConfig('newFileLocation')) || 'root';
+        const src = typeof sourcePath === 'string' ? sourcePath : '';
+        let dir = '';
+        if (loc === 'current' && src) {
+          dir = _normVaultRel(src).split('/').slice(0, -1).join('/');
+        } else if (loc === 'folder') {
+          dir = _normVaultRel(ws.vault.getConfig('newFileFolderPath') || '');
+        }
+        return (dir && ws.vault.getFolderByPath(dir)) || ws.vault.getRoot();
+      },
+      _dirExists(dir) {
+        const list = (ws.vault?.app?._fileList) || [];
+        const d = dir.endsWith('/') ? dir : dir + '/';
+        return list.some(p => p === d || p.startsWith(d));
+      },
+      _pathTaken(path) {
+        const list = (ws.vault?.app?._fileList) || [];
+        const norm = _normVaultRel(path);
+        return list.some(p => p === norm || p === norm + '/');
       },
       async renameFile(file, newPath) {
         if (!file || !file.path) return;
@@ -551,6 +652,40 @@ class App {
       if (value === null || value === undefined) window.localStorage?.removeItem(lsKey);
       else window.localStorage?.setItem(lsKey, JSON.stringify(value));
     } catch (_) {}
+  }
+
+  // Obsidian fires workspace 'resize' when the window or a pane is resized.
+  // The window half is here; sidebar and split drags fire it from resize.js
+  // and panels_ui.js. 'css-change' comes from themes.js and 'quit' from the
+  // window-close flush (listeners.js) through _triggerQuit below. Guarded so
+  // a headless fixture without the surrounding app still constructs an App.
+  _wireWorkspaceEvents() {
+    const app = this;
+    try {
+      window.addEventListener('resize', () => app.workspace?.trigger('resize'));
+    } catch (_) { /* non-DOM fixture */ }
+  }
+  // Fire workspace 'quit' with the documented Tasks argument, then wait for
+  // the work handlers queued. Bounded: Obsidian calls this best effort, and a
+  // plugin must not be able to hold the window open.
+  async _triggerQuit(timeoutMs = 2000) {
+    const tasks = new Tasks();
+    this.workspace?.trigger('quit', tasks);
+    if (tasks.isEmpty()) return;
+    let timer = null;
+    await Promise.race([
+      tasks.promise(),
+      new Promise(resolve => { timer = setTimeout(resolve, timeoutMs); }),
+    ]);
+    clearTimeout(timer);
+  }
+  isDarkMode() {
+    const root = typeof document !== 'undefined' ? document.documentElement : null;
+    if (root && root.classList.contains('theme-dark')) return true;
+    if (root && root.classList.contains('theme-light')) return false;
+    return typeof window !== 'undefined' && !!window.matchMedia
+      ? window.matchMedia('(prefers-color-scheme: dark)').matches
+      : true;
   }
 
   _syncFromJasper(vaultName, fileList, resourceToken, vaultRoot) {

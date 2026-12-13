@@ -285,7 +285,7 @@ class Plugin extends Component {
     // their styling and keyboard focus.
     const el = document.createElement('button');
     el.type = 'button';
-    el.className = `ribbon-icon plugin-ribbon-icon plugin-${this.manifest?.id ?? 'unknown'}`;
+    el.className = `ribbon-icon plugin-ribbon-icon side-dock-ribbon-action plugin-${this.manifest?.id ?? 'unknown'}`;
     el.dataset.icon = icon;
     el.title = title;
     el.setAttribute('aria-label', title || icon || '');
@@ -309,7 +309,7 @@ class Plugin extends Component {
 
   addStatusBarItem() {
     const el = document.createElement('div');
-    el.className = `plugin-status-bar-item plugin-${this.manifest?.id ?? 'unknown'}`;
+    el.className = `plugin-status-bar-item status-bar-item plugin-${this.manifest?.id ?? 'unknown'}`;
     this.register(() => el.remove());
     this.app?.statusBar?.registerStatusBarItem?.(el);
     return el;
@@ -426,11 +426,30 @@ class Plugin extends Component {
     this.register(() => this.app?.protocolHandlers?.delete?.(action));
   }
 
-  // Registers a CLI command handler for the CLI/TUI daemon.
-  // Matches Obsidian (EH-0014 bite 2, method #17).
-  registerCliHandler(command, handler, completion, condition) {
-    this.app?.cli?.registerHandler?.(command, handler, completion, condition);
-    this.register(() => this.app?.cli?.unregisterHandler?.(command, condition));
+  // Registers a CLI command handler for the CLI/TUI daemon. Documented
+  // Obsidian signature (1.12.2): (command, description, flags, handler) where
+  // flags is a CliFlags record (or null) describing the accepted flags and
+  // handler receives CliData and returns the response string. Jasper's CLI
+  // daemon has no JS-side dispatch today, so a registration is validated and
+  // recorded but never invoked. The registry lives on the app because command
+  // ids are global: Obsidian throws when a command is already registered.
+  registerCliHandler(command, description, flags, handler) {
+    if (typeof command !== 'string' || !command) {
+      throw new Error('registerCliHandler: command must be a non-empty string');
+    }
+    if (flags != null && typeof flags !== 'object') {
+      throw new Error('registerCliHandler: flags must be a CliFlags record or null');
+    }
+    if (typeof handler !== 'function') {
+      throw new Error('registerCliHandler: handler must be a function');
+    }
+    const owner = this.app || this; // app-less Plugin (fixtures): per-plugin
+    owner._cliHandlers ||= new Map();
+    if (owner._cliHandlers.has(command)) {
+      throw new Error(`registerCliHandler: command "${command}" is already registered`);
+    }
+    owner._cliHandlers.set(command, { description, flags, handler, pluginId: this.manifest?.id ?? null });
+    this.register(() => owner._cliHandlers.delete(command));
   }
 
   // Registers a view type for .base database views. Returns false when the id

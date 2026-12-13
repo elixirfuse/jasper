@@ -275,6 +275,41 @@ async function runTests() {
     );
   }
 
+  // ── Obsidian class hooks on tree rows (theme/plugin CSS targets these).
+  {
+    const savedVault = VAULT;
+    VAULT = [
+      { type: 'folder', name: 'Dir', rel_path: 'Dir', depth: 0, open: false },
+      { type: 'file', name: 'a.md', rel_path: 'Dir/a.md', depth: 1 },
+      { type: 'file', name: 'Top.md', rel_path: 'Top.md', depth: 0 },
+    ];
+    renderFileTree();
+    const folderRow = () => document.querySelector('.file-item[data-kind="folder"]');
+    const fileRow = document.querySelector('.file-item[data-rel-path="Top.md"]');
+    assert(
+      'file row: tree-item-self + nav-file-title + data-path + title content',
+      !!fileRow && fileRow.classList.contains('tree-item-self') && fileRow.classList.contains('nav-file-title')
+        && fileRow.dataset.path === 'Top.md' && !!fileRow.querySelector('.tree-item-inner.nav-file-title-content'),
+      `class=${fileRow && fileRow.className}`,
+    );
+    assert(
+      'closed folder: nav-folder-title, is-collapsed on the row and on its collapse icon',
+      !!folderRow() && folderRow().classList.contains('nav-folder-title') && folderRow().classList.contains('is-collapsed')
+        && !!folderRow().querySelector('.collapse-icon.is-collapsed')
+        && !!folderRow().querySelector('.nav-folder-title-content'),
+      `class=${folderRow() && folderRow().className}`,
+    );
+    VAULT[0].open = true;
+    renderFileTree();
+    assert(
+      'open folder: is-collapsed is gone from the row and the icon',
+      !!folderRow() && !folderRow().classList.contains('is-collapsed') && !folderRow().querySelector('.is-collapsed'),
+      `class=${folderRow() && folderRow().className}`,
+    );
+    VAULT = savedVault;
+    renderFileTree();
+  }
+
   printResults();
 }
 

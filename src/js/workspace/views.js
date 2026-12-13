@@ -113,7 +113,7 @@ function _buildWorkspaceNode(node) {
     node.children.forEach((child, i) => {
       if (i > 0) {
         const handle = document.createElement('div');
-        handle.className = 'workspace-split-handle';
+        handle.className = 'workspace-split-handle workspace-leaf-resize-handle';
         handle.dataset.splitId = node.id;
         handle.dataset.index = String(i - 1);
         el.appendChild(handle);
@@ -333,7 +333,7 @@ function renderTabs(leafId) {
   leaf.tabs.forEach(tab => {
     const isActive = tab.id === leaf.activeTabId;
     const el = document.createElement('div');
-    el.className = 'tab' + (isActive ? ' tab-active' : '');
+    el.className = 'tab workspace-tab-header' + (isActive ? ' tab-active is-active' : '');
     el.dataset.tab = tab.id;
     el.draggable = true;
     el.setAttribute('role', 'tab');
@@ -349,8 +349,8 @@ function renderTabs(leafId) {
     const registeredView = getView(tab.type);
     const icon = (registeredView && registeredView.icon) || TAB_ICONS[tab.icon] || TAB_ICONS.md;
     el.innerHTML = `
-      ${icon}<span class="tab-title">${_escapeHtml(displayTitle)}${tab.dirty ? ' •' : ''}</span>
-      ${isActive ? `<button class="tab-close" title="${I18n.t("commands.close-tab")}" data-i18n-title="commands.close-tab" data-i18n-aria-label="commands.close-tab">×</button>` : ''}
+      ${icon}<span class="tab-title workspace-tab-header-inner-title">${_escapeHtml(displayTitle)}${tab.dirty ? ' •' : ''}</span>
+      ${isActive ? `<button class="tab-close workspace-tab-header-inner-close-button" title="${I18n.t("commands.close-tab")}" data-i18n-title="commands.close-tab" data-i18n-aria-label="commands.close-tab">×</button>` : ''}
     `;
     bar.insertBefore(el, newTabBtn);
   });

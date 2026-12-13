@@ -23,6 +23,7 @@
   <title>Theme System Headless Test</title>
   <link rel="stylesheet" href="../styles/base.css" />
   <link rel="stylesheet" href="../styles/themes.css" />
+  <link rel="stylesheet" href="../styles/obsidian-compat.css" />
 </head>
 <body class="theme-dark">
 <div id="output"></div>
@@ -85,6 +86,10 @@ window.__TAURI__ = {
 'use strict';
 async function runTests() {
   const root = document.documentElement;
+  // Stand-in for the plugin app: themes.js reports theme changes to plugins
+  // as workspace 'css-change'.
+  const cssEvents = [];
+  window.__pluginApp = { workspace: { trigger(name) { cssEvents.push(name); } } };
 
   // ── 1. Built-in named theme ──
   state.settings = { css_theme: 'obsidian', theme: 'dark' };
@@ -161,6 +166,112 @@ async function runTests() {
   assert('rejected theme falls back to jasper built-in + no community flag',
     root.dataset.theme === 'jasper' && !document.body.classList.contains('theme-community'),
     'dataset.theme=' + root.dataset.theme);
+
+  // ── 6. workspace 'css-change' on EVERY theme exit ──
+  // (built-in, community applied, community rejected, scheme). The community
+  // paths used to return without telling plugins.
+  const cssChangesDuring = async (fn) => { cssEvents.length = 0; await fn(); return cssEvents.filter(n => n === 'css-change').length; };
+  state.settings = { css_theme: 'slate', theme: 'dark' };
+  assert("css-change fires for a built-in theme", await cssChangesDuring(() => applyTheme()) === 1, 'events=' + cssEvents);
+  assert("css-change fires for a scheme change", await cssChangesDuring(() => applyColorScheme()) === 1, 'events=' + cssEvents);
+  state.settings.css_theme = 'my-theme';
+  assert("css-change fires when a community theme is applied", await cssChangesDuring(() => applyTheme()) === 1, 'events=' + cssEvents);
+  state.settings.css_theme = 'evil-theme';
+  assert("css-change fires when a community theme is rejected", await cssChangesDuring(() => applyTheme()) === 1, 'events=' + cssEvents);
+
+  // ── 7. Obsidian compat layer (obsidian-compat.css) in a real engine ──
+  const probe = document.createElement('div');
+  document.body.appendChild(probe);
+  // Custom property -> [r,g,b], resolved by the engine (handles color-mix/oklch).
+  const rgbOf = (name) => {
+    probe.style.backgroundColor = '';
+    probe.style.backgroundColor = `var(${name})`;
+    return _cssColorToRgb(getComputedStyle(probe).backgroundColor);
+  };
+  const lum = ([r, g, b]) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const STOPS = ['00', '05', '10', '20', '25', '30', '35', '40', '50', '60', '70', '100'];
+  const SAMPLE = ['--background-modifier-border-focus', '--tab-text-color', '--nav-item-color',
+    '--status-bar-background', '--titlebar-background', '--ribbon-background', '--text-highlight-bg',
+    '--scrollbar-thumb-bg', '--mono-rgb-100', '--color-red-rgb', '--layer-modal', '--checkbox-color'];
+  for (const theme of ['jasper', 'slate', 'obsidian', 'shadcn']) {
+    for (const scheme of ['dark', 'light']) {
+      state.settings = { css_theme: theme, theme: scheme };
+      await applyTheme();
+      applyColorScheme();
+      const tag = `${theme}/${scheme}`;
+      const cs = getComputedStyle(document.body);
+      const empty = SAMPLE.filter(n => !cs.getPropertyValue(n).trim());
+      assert(`compat vars resolve (${tag})`, empty.length === 0, 'empty=' + empty.join(','));
+      const ys = STOPS.map(st => rgbOf(`--color-base-${st}`));
+      const unresolved = STOPS.filter((_, i) => !ys[i]);
+      const l = ys.map(v => (v ? lum(v) : NaN));
+      const dir = Math.sign(l[l.length - 1] - l[0]);
+      // Non-strict: adjacent stops may be equal (10 and 20 are both --card).
+      const breaks = [];
+      for (let i = 1; i < l.length; i++) if ((l[i] - l[i - 1]) * dir < -0.75) breaks.push(`${STOPS[i - 1]}>${STOPS[i]}`);
+      assert(`gray ramp is monotonic from background to text (${tag})`,
+        unresolved.length === 0 && dir !== 0 && breaks.length === 0,
+        'unresolved=' + unresolved.join(',') + ' breaks=' + breaks.join(',') + ' lum=' + l.map(v => Math.round(v)).join(','));
+      // Ramp stops land on the roles Obsidian gives them.
+      const same = (a, b) => { const x = rgbOf(a), y = rgbOf(b); return !!x && !!y && x.every((v, i) => Math.abs(v - y[i]) <= 1); };
+      assert(`ramp roles match jasper tokens (${tag})`,
+        same('--color-base-00', '--background-primary') && same('--color-base-20', '--background-secondary')
+          && same('--color-base-70', '--text-muted') && same('--color-base-100', '--text-normal'));
+      // Computed triplet follows the ACTIVE theme's palette, not the default one.
+      const red = rgbOf('--color-red');
+      assert(`--color-red-rgb is the active theme's red (${tag})`,
+        !!red && document.body.style.getPropertyValue('--color-red-rgb') === red.join(', '),
+        'inline=' + document.body.style.getPropertyValue('--color-red-rgb') + ' red=' + red);
+    }
+  }
+
+  // Accent HSL follows the accent setting (it is written inline on <html>).
+  root.style.setProperty('--accent', '#3366cc');
+  _syncCompatDerivedVars();
+  const accentCs = getComputedStyle(document.body);
+  assert('--accent-h/s/l follow the accent color',
+    accentCs.getPropertyValue('--accent-h').trim() === '220'
+      && accentCs.getPropertyValue('--accent-s').trim() === '60%'
+      && accentCs.getPropertyValue('--accent-l').trim() === '50%',
+    `h=${accentCs.getPropertyValue('--accent-h')} s=${accentCs.getPropertyValue('--accent-s')} l=${accentCs.getPropertyValue('--accent-l')}`);
+  assert('--color-accent-hsl is built from the components',
+    accentCs.getPropertyValue('--color-accent-hsl').replace(/\s+/g, '') === '220,60%,50%',
+    'hsl=' + accentCs.getPropertyValue('--color-accent-hsl'));
+  const hslProbe = rgbOf('--background-modifier-active-hover');
+  assert('an hsla(var(--interactive-accent-hsl), a) consumer parses', !!hslProbe, String(hslProbe));
+  root.style.removeProperty('--accent');
+
+  // --font-text-size is the editor font-size setting, not a constant.
+  root.style.setProperty('--font-size-editor', '19px');
+  assert('--font-text-size follows --font-size-editor',
+    getComputedStyle(document.body).getPropertyValue('--font-text-size').trim() === '19px',
+    'value=' + getComputedStyle(document.body).getPropertyValue('--font-text-size'));
+  root.style.removeProperty('--font-size-editor');
+
+  // A theme overriding a primitive on body re-derives the vars built on it,
+  // and a theme restating Obsidian's own derivation must not form a cycle.
+  const themeStyle = document.createElement('style');
+  themeStyle.textContent = 'body{--color-base-40:#ff0000;--text-muted:var(--color-base-70);--text-faint:var(--color-base-50)}';
+  document.head.appendChild(themeStyle);
+  const overCs = getComputedStyle(document.body);
+  assert('a theme override of --color-base-40 reaches --background-modifier-border-focus',
+    overCs.getPropertyValue('--background-modifier-border-focus').trim() === '#ff0000',
+    'value=' + overCs.getPropertyValue('--background-modifier-border-focus'));
+  assert('a theme restating --text-muted/--text-faint from the ramp forms no var() cycle',
+    !!rgbOf('--text-muted') && !!rgbOf('--text-faint') && !!rgbOf('--color-base-70') && !!rgbOf('--color-base-50'));
+  themeStyle.remove();
+
+  // Under a community theme the computed rgb triplets are withdrawn, so the
+  // theme's own (or the stylesheet fallback) applies.
+  state.settings = { css_theme: 'my-theme', theme: 'dark' };
+  await applyTheme();
+  applyColorScheme();
+  assert('community theme: no inline --color-red-rgb over the theme',
+    document.body.classList.contains('theme-community') && document.body.style.getPropertyValue('--color-red-rgb') === '',
+    'inline=' + document.body.style.getPropertyValue('--color-red-rgb'));
+  assert('community theme: --color-red-rgb still resolves from the stylesheet',
+    !!getComputedStyle(document.body).getPropertyValue('--color-red-rgb').trim());
+  probe.remove();
 
   printResults();
 }

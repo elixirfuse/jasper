@@ -281,6 +281,35 @@ async function runTests() {
   assert('context menu: no handler ran from the label', window.__CTX_PWNED__ === undefined);
   hideContextMenu();
 
+  // ── 5b. opts.onHide: the menu closes itself (item pick, dismissal, being
+  // replaced), so the plugin Menu shim depends on this callback for
+  // Menu.onHide. Real showContextMenu + real Menu, no stubs.
+  let rawHides = 0;
+  showContextMenu(10, 10, [{ label: 'One', action: () => {} }], { onHide: () => { rawHides += 1; } });
+  assert('context menu: onHide does not fire while the menu is open', rawHides === 0);
+  hideContextMenu();
+  hideContextMenu();
+  assert('context menu: onHide fires once on dismissal', rawHides === 1, `rawHides=${rawHides}`);
+  let replacedHides = 0;
+  showContextMenu(10, 10, [{ label: 'First', action: () => {} }], { onHide: () => { replacedHides += 1; } });
+  showContextMenu(20, 20, [{ label: 'Second', action: () => {} }]);
+  assert('context menu: a replaced menu reports its hide', replacedHides === 1, `replacedHides=${replacedHides}`);
+  hideContextMenu();
+  assert('context menu: a later dismissal does not re-fire the replaced one', replacedHides === 1);
+
+  const shimMenu = new Menu();
+  let shimHides = 0, shimPicked = false;
+  shimMenu.onHide(() => { shimHides += 1; });
+  shimMenu.addItem((i) => i.setTitle('Pick me').onClick(() => { shimPicked = true; }));
+  shimMenu.showAtPosition({ x: 15, y: 15 });
+  assert('Menu shim: host menu is open and onHide has not fired',
+    !ctxMenu.classList.contains('hidden') && shimHides === 0, `shimHides=${shimHides}`);
+  ctxMenu.querySelector('.context-menu-item').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  assert('Menu shim: picking an item in the host menu fires Menu.onHide once',
+    shimPicked === true && shimHides === 1, `picked=${shimPicked} shimHides=${shimHides}`);
+  shimMenu.hide();
+  assert('Menu shim: hide() after the host closed does not re-fire', shimHides === 1);
+
   // ── 6. Obsidian Notice and Menu shims ────────────────────────────────
   const first = new Notice('Plugin saved', 1000);
   const frag = document.createDocumentFragment();

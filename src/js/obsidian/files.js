@@ -142,8 +142,19 @@ class Vault extends Events {
       vimMode: !!vc.vim_mode,
       spellcheck: vc.spellcheck ?? true,
       readableLineLength: vc.readable_line_length ?? true,
-      attachmentFolderPath: vc.attachment_subfolder_path || '',
-      newFileLocation: vc.new_file_location || 'root',
+      // Obsidian packs the attachment mode into this one value, and plugins
+      // read it directly: '/' = vault root, './' = the note's own folder,
+      // anything else = that vault folder. Same mapping as docs/VAULT.md and
+      // the app's own resolveAttachmentPath (api_io.js): keep them in step.
+      attachmentFolderPath: vc.attachment_default_location === 'current' ? './'
+        : vc.attachment_default_location === 'subfolder' ? (vc.attachment_subfolder_path || 'attachments')
+        : '/',
+      // Obsidian's values are root | current | folder; jasper stores
+      // default_note_location as vault | current | specific (modals_note.js).
+      newFileLocation: vc.default_note_location === 'current' ? 'current'
+        : vc.default_note_location === 'specific' ? 'folder'
+        : 'root',
+      newFileFolderPath: typeof vc.new_note_folder === 'string' ? vc.new_note_folder.replace(/\/+$/, '') : '',
       useTab: vc.use_tab ?? true,
       tabSize: vc.tab_size ?? 4,
       livePreview: vc.live_preview ?? true,
@@ -158,6 +169,55 @@ class Vault extends Events {
   getAllLoadedFiles() {
     const root = this.getRoot();
     return [root, ...root.children];
+  }
+  // Every folder in the vault as TFolder objects with parent links wired.
+  // Folders come from the explicit trailing-'/' entries plus the implicit
+  // parents of every file path.
+  getAllFolders(includeRoot) {
+    const list = this.app._fileList || [];
+    const folders = new Map(); // path -> TFolder
+    const ensureFolder = (path) => {
+      const norm = _normVaultRel(path);
+      if (folders.has(norm)) return folders.get(norm);
+      const f = new TFolder(this, norm || '/');
+      folders.set(norm, f);
+      return f;
+    };
+    // A root built here, NOT getRoot(): that one already lists every entry
+    // flat, so pushing folders onto it listed top-level folders twice.
+    const root = new TFolder(this, '/');
+    const files = [];
+    for (const entry of list) {
+      const isFolder = entry.endsWith('/');
+      const parts = _normVaultRel(entry).split('/').filter(Boolean);
+      // normalizePath strips the trailing '/', so a folder entry's segments
+      // ARE the folder path; a file entry drops its last segment (the name).
+      if (!isFolder) {
+        files.push({ path: parts.join('/'), dir: parts.slice(0, -1).join('/') });
+        parts.pop();
+      }
+      for (let i = 0; i < parts.length; i++) {
+        ensureFolder(parts.slice(0, i + 1).join('/'));
+      }
+    }
+    // Wire parent/children: folders first, then each file under its folder.
+    // ensureFolder created every ancestor, so the parent lookup always hits
+    // below the top level.
+    for (const [path, folder] of folders) {
+      const slash = path.lastIndexOf('/');
+      const parent = slash >= 0 ? folders.get(path.slice(0, slash)) : root;
+      folder.parent = parent || root;
+      folder.parent.children.push(folder);
+    }
+    for (const { path, dir } of files) {
+      if (!path) continue;
+      const file = new TFile(this, path);
+      file.parent = (dir && folders.get(dir)) || root;
+      file.parent.children.push(file);
+    }
+    const out = Array.from(folders.values());
+    if (includeRoot) out.unshift(root);
+    return out;
   }
   // NOTE: every Vault mutation routes through the `api.*` wrappers
   // (api_io.js) — NOT raw invokeApi.

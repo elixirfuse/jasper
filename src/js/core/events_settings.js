@@ -15,6 +15,7 @@ function bindSettingsEvents() {
     if (e.target.id === 'accent-color-input') {
       document.documentElement.style.setProperty('--accent', e.target.value);
       document.documentElement.style.setProperty('--toggle-on', e.target.value);
+      if (typeof _syncCompatDerivedVars === 'function') _syncCompatDerivedVars(); // --accent-h/s/l follow the accent
       if (typeof _syncAccentSwatches === 'function') _syncAccentSwatches(e.target.value);
     }
     if (e.target.id === 'font-size-slider') {
@@ -37,6 +38,7 @@ function bindSettingsEvents() {
     if (e.target.id === 'accent-color-input') {
       document.documentElement.style.setProperty('--accent', e.target.value);
       document.documentElement.style.setProperty('--toggle-on', e.target.value);
+      if (typeof _syncCompatDerivedVars === 'function') _syncCompatDerivedVars(); // --accent-h/s/l follow the accent
       if (typeof _syncAccentSwatches === 'function') _syncAccentSwatches(e.target.value);
       _setVaultConfigKey('accent_color', e.target.value);
     }
@@ -270,6 +272,7 @@ function bindSettingsEvents() {
       const hex = swatch.dataset.accentSwatch;
       document.documentElement.style.setProperty('--accent', hex);
       document.documentElement.style.setProperty('--toggle-on', hex);
+      if (typeof _syncCompatDerivedVars === 'function') _syncCompatDerivedVars(); // --accent-h/s/l follow the accent
       const colorInput = document.getElementById('accent-color-input');
       if (colorInput) colorInput.value = hex;
       if (typeof _syncAccentSwatches === 'function') _syncAccentSwatches(hex);

@@ -235,7 +235,7 @@ function _fillPropertiesPanel(panel, meta, opts) {
 
   const parts = [];
   if (hasFrontmatter) {
-    parts.push('<div class="properties-rows">');
+    parts.push('<div class="properties-rows metadata-content">');
     for (const [key, value] of Object.entries(fm)) {
       // Values are plain strings from the cache; escape before injecting.
       const k = _escapeHtml(key);
@@ -244,8 +244,8 @@ function _fillPropertiesPanel(panel, meta, opts) {
         const raw = value == null ? '' : String(value);
         const shown = raw ? dtDisplay(raw, kind) : I18n.t('date_picker.empty');
         parts.push(
-          `<div class="property-row"><span class="property-key">${k}</span>` +
-          `<button type="button" class="property-value property-date${raw ? '' : ' is-empty'}" ` +
+          `<div class="property-row metadata-property"><span class="property-key metadata-property-key">${k}</span>` +
+          `<button type="button" class="property-value metadata-property-value property-date${raw ? '' : ' is-empty'}" ` +
           `data-prop-key="${k}" data-prop-kind="${kind}" data-prop-value="${_escapeHtml(raw)}" ` +
           `aria-haspopup="dialog">${_escapeHtml(shown)}</button></div>`,
         );
@@ -253,16 +253,16 @@ function _fillPropertiesPanel(panel, meta, opts) {
       }
       const v = _escapeHtml(String(value));
       parts.push(
-        `<div class="property-row"><span class="property-key">${k}</span>` +
-        `<span class="property-value">${v}</span></div>`,
+        `<div class="property-row metadata-property"><span class="property-key metadata-property-key">${k}</span>` +
+        `<span class="property-value metadata-property-value">${v}</span></div>`,
       );
     }
     parts.push('</div>');
   }
   if (tags.length > 0) {
-    parts.push('<div class="properties-tags">');
+    parts.push('<div class="properties-tags metadata-property">');
     for (const tag of tags) {
-      parts.push(`<span class="property-tag">#${_escapeHtml(tag)}</span>`);
+      parts.push(`<span class="property-tag tag">#${_escapeHtml(tag)}</span>`);
     }
     parts.push('</div>');
   }

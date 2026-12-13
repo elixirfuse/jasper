@@ -77,7 +77,9 @@ function renderFileTree() {
     if (filterSet ? !filterSet.has(index) : !collapseVisible[index]) return;
 
     const el = document.createElement('div');
-    el.className = `file-item depth-${item.depth}`;
+    // Obsidian compat classes: themes/plugins target .tree-item-self and
+    // .nav-file-title / .nav-folder-title.
+    el.className = `file-item tree-item-self depth-${item.depth} ${item.type === 'folder' ? 'nav-folder-title' : 'nav-file-title'}`;
     // Logical property so tree indentation flips with dir="rtl".
     el.style.paddingInlineStart = `${8 + item.depth * 16}px`;
     el.setAttribute('role', 'treeitem');
@@ -85,23 +87,28 @@ function renderFileTree() {
     el.setAttribute('aria-selected', 'false');
     // Drop-target resolution (folder_drop.js) + multi-select (note_merge.js).
     el.dataset.relPath = item.rel_path;
+    // Obsidian's attribute: snippets and plugins select rows by [data-path].
+    el.dataset.path = item.rel_path;
     el.dataset.kind = item.type;
-    if (typeof _treeIsSelected === 'function' && _treeIsSelected(item.rel_path)) el.classList.add('selected');
+    if (typeof _treeIsSelected === 'function' && _treeIsSelected(item.rel_path)) el.classList.add('selected', 'is-selected');
 
     if (item.type === 'folder') {
       // Chevron rotates when folder is open.
-      const chevronClass = (item.open || filterSet) ? 'folder-chevron open' : 'folder-chevron';
+      const isOpen = item.open || filterSet;
+      // Obsidian marks the collapsed state on the icon as well as the row.
+      const chevronClass = (isOpen ? 'folder-chevron open' : 'folder-chevron is-collapsed') + ' tree-item-icon collapse-icon';
       el.innerHTML = `
         <svg class="${chevronClass}" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
-        <svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-        <span>${_escapeHtml(item.name)}</span>
+        <svg class="nav-folder-icon" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+        <span class="tree-item-inner nav-folder-title-content">${_escapeHtml(item.name)}</span>
       `;
+      if (!isOpen) el.classList.add('is-collapsed');
       el.addEventListener('click', () => {
         $$('.file-item').forEach(e => {
-          e.classList.remove('active');
+          e.classList.remove('active', 'is-active');
           e.setAttribute('aria-selected', 'false');
         });
-        el.classList.add('active');
+        el.classList.add('active', 'is-active');
         el.setAttribute('aria-selected', 'true');
         // Toggle the open flag and re-render so children appear/disappear.
         item.open = !item.open;
@@ -109,10 +116,10 @@ function renderFileTree() {
       });
     } else {
       const icon = item.name.endsWith('.canvas')
-        ? `<svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>`
-        : `<svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`;
+        ? `<svg class="nav-file-icon" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>`
+        : `<svg class="nav-file-icon" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`;
       const displayName = item.name.replace(/\.md$/, '').replace(/\.canvas$/, '');
-      el.innerHTML = `${icon}<span>${_escapeHtml(displayName)}</span>`;
+      el.innerHTML = `${icon}<span class="tree-item-inner nav-file-title-content">${_escapeHtml(displayName)}</span>`;
       el.draggable = true;
       el.addEventListener('dragstart', (ev) => {
         if (ev.dataTransfer) {
@@ -127,10 +134,10 @@ function renderFileTree() {
         // opening (note_merge.js).
         if (typeof _treeSelectClick === 'function' && _treeSelectClick(ev, item)) return;
         $$('.file-item').forEach(e => {
-          e.classList.remove('active');
+          e.classList.remove('active', 'is-active');
           e.setAttribute('aria-selected', 'false');
         });
-        el.classList.add('active');
+        el.classList.add('active', 'is-active');
         el.setAttribute('aria-selected', 'true');
         openFileInEditor(displayName, item.rel_path);
       });

@@ -25,9 +25,22 @@ function showToast(msg, durationMs = 2500) {
 // RAW (unescaped) text. Escaping at the sink means a menu can gain a
 // vault-derived label (a file or tag name) without every caller having to
 // remember `_escapeHtml`.
-function showContextMenu(x, y, items) {
+// opts.onHide (optional) is called once when THIS menu goes away: dismissed,
+// an item picked, or replaced by another showContextMenu call. The plugin Menu
+// shim uses it for Menu.onHide.
+let _contextMenuOnHide = null;
+function _fireContextMenuOnHide() {
+  const cb = _contextMenuOnHide;
+  _contextMenuOnHide = null;
+  if (typeof cb !== 'function') return;
+  try { cb(); } catch (err) { console.error('[context-menu] onHide callback failed:', err); }
+}
+
+function showContextMenu(x, y, items, opts) {
   const menu = $('context-menu');
   if (!menu) return;
+  _fireContextMenuOnHide(); // the menu being replaced has closed
+  _contextMenuOnHide = (opts && typeof opts.onHide === 'function') ? opts.onHide : null;
   menu.innerHTML = '';
 
   items.forEach(item => {
@@ -59,6 +72,7 @@ function showContextMenu(x, y, items) {
 function hideContextMenu() {
   const menu = $('context-menu');
   if (menu) menu.classList.add('hidden');
+  _fireContextMenuOnHide();
 }
 
 // ── Error dialog (EH-0012) ────────────────────────────────

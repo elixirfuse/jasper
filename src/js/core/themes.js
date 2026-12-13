@@ -107,6 +107,90 @@ function _redrawThemedCanvases() {
   for (const s of CANVAS_STATE.values()) drawCanvasScene(s);
 }
 
+// ── Obsidian compat values CSS cannot derive ──
+// Plugins write hsl(var(--accent-h), var(--accent-s), var(--accent-l)) and
+// rgba(var(--color-red-rgb), .2). Neither the HSL components nor an "r, g, b"
+// triplet can be computed from a color in CSS, so they are computed here and
+// written inline on <body>, which is where Obsidian itself puts the accent.
+// obsidian-compat.css holds static fallbacks for the moment before this runs.
+const _COMPAT_RGB_COLORS = ['red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'purple', 'pink'];
+let _colorProbeCtx = null;
+
+// Any CSS color (hex, oklch(), color-mix()) -> [r, g, b] sRGB bytes, or null
+// when the engine cannot parse it. A 2D canvas does the conversion; the
+// sentinel tells "rejected" apart from a real color.
+function _cssColorToRgb(value) {
+  const v = String(value || '').trim();
+  if (!v) return null;
+  try {
+    if (!_colorProbeCtx) {
+      const c = document.createElement('canvas');
+      c.width = c.height = 1;
+      _colorProbeCtx = c.getContext('2d', { willReadFrequently: true });
+    }
+    const ctx = _colorProbeCtx;
+    if (!ctx) return null;
+    const SENTINEL = '#010203';
+    ctx.fillStyle = SENTINEL;
+    ctx.fillStyle = v;
+    if (ctx.fillStyle === SENTINEL && v.toLowerCase() !== SENTINEL) return null;
+    ctx.clearRect(0, 0, 1, 1);
+    ctx.fillRect(0, 0, 1, 1);
+    const d = ctx.getImageData(0, 0, 1, 1).data;
+    return d[3] === 0 ? null : [d[0], d[1], d[2]];
+  } catch (_) {
+    return null; // no canvas (fixture) or a tainted context: keep the CSS fallback
+  }
+}
+
+function _rgbToHsl([r, g, b]) {
+  const rn = r / 255, gn = g / 255, bn = b / 255;
+  const max = Math.max(rn, gn, bn), min = Math.min(rn, gn, bn);
+  const l = (max + min) / 2;
+  const d = max - min;
+  if (d === 0) return [0, 0, Math.round(l * 100)];
+  const s = d / (1 - Math.abs(2 * l - 1));
+  let h;
+  if (max === rn) h = ((gn - bn) / d) % 6;
+  else if (max === gn) h = (bn - rn) / d + 2;
+  else h = (rn - gn) / d + 4;
+  return [Math.round((h * 60 + 360) % 360), Math.round(s * 100), Math.round(l * 100)];
+}
+
+function _syncCompatDerivedVars() {
+  const body = document.body;
+  if (!body || typeof getComputedStyle !== 'function') return;
+  const cs = getComputedStyle(body);
+  // Accent: always the user's brand accent, community theme or not (the alias
+  // layer deliberately does not let a theme replace --accent either).
+  const accent = _cssColorToRgb(cs.getPropertyValue('--accent'));
+  if (accent) {
+    const [h, sat, l] = _rgbToHsl(accent);
+    body.style.setProperty('--accent-h', String(h));
+    body.style.setProperty('--accent-s', sat + '%');
+    body.style.setProperty('--accent-l', l + '%');
+  }
+  // Palette triplets: only for the built-in themes. A community theme ships
+  // its own --color-*-rgb, and an inline value would override it.
+  const community = body.classList.contains('theme-community');
+  for (const name of _COMPAT_RGB_COLORS) {
+    const prop = `--color-${name}-rgb`;
+    const rgb = community ? null : _cssColorToRgb(cs.getPropertyValue(`--color-${name}`));
+    if (rgb) body.style.setProperty(prop, rgb.join(', '));
+    else body.style.removeProperty(prop);
+  }
+}
+
+// Everything that follows a theme or scheme change, in one place so no exit
+// path forgets a step: repaint the canvas-drawn views, refresh the computed
+// compat values, then tell plugins (workspace 'css-change').
+function _notifyThemeChanged() {
+  _redrawThemedCanvases();
+  _syncCompatDerivedVars();
+  // Safe unguarded: Events.trigger isolates each plugin handler.
+  window.__pluginApp?.workspace?.trigger?.('css-change');
+}
+
 // Apply the named theme (state.settings.css_theme) to <html>. Built-ins set the
 // data-theme attribute; a community theme keeps data-theme="jasper" (neutral
 // token baseline), adds .theme-community (activates the Obsidian compat alias
@@ -128,7 +212,7 @@ async function applyTheme() {
     root.dataset.theme = t;
     setCommunity(false);
     _removeInjectedThemeCss();
-    _redrawThemedCanvases();
+    _notifyThemeChanged();
     return;
   }
 
@@ -137,7 +221,7 @@ async function applyTheme() {
     root.dataset.theme = 'jasper';
     setCommunity(false);
     _removeInjectedThemeCss();
-    _redrawThemedCanvases();
+    _notifyThemeChanged();
   };
   if (!_THEME_NAME_RE.test(t)) { fallBackToDefault(); return; }
   await _ensureCommunityList();
@@ -147,7 +231,7 @@ async function applyTheme() {
   root.dataset.theme = 'jasper'; // neutral token baseline under community CSS
   const ok = await _injectThemeCss(found.dir, t);
   setCommunity(ok);
-  _redrawThemedCanvases();
+  _notifyThemeChanged();
 }
 
 // Apply the color scheme (state.settings.theme) to <html>. 'system' follows the
@@ -162,7 +246,7 @@ function applyColorScheme() {
     el.classList.toggle('theme-dark', dark);
     el.classList.toggle('theme-light', !dark);
   }
-  _redrawThemedCanvases();
+  _notifyThemeChanged();
 
   if (_mql && !_schemeListenerBound) {
     _schemeListenerBound = true;

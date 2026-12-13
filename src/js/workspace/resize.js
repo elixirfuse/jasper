@@ -48,6 +48,8 @@ function _setupSidebarResize(handleId, panelId, side) {
     dragging = false;
     document.body.style.cursor = '';
     document.body.style.userSelect = '';
+    // Once, at the end of the drag: plugins re-measure on workspace 'resize'.
+    window.__pluginApp?.workspace?.trigger?.('resize');
   });
 }
 
@@ -114,5 +116,6 @@ function setupSplitResize() {
     document.body.style.cursor = '';
     document.body.style.userSelect = '';
     requestSaveWorkspace();
+    window.__pluginApp?.workspace?.trigger?.('resize');
   });
 }

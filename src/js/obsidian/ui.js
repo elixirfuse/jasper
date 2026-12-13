@@ -37,7 +37,15 @@ class Modal {
     this.containerEl.removeEventListener('mousedown', this._onBackdropClick);
     document.removeEventListener('keydown', this._onEscKey);
     this.containerEl.remove();
+    // Obsidian runs onClose() and THEN the setCloseCallback callback (its
+    // close() does `onClose(), onCloseCallback?.call(this)`). The callback is
+    // additive: skipping onClose would drop the modal's own cleanup.
     this.onClose();
+    if (this._closeCallback) this._closeCallback.call(this);
+  }
+  setCloseCallback(callback) {
+    if (typeof callback === 'function') this._closeCallback = callback;
+    return this;
   }
   onOpen() {}
   onClose() {}
@@ -324,6 +332,13 @@ class Menu {
     this._items = [];
     this._domEl = null;
     this._cleanup = null;
+    this._hideCallbacks = [];
+    // Jasper renders DOM menus only; the flag is accepted for API parity so
+    // plugins calling setUseNativeMenu(false) after a native-menu attempt
+    // don't crash. (Obsidian honors it by rendering an Electron menu.)
+    this._useNativeMenu = false;
+    this._noIcon = false;
+    this._shown = false;
   }
   addItem(cb) {
     const item = new MenuItem();
@@ -359,10 +374,18 @@ class Menu {
     const x = (pos && pos.x) || 0;
     const y = (pos && pos.y) || 0;
     if (typeof showContextMenu === 'function' && document.getElementById('context-menu')) {
-      showContextMenu(x, y, this._toContextMenuItems());
+      // The host menu dismisses itself (item click, outside click) without
+      // going through Menu.hide(), so it reports back through onHide.
+      // _shown is set AFTER the call: showContextMenu first reports the menu
+      // it replaces as hidden, which may be this one being re-shown.
+      showContextMenu(x, y, this._toContextMenuItems(), { onHide: () => this._fireHide() });
+      this._shown = true;
       return this;
     }
-    this.hide();
+    // Re-show: drop the previous DOM without reporting a hide. (Calling
+    // hide() here fired onHide at SHOW time.)
+    this._teardownDom();
+    this._shown = true;
     const menu = document.createElement('div');
     menu.className = 'menu plugin-menu context-menu';
     menu.style.left = `${x}px`;
@@ -379,7 +402,7 @@ class Menu {
         + (item.disabled ? ' is-disabled disabled' : '')
         + (item.isWarning ? ' is-warning danger' : '')
         + (item.checked ? ' is-checked' : '');
-      if (item.icon) {
+      if (item.icon && !this._noIcon) {
         const iconSpan = document.createElement('span');
         iconSpan.className = 'menu-item-icon';
         setIcon(iconSpan, item.icon);
@@ -414,13 +437,54 @@ class Menu {
   showAtMouseEvent(evt) {
     return this.showAtPosition({ x: evt?.clientX || 0, y: evt?.clientY || 0 });
   }
-  hide() {
-    if (this._cleanup) { this._cleanup(); this._cleanup = null; }
-    if (this._domEl) { this._domEl.remove(); this._domEl = null; }
-    if (typeof hideContextMenu === 'function') hideContextMenu();
+  // Documented factory, mirroring Obsidian's: suppress the native menu, hand
+  // every caller on the SAME event the same Menu (two plugins extending one
+  // right-click fill one menu, not two), and show it on the next tick, after
+  // the callers have added their items.
+  static forEvent(evt) {
+    try { evt?.preventDefault?.(); } catch (_) { /* synthetic event */ }
+    const known = evt && typeof evt === 'object' ? _menusByEvent.get(evt) : null;
+    if (known) return known;
+    const menu = new Menu();
+    if (evt && typeof evt === 'object') _menusByEvent.set(evt, menu);
+    setTimeout(() => menu.showAtMouseEvent(evt), 0);
+    return menu;
+  }
+  setNoIcon() {
+    this._noIcon = true;
     return this;
   }
+  setUseNativeMenu(useNativeMenu) {
+    this._useNativeMenu = !!useNativeMenu;
+    return this;
+  }
+  onHide(callback) {
+    if (typeof callback === 'function') this._hideCallbacks.push(callback);
+  }
+  _teardownDom() {
+    if (this._cleanup) { this._cleanup(); this._cleanup = null; }
+    if (this._domEl) { this._domEl.remove(); this._domEl = null; }
+  }
+  hide() {
+    this._teardownDom();
+    // A never-shown menu must not close the host menu someone else has open.
+    if (this._shown && typeof hideContextMenu === 'function') hideContextMenu();
+    this._fireHide();
+    return this;
+  }
+  // onHide fires once per shown menu, whichever side closed it: Menu.hide(),
+  // or the host context menu dismissing itself. Redundant calls are no-ops.
+  _fireHide() {
+    if (!this._shown) return;
+    this._shown = false;
+    for (const cb of this._hideCallbacks) {
+      try { cb(); } catch (err) { console.error('[obsidian] Menu.onHide callback failed:', err); }
+    }
+  }
 }
+
+// One Menu per pointer event (see Menu.forEvent). Weak so events are collected.
+const _menusByEvent = new WeakMap();
 
 // ── Types & Icons ──────────────────────────────────────────────────────
 

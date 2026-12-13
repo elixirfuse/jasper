@@ -160,6 +160,11 @@ async function runTests() {
   row('Notes/C.md').dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
   assert('Shift-click extends the range', _treeIsSelected('Notes/C.md'));
   assert('selected rows get .selected', row('Notes/B.md').classList.contains('selected'));
+  // Obsidian's names ride along with jasper's: .is-selected has to track
+  // .selected on a live selection refresh, not only on a full re-render.
+  assert('selected rows also get Obsidian .is-selected',
+    row('Notes/B.md').classList.contains('is-selected') && row('Notes/C.md').classList.contains('is-selected'));
+  assert('tree rows carry Obsidian data-path', row('Notes/B.md').dataset.path === 'Notes/B.md');
   row('Notes/B.md').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
   const mergeItem = (_menuItems || []).find(i => i && /Merge 3 notes into…/.test(i.label));
   assert('context menu offers "Merge 3 notes into…"', !!mergeItem, JSON.stringify((_menuItems || []).map(i => i && i.label)));

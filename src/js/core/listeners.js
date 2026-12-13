@@ -416,6 +416,10 @@ async function flushAllDebouncedSaves() {
 // Flush every pending write before the window closes, plus tear down plugins.
 async function _flushAllPendingSaves() {
   await flushAllDebouncedSaves();
+  // Workspace 'quit' goes out after the app's own saves and before plugins
+  // unload, so a handler still has a live plugin to clean up with. This is
+  // the awaited close path; a bare beforeunload listener would not be.
+  try { await window.__pluginApp?._triggerQuit?.(); } catch (err) { console.warn('[quit] plugin quit handlers failed:', err); }
   try { await _shutdownPlugins(); } catch (err) { console.warn('[quit] plugin shutdown failed:', err); }
 }
 

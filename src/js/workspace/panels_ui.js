@@ -11,7 +11,10 @@ function setLeftPanel(open, opts) {
   state.leftPanelOpen = open;
   const leftPanel = $('left-panel');
   if (leftPanel) {
+    // Obsidian compat: sidebars toggle .is-collapsed (jasper's .collapsed
+    // predates the compat layer; both stay in sync).
     leftPanel.classList.toggle('collapsed', !open);
+    leftPanel.classList.toggle('is-collapsed', !open);
     leftPanel.setAttribute('aria-hidden', (!open).toString());
   }
   const collapseBtn = $('ribbon-collapse-btn');
@@ -23,7 +26,11 @@ function setLeftPanel(open, opts) {
     state.workspace.leftSidebar = { collapsed: !open };
     if (!opts.silent) requestSaveWorkspace();
   }
-  if (!opts.silent) window.__pluginApp?.workspace?.trigger?.('layout-change');
+  if (!opts.silent) {
+    window.__pluginApp?.workspace?.trigger?.('layout-change');
+    // The editor area changes width with the sidebar.
+    window.__pluginApp?.workspace?.trigger?.('resize');
+  }
 }
 
 // ── Right panel toggle (EH-0013 §6 right-sidedock) ──────
@@ -40,13 +47,18 @@ function setRightPanel(open, opts) {
   const rightPanel = $('right-panel');
   if (rightPanel) {
     rightPanel.classList.toggle('collapsed', !open);
+    rightPanel.classList.toggle('is-collapsed', !open);
     rightPanel.setAttribute('aria-hidden', (!open).toString());
   }
   if (state.workspace) {
     state.workspace.rightSidebar = { collapsed: !open };
     if (!opts.silent) requestSaveWorkspace();
   }
-  if (!opts.silent) window.__pluginApp?.workspace?.trigger?.('layout-change');
+  if (!opts.silent) {
+    window.__pluginApp?.workspace?.trigger?.('layout-change');
+    // The editor area changes width with the sidebar.
+    window.__pluginApp?.workspace?.trigger?.('resize');
+  }
 }
 
 // ── Right-panel tab switching ────────────────────────────

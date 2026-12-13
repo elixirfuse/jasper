@@ -249,6 +249,7 @@ Jasper tracks Obsidian's 1.13–1.16 theme CSS variable updates:
 |---|---|
 | `src/styles/base.css` | semantic alias layer + pre-JS fallback |
 | `src/styles/themes.css` | raw palettes per theme×scheme + `body.theme-community` alias layer |
+| `src/styles/obsidian-compat.css` | documented app-side Obsidian CSS variables jasper does not define natively (plugin/theme compat contract), on `body` in zero-specificity `:where` layers. Gray ramp and accent derive from jasper's raw palette tokens only (an Obsidian-named anchor would cycle with themes that restate Obsidian's derivations). `--accent-h/s/l` and `--color-*-rgb` are written inline on `<body>` by `themes.js::_syncCompatDerivedVars`. Guarded by `src/tests/obsidian-compat-css.spec.js` and `themes-headless` |
 | `src/js/core/themes.js` | `applyTheme` / `applyColorScheme` / control wiring / community inject |
 | `src-tauri/src/themes.rs` | scan, manifest validation, remote-reference guard |
 | `src-tauri/src/commands/themes.rs` | `list_themes` / `read_theme_css` / `open_themes_folder` |

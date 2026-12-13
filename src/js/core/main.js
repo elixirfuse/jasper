@@ -100,6 +100,15 @@ function _detectPlatform() {
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform || '')
     || /Macintosh/.test(navigator.userAgent || '');
   if (isMac) document.body.classList.add('platform-mac');
+  // Obsidian's own body classes, which community themes and plugin CSS branch
+  // on: one of mod-macos / mod-windows / mod-linux, and is-focused while the
+  // window has focus.
+  const isWin = /Win/.test(navigator.platform || '') || /Windows/.test(navigator.userAgent || '');
+  document.body.classList.add(isMac ? 'mod-macos' : isWin ? 'mod-windows' : 'mod-linux');
+  const syncFocus = () => document.body.classList.toggle('is-focused', document.hasFocus());
+  window.addEventListener('focus', syncFocus);
+  window.addEventListener('blur', syncFocus);
+  syncFocus();
 }
 
 document.addEventListener('DOMContentLoaded', async () => {

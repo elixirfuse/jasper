@@ -33,12 +33,44 @@ class Events {
   trigger(name, ...args) {
     const list = this._listeners[name];
     if (!list) return;
-    for (const e of list.slice()) {
-      e.callback.apply(e.ctx, args);
+    for (const e of list.slice()) this.tryTrigger(e, args);
+  }
+  // Obsidian's contract: (ref: EventRef, args: unknown[]). One handler that
+  // throws must not stop the handlers after it, or the jasper code that
+  // called trigger() (a save, a theme switch, a tab change). The error is
+  // rethrown on a later tick so it still surfaces as uncaught, with its
+  // original stack, instead of being swallowed.
+  tryTrigger(ref, args) {
+    try {
+      ref.fn.apply(ref.ctx, args);
+    } catch (err) {
+      setTimeout(() => { throw err; }, 0);
     }
   }
-  tryTrigger(evt, ...args) {
-    this.trigger(evt, ...args);
+}
+
+// ── Tasks ──────────────────────────────────────────────────────────────
+// Handed to Workspace 'quit' handlers so they can queue async cleanup. A
+// rejected task is logged, never thrown: one plugin's failure must not stop
+// the others (or the window) from finishing.
+class Tasks {
+  constructor() {
+    this._promises = [];
+  }
+  add(callback) {
+    if (typeof callback !== 'function') return;
+    this.addPromise(Promise.resolve().then(callback));
+  }
+  addPromise(promise) {
+    this._promises.push(Promise.resolve(promise).catch(err => {
+      console.error('[obsidian] quit task failed:', err);
+    }));
+  }
+  isEmpty() {
+    return this._promises.length === 0;
+  }
+  promise() {
+    return Promise.all(this._promises).then(() => undefined);
   }
 }
 

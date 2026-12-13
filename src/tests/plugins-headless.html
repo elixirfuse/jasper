@@ -372,7 +372,9 @@ async function runTests() {
       () => p.registerEditorSuggest({}),
       () => p.registerHoverLinkSource('test', 'Test'),
       () => p.registerObsidianProtocolHandler('test', () => {}),
-      () => p.registerCliHandler('test', () => {}, () => [], () => true),
+      // Documented Obsidian signature (1.12.2): (command, description, flags, handler).
+      () => p.registerCliHandler('test', 'Test command', { flag: { label: 'Flag', name: 'flag' } }, () => 'ok'),
+      () => p.registerCliHandler('test2', 'No flags', null, () => 'ok'),
       () => p.registerBasesView(class {}),
       () => p.registerCodeMirror(() => {}),
       () => p.registerGlobalFunc('_testFn', () => 42),
@@ -528,6 +530,33 @@ async function runTests() {
     c.unload();
     emitter.trigger('ping');
     assert('registerEvent + Events.offref unsubscribes on unload', count === 1);
+
+    // A throwing handler must not stop later handlers or reach the caller;
+    // the error surfaces later as an uncaught one (Obsidian's tryTrigger).
+    const iso = new Events();
+    const order = [];
+    const boom = new Error('handler boom');
+    iso.on('evt', () => { order.push('a'); throw boom; });
+    iso.on('evt', function (x) { order.push('b:' + x + ':' + this.tag); }, { tag: 'ctx' });
+    let surfaced = null;
+    const onUncaught = ev => { if (ev.error === boom) { surfaced = ev.error; ev.preventDefault(); } };
+    window.addEventListener('error', onUncaught);
+    let reachedCaller = false;
+    try { iso.trigger('evt', 1); } catch (_) { reachedCaller = true; }
+    assert('Events.trigger isolates a throwing handler from the caller', reachedCaller === false);
+    assert('Events.trigger still runs handlers after a throwing one',
+      order.join(',') === 'a,b:1:ctx', `order=${order.join(',')}`);
+    assert('a throwing handler is not reported synchronously', surfaced === null);
+    await new Promise(r => setTimeout(r, 20));
+    window.removeEventListener('error', onUncaught);
+    assert('a throwing handler surfaces as an uncaught error afterwards', surfaced === boom);
+
+    // tryTrigger takes (EventRef, args[]) as documented.
+    let got = null;
+    const tref = iso.on('direct', function (a, b) { got = [a, b, this.tag]; }, { tag: 't' });
+    iso.tryTrigger(tref, [7, 8]);
+    assert('Events.tryTrigger(ref, args) calls the ref with its ctx',
+      got && got.join(',') === '7,8,t', `got=${got}`);
 
     // Scope.register returns eventRef and registerScopeEvent removes it.
     const scope = new Scope();
@@ -1009,11 +1038,239 @@ async function runTests() {
       mdHost.innerHTML);
   }
 
+  // ── 23. Obsidian compat additions: Menu/Modal/App/Vault/FileManager/Workspace ──
+  // Behaviors here are checked against Obsidian's own app.js where the docs
+  // give only a signature (Modal.close order, Menu.forEvent).
+  async function testObsidianCompatAdditions() {
+    const m = window.__obsidianModule;
+    const app = new App();
+    const restoreGlobal = (name, prev) => {
+      if (prev === undefined) delete window[name]; else window[name] = prev;
+    };
+
+    // Menu members (this fixture has no host #context-menu: own-DOM path).
+    const menu = new m.Menu();
+    assert('Menu.setNoIcon returns this and hides icons', menu.setNoIcon() === menu);
+    assert('Menu.setUseNativeMenu accepts a boolean', menu.setUseNativeMenu(true) === menu);
+    let hidden = 0;
+    menu.onHide(() => { hidden += 1; });
+    menu.addItem((i) => i.setTitle('Item').onClick(() => {}));
+    menu.hide();
+    assert('Menu.onHide does not fire for a never-shown menu', hidden === 0, 'hidden=' + hidden);
+    menu.showAtPosition({ x: 10, y: 10 });
+    assert('Menu.onHide does not fire when the menu is shown', hidden === 0, 'hidden=' + hidden);
+    menu.hide();
+    menu.hide();
+    assert('Menu.onHide fires once per shown menu', hidden === 1, 'hidden=' + hidden);
+
+    // Menu.forEvent: suppress the native menu, one Menu per event, shown next tick.
+    const evt = new MouseEvent('contextmenu', { clientX: 12, clientY: 20, cancelable: true });
+    const evtMenu = m.Menu.forEvent(evt);
+    assert('Menu.forEvent returns a Menu', evtMenu instanceof m.Menu);
+    assert('Menu.forEvent prevents the native context menu', evt.defaultPrevented === true);
+    assert('Menu.forEvent returns the same Menu for the same event', m.Menu.forEvent(evt) === evtMenu);
+    evtMenu.addItem((i) => i.setTitle('From event'));
+    await new Promise((r) => setTimeout(r, 10));
+    assert('Menu.forEvent shows the menu after the caller filled it',
+      !!document.querySelector('.menu.plugin-menu'));
+    evtMenu.hide();
+    assert('Menu.hide removes the menu', !document.querySelector('.menu.plugin-menu'));
+
+    // Host path: the app's context menu closes itself (item pick, outside
+    // click), so the shim must hand it an onHide and not double-report.
+    const host = document.createElement('div');
+    host.id = 'context-menu';
+    document.body.appendChild(host);
+    const prevShow = window.showContextMenu, prevHide = window.hideContextMenu;
+    let hostOpts = null, hostHideCalls = 0;
+    window.showContextMenu = (_x, _y, _items, opts) => { hostOpts = opts; };
+    window.hideContextMenu = () => { hostHideCalls += 1; };
+    try {
+      const hostMenu = new m.Menu();
+      let hostHidden = 0;
+      hostMenu.onHide(() => { hostHidden += 1; });
+      hostMenu.addItem((i) => i.setTitle('Host item'));
+      hostMenu.showAtPosition({ x: 1, y: 1 });
+      assert('Menu hands the host context menu an onHide callback',
+        !!hostOpts && typeof hostOpts.onHide === 'function');
+      if (hostOpts && hostOpts.onHide) hostOpts.onHide(); // the host dismissed it
+      assert('Menu.onHide fires when the host menu closes itself', hostHidden === 1, 'hidden=' + hostHidden);
+      hostMenu.hide();
+      assert('Menu.hide after a host close neither re-fires nor closes another menu',
+        hostHidden === 1 && hostHideCalls === 0, 'hidden=' + hostHidden + ' hostHide=' + hostHideCalls);
+    } finally {
+      restoreGlobal('showContextMenu', prevShow);
+      restoreGlobal('hideContextMenu', prevHide);
+      host.remove();
+    }
+
+    // Modal.setCloseCallback: Obsidian runs onClose(), THEN the callback.
+    const modal = new m.Modal(app);
+    const closeOrder = [];
+    modal.onClose = () => { closeOrder.push('onClose'); };
+    assert('Modal.setCloseCallback returns this', modal.setCloseCallback(() => { closeOrder.push('callback'); }) === modal);
+    modal.open();
+    modal.close();
+    assert('Modal.setCloseCallback runs after onClose, not instead of it',
+      closeOrder.join(',') === 'onClose,callback', closeOrder.join(','));
+
+    // App.isDarkMode follows the scheme class on <html>.
+    const rootCl = document.documentElement.classList;
+    const hadDark = rootCl.contains('theme-dark'), hadLight = rootCl.contains('theme-light');
+    rootCl.add('theme-dark'); rootCl.remove('theme-light');
+    const darkSeen = app.isDarkMode();
+    rootCl.remove('theme-dark'); rootCl.add('theme-light');
+    const lightSeen = app.isDarkMode();
+    rootCl.toggle('theme-dark', hadDark); rootCl.toggle('theme-light', hadLight);
+    assert('App.isDarkMode follows .theme-dark / .theme-light', darkSeen === true && lightSeen === false,
+      'dark=' + darkSeen + ' light=' + lightSeen);
+
+    // Vault.getAllFolders: implicit parents + explicit folders, one tree.
+    app._fileList = ['a/b/note.md', 'top/', 'z.png'];
+    const folders = app.vault.getAllFolders();
+    const paths = folders.map((f) => f.path).sort();
+    assert('Vault.getAllFolders returns implicit + explicit folders',
+      JSON.stringify(paths) === JSON.stringify(['a', 'a/b', 'top']), JSON.stringify(paths));
+    const ab = folders.find((f) => f.path === 'a/b');
+    assert('Vault.getAllFolders wires folder parents', ab && ab.parent && ab.parent.path === 'a');
+    assert('Vault.getAllFolders puts a file under its own folder',
+      !!ab && ab.children.some((c) => c.path === 'a/b/note.md'));
+    const withRoot = app.vault.getAllFolders(true);
+    const rootKids = withRoot[0].children.map((c) => c.path).sort();
+    assert('Vault.getAllFolders lists each root child once',
+      withRoot[0].isRoot() && JSON.stringify(rootKids) === JSON.stringify(['a', 'top', 'z.png']),
+      JSON.stringify(rootKids));
+
+    // FileManager.getAvailablePathForAttachment reads Obsidian's
+    // attachmentFolderPath encoding: 'x' vault folder, './' note folder, '/' root.
+    app._fileList = ['note.md', 'a/b/note.md'];
+    app.vault.setConfig('attachmentFolderPath', 'attachments');
+    const p1 = await app.fileManager.getAvailablePathForAttachment('pic.png', 'note.md');
+    assert('getAvailablePathForAttachment routes to the vault folder', p1 === 'attachments/pic.png', p1);
+    app._fileList.push('attachments/pic.png');
+    const p2 = await app.fileManager.getAvailablePathForAttachment('pic.png', 'note.md');
+    assert('getAvailablePathForAttachment dedupes with " 1"', p2 === 'attachments/pic 1.png', p2);
+    app.vault.setConfig('attachmentFolderPath', './');
+    const p3 = await app.fileManager.getAvailablePathForAttachment('pic.png', 'a/b/note.md');
+    assert('getAvailablePathForAttachment "./" uses the note folder', p3 === 'a/b/pic.png', p3);
+    app.vault.setConfig('attachmentFolderPath', '/');
+    const p4 = await app.fileManager.getAvailablePathForAttachment('pic.png', 'a/b/note.md');
+    assert('getAvailablePathForAttachment "/" uses the vault root', p4 === 'pic.png', p4);
+
+    // getNewFileParent: 'current' -> the source folder.
+    app.vault.setConfig('newFileLocation', 'current');
+    const parent = app.fileManager.getNewFileParent('a/b/note.md');
+    assert('getNewFileParent returns the source folder for current', parent && parent.path === 'a/b', String(parent && parent.path));
+
+    // The config keys come from jasper's REAL settings (no setConfig override):
+    // attachment_default_location and default_note_location / new_note_folder.
+    const prevState = window.state;
+    window.state = { vaultConfig: {
+      attachment_default_location: 'current',
+      default_note_location: 'specific',
+      new_note_folder: 'Inbox/',
+    } };
+    try {
+      const cfgApp = new App();
+      cfgApp._fileList = ['Inbox/x.md'];
+      assert('getConfig(attachmentFolderPath) encodes the location mode',
+        cfgApp.vault.getConfig('attachmentFolderPath') === './', String(cfgApp.vault.getConfig('attachmentFolderPath')));
+      assert('getConfig(newFileLocation) maps default_note_location',
+        cfgApp.vault.getConfig('newFileLocation') === 'folder' && cfgApp.vault.getConfig('newFileFolderPath') === 'Inbox');
+      const specific = cfgApp.fileManager.getNewFileParent('anything.md');
+      assert('getNewFileParent honors the configured folder', specific && specific.path === 'Inbox', String(specific && specific.path));
+      window.state.vaultConfig = { attachment_default_location: 'subfolder' };
+      assert('getConfig(attachmentFolderPath) defaults the subfolder name',
+        cfgApp.vault.getConfig('attachmentFolderPath') === 'attachments');
+      window.state.vaultConfig = {};
+      assert('getConfig defaults: vault root for attachments and new notes',
+        cfgApp.vault.getConfig('attachmentFolderPath') === '/' && cfgApp.vault.getConfig('newFileLocation') === 'root');
+    } finally {
+      restoreGlobal('state', prevState);
+    }
+
+    // Workspace.getLeafById against the bridge's leaf iterator.
+    const ws = app.workspace;
+    assert('Workspace.getLeafById(null-safe)', ws.getLeafById(null) === null);
+    const prevIter = window._iterateAllLeaves;
+    const fakeLeaf = { id: 'leaf-x' };
+    window._iterateAllLeaves = (cb) => cb(fakeLeaf);
+    try {
+      assert('Workspace.getLeafById finds a live leaf', ws.getLeafById('leaf-x') === fakeLeaf);
+      assert('Workspace.getLeafById returns null for an unknown id', ws.getLeafById('nope') === null);
+    } finally {
+      restoreGlobal('_iterateAllLeaves', prevIter);
+    }
+
+    // Workspace.getLastOpenFiles: every tab with a path (not just each leaf's
+    // active tab), active leaf first, active tab first, no duplicates.
+    const leafNodes = {
+      L1: { id: 'L1', activeTabId: 't2', tabs: [{ id: 't1', path: 'a.md' }, { id: 't2', path: 'b.md' }] },
+      L2: { id: 'L2', activeTabId: 't3', tabs: [{ id: 't3', path: 'c.md' }, { id: 't4', path: null }, { id: 't5', path: 'a.md' }] },
+    };
+    const prevState2 = window.state, prevIds = window.getAllLeafIds, prevFind = window.findNodeById;
+    window.state = { workspace: { root: {}, activeLeafId: 'L2' } };
+    window.getAllLeafIds = () => ['L1', 'L2'];
+    window.findNodeById = (_root, id) => leafNodes[id] || null;
+    try {
+      const recent = ws.getLastOpenFiles();
+      assert('Workspace.getLastOpenFiles lists every open tab, active first',
+        JSON.stringify(recent) === JSON.stringify(['c.md', 'a.md', 'b.md']), JSON.stringify(recent));
+    } finally {
+      restoreGlobal('state', prevState2);
+      restoreGlobal('getAllLeafIds', prevIds);
+      restoreGlobal('findNodeById', prevFind);
+    }
+
+    // Workspace 'quit': documented signature is (tasks: Tasks) => any.
+    const quitApp = new App();
+    let quitArg = null, quitTaskDone = false;
+    quitApp.workspace.on('quit', (tasks) => {
+      quitArg = tasks;
+      tasks.add(async () => { await new Promise((r) => setTimeout(r, 15)); quitTaskDone = true; });
+    });
+    await quitApp._triggerQuit();
+    assert("Workspace 'quit' handlers receive a Tasks object", quitArg instanceof m.Tasks);
+    assert("Workspace 'quit' waits for the queued tasks", quitTaskDone === true);
+    const stuckApp = new App();
+    stuckApp.workspace.on('quit', (tasks) => tasks.addPromise(new Promise(() => {})));
+    const t0 = performance.now();
+    await stuckApp._triggerQuit(40);
+    assert("Workspace 'quit' wait is bounded by its timeout", performance.now() - t0 < 1500);
+    const throwApp = new App();
+    throwApp.workspace.on('quit', () => { throw new Error('quit boom'); });
+    let quitRejected = false;
+    try { await throwApp._triggerQuit(40); } catch (_) { quitRejected = true; }
+    assert("Workspace 'quit' survives a throwing handler", quitRejected === false);
+
+    // Workspace 'resize' on window resize.
+    let resizes = 0;
+    app.workspace.on('resize', () => { resizes += 1; });
+    window.dispatchEvent(new Event('resize'));
+    assert("Workspace 'resize' fires on window resize", resizes === 1, 'resizes=' + resizes);
+
+    // registerCliHandler: command ids are global; a duplicate throws, and
+    // unloading the owner frees the id.
+    const cliApp = new App();
+    const cliA = new Plugin(cliApp, { id: 'cli-a' });
+    const cliB = new Plugin(cliApp, { id: 'cli-b' });
+    await cliA.load(); // unload() only runs teardowns for a loaded component
+    cliA.registerCliHandler('shared', 'First', null, () => 'a');
+    let dupThrew = false;
+    try { cliB.registerCliHandler('shared', 'Second', null, () => 'b'); } catch (_) { dupThrew = true; }
+    assert('registerCliHandler throws on an already-registered command', dupThrew === true);
+    cliA.unload();
+    let reuseThrew = false;
+    try { cliB.registerCliHandler('shared', 'Second', null, () => 'b'); } catch (_) { reuseThrew = true; }
+    assert('registerCliHandler frees the command when its plugin unloads', reuseThrew === false);
+  }
+
   testDomHelpers();
   await testMarkdownRendererFallback();
   await testAsyncLoad();
   await testObsidian113To116Apis();
   await testReviewFixes();
+  await testObsidianCompatAdditions();
 
   printResults();
 }

@@ -422,11 +422,11 @@ Register a hover link source for page-preview popups.
 
 Register a handler for `obsidian://` protocol links.
 
-#### `registerCliHandler(command, handler, completion, condition)`
+#### `registerCliHandler(command, description, flags, handler)`
 
-Register a CLI command handler for the CLI/TUI daemon.
+Obsidian's documented signature (since 1.12.2): `description` is the help text, `flags` a `CliFlags` record or `null`, and `handler` receives the parsed CLI data. Arguments are validated (non-empty `command`, object-or-null `flags`, function `handler`), and command ids are global: registering one that is already registered throws, as in Obsidian. The id is freed when the owning plugin unloads.
 
-**Signature divergence from Obsidian** (documented since 1.12.2): Obsidian's is `(command, description, flags: CliFlags | null, handler)` — description text for help/completion output and a flags descriptor. Jasper's takes `(command, handler, completion, condition)` instead, so an Obsidian-written plugin calling the documented signature would have its `description` string interpreted as the handler. Also a **silent no-op today**: `app.cli` is never constructed, so `this.app?.cli?.registerHandler?.()` does nothing. See the [parity snapshot](#obsidian-api-parity-snapshot).
+**Recorded, not dispatched.** Registrations live in `app._cliHandlers`, but jasper's CLI daemon has no JS-side dispatch, so a handler is never invoked today.
 
 #### `registerBasesView(viewId, registration)`
 
@@ -615,7 +615,7 @@ const other = this.app.plugins.getPlugin('other-plugin');
 - `App` — Application singleton
 - `Workspace` — Workspace manager (extends `Events`)
 - `Vault` — Vault file operations (extends `Events`)
-- `Events` — Event emitter base class (`on`, `off`, `offref`, `trigger`, `tryTrigger`)
+- `Events` — Event emitter base class (`on`, `off`, `offref`, `trigger`, `tryTrigger`). As in Obsidian, `trigger` isolates each handler: one that throws does not stop the handlers after it or the code that fired the event, and its error is rethrown on a later tick so it still shows up as uncaught. `tryTrigger(ref, args)` takes an `EventRef` and an argument array
 
 ### File Types
 - `TAbstractFile` — Abstract file base
@@ -800,11 +800,7 @@ Ground truth for this section: the local docs snapshot in `.agents/skills/obsidi
 
 ### Signature mismatches (breaks Obsidian-authored plugins)
 
-| API | Obsidian (documented) | Jasper |
-|---|---|---|
-| `Plugin.registerCliHandler` | `(command, description, flags: CliFlags \| null, handler)` (since 1.12.2) | `(command, handler, completion, condition)` — args shifted one slot; an Obsidian-authored call would feed `description` where jasper expects the handler. Also a silent no-op today: `app.cli` is never constructed (`app.cli?.registerHandler?.()` does nothing). |
-
-The only documented signature mismatch found by the 2026-12-12 audit. Every other emulated member name and signature checked (`addCommand`, `addRibbonIcon`, `addStatusBarItem`, `addSettingTab`, `registerView`, `registerExtensions`, `registerEditorExtension`, `registerEditorSuggest`, `registerHoverLinkSource`, `registerMarkdownPostProcessor`, `registerMarkdownCodeBlockProcessor`, `registerObsidianProtocolHandler`, `registerBasesView`, `loadData`/`saveData`, `removeCommand`, `onUserEnable`) matches Obsidian's documented signatures.
+None remaining. `Plugin.registerCliHandler` used to take `(command, handler, completion, condition)`, with args shifted one slot from Obsidian's documented `(command, description, flags: CliFlags | null, handler)`. It now takes the documented signature, validates the arguments, throws on a duplicate command id, and records the registration in an app-wide registry. It is still never dispatched: jasper's CLI daemon has no JS handler bridge. Every other emulated member name and signature checked (`addCommand`, `addRibbonIcon`, `addStatusBarItem`, `addSettingTab`, `registerView`, `registerExtensions`, `registerEditorExtension`, `registerEditorSuggest`, `registerHoverLinkSource`, `registerMarkdownPostProcessor`, `registerMarkdownCodeBlockProcessor`, `registerObsidianProtocolHandler`, `registerBasesView`, `loadData`/`saveData`, `removeCommand`, `onUserEnable`) matches Obsidian's documented signatures.
 
 ### Members documented in Obsidian, missing from Jasper
 
@@ -812,15 +808,14 @@ Refreshed after the `plugin_safety_compatibility` merge — most of the 2026-12-
 
 | Class | Documented in Obsidian, absent in Jasper |
 |---|---|
-| `App` | `isDarkMode`, `keymap`, `lastEvent`, `renderContext`, `secretStorage` |
-| `Vault` | `adapter`, `getAllFolders` |
-| `Workspace` methods | `getLeafById`, `ensureSideLeaf`, `getGroupLeaves`, `getLastOpenFiles`, `getLayout`, `changeLayout`, `duplicateLeaf`, `createLeafBySplit`, `splitActiveLeaf`, `moveLeafToPopout`, `openPopoutLeaf`, `handleLinkContextMenu` |
-| `Workspace` events | Emitted today: `file-open`, `active-leaf-change`, `layout-change`, `editor-change`, `editor-menu`, `file-menu`. Not emitted: `property-menu`, `editor-drop`, `editor-paste`, `files-menu`, `quick-preview`, `quit`, `resize`, `url-menu`, `window-open`, `window-close`, `css-change` |
-| `MetadataCache` | events `changed`/`deleted`/`resolve`/`resolved` (members `fileToLinktext`, `resolvedLinks`, `unresolvedLinks`, real `getBacklinksForFile` all landed) |
-| `FileManager` | `getAvailablePathForAttachment`, `getNewFileParent` |
-| `Menu` | `forEvent`, `hide`, `onHide`, `setNoIcon`, `setUseNativeMenu` |
-| `Modal` | `setCloseCallback`, `app`, `containerEl` |
-| `Plugin.registerCliHandler` | wrong signature + silent no-op (see signature-mismatch table above) |
+| `App` | `keymap`, `lastEvent`, `renderContext`, `secretStorage` (`isDarkMode()` landed) |
+| `Vault` | — (`adapter` and `getAllFolders` landed) |
+| `Workspace` methods | `ensureSideLeaf`, `getGroupLeaves`, `getLayout`, `changeLayout`, `duplicateLeaf`, `createLeafBySplit`, `splitActiveLeaf`, `moveLeafToPopout`, `openPopoutLeaf`, `handleLinkContextMenu` (`getLeafById`, `getLastOpenFiles` landed; `getLastOpenFiles` lists the paths of all open tabs, active leaf and active tab first. Obsidian orders by recency and includes closed files, which jasper does not track) |
+| `Workspace` events | Emitted today: `file-open`, `active-leaf-change`, `layout-change`, `editor-change`, `editor-menu`, `file-menu`, plus `resize` (window resize, sidebar drag or toggle, split drag), `css-change` (every theme or scheme apply, community themes included) and `quit` (from the awaited window-close flush, with the documented `Tasks` argument; queued tasks are awaited for at most 2 s). Not emitted: `property-menu`, `editor-drop`, `editor-paste`, `files-menu`, `quick-preview`, `url-menu`, `window-open`, `window-close`. `css-change` does not fire for an accent change or for a plugin's own `styles.css` loading |
+| `MetadataCache` | — (events `changed`/`deleted`/`resolve`/`resolved` all landed) |
+| `FileManager` | — (`getAvailablePathForAttachment`, `getNewFileParent` landed; both resolve through `vault.getConfig`, see the config note below) |
+| `Menu` | — (`forEvent`, `hide`, `onHide`, `setNoIcon`, `setUseNativeMenu` landed. `forEvent` matches Obsidian: it calls `preventDefault()` and returns one `Menu` per event. `onHide` fires once however the menu closes, including the host context menu dismissing itself. `setUseNativeMenu` is accepted but jasper always renders DOM menus, and `setNoIcon` only matters on the fallback menu: the host context menu shows no icons) |
+| `Modal` | — (`setCloseCallback`, `app`, `containerEl` landed. As in Obsidian, the close callback runs AFTER `onClose()`, not instead of it) |
 
 ### Parity positives (verified matches)
 
@@ -836,6 +831,9 @@ Refreshed after the `plugin_safety_compatibility` merge — most of the 2026-12-
 - **CM6 extensions are live**: `registerEditorExtension` reconfigures open editors through the shared `pluginCompartment`; plugins get Jasper's actual CM6/Lezer namespaces, not stubs.
 - **`editorCallback`/`editorCheckCallback`** commands work against the per-leaf `MarkdownView`/`Editor` instances.
 - **`moment`, `parseYaml`, `stringifyYaml`, `EditorSuggest`, and the full Setting component family** are exported (vendored `moment.min.js`, `js-yaml.bundle.js`).
+- **Obsidian CSS variable contract** (2026-12-12 UI parity pass): `src/styles/obsidian-compat.css` defines the documented app-side Obsidian custom properties that jasper did not already define, on `body`, in zero-specificity `:where(...)` layers so themes and plugins override freely. Obsidian Publish variables are out of scope. Most values are Obsidian's desktop defaults; three groups are not, and are marked in the file: the scheme primitives (gray ramp and accent, derived from jasper's palette), values with a real jasper equivalent (`--font-text-size` follows the font-size setting, `--scrollbar-*`, `--text-highlight-bg`, and the `--layer-*` z-index stack, which is remapped onto jasper's scale in Obsidian's order), and three names missing from the 1.12.7 reference copy. `--accent-h/s/l` and the `--color-*-rgb` triplets cannot be derived in CSS, so `themes.js::_syncCompatDerivedVars` writes them inline on `<body>` on every theme, scheme and accent change (triplets only for built-in themes). `obsidian-compat-css.spec.js` checks the layer against the docs snapshot. **Limits:** a theme that overrides `--color-base-*` re-derives the compat-defined variables, but NOT jasper's own core names (`--background-primary`, `--text-normal`, ... in `themes.css`), which are still built from jasper's raw palette; and jasper's chrome does not read the component variables (`--tab-*`, `--nav-item-*`, `--titlebar-*`, ...), so a theme setting them restyles plugin UI only.
+- **Obsidian structural class hooks** (same pass): jasper's chrome and renderers carry Obsidian's class names alongside jasper's own: `body.mod-macos` / `.mod-windows` / `.mod-linux` and `body.is-focused`; `.workspace-ribbon`, `.titlebar`, `.workspace`/`.mod-root`; sidebars `.mod-sidebar` + `.mod-left`/`.mod-right` + `.mod-left-split`/`.mod-right-split` (with `.is-collapsed` synced to `.collapsed`); `.workspace-tab-header-container`, `.workspace-tab-header` + `.is-active` on tabs; `.nav-files-container`; tree rows `.tree-item-self` + `.nav-file-title`/`.nav-folder-title` with `[data-path]`, `.tree-item-inner` + `.nav-file-title-content`/`.nav-folder-title-content`, and `.is-collapsed`/`.is-selected`/`.is-active` (collapsed also on the `.collapse-icon`); sidebar toolbars `.nav-header` > `.nav-buttons-container`; `.workspace-leaf-resize-handle`; `.view-header`/`.view-header-title` on the per-leaf title bar only (Obsidian hides `.view-header` inside the side splits); `.metadata-container`/`.metadata-property`/`.metadata-property-key`/`.metadata-property-value`; `.status-bar-item`; `.side-dock-ribbon-action` on plugin ribbon buttons. The tree is flat: there is no `.tree-item` wrapper or `.tree-item-children`, so selectors that depend on that nesting do not match.
+- **`vault.getConfig` keys read from jasper's settings**: `attachmentFolderPath` uses Obsidian's encoding (`/` vault root, `./` the note's folder, otherwise the vault folder), from `attachment_default_location` + `attachment_subfolder_path`; `newFileLocation` is `root` / `current` / `folder` from `default_note_location`, with `newFileFolderPath` from `new_note_folder`.
 
 ### versions.json
 

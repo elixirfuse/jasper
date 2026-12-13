@@ -25,6 +25,7 @@ function _treeRefreshSelection() {
   document.querySelectorAll('#file-tree .file-item').forEach(el => {
     const on = _treeSelection.has(el.dataset.relPath);
     el.classList.toggle('selected', on);
+    el.classList.toggle('is-selected', on); // Obsidian's name; renderFileTree sets both too
     if (on) el.setAttribute('aria-selected', 'true');
   });
 }

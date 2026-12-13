@@ -89,6 +89,7 @@ const obsidian = {
   SuggestModal,
   Menu,
   MenuItem,
+  Tasks,
   // Markdown & YAML
   MarkdownRenderer,
   MarkdownPreviewRenderer,

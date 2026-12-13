@@ -454,6 +454,7 @@ function applySettingsToDom(settings) {
   if (typeof settings.accent_color === 'string' && _HEX_COLOR_RE.test(settings.accent_color)) {
     document.documentElement.style.setProperty('--accent', settings.accent_color);
     document.documentElement.style.setProperty('--toggle-on', settings.accent_color);
+    if (typeof _syncCompatDerivedVars === 'function') _syncCompatDerivedVars(); // --accent-h/s/l follow the accent
   }
   const fontSize = Number(settings.font_size);
   // Same 8..=72 range vault_config.rs validates (Mod+=/Mod+- can go past the

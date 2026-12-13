@@ -116,11 +116,12 @@ ureq = { version = "2", default-features = false, features = ["tls"] }
 diffy = { version = "0.4", optional = true }
 
 [features]
-# Encrypted sync engine (TODO.md §15, EH-0022/0024/0027). Off by default —
-# the module is forward scaffolding (crypto + REST handshake shapes) with no
-# wired caller yet; keeping it out of default builds drops the four crypto/net
-# deps from the shipped binary. Enable with `cargo build --features sync` when
-# wiring the WebSocket transport / sign-in flow.
+# Everything under `src/sync/`. Off by default. Two parts: cloud sync over a
+# private git repo or WebDAV (`sync/cloud`, wired to commands and UI, see
+# docs/SYNC.md), and the older encrypted-sync scaffolding (crypto + REST
+# handshake shapes, TODO.md §15) that still has no wired caller. Keeping the
+# feature out of default builds drops its crypto/net deps from the shipped
+# binary. Enable with `cargo build --features sync`.
 sync = ["dep:aes-gcm", "dep:hkdf", "dep:scrypt", "dep:tokio-tungstenite", "dep:sha2_hkdf", "dep:zeroize", "dep:futures-util", "dep:diffy"]
 
 [dev-dependencies]

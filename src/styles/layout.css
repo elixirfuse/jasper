@@ -419,18 +419,9 @@ body.platform-mac.titlebar-overlay .ribbon { padding-top: calc(8px + var(--heade
 }
 .file-tree-empty p { margin: 0 0 10px; }
 
-.open-vault-btn {
-  margin-top: 4px;
-  padding: 5px 12px;
-  font-size: var(--font-size-sm);
-  background: var(--accent);
-  color: var(--accent-foreground);
-  border: none;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  transition: background var(--duration-fast) var(--ease-standard);
-}
-.open-vault-btn:hover { background: var(--accent-hover); }
+/* Styled by .settings-btn.primary; the class is only a hook. Auto margins
+   centre it: base `button { display: flex }` ignores the parent's text-align. */
+.open-vault-btn { margin: 4px auto 0; }
 
 /* Resize handle */
 .resize-handle {

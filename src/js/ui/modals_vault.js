@@ -21,7 +21,12 @@ function openVaultManager(opts) {
   $('vault-manager-bypass')?.classList.toggle('hidden', _vaultManagerDismissable);
   // Import writes into the open vault, so it needs one.
   const importBtn = $('vault-import-btn');
-  if (importBtn) importBtn.disabled = !(typeof state !== 'undefined' && state.vaultOpen);
+  if (importBtn) {
+    const noVault = !(typeof state !== 'undefined' && state.vaultOpen);
+    importBtn.disabled = noVault;
+    // A disabled button with no reason reads as broken: say what unlocks it.
+    importBtn.title = noVault ? I18n.t('import.no_vault') : '';
+  }
   _hideVaultCreateForm();
   $('vault-manager-modal').classList.remove('hidden');
   renderVaultManagerList();

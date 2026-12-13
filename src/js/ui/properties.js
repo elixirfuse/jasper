@@ -17,7 +17,13 @@ function _seqGuard() {
 }
 const _backlinkCountSeq = _seqGuard();
 const _backlinksListSeq = _seqGuard();
-const _propertiesSeq = _seqGuard();
+// One guard per pane. A shared one let a render in one pane cancel another
+// pane's pending answer, leaving that pane on its previous note's rows.
+const _propertiesSeqs = new Map();
+function _propertiesSeq(leafId) {
+  if (!_propertiesSeqs.has(leafId)) _propertiesSeqs.set(leafId, _seqGuard());
+  return _propertiesSeqs.get(leafId)();
+}
 
 // ── Draft-overlay push (metadata cache, EH-0012) ────────────
 // Walks every leaf (all panes, not just the focused one — a split can have
@@ -162,12 +168,14 @@ function renderPropertiesPanel(leafId) {
   leafId = leafId || _activeLeaf().id;
   const panel = _leafEl(leafId, 'properties-panel');
   if (!panel) return;
+  // Taken before the early returns: a tab with no panel must also cancel the
+  // previous note's pending answer, or it lands after the panel was cleared.
+  const isCurrent = _propertiesSeq(leafId);
   const leaf = findNodeById(state.workspace.root, leafId);
   const tab = leaf ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
   // Only real vault files carry metadata.
   if (!tab || tab.type === 'graph' || tab.type === 'canvas' || tab.type === 'empty' || tab.path == null) {
-    panel.classList.add('hidden');
-    panel.innerHTML = '';
+    _clearPropertiesPanel(panel);
     return;
   }
   // Settings > Editor > Properties in document: 'hidden' hides the panel;
@@ -175,12 +183,10 @@ function renderPropertiesPanel(leafId) {
   // (there is no live-preview frontmatter widget to switch to source).
   const display = state.vaultConfig && state.vaultConfig.properties_display;
   if (display === 'hidden' || display === 'source') {
-    panel.classList.add('hidden');
-    panel.innerHTML = '';
+    _clearPropertiesPanel(panel);
     return;
   }
   if (!window.__TAURI__) { panel.classList.add('hidden'); return; } // headless
-  const isCurrent = _propertiesSeq();
   // types.json (property -> widget type) decides which rows get the date
   // picker. A missing/failed registry just means plain text rows.
   const types = typeof api.getTypesConfig === 'function'
@@ -191,7 +197,17 @@ function renderPropertiesPanel(leafId) {
       if (!isCurrent()) return; // superseded by a newer file switch on this leaf
       _fillPropertiesPanel(panel, meta || {}, { types: typeMap || {}, path: tab.path });
     })
-    .catch(() => { /* transient: leave the panel as-is */ });
+    .catch(() => {
+      // A failed refresh of the note on screen is transient: keep its rows.
+      // Rows left over from another note are wrong, and editable: drop them.
+      if (isCurrent() && panel.dataset.path !== tab.path) _clearPropertiesPanel(panel);
+    });
+}
+
+function _clearPropertiesPanel(panel) {
+  panel.classList.add('hidden');
+  panel.innerHTML = '';
+  delete panel.dataset.path;
 }
 
 // Re-render every pane's properties panel (properties_display changed).
@@ -209,12 +225,10 @@ function renderAllPropertiesPanels() {
 function _fillPropertiesPanel(panel, meta, opts) {
   const fm = meta.frontmatter || null;
   const types = (opts && opts.types) || {};
-  if (opts && opts.path != null) panel.dataset.path = opts.path;
   const tags = Array.isArray(meta.tags) ? meta.tags : [];
   const hasFrontmatter = fm && Object.keys(fm).length > 0;
   if (!hasFrontmatter && tags.length === 0) {
-    panel.classList.add('hidden');
-    panel.innerHTML = '';
+    _clearPropertiesPanel(panel);
     return;
   }
   panel.classList.remove('hidden');
@@ -253,6 +267,9 @@ function _fillPropertiesPanel(panel, meta, opts) {
     parts.push('</div>');
   }
   panel.innerHTML = parts.join('');
+  // Set together with the rows, so the path a commit writes to always names
+  // the note whose rows are showing.
+  if (opts && opts.path != null) panel.dataset.path = opts.path;
   _bindPropertyDatePicker(panel);
 }
 
@@ -278,10 +295,12 @@ function _bindPropertyDatePicker(panel) {
     const btn = e.target.closest('.property-date');
     if (!btn || !panel.contains(btn)) return;
     const { propKey: key, propKind: kind, propValue: value } = btn.dataset;
+    // Read when the picker opens, not at commit: the panel can move to another
+    // note while the picker is up, and this key belongs to the note clicked.
+    const path = panel.dataset.path;
     openDatePicker({
       anchor: btn, value, kind,
       onCommit: (iso) => {
-        const path = panel.dataset.path;
         if (path == null) return;
         btn.dataset.propValue = iso;
         btn.textContent = iso ? dtDisplay(iso, kind) : I18n.t('date_picker.empty');

@@ -36,10 +36,28 @@ function mountEditor(leafId, docText) {
   // detaches the cached CM6 view.dom from the live host, so reusing it would
   // setDoc into an orphaned node and leave the visible pane blank. Only reuse
   // when the view is still connected to THIS host; otherwise destroy + recreate.
+  const leaf = typeof findNodeById === 'function' && state.workspace
+    ? findNodeById(state.workspace.root, leafId)
+    : null;
+  const activeTab = leaf && leaf.tabs ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
+  const tabId = activeTab ? activeTab.id : null;
+  const text = docText || '';
+
   let handle = editorHandles.get(leafId);
   if (handle && host.contains(handle._view().dom)) {
     if (typeof closeSlashCommands === 'function') closeSlashCommands();
-    handle.setDoc(docText || '');
+    // Re-render of the note already on screen: leave cursor and undo alone.
+    if (handle._tabId === tabId && handle.getDoc() === text) return handle;
+    // The pending save belongs to the tab being left; write it before its
+    // timer can be replaced by an edit in this one.
+    flushPendingSave(leafId);
+    // Showing a note is not an edit. setDoc here marked the note unsaved,
+    // rewrote it with the same text, and let undo pull the previous note's
+    // text into this one. loadDoc is missing only from a stale bundle or a
+    // test stub.
+    if (typeof handle.loadDoc === 'function') handle.loadDoc(text);
+    else handle.setDoc(text);
+    handle._tabId = tabId;
     return handle;
   }
   if (handle) {
@@ -47,16 +65,12 @@ function mountEditor(leafId, docText) {
     editorHandles.delete(leafId);
   }
 
-  const leaf = typeof findNodeById === 'function' && state.workspace
-    ? findNodeById(state.workspace.root, leafId)
-    : null;
-  const activeTab = leaf && leaf.tabs ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
   const initialMode = (activeTab && typeof _tabIsSourceMode === 'function' && _tabIsSourceMode(activeTab))
     ? 'source'
     : 'live';
 
   handle = CM.create(host, {
-    initialDoc: docText || '',
+    initialDoc: text,
     mode: initialMode,
     vim: state.vimMode,
     slashSuggest: typeof createSlashSuggestHooks === 'function' ? createSlashSuggestHooks(leafId) : null,
@@ -110,6 +124,7 @@ function mountEditor(leafId, docText) {
       }
     });
   }
+  handle._tabId = tabId; // which tab this editor shows (see the reuse check above)
   editorHandles.set(leafId, handle);
   window._syncEditorMetaFields?.(leafId, handle);
   return handle;
@@ -233,14 +248,20 @@ function unmountEditor(leafId) {
 // Fire any pending debounced save for `leafId` immediately. Called before a tab
 // is closed or an editor unmounts — otherwise the queued setTimeout fires after
 // the tab is gone, saveActiveTab finds no tab, and the last ~500ms of edits are
-// dropped silently. Must run while the closing tab is still the active tab.
+// dropped silently. A tab switch sets activeTabId before the old editor
+// unmounts, so the timer's tab may no longer be the active one: save every
+// unsaved note in the leaf, not only the active tab.
 function flushPendingSave(leafId) {
   const t = editorSaveTimers.get(leafId);
   if (!t) return;
   clearTimeout(t);
   editorSaveTimers.delete(leafId);
   const leaf = findNodeById(state.workspace.root, leafId);
-  if (leaf && leaf.activeTabId) saveActiveTab(leaf.activeTabId, leafId);
+  if (!leaf) return;
+  for (const tab of leaf.tabs) {
+    const unsavedNote = tab.type === 'md' && tab.dirty && typeof tab.content === 'string';
+    if (tab.id === leaf.activeTabId || unsavedNote) saveActiveTab(tab.id, leafId);
+  }
 }
 
 // Toggle Vim keymap for the active (and future) edit tabs. Persisted to

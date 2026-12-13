@@ -9,7 +9,7 @@
 // Bundled by esbuild into src/vendor/cm-editor.bundle.js (build-free at
 // runtime). Exposes a single global `JasperEditor`.
 
-import { EditorState, EditorSelection, Compartment, Facet, Prec, RangeSetBuilder } from "@codemirror/state";
+import { EditorState, EditorSelection, Compartment, Facet, Prec, RangeSetBuilder, Annotation, Transaction } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers, highlightActiveLine, drawSelection, Decoration, ViewPlugin } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { markdown, markdownLanguage, markdownKeymap } from "@codemirror/lang-markdown";
@@ -121,6 +121,12 @@ const vimCompartment = new Compartment();
 const prefsCompartment = new Compartment();
 //   pluginCompartment: community plugin registerEditorExtension() extensions
 const pluginCompartment = new Compartment();
+//   historyCompartment: lets loadDoc() empty the undo stack. CM6 has no "clear
+//   history" call; dropping the extension and adding it back resets its state.
+const historyCompartment = new Compartment();
+// Marks a loadDoc() transaction: showing a note is not an edit, so the update
+// listener must not run the dirty-flag + save path for it.
+const docLoad = Annotation.define();
 
 // ── Nested code-fence languages (EH-0010 §8 line 334) ──────────────────
 // LanguageDescription entries the markdown() extension consults to pick a
@@ -306,7 +312,7 @@ function prefsExtensions(rawPrefs) {
 function baseExtensions({ onChange, onPaste, slashSuggest }) {
   return [
     slashSuggestExtension(slashSuggest),
-    history(),
+    historyCompartment.of(history()),
     drawSelection(),
     highlightActiveLine(),
     EditorState.allowMultipleSelections.of(true),
@@ -329,9 +335,10 @@ function baseExtensions({ onChange, onPaste, slashSuggest }) {
     markdownSupport,
     // Fire the app's debounced-save + word-count path on every doc change.
     EditorView.updateListener.of((update) => {
-      if (update.docChanged && typeof onChange === "function") {
-        onChange(update.state.doc.toString());
-      }
+      if (!update.docChanged || typeof onChange !== "function") return;
+      // Skip only when every change in the update came from loadDoc().
+      if (update.transactions.every((tr) => !tr.docChanged || tr.annotation(docLoad))) return;
+      onChange(update.state.doc.toString());
     }),
     // Paste interception. Returns true when the event is consumed
     // (CM6 then skips its own plain-text insert); false lets the default
@@ -489,11 +496,27 @@ function create(parentEl, opts) {
     getDoc() {
       return view.state.doc.toString();
     },
-    /** Replace the whole document (used when switching tabs). */
+    /**
+     * Replace the whole document as an edit: fires onChange (dirty + save) and
+     * is undoable. Plugin writes (setViewData) rely on that.
+     */
     setDoc(text) {
       view.dispatch({
         changes: { from: 0, to: view.state.doc.length, insert: text || "" },
       });
+    },
+    /**
+     * Show another note's text (tab switch, reload from disk). Not an edit:
+     * no onChange, and the undo stack is emptied. Kept in history, Cmd+Z after
+     * a switch turned the new note into the old one and saved it.
+     */
+    loadDoc(text) {
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: text || "" },
+        annotations: [docLoad.of(true), Transaction.addToHistory.of(false)],
+        effects: historyCompartment.reconfigure([]),
+      });
+      view.dispatch({ effects: historyCompartment.reconfigure(history()) });
     },
     /**
      * Reconfigure the editor mode + vim state without rebuilding the view.

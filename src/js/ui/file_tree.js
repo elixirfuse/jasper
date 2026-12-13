@@ -423,7 +423,7 @@ function renderFileTreePlaceholder(tree) {
   wrapper.className = 'file-tree-empty';
   wrapper.innerHTML = `
     <p data-i18n-text="vault.none_open">No vault open</p>
-    <button class="open-vault-btn" type="button" data-i18n-text="vault.manage">Manage vaults</button>
+    <button class="settings-btn primary open-vault-btn" type="button" data-i18n-text="vault.manage">Manage vaults</button>
   `;
   // Route through the vault manager (list/create/open) rather than the raw
   // folder picker — it's the single entry point for every vault action now.

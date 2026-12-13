@@ -23,6 +23,14 @@
   --radius-full:              9999px;
   --radius:                   var(--radius-md);
 
+  /* Control sizing: one height for buttons, inputs and selects so they line
+     up in a row. 30px matches text inputs (and Obsidian's --input-height);
+     the large size is for launcher-style primary actions (vault manager).
+     Not Obsidian names on purpose: jasper CSS must not read compat vars. */
+  --control-height:           30px;
+  --control-height-lg:        36px;
+  --control-padding-x:        12px;
+
   /* Spacing */
   --space-1:                  4px;
   --space-2:                  8px;

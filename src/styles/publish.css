@@ -123,15 +123,21 @@
   gap: 6px;
   flex-wrap: wrap;
 }
+/* Same metrics and variants as the standard .settings-btn (components.css):
+   mod-cta = primary, mod-danger = danger. */
 .publish-icon-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 10px;
-  font-size: 12.5px;
+  gap: 6px;
+  min-height: var(--control-height);
+  padding: 0 10px;
+  font-size: var(--font-size-sm);
+  line-height: 1.2;
+  white-space: nowrap;
+  flex-shrink: 0;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
-  background: var(--secondary);
+  background: var(--hover-bg);
   color: var(--text);
   cursor: pointer;
 }
@@ -140,14 +146,21 @@
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-foreground);
-  font-weight: 500;
 }
 .publish-icon-btn.mod-cta:hover { background: var(--accent-hover); }
 .publish-icon-btn.mod-danger {
+  background: transparent;
   border-color: var(--danger-border);
   color: var(--destructive);
 }
+.publish-icon-btn.mod-danger:hover {
+  background: var(--danger-soft);
+  border-color: var(--destructive);
+}
 .publish-icon-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.publish-icon-btn:disabled:hover { background: var(--hover-bg); }
+.publish-icon-btn.mod-cta:disabled:hover { background: var(--accent); }
+.publish-icon-btn.mod-danger:disabled:hover { background: transparent; border-color: var(--danger-border); }
 
 .publish-filter-row {
   display: flex;

@@ -31,10 +31,10 @@
 }
 
 .settings-modal {
-  width: 720px;
-  max-width: calc(100vw - 32px);
-  height: 80vh;
-  max-height: 620px;
+  width: 960px;
+  max-width: calc(100vw - 48px);
+  height: 85vh;
+  max-height: min(760px, calc(100vh - 48px));
   min-height: 350px;
 }
 
@@ -182,14 +182,21 @@
 }
 .toggle input:checked ~ .toggle-knob { transform: translateX(14px); }
 
-/* Settings button */
+/* Standard text button, used app-wide (and by the plugin API's ButtonComponent).
+   Variants: .primary (one per action group), .danger. nowrap + no shrink so a
+   row squeezes its description text, never the button label. */
 .settings-btn {
   background: var(--hover-bg);
   border: 1px solid var(--border);
   color: var(--text);
   border-radius: var(--radius-sm);
-  padding: 5px 12px;
+  min-height: var(--control-height);
+  padding: 0 var(--control-padding-x);
+  gap: 6px;
   font-size: var(--font-size-sm);
+  line-height: 1.2;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: background var(--duration-fast) var(--ease-standard), border-color var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard);
 }
@@ -200,6 +207,11 @@
   color: var(--accent-foreground);
 }
 .settings-btn.primary:hover { background: var(--accent-hover); }
+.settings-btn:disabled,
+.settings-btn[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
+/* Disabled buttons keep their resting colours on hover (no false affordance). */
+.settings-btn:disabled:hover { background: var(--hover-bg); }
+.settings-btn.primary:disabled:hover { background: var(--accent); }
 
 /* Settings dropdown */
 .settings-select {
@@ -207,6 +219,7 @@
   border: 1px solid var(--border);
   color: var(--text);
   border-radius: var(--radius-sm);
+  min-height: var(--control-height);
   padding: 4px 8px;
   font-size: var(--font-size-sm);
   font-family: var(--font-ui);
@@ -312,7 +325,8 @@
 .settings-empty-card { background: var(--panel-bg); border: 1px solid var(--border); border-radius: var(--radius-md); padding: var(--space-6); text-align: center; }
 .keychain-form-fields { display: flex; gap: var(--space-2); flex: 1; }
 .keychain-form-fields .settings-input { flex: 1; min-width: 0; }
-.settings-icon-btn { width: 22px; height: 22px; border-radius: var(--radius-xs); border: 1px solid var(--border); color: var(--text-muted); font-size: var(--font-size-xs); }
+/* Icon buttons: 24px is the WCAG 2.2 minimum target size (2.5.8). */
+.settings-icon-btn { width: 24px; height: 24px; border-radius: var(--radius-xs); border: 1px solid var(--border); color: var(--text-muted); font-size: var(--font-size-xs); }
 .settings-icon-btn:hover { background: var(--hover-bg); color: var(--text); }
 .settings-icon-btn--danger { color: var(--warning); }
 .settings-icon-btn--danger:hover { background: var(--danger-soft); border-color: var(--warning); color: var(--warning); }
@@ -320,7 +334,7 @@
 .hk-controls { display: flex; align-items: center; gap: var(--space-2); }
 .hk-chord { background: var(--active-bg); border: 1px solid var(--border); border-radius: var(--radius-xs); padding: 2px 6px; font-size: var(--font-size-xs); font-family: var(--font-mono); }
 .hk-blank { color: var(--text-faint); font-size: var(--font-size-xs); }
-.hk-action-btn { width: 20px; height: 20px; border-radius: var(--radius-full); border: 1px solid var(--border); color: var(--text-muted); font-size: var(--font-size-xs); display: flex; align-items: center; justify-content: center; }
+.hk-action-btn { width: 24px; height: 24px; border-radius: var(--radius-full); border: 1px solid var(--border); color: var(--text-muted); font-size: var(--font-size-xs); display: flex; align-items: center; justify-content: center; }
 .hk-action-btn:hover { background: var(--hover-bg); color: var(--text); }
 
 /* ═══════════════════════════════════════════════════════
@@ -1180,6 +1194,10 @@ body.platform-mac .platform-non-mac-only {
   background: var(--danger-soft);
   border-color: var(--warning);
 }
+.settings-btn.danger:disabled:hover {
+  background: transparent;
+  border-color: var(--danger-border);
+}
 
 /* ═══════════════════════════════════════════════════════
    ANIMATION
@@ -1237,10 +1255,11 @@ body.platform-mac .platform-non-mac-only {
 }
 
 /* ── Vault manager ──────────────────────────────────────── */
-/* Single-column layout: overrides .modal's row flex (used for settings). */
+/* Single-column layout: overrides .modal's row flex (used for settings).
+   540px fits the longest translated action label (~30 chars) in a 2-up grid. */
 .vault-manager {
   flex-direction: column;
-  width: 460px;
+  width: 540px;
   max-width: 90vw;
   padding: 24px;
   gap: 16px;
@@ -1298,8 +1317,8 @@ body.platform-mac .platform-non-mac-only {
 }
 .vault-row-remove {
   flex: 0 0 auto;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   font-size: 16px;
   line-height: 1;
   color: var(--text-muted);
@@ -1313,8 +1332,17 @@ body.platform-mac .platform-non-mac-only {
 .vault-row:focus-within .vault-row-remove { opacity: 1; }
 .vault-row-remove:hover { background: var(--active-bg); color: var(--text); }
 .vault-manager-actions {
-  display: flex;
+  /* Four launcher actions in one flex row wrapped every label onto two lines.
+     auto-fit drops to one column when the window is too narrow for two. */
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 8px;
+}
+.vault-manager-actions .settings-btn {
+  min-height: var(--control-height-lg);
+  /* Last resort for a label longer than its cell: wrap, never clip. */
+  white-space: normal;
+  text-align: center;
 }
 .vault-create-form {
   display: flex;
@@ -1385,9 +1413,10 @@ body.platform-mac .platform-non-mac-only {
   background: transparent;
   border: none;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   cursor: pointer;
-  padding: 4px 8px;
+  min-height: var(--control-height);
+  padding: 0 var(--control-padding-x);
   border-radius: var(--radius-sm);
 }
 .vault-bypass-btn:hover {

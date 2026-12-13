@@ -140,6 +140,9 @@ pub fn classify(url: &Url) -> NavDecision {
         return NavDecision::OpenExternal;
     }
 
+    if is_drive_letter_scheme(scheme) {
+        return NavDecision::Deny;
+    }
     // Any other scheme: ask before escalating to the OS.
     NavDecision::ConfirmScheme(scheme.to_ascii_lowercase())
 }
@@ -184,7 +187,26 @@ pub fn classify_for_webview(label: &str, url: &Url) -> NavDecision {
     if matches!(scheme, "mailto" | "tel" | "sms") {
         return NavDecision::OpenExternal;
     }
+    if is_drive_letter_scheme(scheme) {
+        return NavDecision::Deny;
+    }
     NavDecision::ConfirmScheme(scheme.to_ascii_lowercase())
+}
+
+/// Whether a scheme the user approved before opens without asking again in
+/// the webview `label`. Not in a Web Viewer child (`wv-*`): that is a remote
+/// page, and one OK given to a link in a note must not let every web page
+/// launch the same OS handler silently. Approvals given there are not
+/// remembered either.
+fn remembered_scheme_applies(label: &str) -> bool {
+    !label.starts_with("wv-")
+}
+
+/// `c:/Windows/System32/calc.exe` parses with scheme `c`: a drive path, not a
+/// scheme. Handed to the OS opener it is a local file, which ShellExecute
+/// runs on Windows. `jasper_core`'s `classify_uri` rejects these too.
+fn is_drive_letter_scheme(scheme: &str) -> bool {
+    scheme.len() == 1
 }
 
 /// Plugin handler: map a [`NavDecision`] to navigation permission + side
@@ -218,7 +240,7 @@ fn handle_navigation(webview: &Webview<Wry>, url: &Url) -> bool {
             // `on_navigation` runs on the webview/main thread, where a blocking
             // dialog can deadlock or panic on some platforms. The confirm/open
             // happens in the dialog callback instead (EH review #9).
-            if scheme_remembered(webview, &scheme) {
+            if remembered_scheme_applies(label) && scheme_remembered(webview, &scheme) {
                 open_external_best_effort(webview, url);
             } else {
                 prompt_scheme_async(webview, &scheme, url);
@@ -289,7 +311,9 @@ fn prompt_scheme_async(webview: &Webview<Wry>, scheme: &str, url: &Url) {
         .buttons(MessageDialogButtons::OkCancel)
         .show(move |confirmed| {
             if confirmed {
-                remember_scheme_best_effort(&webview, &scheme);
+                if remembered_scheme_applies(webview.label()) {
+                    remember_scheme_best_effort(&webview, &scheme);
+                }
                 open_external_best_effort(&webview, &url);
             }
         });
@@ -488,6 +512,30 @@ mod tests {
         assert_eq!(classify(&u("file:///etc/passwd")), NavDecision::Deny);
     }
 
+    /// Handing a share URL to the OS makes it connect and offer the user's
+    /// credentials (NTLM hash on Windows). `search-ms:` does the same through
+    /// Explorer (`crumb=location:\\host\share`). Denied in notes and in Web
+    /// Viewer pages, never offered as "open with the system".
+    #[test]
+    fn deny_network_share_schemes() {
+        for raw in [
+            "smb://attacker/share",
+            "SMB://attacker/share",
+            "cifs://attacker/share",
+            "afp://attacker/share",
+            "nfs://attacker/share",
+            "search-ms:query=x&crumb=location:%5C%5Cattacker%5Cshare",
+            "search:query=x",
+        ] {
+            assert_eq!(classify(&u(raw)), NavDecision::Deny, "{raw}");
+            assert_eq!(
+                classify_for_webview("wv-1", &u(raw)),
+                NavDecision::Deny,
+                "{raw}"
+            );
+        }
+    }
+
     #[test]
     fn deny_data_top_level_navigation() {
         assert_eq!(
@@ -538,6 +586,33 @@ mod tests {
             classify(&u("OBSIDIAN://open?vault=x")),
             NavDecision::ConfirmScheme("obsidian".into())
         );
+    }
+
+    /// `c:/...` parses as scheme `c`. Handed to the OS opener it is a local
+    /// path, and on Windows ShellExecute runs it. Never a scheme to confirm.
+    #[test]
+    fn deny_single_letter_schemes_as_drive_paths() {
+        for url in [
+            "c:/Windows/System32/calc.exe",
+            "C:/x.exe",
+            "z:\\share\\x.bat",
+        ] {
+            assert_eq!(classify(&u(url)), NavDecision::Deny, "{url}");
+            assert_eq!(
+                classify_for_webview("wv-leaf-1", &u(url)),
+                NavDecision::Deny,
+                "{url}"
+            );
+        }
+    }
+
+    /// A scheme approved once is remembered, but a remote page in a Web Viewer
+    /// child must not inherit that approval and launch the handler silently.
+    #[test]
+    fn remembered_schemes_apply_only_outside_web_viewer_children() {
+        assert!(remembered_scheme_applies("main"));
+        assert!(remembered_scheme_applies("floating-1"));
+        assert!(!remembered_scheme_applies("wv-leaf-1"));
     }
 
     #[test]

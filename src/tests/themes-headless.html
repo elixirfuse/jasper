@@ -167,6 +167,26 @@ async function runTests() {
     root.dataset.theme === 'jasper' && !document.body.classList.contains('theme-community'),
     'dataset.theme=' + root.dataset.theme);
 
+  // ── 5b. The JS mirror catches what the Rust guard catches (audit L8) ──
+  for (const css of [
+    'a{background:image-set("https://evil/x.png" 1x)}',
+    "a{background:-webkit-image-set('l.png' 1x, 'https://evil/x.png' 2x)}",
+    'a{background:url(\\1 https://evil/x.png)}',
+    'a{background:url(https\\:/evil/x.png)}',
+    'a{background:url(/**/https://evil/x.png)}',
+    '@\\69mport "x.css";',
+    "a{background:url('\\\\\\\\evil/x.png')}",
+  ]) {
+    assert('JS remote-ref guard flags ' + css, _containsRemoteRef(css) === true, css);
+  }
+  for (const css of [
+    "a{background:image-set('a.png' 1x)}",
+    'a{background:url(data:image/png;base64,AAAA)}',
+    "a{content:'https://example.com is just text'}",
+  ]) {
+    assert('JS remote-ref guard allows ' + css, _containsRemoteRef(css) === false, css);
+  }
+
   // ── 6. workspace 'css-change' on EVERY theme exit ──
   // (built-in, community applied, community rejected, scheme). The community
   // paths used to return without telling plugins.

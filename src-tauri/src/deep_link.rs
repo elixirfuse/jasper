@@ -119,6 +119,23 @@ fn clean_field(v: String, max: usize, what: &str) -> Result<String, String> {
     Ok(v)
 }
 
+/// An absolute `path=` value. Refuses network paths (`\\host\share`,
+/// `//host`, `\\?\UNC\...`, `file://host/...`) BEFORE anything touches the
+/// filesystem: canonicalizing a UNC path makes Windows connect to the share
+/// and offer the user's NTLM hash, and any web page can fire a `jasper://`
+/// link. Opening a note on a share still works through the file association.
+fn local_abs_path(v: String) -> Result<String, String> {
+    let v = clean_field(v, 4096, "path")?;
+    let t = v.trim_start();
+    let mut lead = t.chars().take(2);
+    let two_seps =
+        matches!(lead.next(), Some('/' | '\\')) && matches!(lead.next(), Some('/' | '\\'));
+    if two_seps || t.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:")) {
+        return Err("deep links cannot open network paths".into());
+    }
+    Ok(v)
+}
+
 /// Validate a vault-relative path from a deep link. Returns it with `\`
 /// normalized to `/` and surrounding whitespace trimmed.
 pub fn valid_rel(raw: &str) -> Option<String> {
@@ -198,7 +215,7 @@ pub fn parse(raw: &str, allow_obsidian: bool) -> Result<DeepLink, String> {
         return Ok(DeepLink::Open {
             vault: None,
             file: None,
-            path: Some(clean_field(path, 4096, "path")?),
+            path: Some(local_abs_path(path)?),
             subpath: None,
         });
     }
@@ -251,7 +268,7 @@ pub fn parse(raw: &str, allow_obsidian: bool) -> Result<DeepLink, String> {
                 return Ok(DeepLink::Open {
                     vault,
                     file: None,
-                    path: Some(clean_field(p, 4096, "path")?),
+                    path: Some(local_abs_path(p)?),
                     subpath: None,
                 });
             }
@@ -376,6 +393,27 @@ mod tests {
             DeepLink::Open { path, .. } => assert_eq!(path.as_deref(), Some("/tmp/x.md")),
             o => panic!("{o:?}"),
         }
+    }
+
+    #[test]
+    fn absolute_path_links_refuse_network_paths() {
+        // Canonicalizing a UNC path makes Windows contact the share (and send
+        // the user's NTLM hash) before any check runs. Any web page can fire
+        // a `jasper://` link, so a network path is refused at parse time.
+        for bad in [
+            "jasper://open?path=%5C%5Cattacker%5Cshare%5Cx.md",
+            "jasper://open?path=%2F%2Fattacker%2Fshare%2Fx.md",
+            "jasper://open?path=%5C%2Fattacker%2Fshare%2Fx.md",
+            "jasper://open?path=%5C%5C%3F%5CUNC%5Chost%5Cs%5Cx.md",
+            "jasper://open?path=%20%5C%5Chost%5Cs%5Cx.md",
+            "jasper://open?path=file%3A%2F%2Fhost%2Fshare%2Fx.md",
+            "jasper:////attacker/share/x.md",
+            "jasper:///%5C%5Cattacker%5Cshare%5Cx.md",
+        ] {
+            assert!(parse(bad, false).is_err(), "{bad}");
+        }
+        assert!(parse("jasper://open?path=%2Ftmp%2Fx.md", false).is_ok());
+        assert!(parse("jasper://open?path=C%3A%5Cnotes%5Cx.md", false).is_ok());
     }
 
     #[test]

@@ -5,9 +5,27 @@
 //! hazard rules.
 
 pub use jasper_core::security::{
-    ensure_parent_dirs, node_for, rel_of, resolve_dir_in_vault, resolve_in_vault,
-    validate_component_name, FileNode,
+    ensure_app_dir_contained, ensure_parent_dirs, node_for, rel_of, resolve_dir_in_vault,
+    resolve_in_vault, validate_component_name, FileNode,
 };
+
+/// The folder behind an "Open ... folder" button (`.jasper/snippets`,
+/// `.jasper/themes`), created if absent. It is handed to the OS opener, which
+/// launches whatever it is given: a planted `snippets -> Payload.app` link
+/// would run that app. So it must be a real directory inside the vault.
+pub fn app_folder_to_open(
+    root: &std::path::Path,
+    rel: &str,
+) -> Result<std::path::PathBuf, crate::fsio::VaultError> {
+    use crate::fsio::VaultError;
+    ensure_parent_dirs(root, &format!("{rel}/_"))?;
+    let dir = root.join(rel);
+    let real_dir = std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_dir());
+    if !real_dir || !dir.canonicalize()?.starts_with(root) {
+        return Err(VaultError::OutsideVault);
+    }
+    Ok(dir)
+}
 
 #[cfg(test)]
 mod tests {
@@ -224,5 +242,28 @@ mod tests {
             root.join("keep.md").is_file(),
             "vault contents were deleted"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_app_folder_is_opened_only_when_it_is_a_real_folder_in_the_vault() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("vault");
+        fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        // Created on first use.
+        let dir = app_folder_to_open(&root, ".jasper/themes").unwrap();
+        assert!(dir.is_dir());
+        // A link to an app bundle, even one inside the vault, is refused.
+        fs::create_dir_all(root.join("Payload.app/Contents")).unwrap();
+        std::os::unix::fs::symlink(root.join("Payload.app"), root.join(".jasper/snippets"))
+            .unwrap();
+        assert!(matches!(
+            app_folder_to_open(&root, ".jasper/snippets"),
+            Err(VaultError::OutsideVault)
+        ));
+        // So is a plain file in its place.
+        fs::write(root.join(".jasper/other"), "x").unwrap();
+        assert!(app_folder_to_open(&root, ".jasper/other").is_err());
     }
 }

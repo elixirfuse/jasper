@@ -1,6 +1,7 @@
 //! Rich Obsidian-parity metadata extraction (headings, sections, list items,
 //! block IDs, UTF-16 byte/line/col positions, and raw YAML frontmatter).
 
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use crate::parse::scanner::{scan, Span};
@@ -30,6 +31,11 @@ struct LineEntry {
 struct LineIndex<'a> {
     src: &'a str,
     lines: Vec<LineEntry>,
+    /// Last `(line, byte, col)` resolved. Offsets arrive mostly in source
+    /// order, so the next column is counted from here instead of from the
+    /// line start: re-encoding the whole prefix per tag made one long line
+    /// of `#a #a ...` quadratic (300 KB took minutes, under the cache lock).
+    cursor: Cell<(usize, usize, usize)>,
 }
 
 impl<'a> LineIndex<'a> {
@@ -60,7 +66,11 @@ impl<'a> LineIndex<'a> {
             }
             i += 1;
         }
-        Self { src, lines }
+        Self {
+            src,
+            lines,
+            cursor: Cell::new((0, 0, 0)),
+        }
     }
 
     fn loc_at(&self, byte_off: usize) -> PosLoc {
@@ -72,7 +82,15 @@ impl<'a> LineIndex<'a> {
         let entry = &self.lines[idx];
         let end = clamped.max(entry.byte_start);
         let col = if end <= self.src.len() && self.src.is_char_boundary(end) {
-            self.src[entry.byte_start..end].encode_utf16().count()
+            let (c_line, c_byte, c_col) = self.cursor.get();
+            let (from, base) = if c_line == idx && c_byte <= end {
+                (c_byte, c_col)
+            } else {
+                (entry.byte_start, 0)
+            };
+            let col = base + self.src[from..end].encode_utf16().count();
+            self.cursor.set((idx, end, col));
+            col
         } else {
             0
         };
@@ -617,5 +635,39 @@ mod tests {
         assert_eq!(r.rich_links.len(), 1);
         assert_eq!(r.rich_links[0].position.start.col, 3);
         assert_eq!(r.rich_links[0].position.start.offset, 3);
+    }
+
+    #[test]
+    fn utf16_offsets_of_many_tags_on_one_line_match_a_direct_count() {
+        let md = "é😀 #t1 x [[A]] 漢字 #t2 😀😀 #t3\nnext #t4 é [[B]]";
+        let r = extract_rich(md);
+        let want = |byte: usize| md[..byte].encode_utf16().count();
+        let tag_bytes: Vec<usize> = md.match_indices("#t").map(|(i, _)| i).collect();
+        assert_eq!(r.rich_tags.len(), tag_bytes.len());
+        for (tag, byte) in r.rich_tags.iter().zip(tag_bytes) {
+            assert_eq!(tag.position.start.offset, want(byte));
+            assert_eq!(tag.position.end.offset, want(byte + 3));
+        }
+        let link_bytes: Vec<usize> = md.match_indices("[[").map(|(i, _)| i).collect();
+        for (link, byte) in r.rich_links.iter().zip(link_bytes) {
+            assert_eq!(link.position.start.offset, want(byte));
+            assert_eq!(link.position.end.offset, want(byte + 5));
+        }
+    }
+
+    /// Positions were computed by re-encoding the line prefix for every tag
+    /// or link: quadratic on one long line, run under the metadata cache
+    /// write lock. 300 KB of `#a ` took tens of seconds; a 3 MB note, hours.
+    #[test]
+    fn one_long_line_of_tags_indexes_in_linear_time() {
+        let md = "#a ".repeat(100_000);
+        let started = std::time::Instant::now();
+        let r = extract_rich(&md);
+        assert_eq!(r.rich_tags.len(), 100_000);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(3),
+            "took {:?}",
+            started.elapsed()
+        );
     }
 }

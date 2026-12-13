@@ -445,3 +445,77 @@ fn string_methods_and_equality_are_accent_insensitive() {
     assert_eq!(t("\"Café\" == \"cafe\""), Value::Bool(false));
     assert_eq!(t("1 == 2"), Value::Bool(false));
 }
+
+/// Each `formula.x` lookup used to restart the depth counter at 0, so a long
+/// acyclic chain recursed without bound and overflowed the stack (a process
+/// abort). Run on a thread with tokio's 2 MiB blocking-thread stack, where
+/// `query_base` evaluates formulas.
+#[test]
+fn a_long_formula_chain_is_an_error_not_a_stack_overflow() {
+    let result = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            let fm = HashMap::new();
+            let mut formulas = HashMap::new();
+            for i in 0..20_000 {
+                formulas.insert(format!("f{i}"), format!("formula.f{}", i + 1));
+            }
+            formulas.insert("f20000".to_string(), "1".to_string());
+            let ctx = FormulaContext::new(&fm, &formulas);
+            ctx.get_formula_value("f0")
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(matches!(result, Err(BaseParseError::Formula(_))));
+}
+
+#[test]
+fn a_short_formula_chain_still_resolves() {
+    let fm = HashMap::new();
+    let mut formulas = HashMap::new();
+    for i in 0..20 {
+        formulas.insert(format!("f{i}"), format!("formula.f{} + 1", i + 1));
+    }
+    formulas.insert("f20".to_string(), "0".to_string());
+    let ctx = FormulaContext::new(&fm, &formulas);
+    assert_eq!(ctx.get_formula_value("f0").unwrap(), Value::Number(20.0));
+}
+
+/// Memoized `formula.f + formula.f` doubles a value per level. Without a size
+/// cap, 40 levels ask for terabytes and abort the process.
+#[test]
+fn doubling_strings_hit_the_value_size_cap() {
+    let fm = HashMap::new();
+    let mut formulas = HashMap::new();
+    formulas.insert("f0".to_string(), format!("\"{}\"", "a".repeat(32)));
+    for i in 1..=20 {
+        formulas.insert(
+            format!("f{i}"),
+            format!("formula.f{0} + formula.f{0}", i - 1),
+        );
+    }
+    let ctx = FormulaContext::new(&fm, &formulas);
+    assert!(matches!(
+        ctx.get_formula_value("f20"),
+        Err(BaseParseError::Formula(_))
+    ));
+}
+
+#[test]
+fn doubling_lists_hit_the_value_size_cap() {
+    let fm = HashMap::new();
+    let mut formulas = HashMap::new();
+    formulas.insert("f0".to_string(), "\"x\"".to_string());
+    for i in 1..=21 {
+        formulas.insert(
+            format!("f{i}"),
+            format!("list(formula.f{0}, formula.f{0})", i - 1),
+        );
+    }
+    let ctx = FormulaContext::new(&fm, &formulas);
+    assert!(matches!(
+        ctx.get_formula_value("f21"),
+        Err(BaseParseError::Formula(_))
+    ));
+}

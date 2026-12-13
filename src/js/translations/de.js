@@ -1327,6 +1327,7 @@ TRANSLATIONS["de"] = {
   "sync.log.conflict-copy": "${path}: die Datei des anderen Geräts wurde behalten. Die Kopie dieses Geräts wurde gespeichert als ${detail}",
   "sync.log.kept-local": "${path}: die Datei auf diesem Gerät wurde behalten und an die anderen gesendet",
   "sync.log.too-large": "${path}: größer als die maximale Dateigröße, daher nicht synchronisiert",
+  "sync.log.name-clash": "${path}: nicht heruntergeladen, weil ${detail} auf diesem Gerät bis auf Groß-/Kleinschreibung denselben Namen hat",
   "sync.log.download-failed": "${path}: konnte nicht heruntergeladen werden (${detail})",
   "sync.log.upload-failed": "${path}: konnte nicht hochgeladen werden (${detail})",
   "sync.log.delete-failed": "${path}: konnte nicht gelöscht werden (${detail})",

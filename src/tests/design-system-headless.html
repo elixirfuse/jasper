@@ -325,6 +325,24 @@
         'peleBg=' + getComputedStyle(peleProbe).backgroundColor);
       mermaidHost.remove();
 
+      // Audit (2026-12-13): rendered note HTML keeps `class`, so a note can
+      // borrow app chrome classes. A `.modal-overlay` (position: fixed,
+      // inset: 0) inside a note must cover the note's own box, not the window.
+      const noteHost = document.createElement('div');
+      noteHost.style.cssText = 'position:absolute;left:100px;top:120px;width:300px;';
+      const rv = document.createElement('div');
+      rv.className = 'reading-view-body';
+      rv.innerHTML = '<p>before</p><div class="modal-overlay"><div class="modal">Session expired</div></div>';
+      noteHost.appendChild(rv);
+      document.body.appendChild(noteHost);
+      const box = rv.getBoundingClientRect();
+      const fake = rv.querySelector('.modal-overlay').getBoundingClientRect();
+      assert('a borrowed .modal-overlay stays inside the note body',
+        fake.left >= box.left - 1 && fake.top >= box.top - 1
+          && fake.right <= box.right + 1 && fake.bottom <= box.bottom + 1,
+        'note=' + JSON.stringify(box) + ' overlay=' + JSON.stringify(fake));
+      noteHost.remove();
+
       window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
       window.__TEST_FAILURES__ = failures;
       window.__TEST_DETAILS__ = results;

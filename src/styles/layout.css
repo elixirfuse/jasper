@@ -763,6 +763,11 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
   font-size: var(--font-size-editor);
   cursor: default;
   user-select: text;
+  /* Rendered notes keep `class`, so a note can borrow app chrome classes
+     (`modal-overlay` is position: fixed, inset: 0). Layout containment makes
+     this box the containing block and stacking context for its content: a
+     borrowed overlay covers the note, never the window or real dialogs. */
+  contain: layout;
 }
 .reading-view-body.hidden { display: none; }
 .reading-view-body p {

@@ -168,6 +168,17 @@ window.__TAURI__ = { event: { listen: () => Promise.resolve(() => {}) }, window:
     assert('trusted plugin toggle is checked', okCb && okCb.checked === true);
     assert('changed plugin renders warning badge + Re-trust button', !!badge && !!retrustBtn);
 
+    // Audit L9: turning a CHANGED plugin back on asks first, like Re-trust.
+    // Declining trusts nothing and leaves it off.
+    let asked = 0;
+    window.confirm = () => { asked++; return false; };
+    changedCb.checked = true;
+    changedCb.dispatchEvent(new Event('change', { bubbles: true }));
+    await new Promise(r => setTimeout(r, 20));
+    assert('enabling a changed plugin asks before trusting it', asked === 1, 'asked=' + asked);
+    assert('declining leaves a changed plugin untrusted',
+      !calls.trust.some(c => c.id === 'p-changed'), JSON.stringify(calls.trust));
+
     // Click Re-trust with confirm = true -> passes pinned hash.
     window.confirm = () => true;
     retrustBtn.click();
@@ -435,6 +446,26 @@ window.__TAURI__ = { event: { listen: () => Promise.resolve(() => {}) }, window:
     assert('ExtraButtonComponent renders icon button', eb instanceof ExtraButtonComponent && !!eb.extraSettingsEl.querySelector('svg'));
     const parsed = parseYaml('__proto__:\n  polluted: true\na: 1');
     assert('parseYaml prevents __proto__ pollution', !Object.prototype.polluted && parsed.a === 1);
+    // Aliases share one object in js-yaml's result; copying them out expands
+    // the tree exponentially. 6 levels x 10 = 10^6 leaves must be refused,
+    // not built (9 levels froze the renderer on every vault open).
+    const bomb = ['a: &a [x,x,x,x,x,x,x,x,x,x]']
+      .concat(['b', 'c', 'd', 'e', 'f'].map((k, i) => {
+        const prev = 'abcdef'[i];
+        return `${k}: &${k} [${Array(10).fill('*' + prev).join(',')}]`;
+      })).join('\n');
+    let bombThrew = false;
+    try { parseYaml(bomb); } catch (_) { bombThrew = true; }
+    assert('parseYaml refuses an alias expansion bomb', bombThrew);
+    const shared = parseYaml('a: &a [1, 2]\nb: *a\nc: *a');
+    assert('parseYaml still resolves ordinary aliases', shared.b.length === 2 && shared.c[1] === 2);
+    // Plugins pass note or remote HTML through sanitizeHTMLToDom and mount it
+    // in their own views, outside the rendered-content guard. A surviving
+    // data-action is dispatched to handleAction as an app command on click.
+    const holder = document.createElement('div');
+    holder.appendChild(sanitizeHTMLToDom('<span data-action="create-base" data-table-action="x" data-periodic-open="1" class="k">y</span>'));
+    const span = holder.querySelector('span');
+    assert('sanitizeHTMLToDom drops data-* attributes', !!span && span.attributes.length === 1 && span.className === 'k' && span.textContent === 'y', holder.innerHTML);
 
     // onExternalSettingsChange via vault://plugin-data-changed listener
     let extCalled = 0, tabRefreshed = 0;

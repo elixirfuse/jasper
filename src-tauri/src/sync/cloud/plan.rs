@@ -62,6 +62,13 @@ pub enum Action {
     },
     /// Both changed with nothing to merge against, or not Markdown.
     BothChanged,
+    /// Left alone: `with`, a file that stays on this device, has the same
+    /// name apart from letter case. On a case-insensitive disk (macOS,
+    /// Windows) writing this path overwrites `with`, and the next scan then
+    /// reads `with`'s twin as deleted and tombstones it on every device.
+    NameClash {
+        with: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -268,7 +275,65 @@ pub fn build(input: &PlanInput) -> Plan {
         });
     }
     follow_renames(io, base, &mut plan, max_bytes);
+    guard_case_twins(&on_disk, remote, &mut plan);
     plan
+}
+
+/// The key two paths share on a case-insensitive file system. macOS also
+/// treats `é` and `e` + U+0301 as one name, so both are composed first
+/// (Latin range, `jasper_core::unicode_fold::to_nfc`).
+fn case_key(path: &str) -> String {
+    jasper_core::unicode_fold::to_nfc(path).to_lowercase()
+}
+
+/// Every folder prefix of `path`, then `path` itself: `Dir/x.md` collides
+/// with `dir/y.md` through the folder.
+fn prefixes(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('/')
+        .map(move |(i, _)| &path[..i])
+        .chain(std::iter::once(path))
+}
+
+/// Turn a download or a tombstone into `NameClash` where it would create,
+/// or report as gone, a path whose case twin stays on disk.
+fn guard_case_twins(on_disk: &BTreeMap<&str, &LocalStat>, remote: &RemoteView, plan: &mut Plan) {
+    // What will exist after the plan, keyed by case: files on disk that are
+    // not about to be deleted, and the folders above them.
+    let mut kept: BTreeMap<String, String> = BTreeMap::new();
+    let keep = |kept: &mut BTreeMap<String, String>, path: &str| {
+        for p in prefixes(path) {
+            kept.entry(case_key(p)).or_insert_with(|| p.to_owned());
+        }
+    };
+    for item in &plan.items {
+        if on_disk.contains_key(item.path.as_str()) && item.action != Action::DeleteLocal {
+            keep(&mut kept, &item.path);
+        }
+    }
+    let twin_of = |kept: &BTreeMap<String, String>, path: &str| {
+        prefixes(path).find_map(|p| kept.get(&case_key(p)).filter(|k| *k != p).cloned())
+    };
+    for item in &mut plan.items {
+        if on_disk.contains_key(item.path.as_str()) {
+            continue;
+        }
+        match item.action {
+            Action::Download => match twin_of(&kept, &item.path) {
+                Some(with) => item.action = Action::NameClash { with },
+                None => keep(&mut kept, &item.path),
+            },
+            // "Gone here" while a twin that the remote also holds sits on
+            // disk: most likely the twin hid it, so do not delete it everywhere.
+            Action::Tombstone { .. } => {
+                if let Some(with) = twin_of(&kept, &item.path) {
+                    if remote.entries.get(&with).is_some_and(|r| !r.deleted) {
+                        item.action = Action::NameClash { with };
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// A rename on this device reaches the engine as one file gone and another
@@ -335,3 +400,7 @@ fn follow_renames(
 #[cfg(test)]
 #[path = "plan_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "plan_case_tests.rs"]
+mod case_tests;

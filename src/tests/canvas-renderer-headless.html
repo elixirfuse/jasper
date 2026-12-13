@@ -124,6 +124,19 @@ window.VAULT = [
   const mdDoc = '# Intro\nFirst\n## Target\nInside target\n```\n## Not heading\n```\nStill inside\n## Next\nAfter\n\nPara block ^b1\n';
   assert('subpath extracts #Target heading section', _canvasExtractSubpath(mdDoc, '#Target').includes('Still inside') && !_canvasExtractSubpath(mdDoc, '#Target').includes('After'));
   assert('subpath extracts #^b1 block', _canvasExtractSubpath(mdDoc, '#^b1').trim() === 'Para block ^b1');
+  // Audit L12: one heading line with a long run of spaces used to take
+  // quadratic time in the heading regex (synced note, canvas open = freeze).
+  {
+    const hostile = '# a' + ' '.repeat(40000) + 'b\n# Target\nbody';
+    const t0 = performance.now();
+    const out = _canvasExtractSubpath(hostile, '#Target');
+    const ms = performance.now() - t0;
+    assert('heading scan is linear on a long line', ms < 200 && out.startsWith('# Target'), 'ms=' + ms.toFixed(0));
+    assert('closing hashes are not part of a heading title',
+      _canvasExtractSubpath('## Title ##\nx\n## Next', '#Title') === '## Title ##\nx');
+    assert('a heading that is only "#" still matches itself',
+      _canvasExtractSubpath('# #\nx', '##').startsWith('# #'));
+  }
 
   // 4. DOM + SVG rendering
   assert('DOM nodes rendered for all 5 nodes', scene.querySelectorAll('.canvas-node').length === 5);

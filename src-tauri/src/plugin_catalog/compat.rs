@@ -17,7 +17,6 @@ use serde::Serialize;
 const SUPPORTED: &[&str] = &[
     "obsidian",
     "@codemirror/autocomplete",
-    "@codemirror/collab",
     "@codemirror/commands",
     "@codemirror/language",
     "@codemirror/lint",
@@ -139,6 +138,14 @@ mod tests {
             ["electron", "fs", "node:child_process", "os"]
         );
         assert!(!c.is_clean());
+    }
+
+    /// The loader does not bundle `@codemirror/collab` (`require` throws), so
+    /// a plugin that needs it must be flagged before it is trusted.
+    #[test]
+    fn codemirror_collab_is_reported_as_unsupported() {
+        let c = scan(br#"require("@codemirror/collab")"#, false);
+        assert_eq!(c.unsupported_modules, ["@codemirror/collab"]);
     }
 
     #[test]

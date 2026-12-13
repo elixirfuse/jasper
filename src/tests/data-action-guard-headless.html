@@ -96,6 +96,12 @@ function handleAction(action) { _dispatched.push(action); }
 let _tableDispatched = [];
 function _handleTableAction(action) { _tableDispatched.push(action); }
 
+// The `.tab` click handler resolves its pane first; a planted `.tab` in note
+// content must never get that far (it rewrote and saved the workspace).
+let _tabLookups = 0;
+function _activeLeaf() { return { id: 'leaf-1' }; }
+function findNodeById() { _tabLookups++; return null; }
+
 function bindTabDragEvents() {}
 function bindInlineTitleEvents() {}
 function bindSettingsEvents() {}
@@ -192,6 +198,15 @@ function runTests() {
     _tableDispatched.length === 1 && _tableDispatched[0] === 'insert-row',
     `dispatched=${JSON.stringify(_tableDispatched)}`
   );
+
+  // ── 3b. A planted `.tab` in rendered content is not a tab ───────────
+  reading.insertAdjacentHTML('beforeend',
+    '<div class="tab" id="rv-tab"><span class="tab-close" id="rv-tab-x">x</span></div>');
+  click('rv-tab-x');
+  assert('reading view: a planted .tab is not handled as a tab', _tabLookups === 0, `lookups=${_tabLookups}`);
+  app.insertAdjacentHTML('beforeend', '<div class="tab" id="app-tab">t</div>');
+  click('app-tab');
+  assert('control: an app .tab IS handled', _tabLookups === 1, `lookups=${_tabLookups}`);
 
   // ── 4. Escape closes an open modal without firing bound Escape hotkeys,
   // and dispatches the Escape hotkey when no overlay is open.

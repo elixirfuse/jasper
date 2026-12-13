@@ -115,8 +115,12 @@ pub async fn daemon_main<R: Runtime>(
     // it. Subsequent instances (one per accepted connection) use `false`.
     let mut first_instance = true;
     loop {
+        // Remote (SMB) clients are refused; tokio's default, stated so it
+        // never silently changes. Local access is the pipe's default DACL,
+        // an accepted risk (docs/SECURITY.md §9).
         let server = match ServerOptions::new()
             .first_pipe_instance(first_instance)
+            .reject_remote_clients(true)
             .create(&pipe_name)
         {
             Ok(s) => s,

@@ -1327,6 +1327,7 @@ TRANSLATIONS["ru"] = {
   "sync.log.conflict-copy": "${path}: сохранён файл другого устройства. Копия этого устройства записана как ${detail}",
   "sync.log.kept-local": "${path}: файл этого устройства сохранён и отправлен остальным",
   "sync.log.too-large": "${path}: больше максимального размера файла, поэтому не синхронизирован",
+  "sync.log.name-clash": "${path}: не загружен, потому что ${detail} на этом устройстве называется так же, отличаясь только регистром букв",
   "sync.log.download-failed": "${path}: не удалось загрузить (${detail})",
   "sync.log.upload-failed": "${path}: не удалось отправить (${detail})",
   "sync.log.delete-failed": "${path}: не удалось удалить (${detail})",

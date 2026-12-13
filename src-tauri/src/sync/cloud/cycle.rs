@@ -150,6 +150,11 @@ impl<'a> Cycle<'a> {
                 self.delete_local(&item.path, remote);
             }
         }
+        for item in &plan.items {
+            if let Action::NameClash { with } = &item.action {
+                self.note_once("name-clash", &item.path, with);
+            }
+        }
         for item in plan.items.iter().filter(|i| i.action == Action::Download) {
             if self.closed {
                 return;
@@ -408,6 +413,17 @@ impl<'a> Cycle<'a> {
 
     pub fn note(&mut self, code: &str, path: &str, detail: Option<String>) {
         self.state.log(self.now_ms, code, Some(path), detail);
+    }
+
+    /// A note that would repeat every cycle until the user acts: logged once
+    /// while it is still in the log.
+    fn note_once(&mut self, code: &str, path: &str, detail: &str) {
+        let seen = self.state.log.iter().any(|e| {
+            e.code == code && e.path.as_deref() == Some(path) && e.detail.as_deref() == Some(detail)
+        });
+        if !seen {
+            self.note(code, path, Some(detail.to_owned()));
+        }
     }
 }
 

@@ -49,19 +49,19 @@ permissions. Same-user processes are not told apart from the app.
 | Surface | Code | Controls | Tests |
 |---|---|---|---|
 | Markdown to HTML | [`parse/render.rs`](../src-tauri/src/parse/render.rs) (ammonia), [`reading_view.js`](../src/js/editor/reading_view.js) (DOMPurify) | Two sanitizers that must agree; `data-*` allowlist; no `iframe`; link values HTML-escaped | `parse/render_tests.rs`, `reading-view-headless` |
-| Click delegation on rendered content | [`core/events.js`](../src/js/core/events.js) | `[data-action]` and `[data-table-action]` never dispatch inside `.reading-view-body`, `.page-preview`, or `.canvas-node-markdown` | `data-action-guard-headless` |
+| Click delegation on rendered content | [`core/events.js`](../src/js/core/events.js) | `[data-action]`, `[data-table-action]` and `.tab` never dispatch inside `.reading-view-body`, `.page-preview`, or `.canvas-node-markdown`. `.reading-view-body` has `contain: layout`, so a note that borrows an app class (`modal-overlay`) covers only its own box | `data-action-guard-headless`, `design-system-headless` |
 | Canvas embeds & links | [`node_content.js`](../src/js/canvas/node_content.js), [`node_embeds.js`](../src/js/canvas/node_embeds.js), [`canvas_persistence.js`](../src/js/canvas/canvas_persistence.js) | `link` nodes restricted to `http(s):`; vault media/backgrounds validate vault-relative paths before `jasper-vault://`; `text`/`file` Markdown cards pass Rust `ammonia` + DOMPurify; `canvasLoadFailedTabs` blocks overwriting unreadable/corrupt `.canvas` files | `canvas-headless`, `canvas-renderer-headless`, `canvas-parity-headless` |
 | Post-processors (MathJax, Pele, pdf.js, syntax highlight) | [`postprocessors/`](../src/js/postprocessors/) | Run **after** DOMPurify; each neutralises its own output | `reading-view-headless` |
 | `jasper-vault://` protocol | [`protocol.rs`](../src-tauri/src/protocol.rs), [`session.rs`](../src-tauri/src/session.rs) | Per-window token, path containment, size caps, response headers | response tests in `src-tauri/src/tests.rs`, `fs_integration` |
-| Path handling | [`jasper-core/src/security.rs`](../crates/jasper-core/src/security.rs) | `resolve_in_vault`, Windows filename hazards | `fs_integration`, `nav_policy_integration` |
+| Path handling | [`jasper-core/src/security.rs`](../crates/jasper-core/src/security.rs) | `resolve_in_vault`, Windows filename hazards (`CONIN$`, `COM¹` included); a path that does not name a hidden folder may not resolve into one (Windows 8.3 aliases such as `JASPER~1`, symlinks into `.jasper`); a vault whose `.jasper` leads outside it does not open; `.trash`, `.jasper/plugins` and the folders the app opens in the file manager are created and checked inside the vault | `fs_integration`, `jasper-core` security tests |
 | Navigation and egress | [`nav_policy.rs`](../src-tauri/src/nav_policy.rs) | One classifier for every webview; remote URLs go to the OS browser; unknown schemes ask first | `nav_policy` unit tests |
 | Web permissions | [`nav_policy.rs`](../src-tauri/src/nav_policy.rs), [`lifecycle.rs`](../src-tauri/src/lifecycle.rs) | Camera, microphone, display capture, geolocation, notifications and sensors denied in every webview | `nav_policy` unit tests |
-| Web viewer reader fetch | [`webviewer.rs`](../src-tauri/src/webviewer.rs) | `http(s)` only; loopback, private, link-local and reserved addresses refused at DNS resolution, so redirects and rebinding are covered; 5 MB cap; output sanitized | `webviewer` unit tests |
-| Deep links | [`deep_link.rs`](../src-tauri/src/deep_link.rs), [`commands/deep_link.rs`](../src-tauri/src/commands/deep_link.rs), [`core/deep_link.js`](../src/js/core/deep_link.js) | Four actions (`open`, `new`, `search`, and periodic `daily`/`weekly`/`monthly`/`quarterly`); writes, including creating a missing periodic note, need confirmation; dot-prefixed paths unreachable | `deep_link` unit tests, `deep-link-headless` |
-| Plugins | [`plugins/`](../src-tauri/src/plugins/), [`commands/plugins.rs`](../src-tauri/src/commands/plugins.rs), [`plugin_loader.js`](../src/js/plugins/plugin_loader.js) | Per-device consent, pinned `main.js` hash, folder name must equal id, real directories only | `plugins` unit tests, `plugin-consent-headless` |
-| Theme and snippet CSS | see table in [section 1](#1-trust-boundaries) | `@import` and off-origin `url()` rejected; CSP admits no remote style, image or font origin | `themes` unit tests, `themes-headless` |
+| Web viewer reader fetch | [`webviewer.rs`](../src-tauri/src/webviewer.rs) | `http(s)` only; loopback, private, link-local, benchmarking (198.18/15) and reserved (240/4) addresses refused at DNS resolution, including IPv4 inside NAT64 and 6to4 addresses, so redirects and rebinding are covered; 5 MB cap; output sanitized, relative URLs made absolute against the page (never the app origin) | `webviewer` unit tests |
+| Deep links | [`deep_link.rs`](../src-tauri/src/deep_link.rs), [`commands/deep_link.rs`](../src-tauri/src/commands/deep_link.rs), [`core/deep_link.js`](../src/js/core/deep_link.js) | Four actions (`open`, `new`, `search`, and periodic `daily`/`weekly`/`monthly`/`quarterly`); writes, including creating a note with `new` and a missing periodic note, need confirmation; dot-prefixed paths unreachable; an absolute `path=` that names a network location (`\\\\host`, `//host`, `file:`) is refused before the filesystem is touched | `deep_link` unit tests, `deep-link-headless` |
+| Plugins | [`plugins/`](../src-tauri/src/plugins/), [`commands/plugins.rs`](../src-tauri/src/commands/plugins.rs), [`plugin_loader.js`](../src/js/plugins/plugin_loader.js) | Per-device consent, pinned `main.js` hash (trust requires the reviewed hash; a changed plugin is re-confirmed, also from its toggle), folder name must equal id, real directories only | `plugins` unit tests, `plugin-consent-headless` |
+| Theme and snippet CSS | see table in [section 1](#1-trust-boundaries) | `@import`, off-origin `url()` and `image-set()` targets rejected after comments and escapes are decoded and targets are read as the URL parser reads them; CSP admits no remote style, image or font origin | `themes` unit tests, `themes-headless` |
 | Paste and drag-drop | [`paste-handler.js`](../src/js/editor/paste-handler.js) | HTML becomes Markdown; vault URLs lose their token | `editor-headless` |
-| Structured parsers | [`bases/`](../src-tauri/src/bases/) | Nesting depth cap, token cap, regex step budget | `bases` unit tests |
+| Structured parsers | [`bases/`](../src-tauri/src/bases/) | Nesting depth cap (shared across `formula.x` references), token cap, 1 MiB formula value cap, regex step budget that also charges quantifier scans | `bases` unit tests |
 | CLI daemon | [`cli_server/daemon/`](../src-tauri/src/cli_server/daemon/) | Socket restricted to the owner; connection cap | `cli_integration` |
 | Updater | [`commands/updater.rs`](../src-tauri/src/commands/updater.rs) | Signature verified against the embedded public key | `updater_integrity` |
 | Importers | [`jasper-import`](../crates/jasper-import/), [`import_bridge/`](../src-tauri/src/import_bridge/) | Source path chosen by a native picker opened in Rust (never from JS); per-file and per-entry size caps, depth and step budgets in the crate; writes go through the mutation worker, refuse `..`, symlinks and dot-prefixed paths (`.jasper/`), and stop when the window's vault changes. Airtable and Notion API: token written once via `keychain_set`, read only in Rust by `import_run`, and spent only after a native OK/Cancel dialog (script in the window, plugins included, can call `import_run` but cannot click it); https-only `ureq` transport, no auth header on redirect, 200 MB response cap. OneNote Graph is not offered | crate tests, `import_bridge_integration` |
@@ -175,7 +175,9 @@ including windows created from script. All policy changes go there.
 | Loopback hosts | Allow in debug builds only (dev server); release sends them to the browser |
 | `http`, `https`, `mailto`, `tel`, `sms` | Never loaded in-app; handed to the OS browser |
 | `javascript:`, `vbscript:`, `file:`, `data:` | Deny, no escalation |
-| Anything else, or a URL with control or bidirectional-override characters | Confirm dialog first; "always" is remembered per scheme |
+| `smb:`, `cifs:`, `afp:`, `nfs:`, `search-ms:`, `search:` | Deny. Handing one to the OS makes it connect to a share and offer the user's credentials (an NTLM hash on Windows) |
+| A one-letter scheme (`c:/Windows/...` is a drive path; ShellExecute would run it) | Deny |
+| Anything else, or a URL with control or bidirectional-override characters | Confirm dialog first; an OK is remembered per scheme, except in a Web Viewer child (`wv-*`), which neither uses nor records remembered schemes |
 
 Rules that keep this surface closed:
 
@@ -207,7 +209,7 @@ not covered by tests.
 From [`tauri.conf.json`](../src-tauri/tauri.conf.json):
 
 ```
-default-src 'self'; img-src 'self' asset: http://asset.localhost data: jasper-vault:; media-src 'self' blob: jasper-vault:; frame-src 'self' jasper-vault:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-eval'; worker-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'
+default-src 'self'; img-src 'self' asset: http://asset.localhost data: jasper-vault:; media-src 'self' blob: jasper-vault:; frame-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-eval'; worker-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'
 ```
 
 | Directive | Why it is what it is |
@@ -216,7 +218,7 @@ default-src 'self'; img-src 'self' asset: http://asset.localhost data: jasper-va
 | `worker-src 'self' blob:` | `'self'` for pdf.js. `blob:` because plugins (Dataview) build their Web Workers at run time. A blob worker inherits this policy, so it gets no remote origin. It grants nothing that `'unsafe-eval'` had not already |
 | `connect-src 'self' ipc: http://ipc.localhost` | `fetch` and XHR reach only the app and IPC. No remote origin, ever |
 | `img-src`, `media-src`, `font-src` (default) | Only app assets, `data:` images and vault files. No remote origin. This is what makes theme CSS unable to exfiltrate |
-| `frame-src 'self' jasper-vault:` | No sanitizer emits an `iframe`. Vault responses are unframeable. Never add `http:` or `https:` |
+| `frame-src 'self'` | No sanitizer emits an `iframe`, and the app creates none (canvas PDF nodes use pdf.js like the reading view). Vault responses are unframeable. Never add `jasper-vault:`, `http:` or `https:` |
 | `style-src 'self' 'unsafe-inline'` | Layout writes inline styles; community themes and snippets are injected as style elements. CSS cannot execute script under the rest of this policy |
 | `object-src 'none'`, `base-uri 'self'`, `frame-ancestors 'none'`, `form-action 'none'` | No plugins, no `<base>` redirect, the app cannot be framed, no form submission (the app uses no `<form>`) |
 
@@ -276,7 +278,10 @@ content first gains code execution. That is why the controls above matter.
   ([VAULT.md §4](VAULT.md#4-security-comparison)).
 - **The CLI daemon has no authentication token.** Any process running as the
   same user can drive the app. The Unix socket is set to `0600` just after
-  bind. The Windows named pipe relies on its default security descriptor.
+  bind. The Windows named pipe refuses remote clients and otherwise relies on
+  its default security descriptor (other local users get read access only,
+  which cannot send a request). An explicit DACL needs Windows FFI that has
+  not been written or tested.
 - **The updater public key in `tauri.conf.json` is a placeholder.** Key custody
   and the update endpoint are not finalised ([RELEASE.md §8](RELEASE.md)).
 - **An import walks the whole picked folder into memory first.** The source

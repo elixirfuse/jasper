@@ -174,6 +174,14 @@ file follows it.
   written through it, and nothing is recorded as a failure.
 - **Version history can only put files back** at paths that may sync, never
   into `.jasper/`.
+- **Names that differ only in letter case (or accent encoding) are one file**
+  on macOS and Windows. Two devices on case-sensitive storage can still put
+  `Note.md` and `note.md` on the remote. A device then never downloads one of
+  them over the other, and never deletes the remote copy of the one it could
+  not write; it logs `name-clash` once and leaves both remote files alone. The
+  same holds for a folder (`Dir/` against `dir/`). Accents are compared after
+  NFC composition. On a case-sensitive vault this holds back a local deletion
+  of one twin too (logged, not propagated) until one of them is renamed.
 
 ## 5. Version history
 

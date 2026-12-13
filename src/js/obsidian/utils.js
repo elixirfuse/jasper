@@ -7,13 +7,22 @@
 
 'use strict';
 
-function _stripDangerousYamlKeys(val, depth = 0) {
+// Most nodes the copy below may visit. js-yaml returns an alias as the SAME
+// object, so the parse result stays small, but copying it out expands every
+// shared reference: nested alias lists ("billion laughs") in one note's
+// frontmatter grew exponentially and froze the renderer on every vault open
+// (the metadata snapshot parses every file). The depth cap bounds depth, not
+// breadth. Callers already catch a throw and fall back.
+const _YAML_MAX_NODES = 100000;
+
+function _stripDangerousYamlKeys(val, depth = 0, budget = { left: _YAML_MAX_NODES }) {
+  if (--budget.left < 0) throw new Error('YAML document expands to too many nodes');
   if (depth > 32 || !val || typeof val !== 'object') return val;
-  if (Array.isArray(val)) return val.map(v => _stripDangerousYamlKeys(v, depth + 1));
+  if (Array.isArray(val)) return val.map(v => _stripDangerousYamlKeys(v, depth + 1, budget));
   const out = {};
   for (const key of Object.keys(val)) {
     if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
-    out[key] = _stripDangerousYamlKeys(val[key], depth + 1);
+    out[key] = _stripDangerousYamlKeys(val[key], depth + 1, budget);
   }
   return out;
 }
@@ -200,8 +209,12 @@ function sanitizeHTMLToDom(html) {
   const frag = document.createDocumentFragment();
   const str = String(html ?? '');
   if (!str) return frag;
+  // No data-*: they are not inert here. Delegated handlers (`[data-action]`,
+  // `[data-table-action]`, ...) turn them into app commands, and a plugin
+  // mounts this output in its own views, outside the rendered-content guard
+  // in core/events.js. Same stance as the reading view's allowlist.
   const clean = (typeof DOMPurify !== 'undefined' && typeof DOMPurify.sanitize === 'function')
-    ? DOMPurify.sanitize(str)
+    ? DOMPurify.sanitize(str, { ALLOW_DATA_ATTR: false })
     : str.replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const tpl = document.createElement('template');
   tpl.innerHTML = clean;

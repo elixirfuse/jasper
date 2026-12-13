@@ -1327,6 +1327,7 @@ TRANSLATIONS["ko"] = {
   "sync.log.conflict-copy": "${path}: 다른 기기의 파일을 유지했습니다. 이 기기의 사본은 ${detail}(으)로 저장되었습니다",
   "sync.log.kept-local": "${path}: 이 기기의 파일을 유지하고 다른 기기로 보냈습니다",
   "sync.log.too-large": "${path}: 최대 파일 크기보다 커서 동기화하지 않았습니다",
+  "sync.log.name-clash": "${path}: 이 기기의 ${detail}와(과) 대소문자만 다른 같은 이름이라 다운로드하지 않았습니다",
   "sync.log.download-failed": "${path}: 다운로드할 수 없습니다 (${detail})",
   "sync.log.upload-failed": "${path}: 업로드할 수 없습니다 (${detail})",
   "sync.log.delete-failed": "${path}: 삭제할 수 없습니다 (${detail})",

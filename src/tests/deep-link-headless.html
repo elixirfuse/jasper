@@ -122,15 +122,25 @@ async function clickDialog(which) {
     await handleDeepLinkAction({ action: 'open', vault_id: null, file: 'Missing' });
     assert('not found toast', toasts.some(t => t.includes('Missing')));
 
-    // 5. new: create with collision suffix
-    await handleDeepLinkAction({ action: 'new', vault_id: null, file: 'Inbox/X.md', content: 'hi', mode: 'create' });
+    // 5. new: create asks first (any web page can fire this link), then
+    // creates with a collision suffix
+    let cp = handleDeepLinkAction({ action: 'new', vault_id: null, file: 'Inbox/Y.md', content: 'hi', mode: 'create' });
+    const cdlg = await clickDialog('cancel');
+    await cp;
+    assert('create asks first', !!cdlg && cdlg.textContent.includes('Inbox/Y.md'));
+    assert('cancel creates nothing', !('Inbox/Y.md' in files) && !invocations.some(i => i.cmd === 'create_folder'));
+    cp = handleDeepLinkAction({ action: 'new', vault_id: null, file: 'Inbox/X.md', content: 'hi', mode: 'create' });
+    await clickDialog('ok');
+    await cp;
     assert('create never overwrites existing', files['Inbox/X.md'] === 'old' && files['Inbox/X 1.md'] === 'hi');
     assert('folder ensured + tree reloaded', invocations.some(i => i.cmd === 'create_folder' && i.args.rel === 'Inbox') && log.includes('reload'));
     assert('created note opened', opened[opened.length - 1].rel === 'Inbox/X 1.md');
 
     // 6. silent
     const before = opened.length;
-    await handleDeepLinkAction({ action: 'new', vault_id: null, file: 'S.md', content: '', mode: 'create', silent: true });
+    cp = handleDeepLinkAction({ action: 'new', vault_id: null, file: 'S.md', content: '', mode: 'create', silent: true });
+    await clickDialog('ok');
+    await cp;
     assert('silent creates without opening', 'S.md' in files && opened.length === before);
 
     // 7. append behind confirm

@@ -1327,6 +1327,7 @@ TRANSLATIONS["vi"] = {
   "sync.log.conflict-copy": "${path}: tệp của thiết bị kia được giữ. Bản sao của thiết bị này được lưu thành ${detail}",
   "sync.log.kept-local": "${path}: tệp trên thiết bị này được giữ và gửi tới các thiết bị khác",
   "sync.log.too-large": "${path}: lớn hơn kích thước tệp tối đa nên không được đồng bộ",
+  "sync.log.name-clash": "${path}: không tải xuống vì ${detail} trên thiết bị này có cùng tên, chỉ khác chữ hoa/thường",
   "sync.log.download-failed": "${path}: không thể tải xuống (${detail})",
   "sync.log.upload-failed": "${path}: không thể tải lên (${detail})",
   "sync.log.delete-failed": "${path}: không thể xóa (${detail})",

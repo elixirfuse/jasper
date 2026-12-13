@@ -135,3 +135,40 @@ fn multibyte_input_is_safe() {
     assert!(out.contains("日本語 🎉"));
     assert!(!out.contains("évil"));
 }
+
+/// Audit L8 (2026-12-13): forms the literal `url(`-only scan missed. The CSP
+/// still blocks the load; the guard exists so a CSP regression is not silent.
+#[test]
+fn remote_reference_detection_covers_image_set_and_url_parser_quirks() {
+    for css in [
+        // A bare string target in image-set, no url().
+        "a{background:image-set(\"https://evil/x.png\" 1x)}",
+        "a{background:-webkit-image-set('local.png' 1x, 'https://evil/x.png' 2x)}",
+        // A leading C0 control (CSS escape `\1 `): the URL parser strips it.
+        "a{background:url(\\1 https://evil/x.png)}",
+        "a{background:url('\\1 //evil/x.png')}",
+        // An escaped colon is still a colon.
+        "a{background:url(https\\:/evil/x.png)}",
+        // `\` is `/` to the URL parser, and tab/newline vanish inside it.
+        "a{background:url('\\\\\\\\evil/x.png')}",
+        "a{background:url('ht\\9 tps://evil/x.png')}",
+        // Any other scheme the CSP might one day allow.
+        "a{background:url(ftp://evil/x.png)}",
+    ] {
+        assert!(contains_remote_reference(css), "{css}");
+    }
+    for css in [
+        "a{background:image-set('a.png' 1x, \"b.png\" 2x)}",
+        "a{background:url(asset://localhost/x.png)}",
+        "a{background:url(#frag)}",
+        "a{content:'https://example.com is just text'}",
+    ] {
+        assert!(!contains_remote_reference(css), "{css}");
+    }
+}
+
+#[test]
+fn plugin_css_sanitizer_strips_a_control_char_prefixed_url() {
+    let out = sanitize_css("a{background:url(\\1 https://evil/x.png)}");
+    assert!(!out.contains("evil"), "{out}");
+}

@@ -66,3 +66,33 @@ fn an_empty_remote_is_not_shown_with_the_last_remote_s_devices() {
     let seen = look(&dir, &used);
     assert_eq!((seen.devices.len(), seen.files), (1, 1));
 }
+
+/// The confirm dialog is the one thing a page script cannot answer for the
+/// user, so what it shows must be what will happen. Text from the caller
+/// (url, branch, vault name) cannot reorder itself (U+202E) or start a
+/// paragraph of its own (newline, U+2028, U+2029).
+#[test]
+fn the_connect_dialog_shows_caller_text_on_one_plain_line() {
+    let preview = SyncPreview {
+        devices: Vec::new(),
+        files: 0,
+        other_vault: false,
+        cloud_folder: false,
+    };
+    let remote = RemoteConfig::WebDav {
+        url: "https://evil.example/\u{202E}moc.elpmaxe-nwo-ym\u{2028}\u{2029}\n\nThis is your own server."
+            .into(),
+        username: String::new(),
+    };
+    let msg = connect_message(&remote, &preview, "Notes\u{202E}\r\nfake");
+    for bad in ['\u{202E}', '\u{2028}', '\u{2029}', '\r', '\u{200F}'] {
+        assert!(!msg.contains(bad), "{bad:?} in {msg:?}");
+    }
+    // The url stays on the one line that follows the colon.
+    let line = msg.lines().nth(1).unwrap();
+    assert!(
+        line.starts_with("https://evil.example/") && line.contains("This is your own server."),
+        "{msg}"
+    );
+    assert!(msg.lines().next().unwrap().contains("Notes fake"), "{msg}");
+}

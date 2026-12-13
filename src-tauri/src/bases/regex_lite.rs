@@ -249,6 +249,14 @@ fn match_atoms(
             while ti + max_run < text.len() && atom_matches(&first.kind, text[ti + max_run]) {
                 max_run += 1;
             }
+            // The scan is work too: uncharged, `a*$` on a long `aaa...b` cost
+            // O(L) per start (O(L^2) in all) while staying under the budget.
+            *steps += max_run as u64;
+            if *steps > MAX_STEPS {
+                return Err(BaseParseError::Filter(
+                    "regex evaluation budget exceeded".to_string(),
+                ));
+            }
             if max_run < min {
                 return Ok(None);
             }
@@ -468,5 +476,20 @@ mod tests {
     fn overlong_pattern_is_rejected_by_compile() {
         let pat = "a".repeat(MAX_PATTERN_LEN + 1);
         assert!(compile(&pat).is_err());
+    }
+
+    /// The greedy run scan was not charged to the budget, so an unanchored
+    /// `a*$` cost O(L) per start position (O(L^2) total) on a long `aaa...b`
+    /// value while staying under it: ~45 s per note, under the cache lock.
+    #[test]
+    fn star_scans_count_against_the_step_budget() {
+        let text = format!("{}b", "a".repeat(50_000));
+        let started = std::time::Instant::now();
+        let _ = is_match("a*$", &text);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "took {:?}",
+            started.elapsed()
+        );
     }
 }

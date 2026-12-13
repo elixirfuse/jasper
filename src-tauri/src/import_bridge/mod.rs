@@ -97,9 +97,10 @@ pub fn requires_confirmation(id: FormatId) -> bool {
 /// be worded by whatever script called `import_run`.
 pub fn api_confirm_message(id: FormatId, output_folder: &str) -> String {
     let dest = if output_folder.is_empty() {
-        importer_for(id).default_output_folder()
+        importer_for(id).default_output_folder().to_owned()
     } else {
-        output_folder
+        // From the caller: one plain line, so it cannot reword the dialog.
+        jasper_core::security::single_line_display(output_folder)
     };
     format!(
         "Jasper will connect to {} with the token saved in your keychain and \

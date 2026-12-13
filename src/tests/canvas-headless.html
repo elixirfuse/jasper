@@ -662,6 +662,41 @@ const FIXTURE_CANVAS = JSON.stringify({
     );
   }
 
+  // ── Audit L5 (2026-12-13): a PDF file node renders through the shared
+  // pdf.js rasterizer (page 1 to a <canvas>, no scripting, no links), never
+  // an <iframe>: the app has no frames, and `jasper-vault://` replies carry
+  // `X-Frame-Options: DENY` anyway.
+  {
+    const hadTauri = 'window.__TAURI__' in window ? window.__TAURI__ : undefined;
+    window.__TAURI__ = window.__TAURI__ || {};
+    window.api = { getResourceUrl: (rel) => Promise.resolve('jasper-vault://localhost/tok/' + rel) };
+    const asked = [];
+    window._renderPdfPreview = (src) => {
+      asked.push(src);
+      const c = document.createElement('canvas');
+      c.className = 'pdf-embed-canvas';
+      return Promise.resolve(c);
+    };
+    const nodeEl = document.createElement('div');
+    const contentEl = document.createElement('div');
+    nodeEl.appendChild(contentEl);
+    container.appendChild(nodeEl);
+    _canvasRenderFileNode({}, { id: 'p1', type: 'file', file: 'Docs/paper.pdf' }, nodeEl, contentEl, null);
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    assert(
+      'a canvas PDF node never creates an <iframe>',
+      !contentEl.querySelector('iframe'),
+      contentEl.innerHTML,
+    );
+    assert(
+      'a canvas PDF node renders page 1 through _renderPdfPreview',
+      asked.length === 1 && asked[0].endsWith('Docs/paper.pdf') && !!contentEl.querySelector('canvas.pdf-embed-canvas'),
+      'asked=' + JSON.stringify(asked) + ' html=' + contentEl.innerHTML,
+    );
+    nodeEl.remove();
+    if (hadTauri === undefined) delete window.__TAURI__;
+  }
+
   printResults();
 })();
 </script>

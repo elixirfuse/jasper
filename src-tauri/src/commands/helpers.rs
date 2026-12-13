@@ -317,6 +317,9 @@ pub(crate) fn open_vault_root(
     if !canonical.is_dir() {
         return Err(VaultError::InvalidPath("not a directory".into()));
     }
+    // Every `.jasper/*` writer joins the path directly: refuse a `.jasper`
+    // that leads out of the vault before anything is read from or written to it.
+    crate::security::ensure_app_dir_contained(&canonical, crate::config::VAULT_CONFIG_DIR)?;
     let tree = fsio::read_tree(&canonical)?;
 
     // The metadata index is built in the background once the vault is open

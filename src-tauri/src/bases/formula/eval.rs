@@ -27,6 +27,12 @@ const MAX_TOFIXED_DIGITS: usize = 100;
 /// significant digits, so 15 is the meaningful ceiling.
 const MAX_ROUND_DIGITS: i32 = 15;
 
+/// Largest value (string bytes plus list items, see [`value_size`]) a formula
+/// may build. Memoized `formula.f + formula.f` doubles a value per formula,
+/// so without a cap 40 formulas ask for terabytes and abort the process. The
+/// depth cap and token cap bound the tree, not the size of what it builds.
+const MAX_VALUE_SIZE: usize = 1 << 20;
+
 enum CacheSlot {
     /// Sentinel written before evaluating a named formula — a re-entrant
     /// lookup of the same name (directly or transitively) hits this and
@@ -66,6 +72,15 @@ impl<'a> FormulaContext<'a> {
     /// [`Value::Null`] (matches `oY.getByIdentifier`'s fallback: an unknown
     /// identifier is a missing property, not a hard error).
     pub fn get_formula_value(&self, name: &str) -> Result<Value, BaseParseError> {
+        self.formula_value_at(name, 0)
+    }
+
+    /// [`Self::get_formula_value`] reached from inside another expression at
+    /// `depth`. The referenced formula continues that depth instead of
+    /// starting at 0: a chain `f0: formula.f1`, `f1: formula.f2`, ... would
+    /// otherwise get a fresh [`MAX_NESTING_DEPTH`] per link and overflow the
+    /// stack.
+    fn formula_value_at(&self, name: &str, depth: usize) -> Result<Value, BaseParseError> {
         if let Some(slot) = self.cache.borrow().get(name) {
             return match slot {
                 CacheSlot::InProgress => Err(BaseParseError::Formula(format!(
@@ -80,7 +95,7 @@ impl<'a> FormulaContext<'a> {
         self.cache
             .borrow_mut()
             .insert(name.to_string(), CacheSlot::InProgress);
-        match parse_formula(text).and_then(|expr| eval_expr(&expr, self)) {
+        match parse_formula(text).and_then(|expr| eval_expr_depth(&expr, self, depth)) {
             Ok(v) => {
                 self.cache
                     .borrow_mut()
@@ -127,11 +142,16 @@ fn resolve_ident(name: &str, ctx: &FormulaContext) -> Result<Value, BaseParseErr
     }
 }
 
-fn eval_property(base: &Expr, field: &str, ctx: &FormulaContext) -> Result<Value, BaseParseError> {
+fn eval_property(
+    base: &Expr,
+    field: &str,
+    ctx: &FormulaContext,
+    depth: usize,
+) -> Result<Value, BaseParseError> {
     if let Expr::Ident(name) = base {
         match name.as_str() {
             "note" | "this" => return Ok(frontmatter_value(ctx, field)),
-            "formula" => return ctx.get_formula_value(field),
+            "formula" => return ctx.formula_value_at(field, depth),
             // `file.*` implicit properties (name/path/ctime/mtime/tags/…)
             // need vault metadata this evaluator has no handle to yet.
             "file" => return Ok(Value::Null),
@@ -337,7 +357,9 @@ fn eval_binary_depth(
             } else {
                 // "typed" per the deep-dive card's arithmetic table: `+` on
                 // anything involving a non-number is string concatenation.
-                Value::Str(format!("{}{}", l.display_string(), r.display_string()))
+                let (l, r) = (l.display_string(), r.display_string());
+                check_size(l.len().saturating_add(r.len()))?;
+                Value::Str(l + &r)
             }
         }
         BinOp::Sub => Value::Number(l.as_number()? - r.as_number()?),
@@ -370,6 +392,47 @@ fn eval_expr(expr: &Expr, ctx: &FormulaContext) -> Result<Value, BaseParseError>
     eval_expr_depth(expr, ctx, 0)
 }
 
+/// Bytes of string plus one per list item. Recursion is bounded by list
+/// nesting, which the shared evaluation depth caps.
+fn value_size(v: &Value) -> usize {
+    match v {
+        Value::Str(s) => s.len(),
+        Value::List(items) => items
+            .iter()
+            .fold(items.len(), |acc, i| acc.saturating_add(value_size(i))),
+        _ => 1,
+    }
+}
+
+fn check_size(size: usize) -> Result<(), BaseParseError> {
+    if size > MAX_VALUE_SIZE {
+        return Err(BaseParseError::Formula(format!(
+            "formula value exceeds the maximum size of {MAX_VALUE_SIZE} bytes"
+        )));
+    }
+    Ok(())
+}
+
+/// Evaluate list items or call arguments, refusing once their total size
+/// passes [`MAX_VALUE_SIZE`]. Checked per item, so a list of a few thousand
+/// references to one large memoized value stops at the cap instead of after
+/// cloning every one of them.
+fn eval_all(
+    exprs: &[Expr],
+    ctx: &FormulaContext,
+    depth: usize,
+) -> Result<Vec<Value>, BaseParseError> {
+    let mut out = Vec::with_capacity(exprs.len());
+    let mut total = 0usize;
+    for e in exprs {
+        let v = eval_expr_depth(e, ctx, depth)?;
+        total = total.saturating_add(value_size(&v)).saturating_add(1);
+        check_size(total)?;
+        out.push(v);
+    }
+    Ok(out)
+}
+
 fn eval_expr_depth(
     expr: &Expr,
     ctx: &FormulaContext,
@@ -386,27 +449,16 @@ fn eval_expr_depth(
         Expr::Bool(b) => Ok(Value::Bool(*b)),
         Expr::Number(n) => Ok(Value::Number(*n)),
         Expr::Str(s) => Ok(Value::Str(s.clone())),
-        Expr::List(items) => Ok(Value::List(
-            items
-                .iter()
-                .map(|e| eval_expr_depth(e, ctx, d))
-                .collect::<Result<_, _>>()?,
-        )),
+        Expr::List(items) => Ok(Value::List(eval_all(items, ctx, d)?)),
         Expr::Ident(name) => resolve_ident(name, ctx),
-        Expr::Property(base, field) => eval_property(base, field, ctx),
+        Expr::Property(base, field) => eval_property(base, field, ctx, d),
         Expr::MethodCall(base, method, args) => {
             let base_val = eval_expr_depth(base, ctx, d)?;
-            let arg_vals = args
-                .iter()
-                .map(|a| eval_expr_depth(a, ctx, d))
-                .collect::<Result<Vec<_>, _>>()?;
+            let arg_vals = eval_all(args, ctx, d)?;
             call_method(&base_val, method, &arg_vals)
         }
         Expr::FnCall(name, args) => {
-            let arg_vals = args
-                .iter()
-                .map(|a| eval_expr_depth(a, ctx, d))
-                .collect::<Result<Vec<_>, _>>()?;
+            let arg_vals = eval_all(args, ctx, d)?;
             call_global(name, &arg_vals)
         }
         Expr::Index(base, idx) => {

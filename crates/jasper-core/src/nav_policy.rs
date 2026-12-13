@@ -6,7 +6,21 @@ use crate::security::is_bidi_override;
 /// `vbscript`), local files (`file`, the CVE-2023-2110 traversal vector), and
 /// inline documents (`data`). Shared by link classification here and the
 /// Tauri webview's navigation policy.
-pub const DENIED_SCHEMES: &[&str] = &["javascript", "vbscript", "file", "data"];
+/// `smb`/`cifs`/`afp`/`nfs` and Windows `search-ms`/`search` make the OS
+/// connect to a share and offer the user's credentials (NTLM hash), so they
+/// are denied like `file:` rather than offered to the OS.
+pub const DENIED_SCHEMES: &[&str] = &[
+    "javascript",
+    "vbscript",
+    "file",
+    "data",
+    "smb",
+    "cifs",
+    "afp",
+    "nfs",
+    "search-ms",
+    "search",
+];
 
 /// Schemes handed to the OS (browser, mail, phone) rather than loaded in-app.
 pub const EXTERNAL_SCHEMES: &[&str] = &["http", "https", "mailto", "tel", "sms"];

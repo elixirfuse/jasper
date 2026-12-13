@@ -53,9 +53,39 @@ impl From<std::io::Error> for VaultError {
 
 /// Reserved DOS device names (case-insensitive). These names target system
 /// devices even with extensions (`CON.txt`, `CON.tar.gz`, `NUL.md`, `COM1.log`).
+/// `CONIN$`/`CONOUT$` and the superscript-digit ports (`COM¹`) open devices
+/// too.
 const RESERVED_DOS_NAMES: &[&str] = &[
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    "CONIN$",
+    "CONOUT$",
+    "COM1",
+    "COM2",
+    "COM3",
+    "COM4",
+    "COM5",
+    "COM6",
+    "COM7",
+    "COM8",
+    "COM9",
+    "COM\u{b9}",
+    "COM\u{b2}",
+    "COM\u{b3}",
+    "LPT1",
+    "LPT2",
+    "LPT3",
+    "LPT4",
+    "LPT5",
+    "LPT6",
+    "LPT7",
+    "LPT8",
+    "LPT9",
+    "LPT\u{b9}",
+    "LPT\u{b2}",
+    "LPT\u{b3}",
 ];
 
 /// Pure lexical validation for a vault-relative path (no filesystem access).
@@ -151,7 +181,23 @@ fn resolve_checked(root: &Path, rel: &str, allow_root: bool) -> Result<PathBuf, 
     if !canonical.starts_with(root) {
         return Err(VaultError::OutsideVault);
     }
+    // A hidden folder (`.jasper`, `.trash`) is reached only by naming it.
+    // Windows canonicalization expands 8.3 short names, so `JASPER~1/plugins`
+    // shows up here as `.jasper/plugins`; a symlink into one does the same.
+    if !has_hidden_component(rel_path) {
+        let inside = canonical.strip_prefix(root).unwrap_or(Path::new(""));
+        if has_hidden_component(inside) {
+            return Err(VaultError::OutsideVault);
+        }
+    }
     Ok(canonical)
+}
+
+fn has_hidden_component(p: &Path) -> bool {
+    p.components().any(|c| match c {
+        Component::Normal(s) => s.to_string_lossy().starts_with('.'),
+        _ => false,
+    })
 }
 
 /// Validate a single path-component name against Windows filename hazards.
@@ -221,6 +267,23 @@ pub fn ensure_parent_dirs(root: &Path, rel: &str) -> Result<(), VaultError> {
     Ok(())
 }
 
+/// An app-owned folder (`.jasper`) that exists in any form must resolve
+/// inside the vault. Writers join `root/.jasper/...` directly, so a planted
+/// symlink out of the vault (synced folders and git remotes carry symlinks)
+/// would send every config write to its target. A link that points nowhere
+/// is refused as well: creating its target would make it live. Missing is
+/// fine, the app creates a real folder.
+pub fn ensure_app_dir_contained(root: &Path, rel: &str) -> Result<(), VaultError> {
+    let dir = root.join(rel);
+    if std::fs::symlink_metadata(&dir).is_err() {
+        return Ok(());
+    }
+    match dir.canonicalize() {
+        Ok(canon) if canon.starts_with(root) => Ok(()),
+        _ => Err(VaultError::OutsideVault),
+    }
+}
+
 /// Vault-relative forward-slashed path of `abs` under `root`.
 pub fn rel_of(root: &Path, abs: &Path) -> Result<String, VaultError> {
     Ok(abs
@@ -261,6 +324,31 @@ pub fn is_bidi_override(ch: char) -> bool {
 /// Legitimate in RTL prose, stripped in filenames/URIs/identifiers.
 pub fn is_bidi_directional_mark(ch: char) -> bool {
     matches!(ch, '\u{061C}' | '\u{200E}' | '\u{200F}')
+}
+
+/// Caller-supplied text for a native confirm dialog, as one plain line: no direction overrides or marks
+/// (U+202E can make `moc.live` read as `evil.com`), no zero-width
+/// characters, and every line break or control character becomes a space,
+/// so the text cannot start a paragraph of its own in the dialog.
+pub fn single_line_display(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        if is_bidi_override(ch)
+            || is_bidi_directional_mark(ch)
+            || matches!(ch, '\u{200B}'..='\u{200D}' | '\u{FEFF}')
+        {
+            continue;
+        }
+        let ch = if ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}' | '\u{85}') {
+            ' '
+        } else {
+            ch
+        };
+        if !(ch.is_whitespace() && out.ends_with(char::is_whitespace)) {
+            out.push(ch);
+        }
+    }
+    out.trim().to_owned()
 }
 
 /// Strips Trojan-Source BiDi overrides/isolates and unsafe control characters

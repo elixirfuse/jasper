@@ -46,7 +46,7 @@
    which is subject to the CSP `connect-src` directive. `connect-src` in
    tauri.conf.json is deliberately `'self' ipc: http://ipc.localhost` — it
    does NOT include `jasper-vault:` (see reading_view.js's _rewriteMediaSrcs
-   doc comment: that scheme is scoped to img-src/media-src/frame-src, i.e.
+   doc comment: that scheme is scoped to img-src/media-src, i.e.
    native resource loads, not JS-initiated fetch). If that turns out to block
    the byte fetch in the live Tauri webview, the failure degrades gracefully
    (see the catch block below — the original <img> is left in place, same

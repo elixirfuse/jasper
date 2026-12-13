@@ -171,6 +171,18 @@ async function _handleCommunityToggle(cb, listEl) {
   const manifest = _communityPluginsList.find(p => p.id === id);
   const status = _communityStatusMap[id];
   if (cb.checked) {
+    // main.js changed since it was trusted: the toggle is not a review, so
+    // it goes through the same "this changed" confirm as Re-trust.
+    if (status?.trust_status === 'changed') {
+      cb.checked = false;
+      await _handleCommunityRetrust(id);
+      return;
+    }
+    // No hash = nothing was reviewed: never trust whatever is on disk now.
+    if (!status?.main_hash) {
+      cb.checked = false;
+      return;
+    }
     if (!(await _confirmCompatIfNeeded(manifest, status?.compat))) {
       cb.checked = false;
       return;
@@ -178,7 +190,7 @@ async function _handleCommunityToggle(cb, listEl) {
     _communityEnabledSet.add(id);
     if (state.activeVaultId) {
       try {
-        await api.trustPlugin(state.activeVaultId, id, status?.main_hash || null);
+        await api.trustPlugin(state.activeVaultId, id, status.main_hash);
       } catch (err) {
         console.error('[settings] trustPlugin failed for', id, err);
         _communityEnabledSet.delete(id);

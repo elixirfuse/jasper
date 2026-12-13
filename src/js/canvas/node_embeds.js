@@ -136,21 +136,24 @@ function _canvasRenderFileNode(state, node, nodeEl, contentEl, placeholderEl) {
   }
 
   if (ext === 'pdf') {
-    _canvasSafeVaultUrl(resolvedPath).then(url => {
-      if (contentEl._renderSeq !== seq || !contentEl.isConnected) return;
-      if (!url) {
-        const fb = document.createElement('div');
-        fb.className = 'canvas-file-fallback';
-        fb.textContent = `PDF: ${base}`;
-        contentEl.appendChild(fb);
-        return;
-      }
-      const frame = document.createElement('iframe');
-      frame.className = 'canvas-pdf-frame';
-      const pageHash = /^#page=\d+$/i.test(subpath) ? subpath : '';
-      frame.src = url + pageHash;
-      contentEl.appendChild(frame);
-    });
+    // Page 1 through the shared pdf.js rasterizer (postprocessors/pdf.js):
+    // no scripting, no links, no <iframe> (the app embeds no frames, and
+    // `jasper-vault://` replies carry `X-Frame-Options: DENY`).
+    const fallback = () => {
+      const fb = document.createElement('div');
+      fb.className = 'canvas-file-fallback';
+      fb.textContent = `PDF: ${base}`;
+      contentEl.appendChild(fb);
+    };
+    _canvasSafeVaultUrl(resolvedPath)
+      .then(url => (url && typeof window._renderPdfPreview === 'function' ? window._renderPdfPreview(url) : null))
+      .then(canvas => {
+        if (contentEl._renderSeq !== seq || !contentEl.isConnected) return;
+        if (!canvas) { fallback(); return; }
+        canvas.classList.add('canvas-pdf-page');
+        contentEl.appendChild(canvas);
+      })
+      .catch(() => { if (contentEl._renderSeq === seq && contentEl.isConnected) fallback(); });
     return;
   }
 

@@ -327,8 +327,12 @@ pub fn rename_at(root: &Path, from: &str, to: &str) -> Result<RenameResult, Vaul
 /// `<vault>/.trash/` (hidden by [`read_tree`]). Name collisions get a
 /// `{nanos}-` prefix. Used by `delete_at`'s `"trash"` mode.
 fn move_to_vault_trash(root: &Path, abs: &Path) -> Result<(), VaultError> {
+    // Contained create: a synced vault can ship `.trash` as a symlink, and
+    // following it moved deleted notes out of the vault (for example into
+    // `~/Library/LaunchAgents`). The leaf name is a placeholder: only the
+    // parent folder is created and checked.
+    crate::security::ensure_parent_dirs(root, ".trash/_")?;
     let trash = root.join(".trash");
-    std::fs::create_dir_all(&trash)?;
     let name = abs
         .file_name()
         .ok_or_else(|| VaultError::InvalidPath("no file name".into()))?;

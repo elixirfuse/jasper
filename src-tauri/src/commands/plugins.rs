@@ -171,10 +171,26 @@ pub async fn read_plugin_file(
 }
 
 /// Canonicalize `dir` and verify it lives under `<vault>/.jasper/plugins`.
+/// `plugins_dir(root)`, refused when it (or `.jasper`) is a link that leads
+/// out of the vault: a synced vault can ship one, and a new install or a
+/// `data.json` write used to land at the link's target. Canonical when it
+/// exists; the plain join when nothing is there yet (`create_dir_all` fails
+/// on a dangling link, and [`crate::security::ensure_parent_dirs`] creates it
+/// contained).
+fn contained_plugins_dir(root: &Path) -> Result<PathBuf, VaultError> {
+    let base = plugins_dir(root);
+    match std::fs::canonicalize(&base) {
+        Ok(canon) if canon.starts_with(root) => Ok(canon),
+        Ok(_) => Err(VaultError::OutsideVault),
+        Err(_) if base.symlink_metadata().is_err() => Ok(base),
+        Err(e) => Err(VaultError::Io(e.to_string())),
+    }
+}
+
 fn resolve_plugin_dir_from_abs(root: &Path, dir: &str) -> Result<PathBuf, VaultError> {
     let canon_dir =
         std::fs::canonicalize(Path::new(dir)).map_err(|e| VaultError::Io(e.to_string()))?;
-    let allowed = std::fs::canonicalize(plugins_dir(root)).unwrap_or_else(|_| plugins_dir(root));
+    let allowed = contained_plugins_dir(root)?;
     // Exactly one level below the plugins root: rejects the root itself (shared
     // `.jasper/plugins/data.json`) and nested dirs that no scan would produce.
     if canon_dir.parent() != Some(allowed.as_path()) {
@@ -292,7 +308,7 @@ fn resolve_plugin_dir(root: &Path, plugin_id: &str) -> Result<PathBuf, VaultErro
     }
     // Rejects reserved DOS names (CON), NTFS ADS (`:`), trailing dot/space.
     crate::security::validate_component_name(std::ffi::OsStr::new(plugin_id))?;
-    let base = plugins_dir(root);
+    let base = contained_plugins_dir(root)?;
     let target = base.join(plugin_id);
     if target.exists() {
         let canon = std::fs::canonicalize(&target).map_err(|e| VaultError::Io(e.to_string()))?;
@@ -478,7 +494,10 @@ pub(crate) fn install_plugin_from_dir(
     // copy failed mid-way (copy depth cap, permissions). Build a temp
     // sibling first, then swap: the long copy runs before any delete, and a
     // failed copy leaves the existing install untouched.
-    let base = plugins_dir(root);
+    // Create `.jasper/plugins` contained before anything is written under it.
+    let rel = plugins_dir(Path::new("")).join(&manifest.id);
+    crate::security::ensure_parent_dirs(root, &rel.to_string_lossy())?;
+    let base = contained_plugins_dir(root)?;
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -834,20 +853,23 @@ pub async fn list_plugin_statuses(
     .await
 }
 
+/// Trust pins the hash the user reviewed, so one must be given: with none,
+/// trust would pin whatever `main.js` holds at the moment of the call.
 fn verify_expected_hash(live: &str, expected: Option<&str>) -> Result<(), SettingsError> {
-    if let Some(exp) = expected {
-        if live != exp {
-            return Err(SettingsError::Io(
-                "plugin main.js changed since review".to_string(),
-            ));
-        }
+    match expected {
+        Some(exp) if exp == live => Ok(()),
+        Some(_) => Err(SettingsError::Io(
+            "plugin main.js changed since review".to_string(),
+        )),
+        None => Err(SettingsError::Io(
+            "plugin trust needs the reviewed main.js hash".to_string(),
+        )),
     }
-    Ok(())
 }
 
 /// Record per-device trust and pin `main.js`'s SHA-256 digest for `plugin_id`
-/// under `vault_id`, then persist the global config. When `expected_hash` is
-/// supplied, fails if `main.js` changed between review and trust click.
+/// under `vault_id`, then persist the global config. Fails unless
+/// `expected_hash` is the live hash: `main.js` must be what was reviewed.
 #[tauri::command]
 pub fn trust_plugin(
     app: AppHandle,
@@ -1030,6 +1052,7 @@ pub async fn plugin_request_url(req: PluginHttpRequest) -> Result<PluginHttpResp
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::VAULT_CONFIG_DIR;
     use crate::plugins::plugins_dir;
     use std::fs;
 
@@ -1315,6 +1338,47 @@ mod tests {
         fs::write(dir.join(MAIN_FILE), "module.exports={};").unwrap();
     }
 
+    /// A synced vault can ship `.jasper/plugins` as a symlink. Installing a
+    /// new plugin used to create `<link target>/<id>/` because the base was
+    /// never checked: only an id that already existed was canonicalized.
+    #[cfg(unix)]
+    #[test]
+    fn install_refuses_a_symlinked_plugins_folder() {
+        let vault = tempfile::tempdir().unwrap();
+        let root = vault.path().canonicalize().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.join(VAULT_CONFIG_DIR)).unwrap();
+        std::os::unix::fs::symlink(outside.path(), plugins_dir(&root)).unwrap();
+        let src = tempfile::tempdir().unwrap();
+        write_sample_plugin(src.path(), "new-plug");
+
+        let result =
+            install_plugin_from_dir(&root, &src.path().to_string_lossy(), &BTreeSet::new());
+
+        assert!(
+            matches!(result, Err(VaultError::OutsideVault)),
+            "{result:?}"
+        );
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plugin_data_refuses_a_symlinked_plugins_folder() {
+        let vault = tempfile::tempdir().unwrap();
+        let root = vault.path().canonicalize().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::create_dir_all(outside.path().join("p")).unwrap();
+        fs::create_dir_all(root.join(VAULT_CONFIG_DIR)).unwrap();
+        std::os::unix::fs::symlink(outside.path(), plugins_dir(&root)).unwrap();
+        let dir = plugins_dir(&root).join("p").to_string_lossy().into_owned();
+
+        let result = write_plugin_data_at(&root, &dir, &serde_json::json!({"a": 1}));
+
+        assert!(result.is_err(), "{result:?}");
+        assert!(!outside.path().join("p").join(DATA_FILE).exists());
+    }
+
     #[test]
     fn install_quarantines_preexisting_data_json_when_untrusted() {
         let (_guard, root, _plugin_dir) = setup_vault();
@@ -1492,7 +1556,7 @@ mod tests {
 
     #[test]
     fn verify_expected_hash_rejects_mismatch_and_accepts_match() {
-        assert!(verify_expected_hash("abc", None).is_ok());
+        assert!(verify_expected_hash("abc", None).is_err());
         assert!(verify_expected_hash("abc", Some("abc")).is_ok());
         assert!(verify_expected_hash("abc", Some("def")).is_err());
     }

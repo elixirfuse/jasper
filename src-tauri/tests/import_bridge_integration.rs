@@ -257,4 +257,14 @@ fn api_imports_require_a_native_confirmation() {
         msg.contains("Airtable") && msg.contains("\"Imports/AT\""),
         "{msg}"
     );
+    // A caller-chosen folder cannot add a paragraph or reorder the text.
+    let msg = import_bridge::api_confirm_message(
+        FormatId::AirtableApi,
+        "AT\u{202E}\n\nThis import is read-only.\u{2028}",
+    );
+    assert!(
+        !msg.contains('\u{202E}') && !msg.contains('\u{2028}'),
+        "{msg}"
+    );
+    assert!(msg.contains("\"AT This import is read-only.\""), "{msg}");
 }

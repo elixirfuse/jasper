@@ -94,3 +94,26 @@ fn pdf_and_image_embeds_stay_img() {
         "image embed changed: {html}"
     );
 }
+
+#[test]
+fn comment_markers_inside_and_outside_code_strip_correctly() {
+    let s = "a %%hidden%% b `x %% y` c\n```\n%%\n```\n%%gone%% d";
+    assert_eq!(
+        super::strip_comments(s),
+        "a  b `x %% y` c\n```\n%%\n```\n d"
+    );
+}
+
+/// Every `%%` marker used to be checked against every code span:
+/// O(markers x spans). A note of "`a`%%" repeated is all of both.
+#[test]
+fn strip_comments_is_linear_in_markers_and_code_spans() {
+    let s = "`a`%%".repeat(60_000);
+    let started = std::time::Instant::now();
+    let _ = super::strip_comments(&s);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "took {:?}",
+        started.elapsed()
+    );
+}

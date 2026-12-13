@@ -145,6 +145,9 @@ async function _deepLinkNew(p) {
     }
   }
   // Create: never touches an existing note; collisions get " 1", " 2", ...
+  // Asks first like every other write: any web page can fire this link, and
+  // without the dialog a loop of them filled the open vault with notes.
+  if (!(await _deepLinkConfirmWrite(base, 'create'))) return;
   await _ensureDeepLinkFolders(base);
   let rel = null;
   for (let i = 0; i < 100 && rel == null; i++) {

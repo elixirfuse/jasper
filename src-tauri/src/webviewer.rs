@@ -66,19 +66,43 @@ fn is_public_ip(ip: IpAddr) -> bool {
                 || v4.is_link_local()
                 || v4.is_broadcast()
                 || v4.is_multicast()
-                || (a == 100 && (64..128).contains(&b)))
+                || (a == 100 && (64..128).contains(&b))
+                // 198.18.0.0/15 (benchmarking, often used internally) and
+                // 240.0.0.0/4 (reserved, includes broadcast).
+                || (a == 198 && (b == 18 || b == 19))
+                || a >= 240)
         }
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(v4) => is_public_ip(IpAddr::V4(v4)),
-            None => {
-                let first = v6.segments()[0];
-                !(v6.is_loopback()
-                    || v6.is_unspecified()
-                    || v6.is_multicast()
-                    || (first & 0xfe00) == 0xfc00
-                    || (first & 0xffc0) == 0xfe80)
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped().or_else(|| embedded_v4(v6)) {
+                return is_public_ip(IpAddr::V4(v4));
             }
-        },
+            let seg = v6.segments();
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (seg[0] & 0xfe00) == 0xfc00
+                || (seg[0] & 0xffc0) == 0xfe80
+                // 64:ff9b:1::/48, local-use NAT64: translates to private space.
+                || (seg[0] == 0x64 && seg[1] == 0xff9b && seg[2] == 1))
+        }
+    }
+}
+
+/// The IPv4 address a gateway connects to for a NAT64 (`64:ff9b::/96`) or
+/// 6to4 (`2002::/16`) address. Judged as that IPv4 address.
+fn embedded_v4(v6: std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
+    let s = v6.segments();
+    let v4 = |hi: u16, lo: u16| {
+        let [a, b] = hi.to_be_bytes();
+        let [c, d] = lo.to_be_bytes();
+        std::net::Ipv4Addr::new(a, b, c, d)
+    };
+    if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+        Some(v4(s[6], s[7]))
+    } else if s[0] == 0x2002 {
+        Some(v4(s[1], s[2]))
+    } else {
+        None
     }
 }
 
@@ -141,15 +165,25 @@ pub fn extract_and_sanitize(url: &str, raw_html: &str) -> ReaderPage {
         .or_else(|| extract_tag_block(raw_html, "body"))
         .unwrap_or(raw_html);
 
+    // Relative URLs are made absolute against the page itself. Left as they
+    // were, `href="/index.html"` resolved against the app origin and a click
+    // reloaded the app. A base that does not parse drops relative URLs.
+    let relative = || match ammonia::Url::parse(url) {
+        Ok(base) => ammonia::UrlRelative::RewriteWithBase(base),
+        Err(_) => ammonia::UrlRelative::Deny,
+    };
     let mut clean_html = ammonia::Builder::default()
         .rm_tags(["nav", "footer", "aside", "form"])
         .add_clean_content_tags(["nav", "footer", "aside", "form", "noscript"])
-        .url_relative(ammonia::UrlRelative::PassThrough)
+        .url_relative(relative())
         .clean(candidate)
         .to_string();
 
     if clean_html.trim().is_empty() {
-        clean_html = ammonia::Builder::default().clean(raw_html).to_string();
+        clean_html = ammonia::Builder::default()
+            .url_relative(relative())
+            .clean(raw_html)
+            .to_string();
     }
 
     ReaderPage {
@@ -212,10 +246,26 @@ mod tests {
             "fd00::1",
             "fe80::1",
             "::ffff:127.0.0.1",
+            // Benchmarking (often internal), reserved, and IPv4 inside the
+            // NAT64 and 6to4 prefixes (the gateway connects to that v4).
+            "198.18.0.1",
+            "198.19.255.254",
+            "240.0.0.1",
+            "64:ff9b::a9fe:a9fe",
+            "64:ff9b::7f00:1",
+            "64:ff9b:1::a00:1",
+            "2002:7f00:1::",
+            "2002:a9fe:a9fe::1",
         ] {
             assert!(!super::is_public_ip(bad.parse().unwrap()), "{bad}");
         }
-        for ok in ["1.1.1.1", "93.184.216.34", "2606:4700:4700::1111"] {
+        for ok in [
+            "1.1.1.1",
+            "93.184.216.34",
+            "2606:4700:4700::1111",
+            "198.20.0.1",
+            "64:ff9b::101:101",
+        ] {
             assert!(super::is_public_ip(ok.parse().unwrap()), "{ok}");
         }
         assert!(super::fetch_reader_page("http://127.0.0.1:9/").is_err());
@@ -258,5 +308,40 @@ mod tests {
         assert!(!page.html.contains("evil()"));
         assert!(!page.html.contains("onclick"));
         assert!(!page.html.contains("Copyright"));
+    }
+
+    /// A relative link left as is resolves against the app origin: a click on
+    /// `/index.html` in reader mode reloaded the app. Links and images are
+    /// made absolute against the page they came from instead.
+    #[test]
+    fn reader_links_resolve_against_the_page_not_the_app() {
+        let html = r#"<article><p><a href="/index.html">a</a> <a href="next">b</a>
+            <a href="//cdn.example.org/x">c</a> <img src="img/p.png"></p></article>"#;
+        let page = extract_and_sanitize("https://example.com/blog/post", html);
+        assert!(
+            page.html
+                .contains(r#"href="https://example.com/index.html""#),
+            "{}",
+            page.html
+        );
+        assert!(
+            page.html
+                .contains(r#"href="https://example.com/blog/next""#),
+            "{}",
+            page.html
+        );
+        assert!(
+            page.html.contains(r#"href="https://cdn.example.org/x""#),
+            "{}",
+            page.html
+        );
+        assert!(
+            page.html
+                .contains(r#"src="https://example.com/blog/img/p.png""#),
+            "{}",
+            page.html
+        );
+        assert!(!page.html.contains(r#"href="/"#), "{}", page.html);
+        assert!(!page.html.contains(r#"href="next""#), "{}", page.html);
     }
 }

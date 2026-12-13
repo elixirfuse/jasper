@@ -99,8 +99,8 @@ fn resolve_theme_css(root: &Path, dir: &str) -> Result<PathBuf, VaultError> {
 #[tauri::command]
 pub fn open_themes_folder(app: AppHandle, state: Session) -> Result<(), VaultError> {
     with_root(&state, |root| {
-        let dir = themes_dir(root);
-        std::fs::create_dir_all(&dir).map_err(|e| VaultError::Io(e.to_string()))?;
+        let rel = themes_dir(Path::new(""));
+        let dir = crate::security::app_folder_to_open(root, &rel.to_string_lossy())?;
         app.opener()
             .open_path(dir.to_string_lossy().to_string(), None::<&str>)
             .map_err(|e| VaultError::Io(e.to_string()))

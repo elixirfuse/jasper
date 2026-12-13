@@ -88,6 +88,26 @@ fn delete_permanent_removes_file() {
 
 // ── delete: trash (soft-delete to .trash) ─────────────────
 
+/// A synced vault can ship `.trash` as a symlink. Trash-mode delete used to
+/// follow it and move the note to the link's target (for example
+/// `~/Library/LaunchAgents`), a write outside the vault.
+#[cfg(unix)]
+#[test]
+fn delete_trash_refuses_a_symlinked_trash_folder() {
+    let (_guard, root) = common::build_vault();
+    let outside = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.join(".trash")).unwrap();
+
+    let result = delete_at(&root, "root.md", "trash");
+
+    assert!(
+        matches!(result, Err(VaultError::OutsideVault)),
+        "{result:?}"
+    );
+    assert!(root.join("root.md").exists(), "the note must stay put");
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+}
+
 #[test]
 fn delete_trash_hides_file_from_tree() {
     let (_guard, root) = common::build_vault();

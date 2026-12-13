@@ -4,6 +4,7 @@
 
 use crate::session::{Session, VaultSession};
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use serde::Serialize;
 use tauri::AppHandle;
@@ -132,8 +133,8 @@ fn toggle_enabled(state: &VaultSession, name: String, enabled: bool) -> Result<(
 #[tauri::command]
 pub fn open_snippets_folder(app: AppHandle, state: Session) -> Result<(), VaultError> {
     with_root(&state, |root| {
-        let dir = snippets_dir(root);
-        std::fs::create_dir_all(&dir).map_err(|e| VaultError::Io(e.to_string()))?;
+        let rel = snippets_dir(Path::new(""));
+        let dir = crate::security::app_folder_to_open(root, &rel.to_string_lossy())?;
         app.opener()
             .open_path(dir.to_string_lossy().to_string(), None::<&str>)
             .map_err(|e| VaultError::Io(e.to_string()))

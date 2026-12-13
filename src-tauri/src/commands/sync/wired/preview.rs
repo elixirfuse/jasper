@@ -154,9 +154,16 @@ pub(super) fn probe(
 /// The one decision a page script must not be able to make on its own.
 pub(super) fn connect_message(remote: &RemoteConfig, preview: &SyncPreview, vault: &str) -> String {
     let where_to = match remote {
-        RemoteConfig::Git { url, branch, .. } => format!("{url} (branch {branch})"),
-        RemoteConfig::WebDav { url, .. } => url.clone(),
+        RemoteConfig::Git { url, branch, .. } => {
+            format!(
+                "{} (branch {})",
+                jasper_core::security::single_line_display(url),
+                jasper_core::security::single_line_display(branch)
+            )
+        }
+        RemoteConfig::WebDav { url, .. } => jasper_core::security::single_line_display(url),
     };
+    let vault = jasper_core::security::single_line_display(vault);
     let others = match preview.devices.len() {
         0 => "No other device syncs there yet.".to_owned(),
         1 => "One other device syncs there.".to_owned(),

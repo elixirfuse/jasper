@@ -205,3 +205,7 @@ mod tests;
 #[cfg(test)]
 #[path = "engine_safety_tests.rs"]
 mod safety_tests;
+
+#[cfg(test)]
+#[path = "engine_case_tests.rs"]
+mod case_tests;

@@ -143,7 +143,7 @@ fn connect(
         RemoteConfig::WebDav { .. } => {
             if !password.is_empty() {
                 save_password(app, id, password)?;
-            } else if !has_password(app, id)? {
+            } else if !stored_password_applies(same_remote, || has_password(app, id))? {
                 return Err(SyncError::Invalid(
                     "enter the password, or reconnect to change the remote".into(),
                 ));
@@ -163,6 +163,17 @@ fn connect(
     }
     state::save_config(dir, &settings)?;
     Ok(())
+}
+
+/// Whether connecting with no password typed may keep the stored one. Only
+/// for the remote it was typed for: a WebDAV password stored for share A was
+/// otherwise kept when the vault moved to share B, and the first cycle sent
+/// it to B as Basic auth.
+fn stored_password_applies(
+    same_remote: bool,
+    has_stored: impl FnOnce() -> Result<bool, SyncError>,
+) -> Result<bool, SyncError> {
+    Ok(same_remote && has_stored()?)
 }
 
 /// Forget the remote. Nothing is removed from it: other devices keep
@@ -274,4 +285,18 @@ pub fn sync_deleted(state: Session) -> Result<DeletedPage, SyncError> {
     Ok(DeletedPage {
         files: state.sync.status().deleted,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stored_password_applies;
+
+    #[test]
+    fn a_stored_password_is_kept_only_for_the_same_remote() {
+        assert!(stored_password_applies(true, || Ok(true)).unwrap());
+        assert!(!stored_password_applies(true, || Ok(false)).unwrap());
+        // Another remote: the password stored for the old one never applies,
+        // and the keychain is not even asked.
+        assert!(!stored_password_applies(false, || panic!("keychain read")).unwrap());
+    }
 }

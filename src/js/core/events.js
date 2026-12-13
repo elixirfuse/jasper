@@ -71,7 +71,8 @@ function bindEvents() {
   // .tab-bar is never a globally-unique id).
   document.addEventListener('click', e => {
     const tab = e.target.closest('.tab');
-    if (!tab) return;
+    // A note can carry class="tab": rendered content is never a real tab.
+    if (!tab || _isRenderedNoteContent(tab)) return;
     const leafEl = tab.closest('.workspace-leaf');
     const leafId = leafEl ? leafEl.dataset.leafId : _activeLeaf().id;
     const leaf = findNodeById(state.workspace.root, leafId);

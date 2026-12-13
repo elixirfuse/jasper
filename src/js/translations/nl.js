@@ -1327,6 +1327,7 @@ TRANSLATIONS["nl"] = {
   "sync.log.conflict-copy": "${path}: het bestand van het andere apparaat is bewaard. De kopie van dit apparaat is opgeslagen als ${detail}",
   "sync.log.kept-local": "${path}: het bestand op dit apparaat is bewaard en naar de anderen gestuurd",
   "sync.log.too-large": "${path}: groter dan de maximale bestandsgrootte, dus niet gesynchroniseerd",
+  "sync.log.name-clash": "${path}: niet gedownload, omdat ${detail} op dit apparaat dezelfde naam heeft op hoofdletters na",
   "sync.log.download-failed": "${path}: kon niet worden gedownload (${detail})",
   "sync.log.upload-failed": "${path}: kon niet worden geüpload (${detail})",
   "sync.log.delete-failed": "${path}: kon niet worden verwijderd (${detail})",

@@ -246,6 +246,22 @@ function _canvasNearestConnectionSide(worldPt, nodes, excludeNode, snapDist) {
   return best;
 }
 
+// `# Title ##` -> { level: 1, title: 'Title' }, or null. A linear scan: the
+// regex it replaces (`^(#{1,6})\s+(.+?)\s*#*$`) backtracked quadratically
+// on a long run of spaces inside one heading line.
+function _canvasParseHeading(line) {
+  let level = 0;
+  while (level < line.length && line[level] === '#') level++;
+  if (level < 1 || level > 6 || !/\s/.test(line[level] || '')) return null;
+  const rest = line.slice(level).trim();
+  if (!rest) return null;
+  let end = rest.length;
+  while (end > 0 && rest[end - 1] === '#') end--;
+  const title = rest.slice(0, end).trim();
+  // `# #`: the regex kept at least one character as the title.
+  return { level, title: title || rest[0] };
+}
+
 // Extract `#Heading` or `#^blockId` section from Markdown for file-node subpath embeds.
 function _canvasExtractSubpath(markdown, subpath) {
   if (typeof markdown !== 'string' || !subpath) return markdown || '';
@@ -275,10 +291,10 @@ function _canvasExtractSubpath(markdown, subpath) {
     const line = lines[i];
     if (/^\s*(?:```|~~~)/.test(line)) { inFence = !inFence; continue; }
     if (inFence) continue;
-    const m = /^(#{1,6})\s+(.+?)\s*#*$/.exec(line);
-    if (!m) continue;
-    const level = m[1].length;
-    const title = m[2].trim().toLowerCase();
+    const h = _canvasParseHeading(line);
+    if (!h) continue;
+    const level = h.level;
+    const title = h.title.toLowerCase();
     if (startIdx < 0) {
       if (title === want) { startIdx = i; startLevel = level; }
     } else if (level <= startLevel) {

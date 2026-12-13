@@ -23,6 +23,16 @@ pub fn contains_remote_reference(css: &str) -> bool {
     if lower.contains("@import") {
         return true;
     }
+    // The plugin sanitizer's own passes: if either would rewrite a `url()` or
+    // an `image-set()` string, the file reaches something off-origin (bare
+    // `image-set("https://…")`, a control-char prefix, `\\host`, another
+    // scheme). `asset:` stays allowed here, as documented above.
+    let safe = |t: &str| is_safe_target(t) || clean_target(t).starts_with("asset:");
+    if neutralize_urls_with(&lower, &safe) != lower
+        || neutralize_image_sets_with(&lower, &safe) != lower
+    {
+        return true;
+    }
     let bytes = lower.as_bytes();
     let mut i = 0;
     while let Some(rel) = lower[i..].find("url(") {
@@ -136,8 +146,15 @@ fn decode_css(css: &str, mode: EscapeMode) -> String {
 /// err safe: tab/CR/LF are removed and `\` acts as `/`, so `ht\ntp://x` and
 /// `\\evil/x` are seen as the remote URLs a browser would resolve.
 fn is_safe_target(raw: &str) -> bool {
-    let t: String = raw
-        .trim()
+    let t = clean_target(raw);
+    is_safe_clean_target(&t)
+}
+
+/// What the URL parser sees: leading/trailing C0 controls and spaces
+/// stripped (a CSS escape `\1 ` survives `trim()`), tab/CR/LF removed, `\`
+/// read as `/`, lowercased.
+fn clean_target(raw: &str) -> String {
+    raw.trim_matches(|c: char| c <= '\u{20}')
         .chars()
         .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
         .map(|c| {
@@ -147,7 +164,10 @@ fn is_safe_target(raw: &str) -> bool {
                 c.to_ascii_lowercase()
             }
         })
-        .collect();
+        .collect()
+}
+
+fn is_safe_clean_target(t: &str) -> bool {
     if t.is_empty() {
         return true;
     }
@@ -231,6 +251,10 @@ fn unquote(arg: &str) -> &str {
 }
 
 fn neutralize_urls(s: &str) -> String {
+    neutralize_urls_with(s, &is_safe_target)
+}
+
+fn neutralize_urls_with(s: &str, safe: &dyn Fn(&str) -> bool) -> String {
     let lower = s.to_ascii_lowercase();
     let mut out = String::with_capacity(s.len());
     let (mut last, mut from) = (0, 0);
@@ -239,7 +263,7 @@ fn neutralize_urls(s: &str) -> String {
         let arg_start = pos + 4;
         match find_close(s.as_bytes(), arg_start) {
             Some(end) => {
-                if !is_safe_target(unquote(&s[arg_start..end - 1])) {
+                if !safe(unquote(&s[arg_start..end - 1])) {
                     out.push_str(&s[last..pos]);
                     out.push_str("url('')");
                     last = end;
@@ -260,6 +284,10 @@ fn neutralize_urls(s: &str) -> String {
 }
 
 fn neutralize_image_sets(s: &str) -> String {
+    neutralize_image_sets_with(s, &is_safe_target)
+}
+
+fn neutralize_image_sets_with(s: &str, safe: &dyn Fn(&str) -> bool) -> String {
     let lower = s.to_ascii_lowercase();
     let mut out = String::with_capacity(s.len());
     let (mut last, mut from) = (0, 0);
@@ -267,7 +295,7 @@ fn neutralize_image_sets(s: &str) -> String {
         let inner_start = from + rel + "image-set(".len();
         let inner_end = find_close(s.as_bytes(), inner_start).map_or(s.len(), |e| e - 1);
         out.push_str(&s[last..inner_start]);
-        out.push_str(&blank_unsafe_strings(&s[inner_start..inner_end]));
+        out.push_str(&blank_unsafe_strings(&s[inner_start..inner_end], safe));
         last = inner_end;
         from = inner_end;
     }
@@ -277,7 +305,7 @@ fn neutralize_image_sets(s: &str) -> String {
 
 /// Replace each quoted string whose content is an unsafe target with an empty
 /// string of the same quote kind.
-fn blank_unsafe_strings(inner: &str) -> String {
+fn blank_unsafe_strings(inner: &str, safe: &dyn Fn(&str) -> bool) -> String {
     let bytes = inner.as_bytes();
     let mut out = String::with_capacity(inner.len());
     let (mut last, mut k) = (0, 0);
@@ -292,7 +320,7 @@ fn blank_unsafe_strings(inner: &str) -> String {
             e += if bytes[e] == b'\\' { 2 } else { 1 };
         }
         let content_end = e.min(bytes.len());
-        if !is_safe_target(&inner[k + 1..content_end]) {
+        if !safe(&inner[k + 1..content_end]) {
             let quote = q as char;
             out.push_str(&inner[last..k]);
             out.push(quote);

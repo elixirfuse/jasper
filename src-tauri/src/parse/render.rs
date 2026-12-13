@@ -538,12 +538,18 @@ fn strip_comments(s: &str) -> String {
     let mut in_comment = false;
     let mut code_ranges: Vec<(usize, usize)> = Vec::new();
     code_regions(s, &mut code_ranges);
-    let in_code = |p: usize| code_ranges.iter().any(|&(a, b)| p >= a && p < b);
+    // `code_regions` emits sorted, non-overlapping ranges and markers come in
+    // increasing order, so one forward cursor answers "in code?". Scanning
+    // every range per marker was O(markers x spans).
+    let mut next_range = 0;
     let mut pos = 0;
     let mut from = 0;
     while let Some(p) = find_comment_marker(s, from) {
         from = p + 2;
-        if in_code(p) {
+        while next_range < code_ranges.len() && code_ranges[next_range].1 <= p {
+            next_range += 1;
+        }
+        if code_ranges.get(next_range).is_some_and(|&(a, _)| a <= p) {
             continue;
         }
         if !in_comment {

@@ -659,6 +659,8 @@ pub(crate) fn create_private_temp_dir(prefix: &str) -> std::io::Result<std::path
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
+        // Only the unix branch below mutates it.
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);

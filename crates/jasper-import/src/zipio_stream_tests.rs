@@ -2,7 +2,7 @@
 //! the in-memory source cap (`MAX_SOURCE_FILE_BYTES`) still imports.
 
 use crate::error::{ImportError, Result};
-use crate::model::{ReadSeek, SourceFile, SourceLoader, MAX_SOURCE_FILE_BYTES};
+use crate::model::{ReadSeek, SourceFile, SourceLoader};
 use crate::zipio::{write_zip, ZipSource};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -124,7 +124,7 @@ fn a_zip_past_the_in_memory_cap_imports() {
     let dir = temp_dir();
     let path = dir.join("Huge.zip");
     let mut out = std::fs::File::create(&path).unwrap();
-    let prefix = MAX_SOURCE_FILE_BYTES + (1 << 20);
+    let prefix = crate::model::MAX_SOURCE_FILE_BYTES + (1 << 20);
     out.seek(SeekFrom::Start(prefix)).unwrap();
     out.write_all(&sample_zip()).unwrap();
     drop(out);

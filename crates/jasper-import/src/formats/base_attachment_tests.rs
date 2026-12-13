@@ -4,7 +4,7 @@
 //! touched.
 
 use super::*;
-use crate::vault::{FsVaultWriter, MemoryVaultWriter};
+use crate::vault::MemoryVaultWriter;
 
 fn make_base(duplicates: DuplicateHandling) -> ImporterBase {
     let opts = ImportOptions {
@@ -206,7 +206,7 @@ fn a_disk_vault_recognises_its_earlier_attachment() {
             .as_nanos()
     ));
     std::fs::create_dir_all(&root).unwrap();
-    let vault = FsVaultWriter::new(&root);
+    let vault = crate::vault::FsVaultWriter::new(&root);
     let created = 1_600_000_000_000;
 
     let base = make_base(DuplicateHandling::Update);

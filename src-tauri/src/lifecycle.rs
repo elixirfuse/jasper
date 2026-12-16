@@ -139,9 +139,9 @@ pub fn run() {
             // EH-0006: the default "main" window ships `visible: false` (see
             // tauri.conf.json) precisely so this branch decides, once, which
             // window the user actually sees on cold start — never both.
-            // EH-0005 (cold-start vault reopen) shares this branch: it will
-            // extend the `else` arm to reopen `vaults_due_for_reopen` before
-            // showing "main".
+            // Cold-start vault reopen shares this branch: the `else` arm shows
+            // "main", then `reopen_vaults_on_cold_start` hands it the newest
+            // open vault and spawns a window for each other one.
             // Windows/Linux file-association cold start: the file arrives as
             // argv. Show the full main window for it instead of the starter.
             let argv: Vec<String> = std::env::args().collect();

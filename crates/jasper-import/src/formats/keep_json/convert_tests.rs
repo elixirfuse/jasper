@@ -386,3 +386,47 @@ fn attachments_become_embed_links_through_the_resolver() {
         .content
         .ends_with("\n\n![[Media/drawing.png]]![[Media/voice.3gp]]"));
 }
+
+/// The label-by-label scan `sanitize_tags_prepared` replaced (quadratic in
+/// items x labels). The indexed lookup must give the same output.
+fn sanitize_tags_reference(text: &str, labels: &[String]) -> String {
+    let prepared = prepare_labels(labels);
+    if !text.contains('#') {
+        return text.to_string();
+    }
+    let mut out = text.to_string();
+    for label in &prepared.ordered {
+        if out.contains(label.as_str()) {
+            out = replace_label_mentions(&out, label);
+        }
+    }
+    out
+}
+
+#[test]
+fn indexed_label_lookup_matches_the_label_by_label_scan() {
+    let labels: Vec<String> = [
+        "a", "ab", "abc", "x.y", "xy", "a b", "a-b", "é", "#h", "l1", "l10",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let texts = [
+        "#a #ab #abc #abcd",
+        "#x.y then #xy",          // the first rewrite yields `#xy`
+        "#a b and #a-b",          // same length, input order decides
+        "\\#ab escaped, #é, ##h", // escaped hash, multibyte, label holding `#`
+        "issue#a url/#ab (#abc) **#x.y**",
+        "#l1 #l10 #l100",
+        "no hashtag here",
+        "#",
+        "trailing #",
+    ];
+    for text in texts {
+        assert_eq!(
+            sanitize_tags(text, &labels),
+            sanitize_tags_reference(text, &labels),
+            "{text:?}"
+        );
+    }
+}

@@ -134,33 +134,83 @@ pub(crate) fn sanitize_tags(text: &str, labels: &[String]) -> String {
     sanitize_tags_prepared(text, &prepare_labels(labels))
 }
 
-/// Labels deduplicated (first occurrence wins) and ordered longest first.
+/// Labels deduplicated (first occurrence wins) and ordered longest first,
+/// plus what [`sanitize_tags_prepared`] needs to find the labels a text can
+/// mention without testing every label against it.
+struct PreparedLabels {
+    ordered: Vec<String>,
+    /// Label -> its index in `ordered`.
+    rank: std::collections::HashMap<String, usize>,
+    /// The distinct label lengths in chars.
+    lengths: Vec<usize>,
+}
+
 /// Computed once per note: redoing it per checklist item, with a `Vec`
 /// membership dedupe, was quadratic in the label count for every item.
-fn prepare_labels(labels: &[String]) -> Vec<String> {
+fn prepare_labels(labels: &[String]) -> PreparedLabels {
     let mut seen = std::collections::HashSet::new();
-    let mut unique: Vec<String> = labels
+    let mut ordered: Vec<String> = labels
         .iter()
         .filter(|label| !label.is_empty() && seen.insert(label.as_str()))
         .cloned()
         .collect();
-    unique.sort_by_key(|label| std::cmp::Reverse(label.chars().count()));
-    unique
+    ordered.sort_by_key(|label| std::cmp::Reverse(label.chars().count()));
+    let rank = ordered
+        .iter()
+        .enumerate()
+        .map(|(i, label)| (label.clone(), i))
+        .collect();
+    let mut lengths: Vec<usize> = ordered.iter().map(|l| l.chars().count()).collect();
+    lengths.sort_unstable();
+    lengths.dedup();
+    PreparedLabels {
+        ordered,
+        rank,
+        lengths,
+    }
+}
+
+/// Lowest rank at or after `from` of a label written as `#label` somewhere
+/// in `text`. A label can only be rewritten where `#` is followed by its
+/// literal text, so looking up the text after each `#` (once per distinct
+/// label length) finds the same labels a scan of every label would.
+fn next_mentioned(text: &str, labels: &PreparedLabels, from: usize) -> Option<usize> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut best: Option<usize> = None;
+    let mut candidate = String::new();
+    for (pos, _) in chars.iter().enumerate().filter(|(_, c)| **c == '#') {
+        for &len in &labels.lengths {
+            let Some(slice) = chars.get(pos + 1..pos + 1 + len) else {
+                break;
+            };
+            candidate.clear();
+            candidate.extend(slice);
+            if let Some(&rank) = labels.rank.get(&candidate) {
+                if rank >= from && best.is_none_or(|b| rank < b) {
+                    best = Some(rank);
+                }
+            }
+        }
+    }
+    best
 }
 
 /// [`sanitize_tags`] over labels already run through [`prepare_labels`].
-fn sanitize_tags_prepared(text: &str, unique: &[String]) -> String {
+fn sanitize_tags_prepared(text: &str, labels: &PreparedLabels) -> String {
     // Every rewrite needs `#label` in the text; checking that first skips
-    // the per-label char scan for the (usual) labels never mentioned.
+    // the label lookups for the (usual) text with no hashtag at all.
     if !text.contains('#') {
         return text.to_string();
     }
+    // Same order and passes as testing every label in turn: a rewrite can
+    // create a mention of a later label, so the search restarts on the new
+    // text, from the next rank. Testing every label per text was
+    // quadratic in items x labels.
     let mut out = text.to_string();
-    for label in unique {
-        if !out.contains(label.as_str()) {
-            continue;
-        }
-        out = replace_label_mentions(&out, label);
+    let mut from = 0;
+    while let Some(rank) = next_mentioned(&out, labels, from) {
+        out = replace_label_mentions(&out, &labels.ordered[rank]);
+        from = rank + 1;
     }
     out
 }

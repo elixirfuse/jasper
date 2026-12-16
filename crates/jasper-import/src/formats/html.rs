@@ -122,6 +122,9 @@ struct HtmlRun<'a> {
     size_limit_bytes: u64,
     /// Every source-tree file by tree path (pages and attachment sources).
     files: Vec<TreeFile>,
+    /// Tree paths already in `files`. A linear scan of `files` per new
+    /// entry made indexing a large export quadratic.
+    file_paths: HashSet<String>,
     /// Indices into `files` of the `.html`/`.htm` pages, in tree order.
     pages: Vec<usize>,
     /// Tree paths of folders holding no files at all (mirrored, but with
@@ -171,6 +174,7 @@ impl<'a> HtmlRun<'a> {
             extract_main,
             size_limit_bytes,
             files: Vec::new(),
+            file_paths: HashSet::new(),
             pages: Vec::new(),
             empty_folders: Vec::new(),
             next_suffix: HashMap::new(),
@@ -294,7 +298,7 @@ impl<'a> HtmlRun<'a> {
 
     fn push_file(&mut self, path: &str, file: SourceFile) {
         let normalized = normalize_vault_path(path).unwrap_or_else(|_| path.to_string());
-        if self.files.iter().any(|entry| entry.path == normalized) {
+        if !self.file_paths.insert(normalized.clone()) {
             self.ctx.report_skipped(
                 path,
                 Some("a source entry with this path was already indexed".into()),

@@ -1052,6 +1052,8 @@ pub async fn plugin_request_url(req: PluginHttpRequest) -> Result<PluginHttpResp
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Only the unix-gated symlink tests use it; ungated, Windows clippy fails.
+    #[cfg(unix)]
     use crate::config::VAULT_CONFIG_DIR;
     use crate::plugins::plugins_dir;
     use std::fs;

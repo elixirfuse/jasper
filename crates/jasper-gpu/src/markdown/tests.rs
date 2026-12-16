@@ -137,7 +137,10 @@ fn unclosed_fence_openers_parse_in_linear_time() {
             .any(|b| matches!(b.kind, BlockKind::CodeFence { .. })),
         "unclosed openers must not become code fences"
     );
-    assert!(elapsed.as_millis() < 250, "took {elapsed:?}");
+    // Linear is ~55 ms here on an M-series debug build and ~280 ms on a
+    // Windows CI runner; the quadratic bug this guards took seconds. 250 ms
+    // failed on CI while parsing stayed linear.
+    assert!(elapsed.as_millis() < 1000, "took {elapsed:?}");
 }
 
 #[test]

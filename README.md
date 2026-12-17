@@ -1,117 +1,180 @@
+<div align="center">
+
+<img src="src-tauri/icons/128x128@2x.png" alt="Jasper logo" width="112" />
+
 # Jasper
 
-Jasper is a note taking application similar to obsidian. It is a Tauri v2 desktop application built with a **Rust** backend and a **Vanilla HTML/CSS/JS** frontend.
+A local-first Markdown notes app that opens Obsidian vaults as they are and runs Obsidian community plugins.<br/>
+Built with Tauri v2: a Rust backend and a plain HTML, CSS and JavaScript frontend, no framework.
 
-For a more feature reach alternatives, check out: 
+[![CI](https://github.com/whit3rabbit/jasper/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/whit3rabbit/jasper/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)
+![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-backend-B7410E?logo=rust&logoColor=white)
 
-* https://lokusmd.com/
-* https://helixnotes.com/
+[Features](#features) • [Screenshots](#screenshots) • [Install](#install) • [Obsidian compatibility](#obsidian-compatibility) • [Performance](#performance) • [Development](#development) • [Docs](#documentation) • [License](#license)
 
-## Project Structure
+</div>
 
-- **`src/`**: The frontend code (HTML, CSS, JavaScript) that Tauri loads into the webview.
-  - The text editor is built on CodeMirror 6 and bundled to [src/vendor/cm-editor.bundle.js](src/vendor/cm-editor.bundle.js) using `esbuild`.
-  - The node-based Canvas system lives in [src/js/canvas/](src/js/canvas/) and [src/styles/canvas.css](src/styles/canvas.css) (see [docs/CANVAS.md](docs/CANVAS.md)).
-- **`src-tauri/`**: The Rust backend container, including Tauri builder, per-window vault sessions, commands, configuration (`tauri.conf.json`), capabilities, and native icons.
-- **`crates/`**: Shared Cargo workspace crates:
-  - [`crates/jasper-core/`](crates/jasper-core/) — Pure-Rust vault I/O, security containment, scanner, link resolver, Live Preview parser, and workspace types.
-  - [`crates/jasper-gpu/`](crates/jasper-gpu/) — Experimental GPUI desktop shell.
-  - [`crates/jasper-import/`](crates/jasper-import/) & [`crates/jasper-import-ffi/`](crates/jasper-import-ffi/) — Multi-format vault importer crate and C FFI bridge.
-  - [`crates/jasper-export/`](crates/jasper-export/) — Multi-format vault & note exporter crate (see [docs/EXPORT.md](docs/EXPORT.md)).
-  - [`crates/jasper-ui/`](crates/jasper-ui/) — Shared fuzzy matching and CSS security helpers.
-- **`docs/`**: Architecture, compatibility, security, and developer documentation.
-- **`design-system/`**: Token and component design specifications ([design-system/DESIGN.md](design-system/DESIGN.md)).
-- **`package.json`**: Node.js package definition for development tools, editor/postprocessor bundles, and Playwright tests.
+- **Your notes stay plain files.** A vault is a folder of Markdown, canvases and bases on your disk. Jasper keeps its own settings in `.jasper/` and never writes to `.obsidian/`.
+- **Fast on large vaults.** A 10,000-note vault is fully indexed in under a second, and the window shows a 1,000-note vault in about 0.4 s ([numbers and caveats](#performance)).
 
----
+## Screenshots
 
-## Getting Started
+![Editing a daily note with tasks, tags and the backlinks panel](docs/images/screenshot-editor.png)
 
-### Prerequisites
+<p>
+  <img src="docs/images/screenshot-canvas.png" alt="A JSON Canvas board with text cards, an embedded note, a group and labeled edges" width="49%" />
+  <img src="docs/images/screenshot-base.png" alt="A base showing books from the Reading folder as a table of their properties" width="49%" />
+</p>
 
-- **Rust**: Install via [rustup](https://rustup.rs/)
-- **Node.js**: Install Node.js (for frontend dependencies, bundler, and tests)
-- **Tauri CLI**: Install with `cargo install tauri-cli` (or run via `cargo tauri`)
+All three show an Obsidian vault (it has a `.obsidian/` folder) opened as-is, with no import step.
 
-### Setup
+## Features
 
-1. **Install Node.js dependencies**:
-   ```bash
-   npm install
-   ```
+**Writing**
+- CodeMirror 6 editor with live preview, a source mode and Vim keys, plus a separate reading view.
+- Wikilinks with aliases and headings, embeds, callouts, tasks, tables, footnotes and frontmatter properties.
+- Math (MathJax), syntax highlighting and inline PDF embeds.
+- Slash commands, templates, daily, weekly, monthly and quarterly notes.
 
-2. **Bundle the CodeMirror editor**:
-   ```bash
-   npm run build:editor
-   ```
+**Organizing**
+- Backlinks and unlinked mentions, including links you have typed but not saved yet.
+- Graph view, tags, full-text search, bookmarks and a quick switcher.
+- Canvas (JSON Canvas, the same `.canvas` format as Obsidian) and Bases (`.base` table views over note properties).
+- Renaming a note or folder rewrites every link to it, in notes and canvases.
 
----
+**Workspace**
+- Split panes, tabs, pop-out windows, and one window per vault.
+- Four built-in themes (Jasper, Slate, Obsidian, shadcn) in light and dark, plus Obsidian community themes and CSS snippets.
+- Rebindable hotkeys, a command palette, and the interface in 16 languages.
 
-## Development Commands
+**Moving notes in and out**
+- Import from Apple Notes, Apple Journal, Bear, Evernote, Google Keep, Logseq, Notion (export or API), OneNote (local export), Roam, Samsung Notes, Tomboy, Airtable, CSV, HTML, TextBundle and Markdown folders.
+- Export to Markdown (folder or zip), HTML, JSON, CSV, Evernote, TextBundle or a full vault zip; print a single note to PDF.
+- Publish a vault as a static website, with a local preview.
+- A `jasper` command line with an interactive mode, and `jasper://` links.
 
-### Running the App
+**Security**
+- Community plugins run only after you trust them on this device, pinned to the exact `main.js` you reviewed. A synced vault cannot turn a plugin on by itself.
+- Rendered notes are sanitized, remote content is blocked by the content security policy, and camera, microphone and location are denied to every page. Details in [docs/SECURITY.md](docs/SECURITY.md).
 
-To start the Tauri application in development mode with hot-reloading:
+Cloud sync to a private git repository or a WebDAV share exists but is off in default builds (`cargo build --features sync`, see [docs/SYNC.md](docs/SYNC.md)).
+
+## Install
+
+There is no published release yet: `v0.1.0` is still a draft. The release workflow builds macOS (Apple Silicon and Intel), Windows and Linux bundles, and a Homebrew cask follows once a release is published. Until then, build from source.
+
+**Prerequisites:** [Rust](https://rustup.rs/), [Node.js](https://nodejs.org/) and the Tauri CLI (`cargo install tauri-cli`). Linux also needs the [Tauri system packages](https://v2.tauri.app/start/prerequisites/).
+
 ```bash
-cargo tauri dev
-```
-
-### Building the Release Bundle
-
-To compile and bundle the production release of the application:
-```bash
+git clone https://github.com/whit3rabbit/jasper.git
+cd jasper
+npm install
+npm run build:editor
+cd src-tauri
 cargo tauri build
 ```
 
----
+The bundle lands in `target/release/bundle/`. To run it in development mode instead, use `cargo tauri dev` from `src-tauri/`.
 
-## Testing
+## Obsidian compatibility
 
-Jasper uses a two-layer testing strategy:
+**Vaults.** Point Jasper at an existing Obsidian vault folder and it opens as-is: notes, links, attachments, canvases and bases are the same files. Your `.obsidian/` folder is left untouched.
 
-### 1. Backend & Logic (Rust)
-Rust tests verify system operations, file systems, security boundary escapes, importers/exporters, and pure logic.
+- **Settings import:** Settings > General > Import Obsidian settings copies settings, hotkeys, core plugin toggles and property types from `.obsidian/`, after a confirmation that lists what it will overwrite. Community plugins, themes and snippets are never imported.
+- **Known gaps:** Bases support only `file.name`, `file.path`, `file.ext` and `file.folder`, block-style YAML, and comparison, `contains`, `matches` and `isEmpty` filters. Filter functions such as `file.inFolder()` are rejected, so a base written in Obsidian may need its filters rewritten. The workspace layout is not imported. Field-by-field details are in [docs/VAULT.md](docs/VAULT.md).
+
+**Plugins and the UI API.** Jasper implements Obsidian's plugin API on its own shims, and plugins can be installed from Obsidian's community catalog. Covered:
+
+- the `Plugin` lifecycle, vault and file manager, and a synchronous metadata cache
+- the workspace with leaves, views and events
+- modals, menus, settings tabs and Markdown post-processors
+- the Lucide icon set, and CodeMirror 6 editor extensions that share the editor's own modules
+
+Of 20 popular community plugins tested headlessly against the real loader:
+
+| Result | Plugins |
+|---|---|
+| Work end to end (3) | Dataview, Tasks, Reading Time |
+| Load with no errors (10) | Natural Language Dates, Style Settings, Minimal Theme Settings, Advanced Tables, Homepage, QuickAdd, Tag Wrangler, Linter, Iconize, Excalidraw |
+| Partial (4) | Outliner, Calendar, Kanban, Omnisearch |
+| Not supported (2) | Obsidian Git (needs `child_process`), Periodic Notes 0.0.17 (upstream bug) |
+| Untested (1) | Templater (shell commands are refused) |
+
+"Load with no errors" means `onload()` and the settings tab ran cleanly; it does not mean every feature was exercised.
+
+Plugins that need Node or Electron (`child_process`, `net`, unscoped `fs`) are refused: Jasper gives plugins a vault-scoped `fs` and no shell. The full matrix and the API comparison are in [docs/PLUGIN.md](docs/PLUGIN.md) and [docs/PLUGIN-API.md](docs/PLUGIN-API.md).
+
+## Performance
+
+Measured on an Apple M4 Max with a release build, cold start, median of 3 runs:
+
+| Vault | Boot done | Link index ready | Memory (app + page) |
+|---|---|---|---|
+| 1,000 notes | about 420 ms | about 0.4 s | about 42 + 63 MB |
+| 10,000 notes | about 450 ms | about 0.9 s | about 108 + 66 MB |
+
+Recent work behind these numbers: link indexing went from quadratic to linear (a 10,000-note vault used to never finish), closed editors no longer leak, and the plugin metadata snapshot (about 30 MB at 10,000 notes) is only loaded when a plugin needs it.
+
+What these numbers do not cover:
+
+- One machine only.
+- Boot is timed from when the app's own code starts, not from the click.
+- Plugins add their own cost: 11 popular plugins added about 370 ms and roughly 100 MB of page memory.
+- The first index after a reboot took about twice as long, before the OS had the files cached.
+
+The timeline, methods and raw tables are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+
+## Development
+
 ```bash
-# Run all workspace unit and integration tests
+npm install
+npm run build:editor          # bundle the CodeMirror editor
+cd src-tauri && cargo tauri dev
+```
+
+Tests come in two layers: Rust for logic (file operations, path containment, parsing, import and export) and Playwright for UI wiring against stubbed backends.
+
+```bash
 cargo test --workspace --all-targets
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all
+npm run test                  # Playwright, headless
 ```
 
-### 2. Frontend & Flow Wiring (Playwright)
-Playwright tests verify user flows (such as opening vaults, editing files, rendering trees, and settings persistence) fully headlessly using custom HTML pages that mock the Tauri backend `window.__TAURI__.core.invoke` calls.
-```bash
-# Run tests headlessly
-npm run test
+**Layout:**
 
-# Run tests in headed mode
-npm run test:headed
-```
+- `src/`: the frontend Tauri loads into the webview.
+- `src-tauri/`: the Rust backend (commands, per-window vault sessions, configuration).
+- `crates/`: shared crates: `jasper-core` (vault I/O, containment, link resolver, live-preview parser), `jasper-import`, `jasper-export`, `jasper-ui` and the experimental `jasper-gpu` shell.
 
----
-
-## Code Quality & Formatting
-
-* **Rust Backend**:
-  ```bash
-  cargo fmt --all                                  # Format code
-  cargo clippy --workspace --all-targets -- -D warnings   # Run lints
-  ```
-* **Frontend**: Match existing indentation and coding styles in the HTML, CSS, and JS files.
-
----
+Contributor rules live in [AGENTS.md](AGENTS.md).
 
 ## Documentation
 
 | Document | Topic |
 |---|---|
-| [docs/CANVAS.md](docs/CANVAS.md) | Node-based Canvas architecture (DOM + SVG scene, embeds, Bezier edges, culling, Rust indexing) |
-| [docs/LIVEPREVIEW.md](docs/LIVEPREVIEW.md) | Rust-backed CodeMirror 6 Live Preview parser & decorations |
-| [docs/EXPORT.md](docs/EXPORT.md) | `jasper-export` multi-format export engine & single-note PDF print |
-| [docs/PUBLISH.md](docs/PUBLISH.md) | Jasper Publish static site generator & local loopback preview |
-| [docs/NOTE_COMPOSER.md](docs/NOTE_COMPOSER.md) | Note Composer, Unique Note, Random Note, and Web Viewer core plugins |
-| [docs/PERIODIC_NOTES.md](docs/PERIODIC_NOTES.md) | Daily, Weekly, Monthly, and Quarterly periodic notes & calendar sidebar |
-| [docs/SLASH_COMMANDS.md](docs/SLASH_COMMANDS.md) | Editor `/` Slash Commands core plugin |
-| [docs/PLUGIN.md](docs/PLUGIN.md) & [docs/PLUGIN-API.md](docs/PLUGIN-API.md) | Obsidian-compatible plugin system, trust model, and API reference |
-| [docs/THEME.md](docs/THEME.md) | CSS variable layers, built-in themes, and community themes |
-| [docs/VAULT.md](docs/VAULT.md) | Vault layout, `.jasper/` config schema, and Obsidian compatibility |
-| [docs/SECURITY.md](docs/SECURITY.md) | Trust boundaries, sanitizers, `jasper-vault://`, CSP, and accepted risks |
-| [docs/RELEASE.md](docs/RELEASE.md) | Release signing, minisign updater, and `latest.json` |
+| [docs/VAULT.md](docs/VAULT.md) | Vault layout, `.jasper/` config, Obsidian compatibility and settings import |
+| [docs/PLUGIN.md](docs/PLUGIN.md) and [docs/PLUGIN-API.md](docs/PLUGIN-API.md) | Plugin system, trust model, compatibility corpus and API reference |
+| [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | Startup timeline, memory and leak measurements |
+| [docs/SECURITY.md](docs/SECURITY.md) | Trust boundaries, sanitizers, `jasper-vault://`, CSP and accepted risks |
+| [docs/CANVAS.md](docs/CANVAS.md) | Canvas renderer, embeds, edges and indexing |
+| [docs/LIVEPREVIEW.md](docs/LIVEPREVIEW.md) | Rust-backed live preview parser and decorations |
+| [docs/THEME.md](docs/THEME.md) | CSS variable layers, built-in and community themes |
+| [docs/EXPORT.md](docs/EXPORT.md) | Export formats and single-note PDF |
+| [docs/PUBLISH.md](docs/PUBLISH.md) | Static site publishing and local preview |
+| [docs/PERIODIC_NOTES.md](docs/PERIODIC_NOTES.md) | Daily, weekly, monthly and quarterly notes |
+| [docs/SLASH_COMMANDS.md](docs/SLASH_COMMANDS.md) | Editor slash commands |
+| [docs/NOTE_COMPOSER.md](docs/NOTE_COMPOSER.md) | Note Composer, Unique Note, Random Note and Web Viewer |
+| [docs/SYNC.md](docs/SYNC.md) | Optional cloud sync over git or WebDAV |
+| [docs/RELEASE.md](docs/RELEASE.md) | Release signing, updater and `latest.json` |
+
+## Alternatives
+
+If you want something more feature-complete today, look at [Lokus](https://lokusmd.com/) or [HelixNotes](https://helixnotes.com/).
+
+## License
+
+MIT, see [LICENSE](LICENSE).

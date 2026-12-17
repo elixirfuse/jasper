@@ -137,6 +137,20 @@
   vertical-align: middle;
   margin: 0 6px 2px 4px;
 }
+/* Nested items: decorations.js marks the leading whitespace and sets
+   --lp-list-depth on the line; the whitespace is widened to one
+   --prose-list-indent per level (the text inside is narrower, so nothing
+   clips). Indentation guides on these lines use the same step, not 4ch. */
+.cm-live-preview .cm-lp-list-indent {
+  display: inline-block;
+  width: calc(var(--lp-list-depth, 0) * var(--prose-list-indent));
+  white-space: pre;
+}
+.cm-live-preview .cm-lp-list-line.cm-indent-guides {
+  background-image: repeating-linear-gradient(to right,
+    var(--border, rgba(127,127,127,0.25)) 0 1px, transparent 1px var(--prose-list-indent));
+  background-size: calc(var(--lp-list-depth, 0) * var(--prose-list-indent)) 100%;
+}
 .cm-lp-list-number {
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
@@ -148,7 +162,8 @@
   margin-inline-end: 6px;
   cursor: pointer;
 }
-.cm-live-preview .task-list-item-checkbox {
+.cm-live-preview .task-list-item-checkbox,
+.reading-view-body .task-list-item-checkbox {
   appearance: none;
   -webkit-appearance: none;
   width: 15px;
@@ -160,11 +175,13 @@
   position: relative;
   transition: background 0.12s, border-color 0.12s;
 }
-.cm-live-preview .task-list-item-checkbox:checked {
+.cm-live-preview .task-list-item-checkbox:checked,
+.reading-view-body .task-list-item-checkbox:checked {
   background: var(--accent);
   border-color: var(--accent);
 }
-.cm-live-preview .task-list-item-checkbox:checked::after {
+.cm-live-preview .task-list-item-checkbox:checked::after,
+.reading-view-body .task-list-item-checkbox:checked::after {
   content: "";
   position: absolute;
   left: 4px;

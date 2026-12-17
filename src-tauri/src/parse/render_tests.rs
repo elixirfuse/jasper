@@ -175,3 +175,71 @@ fn crlf_frontmatter_is_not_rendered() {
     let crlf = FRONTMATTER_NOTE.replace('\n', "\r\n");
     assert_frontmatter_hidden(&render(&crlf, |_| None));
 }
+
+#[test]
+fn task_list_items_keep_a_disabled_checkbox() {
+    let html = render("- [ ] open\n- [x] done\n", |_| None);
+    assert_eq!(
+        html.matches("<input").count(),
+        2,
+        "both checkboxes survive: {html}"
+    );
+    assert!(html.contains("type=\"checkbox\""), "{html}");
+    assert!(html.contains("disabled=\"\""), "{html}");
+    assert!(html.contains("class=\"task-list-item-checkbox\""), "{html}");
+    assert_eq!(html.matches("checked=\"\"").count(), 1, "{html}");
+}
+
+#[test]
+fn raw_html_inputs_are_forced_to_disabled_checkboxes() {
+    let html = render(
+        "<input type=\"file\" name=\"f\" formaction=\"https://x\" onclick=\"a()\">\n\n\
+         <input type=\"image\" src=\"https://x/p.png\">\n\n<input value=\"typed\" autofocus>",
+        |_| None,
+    );
+    assert_eq!(html.matches("<input").count(), 3, "{html}");
+    assert_eq!(html.matches("type=\"checkbox\"").count(), 3, "{html}");
+    assert_eq!(html.matches("disabled=\"\"").count(), 3, "{html}");
+    for gone in [
+        "file",
+        "image",
+        "formaction",
+        "onclick",
+        "src=",
+        "value=",
+        "autofocus",
+        "name=",
+    ] {
+        assert!(!html.contains(gone), "{gone} survived: {html}");
+    }
+}
+
+#[test]
+fn table_alignment_survives_as_text_align_only() {
+    let html = render(
+        "| a | b | c | d |\n| :-- | :-: | --: | --- |\n| 1 | 2 | 3 | 4 |\n",
+        |_| None,
+    );
+    for align in ["left", "center", "right"] {
+        assert!(
+            html.contains(&format!("<th style=\"text-align: {align}\">")),
+            "{align} header: {html}"
+        );
+        assert!(
+            html.contains(&format!("<td style=\"text-align: {align}\">")),
+            "{align} cell: {html}"
+        );
+    }
+    assert!(html.contains("<th>d</th>"), "{html}");
+}
+
+#[test]
+fn raw_html_cell_and_other_styles_are_stripped() {
+    let html = render(
+        "<table><tr><td style=\"background:url(https://x/t.png)\">a</td>\
+         <td style=\"text-align: right; position: fixed\">b</td></tr></table>\n\n\
+         <p style=\"text-align: right\">c</p>",
+        |_| None,
+    );
+    assert!(!html.contains("style="), "{html}");
+}

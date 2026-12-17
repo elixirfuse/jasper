@@ -752,6 +752,9 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
   color: var(--text);
   font-family: var(--font-editor);
   font-size: var(--font-size-editor);
+  /* Same top inset as the editor's .cm-content (padding: 16px 0 in
+     cm-editor.js), so Edit <-> Reading does not shift the first line. */
+  padding-top: 16px;
   cursor: default;
   user-select: text;
   /* Rendered notes keep `class`, so a note can borrow app chrome classes
@@ -761,22 +764,82 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
   contain: layout;
 }
 .reading-view-body.hidden { display: none; }
+/* Block rhythm: every block carries only a bottom margin, so the gap
+   between two blocks is one --prose-block-spacing whatever the pair. */
 .reading-view-body p {
-  margin-bottom: 0.85em;
+  margin-bottom: var(--prose-block-spacing);
   text-wrap: pretty;
 }
-.reading-view-body ul, .reading-view-body ol { padding-left: 24px; margin-bottom: 0.85em; }
-.reading-view-body li { margin-bottom: 4px; }
-.reading-view-body h1, .reading-view-body h2, .reading-view-body h3 {
-  margin: 1.45em 0 0.45em;
+.reading-view-body ul, .reading-view-body ol { padding-left: var(--prose-list-indent); margin-bottom: var(--prose-block-spacing); }
+/* Items are spaced from the item above, and a nested list from its parent
+   item's text, by the same step. A bottom margin on both <li> and the nested
+   list stacked up after the last nested item (13.6px there, 4px elsewhere). */
+.reading-view-body li + li,
+.reading-view-body li > :is(ul, ol) { margin-top: var(--prose-list-item-spacing); }
+.reading-view-body li > :is(ul, ol) { margin-bottom: 0; }
+/* The last block inside a box sits on the box's padding, not padding plus a
+   paragraph margin (blockquote and callout bottoms were 13.6px deeper than
+   their tops). */
+.reading-view-body :is(li, blockquote, .callout-content, th, td, .footnote-definition) > :last-child { margin-bottom: 0; }
+.reading-view-body :is(h1, h2, h3, h4, h5, h6) {
+  margin: var(--prose-heading-spacing-top) 0 var(--prose-heading-spacing-bottom);
   font-weight: 600;
   line-height: var(--line-height-tight);
   letter-spacing: -0.018em;
   text-wrap: balance;
 }
+/* The inline title already sits above the note: no block gap on top. A
+   leading heading keeps live preview's heading-line top padding (0.45em,
+   live_preview.css) so it does not jump on Edit <-> Reading. */
+.reading-view-body > :first-child { margin-top: 0; }
+.reading-view-body > :is(h1, h2, h3, h4, h5, h6):first-child { margin-top: 0.45em; }
 .reading-view-body h1 { font-size: 1.55em; }
 .reading-view-body h2 { font-size: 1.28em; }
 .reading-view-body h3 { font-size: 1.1em; }
+/* h4 to h6 had no rule (reset margins, UA bold): same scale as live preview. */
+.reading-view-body h4 { font-size: 1.04em; }
+.reading-view-body h5 { font-size: 0.96em; color: var(--text-muted); }
+.reading-view-body h6 { font-size: 0.9em; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.reading-view-body hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: calc(var(--prose-block-spacing) * 2) 0;
+}
+/* A standalone embed is an inline <img> on its own line box: make it a
+   block so the line box's descender gap does not replace the block margin,
+   and keep wide images inside the readable column. */
+.reading-view-body img { max-width: 100%; height: auto; }
+.reading-view-body > img { display: block; margin-bottom: var(--prose-block-spacing); }
+.reading-view-body table {
+  border-collapse: collapse;
+  max-width: 100%;
+  margin-bottom: var(--prose-block-spacing);
+  font-size: 0.94em;
+}
+.reading-view-body th,
+.reading-view-body td {
+  border: 1px solid var(--border);
+  padding: 0.45em 0.75em;
+  text-align: start;
+  vertical-align: top;
+}
+.reading-view-body th { background: var(--panel-bg); font-weight: 600; }
+/* Task items (render.rs emits a disabled input.task-list-item-checkbox; its
+   look is shared with live preview in live_preview.css). The checkbox takes
+   the bullet's place in the list gutter, so a wrapped label lines up with
+   its first line. The margins together absorb the space pulldown-cmark
+   writes after the input. Loose lists put the input inside a <p>. */
+.reading-view-body li:has(> .task-list-item-checkbox, > p:first-child > .task-list-item-checkbox) { list-style: none; }
+.reading-view-body .task-list-item-checkbox {
+  vertical-align: middle;
+  margin-inline: calc(-15px - 0.7em) 0.2em;
+  cursor: default;
+}
+.reading-view-body li:has(> .task-list-item-checkbox:checked, > p:first-child > .task-list-item-checkbox:checked) {
+  color: var(--text-muted);
+  text-decoration: line-through;
+  text-decoration-color: var(--text-faint);
+}
 .reading-view-body code {
   font-family: var(--font-mono);
   background: var(--hover-bg);
@@ -793,11 +856,14 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
   background: var(--sidebar-bg);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  padding: 12px;
+  padding: 12px 16px;
   overflow-x: auto;
-  margin: 8px 0;
+  margin: 0 0 var(--prose-block-spacing);
 }
 .reading-view-body pre code {
+  /* Block, not inline: an inline <code> sits on <pre>'s 1.68 strut, so
+     code lines were 26.9px apart instead of the 1.5 below. */
+  display: block;
   background: transparent;
   border: none;
   padding: 0;
@@ -874,10 +940,10 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
 .reading-view-body blockquote {
   border-left: 3px solid var(--accent);
   background: var(--panel-bg);
-  padding: 8px 14px;
+  padding: 0.6em 1em;
   border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   color: var(--text-muted);
-  margin: 0.9em 0;
+  margin: 0 0 var(--prose-block-spacing);
   text-wrap: pretty;
 }
 /* Broken wikilinks rendered by the Rust parser */
@@ -890,7 +956,7 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
   overflow: hidden;
   border-radius: var(--callout-radius);
   padding: var(--callout-padding);
-  margin: 1em 0;
+  margin: 0 0 var(--prose-block-spacing);
   /* Obsidian 1.13: --callout-color is a full CSS color. Legacy themes that
      still set an RGB triplet (`255, 0, 0`) make color-mix() invalid, so the
      background-color falls back to transparent while the rgba() gradient
@@ -932,6 +998,8 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
 }
 .reading-view-body .callout-content {
   overflow-x: auto;
+  /* Title and body were flush; 0.5em matches live preview's 8px. */
+  margin-top: 0.5em;
   padding: var(--callout-content-padding);
   margin-inline-start: var(--callout-content-indent);
 }
@@ -961,6 +1029,12 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
   color: var(--text-muted);
 }
 .reading-view-body .footnote-definition > p { margin: 0.2em 0; }
+/* Set the footnotes apart from the body, as Obsidian's footnote section is. */
+.reading-view-body :not(.footnote-definition) + .footnote-definition {
+  margin-top: calc(var(--prose-block-spacing) * 2);
+  padding-top: var(--prose-block-spacing);
+  border-top: 1px solid var(--border-subtle);
+}
 .reading-view-body .footnote-backref { text-decoration: none; color: var(--link); }
 
 /* ==Highlights== and Obsidian color highlights (==🔴 text==). Plain marks use
@@ -1108,6 +1182,6 @@ body.startup-snapshot #file-tree { opacity: 0.6; }
 [dir="rtl"] .folder-item { padding-left: 0; padding-right: calc(8px + var(--depth, 0) * 16px); }
 [dir="rtl"] .folder-chevron:not(.open) { transform: scaleX(-1); }
 [dir="rtl"] .editor-body ul, [dir="rtl"] .editor-body ol,
-[dir="rtl"] .reading-view-body ul, [dir="rtl"] .reading-view-body ol { padding-left: 0; padding-right: 24px; }
+[dir="rtl"] .reading-view-body ul, [dir="rtl"] .reading-view-body ol { padding-left: 0; padding-right: var(--prose-list-indent); }
 [dir="rtl"] .editor-body blockquote, [dir="rtl"] .reading-view-body blockquote { border-left: none; border-right: 3px solid var(--accent); }
 [dir="rtl"] .file-item.depth-1 { padding-left: 0; }

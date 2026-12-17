@@ -114,6 +114,21 @@ pub fn render(markdown: &str, resolve_wikilink: impl Fn(&str) -> Option<String>)
         .add_tag_attributes("audio", &["src", "controls"])
         .add_tag_attributes("video", &["src", "controls"])
         .add_tag_attributes("source", &["src"])
+        // Task lists and table column alignment, as pulldown-cmark writes them.
+        // `<input>` is not in ammonia's default set, so `- [ ]` lost its
+        // checkbox. Every surviving `<input>` (a raw-HTML one too) is forced
+        // to a disabled checkbox: only `checked` is kept from the source and
+        // `type`/`disabled` are overwritten, so a note cannot plant a text,
+        // file or image input. A cell's `style` survives only as one of the
+        // three exact `text-align` values (`keep_table_alignment`).
+        .add_tags(&["input"])
+        .add_tag_attributes("input", &["checked"])
+        .set_tag_attribute_value("input", "type", "checkbox")
+        .set_tag_attribute_value("input", "disabled", "")
+        .set_tag_attribute_value("input", "class", "task-list-item-checkbox")
+        .add_tag_attributes("th", &["style"])
+        .add_tag_attributes("td", &["style"])
+        .attribute_filter(keep_table_alignment)
         // Callout title/content carry `dir="auto"` (RTL text); footnote
         // refs/definitions carry `id`s for their anchors and backrefs.
         // Scoped to the two tags inline.rs emits them on, and every id is
@@ -184,6 +199,15 @@ pub fn render_for_publish(
         .add_tag_attributes("audio", &["src", "controls"])
         .add_tag_attributes("video", &["src", "controls"])
         .add_tag_attributes("source", &["src"])
+        // Same task-list and table-alignment rules as `render`.
+        .add_tags(&["input"])
+        .add_tag_attributes("input", &["checked"])
+        .set_tag_attribute_value("input", "type", "checkbox")
+        .set_tag_attribute_value("input", "disabled", "")
+        .set_tag_attribute_value("input", "class", "task-list-item-checkbox")
+        .add_tag_attributes("th", &["style"])
+        .add_tag_attributes("td", &["style"])
+        .attribute_filter(keep_table_alignment)
         .id_prefix(Some(super::inline::ID_PREFIX))
         .clean(&html_output)
         .to_string();
@@ -193,6 +217,25 @@ pub fn render_for_publish(
         headings,
         plain_excerpt,
     }
+}
+
+/// Ammonia attribute filter: a `th`/`td` `style` survives only as the exact
+/// value pulldown-cmark writes for a column alignment, so no other CSS from a
+/// note's raw HTML reaches a table cell. Every other attribute passes (the
+/// allowlist has already run).
+fn keep_table_alignment<'u>(
+    element: &str,
+    attribute: &str,
+    value: &'u str,
+) -> Option<std::borrow::Cow<'u, str>> {
+    if attribute == "style" && matches!(element, "th" | "td") {
+        return matches!(
+            value,
+            "text-align: left" | "text-align: center" | "text-align: right"
+        )
+        .then_some(std::borrow::Cow::Borrowed(value));
+    }
+    Some(std::borrow::Cow::Borrowed(value))
 }
 
 fn heading_level_num(level: HeadingLevel) -> u8 {

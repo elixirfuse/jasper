@@ -123,10 +123,11 @@ sync = ["dep:aes-gcm", "dep:hkdf", "dep:scrypt", "dep:tokio-tungstenite", "dep:z
 [dev-dependencies]
 tempfile = "3"
 # EH-0010 bite 4: proves a tampered/mismatched update package is rejected by
-# minisign signature verification (tests/updater_integrity.rs). Both crates
-# are already resolved in Cargo.lock as transitive deps of
-# tauri-plugin-updater 2.10.1 (which pins these exact versions) — this adds
-# no new crate to the dependency tree, it just makes the already-resolved
-# versions directly nameable in a test, the way `sha2` once was for hkdf.
+# minisign signature verification (tests/updater_integrity.rs).
+# minisign-verify is the version tauri-plugin-updater already resolves, made
+# directly nameable in a test. base64 is dev-only here (the updater still
+# pulls its own 0.22); the test only encodes/decodes standard base64 text.
 minisign-verify = "0.2"
-base64 = "0.22"
+# Only the scalar `general_purpose::STANDARD` engine is used. 0.23 turns on
+# `simd-unsafe` by default, which adds unsafe SIMD engines nothing here calls.
+base64 = { version = "0.23", default-features = false, features = ["std"] }

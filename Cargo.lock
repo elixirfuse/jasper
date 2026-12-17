@@ -3932,7 +3932,7 @@ version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "ammonia",
- "base64 0.22.1",
+ "base64 0.23.1",
  "diffy",
  "font-kit",
  "futures-util",
@@ -3984,7 +3984,7 @@ dependencies = [
 name = "jasper-export"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "csv",
  "jasper-core",
  "jasper-import",
@@ -4029,7 +4029,7 @@ dependencies = [
 name = "jasper-import-ffi"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "jasper-import",
  "serde",
  "serde_json",

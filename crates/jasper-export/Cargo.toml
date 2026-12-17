@@ -17,7 +17,9 @@ serde_json = "1"
 thiserror = "2"
 walkdir = "2"
 pulldown-cmark = { version = "0.12", default-features = false, features = ["html"] }
-base64 = "0.22"
+# Only the scalar `general_purpose::STANDARD` engine is used. 0.23 turns on
+# `simd-unsafe` by default, which adds unsafe SIMD engines nothing here calls.
+base64 = { version = "0.23", default-features = false, features = ["std"] }
 zip = { version = "9", default-features = false, features = ["deflate"], optional = true }
 csv = { version = "1", optional = true }
 

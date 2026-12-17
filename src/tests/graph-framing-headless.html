@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<!--
+  Graph view framing + first paint (headless). Run via graph-framing-headless.spec.js.
+
+  Found in a macOS release build on a 10-note vault:
+    - the graph settled into a ~120x100 px knot in a 900x750 pane with
+      colliding labels (the layout ignored the pane, and nothing fitted the
+      camera to it);
+    - a graph opened in a background window stayed blank until the window
+      came to the front (the first frame waited on requestAnimationFrame,
+      which WKWebView suspends for hidden windows).
+
+  This page exposes helpers; the spec drives them and real mouse input:
+    setupGraph(leafId, n, { blockRaf })  builds an n-note vault in a fresh
+      900x750 leaf and awaits drawGraph. blockRaf swaps requestAnimationFrame
+      for a stub that never fires (a suspended background window).
+    graphMetrics(leafId)  on-screen node bounding box, mean nearest-neighbour
+      distance, view scale, and how many canvas pixels were painted.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Graph framing headless</title>
+  <style>
+    body { margin: 0; }
+    .hidden { display: none; }
+    .view { width: 900px; height: 750px; position: relative; overflow: hidden; }
+    canvas { width: 100%; height: 100%; display: block; }
+  </style>
+</head>
+<body>
+<div id="leaves"></div>
+
+<script>
+'use strict';
+let VAULT = [];
+let EDGES = [];
+function _leafEl(leafId, role) {
+  const leaf = document.querySelector(`.workspace-leaf[data-leaf-id="${CSS.escape(String(leafId))}"]`);
+  return leaf ? leaf.querySelector(`[data-role="${role}"]`) : null;
+}
+function openFileInEditor() {}
+window.__TAURI__ = {
+  core: {
+    invoke(cmd) {
+      if (cmd === 'get_graph_edges') return Promise.resolve(EDGES);
+      if (cmd === 'get_file_tags') return Promise.resolve([]);
+      return Promise.reject({ code: 'Unknown', message: 'unexpected command: ' + cmd });
+    },
+  },
+};
+</script>
+<script src="../js/api/api.js"></script>
+<script src="../js/api/api_io.js"></script>
+<script src="../js/canvas/camera.js"></script>
+<script src="../js/graph/physics.js"></script>
+<script src="../js/graph/colors.js"></script>
+<script src="../js/graph/tooltip.js"></script>
+<script src="../js/graph/interactions.js"></script>
+<script src="../js/graph/graph.js"></script>
+<script src="../js/graph/filters.js"></script>
+<script>
+'use strict';
+
+// A tree of n notes with realistic label lengths: note i links to note i/2,
+// every fourth note is an orphan.
+function _vaultOf(n) {
+  const files = [];
+  for (let i = 0; i < n; i++) {
+    const name = `Project note ${i}.md`;
+    files.push({ type: 'file', name, rel_path: (i % 3 ? 'Projects/' : '') + name, depth: 0 });
+  }
+  const edges = [];
+  for (let i = 1; i < n; i++) {
+    if (i % 4 !== 0) edges.push({ source: files[i].rel_path, target: files[Math.floor(i / 2)].rel_path, weight: 1 });
+  }
+  return { files, edges };
+}
+
+window.setupGraph = async function (leafId, n, opts) {
+  opts = opts || {};
+  const leaf = document.createElement('div');
+  leaf.className = 'workspace-leaf';
+  leaf.dataset.leafId = leafId;
+  leaf.innerHTML = '<div class="view" data-role="view-graph">' +
+    '<canvas data-role="graph-canvas"></canvas>' +
+    '<div class="hidden" data-role="graph-loading"></div>' +
+    '<div class="hidden" data-role="graph-filters"></div></div>';
+  document.getElementById('leaves').replaceChildren(leaf);
+  const v = _vaultOf(n);
+  VAULT = v.files;
+  EDGES = v.edges;
+  const realRaf = window.requestAnimationFrame;
+  if (opts.blockRaf) window.requestAnimationFrame = () => 1;
+  try {
+    await drawGraph(leafId);
+  } finally {
+    window.requestAnimationFrame = realRaf;
+  }
+};
+
+window.graphMetrics = function (leafId) {
+  const s = _graphStateFor(leafId);
+  const v = s.view;
+  const pts = s.activeNodes.map(n => ({ x: n.x * v.scale + v.offsetX, y: n.y * v.scale + v.offsetY, r: n.r * v.scale }));
+  let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
+  for (const p of pts) {
+    x1 = Math.min(x1, p.x - p.r); y1 = Math.min(y1, p.y - p.r);
+    x2 = Math.max(x2, p.x + p.r); y2 = Math.max(y2, p.y + p.r);
+  }
+  let nn = 0;
+  for (const p of pts) {
+    let m = Infinity;
+    for (const q of pts) if (q !== p) m = Math.min(m, Math.hypot(p.x - q.x, p.y - q.y));
+    nn += m;
+  }
+  const c = s.canvas;
+  const data = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+  let painted = 0;
+  for (let i = 3; i < data.length; i += 4) if (data[i] !== 0) painted++;
+  return {
+    W: c.width, H: c.height,
+    x1, y1, x2, y2, bw: x2 - x1, bh: y2 - y1,
+    meanNN: pts.length > 1 ? nn / pts.length : 0,
+    scale: v.scale, alpha: s.alpha, painted,
+    maxR: Math.max(...pts.map(p => p.r)),
+  };
+};
+
+window.waitSettled = async function (leafId, ms) {
+  const t0 = performance.now();
+  while (_graphStateFor(leafId).alpha > ALPHA_MIN && performance.now() - t0 < ms) {
+    await new Promise(r => setTimeout(r, 50));
+  }
+  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+};
+
+window.__READY__ = true;
+</script>
+</body>
+</html>

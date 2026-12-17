@@ -30,12 +30,25 @@
 // leafId -> { nodes, edges, view, canvas, container, tooltip, animFrame, ... }
 const graphState = new Map();
 
+// Camera fit: screen padding around the graph, and the largest zoom a fit may
+// pick, so a 3-note vault frames at a readable size instead of giant circles.
+const GRAPH_FIT_PADDING = 40;
+const GRAPH_FIT_MAX_SCALE = 1.5;
+// Physics run synchronously before the first draw. A small vault settles
+// inside this budget, so the first frame is already the final, fitted layout;
+// a large one gets a head start and animates the rest.
+const GRAPH_WARMUP_MS = 40;
+
 function _newGraphLeafState() {
   return {
     nodes: [],                              // [{ x, y, vx, vy, name, path, r, degree }]
     edges: [],                              // [{ source, target, weight }]
     renderToken: 0,                         // invalidated on redraw or teardown
     view: { offsetX: 0, offsetY: 0, scale: 1 }, // camera: world = (screen - offset) / scale
+    // While true, every frame fits the camera to the active nodes, so the
+    // view follows the layout as it settles, a filter change or a resize.
+    // A wheel zoom or a pan (interactions.js) hands the camera to the user.
+    autoFit: true,
     canvas: null,
     container: null,
     tooltip: null,
@@ -151,6 +164,7 @@ async function drawGraph(leafId) {
     if (recentred) {
       _applyGraphFilter(state);
       state.alpha = Math.max(state.alpha, 0.5);
+      state.autoFit = true; // a different neighbourhood: the old camera is stale
     }
     _kickGraph(state);
     return;
@@ -374,20 +388,21 @@ function _renderGraph(state, canvas, container) {
   // resize, re-enter). A folder-filter toggle does NOT come through here — it
   // calls _applyGraphFilter directly to keep the settled positions.
   state.alpha = 1.0;
+  // New positions, so the previous camera means nothing: fit again.
+  state.autoFit = true;
 
   // Resolve the active node set + edge pairs from the freshly-built nodes.
   _applyGraphFilter(state);
 
+  // Warm up the layout before the first draw (see GRAPH_WARMUP_MS).
+  const warmupEnd = performance.now() + GRAPH_WARMUP_MS;
+  while (state.alpha > ALPHA_MIN && performance.now() < warmupEnd) {
+    stepGraphPhysics(state.activeNodes, state.resolvedEdges, state.alpha, W, H);
+    state.alpha *= state.alphaDecay;
+  }
+
   function frame() {
     state.animFrame = null;
-    ctx.clearRect(0, 0, W, H);
-
-    // Apply the camera transform around the world draw. The drift physics
-    // below still operate on world coords; this save/restore is what makes
-    // pan/zoom a layered view rather than a coordinate rewrite.
-    ctx.save();
-    ctx.translate(state.view.offsetX, state.view.offsetY);
-    ctx.scale(state.view.scale, state.view.scale);
 
     // Advance the force-directed sim (graph/physics.js) while it's still hot.
     // Once alpha cools below ALPHA_MIN the sim is settled — skip physics and
@@ -397,6 +412,19 @@ function _renderGraph(state, canvas, container) {
       stepGraphPhysics(state.activeNodes, state.resolvedEdges, state.alpha, W, H);
       state.alpha *= state.alphaDecay;
     }
+
+    const palette = _graphLabelPalette(state);
+    ctx.font = palette.font;
+    if (state.autoFit) _fitGraphView(state, ctx, canvas);
+
+    ctx.clearRect(0, 0, W, H);
+
+    // Apply the camera transform around the world draw. The physics above
+    // operate on world coords; this save/restore is what makes pan/zoom a
+    // layered view rather than a coordinate rewrite.
+    ctx.save();
+    ctx.translate(state.view.offsetX, state.view.offsetY);
+    ctx.scale(state.view.scale, state.view.scale);
 
     // Draw real edges (from the metadata cache). Edge color tracks the SOURCE
     // node's color under the active mode (folder or tag, via _nodeColor), so a
@@ -440,25 +468,12 @@ function _renderGraph(state, canvas, container) {
     // accepted this frame (typically a handful, not all nodes) — fine to run
     // every rAF tick alongside the O(n²) physics pass.  The sort only runs
     // in _applyGraphFilter when the active set changes, not every rAF frame.
-    const root = document.documentElement;
-    const themeKey = `${root.dataset.theme || ''}|${root.className}`;
-    if (!state._labelPalette || state._labelPaletteKey !== themeKey) {
-      const cs = typeof getComputedStyle === 'function' ? getComputedStyle(root) : null;
-      const color = (cs && cs.getPropertyValue('--graph-label').trim()) || 'rgba(220,221,222,0.75)';
-      const fontUi = (cs && cs.getPropertyValue('--font-ui').trim()) || '-apple-system, sans-serif';
-      state._labelPalette = { color, font: `10px ${fontUi}` };
-      state._labelPaletteKey = themeKey;
-    }
-    ctx.fillStyle = state._labelPalette.color;
-    ctx.font = state._labelPalette.font;
+    ctx.fillStyle = palette.color;
+    ctx.font = palette.font;
     ctx.textAlign = 'center';
     const labelBoxes = [];
     for (const n of state.activeNodes) {
-      // measureText is real work (layout+font metrics); a node's name is
-      // immutable for its lifetime, so cache the width on first measurement
-      // instead of re-measuring every single rAF tick forever.
-      if (n._labelWidth === undefined) n._labelWidth = ctx.measureText(n.name).width;
-      const width = n._labelWidth;
+      const width = _graphLabelWidth(ctx, n);
       const labelY = n.y + n.r + 12;
       const box = { x1: n.x - width / 2, x2: n.x + width / 2, y1: labelY - 8, y2: labelY + 2 };
       let overlaps = false;
@@ -482,7 +497,53 @@ function _renderGraph(state, canvas, container) {
     if (!state.animFrame) state.animFrame = requestAnimationFrame(frame);
   }
   state.kick = schedule;
-  schedule();
+  // Draw the first frame now rather than on the next animation frame: WebKit
+  // suspends requestAnimationFrame in a background window, and the pane then
+  // stayed blank until the window came to the front. frame() schedules the
+  // rest of the settle animation itself while the sim is still hot.
+  frame();
+}
+
+/// The theme's label color and font, re-read only when the theme or color
+/// scheme changes (the key covers both).
+function _graphLabelPalette(state) {
+  const root = document.documentElement;
+  const themeKey = `${root.dataset.theme || ''}|${root.className}`;
+  if (!state._labelPalette || state._labelPaletteKey !== themeKey) {
+    const cs = typeof getComputedStyle === 'function' ? getComputedStyle(root) : null;
+    const color = (cs && cs.getPropertyValue('--graph-label').trim()) || 'rgba(220,221,222,0.75)';
+    const fontUi = (cs && cs.getPropertyValue('--font-ui').trim()) || '-apple-system, sans-serif';
+    state._labelPalette = { color, font: `10px ${fontUi}` };
+    state._labelPaletteKey = themeKey;
+  }
+  return state._labelPalette;
+}
+
+/// A node's label width in world px, measured with ctx's current font.
+/// measureText is real work (layout+font metrics) and a node's name is
+/// immutable for its lifetime, so the width is cached on the node.
+function _graphLabelWidth(ctx, n) {
+  if (n._labelWidth === undefined) n._labelWidth = ctx.measureText(n.name).width;
+  return n._labelWidth;
+}
+
+/// Fit the camera to the active nodes, their circles and labels included.
+/// Zoom is capped at GRAPH_FIT_MAX_SCALE so a tiny graph is not blown up, and
+/// floored at the wheel's minimum so a later wheel-out does not jump inwards.
+/// ctx must already carry the label font.
+function _fitGraphView(state, ctx, canvas) {
+  if (state.activeNodes.length === 0) return;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const n of state.activeNodes) {
+    const half = Math.max(n.r, _graphLabelWidth(ctx, n) / 2);
+    minX = Math.min(minX, n.x - half);
+    maxX = Math.max(maxX, n.x + half);
+    minY = Math.min(minY, n.y - n.r);
+    maxY = Math.max(maxY, n.y + n.r + 14); // label baseline r+12, plus descent
+  }
+  _Camera.zoomToFit(state.view, canvas,
+    { minX, minY, width: maxX - minX, height: maxY - minY },
+    GRAPH_FIT_PADDING, { maxScale: GRAPH_FIT_MAX_SCALE });
 }
 
 /// Request one redraw of a leaf's graph (accepts the state object). Restarts

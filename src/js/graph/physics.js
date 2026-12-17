@@ -10,10 +10,14 @@
    still — pan/zoom keep redrawing, but no more physics work runs.
 
    Forces (each scaled by `alpha` so they fade as the sim cools):
-   - Repulsion (Coulomb-like): every node pair pushes apart with
-     k_repel / dist². Capped near dist→0 so two coincident nodes don't
-     explode to infinity. O(n²) — fine for personal-size vaults (n < ~500);
-     Barnes-Hut is the documented escalation path if a real-vault profile
+   - Repulsion: every node pair pushes apart with k_repel / dist (the
+     d3-force many-body falloff). A 1/dist² falloff lost to the linear
+     centering pull at any range, so a 10-note vault settled into a
+     ~150 px knot with colliding labels whatever the pane size; 1/dist
+     keeps neighbours about link_rest apart and lets the layout grow
+     with the vault (graph.js fits the camera to it). Capped near
+     dist→0 so two coincident nodes don't explode to infinity. O(n²),
+     fine for personal-size vaults (n < ~500); Barnes-Hut is the documented escalation path if a real-vault profile
      ever shows jank, NOT a speculative swap.
    - Spring (Hooke): each edge pulls its endpoints toward `link_rest` px
      with k_link * (dist - link_rest). Weighted edges pull harder (w in
@@ -22,8 +26,8 @@
      drifts to the middle of the canvas rather than crawling off-edge.
    - Damping: vx *= damping each tick (0.6 — matches Obsidian's
      d3-force-fallback coefficient) so the sim loses energy and settles.
-   - Position clamp: nodes stay inside [margin, W-margin] × [margin, H-margin]
-     so nothing renders off-canvas while the sim is still hot.
+   - No position clamp: graph.js fits the camera to the layout, and a clamp
+     to the canvas piled a large vault's nodes onto its edges.
 
    Pure over (nodes, edges, W, H): mutates node {x, y, vx, vy} in place,
    reads no globals, has no side effects beyond that mutation. Standalone
@@ -40,12 +44,11 @@
 // 6–14px node radii. Exposed (no underscore) so the headless fixture can read
 // ALPHA_MIN to assert the sim actually cooled.
 const PHYS = {
-  k_repel:    600,    // repulsion numerator — higher = nodes spread more
+  k_repel:    60,     // repulsion numerator (force = k/d) — higher = nodes spread more
   link_rest:  100,    // spring rest length in px — target edge length
   k_link:     0.08,   // spring stiffness — higher = linked nodes snap together faster
   k_center:   0.015,  // centering pull — higher = structure hugs the canvas center
   damping:    0.6,    // velocity retention per tick (matches Obsidian's d3-force fallback)
-  margin:     24,     // canvas edge margin for the position clamp
   max_force:  50,     // per-axis force cap per tick — stops singularities flinging nodes
 };
 const ALPHA_MIN = 0.005; // below this the caller skips physics; sim is settled
@@ -61,7 +64,7 @@ const ALPHA_MIN = 0.005; // below this the caller skips physics; sim is settled
 function stepGraphPhysics(nodes, edges, alpha, W, H) {
   if (nodes.length === 0) return;
   const cx = W / 2, cy = H / 2;
-  const { k_repel, link_rest, k_link, k_center, damping, margin, max_force } = PHYS;
+  const { k_repel, link_rest, k_link, k_center, damping, max_force } = PHYS;
 
   // Repulsion: every pair pushes apart. O(n²) — the documented bottleneck;
   // fine at personal-vault scale, escalation path is Barnes-Hut.
@@ -75,8 +78,8 @@ function stepGraphPhysics(nodes, edges, alpha, W, H) {
       // Avoid div-by-zero: treat two coincident nodes as 1px apart along x.
       if (d2 < 1) { d2 = 1; if (dx === 0 && dy === 0) dx = 1; }
       const d = Math.sqrt(d2);
-      // Force magnitude = k_repel / d²; split across dx/dy by the unit vector.
-      let f = (k_repel / d2) * alpha;
+      // Force magnitude = k_repel / d; split across dx/dy by the unit vector.
+      let f = (k_repel / d) * alpha;
       if (f > max_force) f = max_force;
       const fx = (dx / d) * f;
       const fy = (dy / d) * f;
@@ -105,9 +108,9 @@ function stepGraphPhysics(nodes, edges, alpha, W, H) {
     b.vx -= fx; b.vy -= fy;
   }
 
-  // Centering + integrate + damp + clamp. Centering pulls toward the canvas
-  // midpoint; integration moves the node by its velocity; damping bleeds energy
-  // so the sim settles; the clamp keeps everything on-screen while it's still hot.
+  // Centering + integrate + damp. Centering pulls toward the canvas midpoint;
+  // integration moves the node by its velocity; damping bleeds energy so the
+  // sim settles.
   for (const n of nodes) {
     n.vx += (cx - n.x) * k_center * alpha;
     n.vy += (cy - n.y) * k_center * alpha;
@@ -115,9 +118,5 @@ function stepGraphPhysics(nodes, edges, alpha, W, H) {
     n.vy *= damping;
     n.x += n.vx;
     n.y += n.vy;
-    if (n.x < margin)        n.x = margin;
-    else if (n.x > W - margin) n.x = W - margin;
-    if (n.y < margin)        n.y = margin;
-    else if (n.y > H - margin) n.y = H - margin;
   }
 }

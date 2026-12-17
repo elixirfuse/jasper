@@ -292,16 +292,17 @@ function dispatchAt(type, clientX, clientY, opts) {
     _invocations.map(i => i.cmd).join(', ') || 'no invocations',
   );
 
-  // Acceptance 3: the canvas initialises and the loop starts without throwing.
-  // The presence of a per-leaf animFrame handle (non-null) proves the rAF
-  // loop began. State is looked up via _graphStateFor (not a bare global) —
+  // Acceptance 3: the canvas initialises and the render loop is armed without
+  // throwing. A per-leaf `kick` proves _renderGraph set the loop up; no rAF
+  // need be pending, since a small graph settles in the synchronous warm-up
+  // and the first frame is drawn synchronously (graph-framing-headless). State is looked up via _graphStateFor (not a bare global) —
   // graph.js keeps one state entry per leaf so two leaves' graphs can't
   // collide.
   const leafState = _graphStateFor('leaf-test');
   assert(
     'drawGraph() initialises the canvas without throwing',
-    threw === null && leafState && leafState.animFrame !== null,
-    threw ? String(threw && threw.message || threw) : 'animFrame=' + (leafState && leafState.animFrame),
+    threw === null && leafState && typeof leafState.kick === 'function',
+    threw ? String(threw && threw.message || threw) : 'kick=' + typeof (leafState && leafState.kick),
   );
 
   // The canvas should have been sized (clientWidth/Height-driven); a width>0
@@ -316,15 +317,19 @@ function dispatchAt(type, clientX, clientY, opts) {
   // Restore _leafEl (no longer need to spy).
   window._leafEl = _origLeafEl;
 
-  // ── Acceptance 4: hit-testing. After the initial render, viewport is at
-  // offset=0/scale=1, so world == screen-relative-to-canvas-top-left. Pick a
+  // ── Acceptance 4: hit-testing. The initial render fits the camera to the
+  // graph, so a node's screen point goes through the view transform. Pick a
   // real node's center, derive its screen coords, and hit-test there.
   assert('graph built 3 nodes from VAULT', leafState.nodes.length === 3, 'len=' + leafState.nodes.length);
 
   const target = leafState.nodes[0];
   const rect = canvasRect();
-  const hitX = rect.left + target.x;
-  const hitY = rect.top + target.y;
+  const toScreen = (n) => ({
+    x: rect.left + n.x * leafState.view.scale + leafState.view.offsetX,
+    y: rect.top + n.y * leafState.view.scale + leafState.view.offsetY,
+  });
+  const hitX = toScreen(target).x;
+  const hitY = toScreen(target).y;
   const hit = _graphNodeAt('leaf-test', hitX, hitY);
   assert(
     '_graphNodeAt() returns the node under a known point',
@@ -561,13 +566,13 @@ function dispatchAt(type, clientX, clientY, opts) {
   );
 
   // ── Acceptance 14a: production wiring. Before driving the sim manually,
-  // verify the REAL rAF loop in _renderGraph actually decays state.alpha via
+  // verify the REAL render (warm-up + rAF loop) in _renderGraph decays state.alpha via
   // state.alphaDecay — the piece the manual drive below can't exercise. drawGraph
   // ran at setup and many frames have fired through the awaited setTimeouts above
   // (each `state.alpha *= state.alphaDecay`), so alpha must have dropped below its
   // 1.0/0.3 re-heat starting points.
   assert(
-    'production rAF loop decays state.alpha (started ≤1.0, now cooler)',
+    'production render decays state.alpha (started ≤1.0, now cooler)',
     leafState.alpha < 1.0,
     'alpha=' + leafState.alpha.toFixed(5),
   );
@@ -910,6 +915,15 @@ function dispatchAt(type, clientX, clientY, opts) {
   // not invoke openFileInEditor (the listener is gone). `leafState` is the
   // same object graph.js mutates internally (Map lookups return references),
   // so re-reading its fields after teardown reflects the real state.
+  // The click point is taken while the leaf is live (teardown drops the canvas
+  // that hit-testing measures from), and must hit a node, or the "no open"
+  // check below would pass for the wrong reason. (Acceptance 18 stacked two
+  // nodes, so the topmost one there need not be `target`.)
+  const rect2 = canvasRect();
+  const sx = rect2.left + target.x * leafState.view.scale + leafState.view.offsetX;
+  const sy = rect2.top + target.y * leafState.view.scale + leafState.view.offsetY;
+  assert('teardown click point lands on a node', _graphNodeAt('leaf-test', sx, sy) !== null,
+    'node at click point=' + (_graphNodeAt('leaf-test', sx, sy) || {}).path);
   _teardownGraph('leaf-test');
   assert(
     '_teardownGraph(leafId) cancels the rAF loop (animFrame === null)',
@@ -918,9 +932,7 @@ function dispatchAt(type, clientX, clientY, opts) {
   );
 
   _openCalls.length = 0;
-  // Re-derive the target's screen coords in case the rect shifted.
-  const rect2 = canvasRect();
-  dispatchAt('click', rect2.left + target.x, rect2.top + target.y);
+  dispatchAt('click', sx, sy);
   assert(
     'after _teardownGraph(), click no longer opens a file (listener removed)',
     _openCalls.length === 0,

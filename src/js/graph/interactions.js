@@ -78,6 +78,7 @@ function _attachGraphInteractions(leafId, state) {
     const dx = ev.clientX - lastX;
     const dy = ev.clientY - lastY;
     if (Math.abs(dx) + Math.abs(dy) > 2) didDrag = true;
+    state.autoFit = false; // the user owns the camera now (graph.js fit)
     state.view.offsetX += dx;
     state.view.offsetY += dy;
     lastX = ev.clientX;
@@ -124,6 +125,7 @@ function _attachGraphInteractions(leafId, state) {
 
   canvas.addEventListener('wheel', (ev) => {
     ev.preventDefault();
+    state.autoFit = false; // the user owns the camera now (graph.js fit)
     _Camera.applyWheelZoom(state.view, canvas, ev);
     _kickGraph(state);
   }, { signal, passive: false });

@@ -14,6 +14,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+use ureq::http::request::Builder as RequestBuilder;
+use ureq::http::Request;
 
 use super::object::MAX_OBJECT_BYTES;
 use super::store::{ensure_key, ensure_prefix, Fetched, ObjectInfo, ObjectStore, StoreError};
@@ -56,6 +58,8 @@ struct Opened {
     etag: Option<String>,
 }
 
+type Response = ureq::http::Response<ureq::Body>;
+
 fn io(error: impl std::fmt::Display) -> StoreError {
     StoreError::Io(error.to_string())
 }
@@ -87,15 +91,21 @@ impl WebDavStore {
         if !root.ends_with('/') {
             root.push('/');
         }
-        let agent = ureq::AgentBuilder::new()
+        let config = crate::http_agent::config()
             .https_only(!plain)
-            .redirects(0)
-            .timeout_connect(Duration::from_secs(10))
+            // Never followed: a redirect comes back as a response.
+            .max_redirects(0)
+            .timeout_connect(Some(Duration::from_secs(10)))
             // Per read, not in total: a large file may take a while, a silent
             // server fails here.
-            .timeout_read(Duration::from_secs(60))
+            .timeout_per_read(Some(Duration::from_secs(60)))
             .user_agent(concat!("Jasper/", env!("CARGO_PKG_VERSION")))
+            // Every status is read by the method that asked.
+            .http_status_as_error(false)
+            // PROPFIND and MKCOL.
+            .allow_non_standard_methods(true)
             .build();
+        let agent = ureq::Agent::new_with_config(config);
         Ok(Self {
             agent,
             base: format!("{}/", parsed.as_str().trim_end_matches('/')),
@@ -110,38 +120,31 @@ impl WebDavStore {
     /// Whether the share exists and opens with these credentials. The connect
     /// step calls this before anything is written.
     pub fn probe(&self) -> Result<(), StoreError> {
-        let request = self.request("PROPFIND", &self.base).set("Depth", "0");
+        let request = self.request("PROPFIND", &self.base).header("Depth", "0");
         let response = self.send(request, Some(PROPS.as_bytes()))?;
-        match response.status() {
+        match response.status().as_u16() {
             207 => Ok(()),
             status => Err(unexpected(status, &response)),
         }
     }
 
-    fn request(&self, method: &str, url: &str) -> ureq::Request {
-        let mut request = self.agent.request(method, url);
+    fn request(&self, method: &str, url: &str) -> RequestBuilder {
+        let mut request = Request::builder().method(method).uri(url);
         if !self.username.is_empty() {
             let credentials = basic(&self.username, &self.password);
-            request = request.set("Authorization", &format!("Basic {credentials}"));
+            request = request.header("Authorization", format!("Basic {credentials}"));
         }
         request
     }
 
     /// Send a request and return its response whatever the status. Only a
     /// failure to reach the server is an error here.
-    fn send(
-        &self,
-        request: ureq::Request,
-        body: Option<&[u8]>,
-    ) -> Result<ureq::Response, StoreError> {
+    fn send(&self, request: RequestBuilder, body: Option<&[u8]>) -> Result<Response, StoreError> {
         let sent = match body {
-            Some(bytes) => request.send_bytes(bytes),
-            None => request.call(),
+            Some(bytes) => self.agent.run(request.body(bytes).map_err(io)?),
+            None => self.agent.run(request.body(()).map_err(io)?),
         };
-        match sent {
-            Ok(response) | Err(ureq::Error::Status(_, response)) => Ok(response),
-            Err(ureq::Error::Transport(error)) => Err(StoreError::Io(error.to_string())),
-        }
+        sent.map_err(io)
     }
 
     fn url(&self, key: &str) -> String {
@@ -161,13 +164,17 @@ impl WebDavStore {
     fn open_object(&self, key: &str, len: Option<usize>) -> Result<Option<Opened>, StoreError> {
         let mut request = self.request("GET", &self.url(key));
         if let Some(len) = len.filter(|len| *len > 0) {
-            request = request.set("Range", &format!("bytes=0-{}", len - 1));
+            request = request.header("Range", format!("bytes=0-{}", len - 1));
         }
         let response = self.send(request, None)?;
-        match response.status() {
+        match response.status().as_u16() {
             200 | 206 => {
-                let etag = response.header("ETag").map(str::to_owned);
-                let reader = Box::new(response.into_reader());
+                let etag = response
+                    .headers()
+                    .get("ETag")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                let reader = Box::new(response.into_body().into_reader());
                 Ok(Some(Opened { reader, etag }))
             }
             404 => Ok(None),
@@ -195,7 +202,7 @@ impl WebDavStore {
         }
         for dir in missing {
             let response = self.send(self.request("MKCOL", &self.url(&dir)), None)?;
-            let status = response.status();
+            let status = response.status().as_u16();
             match status {
                 // Created, or there already.
                 200 | 201 | 204 | 405 => {}
@@ -205,7 +212,7 @@ impl WebDavStore {
                 _ => {
                     return Err(io(format!(
                         "the server would not create the folder ({status} {})",
-                        response.status_text()
+                        reason(&response)
                     )))
                 }
             }
@@ -281,17 +288,14 @@ fn href_path(href: &str) -> Option<String> {
 }
 
 /// What a status the method was not written for means.
-fn unexpected(status: u16, response: &ureq::Response) -> StoreError {
+fn unexpected(status: u16, response: &Response) -> StoreError {
     match status {
         401 | 403 => StoreError::Unauthorized,
         404 => StoreError::NotFound,
         301 | 302 | 303 | 307 | 308 => {
             io("the server asked to redirect elsewhere; credentials only go to the address given")
         }
-        status => io(format!(
-            "the server answered {status} {}",
-            response.status_text()
-        )),
+        status => io(format!("the server answered {status} {}", reason(response))),
     }
 }
 
@@ -314,7 +318,12 @@ fn read_prefix(reader: impl Read, max: u64) -> Result<Vec<u8>, StoreError> {
     Ok(bytes)
 }
 
-fn written(status: u16, response: &ureq::Response) -> Result<(), StoreError> {
+/// The standard reason phrase. ureq 3 does not keep the server's own text.
+fn reason(response: &Response) -> &'static str {
+    response.status().canonical_reason().unwrap_or("")
+}
+
+fn written(status: u16, response: &Response) -> Result<(), StoreError> {
     match status {
         200 | 201 | 202 | 204 => Ok(()),
         status => Err(unexpected(status, response)),
@@ -360,47 +369,47 @@ impl ObjectStore for WebDavStore {
             self.make_path(key)?;
         }
         let response = self.send(self.request("PUT", &self.url(key)), Some(bytes))?;
-        if response.status() != 409 {
+        if response.status().as_u16() != 409 {
             self.made
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(folder);
-            return written(response.status(), &response);
+            return written(response.status().as_u16(), &response);
         }
         // A folder that was there is gone: make the whole path and write once more.
         drop(response);
         self.made.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.make_path(key)?;
         let response = self.send(self.request("PUT", &self.url(key)), Some(bytes))?;
-        if response.status() == 409 {
+        if response.status().as_u16() == 409 {
             return Err(io("the server would not create the folder"));
         }
-        written(response.status(), &response)
+        written(response.status().as_u16(), &response)
     }
 
     fn delete(&self, key: &str) -> Result<(), StoreError> {
         ensure_key(key)?;
         let response = self.send(self.request("DELETE", &self.url(key)), None)?;
-        if response.status() == 404 {
+        if response.status().as_u16() == 404 {
             return Ok(());
         }
-        written(response.status(), &response)
+        written(response.status().as_u16(), &response)
     }
 
     fn list(&self, prefix: &str) -> Result<Vec<ObjectInfo>, StoreError> {
         ensure_prefix(prefix)?;
         let request = self
             .request("PROPFIND", &self.url(prefix))
-            .set("Depth", "1")
-            .set("Content-Type", "application/xml; charset=utf-8");
+            .header("Depth", "1")
+            .header("Content-Type", "application/xml; charset=utf-8");
         let response = self.send(request, Some(PROPS.as_bytes()))?;
-        match response.status() {
+        match response.status().as_u16() {
             207 => {}
             // Nothing was ever written under this folder.
             404 => return Ok(Vec::new()),
             status => return Err(unexpected(status, &response)),
         }
-        let body = read_capped(response.into_reader(), MAX_LIST_BYTES)?;
+        let body = read_capped(response.into_body().into_reader(), MAX_LIST_BYTES)?;
         let entries = webdav_xml::parse(&body).map_err(io)?;
         Ok(self.children(prefix, &entries))
     }

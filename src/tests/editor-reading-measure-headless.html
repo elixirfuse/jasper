@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<!--
+  Edit / reading toggle must not move text. Run via
+  editor-reading-measure-headless.spec.js. Uses the real stylesheets and the
+  app's pane structure (.editor-content holding .editor-body and
+  .reading-view-body), so the measure each view gets is the one the app gives.
+
+  Pass criteria, in live preview and source mode, readable line length on and
+  off, at three pane widths, and with no gutter, the fold gutter and line
+  numbers:
+    1. Every plain paragraph wraps into the same number of lines in the editor
+       as in the reading view (same text width, same line breaks).
+    2. The first line of text starts at the same x in both views.
+-->
+<html lang="en" data-theme="jasper" class="theme-dark">
+<head>
+  <meta charset="UTF-8" />
+  <title>Editor / reading measure</title>
+  <link rel="stylesheet" href="../styles/base.css" />
+  <link rel="stylesheet" href="../styles/themes.css" />
+  <link rel="stylesheet" href="../styles/layout.css" />
+  <link rel="stylesheet" href="../styles/live_preview.css" />
+</head>
+<body class="theme-dark" style="margin:0">
+<!-- The pane's padding is a percentage of its parent's width, so #split
+     stands in for the workspace column the pane fills. -->
+<div id="split" style="width:1100px">
+  <div class="editor-content" id="pane" style="height:6000px;display:block">
+    <div class="editor-body" id="host"></div>
+    <div class="reading-view-body hidden" id="rv"></div>
+  </div>
+</div>
+<script src="../vendor/purify.min.js"></script>
+<script src="../vendor/cm-editor.bundle.js"></script>
+<script>
+(async function () {
+  const details = [];
+  let failures = 0;
+  const check = (label, pass, detail) => {
+    details.push({ label, pass: !!pass, detail: detail || '' });
+    if (!pass) failures++;
+  };
+  const frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  await document.fonts.ready;
+  const host = document.getElementById('host');
+  const rv = document.getElementById('rv');
+  // CM6 renders only the lines in view: the spec sets a 6000px viewport, and
+  // the paragraphs below fit in it.
+  // Plain prose only (no markup), so both views lay out identical text.
+  const words = ('Replace the lawn strip with three raised beds and a drip line before spring. ' +
+    'Budget notes for the irrigation timer, cedar boards, compost and soil are kept with the receipts. ' +
+    'A narrow path between the beds leaves room for a wheelbarrow.').split(' ');
+  const paras = [];
+  for (let n = 12; n <= 240; n += 19) {
+    const out = [];
+    for (let i = 0; i < n; i++) out.push(words[(i * 7 + n) % words.length]);
+    paras.push(out.join(' ') + '.');
+  }
+  const doc = paras.join('\n\n');
+
+  const split = document.getElementById('split');
+  // Pane widths: 700 (narrow, padding floor), 1100 (box under 66ch, the
+  // pane padding is the limit), 1600 (box over 66ch, the measure is the limit).
+  // Gutters: the default fold gutter, none, and line numbers (wider).
+  const gutters = {
+    fold: {},
+    none: { fold_heading: false, fold_indent: false },
+    numbers: { show_line_numbers: true },
+  };
+  const cases = [];
+  for (const width of [700, 1100, 1600]) for (const readable of [true, false]) for (const mode of ['live', 'source']) {
+    cases.push({ width, readable, mode, gutter: 'fold' });
+  }
+  for (const gutter of ['none', 'numbers']) cases.push({ width: 1600, readable: true, mode: 'live', gutter });
+
+  let lastKey = '';
+  let readLines = [], readX = 0, lh = 0;
+  for (const c of cases) {
+    const key = c.width + '/' + c.readable;
+    if (key !== lastKey) {
+      lastKey = key;
+      split.style.width = c.width + 'px';
+      if (c.readable) document.documentElement.removeAttribute('data-readable-lines');
+      else document.documentElement.setAttribute('data-readable-lines', 'off');
+      // Reading view: one <p> per paragraph, as the renderer emits.
+      rv.innerHTML = paras.map((p) => '<p>' + p + '</p>').join('');
+      rv.classList.remove('hidden');
+      host.classList.add('hidden');
+      await frame();
+      lh = parseFloat(getComputedStyle(rv).lineHeight);
+      readLines = [...rv.querySelectorAll('p')].map((p) => Math.round(p.getBoundingClientRect().height / lh));
+      const t = rv.querySelector('p').firstChild;
+      const rr = document.createRange();
+      rr.setStart(t, 0);
+      rr.setEnd(t, 1);
+      readX = rr.getBoundingClientRect().left;
+      rv.classList.add('hidden');
+      host.classList.remove('hidden');
+    }
+    const tag = c.mode + '/' + c.width + 'px/' + (c.readable ? 'readable' : 'full-width') + '/' + c.gutter;
+    const ed = window.JasperEditor.create(host, {
+      initialDoc: doc, onChange: () => {}, mode: c.mode,
+      prefs: { readable_line_length: c.readable, ...gutters[c.gutter] },
+    });
+    await frame();
+    const lines = [...host.querySelectorAll('.cm-line')].filter((l) => l.textContent.length > 0);
+    const editLines = lines.map((l) => Math.round(l.getBoundingClientRect().height / lh));
+    const diffs = [];
+    for (let i = 0; i < paras.length; i++) {
+      if (editLines[i] !== readLines[i]) diffs.push('#' + i + ' edit=' + editLines[i] + ' read=' + readLines[i]);
+    }
+    check('1 ' + tag + ' every paragraph has the same line count', lines.length === paras.length && diffs.length === 0,
+      diffs.length ? diffs.join('; ') : paras.length + ' paragraphs, ' + readLines.reduce((a, b) => a + b, 0) + ' lines');
+    const t = [...lines[0].childNodes].find((n) => n.nodeType === 3);
+    const r = document.createRange();
+    r.setStart(t, 0);
+    r.setEnd(t, 1);
+    const editX = r.getBoundingClientRect().left;
+    check('2 ' + tag + ' text starts at the same x', Math.abs(editX - readX) < 1,
+      'edit=' + editX.toFixed(1) + ' read=' + readX.toFixed(1));
+    ed.destroy();
+  }
+  document.documentElement.removeAttribute('data-readable-lines');
+  window.__TEST_DETAILS__ = details;
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+})().catch((e) => {
+  window.__TEST_DETAILS__ = [{ label: 'threw', pass: false, detail: String(e && e.stack || e) }];
+  window.__TEST_RESULT__ = 'FAIL';
+});
+</script>
+</body>
+</html>

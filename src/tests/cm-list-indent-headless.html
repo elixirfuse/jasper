@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<!--
+  Hanging indent for wrapped list items, against the REAL bundle and
+  stylesheets. Run via cm-list-indent-headless.spec.js.
+
+  Pass criteria, in live preview and source mode:
+    1. The second visual line of a wrapped list item (bullet, ordered, task,
+       nested) starts at the x of the item's text, not at the column edge.
+    2. The first line does not move: the item text starts at the same x as
+       with no hanging indent.
+    3. A list-looking line inside a fenced code block gets no indent.
+-->
+<html lang="en" data-theme="jasper" class="theme-dark">
+<head>
+  <meta charset="UTF-8" />
+  <title>CM6 list hanging indent</title>
+  <link rel="stylesheet" href="../styles/base.css" />
+  <link rel="stylesheet" href="../styles/themes.css" />
+  <link rel="stylesheet" href="../styles/layout.css" />
+  <link rel="stylesheet" href="../styles/live_preview.css" />
+</head>
+<body class="theme-dark" style="margin:0">
+<div id="split" style="width:900px">
+  <div class="editor-content" style="height:1600px;display:block">
+    <div class="editor-body" id="host"></div>
+  </div>
+</div>
+<script src="../vendor/purify.min.js"></script>
+<script src="../vendor/cm-editor.bundle.js"></script>
+<script>
+(async function () {
+  const details = [];
+  let failures = 0;
+  const check = (label, pass, detail) => {
+    details.push({ label, pass: !!pass, detail: detail || '' });
+    if (!pass) failures++;
+  };
+  const settle = async () => {
+    for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(r));
+    await new Promise((r) => setTimeout(r, 50));
+  };
+  await document.fonts.ready;
+  const host = document.getElementById('host');
+  const long = 'replace the lawn strip with three raised beds and a drip line, then order cedar boards, compost and soil before spring arrives';
+  const items = {
+    bullet: '- Bullet ' + long,
+    ordered: '12. Ordered ' + long,
+    task: '- [ ] Task ' + long,
+    nested: '- Parent\n    - Nested ' + long,
+  };
+  const doc = '# Lists\n\n' + Object.values(items).join('\n\n') +
+    '\n\n```\n- code ' + long + '\n```\n';
+  const firstWord = { bullet: 'Bullet', ordered: 'Ordered', task: 'Task', nested: 'Nested' };
+
+  for (const mode of ['live', 'source']) {
+    const ed = window.JasperEditor.create(host, { initialDoc: doc, onChange: () => {}, mode });
+    await settle();
+    const view = ed._view();
+    const text = view.state.doc.toString();
+    const contentLeft = view.contentDOM.getBoundingClientRect().left;
+    for (const [name, word] of Object.entries(firstWord)) {
+      const start = text.indexOf(word + ' replace');
+      const line = view.state.doc.lineAt(start);
+      const first = view.coordsAtPos(start, 1);
+      let second = null;
+      for (let p = start + 1; p < line.to; p++) {
+        const c = view.coordsAtPos(p, 1);
+        if (c && c.top > first.top + 2) { second = c; break; }
+      }
+      check('1 ' + mode + ' ' + name + ' wrapped line hangs under the item text',
+        second && Math.abs(second.left - first.left) < 1,
+        'text x=' + (first.left - contentLeft).toFixed(1) + ' second line x=' + (second ? (second.left - contentLeft).toFixed(1) : 'none'));
+    }
+    // 2. First line unmoved: the bullet's text sits where the plain prefix puts it.
+    const bulletStart = text.indexOf('Bullet replace');
+    const lineEl = view.domAtPos(bulletStart).node.parentElement.closest('.cm-line');
+    const before = view.coordsAtPos(bulletStart, 1).left;
+    const saved = lineEl.getAttribute('style');
+    lineEl.style.textIndent = '0';
+    lineEl.style.paddingInlineStart = '';
+    const plain = view.coordsAtPos(bulletStart, 1).left;
+    if (saved === null) lineEl.removeAttribute('style'); else lineEl.setAttribute('style', saved);
+    check('2 ' + mode + ' first line of the item does not move', Math.abs(before - plain) < 1,
+      'with=' + before.toFixed(1) + ' without=' + plain.toFixed(1));
+    // 3. Code fence line keeps the plain layout.
+    const codeStart = text.indexOf('- code');
+    const codeLine = view.domAtPos(codeStart + 2).node.parentElement.closest('.cm-line');
+    check('3 ' + mode + ' list-looking code line gets no indent',
+      !(codeLine.getAttribute('style') || '').includes('text-indent'), codeLine.getAttribute('style') || '');
+    ed.destroy();
+  }
+  window.__TEST_DETAILS__ = details;
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+})().catch((e) => {
+  window.__TEST_DETAILS__ = [{ label: 'threw', pass: false, detail: String(e && e.stack || e) }];
+  window.__TEST_RESULT__ = 'FAIL';
+});
+</script>
+</body>
+</html>

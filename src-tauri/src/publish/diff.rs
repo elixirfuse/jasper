@@ -169,7 +169,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex
 }
 
-fn mtime_ms_of(meta: &std::fs::Metadata) -> u64 {
+fn mtime_ms_of(meta: &walkdir::Metadata) -> u64 {
     meta.modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
@@ -199,6 +199,7 @@ pub fn scan_changes(
     let mut local_map: HashMap<String, LocalFile> = HashMap::new();
     let walker = WalkDir::new(&vault_canon)
         .follow_links(false)
+        .max_open(10)
         .into_iter()
         .filter_entry(|e| {
             let name = e.file_name().to_string_lossy();

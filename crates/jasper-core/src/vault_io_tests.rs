@@ -167,3 +167,36 @@ fn tree_sort_wire_names_match_the_frontend() {
     );
     assert!(serde_json::from_str::<TreeSort>("\"mtime\"").is_err());
 }
+
+/// A synced vault can carry a symlink to a folder outside it. The walks list
+/// the link itself and never descend through it, and a symlinked vault root
+/// is still walked (walkdir's follow_root_links default). Pins walkdir 2's
+/// behavior across the walkdir 3 upgrade.
+#[cfg(unix)]
+#[test]
+fn walks_do_not_descend_into_symlinked_folders() {
+    let tmp = tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let root = base.join("vault");
+    let outside = base.join("outside");
+    fs::create_dir_all(root.join("sub")).unwrap();
+    fs::create_dir(&outside).unwrap();
+    fs::write(root.join("sub/in.md"), "x").unwrap();
+    fs::write(outside.join("secret.md"), "x").unwrap();
+    fs::write(outside.join("drawing.canvas"), "{}").unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+
+    let tree = read_tree(&root).unwrap();
+    let paths: Vec<_> = tree.iter().map(|n| n.rel_path.as_str()).collect();
+    assert_eq!(paths, ["link", "sub", "sub/in.md"]);
+    let link = tree.iter().find(|n| n.rel_path == "link").unwrap();
+    assert_eq!(link.kind, "file");
+
+    assert_eq!(collect_all_files(&root), ["sub/in.md"]);
+    assert!(collect_canvas_files(&root).is_empty());
+
+    // A symlinked root is followed, as before.
+    let alias = base.join("alias");
+    std::os::unix::fs::symlink(&root, &alias).unwrap();
+    assert_eq!(collect_all_files(&alias), ["sub/in.md"]);
+}

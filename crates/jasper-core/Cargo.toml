@@ -14,7 +14,11 @@ path = "src/lib.rs"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-walkdir = "2"
+# walkdir 3 has no fd cap by default (2 had 10). Every WalkDir::new call
+# sets .max_open(10) so a deeply nested (synced, possibly hostile) vault
+# cannot hold one descriptor per level. Symlink defaults are unchanged from 2
+# (follow_links false, root link followed).
+walkdir = "3"
 
 [dev-dependencies]
 tempfile = "3"

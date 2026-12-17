@@ -105,7 +105,7 @@ pub fn read_tree(root: &Path) -> Result<Vec<FileNode>, VaultError> {
 pub fn read_tree_sorted(root: &Path, sort: TreeSort) -> Result<Vec<FileNode>, VaultError> {
     let mut nodes = Vec::new();
 
-    let walker = WalkDir::new(root);
+    let walker = WalkDir::new(root).max_open(10);
     let walker = match sort {
         TreeSort::Alpha => walker.sort_by_file_name(),
         TreeSort::AlphaDesc => walker.sort_by(|a, b| b.file_name().cmp(a.file_name())),
@@ -154,6 +154,7 @@ pub fn read_tree_under(root: &Path, subdir: &str) -> Result<Vec<FileNode>, Vault
     let mut nodes = Vec::new();
 
     let walker = WalkDir::new(&base)
+        .max_open(10)
         .sort_by_file_name()
         .into_iter()
         .filter_entry(|e| e.depth() == 0 || !is_hidden(e));
@@ -250,6 +251,7 @@ pub fn collect_canvas_files(root: &Path) -> Vec<PathBuf> {
 
 fn collect_by_ext(root: &Path, exts: &[&str]) -> Vec<PathBuf> {
     WalkDir::new(root)
+        .max_open(10)
         .sort_by_file_name()
         .into_iter()
         .filter_entry(|e| {
@@ -275,6 +277,7 @@ fn collect_by_ext(root: &Path, exts: &[&str]) -> Vec<PathBuf> {
 /// Every non-hidden file under `root` as a vault-relative forward-slashed path.
 pub fn collect_all_files(root: &Path) -> Vec<String> {
     WalkDir::new(root)
+        .max_open(10)
         .sort_by_file_name()
         .into_iter()
         .filter_entry(|e| {

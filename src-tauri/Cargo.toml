@@ -36,18 +36,22 @@ tauri = { version = "2", features = ["unstable"] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-walkdir = "2"
+# walkdir 3 has no fd cap by default (2 had 10). Every WalkDir::new call
+# sets .max_open(10) so a deeply nested (synced, possibly hostile) vault
+# cannot hold one descriptor per level. Symlink defaults are unchanged from 2
+# (follow_links false, root link followed).
+walkdir = "3"
 thiserror = "2"
 notify = "9"
 notify-debouncer-full = "0.8"
-pulldown-cmark = { version = "0.12", default-features = false, features = ["html"] }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 # HTML sanitizer for rendered markdown. pulldown-cmark passes raw HTML
 # blocks/inline HTML through by design (CommonMark spec), so the reading-view
 # render path runs its output through ammonia before returning to the frontend
 # — strips <script>, event-handler attributes, and javascript: URIs while
 # keeping normal markdown-rendered tags + class/data-* attributes (§8 XSS gate).
 ammonia = "4"
-sha2 = "0.10"
+sha2 = "0.11"
 tauri-plugin-dialog = "2.7.1"
 # OS recycle bin (system trash) — EH-0009. Cross-platform, no unsafe.
 trash = "5"
@@ -94,18 +98,14 @@ keyring = "4"
 aes-gcm = { version = "0.11.0", optional = true }
 hkdf = { version = "0.13.0", optional = true }
 scrypt = { version = "0.12.0", optional = true }
-tokio-tungstenite = { version = "0.29.0", optional = true }
+tokio-tungstenite = { version = "0.30.0", optional = true }
 # futures-util needed for SinkExt/StreamExt on WebSocketStream.
 # Already a transitive dependency of tokio-tungstenite; declared
 # directly so sync code can import its traits.
 futures-util = { version = "0.3", optional = true }
-# hkdf 0.13 requires a `digest` 0.11 hash impl; the sha2 0.10 above (used
-# elsewhere for content hashing, digest 0.10) is not compatible with it.
-# scrypt already pulls sha2 0.11 in transitively, so this adds no new crate
-# to the dependency tree — it just makes that already-resolved version
-# directly nameable for `Hkdf<Sha256>` in sync.rs, without touching the
-# existing sha2 0.10 call sites.
-sha2_hkdf = { package = "sha2", version = "0.11", optional = true }
+# hkdf 0.13 needs a `digest` 0.11 hash impl: the non-optional `sha2` 0.11
+# above provides it (this used to be a separate `sha2_hkdf` alias while the
+# main `sha2` was still 0.10).
 # Zeroize derived key material on drop (2026-07-09 hardening pass).
 zeroize = { version = "1", optional = true, features = ["zeroize_derive"] }
 # Minimal HTTP+TLS client for sync REST calls and plugin requestUrl() proxy.
@@ -119,7 +119,7 @@ ureq = { version = "3", default-features = false, features = ["rustls-no-provide
 # can pass `rustls::crypto::ring::default_provider()` to ureq.
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 # Text diffing for sync 3-way merge (2026-07-10).
-diffy = { version = "0.4", optional = true }
+diffy = { version = "0.5", optional = true }
 
 [features]
 # Everything under `src/sync/`. Off by default. Two parts: cloud sync over a
@@ -128,15 +128,16 @@ diffy = { version = "0.4", optional = true }
 # handshake shapes, TODO.md §15) that still has no wired caller. Keeping the
 # feature out of default builds drops its crypto/net deps from the shipped
 # binary. Enable with `cargo build --features sync`.
-sync = ["dep:aes-gcm", "dep:hkdf", "dep:scrypt", "dep:tokio-tungstenite", "dep:sha2_hkdf", "dep:zeroize", "dep:futures-util", "dep:diffy"]
+sync = ["dep:aes-gcm", "dep:hkdf", "dep:scrypt", "dep:tokio-tungstenite", "dep:zeroize", "dep:futures-util", "dep:diffy"]
 
 [dev-dependencies]
 tempfile = "3"
 # EH-0010 bite 4: proves a tampered/mismatched update package is rejected by
-# minisign signature verification (tests/updater_integrity.rs). Both crates
-# are already resolved in Cargo.lock as transitive deps of
-# tauri-plugin-updater 2.10.1 (which pins these exact versions) — this adds
-# no new crate to the dependency tree, it just makes the already-resolved
-# versions directly nameable in a test, mirroring the sha2_hkdf pattern above.
+# minisign signature verification (tests/updater_integrity.rs).
+# minisign-verify is the version tauri-plugin-updater already resolves, made
+# directly nameable in a test. base64 is dev-only here (the updater still
+# pulls its own 0.22); the test only encodes/decodes standard base64 text.
 minisign-verify = "0.2"
-base64 = "0.22"
+# Only the scalar `general_purpose::STANDARD` engine is used. 0.23 turns on
+# `simd-unsafe` by default, which adds unsafe SIMD engines nothing here calls.
+base64 = { version = "0.23", default-features = false, features = ["std"] }

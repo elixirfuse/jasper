@@ -32,9 +32,9 @@ csv = { version = "1", optional = true }
 html5ever = "0.40"
 markup5ever_rcdom = "0.40"
 # SQLite readers for database-backed sources (Apple Notes, Bear backups).
-rusqlite = { version = "0.43", features = ["bundled"], optional = true }
+rusqlite = { version = "0.44", features = ["bundled"], optional = true }
 # Recursive source-tree walking for on-disk import sources.
-walkdir = "2"
+walkdir = "3"
 
 [features]
 default = ["full"]

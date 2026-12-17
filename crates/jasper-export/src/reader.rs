@@ -127,6 +127,7 @@ impl VaultReader for FsVaultReader {
         let mut entries = Vec::new();
         let walker = WalkDir::new(&self.root)
             .follow_links(false)
+            .max_open(10)
             .into_iter()
             .filter_entry(|e| e.depth() == 0 || !is_hidden_or_config(e.file_name()));
 

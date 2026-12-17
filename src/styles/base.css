@@ -251,6 +251,9 @@
      Obsidian's --p-spacing at the default 16px. */
   --prose-block-spacing:      1em;
   --prose-list-item-spacing:  0.25em;
+  /* One nesting level: reading-view list padding and live preview's widened
+     leading whitespace, so a nested item sits at the same x in both. */
+  --prose-list-indent:        24px;
   --prose-heading-spacing-top:    1.6em;
   --prose-heading-spacing-bottom: 0.6em;
 

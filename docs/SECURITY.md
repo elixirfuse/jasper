@@ -112,6 +112,15 @@ those four values into a URL, a frame or a command. `data-wikilink` is a
 hover-preview lookup in [`page_preview.js`](../src/js/ui/page_preview.js); the
 rest are CSS hooks.
 
+**Task checkboxes and table alignment.** Ammonia adds `<input>` (absent from
+its defaults) but keeps only `checked` from the source and overwrites `type`,
+`disabled` and `class`. Every `<input>`, raw HTML included, comes out as
+`<input type="checkbox" disabled class="task-list-item-checkbox">`, so a note
+cannot plant a text, file or image input. A `style` survives only on `<th>` and
+`<td>`, and only as `text-align: left`, `center` or `right` exactly
+(`keep_table_alignment`), the values pulldown-cmark writes for column
+alignment. DOMPurify passes both by default (`reading-view-headless` pins it).
+
 **Do not add a consumer that promotes a `data-*` value into a URL, a frame
 source or an app command.** If a feature needs one, add the attribute by name
 and tag in `render.rs` and in `_DOMPURIFY_MEDIA_CONFIG`. Add a test. Expect it

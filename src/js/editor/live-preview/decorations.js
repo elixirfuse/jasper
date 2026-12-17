@@ -177,6 +177,19 @@ export const livePreviewBlockField = StateField.define({
   provide: (f) => EditorView.decorations.from(f, (v) => v.decorations),
 });
 
+// Nesting depth of a list item from the indentation of the items before it,
+// the way CommonMark nests them: an item is a child of the nearest earlier
+// item whose marker sits left of its own. `stack` holds those marker columns
+// and is updated in place. Tabs count to the next multiple of 4 columns.
+function listDepth(stack, leading) {
+  let cols = 0;
+  for (const ch of leading) cols = ch === "\t" ? cols + 4 - (cols % 4) : cols + 1;
+  while (stack.length && stack[stack.length - 1] >= cols) stack.pop();
+  const depth = stack.length;
+  stack.push(cols);
+  return depth;
+}
+
 function buildInlineDecorations(view) {
   const state = view.state;
   const hasFocus = view.hasFocus || state.field(editorFocusField);
@@ -202,6 +215,9 @@ function buildInlineDecorations(view) {
     if (f >= t || blockOverlaps(replacedSpans, f, t)) return;
     replaces.push({ from: f, to: t, deco, atomic });
   };
+
+  // Marker columns of the list items enclosing the current one (see listDepth).
+  const listCols = [];
 
   // 1. Blocks (line styles + non-mermaid code blocks + heading/quote/list markers)
   for (const b of doc.blocks) {
@@ -252,12 +268,21 @@ function buildInlineDecorations(view) {
         if (lastLine.from < lastLine.to) addReplace(lastLine.from, lastLine.to, DECO_HIDE, false);
       }
     } else if (b.kind === "list_item") {
+      // Before the visibility skip: depth depends on the items above.
+      const depth = listDepth(listCols, textDoc.sliceString(b.line_from, b.marker_from));
       if (!inVisible(b.line_from, b.line_to) || blockOverlaps(replacedSpans, b.line_from, b.line_to)) continue;
+      // The leading whitespace stays in the document (the cursor still moves
+      // through it); CSS widens it to one indent step per level, since two
+      // literal spaces indented a nested item by about 8px.
+      const depthStyle = { style: `--lp-list-depth:${depth}` };
+      if (depth > 0 && b.marker_from > b.line_from) {
+        decos.push(Decoration.mark({ class: "cm-lp-list-indent" }).range(b.line_from, b.marker_from));
+      }
       if (b.marker.kind === "task") {
         const { check_char, check_from, check_to } = b.marker;
         decos.push(Decoration.line({
           class: "cm-lp-list-line cm-lp-task-line",
-          attributes: { "data-task": check_char },
+          attributes: { "data-task": check_char, ...depthStyle },
         }).range(b.line_from));
         if (!overlapsSelection(state, b.marker_from, check_to, hasFocus)) {
           addReplace(b.marker_from, b.marker_to, DECO_HIDE);
@@ -266,12 +291,12 @@ function buildInlineDecorations(view) {
           addReplace(check_from, check_to, Decoration.replace({ widget: new CheckboxWidget(check_char, check_from, check_to) }));
         }
       } else if (b.marker.kind === "bullet") {
-        decos.push(Decoration.line({ class: "cm-lp-list-line cm-lp-bullet-line" }).range(b.line_from));
+        decos.push(Decoration.line({ class: "cm-lp-list-line cm-lp-bullet-line", attributes: depthStyle }).range(b.line_from));
         if (!overlapsSelection(state, b.marker_from, b.marker_to, hasFocus)) {
           addReplace(b.marker_from, b.marker_to, Decoration.replace({ widget: new BulletWidget() }));
         }
       } else {
-        decos.push(Decoration.line({ class: "cm-lp-list-line cm-lp-ordered-line" }).range(b.line_from));
+        decos.push(Decoration.line({ class: "cm-lp-list-line cm-lp-ordered-line", attributes: depthStyle }).range(b.line_from));
         decos.push(Decoration.mark({ class: "cm-lp-list-number" }).range(b.marker_from, b.marker_to));
       }
     } else if (b.kind === "footnote_def") {

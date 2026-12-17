@@ -214,4 +214,32 @@ test.describe('Obsidian-parity Live Preview — headless', () => {
     expect(appOriginMedia).toEqual([]);
     expect(consoleErrors.filter(m => !m.includes('ERR_UNKNOWN_URL_SCHEME'))).toEqual([]);
   });
+
+  test('nested list items indent one step per level, by nesting not by column count', async ({ page }) => {
+    await page.goto('/tests/live-preview-headless.html');
+    // 2-space bullets, a 3-space ordered child and a tab-indented child: each
+    // is one level deeper than its parent, whatever its whitespace width.
+    const doc = ['- top', '  - two', '    - three', '1. num', '   1. child', '- tab', '\t- tabbed', '', 'after'].join('\n');
+    await page.evaluate((initialDoc) => {
+      JasperEditor.create(document.getElementById('host'), {
+        initialDoc,
+        mode: 'live',
+        parseLivePreview: async () => ({ doc: null, resolved_links: {}, resource_prefix: null }),
+      });
+    }, doc);
+    await page.waitForSelector('.cm-lp-list-indent');
+    const rows = await page.evaluate(() => [...document.querySelectorAll('.cm-lp-list-line')].map((line) => {
+      const indent = line.querySelector('.cm-lp-list-indent');
+      return {
+        text: line.textContent.trim(),
+        depth: line.style.getPropertyValue('--lp-list-depth'),
+        width: indent ? Math.round(indent.getBoundingClientRect().width) : 0,
+      };
+    }));
+    const step = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--prose-list-indent')));
+    expect(step).toBe(24);
+    expect(rows.map((r) => [r.depth, r.width])).toEqual([
+      ['0', 0], ['1', step], ['2', 2 * step], ['0', 0], ['1', step], ['0', 0], ['1', step],
+    ]);
+  });
 });

@@ -770,7 +770,7 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
   margin-bottom: var(--prose-block-spacing);
   text-wrap: pretty;
 }
-.reading-view-body ul, .reading-view-body ol { padding-left: 24px; margin-bottom: var(--prose-block-spacing); }
+.reading-view-body ul, .reading-view-body ol { padding-left: var(--prose-list-indent); margin-bottom: var(--prose-block-spacing); }
 /* Items are spaced from the item above, and a nested list from its parent
    item's text, by the same step. A bottom margin on both <li> and the nested
    list stacked up after the last nested item (13.6px there, 4px elsewhere). */
@@ -824,6 +824,22 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
   vertical-align: top;
 }
 .reading-view-body th { background: var(--panel-bg); font-weight: 600; }
+/* Task items (render.rs emits a disabled input.task-list-item-checkbox; its
+   look is shared with live preview in live_preview.css). The checkbox takes
+   the bullet's place in the list gutter, so a wrapped label lines up with
+   its first line. The margins together absorb the space pulldown-cmark
+   writes after the input. Loose lists put the input inside a <p>. */
+.reading-view-body li:has(> .task-list-item-checkbox, > p:first-child > .task-list-item-checkbox) { list-style: none; }
+.reading-view-body .task-list-item-checkbox {
+  vertical-align: middle;
+  margin-inline: calc(-15px - 0.7em) 0.2em;
+  cursor: default;
+}
+.reading-view-body li:has(> .task-list-item-checkbox:checked, > p:first-child > .task-list-item-checkbox:checked) {
+  color: var(--text-muted);
+  text-decoration: line-through;
+  text-decoration-color: var(--text-faint);
+}
 .reading-view-body code {
   font-family: var(--font-mono);
   background: var(--hover-bg);
@@ -1156,6 +1172,6 @@ body.startup-snapshot #file-tree { opacity: 0.6; }
 [dir="rtl"] .folder-item { padding-left: 0; padding-right: calc(8px + var(--depth, 0) * 16px); }
 [dir="rtl"] .folder-chevron:not(.open) { transform: scaleX(-1); }
 [dir="rtl"] .editor-body ul, [dir="rtl"] .editor-body ol,
-[dir="rtl"] .reading-view-body ul, [dir="rtl"] .reading-view-body ol { padding-left: 0; padding-right: 24px; }
+[dir="rtl"] .reading-view-body ul, [dir="rtl"] .reading-view-body ol { padding-left: 0; padding-right: var(--prose-list-indent); }
 [dir="rtl"] .editor-body blockquote, [dir="rtl"] .reading-view-body blockquote { border-left: none; border-right: 3px solid var(--accent); }
 [dir="rtl"] .file-item.depth-1 { padding-left: 0; }

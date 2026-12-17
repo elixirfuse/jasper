@@ -2,8 +2,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+use notify_debouncer_full::notify::event::ModifyKind;
+use notify_debouncer_full::notify::{EventKind, RecommendedWatcher, RecursiveMode};
 use notify_debouncer_full::{
-    new_debouncer, notify::RecursiveMode, notify::Watcher, DebounceEventResult,
+    new_debouncer_opt, Config, DebounceEventHandler, DebounceEventResult, NoCache,
 };
 use serde::Serialize;
 use tauri::AppHandle;
@@ -63,10 +65,29 @@ pub struct PluginDataChangedPayload {
 }
 
 /// Debouncer type returned by the watcher.
-pub type WatcherHandle = notify_debouncer_full::Debouncer<
-    notify_debouncer_full::notify::RecommendedWatcher,
-    notify_debouncer_full::FileIdMap,
->;
+pub type WatcherHandle = notify_debouncer_full::Debouncer<RecommendedWatcher, NoCache>;
+
+/// Debounce window for vault events.
+const DEBOUNCE: Duration = Duration::from_millis(400);
+
+/// Build the vault debouncer and watch `root` recursively. Split out of
+/// [`start_vault_watcher`] so the real-filesystem test drives the production
+/// configuration.
+pub(crate) fn watch_vault_root<F: DebounceEventHandler>(
+    root: &std::path::Path,
+    handler: F,
+) -> Result<WatcherHandle, String> {
+    let mut debouncer = new_debouncer_opt::<_, RecommendedWatcher, NoCache>(
+        Config::default().with_timeout(DEBOUNCE),
+        handler,
+        NoCache,
+    )
+    .map_err(|e| format!("failed to create debouncer: {e:?}"))?;
+    debouncer
+        .watch(root, RecursiveMode::Recursive)
+        .map_err(|e| format!("failed to watch {root:?}: {e:?}"))?;
+    Ok(debouncer)
+}
 
 /// Spawn (or re-spawn) a debounced watcher for `root`.
 // One Arc per hot-reloadable piece of AppState; a bundling struct would only
@@ -87,287 +108,270 @@ pub(crate) fn start_vault_watcher(
     gen: WatchGen,
 ) -> Option<WatcherHandle> {
     let root_for_cb = Arc::new(root.clone());
-    let mut debouncer = match new_debouncer(
-        Duration::from_millis(400),
-        None,
-        move |res: DebounceEventResult| {
-            let events = match res {
-                Ok(evs) => evs,
-                Err(errs) => {
-                    eprintln!("[watcher] debounce error(s): {:?}", errs);
-                    return;
-                }
-            };
-            // A previous vault's callback still running after a switch: every
-            // Arc below is shared with the window's NEXT vault. See WatchGen.
-            if !gen.live() {
+    let debouncer = watch_vault_root(&root, move |res: DebounceEventResult| {
+        let events = match res {
+            Ok(evs) => evs,
+            Err(errs) => {
+                eprintln!("[watcher] debounce error(s): {:?}", errs);
                 return;
             }
-            let now = Instant::now();
-            // Prune stale echo entries once per batch.
-            {
-                let mut rw = recently_written.lock().unwrap_or_else(|e| e.into_inner());
-                rw.retain(|(_, t)| now.duration_since(*t) < ECHO_WINDOW);
-            }
-            let mut raw_batch: Vec<(&'static str, String)> = Vec::new();
-            let mut config_dirty = false;
-            let mut hotkeys_dirty = false;
-            let mut workspace_dirty = false;
-            let mut types_dirty = false;
-            let mut themes_dirty = false;
-            let mut snippets_dirty = false;
-            let mut plugin_data_dirty: Vec<(String, String)> = Vec::new();
-            for ev in events {
-                use notify_debouncer_full::notify::event::ModifyKind;
-                use notify_debouncer_full::notify::EventKind;
-                let kind: &'static str = match ev.kind {
-                    EventKind::Create(_) => "created",
-                    // #29: Match renames explicitly — they were falling into the
-                    // generic Modify(_) arm and surfacing as "modified", which
-                    // contradicted FsChangedPayload's documented "renamed" kind.
-                    EventKind::Modify(ModifyKind::Name(_)) => "renamed",
-                    EventKind::Modify(_) => "modified",
-                    EventKind::Remove(_) => "removed",
-                    EventKind::Access(_) => continue,
-                    _ => "other",
-                };
-                for path in &ev.paths {
-                    let rel_path = match path.strip_prefix(&*root_for_cb) {
-                        Ok(rel) => rel.to_string_lossy().replace('\\', "/"),
-                        Err(_) => continue,
-                    };
-                    if rel_path == ".jasper/hotkeys.json" {
-                        hotkeys_dirty = true;
-                    } else if rel_path == ".jasper/workspace.json" {
-                        workspace_dirty = true;
-                    } else if rel_path == TYPES_REL {
-                        types_dirty = true;
-                    } else if rel_path.starts_with(".jasper/themes/") {
-                        // Community theme add/edit/remove. Handled here in the
-                        // pre-filter because filter_watcher_batch drops every
-                        // `.`-prefixed path, so a `.jasper/themes/` event is
-                        // invisible to the generic batch path below.
-                        themes_dirty = true;
-                    } else if rel_path.starts_with(".jasper/snippets/")
-                        || rel_path == ".jasper/snippets.json"
-                    {
-                        // CSS snippet add/edit/remove or a synced enable-state
-                        // change. Same pre-filter rationale as themes above.
-                        snippets_dirty = true;
-                    } else if let Some(pid) = plugin_data_id(&rel_path) {
-                        plugin_data_dirty.push((pid.to_owned(), rel_path));
-                    } else if is_config_file(&rel_path) {
-                        config_dirty = true;
-                    } else {
-                        raw_batch.push((kind, rel_path));
-                    }
-                }
-            }
-            if config_dirty {
-                let is_echo = {
-                    let rw = recently_written.lock().unwrap_or_else(|e| e.into_inner());
-                    rw.iter()
-                        .any(|(p, t)| is_config_file(p) && now.duration_since(*t) < ECHO_WINDOW)
-                };
-                if !is_echo {
-                    match vault_config::load(&root_for_cb) {
-                        Ok(mut merged) => {
-                            {
-                                // Lock order: active, then pending. Unsaved
-                                // local edits win per key; see pending_config.
-                                let mut ac =
-                                    active_config.lock().unwrap_or_else(|e| e.into_inner());
-                                if !gen.live() {
-                                    return;
-                                }
-                                let pending =
-                                    pending_config.lock().unwrap_or_else(|e| e.into_inner());
-                                crate::pending_config::overlay(&mut merged, &pending);
-                                *ac = merged.clone();
-                            }
-                            let payload = VaultConfigChangedPayload { config: merged };
-                            if let Err(e) =
-                                emit_if_live(&gen, &app, &owner, "vault://config-changed", &payload)
-                            {
-                                eprintln!("[watcher] config-changed emit error: {:?}", e);
-                            }
-                        }
-                        Err(e) => {
-                            eprintln!("[watcher] config reload failed: {e:?}");
-                        }
-                    }
-                }
-            }
-            if hotkeys_dirty {
-                let is_echo = {
-                    let rw = recently_written.lock().unwrap_or_else(|e| e.into_inner());
-                    rw.iter().any(|(p, t)| {
-                        p == ".jasper/hotkeys.json" && now.duration_since(*t) < ECHO_WINDOW
-                    })
-                };
-                if !is_echo {
-                    match hotkeys::load(&root_for_cb) {
-                        Ok(merged) => {
-                            let value = hotkeys::to_value(&merged);
-                            if !swap_if_live(&gen, &active_hotkeys, merged) {
-                                return;
-                            }
-                            let payload = VaultHotkeysChangedPayload { hotkeys: value };
-                            if let Err(e) = emit_if_live(
-                                &gen,
-                                &app,
-                                &owner,
-                                "vault://hotkeys-changed",
-                                &payload,
-                            ) {
-                                eprintln!("[watcher] hotkeys-changed emit error: {:?}", e);
-                            }
-                        }
-                        Err(e) => {
-                            eprintln!("[watcher] hotkeys reload failed: {e:?}");
-                        }
-                    }
-                }
-            }
-            if workspace_dirty {
-                let is_echo = {
-                    let rw = recently_written.lock().unwrap_or_else(|e| e.into_inner());
-                    rw.iter().any(|(p, t)| {
-                        p == ".jasper/workspace.json" && now.duration_since(*t) < ECHO_WINDOW
-                    })
-                };
-                if !is_echo {
-                    match workspace::load(&root_for_cb) {
-                        Ok(loaded) => {
-                            let value = workspace::to_value(&loaded);
-                            if !swap_if_live(&gen, &active_workspace, loaded) {
-                                return;
-                            }
-                            let payload = VaultWorkspaceChangedPayload { workspace: value };
-                            if let Err(e) = emit_if_live(
-                                &gen,
-                                &app,
-                                &owner,
-                                "vault://workspace-changed",
-                                &payload,
-                            ) {
-                                eprintln!("[watcher] workspace-changed emit error: {:?}", e);
-                            }
-                        }
-                        Err(e) => {
-                            eprintln!("[watcher] workspace reload failed: {e:?}");
-                        }
-                    }
-                }
-            }
-            if types_dirty {
-                let is_echo = {
-                    let rw = recently_written.lock().unwrap_or_else(|e| e.into_inner());
-                    rw.iter()
-                        .any(|(p, t)| p == TYPES_REL && now.duration_since(*t) < ECHO_WINDOW)
-                };
-                // Without this reload a synced types.json change is lost: the
-                // stale in-memory registry gets written back on the next
-                // save_types_config. No event: the properties panel re-fetches
-                // load_types_config on every render.
-                if !is_echo {
-                    reload_types_config(&root_for_cb, &active_types, &gen);
-                }
-            }
-            if themes_dirty {
-                // No echo suppression: the backend never writes theme files
-                // (only the user / editor does), so a re-emit is always a real
-                // external change. The frontend re-scans + re-applies. Payload
-                // is empty — the frontend calls list_themes itself.
-                if let Err(e) = emit_if_live(&gen, &app, &owner, "vault://themes-changed", ()) {
-                    eprintln!("[watcher] themes-changed emit error: {:?}", e);
-                }
-            }
-            if snippets_dirty {
-                // Every window re-lists and re-applies (idempotent), which is
-                // also how floating pop-outs stay in sync with the main window.
-                if let Err(e) = emit_if_live(&gen, &app, &owner, "vault://snippets-changed", ()) {
-                    eprintln!("[watcher] snippets-changed emit error: {:?}", e);
-                }
-            }
-            if !plugin_data_dirty.is_empty() {
-                let mut seen_pids = std::collections::HashSet::new();
-                for (plugin_id, rel) in plugin_data_dirty {
-                    if !seen_pids.insert(plugin_id.clone()) {
-                        continue;
-                    }
-                    let is_echo = {
-                        let rw = recently_written.lock().unwrap_or_else(|e| e.into_inner());
-                        rw.iter()
-                            .any(|(p, t)| p == &rel && now.duration_since(*t) < ECHO_WINDOW)
-                    };
-                    if !is_echo {
-                        let payload = PluginDataChangedPayload { plugin_id };
-                        if let Err(e) = emit_if_live(
-                            &gen,
-                            &app,
-                            &owner,
-                            "vault://plugin-data-changed",
-                            &payload,
-                        ) {
-                            eprintln!("[watcher] plugin-data-changed emit error: {:?}", e);
-                        }
-                    }
-                }
-            }
-            if !gen.live() {
-                return;
-            }
-            // Before echo filtering on purpose: the app's own creates/renames
-            // are suppressed from `to_emit` but still change the file set.
-            file_index.apply_batch(
-                &root_for_cb,
-                raw_batch.iter().map(|(k, p)| (*k, p.as_str())),
-            );
-            // Before echo filtering too: a change the app itself made is
-            // still one for sync to look at.
-            #[cfg(feature = "sync")]
-            if !raw_batch.is_empty() {
-                if let Some(state) = app.try_state::<crate::AppState>() {
-                    if let Some(session) = state.existing_session(&owner) {
-                        session.sync.changed(
-                            &raw_batch
-                                .iter()
-                                .map(|(_, p)| p.as_str())
-                                .collect::<Vec<_>>(),
-                        );
-                    }
-                }
-            }
-            let rw = recently_written.lock().unwrap_or_else(|e| e.into_inner());
-            let mut to_emit = filter_watcher_batch(&raw_batch, &rw, now);
-            drop(rw);
-            revive_external_edits(&root_for_cb, &cache, &raw_batch, &mut to_emit, &gen);
-            reindex_batch(&root_for_cb, &cache, &to_emit, &gen);
-
-            // ONE event per debounced batch, regardless of which reindex path
-            // ran. Per-file events made the frontend re-read and re-render the
-            // whole tree once per file (a 500-file checkout = 500 reloads).
-            let batch = build_change_batch(&to_emit);
-            if !batch.is_empty() {
-                if let Err(e) = emit_if_live(&gen, &app, &owner, "vault://changed-batch", &batch) {
-                    eprintln!("[watcher] emit error: {:?}", e);
-                }
-            }
-        },
-    ) {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("[watcher] failed to create debouncer: {:?}", e);
-            return None;
+        };
+        // A previous vault's callback still running after a switch: every
+        // Arc below is shared with the window's NEXT vault. See WatchGen.
+        if !gen.live() {
+            return;
         }
-    };
+        let now = Instant::now();
+        // Prune stale echo entries once per batch.
+        {
+            let mut rw = recently_written.lock().unwrap_or_else(|e| e.into_inner());
+            rw.retain(|(_, t)| now.duration_since(*t) < ECHO_WINDOW);
+        }
+        let mut raw_batch: Vec<(&'static str, String)> = Vec::new();
+        let mut config_dirty = false;
+        let mut hotkeys_dirty = false;
+        let mut workspace_dirty = false;
+        let mut types_dirty = false;
+        let mut themes_dirty = false;
+        let mut snippets_dirty = false;
+        let mut plugin_data_dirty: Vec<(String, String)> = Vec::new();
+        for ev in events {
+            let Some(kind) = jasper_kind(&ev.kind) else {
+                continue;
+            };
+            for path in &ev.paths {
+                let rel_path = match path.strip_prefix(&*root_for_cb) {
+                    Ok(rel) => rel.to_string_lossy().replace('\\', "/"),
+                    Err(_) => continue,
+                };
+                if rel_path == ".jasper/hotkeys.json" {
+                    hotkeys_dirty = true;
+                } else if rel_path == ".jasper/workspace.json" {
+                    workspace_dirty = true;
+                } else if rel_path == TYPES_REL {
+                    types_dirty = true;
+                } else if rel_path.starts_with(".jasper/themes/") {
+                    // Community theme add/edit/remove. Handled here in the
+                    // pre-filter because filter_watcher_batch drops every
+                    // `.`-prefixed path, so a `.jasper/themes/` event is
+                    // invisible to the generic batch path below.
+                    themes_dirty = true;
+                } else if rel_path.starts_with(".jasper/snippets/")
+                    || rel_path == ".jasper/snippets.json"
+                {
+                    // CSS snippet add/edit/remove or a synced enable-state
+                    // change. Same pre-filter rationale as themes above.
+                    snippets_dirty = true;
+                } else if let Some(pid) = plugin_data_id(&rel_path) {
+                    plugin_data_dirty.push((pid.to_owned(), rel_path));
+                } else if is_config_file(&rel_path) {
+                    config_dirty = true;
+                } else {
+                    raw_batch.push((kind, rel_path));
+                }
+            }
+        }
+        if config_dirty {
+            let is_echo = {
+                let rw = recently_written.lock().unwrap_or_else(|e| e.into_inner());
+                rw.iter()
+                    .any(|(p, t)| is_config_file(p) && now.duration_since(*t) < ECHO_WINDOW)
+            };
+            if !is_echo {
+                match vault_config::load(&root_for_cb) {
+                    Ok(mut merged) => {
+                        {
+                            // Lock order: active, then pending. Unsaved
+                            // local edits win per key; see pending_config.
+                            let mut ac = active_config.lock().unwrap_or_else(|e| e.into_inner());
+                            if !gen.live() {
+                                return;
+                            }
+                            let pending = pending_config.lock().unwrap_or_else(|e| e.into_inner());
+                            crate::pending_config::overlay(&mut merged, &pending);
+                            *ac = merged.clone();
+                        }
+                        let payload = VaultConfigChangedPayload { config: merged };
+                        if let Err(e) =
+                            emit_if_live(&gen, &app, &owner, "vault://config-changed", &payload)
+                        {
+                            eprintln!("[watcher] config-changed emit error: {:?}", e);
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("[watcher] config reload failed: {e:?}");
+                    }
+                }
+            }
+        }
+        if hotkeys_dirty {
+            let is_echo = {
+                let rw = recently_written.lock().unwrap_or_else(|e| e.into_inner());
+                rw.iter().any(|(p, t)| {
+                    p == ".jasper/hotkeys.json" && now.duration_since(*t) < ECHO_WINDOW
+                })
+            };
+            if !is_echo {
+                match hotkeys::load(&root_for_cb) {
+                    Ok(merged) => {
+                        let value = hotkeys::to_value(&merged);
+                        if !swap_if_live(&gen, &active_hotkeys, merged) {
+                            return;
+                        }
+                        let payload = VaultHotkeysChangedPayload { hotkeys: value };
+                        if let Err(e) =
+                            emit_if_live(&gen, &app, &owner, "vault://hotkeys-changed", &payload)
+                        {
+                            eprintln!("[watcher] hotkeys-changed emit error: {:?}", e);
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("[watcher] hotkeys reload failed: {e:?}");
+                    }
+                }
+            }
+        }
+        if workspace_dirty {
+            let is_echo = {
+                let rw = recently_written.lock().unwrap_or_else(|e| e.into_inner());
+                rw.iter().any(|(p, t)| {
+                    p == ".jasper/workspace.json" && now.duration_since(*t) < ECHO_WINDOW
+                })
+            };
+            if !is_echo {
+                match workspace::load(&root_for_cb) {
+                    Ok(loaded) => {
+                        let value = workspace::to_value(&loaded);
+                        if !swap_if_live(&gen, &active_workspace, loaded) {
+                            return;
+                        }
+                        let payload = VaultWorkspaceChangedPayload { workspace: value };
+                        if let Err(e) =
+                            emit_if_live(&gen, &app, &owner, "vault://workspace-changed", &payload)
+                        {
+                            eprintln!("[watcher] workspace-changed emit error: {:?}", e);
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("[watcher] workspace reload failed: {e:?}");
+                    }
+                }
+            }
+        }
+        if types_dirty {
+            let is_echo = {
+                let rw = recently_written.lock().unwrap_or_else(|e| e.into_inner());
+                rw.iter()
+                    .any(|(p, t)| p == TYPES_REL && now.duration_since(*t) < ECHO_WINDOW)
+            };
+            // Without this reload a synced types.json change is lost: the
+            // stale in-memory registry gets written back on the next
+            // save_types_config. No event: the properties panel re-fetches
+            // load_types_config on every render.
+            if !is_echo {
+                reload_types_config(&root_for_cb, &active_types, &gen);
+            }
+        }
+        if themes_dirty {
+            // No echo suppression: the backend never writes theme files
+            // (only the user / editor does), so a re-emit is always a real
+            // external change. The frontend re-scans + re-applies. Payload
+            // is empty — the frontend calls list_themes itself.
+            if let Err(e) = emit_if_live(&gen, &app, &owner, "vault://themes-changed", ()) {
+                eprintln!("[watcher] themes-changed emit error: {:?}", e);
+            }
+        }
+        if snippets_dirty {
+            // Every window re-lists and re-applies (idempotent), which is
+            // also how floating pop-outs stay in sync with the main window.
+            if let Err(e) = emit_if_live(&gen, &app, &owner, "vault://snippets-changed", ()) {
+                eprintln!("[watcher] snippets-changed emit error: {:?}", e);
+            }
+        }
+        if !plugin_data_dirty.is_empty() {
+            let mut seen_pids = std::collections::HashSet::new();
+            for (plugin_id, rel) in plugin_data_dirty {
+                if !seen_pids.insert(plugin_id.clone()) {
+                    continue;
+                }
+                let is_echo = {
+                    let rw = recently_written.lock().unwrap_or_else(|e| e.into_inner());
+                    rw.iter()
+                        .any(|(p, t)| p == &rel && now.duration_since(*t) < ECHO_WINDOW)
+                };
+                if !is_echo {
+                    let payload = PluginDataChangedPayload { plugin_id };
+                    if let Err(e) =
+                        emit_if_live(&gen, &app, &owner, "vault://plugin-data-changed", &payload)
+                    {
+                        eprintln!("[watcher] plugin-data-changed emit error: {:?}", e);
+                    }
+                }
+            }
+        }
+        if !gen.live() {
+            return;
+        }
+        // Before echo filtering on purpose: the app's own creates/renames
+        // are suppressed from `to_emit` but still change the file set.
+        file_index.apply_batch(
+            &root_for_cb,
+            raw_batch.iter().map(|(k, p)| (*k, p.as_str())),
+        );
+        // Before echo filtering too: a change the app itself made is
+        // still one for sync to look at.
+        #[cfg(feature = "sync")]
+        if !raw_batch.is_empty() {
+            if let Some(state) = app.try_state::<crate::AppState>() {
+                if let Some(session) = state.existing_session(&owner) {
+                    session.sync.changed(
+                        &raw_batch
+                            .iter()
+                            .map(|(_, p)| p.as_str())
+                            .collect::<Vec<_>>(),
+                    );
+                }
+            }
+        }
+        let rw = recently_written.lock().unwrap_or_else(|e| e.into_inner());
+        let mut to_emit = filter_watcher_batch(&raw_batch, &rw, now);
+        drop(rw);
+        revive_external_edits(&root_for_cb, &cache, &raw_batch, &mut to_emit, &gen);
+        reindex_batch(&root_for_cb, &cache, &to_emit, &gen);
 
-    if let Err(e) = debouncer.watcher().watch(&root, RecursiveMode::Recursive) {
-        eprintln!("[watcher] failed to watch {:?}: {:?}", root, e);
-        return None;
+        // ONE event per debounced batch, regardless of which reindex path
+        // ran. Per-file events made the frontend re-read and re-render the
+        // whole tree once per file (a 500-file checkout = 500 reloads).
+        let batch = build_change_batch(&to_emit);
+        if !batch.is_empty() {
+            if let Err(e) = emit_if_live(&gen, &app, &owner, "vault://changed-batch", &batch) {
+                eprintln!("[watcher] emit error: {:?}", e);
+            }
+        }
+    });
+    match debouncer {
+        Ok(d) => Some(d),
+        Err(e) => {
+            eprintln!("[watcher] {e}");
+            None
+        }
     }
-    Some(debouncer)
+}
+
+/// Map a notify event kind to the `FsChangedPayload::kind` string. `None` for
+/// access events, which never reach the frontend.
+pub(crate) fn jasper_kind(kind: &EventKind) -> Option<&'static str> {
+    Some(match kind {
+        EventKind::Create(_) => "created",
+        // #29: Match renames explicitly, BEFORE the generic Modify(_) arm, which
+        // would otherwise catch them and surface them as "modified" (contradicting
+        // FsChangedPayload's documented "renamed" kind).
+        EventKind::Modify(ModifyKind::Name(_)) => "renamed",
+        EventKind::Modify(_) => "modified",
+        EventKind::Remove(_) => "removed",
+        EventKind::Access(_) => return None,
+        _ => "other",
+    })
 }
 
 /// Vault-relative path of the property-type registry (`types_config`).
@@ -390,7 +394,7 @@ pub(crate) fn reload_types_config(
 
 /// The vault generation a watcher was started for ([`IndexStatus`]).
 ///
-/// Dropping a notify `Debouncer` only flags its thread to stop (0.3.2: no
+/// Dropping a notify `Debouncer` only flags its thread to stop (0.8: no
 /// join), so a callback already running keeps going after the window switched
 /// vaults, and every Arc it writes (cache, active config/hotkeys/workspace/
 /// types) is shared with the window's NEXT vault. `teardown` cancels and
@@ -585,3 +589,7 @@ pub fn filter_watcher_batch<'a>(
 #[cfg(test)]
 #[path = "watcher_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "watcher_fs_tests.rs"]
+mod fs_tests;

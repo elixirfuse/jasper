@@ -32,7 +32,7 @@ static LAST: LazyLock<Mutex<(u64, [u8; RAND_LEN])>> =
 pub fn now() -> Result<String, UlidError> {
     let clock_ms = now_ms().ok_or(UlidError::Clock)?;
     let mut rand = [0u8; RAND_LEN];
-    getrandom::getrandom(&mut rand).map_err(|e| UlidError::Random(e.to_string()))?;
+    getrandom::fill(&mut rand).map_err(|e| UlidError::Random(e.to_string()))?;
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     let mut ms = clock_ms;
     if ms <= last.0 {

@@ -60,7 +60,7 @@ impl std::fmt::Debug for ZeroizedKey {
 /// Fills `buf` with OS-CSPRNG bytes, matching the convention already used
 /// by [`crate::new_session_token`] for the `jasper-vault://` session token.
 pub(super) fn fill_random(buf: &mut [u8]) -> Result<(), SyncCryptoError> {
-    getrandom::getrandom(buf).map_err(|e| SyncCryptoError::Random(e.to_string()))
+    getrandom::fill(buf).map_err(|e| SyncCryptoError::Random(e.to_string()))
 }
 
 /// Generates a fresh random salt for [`derive_raw_key`]. Callers persist

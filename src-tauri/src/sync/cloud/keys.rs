@@ -64,7 +64,7 @@ pub fn version_key(device_id: &str, path_key: &str, ulid: &str) -> String {
 /// A fresh device id: 16 lowercase hex characters from the OS CSPRNG.
 pub fn new_device_id() -> Result<String, KeysError> {
     let mut buf = [0u8; 8];
-    getrandom::getrandom(&mut buf).map_err(|e| KeysError::Random(e.to_string()))?;
+    getrandom::fill(&mut buf).map_err(|e| KeysError::Random(e.to_string()))?;
     Ok(hex(&buf))
 }
 

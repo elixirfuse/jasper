@@ -56,9 +56,9 @@ tauri-plugin-dialog = "2.7.1"
 # OS recycle bin (system trash) — EH-0009. Cross-platform, no unsafe.
 trash = "5"
 # OS CSPRNG (getrandom/BCryptGenRandom) for the jasper-vault:// session token
-# (EH-0003). default-features = false disables the weak fallback so the token
-# is always OS-grade entropy — appropriate for an access-control secret.
-getrandom = { version = "0.2", default-features = false }
+# (EH-0003). 0.4 has no default features and no non-OS fallback, so the token
+# is always OS-grade entropy, as an access-control secret needs.
+getrandom = "0.4"
 # Percent-decoding for the jasper-vault:// URI path component (EH-0003).
 # Already resolved transitively (via tauri's url/form_urlencoded stack);
 # declared directly since we call it ourselves.

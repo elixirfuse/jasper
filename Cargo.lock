@@ -2413,7 +2413,7 @@ dependencies = [
  "log",
  "pathfinder_geometry",
  "pathfinder_simd",
- "walkdir",
+ "walkdir 2.5.1",
  "winapi",
  "yeslogic-fontconfig-sys",
 ]
@@ -3224,7 +3224,7 @@ dependencies = [
  "tempfile",
  "tendril 0.4.3",
  "unicase",
- "walkdir",
+ "walkdir 2.5.1",
  "which",
 ]
 
@@ -3965,7 +3965,7 @@ dependencies = [
  "tokio-tungstenite",
  "trash",
  "ureq",
- "walkdir",
+ "walkdir 3.0.0",
  "zeroize",
 ]
 
@@ -3977,7 +3977,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
- "walkdir",
+ "walkdir 3.0.0",
 ]
 
 [[package]]
@@ -3993,7 +3993,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
- "walkdir",
+ "walkdir 3.0.0",
  "zip",
 ]
 
@@ -4021,7 +4021,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "walkdir",
+ "walkdir 3.0.0",
  "zip",
 ]
 
@@ -4181,7 +4181,7 @@ dependencies = [
  "jni-sys 0.3.1",
  "log",
  "thiserror 1.0.69",
- "walkdir",
+ "walkdir 2.5.1",
  "windows-sys 0.45.0",
 ]
 
@@ -4198,7 +4198,7 @@ dependencies = [
  "log",
  "simd_cesu8",
  "thiserror 2.0.21",
- "walkdir",
+ "walkdir 2.5.1",
  "windows-link 0.2.1",
 ]
 
@@ -5000,7 +5000,7 @@ dependencies = [
  "libc",
  "log",
  "mio 0.8.11",
- "walkdir",
+ "walkdir 2.5.1",
  "windows-sys 0.48.0",
 ]
 
@@ -5015,7 +5015,7 @@ dependencies = [
  "log",
  "notify",
  "parking_lot",
- "walkdir",
+ "walkdir 2.5.1",
 ]
 
 [[package]]
@@ -6573,7 +6573,7 @@ checksum = "e98f580cf7a2863aeb6827800283f52cbe6fb3f3bb7c1843783f903c16dcb8ad"
 dependencies = [
  "rust-embed-impl",
  "rust-embed-utils",
- "walkdir",
+ "walkdir 2.5.1",
 ]
 
 [[package]]
@@ -6587,7 +6587,7 @@ dependencies = [
  "quote",
  "rust-embed-utils",
  "syn 2.0.119",
- "walkdir",
+ "walkdir 2.5.1",
 ]
 
 [[package]]
@@ -6598,7 +6598,7 @@ checksum = "915e33dccbe7deb2b8a342dc4c517503fe85e0230ddbae40a4fb0220493dad9b"
 dependencies = [
  "globset",
  "sha2 0.11.3",
- "walkdir",
+ "walkdir 2.5.1",
 ]
 
 [[package]]
@@ -8028,7 +8028,7 @@ dependencies = [
  "strsim",
  "tauri-utils",
  "tauri-winres",
- "walkdir",
+ "walkdir 2.5.1",
 ]
 
 [[package]]
@@ -8052,7 +8052,7 @@ dependencies = [
  "tauri-utils",
  "thiserror 2.0.21",
  "uuid",
- "walkdir",
+ "walkdir 2.5.1",
 ]
 
 [[package]]
@@ -8082,7 +8082,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tauri-utils",
- "walkdir",
+ "walkdir 2.5.1",
 ]
 
 [[package]]
@@ -8298,7 +8298,7 @@ dependencies = [
  "url",
  "urlpattern",
  "uuid",
- "walkdir",
+ "walkdir 2.5.1",
 ]
 
 [[package]]
@@ -9143,6 +9143,18 @@ checksum = "b42e295b7452c4604982280d8586001fcad9b8b201cac67bca9771e7a7475403"
 dependencies = [
  "same-file",
  "winapi-util",
+]
+
+[[package]]
+name = "walkdir"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05d7cdb816457d06cd03c1acc71e66b07779ebd36f79365ba39d11f67e2f4886"
+dependencies = [
+ "cc",
+ "libc",
+ "same-file",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -10589,7 +10601,7 @@ dependencies = [
  "log",
  "pathfinder_geometry",
  "pathfinder_simd",
- "walkdir",
+ "walkdir 2.5.1",
  "winapi",
  "yeslogic-fontconfig-sys",
 ]

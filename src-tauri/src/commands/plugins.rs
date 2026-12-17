@@ -984,70 +984,95 @@ fn validate_http_url(url: &str) -> Result<(), VaultError> {
     Ok(())
 }
 
+/// The agent behind `plugin_request_url`. Every limit lives here, so the
+/// tests run against the same agent the command uses.
+fn plugin_http_agent() -> ureq::Agent {
+    let config = crate::http_agent::config()
+        .timeout_connect(Some(Duration::from_secs(10)))
+        // The whole exchange, redirects and body included (ureq 2 `timeout`).
+        .timeout_global(Some(Duration::from_secs(30)))
+        .max_redirects(5)
+        // Plugins read error statuses themselves (`requestUrl` with
+        // `throw: false`), as they did through ureq 2's `Error::Status`.
+        .http_status_as_error(false)
+        // ureq 2 sent any method; plugins may use WebDAV or custom verbs.
+        .allow_non_standard_methods(true)
+        .build();
+    ureq::Agent::new_with_config(config)
+}
+
+/// Blocking half of `plugin_request_url`. The URL has been validated.
+fn send_plugin_request(
+    agent: &ureq::Agent,
+    req: PluginHttpRequest,
+) -> Result<PluginHttpResponse, VaultError> {
+    let method = req
+        .method
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or("GET")
+        .to_ascii_uppercase();
+    let mut builder = ureq::http::Request::builder()
+        .method(method.as_str())
+        .uri(req.url.trim());
+    for (k, v) in req.headers.iter().flatten() {
+        builder = builder.header(k, v);
+    }
+    let body = req.body_bytes.or(req.body.map(String::into_bytes));
+    let invalid = |e: ureq::http::Error| VaultError::Io(format!("invalid HTTP request: {e}"));
+    // `()` sends no body at all; an empty Vec would still send
+    // `Content-Length: 0`, which ureq 2's `call()` never did.
+    let outcome = match body {
+        Some(bytes) => agent.run(builder.body(bytes).map_err(invalid)?),
+        None => agent.run(builder.body(()).map_err(invalid)?),
+    };
+    let resp = outcome.map_err(|e| VaultError::Io(e.to_string()))?;
+    let status = resp.status().as_u16();
+    // Names arrive lowercased; a repeated header keeps its first value.
+    let mut headers = BTreeMap::new();
+    for (name, value) in resp.headers() {
+        if let Ok(value) = value.to_str() {
+            headers
+                .entry(name.as_str().to_owned())
+                .or_insert_with(|| value.to_owned());
+        }
+    }
+    // `into_reader` has no limit of its own: the `take` is the cap, and it
+    // stops reading one byte past it.
+    let mut buf = Vec::new();
+    resp.into_body()
+        .into_reader()
+        .take(MAX_HTTP_RESPONSE_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| VaultError::Io(e.to_string()))?;
+    if buf.len() as u64 > MAX_HTTP_RESPONSE_BYTES {
+        return Err(VaultError::Io(format!(
+            "HTTP response exceeds max size ({MAX_HTTP_RESPONSE_BYTES} bytes)"
+        )));
+    }
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    Ok(PluginHttpResponse {
+        status,
+        headers,
+        text,
+        bytes_base64: base64_encode(&buf),
+    })
+}
+
 /// Execute an HTTP(S) request from Rust on behalf of a trusted plugin's
 /// `requestUrl()` call so webview CSP `connect-src` remains locked down.
 #[tauri::command]
 pub async fn plugin_request_url(req: PluginHttpRequest) -> Result<PluginHttpResponse, VaultError> {
     validate_http_url(&req.url)?;
-    tokio::task::spawn_blocking(move || {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
-            .redirects(5)
-            .build();
-        let method = req
-            .method
-            .as_deref()
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-            .unwrap_or("GET")
-            .to_ascii_uppercase();
-        let mut request = agent.request(&method, req.url.trim());
-        if let Some(headers) = &req.headers {
-            for (k, v) in headers {
-                request = request.set(k, v);
-            }
-        }
-        let outcome = if let Some(bytes) = req.body_bytes {
-            request.send_bytes(&bytes)
-        } else if let Some(body) = req.body {
-            request.send_string(&body)
-        } else {
-            request.call()
-        };
-        let resp = match outcome {
-            Ok(r) => r,
-            Err(ureq::Error::Status(_, r)) => r,
-            Err(ureq::Error::Transport(t)) => return Err(VaultError::Io(t.to_string())),
-        };
-        let status = resp.status();
-        let mut headers = BTreeMap::new();
-        for name in resp.headers_names() {
-            if let Some(val) = resp.header(&name) {
-                headers.insert(name.to_ascii_lowercase(), val.to_string());
-            }
-        }
-        let mut buf = Vec::new();
-        resp.into_reader()
-            .take(MAX_HTTP_RESPONSE_BYTES + 1)
-            .read_to_end(&mut buf)
-            .map_err(|e| VaultError::Io(e.to_string()))?;
-        if buf.len() as u64 > MAX_HTTP_RESPONSE_BYTES {
-            return Err(VaultError::Io(format!(
-                "HTTP response exceeds max size ({MAX_HTTP_RESPONSE_BYTES} bytes)"
-            )));
-        }
-        let text = String::from_utf8_lossy(&buf).into_owned();
-        Ok(PluginHttpResponse {
-            status,
-            headers,
-            text,
-            bytes_base64: base64_encode(&buf),
-        })
-    })
-    .await
-    .map_err(|e| VaultError::Io(e.to_string()))?
+    tokio::task::spawn_blocking(move || send_plugin_request(&plugin_http_agent(), req))
+        .await
+        .map_err(|e| VaultError::Io(e.to_string()))?
 }
+
+#[cfg(test)]
+#[path = "plugins_http_tests.rs"]
+mod http_tests;
 
 #[cfg(test)]
 mod tests {

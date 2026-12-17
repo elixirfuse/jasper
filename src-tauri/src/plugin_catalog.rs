@@ -20,6 +20,8 @@
 //! [`compat`] scans a downloaded `main.js` for modules Jasper cannot provide.
 
 pub mod compat;
+#[cfg(test)]
+mod fetch_tests;
 pub mod flags;
 
 use serde::{Deserialize, Serialize};
@@ -188,28 +190,49 @@ pub fn compare_versions(a: &str, b: &str) -> Ordering {
     Ordering::Equal
 }
 
+/// The catalog agent: ureq follows no redirect (each hop is re-checked in
+/// [`fetch_via`]) and hands back every status, so 404 and 3xx are ours.
+fn catalog_agent() -> ureq::Agent {
+    let config = crate::http_agent::config()
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_global(Some(Duration::from_secs(60)))
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .user_agent("Jasper")
+        .build();
+    ureq::Agent::new_with_config(config)
+}
+
 /// GET `url` with manual, allowlist-checked redirects and a body cap.
 /// Blocking: callers run it in `spawn_blocking`.
 pub fn fetch(url: &str, max_bytes: u64) -> Result<Vec<u8>, FetchError> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(10))
-        .timeout(Duration::from_secs(60))
-        .redirects(0)
-        .build();
+    fetch_via(&catalog_agent(), url, max_bytes, check_url)
+}
+
+/// [`fetch`] with the URL check passed in, so the tests can point it at a
+/// loopback server. Every hop, the first included, goes through `allowed`.
+fn fetch_via(
+    agent: &ureq::Agent,
+    url: &str,
+    max_bytes: u64,
+    allowed: impl Fn(&str) -> Result<(), FetchError>,
+) -> Result<Vec<u8>, FetchError> {
     let mut current = url.to_owned();
     for _ in 0..=MAX_REDIRECTS {
-        check_url(&current)?;
-        let resp = match agent.get(&current).set("User-Agent", "Jasper").call() {
-            Ok(r) => r,
-            Err(ureq::Error::Status(404, _)) => return Err(FetchError::NotFound),
-            Err(ureq::Error::Status(code, r)) if (300..400).contains(&code) => r,
-            Err(ureq::Error::Status(code, _)) => return Err(FetchError::Http(code)),
-            Err(ureq::Error::Transport(t)) => return Err(FetchError::Transport(t.to_string())),
-        };
-        let status = resp.status();
+        allowed(&current)?;
+        let resp = agent
+            .get(&current)
+            .call()
+            .map_err(|e| FetchError::Transport(e.to_string()))?;
+        let status = resp.status().as_u16();
+        if status == 404 {
+            return Err(FetchError::NotFound);
+        }
         if (300..400).contains(&status) {
             let loc = resp
-                .header("location")
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
                 .ok_or_else(|| FetchError::Refused("redirect without location".into()))?;
             // Resolve relative locations against the current URL; the result
             // is re-checked against the allowlist at the top of the loop.
@@ -221,8 +244,13 @@ pub fn fetch(url: &str, max_bytes: u64) -> Result<Vec<u8>, FetchError> {
                 .to_string();
             continue;
         }
+        if !(200..300).contains(&status) {
+            return Err(FetchError::Http(status));
+        }
+        // `into_reader` has no limit of its own: the `take` is the cap.
         let mut buf = Vec::new();
-        resp.into_reader()
+        resp.into_body()
+            .into_reader()
             .take(max_bytes + 1)
             .read_to_end(&mut buf)
             .map_err(|e| FetchError::Transport(e.to_string()))?;

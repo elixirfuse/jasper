@@ -14,7 +14,7 @@ use crate::sync::rest::{AccountSession, SyncHttpTransport, SyncRequest, SyncRest
 
 // ── HTTP transport ──────────────────────────────────────────────────────
 
-/// A concrete [`SyncHttpTransport`] backed by `ureq` (v2). Each request is
+/// A concrete [`SyncHttpTransport`] backed by `ureq` (v3). Each request is
 /// a JSON POST.
 pub struct UreqTransport;
 
@@ -27,20 +27,24 @@ impl SyncHttpTransport for UreqTransport {
         // slow-loris sync server would otherwise pin a blocking-pool thread
         // indefinitely (and every retry pins another). Cap connect + overall
         // request time so a dead peer fails fast instead of leaking threads.
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(std::time::Duration::from_secs(10))
-            .timeout(std::time::Duration::from_secs(30))
+        let config = crate::http_agent::config()
+            .timeout_connect(Some(std::time::Duration::from_secs(10)))
+            .timeout_global(Some(std::time::Duration::from_secs(30)))
             .build();
+        let agent = ureq::Agent::new_with_config(config);
 
-        let resp = agent
+        // A 4xx/5xx is an error (ureq 3's default, as in ureq 2).
+        let mut resp = agent
             .post(&request.url)
-            .set("Content-Type", "application/json; charset=utf-8")
-            .set("Accept", "application/json")
-            .set("User-Agent", concat!("Jasper/", env!("CARGO_PKG_VERSION")))
-            .send_string(&body_str)
+            .header("Content-Type", "application/json; charset=utf-8")
+            .header("Accept", "application/json")
+            .header("User-Agent", concat!("Jasper/", env!("CARGO_PKG_VERSION")))
+            .send(&body_str)
             .map_err(|e| SyncRestError::Transport(e.to_string()))?;
 
-        resp.into_string()
+        // 10 MB cap, the same as ureq 2's `into_string`.
+        resp.body_mut()
+            .read_to_string()
             .map_err(|e| SyncRestError::Transport(e.to_string()))
     }
 }

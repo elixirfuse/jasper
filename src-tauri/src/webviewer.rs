@@ -2,11 +2,14 @@
 //! extraction/sanitization (`ureq` + `ammonia`).
 
 use std::io::Read;
-use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::net::IpAddr;
 use std::time::Duration;
 
 use serde::Serialize;
 use tauri::Url;
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
+use ureq::ResponseExt;
 
 const MAX_READER_BYTES: usize = 5 * 1024 * 1024;
 const READER_TIMEOUT_SECS: u64 = 15;
@@ -106,18 +109,41 @@ fn embedded_v4(v6: std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
     }
 }
 
-fn resolve_public(netloc: &str) -> std::io::Result<Vec<SocketAddr>> {
-    let addrs: Vec<SocketAddr> = netloc
-        .to_socket_addrs()?
-        .filter(|a| is_public_ip(a.ip()))
-        .collect();
-    if addrs.is_empty() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "reader mode does not fetch local or private network addresses",
-        ));
+/// ureq's own resolver, with every non-public address dropped. It runs for
+/// the first hop and every redirect, so the policy applies to the address
+/// actually connected to (no DNS rebinding gap). Proxies are off
+/// (`http_agent`), so nothing else resolves a host.
+#[derive(Debug, Default)]
+struct PublicResolver(DefaultResolver);
+
+impl Resolver for PublicResolver {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let all = self.0.resolve(uri, config, timeout)?;
+        let mut public = self.empty();
+        for addr in all.iter().filter(|a| is_public_ip(a.ip())) {
+            public.push(*addr);
+        }
+        if public.is_empty() {
+            return Err(ureq::Error::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "reader mode does not fetch local or private network addresses",
+            )));
+        }
+        Ok(public)
     }
-    Ok(addrs)
+}
+
+fn reader_agent() -> ureq::Agent {
+    let config = crate::http_agent::config()
+        .timeout_global(Some(Duration::from_secs(READER_TIMEOUT_SECS)))
+        .user_agent("Mozilla/5.0 JasperReader/1.0")
+        .build();
+    ureq::Agent::with_parts(config, DefaultConnector::new(), PublicResolver::default())
 }
 
 /// Fetch `url` via `ureq` (no webview cookies, 15s timeout, 5 MB cap), extract
@@ -128,21 +154,17 @@ pub fn fetch_reader_page(raw_url: &str) -> Result<ReaderPage, String> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err("reader mode requires an http or https URL".into());
     }
-    // The resolver runs for the first hop and every redirect, so the policy
-    // applies to the address actually connected to (no DNS rebinding gap).
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(READER_TIMEOUT_SECS))
-        .resolver(resolve_public)
-        .build();
-    let resp = agent
+    // An error status is an error here, as it was under ureq 2.
+    let resp = reader_agent()
         .get(url.as_str())
-        .set("User-Agent", "Mozilla/5.0 JasperReader/1.0")
         .call()
         .map_err(|e| format!("fetch failed: {e}"))?;
 
-    let final_url = resp.get_url().to_owned();
+    let final_url = resp.get_uri().to_string();
+    // `into_reader` has no limit of its own: the `take` is the cap.
     let mut buf = Vec::with_capacity(64 * 1024);
-    resp.into_reader()
+    resp.into_body()
+        .into_reader()
         .take((MAX_READER_BYTES + 1) as u64)
         .read_to_end(&mut buf)
         .map_err(|e| format!("read failed: {e}"))?;
@@ -269,7 +291,9 @@ mod tests {
             assert!(super::is_public_ip(ok.parse().unwrap()), "{ok}");
         }
         assert!(super::fetch_reader_page("http://127.0.0.1:9/").is_err());
-        assert!(super::resolve_public("localhost:80").is_err());
+        assert!(super::fetch_reader_page("http://localhost:9/")
+            .unwrap_err()
+            .contains("local or private"));
     }
 
     use super::*;
@@ -343,5 +367,34 @@ mod tests {
         );
         assert!(!page.html.contains(r#"href="/"#), "{}", page.html);
         assert!(!page.html.contains(r#"href="next""#), "{}", page.html);
+    }
+
+    #[test]
+    fn reader_mode_never_connects_to_a_private_address() {
+        use crate::http_test_server::{response, TestServer};
+        let server = TestServer::start(|_| response(200, &[], b"<title>leak</title>"));
+        // `localhost` resolves to loopback too; both must stop at the resolver.
+        let port = server.base.rsplit(':').next().unwrap().to_owned();
+        for url in [
+            format!("{}/", server.base),
+            format!("http://localhost:{port}/"),
+        ] {
+            let err = fetch_reader_page(&url).unwrap_err();
+            assert!(err.contains("local or private"), "{url}: {err}");
+        }
+        assert!(
+            server.heads().is_empty(),
+            "the server must never be reached"
+        );
+    }
+
+    #[test]
+    fn reader_agent_uses_no_proxy_and_a_total_timeout() {
+        let agent = reader_agent();
+        assert!(agent.config().proxy().is_none());
+        assert_eq!(
+            agent.config().timeouts().global,
+            Some(Duration::from_secs(READER_TIMEOUT_SECS))
+        );
     }
 }

@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use jasper_import::http::{HttpRequest, HttpResponse, HttpTransport};
 use jasper_import::{ImportError, Result};
+use ureq::config::RedirectAuthHeaders;
 
 /// Largest response accepted from an API (attachments included). Well under
 /// the engine's 1 GiB contract cap: the whole body is held in memory.
@@ -29,18 +30,29 @@ impl Default for UreqTransport {
 
 impl UreqTransport {
     pub fn with_limit(max_bytes: u64) -> Self {
-        let agent = ureq::AgentBuilder::new()
-            .https_only(true)
-            .redirects(5)
-            .redirect_auth_headers(ureq::RedirectAuthHeaders::Never)
-            .timeout_connect(Duration::from_secs(10))
-            // Per read, not total: a large attachment may legitimately take
-            // minutes, but a silent server fails here.
-            .timeout_read(Duration::from_secs(60))
-            .user_agent(concat!("Jasper/", env!("CARGO_PKG_VERSION")))
-            .build();
-        Self { agent, max_bytes }
+        Self {
+            agent: agent(true),
+            max_bytes,
+        }
     }
+}
+
+/// Every limit of the import agent. `https_only` is a parameter only so the
+/// tests can run the same agent against a plain-http loopback server.
+fn agent(https_only: bool) -> ureq::Agent {
+    let config = crate::http_agent::config()
+        .https_only(https_only)
+        .max_redirects(5)
+        .redirect_auth_headers(RedirectAuthHeaders::Never)
+        .timeout_connect(Some(Duration::from_secs(10)))
+        // Per read, not total: a large attachment may legitimately take
+        // minutes, but a silent server fails here.
+        .timeout_per_read(Some(Duration::from_secs(60)))
+        .user_agent(concat!("Jasper/", env!("CARGO_PKG_VERSION")))
+        // HTTP error statuses are responses for the importer to interpret.
+        .http_status_as_error(false)
+        .build();
+    ureq::Agent::new_with_config(config)
 }
 
 /// Refuse anything but https before ureq sees it, so the error is ours and
@@ -70,29 +82,31 @@ pub fn read_capped(reader: impl Read, max: u64) -> Result<Vec<u8>> {
     Ok(body)
 }
 
-impl HttpTransport for UreqTransport {
-    fn request(&self, request: HttpRequest) -> Result<HttpResponse> {
-        check_url(&request.url)?;
-        let mut req = self.agent.request(&request.method, &request.url);
+impl UreqTransport {
+    /// The request itself, the https check already done.
+    fn send(&self, request: HttpRequest) -> Result<HttpResponse> {
+        let net = |e: &dyn std::fmt::Display| ImportError::Network(e.to_string());
+        let mut builder = ureq::http::Request::builder()
+            .method(request.method.as_str())
+            .uri(request.url.as_str());
         for (name, value) in &request.headers {
-            req = req.set(name, value);
+            builder = builder.header(name, value);
         }
-        let sent = match &request.body {
-            Some(body) => req.send_bytes(body),
-            None => req.call(),
+        // `()` sends no body at all, as ureq 2's `call()` did.
+        let sent = match request.body {
+            Some(body) => self.agent.run(builder.body(body).map_err(|e| net(&e))?),
+            None => self.agent.run(builder.body(()).map_err(|e| net(&e))?),
         };
-        // HTTP error statuses are responses for the importer to interpret.
-        let resp = match sent {
-            Ok(resp) | Err(ureq::Error::Status(_, resp)) => resp,
-            Err(e) => return Err(ImportError::Network(e.to_string())),
-        };
-        let status = resp.status();
+        let resp = sent.map_err(|e| net(&e))?;
+        let status = resp.status().as_u16();
+        // Every header in response order, names lowercased.
         let headers = resp
-            .headers_names()
-            .into_iter()
-            .filter_map(|name| resp.header(&name).map(|v| (name.clone(), v.to_string())))
+            .headers()
+            .iter()
+            .filter_map(|(name, v)| Some((name.as_str().to_owned(), v.to_str().ok()?.to_owned())))
             .collect();
-        let body = read_capped(resp.into_reader(), self.max_bytes)?;
+        // `into_reader` has no limit of its own; `read_capped` is the cap.
+        let body = read_capped(resp.into_body().into_reader(), self.max_bytes)?;
         Ok(HttpResponse {
             status,
             headers,
@@ -100,6 +114,17 @@ impl HttpTransport for UreqTransport {
         })
     }
 }
+
+impl HttpTransport for UreqTransport {
+    fn request(&self, request: HttpRequest) -> Result<HttpResponse> {
+        check_url(&request.url)?;
+        self.send(request)
+    }
+}
+
+#[cfg(test)]
+#[path = "http_tests.rs"]
+mod loopback_tests;
 
 #[cfg(test)]
 mod tests {

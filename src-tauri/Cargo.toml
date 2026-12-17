@@ -111,7 +111,13 @@ zeroize = { version = "1", optional = true, features = ["zeroize_derive"] }
 # Minimal HTTP+TLS client for sync REST calls and plugin requestUrl() proxy.
 # ureq is ~10 transitive deps vs. reqwest's ~40; its blocking API is wrapped
 # in tokio::task::spawn_blocking for Tauri's async command surface.
-ureq = { version = "2", default-features = false, features = ["tls"] }
+# `rustls-no-provider`, not `rustls`: ureq 3's `rustls` feature pulls in
+# aws-lc-rs (a C/cmake build). `http_agent.rs` hands ureq rustls' ring
+# provider instead, the one ureq 2 used and reqwest already brings in.
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+# Already in the tree (ureq, reqwest); named directly only so `http_agent.rs`
+# can pass `rustls::crypto::ring::default_provider()` to ureq.
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 # Text diffing for sync 3-way merge (2026-07-10).
 diffy = { version = "0.4", optional = true }
 

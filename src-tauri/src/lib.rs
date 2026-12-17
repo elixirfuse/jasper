@@ -41,6 +41,10 @@ mod fsio;
 mod fsio_worker;
 /// Hotkey registry loading, merging, and saving.
 pub mod hotkeys;
+/// Shared ureq agent defaults (TLS provider, no environment proxy).
+pub(crate) mod http_agent;
+#[cfg(test)]
+mod http_test_server;
 /// Bridge between the `jasper-import` engine and a vault session.
 pub mod import_bridge;
 /// Background metadata-index build with generation-tagged progress events.

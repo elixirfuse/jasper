@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<!--
+  CM6 editor teardown against the REAL bundle (cm-editor.js). Run via
+  cm-lifecycle-headless.spec.js.
+
+  Pass criteria:
+    1. destroy() removes the host click listener: a link click after the
+       editor is gone reaches only the editor mounted in its place. Left
+       attached, every editor ever mounted in a host stayed alive and a click
+       ran onLinkClick once per editor.
+    2. Creating editors (and changing their prefs) adds no CSS rules after the
+       first: themes are built once. A theme built per editor is a new style
+       module the document keeps for the session, so every tab opened used to
+       add rules.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>CM6 editor lifecycle</title>
+</head>
+<body>
+<div id="host" style="height:200px;width:600px"></div>
+<script src="../vendor/cm-editor.bundle.js"></script>
+<script>
+(async function () {
+  const details = [];
+  let failures = 0;
+  const check = (label, pass, detail) => {
+    details.push({ label, pass: !!pass, detail: detail || '' });
+    if (!pass) failures++;
+  };
+  const host = document.getElementById('host');
+  const clicks = { a: 0, b: 0 };
+  const a = window.JasperEditor.create(host, { initialDoc: 'one', onChange: () => {}, onLinkClick: () => clicks.a++ });
+  a.destroy();
+  const b = window.JasperEditor.create(host, { initialDoc: 'two', onChange: () => {}, onLinkClick: () => clicks.b++ });
+  const link = document.createElement('a');
+  link.setAttribute('data-wikilink', 'Target');
+  host.appendChild(link);
+  link.click();
+  check('1a destroyed editor no longer handles host clicks', clicks.a === 0, 'a=' + clicks.a);
+  check('1b live editor handles the click once', clicks.b === 1, 'b=' + clicks.b);
+  b.destroy();
+  link.click();
+  check('1c no handler left after the last destroy', clicks.a + clicks.b === 1, JSON.stringify(clicks));
+
+  // Gutters (fold defaults) + full-width lines: every per-prefs theme in use.
+  const prefs = { readable_line_length: false, show_line_numbers: true };
+  const cssRules = () => [...document.adoptedStyleSheets, ...document.styleSheets]
+    .reduce((n, sh) => n + sh.cssRules.length, 0);
+  const first = window.JasperEditor.create(host, { initialDoc: 'x', onChange: () => {}, prefs });
+  first.reconfigure({ prefs });
+  first.destroy();
+  const before = cssRules();
+  for (let i = 0; i < 5; i++) {
+    const e = window.JasperEditor.create(host, { initialDoc: 'y' + i, onChange: () => {}, prefs });
+    e.reconfigure({ prefs: { ...prefs, spellcheck: i % 2 === 0 } });
+    e.destroy();
+  }
+  check('2 later editors add no CSS rules', cssRules() === before, 'before=' + before + ' after=' + cssRules());
+  window.__TEST_DETAILS__ = details;
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+})().catch((e) => {
+  window.__TEST_DETAILS__ = [{ label: 'threw', pass: false, detail: String(e && e.stack || e) }];
+  window.__TEST_RESULT__ = 'FAIL';
+});
+</script>
+</body>
+</html>

@@ -1,6 +1,6 @@
 use super::types::{BacklinkHit, MetadataCache};
 use crate::metadata::parser::parse_one;
-use crate::metadata::resolver::resolve_target;
+use crate::metadata::resolver::LinkIndex;
 
 impl MetadataCache {
     /// Overlay unsaved editor content for `source` into a SEPARATE draft store,
@@ -50,8 +50,9 @@ impl MetadataCache {
         // Resolve the draft's links against the same on-disk file set the graph
         // uses, so a draft `[[Ideas]]` resolves identically to a saved one.
         let file_paths: Vec<&str> = self.files.keys().map(|s| s.as_str()).collect();
+        let index = LinkIndex::new(&file_paths);
         for link in &parsed.links {
-            if let Some(target) = resolve_target(&link.link, &file_paths) {
+            if let Some(target) = index.resolve(&link.link) {
                 let snippet = link
                     .line
                     .checked_sub(1)

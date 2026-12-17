@@ -332,6 +332,22 @@ async function run() {
   await plain;
   assert('no snapshot: real tree rendered after open', treeNames().length === 3);
   assert('no snapshot: already-ready index leaves indicator hidden', statusEl().classList.contains('hidden'));
+
+  // ── 7. Plugin metadata snapshot on index-ready: only when a plugin uses it ──
+  // It is the whole vault's metadata (about 30 MB of JSON at 10,000 notes).
+  const loaded = [];
+  window.__pluginApp = { metadataCache: { _loadSnapshot: s => loaded.push(s) }, _metadataSnapshotWanted: false };
+  _invoked.length = 0;
+  fire('vault://index-ready', { generation: 10, done: 1, total: 1, indexing: false });
+  await tick();
+  assert('no plugin: index-ready does not fetch the metadata snapshot',
+    !_invoked.includes('get_vault_metadata_snapshot'), _invoked.join(','));
+  window.__pluginApp._metadataSnapshotWanted = true;
+  fire('vault://index-ready', { generation: 11, done: 1, total: 1, indexing: false });
+  await tick(); await tick();
+  assert('plugin loaded: index-ready refreshes the metadata snapshot',
+    _invoked.includes('get_vault_metadata_snapshot') && loaded.length === 1, _invoked.join(','));
+  delete window.__pluginApp;
 }
 
 run().catch(err => assert('run threw', false, String(err && err.stack || err))).finally(printResults);

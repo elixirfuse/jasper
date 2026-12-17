@@ -346,6 +346,8 @@ async function _bootPlugins(vaultPathHint) {
     window.__pluginApp = new window.__obsidianModule.App();
   }
   const app = window.__pluginApp;
+  // Set again below only if a plugin loads; _onIndexReady (startup.js) reads it.
+  app._metadataSnapshotWanted = false;
 
   // Sync App state from Jasper's current context.
   const vaultRoot = vaultPathHint || state.settings?.vault_path || '';
@@ -356,16 +358,6 @@ async function _bootPlugins(vaultPathHint) {
     app._syncFromJasper(vaultName, fileList, prefix || '', vaultRoot);
   } catch (_) {
     app._syncFromJasper(vaultName, fileList, '', vaultRoot);
-  }
-
-  // Pre-load the synchronous JS MetadataCache mirror before plugins run onload().
-  if (window.__TAURI__ && app.metadataCache && typeof api.getVaultMetadataSnapshot === 'function') {
-    try {
-      const snap = await api.getVaultMetadataSnapshot();
-      app.metadataCache._loadSnapshot(snap);
-    } catch (err) {
-      console.warn('[plugins] getVaultMetadataSnapshot failed:', err);
-    }
   }
 
   // Read core + community enable-state and collect enabled plugin dirs.
@@ -429,6 +421,20 @@ async function _bootPlugins(vaultPathHint) {
   }
 
   if (enabledDirs.length === 0) return;
+
+  // Pre-load the synchronous JS MetadataCache mirror before plugins run onload().
+  // Only when a plugin will load: the snapshot read waits behind the index
+  // build's write lock, and the rest of boot (sidebar views, settings,
+  // hotkeys) used to wait on it even in a vault with no plugins.
+  app._metadataSnapshotWanted = true;
+  if (window.__TAURI__ && app.metadataCache && typeof api.getVaultMetadataSnapshot === 'function') {
+    try {
+      const snap = await api.getVaultMetadataSnapshot();
+      app.metadataCache._loadSnapshot(snap);
+    } catch (err) {
+      console.warn('[plugins] getVaultMetadataSnapshot failed:', err);
+    }
+  }
 
   try {
     await window._loadPlugins(enabledDirs, app);

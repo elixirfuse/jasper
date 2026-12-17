@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<!--
+  _bootPlugins (main.js): the plugin metadata snapshot is fetched only when a
+  plugin will load. The snapshot read waits behind the index build's write
+  lock, so fetching it unconditionally held up the rest of boot in vaults with
+  no plugins. Run via Playwright (boot-plugins-headless.spec.js).
+
+  1. No enabled plugin: get_vault_metadata_snapshot is never requested, and
+     enable-state is still read (sidebar views depend on it).
+  2. One enabled plugin: the snapshot is requested and loaded into the plugin
+     MetadataCache BEFORE _loadPlugins runs (plugins read it in onload).
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Headless Test: _bootPlugins snapshot gating</title>
+</head>
+<body>
+<div id="left-panel"></div>
+<div id="file-tree"></div>
+<div id="tab-bar"></div>
+<div id="editor-body"></div>
+<div id="toast"></div>
+<div id="output"></div>
+
+<script>
+'use strict';
+
+const results = [];
+let failures = 0;
+function assert(label, condition, detail) {
+  const pass = !!condition;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+function printResults() {
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const line = document.createElement('pre');
+    line.textContent = (r.pass ? 'PASS' : 'FAIL') + '  ' + r.label + (r.detail ? '\n      ' + r.detail : '');
+    out.appendChild(line);
+  });
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__ = results;
+}
+
+// ── Globals main.js references ───────────────────────────
+let VAULT = [{ type: 'file', name: 'a.md', rel_path: 'a.md', depth: 0 }];
+function toVaultNode(n) { return { type: n.kind, name: n.name, rel_path: n.rel_path, depth: n.depth }; }
+function displayName(p) { return (p || '').replace(/^.*\//, '').replace(/\.md$/, ''); }
+const state = { settings: { cli: false }, vaultConfig: null, hotkeys: {}, tabs: [], activeVaultId: 'v1' };
+function openFileInEditor() {}
+function handleAction() {}
+function setLeftPanel() {}
+function renderFileTree() {}
+function renderTabs() {}
+function showToast() {}
+function applySettingsToDom() {}
+function _loadAndApplyVaultConfig() { return Promise.resolve(); }
+async function _prepareVaultSwitch() { return true; }
+async function _abortVaultSwitch() {}
+function _dropOldVaultSaves() {}
+function updateWordCount() {}
+function bindEvents() {}
+function renderSettingsPanel() {}
+function registerWatcherListener() {}
+function registerConfigWatcherListener() {}
+function registerHotkeysWatcherListener() {}
+function registerWorkspaceWatcherListener() {}
+function flushHotkeysNow() {}
+function flushWorkspaceNow() {}
+function flushVaultConfigNow() {}
+function listenThisWindow() { return Promise.resolve(() => {}); }
+const $ = id => document.getElementById(id);
+const $$ = sel => document.querySelectorAll(sel);
+
+window.__TAURI__ = {
+  core: {
+    invoke(cmd) {
+      switch (cmd) {
+        case 'list_vaults': return Promise.resolve([]);
+        case 'read_vault_tree': return Promise.resolve([]);
+        case 'get_settings': return Promise.resolve({ cli: false, vault_path: '' });
+        default: return Promise.resolve(null);
+      }
+    },
+  },
+  event: { listen() { return Promise.resolve(() => {}); } },
+};
+
+// Ordered log of what _bootPlugins did.
+const _log = [];
+const api = {
+  listVaults() { return Promise.resolve([]); },
+  readVaultTree() { return Promise.resolve([]); },
+  getSettings() { return Promise.resolve({ cli: false, vault_path: '' }); },
+  getResourcePrefix() { return Promise.resolve(''); },
+  getCorePlugins() { _log.push('core'); return Promise.resolve({}); },
+  getCommunityPlugins() { return Promise.resolve([]); },
+  listPlugins() { return Promise.resolve([]); },
+  isPluginTrusted() { return Promise.resolve(true); },
+  getVaultMetadataSnapshot() { _log.push('snapshot'); return Promise.resolve({ files: {} }); },
+};
+
+window.__obsidianModule = {
+  App: class {
+    constructor() {
+      this.metadataCache = { _loadSnapshot() { _log.push('snapshot-loaded'); } };
+    }
+    _syncFromJasper() {}
+  },
+};
+let _enabled = [];
+window._selectEnabledPlugins = async () => ({ enabledDirs: _enabled, untrustedIds: [] });
+window._loadPlugins = async () => { _log.push('load'); };
+</script>
+
+<script src="../js/translations/translations.js"></script>
+<script src="../js/core/l10n.js"></script>
+<script src="../js/core/listeners.js"></script>
+<script src="../js/core/main.js"></script>
+
+<script>
+'use strict';
+async function runTests() {
+  // ── 1. No enabled plugin ──
+  _log.length = 0;
+  _enabled = [];
+  await _bootPlugins('/vaults/v1');
+  assert('no plugin: snapshot is not requested', !_log.includes('snapshot'), 'log=' + JSON.stringify(_log));
+  assert('no plugin: enable-state is still read', _log.includes('core'), 'log=' + JSON.stringify(_log));
+  assert('no plugin: index-ready refresh stays off', window.__pluginApp._metadataSnapshotWanted === false);
+
+  // ── 2. One enabled plugin ──
+  _log.length = 0;
+  _enabled = [{ id: 'p1', dir: '.jasper/plugins/p1' }];
+  await _bootPlugins('/vaults/v1');
+  const iLoaded = _log.indexOf('snapshot-loaded');
+  const iLoad = _log.indexOf('load');
+  assert('plugin: snapshot is requested', _log.includes('snapshot'), 'log=' + JSON.stringify(_log));
+  assert('plugin: snapshot is loaded before plugins load', iLoaded >= 0 && iLoad > iLoaded, 'log=' + JSON.stringify(_log));
+  assert('plugin: index-ready refresh is on', window.__pluginApp._metadataSnapshotWanted === true);
+
+  // ── 3. Last plugin disabled again: the refresh turns back off ──
+  _enabled = [];
+  await _bootPlugins('/vaults/v1');
+  assert('plugins gone: index-ready refresh is off again', window.__pluginApp._metadataSnapshotWanted === false);
+
+  printResults();
+}
+runTests().catch(e => { assert('runTests threw', false, String(e && e.stack || e)); printResults(); });
+</script>
+</body>
+</html>

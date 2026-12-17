@@ -77,7 +77,10 @@ function _onIndexReady(p) {
   if (typeof renderBacklinksPanel === 'function') renderBacklinksPanel();
   if (typeof scheduleSidebarViewsRefresh === 'function') scheduleSidebarViewsRefresh();
   _rerenderIndexedLeaves();
-  if (window.__pluginApp?.metadataCache && typeof api.getVaultMetadataSnapshot === 'function') {
+  // Only when a plugin uses it: the snapshot is the whole vault's metadata
+  // (about 30 MB of JSON for 10,000 notes), parsed into this page each time.
+  if (window.__pluginApp?._metadataSnapshotWanted && window.__pluginApp.metadataCache
+      && typeof api.getVaultMetadataSnapshot === 'function') {
     api.getVaultMetadataSnapshot()
       .then(snap => window.__pluginApp?.metadataCache?._loadSnapshot?.(snap))
       .catch(() => {});

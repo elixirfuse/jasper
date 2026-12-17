@@ -271,7 +271,11 @@ body.platform-mac {
 /* The OS window chrome provides its own traffic lights — hide any placeholder */
 .traffic-lights { display: none; }
 
-svg {
+/* Icon defaults. Pele (Mermaid) diagrams are excluded: this rule beats an
+   SVG's width attribute, so a diagram drew 16px wide, and `fill: none` would
+   reach its labels. :where() keeps the specificity of a bare `svg`, so the
+   per-component icon overrides still win. */
+svg:where(:not(.pele, .pele svg)) {
   width: 16px;
   height: 16px;
   stroke: currentColor;

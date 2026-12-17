@@ -809,8 +809,10 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
    SVG reads only --pele-* vars, so map them onto the semantic aliases; those
    already resolve per data-theme x scheme, so diagrams restyle on theme
    switch without a re-render. --pele-series-* (chart palettes) stay on
-   Pele's defaults: no Jasper token set exists for categorical colors. */
-.reading-view-body .mermaid-diagram {
+   Pele's defaults: no Jasper token set exists for categorical colors.
+   Unscoped so the live-preview widget (and any other host) is themed too:
+   scoped to reading view, live preview fell back to Pele's white. */
+.mermaid-diagram {
   --pele-bg: var(--mermaid-background, var(--bg));
   --pele-fg: var(--mermaid-text-color, var(--text));
   --pele-muted: var(--mermaid-muted-color, var(--text-muted));
@@ -827,6 +829,14 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
   --pele-title-weight: var(--mermaid-title-weight, 600);
   --pele-heading-weight: var(--mermaid-heading-weight, 600);
   --pele-bold-weight: var(--mermaid-bold-weight, 600);
+}
+/* Pele's zoom panel sits 8px from the top and is 82px tall once zoomed
+   (three 24px buttons, gaps, padding, border). A short, wide diagram is
+   shorter than that, so the panel spilled out of the box (live preview) or
+   was clipped by overflow-x (reading view). Pele sets `hidden` on the panel
+   when the diagram fits unscaled. */
+.mermaid-diagram:has(> .pele-zoom:not([hidden])) { min-height: 96px; }
+.reading-view-body .mermaid-diagram {
   margin: 8px 0;
   overflow-x: auto;
 }

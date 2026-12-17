@@ -45,7 +45,11 @@
   position: absolute; inset: 0; width: 100%; height: 100%;
   overflow: visible; pointer-events: none; z-index: 0;
 }
-.canvas-edges > g { pointer-events: initial; --canvas-color: var(--canvas-edge, rgba(166, 160, 151, 0.55)); }
+.canvas-edges > g { pointer-events: initial; }
+/* Defaults in :where() (zero specificity) so `.mod-canvas-color-N` above and
+   the inline custom color always win: as plain class rules they outranked or
+   out-ordered the presets, and every preset color rendered as the default. */
+:where(.canvas-edges > g) { --canvas-color: var(--canvas-edge, rgba(166, 160, 151, 0.55)); }
 .canvas-edges path.canvas-display-path {
   pointer-events: none; stroke: var(--canvas-color);
   stroke-width: calc(2px * var(--zoom-multiplier)); fill: none; transition: stroke-width 0.1s ease-out;
@@ -84,10 +88,8 @@
 }
 
 /* ── Nodes ─────────────────────────────────────────────── */
-.canvas-node {
-  position: absolute; top: 0; left: 0; width: 0; height: 0;
-  --canvas-color: var(--canvas-card-border, #4a453f);
-}
+.canvas-node { position: absolute; top: 0; left: 0; width: 0; height: 0; }
+:where(.canvas-node) { --canvas-color: var(--canvas-card-border, #4a453f); }
 .canvas-node-container {
   position: relative; width: 100%; height: 100%;
   background-color: var(--canvas-card-bg, #211f1d);

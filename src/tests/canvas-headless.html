@@ -697,6 +697,112 @@ const FIXTURE_CANVAS = JSON.stringify({
     if (hadTauri === undefined) delete window.__TAURI__;
   }
 
+  // ── Node and edge colors (2026-12-17): a preset "color":"1".."6" must
+  // reach the card and the edge. `.canvas-node` and `.canvas-edges > g` set
+  // their own default --canvas-color; when that default won the cascade over
+  // `.mod-canvas-color-N`, every preset-colored card rendered with the same
+  // grey border and no tint (a "#rrggbb" color still worked, being inline).
+  {
+    const colorHost = document.createElement('div');
+    colorHost.style.cssText = 'width:900px;height:600px;';
+    document.body.appendChild(colorHost);
+    const scene = document.createElement('div');
+    scene.className = 'canvas-scene canvas-wrapper';
+    colorHost.appendChild(scene);
+    const colorModel = parseCanvasFile(JSON.stringify({
+      nodes: [
+        { id: 'a', type: 'text', text: '# Garden ideas', x: -320, y: -200, width: 300, height: 140, color: '6' },
+        { id: 'c', type: 'text', text: 'Compost bin', x: -320, y: 40, width: 260, height: 80, color: '4' },
+        { id: 'e', type: 'text', text: 'Rain barrel', x: 340, y: 120, width: 220, height: 70, color: '#ff8800' },
+        { id: 'p', type: 'text', text: 'Plain', x: 0, y: 300, width: 200, height: 60 },
+      ],
+      edges: [{ id: 'ce', fromNode: 'a', toNode: 'c', color: '1' }],
+    }));
+    mountCanvasScene('leaf-colors', scene, colorHost, colorModel);
+    const st = _canvasStateFor('leaf-colors');
+    drawCanvasScene(st);
+    const nodeEl = (id) => st._nodeEls.get(id);
+    const cssColor = (el) => getComputedStyle(el).getPropertyValue('--canvas-color').trim().toLowerCase();
+    const border = (el) => getComputedStyle(el.querySelector('.canvas-node-container')).borderTopColor;
+    const tint = (el) => getComputedStyle(el.querySelector('.canvas-node-content')).backgroundColor;
+    const a = nodeEl('a'), c = nodeEl('c'), e = nodeEl('e'), p = nodeEl('p');
+
+    assert(
+      'preset node colors get is-themed + mod-canvas-color-N classes',
+      a && a.classList.contains('is-themed') && a.classList.contains('mod-canvas-color-6')
+        && c && c.classList.contains('mod-canvas-color-4'),
+      a ? a.className + ' | ' + (c && c.className) : 'node a not rendered',
+    );
+    assert(
+      'a "color":"6" card resolves --canvas-color to preset 6 (#a882ff)',
+      a && cssColor(a) === '#a882ff',
+      a ? '--canvas-color=' + cssColor(a) : 'node a not rendered',
+    );
+    assert(
+      'a "color":"4" card resolves --canvas-color to preset 4 (#44cf6e)',
+      c && cssColor(c) === '#44cf6e',
+      c ? '--canvas-color=' + cssColor(c) : 'node c not rendered',
+    );
+    assert(
+      'a "#ff8800" card resolves --canvas-color to the custom hex',
+      e && cssColor(e) === '#ff8800',
+      e ? '--canvas-color=' + cssColor(e) : 'node e not rendered',
+    );
+    assert(
+      'colored cards draw a border unlike an uncolored card and unlike each other',
+      a && c && p && border(a) !== border(p) && border(c) !== border(p) && border(a) !== border(c),
+      `a=${a && border(a)} c=${c && border(c)} plain=${p && border(p)}`,
+    );
+    assert(
+      'colored cards tint their background by color; an uncolored card does not',
+      a && c && p && tint(a) !== tint(c) && tint(a) !== tint(p) && tint(p) === 'rgba(0, 0, 0, 0)',
+      `a=${a && tint(a)} c=${c && tint(c)} plain=${p && tint(p)}`,
+    );
+    const edgeEntry = st._edgeEls.get('ce');
+    const stroke = edgeEntry ? getComputedStyle(edgeEntry.displayPath).stroke : '';
+    assert(
+      'a "color":"1" edge strokes with preset 1 (#fb464c)',
+      stroke === 'rgb(251, 70, 76)',
+      'stroke=' + stroke,
+    );
+    disposeCanvasLeaf('leaf-colors');
+    colorHost.remove();
+  }
+
+  // ── Embedded note parity (2026-12-17): a markdown file node renders the
+  // backend HTML through the reading view's own `_sanitizeHtml`, so it shows
+  // exactly what the reading view shows. Pinned with a task checkbox: when the
+  // backend emits one, the canvas keeps it. (Today the backend's ammonia pass
+  // drops `<input>` and leaves `#tag` as text, for the reading view too.)
+  {
+    const hadTauri = 'window.__TAURI__' in window ? window.__TAURI__ : undefined;
+    window.__TAURI__ = window.__TAURI__ || {};
+    const backendHtml = '<ul><li><input type="checkbox" checked disabled>Measure the plot</li></ul>';
+    window.api = { renderMarkdown: () => Promise.resolve(backendHtml) };
+    const sanitized = [];
+    window._sanitizeHtml = (h) => { sanitized.push(h); return h; };
+    const nodeEl = document.createElement('div');
+    const contentEl = document.createElement('div');
+    nodeEl.appendChild(contentEl);
+    container.appendChild(nodeEl);
+    _canvasRenderFileNode({}, { id: 'm1', type: 'file', file: 'Garden/Plan.md' }, nodeEl, contentEl, null);
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    const md = contentEl.querySelector('.canvas-node-markdown.reading-view-body');
+    assert(
+      'a canvas markdown file node sanitizes through the shared _sanitizeHtml',
+      sanitized.length === 1 && sanitized[0] === backendHtml,
+      'calls=' + JSON.stringify(sanitized),
+    );
+    assert(
+      'a canvas markdown file node keeps a task checkbox the backend emits',
+      !!(md && md.querySelector('input[type="checkbox"][checked]')),
+      contentEl.innerHTML,
+    );
+    nodeEl.remove();
+    delete window._sanitizeHtml;
+    if (hadTauri === undefined) delete window.__TAURI__;
+  }
+
   printResults();
 })();
 </script>

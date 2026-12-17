@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<!--
+  CM6 line wrapping against the REAL bundle (cm-editor.js). Run via
+  cm-wrap-headless.spec.js.
+
+  Pass criteria, in live preview and source mode, with readable line length on
+  and off:
+    1. A long paragraph wraps: the scroller is no wider than its box (no
+       horizontal scrollbar, no clipped line end), and the paragraph takes
+       more than one visual line.
+    2. A long unbroken token (a URL) wraps too instead of pushing the column
+       wider.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>CM6 line wrapping</title>
+</head>
+<body style="margin:0">
+<div id="host" style="height:400px;width:500px"></div>
+<script src="../vendor/cm-editor.bundle.js"></script>
+<script>
+(async function () {
+  const details = [];
+  let failures = 0;
+  const check = (label, pass, detail) => {
+    details.push({ label, pass: !!pass, detail: detail || '' });
+    if (!pass) failures++;
+  };
+  const frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  const host = document.getElementById('host');
+  const para = 'Replace the lawn strip with three raised beds and a drip line. Budget notes are in [[Budget 2027]]. '.repeat(4).trim();
+  const url = 'https://example.com/' + 'a'.repeat(300);
+  const doc = '# Garden\n\n' + para + '\n\n' + url + '\n';
+
+  for (const mode of ['live', 'source']) {
+    for (const readable of [true, false]) {
+      const tag = mode + (readable ? '/readable' : '/full-width');
+      const ed = window.JasperEditor.create(host, {
+        initialDoc: doc, onChange: () => {}, mode,
+        prefs: { readable_line_length: readable },
+      });
+      await frame();
+      const scroller = host.querySelector('.cm-scroller');
+      const content = host.querySelector('.cm-content');
+      check('1a ' + tag + ' scroller does not scroll sideways',
+        scroller.scrollWidth <= scroller.clientWidth,
+        'scrollWidth=' + scroller.scrollWidth + ' clientWidth=' + scroller.clientWidth);
+      check('1b ' + tag + ' content fits its box',
+        content.scrollWidth <= content.clientWidth,
+        'scrollWidth=' + content.scrollWidth + ' clientWidth=' + content.clientWidth);
+      const lines = [...host.querySelectorAll('.cm-line')];
+      const paraLine = lines.find((l) => l.textContent.startsWith('Replace the lawn'));
+      const urlLine = lines.find((l) => l.textContent.startsWith('https://'));
+      const lh = parseFloat(getComputedStyle(content).lineHeight) || 20;
+      const paraH = paraLine ? paraLine.getBoundingClientRect().height : 0;
+      const urlH = urlLine ? urlLine.getBoundingClientRect().height : 0;
+      check('1c ' + tag + ' paragraph spans several visual lines', paraH > lh * 1.5,
+        'height=' + paraH + ' lineHeight=' + lh);
+      check('2 ' + tag + ' unbroken URL wraps', urlH > lh * 1.5,
+        'height=' + urlH + ' lineHeight=' + lh);
+      ed.destroy();
+    }
+  }
+
+  // 3. Wrapping is inherited by block widgets. A live-preview table must
+  //    still break between words only: with overflow-wrap:anywhere a narrow
+  //    column split "Cost" into "Co" / "st".
+  const table = '| Name | Description | Cost | Supplier | Notes |\n| --- | --- | --- | --- | --- |\n' +
+    '| Raised bed | Cedar, 4x8 feet, untreated | 240 | Local mill | Assemble in spring before planting season starts |\n';
+  const ted = window.JasperEditor.create(host, { initialDoc: 'Intro\n\n' + table + '\nEnd', onChange: () => {}, mode: 'live' });
+  await frame();
+  const brokenWords = [];
+  for (const cell of host.querySelectorAll('.cm-table-widget th, .cm-table-widget td')) {
+    const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const re = /\S+/g;
+      for (let m = re.exec(n.data); m; m = re.exec(n.data)) {
+        const r = document.createRange();
+        r.setStart(n, m.index);
+        r.setEnd(n, m.index + m[0].length);
+        const tops = new Set([...r.getClientRects()].map((x) => Math.round(x.top)));
+        if (tops.size > 1) brokenWords.push(m[0]);
+      }
+    }
+  }
+  check('3a table widget rendered', host.querySelectorAll('.cm-table-widget td').length > 0);
+  check('3b no word in a table cell is split across lines', brokenWords.length === 0, brokenWords.join(', '));
+  ted.destroy();
+
+  window.__TEST_DETAILS__ = details;
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+})().catch((e) => {
+  window.__TEST_DETAILS__ = [{ label: 'threw', pass: false, detail: String(e && e.stack || e) }];
+  window.__TEST_RESULT__ = 'FAIL';
+});
+</script>
+</body>
+</html>

@@ -78,6 +78,11 @@ const jasperTheme = EditorView.theme({
   },
   ".cm-gutters": { display: "none" },
   ".cm-activeLine": { backgroundColor: "transparent" },
+  // EditorView.lineWrapping sets overflow-wrap:anywhere on .cm-content, and
+  // block widgets inherit it: a table then shrank its columns by splitting
+  // words ("Co" / "st"). Cells break between words only, as in the reading
+  // view; a too-wide table scrolls inside its .table-wrapper.
+  ".cm-table-widget": { overflowWrap: "normal", wordBreak: "normal" },
 });
 
 const jasperHighlightStyle = HighlightStyle.define([
@@ -324,6 +329,11 @@ function baseExtensions({ onChange, onPaste, slashSuggest }) {
     EditorState.allowMultipleSelections.of(true),
     syntaxHighlighting(jasperHighlightStyle),
     jasperTheme,
+    // Always wrap, as Obsidian does (it has no wrap toggle, only "Readable
+    // line length", which is readable_line_length in prefsExtensions).
+    // Without it a long line ran past the content column behind a
+    // horizontal scrollbar.
+    EditorView.lineWrapping,
     keymap.of([
       indentWithTab,
       ...historyKeymap,

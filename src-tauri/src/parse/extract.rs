@@ -35,13 +35,21 @@ pub fn extract(markdown: &str) -> DocMeta {
 }
 
 /// If `s` starts with a YAML frontmatter block (`---\n` … `\n---\n` or
-/// `\n...\n`), return the portion of `s` after the closing delimiter.
+/// `\n...\n`, LF or CRLF), return the portion of `s` after the closing delimiter.
 /// Otherwise return `s` unchanged.
 pub(crate) fn skip_frontmatter(s: &str) -> &str {
     let bytes = s.as_bytes();
-    if bytes.len() < 4 || &bytes[..4] != b"---\n" {
+    // CRLF too: `extract_frontmatter` and the plugin metadata parser already
+    // accept a `---\r\n` opener, so rejecting it here rendered and indexed
+    // that YAML as body text. The closing line needs no change: its newline
+    // scan below consumes a trailing `\r` with the rest of the line.
+    let mut pos = if bytes.starts_with(b"---\n") {
+        4
+    } else if bytes.starts_with(b"---\r\n") {
+        5
+    } else {
         return s;
-    }
+    };
     // `pos` sits at the start of each subsequent line. Scan forward until a
     // line that opens with the closing delimiter (`---` or `...`); everything
     // after it is the body. Multi-line frontmatter (the common case) is fully
@@ -50,7 +58,6 @@ pub(crate) fn skip_frontmatter(s: &str) -> &str {
     let is_delim = |p: usize| {
         p + 3 <= bytes.len() && (&bytes[p..p + 3] == b"---" || &bytes[p..p + 3] == b"...")
     };
-    let mut pos = 4;
     while pos < bytes.len() {
         if is_delim(pos) {
             let mut end = pos + 3;

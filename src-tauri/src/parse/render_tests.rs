@@ -167,3 +167,11 @@ fn thematic_break_without_frontmatter_still_renders() {
     let unclosed = render("---\nnot: closed\n", |_| None);
     assert!(unclosed.contains("<hr"), "{unclosed}");
 }
+
+#[test]
+fn crlf_frontmatter_is_not_rendered() {
+    // A note saved with Windows line endings: the properties panel
+    // (`extract_frontmatter`) already reads this block as frontmatter.
+    let crlf = FRONTMATTER_NOTE.replace('\n', "\r\n");
+    assert_frontmatter_hidden(&render(&crlf, |_| None));
+}

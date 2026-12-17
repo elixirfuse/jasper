@@ -117,3 +117,53 @@ fn strip_comments_is_linear_in_markers_and_code_spans() {
         started.elapsed()
     );
 }
+
+/// A note opening with YAML frontmatter. The `[[link]]` and `#tag` inside the
+/// YAML must never reach the HTML (as text or as wikilink markup).
+const FRONTMATTER_NOTE: &str = "---\nstatus: active\nowner: \"[[Me]]\"\ntags: [project, garden]\nnote: #inyaml\n---\n# Title\n\nBody with [[Other]].\n";
+
+fn assert_frontmatter_hidden(html: &str) {
+    // `---` became `<hr>` and the YAML lines plus the closing `---` a setext
+    // `<h2>` when the frontmatter was handed to pulldown-cmark.
+    assert!(
+        !html.contains("<hr"),
+        "frontmatter rendered as <hr>: {html}"
+    );
+    assert!(
+        !html.contains("<h2"),
+        "frontmatter rendered as heading: {html}"
+    );
+    for yaml in ["status", "active", "owner", "Me", "garden", "inyaml"] {
+        assert!(!html.contains(yaml), "YAML text `{yaml}` leaked: {html}");
+    }
+    assert!(html.contains("Title</h1>"), "body heading lost: {html}");
+    assert!(
+        html.contains("data-wikilink=\"Other\""),
+        "body link lost: {html}"
+    );
+}
+
+#[test]
+fn frontmatter_is_not_rendered() {
+    assert_frontmatter_hidden(&render(FRONTMATTER_NOTE, |_| None));
+}
+
+#[test]
+fn frontmatter_is_not_rendered_for_publish() {
+    let page = super::render_for_publish(FRONTMATTER_NOTE, true, |_| None, |_| None);
+    assert_frontmatter_hidden(&page.html);
+    assert!(
+        !page.plain_excerpt.contains("status"),
+        "{}",
+        page.plain_excerpt
+    );
+}
+
+#[test]
+fn thematic_break_without_frontmatter_still_renders() {
+    // Only a leading, closed `---` block is frontmatter.
+    let html = render("Intro\n\n---\n\nAfter\n", |_| None);
+    assert!(html.contains("<hr"), "{html}");
+    let unclosed = render("---\nnot: closed\n", |_| None);
+    assert!(unclosed.contains("<hr"), "{unclosed}");
+}

@@ -1,6 +1,6 @@
 use hkdf::Hkdf;
 use scrypt::Params;
-use sha2_hkdf::Sha256;
+use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use super::SyncCryptoError;

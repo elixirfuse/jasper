@@ -47,7 +47,7 @@ pulldown-cmark = { version = "0.12", default-features = false, features = ["html
 # — strips <script>, event-handler attributes, and javascript: URIs while
 # keeping normal markdown-rendered tags + class/data-* attributes (§8 XSS gate).
 ammonia = "4"
-sha2 = "0.10"
+sha2 = "0.11"
 tauri-plugin-dialog = "2.7.1"
 # OS recycle bin (system trash) — EH-0009. Cross-platform, no unsafe.
 trash = "5"
@@ -99,13 +99,9 @@ tokio-tungstenite = { version = "0.29.0", optional = true }
 # Already a transitive dependency of tokio-tungstenite; declared
 # directly so sync code can import its traits.
 futures-util = { version = "0.3", optional = true }
-# hkdf 0.13 requires a `digest` 0.11 hash impl; the sha2 0.10 above (used
-# elsewhere for content hashing, digest 0.10) is not compatible with it.
-# scrypt already pulls sha2 0.11 in transitively, so this adds no new crate
-# to the dependency tree — it just makes that already-resolved version
-# directly nameable for `Hkdf<Sha256>` in sync.rs, without touching the
-# existing sha2 0.10 call sites.
-sha2_hkdf = { package = "sha2", version = "0.11", optional = true }
+# hkdf 0.13 needs a `digest` 0.11 hash impl: the non-optional `sha2` 0.11
+# above provides it (this used to be a separate `sha2_hkdf` alias while the
+# main `sha2` was still 0.10).
 # Zeroize derived key material on drop (2026-07-09 hardening pass).
 zeroize = { version = "1", optional = true, features = ["zeroize_derive"] }
 # Minimal HTTP+TLS client for sync REST calls and plugin requestUrl() proxy.
@@ -122,7 +118,7 @@ diffy = { version = "0.4", optional = true }
 # handshake shapes, TODO.md §15) that still has no wired caller. Keeping the
 # feature out of default builds drops its crypto/net deps from the shipped
 # binary. Enable with `cargo build --features sync`.
-sync = ["dep:aes-gcm", "dep:hkdf", "dep:scrypt", "dep:tokio-tungstenite", "dep:sha2_hkdf", "dep:zeroize", "dep:futures-util", "dep:diffy"]
+sync = ["dep:aes-gcm", "dep:hkdf", "dep:scrypt", "dep:tokio-tungstenite", "dep:zeroize", "dep:futures-util", "dep:diffy"]
 
 [dev-dependencies]
 tempfile = "3"
@@ -131,6 +127,6 @@ tempfile = "3"
 # are already resolved in Cargo.lock as transitive deps of
 # tauri-plugin-updater 2.10.1 (which pins these exact versions) — this adds
 # no new crate to the dependency tree, it just makes the already-resolved
-# versions directly nameable in a test, mirroring the sha2_hkdf pattern above.
+# versions directly nameable in a test, the way `sha2` once was for hkdf.
 minisign-verify = "0.2"
 base64 = "0.22"

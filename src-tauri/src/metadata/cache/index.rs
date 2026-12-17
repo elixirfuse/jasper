@@ -5,7 +5,7 @@ use std::path::Path;
 use super::types::{BacklinkHit, FileMeta, LinkRef, MetadataCache};
 use crate::fsio::{collect_indexable_files, VaultError};
 use crate::metadata::parser::{hex_encode, parse_one};
-use crate::metadata::resolver::resolve_target;
+use crate::metadata::resolver::LinkIndex;
 
 impl MetadataCache {
     /// Build a fresh cache by walking every `.md` file under `root`.
@@ -110,10 +110,8 @@ impl MetadataCache {
             // Borrow the file paths (no per-path String clone) only for this
             // resolution pass; the borrow is dropped before pass 2 mutates.
             let file_paths: Vec<&str> = self.files.keys().map(|s| s.as_str()).collect();
-            links
-                .iter()
-                .map(|link| resolve_target(&link.link, &file_paths))
-                .collect()
+            let index = LinkIndex::new(&file_paths);
+            links.iter().map(|link| index.resolve(&link.link)).collect()
         };
         // Pass 2: mutate the derived maps (no borrow of self.files live).
         for (link, target_opt) in links.iter().zip(resolved_targets) {
@@ -285,13 +283,15 @@ impl MetadataCache {
         self.unresolved.clear();
         self.backlink_index.clear();
         let file_paths: Vec<&str> = self.files.keys().map(|s| s.as_str()).collect();
+        // Normalize every path once for the whole pass (see `LinkIndex`).
+        let index = LinkIndex::new(&file_paths);
         for &source in &file_paths {
             let hash = &self.files[source].hash;
             let Some(md) = self.meta.get(hash) else {
                 continue;
             };
             for link in &md.links {
-                match resolve_target(&link.link, &file_paths) {
+                match index.resolve(&link.link) {
                     Some(target) => {
                         // `md`/`hash` borrow self.meta/self.files immutably; the
                         // reverse index is a disjoint field, so push into it

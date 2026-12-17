@@ -3,6 +3,7 @@
 //! Moved verbatim from `src-tauri/src/metadata/resolver.rs` so click, render,
 //! backlinks, and the native GPU shell all resolve a link to the same file.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 /// Resolve a raw `[[wikilink]]` / `![[embed]]` target to a vault-relative path.
@@ -74,6 +75,85 @@ pub fn resolve_target<S: AsRef<str>>(raw_target: &str, file_paths: &[S]) -> Opti
     })
 }
 
+/// [`resolve_target`] over a fixed path set, with every path normalized once.
+///
+/// `resolve_target` normalizes every path for every link, so resolving all
+/// links of a vault was O(links x files): a 4,000-note vault took 75 s to
+/// index and a 10,000-note one never finished in the app. Build this once per
+/// pass instead. `resolve` gives the same answer as `resolve_target` with the
+/// same slice (same tier order, first match in slice order for tier 1, same
+/// closest-to-root tie-break); `link_index_matches_resolve_target` pins that.
+pub struct LinkIndex<'a> {
+    paths: Vec<&'a str>,
+    normed: Vec<String>,
+    exact: HashMap<String, usize>,
+    by_basename: HashMap<String, Vec<usize>>,
+    by_stem: HashMap<String, Vec<usize>>,
+}
+
+impl<'a> LinkIndex<'a> {
+    pub fn new<S: AsRef<str>>(file_paths: &'a [S]) -> Self {
+        let paths: Vec<&'a str> = file_paths.iter().map(AsRef::as_ref).collect();
+        let mut normed = Vec::with_capacity(paths.len());
+        let mut exact = HashMap::with_capacity(paths.len());
+        let mut by_basename: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by_stem: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, rel) in paths.iter().enumerate() {
+            let n = norm(rel);
+            exact.entry(n.clone()).or_insert(i);
+            normed.push(n);
+            by_basename.entry(norm(basename(rel))).or_default().push(i);
+            if let Some(stem) = Path::new(rel).file_stem().and_then(|s| s.to_str()) {
+                by_stem.entry(norm(stem)).or_default().push(i);
+            }
+        }
+        Self {
+            paths,
+            normed,
+            exact,
+            by_basename,
+            by_stem,
+        }
+    }
+
+    pub fn resolve(&self, raw_target: &str) -> Option<String> {
+        let target_lower = norm(strip_link_suffix(raw_target));
+        if let Some(&i) = self.exact.get(&target_lower) {
+            return Some(self.paths[i].to_owned());
+        }
+        if target_lower.contains('/') {
+            if let Some(&i) = self.exact.get(&format!("{target_lower}.md")) {
+                return Some(self.paths[i].to_owned());
+            }
+        }
+        for bucket in [&self.by_basename, &self.by_stem] {
+            if let Some(ids) = bucket.get(&target_lower) {
+                let hits: Vec<&str> = ids.iter().map(|&i| self.paths[i]).collect();
+                if let Some(hit) = pick_closest_to_root(&hits, |_| true) {
+                    return Some(hit);
+                }
+            }
+        }
+        if !target_lower.contains('/') {
+            return None;
+        }
+        // Tier 4 stays a scan, but over pre-normalized paths, and only for an
+        // unresolved path-form link.
+        let suffix = format!("/{target_lower}");
+        let hits: Vec<&str> = self
+            .normed
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| {
+                let no_ext = n.rsplit_once('.').map_or(n.as_str(), |(stem, _)| stem);
+                n.ends_with(&suffix) || no_ext.ends_with(&suffix)
+            })
+            .map(|(i, _)| self.paths[i])
+            .collect();
+        pick_closest_to_root(&hits, |_| true)
+    }
+}
+
 /// Case-fold + NFC-compose so an NFD filename (macOS HFS+/synced vaults)
 /// matches an NFC-typed link, and vice versa (Obsidian 1.13.7).
 fn norm(s: &str) -> String {
@@ -123,6 +203,58 @@ pub fn strip_link_suffix(raw: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn link_index_matches_resolve_target() {
+        // Case twins, NFD vs NFC, same stem in several folders, a canvas and a
+        // note sharing a stem, media, and path forms: every tier and tie-break.
+        let files = [
+            "Home.md",
+            "home.md",
+            "Projects/Home.md",
+            "Projects/Deep/Spec.md",
+            "Archive/Deep/Spec.md",
+            "Board.canvas",
+            "Board.md",
+            "a/b.png",
+            "attachments/Pasted-1.png",
+            "Cafe\u{301}.md",
+            "x/Notes.md",
+            "y/z/Notes.md",
+            "v1.2/release.notes.md",
+        ];
+        let targets = [
+            "Home",
+            "home",
+            "HOME.md",
+            "Projects/Home",
+            "projects/home.md",
+            "Deep/Spec",
+            "eep/Spec",
+            "Spec",
+            "Board",
+            "Board.canvas",
+            "b.png",
+            "a/b.png",
+            "Pasted-1.png",
+            "Caf\u{e9}",
+            "Cafe\u{301}",
+            "Notes",
+            "z/Notes",
+            "release.notes",
+            "v1.2/release.notes",
+            "Nope",
+            "Nope/Home",
+            "Home#Heading",
+            "Home|alias",
+            "Home^block",
+            "",
+        ];
+        let index = LinkIndex::new(&files);
+        for t in targets {
+            assert_eq!(index.resolve(t), resolve_target(t, &files), "target {t:?}");
+        }
+    }
 
     #[test]
     fn path_form_links_resolve_with_or_without_extension() {

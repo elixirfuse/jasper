@@ -21,7 +21,7 @@ thiserror = "2"
 # (follow_links false, root link followed). The lock resolves 3.0.0: 3.1
 # needs libc >= 0.2.190, which jasper-gpu's Linux libc cap excludes.
 walkdir = "3"
-pulldown-cmark = { version = "0.12", default-features = false, features = ["html"] }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 # Only the scalar `general_purpose::STANDARD` engine is used. 0.23 turns on
 # `simd-unsafe` by default, which adds unsafe SIMD engines nothing here calls.
 base64 = { version = "0.23", default-features = false, features = ["std"] }

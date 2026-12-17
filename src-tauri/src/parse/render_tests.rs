@@ -190,6 +190,17 @@ fn task_list_items_keep_a_disabled_checkbox() {
     assert_eq!(html.matches("checked=\"\"").count(), 1, "{html}");
 }
 
+// An item that is only a marker (`- [ ]` then end of line) is an empty task,
+// as in Obsidian and cmark-gfm. pulldown-cmark 0.12 left it as the text
+// "[ ]"; 0.13 fixed that (pulldown-cmark #1017).
+#[test]
+fn a_marker_only_task_item_is_an_empty_checkbox() {
+    let html = render("- [ ]\n- [x]\n", |_| None);
+    assert_eq!(html.matches("<input").count(), 2, "{html}");
+    assert_eq!(html.matches("checked=\"\"").count(), 1, "{html}");
+    assert!(!html.contains("[ ]"), "{html}");
+}
+
 #[test]
 fn raw_html_inputs_are_forced_to_disabled_checkboxes() {
     let html = render(

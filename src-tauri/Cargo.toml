@@ -45,7 +45,7 @@ walkdir = "3"
 thiserror = "2"
 notify = "6"
 notify-debouncer-full = "0.3"
-pulldown-cmark = { version = "0.12", default-features = false, features = ["html"] }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 # HTML sanitizer for rendered markdown. pulldown-cmark passes raw HTML
 # blocks/inline HTML through by design (CommonMark spec), so the reading-view
 # render path runs its output through ammonia before returning to the frontend

@@ -10,7 +10,8 @@
     3. fold_heading / fold_indent gate fold markers independently.
     4. spellcheck=false sets contenteditable spellcheck="false".
     5. show_indentation_guides gates .cm-indent-guides.
-    6. readable_line_length=false removes the content max-width.
+    6. readable_line_length caps the content at 66ch + 8px (the reading
+       view's measure plus line padding); false removes the max-width.
     7. paste_html_to_markdown=false lets the plain-text paste run.
 -->
 <html lang="en">
@@ -84,7 +85,15 @@
   const content = () => getComputedStyle(ed._view().contentDOM).maxWidth;
   ed.reconfigure({ prefs: {} });
   await tick();
-  check('6a readable_line_length default caps width', content() === '700px', content());
+  // The cap is the reading view's 66ch measure plus CM's 8px of line padding,
+  // in the content's own font: measure 66ch there.
+  const probe = document.createElement('span');
+  probe.style.cssText = 'position:absolute;visibility:hidden;width:66ch';
+  ed._view().contentDOM.appendChild(probe);
+  const expected = probe.getBoundingClientRect().width + 8;
+  probe.remove();
+  check('6a readable_line_length default caps width at 66ch + 8px',
+    Math.abs(parseFloat(content()) - expected) < 0.5, content() + ' expected ' + expected.toFixed(3) + 'px');
   ed.reconfigure({ prefs: { readable_line_length: false } });
   await tick();
   check('6b readable_line_length=false', content() === 'none', content());

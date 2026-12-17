@@ -41,6 +41,7 @@ import { findExtension } from "./find-panel.js";
 import { highlightCompletion } from "./highlight-complete.js";
 import { livePreviewExtension } from "./live-preview/index.js";
 import { slashSuggestExtension } from "./slash-suggest-ext.js";
+import { listHangIndent } from "./list-hang-indent.js";
 import {
   modules,
   deprecatedAliases,
@@ -54,19 +55,30 @@ import {
 // ── Theme ───────────────────────────────────────────────
 // A minimal dark theme via EditorView.theme + a HighlightStyle for markdown.
 // Colors read the app's CSS variables so the editor matches the rest of the UI.
+// Text column = reading column, so toggling edit / reading moves no text.
+// The reading view (.reading-view-body, layout.css) is a left-aligned 66ch
+// column (the shared measure in design-system/DESIGN.md) inside the pane's
+// padding. Here the gutters and CM's .cm-line padding (6px left, 2px right)
+// would take width from that column and push the text right, so the editor is
+// pulled left by both (--jasper-gutter-w is measured by gutterOffset below) and
+// widened by the same amount: the gutter sits in the pane's margin, as in
+// Obsidian, and the text box is exactly the reading box. .cm-content is
+// 66ch + 8px of line padding.
 const jasperTheme = EditorView.theme({
   "&": {
     color: "var(--text, #efece7)",
     backgroundColor: "transparent",
     height: "100%",
     fontSize: "var(--font-size-editor, 16px)",
+    marginLeft: "calc(-1 * (var(--jasper-gutter-w, 0px) + 6px))",
+    width: "calc(100% + var(--jasper-gutter-w, 0px) + 8px)",
   },
   ".cm-content": {
     caretColor: "var(--accent, #c04a27)",
     fontFamily: "var(--font-text, var(--font-editor, var(--font-ui, -apple-system, sans-serif)))",
     lineHeight: "var(--line-height-prose, 1.68)",
-    maxWidth: "700px",
-    margin: "0 auto",
+    maxWidth: "calc(66ch + 8px)",
+    margin: "0",
     padding: "16px 0",
   },
   ".cm-line": {
@@ -78,6 +90,16 @@ const jasperTheme = EditorView.theme({
   },
   ".cm-gutters": { display: "none" },
   ".cm-activeLine": { backgroundColor: "transparent" },
+  // EditorView.lineWrapping sets overflow-wrap:anywhere on .cm-content, and
+  // block widgets inherit it: a table then shrank its columns by splitting
+  // words ("Co" / "st"). Cells break between words only, as in the reading
+  // view; a too-wide table scrolls inside its .table-wrapper.
+  ".cm-table-widget": { overflowWrap: "normal", wordBreak: "normal" },
+  // CM wraps with white-space:break-spaces, where the space at a wrap point
+  // takes width; the reading view's spaces hang past the edge (pre-line), so
+  // a word that just fit there moved to the next line here and the paragraph
+  // gained a line on toggle. pre-wrap hangs them too (CM's own fallback).
+  ".cm-lineWrapping": { whiteSpace: "pre-wrap" },
 });
 
 const jasperHighlightStyle = HighlightStyle.define([
@@ -274,6 +296,30 @@ const indentGuides = ViewPlugin.fromClass(class {
   }
 }, { decorations: (v) => v.decorations });
 
+// Publishes the gutter width as --jasper-gutter-w on the editor root, for the
+// offset in jasperTheme. It changes with prefs (gutters on/off) and with the
+// line-number digit count, so it is re-read after any update that could move
+// it; written only when it changes, which ends the measure loop.
+const gutterOffset = ViewPlugin.fromClass(class {
+  constructor(view) { this.width = -1; this.measure(view); }
+  update(u) {
+    if (u.geometryChanged || u.docChanged || u.transactions.some((tr) => tr.reconfigured)) this.measure(u.view);
+  }
+  measure(view) {
+    view.requestMeasure({
+      read: () => {
+        const g = view.dom.querySelector(".cm-gutters");
+        return g ? g.getBoundingClientRect().width : 0;
+      },
+      write: (w) => {
+        if (w === this.width) return;
+        this.width = w;
+        view.dom.style.setProperty("--jasper-gutter-w", w + "px");
+      },
+    });
+  }
+});
+
 // Built once: every EditorView.theme() call makes a new style module that
 // the document keeps for the rest of the session (style-mod never unmounts),
 // so building these per editor added CSS rules on every tab opened.
@@ -324,6 +370,14 @@ function baseExtensions({ onChange, onPaste, slashSuggest }) {
     EditorState.allowMultipleSelections.of(true),
     syntaxHighlighting(jasperHighlightStyle),
     jasperTheme,
+    gutterOffset,
+    // Always wrap, as Obsidian does (it has no wrap toggle, only "Readable
+    // line length", which is readable_line_length in prefsExtensions).
+    // Without it a long line ran past the content column behind a
+    // horizontal scrollbar.
+    EditorView.lineWrapping,
+    // Wrapped list items continue under their text (list-hang-indent.js).
+    listHangIndent,
     keymap.of([
       indentWithTab,
       ...historyKeymap,

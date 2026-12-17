@@ -12,7 +12,7 @@ mod view;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    px, size, App, AppContext as _, Application, Bounds, TitlebarOptions, WindowAppearance,
+    px, size, App, AppContext as _, AsyncApp, Bounds, TitlebarOptions, WindowAppearance,
     WindowBounds, WindowOptions,
 };
 use jasper_core::security::FileNode;
@@ -119,7 +119,7 @@ pub(super) fn load_vault_file(root: &Path, rel: &str) -> Result<String, String> 
 }
 
 pub fn run_native_app(initial_path: Option<PathBuf>) {
-    let app = Application::new();
+    let app = gpui_platform::application();
     app.on_open_urls(|urls| {
         for url in urls {
             eprintln!("[jasper-gpu] received open URL: {url}");
@@ -129,7 +129,7 @@ pub fn run_native_app(initial_path: Option<PathBuf>) {
     app.run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1160.0), px(760.0)), cx);
         let init_path = initial_path.clone();
-        cx.open_window(
+        let open = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
@@ -152,8 +152,16 @@ pub fn run_native_app(initial_path: Option<PathBuf>) {
                     view
                 })
             },
-        )
-        .expect("open GPUI window");
+        );
+        // gpui 0.3 opens the window from a task. Quit when it fails rather
+        // than leave a windowless process running (0.2 panicked here).
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            if let Err(e) = open.await {
+                eprintln!("[jasper-gpu] failed to open GPUI window: {e:#}");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
         cx.activate(true);
     });
 }

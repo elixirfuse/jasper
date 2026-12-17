@@ -52,7 +52,7 @@ pub struct JasperGpuView {
     /// When the previous frame's probe painted; feeds `FrameSample::interval_us`.
     last_paint: Rc<Cell<Option<Instant>>>,
     /// Status-bar GPU label from `Window::gpu_specs()`, probed once. gpui
-    /// 0.2.2 only reports it on Linux (Vulkan); `None` on macOS and Windows.
+    /// 0.3.0 only reports it on Linux; `None` on macOS and Windows.
     pub(super) gpu_label: Option<String>,
     gpu_probed: bool,
     /// Bumped per navigation request; stale background results are dropped.

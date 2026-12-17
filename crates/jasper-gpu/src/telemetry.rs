@@ -29,7 +29,7 @@ pub struct FrameSample {
     /// Wall time since the previous frame's paint callback. While frames run
     /// back to back this includes GPU execution, compositor, and vsync waits
     /// that the CPU stages above never see. It is a backpressure proxy, not
-    /// pure GPU time (gpui 0.2.2 exposes no GPU timestamps). `0` means no
+    /// pure GPU time (gpui 0.3.0 exposes no GPU timestamps). `0` means no
     /// previous frame or an idle gap; see [`FrameSample::interval_from`].
     pub interval_us: u64,
     pub visible_lines: usize,

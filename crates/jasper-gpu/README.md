@@ -1,6 +1,6 @@
 # `jasper-gpu`
 
-Native Rust GPU frontend core and optional **GPUI** (`gpui 0.2.2`) desktop shell for Jasper, built around three engineering pillars: **Speed**, **Visibility**, and **Security**.
+Native Rust GPU frontend core and optional **GPUI** (`gpui 0.3.0`) desktop shell for Jasper, built around three engineering pillars: **Speed**, **Visibility**, and **Security**.
 
 See [ADR-0002](../../docs/adr/0002-native-rust-gpu-frontend.md) for the full architectural rationale, cross-OS build matrix, security model comparison against Tauri/WebView, and phased migration plan.
 
@@ -29,12 +29,12 @@ flowchart LR
 | [`src/links.rs`](src/links.rs) | Correctness | Headless link policy: wikilinks/embeds via the shared `jasper_core::link_resolver` (same resolver as the Tauri app), folder-relative + percent-decoded Markdown links, `#heading` targets, attachments vs. notes. |
 | [`src/security.rs`](src/security.rs) | Security, Visibility | Delegates path containment, URI classification (`ExternalHttp`, `ExternalContact`, `ConfirmScheme`, `Blocked`), and BiDi sanitization (preserving RTL prose marks while stripping overrides) to `jasper-core`. |
 | [`src/theme/`](src/theme/mod.rs) | Visibility | All 8 Jasper palettes (`Jasper`, `Slate`, `Obsidian`, `Shadcn` × Light/Dark), alpha tokens, dynamic `with_accent()`, `ContrastMode::High` (WCAG AAA `>= 7.0:1`), and CSS-sync tests against `src/styles/themes.css`. |
-| [`src/telemetry.rs`](src/telemetry.rs) | Speed, Visibility | Fixed 120-frame stack ring buffer (`FrameTelemetry`) tracking `parse_us`, CPU-side `layout_us`/`paint_us` (not GPU execution time), `p95_total_us()`, and `FrameBudget::Hz120` (`8,333 µs`) misses. `interval_us` (paint-to-paint, idle gaps > 4x the 60 Hz budget zeroed) is a proxy for GPU/compositor/vsync backpressure; gpui 0.2.2 exposes no GPU timestamps. For exact GPU time use Xcode Instruments (Metal System Trace) on macOS, RenderDoc on Linux, PIX or Nsight on Windows. |
+| [`src/telemetry.rs`](src/telemetry.rs) | Speed, Visibility | Fixed 120-frame stack ring buffer (`FrameTelemetry`) tracking `parse_us`, CPU-side `layout_us`/`paint_us` (not GPU execution time), `p95_total_us()`, and `FrameBudget::Hz120` (`8,333 µs`) misses. `interval_us` (paint-to-paint, idle gaps > 4x the 60 Hz budget zeroed) is a proxy for GPU/compositor/vsync backpressure; gpui 0.3.0 exposes no GPU timestamps. For exact GPU time use Xcode Instruments (Metal System Trace) on macOS, RenderDoc on Linux, PIX or Nsight on Windows. |
 | [`src/gpui_app/`](src/gpui_app/mod.rs) | Speed, Visibility | Feature-gated (`gpui`) native GPU window with virtualized `list()` / `uniform_list()`, `StyledText`/`InteractiveText` shaping, local vault picker (`Open Vault...`), scheme confirmation banners, and `canvas()` prepaint/paint frame telemetry probe, status-bar GPU adapter label (Linux only; gpui reports none on macOS/Windows). |
 
 ## Platform Prerequisites (`--features gpui`)
 
-`gpui 0.2.2` uses Rust `edition = "2024"`, so **Rust ≥ 1.85** is required when building with `--features gpui`:
+`gpui 0.3.0` uses Rust `edition = "2024"` and declares no MSRV (it tracks the latest stable Rust), so build `--features gpui` with a current stable toolchain:
 
 - **macOS (Metal):** Full Xcode (`xcrun -sdk macosx metal` & `metallib`). If `bindgen` cannot locate `<dispatch/dispatch.h>`, set `SDKROOT=$(xcrun --show-sdk-path)` and `BINDGEN_EXTRA_CLANG_ARGS="-isysroot $SDKROOT"`.
 - **Linux / FreeBSD (Vulkan + Wayland/X11):** `libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libvulkan-dev libfontconfig1-dev pkg-config` (plus a Vulkan ICD or Mesa `lavapipe` at runtime).

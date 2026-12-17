@@ -83,7 +83,10 @@ export class MermaidBlockWidget extends WidgetType {
     wrap.appendChild(fallbackPre);
     wrap.appendChild(makeEditButton(view, this.from));
     wrap.addEventListener("click", (e) => {
-      if (e.target.closest(".cm-lp-edit-btn")) return;
+      // Pele's zoom panel lives inside the host: its clicks must zoom, not
+      // swap the diagram for its source. (Pele already stops the click that
+      // ends a drag-to-pan.)
+      if (e.target.closest(".cm-lp-edit-btn, .pele-zoom")) return;
       view.dispatch({ selection: { anchor: this.from } });
       view.focus();
     });
@@ -117,8 +120,16 @@ export class MermaidBlockWidget extends WidgetType {
       this._handle = null;
     }
   }
-  ignoreEvent() {
-    return false;
+  ignoreEvent(event) {
+    // Keep CM's mousedown (which moves the caret into the block and swaps
+    // the diagram for its source) away from Pele's zoom panel, and from the
+    // diagram while it is zoomed, so drag-to-pan works. Pele marks the
+    // zoomed state with a grab cursor on the SVG and clears it on reset.
+    const t = event.target;
+    if (!(t instanceof Element)) return false;
+    if (t.closest(".pele-zoom")) return true;
+    const svg = t.closest("svg.pele");
+    return !!svg && /^grab/.test(svg.style.cursor);
   }
   get estimatedHeight() {
     return 140;

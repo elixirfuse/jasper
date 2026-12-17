@@ -120,11 +120,26 @@ test.describe('Mermaid diagram size with app CSS', () => {
       return wrap.right - content.right;
     });
     expect(overflow).toBeLessThanOrEqual(1);
-    // A click inside the widget opens the source for editing, so the zoomed
-    // panel cannot be reached here. Check the box has room for it instead:
-    // 8px offset + 82px panel, the size the reading-view test zooms to.
-    const hostH = await page.evaluate(() =>
-      document.querySelector('.cm-lang-mermaid .mermaid-diagram').clientHeight);
-    expect(hostH).toBeGreaterThanOrEqual(90);
+    // A click on the zoom panel zooms. It used to bubble to the widget's
+    // click handler, which moved the cursor into the block and replaced the
+    // diagram with its source, so the controls could never be used.
+    await expectZoomedPanelFits(page, '.cm-lang-mermaid .mermaid-diagram');
+    // While zoomed, a drag pans the diagram instead of opening the source.
+    const svg = page.locator('.cm-lang-mermaid svg.pele');
+    const vbBefore = await svg.getAttribute('viewBox');
+    const box = await svg.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 - 80, box.y + box.height / 2, { steps: 5 });
+    await page.mouse.up();
+    await expect(page.locator('.cm-lang-mermaid svg.pele')).toHaveCount(1);
+    expect(await svg.getAttribute('viewBox')).not.toBe(vbBefore);
+    const cursor = await page.evaluate(() => window.__ed._view().state.selection.main.head);
+    expect(cursor).toBe(0);
+    // Once reset, a click on the diagram still opens its source for editing.
+    await page.locator('.cm-lang-mermaid .pele-zoom-reset').click();
+    await expect(page.locator('.cm-lang-mermaid .pele-zoom-reset')).toBeHidden();
+    await page.locator('.cm-lang-mermaid svg.pele').click();
+    await expect(page.locator('.cm-lang-mermaid')).toHaveCount(0);
   });
 });

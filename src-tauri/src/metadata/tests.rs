@@ -584,3 +584,28 @@ fn rewrite_links_folder_rename_updates_canvas_and_skips_oversized() {
     assert_eq!(std::fs::read_to_string(&big_canvas).unwrap(), big_str);
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn crlf_frontmatter_is_skipped_by_the_index_and_rewritten_by_tag_rename() {
+    // Windows line endings. `extract_frontmatter` and the plugin metadata
+    // parser already read this block as frontmatter; the index and tag
+    // rename must agree with them.
+    let md = "---\r\nstatus: #active\r\nref: \"[[Secret]]\"\r\ntags: [old]\r\n---\r\nBody #old [[Real]]\r\n";
+
+    let doc = crate::parse::extract(md);
+    assert!(
+        !doc.tags.iter().any(|t| t.contains("active")),
+        "YAML value indexed as an inline tag: {:?}",
+        doc.tags
+    );
+    let meta = crate::metadata::parser::parse_one(md);
+    assert_eq!(meta.links.len(), 1, "{:?}", meta.links);
+    assert_eq!(meta.links[0].link, "Real");
+    assert_eq!(meta.links[0].line, 6);
+
+    let mapper = super::tag_rename::TagMapper::new("old", "new");
+    let (out, n) = super::tag_rename::rewrite_tags_in_text(md, &mapper);
+    assert_eq!(n, 2, "{out:?}");
+    assert!(out.contains("tags: [new]\r\n"), "{out:?}");
+    assert!(out.contains("Body #new"), "{out:?}");
+}

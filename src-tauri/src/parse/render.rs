@@ -47,14 +47,13 @@ pub struct RenderedPublishPage {
 pub fn render(markdown: &str, resolve_wikilink: impl Fn(&str) -> Option<String>) -> String {
     // Pre-process `![[embed]]` and `[[wikilink]]` syntax in a single scan
     // before handing off to pulldown-cmark (see `preprocess_links`).
-    // Frontmatter is left verbatim: `[[links]]` inside YAML must not become
-    // raw HTML tags.
+    // Frontmatter is dropped, as in Obsidian (it shows in the properties
+    // panel). Handed to pulldown-cmark, which runs without the YAML metadata
+    // option, `---` became `<hr>` and the YAML a setext heading; it must also
+    // never reach `preprocess_links`, so `[[links]]` in YAML stay unrendered.
     let body = crate::parse::extract::skip_frontmatter(markdown);
-    let fm_len = markdown.len() - body.len();
-    let mut preprocessed = String::with_capacity(markdown.len() + 64);
-    preprocessed.push_str(&markdown[..fm_len]);
     let stripped = strip_comments(body);
-    preprocessed.push_str(&preprocess_links(&stripped, &resolve_wikilink));
+    let preprocessed = preprocess_links(&stripped, &resolve_wikilink);
 
     // ENABLE_MATH (§8 MathJax): turns `$...$`/`$$...$$` into
     // `<span class="math math-inline">`/`<span class="math math-display">`

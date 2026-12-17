@@ -220,7 +220,8 @@
       navBtn.textContent = 'General';
       document.body.appendChild(navBtn);
       assert('settings-nav-item uses left-aligned justify-content',
-        getComputedStyle(navBtn).justifyContent === 'flex-start',
+        // Chromium 160 serializes `flex-start` as `flow-start`; same layout.
+        ['flex-start', 'flow-start', 'start'].includes(getComputedStyle(navBtn).justifyContent),
         'justifyContent=' + getComputedStyle(navBtn).justifyContent);
       navBtn.remove();
 

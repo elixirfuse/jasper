@@ -30,6 +30,10 @@
     if (!jasperLeafId) return null;
     let leaf = _rootLeaves.get(jasperLeafId);
     if (!leaf) {
+      // Every editor mount lands here (`_syncEditorMetaFields`), and a closed
+      // leaf's id never comes back, so without this sweep the map kept every
+      // leaf ever opened, each holding its last (destroyed) editor's DOM.
+      _pruneRootLeaves(jasperLeafId);
       leaf = new WorkspaceLeaf(_app(), jasperLeafId, { side: null });
       _rootLeaves.set(jasperLeafId, leaf);
     }
@@ -38,13 +42,21 @@
 
   window._getRootLeafById = _getOrCreateRootLeaf;
 
-  function _allRootLeaves() {
-    if (typeof getAllLeafIds !== 'function' || !state?.workspace?.root) return [];
+  // Drop entries for leaves no longer in the workspace tree. Returns the live
+  // ids, or null when there is no tree to check against (nothing is dropped).
+  function _pruneRootLeaves(keepId) {
+    if (typeof getAllLeafIds !== 'function' || !state?.workspace?.root) return null;
     const ids = getAllLeafIds(state.workspace.root);
     const idSet = new Set(ids);
     for (const k of _rootLeaves.keys()) {
-      if (!idSet.has(k)) _rootLeaves.delete(k);
+      if (k !== keepId && !idSet.has(k)) _rootLeaves.delete(k);
     }
+    return ids;
+  }
+
+  function _allRootLeaves() {
+    const ids = _pruneRootLeaves(null);
+    if (!ids) return [];
     return ids.map(_getOrCreateRootLeaf).filter(Boolean);
   }
 

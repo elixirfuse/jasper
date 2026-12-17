@@ -481,16 +481,21 @@ function create(parentEl, opts) {
   const view = new EditorView({ state, parent: parentEl });
 
   // Wikilink/url click handling: intercept clicks on CM-rendered links.
+  // The listener sits on the host, which outlives this editor (the next
+  // editor mounts into the same host), so destroy() must remove it. Left in
+  // place, each one kept its whole editor alive and a click on a link ran
+  // onLinkClick once per editor ever mounted in that host.
+  const onHostClick = (e) => {
+    const a = e.target.closest("a");
+    if (!a) return;
+    const href = a.getAttribute("data-wikilink") || a.getAttribute("href");
+    if (href && href !== "#") {
+      e.preventDefault();
+      onLinkClick(href);
+    }
+  };
   if (typeof onLinkClick === "function") {
-    parentEl.addEventListener("click", (e) => {
-      const a = e.target.closest("a");
-      if (!a) return;
-      const href = a.getAttribute("data-wikilink") || a.getAttribute("href");
-      if (href && href !== "#") {
-        e.preventDefault();
-        onLinkClick(href);
-      }
-    });
+    parentEl.addEventListener("click", onHostClick);
   }
 
   return {
@@ -594,6 +599,7 @@ function create(parentEl, opts) {
     },
     /** Tear down the CM view (frees DOM + listeners). */
     destroy() {
+      parentEl.removeEventListener("click", onHostClick);
       view.destroy();
     },
     /** Expose the underlying view for tests / advanced use. */

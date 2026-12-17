@@ -1222,6 +1222,25 @@ async function runTests() {
       restoreGlobal('findNodeById', prevFind);
     }
 
+    // _getRootLeafById: a leaf that left the workspace tree is dropped when a
+    // new leaf entry is created. Kept, every closed leaf held its last
+    // destroyed CM6 editor (MarkdownView -> Editor -> DOM) for the session.
+    const prevState3 = window.state, prevIds3 = window.getAllLeafIds;
+    let liveIds = ['R1'];
+    window.state = { workspace: { root: {} } };
+    window.getAllLeafIds = () => liveIds;
+    try {
+      const r1 = window._getRootLeafById('R1');
+      assert('_getRootLeafById caches a live leaf', window._getRootLeafById('R1') === r1);
+      liveIds = ['R2'];
+      window._getRootLeafById('R2');
+      liveIds = ['R1', 'R2'];
+      assert('_getRootLeafById prunes a leaf that left the tree', window._getRootLeafById('R1') !== r1);
+    } finally {
+      restoreGlobal('state', prevState3);
+      restoreGlobal('getAllLeafIds', prevIds3);
+    }
+
     // Workspace 'quit': documented signature is (tasks: Tasks) => any.
     const quitApp = new App();
     let quitArg = null, quitTaskDone = false;

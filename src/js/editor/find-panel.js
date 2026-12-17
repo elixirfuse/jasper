@@ -134,6 +134,13 @@ function createFindPanel(view) {
   };
 }
 
+// Built once: a theme made per editor is a new style module the document
+// keeps for the session (see gutterTheme in cm-editor.js).
+const findTheme = EditorView.theme({
+  ".cm-searchMatch": { backgroundColor: "var(--accent-soft, rgba(192,74,39,0.25))" },
+  ".cm-searchMatch-selected": { backgroundColor: "var(--bg-selection, rgba(192,74,39,0.45))" },
+});
+
 // Extension: search state + highlight + our panel + the find keys. Only the
 // find bindings are taken from CM6's searchKeymap (not Mod-d / Mod-Alt-g),
 // so no app hotkey is shadowed.
@@ -146,10 +153,7 @@ export function findExtension() {
       { key: "Mod-g", run: findNext, shift: findPrevious, scope: "editor search-panel", preventDefault: true },
       { key: "Escape", run: closeSearchPanel, scope: "editor search-panel" },
     ]),
-    EditorView.theme({
-      ".cm-searchMatch": { backgroundColor: "var(--accent-soft, rgba(192,74,39,0.25))" },
-      ".cm-searchMatch-selected": { backgroundColor: "var(--bg-selection, rgba(192,74,39,0.45))" },
-    }),
+    findTheme,
   ];
 }
 

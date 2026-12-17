@@ -274,6 +274,15 @@ const indentGuides = ViewPlugin.fromClass(class {
   }
 }, { decorations: (v) => v.decorations });
 
+// Built once: every EditorView.theme() call makes a new style module that
+// the document keeps for the rest of the session (style-mod never unmounts),
+// so building these per editor added CSS rules on every tab opened.
+// Prec.high: same-specificity theme rules otherwise lose to jasperTheme.
+const gutterTheme = Prec.high(EditorView.theme({
+  ".cm-gutters": { display: "flex", backgroundColor: "transparent", border: "none", color: "var(--text-faint, #878e9c)" },
+}));
+const fullWidthTheme = Prec.high(EditorView.theme({ ".cm-content": { maxWidth: "none", margin: "0" } }));
+
 // Extensions for the prefs compartment. Rebuilt wholesale on every change:
 // cheap, and avoids one compartment per setting.
 function prefsExtensions(rawPrefs) {
@@ -287,11 +296,8 @@ function prefsExtensions(rawPrefs) {
     exts.push(foldGutter(), keymap.of(foldKeymap));
   }
   // The base theme hides .cm-gutters; show them only when one is in use.
-  // Prec.high: same-specificity theme rules otherwise lose to jasperTheme.
   if (gutters) {
-    exts.push(Prec.high(EditorView.theme({
-      ".cm-gutters": { display: "flex", backgroundColor: "transparent", border: "none", color: "var(--text-faint, #878e9c)" },
-    })));
+    exts.push(gutterTheme);
   }
   if (p.show_indentation_guides) exts.push(indentGuides);
   exts.push(indentUnit.of(p.indent_with_tabs ? "\t" : "  "));
@@ -303,7 +309,7 @@ function prefsExtensions(rawPrefs) {
   if (p.auto_pair_brackets) exts.push(closeBrackets(), keymap.of(closeBracketsKeymap));
   if (p.smart_indent_lists) exts.push(Prec.high(keymap.of(markdownKeymap)));
   if (!p.readable_line_length) {
-    exts.push(Prec.high(EditorView.theme({ ".cm-content": { maxWidth: "none", margin: "0" } })));
+    exts.push(fullWidthTheme);
   }
   return exts;
 }

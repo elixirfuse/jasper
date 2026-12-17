@@ -8,6 +8,10 @@
        editor is gone reaches only the editor mounted in its place. Left
        attached, every editor ever mounted in a host stayed alive and a click
        ran onLinkClick once per editor.
+    2. Creating editors (and changing their prefs) adds no CSS rules after the
+       first: themes are built once. A theme built per editor is a new style
+       module the document keeps for the session, so every tab opened used to
+       add rules.
 -->
 <html lang="en">
 <head>
@@ -39,6 +43,21 @@
   b.destroy();
   link.click();
   check('1c no handler left after the last destroy', clicks.a + clicks.b === 1, JSON.stringify(clicks));
+
+  // Gutters (fold defaults) + full-width lines: every per-prefs theme in use.
+  const prefs = { readable_line_length: false, show_line_numbers: true };
+  const cssRules = () => [...document.adoptedStyleSheets, ...document.styleSheets]
+    .reduce((n, sh) => n + sh.cssRules.length, 0);
+  const first = window.JasperEditor.create(host, { initialDoc: 'x', onChange: () => {}, prefs });
+  first.reconfigure({ prefs });
+  first.destroy();
+  const before = cssRules();
+  for (let i = 0; i < 5; i++) {
+    const e = window.JasperEditor.create(host, { initialDoc: 'y' + i, onChange: () => {}, prefs });
+    e.reconfigure({ prefs: { ...prefs, spellcheck: i % 2 === 0 } });
+    e.destroy();
+  }
+  check('2 later editors add no CSS rules', cssRules() === before, 'before=' + before + ' after=' + cssRules());
   window.__TEST_DETAILS__ = details;
   window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
 })().catch((e) => {

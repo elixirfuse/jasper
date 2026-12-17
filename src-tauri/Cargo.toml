@@ -114,7 +114,7 @@ zeroize = { version = "1", optional = true, features = ["zeroize_derive"] }
 # in tokio::task::spawn_blocking for Tauri's async command surface.
 ureq = { version = "2", default-features = false, features = ["tls"] }
 # Text diffing for sync 3-way merge (2026-07-10).
-diffy = { version = "0.4", optional = true }
+diffy = { version = "0.5", optional = true }
 
 [features]
 # Everything under `src/sync/`. Off by default. Two parts: cloud sync over a

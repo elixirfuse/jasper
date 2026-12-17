@@ -371,6 +371,21 @@ fn extract_frontmatter_requires_exact_fences() {
 }
 
 #[test]
+fn skip_frontmatter_closes_only_on_an_exact_fence_line() {
+    use crate::parse::skip_frontmatter as skip;
+    // A line that merely starts with `---` / `...` is not the fence.
+    assert_eq!(skip("---\na: 1\n---x\n...y\nb: 2\n---\nbody\n"), "body\n");
+    // `----` does not close it either, so this is not frontmatter at all,
+    // matching `extract_frontmatter` (see the test above).
+    let md = "---\nstatus: active\n----\nbody\n";
+    assert_eq!(skip(md), md);
+    // Both closing fences, LF and CRLF, still work.
+    assert_eq!(skip("---\na: 1\n...\nbody"), "body");
+    assert_eq!(skip("---\r\na: 1\r\n---\r\nbody"), "body");
+    assert_eq!(skip("---\na: 1\n---"), "");
+}
+
+#[test]
 fn extract_frontmatter_list_tags_flow_style() {
     // #57: YAML flow-style list `tags: [one, two]`.
     let fm = crate::parse::extract_frontmatter("---\ntags: [active, todo/high, draft]\n---\n")

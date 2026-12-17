@@ -38,43 +38,26 @@ pub fn extract(markdown: &str) -> DocMeta {
 /// `\n...\n`, LF or CRLF), return the portion of `s` after the closing delimiter.
 /// Otherwise return `s` unchanged.
 pub(crate) fn skip_frontmatter(s: &str) -> &str {
-    let bytes = s.as_bytes();
     // CRLF too: `extract_frontmatter` and the plugin metadata parser already
     // accept a `---\r\n` opener, so rejecting it here rendered and indexed
-    // that YAML as body text. The closing line needs no change: its newline
-    // scan below consumes a trailing `\r` with the rest of the line.
-    let mut pos = if bytes.starts_with(b"---\n") {
-        4
-    } else if bytes.starts_with(b"---\r\n") {
-        5
-    } else {
+    // that YAML as body text.
+    let Some(rest) = s
+        .strip_prefix("---\n")
+        .or_else(|| s.strip_prefix("---\r\n"))
+    else {
         return s;
     };
-    // `pos` sits at the start of each subsequent line. Scan forward until a
-    // line that opens with the closing delimiter (`---` or `...`); everything
-    // after it is the body. Multi-line frontmatter (the common case) is fully
-    // skipped — the previous version `break`ed on the first non-delimiter line,
-    // so only single-content-line frontmatter was ever excluded.
-    let is_delim = |p: usize| {
-        p + 3 <= bytes.len() && (&bytes[p..p + 3] == b"---" || &bytes[p..p + 3] == b"...")
-    };
-    while pos < bytes.len() {
-        if is_delim(pos) {
-            let mut end = pos + 3;
-            while end < bytes.len() && bytes[end] != b'\n' {
-                end += 1;
-            }
-            if end < bytes.len() {
-                end += 1; // consume the delimiter line's newline
-            }
+    // The block ends at the first line that IS a fence (`---` or `...`, minus
+    // its line ending). A line that only starts with one (`----`, `---x`) is
+    // not a fence: `extract_frontmatter` agrees, and before this the body
+    // began mid-YAML on such a line.
+    let mut end = s.len() - rest.len();
+    for line in rest.split_inclusive('\n') {
+        end += line.len();
+        let fence = line.strip_suffix('\n').unwrap_or(line);
+        let fence = fence.strip_suffix('\r').unwrap_or(fence);
+        if fence == "---" || fence == "..." {
             return &s[end..];
-        }
-        // Advance to the start of the next line.
-        while pos < bytes.len() && bytes[pos] != b'\n' {
-            pos += 1;
-        }
-        if pos < bytes.len() {
-            pos += 1;
         }
     }
     // No closing delimiter: malformed frontmatter, scan the whole document.

@@ -108,6 +108,7 @@ TRANSLATIONS["de"] = {
   "backlinks.opt_unlinked": "Nicht verlinkte Erwähnungen anzeigen",
   "backlinks.opt_unlinked_desc": "Notizen auflisten, die die offene Notiz nennen, ohne sie zu verlinken.",
   "status.backlinks": "${count} Rückverweise",
+  "status.properties": "${count} Eigenschaften",
   "status.words": "${count} Wörter",
   "status.characters": "${count} Zeichen",
   "status.wordCountTitle": "Wortanzahl",

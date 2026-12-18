@@ -108,6 +108,7 @@ TRANSLATIONS["nl"] = {
   "backlinks.opt_unlinked": "Niet-gekoppelde vermeldingen tonen",
   "backlinks.opt_unlinked_desc": "Toon notities die de geopende notitie noemen zonder link.",
   "status.backlinks": "${count} backlinks",
+  "status.properties": "${count} eigenschappen",
   "status.words": "${count} woorden",
   "status.characters": "${count} tekens",
   "status.wordCountTitle": "Woordenaantal",

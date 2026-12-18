@@ -107,6 +107,7 @@ TRANSLATIONS["tr"] = {
   "backlinks.opt_unlinked": "Bağlanmamış bahsetmeleri göster",
   "backlinks.opt_unlinked_desc": "Açık notu bağlantı vermeden anan notları listeler.",
   "status.backlinks": "${count} geri bağlantı",
+  "status.properties": "${count} özellik",
   "status.words": "${count} kelime",
   "status.characters": "${count} karakter",
   "status.wordCountTitle": "Kelime sayısı",

@@ -108,6 +108,7 @@ TRANSLATIONS["id"] = {
   "backlinks.opt_unlinked": "Tampilkan sebutan tak tertaut",
   "backlinks.opt_unlinked_desc": "Daftar catatan yang menyebut catatan ini tanpa menautkannya.",
   "status.backlinks": "${count} tautan balik",
+  "status.properties": "${count} properti",
   "status.words": "${count} kata",
   "status.characters": "${count} karakter",
   "status.wordCountTitle": "Jumlah kata",

@@ -107,6 +107,7 @@ TRANSLATIONS["pt"] = {
   "backlinks.opt_unlinked": "Mostrar menções não vinculadas",
   "backlinks.opt_unlinked_desc": "Lista notas que citam a nota aberta sem vinculá-la.",
   "status.backlinks": "${count} links inversos",
+  "status.properties": "${count} propriedades",
   "status.words": "${count} palavras",
   "status.characters": "${count} caracteres",
   "status.wordCountTitle": "Contagem de palavras",

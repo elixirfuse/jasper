@@ -107,6 +107,7 @@ TRANSLATIONS["pl"] = {
   "backlinks.opt_unlinked": "Pokazuj niepowiązane wzmianki",
   "backlinks.opt_unlinked_desc": "Lista notatek wymieniających otwartą notatkę bez linku.",
   "status.backlinks": "Linki zwrotne: ${count}",
+  "status.properties": "Właściwości: ${count}",
   "status.words": "Słowa: ${count}",
   "status.characters": "Znaki: ${count}",
   "status.wordCountTitle": "Liczba słów",

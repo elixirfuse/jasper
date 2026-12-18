@@ -108,6 +108,7 @@ TRANSLATIONS["ko"] = {
   "backlinks.opt_unlinked": "연결되지 않은 언급 표시",
   "backlinks.opt_unlinked_desc": "열린 노트를 링크 없이 언급한 노트를 나열합니다.",
   "status.backlinks": "백링크 ${count}개",
+  "status.properties": "속성 ${count}개",
   "status.words": "${count} 단어",
   "status.characters": "${count} 자",
   "status.wordCountTitle": "단어 수",

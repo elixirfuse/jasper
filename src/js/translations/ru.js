@@ -107,6 +107,7 @@ TRANSLATIONS["ru"] = {
   "backlinks.opt_unlinked": "Показывать несвязанные упоминания",
   "backlinks.opt_unlinked_desc": "Заметки, упоминающие открытую заметку без ссылки.",
   "status.backlinks": "Обратных ссылок: ${count}",
+  "status.properties": "Свойств: ${count}",
   "status.words": "Слов: ${count}",
   "status.characters": "Символов: ${count}",
   "status.wordCountTitle": "Количество слов",

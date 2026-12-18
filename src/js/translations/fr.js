@@ -108,6 +108,7 @@ TRANSLATIONS["fr"] = {
   "backlinks.opt_unlinked": "Afficher les mentions non liées",
   "backlinks.opt_unlinked_desc": "Liste les notes qui nomment la note ouverte sans la lier.",
   "status.backlinks": "${count} liens entrants",
+  "status.properties": "${count} propriétés",
   "status.words": "${count} mots",
   "status.characters": "${count} caractères",
   "status.wordCountTitle": "Nombre de mots",

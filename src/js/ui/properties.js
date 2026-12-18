@@ -67,6 +67,7 @@ function _pushDirtyDraftOverlays() {
 // is hidden entirely for pathless/special tabs. Outside the Tauri runtime
 // (headless tests) the count stays at its last value silently.
 function updateBacklinkCount() {
+  _syncPropertyCount();
   const el = $('backlink-count');
   if (!el) return;
   const tab = _activeTab();
@@ -208,6 +209,53 @@ function _clearPropertiesPanel(panel) {
   panel.classList.add('hidden');
   panel.innerHTML = '';
   delete panel.dataset.path;
+  _syncPropertyCount();
+}
+
+// Status bar "N properties" (Obsidian): the active leaf's panel row count,
+// hidden when that note has none. Called after every panel render and on
+// active-file changes (updateBacklinkCount), so it follows the focused pane.
+function _syncPropertyCount() {
+  const el = $('property-count');
+  if (!el) return;
+  const leaf = typeof _activeLeaf === 'function' ? _activeLeaf() : null;
+  const panel = leaf && typeof _leafEl === 'function' ? _leafEl(leaf.id, 'properties-panel') : null;
+  const n = panel && !panel.classList.contains('hidden') ? panel.querySelectorAll('.property-row').length : 0;
+  el.classList.toggle('hidden', n === 0);
+  el.textContent = n ? I18n.t('status.properties', { count: n }) : '';
+}
+
+// Obsidian's property type icons (Lucide names). `multitext` is the
+// types.json name for a list.
+const _PROPERTY_TYPE_ICONS = {
+  text: 'text', list: 'list', multitext: 'list', number: 'binary', checkbox: 'square-check',
+  date: 'calendar', datetime: 'clock', tags: 'tags', aliases: 'forward', cssclasses: 'paintbrush',
+};
+
+// types.json is vault input: only accept the table's own keys.
+const _isPropertyType = (t) => Object.prototype.hasOwnProperty.call(_PROPERTY_TYPE_ICONS, t);
+
+// A key's type: Obsidian's reserved keys first, then types.json, then what the
+// backend inferred from the YAML (meta.frontmatter_kinds), else text.
+function _propertyType(key, types, kinds) {
+  const k = String(key).toLowerCase();
+  if (k === 'tags' || k === 'aliases' || k === 'cssclasses') return k;
+  for (const [name, type] of Object.entries(types || {})) {
+    if (name.toLowerCase() === k && _isPropertyType(String(type).toLowerCase())) return String(type).toLowerCase();
+  }
+  const inferred = kinds && kinds[key];
+  return _isPropertyType(inferred) ? inferred : 'text';
+}
+
+// SVG for a type icon, from the vendored Lucide set (fixed names from the
+// table above, never note text).
+function _propertyIconSvg(type) {
+  const name = _isPropertyType(type) ? _PROPERTY_TYPE_ICONS[type] : 'text';
+  const lucide = window.__jasperLucideIcons;
+  const inner = lucide && typeof lucide[name] === 'string' ? lucide[name] : '';
+  return `<span class="property-icon metadata-property-icon" data-property-type="${type}" aria-hidden="true">` +
+    (inner ? `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="svg-icon lucide-${name}">${inner}</svg>` : '') +
+    '</span>';
 }
 
 // Re-render every pane's properties panel (properties_display changed).
@@ -242,6 +290,7 @@ function _fillPropertiesPanel(panel, meta, opts) {
     : [];
   const keys = ordered.concat(Object.keys(fm).filter(k => !ordered.includes(k)));
 
+  const kinds = meta.frontmatter_kinds || {};
   const parts = [];
   parts.push(`<div class="properties-heading">${_escapeHtml(I18n.t('properties.heading'))}</div>`);
   parts.push('<div class="properties-rows metadata-content">');
@@ -249,12 +298,13 @@ function _fillPropertiesPanel(panel, meta, opts) {
     const value = fm[key];
     // Values are plain strings from the cache; escape before injecting.
     const k = _escapeHtml(key);
+    const keyCell = `<span class="property-key metadata-property-key">${_propertyIconSvg(_propertyType(key, types, kinds))}${k}</span>`;
     const kind = _propertyDateKind(types, key);
     if (kind) {
       const raw = value == null ? '' : String(value);
       const shown = raw ? dtDisplay(raw, kind) : I18n.t('date_picker.empty');
       parts.push(
-        `<div class="property-row metadata-property"><span class="property-key metadata-property-key">${k}</span>` +
+        `<div class="property-row metadata-property">${keyCell}` +
         `<button type="button" class="property-value metadata-property-value property-date${raw ? '' : ' is-empty'}" ` +
         `data-prop-key="${k}" data-prop-kind="${kind}" data-prop-value="${_escapeHtml(raw)}" ` +
         `aria-haspopup="dialog">${_escapeHtml(shown)}</button></div>`,
@@ -269,14 +319,14 @@ function _fillPropertiesPanel(panel, meta, opts) {
         .map(t => `<span class="property-tag tag">${_escapeHtml(t)}</span>`)
         .join('');
       parts.push(
-        `<div class="property-row metadata-property"><span class="property-key metadata-property-key">${k}</span>` +
+        `<div class="property-row metadata-property">${keyCell}` +
         `<span class="property-value metadata-property-value property-tags">${chips}</span></div>`,
       );
       continue;
     }
     const v = _escapeHtml(String(value));
     parts.push(
-      `<div class="property-row metadata-property"><span class="property-key metadata-property-key">${k}</span>` +
+      `<div class="property-row metadata-property">${keyCell}` +
       `<span class="property-value metadata-property-value">${v}</span></div>`,
     );
   }
@@ -286,6 +336,7 @@ function _fillPropertiesPanel(panel, meta, opts) {
   // the note whose rows are showing.
   if (opts && opts.path != null) panel.dataset.path = opts.path;
   _bindPropertyDatePicker(panel);
+  _syncPropertyCount();
 }
 
 // types.json lookup, case-insensitive like Obsidian. Returns 'date',

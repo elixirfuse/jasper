@@ -108,6 +108,7 @@ TRANSLATIONS["en"] = {
   "backlinks.opt_unlinked": "Show unlinked mentions",
   "backlinks.opt_unlinked_desc": "List notes that name the open note without linking to it.",
   "status.backlinks": "${count} backlinks",
+  "status.properties": "${count} properties",
   "status.words": "${count} words",
   "status.characters": "${count} characters",
   "status.wordCountTitle": "Word count",

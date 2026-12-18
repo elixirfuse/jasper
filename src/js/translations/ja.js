@@ -108,6 +108,7 @@ TRANSLATIONS["ja"] = {
   "backlinks.opt_unlinked": "リンクされていない言及を表示",
   "backlinks.opt_unlinked_desc": "開いているノート名を含むがリンクしていないノートを一覧表示します。",
   "status.backlinks": "${count} 個のバックリンク",
+  "status.properties": "${count} 個のプロパティ",
   "status.words": "${count} 単語",
   "status.characters": "${count} 文字",
   "status.wordCountTitle": "単語数",

@@ -108,6 +108,7 @@ TRANSLATIONS["zh"] = {
   "backlinks.opt_unlinked": "显示未链接的提及",
   "backlinks.opt_unlinked_desc": "列出提到当前笔记但未链接的笔记。",
   "status.backlinks": "${count} 个反向链接",
+  "status.properties": "${count} 个属性",
   "status.words": "${count} 字",
   "status.characters": "${count} 字符",
   "status.wordCountTitle": "字数统计",

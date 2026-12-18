@@ -32,6 +32,7 @@
      index.html (EH-0013): renderPropertiesPanel() looks up its DOM scoped to
      `.workspace-leaf[data-leaf-id]`, not by global id. -->
 <div id="output"></div>
+<span id="property-count" class="hidden"></span>
 <div class="workspace-leaf" data-leaf-id="leaf-1">
   <div data-role="editor-content">
     <div class="properties-panel hidden" data-role="properties-panel"></div>
@@ -111,6 +112,7 @@ function _teardownGraph() {}
 function disposeCanvasLeaf(_leafId) {}
 </script>
 
+<script src="../vendor/lucide-icons.bundle.js"></script>
 <script src="../js/api/api.js"></script>
   <script src="../js/translations/translations.js"></script>
   <script src="../js/core/l10n.js"></script>
@@ -146,8 +148,9 @@ const _invocations = [];
 const MOCK_META = {
   tags: ['demo', 'rust', 'inline'],
   links: [{ link: 'Ideas', display: 'Ideas', line_no: 4 }],
-  frontmatter: { status: 'active', tags: 'demo, rust', title: 'Hello' },
-  frontmatter_keys: ['title', 'tags', 'status'],
+  frontmatter: { status: 'active', tags: 'demo, rust', title: 'Hello', rating: '4' },
+  frontmatter_keys: ['title', 'tags', 'status', 'rating'],
+  frontmatter_kinds: { title: 'text', tags: 'list', status: 'text', rating: 'number' },
   link_count: 1,
 };
 
@@ -214,7 +217,23 @@ window.__TAURI__ = {
   assert('body #tags are not pulled into the panel', !panel.textContent.includes('inline'), panel.textContent);
   // Rows follow the file order, not the object's key order.
   const keys = [...panel.querySelectorAll('.property-key')].map(k => k.textContent);
-  assert('rows follow frontmatter file order', JSON.stringify(keys) === '["title","tags","status"]', JSON.stringify(keys));
+  assert('rows follow frontmatter file order', JSON.stringify(keys) === '["title","tags","status","rating"]', JSON.stringify(keys));
+  // Type icons: reserved `tags`, then the inferred kind (Obsidian).
+  const icons = [...panel.querySelectorAll('.property-key .property-icon')];
+  const iconTypes = icons.map(i => i.dataset.propertyType);
+  assert('each row has its type icon', JSON.stringify(iconTypes) === '["text","tags","text","number"]', JSON.stringify(iconTypes));
+  assert('type icons are Lucide SVGs', icons.every(i => i.querySelector('svg')) &&
+    icons[3].querySelector('svg').classList.contains('lucide-binary'), panel.innerHTML);
+  // Status bar "N properties" follows the active leaf's panel.
+  const countEl = document.getElementById('property-count');
+  assert('status bar shows the property count', !countEl.classList.contains('hidden') &&
+    countEl.textContent === I18n.t('status.properties', { count: 4 }), countEl.outerHTML);
+  // types.json is vault input: an unknown or inherited name is plain text.
+  const typed = document.createElement('div');
+  _fillPropertiesPanel(typed, { frontmatter: { a: '1', b: 'x' }, frontmatter_keys: ['a', 'b'] },
+    { types: { a: 'constructor', B: 'checkbox' } });
+  const typedIcons = [...typed.querySelectorAll('.property-icon')].map(i => i.dataset.propertyType);
+  assert('types.json picks the icon, unknown names fall back to text', JSON.stringify(typedIcons) === '["text","checkbox"]', JSON.stringify(typedIcons));
   assert('a "Properties" heading leads the panel',
     panel.firstElementChild && panel.firstElementChild.classList.contains('properties-heading') &&
     panel.firstElementChild.textContent === I18n.t('properties.heading'), panel.innerHTML);
@@ -258,6 +277,8 @@ window.__TAURI__ = {
     panel.classList.contains('hidden'),
     'className=' + panel.className,
   );
+  assert('status bar property count hides with no properties',
+    document.getElementById('property-count').classList.contains('hidden'), document.getElementById('property-count').outerHTML);
 
   printResults();
 })();

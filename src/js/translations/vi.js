@@ -108,6 +108,7 @@ TRANSLATIONS["vi"] = {
   "backlinks.opt_unlinked": "Hiện đề cập chưa liên kết",
   "backlinks.opt_unlinked_desc": "Liệt kê ghi chú nhắc tên ghi chú đang mở mà không liên kết.",
   "status.backlinks": "${count} liên kết ngược",
+  "status.properties": "${count} thuộc tính",
   "status.words": "${count} từ",
   "status.characters": "${count} ký tự",
   "status.wordCountTitle": "Số từ",

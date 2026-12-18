@@ -1239,7 +1239,17 @@ body.platform-mac .platform-non-mac-only {
   color: var(--text-muted);
   font-size: var(--font-size-xs);
   text-transform: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
+/* Type icon before the key name (Obsidian). */
+.property-icon {
+  display: inline-flex;
+  color: var(--text-faint);
+  flex: none;
+}
+.property-icon svg { width: 14px; height: 14px; }
 .property-value {
   color: var(--text);
   word-break: break-word;

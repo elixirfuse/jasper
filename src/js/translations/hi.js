@@ -107,6 +107,7 @@ TRANSLATIONS["hi"] = {
   "backlinks.opt_unlinked": "अनलिंक उल्लेख दिखाएँ",
   "backlinks.opt_unlinked_desc": "वे नोट जो खुले नोट का नाम बिना लिंक के लेते हैं।",
   "status.backlinks": "${count} बैकलिंक्स",
+  "status.properties": "${count} गुण",
   "status.words": "${count} शब्द",
   "status.characters": "${count} वर्ण",
   "status.wordCountTitle": "शब्द संख्या",

@@ -140,6 +140,9 @@ pub(crate) fn parse_body(html: &str) -> ParsedBody {
     let wrapped = format!("<html><body>{html}</body></html>");
     let dom: RcDom = parse_document(RcDom::default(), Default::default()).one(wrapped.as_str());
     let body = body_of(&dom);
+    // The walks below stop or recurse per level; serialization already
+    // drops what lies past MAX_DEPTH, so pruning there loses nothing more.
+    crate::html_to_md::prune_deep_nesting(&body, MAX_DEPTH);
     ParsedBody { _dom: dom, body }
 }
 

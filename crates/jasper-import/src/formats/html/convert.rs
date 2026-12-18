@@ -190,10 +190,16 @@ pub fn convert_document(html: &str, opts: ConvertOptions) -> ConvertedDocument {
 
 type Handle = Rc<Node>;
 
+/// Deepest element nesting kept from a page. Every DOM pass below
+/// recurses once per level; real pages nest a few dozen levels.
+const MAX_NESTING: usize = 256;
+
 fn parse_document(html: &str) -> RcDom {
     use html5ever::parse_document;
     use html5ever::tendril::TendrilSink;
-    parse_document(RcDom::default(), Default::default()).one(html)
+    let dom = parse_document(RcDom::default(), Default::default()).one(html);
+    crate::html_to_md::prune_deep_nesting(&dom.document, MAX_NESTING);
+    dom
 }
 
 fn element_name(node: &Handle) -> Option<String> {

@@ -280,6 +280,25 @@ fn children_of(node: &Rc<Node>) -> Vec<Rc<Node>> {
     node.children.borrow().clone()
 }
 
+/// Drop everything nested deeper than `max_depth` below `root`, walking
+/// with an explicit stack so the check itself cannot overflow; rcdom tears
+/// the detached subtrees down iteratively. html5ever builds trees of any
+/// depth, so an importer whose DOM passes recurse per level calls this
+/// right after parsing: a page of 100k nested `<span>`s otherwise aborts
+/// the process.
+pub(crate) fn prune_deep_nesting(root: &Rc<Node>, max_depth: usize) {
+    let mut stack: Vec<(Rc<Node>, usize)> = vec![(root.clone(), 0)];
+    while let Some((node, depth)) = stack.pop() {
+        if depth >= max_depth {
+            node.children.borrow_mut().clear();
+            continue;
+        }
+        for child in node.children.borrow().iter() {
+            stack.push((child.clone(), depth + 1));
+        }
+    }
+}
+
 fn element_children_of(node: &Rc<Node>) -> Vec<Rc<Node>> {
     children_of(node)
         .into_iter()

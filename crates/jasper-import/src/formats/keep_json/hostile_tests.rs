@@ -130,3 +130,36 @@ fn attachment_names_with_traversal_stay_inside_the_output_folder() {
         assert!(!path.contains(".."), "{path}");
     }
 }
+
+#[test]
+fn deeply_nested_rich_html_does_not_overflow_the_stack() {
+    // With no plain text, rich HTML goes through the underline walk, which
+    // recursed once per element level.
+    let depth = 100_000;
+    let html = format!(
+        "<p>top</p>{}deep{}",
+        "<span>".repeat(depth),
+        "</span>".repeat(depth)
+    );
+    let mut note: serde_json::Value = serde_json::from_slice(&note_json(json!({
+        "textContentHtml": html,
+    })))
+    .unwrap();
+    note.as_object_mut().unwrap().remove("textContent");
+    let bytes = serde_json::to_vec(&note).unwrap();
+    let md = std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || {
+            let (_, vault) = import(vec![file("Deep.json", bytes)], &ImportOptions::default());
+            vault
+                .snapshot()
+                .into_iter()
+                .find(|(p, _)| p.ends_with(".md"))
+                .map(|(_, b)| String::from_utf8(b).unwrap())
+                .unwrap_or_default()
+        })
+        .unwrap()
+        .join()
+        .expect("no stack overflow");
+    assert!(md.contains("top"), "{md}");
+}

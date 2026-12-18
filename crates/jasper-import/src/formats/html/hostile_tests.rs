@@ -155,3 +155,33 @@ fn many_pages_with_one_title_plan_and_write_in_reasonable_time() {
     assert!(vault.exists("HTML import/Same.md"));
     assert!(vault.exists("HTML import/Same 9999.md"));
 }
+
+#[test]
+fn a_deeply_nested_page_does_not_overflow_the_stack() {
+    // html5ever nests 100k spans in linear time; every DOM pass after the
+    // parse recursed once per level and aborted the process.
+    let depth = 100_000;
+    let html = format!(
+        "<html><body><p>top</p>{}deep{}</body></html>",
+        "<span>".repeat(depth),
+        "</span>".repeat(depth)
+    );
+    let md = std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || {
+            let (_, vault) = import(
+                vec![file("Deep.html", html.into_bytes())],
+                &ImportOptions::default(),
+            );
+            vault
+                .snapshot()
+                .into_iter()
+                .find(|(p, _)| p.ends_with("Deep.md"))
+                .map(|(_, b)| String::from_utf8(b).unwrap())
+                .unwrap_or_default()
+        })
+        .unwrap()
+        .join()
+        .expect("no stack overflow");
+    assert!(md.contains("top"), "{md}");
+}

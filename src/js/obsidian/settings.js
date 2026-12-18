@@ -78,6 +78,8 @@ class Setting {
     return this;
   }
   setHeading() { this.settingEl.classList.add('setting-item-heading'); return this; }
+  // Obsidian's Setting.then(cb): Style Settings and Kanban chain through it.
+  then(cb) { if (typeof cb === 'function') cb(this); return this; }
   setDisabled(disabled) {
     this.disabled = !!disabled;
     this.settingEl.classList.toggle('is-disabled', this.disabled);

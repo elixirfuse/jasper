@@ -14,12 +14,17 @@
    source is left inside the span. The selector below is the registry's gate.
 
    Vendored bundle: src/vendor/mathjax.min.js (MathJax v3.2.2 `tex-chtml-full`
-   es5 combined component, chosen over the plain `tex-chtml` build because it
-   inlines every CHTML web font rather than lazy-fetching woff/otf files from
-   a CDN at typeset time — the app's CSP has no external `connect-src`
-   origins, so a CDN font fetch would silently fail and leave formulas
-   unrendered). Same "self-initializing IIFE, configure window.MathJax before
-   the <script> loads" contract mermaid.js documents for its own bundle.
+   es5 combined component: every TeX package preloaded, so nothing is
+   lazy-fetched at typeset time). It does NOT inline its CHTML web fonts: the
+   @font-face rules point at `<fontURL>/MathJax_*.woff`. Those 22 files are
+   vendored in src/vendor/mathjax-fonts/woff-v2/ and `chtml.fontURL` below
+   names that folder. Without them MathJax resolves its default
+   `vendor/output/chtml/fonts/woff-v2/`, tauri://localhost answers a missing
+   asset with index.html (not a 404), and every MJX face ends in `error` or
+   stuck in `loading`: math falls back to system fonts and the page holds
+   pending font loads. The CSP allows no remote `font-src`, so a CDN is not an
+   option. Same "self-initializing IIFE, configure window.MathJax before the
+   <script> loads" contract mermaid.js documents for its own bundle.
 
    §8 MathJax Protocol Lockdown: the `html` extension's macros — `\href`,
    `\class`, `\style`, `\cssId`, `\data` — can emit an attacker-controlled URL
@@ -208,6 +213,11 @@ function _ensureMathJaxLoaded() {
         // Redundant defence-in-depth (autoload can't gate a preloaded
         // package); kept in case a future non-preloading bundle is vendored.
         autoload: { html: [] },
+      },
+      chtml: {
+        // Local woff-v2 fonts (see the module doc comment). Resolved against
+        // the document URL, the app root, for the main and floating windows.
+        fontURL: 'vendor/mathjax-fonts/woff-v2',
       },
       options: {
         // No page-wide context menu on rendered formulas — this is a

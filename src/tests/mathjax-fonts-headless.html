@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <!-- The loader's script src and chtml.fontURL are relative to the app root (index.html).
+       Resolve this page against src/ so they point where they do in the app. -->
+  <base href="../" />
+  <title>MathJax fonts headless</title>
+</head>
+<body>
+  <div id="c">
+    <span class="math math-inline">x^2+\int_0^1 \mathcal{F}(t)\,dt + \mathbb{R} + \mathfrak{g}</span>
+    <span class="math math-display">\left(\sum_{i=1}^n a_i\right)^2 \vec{v}</span>
+  </div>
+  <script>
+    // mathjax.js only needs the post-processor registry; capture its entry and call it directly.
+    window.registerPostProcessor = (p) => { window.__mathjaxPP = p; };
+  </script>
+  <script src="js/postprocessors/mathjax.js"></script>
+  <script>
+    // MathJax CHTML draws TeX glyphs with web fonts it loads from chtml.fontURL. They were never
+    // vendored, so every face ended in `error` (or stuck `loading` in WebKit) and math fell back
+    // to system fonts. This page typesets real math and checks every MJX face it asked for loaded.
+    (async () => {
+      const details = [];
+      const check = (label, pass, detail = '') => details.push({ label, pass: !!pass, detail });
+      try {
+        await window.__mathjaxPP.run(document.getElementById('c'));
+        check('MathJax typeset', document.querySelectorAll('mjx-container').length === 2);
+        await document.fonts.ready;
+        const mjx = [...document.fonts].filter((f) => f.family.startsWith('MJX'));
+        const bad = mjx.filter((f) => f.status === 'error' || f.status === 'loading');
+        const loaded = mjx.filter((f) => f.status === 'loaded').map((f) => f.family);
+        check('no MJX face in error or loading', mjx.length > 0 && bad.length === 0,
+          bad.map((f) => `${f.family}:${f.status}`).join(' '));
+        for (const fam of ['MJXZERO', 'MJXTEX', 'MJXTEX-I', 'MJXTEX-C', 'MJXTEX-A', 'MJXTEX-FR', 'MJXTEX-S2']) {
+          check(`${fam} loaded`, loaded.includes(fam));
+        }
+      } catch (err) {
+        check('no exception', false, String(err && err.stack || err));
+      }
+      window.__TEST_DETAILS__ = details;
+      window.__TEST_RESULT__ = details.every((d) => d.pass) ? 'PASS' : 'FAIL';
+    })();
+  </script>
+</body>
+</html>

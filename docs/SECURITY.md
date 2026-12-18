@@ -265,6 +265,7 @@ one of them stays invisible to CI until someone bumps the file by hand.
 |---|---|---|---|
 | DOMPurify | 3.4.10 | Eager | Config in `reading_view.js` ([section 4](#4-sanitizer-contract)) |
 | MathJax (`tex-chtml-full`) | 3.2.2 | Lazy, on first math span | URL macros overridden, `autoload.html` off, output swept, context menu off |
+| MathJax CHTML fonts (`mathjax-fonts/woff-v2/`) | 3.2.2 | Lazy, by MathJax's `@font-face` rules | Font data only; served from `'self'` via `chtml.fontURL` |
 | pdf.js | 6.1.200 | Lazy, on first PDF embed | Scripting, forms and external navigation disabled; `isEvalSupported: false` |
 | Pele (Mermaid syntax) | 1.13.0, one local patch | Lazy, on first mermaid fence | SVG passes a DOMPurify profile; links and images off |
 | CodeMirror 6 | `@codemirror/view` 6.44.3 | Eager (built bundle) | Editor only; never renders note HTML |
@@ -273,6 +274,19 @@ one of them stays invisible to CI until someone bumps the file by hand.
 | Moment.js (`moment.min.js`) | 2.31.0 | Eager | Pure date/time utility for Obsidian plugin compatibility |
 | `js-yaml` (`js-yaml.bundle.js`) | 4.3.3 | Eager (built bundle) | JSON-schema YAML parsing/dumping (`parseYaml`/`stringifyYaml`); `__proto__`/`constructor` stripped |
 | Lucide (`lucide-icons.bundle.js`) | 1.94.0 | Eager (built icon data) | Bundled SVG paths (`2,199` icons); rendered via `DOMPurify` SVG profile in `setIcon()` / `getIcon()` |
+
+The MathJax fonts are the 22 `woff-v2` files `mathjax.min.js` references,
+copied unchanged from `es5/output/chtml/fonts/woff-v2/` in the npm tarball
+`mathjax-3.2.2.tgz` (sha512 checked against the registry; its
+`tex-chtml-full.js` is byte-identical to `mathjax.min.js`, and its LICENSE to
+`mathjax.LICENSE`). The bundle does not inline them. `chtml.fontURL` in
+`postprocessors/mathjax.js` points at the folder explicitly: MathJax's default
+path (`vendor/output/chtml/fonts/woff-v2/`) does not exist, and Tauri answers a
+missing asset with `index.html`, so every MathJax face failed or stayed
+`loading`. Do not point `fontURL` at a CDN: `font-src` has no remote origin
+(it falls back to `default-src 'self'`), and that stays. Re-copy the folder
+when bumping MathJax (`mathjax-fonts-headless` fails if a referenced file is
+missing).
 
 Pele carries one local patch, marked `jasper patch` in `pele.min.js`: its font
 wait (`settled()` in upstream `src/mount.ts`) yields to a 100 ms timer when

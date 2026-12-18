@@ -310,6 +310,8 @@ pub(crate) struct Run {
     related_user_cache: RefCell<HashMap<String, Option<Json>>>,
     blocks_cache: RefCell<HashMap<String, Vec<Json>>>,
     written_paths: RefCell<HashSet<String>>,
+    /// Active page imports, including database rows.
+    page_depth: Cell<usize>,
     /// Current `convert_blocks` nesting within the page being converted,
     /// capped at `blocks::MAX_BLOCK_DEPTH`. Saved and reset per page, so a
     /// deep page tree does not blank the bodies of its deeper pages.
@@ -345,6 +347,7 @@ impl Run {
             related_user_cache: RefCell::new(HashMap::new()),
             blocks_cache: RefCell::new(HashMap::new()),
             written_paths: RefCell::new(HashSet::new()),
+            page_depth: Cell::new(0),
             block_depth: Cell::new(0),
             total_block_depth: Cell::new(0),
             expanded_blocks: RefCell::new(HashSet::new()),
@@ -517,26 +520,14 @@ impl Run {
     }
 }
 
+// Each active page retains its import state while converting child blocks
+// and resolving databases. The block counter alone misses database rows
+// imported after conversion returns and underestimates page stack usage.
+const MAX_PAGE_DEPTH: usize = 64;
+
 /// Fetch and import one page (and everything under it) recursively.
 /// Returns the note's path without extension, when it is known.
 pub(crate) fn fetch_and_import_page(
-    run: &Run,
-    client: &NotionClient,
-    ctx: &ImportContext,
-    vault: &dyn VaultWriter,
-    base: &ImporterBase,
-    params: &FetchParams,
-) -> Result<Option<String>> {
-    // Block depth is per page (upstream has no cap at all): a child page
-    // starts from zero and the parent's count is restored afterwards. The
-    // stack stays bounded by `total_block_depth`.
-    let saved_block_depth = run.block_depth.replace(0);
-    let result = import_page_inner(run, client, ctx, vault, base, params);
-    run.block_depth.set(saved_block_depth);
-    result
-}
-
-fn import_page_inner(
     run: &Run,
     client: &NotionClient,
     ctx: &ImportContext,
@@ -550,6 +541,34 @@ fn import_page_inner(
     if run.processed_pages.borrow().contains(params.page_id) {
         return Ok(run.page_path(params.page_id));
     }
+    let depth = run.page_depth.get();
+    if depth >= MAX_PAGE_DEPTH {
+        ctx.report_failed(
+            format!("Page {}", params.page_id),
+            Some(format!(
+                "pages nested more than {MAX_PAGE_DEPTH} levels deep; page skipped"
+            )),
+        );
+        return Ok(None);
+    }
+    run.page_depth.set(depth + 1);
+    // Block depth is per page (upstream has no cap at all): a child page
+    // starts from zero and the parent's count is restored afterwards.
+    let saved_block_depth = run.block_depth.replace(0);
+    let result = import_page_inner(run, client, ctx, vault, base, params);
+    run.block_depth.set(saved_block_depth);
+    run.page_depth.set(depth);
+    result
+}
+
+fn import_page_inner(
+    run: &Run,
+    client: &NotionClient,
+    ctx: &ImportContext,
+    vault: &dyn VaultWriter,
+    base: &ImporterBase,
+    params: &FetchParams,
+) -> Result<Option<String>> {
     run.processed_pages
         .borrow_mut()
         .insert(params.page_id.to_string());

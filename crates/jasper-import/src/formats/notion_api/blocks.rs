@@ -31,7 +31,7 @@ pub(crate) const MAX_BLOCK_DEPTH: usize = 64;
 /// recurse through `convert_blocks`). Only a stack bound against a hostile
 /// server: fresh child-page ids never hit `processed_pages`, and each page
 /// may nest up to `MAX_BLOCK_DEPTH`. Real trees sit far below it.
-pub(crate) const MAX_TOTAL_BLOCK_DEPTH: usize = 256;
+pub(crate) const MAX_TOTAL_BLOCK_DEPTH: usize = 128;
 
 /// Everything one block-conversion pass needs. Cheap to clone per
 /// recursion; caches live in [`Run`].

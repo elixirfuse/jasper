@@ -155,10 +155,10 @@ fn an_endless_chain_of_child_pages_stops_at_the_depth_cap() {
         );
         Some(ok_json(list_page(vec![child], false, None)))
     });
-    // A small stack like a host worker thread, so the overflow is not
-    // masked by a generous main-thread stack.
+    // Half the stack of a host import thread (tokio blocking threads get
+    // 2 MiB), so a debug build passing here leaves a margin there.
     let handle = std::thread::Builder::new()
-        .stack_size(2 << 20)
+        .stack_size(1 << 20)
         .spawn(move || {
             let (ctx, vault, result) = import_one_page(&router, "c0");
             result.unwrap();
@@ -173,9 +173,7 @@ fn an_endless_chain_of_child_pages_stops_at_the_depth_cap() {
         .unwrap();
     let (notes, capped) = handle.join().expect("no stack overflow");
     assert!(capped, "the cap is reported");
-    // Block depth is per page, so the run-wide stack bound is what stops
-    // a chain of pages.
-    assert!(notes <= blocks::MAX_TOTAL_BLOCK_DEPTH + 2, "{notes} notes");
+    assert_eq!(notes, MAX_PAGE_DEPTH);
 }
 
 /// Router for a chain of pages `p0 -> p1 -> ...`: each page body nests
@@ -252,7 +250,7 @@ fn block_depth_counts_per_page_not_across_child_pages() {
 #[test]
 fn an_endless_chain_of_deeply_nested_pages_does_not_overflow() {
     // Worst case for a per-page block cap: every page nests just under
-    // the cap before its child page, so the page cap must bound the stack.
+    // the cap before its child page, so the total block cap must bound the stack.
     let router = nested_page_chain(blocks::MAX_BLOCK_DEPTH as u64 - 2, None);
     let handle = std::thread::Builder::new()
         .stack_size(2 << 20)
@@ -270,4 +268,75 @@ fn an_endless_chain_of_deeply_nested_pages_does_not_overflow() {
         handle.join().expect("no stack overflow"),
         "the cap is reported"
     );
+}
+
+/// Router for an endless chain `r0 -> database d0 -> row r1 -> database d1
+/// -> ...`, fresh ids at every level. Rows import after `convert_blocks`
+/// has returned, so no block-depth counter is live on that recursion.
+fn database_row_chain() -> Router {
+    Router::new(|req| {
+        let path = path_of(req);
+        if let Some(id) = path.strip_prefix("pages/") {
+            return Some(ok_json(workspace_page(id, &format!("Row {id}"))));
+        }
+        if let Some(id) = path
+            .strip_prefix("blocks/")
+            .and_then(|rest| rest.strip_suffix("/children"))
+        {
+            let k: u64 = id.strip_prefix('r')?.parse().ok()?;
+            let db = block(
+                &format!("d{k}"),
+                "child_database",
+                json!({ "title": format!("Db {k}") }),
+            );
+            return Some(ok_json(list_page(vec![db], false, None)));
+        }
+        if let Some(id) = path.strip_prefix("databases/") {
+            return Some(ok_json(json!({
+                "object": "database",
+                "id": id,
+                "title": [ { "type": "text", "plain_text": format!("Db {id}") } ],
+                "data_sources": [ { "id": id } ]
+            })));
+        }
+        let rest = path.strip_prefix("data_sources/")?;
+        if let Some(id) = rest.strip_suffix("/query") {
+            let k: u64 = id.strip_prefix('d')?.parse().ok()?;
+            let row = workspace_page(&format!("r{}", k + 1), &format!("Row {}", k + 1));
+            return Some(ok_json(list_page(vec![row], false, None)));
+        }
+        Some(ok_json(json!({
+            "object": "data_source",
+            "id": rest,
+            "title": [ { "type": "text", "plain_text": format!("Db {rest}") } ],
+            "properties": { "Name": { "id": "title", "type": "title", "title": {} } },
+            "parent": { "type": "database_id", "database_id": rest }
+        })))
+    })
+}
+
+#[test]
+fn an_endless_chain_of_database_rows_stops_at_the_page_cap() {
+    let router = database_row_chain();
+    let handle = std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || {
+            let (ctx, vault, result) = import_one_page(&router, "r0");
+            result.unwrap();
+            let notes = vault
+                .snapshot()
+                .iter()
+                .filter(|(p, _)| p.ends_with(".md"))
+                .count();
+            let capped = ctx.log().iter().any(|e| {
+                e.reason
+                    .as_deref()
+                    .is_some_and(|r| r.contains("levels deep"))
+            });
+            (notes, capped)
+        })
+        .unwrap();
+    let (notes, capped) = handle.join().expect("no stack overflow");
+    assert!(capped, "the cap is reported");
+    assert_eq!(notes, MAX_PAGE_DEPTH);
 }

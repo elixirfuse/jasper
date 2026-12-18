@@ -26,7 +26,7 @@ const _DOMPURIFY_MEDIA_CONFIG = {
   // intercepted and validated by deep_link.js -> handle_deep_link.
   ALLOWED_URI_REGEXP: /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix|jasper|obsidian):|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i,
   // data-* allowlist — mirrors the backend's ammonia config (parse/render.rs).
-  // The ONLY data-* attributes that survive are the four the renderer itself
+  // The ONLY data-* attributes that survive are the five the renderer itself
   // emits. DOMPurify passes every data-* attribute by default and never looks
   // at the value ("it's always URI safe"), and the app's delegated
   // [data-action] click handler (events.js) turns a surviving data-action into
@@ -34,17 +34,17 @@ const _DOMPURIFY_MEDIA_CONFIG = {
   // drive the app on click. That is the CVE-2026-104077 shape: an attribute the
   // sanitizer passes because it is "just data", promoted by a consumer into an
   // action. ALLOW_DATA_ATTR: false turns off the blanket pass, ADD_ATTR
-  // re-admits the four by name, and ADD_URI_SAFE_ATTR keeps their values exempt
+  // re-admits the five by name, and ADD_URI_SAFE_ATTR keeps their values exempt
   // from the URI check, as they were before.
-  // By NAME only: DOMPurify has no per-tag attribute form, so the four also
+  // By NAME only: DOMPurify has no per-tag attribute form, so the five also
   // survive on other tags here (ammonia is the layer that scopes each to its
   // tag). That is fine: this pass only ever re-sanitizes output ammonia has
-  // already tag-scoped, and nothing promotes these four into a URL, a frame or
+  // already tag-scoped, and nothing promotes these five into a URL, a frame or
   // a command (`data-wikilink` is a hover-preview lookup in page_preview.js;
-  // the rest are CSS hooks). Do not add a consumer that does.
+  // the rest, `data-task` included, are CSS hooks). Do not add a consumer that does.
   ALLOW_DATA_ATTR: false,
-  ADD_ATTR: ['data-wikilink', 'data-embed', 'data-callout', 'data-callout-fold'],
-  ADD_URI_SAFE_ATTR: ['data-wikilink', 'data-embed', 'data-callout', 'data-callout-fold'],
+  ADD_ATTR: ['data-wikilink', 'data-embed', 'data-callout', 'data-callout-fold', 'data-task'],
+  ADD_URI_SAFE_ATTR: ['data-wikilink', 'data-embed', 'data-callout', 'data-callout-fold', 'data-task'],
 };
 
 // ── Reading-view helpers ──────────────────────────────────
@@ -147,13 +147,18 @@ async function _transcludeNotes(container) {
     if (!_isVaultRelativePath(path)) return;
     const box = document.createElement('div');
     box.className = 'markdown-embed';
-    const title = document.createElement('a');
-    title.className = 'markdown-embed-title';
-    title.setAttribute('href', src);
-    title.textContent = img.getAttribute('alt') || path;
+    // Obsidian shows no title on an embed, only a corner icon that opens it.
+    const open = document.createElement('a');
+    open.className = 'markdown-embed-link';
+    open.setAttribute('href', src);
+    const label = typeof I18n !== 'undefined' ? I18n.t('reading_view.open_embed') : 'Open link';
+    open.setAttribute('aria-label', label);
+    open.setAttribute('title', label);
+    const icon = typeof getIconElement === 'function' ? getIconElement('maximize-2') : null;
+    if (icon) open.append(icon); else open.textContent = label;
     const body = document.createElement('div');
     img.replaceWith(box);
-    box.append(title, body);
+    box.append(open, body);
     try {
       body.innerHTML = _sanitizeHtml(await api.renderMarkdown(path, subpath || null));
     } catch (_) { return; }
@@ -191,6 +196,7 @@ function _scrollReadingSubpath(tab, leafId) {
 document.addEventListener('click', e => {
   const a = e.target && e.target.closest && e.target.closest('.reading-view-body a');
   if (!a || a.classList.contains('footnote-link') || a.classList.contains('footnote-backref')) return;
+  if (a.classList.contains('tag')) return; // the tag handler below
   let href = a.getAttribute('data-wikilink') || a.getAttribute('href') || '';
   // Canonicalise before the scheme check: `java\tscript:` is still a scheme.
   const bare = href.replace(/[\u0000-\u0020]/g, '');
@@ -198,6 +204,21 @@ document.addEventListener('click', e => {
   e.preventDefault();
   try { href = decodeURIComponent(href); } catch (_) { /* a literal '%' in a name */ }
   if (typeof onEditorLinkClick === 'function') onEditorLinkClick(href);
+});
+
+// `#tag` pills (render.rs emits `a.tag`): run the same tag search the editor
+// runs on a tag click. The query comes from the visible text, checked against
+// the scanner's tag charset (jasper-core scanner.rs `tag_name_len`), never
+// from `href` or a data-* value, so a note's raw `<a class="tag">` can at
+// most start a search.
+const _READING_TAG_TEXT = /^#[\p{Alphabetic}\p{N}_\/-]+$/u;
+document.addEventListener('click', e => {
+  const a = e.target && e.target.closest && e.target.closest('.reading-view-body a.tag');
+  if (!a) return;
+  e.preventDefault();
+  const text = (a.textContent || '').trim();
+  if (!_READING_TAG_TEXT.test(text) || /^#[\p{N}\/]+$/u.test(text)) return;
+  if (typeof _runVaultSearch === 'function') _runVaultSearch('tag:' + text);
 });
 
 // Rewrite every media element's vault-relative `src` (or `href` on <source>)

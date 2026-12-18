@@ -227,6 +227,7 @@ TRANSLATIONS["ko"] = {
   "canvas.convert_to_file": "노트로 변환",
   "canvas.open_file": "파일 열기",
   "canvas.open_link": "링크 열기",
+  "reading_view.open_embed": "링크 열기",
   "canvas.edit_url": "URL 편집",
   "canvas.edit_label": "레이블 편집",
   "canvas.edit_subpath": "하위 경로 편집",

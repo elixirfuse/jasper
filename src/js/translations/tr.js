@@ -226,6 +226,7 @@ TRANSLATIONS["tr"] = {
   "canvas.convert_to_file": "Nota dönüştür",
   "canvas.open_file": "Dosyayı aç",
   "canvas.open_link": "Bağlantıyı aç",
+  "reading_view.open_embed": "Bağlantıyı aç",
   "canvas.edit_url": "URL'yi düzenle",
   "canvas.edit_label": "Etiketi düzenle",
   "canvas.edit_subpath": "Alt yolu düzenle",

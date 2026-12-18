@@ -227,6 +227,7 @@ TRANSLATIONS["zh"] = {
   "canvas.convert_to_file": "转换为笔记",
   "canvas.open_file": "打开文件",
   "canvas.open_link": "打开链接",
+  "reading_view.open_embed": "打开链接",
   "canvas.edit_url": "编辑 URL",
   "canvas.edit_label": "编辑标签",
   "canvas.edit_subpath": "编辑子路径",

@@ -777,6 +777,11 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
 .reading-view-body li + li,
 .reading-view-body li > :is(ul, ol) { margin-top: var(--prose-list-item-spacing); }
 .reading-view-body li > :is(ul, ol) { margin-bottom: 0; }
+/* Obsidian: one faint marker colour (--list-marker-color: --text-faint), and
+   a disc at every bullet depth. */
+.reading-view-body :is(ul, ol) > li::marker { color: var(--text-faint); }
+.reading-view-body ul ul { list-style-type: disc; }
+.reading-view-body details { margin-bottom: var(--prose-block-spacing); }
 /* The last block inside a box sits on the box's padding, not padding plus a
    paragraph margin (blockquote and callout bottoms were 13.6px deeper than
    their tops). */
@@ -835,7 +840,10 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
   margin-inline: calc(-15px - 0.7em) 0.2em;
   cursor: default;
 }
-.reading-view-body li:has(> .task-list-item-checkbox:checked, > p:first-child > .task-list-item-checkbox:checked) {
+/* Only `[x]` reads as done. Other statuses (`[-]`, `[/]`, ...) are checked
+   but not struck, as in Obsidian's default theme; render.rs tags every task
+   item with its status in data-task. */
+.reading-view-body li.task-list-item[data-task="x" i] {
   color: var(--text-muted);
   text-decoration: line-through;
   text-decoration-color: var(--text-faint);
@@ -935,8 +943,45 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
 .reading-view-body .tok-deleted   { color: var(--warning); }
 .reading-view-body .tok-inserted  { color: var(--link); }
 .reading-view-body .tok-invalid   { color: var(--warning); }
-.reading-view-body a { color: var(--link); text-decoration: none; }
-.reading-view-body a:hover { text-decoration: underline; }
+/* Underlined like Obsidian's links and like wikilinks in live preview
+   (live_preview.css .cm-lp-wikilink). */
+.reading-view-body a {
+  color: var(--link);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in oklab, var(--link) 45%, transparent);
+  text-underline-offset: 2px;
+}
+.reading-view-body a:hover { text-decoration-color: currentColor; }
+/* Web links end in an external-link icon (Obsidian `.external-link`; the
+   Lucide glyph live preview's .cm-lp-ext-icon draws). A mask, so it takes
+   the link colour. */
+.reading-view-body a:is([href^="http:" i], [href^="https:" i], [href^="mailto:" i])::after {
+  --external-link-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6'/%3E%3Cpolyline points='15 3 21 3 21 9'/%3E%3Cline x1='10' y1='14' x2='21' y2='3'/%3E%3C/svg%3E");
+  content: "";
+  display: inline-block;
+  width: 0.75em;
+  height: 0.75em;
+  margin-inline-start: 0.2em;
+  vertical-align: -0.05em;
+  background-color: currentColor;
+  opacity: 0.75;
+  -webkit-mask: var(--external-link-icon) center / contain no-repeat;
+  mask: var(--external-link-icon) center / contain no-repeat;
+}
+/* `#tag` pills (render.rs emits a.tag; click runs a tag search, reading_view.js). */
+.reading-view-body a.tag {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border-radius: var(--radius-full);
+  padding: 0.15em 0.6em;
+  font-size: 0.875em;
+  white-space: nowrap;
+  text-decoration: none;
+}
+.reading-view-body a.tag:hover {
+  background: color-mix(in oklab, var(--accent) 26%, transparent);
+  text-decoration: none;
+}
 .reading-view-body blockquote {
   border-left: 3px solid var(--accent);
   background: var(--panel-bg);
@@ -947,7 +992,7 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
   text-wrap: pretty;
 }
 /* Broken wikilinks rendered by the Rust parser */
-.reading-view-body a.wikilink-unresolved { color: var(--text-faint); font-style: italic; }
+.reading-view-body a.wikilink-unresolved { color: var(--text-faint); text-decoration-style: dotted; }
 .reading-view-loading, .reading-view-error { color: var(--text-muted); font-style: italic; }
 
 /* Obsidian 1.13+ Callout & 1.16+ Footnote ref compatibility primitives */
@@ -996,6 +1041,20 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
   color: var(--callout-color);
   line-height: var(--line-height-tight);
 }
+/* Icon and fold chevron are added by postprocessors/callouts.js; each box is
+   one title line tall so it lines up with a wrapped title's first line. */
+.reading-view-body :is(.callout-icon, .callout-fold) {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  height: calc(var(--line-height-tight) * 1em);
+}
+.reading-view-body :is(.callout-icon, .callout-fold) svg { width: 16px; height: 16px; }
+/* No transition on the rotation: in a background window WebKit never ran it,
+   leaving the chevron at its old angle after a toggle (live check). */
+.reading-view-body .callout-fold.is-collapsed svg { transform: rotate(-90deg); }
+.reading-view-body .callout.is-collapsible > .callout-title { cursor: pointer; }
+.reading-view-body .callout.is-collapsed > .callout-content { display: none; }
 .reading-view-body .callout-content {
   overflow-x: auto;
   /* Title and body were flush; 0.5em matches live preview's 8px. */

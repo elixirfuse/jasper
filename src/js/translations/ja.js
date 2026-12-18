@@ -227,6 +227,7 @@ TRANSLATIONS["ja"] = {
   "canvas.convert_to_file": "ノートに変換",
   "canvas.open_file": "ファイルを開く",
   "canvas.open_link": "リンクを開く",
+  "reading_view.open_embed": "リンクを開く",
   "canvas.edit_url": "URL を編集",
   "canvas.edit_label": "ラベルを編集",
   "canvas.edit_subpath": "サブパスを編集",

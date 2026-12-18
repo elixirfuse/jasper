@@ -102,19 +102,28 @@ Rendered Markdown passes two sanitizers: ammonia in Rust, then DOMPurify in
 the webview before `innerHTML`. Either one alone is sufficient for the current
 tag set. Both are kept so that a mistake in one is caught by the other.
 
-**Attributes.** Ammonia allows `class` everywhere, plus exactly four `data-*`
+**Attributes.** Ammonia allows `class` everywhere, plus exactly five `data-*`
 attributes by name and tag: `data-wikilink` on `<a>`, `data-embed` on
-`<span>`, `data-callout` and `data-callout-fold` on `<div>`. DOMPurify allows
-the same four **names only**. It has no per-tag attribute form, so the names
-also survive on other tags there. That is acceptable for two reasons. DOMPurify
+`<span>`, `data-callout` and `data-callout-fold` on `<div>`, `data-task` (a
+task's status character) on `<li>` and `<input>`. DOMPurify allows the same
+five **names only**. It has no per-tag attribute form, so the names also
+survive on other tags there. That is acceptable for two reasons. DOMPurify
 only ever re-sanitizes output ammonia has already scoped. And nothing turns
-those four values into a URL, a frame or a command. `data-wikilink` is a
+those five values into a URL, a frame or a command. `data-wikilink` is a
 hover-preview lookup in [`page_preview.js`](../src/js/ui/page_preview.js); the
 rest are CSS hooks.
 
+**Callout and tag clicks.** Rendered `#tag`s are `<a class="tag">`. Their
+click handler (`reading_view.js`) reads the tag from the link's text, checks
+it against the scanner's tag charset and runs a vault tag search; it never
+reads `href` or a `data-*` value. The callout fold toggle
+([`postprocessors/callouts.js`](../src/js/postprocessors/callouts.js)) only
+flips two classes. The callout icon comes from a constant type-to-icon map,
+built through `getIconElement` and the DOMPurify SVG profile.
+
 **Task checkboxes and table alignment.** Ammonia adds `<input>` (absent from
 its defaults) but keeps only `checked` from the source and overwrites `type`,
-`disabled` and `class`. Every `<input>`, raw HTML included, comes out as
+`disabled` and `class` (plus `data-task`, above). Every `<input>`, raw HTML included, comes out as
 `<input type="checkbox" disabled class="task-list-item-checkbox">`, so a note
 cannot plant a text, file or image input. A `style` survives only on `<th>` and
 `<td>`, and only as `text-align: left`, `center` or `right` exactly

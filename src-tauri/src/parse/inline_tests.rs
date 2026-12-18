@@ -104,6 +104,29 @@ fn callout_default_title_fold_and_nesting() {
 }
 
 #[test]
+fn callout_fold_state_is_rendered_as_classes() {
+    // `-` starts collapsed, `+` starts open, both foldable; no marker is
+    // neither (Obsidian's `is-collapsible` / `is-collapsed`).
+    let folded = r("> [!warning]- Folded\n> hidden\n");
+    assert!(
+        folded.contains(
+            "<div class=\"callout is-collapsible is-collapsed\" data-callout=\"warning\""
+        ),
+        "{folded}"
+    );
+    let open = r("> [!tip]+ Open\n> shown\n");
+    assert!(
+        open.contains("<div class=\"callout is-collapsible\" data-callout=\"tip\""),
+        "{open}"
+    );
+    let plain = r("> [!note] Plain\n> body\n");
+    assert!(
+        plain.contains("<div class=\"callout\" data-callout=\"note\">"),
+        "{plain}"
+    );
+}
+
+#[test]
 fn callout_rejects_unsafe_type_and_plain_quotes_stay() {
     let html = r("> [!a\"b] x\n");
     assert!(html.contains("<blockquote"), "{html}");
@@ -141,4 +164,23 @@ fn footnote_ref_is_bracketless_pill_with_working_anchors() {
 fn raw_html_ids_are_prefixed() {
     let html = r("<div id=\"state\">x</div>\n");
     assert!(html.contains("id=\"user-content-state\""), "{html}");
+}
+
+#[test]
+fn footnote_definitions_move_to_the_end_in_number_order() {
+    // Obsidian collects the definitions after the last block, whatever
+    // their position in the source, numbered by first reference.
+    let html = r(
+        "A[^b] B[^a].\n\n[^a]: Second note.\n\nMiddle.\n\n> [^b]: First note.\n\n## Later\n\nEnd text.\n",
+    );
+    let at = |s: &str| html.find(s).unwrap_or_else(|| panic!("no `{s}`: {html}"));
+    assert!(at("End text.") < at("First note."), "{html}");
+    assert!(at("First note.") < at("Second note."), "{html}");
+    assert!(at("Middle.") < at("Later</h2>"), "{html}");
+    // The blockquote that held a definition still opens and closes.
+    assert_eq!(
+        html.matches("<blockquote").count(),
+        html.matches("</blockquote>").count(),
+        "{html}"
+    );
 }

@@ -50,6 +50,24 @@ fn renderer_emitted_data_attributes_survive() {
     assert!(callout.contains("data-callout=\"note\""), "{callout}");
     let folded = render("> [!note]- Title\n> Body", |_| None);
     assert!(folded.contains("data-callout-fold=\"-\""), "{folded}");
+
+    // Task status: a CSS hook on the item and its checkbox.
+    let task = render("- [-] cancelled", |_| None);
+    assert!(
+        task.contains("<li class=\"task-list-item is-checked\" data-task=\"-\">"),
+        "{task}"
+    );
+    assert!(task.contains("data-task=\"-\" checked"), "{task}");
+}
+
+#[test]
+fn data_task_is_scoped_to_li_and_input() {
+    // Written by hand on any other element it is stripped like any data-*.
+    let html = render(
+        "<div data-task=\"x\">a</div>\n\n<span data-task=\"x\">b</span>\n\n<a href=\"#\" data-task=\"x\">c</a>",
+        |_| None,
+    );
+    assert!(!html.contains("data-task"), "{html}");
 }
 
 #[test]
@@ -253,4 +271,38 @@ fn raw_html_cell_and_other_styles_are_stripped() {
         |_| None,
     );
     assert!(!html.contains("style="), "{html}");
+}
+
+#[test]
+fn wikilink_without_alias_shows_its_subpath_as_a_breadcrumb() {
+    // Obsidian (app.js 1.15.1) shows a link with no alias as
+    // `target.split("#").filter(nonEmpty).join(" > ")`.
+    let resolve = |t: &str| {
+        let name = t.split('#').next().unwrap_or("");
+        (name == "Note" || name.is_empty()).then(|| "Note.md".to_string())
+    };
+    let html = render(
+        "[[Note#Section A]] [[Note#A#B]] [[Note#^blk]] [[#Local]] [[Note#A|Alias]] [[Missing#X]]",
+        resolve,
+    );
+    for text in [
+        ">Note &gt; Section A</a>",
+        ">Note &gt; A &gt; B</a>",
+        ">Note &gt; ^blk</a>",
+        ">Local</a>",
+        ">Alias</a>",
+        ">Missing &gt; X</a>",
+    ] {
+        assert!(html.contains(text), "missing `{text}`: {html}");
+    }
+    // Only the text changes: the link still targets the subpath.
+    assert!(html.contains("href=\"Note.md#Section A\""), "{html}");
+    assert!(html.contains("data-wikilink=\"Missing#X\""), "{html}");
+}
+
+#[test]
+fn note_embed_without_alias_uses_the_breadcrumb_as_alt() {
+    let html = render("![[Note#Section A]]", |_| Some("Note.md".to_string()));
+    assert!(html.contains("alt=\"Note &gt; Section A\""), "{html}");
+    assert!(html.contains("src=\"Note.md#Section A\""), "{html}");
 }

@@ -227,6 +227,7 @@ TRANSLATIONS["vi"] = {
   "canvas.convert_to_file": "Chuyển thành ghi chú",
   "canvas.open_file": "Mở tệp",
   "canvas.open_link": "Mở liên kết",
+  "reading_view.open_embed": "Mở liên kết",
   "canvas.edit_url": "Sửa URL",
   "canvas.edit_label": "Sửa nhãn",
   "canvas.edit_subpath": "Sửa đường dẫn phụ",

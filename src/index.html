@@ -824,6 +824,9 @@
          registry-at-load contract. It loads nothing extra; each ```openui
          fence is one `genui_render` invoke, and only when the `genui` core
          plugin is on.
+       - postprocessors/callouts.js after postprocessors/postprocessors.js
+         (registers at load) and after obsidian/ui.js (its run() calls
+         getIconElement). Plain DOM work, nothing lazy-loaded.
        - postprocessors/pdf.js after postprocessors/mathjax.js: same
          registry-at-load contract (calls registerPostProcessor() at load).
          The heavy part is NOT loaded here either: vendor/pdfjs.min.mjs +
@@ -924,6 +927,7 @@
   <script src="js/postprocessors/mathjax.js"></script>
   <script src="js/postprocessors/pdf.js"></script>
   <script src="js/postprocessors/genui.js"></script>
+  <script src="js/postprocessors/callouts.js"></script>
   <script src="js/editor/reading_view.js"></script>
   <!-- Date/datetime property picker: date_fmt.js before date_picker.js (dtPrefs etc.), both before properties.js. -->
   <script src="js/ui/date_fmt.js"></script>

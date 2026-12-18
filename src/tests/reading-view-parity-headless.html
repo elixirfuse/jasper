@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<!--
+  Reading-view Obsidian parity (callouts, custom task status, tags).
+  Run via Playwright (reading-view-parity-headless.spec.js).
+
+  The fixture feeds the HTML render.rs emits for these constructs through
+  the real sanitizer (_sanitizeHtml) and post-processor sweep, with the real
+  layout.css, then checks:
+    1. Callouts get the Obsidian per-type Lucide icon (sanitized SVG); an
+       unknown or prototype-named type falls back to the default icon.
+    2. `[!x]-` starts collapsed with a fold chevron, `[!x]+` starts open but
+       foldable, a plain callout has no chevron. Clicking a foldable title
+       toggles it; a second sweep adds nothing twice.
+    3. `[-]` keeps data-task through DOMPurify, is checked, and is NOT struck
+       through (only `[x]` is, as in Obsidian's default theme).
+    4. `#tag` links are pills; a click runs `_runVaultSearch('tag:#…')` from
+       the text, never the link handler; a malformed tag runs nothing.
+    5. Links (Obsidian app.css 1.15.1): links are underlined, web links end
+       in an external-link icon, an unresolved link is faint, not italic.
+    6. List markers use the faint text colour, and nested bullets stay discs.
+    7. A note embed shows Obsidian's corner "open link" icon, not a title.
+    8. A <details> block is spaced from the next block like a paragraph.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Reading view parity</title>
+  <link rel="stylesheet" href="../styles/base.css" />
+  <link rel="stylesheet" href="../styles/layout.css" />
+  <link rel="stylesheet" href="../styles/components.css" />
+</head>
+<body>
+<div class="reading-view-body" id="rv"></div>
+<pre id="output"></pre>
+
+<script src="../vendor/purify.min.js"></script>
+<script src="../vendor/lucide-icons.bundle.js"></script>
+<script>
+'use strict';
+// Globals the loaded scripts reach for but this fixture does not load.
+function _escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';'); }
+const searchCalls = [];
+const linkCalls = [];
+function _runVaultSearch(q) { searchCalls.push(q); }
+function onEditorLinkClick(href) { linkCalls.push(href); }
+const I18n = { t: key => ({ 'reading_view.open_embed': 'Open link' })[key] || key };
+const api = { renderMarkdown: async () => '<h2>Section A</h2><p>From the linked note.</p>' };
+</script>
+<script src="../js/obsidian/ui.js"></script>
+<script src="../js/postprocessors/postprocessors.js"></script>
+<script src="../js/postprocessors/callouts.js"></script>
+<script src="../js/editor/reading_view.js"></script>
+<script>
+'use strict';
+const results = [];
+let failures = 0;
+function assert(label, cond, detail) {
+  if (!cond) failures++;
+  results.push({ pass: !!cond, label, detail: detail || '' });
+}
+
+// What render.rs emits (see parse/tasks_tags_tests.rs and inline_tests.rs).
+const HTML = `
+<p>a <a href="#tag" class="tag" rel="noopener noreferrer">#tag</a> plus <a href="#nested/tag" class="tag" rel="noopener noreferrer">#nested/tag</a>
+and <a href="#x" class="tag">#bad" tag</a></p>
+<ul>
+<li class="task-list-item" data-task=""><input class="task-list-item-checkbox" data-task="" disabled="" type="checkbox">
+Open task</li>
+<li class="task-list-item is-checked" data-task="x"><input class="task-list-item-checkbox" data-task="x" checked="" disabled="" type="checkbox">
+Done task</li>
+<li class="task-list-item is-checked" data-task="-"><input class="task-list-item-checkbox" data-task="-" checked="" disabled="" type="checkbox">
+Cancelled task</li>
+</ul>
+<div class="callout" data-callout="note">
+<div class="callout-title" dir="auto"><div class="callout-title-inner">Note callout</div></div>
+<div class="callout-content" dir="auto"><p>Body</p></div></div>
+<div class="callout is-collapsible is-collapsed" data-callout="warning" data-callout-fold="-">
+<div class="callout-title" dir="auto"><div class="callout-title-inner">Folded warning</div></div>
+<div class="callout-content" dir="auto"><p>Hidden until expanded.</p></div></div>
+<div class="callout is-collapsible" data-callout="tip" data-callout-fold="+">
+<div class="callout-title" dir="auto"><div class="callout-title-inner">Open tip</div></div>
+<div class="callout-content" dir="auto"><p>Visible by default.</p></div></div>
+<div class="callout" data-callout="custom-thing">
+<div class="callout-title" dir="auto"><div class="callout-title-inner">Custom</div></div>
+<div class="callout-content" dir="auto"><p>x</p></div></div>
+<div class="callout" data-callout="__proto__">
+<div class="callout-title" dir="auto"><div class="callout-title-inner">Proto</div></div>
+<div class="callout-content" dir="auto"><p>x</p></div></div>
+<p><a href="Linked%20Note.md">Linked Note</a> <a href="https://example.com" rel="noopener noreferrer">Example</a>
+<a href="#" data-wikilink="Missing" class="wikilink-unresolved">Missing</a></p>
+<ul><li>One<ul><li>Nested<ul><li>Deeper</li></ul></li></ul></li></ul>
+<ol><li>First</li></ol>
+<p><img src="Linked Note.md#Section A" alt="Linked Note &gt; Section A"></p>
+<details><summary>More</summary>Inside.</details>
+<p>After.</p>
+`;
+
+const visible = el => getComputedStyle(el).display !== 'none';
+const callout = type => document.querySelector(`.callout[data-callout="${type}"]`);
+const iconClass = type => {
+  const svg = callout(type).querySelector(':scope > .callout-title > .callout-icon > svg');
+  return svg ? svg.getAttribute('class') || '' : '(no icon)';
+};
+
+(async () => {
+  const rv = document.getElementById('rv');
+  rv.innerHTML = _sanitizeHtml(HTML);
+  await runPostProcessors(rv, 'note.md');
+  await runPostProcessors(rv, 'note.md'); // idempotent
+
+  // 1. Icons
+  assert('note icon is pencil', /lucide-pencil/.test(iconClass('note')), iconClass('note'));
+  assert('warning icon is triangle-alert', /lucide-(triangle-alert|alert-triangle)/.test(iconClass('warning')), iconClass('warning'));
+  assert('tip icon is flame', /lucide-flame/.test(iconClass('tip')), iconClass('tip'));
+  assert('unknown type falls back to pencil', /lucide-pencil/.test(iconClass('custom-thing')), iconClass('custom-thing'));
+  assert('__proto__ type falls back to pencil', /lucide-pencil/.test(iconClass('__proto__')), iconClass('__proto__'));
+  assert('one icon per callout after two sweeps',
+    [...rv.querySelectorAll('.callout')].every(c => c.querySelectorAll('.callout-icon').length === 1));
+  assert('icon is first in the title',
+    callout('note').querySelector('.callout-title').firstElementChild.classList.contains('callout-icon'));
+  assert('icons carry no script or handlers',
+    !rv.querySelector('.callout-icon script') && ![...rv.querySelectorAll('.callout-icon *')].some(e => [...e.attributes].some(a => /^on/i.test(a.name))));
+
+  // 2. Folding
+  const warn = callout('warning'), tip = callout('tip'), note = callout('note');
+  assert('plain callout has no fold chevron', !note.querySelector('.callout-fold'));
+  assert('folded callout has one chevron', warn.querySelectorAll('.callout-fold').length === 1);
+  assert('folded chevron marked collapsed', warn.querySelector('.callout-fold')?.classList.contains('is-collapsed'));
+  assert('folded content hidden', !visible(warn.querySelector('.callout-content')));
+  assert('open-foldable content visible', visible(tip.querySelector('.callout-content')));
+  assert('open-foldable chevron not collapsed', tip.querySelector('.callout-fold') && !tip.querySelector('.callout-fold').classList.contains('is-collapsed'));
+  warn.querySelector('.callout-title-inner').click();
+  assert('click expands folded callout', visible(warn.querySelector('.callout-content')) && !warn.classList.contains('is-collapsed'));
+  assert('chevron follows expand', !warn.querySelector('.callout-fold').classList.contains('is-collapsed'));
+  // The rendered angle, read right after the click: a CSS transition on the
+  // rotation never ran in the live app's background window (live check), so
+  // the chevron must flip at once.
+  const angle = el => getComputedStyle(el.querySelector('.callout-fold svg')).transform;
+  assert('expanded chevron points down at once', angle(warn) === 'none', angle(warn));
+  warn.querySelector('.callout-title').click();
+  assert('second click collapses again', !visible(warn.querySelector('.callout-content')));
+  tip.querySelector('.callout-title').click();
+  assert('click collapses open tip', !visible(tip.querySelector('.callout-content')));
+  assert('collapsed chevron points right at once', angle(tip) !== 'none', angle(tip));
+  note.querySelector('.callout-title').click();
+  assert('plain callout does not collapse', visible(note.querySelector('.callout-content')));
+
+  // 3. Tasks
+  const li = t => rv.querySelector(`li[data-task="${t}"]`);
+  assert('data-task survives DOMPurify on li', !!li('-'));
+  assert('data-task survives DOMPurify on input', !!rv.querySelector('input[data-task="-"]'));
+  assert('cancelled task checkbox is checked', li('-')?.querySelector('input').checked === true);
+  assert('cancelled task has no bullet', getComputedStyle(li('-')).listStyleType === 'none');
+  assert('cancelled task is not struck through',
+    !/line-through/.test(getComputedStyle(li('-')).textDecorationLine), getComputedStyle(li('-')).textDecorationLine);
+  assert('done task is struck through', /line-through/.test(getComputedStyle(li('x')).textDecorationLine));
+  assert('open task is not struck through', !/line-through/.test(getComputedStyle(li('')).textDecorationLine));
+
+  // 4. Tags
+  const tags = rv.querySelectorAll('a.tag');
+  const pill = getComputedStyle(tags[0]);
+  assert('tag is a pill (rounded, tinted)',
+    parseFloat(pill.borderTopLeftRadius) > 4 && pill.backgroundColor !== 'rgba(0, 0, 0, 0)',
+    pill.borderTopLeftRadius + ' ' + pill.backgroundColor);
+  assert('tag has no underline', !/underline/.test(pill.textDecorationLine), pill.textDecorationLine);
+  const hashBefore = location.hash;
+  tags[1].click();
+  assert('tag click runs tag search', searchCalls.length === 1 && searchCalls[0] === 'tag:#nested/tag', JSON.stringify(searchCalls));
+  assert('tag click is not a note link', linkCalls.length === 0, JSON.stringify(linkCalls));
+  assert('tag click does not navigate', location.hash === hashBefore, location.hash);
+  tags[2].click();
+  assert('malformed tag text runs no search', searchCalls.length === 1, JSON.stringify(searchCalls));
+  assert('malformed tag is not a note link either', linkCalls.length === 0, JSON.stringify(linkCalls));
+
+  // 5. Links
+  const internal = rv.querySelector('a[href="Linked%20Note.md"]');
+  const external = rv.querySelector('a[href="https://example.com"]');
+  const missing = rv.querySelector('a.wikilink-unresolved');
+  const cs = (el, pseudo) => getComputedStyle(el, pseudo || null);
+  assert('internal link is underlined', /underline/.test(cs(internal).textDecorationLine), cs(internal).textDecorationLine);
+  assert('internal link has no external icon', cs(internal, '::after').content === 'none', cs(internal, '::after').content);
+  const icon = cs(external, '::after');
+  assert('web link ends in an external-link icon',
+    icon.content !== 'none' && /url\(/.test(icon.maskImage || icon.webkitMaskImage) && parseFloat(icon.width) > 0,
+    icon.content + ' ' + (icon.maskImage || icon.webkitMaskImage));
+  assert('tag has no external icon', cs(tags[0], '::after').content === 'none');
+  assert('unresolved link is not italic', cs(missing).fontStyle === 'normal', cs(missing).fontStyle);
+
+  // 6. List markers
+  const probe = document.createElement('span');
+  probe.style.color = 'var(--text-faint)';
+  rv.appendChild(probe);
+  const faint = cs(probe).color;
+  probe.remove();
+  const firstLi = rv.querySelector('ul:not(:has(.task-list-item)) > li');
+  assert('bullet marker is faint', cs(firstLi, '::marker').color === faint, cs(firstLi, '::marker').color + ' vs ' + faint);
+  assert('number marker is faint', cs(rv.querySelector('ol > li'), '::marker').color === faint);
+  assert('nested bullets stay discs',
+    [...rv.querySelectorAll('li ul')].every(ul => cs(ul).listStyleType === 'disc'),
+    [...rv.querySelectorAll('li ul')].map(ul => cs(ul).listStyleType).join());
+
+  // 7. Note embed
+  await _transcludeNotes(rv);
+  const embed = rv.querySelector('.markdown-embed');
+  const open = embed && embed.querySelector(':scope > a.markdown-embed-link');
+  assert('embed renders the section', embed && /From the linked note/.test(embed.textContent));
+  assert('embed has the corner open-link icon',
+    open && /lucide-maximize-2/.test(open.querySelector('svg')?.getAttribute('class') || '')
+      && open.getAttribute('aria-label') === 'Open link' && open.getAttribute('href') === 'Linked Note.md#Section A',
+    open ? open.outerHTML : '(none)');
+  assert('embed shows no title text', !/Linked Note/.test(embed.textContent), embed.textContent);
+  assert('open-link icon sits in the corner', cs(open).position === 'absolute' && cs(embed).position === 'relative');
+  open.click();
+  assert('open-link icon opens the embedded section', linkCalls.at(-1) === 'Linked Note.md#Section A', JSON.stringify(linkCalls));
+
+  // 8. Details spacing
+  const pGap = parseFloat(cs(rv.querySelector('details + p')).marginBottom);
+  assert('details is spaced like a paragraph', parseFloat(cs(rv.querySelector('details')).marginBottom) === pGap,
+    cs(rv.querySelector('details')).marginBottom + ' vs ' + pGap);
+
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__ = results;
+  document.getElementById('output').textContent =
+    results.map(r => (r.pass ? 'PASS  ' : 'FAIL  ') + r.label + (r.detail ? '  [' + r.detail + ']' : '')).join('\n');
+})().catch(err => {
+  results.push({ pass: false, label: 'fixture threw', detail: String(err && err.stack || err) });
+  window.__TEST_RESULT__ = 'FAIL';
+  window.__TEST_FAILURES__ = failures + 1;
+  window.__TEST_DETAILS__ = results;
+});
+</script>
+</body>
+</html>

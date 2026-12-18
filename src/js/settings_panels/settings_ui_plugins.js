@@ -118,6 +118,17 @@ function _renderCommunityPluginRow(p, enabled, statusInfo) {
     retrustBtn = `<button class="settings-btn community-retrust-btn" data-plugin-id="${safeId}">${_escapeHtml(I18n.t('settings.community_plugins.retrust_btn'))}</button>`;
   } else if (enabled && trustStatus === 'untrusted') {
     statusBadge = `<div class="settings-item-desc plugin-status-badge mod-warning">${_escapeHtml(I18n.t('settings.community_plugins.status_untrusted'))}</div>`;
+  } else if (effectivelyEnabled && typeof window._pluginLoadError === 'function') {
+    // Enabled and trusted, but it did not come up (plugin_loader.js records why).
+    const failure = window._pluginLoadError(id);
+    if (failure) {
+      const msg = failure.module
+        ? I18n.t('settings.community_plugins.status_load_failed_module', { module: failure.module })
+        : failure.stage === 'export'
+          ? I18n.t('settings.community_plugins.status_load_failed_no_class')
+          : I18n.t('settings.community_plugins.status_load_failed', { error: failure.message });
+      statusBadge = `<div class="settings-item-desc plugin-status-badge mod-warning plugin-load-error">${_escapeHtml(msg)}</div>`;
+    }
   }
   return `
     <div class="settings-item settings-item--top">

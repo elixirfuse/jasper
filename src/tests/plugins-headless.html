@@ -933,11 +933,13 @@ async function runTests() {
       window.__TAURI__ = { core: { invoke: async (cmd, args) => {
         calls.push(cmd + ':' + (args?.filename || ''));
         if (cmd === 'read_trusted_plugin_main') {
-          return 'const { Plugin } = require("obsidian"); module.exports = class extends Plugin { onload() { window.__rvLoaded = true; } };';
+          return 'const { Plugin } = require("obsidian"); module.exports = class extends Plugin { onload() { window.__rvLoaded = true; window.__rvObsidian = require("obsidian"); } };';
         }
         if (cmd === 'read_plugin_file') return args.filename === 'manifest.json' ? '{"id":"rvload","name":"RV"}' : null;
         if (cmd === 'plugin_request_url') {
           window.__rvReq = args.req;
+          window.__rvPlugin = args.pluginId;
+          if (args.req.url.includes('refused')) throw { code: 'Io', message: 'io error: refused.test is blocked' };
           return { status: 200, headers: {}, text: 'hi', bytesBase64: 'AAH/' };
         }
         return null;
@@ -949,6 +951,26 @@ async function runTests() {
       assert('loader never reads main.js via read_plugin_file',
         !calls.includes('read_plugin_file:main.js'), calls.join(' '));
       await unloadAllPlugins(app2);
+
+      // Each plugin's own `obsidian` module labels its requests; classes and
+      // lazy getters are the shared ones.
+      const own = window.__rvObsidian;
+      await own.requestUrl('https://x.test');
+      const viaRequestUrl = window.__rvPlugin;
+      window.__rvPlugin = undefined;
+      await own.request('https://x.test');
+      assert('a plugin\'s requestUrl and request carry its id',
+        viaRequestUrl === 'rvload' && window.__rvPlugin === 'rvload', `${viaRequestUrl} ${window.__rvPlugin}`);
+      await requestUrl('https://x.test');
+      assert('a request from nowhere in particular carries no id', window.__rvPlugin === null);
+      const shared = window.__obsidianModule;
+      assert('the module is otherwise the shared one',
+        JSON.stringify(Object.keys(own)) === JSON.stringify(Object.keys(shared))
+          && own.Plugin === shared.Plugin && own.TFile === shared.TFile
+          && typeof Object.getOwnPropertyDescriptor(own, 'moment').get === 'function');
+      const refusal = await own.requestUrl('https://refused.test').catch(e => e);
+      assert('a refused request rejects with an Error that says why',
+        refusal instanceof Error && /blocked/.test(refusal.message), String(refusal));
 
       // requestUrl: ArrayBuffer body sent as bytes, contentType honored, base64 response decoded.
       const res = await requestUrl({ url: 'https://x.test', method: 'POST',
@@ -962,6 +984,8 @@ async function runTests() {
       window.__TAURI__ = prevTauri;
       delete window.__rvLoaded;
       delete window.__rvReq;
+      delete window.__rvPlugin;
+      delete window.__rvObsidian;
     }
   }
 

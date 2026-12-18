@@ -17,7 +17,9 @@ function normalizePath(path) {
 // Plugin network access: under Tauri, routes through Rust `plugin_request_url`
 // (bypassing webview CORS while keeping CSP connect-src locked down). In headless
 // test environments without Tauri, falls back to window.fetch().
-async function requestUrl(opts) {
+// `pluginId` labels the request in Settings and in the native question; it is
+// what the caller says, not proof (docs/PLUGIN_PERMISSIONS.md).
+async function _requestUrlAs(pluginId, opts) {
   const req = typeof opts === 'string' ? { url: opts } : (opts || {});
   if (!req.url || typeof req.url !== 'string') {
     throw new Error('requestUrl requires a URL string');
@@ -45,6 +47,7 @@ async function requestUrl(opts) {
       ? req.body
       : (req.body != null ? JSON.stringify(req.body) : null));
     const res = await window.__TAURI__.core.invoke('plugin_request_url', {
+      pluginId,
       req: {
         url: req.url,
         method,
@@ -52,6 +55,9 @@ async function requestUrl(opts) {
         body,
         bodyBytes: binaryBody ? Array.from(binaryBody) : null,
       },
+    }).catch(err => {
+      // Plugins read `err.message`; Rust rejects with { code, message }.
+      throw err instanceof Error ? err : new Error(err?.message || String(err));
     });
     status = res.status;
     headers = res.headers || {};
@@ -91,6 +97,10 @@ async function requestUrl(opts) {
     throw err;
   }
   return { status, headers, text, json, arrayBuffer };
+}
+
+function requestUrl(opts) {
+  return _requestUrlAs(null, opts);
 }
 
 function _base64ToArrayBuffer(b64) {

@@ -146,6 +146,9 @@
 /* Plugin `Setting`s create both nodes up front, often leaving one unused. */
 .settings-item-label:empty, .settings-item-desc:empty { display: none; }
 
+/* Host names have no spaces to break at. */
+.plugin-connection-address { overflow-wrap: anywhere; }
+
 .settings-item-control { flex-shrink: 0; }
 
 /* Toggle */

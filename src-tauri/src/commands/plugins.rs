@@ -13,14 +13,17 @@ use crate::session::{Session, VaultSession};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::AppHandle;
+use ureq::unversioned::transport::DefaultConnector;
 
 use super::helpers::{jasper_job, with_root};
 use crate::config::atomic_write_json;
+use crate::plugin_net::{Gate, GateResolver};
 use crate::plugins::{
     load_community_plugins, load_core_plugins, load_manifest, plugins_dir, save_community_plugins,
     save_core_plugins, scan_plugins, PluginManifest, MANIFEST_FILE,
@@ -39,6 +42,8 @@ const MAX_INSTALL_FILES: usize = 512;
 const MAX_INSTALL_BYTES: u64 = 50 * 1024 * 1024;
 /// Cap for Rust-proxied `plugin_request_url` HTTP response bodies.
 const MAX_HTTP_RESPONSE_BYTES: u64 = 5 * 1024 * 1024;
+/// Redirects followed for one plugin request.
+pub(super) const MAX_HTTP_REDIRECTS: u32 = 5;
 
 /// Depth cap for [`copy_dir_recursive`]. A user-picked install folder is a
 /// weaker trust boundary than synced vault files, but an unbounded recursive
@@ -873,7 +878,11 @@ pub fn revoke_plugin_trust(
         if let Some(map) = cfg.trusted_plugin_hashes.get_mut(&vault_id) {
             map.remove(&plugin_id);
         }
+        if let Some(saved) = cfg.plugin_permissions.get_mut(&vault_id) {
+            saved.connect.remove(&plugin_id);
+        }
     }
+    state.plugin_net().forget_plugin(&plugin_id);
     crate::config::persist(&app, &state.config)?;
     Ok(())
 }
@@ -930,7 +939,7 @@ fn base64_encode(input: &[u8]) -> String {
     out
 }
 
-fn validate_http_url(url: &str) -> Result<(), VaultError> {
+pub(super) fn validate_http_url(url: &str) -> Result<(), VaultError> {
     let trimmed = url.trim();
     if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
         return Err(VaultError::InvalidPath("invalid HTTP URL".to_string()));
@@ -946,25 +955,25 @@ fn validate_http_url(url: &str) -> Result<(), VaultError> {
 
 /// The agent behind `plugin_request_url`. Every limit lives here, so the
 /// tests run against the same agent the command uses.
-fn plugin_http_agent() -> ureq::Agent {
+pub(super) fn plugin_http_agent(gate: Arc<Gate>) -> ureq::Agent {
     let config = crate::http_agent::config()
         .timeout_connect(Some(Duration::from_secs(10)))
         // The whole exchange, redirects and body included (ureq 2 `timeout`).
         .timeout_global(Some(Duration::from_secs(30)))
-        .max_redirects(5)
+        .max_redirects(MAX_HTTP_REDIRECTS)
         // Plugins read error statuses themselves (`requestUrl` with
         // `throw: false`), as they did through ureq 2's `Error::Status`.
         .http_status_as_error(false)
         // ureq 2 sent any method; plugins may use WebDAV or custom verbs.
         .allow_non_standard_methods(true)
         .build();
-    ureq::Agent::new_with_config(config)
+    ureq::Agent::with_parts(config, DefaultConnector::new(), GateResolver::new(gate))
 }
 
 /// Blocking half of `plugin_request_url`. The URL has been validated.
-fn send_plugin_request(
+pub(super) fn send_plugin_request(
     agent: &ureq::Agent,
-    req: PluginHttpRequest,
+    req: &PluginHttpRequest,
 ) -> Result<PluginHttpResponse, VaultError> {
     let method = req
         .method
@@ -979,7 +988,10 @@ fn send_plugin_request(
     for (k, v) in req.headers.iter().flatten() {
         builder = builder.header(k, v);
     }
-    let body = req.body_bytes.or(req.body.map(String::into_bytes));
+    let body = req
+        .body_bytes
+        .as_deref()
+        .or(req.body.as_deref().map(str::as_bytes));
     let invalid = |e: ureq::http::Error| VaultError::Io(format!("invalid HTTP request: {e}"));
     // `()` sends no body at all; an empty Vec would still send
     // `Content-Length: 0`, which ureq 2's `call()` never did.
@@ -1018,16 +1030,6 @@ fn send_plugin_request(
         text,
         bytes_base64: base64_encode(&buf),
     })
-}
-
-/// Execute an HTTP(S) request from Rust on behalf of a trusted plugin's
-/// `requestUrl()` call so webview CSP `connect-src` remains locked down.
-#[tauri::command]
-pub async fn plugin_request_url(req: PluginHttpRequest) -> Result<PluginHttpResponse, VaultError> {
-    validate_http_url(&req.url)?;
-    tokio::task::spawn_blocking(move || send_plugin_request(&plugin_http_agent(), req))
-        .await
-        .map_err(|e| VaultError::Io(e.to_string()))?
 }
 
 #[cfg(test)]

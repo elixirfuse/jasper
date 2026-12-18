@@ -323,6 +323,32 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // ── What plugins may connect to (plugin_net.rs) ──
+  // { ask_new_hosts, truncated, connections: [{ plugin, address, requests,
+  //   refused, local, state }] } for the open vault.
+  pluginConnections() {
+    return window.__TAURI__.core.invoke('plugin_connections')
+      .catch(err => { throw _normaliseError(err); });
+  },
+  blockPluginHost(address) {
+    return window.__TAURI__.core.invoke('plugin_block_host', { address })
+      .catch(err => { throw _normaliseError(err); });
+  },
+  // Native question. Resolves false when the user keeps the block.
+  unblockPluginHost(address) {
+    return window.__TAURI__.core.invoke('plugin_unblock_host', { address })
+      .catch(err => { throw _normaliseError(err); });
+  },
+  revokePluginConnection(pluginId, address) {
+    return window.__TAURI__.core.invoke('plugin_revoke_connection', { pluginId, address })
+      .catch(err => { throw _normaliseError(err); });
+  },
+  // Turning it off raises a native question. Resolves the setting in force.
+  setPluginAskNewHosts(ask) {
+    return window.__TAURI__.core.invoke('plugin_set_ask_new_hosts', { ask })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // Delete an installed community plugin's folder under
   // <vaultRoot>/.jasper/plugins/<id>/`. Idempotent — a missing folder is a
   // no-op. The caller drops the id from the enabled list separately.

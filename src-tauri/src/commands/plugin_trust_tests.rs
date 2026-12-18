@@ -175,3 +175,28 @@ fn missing_features_are_listed() {
     })
     .unwrap();
 }
+
+/// Changed code keeps what the plugin could reach, so the dialog must say it.
+#[test]
+fn kept_connections_are_named_when_the_code_changed() {
+    let f = Fixture::plain();
+    f.ask(|m| {
+        assert!(!m.contains("permission to connect"), "{m}");
+        true
+    })
+    .unwrap();
+    let mut cfg = f.config.lock().unwrap();
+    let saved = cfg.plugin_permissions.entry("v1".into()).or_default();
+    let keys = saved.connect.entry(ID.into()).or_default();
+    keys.insert("localhost:11434".into());
+    drop(cfg);
+    f.write("main.js", "two");
+    f.ask(|m| {
+        assert!(
+            m.contains("permission to connect to: localhost:11434."),
+            "{m}"
+        );
+        true
+    })
+    .unwrap();
+}

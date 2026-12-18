@@ -33,7 +33,7 @@ from that rule.
 | `jasper://` deep links | Any web page or local program can trigger a registered scheme. | [`deep_link.rs`](../src-tauri/src/deep_link.rs) |
 | Files and command-line arguments | File associations, double-clicked files, the CLI. | [`cli_server/`](../src-tauri/src/cli_server/), path containment (`resolve_in_vault`) |
 | Clipboard HTML | Copied from a browser or another app. | [`paste-handler.js`](../src/js/editor/paste-handler.js) |
-| Data a plugin fetches through `plugin_request_url` | Remote server. | [`commands/plugins.rs`](../src-tauri/src/commands/plugins.rs) |
+| Data a plugin fetches through `plugin_request_url` | Remote server. | [`commands/plugin_permissions.rs`](../src-tauri/src/commands/plugin_permissions.rs), [`plugin_net.rs`](../src-tauri/src/plugin_net.rs) |
 | The update manifest and artifacts | Release endpoint. | [`commands/updater.rs`](../src-tauri/src/commands/updater.rs) |
 | A sync remote: a private git repository or a WebDAV share (only in a build with the `sync` feature) | Whoever can write to that storage, or a compromised account, can put any object there. | [`sync/cloud/`](../src-tauri/src/sync/cloud/): every object is size-capped, validated and hash-checked before it is used |
 
@@ -324,8 +324,11 @@ content first gains code execution. That is why the controls above matter.
 - **App-origin script is fully trusted.** `connect-src` does not stop such
   script from sending data out by other means, for example an opened URL.
   `plugin_request_url` is the one outbound HTTP path offered to plugins. It
-  enforces `http(s)`, timeouts, a redirect limit and a 5 MB response cap. It
-  has no destination policy, and sealing it alone changes little.
+  enforces `http(s)`, timeouts, a redirect limit and a 5 MB response cap. Its
+  destinations are listed and blockable, and local addresses ask first
+  (`plugin_net.rs`, [PLUGIN_PERMISSIONS.md](PLUGIN_PERMISSIONS.md) section 4).
+  That keeps plugins from reaching services on your own network unseen; it does
+  not stop a hostile plugin from sending data out.
 - **Plugins run with app privilege once consented.** Trust is pinned to a hash
   of `main.js`, and only a native dialog worded in Rust grants it
   (`commands/plugin_trust.rs`): an enabled plugin can call `trust_plugin`, but

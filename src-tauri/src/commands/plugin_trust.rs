@@ -50,7 +50,13 @@ fn shown(text: &str) -> String {
     format!("{cut}…")
 }
 
-fn trust_message(manifest: &PluginManifest, hash: &str, changed: bool, compat: &Compat) -> String {
+fn trust_message(
+    manifest: &PluginManifest,
+    hash: &str,
+    changed: bool,
+    compat: &Compat,
+    connect: &[String],
+) -> String {
     let author = shown(&manifest.author);
     let by = if author.is_empty() {
         String::new()
@@ -87,6 +93,12 @@ fn trust_message(manifest: &PluginManifest, hash: &str, changed: bool, compat: &
             limits.join("; ")
         ));
     }
+    if !connect.is_empty() {
+        out.push_str(&format!(
+            "\n\nIt keeps your permission to connect to: {}.",
+            shown(&connect.join(", "))
+        ));
+    }
     out.push_str("\n\nContinue only if you chose to enable it.");
     out
 }
@@ -114,9 +126,15 @@ fn trust_with(
     let hash = sha256_hex(&main);
     verify_expected_hash(&hash, expected_hash)?;
 
-    let pinned = {
+    let (pinned, connect) = {
         let cfg = config.lock().unwrap_or_else(|e| e.into_inner());
-        pinned_hash(&cfg, vault_id, plugin_id).cloned()
+        let connect: Vec<String> = cfg
+            .plugin_permissions
+            .get(vault_id)
+            .and_then(|saved| saved.connect.get(plugin_id))
+            .map(|keys| keys.iter().cloned().collect())
+            .unwrap_or_default();
+        (pinned_hash(&cfg, vault_id, plugin_id).cloned(), connect)
     };
     // Switching a trusted plugin off and on again grants nothing new.
     if pinned.as_deref() == Some(hash.as_str()) {
@@ -132,7 +150,8 @@ fn trust_with(
         ));
     }
     let compat = compat::scan(&main, manifest.is_desktop_only);
-    if !confirm(&trust_message(&manifest, &hash, pinned.is_some(), &compat)) {
+    let message = trust_message(&manifest, &hash, pinned.is_some(), &compat, &connect);
+    if !confirm(&message) {
         return Ok(false);
     }
 

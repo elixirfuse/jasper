@@ -75,6 +75,9 @@ pub struct VaultSession {
     /// Held for each load-edit-save of `.jasper/core-plugins.json`
     /// (`plugins::update_core_plugins`).
     pub(crate) core_plugins_lock: Mutex<()>,
+    /// Addresses plugins reached in this vault, and unsaved answers. Replaced,
+    /// not emptied, on teardown: a request still running keeps its own.
+    plugin_net: Mutex<Arc<crate::plugin_net::NetSession>>,
     /// Cloud sync for this vault: the background thread, when one is running.
     #[cfg(feature = "sync")]
     pub(crate) sync: crate::sync::cloud::runner::SyncSlots,
@@ -101,6 +104,7 @@ impl VaultSession {
             export: Default::default(),
             publish: Default::default(),
             core_plugins_lock: Mutex::new(()),
+            plugin_net: Default::default(),
             #[cfg(feature = "sync")]
             sync: Default::default(),
         }
@@ -174,6 +178,11 @@ impl VaultSession {
         self.import.reset();
         self.export.reset();
         self.publish.reset();
+        *self.plugin_net.lock().unwrap_or_else(|e| e.into_inner()) = Arc::default();
+    }
+
+    pub(crate) fn plugin_net(&self) -> Arc<crate::plugin_net::NetSession> {
+        Arc::clone(&self.plugin_net.lock().unwrap_or_else(|e| e.into_inner()))
     }
 }
 

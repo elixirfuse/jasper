@@ -822,7 +822,7 @@ Refreshed after the `plugin_safety_compatibility` merge — most of the 2026-12-
 
 - **`Component`** surface is 1:1 with the documented API (load/unload idempotence, LIFO teardown, `register*` family, `addChild`/`removeChild`).
 - **`Vault` events work**: the watcher bridge (`src/js/core/listeners.js`) triggers `create`/`modify`/`delete`/`rename` on `app.vault` per file after each change batch.
-- **`requestUrl`/`request`** keep the documented request shape (`method`, `headers`, `body`, `contentType`, `throw`) with a Rust proxy standing in for Electron `net.request`.
+- **`requestUrl`/`request`** keep the documented request shape (`method`, `headers`, `body`, `contentType`, `throw`) with a Rust proxy standing in for Electron `net.request`. A call rejects with an `Error` when the user blocked the host or refused a connection to this computer or the local network; such a call can wait on a dialog ([PLUGIN_PERMISSIONS.md](PLUGIN_PERMISSIONS.md)).
 - **`prepareFuzzySearch`/`prepareSimpleSearch`** implement the 1.15 diacritic/Latin-transliteration folding semantics.
 - **Manifest forward-compat**: unknown fields survive round-trips via the Rust `#[serde(flatten)]` catch-all, and `authorUrl`/`fundingUrl` are accepted and preserved.
 - **`registerPropertyType`** mirrors the in-memory property-type registry (1.16-era, undocumented in the snapshot; Jasper's variant is also in-memory and unload-cleaned).

@@ -320,6 +320,7 @@ async function _initCommunityPluginsPanel() {
   if (!window.__TAURI__) return;
 
   const gen = ++_communityPanelRenderGen;
+  if (typeof _initPluginConnections === 'function') _initPluginConnections();
   _bindCommunityListDelegation(listEl);
 
   let plugins = [];

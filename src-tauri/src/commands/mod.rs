@@ -34,6 +34,8 @@ pub mod paste;
 pub mod periodic;
 /// Community plugin catalog: browse, install, update (GitHub-only).
 pub mod plugin_catalog;
+/// Plugin `requestUrl`, its connection questions and the Settings list.
+pub mod plugin_permissions;
 /// Trusting a community plugin: the native confirm and the pinned hash.
 pub mod plugin_trust;
 /// Tauri command handlers for the plugin system (discovery/listing).
@@ -90,6 +92,7 @@ pub use meta_snapshot::*;
 pub use paste::*;
 pub use periodic::*;
 pub use plugin_catalog::*;
+pub use plugin_permissions::*;
 pub use plugin_trust::*;
 pub use plugins::*;
 pub use publish::*;

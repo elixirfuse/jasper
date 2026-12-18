@@ -10,7 +10,7 @@ not code you can use yet.
 | Part | State |
 |---|---|
 | Trusting a plugin through a native dialog | **Built** |
-| Grants (run, connect), the Settings list, the host log | Planned, step 2 |
+| Connection list, blocking, and questions for local addresses | **Built** |
 | Running programs (`child_process`), starting with Git | Planned, step 3 |
 | Claudian and Copilot's local agents | Open question, step 4 |
 
@@ -20,9 +20,11 @@ not code you can use yet.
   that exact version of its code.
 - The approval is a system dialog. A plugin can ask for it but cannot click it
   or change its wording.
+- A plugin's `requestUrl` calls are listed in Settings and can be blocked. One
+  to your own computer or local network asks first.
 - No plugin can start a program today. The plan is to allow it per program,
   after asking you.
-- **This is informed consent, not a sandbox.** Section 5 says what it cannot
+- **This is informed consent, not a sandbox.** Section 6 says what it cannot
   protect you from.
 
 ## 2. Levels
@@ -33,12 +35,12 @@ Each level includes the ones above it.
 |---|---|---|---|
 | **0. Off** | Nothing. Its files are on disk but its code never runs | Default, also for plugins that arrive through a synced vault | Built |
 | **1. Trusted** | Run inside Jasper's page: read and change the whole vault, call Jasper's own commands, connect to the internet | "Trust Plugin" in the native dialog | Built |
-| **2. Connect, controlled** | Same as level 1, but the hosts it contacts are listed and can be blocked. Your own computer and local network always ask | Settings, per host | Planned |
+| **2. Connect, controlled** | Same as level 1, but the hosts it contacts are listed and can be blocked. Your own computer and local network always ask | Settings, and a native dialog for local addresses | Built |
 | **3. Run one program** | Start one named program, such as `git` | Native dialog: once, always, or no | Planned |
 | **4. Run anything** | Start a shell, an interpreter or an AI agent (`sh`, `node`, `python`, `claude`). **This is full access to your computer** | Same dialog, with a stronger warning | Planned |
 
-Level 2 narrows level 1; it does not add a right. Today a trusted plugin may
-contact any `http(s)` address and nothing is recorded.
+Level 2 narrows level 1; it does not add a right, and it applies to every
+trusted plugin.
 
 The line between 3 and 4 is about honesty, not enforcement. Level 3 programs can
 often be talked into running others: `git` runs hooks and commands named in
@@ -93,7 +95,53 @@ in the vault's `.jasper/` folder: that folder syncs, so another device could
 approve its own plugin. `.jasper/community-plugins.json` holds only the on/off
 list, and being on that list is not enough to run.
 
-## 4. How program and network permissions will work *(Planned)*
+## 4. Connections
+
+Settings > Community plugins > Connections lists every address plugins reached
+through `requestUrl` since the vault was opened, plus your saved choices.
+
+| Address | What happens |
+|---|---|
+| On the internet | Allowed and listed. With "Ask before new connections" on (off by default), the first contact asks |
+| This computer or the local network | Always asks first |
+| Blocked | Refused for **every** plugin, on every port. Beats any permission |
+
+The question is a native dialog with three answers: *Allow for Now* (until the
+vault closes), *Always Allow* (saved) and *Don't Allow* (not asked again until
+the vault is reopened). An answer covers one plugin, one host and one port.
+
+How it is wired:
+
+```
+requestUrl()           each plugin gets its own `obsidian` module, which adds its id
+   v
+plugin_request_url     commands/plugin_permissions.rs
+   v
+GateResolver           plugin_net.rs: runs inside the HTTP client's name lookup
+   |-- allowed          -> connect, count it
+   |-- blocked, refused -> error, count it
+   `-- unknown          -> stop, ask, then send the request again
+```
+
+- **The check sits in the name lookup**, so it sees every redirect and the
+  address really connected to. A public name that points at `192.168.1.1` asks.
+- **The 30 s limit does not run while the dialog is open.** The attempt ends
+  before the question, and a new one starts after it.
+- **A `POST` stopped at a later redirect is not repeated,** since the first
+  server already acted on it. The call fails; the answer counts for the next one.
+- **Anything that loosens a rule needs a native dialog:** allowing, unblocking,
+  turning the switch off. The page may block, and remove permissions.
+- Saved choices are in `jasper.json` (`plugin_permissions`). The list itself is
+  in memory, at most 500 addresses. Uninstalling a plugin removes its
+  permissions and keeps blocks. If its code changes, the trust dialog names the
+  addresses it may still reach.
+- `198.18.0.0/15` does not count as local: some proxy tools answer every name
+  with it.
+
+Not in the list: what Jasper itself contacts, and other ways out of the app
+(section 6).
+
+## 5. How program permissions will work *(Planned)*
 
 1. **Install.** Obsidian's manifest has no permissions field, so Jasper scans
    `main.js` (`plugin_catalog/compat.rs`) and adds a short table of known
@@ -116,18 +164,16 @@ list, and being on that list is not enough to run.
 4. **Undo.** Settings lists grants, running programs (with Stop) and recent
    runs. The page may revoke a grant; only a native dialog may add one.
 
-Grants will sit beside the trust records in `jasper.json`. When a plugin's code
-changes, its grants are shown again and kept only if you confirm them.
+Grants will sit beside the connection choices in `jasper.json`. When a plugin's
+code changes, its grants are shown again and kept only if you confirm them.
 
-**Connections** are recorded first and blocked on request. Asking about every
-new host would interrupt many plugins that work today and teach people to click
-Allow without reading.
-
-## 5. What this cannot promise
+## 6. What this cannot promise
 
 - **Jasper cannot prove which plugin is asking.** All plugins share one page,
   and commands pass through page code another plugin can replace. If you allow
-  `git` for one plugin, treat it as allowed for every enabled plugin.
+  `git` or an address for one plugin, treat it as allowed for every enabled
+  plugin. The name in the connection list is likewise what the plugin said, and
+  that is why a block applies to all of them.
 - **Allowing a program usually means allowing what that program can do,** which
   is whatever you can do.
 - **Blocking a host does not stop data leaving.** A trusted plugin has other
@@ -138,7 +184,7 @@ expect to share the app's page, so almost none would work. The practical rule:
 enable few plugins, and grant level 4 only to ones you would install as a
 program.
 
-## 6. Node.js and `child_process`
+## 7. Node.js and `child_process`
 
 Most plugins that fail in Jasper fail here.
 
@@ -185,12 +231,15 @@ A permission does not supply a missing module. Granting `run` gives a plugin
 | **Copilot** local agents | `child_process`, `net`, sync file calls | Chat works today; agents depend on step 4 |
 | **Templater** shell commands | `child_process` through a shell | Possible after step 3, at level 4 |
 
-## 7. Working on this code
+## 8. Working on this code
 
 | What | Where |
 |---|---|
 | Trust command, dialog text, re-checks | `src-tauri/src/commands/plugin_trust.rs`, tests in `plugin_trust_tests.rs` |
-| Hashing, status, verified read of `main.js`, `plugin_request_url` | `src-tauri/src/commands/plugins.rs` |
+| Hashing, status, verified read of `main.js`, the HTTP agent and its limits | `src-tauri/src/commands/plugins.rs` |
+| Connection rules, list, per-hop check | `src-tauri/src/plugin_net.rs` |
+| `plugin_request_url`, connection dialogs, block and revoke commands | `src-tauri/src/commands/plugin_permissions.rs` |
+| Connections section in Settings | `src/js/settings_panels/plugin_connections.js` |
 | Scan for unsupported modules | `src-tauri/src/plugin_catalog/compat.rs` |
 | Stored records | `GlobalConfig` in `src-tauri/src/config/types.rs` |
 | `require()` map and stand-ins | `src/js/plugins/plugin_loader.js`, `node_standins.js`, `node_polyfills.js`, `node_crypto.js`, `vault_fs_shim.js` |

@@ -95,6 +95,10 @@ let trustCalls = [];
 let _trustAnswer = true; // what the native trust dialog would return
 let setCommunityCalls = [];
 
+// What plugin_connections answers, and the changes the panel asked for.
+let _connections = { ask_new_hosts: false, truncated: false, connections: [] };
+let connectionCalls = [];
+
 window.__TAURI__ = {
   core: {
     invoke(cmd, args) {
@@ -118,6 +122,16 @@ window.__TAURI__ = {
             case 'plugin_catalog_install':
               resolve({ id: args.id, name: 'Cat Plugin', version: '2.0.0', author: 'A',
                         dir: '/vault/.jasper/plugins/' + args.id, main_hash: 'abc' });
+              break;
+            case 'plugin_connections':
+              resolve(JSON.parse(JSON.stringify(_connections)));
+              break;
+            case 'plugin_block_host':
+            case 'plugin_unblock_host':
+            case 'plugin_revoke_connection':
+            case 'plugin_set_ask_new_hosts':
+              connectionCalls.push([cmd, args]);
+              resolve(undefined);
               break;
             case 'revoke_plugin_trust':
               resolve(undefined);
@@ -153,6 +167,7 @@ window.__TAURI__ = {
 <script src="../js/api/api.js"></script>
 <script src="../js/api/api_settings.js"></script>
 <script src="../js/settings_panels/community_plugins.js"></script>
+<script src="../js/settings_panels/plugin_connections.js"></script>
 <script src="../js/settings_panels/settings_ui_plugins.js"></script>
 <script src="../js/settings_panels/plugin_catalog_ui.js"></script>
 
@@ -290,6 +305,61 @@ async function runTests() {
   ok = await catalogRun(false, UPDATE);
   assert('update not trusted: files kept for a later re-enable',
     ok === true && trustCalls.length === 1 && uninstallCalls.length === 0, seen());
+
+  // ── Scenario 9: the connections list ───────────────────────────────
+  const hostile = '"><img src=x onerror="window.__pwned=1">';
+  const row = (plugin, address, state, more) => (
+    { plugin, address, state, requests: 0, refused: 0, local: false, ...more });
+  _connections = { ask_new_hosts: true, truncated: true, connections: [
+    row('git', 'api.example.com', 'open', { requests: 3, refused: 1 }),
+    row('copilot', 'localhost:11434', 'always', { local: true }),
+    row('', 'bad.example', 'blocked'),
+    row('zotero', '127.0.0.1:23119', 'for_now'),
+    row(hostile, hostile, 'denied'),
+  ] };
+  content.innerHTML = SETTINGS_PANELS['community-plugins'];
+  await _initPluginConnections();
+  const conn = [...$('plugin-connections-list').querySelectorAll('.settings-item')];
+  const text = conn.map(r => r.querySelector('.settings-item-desc').textContent);
+  const actions = conn.map(r => [...r.querySelectorAll('button')].map(b => b.dataset.connectionAction).join());
+  assert('counts, network and state are shown', text[0] === 'git · Requests: 3 · Refused: 1'
+    && text[1] === 'copilot · Local network · Always allowed'
+    && text[2] === 'Unknown plugin · Blocked', JSON.stringify(text));
+  assert('each state offers the right buttons',
+    JSON.stringify(actions) === JSON.stringify(['block', 'revoke,block', 'unblock', 'revoke,block', 'block']),
+    JSON.stringify(actions));
+  assert('names and addresses are text, never markup',
+    !$('plugin-connections-list').querySelector('img') && !window.__pwned
+      && conn[4].querySelector('.settings-item-label').textContent === hostile);
+  assert('switch, overflow note and empty note follow the answer',
+    $('plugin-connections-ask').checked && !$('plugin-connections-truncated').hidden
+      && $('plugin-connections-empty').hidden);
+
+  async function act(run) {
+    connectionCalls = [];
+    run();
+    for (let i = 0; i < 100 && !connectionCalls.length; i++) await new Promise(r => setTimeout(r, 10));
+    await new Promise(r => setTimeout(r, 30)); // the re-render that follows
+    return JSON.stringify(connectionCalls);
+  }
+  const press = (i, action) => () => $('plugin-connections-list')
+    .querySelectorAll('.settings-item')[i].querySelector(`[data-connection-action="${action}"]`).click();
+  let sent = await act(press(0, 'block'));
+  assert('Block names the address', sent === '[["plugin_block_host",{"address":"api.example.com"}]]', sent);
+  sent = await act(press(2, 'unblock'));
+  assert('Unblock names the address', sent === '[["plugin_unblock_host",{"address":"bad.example"}]]', sent);
+  sent = await act(press(1, 'revoke'));
+  assert('Remove permission names plugin and address',
+    sent === '[["plugin_revoke_connection",{"pluginId":"copilot","address":"localhost:11434"}]]', sent);
+  // The user keeps the question on: Rust still answers ask_new_hosts = true.
+  sent = await act(() => $('plugin-connections-ask').click());
+  assert('the switch shows the setting in force, not the click',
+    sent === '[["plugin_set_ask_new_hosts",{"ask":false}]]' && $('plugin-connections-ask').checked, sent);
+
+  _connections = { ask_new_hosts: false, truncated: false, connections: [] };
+  await _initPluginConnections();
+  assert('an empty list says so', !$('plugin-connections-empty').hidden
+    && $('plugin-connections-truncated').hidden && !$('plugin-connections-ask').checked);
 
   printResults();
 }

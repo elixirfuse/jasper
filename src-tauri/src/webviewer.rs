@@ -59,7 +59,7 @@ pub fn validate_web_url(raw: &str) -> Result<Url, String> {
 
 /// True for addresses on the public internet. Loopback, private, link-local
 /// (cloud metadata lives there) and other reserved ranges are refused.
-fn is_public_ip(ip: IpAddr) -> bool {
+pub(crate) fn is_public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let [a, b, ..] = v4.octets();

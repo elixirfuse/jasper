@@ -57,11 +57,13 @@ Obsidian's loader (`app.js` `zoe` + `_oe`) provides **13 active modules**, **12 
 | `@lezer/common`, `@lezer/lr`, `@lezer/highlight` | Live Lezer parser/highlight packages | **Live** shared instances from `src/vendor/cm-editor.bundle.js` |
 | Deprecated CM6 aliases (12 total: `@codemirror/fold`, `@codemirror/history`, `@codemirror/closebrackets`, etc.) | Mapped in `_oe` with deprecation warning | Mapped in `JasperEditor.deprecatedAliases` with warn-once diagnostic |
 | `@codemirror/collab` | Live CM6 collab module | **Not bundled** (throws `require('@codemirror/collab') is not supported`) |
-| `path`, `events`, `buffer`, `util`, `url`, `querystring`, minimal `os` (plus `node:` prefixes) | Resolved via Node.js on desktop | Pure-JS browser polyfills (`node_polyfills.js`, POSIX paths, `EventEmitter`, `Buffer`, `util.promisify`/`inherits`/`types`, `URL`, minimal `os.platform()`/`EOL`; zero IPC or OS access) |
+| `path`, `events`, `buffer`, `util`, `url`, `querystring`, minimal `os` (plus `node:` prefixes) | Resolved via Node.js on desktop | Pure-JS browser polyfills (`node_polyfills.js`, POSIX paths, `Buffer`, `util.promisify`/`inherits`/`types`, `URL`, minimal `os.platform()`/`EOL`; `events` in `node_events.js`: `EventEmitter` plus Node's module-level `once`, `on`, `setMaxListeners`, `getMaxListeners`, `getEventListeners`, `listenerCount`, `addAbortListener`, `defaultMaxListeners`, `captureRejectionSymbol`, `errorMonitor`; zero IPC or OS access) |
 | `fs`, `fs/promises` (and `node:fs` / `node:fs/promises`) | Full OS filesystem access | **Vault-scoped async shim** (`vault_fs_shim.js` routed via `app.vault.adapter`); rejects paths outside the vault (`..`, external/Windows paths) with `EACCES` and throws `ENOTSUP` on `readFileSync`/`writeFileSync` |
 | `child_process`, `electron`, `net`, `http`, `https`, `tls`, `crypto`, `vm`, native addons | Resolved via Electron/Node on desktop | **Never provided** (throws `require(...) is not supported`; flagged up front in `compat.rs`) |
+| Global `window.require` | Electron's Node `require`, on `window` | **Not defined.** Code that calls it unguarded fails at eval (Importer 3.2.0); QuickAdd, Templater, TaskNotes, Smart Connections and Editing Toolbar feature-test it first and degrade. `compat.rs` reports `window.require` before install |
 
 **Loader lifecycle differences:**
+- **Load failures are shown:** a module Jasper refuses throws an error carrying `code: 'JASPER_UNSUPPORTED_MODULE'` and `module`; any eval or `onload` failure is recorded per plugin and shown in Settings → Community plugins, with one notice per load run (Obsidian shows a notice per plugin).
 - **CommonJS default unwrapping:** Both Obsidian and Jasper unwrap `exports.default` when present alongside `module.exports = PluginClass`.
 - **Load vs CSS order:** Obsidian runs `await plugin.load()` then `await plugin.loadCSS()`; Jasper runs `await instance.loadCSS()` before `await instance.load()` so styles are present before `onload()` builds DOM.
 - **Strict mode / `this`:** Jasper does not force `"use strict"` on plugin code (bundles carry their own directive) and binds top-level `this` to `module.exports`.
@@ -135,32 +137,60 @@ Jasper tracks **32 core plugin IDs** in `CORE_PLUGIN_DEFAULTS` (`src-tauri/src/p
 | **Network / Web-clipper plugins** | **Medium** (HTTP via `requestUrl`) | `requestUrl()` proxies HTTP/HTTPS through Rust (`ureq`), bypassing webview CORS while keeping `connect-src` locked down. |
 | **Desktop-only Node/Electron plugins** (Obsidian Git, Templater system shell) | **Incompatible** | Jasper runs in a Tauri webview with no `child_process`, `electron`, `http`/`net` servers, or outside-vault filesystem access (by design). |
 
-### Compatibility Corpus (20 Popular Plugins)
+### Compatibility Corpus (Top 25 Community Plugins)
 
-Tested headlessly in Playwright against Jasper's real plugin loader (`plugin_loader.js`), CM6 bundle (`cm-editor.bundle.js`), `obsidian` API shims, `MetadataCache`, live `MarkdownView`, Node polyfills, and seeded test vault:
+**Baseline: 2026-12-18, commit `40aafd3`.** A live run, not a headless one: a debug app bundle (real WKWebView, real Rust backend) with a throwaway vault, all 25 plugins plus a probe plugin enabled together. The probe records console errors, page errors, rejections and Notices per plugin, opens every settings tab in the real settings modal, every registered view, and 8 fixture notes in editing and reading view (see [How to re-run](#how-to-re-run-the-corpus)).
 
-| Plugin ID | Tested Version | Status | Observed Behavior & Notes |
-|---|---|---|---|
-| `obsidian-reading-time` | 1.1.2 | **Works** | Loads cleanly; renders `"1 min read"` in `.status-bar`, 1 command, 1 setting tab (`display()` OK). |
-| `dataview` | 0.5.68 | **Works** | Loads cleanly; registers 3 commands, 1 CM6 extension, 4 post-processors, setting tab; executes `LIST FROM #work` block into rendered `<div class="block-language-dataview"><ul>...`. |
-| `obsidian-tasks-plugin` | 8.7.0 | **Works** | Loads cleanly; registers 16 commands, 1 CM6 extension, 2 post-processors; renders `tasks` query block in reading view. (Setting tab opens empty on unseeded settings in harness.) |
-| `nldates-obsidian` | 0.6.4 | **Loads** | `onload()` & setting tab pass with 0 errors; registers 8 commands (`moment` date parsing ready). |
-| `obsidian-style-settings` | 1.0.9 | **Loads** | `onload()` & setting tab pass with 0 errors; registers 1 command and 1 view (`registerView`). |
-| `obsidian-minimal-settings` | 9.0.0 | **Loads** | `onload()` passes with 0 errors (`app.vault.getConfig` wired); registers 51 commands. |
-| `table-editor-obsidian` | 0.23.2 | **Loads** | `onload()` & setting tab pass with 0 errors; registers 22 commands, 1 view, and 1 live CM6 extension. |
-| `homepage` | 4.6.0 | **Loads** | `onload()` passes with 0 errors (`app.internalPlugins` wired); registers 3 commands. |
-| `quickadd` | 2.35.0 | **Loads** | `onload()` passes with 0 errors (`SettingPage` alias wired); registers 7 commands. |
-| `tag-wrangler` | 0.6.5 | **Loads** | `onload()` & `onLayoutReady()` pass with 0 errors (`registerHoverLinkSource`, `metadataCache.getCachedFiles()`). |
-| `obsidian-linter` | 1.35.0 | **Loads** | `onload()` passes with 0 errors (`CodeMirrorAdapter.commands`, `app.commands.commands`); registers 8 commands and 1 view. |
-| `obsidian-icon-folder` | 2.14.7 | **Loads** | `onload()` & setting tab pass with 0 errors (`obsidian.getIcon` SVG element + `tokenClassNodeProp`); registers 1 command, 2 CM6 extensions, 2 post-processors. |
-| `obsidian-excalidraw-plugin` | 2.30.0 | **Loads** | `onload()` passes with 0 errors (`hotkeyManager`, `MarkdownRenderer.render`); registers 79 commands, 2 views, 1 CM6 extension, 1 post-processor (`settingTab.display()` hits `querySelectorAll` error on unseeded settings). |
-| `obsidian-outliner` | 4.13.1 | **Partial** | `onload()` attaches 11 CM6 extensions and 7 commands (`Leaf.getContainer()` wired); logs non-fatal `Vim adapter not found`. |
-| `calendar` (`calendar-beta`) | 2.0.0 | **Partial** | `onload()` registers 3 commands, 1 view, and setting tab (`Vault.recurseChildren`); page error queries Obsidian-specific `.app-container` selector. |
-| `obsidian-kanban` | 2.0.51 | **Partial** | `onload()` registers 9 commands, 1 view, and setting tab (`embedByExtension.md.showEditor`, `Scope.keys`); `onunload()` throws on Obsidian internal `viewStateReceivers.remove`. |
-| `omnisearch` | 1.32.0 | **Partial** | `onload()` registers 2 commands and setting tab (`vault.getFiles()`) and builds index; catches and logs optional `require('http')` API server unsupported. |
-| `periodic-notes` | 0.0.17 | **Unsupported** | Released build throws `Cannot read properties of undefined (reading 'format')` in upstream `v0.0.17` migration path when no legacy config exists. |
-| `templater-obsidian` | 2.27.0 | **Untested** | Gets a `child_process` stand-in that loads and throws when called, so shell commands fail and nothing is executed. The compatibility warning stays. Not re-run against the real plugin. |
-| `obsidian-git` | 2.44.0 | **Unsupported** | Rejected cleanly by `plugin_loader.js`: `require('child_process') is not supported` (expected control; requires native git subprocess). |
+- **Selection:** the 25 most downloaded plugins in Obsidian's `community-plugin-stats.json`.
+- **Version rule:** the version named in each repo's HEAD `manifest.json`, which is what Obsidian (and Jasper's catalog) installs, not the GitHub "latest release". They differ: Calendar's latest GitHub release is a 2.0.0 beta whose manifest id is `calendar-beta`, while Obsidian installs 1.5.10.
+- **Load order** is alphabetical by id; one plugin throwing in `onload` does not stop the others.
+
+Totals at baseline: **19/25 load, 6 fully work**, 2 are refused by design (Git, Claudian). Every other row has a concrete gap. The **Post-fix** column is for the re-run after the 2026-12-18 fix branches land; `TBD` means not re-run yet.
+
+| # | Plugin (`id`) | Version | Loads | Baseline 2026-12-18 | Post-fix |
+|---|---|---|---|---|---|
+| 1 | Excalidraw (`obsidian-excalidraw-plugin`) | 2.30.1 | yes | **Broken**: cannot create a drawing (`vault.getAbstractFileByPathInsensitive` missing) | TBD |
+| 2 | Templater (`templater-obsidian`) | 2.27.0 | yes | **Partial**: settings render; layout-ready init throws (ribbon actions, `internalPlugins.getEnabledPluginById`). Gets a `child_process` stand-in that throws when called, so shell commands never run | TBD |
+| 3 | Dataview (`dataview`) | 0.5.68 | yes | **Partial**: LIST by tag and inline queries work; any `FROM "folder"` query returns nothing | TBD |
+| 4 | Tasks (`obsidian-tasks-plugin`) | 8.7.0 | yes | **Broken display**: cache warm (9 tasks), but a `tasks` block renders an empty div; settings fine | TBD |
+| 5 | Copilot (`copilot`) | 4.2.0 | no | `onload` throws `n[D5n]` (not diagnosed) | TBD |
+| 6 | Git (`obsidian-git`) | 2.45.0 | no | **Refused by design**: `require('child_process')` | TBD |
+| 7 | Advanced Tables (`table-editor-obsidian`) | 0.23.2 | yes | **Works** (toolbar view, settings, table widget) | TBD |
+| 8 | Calendar (`calendar`) | 1.5.10 | yes | **Partial**: view renders; settings stop after row 1 (`window._bundledLocaleWeekSpec` missing) | TBD |
+| 9 | TaskNotes (`tasknotes`) | 5.2.0 | no | `app.secretStorage` missing | TBD |
+| 10 | Claudian (`realclaudian`) | 2.3.61 | no | **Refused by design** (desktop-only, drives the Claude CLI as a subprocess). Baseline died earlier, at eval, on the missing static `events.setMaxListeners` | TBD |
+| 11 | Style Settings (`obsidian-style-settings`) | 1.0.9 | yes | **Works** ("No style settings found" is correct with no theme) | TBD |
+| 12 | Kanban (`obsidian-kanban`) | 2.0.51 | yes | **Broken**: board blank (`workspace.editorSuggest.suggests` missing, then a Preact ref crash); settings blank (`t.enabled`) | TBD |
+| 13 | QuickAdd (`quickadd`) | 2.35.1 | yes | **Partial**: settings migration fails on load (Notice shown) | TBD |
+| 14 | Remotely Save (`remotely-save`) | 0.5.25 | yes | **Works** (settings 112 rows); first-run modal buttons render as plain text | TBD |
+| 15 | Iconize (`obsidian-icon-folder`) | 2.14.7 | no | `onload` rejects with a raw `{code:"Io", "No such file or directory"}` (path not diagnosed) | TBD |
+| 16 | Editing Toolbar (`editing-toolbar`) | 4.1.16 | yes | **Broken display**: no toolbar mounted in the editor (`positionStyle: top`), only a status bar item | TBD |
+| 17 | Omnisearch (`omnisearch`) | 1.32.0 | yes | **Works**; its optional HTTP API server is refused (expected) | TBD |
+| 18 | Importer (`obsidian-importer`) | 3.2.0 | no | Eval fails on Electron's global `window.require("node:crypto")`. Jasper has a native importer | TBD |
+| 19 | Minimal Settings (`obsidian-minimal-settings`) | 9.0.0 | yes | **Partial**: settings throw (`app.plugins.manifests` missing) | TBD |
+| 20 | Outliner (`obsidian-outliner`) | 4.16.6 | yes | **Works** (indent guides, 11 CM6 extensions) | TBD |
+| 21 | Homepage (`homepage`) | 4.6.0 | yes | **Partial**: settings throw (`setErrorMessage` missing on a `Setting`) | TBD |
+| 22 | Linter (`obsidian-linter`) | 1.35.0 | yes | **Works** (settings 28 rows, diff view) | TBD |
+| 23 | Smart Connections (`smart-connections`) | 4.7.2 | no | `onload`: "Attempted to assign to readonly property" in its settings-tab constructor (likely getter-only `SettingTab.id`/`name`) | TBD |
+| 24 | Notebook Navigator (`notebook-navigator`) | 3.6.2 | yes | **Broken**: main view blank; IndexedDB init fails (`app.appId` undefined); settings throw (`s.addClass`) | TBD |
+| 25 | Recent Files (`recent-files-obsidian`) | 1.7.10 | yes | **Partial**: view mounts but stays empty after opening 8 notes | TBD |
+
+Before 2026-12-18 a plugin that failed to load only logged to the console: its Settings row still looked enabled and healthy. Now the loader records the first line of the error per plugin (`window._pluginLoadError(id)`), Settings → Community plugins shows it under the plugin, a module Jasper refuses is named ("it needs the Node.js module `child_process`"), and one notice per load run lists the plugins that failed.
+
+**API version.** Jasper reports `apiVersion` `1.16.0` (Obsidian 1.15.1's early-access number). Every corpus plugin's `minAppVersion` is at or below 1.15.0, so none hits the loader's "requires API" warning. Plugins that branch on `requireApiVersion` take the newest path: Excalidraw (1.13.0: declarative settings; 1.12.2 and TaskNotes 1.12.2: `registerCliHandler`, feature-tested first), TaskNotes (1.10.1: Bases views, recorded but not rendered), Importer (1.14.0: Kanban base views), Iconize (1.7.2: `WorkspaceLeaf.loadIfDeferred()`, which Jasper does not implement), Editing Toolbar (0.15.0: `activeWindow`, `MenuItem.setSection`), Remotely Save (1.0.0: `requestUrl` instead of local CORS bypass). Lowering the reported version would push these plugins onto older paths that Jasper supports no better, so it stays.
+
+### How to re-run the corpus
+
+The harness, bundles and fixture vault live in the main checkout under `reference/plugin-corpus/` (gitignored): `plugins/<id>/` (HEAD-manifest bundles), `vault-fixture/` plus `vault-fixture-community-plugins.json`, and `harness/` (`probe-main.js`, `reseed.sh`, `pq.sh`, `top25.json`, earlier `run*-report.json`). The plugins are downloaded third-party code: run them only inside the test app.
+
+1. Build a debug bundle with its own identifier, from `src-tauri/` (a separate identifier means a separate config folder, so the real `jasper.json` is never touched; use a unique suffix when several runs share the machine):
+   `cargo tauri build --debug --bundles app --no-sign --config '{"identifier":"com.whit3rabbit.jasper.livecheck-<name>","bundle":{"fileAssociations":[]},"plugins":{"deep-link":{"desktop":{"schemes":[]}}}}'`
+2. Copy `vault-fixture/` to a scratch folder, copy each `plugins/<id>/` into its `.jasper/plugins/<id>/`, and the fixture list into `.jasper/community-plugins.json`. Add the probe as `.jasper/plugins/aaa-jasper-probe/` (`probe-main.js` as `main.js`, plus a manifest); its id sorts first, so it loads first.
+3. Write `~/Library/Application Support/com.whit3rabbit.jasper.livecheck-<name>/jasper.json` with one `vaults` entry (`open: true`) pointing at the scratch vault, then run `harness/reseed.sh` (edit its paths and vault id first). It copies the probe in and pins `trusted_plugins` / `trusted_plugin_hashes` for every plugin, keyed by vault id. Rerun it after any `main.js` changes, or the plugin reads as `changed` and is skipped.
+4. `open -g target/debug/bundle/macos/jasper.app`. The probe sweeps settings tabs, views and notes, then writes `probe-report.json` at the vault root. `touch probe-skip-run` in the vault to skip the sweep.
+5. `harness/pq.sh 'return app.plugins.enabledPlugins'` evaluates JS in the running app: it writes `probe-cmd.js` to the vault root and waits for `probe-out.json` (`{ok, value | error}`). Truncate `probe-out.json`, never delete it from the shell (the adapter answers from a cached file list, so a deleted file cannot be rewritten until restart).
+
+Caveats: a window in the background reports `document.hidden`, so CSS animations sit at frame 0 in captures (the settings modal looks invisible); that is not a bug. Restore `jasper.json` from a backup after a run.
 
 ---
 

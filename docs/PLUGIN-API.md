@@ -726,9 +726,9 @@ When `vendor/cm-editor.bundle.js` is loaded, `require()` returns the **exact liv
 
 ### Safe Node Polyfills & Vault-Scoped `fs`
 
-- Pure-JS browser polyfills (`path`, `events`, `buffer`, `util`, `url`, `querystring`, minimal `os.platform()`/`EOL`, and `node:` prefixes; frozen `process` with `env.NODE_ENV === 'production'` and global `Buffer`/`global`). Zero OS or IPC access.
+- Pure-JS browser polyfills (`path`, `events` (with Node's module-level `once`/`on`/`setMaxListeners`/`getEventListeners`/`defaultMaxListeners`/`captureRejectionSymbol`), `buffer`, `util`, `url`, `querystring`, minimal `os.platform()`/`EOL`, and `node:` prefixes; frozen `process` with `env.NODE_ENV === 'production'` and global `Buffer`/`global`). Zero OS or IPC access.
 - `fs`, `fs/promises`, `node:fs`, `node:fs/promises`: strictly confined to the active vault root via `app.vault.adapter`. Paths escaping the vault (`../`, external Unix/Windows paths) throw `EACCES`; sync file I/O (`readFileSync`, `writeFileSync`) throws `ENOTSUP`.
-- **Blocked modules:** `child_process`, `electron`, `net`, `http`, `https`, `tls`, `crypto`, `vm`, and `@codemirror/collab` throw `require(...) is not supported`. One exception: `templater-obsidian` receives a `child_process` stand-in whose every function throws when called.
+- **Blocked modules:** `child_process`, `electron`, `net`, `http`, `https`, `tls`, `crypto`, `vm`, and `@codemirror/collab` throw `require(...) is not supported` (an `Error` with `code: 'JASPER_UNSUPPORTED_MODULE'` and `module` set, which Settings → Community plugins turns into a translated "needs the Node.js module" message). There is no global `window.require`. One exception: `templater-obsidian` receives a `child_process` stand-in whose every function throws when called.
 
 ---
 

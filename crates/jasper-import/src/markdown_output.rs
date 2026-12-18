@@ -1002,7 +1002,16 @@ mod tests {
         let mut extra = Map::new();
         extra.insert("created".into(), Json::String("2024-01-01".into()));
         let merged = merge_note_frontmatter(note, extra);
-        assert!(merged.starts_with("---\ncreated: 2024-01-01\ntitle: A\n---\nbody"));
+        // Key order is not asserted: serde_json's `preserve_order` feature is
+        // on in the app build (genui-lang enables it, and Cargo unifies
+        // features) but off when this crate is tested alone, so the order
+        // differs between `cargo test -p jasper-import` and `--workspace`.
+        assert!(merged.starts_with("---\n"), "{merged}");
+        let (fm, body) = crate::util::parse_front_matter_block(&merged).unwrap();
+        assert_eq!(fm.len(), 2, "{merged}");
+        assert_eq!(fm["title"], "A");
+        assert_eq!(fm["created"], "2024-01-01");
+        assert_eq!(body, "body");
     }
 
     #[test]

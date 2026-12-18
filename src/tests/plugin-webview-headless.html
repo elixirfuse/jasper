@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Plugin &lt;webview&gt; placeholder headless test</title>
+</head>
+<body>
+<!--
+  Smart Connections' StoryModal embeds a remote page in an Electron
+  `<webview src>` on desktop (reference/plugin-corpus smart-connections
+  main.js, `StoryModal.onOpen`). Jasper never loads a remote page in the app.
+  A `webview` made by plugin DOM code (`createEl('webview', ...)` or
+  `document.createElement('webview')`) becomes a translated placeholder whose
+  "Open in browser" button hands the address to `webviewer_open_external`
+  (Rust: validate_web_url + nav_policy::classify, then the OS browser), the
+  same command a Live Preview http(s) link uses. The address is held in a
+  closure, never in a `src` attribute.
+
+  Checks:
+    1. No webview / iframe element and no `src` attribute end up in the DOM;
+       the plugin still reads its address back (`getAttribute('src')`).
+    2. The button invokes `webviewer_open_external` with the address, and no
+       in-app web viewer command.
+    3. A non-http(s) src (javascript:, file:, jasper-vault:) disables the
+       button, and a forced click still invokes nothing.
+    4. The text is translated (I18n), not hardcoded English.
+  The spec also fails on any network request to the remote address.
+-->
+<div id="output"></div>
+<div id="modal-content"></div>
+
+<script>
+'use strict';
+const results = [];
+let failures = 0;
+function assert(label, cond, detail) {
+  const pass = !!cond;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+const invokes = [];
+window.__TAURI__ = {
+  core: { invoke: async (cmd, args) => { invokes.push({ cmd, args }); return null; } },
+};
+</script>
+<script src="../js/api/api.js"></script>
+<script src="../js/api/api_webviewer.js"></script>
+<script src="../js/translations/translations.js"></script>
+<script src="../js/core/l10n.js"></script>
+<script src="../js/obsidian/dom.js"></script>
+
+<script>
+'use strict';
+const REMOTE = 'https://example.invalid/story?id=1';
+
+(async function runTests() {
+  window._installObsidianDomHelpers();
+  const container = document.getElementById('modal-content');
+
+  // ── 1. createEl('webview'), Smart Connections' exact call ────────────
+  const webview = container.createEl('webview', { attr: { src: REMOTE, allowpopups: '' } });
+  webview.style.width = '100%';
+  webview.addEventListener('did-navigate', () => {});
+  assert('no <webview> or <iframe> element is created',
+    !document.querySelector('webview, iframe'), container.innerHTML);
+  assert('no element carries a src attribute',
+    !container.querySelector('[src]') && !container.outerHTML.includes('example.invalid'),
+    container.innerHTML);
+  assert('the plugin still reads its address back',
+    webview.getAttribute('src') === REMOTE && webview.src === REMOTE && webview.hasAttribute('src'));
+  assert('other attributes pass through', webview.hasAttribute('allowpopups'));
+
+  const btn = webview.querySelector('button');
+  assert('the placeholder has an enabled "Open in browser" button',
+    btn && !btn.disabled && btn.textContent === I18n.t('plugin_webview.open_in_browser'),
+    btn ? btn.outerHTML : 'no button');
+
+  // ── 2. The button goes through the policy-checked command ────────────
+  btn.click();
+  await new Promise(r => setTimeout(r, 0));
+  assert('the button invokes webviewer_open_external with the address',
+    invokes.length === 1 && invokes[0].cmd === 'webviewer_open_external' &&
+    invokes[0].args?.url === REMOTE, JSON.stringify(invokes));
+
+  // ── 3. Non-http(s) addresses are refused ──────────────────────────────
+  for (const bad of ['javascript:alert(1)', 'java\tscript:alert(1)', 'file:///etc/passwd',
+    'jasper-vault://tok/a.md', '//example.invalid/x', '']) {
+    invokes.length = 0;
+    const el = document.createElement('webview');
+    el.setAttribute('src', bad);
+    container.appendChild(el);
+    const b = el.querySelector('button');
+    assert(`src ${JSON.stringify(bad)}: button disabled`, b && b.disabled);
+    b.disabled = false; // a forced click must still invoke nothing
+    b.click();
+    await new Promise(r => setTimeout(r, 0));
+    assert(`src ${JSON.stringify(bad)}: nothing is invoked`, invokes.length === 0, JSON.stringify(invokes));
+  }
+
+  // document.createElement path, src set as a property.
+  invokes.length = 0;
+  const viaDoc = document.createElement('WEBVIEW');
+  viaDoc.src = 'http://example.invalid/';
+  container.appendChild(viaDoc);
+  viaDoc.querySelector('button').click();
+  await new Promise(r => setTimeout(r, 0));
+  assert('document.createElement("WEBVIEW") + .src also routes through the command',
+    invokes.length === 1 && invokes[0].args?.url === 'http://example.invalid/', JSON.stringify(invokes));
+  assert('ordinary elements are untouched',
+    document.createElement('div').tagName === 'DIV' && container.createEl('span').tagName === 'SPAN');
+
+  // ── 4. Translated text ───────────────────────────────────────────────
+  I18n.init('de');
+  const de = container.createEl('webview', { attr: { src: REMOTE } });
+  assert('placeholder text follows the UI language',
+    de.textContent.includes(TRANSLATIONS.de['plugin_webview.open_in_browser']) &&
+    de.textContent.includes(TRANSLATIONS.de['plugin_webview.blocked']), de.textContent);
+  I18n.init('en');
+
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const pre = document.createElement('pre');
+    pre.textContent = `${r.pass ? 'PASS' : 'FAIL'}  ${r.label}${r.detail ? ' (' + r.detail + ')' : ''}`;
+    out.appendChild(pre);
+  });
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__ = results;
+})().catch(err => {
+  results.push({ pass: false, label: 'test harness threw', detail: String(err && err.stack || err) });
+  window.__TEST_RESULT__ = 'FAIL';
+  window.__TEST_FAILURES__ = (failures || 0) + 1;
+  window.__TEST_DETAILS__ = results;
+});
+</script>
+</body>
+</html>

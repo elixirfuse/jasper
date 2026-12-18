@@ -142,6 +142,14 @@ window.api = {
     assert('manifests lists installed plugins, enabled or not',
       app.plugins.manifests['trusted-x']?.name === 'Trusted X' && app.plugins.manifests['untrusted-y']?.version === '2.0.0');
     assert('getPluginFolder is the plugins folder', app.plugins.getPluginFolder() === '.jasper/plugins');
+    assert('manifests[id].dir is vault-relative, as in Obsidian (loader-node 2b0d332)',
+      app.plugins.manifests['trusted-x'].dir === '.jasper/plugins/trusted-x', app.plugins.manifests['trusted-x'].dir);
+    const origLoad = window._loadPlugins;
+    let handedDir = null;
+    window._loadPlugins = async (list) => { handedDir = list[0].dir; };
+    await app.plugins.enablePlugin('trusted-x');
+    window._loadPlugins = origLoad;
+    assert('enablePlugin still hands the loader the absolute folder', handedDir === '/v/.jasper/plugins/trusted-x', String(handedDir));
     assert('requestSaveConfig is a no-op function', typeof app.plugins.requestSaveConfig === 'function');
     assert('isEnabled is false before load', app.plugins.isEnabled('trusted-x') === false);
 

@@ -797,9 +797,9 @@ class App {
       // stays unloaded, so this is no way around the per-device trust gate.
       async enablePlugin(id) {
         if (this.isEnabled(id)) return true;
-        const m = this._manifests[id];
-        if (!m || typeof window._loadPlugins !== 'function') return false;
-        await window._loadPlugins([{ id, dir: m.dir }], ws);
+        const dir = this._absDirs?.[id];
+        if (!this._manifests[id] || !dir || typeof window._loadPlugins !== 'function') return false;
+        await window._loadPlugins([{ id, dir }], ws);
         return this.isEnabled(id);
       },
       async disablePlugin(id) {
@@ -904,11 +904,18 @@ class App {
 
   // `list` is list_plugins' result: Obsidian-shaped manifests plus `dir`.
   _syncPluginManifests(list) {
+    // Plugins see Obsidian's vault-relative dir (as the loader hands them
+    // since loader-node 2b0d332); the absolute folder stays private, for
+    // enablePlugin -> _loadPlugins, which still takes it.
     const out = Object.create(null);
+    const absDirs = Object.create(null);
     for (const m of Array.isArray(list) ? list : []) {
-      if (m && typeof m.id === 'string' && m.id) out[m.id] = m;
+      if (!m || typeof m.id !== 'string' || !m.id) continue;
+      absDirs[m.id] = m.dir;
+      out[m.id] = { ...m, dir: `${this.vault.configDir}/plugins/${m.id}` };
     }
     this.plugins._manifests = out;
+    this.plugins._absDirs = absDirs;
   }
 
   _syncFromJasper(vaultName, fileList, resourceToken, vaultRoot) {

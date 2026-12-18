@@ -720,7 +720,7 @@ Plugins can `require()` these module paths in addition to `'obsidian'`:
 
 When `vendor/cm-editor.bundle.js` is loaded, `require()` returns the **exact live module namespaces** used by Jasper's own CM6 editor (so `EditorState`, `StateField`, `Decoration`, `ViewPlugin`, etc. share instance identity):
 
-- Active CM6 packages: `@codemirror/view` (+ `PluginField`), `@codemirror/state`, `@codemirror/text`, `@codemirror/language` (+ `tokenClassNodeProp`), `@codemirror/commands`, `@codemirror/autocomplete`, `@codemirror/search`, `@codemirror/lint`
+- Active CM6 packages: `@codemirror/view` (+ `PluginField`), `@codemirror/state`, `@codemirror/text`, `@codemirror/language` (+ `tokenClassNodeProp`: the only token class Jasper's grammar sets is `inline-code`, on an `InlineCodeText` node holding inline code content, which is how Dataview finds `= query` in Live Preview), `@codemirror/commands`, `@codemirror/autocomplete`, `@codemirror/search`, `@codemirror/lint`
 - Active Lezer packages: `@lezer/common`, `@lezer/lr`, `@lezer/highlight`
 - Deprecated CM6 aliases (warn once per alias): `@codemirror/closebrackets`, `@codemirror/comment`, `@codemirror/fold`, `@codemirror/gutter`, `@codemirror/highlight`, `@codemirror/history`, `@codemirror/matchbrackets`, `@codemirror/panel`, `@codemirror/rangeset`, `@codemirror/rectangular-selection`, `@codemirror/stream-parser`, `@codemirror/tooltip`
 

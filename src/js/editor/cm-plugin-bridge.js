@@ -74,7 +74,51 @@ export const editorLivePreviewField = cmStateNs.StateField.define({
   },
 });
 
-const tokenClassNodeProp = new lezerCommonNs.NodeProp();
+// Obsidian's '@codemirror/language' exports `tokenClassNodeProp`: the CSS
+// token classes its HyperMD grammar puts on each node. Plugins find markdown
+// constructs with it, e.g. Dataview's Live Preview inline queries look for a
+// node whose classes include "inline-code" (and not "formatting") and replace
+// node.from - 1 .. node.to + 1. `obsidianTokenNodes` (below) gives Jasper's
+// Lezer grammar that node; without it `= this.status` stayed inline code.
+export const tokenClassNodeProp = new lezerCommonNs.NodeProp();
+
+// MarkdownConfig for the markdown() extension list. Lezer's InlineCode spans
+// the backticks and has only CodeMark children, so the code CONTENT gets its
+// own InlineCodeText node, tagged "inline-code" like Obsidian's content
+// token. The parse is @lezer/markdown 1.x InlineCode plus that one child.
+// A distinct name (not CodeText) keeps fenced-code content untagged: a fence
+// starting with "=" is not an inline query.
+export const obsidianTokenNodes = {
+  defineNodes: [{ name: "InlineCodeText" }],
+  parseInline: [{
+    name: "InlineCode",
+    parse(cx, next, start) {
+      if (next != 96 /* '`' */ || (start && cx.char(start - 1) == 96)) return -1;
+      let pos = start + 1;
+      while (pos < cx.end && cx.char(pos) == 96) pos++;
+      const size = pos - start;
+      let curSize = 0;
+      for (; pos < cx.end; pos++) {
+        if (cx.char(pos) == 96) {
+          curSize++;
+          if (curSize == size && cx.char(pos + 1) != 96) {
+            const textFrom = start + size;
+            const textTo = pos + 1 - size;
+            const children = [cx.elt("CodeMark", start, textFrom)];
+            if (textTo > textFrom) children.push(cx.elt("InlineCodeText", textFrom, textTo));
+            children.push(cx.elt("CodeMark", textTo, pos + 1));
+            return cx.append(cx.elt("InlineCode", start, pos + 1, children));
+          }
+        } else {
+          curSize = 0;
+        }
+      }
+      return -1;
+    },
+  }],
+  props: [tokenClassNodeProp.add({ InlineCodeText: "inline-code" })],
+};
+
 const cmLanguage = {
   tokenClassNodeProp,
   ...cmLanguageNs,

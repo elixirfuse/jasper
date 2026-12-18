@@ -52,6 +52,7 @@ import {
   editorViewField,
   editorEditorField,
   editorLivePreviewField,
+  obsidianTokenNodes,
 } from "./cm-plugin-bridge.js";
 
 // ── Theme ───────────────────────────────────────────────
@@ -195,7 +196,7 @@ const _md = markdown({
   base: markdownLanguage,
   codeLanguages: CODE_LANGUAGES,
   addKeymap: false,
-  extensions: [noSyntaxFolds],
+  extensions: [noSyntaxFolds, obsidianTokenNodes],
 });
 const headingFold = _md.support[1];
 const markdownSupport = new LanguageSupport(

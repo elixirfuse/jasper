@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<!--
+  Headless acceptance test for editor top-toolbar spacing, inline-title to
+  leading-heading spacing, Edit <-> Reading top-alignment parity, and square
+  task checkboxes. Run via editor-toolbar-spacing-headless.spec.js.
+-->
+<html lang="en" data-theme="jasper" class="theme-dark">
+<head>
+  <meta charset="UTF-8" />
+  <title>Editor Toolbar Spacing Headless Test</title>
+  <link rel="stylesheet" href="../styles/base.css" />
+  <link rel="stylesheet" href="../styles/themes.css" />
+  <link rel="stylesheet" href="../styles/obsidian-compat.css" />
+  <link rel="stylesheet" href="../styles/layout.css" />
+  <link rel="stylesheet" href="../styles/components.css" />
+  <link rel="stylesheet" href="../styles/live_preview.css" />
+  <style>
+    /* Minimal visual stand-in matching obsidian-editing-toolbar's top bar pill */
+    #editingToolbarModalBar.top {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      height: 36px;
+      padding: 0 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--panel-bg);
+      color: var(--text-muted);
+      font-size: 13px;
+      width: fit-content;
+    }
+    #editingToolbarModalBar.top .et-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      border-radius: 4px;
+    }
+    #editingToolbarModalBar.top .et-ai {
+      color: var(--accent-text);
+      font-weight: 600;
+      padding-right: 8px;
+      border-right: 1px solid var(--border);
+    }
+    #editingToolbarPopoverBar {
+      display: none;
+    }
+  </style>
+</head>
+<body class="theme-dark" style="margin:0">
+  <div id="pane" class="editor-content" style="width:100vw;height:100vh;box-sizing:border-box;">
+    <h1 class="inline-title" contenteditable="true" data-role="inline-title">2026-12-18</h1>
+    <div class="properties-panel hidden" data-role="properties-panel"></div>
+    <div class="editor-body" id="editor-host" data-role="editor-body"></div>
+    <div class="reading-view-body hidden" id="rv-host"></div>
+  </div>
+  <pre id="output" style="position:fixed;bottom:8px;left:8px;font-family:monospace;font-size:12px;margin:0;"></pre>
+
+  <script src="../vendor/purify.min.js"></script>
+  <script src="../vendor/cm-editor.bundle.js"></script>
+  <script>
+    'use strict';
+
+    const frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+    function mountEditingToolbar(container) {
+      const popover = document.createElement('div');
+      popover.id = 'editingToolbarPopoverBar';
+      const bar = document.createElement('div');
+      bar.id = 'editingToolbarModalBar';
+      bar.className = 'top';
+      bar.setAttribute('data-toolbar-style', 'top');
+      bar.innerHTML = [
+        '<span class="et-ai">✦ AI</span>',
+        '<span class="et-btn">B</span>',
+        '<span class="et-btn"><i>I</i></span>',
+        '<span class="et-btn"><s>S</s></span>',
+        '<span class="et-btn"><u>U</u></span>',
+        '<span class="et-btn">H2</span>',
+        '<span class="et-btn">☑</span>',
+        '<span class="et-btn">≡</span>',
+        '<span class="et-btn">A</span>',
+      ].join('');
+      container.insertAdjacentElement('afterbegin', popover);
+      container.insertAdjacentElement('afterbegin', bar);
+      return { bar, popover };
+    }
+
+    const SAMPLE_DOC = '# 2026-12-18\n- [ ] Daily task\n\n## Later section\nBody text.';
+    const SAMPLE_HTML = [
+      '<h1>2026-12-18</h1>',
+      '<ul><li class="task-list-item" data-task=""><input class="task-list-item-checkbox" type="checkbox" disabled> Daily task</li></ul>',
+      '<h2>Later section</h2>',
+      '<p>Body text.</p>',
+    ].join('');
+
+    async function runTests() {
+      const details = [];
+      let failures = 0;
+      const assert = (label, cond, detail) => {
+        if (!cond) failures++;
+        details.push({ pass: !!cond, label, detail: detail || '' });
+      };
+
+      await document.fonts.ready;
+      const pane = document.getElementById('pane');
+      const titleEl = pane.querySelector('.inline-title');
+      const editorHost = document.getElementById('editor-host');
+      const rvHost = document.getElementById('rv-host');
+
+      const ed = window.JasperEditor.create(editorHost, {
+        initialDoc: SAMPLE_DOC,
+        onChange: () => {},
+        mode: 'live',
+      });
+      rvHost.innerHTML = SAMPLE_HTML;
+      await frame();
+
+      // 2. Baseline without top toolbar
+      const basePadTop = parseFloat(getComputedStyle(pane).paddingTop);
+      const baseTitleMarginTop = parseFloat(getComputedStyle(titleEl).marginTop);
+      assert('Without top toolbar, .editor-content padding-top is 36px and inline-title margin-top is 0px',
+        basePadTop === 36 && baseTitleMarginTop === 0,
+        `padTop=${basePadTop} titleMarginTop=${baseTitleMarginTop}`);
+
+      // 1. With simulated Editing Toolbar mounted via afterbegin
+      const { bar, popover } = mountEditingToolbar(pane);
+      await frame();
+      const tbPadTop = parseFloat(getComputedStyle(pane).paddingTop);
+      const barRect = bar.getBoundingClientRect();
+      const titleRect = titleEl.getBoundingClientRect();
+      const tbToTitleGap = titleRect.top - barRect.bottom;
+      assert('With top toolbar, .editor-content padding-top tightens to 14px',
+        tbPadTop === 14, `padTop=${tbPadTop}`);
+      assert('Gap between top toolbar bottom and inline-title top >= 16px',
+        tbToTitleGap >= 16, `gap=${tbToTitleGap.toFixed(1)}`);
+
+      // 3. Inline-title -> leading heading gap & Edit <-> Reading top alignment
+      const lpHeading1 = editorHost.querySelector('.cm-lp-heading');
+      const lpHeadingRect = lpHeading1.getBoundingClientRect();
+      const editTitleToH1Gap = lpHeadingRect.top - titleRect.bottom;
+      const editH1Top = lpHeadingRect.top;
+
+      // Measure task checkbox in Live Preview
+      const lpCheckbox = editorHost.querySelector('.task-list-item-checkbox');
+      const lpCbRect = lpCheckbox.getBoundingClientRect();
+      const lpCbPad = getComputedStyle(lpCheckbox).padding;
+
+      // Switch to Reading View
+      editorHost.classList.add('hidden');
+      rvHost.classList.remove('hidden');
+      await frame();
+      const rvHeading1 = rvHost.querySelector('h1:first-child');
+      const rvHeadingRect = rvHeading1.getBoundingClientRect();
+      const readH1Top = rvHeadingRect.top;
+      const readTitleToH1Gap = readH1Top - titleEl.getBoundingClientRect().bottom;
+
+      const rvCheckbox = rvHost.querySelector('.task-list-item-checkbox');
+      const rvCbRect = rvCheckbox.getBoundingClientRect();
+      const rvCbPad = getComputedStyle(rvCheckbox).padding;
+
+      // Switch back to Live Preview
+      rvHost.classList.add('hidden');
+      editorHost.classList.remove('hidden');
+      await frame();
+
+      assert('Live Preview inline-title to leading heading gap is 16px (14..20px)',
+        editTitleToH1Gap >= 14 && editTitleToH1Gap <= 20,
+        `gap=${editTitleToH1Gap.toFixed(1)}`);
+      assert('Reading View inline-title to leading heading gap is 16px (14..20px)',
+        readTitleToH1Gap >= 14 && readTitleToH1Gap <= 20,
+        `gap=${readTitleToH1Gap.toFixed(1)}`);
+      assert('Leading heading top y matches between Live Preview and Reading View (<= 1px)',
+        Math.abs(editH1Top - readH1Top) <= 1,
+        `editY=${editH1Top.toFixed(1)} readY=${readH1Top.toFixed(1)}`);
+
+      // 4. Subsequent headings keep top spacing
+      const headings = editorHost.querySelectorAll('.cm-lp-heading');
+      const h2PadTop = parseFloat(getComputedStyle(headings[1]).paddingTop);
+      assert('Subsequent heading (not :first-child) retains padding-top > 0',
+        headings.length >= 2 && h2PadTop > 0,
+        `count=${headings.length} h2PadTop=${h2PadTop}`);
+
+      // 5. Square task checkboxes in both views
+      assert('Live Preview task checkbox is square 15x15px with 0px padding',
+        Math.round(lpCbRect.width) === 15 && Math.round(lpCbRect.height) === 15 && lpCbPad === '0px',
+        `${lpCbRect.width.toFixed(2)}x${lpCbRect.height.toFixed(2)} pad=${lpCbPad}`);
+      assert('Reading View task checkbox is square 15x15px with 0px padding',
+        Math.round(rvCbRect.width) === 15 && Math.round(rvCbRect.height) === 15 && rvCbPad === '0px',
+        `${rvCbRect.width.toFixed(2)}x${rvCbRect.height.toFixed(2)} pad=${rvCbPad}`);
+
+      bar.remove();
+      popover.remove();
+      ed.destroy();
+
+      const out = document.getElementById('output');
+      details.forEach((d) => {
+        const line = document.createElement('div');
+        line.style.color = d.pass ? '#52ad7e' : '#eb6f67';
+        line.textContent = `${d.pass ? 'PASS' : 'FAIL'}  ${d.label}${d.detail ? ' — ' + d.detail : ''}`;
+        out.appendChild(line);
+      });
+      window.__TEST_DETAILS__ = details;
+      window.__TEST_FAILURES__ = failures;
+      window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+    }
+
+    async function setupVisual() {
+      const pane = document.getElementById('pane');
+      const editorHost = document.getElementById('editor-host');
+      mountEditingToolbar(pane);
+      window.JasperEditor.create(editorHost, {
+        initialDoc: '# 2026-12-18\n- [ ] Daily task\n- [x] Completed item\n\n## Notes\nParagraph below a heading keeps its top spacing.',
+        onChange: () => {},
+        mode: 'live',
+      });
+      await document.fonts.ready;
+      await frame();
+    }
+
+    const params = new URLSearchParams(location.search);
+    if (params.get('visual') === '1') {
+      setupVisual();
+    } else {
+      runTests().catch((e) => {
+        window.__TEST_DETAILS__ = [{ pass: false, label: 'threw', detail: String(e && e.stack || e) }];
+        window.__TEST_FAILURES__ = 1;
+        window.__TEST_RESULT__ = 'FAIL';
+      });
+    }
+  </script>
+</body>
+</html>

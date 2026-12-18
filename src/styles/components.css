@@ -1215,7 +1215,7 @@ body.platform-mac .platform-non-mac-only {
    Between the inline title and the note, unboxed, as in Obsidian.
    ═══════════════════════════════════════════════════════ */
 .properties-panel {
-  margin: -8px 0 24px;
+  margin: 0 0 16px;
   font-size: var(--font-size-sm);
 }
 .properties-heading {
@@ -1820,7 +1820,7 @@ mark.fold-match {
   gap: 8px;
   font-size: 13px;
 }
-.vault-create-form .vault-copy-option input { width: auto; }
+.vault-create-form .vault-copy-option input { width: 15px; height: 15px; }
 .vault-copy-note {
   font-size: 12px;
   color: var(--text-muted);

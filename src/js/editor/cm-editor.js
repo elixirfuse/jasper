@@ -82,7 +82,7 @@ const jasperTheme = EditorView.theme({
     lineHeight: "var(--line-height-prose, 1.68)",
     maxWidth: "calc(66ch + 8px)",
     margin: "0",
-    padding: "16px 0",
+    padding: "4px 0 16px",
   },
   ".cm-line": {
     lineHeight: "var(--line-height-prose, 1.68)",

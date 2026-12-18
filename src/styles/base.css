@@ -320,7 +320,7 @@ a:focus-visible {
   outline-offset: 2px;
 }
 
-input, textarea {
+input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]), textarea {
   font-family: var(--font-ui);
   font-size: var(--font-size-md);
   color: var(--text);
@@ -331,16 +331,81 @@ input, textarea {
   padding: 4px 8px;
   user-select: text;
 }
-input::placeholder,
+input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"])::placeholder,
 textarea::placeholder {
   color: var(--text-muted);
   opacity: 1;
 }
-input:focus, textarea:focus { border-color: var(--ring); }
-input:focus-visible, textarea:focus-visible {
+input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]):focus,
+textarea:focus { border-color: var(--ring); }
+input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]):focus-visible,
+textarea:focus-visible {
   border-color: var(--ring);
   box-shadow: 0 0 0 2px var(--accent-soft);
   outline: none;
+}
+input[type="checkbox"]:where(:not(.toggle input, .checkbox-container > input, .task-list-item-checkbox)) {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  min-width: 15px;
+  min-height: 15px;
+  flex-shrink: 0;
+  margin: 0;
+  padding: 0;
+  border: 1.5px solid var(--input);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  cursor: pointer;
+  vertical-align: middle;
+  transition: background var(--duration-fast) var(--ease-standard), border-color var(--duration-fast) var(--ease-standard);
+}
+input[type="checkbox"]:where(:not(.toggle input, .checkbox-container > input, .task-list-item-checkbox)):hover:not(:disabled) {
+  border-color: var(--text-muted);
+}
+input[type="checkbox"]:where(:not(.toggle input, .checkbox-container > input, .task-list-item-checkbox)):checked,
+input[type="checkbox"]:where(:not(.toggle input, .checkbox-container > input, .task-list-item-checkbox)):indeterminate {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+input[type="checkbox"]:where(:not(.toggle input, .checkbox-container > input, .task-list-item-checkbox)):checked::after {
+  content: "";
+  width: 4px;
+  height: 8px;
+  border: solid var(--accent-foreground);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg) translate(-0.5px, -1px);
+}
+input[type="checkbox"]:where(:not(.toggle input, .checkbox-container > input, .task-list-item-checkbox)):indeterminate::after {
+  content: "";
+  width: 8px;
+  height: 2px;
+  background: var(--accent-foreground);
+  border-radius: 1px;
+}
+input[type="checkbox"]:where(:not(.toggle input, .checkbox-container > input, .task-list-item-checkbox)):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+input[type="checkbox"]:where(:not(.toggle input, .checkbox-container > input, .task-list-item-checkbox)):disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+input[type="radio"] {
+  accent-color: var(--accent);
+  border: none;
+  background: transparent;
+  padding: 0;
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  cursor: pointer;
+  vertical-align: middle;
 }
 input[type="range"] {
   accent-color: var(--accent);
@@ -401,6 +466,10 @@ kbd {
   textarea,
   select {
     border: 1px solid CanvasText;
+  }
+  input[type="checkbox"]:where(:not(.toggle input, .checkbox-container > input, .task-list-item-checkbox)):checked {
+    background: Highlight;
+    border-color: Highlight;
   }
 }
 

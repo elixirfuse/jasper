@@ -8,6 +8,22 @@
 
 // ── Modals ─────────────────────────────────────────────────────────────
 
+function _createModalCloseIcon() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  for (const [x1, y1, x2, y2] of [['18', '6', '6', '18'], ['6', '6', '18', '18']]) {
+    const line = document.createElementNS(ns, 'line');
+    line.setAttribute('x1', x1);
+    line.setAttribute('y1', y1);
+    line.setAttribute('x2', x2);
+    line.setAttribute('y2', y2);
+    svg.appendChild(line);
+  }
+  return svg;
+}
+
 class Modal {
   constructor(app) {
     this.app = app;
@@ -16,26 +32,47 @@ class Modal {
     this.containerEl.className = 'modal-container plugin-modal';
     this.modalEl = document.createElement('div');
     this.modalEl.className = 'modal';
+    this.modalEl.setAttribute('role', 'dialog');
+    this.modalEl.setAttribute('aria-modal', 'true');
+    this.closeButtonEl = document.createElement('button');
+    this.closeButtonEl.type = 'button';
+    this.closeButtonEl.className = 'modal-close-button';
+    this.closeButtonEl.setAttribute('aria-label', 'Close');
+    this.closeButtonEl.title = 'Close';
+    this.closeButtonEl.appendChild(_createModalCloseIcon());
+    this.closeButtonEl.addEventListener('click', () => this.close());
     this.titleEl = document.createElement('div');
     this.titleEl.className = 'modal-title';
     this.contentEl = document.createElement('div');
     this.contentEl.className = 'modal-content';
+    this.modalEl.appendChild(this.closeButtonEl);
     this.modalEl.appendChild(this.titleEl);
     this.modalEl.appendChild(this.contentEl);
     this.containerEl.appendChild(this.modalEl);
     this.shouldRestoreSelection = false;
+    this._isOpen = false;
     this._onBackdropClick = (e) => { if (e.target === this.containerEl) this.close(); };
-    this._onEscKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); this.close(); } };
+    this._onEscKey = (e) => {
+      if (e.key !== 'Escape') return;
+      const modals = document.querySelectorAll('.modal-container.plugin-modal');
+      if (modals[modals.length - 1] !== this.containerEl) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.close();
+    };
   }
   open() {
+    this._isOpen = true;
     document.body.appendChild(this.containerEl);
     this.containerEl.addEventListener('mousedown', this._onBackdropClick);
-    document.addEventListener('keydown', this._onEscKey);
+    document.addEventListener('keydown', this._onEscKey, true);
     this.onOpen();
   }
   close() {
+    if (!this._isOpen) return;
+    this._isOpen = false;
     this.containerEl.removeEventListener('mousedown', this._onBackdropClick);
-    document.removeEventListener('keydown', this._onEscKey);
+    document.removeEventListener('keydown', this._onEscKey, true);
     this.containerEl.remove();
     // Obsidian runs onClose() and THEN the setCloseCallback callback (its
     // close() does `onClose(), onCloseCallback?.call(this)`). The callback is
@@ -50,7 +87,10 @@ class Modal {
   onOpen() {}
   onClose() {}
   setTitle(title) {
-    this.titleEl.textContent = String(title ?? '');
+    const text = String(title ?? '');
+    this.titleEl.textContent = text;
+    if (text) this.modalEl.setAttribute('aria-label', text);
+    else this.modalEl.removeAttribute('aria-label');
     return this;
   }
   setContent(content) {

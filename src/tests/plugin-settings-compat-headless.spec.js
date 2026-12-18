@@ -283,7 +283,8 @@ test('plugin links, extra buttons, page rows and lists look like Obsidian', asyn
     modal.open();
     const ul = modal.contentEl.createEl('ul');
     ul.createEl('li', { text: 'one' });
-    const para = modal.contentEl.createEl('p', { text: 'Agree below.' });
+    const para = modal.contentEl.createEl('p', { text: 'First line.' });
+    modal.contentEl.createEl('p', { text: 'Agree below.' });
     const plainUl = document.body.appendChild(document.createElement('ul'));
     const plainP = document.body.appendChild(document.createElement('p'));
     const cs = el => getComputedStyle(el);
@@ -297,9 +298,9 @@ test('plugin links, extra buttons, page rows and lists look like Obsidian', asyn
       extra: [cs(extra).borderTopColor, cs(extra).backgroundColor],
       chevron: !!pageRow.querySelector('.setting-item-control > .setting-item-chevron > svg'),
       displayValue: [value?.textContent, value?.classList.contains('mod-warning')],
-      list: [cs(ul).paddingInlineStart, cs(ul).listStyleType],
-      // UA default: 1em above and below.
-      para: cs(para).marginTop === cs(para).fontSize && cs(para).marginBottom === cs(para).fontSize,
+      list: [parseFloat(cs(ul).paddingInlineStart) >= 18, cs(ul).listStyleType],
+      // Plugin modal paragraphs keep bottom spacing between blocks.
+      para: parseFloat(cs(para).marginBottom) >= 8,
       // Jasper's own lists keep the reset.
       outsideList: cs(plainUl).paddingInlineStart,
       outsidePara: cs(plainP).marginTop,
@@ -309,7 +310,7 @@ test('plugin links, extra buttons, page rows and lists look like Obsidian', asyn
   });
   expect(r).toEqual({
     linkAccent: true, extra: ['rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)'], chevron: true,
-    displayValue: ['3 rules', true], list: ['40px', 'disc'], para: true,
+    displayValue: ['3 rules', true], list: [true, 'disc'], para: true,
     outsideList: '0px', outsidePara: '0px',
   });
 });

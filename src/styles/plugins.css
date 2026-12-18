@@ -14,7 +14,6 @@
   gap: 8px;
   pointer-events: none;
 }
-
 .notice-container .notice {
   pointer-events: auto;
   background: var(--notice-background);
@@ -33,99 +32,19 @@
 .notice-container .notice-cta { color: var(--accent); font-weight: 600; }
 
 /* Obsidian lays a row's controls out side by side; global button rules would stack them. */
-:is(.plugin-setting-tab, .plugin-modal) .settings-item-control { display: flex; align-items: center; gap: var(--space-2); }
+:is(.plugin-setting-tab, .plugin-modal) .settings-item-control { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
 .setting-item-heading .setting-item-name { font-weight: 600; font-size: var(--font-size-md); }
 .setting-item-display-value { font-size: var(--font-size-sm); color: var(--text-muted); }
 .setting-item-display-value.mod-warning { color: var(--warning); }
 .plugin-setting-tab-error .setting-item-name { color: var(--warning); }
 .plugin-setting-tab-error .setting-item-description { font-family: var(--font-mono, ui-monospace, monospace); white-space: pre-wrap; }
+.setting-error { color: var(--destructive); font-size: var(--font-size-xs); }
+.settings-item.is-clickable { cursor: pointer; }
+.settings-item.is-disabled { opacity: 0.5; }
+.setting-item-chevron { display: inline-flex; color: var(--text-muted); }
+.setting-item-chevron svg { width: 16px; height: 16px; }
 
-/* ── Obsidian control look for plugin DOM ──────────────────
-   Plugins build their own <button>s and checkboxes (Remotely Save's first-run
-   modal) and expect Obsidian's base styles; Jasper's base `button` is bare.
-   Scoped to plugin modals and setting tabs, at element specificity, so any
-   class a plugin or Jasper sets (.settings-btn, .clickable-icon, .foo) wins. */
-:where(.plugin-modal, .plugin-setting-tab) button {
-  display: inline-flex;
-  background: var(--hover-bg);
-  border: 1px solid var(--border);
-  color: var(--text);
-  border-radius: var(--radius-sm);
-  min-height: var(--control-height);
-  padding: 0 var(--control-padding-x);
-  gap: 6px;
-  font-size: var(--font-size-sm);
-  line-height: 1.2;
-  white-space: nowrap;
-  transition: background var(--duration-fast) var(--ease-standard), border-color var(--duration-fast) var(--ease-standard);
-}
-:where(.plugin-modal, .plugin-setting-tab) button:hover { background: var(--active-bg); color: var(--text); }
-:where(.plugin-modal, .plugin-setting-tab) button:where(.mod-cta),
-.settings-btn.mod-cta {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-foreground);
-}
-:where(.plugin-modal, .plugin-setting-tab) button:where(.mod-cta):hover,
-.settings-btn.mod-cta:hover { background: var(--accent-hover); }
-:where(.plugin-modal, .plugin-setting-tab) button:where(.mod-warning, .mod-destructive),
-.settings-btn:is(.mod-warning, .mod-destructive) {
-  background: transparent;
-  color: var(--warning);
-  border-color: var(--danger-border);
-}
-:where(.plugin-modal, .plugin-setting-tab) button:where(.mod-warning, .mod-destructive):hover,
-.settings-btn:is(.mod-warning, .mod-destructive):hover { background: var(--danger-soft); border-color: var(--warning); }
-/* setDestructive().setCta(): Obsidian's destructive primary action. */
-:where(.plugin-modal, .plugin-setting-tab) button:where(.mod-destructive.mod-cta),
-.settings-btn.mod-destructive.mod-cta { background: var(--warning); border-color: var(--warning); color: var(--accent-foreground); }
-:where(.plugin-modal, .plugin-setting-tab) button:disabled { opacity: 0.5; cursor: not-allowed; }
-:where(.plugin-modal, .plugin-setting-tab) button:disabled:hover { background: var(--hover-bg); }
-:where(.plugin-modal, .plugin-setting-tab) button:where(.mod-cta):disabled:hover { background: var(--accent); }
-/* Icon buttons stay bare, as in Obsidian. */
-:where(.plugin-modal, .plugin-setting-tab) button:where(.clickable-icon) {
-  background: transparent;
-  border-color: transparent;
-  min-height: 0;
-  padding: 4px;
-  color: var(--text-muted);
-}
-
-:where(.plugin-modal, .plugin-setting-tab) input:where([type="checkbox"]):where(:not(.checkbox-container > input)) {
-  appearance: none;
-  -webkit-appearance: none;
-  position: relative;
-  flex-shrink: 0;
-  width: 15px;
-  height: 15px;
-  margin: 0 6px 0 0;
-  padding: 0;
-  vertical-align: middle;
-  border: 1px solid var(--input);
-  border-radius: 4px;
-  background: transparent;
-  cursor: pointer;
-}
-:where(.plugin-modal, .plugin-setting-tab) input:where([type="checkbox"]):where(:not(.checkbox-container > input)):checked {
-  background: var(--accent);
-  border-color: var(--accent);
-}
-:where(.plugin-modal, .plugin-setting-tab) input:where([type="checkbox"]):where(:not(.checkbox-container > input)):checked::after {
-  content: '';
-  position: absolute;
-  left: 4px;
-  top: 1px;
-  width: 4px;
-  height: 8px;
-  border: solid var(--accent-foreground);
-  border-width: 0 2px 2px 0;
-  transform: rotate(45deg);
-}
-:where(.plugin-modal, .plugin-setting-tab) input:where([type="checkbox"]):focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-
-/* Obsidian's toggle: div.checkbox-container, .is-enabled when on. Plugins
-   build bare ones too (Kanban, Editing Toolbar, QuickAdd), so the look lives
-   on the div, not on the input. Sized like Jasper's own .toggle. */
+/* ── Obsidian toggles & standalone checkboxes ──────────────────────────── */
 .checkbox-container {
   position: relative;
   display: inline-block;
@@ -163,22 +82,11 @@
 }
 .checkbox-container:has(> input:focus-visible) { outline: 2px solid var(--ring); outline-offset: 2px; }
 .checkbox-container.is-disabled { opacity: 0.5; cursor: not-allowed; }
+:where(.plugin-modal, .plugin-setting-tab) input[type="checkbox"]:where(:not(.checkbox-container > input, label.mod-checkbox input)) {
+  margin-inline-end: 6px;
+}
 
-.setting-error { color: var(--destructive); font-size: var(--font-size-xs); }
-.settings-item.is-clickable { cursor: pointer; }
-.settings-item.is-disabled { opacity: 0.5; }
-.setting-item-chevron { display: inline-flex; color: var(--text-muted); }
-.setting-item-chevron svg { width: 16px; height: 16px; }
-
-/* Plugin DOM assumes Obsidian's base styles, where every <a> takes the link
-   (accent) colour and lists and paragraphs keep the browser's spacing (lists
-   also their bullets). Jasper's `*` reset and unstyled links break these.
-   Element specificity, so any class a plugin sets wins. `revert` returns them
-   to the user-agent defaults, which is what Obsidian leaves them at. */
-:where(.plugin-modal, .plugin-setting-tab) a { color: var(--accent); }
-:where(.plugin-modal, .plugin-setting-tab) a:hover { color: var(--accent-hover); }
-:where(.plugin-modal, .plugin-setting-tab) :is(ul, ol, p) { margin: revert; padding: revert; }
-
+/* ── Plugin Modals ─────────────────────────────────────────────────────── */
 .modal-container.plugin-modal {
   position: fixed;
   inset: 0;
@@ -186,154 +94,278 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.52);
+  padding: 24px;
+  background: var(--overlay-bg);
+  backdrop-filter: blur(2px);
 }
-
 .modal-container.plugin-modal .modal {
+  position: relative;
   background: var(--modal-bg);
-  color: var(--text, #efece7);
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
-  border-radius: 10px;
-  padding: 16px;
-  min-width: 360px;
-  max-width: min(580px, 90vw);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 22px 24px 20px;
+  min-width: 380px;
+  width: min(560px, calc(100vw - 48px));
+  max-width: min(620px, calc(100vw - 48px));
   max-height: 82vh;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+  gap: 12px;
+  box-shadow: var(--shadow-lg);
 }
+.modal-container.plugin-modal .modal.prompt {
+  padding: 12px;
+  gap: 8px;
+  width: min(540px, calc(100vw - 48px));
+}
+.modal-container.plugin-modal .modal-close-button {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 2;
+  transition: background var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard);
+}
+.modal-container.plugin-modal .modal-close-button:hover { background: var(--hover-bg); color: var(--text); }
+.modal-container.plugin-modal .modal-close-button svg { width: 15px; height: 15px; }
+.modal-container.plugin-modal .modal.prompt .modal-close-button { display: none; }
 
 .modal-container.plugin-modal .modal-title {
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  color: var(--text);
+  padding-right: 34px;
 }
+.modal-container.plugin-modal .modal-title:empty { display: none; }
 
 .modal-container.plugin-modal .modal-content {
   overflow-y: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+  font-size: var(--font-size-md);
+  line-height: 1.55;
+  color: var(--text);
+  user-select: text;
+}
+/* Keep the first heading clear of the top-right close button when titleEl is empty. */
+.modal-container.plugin-modal .modal-title:empty + .modal-content > :is(h1, h2, h3):first-child { padding-right: 34px; }
+
+/* ── Prose, headings, lists, links & code in plugin modals / setting tabs ── */
+.modal-container.plugin-modal .modal-content :where(h1),
+.plugin-setting-tab :where(h1) { font-size: 19px; font-weight: 600; line-height: 1.25; margin: 0 0 12px; color: var(--text); }
+.modal-container.plugin-modal .modal-content :where(h2),
+.plugin-setting-tab :where(h2) { font-size: 16.5px; font-weight: 600; line-height: 1.3; letter-spacing: -0.01em; margin: 0 0 12px; color: var(--text); }
+.plugin-setting-tab :where(h2):not(:first-child) { margin-top: 20px; }
+.modal-container.plugin-modal .modal-content :where(h3),
+.plugin-setting-tab :where(h3) { font-size: 14.5px; font-weight: 600; line-height: 1.35; margin: 14px 0 6px; color: var(--text); }
+.modal-container.plugin-modal .modal-content :where(h4),
+.plugin-setting-tab :where(h4) { font-size: 13.5px; font-weight: 600; margin: 12px 0 4px; color: var(--text); }
+.modal-container.plugin-modal .modal-content :where(p),
+.plugin-setting-tab :where(p) { margin: 0 0 10px; line-height: 1.55; }
+.modal-container.plugin-modal .modal-content :where(p):last-child,
+.plugin-setting-tab :where(p):last-child { margin-bottom: 0; }
+.modal-container.plugin-modal .modal-content :where(ul, ol),
+.plugin-setting-tab :where(ul, ol) { margin: 0 0 12px; padding-inline-start: 20px; line-height: 1.55; }
+.modal-container.plugin-modal .modal-content :where(ul),
+.plugin-setting-tab :where(ul) { list-style-type: disc; }
+.modal-container.plugin-modal .modal-content :where(ul ul),
+.plugin-setting-tab :where(ul ul) { list-style-type: circle; margin: 4px 0 6px; padding-inline-start: 18px; }
+.modal-container.plugin-modal .modal-content :where(ol),
+.plugin-setting-tab :where(ol) { list-style-type: decimal; }
+.modal-container.plugin-modal .modal-content :where(li),
+.plugin-setting-tab :where(li) { margin: 4px 0; }
+.modal-container.plugin-modal .modal-content :where(li:has(> ul:only-child), li:has(> ol:only-child)),
+.plugin-setting-tab :where(li:has(> ul:only-child), li:has(> ol:only-child)) { list-style: none; }
+
+/* Settings description links keep --accent (plugin-settings-compat contract);
+   modal links use --link so they don't compete with terracotta .mod-cta buttons. */
+.plugin-setting-tab :where(a) { color: var(--accent); }
+.plugin-setting-tab :where(a):hover { color: var(--accent-hover); }
+.modal-container.plugin-modal .modal-content :where(a) {
+  color: var(--link);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-color: color-mix(in oklab, var(--link) 45%, transparent);
+  cursor: pointer;
+}
+.modal-container.plugin-modal .modal-content :where(a):hover { text-decoration-color: var(--link); }
+.modal-container.plugin-modal .modal-content :where(code),
+.plugin-setting-tab :where(code) { font-family: var(--font-mono); font-size: 0.9em; background: var(--hover-bg); padding: 1px 5px; border-radius: var(--radius-xs); }
+.modal-container.plugin-modal .modal-content :where(pre),
+.plugin-setting-tab :where(pre) {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  line-height: 1.5;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  margin: 0 0 12px;
+  overflow: auto;
+  max-height: 240px;
+}
+.modal-container.plugin-modal .modal-content :where(pre code),
+.plugin-setting-tab :where(pre code) { background: none; padding: 0; font-size: inherit; }
+.modal-container.plugin-modal .modal-content :where(hr),
+.plugin-setting-tab :where(hr) { border: none; border-top: 1px solid var(--border-subtle); margin: 14px 0; }
+
+/* ── Modal Footer, Checkboxes & Action Buttons ─────────────────────────── */
+.modal-container.plugin-modal .modal-button-container {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.modal-container.plugin-modal .modal > .modal-button-container { margin-top: 4px; }
+.modal-container.plugin-modal label.mod-checkbox {
+  flex: 1 0 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 7px 10px;
+  margin: 0 -10px;
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-sm);
+  line-height: 1.45;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+  transition: background var(--duration-fast) var(--ease-standard);
+}
+.modal-container.plugin-modal label.mod-checkbox:hover { background: var(--hover-bg); }
+.modal-container.plugin-modal label.mod-checkbox input[type="checkbox"] { margin-top: 2px; }
+.modal-container.plugin-modal .modal-button-container label.mod-checkbox:last-of-type { margin-bottom: 8px; }
+
+.modal-container.plugin-modal :where(button:not(.modal-close-button, .clickable-icon)),
+.plugin-setting-tab :where(button:not(.clickable-icon, .settings-btn)) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 6px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--hover-bg);
+  color: var(--text);
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--duration-fast) var(--ease-standard), border-color var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard), opacity var(--duration-fast) var(--ease-standard);
+}
+.modal-container.plugin-modal :where(button:not(.modal-close-button, .clickable-icon)):hover:not(:disabled),
+.plugin-setting-tab :where(button:not(.clickable-icon, .settings-btn)):hover:not(:disabled) { background: var(--active-bg); color: var(--text); }
+
+.modal-container.plugin-modal button.mod-cta,
+.plugin-setting-tab button.mod-cta,
+.settings-btn.mod-cta { background: var(--accent); border-color: var(--accent); color: var(--accent-foreground); }
+.modal-container.plugin-modal button.mod-cta:hover:not(:disabled),
+.plugin-setting-tab button.mod-cta:hover:not(:disabled),
+.settings-btn.mod-cta:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); color: var(--accent-foreground); }
+
+.modal-container.plugin-modal button:is(.mod-warning, .mod-destructive),
+.plugin-setting-tab button:is(.mod-warning, .mod-destructive),
+.settings-btn:is(.mod-warning, .mod-destructive) { background: var(--danger-soft); border-color: var(--danger-border); color: var(--destructive); }
+.modal-container.plugin-modal button:is(.mod-warning, .mod-destructive):hover:not(:disabled),
+.plugin-setting-tab button:is(.mod-warning, .mod-destructive):hover:not(:disabled),
+.settings-btn:is(.mod-warning, .mod-destructive):hover:not(:disabled) { background: color-mix(in oklab, var(--destructive) 20%, transparent); border-color: var(--destructive); }
+
+/* setDestructive().setCta(): Obsidian's destructive primary action. */
+.modal-container.plugin-modal button.mod-destructive.mod-cta,
+.plugin-setting-tab button.mod-destructive.mod-cta,
+.settings-btn.mod-destructive.mod-cta { background: var(--warning); border-color: var(--warning); color: var(--accent-foreground); }
+
+.modal-container.plugin-modal button:not(.modal-close-button, .clickable-icon):disabled,
+.modal-container.plugin-modal button:not(.modal-close-button, .clickable-icon)[aria-disabled="true"],
+.plugin-setting-tab button:not(.clickable-icon, .settings-btn):disabled,
+.plugin-setting-tab button:not(.clickable-icon, .settings-btn)[aria-disabled="true"] { opacity: 0.42; cursor: not-allowed; }
+.modal-container.plugin-modal button:not(.modal-close-button, .clickable-icon):disabled:hover,
+.plugin-setting-tab button:not(.clickable-icon, .settings-btn):disabled:hover { background: var(--hover-bg); }
+.modal-container.plugin-modal button.mod-cta:disabled:hover,
+.plugin-setting-tab button.mod-cta:disabled:hover { background: var(--accent); border-color: var(--accent); }
+.modal-container.plugin-modal button:is(.mod-warning, .mod-destructive):disabled:hover,
+.plugin-setting-tab button:is(.mod-warning, .mod-destructive):disabled:hover { background: var(--danger-soft); border-color: var(--danger-border); }
+
+/* Icon buttons stay bare, as in Obsidian. */
+:where(.plugin-modal, .plugin-setting-tab) button:where(.clickable-icon) {
+  background: transparent;
+  border-color: transparent;
+  min-height: 0;
+  padding: 4px;
+  color: var(--text-muted);
 }
 
+/* Button-only Setting rows inside modals act as a clean right-aligned footer. */
+.modal-container.plugin-modal .settings-item:has(> .settings-item-info > .settings-item-label:empty):has(> .settings-item-info > .settings-item-desc:empty) {
+  justify-content: flex-end;
+  border-bottom: none;
+  padding-top: 12px;
+}
+
+/* ── SuggestModal / EditorSuggest / Menu / ItemView ────────────────────── */
 .modal-container.plugin-modal .prompt-input {
   width: 100%;
   box-sizing: border-box;
   padding: 8px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+  border-radius: var(--radius-md);
+  border: 1px solid var(--input);
   background: var(--bg);
-  color: inherit;
-  font-size: 13px;
+  color: var(--text);
+  font-size: var(--font-size-sm);
 }
-
 .modal-container.plugin-modal .prompt-results,
-.plugin-editor-suggest .suggestion {
-  max-height: 280px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.suggestion-item {
-  padding: 6px 10px;
-  border-radius: 6px;
-  cursor: pointer;
-  font-size: 13px;
-}
-
+.plugin-editor-suggest .suggestion { max-height: 280px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.suggestion-item { padding: 6px 10px; border-radius: var(--radius-md); cursor: pointer; font-size: var(--font-size-sm); }
 .suggestion-item.is-selected,
-.suggestion-item:hover {
-  background: var(--hover-bg);
-}
-
-.suggestion-empty {
-  padding: 10px;
-  font-size: 12px;
-  color: var(--text-muted, #888);
-}
-
-.prompt-instructions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  font-size: 11px;
-  color: var(--text-muted, #888);
-  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.08));
-  padding-top: 6px;
-}
-
-.plugin-editor-suggest {
-  position: fixed;
-  z-index: 980;
-  min-width: 220px;
-  max-width: 380px;
-  background: var(--popover);
-  color: var(--popover-foreground);
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
-  border-radius: 8px;
-  padding: 4px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
-}
-
+.suggestion-item:hover { background: var(--hover-bg); }
+.suggestion-empty { padding: 10px; font-size: var(--font-size-xs); color: var(--text-muted); }
+.prompt-instructions { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11px; color: var(--text-muted); border-top: 1px solid var(--border); padding-top: 6px; }
+.plugin-editor-suggest,
 .menu.plugin-menu {
   position: fixed;
-  z-index: 990;
-  min-width: 180px;
-  background: var(--popover);
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
-  border-radius: 8px;
+  background: var(--modal-bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
   padding: 4px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--shadow-md);
 }
-
-.menu.plugin-menu .menu-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.plugin-status-badge.mod-warning {
-  color: var(--warning, #e57373);
-  font-weight: 500;
-  margin-top: 2px;
-}
+.plugin-editor-suggest { z-index: 980; min-width: 220px; max-width: 380px; }
+.menu.plugin-menu { z-index: 990; min-width: 180px; }
+.menu.plugin-menu .menu-item { display: flex; align-items: center; gap: 8px; }
+.plugin-status-badge.mod-warning { color: var(--warning); font-weight: 500; margin-top: 2px; }
 
 .view-plugin-pane,
-.plugin-sidebar-view {
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-  box-sizing: border-box;
-}
+.plugin-sidebar-view { width: 100%; height: 100%; overflow: hidden; box-sizing: border-box; }
 .plugin-sidebar-view .plugin-sidebar-body { padding: 0; overflow: hidden; }
 
 /* A plugin view fills its pane, as in Obsidian: views that size themselves to
    100% (Excalidraw) were 0 px tall when the content only wrapped. The scroll
    and the padding belong to .view-content, where plugin CSS overrides them. */
-.view-content-wrapper {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  height: 100%;
-  min-height: 0;
-}
-.view-content-wrapper > .view-content {
-  flex: 1 1 0;
-  min-height: 0;
-  width: 100%;
-  overflow: auto;
-  padding: 12px 12px 32px;
-  box-sizing: border-box;
-}
+.view-content-wrapper { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; }
+.view-content-wrapper > .view-content { flex: 1 1 0; min-height: 0; width: 100%; overflow: auto; padding: 12px 12px 32px; box-sizing: border-box; }
 /* The tab strip already names the view, so the header shows only for its
    buttons, and never in a sidebar. */
-.view-content-wrapper > .view-header {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: var(--header-height);
-  padding: 0 12px;
-}
+.view-content-wrapper > .view-header { flex: none; display: flex; align-items: center; gap: 8px; height: var(--header-height); padding: 0 12px; }
 .view-content-wrapper > .view-header:not(:has(.view-action)),
 .plugin-sidebar-body > .view-content-wrapper > .view-header { display: none; }
 .view-content-wrapper .view-header-title-container { flex: 1 1 auto; min-width: 0; overflow: hidden; }

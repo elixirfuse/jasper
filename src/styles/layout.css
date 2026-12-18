@@ -560,6 +560,23 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
   padding: 28px max(20px, calc(50% - 340px));
 }
 
+/* Plugin top toolbars (e.g. Editing Toolbar) mount via afterbegin inside
+   .editor-content: reduce the void above the bar and add clear breathing
+   room below it before the inline title or first content block. */
+.editor-content:has(> :first-child:not(.inline-title, .properties-panel, .editor-body, .reading-view-body, .empty-tab-menu, .attachment-viewer, .hidden)) {
+  padding-top: 14px;
+}
+.workspace-split .editor-content:has(> :first-child:not(.inline-title, .properties-panel, .editor-body, .reading-view-body, .empty-tab-menu, .attachment-viewer, .hidden)) {
+  padding-top: 12px;
+}
+.editor-content > :not(.inline-title, .properties-panel, .editor-body, .reading-view-body, .empty-tab-menu, .attachment-viewer, .hidden) ~ .inline-title {
+  margin-top: 18px;
+}
+:root[data-inline-title="off"] .editor-content > :not(.inline-title, .properties-panel, .editor-body, .reading-view-body, .empty-tab-menu, .attachment-viewer, .hidden) ~ .properties-panel:not(.hidden),
+:root[data-inline-title="off"] .editor-content > :not(.inline-title, .properties-panel, .editor-body, .reading-view-body, .empty-tab-menu, .attachment-viewer, .hidden) ~ .properties-panel.hidden + :is(.editor-body, .reading-view-body) {
+  margin-top: 16px;
+}
+
 /* Empty-tab ("New tab") Focus Launchpad */
 .editor-content.has-empty-menu {
   display: flex;
@@ -671,7 +688,7 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
   letter-spacing: -0.025em;
   text-wrap: balance;
   color: var(--text);
-  margin-bottom: 20px;
+  margin-bottom: 12px;
   border: none;
   outline: none;
   width: 100%;
@@ -752,9 +769,9 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
   color: var(--text);
   font-family: var(--font-editor);
   font-size: var(--font-size-editor);
-  /* Same top inset as the editor's .cm-content (padding: 16px 0 in
+  /* Same top inset as the editor's .cm-content (padding: 4px 0 16px in
      cm-editor.js), so Edit <-> Reading does not shift the first line. */
-  padding-top: 16px;
+  padding-top: 4px;
   cursor: default;
   user-select: text;
   /* Rendered notes keep `class`, so a note can borrow app chrome classes
@@ -793,11 +810,9 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
   letter-spacing: -0.018em;
   text-wrap: balance;
 }
-/* The inline title already sits above the note: no block gap on top. A
-   leading heading keeps live preview's heading-line top padding (0.45em,
-   live_preview.css) so it does not jump on Edit <-> Reading. */
+/* The inline title already sits above the note: both Edit and Reading views
+   zero top spacing on a leading heading so it does not jump on toggle. */
 .reading-view-body > :first-child { margin-top: 0; }
-.reading-view-body > :is(h1, h2, h3, h4, h5, h6):first-child { margin-top: 0.45em; }
 .reading-view-body h1 { font-size: 1.55em; }
 .reading-view-body h2 { font-size: 1.28em; }
 .reading-view-body h3 { font-size: 1.1em; }

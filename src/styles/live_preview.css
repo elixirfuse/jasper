@@ -16,6 +16,7 @@
   padding-top: 0.45em;
   padding-bottom: 0.15em;
 }
+.cm-live-preview .cm-lp-heading:first-child { padding-top: 0; }
 .cm-live-preview .cm-lp-h1 { font-size: 1.55em; font-weight: 700; }
 .cm-live-preview .cm-lp-h2 { font-size: 1.28em; }
 .cm-live-preview .cm-lp-h3 { font-size: 1.12em; }
@@ -175,14 +176,20 @@
 .reading-view-body .task-list-item-checkbox {
   appearance: none;
   -webkit-appearance: none;
+  box-sizing: border-box;
+  flex-shrink: 0;
   width: 15px;
   height: 15px;
+  padding: 0;
   border: 1.5px solid var(--text-faint);
   border-radius: 3px;
   background: transparent;
   cursor: pointer;
   position: relative;
   transition: background 0.12s, border-color 0.12s;
+}
+.cm-live-preview .task-list-item-checkbox {
+  margin: 0;
 }
 .cm-live-preview .task-list-item-checkbox:checked,
 .reading-view-body .task-list-item-checkbox:checked {

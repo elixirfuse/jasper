@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<!--
+  Headless acceptance test for Obsidian plugin modals, checkboxes, buttons,
+  prose typography, Setting class hooks, Light Mode parity, and Escape stacking.
+  Run via Playwright (plugin-modals-headless.spec.js).
+-->
+<html lang="en" data-theme="jasper" class="theme-dark">
+<head>
+  <meta charset="UTF-8" />
+  <title>Plugin Modals Headless Test</title>
+  <link rel="stylesheet" href="../styles/base.css" />
+  <link rel="stylesheet" href="../styles/themes.css" />
+  <link rel="stylesheet" href="../styles/obsidian-compat.css" />
+  <link rel="stylesheet" href="../styles/components.css" />
+  <link rel="stylesheet" href="../styles/plugins.css" />
+</head>
+<body class="theme-dark">
+  <div id="output" style="padding: 16px; font-family: monospace;"></div>
+
+  <script src="../js/obsidian/dom.js"></script>
+  <script src="../js/obsidian/ui.js"></script>
+  <script src="../js/obsidian/settings.js"></script>
+  <script>
+    'use strict';
+
+    window._installObsidianDomHelpers();
+
+    const results = [];
+    let failures = 0;
+    function assert(label, condition, detail) {
+      const pass = !!condition;
+      if (!pass) failures++;
+      results.push({ pass, label, detail: detail || '' });
+    }
+
+    function stringToFragment(str) {
+      const tpl = document.createElement('template');
+      tpl.innerHTML = str;
+      return tpl.content;
+    }
+
+    function parseRgbAvg(cssColor) {
+      const m = String(cssColor).match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/);
+      if (m) return (Number(m[1]) + Number(m[2]) + Number(m[3])) / 3;
+      const oklch = String(cssColor).match(/oklch\(\s*([\d.]+)/);
+      if (oklch) return Number(oklch[1]) * 255;
+      return null;
+    }
+
+    function setScheme(scheme) {
+      const isDark = scheme === 'dark';
+      for (const el of [document.documentElement, document.body]) {
+        el.classList.toggle('theme-dark', isDark);
+        el.classList.toggle('theme-light', !isDark);
+      }
+    }
+
+    // Exact recreation of remotely-save's SyncAlgoV3Modal DOM structure.
+    const SYNC_ALGO_V3_TEXTS = [
+      'Welcome to use Remotely Save!',
+      'From this version, a new algorithm has been developed:',
+      '<ul><li>More robust deletion sync,</li><li>minimal conflict handling,</li><li>no meta data uploaded any more,</li><li>deletion / modification protection,</li><li>backup mode</li><li>new encryption method</li><li>...</li></ul>',
+      "Stay tune for more! A full introduction is in the <a href='https://github.com/remotely-save/remotely-save/tree/master/docs/sync_algorithm/v3/intro.md'>doc website</a>.",
+      'If you agree to use this, please read and check two checkboxes then click the "Agree" button, and enjoy the plugin!',
+      'If you do not agree, please click the "Do Not Agree" button, the plugin will unload itself.',
+      "Also, please consider <a href='https://github.com/remotely-save/remotely-save'>visit the GitHub repo and star ⭐ it</a>! Or even <a href='https://github.com/remotely-save/donation'>buy me a coffee</a>. Your support is very important to me! Thanks!",
+    ].join('\n');
+
+    class SyncAlgoV3Modal extends Modal {
+      constructor(app) {
+        super(app);
+        this.agree = false;
+        this.manualBackup = false;
+        this.requireUpdateAllDev = false;
+        this.closeCount = 0;
+      }
+      onOpen() {
+        const { contentEl } = this;
+        contentEl.createEl('h2', {
+          text: 'Remotely Save has HUGE updates on the sync algorithm',
+        });
+
+        const ul = contentEl.createEl('ul');
+        SYNC_ALGO_V3_TEXTS.split('\n').forEach((val) => {
+          ul.createEl('li', {
+            text: stringToFragment(val),
+          });
+        });
+
+        contentEl.createDiv('modal-button-container', (buttonContainerEl) => {
+          let agreeBtn;
+
+          buttonContainerEl.createEl('label', { cls: 'mod-checkbox' }, (labelEl) => {
+            const checkboxEl = labelEl.createEl('input', {
+              attr: { tabindex: -1 },
+              type: 'checkbox',
+            });
+            checkboxEl.checked = this.manualBackup;
+            checkboxEl.addEventListener('click', () => {
+              this.manualBackup = checkboxEl.checked;
+              if (agreeBtn !== undefined) {
+                if (this.manualBackup && this.requireUpdateAllDev) {
+                  agreeBtn.removeAttribute('disabled');
+                } else {
+                  agreeBtn.setAttr('disabled', true);
+                }
+              }
+            });
+            labelEl.appendText('I will backup my vault manually firstly.');
+          });
+
+          buttonContainerEl.createEl('label', { cls: 'mod-checkbox' }, (labelEl) => {
+            const checkboxEl = labelEl.createEl('input', {
+              attr: { tabindex: -1 },
+              type: 'checkbox',
+            });
+            checkboxEl.checked = this.requireUpdateAllDev;
+            checkboxEl.addEventListener('click', () => {
+              this.requireUpdateAllDev = checkboxEl.checked;
+              if (agreeBtn !== undefined) {
+                if (this.manualBackup && this.requireUpdateAllDev) {
+                  agreeBtn.removeAttribute('disabled');
+                } else {
+                  agreeBtn.setAttr('disabled', true);
+                }
+              }
+            });
+            labelEl.appendText('I understand I need to update the plugin ACROSS ALL DEVICES to make them work properly.');
+          });
+
+          agreeBtn = buttonContainerEl.createEl('button', {
+            attr: { type: 'button' },
+            cls: 'mod-cta',
+            text: 'Agree',
+          });
+          agreeBtn.setAttr('disabled', true);
+          agreeBtn.addEventListener('click', () => {
+            this.agree = true;
+            this.close();
+          });
+
+          buttonContainerEl
+            .createEl('button', {
+              attr: { type: 'submit' },
+              text: 'Do Not Agree',
+            })
+            .addEventListener('click', () => {
+              this.close();
+            });
+        });
+      }
+      onClose() {
+        this.closeCount++;
+        this.contentEl.empty();
+      }
+    }
+
+    window.__openSyncAlgoV3ModalForVisual = function (opts = {}) {
+      setScheme(opts.scheme || 'dark');
+      document.querySelectorAll('.modal-container.plugin-modal').forEach((el) => el.remove());
+      const m = new SyncAlgoV3Modal({});
+      m.open();
+      if (opts.checked) {
+        const labels = m.contentEl.querySelectorAll('label.mod-checkbox');
+        labels[0].click();
+        labels[1].click();
+      }
+      return m;
+    };
+
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+    async function runTests() {
+      const app = {};
+
+      // 1. SyncAlgoV3Modal recreation
+      setScheme('dark');
+      const syncModal = new SyncAlgoV3Modal(app);
+      syncModal.open();
+      await wait(160);
+
+      const labels = syncModal.contentEl.querySelectorAll('label.mod-checkbox');
+      const checkboxes = syncModal.contentEl.querySelectorAll('label.mod-checkbox input[type="checkbox"]');
+      const agreeBtn = syncModal.contentEl.querySelector('button.mod-cta');
+      const disagreeBtn = syncModal.contentEl.querySelector('button[type="submit"]');
+      const linkEl = syncModal.contentEl.querySelector('a');
+      const nestedWrapperLi = syncModal.contentEl.querySelector('ul > li:nth-child(3)');
+      const closeBtn = syncModal.modalEl.querySelector('.modal-close-button');
+
+      assert('SyncAlgoV3Modal renders 2 checkboxes', checkboxes.length === 2 && labels.length === 2);
+
+      const cbRect1 = checkboxes[0].getBoundingClientRect();
+      const cbRect2 = checkboxes[1].getBoundingClientRect();
+      assert('Both checkboxes render at 15x15px',
+        Math.round(cbRect1.width) === 15 && Math.round(cbRect1.height) === 15 &&
+        Math.round(cbRect2.width) === 15 && Math.round(cbRect2.height) === 15,
+        `cb1=${cbRect1.width}x${cbRect1.height} cb2=${cbRect2.width}x${cbRect2.height}`);
+
+      const lRect1 = labels[0].getBoundingClientRect();
+      const lRect2 = labels[1].getBoundingClientRect();
+      assert('Checkbox labels stack vertically', lRect2.top >= lRect1.bottom - 1,
+        `l1.bottom=${lRect1.bottom} l2.top=${lRect2.top}`);
+
+      const textRange1 = document.createRange();
+      textRange1.selectNodeContents(labels[0].lastChild);
+      const textRect1 = textRange1.getBoundingClientRect();
+      const gap1 = textRect1.left - cbRect1.right;
+      assert('Horizontal gap between checkbox and label text >= 8px', gap1 >= 8, `gap=${gap1}`);
+
+      const agreeInitialStyle = getComputedStyle(agreeBtn);
+      assert('Agree button starts disabled with not-allowed cursor and dimmed opacity',
+        agreeBtn.disabled === true &&
+        agreeInitialStyle.cursor === 'not-allowed' &&
+        parseFloat(agreeInitialStyle.opacity) < 0.6,
+        `disabled=${agreeBtn.disabled} cursor=${agreeInitialStyle.cursor} opacity=${agreeInitialStyle.opacity}`);
+
+      agreeBtn.click();
+      assert('Clicking disabled Agree button does not close modal',
+        syncModal.containerEl.isConnected && syncModal.agree === false && syncModal.closeCount === 0);
+
+      labels[0].click();
+      assert('Clicking label 1 checks box 1 and keeps Agree disabled',
+        checkboxes[0].checked === true && agreeBtn.disabled === true);
+
+      labels[1].click();
+      await wait(160);
+      const agreeEnabledStyle = getComputedStyle(agreeBtn);
+      assert('Clicking label 2 checks box 2 and enables Agree with pointer, opacity 1, accent bg',
+        checkboxes[1].checked === true &&
+        agreeBtn.disabled === false &&
+        agreeEnabledStyle.cursor === 'pointer' &&
+        agreeEnabledStyle.opacity === '1' &&
+        agreeEnabledStyle.backgroundColor !== 'rgba(0, 0, 0, 0)',
+        `disabled=${agreeBtn.disabled} cursor=${agreeEnabledStyle.cursor} opacity=${agreeEnabledStyle.opacity} bg=${agreeEnabledStyle.backgroundColor}`);
+
+      const linkColor = getComputedStyle(linkEl).color;
+      assert('Modal link color is themed (not raw browser blue)', linkColor !== 'rgb(0, 0, 238)', linkColor);
+
+      const wrapperLiStyle = getComputedStyle(nestedWrapperLi).listStyleType;
+      assert('Wrapper li around nested ul has list-style-type none', wrapperLiStyle === 'none', wrapperLiStyle);
+
+      const closeRect = closeBtn.getBoundingClientRect();
+      assert('.modal-close-button is >= 28x28 and has aria-label="Close"',
+        Math.round(closeRect.width) >= 28 && Math.round(closeRect.height) >= 28 &&
+        closeBtn.getAttribute('aria-label') === 'Close',
+        `${closeRect.width}x${closeRect.height} label=${closeBtn.getAttribute('aria-label')}`);
+
+      assert('Do Not Agree button exists and is enabled', disagreeBtn && !disagreeBtn.disabled);
+
+      agreeBtn.click();
+      assert('Clicking enabled Agree closes modal and fires onClose once with agree=true',
+        !syncModal.containerEl.isConnected && syncModal.agree === true && syncModal.closeCount === 1);
+
+      // Verify close button closes a reopened modal cleanly
+      const closeBtnModal = new SyncAlgoV3Modal(app);
+      closeBtnModal.open();
+      closeBtnModal.modalEl.querySelector('.modal-close-button').click();
+      assert('Clicking .modal-close-button closes modal', !closeBtnModal.containerEl.isConnected && closeBtnModal.closeCount === 1);
+
+      // 2. ConfirmationModal
+      let confirmed = false;
+      let checked = false;
+      const confirmModal = new ConfirmationModal(app)
+        .setTitle('Delete Backup')
+        .setContent('Are you sure?')
+        .addCheckbox('Understand', (v) => { checked = v; })
+        .addCancelButton('Cancel')
+        .addButton((b) => b.setButtonText('Confirm').setWarning().onClick(() => { confirmed = true; }));
+      confirmModal.open();
+      const cmCb = confirmModal.buttonContainerEl.querySelector('label.mod-checkbox input[type="checkbox"]');
+      const cmCbRect = cmCb.getBoundingClientRect();
+      assert('ConfirmationModal checkbox is 15x15 in .modal-button-container',
+        Math.round(cmCbRect.width) === 15 && Math.round(cmCbRect.height) === 15 &&
+        confirmModal.buttonContainerEl.querySelectorAll('button').length === 2);
+      cmCb.click();
+      confirmModal.buttons[1].buttonEl.click();
+      assert('ConfirmationModal checkbox and warning button close modal cleanly',
+        checked === true && confirmed === true && !confirmModal.containerEl.isConnected);
+
+      // 3. SuggestModal hides .modal-close-button
+      const suggestModal = new SuggestModal(app);
+      suggestModal.open();
+      const suggestCloseDisplay = getComputedStyle(suggestModal.modalEl.querySelector('.modal-close-button')).display;
+      assert('SuggestModal hides .modal-close-button', suggestCloseDisplay === 'none', suggestCloseDisplay);
+      suggestModal.close();
+
+      // 4. Setting inside Modal carries Obsidian setting-item* classes and flex controls
+      const settingModal = new Modal(app).setTitle('Settings in Modal');
+      settingModal.open();
+      const s = new Setting(settingModal.contentEl)
+        .addButton((b) => b.setButtonText('Save').setCta())
+        .addButton((b) => b.setButtonText('Cancel'));
+      const ctrlDisplay = getComputedStyle(s.controlEl).display;
+      assert('Setting inside Modal has setting-item + setting-item-control and flex layout',
+        s.settingEl.classList.contains('setting-item') &&
+        s.controlEl.classList.contains('setting-item-control') &&
+        ctrlDisplay === 'flex',
+        `cls=${s.settingEl.className} ctrl=${ctrlDisplay}`);
+
+      // 5. Light Mode surface parity
+      setScheme('light');
+      const lightBg = getComputedStyle(settingModal.modalEl).backgroundColor;
+      const lightAvg = parseRgbAvg(lightBg);
+      assert('Light Mode modal background is light (avg RGB > 200)',
+        lightAvg !== null && lightAvg > 200 && lightBg !== 'rgb(30, 30, 30)',
+        `${lightBg} avg=${lightAvg}`);
+      setScheme('dark');
+      settingModal.close();
+
+      // 6. Stacked Escape closes only topmost modal + does not bubble, and close() is idempotent
+      let parentEscFired = false;
+      const parentEsc = (e) => { if (e.key === 'Escape') parentEscFired = true; };
+      document.addEventListener('keydown', parentEsc);
+
+      let m1Closes = 0;
+      let m2Closes = 0;
+      const m1 = new Modal(app);
+      m1.onClose = () => { m1Closes++; };
+      const m2 = new Modal(app);
+      m2.onClose = () => { m2Closes++; };
+      m1.open();
+      m2.open();
+
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      assert('Stacked Escape closes only topmost modal and stops propagation',
+        !m2.containerEl.isConnected && m1.containerEl.isConnected &&
+        m2Closes === 1 && m1Closes === 0 && !parentEscFired,
+        `m2=${m2Closes} m1=${m1Closes} parentEsc=${parentEscFired}`);
+
+      m1.close();
+      m1.close();
+      assert('Modal.close() is idempotent (onClose fires once)', m1Closes === 1, `m1Closes=${m1Closes}`);
+      document.removeEventListener('keydown', parentEsc);
+
+      const out = document.getElementById('output');
+      results.forEach((r) => {
+        const line = document.createElement('pre');
+        line.style.color = r.pass ? '#52ad7e' : '#eb6f67';
+        line.textContent = `${r.pass ? 'PASS' : 'FAIL'}  ${r.label}${r.detail ? '\n      ' + r.detail : ''}`;
+        out.appendChild(line);
+      });
+      window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+      window.__TEST_FAILURES__ = failures;
+      window.__TEST_DETAILS__ = results;
+    }
+
+    const params = new URLSearchParams(location.search);
+    const visual = params.get('visual');
+    if (visual) {
+      window.__openSyncAlgoV3ModalForVisual({
+        scheme: visual === 'light' ? 'light' : 'dark',
+        checked: visual === 'dark-checked',
+      });
+    } else {
+      runTests();
+    }
+  </script>
+</body>
+</html>

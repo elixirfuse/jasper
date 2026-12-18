@@ -165,6 +165,10 @@ async function _loadOnePluginInner(id, dir, app, gen) {
     // shared prototypes (obsidian/dom.js).
     window._installObsidianDomHelpers?.();
     window.app = app;
+    // app.secretStorage is synchronous: read this vault's plugin secrets
+    // before the first plugin runs (once per vault; see obsidian/app.js).
+    await app?.secretStorage?._ensureLoaded?.();
+    if (cancelled()) return;
 
     // 3. Evaluate the plugin code. The code should export a Plugin
     //    subclass via module.exports (CommonJS) or a default export.

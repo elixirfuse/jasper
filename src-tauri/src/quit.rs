@@ -33,7 +33,7 @@ pub(crate) const QUIT_MENU_ID: &str = "jasper-quit";
 pub(crate) fn quit_targets<'a>(labels: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     labels
         .into_iter()
-        .filter(|l| !l.starts_with("floating-"))
+        .filter(|l| !l.starts_with("floating-") && !l.starts_with("plugin-trust-"))
         .map(str::to_owned)
         .collect()
 }
@@ -58,6 +58,12 @@ pub(crate) fn request_quit<R: Runtime>(app: &AppHandle<R>) {
     }
     if let Some(state) = app.try_state::<AppState>() {
         state.mark_quit_requested(&targets);
+    }
+    // Cancel any open plugin trust prompt so quit never stalls waiting on it.
+    for (label, w) in &windows {
+        if label.starts_with("plugin-trust-") {
+            let _ = w.close();
+        }
     }
     for label in &targets {
         if let Some(w) = windows.get(label) {
@@ -104,7 +110,13 @@ mod tests {
 
     #[test]
     fn quit_closes_top_level_windows_only() {
-        let got = quit_targets(["main", "floating-1", "vault-2", "starter"]);
+        let got = quit_targets([
+            "main",
+            "floating-1",
+            "plugin-trust-abc",
+            "vault-2",
+            "starter",
+        ]);
         assert_eq!(got, ["main", "vault-2", "starter"]);
     }
 

@@ -40,7 +40,7 @@ pub(crate) fn primary_window_label<R: tauri::Runtime>(app: &AppHandle<R>) -> Str
     }
     windows
         .keys()
-        .filter(|l| !l.starts_with("floating-"))
+        .filter(|l| !l.starts_with("floating-") && !l.starts_with("plugin-trust-"))
         .min()
         .cloned()
         .unwrap_or_else(|| "main".into())

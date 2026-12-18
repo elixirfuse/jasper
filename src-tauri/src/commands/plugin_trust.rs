@@ -1,29 +1,86 @@
 //! `trust_plugin`: let a community plugin's `main.js` run on this device.
 //!
-//! Plugins share the window's IPC, so any enabled plugin can call this
-//! command. The go-ahead therefore comes from a native dialog, worded here
-//! from what is on disk, that page script can neither click nor reword
-//! (`docs/adr/0003-plugin-permissions.md`). The page can ask and can revoke;
-//! it can never grant.
+//! Clean Obsidian-only plugins are trusted without interrupting the user.
+//! Plugins with unusual, elevated, or potentially unsafe permissions — and
+//! already-trusted plugins whose `main.js` changed — open an isolated
+//! Rust-owned dialog window (`plugin-trust-*` loading static
+//! `trust-prompt.html`). Plugins share the main window's IPC, so the prompt
+//! lives in its own restricted webview with data and wording built in Rust and
+//! authenticated by a per-prompt CSPRNG token (`docs/PLUGIN_PERMISSIONS.md`).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{mpsc, Mutex};
+use std::time::Duration;
 
 use jasper_core::security::single_line_display;
-use tauri::{AppHandle, Manager};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use serde::Serialize;
+use tauri::{AppHandle, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use super::plugins::{active_vault_for, pinned_hash, read_plugin_main, sha256_hex};
-use crate::plugin_catalog::compat::{self, Compat};
+use crate::plugin_catalog::compat;
+use crate::plugin_catalog::permissions::{self, PermissionItem, RiskLevel};
 use crate::plugins::{load_manifest, plugins_dir, PluginManifest, MANIFEST_FILE};
 use crate::session::Session;
 use crate::{GlobalConfig, SettingsError};
 
+/// Window label prefix for isolated plugin trust prompt windows.
+#[allow(dead_code)]
+pub(crate) const TRUST_PROMPT_PREFIX: &str = "plugin-trust-";
+
 /// Longest plugin-supplied text shown in the dialog.
 const MAX_SHOWN: usize = 80;
+const PROMPT_WIDTH: f64 = 520.0;
+const PROMPT_MIN_HEIGHT: f64 = 340.0;
+const PROMPT_MAX_HEIGHT: f64 = 680.0;
+const PROMPT_DEFAULT_HEIGHT: f64 = 520.0;
+const BUILTIN_THEMES: &[&str] = &["jasper", "slate", "obsidian", "shadcn"];
 
 /// One trust dialog at a time: a plugin must not be able to stack them.
 static PROMPT: Mutex<()> = Mutex::new(());
+static ACTIVE_PROMPT: Mutex<Option<ActivePrompt>> = Mutex::new(None);
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TrustPromptPayload {
+    pub token: String,
+    pub plugin_name: String,
+    pub plugin_id: String,
+    pub plugin_version: String,
+    pub plugin_author: String,
+    pub code_hash_short: String,
+    pub prev_hash_short: Option<String>,
+    pub changed: bool,
+    pub risk_level: RiskLevel,
+    pub permissions: Vec<PermissionItem>,
+    pub theme_mode: String,
+    pub css_theme: String,
+    pub accent_color: Option<String>,
+}
+
+struct ActivePrompt {
+    label: String,
+    owner_label: String,
+    token: String,
+    payload: TrustPromptPayload,
+    tx: mpsc::Sender<bool>,
+}
+
+#[derive(Debug, Clone)]
+struct ThemeContext {
+    theme_mode: String,
+    css_theme: String,
+    accent_color: Option<String>,
+}
+
+impl Default for ThemeContext {
+    fn default() -> Self {
+        Self {
+            theme_mode: "system".to_owned(),
+            css_theme: "jasper".to_owned(),
+            accent_color: None,
+        }
+    }
+}
 
 /// Trust pins the hash the user reviewed, so one must be given: with none,
 /// trust would pin whatever `main.js` holds at the moment of the call.
@@ -40,7 +97,7 @@ fn verify_expected_hash(live: &str, expected: Option<&str>) -> Result<(), Settin
 }
 
 /// Manifest text is the plugin's own: one plain, short line, so it cannot
-/// reword the dialog around it.
+/// spoof extra lines or BiDi-reorder the dialog.
 fn shown(text: &str) -> String {
     let line = single_line_display(text);
     if line.chars().count() <= MAX_SHOWN {
@@ -50,57 +107,185 @@ fn shown(text: &str) -> String {
     format!("{cut}…")
 }
 
-fn trust_message(
+fn short_hash(hash: &str) -> String {
+    hash.chars().take(12).collect()
+}
+
+fn valid_hex_accent(raw: Option<&str>) -> Option<String> {
+    let s = raw?.trim();
+    let hex = s.strip_prefix('#')?;
+    if (3..=8).contains(&hex.len()) && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(s.to_owned())
+    } else {
+        None
+    }
+}
+
+fn theme_context(
+    cfg: &GlobalConfig,
+    vault_cfg: &serde_json::Map<String, serde_json::Value>,
+) -> ThemeContext {
+    let theme_mode = match cfg.theme.as_str() {
+        "light" | "dark" | "system" => cfg.theme.clone(),
+        _ => "system".to_owned(),
+    };
+    let css_theme = if BUILTIN_THEMES.contains(&cfg.css_theme.as_str()) {
+        cfg.css_theme.clone()
+    } else {
+        "jasper".to_owned()
+    };
+    let accent_color = valid_hex_accent(vault_cfg.get("accent_color").and_then(|v| v.as_str()));
+    ThemeContext {
+        theme_mode,
+        css_theme,
+        accent_color,
+    }
+}
+
+fn build_prompt_payload(
     manifest: &PluginManifest,
     hash: &str,
-    changed: bool,
-    compat: &Compat,
+    prev_hash: Option<&str>,
+    mut items: Vec<PermissionItem>,
     connect: &[String],
-) -> String {
-    let author = shown(&manifest.author);
-    let by = if author.is_empty() {
-        String::new()
-    } else {
-        format!(" by {author}")
-    };
-    let ask = if changed {
-        "This plugin's code changed since you trusted it. Trust the new version?"
-    } else {
-        "Its code will run inside Jasper."
-    };
-    let mut out = format!(
-        "{ask}\n\nName: {}{by}\nID: {}\nVersion: {}\nCode (SHA-256): {}…\n\n\
-         A community plugin can read and change everything in your vault, and \
-         can connect to the internet.",
-        shown(&manifest.name),
-        shown(&manifest.id),
-        shown(&manifest.version),
-        &hash[..12],
-    );
-    let mut limits = Vec::new();
-    if compat.desktop_only {
-        limits.push("its author marks it desktop-only".to_owned());
+    theme: ThemeContext,
+) -> TrustPromptPayload {
+    let changed = prev_hash.is_some();
+    let prev_short = prev_hash.map(short_hash);
+    let curr_short = short_hash(hash);
+
+    if changed && items.is_empty() {
+        let mut details = Vec::new();
+        if let Some(prev) = &prev_short {
+            details.push(format!("Previous: {prev}…"));
+        }
+        details.push(format!("Current: {curr_short}…"));
+        items.push(PermissionItem {
+            id: "code_changed".to_owned(),
+            icon: "refresh-cw".to_owned(),
+            severity: RiskLevel::High,
+            title: "Plugin code changed".to_owned(),
+            summary:
+                "This plugin's code changed since you last trusted it. No unusual system or \
+                      network APIs were detected, but you should confirm this update came from you."
+                    .to_owned(),
+            details,
+            more_count: 0,
+            note: None,
+        });
     }
-    if !compat.unsupported_modules.is_empty() {
-        limits.push(format!(
-            "it asks for {}",
-            shown(&compat.unsupported_modules.join(", "))
-        ));
+
+    if changed && !connect.is_empty() {
+        let mut seen = BTreeSet::new();
+        for host in connect {
+            let clean = permissions::sanitize_detail(host);
+            if !clean.is_empty() {
+                seen.insert(clean);
+            }
+        }
+        let total = seen.len();
+        let details: Vec<String> = seen.into_iter().take(12).collect();
+        let more_count = total.saturating_sub(details.len());
+        items.push(PermissionItem {
+            id: "kept_connections".to_owned(),
+            icon: "globe-lock".to_owned(),
+            severity: RiskLevel::Medium,
+            title: "Kept connection permissions".to_owned(),
+            summary: "Updating keeps your earlier permission for this plugin to contact these \
+                      hosts. You can revoke them in Settings."
+                .to_owned(),
+            details,
+            more_count,
+            note: None,
+        });
     }
-    if !limits.is_empty() {
-        out.push_str(&format!(
-            "\n\nIt may not fully work in Jasper: {}.",
-            limits.join("; ")
-        ));
+
+    let risk_level = items
+        .iter()
+        .map(|i| i.severity)
+        .max()
+        .unwrap_or(RiskLevel::Low);
+
+    TrustPromptPayload {
+        token: String::new(),
+        plugin_name: shown(&manifest.name),
+        plugin_id: shown(&manifest.id),
+        plugin_version: shown(&manifest.version),
+        plugin_author: shown(&manifest.author),
+        code_hash_short: curr_short,
+        prev_hash_short: prev_short,
+        changed,
+        risk_level,
+        permissions: items,
+        theme_mode: theme.theme_mode,
+        css_theme: theme.css_theme,
+        accent_color: theme.accent_color,
     }
-    if !connect.is_empty() {
-        out.push_str(&format!(
-            "\n\nIt keeps your permission to connect to: {}.",
-            shown(&connect.join(", "))
-        ));
+}
+
+fn random_hex<const N: usize>() -> Result<String, SettingsError> {
+    let mut bytes = [0u8; N];
+    getrandom::fill(&mut bytes).map_err(|e| SettingsError::Io(e.to_string()))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn get_prompt_for(
+    slot: &Mutex<Option<ActivePrompt>>,
+    label: &str,
+) -> Result<TrustPromptPayload, String> {
+    let guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+    match guard.as_ref() {
+        Some(active) if active.label == label => Ok(active.payload.clone()),
+        _ => Err("no active trust prompt for this window".to_owned()),
     }
-    out.push_str("\n\nContinue only if you chose to enable it.");
-    out
+}
+
+fn verify_prompt_token(
+    slot: &Mutex<Option<ActivePrompt>>,
+    label: &str,
+    token: &str,
+) -> Result<(), String> {
+    let guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+    match guard.as_ref() {
+        Some(active) if active.label == label && active.token == token => Ok(()),
+        _ => Err("invalid trust prompt token".to_owned()),
+    }
+}
+
+fn take_prompt_for(
+    slot: &Mutex<Option<ActivePrompt>>,
+    label: &str,
+    token: &str,
+) -> Result<ActivePrompt, String> {
+    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+    match guard.as_ref() {
+        Some(active) if active.label == label && active.token == token => {
+            Ok(guard.take().expect("checked Some"))
+        }
+        _ => Err("invalid trust prompt token".to_owned()),
+    }
+}
+
+fn resolve_prompt_state(
+    slot: &Mutex<Option<ActivePrompt>>,
+    label: &str,
+    token: &str,
+    approved: bool,
+) -> Result<(), String> {
+    let active = take_prompt_for(slot, label, token)?;
+    let _ = active.tx.send(approved);
+    Ok(())
+}
+
+fn destroy_prompt_state(slot: &Mutex<Option<ActivePrompt>>, label: &str) -> bool {
+    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.as_ref().is_some_and(|a| a.label == label) {
+        if let Some(active) = guard.take() {
+            let _ = active.tx.send(false);
+        }
+        return true;
+    }
+    false
 }
 
 /// Returns whether the plugin is trusted afterwards; `false` means the user
@@ -112,7 +297,8 @@ fn trust_with(
     vault_id: &str,
     plugin_id: &str,
     expected_hash: Option<&str>,
-    confirm: impl FnOnce(&str) -> bool,
+    theme: ThemeContext,
+    confirm: impl FnOnce(&TrustPromptPayload) -> bool,
 ) -> Result<bool, SettingsError> {
     let open_root = || {
         vault().ok_or_else(|| SettingsError::Io("vault id does not match the open vault".into()))
@@ -150,16 +336,27 @@ fn trust_with(
         ));
     }
     let compat = compat::scan(&main, manifest.is_desktop_only);
-    let message = trust_message(&manifest, &hash, pinned.is_some(), &compat, &connect);
-    if !confirm(&message) {
-        return Ok(false);
-    }
+    let report = permissions::analyze(&manifest, &main, &compat);
+    let changed = pinned.is_some();
 
-    // The dialog can stay open for minutes: pin only what it described.
-    if open_root()? != root {
-        return Err(SettingsError::Io("the vault was switched".into()));
+    if changed || report.requires_prompt {
+        let payload = build_prompt_payload(
+            &manifest,
+            &hash,
+            pinned.as_deref(),
+            report.items,
+            &connect,
+            theme,
+        );
+        if !confirm(&payload) {
+            return Ok(false);
+        }
+        // The dialog can stay open for minutes: pin only what it described.
+        if open_root()? != root {
+            return Err(SettingsError::Io("the vault was switched".into()));
+        }
+        verify_expected_hash(&sha256_hex(&read(&root)?), Some(&hash))?;
     }
-    verify_expected_hash(&sha256_hex(&read(&root)?), Some(&hash))?;
 
     let mut cfg = config.lock().unwrap_or_else(|e| e.into_inner());
     cfg.trusted_plugins
@@ -173,9 +370,137 @@ fn trust_with(
     Ok(true)
 }
 
-/// Ask the user to trust `plugin_id` in the open vault, pin its `main.js`
-/// SHA-256 digest and persist the global config. `Ok(false)` when they
-/// decline. Fails unless `expected_hash` is the live hash.
+fn show_trust_prompt_window(
+    app: &AppHandle,
+    owner_label: &str,
+    mut payload: TrustPromptPayload,
+) -> bool {
+    let (Ok(label_hex), Ok(token)) = (random_hex::<6>(), random_hex::<16>()) else {
+        return false;
+    };
+    let label = format!("{TRUST_PROMPT_PREFIX}{label_hex}");
+    payload.token = token.clone();
+    let (tx, rx) = mpsc::channel();
+    {
+        let mut guard = ACTIVE_PROMPT.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(ActivePrompt {
+            label: label.clone(),
+            owner_label: owner_label.to_owned(),
+            token,
+            payload,
+            tx,
+        });
+    }
+
+    let build = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("trust-prompt.html".into()))
+        .title("Plugin Permissions Review")
+        .inner_size(PROMPT_WIDTH, PROMPT_DEFAULT_HEIGHT)
+        .min_inner_size(440.0, PROMPT_MIN_HEIGHT)
+        .max_inner_size(640.0, 760.0)
+        .resizable(true)
+        .minimizable(false)
+        .maximizable(false)
+        .center()
+        .visible(false)
+        .build();
+
+    if let Err(e) = build {
+        eprintln!("[plugin_trust] failed to open prompt window: {e:?}");
+        destroy_prompt_state(&ACTIVE_PROMPT, &label);
+        return false;
+    }
+
+    // Never leave the caller blocked on a hidden window if initial paint stalls.
+    let app_for_timer = app.clone();
+    let label_for_timer = label.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1500));
+        let still_active = ACTIVE_PROMPT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|a| a.label == label_for_timer);
+        if still_active {
+            if let Some(win) = app_for_timer.get_webview_window(&label_for_timer) {
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+        }
+    });
+
+    rx.recv().unwrap_or(false)
+}
+
+/// Read the active prompt payload for the requesting `plugin-trust-*` webview.
+#[tauri::command]
+pub fn get_plugin_trust_prompt(webview: tauri::Webview) -> Result<TrustPromptPayload, String> {
+    get_prompt_for(&ACTIVE_PROMPT, webview.label())
+}
+
+/// Size, center, show, and focus the prompt window once its DOM has rendered.
+#[tauri::command]
+pub fn ready_plugin_trust_prompt(
+    app: AppHandle,
+    webview: tauri::Webview,
+    token: String,
+    height: f64,
+) -> Result<(), String> {
+    verify_prompt_token(&ACTIVE_PROMPT, webview.label(), &token)?;
+    let clamped = if height.is_finite() {
+        height.clamp(PROMPT_MIN_HEIGHT, PROMPT_MAX_HEIGHT)
+    } else {
+        PROMPT_DEFAULT_HEIGHT
+    };
+    if let Some(win) = app.get_webview_window(webview.label()) {
+        let _ = win.set_size(LogicalSize::new(PROMPT_WIDTH, clamped));
+        let _ = win.center();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+    Ok(())
+}
+
+/// Submit the user's trust decision from the isolated prompt window and close it.
+#[tauri::command]
+pub fn resolve_plugin_trust_prompt(
+    app: AppHandle,
+    webview: tauri::Webview,
+    token: String,
+    approved: bool,
+) -> Result<(), String> {
+    resolve_prompt_state(&ACTIVE_PROMPT, webview.label(), &token, approved)?;
+    if let Some(win) = app.get_webview_window(webview.label()) {
+        let _ = win.destroy();
+    }
+    Ok(())
+}
+
+/// Cancel an active prompt if its window was closed via OS chrome.
+pub(crate) fn on_prompt_window_destroyed(label: &str) {
+    if label.starts_with(TRUST_PROMPT_PREFIX) {
+        destroy_prompt_state(&ACTIVE_PROMPT, label);
+    }
+}
+
+/// Close any active trust prompt belonging to a vault window that is closing.
+pub(crate) fn close_prompt_for_owner(app: &AppHandle, owner_label: &str) {
+    let target = ACTIVE_PROMPT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .filter(|a| a.owner_label == owner_label)
+        .map(|a| a.label.clone());
+    if let Some(label) = target {
+        destroy_prompt_state(&ACTIVE_PROMPT, &label);
+        if let Some(win) = app.get_webview_window(&label) {
+            let _ = win.destroy();
+        }
+    }
+}
+
+/// Trust `plugin_id` in the open vault, opening the isolated permissions review
+/// window when elevated/unusual permissions are detected or `main.js` changed.
+/// `Ok(false)` when the user declines. Fails unless `expected_hash` is live.
 #[tauri::command]
 pub async fn trust_plugin(
     app: AppHandle,
@@ -190,27 +515,23 @@ pub async fn trust_plugin(
                 "another plugin is waiting for your decision".into(),
             ));
         };
+        let theme = {
+            let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+            let vcfg = state
+                .active_vault_config
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            theme_context(&cfg, &vcfg)
+        };
+        let owner_label = state.label.clone();
         let trusted = trust_with(
             &state.config,
             || active_vault_for(&state, &vault_id),
             &vault_id,
             &plugin_id,
             expected_hash.as_deref(),
-            |message| {
-                let mut dialog = app
-                    .dialog()
-                    .message(message)
-                    .title("Trust this plugin?")
-                    .kind(MessageDialogKind::Warning)
-                    .buttons(MessageDialogButtons::OkCancelCustom(
-                        "Trust Plugin".into(),
-                        "Cancel".into(),
-                    ));
-                if let Some(window) = app.get_webview_window(&state.label) {
-                    dialog = dialog.parent(&window);
-                }
-                dialog.blocking_show()
-            },
+            theme,
+            |payload| show_trust_prompt_window(&app, &owner_label, payload.clone()),
         )?;
         if trusted {
             crate::config::persist(&app, &state.config)?;

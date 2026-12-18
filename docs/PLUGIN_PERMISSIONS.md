@@ -9,7 +9,7 @@ not code you can use yet.
 
 | Part | State |
 |---|---|
-| Trusting a plugin through a native dialog | **Built** |
+| Trusting a plugin through an isolated Rust-owned permissions window | **Built** |
 | Connection list, blocking, and questions for local addresses | **Built** |
 | Running programs (`child_process`), starting with Git | Planned, step 3 |
 | Claudian and Copilot's local agents | Open question, step 4 |
@@ -18,8 +18,11 @@ not code you can use yet.
 
 - A plugin runs only after you approve it, on this device, for this vault, for
   that exact version of its code.
-- The approval is a system dialog. A plugin can ask for it but cannot click it
-  or change its wording.
+- Clean Obsidian-only plugins trust quietly on first enable. Plugins with
+  unusual, elevated, or potentially unsafe permissions (and trusted plugins
+  whose `main.js` changed) open an isolated Rust-owned review window with an
+  icon-driven breakdown of what was found. A plugin can ask for it but cannot
+  click it or change its wording.
 - A plugin's `requestUrl` calls are listed in Settings and can be blocked. One
   to your own computer or local network asks first.
 - No plugin can start a program today. The plan is to allow it per program,
@@ -34,7 +37,7 @@ Each level includes the ones above it.
 | Level | What the plugin can do | How you allow it | State |
 |---|---|---|---|
 | **0. Off** | Nothing. Its files are on disk but its code never runs | Default, also for plugins that arrive through a synced vault | Built |
-| **1. Trusted** | Run inside Jasper's page: read and change the whole vault, call Jasper's own commands, connect to the internet | "Trust Plugin" in the native dialog | Built |
+| **1. Trusted** | Run inside Jasper's page: read and change the whole vault, call Jasper's own commands, connect to the internet | Trusted directly if clean; "Trust & Enable" in the isolated review window if elevated or changed | Built |
 | **2. Connect, controlled** | Same as level 1, but the hosts it contacts are listed and can be blocked. Your own computer and local network always ask | Settings, and a native dialog for local addresses | Built |
 | **3. Run one program** | Start one named program, such as `git` | Native dialog: once, always, or no | Planned |
 | **4. Run anything** | Start a shell, an interpreter or an AI agent (`sh`, `node`, `python`, `claude`). **This is full access to your computer** | Same dialog, with a stronger warning | Planned |
@@ -62,12 +65,25 @@ trust_plugin                                  commands/plugin_trust.rs
    2. read main.js, hash it, compare with expectedHash
    3. already trusted with this hash?  -> true, no dialog
    4. read manifest.json; its id must equal the folder name
-   5. native dialog, text built in Rust
-   6. after the answer: same vault? same main.js?
-   7. pin the hash in jasper.json
+   5. scan permissions (plugin_catalog/permissions.rs + compat.rs)
+   6. clean & first trust -> pin directly; elevated or code changed -> open
+      isolated plugin-trust-* window (trust-prompt.html, CSPRNG token)
+   7. after the answer: same vault? same main.js?
+   8. pin the hash in jasper.json
    v
 true (trusted) or false (you declined)
 ```
+
+The isolated review window (`plugin-trust-*` loading static `trust-prompt.html`)
+uses its own locked-down capability (`capabilities/plugin-trust-prompt.json`),
+is restricted by `nav_policy.rs` to `/trust-prompt.html` only, and renders
+text exclusively via `textContent` with allowlisted Lucide icons. Detected
+categories include: shell commands/interpreters/AI agents, external programs,
+certificates/TLS overrides, local/private network access, external web domains
+and APIs (flagging unencrypted `http://`/`ws://` and raw IP addresses), desktop
+internals/Electron, dynamic code (`eval()`/`vm`), direct filesystem/OS modules,
+vault secrets, other unsupported modules, `isDesktopOnly`, code changes, and kept
+connection permissions when code changes.
 
 The plugin is enabled only if the answer is exactly `true`. Declining a fresh
 install removes its files. Declining an update keeps the new files, untrusted,
@@ -81,7 +97,8 @@ it against the pinned hash, and returns those same bytes to the loader
 
 | Step | What goes wrong without it |
 |---|---|
-| Native dialog | Plugins share the page and its command channel. Any enabled plugin could call `trust_plugin` and approve another one unseen. This was possible until step 1 was built |
+| Isolated review window | Plugins share the main page and its command channel. Moving the prompt into a dedicated Rust-owned `plugin-trust-*` webview with a per-prompt CSPRNG token stops page script from clicking or rewording it |
+| Elevated-only gating (tradeoff) | Clean Obsidian-only plugins trust quietly to reduce prompt fatigue. Because static analysis cannot catch runtime-built calls, an already-enabled plugin could still silently trust another clean-looking plugin via IPC — see Section 6 |
 | Text built in Rust, names flattened to one short line | A plugin could reword the question, or fake extra lines through its own name |
 | `expectedHash` required | Trust would apply to whatever is on disk at that moment, not to what was reviewed |
 | Re-check after the dialog | A sync client could swap `main.js`, or the window could switch vaults, while the dialog is open |
@@ -169,6 +186,11 @@ code changes, its grants are shown again and kept only if you confirm them.
 
 ## 6. What this cannot promise
 
+- **Clean-plugin auto-trust is a static heuristic.** Clean Obsidian-only
+  plugins bypass the review popup on first enable. A plugin that hides
+  privileged calls behind dynamic strings or runtime code generation may avoid
+  static detection, and an enabled plugin could call `trust_plugin` on another
+  clean-looking plugin without showing a dialog.
 - **Jasper cannot prove which plugin is asking.** All plugins share one page,
   and commands pass through page code another plugin can replace. If you allow
   `git` or an address for one plugin, treat it as allowed for every enabled
@@ -235,7 +257,9 @@ A permission does not supply a missing module. Granting `run` gives a plugin
 
 | What | Where |
 |---|---|
-| Trust command, dialog text, re-checks | `src-tauri/src/commands/plugin_trust.rs`, tests in `plugin_trust_tests.rs` |
+| Trust command, isolated window lifecycle, token auth, re-checks | `src-tauri/src/commands/plugin_trust.rs`, tests in `plugin_trust_tests.rs` |
+| Isolated trust review window UI & styles | `src/trust-prompt.html`, `src/styles/trust_prompt.css`, `src/js/ui/trust_prompt.js`, `src-tauri/capabilities/plugin-trust-prompt.json` |
+| Static permission analyzer | `src-tauri/src/plugin_catalog/permissions.rs`, tests in `permissions_tests.rs` |
 | Hashing, status, verified read of `main.js`, the HTTP agent and its limits | `src-tauri/src/commands/plugins.rs` |
 | Connection rules, list, per-hop check | `src-tauri/src/plugin_net.rs` |
 | `plugin_request_url`, connection dialogs, block and revoke commands | `src-tauri/src/commands/plugin_permissions.rs` |
@@ -247,8 +271,9 @@ A permission does not supply a missing module. Granting `run` gives a plugin
 
 Rules:
 
-1. Only a native dialog worded in Rust may grant anything. No command may write
-   a trust record or a grant without one.
+1. Only an isolated Rust-owned review window (`plugin-trust-*`) or native
+   dialog worded in Rust may grant elevated permissions, trust changed code, or
+   loosen connection rules. No command may write a grant without one.
 2. Treat a plugin id sent by the page as a claim. Use it for labels and for
    stopping the right processes, never as proof.
 3. Enable a plugin only when `trustPlugin` returns `=== true`.

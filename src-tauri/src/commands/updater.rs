@@ -69,9 +69,9 @@ pub struct UpdateInfo {
 /// `install_update` additionally gates on `main` only.
 fn guard_updater_window(window: &WebviewWindow, install: bool) -> Result<(), String> {
     let label = window.label();
-    if label.starts_with("floating-") {
+    if label.starts_with("floating-") || label.starts_with("plugin-trust-") {
         return Err(format!(
-            "updater commands are not available from floating windows (got '{label}')"
+            "updater commands are not available from secondary windows (got '{label}')"
         ));
     }
     // install_update requires the main window: a user must confirm the

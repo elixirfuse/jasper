@@ -100,9 +100,16 @@ class Workspace extends Events {
     }
     return null;
   }
-  createLeafInParent(parent, _index) {
+  createLeafInParent(parent, index) {
     if (parent === this.rightSplit) return this.getRightLeaf(false);
     if (parent === this.leftSplit) return this.getLeftLeaf(false);
+    // A split the plugin built (Excalidraw's embedded notes) gets its own
+    // leaf. getLeaf(true) opened a tab in the user's pane instead.
+    if (typeof WorkspaceParent === 'function' && parent instanceof WorkspaceParent) {
+      const leaf = new WorkspaceLeaf(this._app);
+      parent.insertChild(index, leaf);
+      return leaf;
+    }
     return this.getLeaf(true);
   }
   getMostRecentLeaf(_root) {
@@ -275,6 +282,20 @@ const _OBSIDIAN_TO_JASPER_CORE_ID = {
   'markdown-importer': 'format-converter',
   'editor-status': null,
 };
+
+// The canvas core plugin's view creator and Component state, as Excalidraw's
+// canvasNodeFactory drives them: `if (!p._loaded) await p.load()`, then
+// `p.views.canvas(leaf).canvas` (obsidian/views.js CanvasView). Loading on
+// demand does not change the user's enable-state, as in Obsidian.
+function _addCanvasInternals(entry) {
+  let loadedOnDemand = false;
+  Object.defineProperty(entry, '_loaded', {
+    enumerable: false,
+    get() { return loadedOnDemand || entry.enabled; },
+  });
+  entry.load = function load() { loadedOnDemand = true; };
+  entry.views = { canvas: leaf => new CanvasView(leaf) };
+}
 
 // The `instance` object of one core plugin: only the members plugins in the
 // corpus read. Getters, so a value is never stale after a settings change.
@@ -937,6 +958,7 @@ class App {
         },
         instance: _coreInstance(cid),
       };
+      if (cid === 'canvas') _addCanvasInternals(internalPluginsMap[cid]);
     }
     this.internalPlugins = {
       plugins: internalPluginsMap,

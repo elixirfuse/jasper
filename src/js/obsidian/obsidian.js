@@ -71,6 +71,9 @@ const obsidian = {
   TextFileView,
   MarkdownView,
   Workspace,
+  WorkspaceItem,
+  WorkspaceParent,
+  WorkspaceSplit,
   WorkspaceLeaf,
   // Editor
   Editor: typeof Editor === 'function' ? Editor : class Editor {},

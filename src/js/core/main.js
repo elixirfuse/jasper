@@ -370,6 +370,7 @@ async function _bootPlugins(vaultPathHint) {
       api.getCommunityPlugins(),
       api.listPlugins(),
     ]);
+    app._syncPluginManifests?.(installedPlugins);
     // Sidebar views gate on core-plugin enable state (sidebar_views.js).
     state.corePluginStates = coreStates;
     if (typeof mountSidebarViews === 'function') mountSidebarViews();

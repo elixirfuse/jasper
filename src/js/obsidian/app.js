@@ -49,12 +49,15 @@ class Workspace extends Events {
     this._layoutReadyCallbacks = [];
     this._layoutReady = false;
     this._editorExtensions = [];
+    // `suggests` is Obsidian's name (Kanban looks up the Tasks plugin's
+    // suggest in it); `_suggests` is the alias editor_suggest.js reads.
     this.editorSuggest = {
-      _suggests: [],
-      addSuggest(s) { if (s) this._suggests.push(s); },
+      suggests: [],
+      get _suggests() { return this.suggests; },
+      addSuggest(s) { if (s) this.suggests.push(s); },
       removeSuggest(s) {
-        const idx = this._suggests.indexOf(s);
-        if (idx !== -1) this._suggests.splice(idx, 1);
+        const idx = this.suggests.indexOf(s);
+        if (idx !== -1) this.suggests.splice(idx, 1);
       },
     };
     this.hoverLinkSources = [];
@@ -239,12 +242,105 @@ class Workspace extends Events {
   }
 }
 
+// ── Core plugins (app.internalPlugins) ─────────────────────────────────
+
+// Obsidian's core-plugin ids (docs/VAULT.md), plus `markdown-importer`, the
+// id behind Obsidian's Format converter.
+const _OBSIDIAN_CORE_PLUGIN_IDS = [
+  'file-explorer', 'global-search', 'switcher', 'graph', 'backlink', 'canvas',
+  'outgoing-link', 'tag-pane', 'footnotes', 'properties', 'page-preview',
+  'daily-notes', 'templates', 'note-composer', 'command-palette', 'slash-command',
+  'editor-status', 'bookmarks', 'zk-prefixer', 'random-note', 'outline',
+  'word-count', 'slides', 'audio-recorder', 'workspaces', 'file-recovery',
+  'publish', 'sync', 'bases', 'webviewer', 'markdown-importer',
+];
+// Ids that differ in Jasper (docs/VAULT.md table); null = no Jasper
+// equivalent, so the plugin always reports disabled. Unlisted ids match.
+const _OBSIDIAN_TO_JASPER_CORE_ID = {
+  'file-explorer': 'files',
+  'global-search': 'search',
+  'switcher': 'quick-switcher',
+  'backlink': 'backlinks',
+  'outgoing-link': 'outgoing-links',
+  'tag-pane': 'tags-view',
+  'slash-command': 'slash-commands',
+  'zk-prefixer': 'unique-note-creator',
+  'webviewer': 'web-viewer',
+  'footnotes': 'footnotes-view',
+  'properties': 'properties-view',
+  'markdown-importer': 'format-converter',
+  'editor-status': null,
+};
+
+// The `instance` object of one core plugin: only the members plugins in the
+// corpus read. Getters, so a value is never stale after a settings change.
+function _coreInstance(cid) {
+  const inst = { id: cid };
+  if (cid === 'daily-notes') {
+    Object.defineProperty(inst, 'options', {
+      enumerable: true,
+      get() {
+        const vc = (typeof state !== 'undefined' && state?.vaultConfig) || {};
+        return {
+          folder: vc.daily_notes_folder || '',
+          // Empty when unset, as in Obsidian: consumers apply their own
+          // default, and periodic-notes treats any value as a custom one.
+          format: vc.daily_notes_format || '',
+          template: vc.daily_notes_template || '',
+        };
+      },
+    });
+  } else {
+    inst.options = {};
+  }
+  if (cid === 'bookmarks') {
+    // Same shape as Obsidian's: .jasper/bookmarks.json `items`
+    // (sidebar_views_content.js keeps state.bookmarkItems in step with it).
+    Object.defineProperty(inst, 'items', {
+      enumerable: true,
+      get() {
+        const items = typeof state !== 'undefined' ? state?.bookmarkItems : null;
+        return Array.isArray(items) ? items : [];
+      },
+    });
+  }
+  return inst;
+}
+
+// ── Locale week spec (window._bundledLocaleWeekSpec) ───────────────────
+
+// Obsidian leaves the startup moment locale's week spec here; Calendar reads
+// `.dow` for its "Locale default" option and restores it with
+// moment.updateLocale. Jasper's locale default is its own first-day-of-week
+// setting (dtPrefs, date_fmt.js). `doy` follows moment's locales: Monday
+// starts use ISO weeks (4), Sunday 6, Saturday 12. A plugin's assignment wins.
+function _installBundledLocaleWeekSpec() {
+  if (Object.getOwnPropertyDescriptor(window, '_bundledLocaleWeekSpec')) return;
+  let assigned;
+  Object.defineProperty(window, '_bundledLocaleWeekSpec', {
+    configurable: true,
+    get() {
+      if (assigned !== undefined) return assigned;
+      let dow = null;
+      try { if (typeof dtPrefs === 'function') dow = dtPrefs().firstDay; } catch (_) { /* fall through */ }
+      if (!Number.isInteger(dow) || dow < 0 || dow > 6) {
+        const week = window.moment?.localeData?.()?._week;
+        if (week && Number.isInteger(week.dow)) return { dow: week.dow, doy: week.doy };
+        dow = 0;
+      }
+      return { dow, doy: dow === 1 ? 4 : 6 + dow };
+    },
+    set(v) { assigned = v; },
+  });
+}
+
 // ── App singleton ───────────────────────────────────────────────────────
 
 class App {
   constructor() {
     this.vault = new Vault(this);
     const ws = this;
+    try { _installBundledLocaleWeekSpec(); } catch (_) { /* non-DOM fixture */ }
     this.scope = typeof Scope === 'function' ? new Scope() : null;
     this.workspace = new Workspace(this);
     this._wireWorkspaceEvents();
@@ -588,6 +684,10 @@ class App {
     };
     this.markdownPostProcessors = [];
     this.plugins = {
+      // id -> manifest of every installed community plugin, enabled or not
+      // (Obsidian's shape). Filled by _syncPluginManifests from list_plugins.
+      _manifests: Object.create(null),
+      get manifests() { return this._manifests; },
       get plugins() {
         return typeof window._getLoadedPluginsMap === 'function' ? window._getLoadedPluginsMap() : {};
       },
@@ -597,37 +697,57 @@ class App {
       getPlugin(id) {
         return typeof window._getLoadedPlugin === 'function' ? window._getLoadedPlugin(id) : null;
       },
+      isEnabled(id) {
+        return typeof window._getLoadedPlugin === 'function' && !!window._getLoadedPlugin(id);
+      },
+      getPluginFolder() { return `${ws.vault.configDir}/plugins`; },
+      async loadManifests() {
+        if (typeof api === 'undefined' || typeof api.listPlugins !== 'function') return;
+        try { ws._syncPluginManifests(await api.listPlugins()); } catch (_) { /* keep the last list */ }
+      },
+      // Enable-state is saved by Jasper's own settings UI, never by plugins.
+      requestSaveConfig() {},
+      // Session-only, like Obsidian's (the *AndSave variants are not offered).
+      // Goes through the normal loader path, which reads main.js only via the
+      // hash-pinned read_trusted_plugin_main: an untrusted or changed plugin
+      // stays unloaded, so this is no way around the per-device trust gate.
+      async enablePlugin(id) {
+        if (this.isEnabled(id)) return true;
+        const m = this._manifests[id];
+        if (!m || typeof window._loadPlugins !== 'function') return false;
+        await window._loadPlugins([{ id, dir: m.dir }], ws);
+        return this.isEnabled(id);
+      },
+      async disablePlugin(id) {
+        if (typeof _unloadOnePlugin === 'function') await _unloadOnePlugin(id);
+      },
     };
-    const coreNames = [
-      'daily-notes', 'switcher', 'global-search', 'graph', 'backlink',
-      'outline', 'tag-pane', 'canvas', 'bases', 'page-preview',
-      'note-composer', 'command-palette', 'markdown-importer',
-    ];
+    // Keyed by Obsidian's core-plugin ids, since that is what plugins ask for;
+    // `enabled` reads Jasper's live enable-state under the mapped id.
     const internalPluginsMap = Object.create(null);
-    for (const cid of coreNames) {
+    for (const cid of _OBSIDIAN_CORE_PLUGIN_IDS) {
+      const jasperId = Object.prototype.hasOwnProperty.call(_OBSIDIAN_TO_JASPER_CORE_ID, cid)
+        ? _OBSIDIAN_TO_JASPER_CORE_ID[cid]
+        : cid;
       internalPluginsMap[cid] = {
-        enabled: typeof state !== 'undefined' && state?.corePluginStates ? !!state.corePluginStates[cid] : true,
-        instance: {
-          id: cid,
-          get options() {
-            const vc = (typeof state !== 'undefined' && state?.vaultConfig) || {};
-            if (cid === 'daily-notes') {
-              return {
-                folder: vc.daily_notes_folder || '',
-                // Empty when unset, as in Obsidian: consumers apply their own
-                // default, and periodic-notes treats any value as a custom one.
-                format: vc.daily_notes_format || '',
-                template: vc.daily_notes_template || '',
-              };
-            }
-            return {};
-          },
+        get enabled() {
+          if (!jasperId) return false;
+          // No enable-state yet (headless fixtures): report enabled, as before.
+          const states = typeof state !== 'undefined' ? state?.corePluginStates : null;
+          return states ? !!states[jasperId] : true;
         },
+        instance: _coreInstance(cid),
       };
     }
     this.internalPlugins = {
       plugins: internalPluginsMap,
       getPluginById(id) { return internalPluginsMap[id] || null; },
+      // Obsidian: the instance when the core plugin is enabled, else null
+      // (Templater reads `.options`, Recent Files `.items` off the result).
+      getEnabledPluginById(id) {
+        const p = internalPluginsMap[id];
+        return p && p.enabled ? p.instance : null;
+      },
     };
     this.vaultName = '';
     this._fileList = [];
@@ -686,6 +806,25 @@ class App {
     return typeof window !== 'undefined' && !!window.matchMedia
       ? window.matchMedia('(prefers-color-scheme: dark)').matches
       : true;
+  }
+
+  // Obsidian's appId is the vault's id in obsidian.json: random per vault and
+  // per device. Jasper's registry vault id is generated the same way
+  // (config/registry.rs new_vault_id), so it is stable for a vault and differs
+  // across vaults. Plugins key IndexedDB/localforage caches by it (Notebook
+  // Navigator, Dataview, Omnisearch, Excalidraw).
+  get appId() {
+    const vid = typeof state !== 'undefined' ? state?.activeVaultId : null;
+    return typeof vid === 'string' ? vid : '';
+  }
+
+  // `list` is list_plugins' result: Obsidian-shaped manifests plus `dir`.
+  _syncPluginManifests(list) {
+    const out = Object.create(null);
+    for (const m of Array.isArray(list) ? list : []) {
+      if (m && typeof m.id === 'string' && m.id) out[m.id] = m;
+    }
+    this.plugins._manifests = out;
   }
 
   _syncFromJasper(vaultName, fileList, resourceToken, vaultRoot) {

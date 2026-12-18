@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Obsidian App API shim gaps (corpus run 2026-12-18) Headless Tests</title>
+</head>
+<body>
+<div id="output"></div>
+
+<script>
+'use strict';
+const results = [];
+let failures = 0;
+function assert(label, cond, detail) {
+  const pass = !!cond;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+
+// Jasper app state the shim reads (normally core/data.js).
+var state = {
+  activeVaultId: 'c0ffee0000000025',
+  settings: { first_day_of_week: 'monday', locale: 'en-US' },
+  vaultConfig: { daily_notes_format: 'YYYY-MM-DD', daily_notes_folder: 'Daily' },
+  corePluginStates: { 'daily-notes': true, bookmarks: true, files: false, search: true },
+  bookmarkItems: [{ type: 'file', path: 'Notes/Alpha.md' }],
+};
+
+// Tauri stub: the Rust trust gate. read_trusted_plugin_main returns code only
+// for a plugin pinned as trusted; anything else is refused, as in Rust.
+const invoked = [];
+const TRUSTED_MAIN = `
+  const { Plugin } = require('obsidian');
+  module.exports = class extends Plugin { onload() { window.__trustedLoaded = true; } };
+`;
+window.__TAURI__ = { core: { invoke: async (cmd, args) => {
+  invoked.push({ cmd, args });
+  if (cmd === 'read_trusted_plugin_main') {
+    if (args && args.pluginId === 'trusted-x') return TRUSTED_MAIN;
+    throw { code: 'NotTrusted', message: 'plugin is not trusted' };
+  }
+  return null;
+} } };
+window.api = {
+  listPlugins: async () => [
+    { id: 'trusted-x', name: 'Trusted X', version: '1.0.0', dir: '/v/.jasper/plugins/trusted-x' },
+    { id: 'untrusted-y', name: 'Untrusted Y', version: '2.0.0', dir: '/v/.jasper/plugins/untrusted-y' },
+  ],
+};
+</script>
+
+<script src="../vendor/purify.min.js"></script>
+<script src="../vendor/moment.min.js"></script>
+<script src="../vendor/js-yaml.bundle.js"></script>
+<script src="../vendor/lucide-icons.bundle.js"></script>
+<script src="../js/core/text_fold.js"></script>
+<script src="../js/ui/date_fmt.js"></script>
+<script src="../js/plugins/plugins.js"></script>
+<script src="../js/obsidian/events.js"></script>
+<script src="../js/obsidian/files.js"></script>
+<script src="../js/obsidian/utils.js"></script>
+<script src="../js/obsidian/metadata_cache.js"></script>
+<script src="../js/obsidian/editor.js"></script>
+<script src="../js/obsidian/editor_suggest.js"></script>
+<script src="../js/obsidian/views.js"></script>
+<script src="../js/obsidian/workspace_bridge.js"></script>
+<script src="../js/obsidian/app.js"></script>
+<script src="../js/obsidian/settings.js"></script>
+<script src="../js/obsidian/settings_extra.js"></script>
+<script src="../js/obsidian/markdown.js"></script>
+<script src="../js/obsidian/ui.js"></script>
+<script src="../js/obsidian/hotkeys.js"></script>
+<script src="../js/obsidian/dom.js"></script>
+<script src="../js/obsidian/obsidian.js"></script>
+<script src="../js/plugins/node_polyfills.js"></script>
+<script src="../js/plugins/vault_fs_shim.js"></script>
+<script src="../js/plugins/plugin_loader.js"></script>
+
+<script>
+'use strict';
+(async function runTests() {
+  const { App, Plugin } = window.__obsidianModule;
+  const app = new App();
+  // Each section runs on its own, so removing one fix turns only its
+  // section red instead of aborting the rest.
+  async function section(name, fn) {
+    try { await fn(); } catch (err) { assert(`${name}: no exception`, false, String(err && err.stack || err)); }
+  }
+  await section('1. internalPlugins.getEnabledPluginById (Templater, Recent Files)', async () => {
+    const ip = app.internalPlugins;
+    assert('getEnabledPluginById is a function', typeof ip.getEnabledPluginById === 'function');
+    const daily = ip.getEnabledPluginById('daily-notes');
+    assert('enabled daily-notes returns its instance with options (Templater)',
+      daily && daily.options && daily.options.format === 'YYYY-MM-DD' && daily.options.folder === 'Daily',
+      JSON.stringify(daily && daily.options));
+    const bm = ip.getEnabledPluginById('bookmarks');
+    assert('enabled bookmarks returns items (Recent Files)',
+      bm && Array.isArray(bm.items) && bm.items.some(({ path }) => path === 'Notes/Alpha.md'));
+    assert('Obsidian id maps to Jasper id: global-search -> search (enabled)',
+      ip.getEnabledPluginById('global-search') !== null);
+    assert('Obsidian id maps to Jasper id: file-explorer -> files (disabled) is null',
+      ip.getEnabledPluginById('file-explorer') === null);
+    assert('getPluginById still returns a disabled core plugin', ip.getPluginById('file-explorer')?.enabled === false);
+    assert('no Jasper equivalent (editor-status) and unknown ids are null',
+      ip.getEnabledPluginById('editor-status') === null && ip.getEnabledPluginById('nope') === null);
+    state.corePluginStates.files = true;
+    assert('enabled reads live state, not a construction-time snapshot',
+      ip.getEnabledPluginById('file-explorer') !== null);
+  });
+  await section('2. workspace.editorSuggest.suggests (Kanban)', async () => {
+    const host = new Plugin(app, { id: 'tasks-like' });
+    await host.load();
+    const tasksSuggest = { settings: { taskFormat: 'tasksPluginEmoji', statusSettings: {} } };
+    host.registerEditorSuggest(tasksSuggest);
+    const es = app.workspace.editorSuggest;
+    assert('editorSuggest.suggests is an array holding registered suggests',
+      Array.isArray(es.suggests) && es.suggests.includes(tasksSuggest));
+    // Kanban's exact lookup (bundle: bh()).
+    assert('Kanban lookup finds the Tasks suggest settings',
+      es.suggests.find(t => t.settings && t.settings.taskFormat)?.settings === tasksSuggest.settings);
+    assert('_suggests alias is the same array (editor_suggest.js)', es._suggests === es.suggests);
+    host.unload();
+    assert('unregister on unload removes it', !es.suggests.includes(tasksSuggest));
+  });
+  await section('3. app.appId (Notebook Navigator, Dataview, Omnisearch, Excalidraw)', async () => {
+    assert('appId is the vault id', app.appId === 'c0ffee0000000025', String(app.appId));
+    assert('appId is stable across reads', app.appId === app.appId);
+    state.activeVaultId = 'feedface00000001';
+    assert('appId differs for another vault', app.appId === 'feedface00000001');
+    state.activeVaultId = 'c0ffee0000000025';
+  });
+  await section('4. app.plugins.manifests and friends', async () => {
+    assert('plugins.manifests exists before sync', app.plugins.manifests && typeof app.plugins.manifests === 'object');
+    await app.plugins.loadManifests();
+    assert('manifests lists installed plugins, enabled or not',
+      app.plugins.manifests['trusted-x']?.name === 'Trusted X' && app.plugins.manifests['untrusted-y']?.version === '2.0.0');
+    assert('getPluginFolder is the plugins folder', app.plugins.getPluginFolder() === '.jasper/plugins');
+    assert('requestSaveConfig is a no-op function', typeof app.plugins.requestSaveConfig === 'function');
+    assert('isEnabled is false before load', app.plugins.isEnabled('trusted-x') === false);
+
+    const refused = await app.plugins.enablePlugin('untrusted-y');
+    assert('enablePlugin cannot load an untrusted plugin (Rust trust gate refuses)',
+      refused === false && !app.plugins.isEnabled('untrusted-y') &&
+      invoked.some(c => c.cmd === 'read_trusted_plugin_main' && c.args.pluginId === 'untrusted-y'));
+    assert('enablePlugin of an id not installed does nothing',
+      (await app.plugins.enablePlugin('not-installed')) === false &&
+      !invoked.some(c => c.args && c.args.pluginId === 'not-installed'));
+    const ok = await app.plugins.enablePlugin('trusted-x');
+    assert('enablePlugin loads a trusted plugin through the loader',
+      ok === true && window.__trustedLoaded === true && app.plugins.isEnabled('trusted-x'));
+    await app.plugins.disablePlugin('trusted-x');
+    assert('disablePlugin unloads it', !app.plugins.isEnabled('trusted-x'));
+  });
+  await section('5. window._bundledLocaleWeekSpec (Calendar settings)', async () => {
+    assert('_bundledLocaleWeekSpec follows first_day_of_week=monday',
+      window._bundledLocaleWeekSpec?.dow === 1 && window._bundledLocaleWeekSpec?.doy === 4,
+      JSON.stringify(window._bundledLocaleWeekSpec));
+    state.settings.first_day_of_week = 'sunday';
+    assert('_bundledLocaleWeekSpec follows first_day_of_week=sunday',
+      window._bundledLocaleWeekSpec.dow === 0 && window._bundledLocaleWeekSpec.doy === 6);
+    state.settings.first_day_of_week = 'saturday';
+    assert('_bundledLocaleWeekSpec follows first_day_of_week=saturday',
+      window._bundledLocaleWeekSpec.dow === 6 && window._bundledLocaleWeekSpec.doy === 12);
+    // Calendar's own path: falsy check, then moment.updateLocale with it.
+    if (!window._bundledLocaleWeekSpec) throw new Error('Calendar would overwrite it');
+    window.moment.updateLocale(window.moment.locale(), { week: window._bundledLocaleWeekSpec });
+    assert('moment accepts it (Calendar "Locale default")', window.moment.localeData().firstDayOfWeek() === 6);
+    window._bundledLocaleWeekSpec = { dow: 3, doy: 9 };
+    assert('a plugin assignment wins', window._bundledLocaleWeekSpec.dow === 3);
+  });
+  await section('6. Node events statics (Copilot onload)', async () => {
+    const { EventEmitter } = window.__jasperNodePolyfills.events;
+    assert('EventEmitter.setMaxListeners is a static function (Copilot)',
+      typeof EventEmitter.setMaxListeners === 'function');
+    const em = new EventEmitter();
+    EventEmitter.setMaxListeners(42, em, new EventTarget());
+    assert('static setMaxListeners applies to emitters, skips EventTargets', em.getMaxListeners() === 42);
+    // Copilot's exact wrap (bundle: F5n): reads a symbol off the static.
+    const sym = Symbol.for('obsidian-copilot:setMaxListeners-shim');
+    const n = EventEmitter.setMaxListeners;
+    assert('Copilot wrap reads a property off the static without throwing', n[sym] === undefined);
+  });
+
+  window.__TEST_DETAILS__ = results;
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+  document.getElementById('output').textContent =
+    results.map(r => `${r.pass ? 'PASS' : 'FAIL'} ${r.label} ${r.detail}`).join('\n');
+})();
+</script>
+</body>
+</html>

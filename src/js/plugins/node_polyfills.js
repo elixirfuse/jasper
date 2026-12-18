@@ -103,56 +103,8 @@
   pathPolyfill.posix = pathPolyfill;
   pathPolyfill.win32 = pathPolyfill;
 
-  class EventEmitter {
-    constructor() {
-      this._events = Object.create(null);
-      this._maxListeners = 10;
-    }
-    setMaxListeners(n) { this._maxListeners = n; return this; }
-    getMaxListeners() { return this._maxListeners; }
-    on(ev, fn) {
-      if (typeof fn !== 'function') return this;
-      (this._events[ev] ||= []).push(fn);
-      return this;
-    }
-    addListener(ev, fn) { return this.on(ev, fn); }
-    prependListener(ev, fn) {
-      if (typeof fn !== 'function') return this;
-      (this._events[ev] ||= []).unshift(fn);
-      return this;
-    }
-    once(ev, fn) {
-      if (typeof fn !== 'function') return this;
-      const wrap = (...args) => {
-        this.off(ev, wrap);
-        fn.apply(this, args);
-      };
-      wrap._listener = fn;
-      return this.on(ev, wrap);
-    }
-    off(ev, fn) {
-      const list = this._events[ev];
-      if (!list) return this;
-      this._events[ev] = list.filter(f => f !== fn && f._listener !== fn);
-      return this;
-    }
-    removeListener(ev, fn) { return this.off(ev, fn); }
-    removeAllListeners(ev) {
-      if (ev === undefined) this._events = Object.create(null);
-      else delete this._events[ev];
-      return this;
-    }
-    emit(ev, ...args) {
-      const list = this._events[ev];
-      if (!list || !list.length) return false;
-      for (const fn of list.slice()) fn.apply(this, args);
-      return true;
-    }
-    listeners(ev) { return (this._events[ev] || []).slice(); }
-    listenerCount(ev) { return (this._events[ev] || []).length; }
-    eventNames() { return Object.keys(this._events); }
-  }
-  EventEmitter.EventEmitter = EventEmitter;
+  // Node `events` lives in node_events.js (loaded first).
+  const EventEmitter = window.__jasperNodeEvents;
 
   const _utf8Enc = new TextEncoder();
   const _utf8Dec = new TextDecoder('utf-8', { fatal: false });

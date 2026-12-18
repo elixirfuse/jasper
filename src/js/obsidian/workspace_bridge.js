@@ -12,6 +12,8 @@
   const _mountedRootViews = new Map(); // jasperLeafId -> { viewType, view, leaf }
 
   let _lastActiveLeafId = null;
+  let _lastActiveTabId = null;
+  let _lastActiveMode = null;
   let _lastActiveFilePath = null;
 
   function _app() {
@@ -216,15 +218,28 @@
       tab._version = (tab._version || 0) + 1;
       delete tab.icon;
       delete tab.viewState;
-    } else {
+    }
+    // Same view type on the tab that already shows it: the mount keeps the
+    // view, so hand it the new state, as Obsidian does. Only a state that
+    // says more than "this file" is passed on, so the file is not read again.
+    const kept = _mountedRootViews.get(jasperLeafId);
+    const keepView = jType !== 'md' && tab.type === jType && kept?.viewType === jType && kept.tabId === tab.id;
+    const nextState = viewState.state || {};
+    if (jType !== 'md') {
       tab.type = jType;
       tab.icon = jType;
-      tab.viewState = viewState.state || {};
+      tab.viewState = nextState;
       if (!tab.path) tab.title = viewState.state?.title || viewState.type;
     }
     if (typeof renderTabs === 'function') renderTabs(jasperLeafId);
     if (typeof renderEditorForActiveTab === 'function') renderEditorForActiveTab(jasperLeafId);
     if (typeof requestSaveWorkspace === 'function') requestSaveWorkspace();
+    const sameFileOnly = Object.keys(nextState).every(k => k === 'file')
+      && (nextState.file == null || nextState.file === tab.path);
+    if (keepView && _mountedRootViews.get(jasperLeafId)?.view === kept.view && !sameFileOnly
+        && typeof kept.view.setState === 'function') {
+      await kept.view.setState(nextState, { history: false });
+    }
   };
 
   // Obsidian opens a note through setViewState, which plugins patch to show
@@ -237,22 +252,66 @@
       ?.catch?.(err => console.warn('[plugins] view switch failed', err));
   };
 
+  // Obsidian's leaf.detach() closes that leaf. A root WorkspaceLeaf here is a
+  // Jasper pane, and the Obsidian leaf it stands for is the pane's tab: the
+  // one the plugin view was mounted into, else the active one. Returns true
+  // when it handled the view's teardown (WorkspaceLeaf.detach skips its own).
   window._detachPluginLeaf = function _detachPluginLeaf(leaf) {
-    if (!leaf) return;
+    if (!leaf) return false;
     for (const [type, entry] of _sidebarLeaves.entries()) {
       if (entry.leaf === leaf) {
+        const view = leaf._view;
+        try { view?.onClose?.(); } catch (err) { console.warn('[plugins] view.onClose threw', err); }
+        try { view?.unload?.(); } catch (err) { console.warn('[plugins] view.unload threw', err); }
+        leaf._view = null;
         entry.tabEl?.remove();
         entry.panelEl?.remove();
         _sidebarLeaves.delete(type);
-        return;
+        _app()?.workspace?.trigger?.('layout-change');
+        return true;
       }
     }
-    if (leaf._jasperLeafId) {
-      _unmountRootPluginView(leaf._jasperLeafId);
-    }
+    const leafId = leaf._jasperLeafId;
+    if (!leafId) return false;
+    const mounted = _mountedRootViews.get(leafId);
+    const mountedTabId = mounted && mounted.leaf === leaf ? mounted.tabId : null;
+    _unmountRootPluginView(leafId);
+    // A plugin's onunload commonly detaches its own leaves. During a bulk
+    // unload (quit, vault switch, the enable-state reconcile that reloads
+    // every plugin) the tab must stay: the view comes back when the plugin
+    // reloads, and the saved layout keeps it (core/main.js _shutdownPlugins).
+    if (window._pluginsShuttingDown) return true;
+    const jLeaf = state?.workspace && typeof findNodeById === 'function'
+      ? findNodeById(state.workspace.root, leafId)
+      : null;
+    if (!jLeaf || typeof closeTabInLeaf !== 'function') return true;
+    const tabId = (mountedTabId && jLeaf.tabs.some(t => t.id === mountedTabId))
+      ? mountedTabId
+      : jLeaf.activeTabId;
+    if (!tabId) return true;
+    closeTabInLeaf(state.workspace, leafId, tabId);
+    if (typeof _afterTreeMutation === 'function') _afterTreeMutation(leafId);
+    if (typeof requestSaveWorkspace === 'function') requestSaveWorkspace();
+    return true;
   };
 
   window._unmountPluginViewInLeaf = _unmountRootPluginView;
+
+  // Give a pane the DOM shape Obsidian plugins query: the view type on
+  // `.workspace-leaf-content[data-type]` and, for a note, the source view
+  // classes on the editor container (Editing Toolbar mounts its top bar into
+  // `.markdown-source-view`). Called after every mount (workspace/views.js).
+  window._syncLeafObsidianDom = function _syncLeafObsidianDom(leafId, tab) {
+    const editorContent = typeof _leafEl === 'function' ? _leafEl(leafId, 'editor-content') : null;
+    const leafContent = editorContent?.closest('.workspace-leaf-content');
+    if (leafContent) leafContent.dataset.type = tab ? _toObsidianType(tab.type) : 'empty';
+    if (!editorContent) return;
+    const isNote = tab?.type === 'md';
+    const source = isNote && typeof _tabIsSourceMode === 'function' && _tabIsSourceMode(tab);
+    editorContent.classList.toggle('markdown-source-view', isNote);
+    editorContent.classList.toggle('mod-cm6', isNote);
+    editorContent.classList.toggle('is-live-preview', isNote && !source);
+  };
 
   // Register a plugin viewCreator into Jasper's dynamic view_registry.js so
   // main-pane tabs with `tab.type === type` mount the plugin's ItemView.
@@ -266,10 +325,21 @@
       _creator: viewCreator,
       icon: null,
       mount(leafId, tab) {
-        _unmountRootPluginView(leafId);
         const editorContent = typeof _leafEl === 'function' ? _leafEl(leafId, 'editor-content') : null;
         const viewPlugin = typeof _leafEl === 'function' ? _leafEl(leafId, 'view-plugin') : null;
         const titleEl = typeof _leafEl === 'function' ? _leafEl(leafId, 'active-file-title') : null;
+        // Re-rendering the tab that already shows this view keeps the view, as
+        // Obsidian keeps a leaf's view when its type does not change. A new
+        // view here unloaded the old one with its file read still pending
+        // (one board open mounted Kanban twice).
+        const current = _mountedRootViews.get(leafId);
+        if (current && current.viewType === type && current.tabId === tab.id && current.creator === viewCreator
+            && viewPlugin && current.view.containerEl?.parentElement === viewPlugin) {
+          editorContent?.classList.add('hidden');
+          viewPlugin.classList.remove('hidden');
+          return;
+        }
+        _unmountRootPluginView(leafId);
         editorContent?.classList.add('hidden');
         if (typeof unmountEditor === 'function') unmountEditor(leafId);
         if (typeof _teardownGraph === 'function') _teardownGraph(leafId);
@@ -280,7 +350,7 @@
         const leaf = _getOrCreateRootLeaf(leafId);
         const view = viewCreator(leaf);
         leaf._view = view;
-        _mountedRootViews.set(leafId, { viewType: type, view, leaf });
+        _mountedRootViews.set(leafId, { viewType: type, view, leaf, tabId: tab.id, creator: viewCreator });
         const displayTitle = view.getDisplayText?.() || tab.title || type;
         if (titleEl) titleEl.textContent = displayTitle;
         if (tab.title !== displayTitle) {
@@ -434,18 +504,29 @@
 
   // Emit `active-leaf-change` and `file-open` when the focused leaf or active
   // file changes. Called on tab switch, file open, tab close, and after boot.
+  // In Obsidian every tab is a leaf, so switching tabs inside one pane is an
+  // active-leaf change too (Editing Toolbar mounts its top bar on it), and a
+  // reading/editing switch is a layout change.
   window._emitWorkspaceActiveChange = function _emitWorkspaceActiveChange(force) {
     const ws = _app()?.workspace;
     if (!ws) return;
     const active = typeof _activeLeaf === 'function' ? _activeLeaf() : null;
     const tab = active ? active.tabs.find(t => t.id === active.activeTabId) : null;
     const leafId = active?.id || null;
+    const tabId = tab?.id || null;
+    const mode = tab ? (tab.readingView ? 'preview' : 'source') : null;
     const filePath = tab?.path || null;
 
-    if (force || leafId !== _lastActiveLeafId) {
+    const leafChanged = force || leafId !== _lastActiveLeafId || tabId !== _lastActiveTabId;
+    if (leafChanged) {
       _lastActiveLeafId = leafId;
+      _lastActiveTabId = tabId;
+      _lastActiveMode = mode;
       const wsLeaf = leafId ? _getOrCreateRootLeaf(leafId) : null;
       ws.trigger('active-leaf-change', wsLeaf);
+    } else if (mode !== _lastActiveMode) {
+      _lastActiveMode = mode;
+      ws.trigger('layout-change');
     }
     if (force || filePath !== _lastActiveFilePath) {
       _lastActiveFilePath = filePath;

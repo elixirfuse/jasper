@@ -48,6 +48,12 @@ window._createVaultFsShim = function _createVaultFsShim(app) {
     return clean;
   }
 
+  // The vault adapter; `_isHiddenRel` is its global (obsidian/adapter.js
+  // loads before this file).
+  function _adapter() {
+    return app?.vault?.adapter;
+  }
+
   function _makeStat(st) {
     const isDir = st.type === 'folder';
     return {
@@ -69,6 +75,7 @@ window._createVaultFsShim = function _createVaultFsShim(app) {
   }
 
   const promises = {
+    constants: _FS_CONSTANTS,
     async readFile(p, opts) {
       const rel = _resolveVaultRel(p);
       const enc = typeof opts === 'string' ? opts : opts?.encoding;
@@ -190,15 +197,32 @@ window._createVaultFsShim = function _createVaultFsShim(app) {
     exists(p, cb) {
       promises.access(p).then(() => cb?.(true), () => cb?.(false));
     },
+    // The sync calls cannot ask the backend, so they answer from what is
+    // already known, on the same side the async adapter answers from:
+    // - visible paths: app._fileList (the vault tree; the watcher keeps it
+    //   current, so an outside change lags by one watcher batch);
+    // - dot-paths (plugin data under .jasper/...): what the adapter's own
+    //   async calls last saw on disk (adapter._seenStat / _seenChildren).
+    //   A dot-path no async call has touched yet reads as missing: call
+    //   fs.promises.stat / readdir (or the adapter) on it first.
+    // Never throws, like Node's: a path outside the vault does not exist here
+    // (Copilot probes for a CLI under the home folder and died on EACCES).
     existsSync(p) {
-      const rel = _resolveVaultRel(p);
+      let rel;
+      try { rel = _resolveVaultRel(p); } catch (_) { return false; }
       if (!rel) return true;
+      if (_isHiddenRel(rel)) return !!_adapter()?._seenStat?.(rel);
       const list = app._fileList || [];
       const dir = rel + '/';
       return list.includes(rel) || list.some(x => x === dir || x.startsWith(dir));
     },
     statSync(p) {
       const rel = _resolveVaultRel(p);
+      if (rel && _isHiddenRel(rel)) {
+        const st = _adapter()?._seenStat?.(rel);
+        if (!st) throw _enoent(p);
+        return _makeStat(st);
+      }
       const list = app._fileList || [];
       if (list.includes(rel)) {
         const st = app.metadataCache?._fileStats?.get(rel);
@@ -217,14 +241,20 @@ window._createVaultFsShim = function _createVaultFsShim(app) {
       const prefix = rel ? rel + '/' : '';
       const files = new Set();
       const folders = new Set();
-      for (const f of app._fileList || []) {
-        if (!f.startsWith(prefix)) continue;
-        const rest = f.slice(prefix.length);
-        if (!rest) continue;
-        const slash = rest.indexOf('/');
-        if (slash === -1) files.add(rest);
-        else folders.add(rest.slice(0, slash));
+      if (!_isHiddenRel(rel)) {
+        for (const f of app._fileList || []) {
+          if (!f.startsWith(prefix)) continue;
+          const rest = f.slice(prefix.length);
+          if (!rest) continue;
+          const slash = rest.indexOf('/');
+          if (slash === -1) files.add(rest);
+          else folders.add(rest.slice(0, slash));
+        }
       }
+      // Dot-children seen by the adapter (all children, under a dot-folder).
+      const seen = _adapter()?._seenChildren?.(rel);
+      for (const name of seen?.files || []) files.add(name);
+      for (const name of seen?.folders || []) folders.add(name);
       const out = [];
       for (const name of files) {
         out.push(opts?.withFileTypes ? { name, isFile: () => true, isDirectory: () => false } : name);
@@ -236,5 +266,18 @@ window._createVaultFsShim = function _createVaultFsShim(app) {
     },
     readFileSync() { throw _enotsup('readFileSync'); },
     writeFileSync() { throw _enotsup('writeFileSync'); },
+    // Node's numeric flags (Linux values). Plain numbers: bundles read them
+    // at load (Copilot: `fs.constants.O_RDONLY`); no call here takes flags.
+    constants: _FS_CONSTANTS,
   };
 };
+
+const _FS_CONSTANTS = Object.freeze({
+  F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1,
+  O_RDONLY: 0, O_WRONLY: 1, O_RDWR: 2, O_CREAT: 64, O_EXCL: 128,
+  O_NOCTTY: 256, O_TRUNC: 512, O_APPEND: 1024, O_DIRECTORY: 65536,
+  O_NOFOLLOW: 131072, O_SYNC: 1052672, O_DSYNC: 4096, O_NONBLOCK: 2048,
+  S_IFMT: 61440, S_IFREG: 32768, S_IFDIR: 16384, S_IFLNK: 40960,
+  COPYFILE_EXCL: 1, COPYFILE_FICLONE: 2, COPYFILE_FICLONE_FORCE: 4,
+  UV_FS_O_FILEMAP: 0,
+});

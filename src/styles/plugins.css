@@ -29,13 +29,155 @@
   white-space: pre-wrap;
   cursor: pointer;
 }
+.notice-button-container { display: flex; gap: 8px; margin-top: 8px; }
+.notice-container .notice-cta { color: var(--accent); font-weight: 600; }
 
 /* Obsidian lays a row's controls out side by side; global button rules would stack them. */
-.plugin-setting-tab .settings-item-control { display: flex; align-items: center; gap: var(--space-2); }
+:is(.plugin-setting-tab, .plugin-modal) .settings-item-control { display: flex; align-items: center; gap: var(--space-2); }
+.setting-item-heading .setting-item-name { font-weight: 600; font-size: var(--font-size-md); }
+.setting-item-display-value { font-size: var(--font-size-sm); color: var(--text-muted); }
+.setting-item-display-value.mod-warning { color: var(--warning); }
+.plugin-setting-tab-error .setting-item-name { color: var(--warning); }
+.plugin-setting-tab-error .setting-item-description { font-family: var(--font-mono, ui-monospace, monospace); white-space: pre-wrap; }
+
+/* ── Obsidian control look for plugin DOM ──────────────────
+   Plugins build their own <button>s and checkboxes (Remotely Save's first-run
+   modal) and expect Obsidian's base styles; Jasper's base `button` is bare.
+   Scoped to plugin modals and setting tabs, at element specificity, so any
+   class a plugin or Jasper sets (.settings-btn, .clickable-icon, .foo) wins. */
+:where(.plugin-modal, .plugin-setting-tab) button {
+  display: inline-flex;
+  background: var(--hover-bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: var(--radius-sm);
+  min-height: var(--control-height);
+  padding: 0 var(--control-padding-x);
+  gap: 6px;
+  font-size: var(--font-size-sm);
+  line-height: 1.2;
+  white-space: nowrap;
+  transition: background var(--duration-fast) var(--ease-standard), border-color var(--duration-fast) var(--ease-standard);
+}
+:where(.plugin-modal, .plugin-setting-tab) button:hover { background: var(--active-bg); color: var(--text); }
+:where(.plugin-modal, .plugin-setting-tab) button:where(.mod-cta),
+.settings-btn.mod-cta {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-foreground);
+}
+:where(.plugin-modal, .plugin-setting-tab) button:where(.mod-cta):hover,
+.settings-btn.mod-cta:hover { background: var(--accent-hover); }
+:where(.plugin-modal, .plugin-setting-tab) button:where(.mod-warning, .mod-destructive),
+.settings-btn:is(.mod-warning, .mod-destructive) {
+  background: transparent;
+  color: var(--warning);
+  border-color: var(--danger-border);
+}
+:where(.plugin-modal, .plugin-setting-tab) button:where(.mod-warning, .mod-destructive):hover,
+.settings-btn:is(.mod-warning, .mod-destructive):hover { background: var(--danger-soft); border-color: var(--warning); }
+/* setDestructive().setCta(): Obsidian's destructive primary action. */
+:where(.plugin-modal, .plugin-setting-tab) button:where(.mod-destructive.mod-cta),
+.settings-btn.mod-destructive.mod-cta { background: var(--warning); border-color: var(--warning); color: var(--accent-foreground); }
+:where(.plugin-modal, .plugin-setting-tab) button:disabled { opacity: 0.5; cursor: not-allowed; }
+:where(.plugin-modal, .plugin-setting-tab) button:disabled:hover { background: var(--hover-bg); }
+:where(.plugin-modal, .plugin-setting-tab) button:where(.mod-cta):disabled:hover { background: var(--accent); }
+/* Icon buttons stay bare, as in Obsidian. */
+:where(.plugin-modal, .plugin-setting-tab) button:where(.clickable-icon) {
+  background: transparent;
+  border-color: transparent;
+  min-height: 0;
+  padding: 4px;
+  color: var(--text-muted);
+}
+
+:where(.plugin-modal, .plugin-setting-tab) input:where([type="checkbox"]):where(:not(.checkbox-container > input)) {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex-shrink: 0;
+  width: 15px;
+  height: 15px;
+  margin: 0 6px 0 0;
+  padding: 0;
+  vertical-align: middle;
+  border: 1px solid var(--input);
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+:where(.plugin-modal, .plugin-setting-tab) input:where([type="checkbox"]):where(:not(.checkbox-container > input)):checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+:where(.plugin-modal, .plugin-setting-tab) input:where([type="checkbox"]):where(:not(.checkbox-container > input)):checked::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 1px;
+  width: 4px;
+  height: 8px;
+  border: solid var(--accent-foreground);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+:where(.plugin-modal, .plugin-setting-tab) input:where([type="checkbox"]):focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+
+/* Obsidian's toggle: div.checkbox-container, .is-enabled when on. Plugins
+   build bare ones too (Kanban, Editing Toolbar, QuickAdd), so the look lives
+   on the div, not on the input. Sized like Jasper's own .toggle. */
+.checkbox-container {
+  position: relative;
+  display: inline-block;
+  flex-shrink: 0;
+  width: 34px;
+  height: 20px;
+  border-radius: var(--radius-full);
+  background: var(--toggle-off);
+  cursor: pointer;
+  transition: background var(--duration-normal) var(--ease-standard);
+}
+.checkbox-container.is-enabled { background: var(--toggle-on); }
+.checkbox-container::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--accent-foreground);
+  box-shadow: var(--shadow-sm);
+  pointer-events: none;
+  transition: transform var(--duration-normal) var(--ease-standard);
+}
+.checkbox-container.is-enabled::after { transform: translateX(14px); }
+.checkbox-container > input[type="checkbox"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.checkbox-container:has(> input:focus-visible) { outline: 2px solid var(--ring); outline-offset: 2px; }
+.checkbox-container.is-disabled { opacity: 0.5; cursor: not-allowed; }
 
 .setting-error { color: var(--destructive); font-size: var(--font-size-xs); }
 .settings-item.is-clickable { cursor: pointer; }
 .settings-item.is-disabled { opacity: 0.5; }
+.setting-item-chevron { display: inline-flex; color: var(--text-muted); }
+.setting-item-chevron svg { width: 16px; height: 16px; }
+
+/* Plugin DOM assumes Obsidian's base styles, where every <a> takes the link
+   (accent) colour and lists and paragraphs keep the browser's spacing (lists
+   also their bullets). Jasper's `*` reset and unstyled links break these.
+   Element specificity, so any class a plugin sets wins. `revert` returns them
+   to the user-agent defaults, which is what Obsidian leaves them at. */
+:where(.plugin-modal, .plugin-setting-tab) a { color: var(--accent); }
+:where(.plugin-modal, .plugin-setting-tab) a:hover { color: var(--accent-hover); }
+:where(.plugin-modal, .plugin-setting-tab) :is(ul, ol, p) { margin: revert; padding: revert; }
 
 .modal-container.plugin-modal {
   position: fixed;
@@ -48,7 +190,7 @@
 }
 
 .modal-container.plugin-modal .modal {
-  background: var(--bg-secondary, #1e1e1e);
+  background: var(--modal-bg);
   color: var(--text, #efece7);
   border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
   border-radius: 10px;
@@ -77,7 +219,7 @@
   padding: 8px 10px;
   border-radius: 6px;
   border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
-  background: var(--bg-primary, #141414);
+  background: var(--bg);
   color: inherit;
   font-size: 13px;
 }
@@ -100,7 +242,7 @@
 
 .suggestion-item.is-selected,
 .suggestion-item:hover {
-  background: var(--bg-hover, rgba(255, 255, 255, 0.08));
+  background: var(--hover-bg);
 }
 
 .suggestion-empty {
@@ -124,8 +266,8 @@
   z-index: 980;
   min-width: 220px;
   max-width: 380px;
-  background: var(--bg-secondary, #1e1e1e);
-  color: var(--text, #efece7);
+  background: var(--popover);
+  color: var(--popover-foreground);
   border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
   border-radius: 8px;
   padding: 4px;
@@ -136,7 +278,7 @@
   position: fixed;
   z-index: 990;
   min-width: 180px;
-  background: var(--bg-secondary, #1e1e1e);
+  background: var(--popover);
   border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
   border-radius: 8px;
   padding: 4px;
@@ -159,7 +301,56 @@
 .plugin-sidebar-view {
   width: 100%;
   height: 100%;
-  overflow: auto;
-  padding: 12px;
+  overflow: hidden;
   box-sizing: border-box;
 }
+.plugin-sidebar-view .plugin-sidebar-body { padding: 0; overflow: hidden; }
+
+/* A plugin view fills its pane, as in Obsidian: views that size themselves to
+   100% (Excalidraw) were 0 px tall when the content only wrapped. The scroll
+   and the padding belong to .view-content, where plugin CSS overrides them. */
+.view-content-wrapper {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+.view-content-wrapper > .view-content {
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  overflow: auto;
+  padding: 12px 12px 32px;
+  box-sizing: border-box;
+}
+/* The tab strip already names the view, so the header shows only for its
+   buttons, and never in a sidebar. */
+.view-content-wrapper > .view-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--header-height);
+  padding: 0 12px;
+}
+.view-content-wrapper > .view-header:not(:has(.view-action)),
+.plugin-sidebar-body > .view-content-wrapper > .view-header { display: none; }
+.view-content-wrapper .view-header-title-container { flex: 1 1 auto; min-width: 0; overflow: hidden; }
+.view-content-wrapper .view-actions { display: flex; align-items: center; gap: 4px; }
+
+/* Plugin `<webview>` placeholder (obsidian/dom.js): Jasper does not embed
+   remote pages, it offers to open them in the browser instead. */
+.jasper-webview-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px 16px;
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+  text-align: center;
+}
+.jasper-webview-placeholder p { margin: 0; }
+.jasper-webview-note:empty { display: none; }

@@ -45,16 +45,32 @@ Object.assign(api, {
   // ── Keychain (Settings > Keychain) ───────────────────
   // Secrets live in the OS credential store. Write-only by design: there is
   // no get, so the webview (and plugins in it) can never read a value back.
+  // Plugin secrets (pluginSecretsLoad) are the one scoped exception.
   keychainList() {
     return window.__TAURI__.core.invoke('keychain_list')
       .catch(err => { throw _normaliseError(err); });
   },
+  // Chained on one key with the plugin-secret writes below: every write
+  // rewrites the shared name index (keychain.json), so two in flight at once
+  // could drop a name.
   keychainSet(name, value) {
-    return window.__TAURI__.core.invoke('keychain_set', { name, value })
+    return _serialWrite('keychain.json', () => window.__TAURI__.core.invoke('keychain_set', { name, value }))
       .catch(err => { throw _normaliseError(err); });
   },
   keychainDelete(name) {
-    return window.__TAURI__.core.invoke('keychain_delete', { name })
+    return _serialWrite('keychain.json', () => window.__TAURI__.core.invoke('keychain_delete', { name }))
+      .catch(err => { throw _normaliseError(err); });
+  },
+  // Obsidian's app.secretStorage (obsidian/app.js). The one read of stored
+  // values: Rust scopes it to this window's vault and the
+  // `plugin-secret.<vault id>.` names (keychain/plugin_secrets.rs).
+  pluginSecretsLoad() {
+    return window.__TAURI__.core.invoke('plugin_secrets_load')
+      .catch(err => { throw _normaliseError(err); });
+  },
+  // `value === ''` deletes the secret.
+  pluginSecretSet(id, value) {
+    return _serialWrite('keychain.json', () => window.__TAURI__.core.invoke('plugin_secret_set', { id, value }))
       .catch(err => { throw _normaliseError(err); });
   },
 

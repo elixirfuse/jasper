@@ -1,7 +1,8 @@
 /* ═══════════════════════════════════════════════════════
    JASPER UI — plugins/node_polyfills.js
    Tier 3 pure-JS sandbox-neutral polyfills (zero IPC, zero OS access):
-   path, events, buffer, util, url, querystring, and minimal os.platform().
+   path, events, buffer, util, url, querystring, minimal os.platform(), and
+   the Web-Crypto-equivalent crypto subset from node_crypto.js.
    ═══════════════════════════════════════════════════════ */
 
 'use strict';
@@ -103,56 +104,8 @@
   pathPolyfill.posix = pathPolyfill;
   pathPolyfill.win32 = pathPolyfill;
 
-  class EventEmitter {
-    constructor() {
-      this._events = Object.create(null);
-      this._maxListeners = 10;
-    }
-    setMaxListeners(n) { this._maxListeners = n; return this; }
-    getMaxListeners() { return this._maxListeners; }
-    on(ev, fn) {
-      if (typeof fn !== 'function') return this;
-      (this._events[ev] ||= []).push(fn);
-      return this;
-    }
-    addListener(ev, fn) { return this.on(ev, fn); }
-    prependListener(ev, fn) {
-      if (typeof fn !== 'function') return this;
-      (this._events[ev] ||= []).unshift(fn);
-      return this;
-    }
-    once(ev, fn) {
-      if (typeof fn !== 'function') return this;
-      const wrap = (...args) => {
-        this.off(ev, wrap);
-        fn.apply(this, args);
-      };
-      wrap._listener = fn;
-      return this.on(ev, wrap);
-    }
-    off(ev, fn) {
-      const list = this._events[ev];
-      if (!list) return this;
-      this._events[ev] = list.filter(f => f !== fn && f._listener !== fn);
-      return this;
-    }
-    removeListener(ev, fn) { return this.off(ev, fn); }
-    removeAllListeners(ev) {
-      if (ev === undefined) this._events = Object.create(null);
-      else delete this._events[ev];
-      return this;
-    }
-    emit(ev, ...args) {
-      const list = this._events[ev];
-      if (!list || !list.length) return false;
-      for (const fn of list.slice()) fn.apply(this, args);
-      return true;
-    }
-    listeners(ev) { return (this._events[ev] || []).slice(); }
-    listenerCount(ev) { return (this._events[ev] || []).length; }
-    eventNames() { return Object.keys(this._events); }
-  }
-  EventEmitter.EventEmitter = EventEmitter;
+  // Node `events` lives in node_events.js (loaded first).
+  const EventEmitter = window.__jasperNodeEvents;
 
   const _utf8Enc = new TextEncoder();
   const _utf8Dec = new TextDecoder('utf-8', { fatal: false });
@@ -365,6 +318,13 @@
     platform: () => nodePlat,
     type: () => (nodePlat === 'darwin' ? 'Darwin' : (nodePlat === 'win32' ? 'Windows_NT' : 'Linux')),
     EOL: '\n',
+    // Neutral values, not the user's: plugins get no home folder or account
+    // details (their `fs` is vault-scoped anyway), and nothing that
+    // fingerprints the OS (`userInfo`, `release`, `hostname` stay absent, pinned by
+    // plugins-tier3-headless). Copilot calls homedir() and
+    // tmpdir() at startup to build paths for features Jasper refuses.
+    homedir: () => '/',
+    tmpdir: () => '/tmp',
   };
 
   const frozenProcess = Object.freeze({
@@ -374,8 +334,19 @@
     version: 'v20.0.0',
     versions: Object.freeze({}),
     cwd: () => '/',
+    argv: Object.freeze([]),
+    // No terminal: libraries that check `process.stdout.isTTY` (Copilot's
+    // agent SDK) take their non-interactive path; writes go nowhere.
+    stdout: Object.freeze({ isTTY: false, writable: true, write: () => true }),
+    stderr: Object.freeze({ isTTY: false, writable: true, write: () => true }),
     nextTick(fn, ...args) { Promise.resolve().then(() => fn(...args)); },
   });
+
+  // Node `crypto` subset lives in node_crypto.js (loaded first); it needs
+  // this file's Buffer, so it is built here.
+  const cryptoPolyfill = typeof window.__jasperNodeCrypto === 'function'
+    ? window.__jasperNodeCrypto(PolyfillBuffer)
+    : null;
 
   window.__jasperNodePolyfills = {
     path: pathPolyfill,
@@ -388,4 +359,5 @@
     Buffer: PolyfillBuffer,
     process: frozenProcess,
   };
+  if (cryptoPolyfill) window.__jasperNodePolyfills.crypto = cryptoPolyfill;
 })();

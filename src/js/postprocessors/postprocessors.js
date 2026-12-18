@@ -110,10 +110,15 @@ function _lookupSectionText(sourcePath, containerEl) {
 // registerMarkdownCodeBlockProcessor) run last, on the same sanitized DOM the
 // built-ins saw. Plugins are per-device trusted code, so they get the live
 // container like in Obsidian. Same failure isolation as the built-ins.
-async function _runPluginPostProcessors(containerEl, sourcePath) {
+// opts.codeBlockLanguage: run only the code-block processor(s) for that
+// language (a Live Preview widget renders one fence, not a whole note).
+// opts.sectionInfo: () => {text, lineStart, lineEnd} for that one block.
+async function _runPluginPostProcessors(containerEl, sourcePath, opts) {
   _unloadPluginPostProcessorChildren(containerEl);
-  const list = window.__pluginApp?.markdownPostProcessors;
+  let list = window.__pluginApp?.markdownPostProcessors;
   if (!Array.isArray(list) || list.length === 0) return;
+  const onlyLang = opts?.codeBlockLanguage;
+  if (onlyLang != null) list = list.filter(fn => fn && fn.codeBlockLanguage === onlyLang);
 
   const path = sourcePath || containerEl.dataset?.path || '';
   const cache = path ? window.__pluginApp?.metadataCache?.getCache?.(path) : null;
@@ -140,6 +145,7 @@ async function _runPluginPostProcessors(containerEl, sourcePath) {
       return child;
     },
     getSectionInfo(el) {
+      if (typeof opts?.sectionInfo === 'function') return opts.sectionInfo(el);
       const sections = (cache?.sections || []).filter(s => s.type !== 'yaml');
       if (!sections.length || rawText == null) return null;
       let sec = null;
@@ -173,6 +179,38 @@ async function _runPluginPostProcessors(containerEl, sourcePath) {
     }
   }
 }
+
+// Languages that have a plugin code-block processor (plugins.js tags each
+// registerMarkdownCodeBlockProcessor wrapper with codeBlockLanguage).
+window._pluginCodeBlockLanguages = function _pluginCodeBlockLanguages() {
+  const out = new Set();
+  for (const fn of window.__pluginApp?.markdownPostProcessors || []) {
+    if (fn && typeof fn.codeBlockLanguage === 'string') out.add(fn.codeBlockLanguage);
+  }
+  return out;
+};
+
+// Live Preview widget body (editor/live-preview PluginCodeBlockWidget). The
+// fence source goes in as text, exactly as the reading view's sanitized
+// <pre><code class="language-x"> arrives, and the same processor wrapper
+// replaces it. Plugin output is trusted plugin code, as in the reading view;
+// `.cm-lp-plugin-block` is in the rendered-content guard (core/events.js).
+window._renderPluginCodeBlock = function _renderPluginCodeBlock(host, lang, code, sourcePath, sectionInfo) {
+  if (!host) return Promise.resolve();
+  const pre = document.createElement('pre');
+  const codeEl = document.createElement('code');
+  codeEl.className = 'language-' + lang;
+  codeEl.textContent = String(code ?? '');
+  pre.appendChild(codeEl);
+  host.replaceChildren(pre);
+  return _runPluginPostProcessors(host, sourcePath || '', { codeBlockLanguage: lang, sectionInfo });
+};
+
+// Widget destroyed (cursor entered the block, block deleted, editor closed):
+// unload the MarkdownRenderChild components the processor added.
+window._unloadPluginCodeBlock = function _unloadPluginCodeBlock(host) {
+  if (host) _unloadPluginPostProcessorChildren(host);
+};
 
 // Test-only hook: clear the registry so headless assertions can register
 // fresh stubs without interference from mermaid.js's at-load registration.

@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Plugin Live Preview inline widgets headless test</title>
+</head>
+<body>
+<!--
+  Dataview inline queries (`= this.status`) rendered in reading view but stayed
+  plain inline code in Live Preview. Dataview's Live Preview ViewPlugin finds
+  inline code through Obsidian's grammar: a node for the code CONTENT whose
+  `tokenClassNodeProp` (from '@codemirror/language') holds "inline-code", and
+  it replaces node.from - 1 .. node.to + 1 with its widget. Lezer's InlineCode
+  spans the backticks and carried no token class, so nothing matched.
+
+  The plugin below is Dataview's inlinePlugin cut down to the parts that
+  decide WHETHER and WHERE to render (reference/plugin-corpus dataview
+  main.js, `inlinePlugin`): editorLivePreviewField, editorInfoField.file,
+  tokenClassNodeProp, the selection overlap rule, and the replace range. Its
+  widget renders through MarkdownRenderer.render, as Dataview's
+  renderCompactMarkdown does, so the output goes through the reading-view
+  sanitizer. Real modules are loaded: the editor bundle, the Obsidian shim,
+  the plugin loader, editor_ui.js and reading_view.js.
+-->
+<div id="output"></div>
+<div class="workspace-leaf" data-leaf-id="leaf-1">
+  <div class="workspace-leaf-content">
+    <div class="workspace-tab-container">
+      <div class="editor-content" data-role="editor-content">
+        <div class="editor-body" data-role="editor-body" style="height:320px;width:640px"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+'use strict';
+const results = [];
+let failures = 0;
+function assert(label, cond, detail) {
+  const pass = !!cond;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+const NOTE = [
+  'Status: `= this.status` done',  // line 1: an inline query
+  'Plain `code here` stays code',  // line 2: ordinary inline code
+  '',
+  'End',
+].join('\n');
+window.state = {
+  activeVaultId: 'v1',
+  settings: {},
+  vaultConfig: {},
+  workspace: {
+    activeLeafId: 'leaf-1',
+    root: {
+      kind: 'leaf',
+      id: 'leaf-1',
+      tabs: [{ id: 't1', title: 'Query', type: 'md', path: 'Query.md', content: NOTE }],
+      activeTabId: 't1',
+    },
+  },
+};
+window._leafEl = (leafId, role) =>
+  document.querySelector(`.workspace-leaf[data-leaf-id="${leafId}"] [data-role="${role}"]`);
+window._activeLeaf = () => findNodeById(state.workspace.root, state.workspace.activeLeafId);
+window._activeTab = () => {
+  const l = _activeLeaf();
+  return l ? l.tabs.find(t => t.id === l.activeTabId) : null;
+};
+window.requestSaveWorkspace = () => {};
+window.renderTabs = () => {};
+window.unmountEditor = () => {};
+</script>
+
+<script src="../vendor/purify.min.js"></script>
+<script src="../vendor/moment.min.js"></script>
+<script src="../vendor/js-yaml.bundle.js"></script>
+<script src="../vendor/lucide-icons.bundle.js"></script>
+<script src="../vendor/cm-editor.bundle.js"></script>
+<script src="../js/workspace/workspace.js"></script>
+<script src="../js/workspace/view_registry.js"></script>
+<script src="../js/postprocessors/postprocessors.js"></script>
+<script src="../js/core/text_fold.js"></script>
+<script src="../js/plugins/plugins.js"></script>
+<script src="../js/obsidian/events.js"></script>
+<script src="../js/obsidian/files.js"></script>
+<script src="../js/obsidian/adapter.js"></script>
+<script src="../js/obsidian/utils.js"></script>
+<script src="../js/obsidian/metadata_cache.js"></script>
+<script src="../js/obsidian/editor.js"></script>
+<script src="../js/obsidian/editor_suggest.js"></script>
+<script src="../js/obsidian/views.js"></script>
+<script src="../js/obsidian/workspace_bridge.js"></script>
+<script src="../js/obsidian/app.js"></script>
+<script src="../js/obsidian/settings.js"></script>
+<script src="../js/obsidian/settings_extra.js"></script>
+<script src="../js/obsidian/markdown.js"></script>
+<script src="../js/obsidian/ui.js"></script>
+<script src="../js/obsidian/hotkeys.js"></script>
+<script src="../js/obsidian/dom.js"></script>
+<script src="../js/obsidian/obsidian.js"></script>
+<script src="../js/plugins/node_events.js"></script>
+<script src="../js/plugins/node_crypto.js"></script>
+<script src="../js/plugins/node_polyfills.js"></script>
+<script src="../js/plugins/vault_fs_shim.js"></script>
+<script src="../js/plugins/node_standins.js"></script>
+<script src="../js/plugins/plugin_loader.js"></script>
+<script src="../js/editor/editor_ui.js"></script>
+<script src="../js/editor/reading_view.js"></script>
+
+<script>
+'use strict';
+const tick = (ms) => new Promise(r => setTimeout(r, ms));
+
+// Dataview's inlinePlugin, cut down (see the header). Plugin code, so it is
+// evaluated through the real loader and gets the shared CM6 modules.
+const INLINE_PLUGIN_SRC = `
+  const obsidian = require('obsidian');
+  const view = require('@codemirror/view');
+  const language = require('@codemirror/language');
+  function overlap(selection, from, to) {
+    for (const r of selection.ranges) if (r.from <= to && r.to >= from) return true;
+    return false;
+  }
+  class InlineWidget extends view.WidgetType {
+    constructor(code, el) { super(); this.code = code; this.el = el; }
+    eq(other) { return other.code === this.code; }
+    toDOM() { return this.el; }
+  }
+  module.exports = function inlinePlugin(app, renders) {
+    return view.ViewPlugin.fromClass(class {
+      constructor(v) { this.decorations = this.build(v); }
+      update(u) {
+        if (!u.state.field(obsidian.editorLivePreviewField)) {
+          this.decorations = view.Decoration.none;
+          return;
+        }
+        if (u.docChanged || u.selectionSet || u.viewportChanged) this.decorations = this.build(u.view);
+      }
+      renderNode(v, node) {
+        const props = new Set(node.type.prop(language.tokenClassNodeProp)?.split(' '));
+        if (!props.has('inline-code') || props.has('formatting')) return false;
+        if (overlap(v.state.selection, node.from - 1, node.to + 1)) return false;
+        return v.state.doc.sliceString(node.from, node.to).startsWith('=');
+      }
+      build(v) {
+        if (!v.state.field(obsidian.editorLivePreviewField)) return view.Decoration.none;
+        const file = v.state.field(obsidian.editorInfoField).file;
+        if (!file) return view.Decoration.none;
+        const widgets = [];
+        for (const { from, to } of v.visibleRanges) {
+          language.syntaxTree(v.state).iterate({ from, to, enter: ({ node }) => {
+            if (!this.renderNode(v, node)) return;
+            const code = v.state.doc.sliceString(node.from, node.to).slice(1).trim();
+            const el = createSpan({ cls: ['dataview', 'dataview-inline'] });
+            renders.push(obsidian.MarkdownRenderer.render(app, code, el, file.path, null));
+            widgets.push(view.Decoration.replace({ widget: new InlineWidget(code, el) })
+              .range(node.from - 1, node.to + 1));
+          } });
+        }
+        return view.Decoration.set(widgets, true);
+      }
+    }, { decorations: (p) => p.decorations });
+  };
+`;
+
+(async function runTests() {
+  // The real _renderMarkdown path: backend fragment -> reading-view sanitizer.
+  window.__TAURI__ = {};
+  window.api = {
+    renderMarkdownFragment: async (md) =>
+      `<p>${md === 'this.status' ? 'active' : md}` +
+      '<span data-action="create-base" id="planted">x</span>' +
+      '<b onclick="window.__pwned = 1">y</b></p>\n',
+  };
+
+  // _loadOnePlugin installs createSpan & co before a real plugin loads.
+  window._installObsidianDomHelpers();
+  const app = new App();
+  window.__pluginApp = app;
+  app._fileList = ['Query.md'];
+  const { Plugin } = window.__obsidianModule;
+
+  const handle = JasperEditor.create(_leafEl('leaf-1', 'editor-body'), {
+    initialDoc: NOTE,
+    mode: 'live',
+    getActivePath: () => 'Query.md',
+  });
+  editorHandles.set('leaf-1', handle);
+  window._syncEditorMetaFields('leaf-1', handle);
+  const view = handle._view();
+  const content = view.contentDOM;
+  // Keep the cursor off line 1 (the query) so it can render.
+  view.dispatch({ selection: { anchor: view.state.doc.length } });
+
+  const renders = [];
+  const inlinePlugin = _evalPlugin(INLINE_PLUGIN_SRC, 'lp-inline', '/tmp/lp-inline', app);
+  const p = new Plugin(app, { id: 'lp-inline', dir: '/tmp/lp-inline' });
+  await p.load();
+  // Templater registers its own language at Prec.high. It must not replace
+  // Jasper's Markdown parser: with it, the live app's syntax tree was empty.
+  const cmLang = JasperEditor.modules['@codemirror/language'];
+  const cmState = JasperEditor.modules['@codemirror/state'];
+  p.registerEditorExtension([cmState.Prec.high(cmLang.StreamLanguage.define({
+    name: 'templater', token(stream) { stream.skipToEnd(); return null; },
+  }))]);
+  p.registerEditorExtension([inlinePlugin(app, renders)]);
+  await tick(30);
+  assert('a plugin language does not replace the Markdown parser',
+    view.state.facet(cmLang.language)?.name === 'markdown', view.state.facet(cmLang.language)?.name);
+  await Promise.all(renders);
+
+  const widgets = () => content.querySelectorAll('.dataview-inline');
+  const line1 = () => content.querySelector('.cm-line')?.textContent || '';
+  assert('the inline query renders as a widget in Live Preview', widgets().length === 1,
+    content.innerHTML.slice(0, 300));
+  assert('the widget replaces the whole `= ...` span, backticks included',
+    !line1().includes('`') && !line1().includes('this.status') && line1().includes('active'),
+    JSON.stringify(line1()));
+  assert('ordinary inline code is not a query and stays code',
+    content.textContent.includes('code here'));
+
+  const w = widgets()[0];
+  assert('widget output went through the reading-view sanitizer (no data-action, no on*)',
+    w && !w.querySelector('[data-action]') && !w.querySelector('[onclick]'),
+    w ? w.innerHTML : 'no widget');
+
+  // Cursor into the query: Dataview shows its source.
+  view.dispatch({ selection: { anchor: view.state.doc.line(1).from + 11 } });
+  await tick(30);
+  assert('cursor inside the query shows its source', widgets().length === 0 &&
+    line1().includes('= this.status'), JSON.stringify(line1()));
+  view.dispatch({ selection: { anchor: view.state.doc.length } });
+  await tick(30);
+  assert('cursor leaving the query renders the widget again', widgets().length === 1);
+
+  // Source mode: editorLivePreviewField goes false and the widget goes away.
+  handle.reconfigure({ mode: 'source' });
+  await tick(30);
+  assert('source mode shows the query as text', widgets().length === 0 &&
+    view.state.field(JasperEditor.editorLivePreviewField) === false);
+  handle.reconfigure({ mode: 'live' });
+  view.dispatch({ selection: { anchor: view.state.doc.length } });
+  await tick(30);
+  assert('back to Live Preview renders it again', widgets().length === 1);
+
+  // Fenced code is not inline code, even when it starts with "=".
+  const lang = JasperEditor.modules['@codemirror/language'];
+  handle.loadDoc('```\n= this.status\n```\n');
+  const tagged = [];
+  lang.ensureSyntaxTree(view.state, view.state.doc.length, 1000).iterate({
+    enter: ({ type }) => { if (type.prop(lang.tokenClassNodeProp)) tagged.push(type.name); },
+  });
+  assert('fenced code content carries no inline-code token class', tagged.length === 0, tagged.join(','));
+  handle.loadDoc(NOTE);
+  view.dispatch({ selection: { anchor: view.state.doc.length } });
+  await tick(30);
+
+  // A fresh mount through the app's own path renders the query with no caret
+  // move: the plugin is built once the editor knows its file. The query sits
+  // below line 1, away from the starting caret.
+  handle.destroy();
+  editorHandles.delete('leaf-1');
+  const mounted = mountEditor('leaf-1', 'Intro\n\nStatus: `= this.status` done\n');
+  await tick(60);
+  assert('a freshly mounted note renders its inline query at once',
+    mounted._view().contentDOM.querySelectorAll('.dataview-inline').length === 1,
+    mounted._view().contentDOM.textContent);
+  assert('MarkdownView.editor is never null for a note, mounted or not', (() => {
+    const { MarkdownView } = window.__obsidianModule;
+    const mv = new MarkdownView({ app, _jasperLeafId: 'leaf-1' });
+    editorHandles.delete('leaf-1');
+    const unmounted = mv.editor;
+    editorHandles.set('leaf-1', mounted);
+    return unmounted && unmounted.cm === null && mv.editor.cm === mounted._view();
+  })());
+
+  p.unload();
+  await tick(30);
+  assert('unloading the plugin removes the widget', mounted._view().contentDOM.querySelectorAll('.dataview-inline').length === 0);
+  mounted.destroy();
+
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const pre = document.createElement('pre');
+    pre.textContent = `${r.pass ? 'PASS' : 'FAIL'}  ${r.label}${r.detail ? ' (' + r.detail + ')' : ''}`;
+    out.appendChild(pre);
+  });
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__ = results;
+})().catch(err => {
+  results.push({ pass: false, label: 'test harness threw', detail: String(err && err.stack || err) });
+  window.__TEST_RESULT__ = 'FAIL';
+  window.__TEST_FAILURES__ = (failures || 0) + 1;
+  window.__TEST_DETAILS__ = results;
+});
+</script>
+</body>
+</html>

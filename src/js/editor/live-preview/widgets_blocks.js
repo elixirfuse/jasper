@@ -1,7 +1,7 @@
 // Block & embed CM6 WidgetTypes for Live Preview.
 
 import { WidgetType } from "@codemirror/view";
-import { buildVaultMediaUrl, isSafeUrl, sanitizeFragmentHtml } from "./state.js";
+import { buildVaultMediaUrl, isSafeUrl, livePreviewConfigFacet, sanitizeFragmentHtml } from "./state.js";
 import { makeEditButton } from "./widgets_inline.js";
 
 export class FrontmatterFoldWidget extends WidgetType {
@@ -131,6 +131,67 @@ export class MermaidBlockWidget extends WidgetType {
   }
   get estimatedHeight() {
     return 140;
+  }
+}
+
+// A fence whose language a community plugin registered with
+// registerMarkdownCodeBlockProcessor (Dataview, Tasks, ...). The body is
+// rendered by the same wrapper the reading view runs
+// (postprocessors.js _renderPluginCodeBlock); the edit button shows the
+// source, as in Obsidian. Clicks inside stay with the plugin's output
+// (task checkboxes, links), so CM never handles them.
+export class PluginCodeBlockWidget extends WidgetType {
+  constructor(lang, code, from) {
+    super();
+    this.lang = lang;
+    this.code = code;
+    this.from = from;
+  }
+  // Position is left out on purpose: typing above the block must not rerun
+  // the plugin's query on every keystroke.
+  eq(other) {
+    return other instanceof PluginCodeBlockWidget && other.lang === this.lang && other.code === this.code;
+  }
+  toDOM(view) {
+    const wrap = document.createElement("div");
+    wrap.className = "cm-preview-code-block cm-embed-block cm-lp-plugin-block markdown-rendered";
+    wrap.dataset.lang = this.lang;
+    const host = document.createElement("div");
+    host.className = "cm-lp-plugin-block-body";
+    wrap.appendChild(host);
+    wrap.appendChild(makeEditButton(view, this.from));
+    wrap._lpHost = host;
+    const render = globalThis._renderPluginCodeBlock;
+    if (typeof render !== "function") {
+      host.textContent = this.code;
+      return wrap;
+    }
+    const cfg = view.state.facet(livePreviewConfigFacet);
+    const sourcePath = typeof cfg.getActivePath === "function" ? cfg.getActivePath() || "" : "";
+    const codeLines = this.code === "" ? 0 : this.code.split("\n").length;
+    // Recomputed per call: the block moves as the user types above it.
+    const sectionInfo = () => {
+      let pos;
+      try { pos = view.posAtDOM(wrap); } catch (_) { return null; }
+      const doc = view.state.doc;
+      const lineStart = doc.lineAt(Math.min(pos, doc.length)).number - 1;
+      return { text: doc.toString(), lineStart, lineEnd: lineStart + codeLines + 1 };
+    };
+    Promise.resolve()
+      .then(() => render(host, this.lang, this.code, sourcePath, sectionInfo))
+      .catch((err) => console.warn("[live-preview] plugin code block failed", err));
+    return wrap;
+  }
+  destroy(dom) {
+    if (typeof globalThis._unloadPluginCodeBlock === "function") {
+      globalThis._unloadPluginCodeBlock(dom?._lpHost);
+    }
+  }
+  ignoreEvent() {
+    return true;
+  }
+  get estimatedHeight() {
+    return 120;
   }
 }
 

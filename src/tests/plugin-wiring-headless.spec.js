@@ -69,6 +69,78 @@ test('plugin views mount, can take over a note, and hear about late indexing', a
   expect(result.text).toContain('board view');
 });
 
+// Cold start: the restored note's editor is up before _bootPlugins creates the
+// app. Dataview's inline queries stayed raw in it until the tab was switched.
+test('an editor mounted before the plugin app still tells plugins its file', async ({ page }) => {
+  await page.goto('/index.html');
+  const r = await page.evaluate(async () => {
+    api.readFile = async () => 'text';
+    api.writeFile = async () => {};
+    window.__pluginApp = undefined;
+    state.workspace = createEmptyWorkspace();
+    renderWorkspaceTree();
+    openFileInEditor('Note', 'Note.md');
+    await new Promise(res => setTimeout(res, 500));
+    const app = window.__pluginApp = new window.__obsidianModule.App();
+    app._syncFromJasper('v', ['Note.md'], '', '/v');
+    const { editorInfoField, editorLivePreviewField } = window.__obsidianModule;
+    const { ViewPlugin } = JasperEditor.modules['@codemirror/view'];
+    const seen = [];
+    app.workspace.registerEditorExtension(ViewPlugin.fromClass(class {
+      constructor(v) { seen.push([v.state.field(editorInfoField).file?.path, v.state.field(editorLivePreviewField)]); }
+    }));
+    return seen;
+  });
+  expect(r).toEqual([['Note.md', true]]);
+});
+
+// Excalidraw's drawing area was 0 px tall: nothing gave a plugin view a height.
+test('a plugin view fills its pane, in the main area and in a sidebar', async ({ page }) => {
+  await page.goto('/index.html');
+  const r = await page.evaluate(async () => {
+    const wait = () => new Promise(res => setTimeout(res, 500));
+    const app = window.__pluginApp = new window.__obsidianModule.App();
+    app._syncFromJasper('v', [], '', '/v');
+    class Filler extends window.__obsidianModule.ItemView {
+      getViewType() { return 'filler'; }
+      getDisplayText() { return 'Filler'; }
+      async onOpen() {
+        this.addAction('pencil', 'One', () => {});
+        this.addAction('trash', 'Two', () => {});
+        this.fill = this.contentEl.appendChild(document.createElement('div'));
+        this.fill.style.height = '100%';
+      }
+    }
+    app.viewRegistry.registerView('filler', leaf => new Filler(leaf));
+    state.workspace = createEmptyWorkspace();
+    renderWorkspaceTree();
+    const box = el => el.getBoundingClientRect();
+    const measure = (view, pane) => ({
+      fillShare: box(view.fill).height / box(pane).height,
+      overflow: pane.scrollHeight - pane.clientHeight,
+      header: box(view.headerEl).height,
+      oneRow: new Set([...view.actionsEl.children].map(b => box(b).top)).size === 1,
+    });
+    const main = app.workspace.getLeaf(true);
+    await main.setViewState({ type: 'filler', active: true });
+    await wait();
+    const out = { main: measure(main.view, document.querySelector('[data-role="view-plugin"]:not(.hidden)')) };
+    const side = app.workspace.getRightLeaf(false);
+    await side.setViewState({ type: 'filler', active: true });
+    await wait();
+    out.side = measure(side.view, document.querySelector('.plugin-sidebar-view'));
+    out.accent = app.getAccentColor();
+    return out;
+  });
+  expect(r.main.fillShare).toBeGreaterThan(0.8);
+  expect(r.side.fillShare).toBeGreaterThan(0.8);
+  expect([r.main.overflow, r.side.overflow]).toEqual([0, 0]);
+  expect(r.main.header).toBe(40);
+  expect(r.main.oneRow).toBe(true);
+  expect(r.side.header).toBe(0);
+  expect(r.accent).toMatch(/^#[0-9a-f]{6}$/);
+});
+
 // Templater registers CodeMirror 5 modes and hands one to StreamLanguage.
 test('CodeMirror 5 modes can be defined and highlighted through', async ({ page }) => {
   await page.goto('/index.html');
@@ -179,7 +251,7 @@ test('declarative settings tabs render, save, validate and navigate', async ({ p
   const row = name => content.locator('.settings-item', { has: page.locator(`.settings-item-label:text-is("${name}")`) });
   await expect(page.locator('#settings-plugin-tabs')).toHaveText('Declared');
   await expect(row('Only when on')).toBeHidden();
-  await row('Enable').locator('.toggle').click();
+  await row('Enable').locator('.checkbox-container').click();
   await expect(row('Only when on')).toBeVisible();
 
   await row('Size').locator('input').fill('99');

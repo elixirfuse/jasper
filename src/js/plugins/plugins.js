@@ -213,6 +213,16 @@ class Component {
   }
 }
 
+// The folder the Rust plugin-file commands take: absolute, recorded by the
+// loader (plugin_loader.js _pluginAbsDirs). `manifest.dir` is vault-relative
+// like Obsidian's; it is only the fallback, for a Plugin built outside the
+// loader with an absolute dir.
+function _pluginDiskDir(plugin) {
+  const id = plugin?.manifest?.id;
+  return (id && typeof window._pluginAbsDir === 'function' && window._pluginAbsDir(id))
+    || plugin?.manifest?.dir || '';
+}
+
 // Plugin: the class every discovered plugin's main.js default-exports a
 // subclass of. Extends Component for the load/unload lifecycle and adds
 // the Obsidian API surface enumerated in TODO.md §11's collapsed appendix.
@@ -245,9 +255,10 @@ class Plugin extends Component {
   // removed on unload. Called by the loader after successful instantiation.
   // Matches Obsidian (EH-0014 bite 2, method #19).
   async loadCSS() {
-    if (!this.manifest?.dir) return;
+    const dir = _pluginDiskDir(this);
+    if (!dir) return;
     try {
-      const css = await _readPluginFile(this.manifest.dir, 'styles.css');
+      const css = await _readPluginFile(dir, 'styles.css');
       if (!css) return;
       const style = document.createElement('style');
       style.id = `plugin-css-${this.manifest.id}`;
@@ -358,7 +369,7 @@ class Plugin extends Component {
   registerMarkdownCodeBlockProcessor(language, handler, sortOrder) {
     const lang = String(language ?? '');
     const esc = (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(lang) : lang.replace(/[^\w-]/g, '\\$&');
-    return this.registerMarkdownPostProcessor((el, ctx) => {
+    const processor = (el, ctx) => {
       const blocks = el.querySelectorAll?.(`code.language-${esc}`);
       blocks?.forEach((block) => {
         const source = block.textContent;
@@ -373,7 +384,11 @@ class Plugin extends Component {
           console.error(`[plugins] code block processor (${lang}) threw`, err);
         }
       });
-    }, sortOrder);
+    };
+    // Live Preview renders only fences whose language has a processor, and
+    // runs only that processor (postprocessors.js _renderPluginCodeBlock).
+    processor.codeBlockLanguage = lang;
+    return this.registerMarkdownPostProcessor(processor, sortOrder);
   }
 
   registerMarkdownPostProcessor(postProcessor, sortOrder) {
@@ -422,8 +437,9 @@ class Plugin extends Component {
   // Registers a handler for obsidian:// protocol links.
   // Matches Obsidian (EH-0014 bite 2, method #17).
   registerObsidianProtocolHandler(action, handler) {
-    this.app?.protocolHandlers?.set?.(action, handler);
-    this.register(() => this.app?.protocolHandlers?.delete?.(action));
+    const handlers = this.app?.workspace?.protocolHandlers;
+    handlers?.set?.(action, handler);
+    this.register(() => { if (handlers?.get?.(action) === handler) handlers.delete(action); });
   }
 
   // Registers a CLI command handler for the CLI/TUI daemon. Documented
@@ -502,11 +518,10 @@ class Plugin extends Component {
   // Mirrors Obsidian's app.vault.readPluginData / writePluginData.
 
   async loadData() {
-    if (!this.manifest?.dir) return null;
+    const dir = _pluginDiskDir(this);
+    if (!dir) return null;
     try {
-      return await window.__TAURI__?.core?.invoke?.('read_plugin_data', {
-        dir: this.manifest.dir,
-      });
+      return await window.__TAURI__?.core?.invoke?.('read_plugin_data', { dir });
     } catch (err) {
       console.warn('[plugins] loadData() failed', err);
       return null;
@@ -514,8 +529,8 @@ class Plugin extends Component {
   }
 
   async saveData(data) {
-    if (!this.manifest?.dir) return;
-    const dir = this.manifest.dir;
+    const dir = _pluginDiskDir(this);
+    if (!dir) return;
     const write = () => window.__TAURI__?.core?.invoke?.('write_plugin_data', { dir, data });
     try {
       // Chained per plugin so two saves land in call order, and so a vault

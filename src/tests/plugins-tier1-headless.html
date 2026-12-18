@@ -93,6 +93,7 @@ window.__TAURI__ = { event: { listen: () => Promise.resolve(() => {}) }, window:
 <script src="../js/plugins/plugins.js"></script>
 <script src="../js/obsidian/events.js"></script>
 <script src="../js/obsidian/files.js"></script>
+<script src="../js/obsidian/adapter.js"></script>
 <script src="../js/obsidian/utils.js"></script>
 <script src="../js/obsidian/metadata_cache.js"></script>
 <script src="../js/obsidian/editor.js"></script>
@@ -107,8 +108,11 @@ window.__TAURI__ = { event: { listen: () => Promise.resolve(() => {}) }, window:
 <script src="../js/obsidian/hotkeys.js"></script>
 <script src="../js/obsidian/dom.js"></script>
 <script src="../js/obsidian/obsidian.js"></script>
+<script src="../js/plugins/node_events.js"></script>
+<script src="../js/plugins/node_crypto.js"></script>
 <script src="../js/plugins/node_polyfills.js"></script>
 <script src="../js/plugins/vault_fs_shim.js"></script>
+<script src="../js/plugins/node_standins.js"></script>
 <script src="../js/plugins/plugin_loader.js"></script>
 <script src="../js/settings_panels/settings_ui_plugins.js"></script>
 
@@ -366,6 +370,9 @@ window.__TAURI__ = { event: { listen: () => Promise.resolve(() => {}) }, window:
       jLeaf.tabs.length === 1 && jLeaf.tabs[0].type === 'board' && loaded === 'folder/Alpha.md');
     loaded = null;
     delete jLeaf.tabs[0].viewState;
+    // A restored tab has no view mounted yet (re-rendering a mounted tab
+    // keeps its view, as Obsidian keeps a leaf's view of the same type).
+    window._unmountPluginViewInLeaf('leaf-1');
     window.renderEditorForActiveTab('leaf-1');
     await sleep(20);
     assert('a restored plugin tab loads its file from tab.path', loaded === 'folder/Alpha.md');

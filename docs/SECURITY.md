@@ -59,6 +59,7 @@ permissions. Same-user processes are not told apart from the app.
 | Web viewer reader fetch | [`webviewer.rs`](../src-tauri/src/webviewer.rs) | `http(s)` only; loopback, private, link-local, benchmarking (198.18/15) and reserved (240/4) addresses refused at DNS resolution, including IPv4 inside NAT64 and 6to4 addresses, so redirects and rebinding are covered; 5 MB cap; output sanitized, relative URLs made absolute against the page (never the app origin) | `webviewer` unit tests |
 | Deep links | [`deep_link.rs`](../src-tauri/src/deep_link.rs), [`commands/deep_link.rs`](../src-tauri/src/commands/deep_link.rs), [`core/deep_link.js`](../src/js/core/deep_link.js) | Four actions (`open`, `new`, `search`, and periodic `daily`/`weekly`/`monthly`/`quarterly`); writes, including creating a note with `new` and a missing periodic note, need confirmation; dot-prefixed paths unreachable; an absolute `path=` that names a network location (`\\\\host`, `//host`, `file:`) is refused before the filesystem is touched | `deep_link` unit tests, `deep-link-headless` |
 | Plugins | [`plugins/`](../src-tauri/src/plugins/), [`commands/plugins.rs`](../src-tauri/src/commands/plugins.rs), [`plugin_loader.js`](../src/js/plugins/plugin_loader.js) | Per-device consent, pinned `main.js` hash (trust requires the reviewed hash; a changed plugin is re-confirmed, also from its toggle), folder name must equal id, real directories only | `plugins` unit tests, `plugin-consent-headless` |
+| Plugin secrets (`app.secretStorage`) | [`keychain/plugin_secrets.rs`](../src-tauri/src/keychain/plugin_secrets.rs), [`commands/keychain.rs`](../src-tauri/src/commands/keychain.rs), [`obsidian/app.js`](../src/js/obsidian/app.js) | The only command that returns stored keychain values, `plugin_secrets_load`. The vault id comes from the calling window's Rust `Session`, and every name read is rebuilt as `plugin-secret.<vault id>.<id>` with `id` matching `[a-z0-9-]{1,64}`, so it cannot reach `import.*` or `sync.*` tokens, user-added Keychain entries or another vault's secrets. `keychain_set` refuses the `plugin-secret.` prefix (no cross-vault writes). Read only when a community plugin is about to load | `keychain::plugin_secrets` unit tests, `plugins-app-apis-headless` |
 | Theme and snippet CSS | see table in [section 1](#1-trust-boundaries) | `@import`, off-origin `url()` and `image-set()` targets rejected after comments and escapes are decoded and targets are read as the URL parser reads them; CSP admits no remote style, image or font origin | `themes` unit tests, `themes-headless` |
 | Paste and drag-drop | [`paste-handler.js`](../src/js/editor/paste-handler.js) | HTML becomes Markdown; vault URLs lose their token | `editor-headless` |
 | Structured parsers | [`bases/`](../src-tauri/src/bases/) | Nesting depth cap (shared across `formula.x` references), token cap, 1 MiB formula value cap, regex step budget that also charges quantifier scans | `bases` unit tests |
@@ -240,7 +241,7 @@ not covered by tests.
 From [`tauri.conf.json`](../src-tauri/tauri.conf.json):
 
 ```
-default-src 'self'; img-src 'self' asset: http://asset.localhost data: jasper-vault:; media-src 'self' blob: jasper-vault:; frame-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-eval'; worker-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'
+default-src 'self'; img-src 'self' asset: http://asset.localhost data: jasper-vault:; media-src 'self' blob: jasper-vault:; font-src 'self' data:; frame-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-eval'; worker-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'
 ```
 
 | Directive | Why it is what it is |
@@ -248,7 +249,7 @@ default-src 'self'; img-src 'self' asset: http://asset.localhost data: jasper-va
 | `script-src 'self' 'unsafe-eval'` | No `'unsafe-inline'` for scripts, so an injected `javascript:` URL or `on*` handler cannot run. `'unsafe-eval'` is required by the plugin loader. It is the one deliberate relaxation |
 | `worker-src 'self' blob:` | `'self'` for pdf.js. `blob:` because plugins (Dataview) build their Web Workers at run time. A blob worker inherits this policy, so it gets no remote origin. It grants nothing that `'unsafe-eval'` had not already |
 | `connect-src 'self' ipc: http://ipc.localhost` | `fetch` and XHR reach only the app and IPC. No remote origin, ever |
-| `img-src`, `media-src`, `font-src` (default) | Only app assets, `data:` images and vault files. No remote origin. This is what makes theme CSS unable to exfiltrate |
+| `img-src`, `media-src`, `font-src` | Only app assets, `data:` images and fonts, and vault files. No remote origin. This is what makes theme CSS unable to exfiltrate. `font-src` gained `data:` (and only that) for plugins that inline their fonts (Excalidraw's `data:font/woff2` faces): an inline font is bytes already in the page, so it opens no request to anywhere. Pinned by `csp-font-src-headless` |
 | `frame-src 'self'` | No sanitizer emits an `iframe`, and the app creates none (canvas PDF nodes use pdf.js like the reading view). Vault responses are unframeable. Never add `jasper-vault:`, `http:` or `https:` |
 | `style-src 'self' 'unsafe-inline'` | Layout writes inline styles; community themes and snippets are injected as style elements. CSS cannot execute script under the rest of this policy |
 | `object-src 'none'`, `base-uri 'self'`, `frame-ancestors 'none'`, `form-action 'none'` | No plugins, no `<base>` redirect, the app cannot be framed, no form submission (the app uses no `<form>`) |
@@ -281,7 +282,7 @@ one of them stays invisible to CI until someone bumps the file by hand.
 | highlight bundle (`@lezer/highlight` 1.2.5 and grammars) | built | Eager | Emits class names only |
 | Turndown | 7.2.5 | Eager (built bundle) | HTML to Markdown conversion on paste |
 | Moment.js (`moment.min.js`) | 2.31.0 | Eager | Pure date/time utility for Obsidian plugin compatibility |
-| `js-yaml` (`js-yaml.bundle.js`) | 4.3.3 | Eager (built bundle) | JSON-schema YAML parsing/dumping (`parseYaml`/`stringifyYaml`); `__proto__`/`constructor` stripped |
+| `js-yaml` (`js-yaml.bundle.js`) | 4.3.3 | Eager (built bundle) | YAML parsing with the core schema (no timestamp type, so frontmatter dates stay strings) and dumping (`parseYaml`/`stringifyYaml`); `__proto__`/`constructor` stripped |
 | Lucide (`lucide-icons.bundle.js`) | 1.94.0 | Eager (built icon data) | Bundled SVG paths (`2,199` icons); rendered via `DOMPurify` SVG profile in `setIcon()` / `getIcon()` |
 
 The MathJax fonts are the 22 `woff-v2` files `mathjax.min.js` references,
@@ -293,7 +294,7 @@ copied unchanged from `es5/output/chtml/fonts/woff-v2/` in the npm tarball
 path (`vendor/output/chtml/fonts/woff-v2/`) does not exist, and Tauri answers a
 missing asset with `index.html`, so every MathJax face failed or stayed
 `loading`. Do not point `fontURL` at a CDN: `font-src` has no remote origin
-(it falls back to `default-src 'self'`), and that stays. Re-copy the folder
+(it is `'self' data:`), and that stays. Re-copy the folder
 when bumping MathJax (`mathjax-fonts-headless` fails if a referenced file is
 missing).
 
@@ -326,6 +327,42 @@ content first gains code execution. That is why the controls above matter.
   has no destination policy, and sealing it alone changes little.
 - **Plugins run with app privilege once consented.** Trust is pinned to a hash
   of `main.js`. A plugin that fetches remote code at runtime defeats the pin.
+  The loader's `require` is a compatibility layer, not a sandbox: it refuses
+  `child_process`, `electron`, `net`, `http(s)`, `tls` and `vm`, gives `crypto`
+  only a Web Crypto equivalent (below), and scopes `fs` to the vault, but
+  app-origin script has IPC either way. For Electron-style bundles,
+  `window.require` is that plugin's own restricted `require` during the
+  synchronous eval of its `main.js` only, restored in a `finally`
+  (`plugin_loader.js::_evalPlugin`). Never make it a lasting global
+  and never point it at an unrestricted `require`: a global `require` is the
+  usual "running in Electron" test, so it would also switch other plugins and
+  user scripts onto Node code paths (`plugin-load-errors.spec.js`).
+  `globalThis.process` (the frozen process object) follows the same rule.
+  Load-only stand-ins for `child_process`, `net`, `readline` and
+  `async_hooks` (`node_standins.js`) are given only to named plugins and
+  throw on every call that would run, connect or read anything
+  (`node-standins.spec.js`). The one lasting `window.require` (Copilot,
+  user decision 2026-12-18) lives on a Proxy over the page's `window` that
+  only that plugin's `main.js` is given (`__jasperPluginWindow`); the page's
+  own `window` is never changed. It returns only the same inert stand-ins (an
+  `electron` whose `ipcRenderer` sends nothing), never a real module. It is a
+  compatibility shim, not a boundary: the plugin still shares the page.
+- **Plugin `crypto` adds no privilege** (`node_crypto.js`, user decision
+  2026-12-18, for Copilot). Randomness is the page's own
+  `crypto.getRandomValues`, `webcrypto`/`subtle` are the page's own objects,
+  and the digests and `timingSafeEqual` are pure JS computation: nothing any
+  app-origin script cannot already do. No member reaches IPC or native code or
+  stores a key. Ciphers, signing, key objects, KDFs, Diffie-Hellman and
+  `createHmac` throw `ERR_NOT_SUPPORTED`. Keep it that way: a member with
+  native or key-storage capability needs its own security decision
+  (`node-crypto.spec.js`, `compat.rs`).
+- **Plugin secrets are shared by the vault's trusted plugins.** Obsidian's
+  `app.secretStorage` is vault-scoped on purpose (the user names a secret once
+  and several plugins link to it), and plugins share one webview origin, so
+  per-plugin isolation could not be enforced anyway. Once a community plugin
+  loads, that vault's plugin secret values stay in webview memory until every
+  plugin unloads, readable by every trusted plugin in the vault. Values of the
+  global Keychain entries, import tokens and sync passwords are never sent.
 - **There is no first-open vault-trust prompt.** A vault that ships themes,
   snippets or plugins is not flagged on first open
   ([VAULT.md §4](VAULT.md#4-security-comparison)).

@@ -1,0 +1,204 @@
+// Node module stand-ins for plugins that load a module at startup but only
+// use it for one feature Jasper cannot offer (running programs, sockets,
+// terminal prompts). A stand-in lets the module LOAD so the plugin's other
+// features work; every capability call throws. Nothing is ever executed or
+// connected. Pure-JS members with no OS access (net.isIP, a synchronous
+// AsyncLocalStorage) work. User decision 2026-12-18 ("load-only stand-ins").
+//
+// Two tiers:
+// - COMMON: harmless for every plugin (`process` = the frozen process global,
+//   `string_decoder` on TextDecoder). The compat scanner allows them.
+// - Per plugin: `_STANDIN_PLUGINS` names which refusing modules a plugin
+//   gets. Others keep the clear "needs the Node.js module" load error, which
+//   tells the user more than a plugin that loads and then fails on every use.
+// Read by plugin_loader.js `_evalPlugin` at require time; loads after
+// node_polyfills.js (it reads window.__jasperNodePolyfills.process lazily).
+(function () {
+  'use strict';
+
+  const _STANDIN_PLUGINS = new Map([
+    ['templater-obsidian', new Set(['child_process'])],
+    // Copilot's local-agent backends; its HTTP chat path needs none of them.
+    ['copilot', new Set(['child_process', 'net', 'readline', 'async_hooks', 'electron'])],
+  ]);
+
+  function refuser(id, mod, name) {
+    return function () {
+      const err = new Error(`[plugins] ${id}: ${mod}.${name} is not supported in Jasper`);
+      err.code = 'ERR_NOT_SUPPORTED';
+      throw err;
+    };
+  }
+
+  function refusingModule(id, mod, names) {
+    return Object.fromEntries(names.map(n => [n, refuser(id, mod, n)]));
+  }
+
+  function refusingClass(id, mod, name) {
+    const refuse = refuser(id, mod, name);
+    return class { constructor() { refuse(); } };
+  }
+
+  const IPV4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+  function isIPv4(s) { return typeof s === 'string' && IPV4.test(s); }
+  function isIPv6(s) {
+    if (typeof s !== 'string' || !s.includes(':')) return false;
+    try { new URL(`http://[${s}]/`); return true; } catch (_) { return false; }
+  }
+
+  // Synchronous approximation: the store is visible inside run() and to code
+  // it calls synchronously, not across awaits. Enough for libraries that
+  // create one at load and read it on a path Jasper never reaches.
+  class AsyncLocalStorage {
+    constructor() { this._store = undefined; this._active = false; }
+    getStore() { return this._active ? this._store : undefined; }
+    run(store, fn, ...args) {
+      const prev = [this._store, this._active];
+      this._store = store; this._active = true;
+      try { return fn(...args); } finally { [this._store, this._active] = prev; }
+    }
+    exit(fn, ...args) {
+      const prev = [this._store, this._active];
+      this._active = false;
+      try { return fn(...args); } finally { [this._store, this._active] = prev; }
+    }
+    enterWith(store) { this._store = store; this._active = true; }
+    disable() { this._store = undefined; this._active = false; }
+    static bind(fn) { return fn; }
+    static snapshot() { return (fn, ...args) => fn(...args); }
+  }
+
+  class AsyncResource {
+    constructor(type) { this.type = type; }
+    runInAsyncScope(fn, thisArg, ...args) { return fn.apply(thisArg, args); }
+    bind(fn) { return fn.bind(this); }
+    emitDestroy() { return this; }
+    asyncId() { return 0; }
+    triggerAsyncId() { return 0; }
+    static bind(fn) { return fn; }
+  }
+
+  function buildStandin(id, mod) {
+    if (mod === 'child_process') {
+      return refusingModule(id, mod,
+        ['exec', 'execSync', 'execFile', 'execFileSync', 'spawn', 'spawnSync', 'fork']);
+    }
+    if (mod === 'net') {
+      return {
+        ...refusingModule(id, mod, ['createConnection', 'connect', 'createServer']),
+        Socket: refusingClass(id, mod, 'Socket'),
+        Server: refusingClass(id, mod, 'Server'),
+        isIP: s => (isIPv4(s) ? 4 : (isIPv6(s) ? 6 : 0)),
+        isIPv4,
+        isIPv6,
+      };
+    }
+    if (mod === 'readline') {
+      return {
+        ...refusingModule(id, mod, ['createInterface', 'emitKeypressEvents']),
+        Interface: refusingClass(id, mod, 'Interface'),
+      };
+    }
+    if (mod === 'electron') {
+      // Inert: Copilot asks `ipcRenderer.sendSync('cli')` whether Obsidian's
+      // CLI is enabled. Every sync message gets no answer (undefined, read as
+      // "off"); nothing is sent anywhere. No shell, remote or webFrame.
+      const noop = () => {};
+      return {
+        ipcRenderer: Object.freeze({
+          sendSync: () => undefined,
+          send: noop, on: noop, once: noop, off: noop,
+          removeListener: noop, removeAllListeners: noop,
+          invoke: async () => refuser(id, mod, 'ipcRenderer.invoke')(),
+        }),
+      };
+    }
+    if (mod === 'async_hooks') {
+      return {
+        AsyncLocalStorage,
+        AsyncResource,
+        executionAsyncId: () => 0,
+        triggerAsyncId: () => 0,
+        executionAsyncResource: () => ({}),
+        createHook: () => ({ enable() { return this; }, disable() { return this; } }),
+      };
+    }
+    return null;
+  }
+
+  class StringDecoder {
+    constructor(encoding) {
+      const enc = String(encoding || 'utf8').toLowerCase().replace('-', '');
+      if (enc !== 'utf8') {
+        const err = new Error(`[plugins] string_decoder: encoding ${encoding} is not supported in Jasper`);
+        err.code = 'ERR_NOT_SUPPORTED';
+        throw err;
+      }
+      this.encoding = 'utf8';
+      this._d = new TextDecoder('utf-8');
+    }
+    write(buf) { return this._d.decode(buf, { stream: true }); }
+    end(buf) {
+      const head = buf ? this._d.decode(buf, { stream: true }) : '';
+      return head + this._d.decode();
+    }
+  }
+
+  const _common = {
+    process: () => window.__jasperNodePolyfills?.process || null,
+    string_decoder: () => Object.freeze({ StringDecoder }),
+  };
+
+  // Per-plugin globals the page lacks. SharedArrayBuffer needs cross-origin
+  // isolation, which Jasper does not enable; Copilot only allocates one at
+  // load for Atomics.wait sleeps in Windows file-retry loops. A plain
+  // ArrayBuffer lets it load (Atomics.wait then throws if that path ever
+  // runs). Not given to everyone: wasm code tests `typeof SharedArrayBuffer`
+  // to pick a threaded build it could not run.
+  const _PLUGIN_GLOBALS = new Map([
+    ['copilot', { SharedArrayBuffer: ArrayBuffer }],
+  ]);
+  window.__jasperPluginGlobal = function (id, name) {
+    if (name === 'SharedArrayBuffer' && typeof SharedArrayBuffer === 'function') {
+      return SharedArrayBuffer;
+    }
+    const g = _PLUGIN_GLOBALS.get(id);
+    return g && Object.prototype.hasOwnProperty.call(g, name) ? g[name] : undefined;
+  };
+
+  // A lasting window.require for named plugins whose code reads it after
+  // load (Copilot's CLI check; user decision 2026-12-18). The plugin gets its
+  // own `window` as a parameter of its IIFE: the real window, plus `require`.
+  // The page's window is not touched, so no other script can see it. (A
+  // getter keyed on the caller's stack does not work: WebKit leaves the
+  // sourceURL of evaluated code out of Error.stack.)
+  const _OWN_WINDOW_PLUGINS = new Set(['copilot']);
+  window.__jasperPluginWindow = function (id, req) {
+    if (!_OWN_WINDOW_PLUGINS.has(id) || typeof req !== 'function') return window;
+    const bound = new WeakMap();
+    const proxy = new Proxy(window, {
+      get(target, key) {
+        if (key === 'require') return req;
+        if (key === 'window') return proxy; // `x.window === x` is React's window test
+        const v = Reflect.get(target, key, target);
+        // Native methods (no `prototype`) throw when `this` is not the real
+        // window. Constructors and page functions pass through unchanged.
+        if (typeof v !== 'function' || 'prototype' in v) return v;
+        if (!bound.has(v)) bound.set(v, v.bind(target));
+        return bound.get(v);
+      },
+      set: (target, key, value) => Reflect.set(target, key, value, target),
+      has: (target, key) => key === 'require' || Reflect.has(target, key),
+    });
+    return proxy;
+  };
+
+  // Returns the module for `bare` (no `node:` prefix), or null to let the
+  // loader refuse it.
+  window.__jasperNodeStandin = function (id, bare) {
+    if (Object.prototype.hasOwnProperty.call(_common, bare)) return _common[bare]();
+    const allowed = _STANDIN_PLUGINS.get(id);
+    if (!allowed || !allowed.has(bare)) return null;
+    return Object.freeze(buildStandin(id, bare));
+  };
+})();

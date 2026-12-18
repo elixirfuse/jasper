@@ -48,7 +48,9 @@ class ExtraButtonComponent extends BaseComponent {
     super();
     this.extraSettingsEl = document.createElement('button');
     this.extraSettingsEl.type = 'button';
-    this.extraSettingsEl.className = 'clickable-icon extra-setting-button settings-icon-btn';
+    // No `settings-icon-btn`: that is Jasper's bordered chip; Obsidian's
+    // extra button is a bare clickable-icon (styled in plugins.css).
+    this.extraSettingsEl.className = 'clickable-icon extra-setting-button';
     this._onClick = null;
     this.extraSettingsEl.addEventListener('click', () => {
       if (!this.disabled && typeof this._onClick === 'function') this._onClick();
@@ -78,7 +80,10 @@ class ExtraButtonComponent extends BaseComponent {
 }
 
 class MomentFormatComponent extends AbstractTextComponent {
-  constructor(inputEl) {
+  // Obsidian contract: a container (it extends TextComponent there).
+  constructor(containerEl) {
+    const inputEl = _obsidianControlEl(containerEl, 'input');
+    if (inputEl !== containerEl) inputEl.type = 'text';
     super(inputEl);
     this.sampleEl = null;
     this.defaultFormat = '';
@@ -113,6 +118,18 @@ class MomentFormatComponent extends AbstractTextComponent {
   }
 }
 
+// Obsidian 1.13: a read-only value (and optional warning status) on a row.
+class DisplayValueComponent extends BaseComponent {
+  constructor(containerEl) {
+    super();
+    this.valueEl = document.createElement('div');
+    this.valueEl.className = 'setting-item-display-value';
+    if (containerEl) containerEl.appendChild(this.valueEl);
+  }
+  setValue(value) { this.valueEl.textContent = value == null ? '' : String(value); return this; }
+  setStatus(status) { this.valueEl.classList.toggle('mod-warning', status === 'warning'); return this; }
+}
+
 class ProgressBarComponent extends BaseComponent {
   constructor(containerEl) {
     super();
@@ -140,11 +157,8 @@ if (typeof Setting === 'function') {
     return this;
   };
   Setting.prototype.addMomentFormat = function (cb) {
-    const input = document.createElement('input');
-    input.type = 'text';
-    input.className = 'settings-input';
-    this.controlEl.appendChild(input);
-    const comp = new MomentFormatComponent(input);
+    const comp = new MomentFormatComponent(this.controlEl);
+    comp.inputEl.classList.add('settings-input');
     this.components.push(comp);
     if (typeof cb === 'function') cb(comp);
     return this;
@@ -155,4 +169,55 @@ if (typeof Setting === 'function') {
     if (typeof cb === 'function') cb(comp);
     return this;
   };
+  // Obsidian 1.13: a persistent validation message below the row; the row
+  // gets is-invalid while one shows. Homepage calls it from display().
+  Setting.prototype.setErrorMessage = function (message) {
+    const text = message == null ? '' : String(message);
+    if (!this.errorEl && text) {
+      this.errorEl = document.createElement('div');
+      this.errorEl.className = 'setting-error setting-item-error';
+      this.infoEl.appendChild(this.errorEl);
+    }
+    if (this.errorEl) {
+      this.errorEl.textContent = text;
+      this.errorEl.classList.toggle('hidden', !text);
+    }
+    this.settingEl.classList.toggle('is-invalid', !!text);
+    return this;
+  };
+  // Removes the row's controls, keeping name and description.
+  Setting.prototype.clear = function () {
+    this.controlEl.replaceChildren();
+    this.components = [];
+    return this;
+  };
+  Setting.prototype.addDisplayValue = function (cb) {
+    const comp = new DisplayValueComponent(this.controlEl);
+    this.components.push(comp);
+    if (typeof cb === 'function') cb(comp);
+    return this;
+  };
+}
+
+if (typeof SettingGroup === 'function') {
+  SettingGroup.prototype.addExtraButton = function (cb) {
+    const comp = new ExtraButtonComponent(this.controlEl);
+    this.components.push(comp);
+    if (typeof cb === 'function') cb(comp);
+    // A header that only holds buttons still has to show.
+    if (!this.headerEl.parentNode) this.groupEl.prepend(this.headerEl);
+    return this;
+  };
+}
+
+if (typeof SliderComponent === 'function') {
+  Object.assign(SliderComponent.prototype, {
+    // Jasper reports every drag step already; the flag is kept for readers.
+    setInstant(instant) { this.instant = !!instant; return this; },
+    setDisplayFormat(format) { this._displayFormat = typeof format === 'function' ? format : null; return this; },
+    getValuePretty() {
+      const v = this.getValue();
+      return this._displayFormat ? String(this._displayFormat(v)) : String(v);
+    },
+  });
 }

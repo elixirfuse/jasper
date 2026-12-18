@@ -20,6 +20,11 @@ function _offsetToPosDoc(doc, offset) {
   return { line: line.number - 1, ch: clamped - line.from };
 }
 
+// toggleMarkdownFormatting types, as Obsidian names them.
+const _EDITOR_FORMAT_MARKERS = Object.freeze({
+  bold: '**', italic: '*', strikethrough: '~~', highlight: '==', code: '`', math: '$', comment: '%%',
+});
+
 class Editor {
   constructor(handleOrView, editorComponent) {
     if (handleOrView && typeof handleOrView._view === 'function') {
@@ -33,7 +38,14 @@ class Editor {
     this.containerEl = this.cm?.dom || null;
   }
 
-  _doc() { return this.cm?.state?.doc || null; }
+  // In reading view there is no CodeMirror view: reads answer from the note's
+  // text (empty answers would look like an empty note), writes do nothing.
+  _doc() {
+    if (this.cm) return this.cm.state?.doc || null;
+    const Text = window.JasperEditor?.modules?.['@codemirror/state']?.Text;
+    const data = this.editorComponent?.getViewData?.();
+    return Text && typeof data === 'string' ? Text.of(data.split('\n')) : null;
+  }
 
   refresh() { this.cm?.requestMeasure?.(); }
   getValue() { return this._doc()?.toString() ?? ''; }
@@ -241,6 +253,24 @@ class Editor {
     };
     const fn = map[command];
     if (typeof fn === 'function') fn(this.cm);
+  }
+
+  // Obsidian's runtime Editor has these though obsidian.d.ts does not list
+  // them; Editing Toolbar's format buttons call them. They run Jasper's own
+  // formatting commands on this editor's view, so a toolbar button and the
+  // matching Jasper command make the same edit.
+  toggleMarkdownFormatting(type) {
+    const marker = _EDITOR_FORMAT_MARKERS[type];
+    if (marker && this.cm && typeof wrapSelection === 'function') wrapSelection(marker, this.cm);
+  }
+  toggleBulletList() {
+    if (this.cm && typeof _toggleBulletList === 'function') _toggleBulletList(this.cm);
+  }
+  toggleNumberList() {
+    if (this.cm && typeof _toggleNumberedList === 'function') _toggleNumberedList(this.cm);
+  }
+  toggleCheckList(_cycle) {
+    if (this.cm && typeof _toggleChecklist === 'function') _toggleChecklist(this.cm);
   }
 
   coordsAtPos(pos, _mode) {

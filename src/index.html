@@ -863,7 +863,11 @@
          sync.js calls sync_ui.js's syncAvailable/syncStatusLabel/syncAction
          at run time only, so it may load earlier. None of the sync scripts
          runs anything at load time but assigning into `api`/SETTINGS_PANELS
-         and defining globals. -->
+         and defining globals.
+       - plugins/node_events.js and plugins/node_crypto.js before
+         plugins/node_polyfills.js: node_polyfills.js reads
+         window.__jasperNodeEvents and calls window.__jasperNodeCrypto(Buffer)
+         at load time. Without node_crypto.js, require('crypto') is refused. -->
   <script src="vendor/purify.min.js"></script>
   <script src="vendor/cm-editor.bundle.js"></script>
   <script src="vendor/turndown-gfm.bundle.js"></script>
@@ -897,6 +901,7 @@
   <script src="js/plugins/plugins.js"></script>
   <script src="js/obsidian/events.js"></script>
   <script src="js/obsidian/files.js"></script>
+  <script src="js/obsidian/adapter.js"></script>
   <script src="js/obsidian/utils.js"></script>
   <script src="js/obsidian/metadata_cache.js"></script>
   <script src="js/obsidian/editor.js"></script>
@@ -912,7 +917,10 @@
   <script src="js/obsidian/hotkeys.js"></script>
   <script src="js/obsidian/dom.js"></script>
   <script src="js/obsidian/obsidian.js"></script>
+  <script src="js/plugins/node_events.js"></script>
+  <script src="js/plugins/node_crypto.js"></script>
   <script src="js/plugins/node_polyfills.js"></script>
+  <script src="js/plugins/node_standins.js"></script>
   <script src="js/plugins/vault_fs_shim.js"></script>
   <script src="js/plugins/plugin_loader.js"></script>
   <script src="js/settings_panels/core_plugins.js"></script>

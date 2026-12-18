@@ -113,7 +113,6 @@ function mountEditor(leafId, docText) {
     getPropertiesDisplay: () => (state.vaultConfig && state.vaultConfig.properties_display) || 'visible',
     onPaste: (payload) => handleEditorPaste(leafId, payload),
     prefs: _editorPrefs(),
-    pluginExtensions: window.__pluginApp?.workspace?._editorExtensions?.slice() || [],
   });
   if (!host.dataset.pluginMenuBound) {
     host.dataset.pluginMenuBound = '1';
@@ -123,7 +122,7 @@ function mountEditor(leafId, docText) {
       const hasListeners = Array.isArray(ws._listeners?.['editor-menu']) && ws._listeners['editor-menu'].length > 0;
       if (!hasListeners) return;
       const mdView = ws.getActiveViewOfType?.(typeof MarkdownView === 'function' ? MarkdownView : 'markdown');
-      if (!mdView?.editor) return;
+      if (!mdView?.editor?.cm) return;
       const menu = new Menu();
       ws.trigger('editor-menu', menu, mdView.editor, mdView);
       if (menu._items.length > 0) {
@@ -135,18 +134,47 @@ function mountEditor(leafId, docText) {
   handle._tabId = tabId; // which tab this editor shows (see the reuse check above)
   editorHandles.set(leafId, handle);
   window._syncEditorMetaFields?.(leafId, handle);
+  // Plugin extensions go in only now, when the editor knows its file and view:
+  // a ViewPlugin reads editorInfoField.file in its constructor, and Dataview's
+  // inline queries stayed raw until the caret moved when it was still null.
+  const pluginExtensions = window.__pluginApp?.workspace?._editorExtensions?.slice() || [];
+  if (pluginExtensions.length) {
+    try {
+      handle.reconfigure({ pluginExtensions });
+    } catch (err) {
+      console.error('[plugins] editor extensions failed to load', err);
+    }
+  }
   return handle;
 }
 
 window._reconfigurePluginEditorExtensions = function _reconfigurePluginEditorExtensions(exts) {
   const list = Array.isArray(exts) ? exts : [];
-  editorHandles.forEach((handle) => {
+  editorHandles.forEach((handle, leafId) => {
     if (handle && typeof handle.reconfigure === 'function') {
       try {
+        // The note restored at launch mounts before the plugin app exists, so
+        // its file and Live Preview state were never set (see mountEditor).
+        window._syncEditorMetaFields?.(leafId, handle);
         handle.reconfigure({ pluginExtensions: list });
       } catch (err) {
         console.warn('[plugins] editor extension reconfigure failed', err);
       }
+    }
+  });
+};
+
+// A plugin code-block processor was registered or removed: rebuild the
+// Live Preview block widgets of every open editor (the doc did not change,
+// so the block field would not rebuild on its own).
+window._refreshLivePreviewPluginBlocks = function _refreshLivePreviewPluginBlocks() {
+  const effect = window.JasperEditor?.refreshPluginBlocksEffect;
+  if (!effect) return;
+  editorHandles.forEach((handle) => {
+    const view = handle && typeof handle._view === 'function' ? handle._view() : null;
+    if (!view) return;
+    try { view.dispatch({ effects: effect.of(null) }); } catch (err) {
+      console.warn('[plugins] live preview refresh failed', err);
     }
   });
 };
@@ -288,11 +316,16 @@ function toggleVimMode(on) {
 // Wrap (or unwrap) the CM6 selection with a marker pair (EH-0016 ⌘B/⌘I bold/
 // italic). If the selection already has the marker on both sides, it is removed
 // (toggle off). Operates through the live editor handle's CM6 view dispatch; a
-// no-op when no editor is mounted (e.g. reading/graph view).
-function wrapSelection(marker) {
-  const handle = getEditorHandle(_activeLeaf().id);
-  if (!handle) return;
-  const view = handle._view && handle._view();
+// no-op when no editor is mounted (e.g. reading/graph view). `targetView`
+// names a specific CM6 view (the plugin Editor shim's own editor, which need
+// not be the active leaf's); omitted, it is the active leaf's editor.
+function wrapSelection(marker, targetView) {
+  let view = targetView;
+  if (!view) {
+    const handle = getEditorHandle(_activeLeaf().id);
+    if (!handle) return;
+    view = handle._view && handle._view();
+  }
   if (!view) return;
   const editorState = view.state;
   // Prefer the named EditorSelection factory exported from the CM6 bundle;
@@ -361,7 +394,7 @@ function onEditorDocChange(leafId, doc) {
   if (typeof scheduleSidebarViewsRefresh === 'function') scheduleSidebarViewsRefresh();
   if (window.__pluginApp?.workspace && leafId === _activeLeaf()?.id) {
     const mdView = window.__pluginApp.workspace.getActiveViewOfType?.(typeof MarkdownView === 'function' ? MarkdownView : 'markdown');
-    if (mdView?.editor) {
+    if (mdView?.editor?.cm) {
       window.__pluginApp.workspace.trigger('editor-change', mdView.editor, mdView);
     }
   }

@@ -62,6 +62,7 @@ const obsidian = {
   ExtraButtonComponent,
   MomentFormatComponent,
   ProgressBarComponent,
+  DisplayValueComponent: typeof DisplayValueComponent === 'function' ? DisplayValueComponent : undefined,
   // Views
   View,
   ItemView,
@@ -70,6 +71,9 @@ const obsidian = {
   TextFileView,
   MarkdownView,
   Workspace,
+  WorkspaceItem,
+  WorkspaceParent,
+  WorkspaceSplit,
   WorkspaceLeaf,
   // Editor
   Editor: typeof Editor === 'function' ? Editor : class Editor {},

@@ -1,6 +1,7 @@
 // Public entry point for Jasper's CodeMirror 6 Live Preview extension.
 
 import { Decoration, EditorView } from "@codemirror/view";
+import { Prec } from "@codemirror/state";
 import {
   editorFocusField,
   interactionStatePlugin,
@@ -29,7 +30,11 @@ export function livePreviewExtension(opts = {}) {
     livePreviewDocField,
     interactionStatePlugin,
     livePreviewBlockField,
-    livePreviewInlinePlugin,
+    // Below plugin editor extensions: a plugin widget that replaces a whole
+    // construct must win over the replace decorations that hide its markup.
+    // Dataview's inline query replaces `= expr` backticks included; with the
+    // backtick-hiding replace on top, CM drew neither and the query vanished.
+    Prec.low(livePreviewInlinePlugin),
     rustLivePreviewSyncPlugin,
     EditorView.atomicRanges.of((view) => {
       const p = view.plugin(livePreviewInlinePlugin);

@@ -40,6 +40,7 @@ import {
 import { findExtension } from "./find-panel.js";
 import { highlightCompletion } from "./highlight-complete.js";
 import { livePreviewExtension } from "./live-preview/index.js";
+import { refreshPluginBlocksEffect } from "./live-preview/state.js";
 import { slashSuggestExtension } from "./slash-suggest-ext.js";
 import { listHangIndent } from "./list-hang-indent.js";
 import { hoverFoldGutter } from "./fold-hover.js";
@@ -51,6 +52,7 @@ import {
   editorViewField,
   editorEditorField,
   editorLivePreviewField,
+  obsidianTokenNodes,
 } from "./cm-plugin-bridge.js";
 
 // ── Theme ───────────────────────────────────────────────
@@ -194,7 +196,7 @@ const _md = markdown({
   base: markdownLanguage,
   codeLanguages: CODE_LANGUAGES,
   addKeymap: false,
-  extensions: [noSyntaxFolds],
+  extensions: [noSyntaxFolds, obsidianTokenNodes],
 });
 const headingFold = _md.support[1];
 const markdownSupport = new LanguageSupport(
@@ -393,6 +395,12 @@ function baseExtensions({ onChange, onPaste, slashSuggest }) {
     // whose tokens are then colored by the code-tag entries in
     // jasperHighlightStyle. Previously `[]`, which left fenced code plain.
     // Heading fold + list keymap are lifted out into prefsExtensions.
+    // The language itself goes in at the highest precedence: the first
+    // `language` in the configuration is the one that parses, and Templater
+    // registers its own StreamLanguage at Prec.high, which left every note
+    // with an empty syntax tree (no heading folds, no code-aware completion,
+    // no Dataview inline queries).
+    Prec.highest(markdownSupport.language.extension),
     markdownSupport,
     // Fire the app's debounced-save + word-count path on every doc change.
     EditorView.updateListener.of((update) => {
@@ -695,6 +703,7 @@ function livePreviewExt(mode, lpOpts) {
 // selection's .constructor (an undocumented CM6 internal).
 export {
   create,
+  refreshPluginBlocksEffect,
   getCM,
   Vim,
   EditorSelection,
@@ -709,6 +718,7 @@ export {
 };
 export default {
   create,
+  refreshPluginBlocksEffect,
   getCM,
   Vim,
   EditorSelection,

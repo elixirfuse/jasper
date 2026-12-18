@@ -12,32 +12,54 @@ class SettingTab {
     this.app = app;
     this.plugin = plugin;
     this.containerEl = document.createElement('div');
-    this.containerEl.className = 'plugin-setting-tab';
+    // vertical-tab-content is Obsidian's class for a tab's container; plugin
+    // CSS and DOM queries target it.
+    this.containerEl.className = 'vertical-tab-content plugin-setting-tab';
   }
-  get id() { return this.plugin?.manifest?.id || 'plugin-settings'; }
-  get name() { return this.plugin?.manifest?.name || 'Plugin'; }
+  // Manifest-derived defaults that subclasses may overwrite: Smart Connections
+  // assigns `this.id` / `this.name` in its constructor, which threw "Attempted
+  // to assign to readonly property" against getter-only accessors.
+  get id() { return this._id ?? (this.plugin?.manifest?.id || 'plugin-settings'); }
+  set id(v) { this._id = v; }
+  get name() { return this._name ?? (this.plugin?.manifest?.name || 'Plugin'); }
+  set name(v) { this._name = v; }
   display() {}
   hide() {}
 }
 
+// Obsidian's component constructors take a CONTAINER and create their own
+// control (`new ButtonComponent(modal.contentEl)`); Jasper's first shim took
+// the control itself. Accept both: an element of the right kind is used as is,
+// anything else is a container the new control is appended to.
+function _obsidianControlEl(arg, tag, type) {
+  if (arg && arg.tagName === tag.toUpperCase() && (!type || arg.type === type)) return arg;
+  const el = document.createElement(tag);
+  if (type) el.type = type;
+  if (arg && typeof arg.appendChild === 'function') arg.appendChild(el);
+  return el;
+}
+
+// Rows carry both Obsidian's class names (plugin CSS and queries) and Jasper's
+// (the app's own settings styling).
 class Setting {
   constructor(containerEl) {
     this.containerEl = containerEl;
     this.components = [];
     this.disabled = false;
     this.id = null;
+    this.errorEl = null;
     this.settingEl = document.createElement('div');
-    this.settingEl.className = 'settings-item';
+    this.settingEl.className = 'setting-item settings-item';
     this.infoEl = document.createElement('div');
-    this.infoEl.className = 'settings-item-info';
+    this.infoEl.className = 'setting-item-info settings-item-info';
     this.controlEl = document.createElement('div');
-    this.controlEl.className = 'settings-item-control';
+    this.controlEl.className = 'setting-item-control settings-item-control';
     // Obsidian creates both up front; plugins read and mutate them directly,
     // sometimes before (or without ever) calling setName/setDesc.
     this.nameEl = document.createElement('div');
-    this.nameEl.className = 'settings-item-label';
+    this.nameEl.className = 'setting-item-name settings-item-label';
     this.descEl = document.createElement('div');
-    this.descEl.className = 'settings-item-desc';
+    this.descEl.className = 'setting-item-description settings-item-desc';
     this.infoEl.appendChild(this.nameEl);
     this.infoEl.appendChild(this.descEl);
     this.settingEl.appendChild(this.infoEl);
@@ -50,8 +72,14 @@ class Setting {
     else delete this.settingEl.dataset.settingId;
     return this;
   }
-  setClass(cls) { if (cls) this.settingEl.classList.add(cls); return this; }
+  setClass(cls) {
+    const list = String(cls ?? '').split(/\s+/).filter(Boolean);
+    if (list.length) this.settingEl.classList.add(...list);
+    return this;
+  }
   setHeading() { this.settingEl.classList.add('setting-item-heading'); return this; }
+  // Obsidian's Setting.then(cb): Style Settings and Kanban chain through it.
+  then(cb) { if (typeof cb === 'function') cb(this); return this; }
   setDisabled(disabled) {
     this.disabled = !!disabled;
     this.settingEl.classList.toggle('is-disabled', this.disabled);
@@ -78,11 +106,8 @@ class Setting {
     return this;
   }
   addText(cb) {
-    const input = document.createElement('input');
-    input.type = 'text';
-    input.className = 'settings-input';
-    this.controlEl.appendChild(input);
-    const comp = new TextComponent(input);
+    const comp = new TextComponent(this.controlEl);
+    comp.inputEl.classList.add('settings-input');
     this.components.push(comp);
     cb(comp);
     return this;
@@ -94,64 +119,41 @@ class Setting {
     return this;
   }
   addTextArea(cb) {
-    const ta = document.createElement('textarea');
-    ta.className = 'settings-textarea';
-    this.controlEl.appendChild(ta);
-    const comp = new TextAreaComponent(ta);
+    const comp = new TextAreaComponent(this.controlEl);
+    comp.inputEl.classList.add('settings-textarea');
     this.components.push(comp);
     cb(comp);
     return this;
   }
   addToggle(cb) {
-    const label = document.createElement('label');
-    label.className = 'toggle';
-    const input = document.createElement('input');
-    input.type = 'checkbox';
-    const track = document.createElement('span');
-    track.className = 'toggle-track';
-    const knob = document.createElement('span');
-    knob.className = 'toggle-knob';
-    label.appendChild(input);
-    label.appendChild(track);
-    label.appendChild(knob);
-    this.controlEl.appendChild(label);
-    const comp = new ToggleComponent(input);
+    this.settingEl.classList.add('mod-toggle');
+    const comp = new ToggleComponent(this.controlEl);
     this.components.push(comp);
     cb(comp);
     return this;
   }
   addDropdown(cb) {
-    const select = document.createElement('select');
-    select.className = 'settings-select';
-    this.controlEl.appendChild(select);
-    const comp = new DropdownComponent(select);
+    const comp = new DropdownComponent(this.controlEl);
+    comp.selectEl.classList.add('settings-select');
     this.components.push(comp);
     cb(comp);
     return this;
   }
   addButton(cb) {
-    const btn = document.createElement('button');
-    btn.className = 'settings-btn';
-    this.controlEl.appendChild(btn);
-    const comp = new ButtonComponent(btn);
+    const comp = new ButtonComponent(this.controlEl);
+    comp.buttonEl.classList.add('settings-btn');
     this.components.push(comp);
     cb(comp);
     return this;
   }
   addSlider(cb) {
-    const input = document.createElement('input');
-    input.type = 'range';
-    this.controlEl.appendChild(input);
-    const comp = new SliderComponent(input);
+    const comp = new SliderComponent(this.controlEl);
     this.components.push(comp);
     cb(comp);
     return this;
   }
   addColorPicker(cb) {
-    const input = document.createElement('input');
-    input.type = 'color';
-    this.controlEl.appendChild(input);
-    const comp = new ColorComponent(input);
+    const comp = new ColorComponent(this.controlEl);
     this.components.push(comp);
     cb(comp);
     return this;
@@ -159,8 +161,10 @@ class Setting {
 }
 
 class TextComponent {
-  constructor(inputEl) {
-    this.inputEl = inputEl;
+  constructor(containerEl) {
+    // A textarea arrives here already built by TextAreaComponent.
+    this.inputEl = containerEl?.tagName === 'TEXTAREA' ? containerEl : _obsidianControlEl(containerEl, 'input');
+    if (this.inputEl !== containerEl) this.inputEl.type = 'text';
     this.disabled = false;
   }
   getValue() { return this.inputEl.value; }
@@ -230,31 +234,66 @@ class SearchComponent extends TextComponent {
 }
 
 class TextAreaComponent extends TextComponent {
-  constructor(inputEl) {
-    super(inputEl);
-    this.inputEl = inputEl;
+  constructor(containerEl) {
+    super(_obsidianControlEl(containerEl, 'textarea'));
   }
 }
 
+// Obsidian's toggle: div.checkbox-container (is-enabled when on) around a
+// checkbox. Plugins also build bare .checkbox-container divs themselves, so
+// the look lives on the container (plugins.css), not on the input.
 class ToggleComponent {
-  constructor(inputEl) {
-    this.inputEl = inputEl;
+  constructor(containerEl) {
     this.disabled = false;
+    this._onChangeCallbacks = [];
+    if (containerEl?.tagName === 'INPUT') {
+      this.inputEl = containerEl;
+      this.toggleEl = containerEl.parentElement || containerEl;
+    } else {
+      this.toggleEl = document.createElement('div');
+      this.toggleEl.className = 'checkbox-container';
+      this.inputEl = document.createElement('input');
+      this.inputEl.type = 'checkbox';
+      this.inputEl.tabIndex = 0;
+      this.toggleEl.appendChild(this.inputEl);
+      if (containerEl) containerEl.appendChild(this.toggleEl);
+      this.toggleEl.addEventListener('click', (e) => {
+        if (e.target === this.inputEl) return;
+        e.preventDefault();
+        this.onClick();
+      });
+    }
+    // Keyboard (Space on the focused checkbox) toggles natively.
+    this.inputEl.addEventListener('change', () => { this._sync(); this._fire(); });
   }
   getValue() { return this.inputEl.checked; }
-  setValue(v) { this.inputEl.checked = !!v; return this; }
-  setDisabled(disabled) { this.disabled = !!disabled; this.inputEl.disabled = this.disabled; return this; }
-  setTooltip(tip) { if (this.inputEl?.parentElement) this.inputEl.parentElement.title = String(tip ?? ''); return this; }
-  onChange(cb) {
-    this.inputEl.addEventListener('change', () => cb(this.getValue()));
+  setValue(v) { this.inputEl.checked = !!v; this._sync(); return this; }
+  setDisabled(disabled) {
+    this.disabled = !!disabled;
+    this.inputEl.disabled = this.disabled;
+    this.toggleEl.classList.toggle('is-disabled', this.disabled);
     return this;
   }
+  setTooltip(tip) { this.toggleEl.title = String(tip ?? ''); this.toggleEl.setAttribute('aria-label', String(tip ?? '')); return this; }
+  onClick() {
+    if (this.disabled) return;
+    this.inputEl.checked = !this.inputEl.checked;
+    this._sync();
+    this._fire();
+  }
+  onChange(cb) {
+    if (typeof cb === 'function') this._onChangeCallbacks.push(cb);
+    return this;
+  }
+  _sync() { if (this.toggleEl !== this.inputEl) this.toggleEl.classList.toggle('is-enabled', this.inputEl.checked); }
+  _fire() { const v = this.getValue(); for (const cb of this._onChangeCallbacks) cb(v); }
   then(cb) { cb(this); return this; }
 }
 
 class DropdownComponent {
-  constructor(selectEl) {
-    this.selectEl = selectEl;
+  constructor(containerEl) {
+    this.selectEl = _obsidianControlEl(containerEl, 'select');
+    this.selectEl.classList.add('dropdown');
     this.disabled = false;
   }
   getValue() { return this.selectEl.value; }
@@ -281,8 +320,8 @@ class DropdownComponent {
 }
 
 class ButtonComponent {
-  constructor(buttonEl) {
-    this.buttonEl = buttonEl;
+  constructor(containerEl) {
+    this.buttonEl = _obsidianControlEl(containerEl, 'button');
     this.disabled = false;
   }
   setButtonText(text) { this.buttonEl.textContent = text; return this; }
@@ -291,7 +330,9 @@ class ButtonComponent {
   setClass(cls) { if (cls) this.buttonEl.classList.add(cls); return this; }
   setCta() { this.buttonEl.classList.add('primary', 'mod-cta'); return this; }
   removeCta() { this.buttonEl.classList.remove('primary', 'mod-cta'); return this; }
-  setWarning() { this.buttonEl.classList.add('mod-warning'); this.buttonEl.style.color = 'var(--warning)'; return this; }
+  setWarning() { this.buttonEl.classList.add('mod-warning'); return this; }
+  setDestructive() { this.buttonEl.classList.add('mod-destructive'); return this; }
+  removeDestructive() { this.buttonEl.classList.remove('mod-destructive'); return this; }
   setDisabled(disabled) { this.disabled = !!disabled; this.buttonEl.disabled = this.disabled; return this; }
   onClick(cb) {
     this.buttonEl.addEventListener('click', cb);
@@ -301,8 +342,10 @@ class ButtonComponent {
 }
 
 class SliderComponent {
-  constructor(inputEl) {
-    this.inputEl = inputEl;
+  constructor(containerEl) {
+    this.inputEl = _obsidianControlEl(containerEl, 'input', 'range');
+    this.inputEl.classList.add('slider');
+    this.sliderEl = this.inputEl;
     this.disabled = false;
   }
   getValue() { return Number(this.inputEl.value); }
@@ -323,8 +366,9 @@ class SliderComponent {
 }
 
 class ColorComponent {
-  constructor(inputEl) {
-    this.inputEl = inputEl;
+  constructor(containerEl) {
+    this.inputEl = _obsidianControlEl(containerEl, 'input', 'color');
+    this.colorPickerEl = this.inputEl;
     this.disabled = false;
   }
   getValue() { return this.inputEl.value; }
@@ -361,7 +405,8 @@ class SettingGroup {
     if (containerEl) containerEl.appendChild(this.groupEl);
   }
   setHeading(heading) {
-    this.headerInnerEl.textContent = String(heading ?? '');
+    if (heading instanceof Node) this.headerInnerEl.replaceChildren(heading);
+    else this.headerInnerEl.textContent = String(heading ?? '');
     const show = !!heading || this.controlEl.childElementCount > 0;
     if (show && !this.headerEl.parentNode) {
       this.groupEl.prepend(this.headerEl);

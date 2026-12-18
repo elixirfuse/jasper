@@ -50,6 +50,24 @@ fn renderer_emitted_data_attributes_survive() {
     assert!(callout.contains("data-callout=\"note\""), "{callout}");
     let folded = render("> [!note]- Title\n> Body", |_| None);
     assert!(folded.contains("data-callout-fold=\"-\""), "{folded}");
+
+    // Task status: a CSS hook on the item and its checkbox.
+    let task = render("- [-] cancelled", |_| None);
+    assert!(
+        task.contains("<li class=\"task-list-item is-checked\" data-task=\"-\">"),
+        "{task}"
+    );
+    assert!(task.contains("data-task=\"-\" checked"), "{task}");
+}
+
+#[test]
+fn data_task_is_scoped_to_li_and_input() {
+    // Written by hand on any other element it is stripped like any data-*.
+    let html = render(
+        "<div data-task=\"x\">a</div>\n\n<span data-task=\"x\">b</span>\n\n<a href=\"#\" data-task=\"x\">c</a>",
+        |_| None,
+    );
+    assert!(!html.contains("data-task"), "{html}");
 }
 
 #[test]

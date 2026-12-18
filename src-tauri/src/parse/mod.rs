@@ -10,6 +10,7 @@ mod render;
 /// Wikilink and tag scanner.
 pub mod scanner;
 mod subpath;
+mod tasks_tags;
 
 pub use extract::extract;
 /// Frontmatter key/value parser and frontmatter skipper (shared by search, metadata, render).

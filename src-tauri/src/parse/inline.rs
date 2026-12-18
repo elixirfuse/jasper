@@ -20,7 +20,11 @@ pub(super) fn transform<'a>(events: impl Iterator<Item = Event<'a>>) -> Vec<Even
     // Merged text: `[!note]` and `==x==` can otherwise arrive split across
     // several `Text` events (pulldown splits at `[`, `!`, entity refs).
     let merged: Vec<Event<'a>> = TextMergeStream::new(events).collect();
-    footnotes(highlights(callouts(merged)))
+    // Tasks before highlights (they read an item's first text event whole);
+    // tags last, after every pass that splits or rewrites `Text`.
+    super::tasks_tags::tags(footnotes(highlights(super::tasks_tags::tasks(callouts(
+        merged,
+    )))))
 }
 
 // ── Callouts ────────────────────────────────────────────────────────────
@@ -95,8 +99,15 @@ fn callouts(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
                     Some(c) => format!(" data-callout-fold=\"{c}\""),
                     None => String::new(),
                 };
+                // Obsidian's fold-state classes, set here so a folded callout
+                // is collapsed from first paint (the toggle is frontend JS).
+                let fold_class = match fold {
+                    Some('-') => " is-collapsible is-collapsed",
+                    Some(_) => " is-collapsible",
+                    None => "",
+                };
                 out.push(Event::Html(CowStr::from(format!(
-                    "<div class=\"callout\" data-callout=\"{kind_s}\"{fold_attr}>\n\
+                    "<div class=\"callout{fold_class}\" data-callout=\"{kind_s}\"{fold_attr}>\n\
                      <div class=\"callout-title\" dir=\"auto\"><div class=\"callout-title-inner\">"
                 ))));
                 // Title = rest of the first line (inline events included).

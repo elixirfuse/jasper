@@ -96,11 +96,13 @@ pub fn render(markdown: &str, resolve_wikilink: impl Fn(&str) -> Option<String>)
     // emitted by `preprocess_links` reaches the frontend for its rewrite.
     ammonia::Builder::default()
         .add_generic_attributes(&["class"])
-        // KEEP IN SYNC with the four emitted attributes above and with
+        // KEEP IN SYNC with the five emitted attributes above and with
         // `_DOMPURIFY_MEDIA_CONFIG` (src/js/editor/reading_view.js).
         .add_tag_attributes("a", &["data-wikilink"])
         .add_tag_attributes("span", &["data-embed"])
         .add_tag_attributes("div", &["data-callout", "data-callout-fold"])
+        // Task status character (`[-]` etc.), a CSS hook only (tasks_tags.rs).
+        .add_tag_attributes("li", &["data-task"])
         // Media embed tags (§3/§8): `audio`/`video`/`source` are absent from
         // ammonia's default tag set, and even after allowlisting the tags
         // themselves ammonia does not by default permit `src` on them — so a
@@ -122,7 +124,7 @@ pub fn render(markdown: &str, resolve_wikilink: impl Fn(&str) -> Option<String>)
         // file or image input. A cell's `style` survives only as one of the
         // three exact `text-align` values (`keep_table_alignment`).
         .add_tags(&["input"])
-        .add_tag_attributes("input", &["checked"])
+        .add_tag_attributes("input", &["checked", "data-task"])
         .set_tag_attribute_value("input", "type", "checkbox")
         .set_tag_attribute_value("input", "disabled", "")
         .set_tag_attribute_value("input", "class", "task-list-item-checkbox")
@@ -188,6 +190,7 @@ pub fn render_for_publish(
         .add_tag_attributes("a", &["data-wikilink"])
         .add_tag_attributes("span", &["data-embed"])
         .add_tag_attributes("div", &["data-callout", "data-callout-fold", "dir", "id"])
+        .add_tag_attributes("li", &["data-task"])
         .add_tag_attributes("sup", &["id"])
         .add_tag_attributes("h1", &["id"])
         .add_tag_attributes("h2", &["id"])
@@ -201,7 +204,7 @@ pub fn render_for_publish(
         .add_tag_attributes("source", &["src"])
         // Same task-list and table-alignment rules as `render`.
         .add_tags(&["input"])
-        .add_tag_attributes("input", &["checked"])
+        .add_tag_attributes("input", &["checked", "data-task"])
         .set_tag_attribute_value("input", "type", "checkbox")
         .set_tag_attribute_value("input", "disabled", "")
         .set_tag_attribute_value("input", "class", "task-list-item-checkbox")

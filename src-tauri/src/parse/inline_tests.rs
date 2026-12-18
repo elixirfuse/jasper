@@ -104,6 +104,29 @@ fn callout_default_title_fold_and_nesting() {
 }
 
 #[test]
+fn callout_fold_state_is_rendered_as_classes() {
+    // `-` starts collapsed, `+` starts open, both foldable; no marker is
+    // neither (Obsidian's `is-collapsible` / `is-collapsed`).
+    let folded = r("> [!warning]- Folded\n> hidden\n");
+    assert!(
+        folded.contains(
+            "<div class=\"callout is-collapsible is-collapsed\" data-callout=\"warning\""
+        ),
+        "{folded}"
+    );
+    let open = r("> [!tip]+ Open\n> shown\n");
+    assert!(
+        open.contains("<div class=\"callout is-collapsible\" data-callout=\"tip\""),
+        "{open}"
+    );
+    let plain = r("> [!note] Plain\n> body\n");
+    assert!(
+        plain.contains("<div class=\"callout\" data-callout=\"note\">"),
+        "{plain}"
+    );
+}
+
+#[test]
 fn callout_rejects_unsafe_type_and_plain_quotes_stay() {
     let html = r("> [!a\"b] x\n");
     assert!(html.contains("<blockquote"), "{html}");

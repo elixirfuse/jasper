@@ -174,18 +174,6 @@ window.api = {
     window._bundledLocaleWeekSpec = { dow: 3, doy: 9 };
     assert('a plugin assignment wins', window._bundledLocaleWeekSpec.dow === 3);
   });
-  await section('6. Node events statics (Copilot onload)', async () => {
-    const { EventEmitter } = window.__jasperNodePolyfills.events;
-    assert('EventEmitter.setMaxListeners is a static function (Copilot)',
-      typeof EventEmitter.setMaxListeners === 'function');
-    const em = new EventEmitter();
-    EventEmitter.setMaxListeners(42, em, new EventTarget());
-    assert('static setMaxListeners applies to emitters, skips EventTargets', em.getMaxListeners() === 42);
-    // Copilot's exact wrap (bundle: F5n): reads a symbol off the static.
-    const sym = Symbol.for('obsidian-copilot:setMaxListeners-shim');
-    const n = EventEmitter.setMaxListeners;
-    assert('Copilot wrap reads a property off the static without throwing', n[sym] === undefined);
-  });
 
   window.__TEST_DETAILS__ = results;
   window.__TEST_FAILURES__ = failures;

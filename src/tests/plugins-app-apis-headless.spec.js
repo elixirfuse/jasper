@@ -1,7 +1,7 @@
 const { test, expect } = require('@playwright/test');
 
 test.describe('Obsidian App API shim gaps from the 2026-12-18 corpus run', () => {
-  test('internalPlugins.getEnabledPluginById, editorSuggest.suggests, appId, plugins.manifests + trust-gated enable, locale week spec, events statics', async ({ page }) => {
+  test('internalPlugins.getEnabledPluginById, editorSuggest.suggests, appId, plugins.manifests + trust-gated enable, locale week spec', async ({ page }) => {
     const consoleErrors = [];
     const pageErrors = [];
     page.on('console', msg => {

@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Pele font-wait headless</title>
+</head>
+<body>
+  <div id="host" style="width: 600px;"></div>
+  <script src="../vendor/pele.min.js"></script>
+  <script>
+    // WebKit can report document.fonts.status === 'loading' while document.fonts.ready is
+    // already resolved (seen in the Tauri webview while MathJax's web fonts load). Pele waits on
+    // `ready` and redraws when it settles, then waits again if fonts are still loading. With a
+    // resolved `ready` that loop ran entirely in microtasks: the event loop never turned, so the
+    // fonts could never finish loading and the page hung. This page reproduces that state in
+    // Chromium and checks that a timer still gets to run while it holds.
+    (async () => {
+      const details = [];
+      const check = (label, pass, detail = '') => details.push({ label, pass: !!pass, detail });
+      const fonts = document.fonts;
+      let fakeStatus = 'loading';
+      let readyGets = 0;
+      // Safety valve: an unfixed Pele spins here; end the spin after 2000 waits so the test fails
+      // with a number instead of hanging the runner.
+      Object.defineProperty(fonts, 'status', { configurable: true, get: () => fakeStatus });
+      Object.defineProperty(fonts, 'ready', { configurable: true, get() {
+        if (++readyGets >= 2000) fakeStatus = 'loaded';
+        return Promise.resolve(fonts);
+      } });
+
+      let renders = 0;
+      const host = document.getElementById('host');
+      pele.mount(host, 'graph LR\n  A[Start] --> B{Choice}\n  B -->|yes| C[Done]\n  B -->|no| A', {
+        links: false, images: false, onRender: () => { renders++; },
+      });
+
+      await new Promise((r) => setTimeout(r, 50));
+      const getsAt50 = readyGets;
+      check('a timer runs while fonts.ready is resolved but status says loading', getsAt50 < 20, `readyGets=${getsAt50}`);
+      check('the diagram drew with fallback fonts', host.querySelector('svg') !== null);
+
+      // The fonts finish loading: Pele redraws once more, then stops waiting.
+      fakeStatus = 'loaded';
+      await new Promise((r) => setTimeout(r, 400));
+      const settledGets = readyGets, settledRenders = renders;
+      await new Promise((r) => setTimeout(r, 300));
+      check('waiting stops once fonts have loaded', readyGets === settledGets && renders === settledRenders,
+        `readyGets ${settledGets}->${readyGets}, renders ${settledRenders}->${renders}`);
+      check('the diagram is still drawn', host.querySelector('svg') !== null);
+
+      delete fonts.status; delete fonts.ready;
+      window.__TEST_DETAILS__ = details;
+      window.__TEST_RESULT__ = details.every((d) => d.pass) ? 'PASS' : 'FAIL';
+    })().catch((e) => {
+      window.__TEST_DETAILS__ = [{ label: 'threw', pass: false, detail: String(e && e.stack || e) }];
+      window.__TEST_RESULT__ = 'FAIL';
+    });
+  </script>
+</body>
+</html>

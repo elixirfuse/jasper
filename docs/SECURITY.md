@@ -266,13 +266,21 @@ one of them stays invisible to CI until someone bumps the file by hand.
 | DOMPurify | 3.4.10 | Eager | Config in `reading_view.js` ([section 4](#4-sanitizer-contract)) |
 | MathJax (`tex-chtml-full`) | 3.2.2 | Lazy, on first math span | URL macros overridden, `autoload.html` off, output swept, context menu off |
 | pdf.js | 6.1.200 | Lazy, on first PDF embed | Scripting, forms and external navigation disabled; `isEvalSupported: false` |
-| Pele (Mermaid syntax) | 1.13.0 | Lazy, on first mermaid fence | SVG passes a DOMPurify profile; links and images off |
+| Pele (Mermaid syntax) | 1.13.0, one local patch | Lazy, on first mermaid fence | SVG passes a DOMPurify profile; links and images off |
 | CodeMirror 6 | `@codemirror/view` 6.44.3 | Eager (built bundle) | Editor only; never renders note HTML |
 | highlight bundle (`@lezer/highlight` 1.2.5 and grammars) | built | Eager | Emits class names only |
 | Turndown | 7.2.5 | Eager (built bundle) | HTML to Markdown conversion on paste |
 | Moment.js (`moment.min.js`) | 2.31.0 | Eager | Pure date/time utility for Obsidian plugin compatibility |
 | `js-yaml` (`js-yaml.bundle.js`) | 4.3.3 | Eager (built bundle) | JSON-schema YAML parsing/dumping (`parseYaml`/`stringifyYaml`); `__proto__`/`constructor` stripped |
 | Lucide (`lucide-icons.bundle.js`) | 1.94.0 | Eager (built icon data) | Bundled SVG paths (`2,199` icons); rendered via `DOMPurify` SVG profile in `setIcon()` / `getIcon()` |
+
+Pele carries one local patch, marked `jasper patch` in `pele.min.js`: its font
+wait (`settled()` in upstream `src/mount.ts`) yields to a 100 ms timer when
+`document.fonts.ready` has resolved but `status` still says `loading`. WebKit
+reports that state while MathJax's web fonts load, and without the timer the
+wait-redraw-wait loop ran only in microtasks, so the fonts never finished and
+the editor hung. Re-apply it when bumping Pele unless upstream has fixed it
+(`pele-fonts-headless` fails without it).
 
 On the Rust side: tauri 2.13.0, wry 0.58.2, tauri-plugin-opener 2.7.3,
 tauri-plugin-dialog 2.9.0, ammonia 4.2.6, pulldown-cmark 0.12.2, url 2.5.9.

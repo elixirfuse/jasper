@@ -290,6 +290,15 @@ function _coreInstance(cid) {
         };
       },
     });
+  } else if (cid === 'templates') {
+    // Kanban's settings page reads `options.folder` (Obsidian's key).
+    Object.defineProperty(inst, 'options', {
+      enumerable: true,
+      get() {
+        const vc = (typeof state !== 'undefined' && state?.vaultConfig) || {};
+        return { folder: vc.template_folder_location || '' };
+      },
+    });
   } else {
     inst.options = {};
   }

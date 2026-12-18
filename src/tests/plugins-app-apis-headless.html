@@ -101,6 +101,12 @@ window.api = {
     assert('Obsidian id maps to Jasper id: file-explorer -> files (disabled) is null',
       ip.getEnabledPluginById('file-explorer') === null);
     assert('getPluginById still returns a disabled core plugin', ip.getPluginById('file-explorer')?.enabled === false);
+  // Kanban settings (bundle: kh()) reads plugins.templates.enabled and
+  // .instance.options.folder; the entry used to be missing entirely.
+  state.vaultConfig.template_folder_location = 'Templates';
+  const tpl = ip.plugins.templates;
+  assert('plugins.templates exists with the template folder (Kanban settings)',
+    tpl && tpl.enabled === false && tpl.instance.options.folder === 'Templates');
     assert('no Jasper equivalent (editor-status) and unknown ids are null',
       ip.getEnabledPluginById('editor-status') === null && ip.getEnabledPluginById('nope') === null);
     state.corePluginStates.files = true;

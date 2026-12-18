@@ -495,6 +495,7 @@ TRANSLATIONS["tr"] = {
   "settings.core_plugins.plugin_desc.word-count": "Durum çubuğunda kelime sayısını göster",
   "settings.core_plugins.plugin_name.workspaces": "Çalışma alanları",
   "settings.core_plugins.plugin_desc.workspaces": "Çalışma alanı düzenlerini kaydedin ve yükleyin",
+  "settings.community_plugins.tab_render_failed": "Bu eklentinin ayarlar sayfasında bir hata oluştu. Bazı ayarlar eksik olabilir.",
   "settings.community_plugins.restricted_label": "Kısıtlı mod",
   "settings.community_plugins.restricted_desc": "Kısıtlı mod kapalı. Topluluk eklentilerini devre dışı bırakmak için açın.",
   "settings.community_plugins.restricted_btn": "Aç ve yeniden yükle",

@@ -179,7 +179,7 @@ test('declarative settings tabs render, save, validate and navigate', async ({ p
   const row = name => content.locator('.settings-item', { has: page.locator(`.settings-item-label:text-is("${name}")`) });
   await expect(page.locator('#settings-plugin-tabs')).toHaveText('Declared');
   await expect(row('Only when on')).toBeHidden();
-  await row('Enable').locator('.toggle').click();
+  await row('Enable').locator('.checkbox-container').click();
   await expect(row('Only when on')).toBeVisible();
 
   await row('Size').locator('input').fill('99');

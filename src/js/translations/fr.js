@@ -496,6 +496,7 @@ TRANSLATIONS["fr"] = {
   "settings.core_plugins.plugin_desc.word-count": "Afficher le nombre de mots dans la barre d'état",
   "settings.core_plugins.plugin_name.workspaces": "Espaces de travail",
   "settings.core_plugins.plugin_desc.workspaces": "Enregistrer et charger des configurations d'espace de travail",
+  "settings.community_plugins.tab_render_failed": "La page de paramètres de ce module a rencontré une erreur. Certains paramètres peuvent manquer.",
   "settings.community_plugins.restricted_label": "Mode restreint",
   "settings.community_plugins.restricted_desc": "Le mode restreint est désactivé. Activez-le pour désactiver les extensions de la communauté.",
   "settings.community_plugins.restricted_btn": "Activer et recharger",

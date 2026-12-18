@@ -485,6 +485,7 @@ TRANSLATIONS["id"] = {
   "settings.core_plugins.plugin_desc.word-count": "Tampilkan jumlah kata di bilah status",
   "settings.core_plugins.plugin_name.workspaces": "Ruang kerja",
   "settings.core_plugins.plugin_desc.workspaces": "Simpan dan muat tata letak ruang kerja",
+  "settings.community_plugins.tab_render_failed": "Halaman pengaturan plugin ini mengalami galat. Beberapa pengaturan mungkin tidak tampil.",
   "settings.community_plugins.restricted_label": "Mode terbatas",
   "settings.community_plugins.restricted_desc": "Mode terbatas nonaktif. Aktifkan untuk menonaktifkan plugin komunitas.",
   "settings.community_plugins.restricted_btn": "Aktifkan dan muat ulang",

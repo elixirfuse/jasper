@@ -62,6 +62,7 @@ const obsidian = {
   ExtraButtonComponent,
   MomentFormatComponent,
   ProgressBarComponent,
+  DisplayValueComponent: typeof DisplayValueComponent === 'function' ? DisplayValueComponent : undefined,
   // Views
   View,
   ItemView,

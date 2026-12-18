@@ -496,6 +496,7 @@ TRANSLATIONS["es"] = {
   "settings.core_plugins.plugin_desc.word-count": "Muestra el recuento de palabras en la barra de estado",
   "settings.core_plugins.plugin_name.workspaces": "Espacios de trabajo",
   "settings.core_plugins.plugin_desc.workspaces": "Guarde y cargue diseños de espacios de trabajo",
+  "settings.community_plugins.tab_render_failed": "La página de ajustes de este complemento tuvo un error. Puede que falten algunos ajustes.",
   "settings.community_plugins.restricted_label": "Modo restringido",
   "settings.community_plugins.restricted_desc": "El modo restringido está desactivado. Actívelo para deshabilitar los complementos de la comunidad.",
   "settings.community_plugins.restricted_btn": "Activar y recargar",

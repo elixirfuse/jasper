@@ -496,6 +496,7 @@ TRANSLATIONS["ja"] = {
   "settings.core_plugins.plugin_desc.word-count": "ステータスバーに単語数/文字数を表示します",
   "settings.core_plugins.plugin_name.workspaces": "ワークスペース",
   "settings.core_plugins.plugin_desc.workspaces": "ワークスペースレイアウトを保存して読み込みます",
+  "settings.community_plugins.tab_render_failed": "このプラグインの設定ページでエラーが発生しました。一部の設定が表示されていない可能性があります。",
   "settings.community_plugins.restricted_label": "制限モード",
   "settings.community_plugins.restricted_desc": "制限モードはオフです。オンにするとコミュニティプラグインが無効になります。",
   "settings.community_plugins.restricted_btn": "有効にして再読み込み",

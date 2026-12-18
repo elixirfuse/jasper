@@ -495,6 +495,7 @@ TRANSLATIONS["ru"] = {
   "settings.core_plugins.plugin_desc.word-count": "Отображать количество слов в строке состояния",
   "settings.core_plugins.plugin_name.workspaces": "Рабочие пространства",
   "settings.core_plugins.plugin_desc.workspaces": "Сохранять и восстанавливать расположения панелей и вкладок",
+  "settings.community_plugins.tab_render_failed": "На странице настроек этого плагина произошла ошибка. Некоторые настройки могут отсутствовать.",
   "settings.community_plugins.restricted_label": "Безопасный режим",
   "settings.community_plugins.restricted_desc": "Безопасный режим отключён. Включите его, чтобы отключить все сторонние плагины.",
   "settings.community_plugins.restricted_btn": "Включить и перезагрузить",

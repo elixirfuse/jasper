@@ -496,6 +496,7 @@ TRANSLATIONS["de"] = {
   "settings.core_plugins.plugin_desc.word-count": "Zeigt die Wortanzahl in der Statusleiste an",
   "settings.core_plugins.plugin_name.workspaces": "Arbeitsbereiche",
   "settings.core_plugins.plugin_desc.workspaces": "Speichern und laden Sie Arbeitsbereichslayouts",
+  "settings.community_plugins.tab_render_failed": "Die Einstellungsseite dieses Plugins ist auf einen Fehler gestoßen. Einige Einstellungen fehlen möglicherweise.",
   "settings.community_plugins.restricted_label": "Eingeschränkter Modus",
   "settings.community_plugins.restricted_desc": "Der eingeschränkte Modus ist deaktiviert. Aktivieren, um Community-Plugins zu deaktivieren.",
   "settings.community_plugins.restricted_btn": "Aktivieren und neu laden",

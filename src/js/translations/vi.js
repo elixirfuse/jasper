@@ -485,6 +485,7 @@ TRANSLATIONS["vi"] = {
   "settings.core_plugins.plugin_desc.word-count": "Hiển thị số từ trên thanh trạng thái",
   "settings.core_plugins.plugin_name.workspaces": "Không gian làm việc",
   "settings.core_plugins.plugin_desc.workspaces": "Lưu và tải bố cục không gian làm việc",
+  "settings.community_plugins.tab_render_failed": "Trang cài đặt của plugin này gặp lỗi. Một số cài đặt có thể bị thiếu.",
   "settings.community_plugins.restricted_label": "Chế độ hạn chế",
   "settings.community_plugins.restricted_desc": "Chế độ hạn chế đang tắt. Bật để vô hiệu hóa tiện ích cộng đồng.",
   "settings.community_plugins.restricted_btn": "Bật và tải lại",

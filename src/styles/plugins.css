@@ -301,10 +301,43 @@
 .plugin-sidebar-view {
   width: 100%;
   height: 100%;
-  overflow: auto;
-  padding: 12px;
+  overflow: hidden;
   box-sizing: border-box;
 }
+.plugin-sidebar-view .plugin-sidebar-body { padding: 0; overflow: hidden; }
+
+/* A plugin view fills its pane, as in Obsidian: views that size themselves to
+   100% (Excalidraw) were 0 px tall when the content only wrapped. The scroll
+   and the padding belong to .view-content, where plugin CSS overrides them. */
+.view-content-wrapper {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+.view-content-wrapper > .view-content {
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  overflow: auto;
+  padding: 12px 12px 32px;
+  box-sizing: border-box;
+}
+/* The tab strip already names the view, so the header shows only for its
+   buttons, and never in a sidebar. */
+.view-content-wrapper > .view-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--header-height);
+  padding: 0 12px;
+}
+.view-content-wrapper > .view-header:not(:has(.view-action)),
+.plugin-sidebar-body > .view-content-wrapper > .view-header { display: none; }
+.view-content-wrapper .view-header-title-container { flex: 1 1 auto; min-width: 0; overflow: hidden; }
+.view-content-wrapper .view-actions { display: flex; align-items: center; gap: 4px; }
 
 /* Plugin `<webview>` placeholder (obsidian/dom.js): Jasper does not embed
    remote pages, it offers to open them in the browser instead. */

@@ -1047,6 +1047,14 @@ class App {
     ]);
     clearTimeout(timer);
   }
+  // '#rrggbb'. Excalidraw styles its canvas from it.
+  getAccentColor() {
+    const css = typeof getComputedStyle === 'function'
+      ? getComputedStyle(document.body).getPropertyValue('--accent') : '';
+    const rgb = typeof _cssColorToRgb === 'function' ? _cssColorToRgb(css) : null;
+    if (!rgb) return this.vault?.getConfig?.('accentColor') || '';
+    return '#' + rgb.slice(0, 3).map(c => Math.round(c).toString(16).padStart(2, '0')).join('');
+  }
   isDarkMode() {
     const root = typeof document !== 'undefined' ? document.documentElement : null;
     if (root && root.classList.contains('theme-dark')) return true;

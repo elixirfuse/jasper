@@ -150,9 +150,12 @@ function mountEditor(leafId, docText) {
 
 window._reconfigurePluginEditorExtensions = function _reconfigurePluginEditorExtensions(exts) {
   const list = Array.isArray(exts) ? exts : [];
-  editorHandles.forEach((handle) => {
+  editorHandles.forEach((handle, leafId) => {
     if (handle && typeof handle.reconfigure === 'function') {
       try {
+        // The note restored at launch mounts before the plugin app exists, so
+        // its file and Live Preview state were never set (see mountEditor).
+        window._syncEditorMetaFields?.(leafId, handle);
         handle.reconfigure({ pluginExtensions: list });
       } catch (err) {
         console.warn('[plugins] editor extension reconfigure failed', err);

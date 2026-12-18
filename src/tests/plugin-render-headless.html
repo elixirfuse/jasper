@@ -350,6 +350,41 @@ const tick = (ms) => new Promise(r => setTimeout(r, ms));
     host.remove();
   }
 
+  // 6. A second setViewState of the type a tab already shows keeps its view
+  // (Obsidian keeps a leaf's view when the type is unchanged). Re-creating it
+  // unloaded the first view with its file read pending: one Kanban board open
+  // mounted the view twice and the live view stayed blank.
+  {
+    const p = new Plugin(app, { id: 'board-plugin', dir: '/tmp/bp' });
+    await p.load();
+    const made = [];
+    class BoardView extends ItemView {
+      constructor(leaf) { super(leaf); this.states = []; made.push(this); }
+      getViewType() { return 'board-view'; }
+      getDisplayText() { return 'Board'; }
+      async setState(st, res) { this.states.push(st); return super.setState(st, res); }
+    }
+    p.registerView('board-view', (leaf) => new BoardView(leaf));
+    const pane = findNodeById(state.workspace.root, 'leaf-1');
+    pane.tabs.push({ id: 'tb', title: 'Board', type: 'md', path: 'Board.md', content: '' });
+    pane.activeTabId = 'tb';
+    renderEditorForActiveTab('leaf-1');
+    const leaf = app.workspace.getLeaf(false);
+    await leaf.setViewState({ type: 'board-view', state: { file: 'Board.md' } });
+    await leaf.setViewState({ type: 'board-view', state: { file: 'Board.md' } });
+    renderEditorForActiveTab('leaf-1');
+    assert('repeat setViewState + re-render keep one live view',
+      made.length === 1 && made[0]._loaded && leaf.view === made[0],
+      JSON.stringify({ made: made.length, loaded: made.map(v => !!v._loaded) }));
+    await leaf.setViewState({ type: 'board-view', state: { file: 'Board.md', mode: 'table' } });
+    assert('a new state for the same type reaches the kept view',
+      made.length === 1 && made[0].states.at(-1)?.mode === 'table',
+      JSON.stringify(made[0].states));
+    p.unload();
+    assert('unloading the plugin still unloads its view', !made[0]._loaded);
+    pane.tabs = pane.tabs.filter(t => t.id !== 'tb');
+  }
+
   const out = document.getElementById('output');
   results.forEach(r => {
     const pre = document.createElement('pre');

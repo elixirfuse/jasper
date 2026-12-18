@@ -218,15 +218,28 @@
       tab._version = (tab._version || 0) + 1;
       delete tab.icon;
       delete tab.viewState;
-    } else {
+    }
+    // Same view type on the tab that already shows it: the mount keeps the
+    // view, so hand it the new state, as Obsidian does. Only a state that
+    // says more than "this file" is passed on, so the file is not read again.
+    const kept = _mountedRootViews.get(jasperLeafId);
+    const keepView = jType !== 'md' && tab.type === jType && kept?.viewType === jType && kept.tabId === tab.id;
+    const nextState = viewState.state || {};
+    if (jType !== 'md') {
       tab.type = jType;
       tab.icon = jType;
-      tab.viewState = viewState.state || {};
+      tab.viewState = nextState;
       if (!tab.path) tab.title = viewState.state?.title || viewState.type;
     }
     if (typeof renderTabs === 'function') renderTabs(jasperLeafId);
     if (typeof renderEditorForActiveTab === 'function') renderEditorForActiveTab(jasperLeafId);
     if (typeof requestSaveWorkspace === 'function') requestSaveWorkspace();
+    const sameFileOnly = Object.keys(nextState).every(k => k === 'file')
+      && (nextState.file == null || nextState.file === tab.path);
+    if (keepView && _mountedRootViews.get(jasperLeafId)?.view === kept.view && !sameFileOnly
+        && typeof kept.view.setState === 'function') {
+      await kept.view.setState(nextState, { history: false });
+    }
   };
 
   // Obsidian opens a note through setViewState, which plugins patch to show
@@ -312,10 +325,21 @@
       _creator: viewCreator,
       icon: null,
       mount(leafId, tab) {
-        _unmountRootPluginView(leafId);
         const editorContent = typeof _leafEl === 'function' ? _leafEl(leafId, 'editor-content') : null;
         const viewPlugin = typeof _leafEl === 'function' ? _leafEl(leafId, 'view-plugin') : null;
         const titleEl = typeof _leafEl === 'function' ? _leafEl(leafId, 'active-file-title') : null;
+        // Re-rendering the tab that already shows this view keeps the view, as
+        // Obsidian keeps a leaf's view when its type does not change. A new
+        // view here unloaded the old one with its file read still pending
+        // (one board open mounted Kanban twice).
+        const current = _mountedRootViews.get(leafId);
+        if (current && current.viewType === type && current.tabId === tab.id && current.creator === viewCreator
+            && viewPlugin && current.view.containerEl?.parentElement === viewPlugin) {
+          editorContent?.classList.add('hidden');
+          viewPlugin.classList.remove('hidden');
+          return;
+        }
+        _unmountRootPluginView(leafId);
         editorContent?.classList.add('hidden');
         if (typeof unmountEditor === 'function') unmountEditor(leafId);
         if (typeof _teardownGraph === 'function') _teardownGraph(leafId);
@@ -326,7 +350,7 @@
         const leaf = _getOrCreateRootLeaf(leafId);
         const view = viewCreator(leaf);
         leaf._view = view;
-        _mountedRootViews.set(leafId, { viewType: type, view, leaf, tabId: tab.id });
+        _mountedRootViews.set(leafId, { viewType: type, view, leaf, tabId: tab.id, creator: viewCreator });
         const displayTitle = view.getDisplayText?.() || tab.title || type;
         if (titleEl) titleEl.textContent = displayTitle;
         if (tab.title !== displayTitle) {

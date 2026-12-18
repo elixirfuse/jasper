@@ -109,10 +109,10 @@ test('fs.constants, neutral os values, and SharedArrayBuffer for copilot only', 
 
 // Copilot reads window.require after load for its Obsidian CLI check
 // (`window.require("electron").ipcRenderer.sendSync("cli")`). User decision
-// 2026-12-18: a lasting window.require for copilot only, visible only to
-// code whose stack runs through copilot's main.js, handing out inert
-// stand-ins.
-test('a lasting window.require reaches only copilot code, with an inert electron', async ({ page }) => {
+// 2026-12-18: a lasting window.require for copilot only. It sits on a window
+// handed to copilot's own scope, so it cannot depend on Error.stack (WebKit
+// leaves evaluated code's sourceURL out of it: the live app failed on that).
+test('only copilot gets a window with require, and the page window is untouched', async ({ page }) => {
   const r = await page.evaluate(() => {
     const probe = `module.exports = () => {
       if (typeof window.require !== 'function') return 'none';
@@ -122,14 +122,112 @@ test('a lasting window.require reaches only copilot code, with an inert electron
     };`;
     const copilot = _evalPlugin(probe, 'copilot', '', null);
     const other = _evalPlugin(probe, 'other-plugin', '', null);
-    const out = { fromCopilot: copilot(), fromOther: other(), fromPage: typeof window.require };
-    window.__jasperUnregisterLastingRequire('copilot');
-    out.afterUnload = copilot();
-    out.pageAfter = 'require' in window;
-    return out;
+    return { fromCopilot: copilot(), fromOther: other(), fromPage: typeof window.require, inPage: 'require' in window };
   });
   expect(r).toEqual({
     fromCopilot: { cli: undefined, cp: 'ERR_NOT_SUPPORTED' },
-    fromOther: 'none', fromPage: 'undefined', afterUnload: 'none', pageAfter: false,
+    fromOther: 'none', fromPage: 'undefined', inPage: false,
+  });
+});
+
+test("copilot's window behaves like the real one", async ({ page }) => {
+  const r = await page.evaluate(async () => {
+    const run = _evalPlugin(`module.exports = async () => {
+      let heard = 0;
+      const on = () => heard++;
+      window.addEventListener('probe', on);
+      window.dispatchEvent(new window.CustomEvent('probe'));
+      window.removeEventListener('probe', on);
+      window.dispatchEvent(new window.CustomEvent('probe'));
+      await new Promise(r => window.setTimeout(r, 1));
+      window.__copilotProbe = 7;
+      return {
+        heard, self: window.window === window, doc: window.document === document,
+        node: document.body instanceof window.Node, style: window.getComputedStyle(document.body).display,
+        media: typeof window.matchMedia('(min-width: 1px)').matches, width: window.innerWidth > 0,
+        stable: window.getComputedStyle === window.getComputedStyle,
+      };
+    };`, 'copilot', '', null);
+    const out = await run();
+    out.written = window.__copilotProbe;
+    return out;
+  });
+  expect(r).toEqual({ heard: 1, self: true, doc: true, node: true, style: expect.any(String),
+    media: 'boolean', width: true, stable: true, written: 7 });
+});
+
+test('Notice has Obsidian\'s shape and plugins can read protocol handlers', async ({ page }) => {
+  const r = await page.evaluate(async () => {
+    const { Notice, App, Plugin } = window.__obsidianModule;
+    const n = new Notice('hello', 0);
+    let clicked = 0;
+    n.setAutoHide(0).addButton('Undo', () => clicked++);
+    const shape = {
+      inner: n.containerEl.contains(n.messageEl) && n.containerEl !== n.messageEl, text: n.messageEl.textContent,
+      cls: n.containerEl.className,
+    };
+    n.setMessage('changed');
+    shape.buttonKept = !!n.containerEl.querySelector('.notice-cta');
+    n.containerEl.querySelector('.notice-cta').click();
+    const app = new App();
+    const p = new Plugin(app, { id: 'p' });
+    await p.load();
+    const before = app.workspace.protocolHandlers.has('cb');
+    p.registerObsidianProtocolHandler('cb', () => {});
+    const during = app.workspace.protocolHandlers.has('cb');
+    p.unload();
+    return { shape, clicked, gone: !n.containerEl.isConnected, before, during, after: app.workspace.protocolHandlers.has('cb') };
+  });
+  expect(r).toEqual({
+    shape: { inner: true, text: 'hello', cls: 'notice', buttonKept: true },
+    clicked: 1, gone: true, before: false, during: true, after: false,
+  });
+});
+
+// Dataview reads `leaf.view.editor.cm` on every Markdown leaf at each
+// layout-change; a null editor in reading view threw there (live run).
+test('MarkdownView.editor in reading view reads the note and refuses writes', async ({ page }) => {
+  const r = await page.evaluate(() => {
+    const { App, MarkdownView } = window.__obsidianModule;
+    const app = window.__pluginApp = new App();
+    const tab = { id: 't', type: 'md', path: 'N.md', content: 'one\ntwo', readingView: true };
+    state.workspace = { activeLeafId: 'l', root: { kind: 'leaf', id: 'l', tabs: [tab], activeTabId: 't' } };
+    const ed = new MarkdownView({ app, _jasperLeafId: 'l' }).editor;
+    ed.setValue('gone'); ed.replaceSelection?.('x');
+    return { cm: ed.cm, value: ed.getValue(), line: ed.getLine(1), lines: ed.lineCount(), tab: tab.content,
+      active: app.workspace.activeEditor };
+  });
+  expect(r).toEqual({ cm: null, value: 'one\ntwo', line: 'two', lines: 2, tab: 'one\ntwo', active: null });
+});
+
+// Dataview's refresh and nine top-25 plugins' saves use debounce(fn, ms, true).
+// The flag used to mean "run now, drop the rest", which lost the last save.
+test('debounce always delivers the last call, as in Obsidian', async ({ page }) => {
+  await page.goto('/index.html');
+  const r = await page.evaluate(async () => {
+    const { debounce } = window.__obsidianModule;
+    const wait = ms => new Promise(res => setTimeout(res, ms));
+    const reset = []; const fixed = []; const manual = [];
+    const d1 = debounce(v => reset.push(v), 80, true);
+    d1(1); d1(2); const self = d1(3) === d1;
+    const early = reset.length;
+    const t0 = performance.now();
+    let at = null;
+    const d2 = debounce(v => { fixed.push(v); at = performance.now() - t0; }, 80);
+    d2('a');
+    const tick = setInterval(() => d2('b'), 10);
+    await wait(130);
+    clearInterval(tick);
+    d2.cancel();
+    const d3 = debounce(v => { manual.push(v); return v; }, 5000, true);
+    const idle = d3.run();
+    d3('x');
+    const ran = d3.run();
+    d3('y').cancel();
+    return { early, self, reset, fixedFirst: fixed[0], fixedInTime: at !== null, idle: idle === undefined, ran, manual, afterCancel: d3.run() === undefined };
+  });
+  expect(r).toEqual({
+    early: 0, self: true, reset: [3], fixedFirst: 'b', fixedInTime: true,
+    idle: true, ran: 'x', manual: ['x'], afterCancel: true,
   });
 });

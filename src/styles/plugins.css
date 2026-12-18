@@ -29,6 +29,8 @@
   white-space: pre-wrap;
   cursor: pointer;
 }
+.notice-button-container { display: flex; gap: 8px; margin-top: 8px; }
+.notice-container .notice-cta { color: var(--accent); font-weight: 600; }
 
 /* Obsidian lays a row's controls out side by side; global button rules would stack them. */
 :is(.plugin-setting-tab, .plugin-modal) .settings-item-control { display: flex; align-items: center; gap: var(--space-2); }

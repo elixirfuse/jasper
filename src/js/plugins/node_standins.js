@@ -167,37 +167,30 @@
   };
 
   // A lasting window.require for named plugins whose code reads it after
-  // load (Copilot's CLI check; user decision 2026-12-18). Everyone else, and
-  // every other script, still sees no window.require: the getter answers
-  // only when the reading code's stack runs through that plugin's main.js
-  // (its sourceURL). A spoofed sourceURL obtains only the same inert
-  // stand-ins, never more.
-  const _LASTING_WINDOW_REQUIRE = new Set(['copilot']);
-  const _lastingRequires = new Map();
-  function _lastingRequireGetter() {
-    if (_lastingRequires.size === 0) return undefined;
-    const stack = String(new Error().stack || '');
-    for (const [id, req] of _lastingRequires) {
-      if (stack.includes(`jasper-plugin://${encodeURIComponent(id)}/`)) return req;
-    }
-    return undefined;
-  }
-  window.__jasperRegisterLastingRequire = function (id, req) {
-    if (!_LASTING_WINDOW_REQUIRE.has(id) || typeof req !== 'function') return;
-    _lastingRequires.set(id, req);
-    const cur = Object.getOwnPropertyDescriptor(window, 'require');
-    if (cur && cur.get === _lastingRequireGetter) return;
-    if (cur && !cur.configurable) return;
-    Object.defineProperty(window, 'require', {
-      get: _lastingRequireGetter, configurable: true, enumerable: false,
+  // load (Copilot's CLI check; user decision 2026-12-18). The plugin gets its
+  // own `window` as a parameter of its IIFE: the real window, plus `require`.
+  // The page's window is not touched, so no other script can see it. (A
+  // getter keyed on the caller's stack does not work: WebKit leaves the
+  // sourceURL of evaluated code out of Error.stack.)
+  const _OWN_WINDOW_PLUGINS = new Set(['copilot']);
+  window.__jasperPluginWindow = function (id, req) {
+    if (!_OWN_WINDOW_PLUGINS.has(id) || typeof req !== 'function') return window;
+    const bound = new WeakMap();
+    const proxy = new Proxy(window, {
+      get(target, key) {
+        if (key === 'require') return req;
+        if (key === 'window') return proxy; // `x.window === x` is React's window test
+        const v = Reflect.get(target, key, target);
+        // Native methods (no `prototype`) throw when `this` is not the real
+        // window. Constructors and page functions pass through unchanged.
+        if (typeof v !== 'function' || 'prototype' in v) return v;
+        if (!bound.has(v)) bound.set(v, v.bind(target));
+        return bound.get(v);
+      },
+      set: (target, key, value) => Reflect.set(target, key, value, target),
+      has: (target, key) => key === 'require' || Reflect.has(target, key),
     });
-  };
-  window.__jasperUnregisterLastingRequire = function (id) {
-    _lastingRequires.delete(id);
-    const cur = Object.getOwnPropertyDescriptor(window, 'require');
-    if (_lastingRequires.size === 0 && cur && cur.get === _lastingRequireGetter) {
-      delete window.require;
-    }
+    return proxy;
   };
 
   // Returns the module for `bare` (no `node:` prefix), or null to let the

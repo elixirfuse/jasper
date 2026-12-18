@@ -82,28 +82,50 @@ class Notice {
     this._timer = null;
     // Each notice owns its element: plugins keep it and edit it later
     // (progress text, extra buttons), so it cannot be the shared app toast.
+    // Obsidian's shape: containerEl is the box, messageEl the text inside it.
+    this.containerEl = document.createElement('div');
+    this.containerEl.className = 'notice';
+    this.containerEl.setAttribute('role', 'status');
+    this.containerEl.addEventListener('click', () => this.hide());
     this.noticeEl = this.messageEl = document.createElement('div');
-    this.noticeEl.className = 'notice';
-    this.noticeEl.setAttribute('role', 'status');
-    this.noticeEl.addEventListener('click', () => this.hide());
+    this.messageEl.className = 'notice-message';
+    this.containerEl.appendChild(this.messageEl);
     let box = document.querySelector('.notice-container');
     if (!box) {
       box = document.createElement('div');
       box.className = 'notice-container';
       document.body.appendChild(box);
     }
-    box.appendChild(this.noticeEl);
+    box.appendChild(this.containerEl);
     this.setMessage(message);
-    if (timeoutMs > 0) this._timer = setTimeout(() => this.hide(), timeoutMs);
+    this.setAutoHide(timeoutMs);
   }
   setMessage(message) {
-    if (message instanceof Node) this.noticeEl.replaceChildren(message);
-    else this.noticeEl.textContent = String(message ?? '');
+    if (message instanceof Node) this.messageEl.replaceChildren(message);
+    else this.messageEl.textContent = String(message ?? '');
+    return this;
+  }
+  setAutoHide(timeoutMs) {
+    clearTimeout(this._timer);
+    this._timer = timeoutMs > 0 ? setTimeout(() => this.hide(), timeoutMs) : null;
+    return this;
+  }
+  addButton(text, callback) {
+    if (!this.buttonContainerEl) {
+      this.buttonContainerEl = document.createElement('div');
+      this.buttonContainerEl.className = 'notice-button-container';
+      this.containerEl.appendChild(this.buttonContainerEl);
+    }
+    const btn = document.createElement('button');
+    btn.className = 'notice-cta';
+    btn.textContent = text;
+    btn.addEventListener('click', (evt) => { this.hide(); callback?.(evt); });
+    this.buttonContainerEl.appendChild(btn);
     return this;
   }
   hide() {
     this.hidden = true;
     clearTimeout(this._timer);
-    this.noticeEl.remove();
+    this.containerEl.remove();
   }
 }

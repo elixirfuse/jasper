@@ -191,6 +191,8 @@ window.api = {
     assert('fs/promises stat & readdir inspect vault entries',
       st.isFile() && !st.isDirectory() && entries.includes('Alpha.md') && entries.includes('Beta.md'));
 
+    assert('fs.existsSync answers false outside the vault, never throws',
+      mod.fs.existsSync('/.claude/local/claude') === false && mod.fs.existsSync('../x') === false);
     assert('fs.existsSync & readdirSync reflect vault index',
       mod.fs.existsSync('Notes/Alpha.md') === true && mod.fs.readdirSync('Notes').includes('Alpha.md'));
 

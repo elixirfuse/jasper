@@ -283,7 +283,6 @@ async function _unloadOnePlugin(id) {
   const instance = _loadedPlugins.get(id);
   if (!instance) return;
   _loadedPlugins.delete(id);
-  window.__jasperUnregisterLastingRequire?.(id);
 
   // Plugin.unload() handles CSS removal via its register() chain
   // (loadCSS registers the style-removal teardown).
@@ -436,7 +435,7 @@ function _evalPlugin(code, id, pluginDir, app) {
   // emit their own directive when the source is strict. sourceURL gives the
   // plugin a readable name in devtools stack traces (ids are folder-safe).
   const sourceUrl = `jasper-plugin://${encodeURIComponent(id)}/main.js`;
-  const wrapped = `(function(module,exports,require,console,setTimeout,setInterval,clearTimeout,clearInterval,Promise,Array,Object,String,Number,Boolean,RegExp,Error,Date,JSON,Math,parseInt,parseFloat,isNaN,isFinite,Buffer,process,global,SharedArrayBuffer,undefined){\n${code}\nreturn module.exports;})\n//# sourceURL=${sourceUrl}`;
+  const wrapped = `(function(module,exports,require,console,setTimeout,setInterval,clearTimeout,clearInterval,Promise,Array,Object,String,Number,Boolean,RegExp,Error,Date,JSON,Math,parseInt,parseFloat,isNaN,isFinite,Buffer,process,global,SharedArrayBuffer,window,undefined){\n${code}\nreturn module.exports;})\n//# sourceURL=${sourceUrl}`;
 
   // Some bundles (Importer) call `window.require(...)` at top level, as
   // Electron's renderer has one. For the synchronous eval only, that global
@@ -451,7 +450,6 @@ function _evalPlugin(code, id, pluginDir, app) {
   // global would flip every script's "running in Node" check.
   const prevRequire = Object.getOwnPropertyDescriptor(window, 'require');
   const prevProcess = Object.getOwnPropertyDescriptor(window, 'process');
-  let evalOk = false;
   try {
     Object.defineProperty(window, 'require', {
       value: require, writable: true, configurable: true, enumerable: false,
@@ -474,10 +472,11 @@ function _evalPlugin(code, id, pluginDir, app) {
       // undefined (a ReferenceError becomes a TypeError) unless the page has
       // one or node_standins.js gives this plugin a stand-in.
       window.__jasperPluginGlobal?.(id, 'SharedArrayBuffer'),
+      // The page's window, except for a plugin node_standins.js names (Copilot).
+      window.__jasperPluginWindow?.(id, require) || window,
       undefined
     );
     const exported = result || module.exports;
-    evalOk = true;
     return (exported && typeof exported === 'object' && typeof exported.default === 'function')
       ? exported.default
       : exported;
@@ -489,10 +488,6 @@ function _evalPlugin(code, id, pluginDir, app) {
     else delete window.require;
     if (prevProcess) Object.defineProperty(window, 'process', prevProcess);
     else delete window.process;
-    // A plugin node_standins.js names keeps a window.require visible to its
-    // own code only (user decision 2026-12-18, Copilot). After the restore,
-    // so the restore cannot remove it.
-    if (evalOk) window.__jasperRegisterLastingRequire?.(id, require);
   }
 }
 

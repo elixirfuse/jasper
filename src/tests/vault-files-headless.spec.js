@@ -266,3 +266,24 @@ test('adapter.remove and rmdir delete permanently, with Node-shaped refusals', a
     dotQuiet: true,
   });
 });
+
+// Smart Connections appends its event log many times without awaiting: the
+// live app reported EEXIST for each, and the lines were lost.
+test('adapter changes to one path run in call order (append, write, mkdir)', async ({ page }) => {
+  await freshApp(page, LIST);
+  const r = await page.evaluate(async () => {
+    const a = window.__pluginApp.vault.adapter;
+    const settled = await Promise.allSettled([
+      a.mkdir('.env/logs'), a.mkdir('.env/multi'), a.mkdir('.env/logs'),
+    ]);
+    const appends = await Promise.allSettled(['1', '2', '3', '4'].map(n => a.append('.env/logs/x.ajson', n)));
+    const bad = await a.write('Projects', 'x').then(() => 'ok', e => e.code);
+    await a.append('Top.md', '+a');
+    return {
+      failed: [...settled, ...appends].filter(x => x.status === 'rejected').map(x => String(x.reason)),
+      text: window.__disk.get('.env/logs/x.ajson'), bad,
+      top: window.__disk.get('Top.md').endsWith('+a'), queues: a._queues.size,
+    };
+  });
+  expect(r).toEqual({ failed: [], text: '1234', bad: 'EISDIR', top: true, queues: 0 });
+});

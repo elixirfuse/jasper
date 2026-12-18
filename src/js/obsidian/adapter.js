@@ -80,6 +80,19 @@ class FileSystemAdapter {
     this.app = app;
     // path -> { type, ctime, mtime, size } seen on disk, or null (seen missing).
     this._seen = new Map();
+    this._queues = new Map();
+  }
+  // One change at a time per path, in call order. Each one is a check and then
+  // a write (append: read, then write), so two started together both created
+  // the file (EEXIST) or both read the same text and one was lost. Smart
+  // Connections appends its whole event log without awaiting.
+  _inOrder(key, fn) {
+    const run = (this._queues.get(key) || Promise.resolve()).then(fn);
+    const tail = run.catch(() => {}).then(() => {
+      if (this._queues.get(key) === tail) this._queues.delete(key);
+    });
+    this._queues.set(key, tail);
+    return run;
   }
   // Record what the disk said about `norm`. A path seen present makes its
   // dot-path ancestors folders; one seen missing takes its subtree with it.
@@ -202,6 +215,9 @@ class FileSystemAdapter {
   }
   async write(path, data) {
     const norm = _normVaultRel(path);
+    return this._inOrder(norm, () => this._write(norm, data));
+  }
+  async _write(norm, data) {
     const st = await this._diskStat(norm, 'open');
     if (st && st.type === 'folder') throw _nodeError('EISDIR', 'illegal operation on a directory', 'open', this.getFullPath(norm));
     const vault = this.app.vault;
@@ -218,6 +234,9 @@ class FileSystemAdapter {
   }
   async writeBinary(path, data) {
     const norm = _normVaultRel(path);
+    return this._inOrder(norm, () => this._writeBinary(norm, data));
+  }
+  async _writeBinary(norm, data) {
     const st = await this._diskStat(norm, 'open');
     if (st && st.type === 'folder') throw _nodeError('EISDIR', 'illegal operation on a directory', 'open', this.getFullPath(norm));
     const vault = this.app.vault;
@@ -234,9 +253,11 @@ class FileSystemAdapter {
   }
   async append(path, data) {
     const norm = _normVaultRel(path);
-    if (!(await this.exists(norm))) return this.write(norm, data);
-    const cur = await this.read(norm);
-    return this.write(norm, cur + data);
+    return this._inOrder(norm, async () => {
+      if (!(await this.exists(norm))) return this._write(norm, data);
+      const cur = await this.read(norm);
+      return this._write(norm, cur + data);
+    });
   }
   // Recursive, like Obsidian's (Node mkdir with { recursive: true }): Iconize
   // creates `.obsidian/icons` in a vault that has no `.obsidian`. Each level
@@ -245,6 +266,10 @@ class FileSystemAdapter {
   async mkdir(path) {
     const norm = _normVaultRel(path);
     if (!norm) return;
+    // One queue for all folders: two paths can share a missing parent.
+    return this._inOrder('/mkdir', () => this._mkdir(norm));
+  }
+  async _mkdir(norm) {
     const parts = norm.split('/');
     for (let i = 1; i <= parts.length; i++) {
       const sub = parts.slice(0, i).join('/');

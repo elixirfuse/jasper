@@ -38,7 +38,14 @@ class Editor {
     this.containerEl = this.cm?.dom || null;
   }
 
-  _doc() { return this.cm?.state?.doc || null; }
+  // In reading view there is no CodeMirror view: reads answer from the note's
+  // text (empty answers would look like an empty note), writes do nothing.
+  _doc() {
+    if (this.cm) return this.cm.state?.doc || null;
+    const Text = window.JasperEditor?.modules?.['@codemirror/state']?.Text;
+    const data = this.editorComponent?.getViewData?.();
+    return Text && typeof data === 'string' ? Text.of(data.split('\n')) : null;
+  }
 
   refresh() { this.cm?.requestMeasure?.(); }
   getValue() { return this._doc()?.toString() ?? ''; }

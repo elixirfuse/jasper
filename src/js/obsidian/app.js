@@ -57,6 +57,9 @@ class Workspace extends Events {
     this._layoutReadyCallbacks = [];
     this._layoutReady = false;
     this._editorExtensions = [];
+    // action -> handler (Obsidian's name; Smart Connections reads it). Jasper
+    // routes no OS link to plugin handlers: deep_link.rs allows its own only.
+    this.protocolHandlers = new Map();
     // `suggests` is Obsidian's name (Kanban looks up the Tasks plugin's
     // suggest in it); `_suggests` is the alias editor_suggest.js reads.
     this.editorSuggest = {
@@ -203,6 +206,16 @@ class Workspace extends Events {
     }
     return null;
   }
+  // The active file view, or the first open one when a non-file view (a
+  // sidebar, a plugin panel) has focus. Smart Connections, Notebook Navigator.
+  getActiveFileView() {
+    const isFile = v => v instanceof FileView && v.navigation !== false;
+    const active = this.getActiveViewOfType(FileView);
+    if (isFile(active)) return active;
+    let found = null;
+    this.iterateRootLeaves(leaf => { if (!found && isFile(leaf.view) && leaf.view.file) found = leaf.view; });
+    return found;
+  }
   getActiveViewOfType(type) {
     if (typeof window._getActiveViewOfType === 'function') {
       return window._getActiveViewOfType(type);
@@ -214,7 +227,7 @@ class Workspace extends Events {
   get activeEditor() {
     if (this._activeEditor) return this._activeEditor;
     const view = this.getActiveViewOfType(MarkdownView);
-    return view?.editor ? view : null;
+    return view?.editor?.cm ? view : null;
   }
   set activeEditor(value) { this._activeEditor = value; }
   getActiveMarkdownView() {
@@ -334,6 +347,12 @@ function _coreInstance(cid) {
     });
   } else {
     inst.options = {};
+  }
+  if (cid === 'sync') {
+    // Smart Connections calls syncStatus.startsWith(). Obsidian's own Sync
+    // never runs here, so: no status, not syncing.
+    inst.syncStatus = '';
+    inst.syncing = false;
   }
   if (cid === 'bookmarks') {
     // Same shape as Obsidian's: .jasper/bookmarks.json `items`
@@ -776,13 +795,13 @@ class App {
         if (!cmd) return false;
         if (typeof cmd.editorCheckCallback === 'function') {
           const mdView = ws.workspace.getActiveViewOfType(typeof MarkdownView === 'function' ? MarkdownView : 'markdown');
-          const ed = mdView?.editor || null;
+          const ed = mdView?.editor?.cm ? mdView.editor : null;
           if (!ed) return false;
           try { return !!cmd.editorCheckCallback(true, ed, mdView); } catch (_) { return false; }
         }
         if (typeof cmd.editorCallback === 'function') {
           const mdView = ws.workspace.getActiveViewOfType(typeof MarkdownView === 'function' ? MarkdownView : 'markdown');
-          return !!mdView?.editor;
+          return !!mdView?.editor?.cm;
         }
         if (typeof cmd.checkCallback === 'function') {
           try { return !!cmd.checkCallback(true); } catch (_) { return false; }
@@ -795,14 +814,14 @@ class App {
         try {
           if (typeof cmd.editorCheckCallback === 'function') {
             const mdView = ws.workspace.getActiveViewOfType(typeof MarkdownView === 'function' ? MarkdownView : 'markdown');
-            const ed = mdView?.editor || null;
+            const ed = mdView?.editor?.cm ? mdView.editor : null;
             if (!ed || !cmd.editorCheckCallback(true, ed, mdView)) return false;
             cmd.editorCheckCallback(false, ed, mdView);
             return true;
           }
           if (typeof cmd.editorCallback === 'function') {
             const mdView = ws.workspace.getActiveViewOfType(typeof MarkdownView === 'function' ? MarkdownView : 'markdown');
-            const ed = mdView?.editor || null;
+            const ed = mdView?.editor?.cm ? mdView.editor : null;
             if (!ed) return false;
             cmd.editorCallback(ed, mdView);
             return true;

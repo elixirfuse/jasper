@@ -205,8 +205,11 @@ window._createVaultFsShim = function _createVaultFsShim(app) {
     //   async calls last saw on disk (adapter._seenStat / _seenChildren).
     //   A dot-path no async call has touched yet reads as missing: call
     //   fs.promises.stat / readdir (or the adapter) on it first.
+    // Never throws, like Node's: a path outside the vault does not exist here
+    // (Copilot probes for a CLI under the home folder and died on EACCES).
     existsSync(p) {
-      const rel = _resolveVaultRel(p);
+      let rel;
+      try { rel = _resolveVaultRel(p); } catch (_) { return false; }
       if (!rel) return true;
       if (_isHiddenRel(rel)) return !!_adapter()?._seenStat?.(rel);
       const list = app._fileList || [];

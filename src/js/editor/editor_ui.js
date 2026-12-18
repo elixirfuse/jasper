@@ -113,7 +113,6 @@ function mountEditor(leafId, docText) {
     getPropertiesDisplay: () => (state.vaultConfig && state.vaultConfig.properties_display) || 'visible',
     onPaste: (payload) => handleEditorPaste(leafId, payload),
     prefs: _editorPrefs(),
-    pluginExtensions: window.__pluginApp?.workspace?._editorExtensions?.slice() || [],
   });
   if (!host.dataset.pluginMenuBound) {
     host.dataset.pluginMenuBound = '1';
@@ -123,7 +122,7 @@ function mountEditor(leafId, docText) {
       const hasListeners = Array.isArray(ws._listeners?.['editor-menu']) && ws._listeners['editor-menu'].length > 0;
       if (!hasListeners) return;
       const mdView = ws.getActiveViewOfType?.(typeof MarkdownView === 'function' ? MarkdownView : 'markdown');
-      if (!mdView?.editor) return;
+      if (!mdView?.editor?.cm) return;
       const menu = new Menu();
       ws.trigger('editor-menu', menu, mdView.editor, mdView);
       if (menu._items.length > 0) {
@@ -135,6 +134,17 @@ function mountEditor(leafId, docText) {
   handle._tabId = tabId; // which tab this editor shows (see the reuse check above)
   editorHandles.set(leafId, handle);
   window._syncEditorMetaFields?.(leafId, handle);
+  // Plugin extensions go in only now, when the editor knows its file and view:
+  // a ViewPlugin reads editorInfoField.file in its constructor, and Dataview's
+  // inline queries stayed raw until the caret moved when it was still null.
+  const pluginExtensions = window.__pluginApp?.workspace?._editorExtensions?.slice() || [];
+  if (pluginExtensions.length) {
+    try {
+      handle.reconfigure({ pluginExtensions });
+    } catch (err) {
+      console.error('[plugins] editor extensions failed to load', err);
+    }
+  }
   return handle;
 }
 
@@ -381,7 +391,7 @@ function onEditorDocChange(leafId, doc) {
   if (typeof scheduleSidebarViewsRefresh === 'function') scheduleSidebarViewsRefresh();
   if (window.__pluginApp?.workspace && leafId === _activeLeaf()?.id) {
     const mdView = window.__pluginApp.workspace.getActiveViewOfType?.(typeof MarkdownView === 'function' ? MarkdownView : 'markdown');
-    if (mdView?.editor) {
+    if (mdView?.editor?.cm) {
       window.__pluginApp.workspace.trigger('editor-change', mdView.editor, mdView);
     }
   }

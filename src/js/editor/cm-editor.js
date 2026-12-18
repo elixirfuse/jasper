@@ -395,6 +395,12 @@ function baseExtensions({ onChange, onPaste, slashSuggest }) {
     // whose tokens are then colored by the code-tag entries in
     // jasperHighlightStyle. Previously `[]`, which left fenced code plain.
     // Heading fold + list keymap are lifted out into prefsExtensions.
+    // The language itself goes in at the highest precedence: the first
+    // `language` in the configuration is the one that parses, and Templater
+    // registers its own StreamLanguage at Prec.high, which left every note
+    // with an empty syntax tree (no heading folds, no code-aware completion,
+    // no Dataview inline queries).
+    Prec.highest(markdownSupport.language.extension),
     markdownSupport,
     // Fire the app's debounced-save + word-count path on every doc change.
     EditorView.updateListener.of((update) => {

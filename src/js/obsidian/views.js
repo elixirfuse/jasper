@@ -37,6 +37,12 @@ class ItemView extends View {
     // so `this.containerEl.children[1]` === `this.contentEl`.
     this.headerEl = document.createElement('div');
     this.headerEl.className = 'view-header';
+    this.titleContainerEl = document.createElement('div');
+    this.titleContainerEl.className = 'view-header-title-container';
+    this.titleEl = document.createElement('div');
+    this.titleEl.className = 'view-header-title';
+    this.titleContainerEl.appendChild(this.titleEl);
+    this.headerEl.appendChild(this.titleContainerEl);
     this.actionsEl = document.createElement('div');
     this.actionsEl.className = 'view-actions';
     this.headerEl.appendChild(this.actionsEl);
@@ -194,7 +200,14 @@ class MarkdownView extends TextFileView {
   get editor() {
     if (!this._jasperLeafId || typeof getEditorHandle !== 'function') return this._standaloneEditor || null;
     const handle = getEditorHandle(this._jasperLeafId);
-    if (!handle) return null;
+    if (!handle) {
+      // Reading view, or a note whose editor is not mounted yet. Obsidian's
+      // `editor` is never null (Dataview reads `view.editor.cm` on every
+      // leaf); `cm` is null here, which is what Jasper's own "is this
+      // editable" checks look at.
+      if (this._jasperTab()?.type !== 'md' || typeof Editor !== 'function') return null;
+      return this._readingEditor || (this._readingEditor = new Editor(null, this));
+    }
     if (this._cachedHandle !== handle && typeof Editor === 'function') {
       this._cachedHandle = handle;
       this._cachedEditor = new Editor(handle, this);

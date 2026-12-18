@@ -199,8 +199,17 @@ const INLINE_PLUGIN_SRC = `
   const inlinePlugin = _evalPlugin(INLINE_PLUGIN_SRC, 'lp-inline', '/tmp/lp-inline', app);
   const p = new Plugin(app, { id: 'lp-inline', dir: '/tmp/lp-inline' });
   await p.load();
+  // Templater registers its own language at Prec.high. It must not replace
+  // Jasper's Markdown parser: with it, the live app's syntax tree was empty.
+  const cmLang = JasperEditor.modules['@codemirror/language'];
+  const cmState = JasperEditor.modules['@codemirror/state'];
+  p.registerEditorExtension([cmState.Prec.high(cmLang.StreamLanguage.define({
+    name: 'templater', token(stream) { stream.skipToEnd(); return null; },
+  }))]);
   p.registerEditorExtension([inlinePlugin(app, renders)]);
   await tick(30);
+  assert('a plugin language does not replace the Markdown parser',
+    view.state.facet(cmLang.language)?.name === 'markdown', view.state.facet(cmLang.language)?.name);
   await Promise.all(renders);
 
   const widgets = () => content.querySelectorAll('.dataview-inline');
@@ -249,10 +258,29 @@ const INLINE_PLUGIN_SRC = `
   view.dispatch({ selection: { anchor: view.state.doc.length } });
   await tick(30);
 
+  // A fresh mount through the app's own path renders the query with no caret
+  // move: the plugin is built once the editor knows its file. The query sits
+  // below line 1, away from the starting caret.
+  handle.destroy();
+  editorHandles.delete('leaf-1');
+  const mounted = mountEditor('leaf-1', 'Intro\n\nStatus: `= this.status` done\n');
+  await tick(60);
+  assert('a freshly mounted note renders its inline query at once',
+    mounted._view().contentDOM.querySelectorAll('.dataview-inline').length === 1,
+    mounted._view().contentDOM.textContent);
+  assert('MarkdownView.editor is never null for a note, mounted or not', (() => {
+    const { MarkdownView } = window.__obsidianModule;
+    const mv = new MarkdownView({ app, _jasperLeafId: 'leaf-1' });
+    editorHandles.delete('leaf-1');
+    const unmounted = mv.editor;
+    editorHandles.set('leaf-1', mounted);
+    return unmounted && unmounted.cm === null && mv.editor.cm === mounted._view();
+  })());
+
   p.unload();
   await tick(30);
-  assert('unloading the plugin removes the widget', widgets().length === 0);
-  handle.destroy();
+  assert('unloading the plugin removes the widget', mounted._view().contentDOM.querySelectorAll('.dataview-inline').length === 0);
+  mounted.destroy();
 
   const out = document.getElementById('output');
   results.forEach(r => {

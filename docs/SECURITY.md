@@ -342,10 +342,11 @@ content first gains code execution. That is why the controls above matter.
   `async_hooks` (`node_standins.js`) are given only to named plugins and
   throw on every call that would run, connect or read anything
   (`node-standins.spec.js`). The one lasting `window.require` (Copilot,
-  user decision 2026-12-18) is a getter that answers only when the reading
-  code's stack runs through that plugin's `main.js`; a script that fakes
-  the sourceURL gets only the same inert stand-ins (an `electron` whose
-  `ipcRenderer` sends nothing), never a real module.
+  user decision 2026-12-18) lives on a Proxy over the page's `window` that
+  only that plugin's `main.js` is given (`__jasperPluginWindow`); the page's
+  own `window` is never changed. It returns only the same inert stand-ins (an
+  `electron` whose `ipcRenderer` sends nothing), never a real module. It is a
+  compatibility shim, not a boundary: the plugin still shares the page.
 - **Plugin `crypto` adds no privilege** (`node_crypto.js`, user decision
   2026-12-18, for Copilot). Randomness is the page's own
   `crypto.getRandomValues`, `webcrypto`/`subtle` are the page's own objects,

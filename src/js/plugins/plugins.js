@@ -437,8 +437,9 @@ class Plugin extends Component {
   // Registers a handler for obsidian:// protocol links.
   // Matches Obsidian (EH-0014 bite 2, method #17).
   registerObsidianProtocolHandler(action, handler) {
-    this.app?.protocolHandlers?.set?.(action, handler);
-    this.register(() => this.app?.protocolHandlers?.delete?.(action));
+    const handlers = this.app?.workspace?.protocolHandlers;
+    handlers?.set?.(action, handler);
+    this.register(() => { if (handlers?.get?.(action) === handler) handlers.delete(action); });
   }
 
   // Registers a CLI command handler for the CLI/TUI daemon. Documented

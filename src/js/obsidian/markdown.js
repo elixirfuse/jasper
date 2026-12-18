@@ -105,18 +105,43 @@ async function request(opts) {
   return res.text;
 }
 
-function debounce(fn, timeout, immediate) {
-  let timer;
-  const debounced = function (...args) {
-    const callNow = immediate && !timer;
-    clearTimeout(timer);
-    timer = setTimeout(() => {
-      timer = null;
-      if (!immediate) fn.apply(this, args);
-    }, timeout);
-    if (callNow) fn.apply(this, args);
+// Obsidian's debounce: always runs after the wait, with the latest arguments.
+// `resetTimer` restarts the wait on every call; without it the first call sets
+// the deadline. The flag is NOT "run immediately": read that way, the last call
+// of a burst was dropped, so a plugin's final settings save never happened.
+function debounce(fn, timeout = 0, resetTimer = false) {
+  let timer = null;
+  let self = null;
+  let args = null;
+  const fire = () => {
+    timer = null;
+    const s = self;
+    const a = args;
+    self = null;
+    args = null;
+    return fn.apply(s, a);
   };
-  debounced.cancel = () => { clearTimeout(timer); timer = null; };
+  const debounced = function (...next) {
+    self = this;
+    args = next;
+    if (timer !== null && resetTimer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (timer === null) timer = setTimeout(fire, timeout);
+    return debounced;
+  };
+  debounced.cancel = () => {
+    clearTimeout(timer);
+    timer = null;
+    return debounced;
+  };
+  // Run a pending call now; nothing when none is waiting.
+  debounced.run = () => {
+    if (timer === null) return undefined;
+    clearTimeout(timer);
+    return fire();
+  };
   return debounced;
 }
 

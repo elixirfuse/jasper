@@ -210,6 +210,40 @@ window.api = {
     el.remove();
   });
 
+  await section('7. TextFileView.onLoadFile: sets data, skips a view closed mid-read (Kanban board, views.js)', async () => {
+    const { TextFileView, TFile } = window.__obsidianModule;
+    // Kanban overrides setViewData without calling super, then reparses from
+    // view.data on every metadata change; Obsidian sets data itself.
+    class KanbanLikeView extends TextFileView {
+      setViewData(d, _clear) { this.calls = (this.calls || 0) + 1; this.got = d; }
+    }
+    let release;
+    const gate = new Promise(r => { release = r; });
+    const fakeApp = { vault: { read: async () => { await gate; return '## Todo\n- [ ] card'; } } };
+    const live = new KanbanLikeView({ app: fakeApp });
+    const file = new TFile(null, 'Board.md');
+    await live.load();
+    const p1 = live.onLoadFile(file);
+    release();
+    await p1;
+    assert('data holds the file text even when setViewData is overridden',
+      live.data === '## Todo\n- [ ] card' && live.got === live.data, JSON.stringify(live.data));
+
+    // Jasper mounts a view, unloads it and mounts another while the first
+    // read is pending; the dead view must not receive the data (Kanban then
+    // registers it and never renders the live one).
+    let release2;
+    const gate2 = new Promise(r => { release2 = r; });
+    fakeApp.vault.read = async () => { await gate2; return 'late'; };
+    const dead = new KanbanLikeView({ app: fakeApp });
+    await dead.load();
+    const p2 = dead.onLoadFile(file);
+    dead.unload();
+    release2();
+    await p2;
+    assert('a view unloaded during the read gets no setViewData', !dead.calls, String(dead.calls));
+  });
+
   window.__TEST_DETAILS__ = results;
   window.__TEST_FAILURES__ = failures;
   window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';

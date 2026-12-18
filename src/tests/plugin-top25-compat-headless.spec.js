@@ -1,7 +1,9 @@
-// Excalidraw compatibility, checked against the real index.html.
+// Excalidraw and Iconize compatibility, checked against the real index.html.
 // 2026-12-18 corpus run: Excalidraw's view stayed on its loading text because
 // its canvasNodeFactory (embedded notes) needs Obsidian's internal Canvas and
-// `require('obsidian').WorkspaceSplit`.
+// `require('obsidian').WorkspaceSplit`; Iconize failed because getIcon()
+// returned null for every addIcon() icon (Obsidian's addIcon takes the INNER
+// svg content), and it calls leaf.loadIfDeferred() (Obsidian 1.7.2+).
 // The plugin snippets below are the bundles' code with names restored.
 const { test, expect } = require('@playwright/test');
 
@@ -141,4 +143,80 @@ test('a leaf a plugin creates in its own WorkspaceSplit opens files in that leaf
     afterDetach: [0, null, 0],
     workspaceStillUntouched: true,
   });
+});
+
+test('getIcon/setIcon wrap addIcon inner svg content (Iconize) and still sanitize it', async ({ page }) => {
+  await page.goto('/index.html');
+  const r = await page.evaluate(() => {
+    window._installObsidianDomHelpers();
+    const obsidian = window.__obsidianModule;
+    window.__X = undefined;
+    // Excalidraw's addIcon calls pass Obsidian-style inner content.
+    obsidian.addIcon('excalidraw-test', '<path d="M10 10h80v80H10z" fill="currentColor"/>');
+    obsidian.addIcon('hostile-test', '<path d="M0 0" onclick="window.__X=1"/><script>window.__X=1<\/script>'
+      + '<foreignObject><img src="x" onerror="window.__X=1"></foreignObject><a href="javascript:window.__X=1"><path d="M1 1"/></a>');
+    obsidian.addIcon('full-test', '<svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/></svg>');
+
+    // Iconize 2.14.7 addLucideIconsPack.
+    let mapped = null;
+    let error = null;
+    try {
+      mapped = obsidian.getIconIds()
+        .map(iconId => iconId.replace(/^lucide-/, ''))
+        .map(iconId => {
+          const iconEl = obsidian.getIcon(iconId);
+          iconEl.removeClass('svg-icon');
+          return { name: iconId, svgElement: iconEl?.outerHTML, svgContent: iconEl?.innerHTML };
+        });
+    } catch (e) { error = String(e); }
+
+    const el = obsidian.getIcon('excalidraw-test');
+    const span = document.body.appendChild(document.createElement('span'));
+    obsidian.setIcon(span, 'excalidraw-test');
+    const hostileSpan = document.body.appendChild(document.createElement('span'));
+    obsidian.setIcon(hostileSpan, 'hostile-test');
+    const hostileEl = obsidian.getIcon('hostile-test');
+    document.body.appendChild(hostileEl);
+    for (const n of [...hostileSpan.querySelectorAll('*'), ...hostileEl.querySelectorAll('*')]) {
+      n.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    }
+    const bad = root => [...root.querySelectorAll('*')].filter(n => /^(script|foreignobject|img)$/i.test(n.tagName)
+      || [...n.attributes].some(a => /^on/i.test(a.name) || /javascript:/i.test(a.value) || /href$/i.test(a.name))).map(n => n.outerHTML);
+    return {
+      error,
+      mappedAll: !!mapped && mapped.length === obsidian.getIconIds().length && mapped.every(m => m.svgElement.startsWith('<svg')),
+      element: [el instanceof SVGSVGElement, el.getAttribute('viewBox'), el.classList.contains('svg-icon'), !!el.querySelector('path')],
+      setIcon: [span.firstElementChild?.tagName.toLowerCase(), span.firstElementChild?.getAttribute('viewBox'), !!span.querySelector('svg > path')],
+      hostile: [bad(hostileSpan), bad(hostileEl), window.__X, !!hostileEl.querySelector('path')],
+      // Already-whole svg is kept as registered (classic getIcon string contract).
+      classicFull: getIcon('full-test'),
+      fullViewBox: obsidian.getIcon('full-test').getAttribute('viewBox'),
+      unknown: obsidian.getIcon('no-such-icon'),
+    };
+  });
+  expect(r).toEqual({
+    error: null,
+    mappedAll: true,
+    element: [true, '0 0 100 100', true, true],
+    setIcon: ['svg', '0 0 100 100', true],
+    hostile: [[], [], undefined, true],
+    classicFull: '<svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/></svg>',
+    fullViewBox: '0 0 24 24',
+    unknown: null,
+  });
+});
+
+test('WorkspaceLeaf.loadIfDeferred resolves and isDeferred is false (Iconize, Obsidian 1.7.2+)', async ({ page }) => {
+  await page.goto('/index.html');
+  const r = await page.evaluate(async () => {
+    const obsidian = window.__obsidianModule;
+    const app = window.__pluginApp = new obsidian.App();
+    const leaves = [new obsidian.WorkspaceLeaf(app), app.workspace.getRightLeaf(false), app.workspace.getLeftLeaf(false)];
+    const ran = [];
+    // Iconize: `if (requireApiVersion('1.7.2')) leaf.loadIfDeferred().then(setIcons)`.
+    await Promise.all(leaves.map((leaf, i) => obsidian.requireApiVersion('1.7.2')
+      && leaf.loadIfDeferred().then(() => ran.push(i))));
+    return { ran: ran.sort(), deferred: leaves.map(l => l.isDeferred), promise: leaves[0].loadIfDeferred() instanceof Promise };
+  });
+  expect(r).toEqual({ ran: [0, 1, 2], deferred: [false, false, false], promise: true });
 });

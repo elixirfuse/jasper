@@ -313,6 +313,10 @@ class WorkspaceLeaf {
       await window._applyPluginViewState(this, viewState, eState);
     }
   }
+  // Jasper never defers loading a leaf's view (Obsidian 1.7.2+ API; Iconize
+  // waits on it for the file explorer, bookmarks and outline leaves).
+  get isDeferred() { return false; }
+  loadIfDeferred() { return Promise.resolve(); }
   // Neither a Jasper pane nor a sidebar leaf: a plugin built it, usually in
   // its own WorkspaceSplit (Excalidraw's embedded notes).
   _isDetached() { return !this._jasperLeafId && !this._side; }

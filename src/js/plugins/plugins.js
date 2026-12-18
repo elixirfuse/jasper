@@ -358,7 +358,7 @@ class Plugin extends Component {
   registerMarkdownCodeBlockProcessor(language, handler, sortOrder) {
     const lang = String(language ?? '');
     const esc = (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(lang) : lang.replace(/[^\w-]/g, '\\$&');
-    return this.registerMarkdownPostProcessor((el, ctx) => {
+    const processor = (el, ctx) => {
       const blocks = el.querySelectorAll?.(`code.language-${esc}`);
       blocks?.forEach((block) => {
         const source = block.textContent;
@@ -373,7 +373,11 @@ class Plugin extends Component {
           console.error(`[plugins] code block processor (${lang}) threw`, err);
         }
       });
-    }, sortOrder);
+    };
+    // Live Preview renders only fences whose language has a processor, and
+    // runs only that processor (postprocessors.js _renderPluginCodeBlock).
+    processor.codeBlockLanguage = lang;
+    return this.registerMarkdownPostProcessor(processor, sortOrder);
   }
 
   registerMarkdownPostProcessor(postProcessor, sortOrder) {

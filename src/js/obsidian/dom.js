@@ -134,9 +134,107 @@ function _createModeRegistry() {
   };
 }
 
+// ── Electron <webview> ──
+// Obsidian desktop is Electron, where `<webview src>` embeds a remote page
+// (Smart Connections' StoryModal does). Jasper never renders a remote page in
+// the app (docs/SECURITY.md §6), so a plugin's `webview` becomes a placeholder
+// whose button hands the address to the OS browser through
+// `webviewer_open_external` (Rust: validate_web_url + nav_policy::classify),
+// the same command a Live Preview http(s) link uses, and never the in-app
+// Web Viewer. The address stays in a closure, never in a `src` attribute, so
+// nothing can load it. Plugins still read it back (`getAttribute('src')`).
+function _webviewExternalUrl(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  let url;
+  // URL() canonicalises first (strips tab/newline and leading C0/space), so
+  // `java\tscript:` reads as javascript: and fails the scheme check below.
+  try { url = new URL(raw); } catch (_) { return null; }
+  return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : null;
+}
+
+function _openWebviewExternally(raw) {
+  const url = _webviewExternalUrl(raw);
+  if (!url || !window.__TAURI__ || typeof api === 'undefined' ||
+    typeof api.webviewerOpenExternal !== 'function') return false;
+  api.webviewerOpenExternal(url).catch(err => {
+    console.warn('[plugins] webview: open in browser failed', err);
+  });
+  return true;
+}
+
+function _createWebviewPlaceholder(doc, nativeCreate) {
+  const t = (key, fallback) =>
+    (typeof I18n !== 'undefined' && typeof I18n.t === 'function' ? I18n.t(key) : fallback);
+  const el = nativeCreate.call(doc, 'div');
+  el.className = 'jasper-webview-placeholder';
+  const msg = nativeCreate.call(doc, 'p');
+  msg.textContent = t('plugin_webview.blocked',
+    'This plugin wants to show a web page here. Jasper does not load web pages inside the app.');
+  const btn = nativeCreate.call(doc, 'button');
+  btn.type = 'button';
+  btn.className = 'mod-cta';
+  btn.textContent = t('plugin_webview.open_in_browser', 'Open in browser');
+  const note = nativeCreate.call(doc, 'p');
+  note.className = 'jasper-webview-note';
+  el.append(msg, btn, note);
+
+  let src = null;
+  const sync = () => {
+    const ok = !!_webviewExternalUrl(src);
+    btn.disabled = !ok;
+    note.textContent = ok ? '' : t('plugin_webview.unsupported',
+      'This address cannot be opened. Only http and https links open in the browser.');
+  };
+  btn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    _openWebviewExternally(src);
+  });
+  const isSrc = (name) => String(name).toLowerCase() === 'src';
+  const ElP = Element.prototype;
+  const method = (value) => ({ value, writable: true, configurable: true, enumerable: false });
+  Object.defineProperties(el, {
+    src: {
+      get: () => src ?? '',
+      set: (v) => { src = v == null ? null : String(v); sync(); },
+      configurable: true,
+    },
+    setAttribute: method(function (name, value) {
+      if (isSrc(name)) { this.src = value; return; }
+      ElP.setAttribute.call(this, name, value);
+    }),
+    getAttribute: method(function (name) {
+      return isSrc(name) ? src : ElP.getAttribute.call(this, name);
+    }),
+    hasAttribute: method(function (name) {
+      return isSrc(name) ? src != null : ElP.hasAttribute.call(this, name);
+    }),
+    removeAttribute: method(function (name) {
+      if (isSrc(name)) { src = null; sync(); return; }
+      ElP.removeAttribute.call(this, name);
+    }),
+  });
+  sync();
+  return el;
+}
+
 function _installObsidianDomHelpers() {
   if (_obsidianDomInstalled) return;
   _obsidianDomInstalled = true;
+
+  // `webview` from plugin code (createEl or document.createElement) becomes
+  // the placeholder above. Installed with the other helpers, so a vault with
+  // no plugins keeps the native createElement.
+  const nativeCreateElement = Document.prototype.createElement;
+  Object.defineProperty(Document.prototype, 'createElement', {
+    value: function createElement(tag, options) {
+      if (typeof tag === 'string' && tag.toLowerCase() === 'webview') {
+        return _createWebviewPlaceholder(this, nativeCreateElement);
+      }
+      return nativeCreateElement.call(this, tag, options);
+    },
+    writable: true, configurable: true, enumerable: false,
+  });
 
   const NodeP = Node.prototype;
   const ElP = Element.prototype;

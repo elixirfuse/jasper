@@ -159,6 +159,9 @@ function runTests() {
     // A plugin code-block widget (Dataview, Tasks) can hold note text the
     // plugin rendered through MarkdownRenderer.
     ['cm-lp-plugin-block', 'lp-plugin-block'],
+    // A plugin's inline editor widget (Dataview `= this.status` in Live
+    // Preview) sits in the editor content with no Jasper wrapper class.
+    ['cm-content', 'lp-plugin-inline'],
   ];
   for (const [cls, id] of lpHosts) {
     const host = document.createElement('div');

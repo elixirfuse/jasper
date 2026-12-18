@@ -14,10 +14,12 @@
 // the second layer — it holds even if a `data-action` survives them through a
 // plugin post-processor or a sanitizer regression. The editor's live-preview
 // widgets that hold rendered note HTML (raw HTML, callout bodies, note embeds)
-// count too.
+// count too, and so does anything else inside the editor's `.cm-content`:
+// plugin editor extensions draw inline widgets there from note text (Dataview
+// inline queries) with no wrapper class of ours. No app control lives in it.
 function _isRenderedNoteContent(el) {
   return !!(el && typeof el.closest === 'function' && el.closest(
-    '.reading-view-body, .page-preview, .canvas-node-markdown, .cm-lp-html, .cm-callout .callout-content, .cm-lp-note-embed-body, .cm-lp-plugin-block',
+    '.reading-view-body, .page-preview, .canvas-node-markdown, .cm-lp-html, .cm-callout .callout-content, .cm-lp-note-embed-body, .cm-lp-plugin-block, .cm-content',
   ));
 }
 

@@ -115,10 +115,10 @@ Obsidian 1.15.1 exports **160 symbols** from `'obsidian'`. Jasper implements the
 
 ### Core Plugins (Default Built-ins)
 
-Jasper tracks **30 core plugin IDs** in `CORE_PLUGIN_DEFAULTS` (`src-tauri/src/plugins/state.rs`, persisted in `.jasper/core-plugins.json`):
+Jasper tracks **32 core plugin IDs** in `CORE_PLUGIN_DEFAULTS` (`src-tauri/src/plugins/state.rs`, persisted in `.jasper/core-plugins.json`):
 
-- **Enabled by default (19):** `backlinks`, `bases`, `bookmarks`, `canvas`, `command-palette`, `daily-notes`, `file-recovery`, `files`, `graph`, `note-composer`, `outgoing-links`, `outline`, `page-preview`, `quick-switcher`, `search`, `sync`, `tags-view`, `templates`, `word-count`.
-- **Disabled by default (11):** `audio-recorder`, `footnotes-view`, `format-converter`, `properties-view`, `publish`, `random-note`, `slash-commands`, `slides`, `unique-note-creator`, `web-viewer`, `workspaces`.
+- **Enabled by default (20):** `backlinks`, `bases`, `bookmarks`, `canvas`, `command-palette`, `daily-notes`, `file-recovery`, `files`, `graph`, `note-composer`, `outgoing-links`, `outline`, `page-preview`, `periodic-notes`, `quick-switcher`, `search`, `sync`, `tags-view`, `templates`, `word-count`.
+- **Disabled by default (12):** `audio-recorder`, `footnotes-view`, `format-converter`, `genui`, `properties-view`, `publish`, `random-note`, `slash-commands`, `slides`, `unique-note-creator`, `web-viewer`, `workspaces`.
 - **Implementation model:** Unlike community plugins, Jasper's core plugins are **native built-in app features** — they are **not** JS bundles loaded from `.jasper/plugins/` (which ensures an attacker-writable vault cannot shadow a core ID to bypass the per-device consent gate).
 - **Pre-bundled community plugins:** **None.** A new Jasper vault has no `.jasper/plugins/` packages until the user installs them.
 - **Core ID mapping:** Several core IDs differ from Obsidian's (e.g. `files` vs `file-explorer`, `search` vs `global-search`, `quick-switcher` vs `switcher`). See [VAULT.md](./VAULT.md#core-pluginsjson--different-ids) for the full mapping table.

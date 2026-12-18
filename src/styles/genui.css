@@ -1,0 +1,129 @@
+/* ```openui note blocks (src/js/postprocessors/genui.js). Every class here
+   is drawn by genui.js; nothing in the tree can name a class directly. */
+
+.genui-block {
+  margin: var(--space-3) 0;
+}
+
+.genui-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.genui-stack.genui-row {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: stretch;
+}
+
+.genui-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.genui-card-title {
+  font-weight: 600;
+}
+
+.genui-text {
+  margin: 0;
+}
+
+.genui-text--heading {
+  font-weight: 600;
+  font-size: var(--font-size-lg);
+}
+
+.genui-text--muted {
+  color: var(--text-muted);
+}
+
+.genui-tag {
+  display: inline-block;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-full);
+  font-size: var(--font-size-sm);
+  border: 1px solid currentColor;
+  color: var(--text-muted);
+}
+
+.genui-tag--green  { color: var(--success); }
+.genui-tag--red    { color: var(--destructive); }
+.genui-tag--yellow { color: var(--warning-amber); }
+.genui-tag--blue   { color: var(--info); }
+
+.genui-metric {
+  min-width: 8em;
+}
+
+.genui-metric-label,
+.genui-metric-caption {
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.genui-metric-value {
+  font-size: var(--font-size-title);
+  font-weight: 600;
+}
+
+.genui-progress-label {
+  font-size: var(--font-size-sm);
+  margin-bottom: var(--space-1);
+}
+
+.genui-progress-track {
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--border);
+  overflow: hidden;
+}
+
+.genui-progress-fill {
+  height: 100%;
+  background: var(--accent);
+}
+
+.genui-callout {
+  border-left: 3px solid var(--info);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: color-mix(in oklab, var(--info) 8%, transparent);
+}
+
+.genui-callout--success { border-left-color: var(--success); background: color-mix(in oklab, var(--success) 8%, transparent); }
+.genui-callout--warning { border-left-color: var(--warning-amber); background: color-mix(in oklab, var(--warning-amber) 8%, transparent); }
+.genui-callout--danger  { border-left-color: var(--destructive); background: color-mix(in oklab, var(--destructive) 8%, transparent); }
+
+.genui-callout-title {
+  font-weight: 600;
+  margin-bottom: var(--space-1);
+}
+
+.genui-list {
+  margin: 0;
+}
+
+.genui-table {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+.genui-table th,
+.genui-table td {
+  border: 1px solid var(--border-subtle);
+  padding: var(--space-1) var(--space-2);
+  text-align: left;
+  vertical-align: top;
+}
+
+.genui-error {
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+  margin-top: var(--space-1);
+}

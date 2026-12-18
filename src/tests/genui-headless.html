@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<!--
+  ```openui note block headless fixture (postprocessors/genui.js).
+  Driven by genui-headless.spec.js. `api.genuiRender` is stubbed: the spec
+  sets window.__results[source] to the tree Rust would return, so this tests
+  the DRAWING half only (Rust's render is covered by src-tauri/src/genui/tests.rs).
+
+  Covers: plugin off leaves the fence alone and never invokes; plugin on
+  replaces the fence with a block; every component; enum props go through
+  an allowlist before becoming a class; hostile trees (unknown types,
+  prototype keys, on* props, javascript: targets, deep nesting, huge lists)
+  draw nothing executable; a failed render keeps the source and adds one
+  note even when swept twice; a fence detached mid-render is skipped.
+
+  RESIDUAL (manual, live webview): the real genui_render invoke, NoteLink
+  click opening the note, the look in light/dark themes.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>genui headless</title>
+  <link rel="stylesheet" href="../styles/base.css" />
+  <link rel="stylesheet" href="../styles/genui.css" />
+</head>
+<body class="theme-dark">
+<div class="reading-view-body" id="rv"></div>
+<script src="../js/translations/translations.js"></script>
+<script src="../js/core/l10n.js"></script>
+<script>
+  // Globals genui.js reads: `state.corePluginStates` and `api.genuiRender`.
+  var state = { corePluginStates: { genui: true } };
+  window.__calls = [];
+  window.__results = {};
+  window.__delay = 0;
+  var api = {
+    async genuiRender(source) {
+      window.__calls.push(source);
+      if (window.__delay) await new Promise(r => setTimeout(r, window.__delay));
+      return window.__results[source] || { root: null, errorCodes: ['parse-error'] };
+    },
+  };
+</script>
+<script src="../js/postprocessors/postprocessors.js"></script>
+<script src="../js/postprocessors/genui.js"></script>
+<script>
+  // Spec helper: put fences in the reading view and run the sweep.
+  window.__sweep = async (sources) => {
+    const rv = document.getElementById('rv');
+    rv.textContent = '';
+    for (const src of sources) {
+      const pre = document.createElement('pre');
+      const code = document.createElement('code');
+      code.className = 'language-openui';
+      code.textContent = src;
+      pre.appendChild(code);
+      rv.appendChild(pre);
+    }
+    await runPostProcessors(rv);
+    return rv;
+  };
+</script>
+</body>
+</html>

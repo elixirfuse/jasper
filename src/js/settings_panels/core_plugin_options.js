@@ -6,7 +6,7 @@
 
 'use strict';
 
-const CORE_PLUGIN_OPTIONS_IDS = new Set(['note-composer', 'unique-note-creator', 'web-viewer', 'quick-switcher', 'backlinks', 'command-palette']);
+const CORE_PLUGIN_OPTIONS_IDS = new Set(['note-composer', 'unique-note-creator', 'web-viewer', 'quick-switcher', 'backlinks', 'command-palette', 'genui']);
 
 // Sub-panels that are a single default-on toggle.
 const CORE_PLUGIN_TOGGLES = {
@@ -177,6 +177,26 @@ function renderCorePluginOptionsPanel(pluginId, contentEl) {
       const f = fmtEl.value.trim() || 'YYYYMMDDHHmm';
       fmtEl.value = f;
       _setVaultConfigKey('unique_note_format', f);
+    });
+  } else if (pluginId === 'genui') {
+    contentEl.innerHTML = _coreOptHeaderHtml(pluginId) + `
+      <div class="settings-item">
+        <div class="settings-item-info">
+          <div class="settings-item-label" data-i18n-text="genui.opt_prompt">Prompt for agents</div>
+          <div class="settings-item-desc" data-i18n-text="genui.opt_prompt_desc">Copy the instructions that teach an AI agent to write openui blocks Jasper can draw.</div>
+        </div>
+        <div class="settings-item-control">
+          <button type="button" class="settings-btn" id="genui-opt-copy-prompt" data-i18n-text="genui.copy_prompt">Copy prompt</button>
+        </div>
+      </div>`;
+    $('core-plugin-back-btn')?.addEventListener('click', () => renderSettingsPanel('core-plugins'));
+    $('genui-opt-copy-prompt')?.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(await api.genuiSystemPrompt());
+        showToast(I18n.t('genui.prompt_copied'));
+      } catch (err) {
+        console.warn('[genui] copy prompt failed:', err);
+      }
     });
   } else if (pluginId === 'web-viewer') {
     const openExt = vc.webviewer_open_external_urls !== false;

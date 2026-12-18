@@ -280,6 +280,19 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // Render one ```openui block (genui core plugin). Resolves to
+  // { root: {type, props} | null, errorCodes: string[] }. No vault access.
+  genuiRender(source) {
+    return window.__TAURI__.core.invoke('genui_render', { source })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // The system prompt that teaches an agent Jasper's openui components.
+  genuiSystemPrompt() {
+    return window.__TAURI__.core.invoke('genui_system_prompt')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // Returns up to 200 ranked SearchHit objects for the given query string.
   searchVault(query) {
     return window.__TAURI__.core.invoke('search_vault', { query })

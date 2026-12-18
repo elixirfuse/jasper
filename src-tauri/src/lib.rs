@@ -39,6 +39,8 @@ pub mod external_open;
 pub mod folder_import;
 mod fsio;
 mod fsio_worker;
+/// ```openui note blocks: genui-lang render and prompt (off-by-default core plugin).
+pub mod genui;
 /// Hotkey registry loading, merging, and saving.
 pub mod hotkeys;
 /// Shared ureq agent defaults (TLS provider, no environment proxy).

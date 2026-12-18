@@ -51,6 +51,12 @@ pulldown-cmark = { version = "0.13", default-features = false, features = ["html
 # — strips <script>, event-handler attributes, and javascript: URIs while
 # keeping normal markdown-rendered tags + class/data-* attributes (§8 XSS gate).
 ammonia = "4"
+# OpenUI Lang parser/evaluator for the off-by-default `genui` core plugin
+# (```openui fences in notes render as cards and tables). No I/O, no unsafe,
+# every input bounded (512 KiB source, 200k eval steps). Its deps (serde_json
+# with preserve_order, indexmap, regex) were already in the tree. Approved by
+# the user (2026-12-17).
+genui-lang = "0.2"
 sha2 = "0.11"
 tauri-plugin-dialog = "2.7.1"
 # OS recycle bin (system trash) — EH-0009. Cross-platform, no unsafe.

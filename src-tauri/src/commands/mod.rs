@@ -16,6 +16,8 @@ pub mod folder_import;
 pub mod fonts;
 /// Tauri command handlers for filesystem operations (create, read, write, rename, delete).
 pub mod fs;
+/// ```openui note block render and agent prompt (`crate::genui`).
+pub mod genui;
 /// Helper utilities used across Tauri command handlers.
 pub mod helpers;
 /// Import notes from third-party exports (`jasper-import` engine).
@@ -78,6 +80,7 @@ pub use external_open::*;
 pub use folder_import::*;
 pub use fonts::*;
 pub use fs::*;
+pub use genui::*;
 pub use importer::*;
 pub use keychain::*;
 pub use merge::*;

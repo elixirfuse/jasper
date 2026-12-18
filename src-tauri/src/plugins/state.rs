@@ -54,6 +54,8 @@ pub const CORE_PLUGIN_DEFAULTS: &[(&str, bool)] = &[
     ("files", true),
     ("footnotes-view", false),
     ("format-converter", false),
+    // ```openui note blocks (crate::genui). Off: agent-written UI blocks are opt-in.
+    ("genui", false),
     ("graph", true),
     ("note-composer", true),
     ("outgoing-links", true),

@@ -51,7 +51,7 @@ permissions. Same-user processes are not told apart from the app.
 | Markdown to HTML | [`parse/render.rs`](../src-tauri/src/parse/render.rs) (ammonia), [`reading_view.js`](../src/js/editor/reading_view.js) (DOMPurify) | Two sanitizers that must agree; `data-*` allowlist; no `iframe`; link values HTML-escaped | `parse/render_tests.rs`, `reading-view-headless` |
 | Click delegation on rendered content | [`core/events.js`](../src/js/core/events.js) | `[data-action]`, `[data-table-action]` and `.tab` never dispatch inside `.reading-view-body`, `.page-preview`, or `.canvas-node-markdown`. `.reading-view-body` has `contain: layout`, so a note that borrows an app class (`modal-overlay`) covers only its own box | `data-action-guard-headless`, `design-system-headless` |
 | Canvas embeds & links | [`node_content.js`](../src/js/canvas/node_content.js), [`node_embeds.js`](../src/js/canvas/node_embeds.js), [`canvas_persistence.js`](../src/js/canvas/canvas_persistence.js) | `link` nodes restricted to `http(s):`; vault media/backgrounds validate vault-relative paths before `jasper-vault://`; `text`/`file` Markdown cards pass Rust `ammonia` + DOMPurify; `canvasLoadFailedTabs` blocks overwriting unreadable/corrupt `.canvas` files | `canvas-headless`, `canvas-renderer-headless`, `canvas-parity-headless` |
-| Post-processors (MathJax, Pele, pdf.js, syntax highlight) | [`postprocessors/`](../src/js/postprocessors/) | Run **after** DOMPurify; each neutralises its own output | `reading-view-headless` |
+| Post-processors (MathJax, Pele, pdf.js, syntax highlight, genui) | [`postprocessors/`](../src/js/postprocessors/) | Run **after** DOMPurify; each neutralises its own output | `reading-view-headless`, `genui-headless` |
 | `jasper-vault://` protocol | [`protocol.rs`](../src-tauri/src/protocol.rs), [`session.rs`](../src-tauri/src/session.rs) | Per-window token, path containment, size caps, response headers | response tests in `src-tauri/src/tests.rs`, `fs_integration` |
 | Path handling | [`jasper-core/src/security.rs`](../crates/jasper-core/src/security.rs) | `resolve_in_vault`, Windows filename hazards (`CONIN$`, `COM¹` included); a path that does not name a hidden folder may not resolve into one (Windows 8.3 aliases such as `JASPER~1`, symlinks into `.jasper`); a vault whose `.jasper` leads outside it does not open; `.trash`, `.jasper/plugins` and the folders the app opens in the file manager are created and checked inside the vault | `fs_integration`, `jasper-core` security tests |
 | Navigation and egress | [`nav_policy.rs`](../src-tauri/src/nav_policy.rs) | One classifier for every webview; remote URLs go to the OS browser; unknown schemes ask first | `nav_policy` unit tests |
@@ -138,6 +138,19 @@ so each one is responsible for its own output:
 - Pele (Mermaid): its SVG passes a DOMPurify profile, with links and images
   off.
 - Syntax highlight: emits `<span>` elements containing escaped text only.
+- genui (```openui blocks, `genui` core plugin, off by default): Rust parses
+  the block with `genui-lang` (no I/O; source, statements, nesting and
+  evaluation steps all capped; Jasper adds a 64 KiB block cap) against a
+  display-only component library in
+  [`src-tauri/src/genui/library.json`](../src-tauri/src/genui/library.json):
+  no component takes an action, binding or tool, so a block cannot ask Jasper
+  to do anything. Only error codes cross IPC, never genui's model-facing
+  `message`/`hint`. The JS side draws with `createElement` and `textContent`
+  only, maps enum props to classes through allowlists, drops unknown types
+  (prototype keys included), and caps depth and node count. Its one link,
+  `NoteLink`, emits the same `a[data-wikilink]` the markdown renderer does.
+  Adding a component means adding it to `library.json`, a builder in
+  `genui.js` and a hostile case in `genui-headless`.
 
 **Adding a post-processor:** treat its input as hostile note text and its
 output as live DOM in the app origin. Sanitize the output, or use a library

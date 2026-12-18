@@ -1,0 +1,406 @@
+{
+  "id": "jasper",
+  "version": "1.0.0",
+  "root": "Stack",
+  "schema": {
+    "properties": {
+      "Stack": {
+        "$ref": "#/$defs/Stack"
+      },
+      "Card": {
+        "$ref": "#/$defs/Card"
+      },
+      "Text": {
+        "$ref": "#/$defs/Text"
+      },
+      "Tag": {
+        "$ref": "#/$defs/Tag"
+      },
+      "Metric": {
+        "$ref": "#/$defs/Metric"
+      },
+      "Progress": {
+        "$ref": "#/$defs/Progress"
+      },
+      "Callout": {
+        "$ref": "#/$defs/Callout"
+      },
+      "List": {
+        "$ref": "#/$defs/List"
+      },
+      "Table": {
+        "$ref": "#/$defs/Table"
+      },
+      "Col": {
+        "$ref": "#/$defs/Col"
+      },
+      "NoteLink": {
+        "$ref": "#/$defs/NoteLink"
+      }
+    },
+    "$defs": {
+      "Stack": {
+        "type": "object",
+        "description": "Lays out children in a column (default) or a row",
+        "properties": {
+          "children": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Stack"
+                },
+                {
+                  "$ref": "#/$defs/Card"
+                },
+                {
+                  "$ref": "#/$defs/Text"
+                },
+                {
+                  "$ref": "#/$defs/Tag"
+                },
+                {
+                  "$ref": "#/$defs/Metric"
+                },
+                {
+                  "$ref": "#/$defs/Progress"
+                },
+                {
+                  "$ref": "#/$defs/Callout"
+                },
+                {
+                  "$ref": "#/$defs/List"
+                },
+                {
+                  "$ref": "#/$defs/Table"
+                },
+                {
+                  "$ref": "#/$defs/Col"
+                },
+                {
+                  "$ref": "#/$defs/NoteLink"
+                }
+              ]
+            }
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "column",
+              "row"
+            ]
+          }
+        },
+        "required": [
+          "children"
+        ]
+      },
+      "Card": {
+        "type": "object",
+        "description": "A titled, bordered container",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "children": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Stack"
+                },
+                {
+                  "$ref": "#/$defs/Card"
+                },
+                {
+                  "$ref": "#/$defs/Text"
+                },
+                {
+                  "$ref": "#/$defs/Tag"
+                },
+                {
+                  "$ref": "#/$defs/Metric"
+                },
+                {
+                  "$ref": "#/$defs/Progress"
+                },
+                {
+                  "$ref": "#/$defs/Callout"
+                },
+                {
+                  "$ref": "#/$defs/List"
+                },
+                {
+                  "$ref": "#/$defs/Table"
+                },
+                {
+                  "$ref": "#/$defs/Col"
+                },
+                {
+                  "$ref": "#/$defs/NoteLink"
+                }
+              ]
+            }
+          }
+        },
+        "required": [
+          "title"
+        ]
+      },
+      "Text": {
+        "type": "object",
+        "description": "A run of plain text (no markdown)",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "variant": {
+            "type": "string",
+            "enum": [
+              "body",
+              "heading",
+              "muted"
+            ]
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "Tag": {
+        "type": "object",
+        "description": "A small colored label",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string",
+            "enum": [
+              "gray",
+              "green",
+              "red",
+              "yellow",
+              "blue"
+            ]
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "Metric": {
+        "type": "object",
+        "description": "A labeled headline number or short value",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "caption": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "value"
+        ]
+      },
+      "Progress": {
+        "type": "object",
+        "description": "A progress bar; value is a percentage from 0 to 100",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "value": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "label",
+          "value"
+        ]
+      },
+      "Callout": {
+        "type": "object",
+        "description": "A highlighted box for a note, tip or warning",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "info",
+              "success",
+              "warning",
+              "danger"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "children": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Stack"
+                },
+                {
+                  "$ref": "#/$defs/Card"
+                },
+                {
+                  "$ref": "#/$defs/Text"
+                },
+                {
+                  "$ref": "#/$defs/Tag"
+                },
+                {
+                  "$ref": "#/$defs/Metric"
+                },
+                {
+                  "$ref": "#/$defs/Progress"
+                },
+                {
+                  "$ref": "#/$defs/Callout"
+                },
+                {
+                  "$ref": "#/$defs/List"
+                },
+                {
+                  "$ref": "#/$defs/Table"
+                },
+                {
+                  "$ref": "#/$defs/Col"
+                },
+                {
+                  "$ref": "#/$defs/NoteLink"
+                }
+              ]
+            }
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "List": {
+        "type": "object",
+        "description": "A bulleted (or numbered) list of plain text items",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "ordered": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "Table": {
+        "type": "object",
+        "description": "A table built from columns",
+        "properties": {
+          "columns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/Col"
+            }
+          }
+        },
+        "required": [
+          "columns"
+        ]
+      },
+      "Col": {
+        "type": "object",
+        "description": "One table column: a header and its cell values, top to bottom",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "data": {
+            "type": "array"
+          }
+        },
+        "required": [
+          "label"
+        ]
+      },
+      "NoteLink": {
+        "type": "object",
+        "description": "A link to another note in the vault, written like a wikilink target (\"Folder/Note\" or \"Note#Heading\")",
+        "properties": {
+          "target": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "target"
+        ]
+      }
+    }
+  },
+  "components": {
+    "Stack": {
+      "signature": "Stack(children: any[], direction?: \"column\" | \"row\")",
+      "description": "Lays out children in a column (default) or a row"
+    },
+    "Card": {
+      "signature": "Card(title: string, children?: any[])",
+      "description": "A titled, bordered container"
+    },
+    "Text": {
+      "signature": "Text(text: string, variant?: \"body\" | \"heading\" | \"muted\")",
+      "description": "A run of plain text (no markdown)"
+    },
+    "Tag": {
+      "signature": "Tag(text: string, color?: \"gray\" | \"green\" | \"red\" | \"yellow\" | \"blue\")",
+      "description": "A small colored label"
+    },
+    "Metric": {
+      "signature": "Metric(label: string, value: number | string, caption?: string)",
+      "description": "A labeled headline number or short value"
+    },
+    "Progress": {
+      "signature": "Progress(label: string, value: number)",
+      "description": "A progress bar; value is a percentage from 0 to 100"
+    },
+    "Callout": {
+      "signature": "Callout(kind: \"info\" | \"success\" | \"warning\" | \"danger\", title?: string, children?: any[])",
+      "description": "A highlighted box for a note, tip or warning"
+    },
+    "List": {
+      "signature": "List(items: string[], ordered?: boolean)",
+      "description": "A bulleted (or numbered) list of plain text items"
+    },
+    "Table": {
+      "signature": "Table(columns: any[])",
+      "description": "A table built from columns"
+    },
+    "Col": {
+      "signature": "Col(label: string, data?: any[])",
+      "description": "One table column: a header and its cell values, top to bottom"
+    },
+    "NoteLink": {
+      "signature": "NoteLink(target: string, label?: string)",
+      "description": "A link to another note in the vault, written like a wikilink target (\"Folder/Note\" or \"Note#Heading\")"
+    }
+  }
+}

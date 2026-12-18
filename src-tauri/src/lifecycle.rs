@@ -384,6 +384,8 @@ pub fn run() {
             commands::publish_preview_status,
             commands::publish_open_preview,
             commands::publish_open_output_folder,
+            commands::genui_render,
+            commands::genui_system_prompt,
             commands::webviewer_ensure,
             commands::webviewer_navigate,
             commands::webviewer_set_bounds,

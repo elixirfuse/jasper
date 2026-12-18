@@ -17,6 +17,11 @@ resolver = "2"
 # fsio_worker.rs's `catch_unwind`) would abort the ENTIRE app instead of being
 # caught and turned into an error for just that one mutation. Unwind panics
 # cost a modest amount of binary size (unwind tables); correctness here wins.
+# genui-lang renders ```openui note blocks; unoptimized it is about 7x
+# slower (its docs/RUST.md section 13), which matters during `tauri dev`.
+[profile.dev.package.genui-lang]
+opt-level = 3
+
 [profile.release]
 codegen-units = 1
 lto = true

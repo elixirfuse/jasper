@@ -337,6 +337,11 @@ content first gains code execution. That is why the controls above matter.
   and never point it at an unrestricted `require`: a global `require` is the
   usual "running in Electron" test, so it would also switch other plugins and
   user scripts onto Node code paths (`plugin-load-errors.spec.js`).
+  `globalThis.process` (the frozen process object) follows the same rule.
+  Load-only stand-ins for `child_process`, `net`, `readline` and
+  `async_hooks` (`node_standins.js`) are given only to named plugins and
+  throw on every call that would run, connect or read anything
+  (`node-standins.spec.js`).
 - **Plugin `crypto` adds no privilege** (`node_crypto.js`, user decision
   2026-12-18, for Copilot). Randomness is the page's own
   `crypto.getRandomValues`, `webcrypto`/`subtle` are the page's own objects,

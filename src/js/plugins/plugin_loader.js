@@ -309,20 +309,6 @@ async function _unloadOnePlugin(id) {
 //             the Obsidian API shim (window.__obsidianModule).
 const _warnedDeprecatedCm6 = new Set();
 
-// Templater loads `child_process` at startup but only runs it for system
-// commands. These plugins get a stand-in that loads and throws when used, so
-// their other features work. Nothing is ever executed.
-const _LAZY_CHILD_PROCESS_PLUGINS = new Set(['templater-obsidian']);
-
-function _refusingChildProcess(id) {
-  const refuse = name => () => {
-    throw new Error(`[plugins] ${id}: child_process.${name} is not supported`);
-  };
-  return Object.freeze(Object.fromEntries(
-    ['exec', 'execSync', 'execFile', 'execFileSync', 'spawn', 'spawnSync', 'fork']
-      .map(name => [name, refuse(name)])));
-}
-
 function _evalPlugin(code, id, pluginDir, app) {
   const module = { exports: {} };
   const exports = module.exports;
@@ -346,9 +332,6 @@ function _evalPlugin(code, id, pluginDir, app) {
       return realAliases[name];
     }
     const bare = typeof name === 'string' && name.startsWith('node:') ? name.slice(5) : name;
-    if (bare === 'child_process' && _LAZY_CHILD_PROCESS_PLUGINS.has(id)) {
-      return _refusingChildProcess(id);
-    }
     if (bare === 'fs/promises') {
       if (typeof window._createVaultFsShim === 'function' && liveApp) {
         return (liveApp._vaultFsShim ||= window._createVaultFsShim(liveApp)).promises;
@@ -362,6 +345,11 @@ function _evalPlugin(code, id, pluginDir, app) {
     if (Object.prototype.hasOwnProperty.call(poly, bare) && bare !== 'Buffer' && bare !== 'process') {
       return poly[bare];
     }
+    // Load-only stand-ins (node_standins.js): `process`/`string_decoder` for
+    // every plugin, refusing modules only for the plugins it names.
+    const standin = typeof window.__jasperNodeStandin === 'function'
+      ? window.__jasperNodeStandin(id, bare) : null;
+    if (standin) return standin;
     // Headless fallback stubs when cm-editor.bundle.js is not loaded.
     if (name === '@codemirror/view') {
       return (window.CodeMirrorViewModule ||= {
@@ -447,18 +435,30 @@ function _evalPlugin(code, id, pluginDir, app) {
   // emit their own directive when the source is strict. sourceURL gives the
   // plugin a readable name in devtools stack traces (ids are folder-safe).
   const sourceUrl = `jasper-plugin://${encodeURIComponent(id)}/main.js`;
-  const wrapped = `(function(module,exports,require,console,setTimeout,setInterval,clearTimeout,clearInterval,Promise,Array,Object,String,Number,Boolean,RegExp,Error,Date,JSON,Math,parseInt,parseFloat,isNaN,isFinite,Buffer,process,global,undefined){\n${code}\nreturn module.exports;})\n//# sourceURL=${sourceUrl}`;
+  const wrapped = `(function(module,exports,require,console,setTimeout,setInterval,clearTimeout,clearInterval,Promise,Array,Object,String,Number,Boolean,RegExp,Error,Date,JSON,Math,parseInt,parseFloat,isNaN,isFinite,Buffer,process,global,SharedArrayBuffer,undefined){\n${code}\nreturn module.exports;})\n//# sourceURL=${sourceUrl}`;
 
   // Some bundles (Importer) call `window.require(...)` at top level, as
   // Electron's renderer has one. For the synchronous eval only, that global
   // is this plugin's own restricted `require` (same module map, never an
   // unrestricted one); `finally` puts back whatever was there before, so a
   // throwing eval cannot leave it installed and later code cannot reach it.
+  //
+  // `globalThis.process` follows the same rule, as the frozen process the
+  // plugin already gets as a parameter: Copilot's bundle starts with
+  // `var process = globalThis.process || {mobile stub}`, which replaces that
+  // parameter, and its desktop path then reads `process.stdout`. A lasting
+  // global would flip every script's "running in Node" check.
   const prevRequire = Object.getOwnPropertyDescriptor(window, 'require');
+  const prevProcess = Object.getOwnPropertyDescriptor(window, 'process');
   try {
     Object.defineProperty(window, 'require', {
       value: require, writable: true, configurable: true, enumerable: false,
     });
+    if (poly.process) {
+      Object.defineProperty(window, 'process', {
+        value: poly.process, writable: true, configurable: true, enumerable: false,
+      });
+    }
     // Use indirect eval through Function to get the module's export.
     const fn = (0, eval)(wrapped);
     // CommonJS semantics: top-level `this` is module.exports.
@@ -469,6 +469,9 @@ function _evalPlugin(code, id, pluginDir, app) {
       Promise, Array, Object, String, Number, Boolean, RegExp, Error,
       Date, JSON, Math, parseInt, parseFloat, isNaN, isFinite,
       poly.Buffer, poly.process, window,
+      // undefined (a ReferenceError becomes a TypeError) unless the page has
+      // one or node_standins.js gives this plugin a stand-in.
+      window.__jasperPluginGlobal?.(id, 'SharedArrayBuffer'),
       undefined
     );
     const exported = result || module.exports;
@@ -481,6 +484,8 @@ function _evalPlugin(code, id, pluginDir, app) {
   } finally {
     if (prevRequire) Object.defineProperty(window, 'require', prevRequire);
     else delete window.require;
+    if (prevProcess) Object.defineProperty(window, 'process', prevProcess);
+    else delete window.process;
   }
 }
 

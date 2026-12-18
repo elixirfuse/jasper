@@ -318,6 +318,13 @@
     platform: () => nodePlat,
     type: () => (nodePlat === 'darwin' ? 'Darwin' : (nodePlat === 'win32' ? 'Windows_NT' : 'Linux')),
     EOL: '\n',
+    // Neutral values, not the user's: plugins get no home folder or account
+    // details (their `fs` is vault-scoped anyway), and nothing that
+    // fingerprints the OS (`userInfo`, `release`, `hostname` stay absent, pinned by
+    // plugins-tier3-headless). Copilot calls homedir() and
+    // tmpdir() at startup to build paths for features Jasper refuses.
+    homedir: () => '/',
+    tmpdir: () => '/tmp',
   };
 
   const frozenProcess = Object.freeze({
@@ -327,6 +334,11 @@
     version: 'v20.0.0',
     versions: Object.freeze({}),
     cwd: () => '/',
+    argv: Object.freeze([]),
+    // No terminal: libraries that check `process.stdout.isTTY` (Copilot's
+    // agent SDK) take their non-interactive path; writes go nowhere.
+    stdout: Object.freeze({ isTTY: false, writable: true, write: () => true }),
+    stderr: Object.freeze({ isTTY: false, writable: true, write: () => true }),
     nextTick(fn, ...args) { Promise.resolve().then(() => fn(...args)); },
   });
 

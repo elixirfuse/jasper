@@ -56,6 +56,13 @@ const SUPPORTED: &[&str] = &[
     "node:querystring",
     "crypto",
     "node:crypto",
+    // node_standins.js: the frozen process global and a TextDecoder-backed
+    // StringDecoder. Per-plugin refusing stand-ins (child_process, net, ...)
+    // are NOT listed: they load but cannot run anything.
+    "process",
+    "node:process",
+    "string_decoder",
+    "node:string_decoder",
 ];
 const MAX_REPORTED: usize = 20;
 const MAX_MODULE_LEN: usize = 100;
@@ -195,6 +202,17 @@ mod tests {
         let mut want: Vec<&str> = denied.to_vec();
         want.sort_unstable();
         assert_eq!(scan(js.as_bytes(), false).unsupported_modules, want);
+    }
+
+    /// `process` and `string_decoder` come from node_standins.js for every
+    /// plugin; the refusing per-plugin stand-ins (`readline`, `async_hooks`)
+    /// still warn, since they cannot do their job.
+    #[test]
+    fn process_and_string_decoder_are_supported_refusing_standins_are_not() {
+        let js = br#"require("process");require("node:process");require("string_decoder");require("node:string_decoder")"#;
+        assert!(scan(js, false).is_clean());
+        let c = scan(br#"require("readline");require("node:async_hooks")"#, false);
+        assert_eq!(c.unsupported_modules, ["node:async_hooks", "readline"]);
     }
 
     /// The loader does not bundle `@codemirror/collab` (`require` throws), so

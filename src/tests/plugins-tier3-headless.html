@@ -26,6 +26,16 @@ window.api = {
     return memFiles.get(rel);
   },
   writeFile: async (rel, data) => { memFiles.set(rel, String(data)); },
+  // The vault adapter (obsidian/adapter.js) decides existence from this.
+  getFileStat: async (rel) => {
+    if (memFiles.has(rel)) {
+      return { size: memFiles.get(rel).length, mtime_ms: 2000, ctime_ms: 1000, is_dir: false };
+    }
+    if ([...memFiles.keys()].some(k => k.startsWith(rel + '/'))) {
+      return { size: 0, mtime_ms: 0, ctime_ms: 0, is_dir: true };
+    }
+    throw { code: 'NotFound', message: 'not found' };
+  },
   readFileBinary: async (rel) => {
     const str = await window.api.readFile(rel);
     return new TextEncoder().encode(str);
@@ -55,6 +65,7 @@ window.api = {
 <script src="../js/plugins/plugins.js"></script>
 <script src="../js/obsidian/events.js"></script>
 <script src="../js/obsidian/files.js"></script>
+<script src="../js/obsidian/adapter.js"></script>
 <script src="../js/obsidian/utils.js"></script>
 <script src="../js/obsidian/metadata_cache.js"></script>
 <script src="../js/obsidian/editor.js"></script>

@@ -19,6 +19,9 @@ pub struct FileStat {
     pub size: u64,
     pub mtime_ms: u128,
     pub ctime_ms: u128,
+    /// The plugin adapter's `stat()` reports `type: 'folder'` from this; a
+    /// path can exist on disk without being in the frontend's file list.
+    pub is_dir: bool,
 }
 
 /// Result of a rename/move: the old and new vault-relative paths.
@@ -46,6 +49,7 @@ pub fn stat_at(root: &Path, rel: &str) -> Result<FileStat, VaultError> {
         size,
         mtime_ms,
         ctime_ms,
+        is_dir: meta.is_dir(),
     })
 }
 

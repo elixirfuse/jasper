@@ -254,7 +254,7 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
-  // mode: "trash" | "permanent"
+  // mode: "trash" | "permanent" | "system" | "permanent-empty" (empty folder only)
   deleteEntry(rel, mode = 'trash') {
     return window.__TAURI__.core.invoke('delete_entry', { rel, mode })
       .catch(err => { throw _normaliseError(err); });

@@ -241,6 +241,17 @@ fn create_note_with_some_mtime_restores_it() {
     fs::remove_dir_all(&root).ok();
 }
 
+// The plugin adapter's stat() tells a folder from a file by this flag,
+// including dot-folders the frontend's file list never holds.
+#[test]
+fn stat_reports_whether_the_path_is_a_folder() {
+    let root = fixture();
+    fs::create_dir_all(root.join(".obsidian/icons")).unwrap();
+    assert!(!fsio::stat_at(&root, "root.md").unwrap().is_dir);
+    assert!(fsio::stat_at(&root, ".obsidian/icons").unwrap().is_dir);
+    fs::remove_dir_all(&root).ok();
+}
+
 // ── case-insensitivity probe (EH-0009 testInsensitive parity) ──
 #[test]
 fn probe_case_insensitive_cleans_up_and_returns_platform_value() {

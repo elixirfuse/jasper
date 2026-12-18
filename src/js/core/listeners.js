@@ -48,7 +48,9 @@ function registerWatcherListener() {
       for (const change of changes) {
         const evName = change && kindMap[change.kind];
         if (evName && change.rel_path) {
-          window.__pluginApp.vault.trigger(evName, new TFile(window.__pluginApp.vault, change.rel_path));
+          // The held instance (files.js _heldFile), so a plugin that stored
+          // the TFile finds the same object; a removed path gets its last one.
+          window.__pluginApp.vault.trigger(evName, _heldFile(window.__pluginApp.vault, change.rel_path));
         }
       }
     }

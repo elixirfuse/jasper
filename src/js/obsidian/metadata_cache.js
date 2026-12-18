@@ -92,7 +92,7 @@ class MetadataCache extends Events {
     // own event, and the full index can arrive after they load.
     for (const [p, cache] of this._caches) {
       if (JSON.stringify(before.get(p)) === JSON.stringify(cache)) continue;
-      const file = new TFile(this.app.vault, p);
+      const file = _heldFile(this.app.vault, p);
       this.trigger('changed', file, '', cache);
       this.trigger('resolve', file);
     }
@@ -126,7 +126,7 @@ class MetadataCache extends Events {
     } else {
       delete this.unresolvedLinks[path];
     }
-    const file = new TFile(this.app.vault, path);
+    const file = _heldFile(this.app.vault, path);
     this.trigger('changed', file, '', hydrated || {});
     this.trigger('resolve', file);
     this.trigger('resolved');
@@ -144,7 +144,7 @@ class MetadataCache extends Events {
         delete this.resolvedLinks[src][path];
       }
     }
-    const file = new TFile(this.app.vault, path);
+    const file = _heldFile(this.app.vault, path);
     this.trigger('deleted', file, prev);
     this.trigger('resolved');
   }
@@ -296,7 +296,7 @@ class MetadataCache extends Events {
     if (Object.keys(unresMap).length) this.unresolvedLinks[path] = unresMap;
     else delete this.unresolvedLinks[path];
 
-    const file = new TFile(this.app.vault, path);
+    const file = _heldFile(this.app.vault, path);
     this.trigger('changed', file, content, cache);
     this.trigger('resolve', file);
     this.trigger('resolved');
@@ -334,7 +334,7 @@ class MetadataCache extends Events {
     // 1. Exact path match
     for (const p of files) {
       const pl = p.toLowerCase();
-      if (pl === lower || pl === lowerMd) return new TFile(this.app.vault, p);
+      if (pl === lower || pl === lowerMd) return _heldFile(this.app.vault, p);
     }
 
     // 2. Relative to sourcePath folder
@@ -342,7 +342,7 @@ class MetadataCache extends Events {
       const dir = sourcePath.slice(0, sourcePath.lastIndexOf('/') + 1).toLowerCase();
       for (const p of files) {
         const pl = p.toLowerCase();
-        if (pl === dir + lower || pl === dir + lowerMd) return new TFile(this.app.vault, p);
+        if (pl === dir + lower || pl === dir + lowerMd) return _heldFile(this.app.vault, p);
       }
     }
 
@@ -354,7 +354,7 @@ class MetadataCache extends Events {
     });
     if (candidates.length) {
       candidates.sort((a, b) => a.length - b.length || a.localeCompare(b));
-      return new TFile(this.app.vault, candidates[0]);
+      return _heldFile(this.app.vault, candidates[0]);
     }
     return null;
   }

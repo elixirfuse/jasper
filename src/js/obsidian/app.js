@@ -13,13 +13,21 @@ class WorkspaceRibbon {
     this._side = side;
     this._items = [];
   }
+  // Obsidian's item list. An item's id is `<plugin id>:<title>`; a plugin sets
+  // `hidden` and calls onChange() (TaskNotes hides duplicate icons this way).
+  // Session-only here: Jasper does not save ribbon visibility.
+  get items() { return this._items; }
+  onChange(_save) {
+    for (const item of this._items) item.el.style.display = item.hidden ? 'none' : '';
+  }
   addRibbonItemButton(pluginId, el) {
     el.dataset.pluginIcon = pluginId;
     const container = this._side === 'left'
       ? document.querySelector('#ribbon .ribbon-icons')
       : null;
     if (container) container.appendChild(el);
-    this._items.push({ pluginId, el });
+    const title = el.getAttribute('aria-label') || el.title || '';
+    this._items.push({ pluginId, el, id: `${pluginId}:${title}`, title, icon: el.dataset.icon || '', buttonEl: el, hidden: false });
     return el;
   }
   removeRibbonItemButton(pluginId, el) {

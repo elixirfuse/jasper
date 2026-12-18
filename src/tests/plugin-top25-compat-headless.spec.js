@@ -1,9 +1,10 @@
-// Excalidraw and Iconize compatibility, checked against the real index.html.
+// Excalidraw, Iconize and TaskNotes compatibility, checked against the real index.html.
 // 2026-12-18 corpus run: Excalidraw's view stayed on its loading text because
 // its canvasNodeFactory (embedded notes) needs Obsidian's internal Canvas and
 // `require('obsidian').WorkspaceSplit`; Iconize failed because getIcon()
 // returned null for every addIcon() icon (Obsidian's addIcon takes the INNER
 // svg content), and it calls leaf.loadIfDeferred() (Obsidian 1.7.2+).
+// TaskNotes hides duplicate ribbon icons through workspace.leftRibbon.items.
 // The plugin snippets below are the bundles' code with names restored.
 const { test, expect } = require('@playwright/test');
 
@@ -219,4 +220,39 @@ test('WorkspaceLeaf.loadIfDeferred resolves and isDeferred is false (Iconize, Ob
     return { ran: ran.sort(), deferred: leaves.map(l => l.isDeferred), promise: leaves[0].loadIfDeferred() instanceof Promise };
   });
   expect(r).toEqual({ ran: [0, 1, 2], deferred: [false, false, false], promise: true });
+});
+
+test('leftRibbon.items lists plugin ribbon icons and onChange applies hidden (TaskNotes)', async ({ page }) => {
+  await page.goto('/index.html');
+  const r = await page.evaluate(() => {
+    window._installObsidianDomHelpers();
+    const obsidian = window.__obsidianModule;
+    const app = window.__pluginApp = new obsidian.App();
+    const plugin = new obsidian.Plugin(app, { id: 'tasknotes', name: 'TaskNotes' });
+    plugin.load();
+    const calendar = plugin.addRibbonIcon('calendar', 'Open calendar', () => {});
+    const create = plugin.addRibbonIcon('plus', 'Create task', () => {});
+    const ribbon = app.workspace.leftRibbon;
+    // TaskNotes 4.x, run from onLayoutReady.
+    const hideRibbonItems = (n, e, t) => { if (!(!e || !n)) { for (const r of n.items) t.has(r.id) && (r.hidden = !0); n.onChange(!0); } };
+    hideRibbonItems(ribbon, true, new Set(['tasknotes:Open calendar']));
+    const out = {
+      ids: ribbon.items.map(i => i.id),
+      hidden: ribbon.items.map(i => i.hidden),
+      shown: [getComputedStyle(calendar).display === 'none', getComputedStyle(create).display === 'none'],
+    };
+    ribbon.items[0].hidden = false;
+    ribbon.onChange(true);
+    out.unhidden = getComputedStyle(calendar).display !== 'none';
+    plugin.unload();
+    out.afterUnload = ribbon.items.length;
+    return out;
+  });
+  expect(r).toEqual({
+    ids: ['tasknotes:Open calendar', 'tasknotes:Create task'],
+    hidden: [true, false],
+    shown: [true, false],
+    unhidden: true,
+    afterUnload: 0,
+  });
 });

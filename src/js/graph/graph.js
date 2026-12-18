@@ -469,6 +469,9 @@ function _renderGraph(state, canvas, container) {
     // every rAF tick alongside the O(n²) physics pass.  The sort only runs
     // in _applyGraphFilter when the active set changes, not every rAF frame.
     ctx.fillStyle = palette.color;
+    ctx.strokeStyle = palette.halo;
+    ctx.lineWidth = 3;
+    ctx.lineJoin = 'round';
     ctx.font = palette.font;
     ctx.textAlign = 'center';
     const labelBoxes = [];
@@ -485,6 +488,7 @@ function _renderGraph(state, canvas, container) {
       }
       if (overlaps) continue;
       labelBoxes.push(box);
+      ctx.strokeText(n.name, n.x, labelY);
       ctx.fillText(n.name, n.x, labelY);
     }
 
@@ -504,16 +508,20 @@ function _renderGraph(state, canvas, container) {
   frame();
 }
 
-/// The theme's label color and font, re-read only when the theme or color
-/// scheme changes (the key covers both).
+/// The theme's label color, halo color and font, re-read only when the theme
+/// or color scheme changes (the key covers both).
 function _graphLabelPalette(state) {
   const root = document.documentElement;
   const themeKey = `${root.dataset.theme || ''}|${root.className}`;
   if (!state._labelPalette || state._labelPaletteKey !== themeKey) {
     const cs = typeof getComputedStyle === 'function' ? getComputedStyle(root) : null;
     const color = (cs && cs.getPropertyValue('--graph-label').trim()) || 'rgba(220,221,222,0.75)';
+    // The halo is the pane background, so a label stays readable over a node
+    // that the layout settles under it (the label-label skip below does not
+    // cover nodes).
+    const halo = (cs && cs.getPropertyValue('--graph-bg').trim()) || '#0f0e0d';
     const fontUi = (cs && cs.getPropertyValue('--font-ui').trim()) || '-apple-system, sans-serif';
-    state._labelPalette = { color, font: `10px ${fontUi}` };
+    state._labelPalette = { color, halo, font: `10px ${fontUi}` };
     state._labelPaletteKey = themeKey;
   }
   return state._labelPalette;

@@ -299,6 +299,21 @@ window.api = {
     }
   });
 
+  await section('11. viewRegistry.typeByExtension and registerExtensions (Homepage settings, Excalidraw)', async () => {
+    const vr = app.viewRegistry;
+    // Homepage's exact check (bundle: Ue()).
+    assert('typeByExtension lists the built-in types Jasper opens',
+      Object.keys(vr.typeByExtension).includes('md') && vr.typeByExtension.md === 'markdown' &&
+      vr.typeByExtension.canvas === 'canvas' && vr.typeByExtension.png === 'image' && vr.typeByExtension.pdf === 'pdf');
+    const host = new Plugin(app, { id: 'ext-plugin' });
+    await host.load();
+    host.registerExtensions(['excalidraw'], 'excalidraw-view');
+    assert('a plugin registerExtensions lands in the map',
+      vr.getTypeByExtension('excalidraw') === 'excalidraw-view' && vr.isExtensionRegistered('excalidraw'));
+    host.unload();
+    assert('unload removes it', !vr.isExtensionRegistered('excalidraw') && vr.typeByExtension.md === 'markdown');
+  });
+
   window.__TEST_DETAILS__ = results;
   window.__TEST_FAILURES__ = failures;
   window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';

@@ -757,6 +757,27 @@ class App {
       getViewCreator(type) {
         return this._views[type];
       },
+      // Extension -> view type, seeded with what Jasper opens (Obsidian's
+      // type names). Homepage reads Object.keys(typeByExtension) to tell
+      // openable files apart. A plugin's entry is recorded here only: Jasper
+      // routes file opens by its own view table, not this map.
+      typeByExtension: (() => {
+        const map = { md: 'markdown', canvas: 'canvas', base: 'bases', pdf: 'pdf' };
+        for (const e of ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'avif']) map[e] = 'image';
+        for (const e of ['mp3', 'wav', 'm4a', 'ogg', 'flac']) map[e] = 'audio';
+        for (const e of ['mp4', 'webm', 'mov', 'ogv']) map[e] = 'video';
+        return map;
+      })(),
+      registerExtensions(extensions, type) {
+        for (const ext of Array.isArray(extensions) ? extensions : []) {
+          if (typeof ext === 'string' && ext) this.typeByExtension[ext] = type;
+        }
+      },
+      unregisterExtensions(extensions) {
+        for (const ext of Array.isArray(extensions) ? extensions : []) delete this.typeByExtension[ext];
+      },
+      getTypeByExtension(ext) { return this.typeByExtension[ext]; },
+      isExtensionRegistered(ext) { return Object.prototype.hasOwnProperty.call(this.typeByExtension, ext); },
       _teardownAll() {
         for (const type of Object.keys(this._views)) {
           if (typeof window._unregisterPluginView === 'function') {

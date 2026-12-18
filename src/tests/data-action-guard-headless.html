@@ -150,12 +150,29 @@ function runTests() {
   canvasMd.innerHTML = '<span data-action="create-base" id="cm-span">go</span>';
   document.body.appendChild(canvasMd);
 
+  // Live-preview widgets holding rendered note HTML (raw HTML, callout body,
+  // note embed) are rendered content too.
+  const lpHosts = [
+    ['cm-lp-html', 'lp-html'],
+    ['cm-callout', 'lp-callout'],
+    ['cm-lp-note-embed-body', 'lp-embed'],
+  ];
+  for (const [cls, id] of lpHosts) {
+    const host = document.createElement('div');
+    host.className = cls;
+    host.innerHTML = cls === 'cm-callout'
+      ? `<div class="callout-content"><span data-action="create-base" id="${id}">go</span></div>`
+      : `<span data-action="create-base" id="${id}">go</span>`;
+    document.body.appendChild(host);
+  }
+
   // Click the CHILD of the planted element: closest() must find the planted
   // ancestor, and the guard must reject it just the same.
   click('rv-child');
   click('rv-btn');
   click('pp-a');
   click('cm-span');
+  for (const [, id] of lpHosts) click(id);
 
   assert(
     'reading view: click on a planted data-action is not dispatched',
@@ -169,6 +186,11 @@ function runTests() {
   );
   assert(
     'page preview: click on a planted data-action is not dispatched',
+    _dispatched.length === 0,
+    `dispatched=${JSON.stringify(_dispatched)}`
+  );
+  assert(
+    'live preview HTML / callout / embed: a planted data-action is not dispatched',
     _dispatched.length === 0,
     `dispatched=${JSON.stringify(_dispatched)}`
   );

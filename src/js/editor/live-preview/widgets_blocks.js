@@ -13,22 +13,20 @@ export class FrontmatterFoldWidget extends WidgetType {
   eq(other) {
     return other instanceof FrontmatterFoldWidget && other.from === this.from && other.to === this.to;
   }
-  toDOM(view) {
+  // Nothing visible: the properties panel shows the frontmatter (Obsidian has
+  // no YAML marker either). The caret at the start of the note reveals the
+  // source, since the selection then overlaps this range.
+  toDOM() {
     const div = document.createElement("div");
     div.className = "cm-lp-frontmatter-fold";
-    const chip = document.createElement("button");
-    chip.type = "button";
-    chip.className = "cm-lp-frontmatter-chip";
-    chip.textContent = "YAML";
-    chip.addEventListener("click", () => {
-      view.dispatch({ selection: { anchor: Math.min(this.from + 4, this.to) } });
-      view.focus();
-    });
-    div.appendChild(chip);
+    div.setAttribute("aria-hidden", "true");
     return div;
   }
   ignoreEvent() {
     return false;
+  }
+  get estimatedHeight() {
+    return 0;
   }
 }
 
@@ -163,7 +161,8 @@ export class CalloutBlockWidget extends WidgetType {
     titleEl.setAttribute("dir", "auto");
     const icon = document.createElement("span");
     icon.className = "callout-icon";
-    icon.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`;
+    // Vendored Lucide markup keyed by type, never note text.
+    icon.innerHTML = calloutIconSvg(c.callout_type);
     const titleInner = document.createElement("div");
     titleInner.className = "callout-title-inner";
     titleInner.textContent = c.title;
@@ -344,18 +343,38 @@ export class NoteEmbedWidget extends WidgetType {
   }
   toDOM(view) {
     const outer = document.createElement("div");
-    outer.className = "cm-embed-block cm-lp-note-embed internal-embed";
-    const title = document.createElement("div");
-    title.className = "cm-lp-note-embed-title";
-    title.textContent = this.target;
-    title.addEventListener("click", (e) => {
+    outer.className = "cm-embed-block cm-lp-note-embed internal-embed markdown-embed";
+    const openLink = (e) => {
+      e.preventDefault();
       e.stopPropagation();
       this.callbacks?.onLinkClick?.(this.target);
-    });
+    };
+    // A heading/block embed shows only that section, headed by its own
+    // heading, with an open-link button instead of a `Note#Heading` title bar
+    // (Obsidian). A whole-note embed keeps the note title.
+    const isSection = this.target.includes("#");
+    const parts = [];
+    if (isSection) {
+      outer.classList.add("is-section");
+      const open = document.createElement("button");
+      open.type = "button";
+      open.className = "cm-lp-embed-open-btn";
+      open.setAttribute("aria-label", typeof I18n !== "undefined" ? I18n.t("editor.embed_open_link") : "Open link");
+      open.innerHTML = lucideSvg("maximize-2", 14);
+      open.addEventListener("mousedown", (e) => e.preventDefault());
+      open.addEventListener("click", openLink);
+      parts.push(open);
+    } else {
+      const title = document.createElement("div");
+      title.className = "cm-lp-note-embed-title";
+      title.textContent = this.target;
+      title.addEventListener("click", openLink);
+      parts.push(title);
+    }
     const body = document.createElement("div");
     body.className = "cm-lp-note-embed-body markdown-rendered";
     body.textContent = this.resolvedPath ? "Loading…" : "Not created yet";
-    outer.append(title, body, makeEditButton(view, this.from));
+    outer.append(...parts, body, makeEditButton(view, this.from));
     // `api` is a top-level `const` in a classic script, so it is NOT a
     // globalThis property: reading `globalThis.api` here was always undefined,
     // the request never went out and the card said "Loading…" forever. The
@@ -385,6 +404,39 @@ export class NoteEmbedWidget extends WidgetType {
   get estimatedHeight() {
     return 96;
   }
+}
+
+// Obsidian's default callout icons (Lucide), by type and alias. Unknown
+// types fall back to the note icon, as in Obsidian.
+const CALLOUT_ICONS = {
+  note: "pencil",
+  abstract: "clipboard-list", summary: "clipboard-list", tldr: "clipboard-list",
+  info: "info",
+  todo: "circle-check",
+  tip: "flame", hint: "flame", important: "flame",
+  success: "check", check: "check", done: "check",
+  question: "circle-help", help: "circle-help", faq: "circle-help",
+  warning: "triangle-alert", caution: "triangle-alert", attention: "triangle-alert",
+  failure: "x", fail: "x", missing: "x",
+  danger: "zap", error: "zap",
+  bug: "bug",
+  example: "list",
+  quote: "quote", cite: "quote",
+};
+
+function lucideSvg(name, size) {
+  const icons = globalThis.__jasperLucideIcons;
+  const inner = icons && Object.prototype.hasOwnProperty.call(icons, name) ? icons[name] : null;
+  if (!inner) {
+    return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`;
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="svg-icon lucide-${name}">${inner}</svg>`;
+}
+
+export function calloutIconSvg(type) {
+  const key = String(type || "").toLowerCase();
+  const name = Object.prototype.hasOwnProperty.call(CALLOUT_ICONS, key) ? CALLOUT_ICONS[key] : "pencil";
+  return lucideSvg(name, 16);
 }
 
 const IMG_EXT_RE = /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i;

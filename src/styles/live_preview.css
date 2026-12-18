@@ -83,9 +83,10 @@
   text-underline-offset: 2px;
   cursor: pointer;
 }
+/* Unresolved: the link color, dimmed (Obsidian's --link-unresolved-opacity). */
 .cm-live-preview .cm-lp-wikilink.is-unresolved {
-  color: var(--text-faint);
-  text-decoration-style: dotted;
+  opacity: var(--link-unresolved-opacity, 0.7);
+  text-decoration-color: color-mix(in oklab, var(--link) 30%, transparent);
 }
 .cm-lp-ext-icon {
   display: inline-flex;
@@ -118,13 +119,16 @@
   padding: 0 0.42em;
   line-height: 1.35;
 }
-.cm-live-preview .cm-lp-footnote-def {
-  font-size: var(--font-size-sm, 0.88em);
+.cm-live-preview .cm-lp-footnote-def-label {
   color: var(--text-muted);
 }
-.cm-live-preview .cm-lp-footnote-def-label {
-  color: var(--link);
-  font-weight: 600;
+/* `[^1]: text` with its syntax hidden: a superscript label, then the text. */
+.cm-live-preview .cm-lp-footnote-def-label.is-rendered {
+  color: var(--text);
+  vertical-align: super;
+  font-size: 0.75em;
+  line-height: 1;
+  margin-inline-end: 0.3em;
 }
 
 /* ── Lists & Tasks ── */
@@ -261,6 +265,16 @@
   color: var(--text);
   background: var(--hover-bg);
 }
+/* A language name is a plain label (Obsidian), not a chip. */
+.code-block-flair.has-lang {
+  background: none;
+  border-color: transparent;
+  color: var(--text-faint);
+}
+.code-block-flair.has-lang:hover {
+  background: none;
+  color: var(--text-muted);
+}
 .code-block-flair.is-copied {
   color: var(--success, #52ad7e);
   border-color: var(--success, #52ad7e);
@@ -358,13 +372,16 @@
 .cm-callout .callout-content p:last-child { margin-bottom: 0; }
 
 /* ── Tables ── */
+/* Sized to its content, like Obsidian; scrolls when wider than the note. */
 .cm-table-widget .table-wrapper {
+  width: fit-content;
+  max-width: 100%;
   overflow-x: auto;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm, 4px);
 }
 .cm-table-widget table {
-  width: 100%;
+  width: auto;
   border-collapse: collapse;
   font-size: 0.94em;
 }
@@ -433,6 +450,35 @@
   padding: 10px 14px;
   background: var(--panel-bg);
 }
+/* Section embed: an accent bar on the start side, no box (Obsidian). */
+.cm-lp-note-embed.is-section {
+  border: none;
+  border-inline-start: 2px solid var(--accent);
+  border-radius: 0;
+  background: none;
+  padding: 0 40px 0 16px;
+}
+.cm-lp-note-embed.is-section .cm-lp-note-embed-body {
+  font-size: 1em;
+  color: var(--text);
+  max-height: none;
+}
+.cm-lp-note-embed.is-section .cm-lp-note-embed-body > :first-child { margin-top: 0; }
+.cm-lp-embed-open-btn {
+  position: absolute;
+  top: 2px;
+  inset-inline-end: 36px;
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: none;
+  border: none;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+.cm-lp-embed-open-btn:hover { color: var(--text); }
 .cm-lp-note-embed-title {
   font-weight: 600;
   color: var(--link);
@@ -466,20 +512,21 @@
   background: var(--panel-bg);
 }
 
+/* Hidden frontmatter: the properties panel shows it. */
 .cm-lp-frontmatter-fold {
-  padding: 2px 0 8px;
+  height: 0;
+  overflow: hidden;
 }
-.cm-lp-frontmatter-chip {
-  font-size: 11px;
-  font-family: var(--font-mono, monospace);
-  color: var(--text-faint);
-  background: var(--panel-bg);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xs, 3px);
-  padding: 1px 7px;
+
+/* ── Raw HTML (sanitized) ── */
+/* contain: a note's own classes (e.g. one that is position: fixed) stay
+   inside the widget, as .reading-view-body does for the reading view. */
+.cm-lp-html {
+  contain: layout;
+}
+.cm-lp-html-inline {
+  display: inline-block;
+}
+.cm-lp-html-block summary {
   cursor: pointer;
-}
-.cm-lp-frontmatter-chip:hover {
-  color: var(--text);
-  border-color: var(--accent);
 }

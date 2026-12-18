@@ -504,6 +504,7 @@ function create(parentEl, opts) {
     renderMarkdownFragment,
     renderMarkdown,
     getActivePath,
+    getPropertiesDisplay,
     mode = "source",
     vim: vimOn = false,
     prefs,
@@ -518,6 +519,7 @@ function create(parentEl, opts) {
     renderMarkdownFragment,
     renderMarkdown,
     getActivePath,
+    getPropertiesDisplay,
   };
 
   // Clear any previous editor content (e.g. re-mounting a tab).

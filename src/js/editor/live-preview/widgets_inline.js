@@ -144,7 +144,8 @@ export class CodeBlockFlairWidget extends WidgetType {
     btn.className = "code-block-flair";
     btn.setAttribute("aria-label", "Copy code");
     if (this.lang) {
-      btn.textContent = this.lang;
+      btn.textContent = codeLanguageLabel(this.lang);
+      btn.classList.add("has-lang");
     } else {
       btn.innerHTML = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
     }
@@ -163,6 +164,32 @@ export class CodeBlockFlairWidget extends WidgetType {
   ignoreEvent() {
     return false;
   }
+}
+
+// Display names Obsidian shows for a fence's language id. Proper nouns, not
+// translated. Unknown ids are shown as written.
+const CODE_LANGUAGE_NAMES = {
+  js: "JavaScript", javascript: "JavaScript", jsx: "JSX", mjs: "JavaScript", cjs: "JavaScript",
+  ts: "TypeScript", typescript: "TypeScript", tsx: "TSX",
+  py: "Python", python: "Python", rb: "Ruby", ruby: "Ruby",
+  rs: "Rust", rust: "Rust", go: "Go", golang: "Go",
+  c: "C", h: "C", cpp: "C++", "c++": "C++", cc: "C++", hpp: "C++", cs: "C#", csharp: "C#",
+  java: "Java", kt: "Kotlin", kotlin: "Kotlin", swift: "Swift", scala: "Scala",
+  php: "PHP", pl: "Perl", perl: "Perl", lua: "Lua", r: "R", dart: "Dart",
+  sh: "Shell", shell: "Shell", bash: "Bash", zsh: "Zsh", fish: "Fish",
+  ps1: "PowerShell", powershell: "PowerShell", bat: "Batch", cmd: "Batch",
+  html: "HTML", xml: "XML", svg: "SVG", css: "CSS", scss: "SCSS", sass: "Sass", less: "Less",
+  json: "JSON", jsonc: "JSON", yaml: "YAML", yml: "YAML", toml: "TOML", ini: "INI",
+  md: "Markdown", markdown: "Markdown", sql: "SQL", graphql: "GraphQL", gql: "GraphQL",
+  diff: "Diff", dockerfile: "Dockerfile", docker: "Dockerfile", makefile: "Makefile",
+  tex: "TeX", latex: "LaTeX", haskell: "Haskell", hs: "Haskell", elixir: "Elixir", ex: "Elixir",
+  erlang: "Erlang", clojure: "Clojure", clj: "Clojure", ocaml: "OCaml", fsharp: "F#",
+  zig: "Zig", nim: "Nim", vue: "Vue", svelte: "Svelte", txt: "Text", text: "Text", plaintext: "Text",
+};
+
+export function codeLanguageLabel(lang) {
+  const key = String(lang || "").trim().toLowerCase();
+  return Object.prototype.hasOwnProperty.call(CODE_LANGUAGE_NAMES, key) ? CODE_LANGUAGE_NAMES[key] : String(lang);
 }
 
 export class MathWidget extends WidgetType {

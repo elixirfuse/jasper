@@ -106,7 +106,7 @@ test.describe('Obsidian-parity Live Preview — headless', () => {
     expect(ev.rustCalls).toBeGreaterThan(0);
 
     // 6. Code block flair & HR & Callout & Table widgets.
-    await expect(page.locator('.code-block-flair')).toHaveText('js');
+    await expect(page.locator('.code-block-flair')).toHaveText('JavaScript');
     await expect(page.locator('.cm-lp-hr hr')).toHaveCount(1);
     await expect(page.locator('.cm-callout .callout[data-callout="tip"]')).toHaveCount(1);
     await expect(page.locator('.cm-table-widget table')).toHaveCount(1);

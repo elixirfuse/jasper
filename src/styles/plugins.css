@@ -177,7 +177,7 @@
 }
 
 .modal-container.plugin-modal .modal {
-  background: var(--bg-secondary, #1e1e1e);
+  background: var(--modal-bg);
   color: var(--text, #efece7);
   border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
   border-radius: 10px;
@@ -206,7 +206,7 @@
   padding: 8px 10px;
   border-radius: 6px;
   border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
-  background: var(--bg-primary, #141414);
+  background: var(--bg);
   color: inherit;
   font-size: 13px;
 }
@@ -229,7 +229,7 @@
 
 .suggestion-item.is-selected,
 .suggestion-item:hover {
-  background: var(--bg-hover, rgba(255, 255, 255, 0.08));
+  background: var(--hover-bg);
 }
 
 .suggestion-empty {
@@ -253,8 +253,8 @@
   z-index: 980;
   min-width: 220px;
   max-width: 380px;
-  background: var(--bg-secondary, #1e1e1e);
-  color: var(--text, #efece7);
+  background: var(--popover);
+  color: var(--popover-foreground);
   border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
   border-radius: 8px;
   padding: 4px;
@@ -265,7 +265,7 @@
   position: fixed;
   z-index: 990;
   min-width: 180px;
-  background: var(--bg-secondary, #1e1e1e);
+  background: var(--popover);
   border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
   border-radius: 8px;
   padding: 4px;

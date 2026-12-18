@@ -207,6 +207,10 @@ test('plugin modal buttons and checkboxes get the Obsidian control look, scoped 
     const probe = document.body.appendChild(document.createElement('div'));
     probe.style.background = accent;
     const accentRgb = cs(probe).backgroundColor;
+    // The panel follows the theme (it hardcoded #1e1e1e: dark text on a dark
+    // panel in the light scheme).
+    probe.style.background = 'var(--modal-bg)';
+    const modalBgRgb = cs(probe).backgroundColor;
     const out = {
       plainBorder: cs(disagree).borderTopWidth,
       plainBg: cs(disagree).backgroundColor !== 'rgba(0, 0, 0, 0)',
@@ -216,6 +220,7 @@ test('plugin modal buttons and checkboxes get the Obsidian control look, scoped 
       bareToggle: [cs(bare).width, cs(bare).backgroundColor !== 'rgba(0, 0, 0, 0)'],
       outsideBg: cs(outside).backgroundColor,
       outsideBorder: cs(outside).borderTopWidth,
+      themedPanel: cs(modal.modalEl).backgroundColor === modalBgRgb,
     };
     modal.close();
     return out;
@@ -223,7 +228,7 @@ test('plugin modal buttons and checkboxes get the Obsidian control look, scoped 
   expect(r).toEqual({
     plainBorder: '1px', plainBg: true, ctaBg: true, iconBg: 'rgba(0, 0, 0, 0)',
     checkbox: ['none', '15px'], bareToggle: ['34px', true],
-    outsideBg: 'rgba(0, 0, 0, 0)', outsideBorder: '0px',
+    outsideBg: 'rgba(0, 0, 0, 0)', outsideBorder: '0px', themedPanel: true,
   });
 });
 

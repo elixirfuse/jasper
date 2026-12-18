@@ -283,6 +283,7 @@ async function _unloadOnePlugin(id) {
   const instance = _loadedPlugins.get(id);
   if (!instance) return;
   _loadedPlugins.delete(id);
+  window.__jasperUnregisterLastingRequire?.(id);
 
   // Plugin.unload() handles CSS removal via its register() chain
   // (loadCSS registers the style-removal teardown).
@@ -450,6 +451,7 @@ function _evalPlugin(code, id, pluginDir, app) {
   // global would flip every script's "running in Node" check.
   const prevRequire = Object.getOwnPropertyDescriptor(window, 'require');
   const prevProcess = Object.getOwnPropertyDescriptor(window, 'process');
+  let evalOk = false;
   try {
     Object.defineProperty(window, 'require', {
       value: require, writable: true, configurable: true, enumerable: false,
@@ -475,6 +477,7 @@ function _evalPlugin(code, id, pluginDir, app) {
       undefined
     );
     const exported = result || module.exports;
+    evalOk = true;
     return (exported && typeof exported === 'object' && typeof exported.default === 'function')
       ? exported.default
       : exported;
@@ -486,6 +489,10 @@ function _evalPlugin(code, id, pluginDir, app) {
     else delete window.require;
     if (prevProcess) Object.defineProperty(window, 'process', prevProcess);
     else delete window.process;
+    // A plugin node_standins.js names keeps a window.require visible to its
+    // own code only (user decision 2026-12-18, Copilot). After the restore,
+    // so the restore cannot remove it.
+    if (evalOk) window.__jasperRegisterLastingRequire?.(id, require);
   }
 }
 

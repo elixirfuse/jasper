@@ -106,3 +106,30 @@ test('fs.constants, neutral os values, and SharedArrayBuffer for copilot only', 
   const pageHas = await page.evaluate(() => typeof SharedArrayBuffer);
   expect(other).toEqual({ ok: true, value: pageHas });
 });
+
+// Copilot reads window.require after load for its Obsidian CLI check
+// (`window.require("electron").ipcRenderer.sendSync("cli")`). User decision
+// 2026-12-18: a lasting window.require for copilot only, visible only to
+// code whose stack runs through copilot's main.js, handing out inert
+// stand-ins.
+test('a lasting window.require reaches only copilot code, with an inert electron', async ({ page }) => {
+  const r = await page.evaluate(() => {
+    const probe = `module.exports = () => {
+      if (typeof window.require !== 'function') return 'none';
+      const e = window.require('electron');
+      let cp; try { window.require('child_process').execFile('x'); cp = 'ran'; } catch (err) { cp = err.code; }
+      return { cli: e.ipcRenderer.sendSync('cli', null), cp };
+    };`;
+    const copilot = _evalPlugin(probe, 'copilot', '', null);
+    const other = _evalPlugin(probe, 'other-plugin', '', null);
+    const out = { fromCopilot: copilot(), fromOther: other(), fromPage: typeof window.require };
+    window.__jasperUnregisterLastingRequire('copilot');
+    out.afterUnload = copilot();
+    out.pageAfter = 'require' in window;
+    return out;
+  });
+  expect(r).toEqual({
+    fromCopilot: { cli: undefined, cp: 'ERR_NOT_SUPPORTED' },
+    fromOther: 'none', fromPage: 'undefined', afterUnload: 'none', pageAfter: false,
+  });
+});

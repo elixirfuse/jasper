@@ -19,7 +19,7 @@
   const _STANDIN_PLUGINS = new Map([
     ['templater-obsidian', new Set(['child_process'])],
     // Copilot's local-agent backends; its HTTP chat path needs none of them.
-    ['copilot', new Set(['child_process', 'net', 'readline', 'async_hooks'])],
+    ['copilot', new Set(['child_process', 'net', 'readline', 'async_hooks', 'electron'])],
   ]);
 
   function refuser(id, mod, name) {
@@ -99,6 +99,20 @@
         Interface: refusingClass(id, mod, 'Interface'),
       };
     }
+    if (mod === 'electron') {
+      // Inert: Copilot asks `ipcRenderer.sendSync('cli')` whether Obsidian's
+      // CLI is enabled. Every sync message gets no answer (undefined, read as
+      // "off"); nothing is sent anywhere. No shell, remote or webFrame.
+      const noop = () => {};
+      return {
+        ipcRenderer: Object.freeze({
+          sendSync: () => undefined,
+          send: noop, on: noop, once: noop, off: noop,
+          removeListener: noop, removeAllListeners: noop,
+          invoke: async () => refuser(id, mod, 'ipcRenderer.invoke')(),
+        }),
+      };
+    }
     if (mod === 'async_hooks') {
       return {
         AsyncLocalStorage,
@@ -150,6 +164,40 @@
     }
     const g = _PLUGIN_GLOBALS.get(id);
     return g && Object.prototype.hasOwnProperty.call(g, name) ? g[name] : undefined;
+  };
+
+  // A lasting window.require for named plugins whose code reads it after
+  // load (Copilot's CLI check; user decision 2026-12-18). Everyone else, and
+  // every other script, still sees no window.require: the getter answers
+  // only when the reading code's stack runs through that plugin's main.js
+  // (its sourceURL). A spoofed sourceURL obtains only the same inert
+  // stand-ins, never more.
+  const _LASTING_WINDOW_REQUIRE = new Set(['copilot']);
+  const _lastingRequires = new Map();
+  function _lastingRequireGetter() {
+    if (_lastingRequires.size === 0) return undefined;
+    const stack = String(new Error().stack || '');
+    for (const [id, req] of _lastingRequires) {
+      if (stack.includes(`jasper-plugin://${encodeURIComponent(id)}/`)) return req;
+    }
+    return undefined;
+  }
+  window.__jasperRegisterLastingRequire = function (id, req) {
+    if (!_LASTING_WINDOW_REQUIRE.has(id) || typeof req !== 'function') return;
+    _lastingRequires.set(id, req);
+    const cur = Object.getOwnPropertyDescriptor(window, 'require');
+    if (cur && cur.get === _lastingRequireGetter) return;
+    if (cur && !cur.configurable) return;
+    Object.defineProperty(window, 'require', {
+      get: _lastingRequireGetter, configurable: true, enumerable: false,
+    });
+  };
+  window.__jasperUnregisterLastingRequire = function (id) {
+    _lastingRequires.delete(id);
+    const cur = Object.getOwnPropertyDescriptor(window, 'require');
+    if (_lastingRequires.size === 0 && cur && cur.get === _lastingRequireGetter) {
+      delete window.require;
+    }
   };
 
   // Returns the module for `bare` (no `node:` prefix), or null to let the

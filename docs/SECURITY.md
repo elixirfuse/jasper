@@ -341,7 +341,11 @@ content first gains code execution. That is why the controls above matter.
   Load-only stand-ins for `child_process`, `net`, `readline` and
   `async_hooks` (`node_standins.js`) are given only to named plugins and
   throw on every call that would run, connect or read anything
-  (`node-standins.spec.js`).
+  (`node-standins.spec.js`). The one lasting `window.require` (Copilot,
+  user decision 2026-12-18) is a getter that answers only when the reading
+  code's stack runs through that plugin's `main.js`; a script that fakes
+  the sourceURL gets only the same inert stand-ins (an `electron` whose
+  `ipcRenderer` sends nothing), never a real module.
 - **Plugin `crypto` adds no privilege** (`node_crypto.js`, user decision
   2026-12-18, for Copilot). Randomness is the page's own
   `crypto.getRandomValues`, `webcrypto`/`subtle` are the page's own objects,

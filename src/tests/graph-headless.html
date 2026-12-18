@@ -882,6 +882,64 @@ function dispatchAt(type, clientX, clientY, opts) {
     );
   }
 
+  // ── Acceptance 18b: label halo. Every drawn label is first stroked in the
+  // theme's --graph-bg so it stays readable over a node that sits under it,
+  // and a theme change (data-theme flip, as themes.js does) picks up the new
+  // colour. Skipped labels (Acceptance 18) get no halo either. Physics stays
+  // frozen (alpha 0, observer disconnected above) so the frames are stable.
+  {
+    const root = document.documentElement;
+    const ctx2 = canvas.getContext('2d');
+    const origFill = ctx2.fillText, origStroke = ctx2.strokeText, origClear = ctx2.clearRect;
+    const savedTheme = root.dataset.theme;
+    const savedAlpha = leafState.alpha;
+    leafState.alpha = 0;
+    async function spyOneFrame() {
+      const calls = [];
+      // clearRect opens a frame. Record only the first frame's text calls and
+      // resolve when the next frame opens, so the recorded frame ran whole.
+      let opened = 0;
+      ctx2.fillText = function (text, ...rest) { if (opened === 1) calls.push({ op: 'fill', text }); return origFill.call(this, text, ...rest); };
+      ctx2.strokeText = function (text, ...rest) { if (opened === 1) calls.push({ op: 'stroke', text, style: this.strokeStyle }); return origStroke.call(this, text, ...rest); };
+      await new Promise(resolve => {
+        ctx2.clearRect = function (...args) {
+          if (++opened === 2) { ctx2.clearRect = origClear; resolve(); }
+          return origClear.apply(this, args);
+        };
+        _kickGraph(leafState);
+        requestAnimationFrame(() => _kickGraph(leafState));
+      });
+      ctx2.fillText = origFill; ctx2.strokeText = origStroke;
+      return calls;
+    }
+    function haloed(calls, style) {
+      const fills = calls.filter(c => c.op === 'fill');
+      const strokes = calls.filter(c => c.op === 'stroke');
+      if (!fills.length || strokes.length !== fills.length) return false;
+      for (let i = 0; i < calls.length; i += 2) {
+        const s = calls[i], f = calls[i + 1];
+        if (!s || !f || s.op !== 'stroke' || f.op !== 'fill' || s.text !== f.text || s.style !== style) return false;
+      }
+      return true;
+    }
+
+    root.style.setProperty('--graph-bg', '#123456');
+    root.dataset.theme = 'halo-test-a';
+    const a = await spyOneFrame();
+    assert('label halo: each drawn label is stroked in --graph-bg before it is filled',
+      haloed(a, '#123456'), JSON.stringify(a.slice(0, 6)) + ' total=' + a.length);
+
+    root.style.setProperty('--graph-bg', '#abcdef');
+    root.dataset.theme = 'halo-test-b';
+    const b = await spyOneFrame();
+    assert('label halo: a theme change redraws the halo in the new --graph-bg',
+      haloed(b, '#abcdef'), JSON.stringify(b.slice(0, 6)) + ' total=' + b.length);
+
+    root.style.removeProperty('--graph-bg');
+    if (savedTheme === undefined) delete root.dataset.theme; else root.dataset.theme = savedTheme;
+    leafState.alpha = savedAlpha;
+  }
+
   // ── Acceptance 19: the rAF loop stops once the sim settles and restarts on
   // interaction. Push alpha just above ALPHA_MIN so the next frame or two cool
   // it below; after that no frame may be pending. A wheel zoom must re-arm one

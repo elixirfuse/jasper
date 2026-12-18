@@ -495,6 +495,7 @@ TRANSLATIONS["hi"] = {
   "settings.core_plugins.plugin_desc.word-count": "स्टेटस बार में शब्द संख्या दिखाएं",
   "settings.core_plugins.plugin_name.workspaces": "कार्यक्षेत्र",
   "settings.core_plugins.plugin_desc.workspaces": "कार्यक्षेत्र लेआउट सहेजें और लोड करें",
+  "settings.community_plugins.tab_render_failed": "इस प्लगइन के सेटिंग्स पेज में त्रुटि हुई। कुछ सेटिंग्स गायब हो सकती हैं।",
   "settings.community_plugins.restricted_label": "प्रतिबंधित मोड",
   "settings.community_plugins.restricted_desc": "प्रतिबंधित मोड बंद है। कम्युनिटी प्लगइन्स को अक्षम करने के लिए चालू करें।",
   "settings.community_plugins.restricted_btn": "चालू करें और पुनः लोड करें",

@@ -499,6 +499,7 @@ TRANSLATIONS["en"] = {
   "settings.core_plugins.plugin_desc.word-count": "Show word count in the status bar",
   "settings.core_plugins.plugin_name.workspaces": "Workspaces",
   "settings.core_plugins.plugin_desc.workspaces": "Save and load workspace layouts",
+  "settings.community_plugins.tab_render_failed": "This plugin's settings page hit an error. Some settings may be missing.",
   "settings.community_plugins.restricted_label": "Restricted mode",
   "settings.community_plugins.restricted_desc": "Restricted mode is off. Turn on to disable community plugins.",
   "settings.community_plugins.restricted_btn": "Turn on and reload",

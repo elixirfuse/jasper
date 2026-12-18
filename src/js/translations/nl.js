@@ -485,6 +485,7 @@ TRANSLATIONS["nl"] = {
   "settings.core_plugins.plugin_desc.word-count": "Toon het woordenaantal in de statusbalk",
   "settings.core_plugins.plugin_name.workspaces": "Werkruimten",
   "settings.core_plugins.plugin_desc.workspaces": "Sla werkruimte-indelingen op en laad ze",
+  "settings.community_plugins.tab_render_failed": "De instellingenpagina van deze plugin liep tegen een fout aan. Sommige instellingen ontbreken mogelijk.",
   "settings.community_plugins.restricted_label": "Beperkte modus",
   "settings.community_plugins.restricted_desc": "Beperkte modus is uit. Zet aan om community-plug-ins uit te schakelen.",
   "settings.community_plugins.restricted_btn": "Aanzetten en opnieuw laden",

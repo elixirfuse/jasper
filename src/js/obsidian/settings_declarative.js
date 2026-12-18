@@ -34,14 +34,35 @@ Object.assign(SettingTab.prototype, {
   },
 
   // Host entry point. A tab with definitions never has display() called
-  // (Obsidian 1.13+); everything else keeps the imperative path.
+  // (Obsidian 1.13+); everything else keeps the imperative path. A page that
+  // throws (or whose async display() rejects) keeps what it drew and gets a
+  // visible error row, instead of a blank page and a console-only error.
   _show() {
     this._teardown();
     this._shown = true;
-    const defs = this.getSettingDefinitions() || [];
-    if (!defs.length) return this.display();
+    const gen = this._renderGen = (this._renderGen || 0) + 1;
+    const failed = (err) => this._displayFailed(err, gen);
+    let defs;
+    try { defs = this.getSettingDefinitions() || []; } catch (err) { return failed(err); }
+    if (!defs.length) {
+      let result;
+      try { result = this.display(); } catch (err) { return failed(err); }
+      if (result && typeof result.then === 'function') result.then(null, failed);
+      return result;
+    }
     this.containerEl.replaceChildren();
-    this._renderStack(defs);
+    try { this._renderStack(defs); } catch (err) { failed(err); }
+  },
+
+  _displayFailed(err, gen) {
+    console.error(`[settings] plugin settings page "${this.id}" threw:`, err);
+    // A rejection that lands after the page was hidden or redrawn is stale.
+    if (!this._shown || gen !== this._renderGen) return;
+    const row = new Setting(this.containerEl)
+      .setClass('mod-warning plugin-setting-tab-error')
+      .setName(_t('settings.community_plugins.tab_render_failed'))
+      .setDesc(String(err?.message || err));
+    this.containerEl.prepend(row.settingEl);
   },
 
   _hide() {
@@ -97,11 +118,20 @@ Object.assign(SettingTab.prototype, {
     this._cleanups.push(() => sub.hide());
   },
 
-  _renderItems(parent, items) {
+  // render(setting, group) gets the row's SettingGroup (Notebook Navigator
+  // calls group.addClass), so rows outside any group share an implicit,
+  // headless one per run of consecutive rows.
+  _renderItems(parent, items, group = null) {
+    let rowGroup = group;
     for (const def of items || []) {
-      if (def?.type === 'group') this._renderGroup(parent, def);
-      else if (def?.type === 'list') this._renderList(parent, def);
-      else if (def) this._renderRow(parent, def);
+      if (def?.type === 'group' || def?.type === 'list') {
+        if (def.type === 'group') this._renderGroup(parent, def);
+        else this._renderList(parent, def);
+        if (!group) rowGroup = null;
+      } else if (def) {
+        if (!rowGroup) rowGroup = new SettingGroup(parent);
+        this._renderRow(rowGroup.listEl, def, rowGroup);
+      }
     }
   },
 
@@ -126,7 +156,8 @@ Object.assign(SettingTab.prototype, {
   },
 
   _renderGroup(parent, def) {
-    this._renderItems(this._makeGroup(parent, def).listEl, def.items);
+    const group = this._makeGroup(parent, def);
+    this._renderItems(group.listEl, def.items, group);
   },
 
   _renderList(parent, def) {
@@ -145,11 +176,11 @@ Object.assign(SettingTab.prototype, {
       list.appendChild(empty);
       return;
     }
-    for (const item of def.items) this._renderListRow(list, def, item);
+    for (const item of def.items) this._renderListRow(list, def, item, group);
   },
 
-  _renderListRow(list, def, item) {
-    const setting = this._renderRow(list, item);
+  _renderListRow(list, def, item, group) {
+    const setting = this._renderRow(list, item, group);
     const row = setting.settingEl;
     const index = () => Array.prototype.indexOf.call(list.children, row);
     const button = (icon, label, run) => setting.addExtraButton(b => b.setIcon(icon).setTooltip(label)
@@ -177,7 +208,7 @@ Object.assign(SettingTab.prototype, {
     }
   },
 
-  _renderRow(parent, def) {
+  _renderRow(parent, def, group) {
     const setting = new Setting(parent);
     if (def.name !== undefined) setting.setName(def.name);
     if (def.desc !== undefined) setting.setDesc(def.desc);
@@ -188,7 +219,7 @@ Object.assign(SettingTab.prototype, {
     } else if (def.control) {
       this._renderControl(setting, def.control);
     } else if (typeof def.render === 'function') {
-      const cleanup = def.render(setting);
+      const cleanup = def.render(setting, group);
       if (typeof cleanup === 'function') this._cleanups.push(cleanup);
     } else if (typeof def.action === 'function') {
       // Index is read at click time: a reorderable list moves rows.
@@ -223,13 +254,7 @@ Object.assign(SettingTab.prototype, {
   _renderControl(setting, control) {
     const stored = this.getControlValue(control.key);
     const value = stored === undefined || stored === null ? control.defaultValue : stored;
-    const error = document.createElement('div');
-    error.className = 'setting-error hidden';
-    setting.infoEl.appendChild(error);
-    const showError = (msg) => {
-      error.textContent = msg || '';
-      error.classList.toggle('hidden', !msg);
-    };
+    const showError = (msg) => setting.setErrorMessage(msg || null);
     let seq = 0;
     const check = async (next) => {
       const mine = ++seq;

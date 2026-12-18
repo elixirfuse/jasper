@@ -495,6 +495,7 @@ TRANSLATIONS["pl"] = {
   "settings.core_plugins.plugin_desc.word-count": "Pokazuj liczbę słów na pasku stanu",
   "settings.core_plugins.plugin_name.workspaces": "Obszary robocze",
   "settings.core_plugins.plugin_desc.workspaces": "Zapisuj i wczytuj układy obszarów roboczych",
+  "settings.community_plugins.tab_render_failed": "Na stronie ustawień tej wtyczki wystąpił błąd. Może brakować niektórych ustawień.",
   "settings.community_plugins.restricted_label": "Tryb ograniczonego zaufania",
   "settings.community_plugins.restricted_desc": "Tryb ograniczonego zaufania jest wyłączony. Włącz, aby zablokować wtyczki społeczności.",
   "settings.community_plugins.restricted_btn": "Włącz i przeładuj",

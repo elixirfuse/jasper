@@ -31,7 +31,136 @@
 }
 
 /* Obsidian lays a row's controls out side by side; global button rules would stack them. */
-.plugin-setting-tab .settings-item-control { display: flex; align-items: center; gap: var(--space-2); }
+:is(.plugin-setting-tab, .plugin-modal) .settings-item-control { display: flex; align-items: center; gap: var(--space-2); }
+.setting-item-heading .setting-item-name { font-weight: 600; font-size: var(--font-size-md); }
+.setting-item-display-value { font-size: var(--font-size-sm); color: var(--text-muted); }
+.setting-item-display-value.mod-warning { color: var(--warning); }
+.plugin-setting-tab-error .setting-item-name { color: var(--warning); }
+.plugin-setting-tab-error .setting-item-description { font-family: var(--font-mono, ui-monospace, monospace); white-space: pre-wrap; }
+
+/* ── Obsidian control look for plugin DOM ──────────────────
+   Plugins build their own <button>s and checkboxes (Remotely Save's first-run
+   modal) and expect Obsidian's base styles; Jasper's base `button` is bare.
+   Scoped to plugin modals and setting tabs, at element specificity, so any
+   class a plugin or Jasper sets (.settings-btn, .clickable-icon, .foo) wins. */
+:where(.plugin-modal, .plugin-setting-tab) button {
+  display: inline-flex;
+  background: var(--hover-bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: var(--radius-sm);
+  min-height: var(--control-height);
+  padding: 0 var(--control-padding-x);
+  gap: 6px;
+  font-size: var(--font-size-sm);
+  line-height: 1.2;
+  white-space: nowrap;
+  transition: background var(--duration-fast) var(--ease-standard), border-color var(--duration-fast) var(--ease-standard);
+}
+:where(.plugin-modal, .plugin-setting-tab) button:hover { background: var(--active-bg); color: var(--text); }
+:where(.plugin-modal, .plugin-setting-tab) button:where(.mod-cta),
+.settings-btn.mod-cta {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-foreground);
+}
+:where(.plugin-modal, .plugin-setting-tab) button:where(.mod-cta):hover,
+.settings-btn.mod-cta:hover { background: var(--accent-hover); }
+:where(.plugin-modal, .plugin-setting-tab) button:where(.mod-warning, .mod-destructive),
+.settings-btn:is(.mod-warning, .mod-destructive) {
+  background: transparent;
+  color: var(--warning);
+  border-color: var(--danger-border);
+}
+:where(.plugin-modal, .plugin-setting-tab) button:where(.mod-warning, .mod-destructive):hover,
+.settings-btn:is(.mod-warning, .mod-destructive):hover { background: var(--danger-soft); border-color: var(--warning); }
+/* setDestructive().setCta(): Obsidian's destructive primary action. */
+:where(.plugin-modal, .plugin-setting-tab) button:where(.mod-destructive.mod-cta),
+.settings-btn.mod-destructive.mod-cta { background: var(--warning); border-color: var(--warning); color: var(--accent-foreground); }
+:where(.plugin-modal, .plugin-setting-tab) button:disabled { opacity: 0.5; cursor: not-allowed; }
+:where(.plugin-modal, .plugin-setting-tab) button:disabled:hover { background: var(--hover-bg); }
+:where(.plugin-modal, .plugin-setting-tab) button:where(.mod-cta):disabled:hover { background: var(--accent); }
+/* Icon buttons stay bare, as in Obsidian. */
+:where(.plugin-modal, .plugin-setting-tab) button:where(.clickable-icon) {
+  background: transparent;
+  border-color: transparent;
+  min-height: 0;
+  padding: 4px;
+  color: var(--text-muted);
+}
+
+:where(.plugin-modal, .plugin-setting-tab) input:where([type="checkbox"]):where(:not(.checkbox-container > input)) {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex-shrink: 0;
+  width: 15px;
+  height: 15px;
+  margin: 0 6px 0 0;
+  padding: 0;
+  vertical-align: middle;
+  border: 1px solid var(--input);
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+:where(.plugin-modal, .plugin-setting-tab) input:where([type="checkbox"]):where(:not(.checkbox-container > input)):checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+:where(.plugin-modal, .plugin-setting-tab) input:where([type="checkbox"]):where(:not(.checkbox-container > input)):checked::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 1px;
+  width: 4px;
+  height: 8px;
+  border: solid var(--accent-foreground);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+:where(.plugin-modal, .plugin-setting-tab) input:where([type="checkbox"]):focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+
+/* Obsidian's toggle: div.checkbox-container, .is-enabled when on. Plugins
+   build bare ones too (Kanban, Editing Toolbar, QuickAdd), so the look lives
+   on the div, not on the input. Sized like Jasper's own .toggle. */
+.checkbox-container {
+  position: relative;
+  display: inline-block;
+  flex-shrink: 0;
+  width: 34px;
+  height: 20px;
+  border-radius: var(--radius-full);
+  background: var(--toggle-off);
+  cursor: pointer;
+  transition: background var(--duration-normal) var(--ease-standard);
+}
+.checkbox-container.is-enabled { background: var(--toggle-on); }
+.checkbox-container::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--accent-foreground);
+  box-shadow: var(--shadow-sm);
+  pointer-events: none;
+  transition: transform var(--duration-normal) var(--ease-standard);
+}
+.checkbox-container.is-enabled::after { transform: translateX(14px); }
+.checkbox-container > input[type="checkbox"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.checkbox-container:has(> input:focus-visible) { outline: 2px solid var(--ring); outline-offset: 2px; }
+.checkbox-container.is-disabled { opacity: 0.5; cursor: not-allowed; }
 
 .setting-error { color: var(--destructive); font-size: var(--font-size-xs); }
 .settings-item.is-clickable { cursor: pointer; }

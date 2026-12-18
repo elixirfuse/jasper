@@ -496,6 +496,7 @@ TRANSLATIONS["zh"] = {
   "settings.core_plugins.plugin_desc.word-count": "在状态栏中显示字数",
   "settings.core_plugins.plugin_name.workspaces": "工作区",
   "settings.core_plugins.plugin_desc.workspaces": "保存和加载工作区布局",
+  "settings.community_plugins.tab_render_failed": "此插件的设置页面出错，部分设置可能缺失。",
   "settings.community_plugins.restricted_label": "受限模式",
   "settings.community_plugins.restricted_desc": "受限模式已关闭。开启此模式可禁用第三方插件。",
   "settings.community_plugins.restricted_btn": "开启并重新加载",

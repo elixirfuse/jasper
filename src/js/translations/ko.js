@@ -496,6 +496,7 @@ TRANSLATIONS["ko"] = {
   "settings.core_plugins.plugin_desc.word-count": "상태 표시줄에 단어 수를 표시합니다",
   "settings.core_plugins.plugin_name.workspaces": "작업 공간",
   "settings.core_plugins.plugin_desc.workspaces": "작업 공간 레이아웃을 저장하고 불러옵니다",
+  "settings.community_plugins.tab_render_failed": "이 플러그인의 설정 페이지에서 오류가 발생했습니다. 일부 설정이 누락되었을 수 있습니다.",
   "settings.community_plugins.restricted_label": "제한 모드",
   "settings.community_plugins.restricted_desc": "제한 모드가 꺼져 있습니다. 커뮤니티 플러그인을 비활성화하려면 켜세요.",
   "settings.community_plugins.restricted_btn": "켜고 다시 로드",

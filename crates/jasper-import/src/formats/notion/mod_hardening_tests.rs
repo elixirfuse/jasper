@@ -115,3 +115,49 @@ fn a_renamed_page_updates_its_earlier_note() {
     run("New", &vault);
     assert_eq!(notes(&vault), first);
 }
+
+/// Import one page whose body is `body_html`, on a thread with a deadline:
+/// a fixup that never terminates fails the test instead of hanging it.
+fn import_body_with_deadline(body_html: &str) -> String {
+    let html = format!(
+        "<html><head><meta charset=\"utf-8\"><title>Fmt</title></head><body><article id=\"{PAGE_ID}\" class=\"page sans\"><header><h1 class=\"page-title\">Fmt</h1></header><div class=\"page-body\">{body_html}</div></article></body></html>"
+    );
+    let zip =
+        crate::zipio::write_zip(&[(format!("Fmt {PAGE_ID}.html"), html.into_bytes())]).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (_, vault) = import(zip);
+        let note = vault
+            .snapshot()
+            .into_iter()
+            .find(|(p, _)| p.ends_with("Fmt.md"))
+            .map(|(_, bytes)| String::from_utf8(bytes).unwrap())
+            .unwrap_or_default();
+        let _ = tx.send(note);
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(20))
+        .expect("the import finishes")
+}
+
+#[test]
+fn formatting_tags_keep_their_text() {
+    let note = import_body_with_deadline(
+        "<p><strong>bold</strong> <em>italic</em> <mark>marked</mark> <del>gone</del></p>",
+    );
+    for text in ["bold", "italic", "marked", "gone"] {
+        assert!(note.contains(text), "{text} lost: {note}");
+    }
+    assert!(note.contains("**bold**"), "{note}");
+}
+
+#[test]
+fn nested_and_br_split_formatting_keep_their_text() {
+    let note = import_body_with_deadline(
+        "<p><strong>outer <strong>inner</strong> tail</strong></p><p><em>one<br>two</em></p>",
+    );
+    for text in ["outer", "inner", "tail", "one", "two"] {
+        assert!(note.contains(text), "{text} lost: {note}");
+    }
+    // The nested same-tag element is unwrapped into its parent.
+    assert!(note.contains("**outer inner tail**"), "{note}");
+}

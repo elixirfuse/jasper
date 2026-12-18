@@ -613,9 +613,13 @@ fn replace_nested_tags(body: &Handle, tag: &str) {
         if dom_help::element_name(&located.parent).as_deref() == Some(tag) {
             continue;
         }
-        while let Some(nested) = find_first_match(&located.node, &|n| {
-            dom_help::element_name(n).as_deref() == Some(tag)
-        }) {
+        // Descendants only (the reference's `el.find`): the element itself
+        // matches `tag`, and hoisting it into itself emptied it and looped.
+        let is_tag = |n: &Handle| dom_help::element_name(n).as_deref() == Some(tag);
+        while let Some(nested) = dom_help::children_of(&located.node)
+            .iter()
+            .find_map(|child| find_first_match(child, &is_tag))
+        {
             let Some(nested_located) =
                 dom_help::collect_located(&located.node, &|n| Rc::ptr_eq(n, &nested))
                     .into_iter()
@@ -710,13 +714,15 @@ fn split_brs_in_formatting(body: &Handle, tag_name: &str) {
         if !located.is_attached() {
             continue;
         }
-        let children = dom_help::take_children(&located.node);
-        let has_direct_br = children
+        // Check before taking the children out: a tag without a direct
+        // `<br>` is left as it is.
+        let has_direct_br = dom_help::children_of(&located.node)
             .iter()
             .any(|c| dom_help::element_name(c).as_deref() == Some("br"));
         if !has_direct_br {
             continue;
         }
+        let children = dom_help::take_children(&located.node);
         let mut replacement: Vec<Handle> = Vec::new();
         let mut current = dom_help::element(tag_name);
         for child in children {

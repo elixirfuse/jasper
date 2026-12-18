@@ -117,10 +117,16 @@ const iconClass = type => {
   warn.querySelector('.callout-title-inner').click();
   assert('click expands folded callout', visible(warn.querySelector('.callout-content')) && !warn.classList.contains('is-collapsed'));
   assert('chevron follows expand', !warn.querySelector('.callout-fold').classList.contains('is-collapsed'));
+  // The rendered angle, read right after the click: a CSS transition on the
+  // rotation never ran in the live app's background window (live check), so
+  // the chevron must flip at once.
+  const angle = el => getComputedStyle(el.querySelector('.callout-fold svg')).transform;
+  assert('expanded chevron points down at once', angle(warn) === 'none', angle(warn));
   warn.querySelector('.callout-title').click();
   assert('second click collapses again', !visible(warn.querySelector('.callout-content')));
   tip.querySelector('.callout-title').click();
   assert('click collapses open tip', !visible(tip.querySelector('.callout-content')));
+  assert('collapsed chevron points right at once', angle(tip) !== 'none', angle(tip));
   note.querySelector('.callout-title').click();
   assert('plain callout does not collapse', visible(note.querySelector('.callout-content')));
 

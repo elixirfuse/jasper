@@ -1022,7 +1022,8 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
   height: calc(var(--line-height-tight) * 1em);
 }
 .reading-view-body :is(.callout-icon, .callout-fold) svg { width: 16px; height: 16px; }
-.reading-view-body .callout-fold svg { transition: transform 100ms ease-in-out; }
+/* No transition on the rotation: in a background window WebKit never ran it,
+   leaving the chevron at its old angle after a toggle (live check). */
 .reading-view-body .callout-fold.is-collapsed svg { transform: rotate(-90deg); }
 .reading-view-body .callout.is-collapsible > .callout-title { cursor: pointer; }
 .reading-view-body .callout.is-collapsed > .callout-content { display: none; }

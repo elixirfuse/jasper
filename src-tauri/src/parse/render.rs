@@ -450,8 +450,21 @@ fn emit_link(
             }
         }
     }
-    // No `|alias`: the visible/alt text is the target, minus any `#invert`.
-    let alias = alias.unwrap_or(target).trim();
+    // No `|alias`: the visible/alt text is the target, minus any `#invert`,
+    // with its subpath as a breadcrumb (`Note > Heading`, as Obsidian shows it).
+    let breadcrumb;
+    let alias = match alias {
+        Some(a) => a.trim(),
+        None => {
+            breadcrumb = link_display_text(target);
+            // `[[#]]` has no text left; show the source rather than nothing.
+            if breadcrumb.is_empty() {
+                target
+            } else {
+                breadcrumb.as_str()
+            }
+        }
+    };
     if target.is_empty() {
         // `[[]]` / `![[|x]]` — not a valid link; emit the source verbatim.
         out.push_str(raw);
@@ -513,6 +526,19 @@ fn emit_link(
             }
         }
     }
+}
+
+/// Obsidian's text for a link with no alias (app.js 1.15.1):
+/// `target.split("#").filter(nonEmpty).join(" > ")`, so `Note#A#B` reads
+/// `Note > A > B` and a same-note `#Heading` reads `Heading`.
+fn link_display_text(target: &str) -> String {
+    target
+        .split('#')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" > ")
+        .trim()
+        .to_string()
 }
 
 /// True when `target` names a raster/vector image by extension (case-insensitive).

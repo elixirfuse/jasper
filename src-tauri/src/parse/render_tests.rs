@@ -272,3 +272,37 @@ fn raw_html_cell_and_other_styles_are_stripped() {
     );
     assert!(!html.contains("style="), "{html}");
 }
+
+#[test]
+fn wikilink_without_alias_shows_its_subpath_as_a_breadcrumb() {
+    // Obsidian (app.js 1.15.1) shows a link with no alias as
+    // `target.split("#").filter(nonEmpty).join(" > ")`.
+    let resolve = |t: &str| {
+        let name = t.split('#').next().unwrap_or("");
+        (name == "Note" || name.is_empty()).then(|| "Note.md".to_string())
+    };
+    let html = render(
+        "[[Note#Section A]] [[Note#A#B]] [[Note#^blk]] [[#Local]] [[Note#A|Alias]] [[Missing#X]]",
+        resolve,
+    );
+    for text in [
+        ">Note &gt; Section A</a>",
+        ">Note &gt; A &gt; B</a>",
+        ">Note &gt; ^blk</a>",
+        ">Local</a>",
+        ">Alias</a>",
+        ">Missing &gt; X</a>",
+    ] {
+        assert!(html.contains(text), "missing `{text}`: {html}");
+    }
+    // Only the text changes: the link still targets the subpath.
+    assert!(html.contains("href=\"Note.md#Section A\""), "{html}");
+    assert!(html.contains("data-wikilink=\"Missing#X\""), "{html}");
+}
+
+#[test]
+fn note_embed_without_alias_uses_the_breadcrumb_as_alt() {
+    let html = render("![[Note#Section A]]", |_| Some("Note.md".to_string()));
+    assert!(html.contains("alt=\"Note &gt; Section A\""), "{html}");
+    assert!(html.contains("src=\"Note.md#Section A\""), "{html}");
+}

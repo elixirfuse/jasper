@@ -216,6 +216,7 @@ Object.assign(SettingTab.prototype, {
     if (def.type === 'page') {
       this._makeClickable(setting, def, () => this._openPages([...(this._pages || []), def.name]));
       setting.settingEl.classList.add('setting-item-page');
+      this._renderPageEntry(setting, def);
     } else if (def.control) {
       this._renderControl(setting, def.control);
     } else if (typeof def.render === 'function') {
@@ -227,6 +228,21 @@ Object.assign(SettingTab.prototype, {
       this._makeClickable(setting, def, () => def.action(Array.prototype.indexOf.call(row.parentNode.children, row)));
     }
     return setting;
+  },
+
+  // 1.13 "navigable entry": the page's current value and status, then a
+  // chevron so the row reads as a link to a sub-page, not a plain label.
+  _renderPageEntry(setting, def) {
+    const value = typeof def.displayValue === 'function' ? def.displayValue() : def.displayValue;
+    const status = typeof def.status === 'function' ? def.status() : def.status;
+    if ((value != null && value !== '') || status) {
+      setting.addDisplayValue(d => d.setValue(value).setStatus(status));
+    }
+    const chevron = document.createElement('span');
+    chevron.className = 'setting-item-chevron';
+    chevron.setAttribute('aria-hidden', 'true');
+    if (typeof setIcon === 'function') setIcon(chevron, 'chevron-right');
+    setting.controlEl.appendChild(chevron);
   },
 
   _makeClickable(setting, def, run) {

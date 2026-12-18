@@ -165,6 +165,17 @@
 .setting-error { color: var(--destructive); font-size: var(--font-size-xs); }
 .settings-item.is-clickable { cursor: pointer; }
 .settings-item.is-disabled { opacity: 0.5; }
+.setting-item-chevron { display: inline-flex; color: var(--text-muted); }
+.setting-item-chevron svg { width: 16px; height: 16px; }
+
+/* Plugin DOM assumes Obsidian's base styles, where every <a> takes the link
+   (accent) colour and lists keep the browser's indent and bullets. Jasper's
+   `*` reset and unstyled links break both. Element specificity, so any class
+   a plugin sets wins. `revert` returns lists to the user-agent defaults,
+   which is what Obsidian leaves them at. */
+:where(.plugin-modal, .plugin-setting-tab) a { color: var(--accent); }
+:where(.plugin-modal, .plugin-setting-tab) a:hover { color: var(--accent-hover); }
+:where(.plugin-modal, .plugin-setting-tab) :is(ul, ol) { margin: revert; padding: revert; }
 
 .modal-container.plugin-modal {
   position: fixed;

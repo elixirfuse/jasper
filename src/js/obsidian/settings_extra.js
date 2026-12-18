@@ -48,7 +48,9 @@ class ExtraButtonComponent extends BaseComponent {
     super();
     this.extraSettingsEl = document.createElement('button');
     this.extraSettingsEl.type = 'button';
-    this.extraSettingsEl.className = 'clickable-icon extra-setting-button settings-icon-btn';
+    // No `settings-icon-btn`: that is Jasper's bordered chip; Obsidian's
+    // extra button is a bare clickable-icon (styled in plugins.css).
+    this.extraSettingsEl.className = 'clickable-icon extra-setting-button';
     this._onClick = null;
     this.extraSettingsEl.addEventListener('click', () => {
       if (!this.disabled && typeof this._onClick === 'function') this._onClick();

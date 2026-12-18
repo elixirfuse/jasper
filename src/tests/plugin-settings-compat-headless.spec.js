@@ -255,3 +255,54 @@ test('Setting.then chains (Style Settings, Kanban) and app.setting has pluginTab
   });
   expect(r).toEqual({ chained: true, found: 'smart-environment', opened: true, closed: false });
 });
+
+// Visual gaps from the same run: description links were browser-default blue
+// (Excalidraw, Omnisearch), extra buttons had Jasper's bordered chip, 1.13 page
+// rows had no chevron or display value (Notebook Navigator), and a plugin's
+// <ul> in a modal lost its bullets to Jasper's `*` reset (Remotely Save).
+test('plugin links, extra buttons, page rows and lists look like Obsidian', async ({ page }) => {
+  await page.goto('/index.html');
+  const r = await page.evaluate(() => {
+    window._installObsidianDomHelpers();
+    const O = window.__obsidianModule;
+    const app = new O.App();
+    const plugin = new O.Plugin(app, { id: 'nn', name: 'NN' });
+    class Tab extends O.PluginSettingTab {
+      getSettingDefinitions() {
+        return [
+          { type: 'page', name: 'Folders', displayValue: () => '3 rules', status: 'warning', items: [] },
+          { name: 'Linked', render: row => { row.descEl.createEl('a', { href: '#', text: 'docs' }); row.addExtraButton(() => {}); } },
+        ];
+      }
+    }
+    const tab = new Tab(app, plugin);
+    document.body.appendChild(tab.containerEl);
+    tab._show();
+    const modal = new O.Modal(app);
+    modal.open();
+    const ul = modal.contentEl.createEl('ul');
+    ul.createEl('li', { text: 'one' });
+    const plainUl = document.body.appendChild(document.createElement('ul'));
+    const cs = el => getComputedStyle(el);
+    const probe = document.body.appendChild(document.createElement('div'));
+    probe.style.color = 'var(--accent)';
+    const pageRow = tab.containerEl.querySelector('.setting-item-page');
+    const value = pageRow.querySelector('.setting-item-display-value');
+    const extra = tab.containerEl.querySelector('.extra-setting-button');
+    const out = {
+      linkAccent: cs(tab.containerEl.querySelector('.setting-item-description a')).color === cs(probe).color,
+      extra: [cs(extra).borderTopColor, cs(extra).backgroundColor],
+      chevron: !!pageRow.querySelector('.setting-item-control > .setting-item-chevron > svg'),
+      displayValue: [value?.textContent, value?.classList.contains('mod-warning')],
+      list: [cs(ul).paddingInlineStart, cs(ul).listStyleType],
+      // Jasper's own lists keep the reset.
+      outsideList: cs(plainUl).paddingInlineStart,
+    };
+    modal.close();
+    return out;
+  });
+  expect(r).toEqual({
+    linkAccent: true, extra: ['rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)'], chevron: true,
+    displayValue: ['3 rules', true], list: ['40px', 'disc'], outsideList: '0px',
+  });
+});

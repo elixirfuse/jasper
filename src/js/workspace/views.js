@@ -278,6 +278,7 @@ function renderEditorForActiveTab(leafId) {
   if (view && typeof view.mount === 'function') {
     view.mount(leafId, tab);
   }
+  window._syncLeafObsidianDom?.(leafId, tab);
 
   // Enable/disable reading-view toggle based on whether the active tab is a note.
   const canRead = tab.type === 'md';

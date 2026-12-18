@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Plugin rendering, views and workspace bridge headless tests</title>
+</head>
+<body>
+<!--
+  Plugin rendering and workspace-bridge regressions found by the 2026-12-18
+  top-25 plugin run (reference/plugin-corpus/REPORT.md):
+    1. registerMarkdownCodeBlockProcessor fences render as Live Preview
+       widgets (Dataview, Tasks showed raw fences in the editing view).
+    2. WorkspaceLeaf.detach() closes the tab it shows (a probe that opened
+       and detached 11 views left 8 dead tabs), except during a bulk unload.
+    3. MarkdownView DOM shape: containerEl is `.workspace-leaf-content`
+       holding `.markdown-source-view` (Editing Toolbar mounts its top bar
+       there), and a tab switch inside one pane is an active-leaf-change.
+  Real modules are loaded (workspace.js, view_registry.js, editor_ui.js,
+  reading_view.js, the Obsidian shim); only app chrome is stubbed.
+-->
+<div id="output"></div>
+<div class="workspace-leaf" data-leaf-id="leaf-1">
+  <div class="workspace-leaf-content">
+    <div class="view-header"><span data-role="active-file-title"></span></div>
+    <div class="workspace-tab-container">
+      <div class="editor-content" data-role="editor-content">
+        <h1 class="inline-title" data-role="inline-title"></h1>
+        <div class="editor-body" data-role="editor-body" style="height:320px;width:640px"></div>
+      </div>
+      <div class="editor-special hidden" data-role="view-plugin"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+'use strict';
+const results = [];
+let failures = 0;
+function assert(label, cond, detail) {
+  const pass = !!cond;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+const NOTE = [
+  '# Tasks',                // line 0
+  '- [ ] Standalone task',  // line 1
+  '```tasks',               // line 2
+  'not done',               // line 3
+  'sort by due',            // line 4
+  '```',                    // line 5
+  '',                       // line 6
+  '```js',                  // line 7
+  'const x = 1;',           // line 8
+  '```',                    // line 9
+  'End',                    // line 10
+].join('\n');
+window.state = {
+  activeVaultId: 'v1',
+  settings: {},
+  vaultConfig: {},
+  workspace: {
+    activeLeafId: 'leaf-1',
+    root: {
+      kind: 'leaf',
+      id: 'leaf-1',
+      tabs: [{ id: 't1', title: 'Tasks', type: 'md', path: 'Tasks.md', content: NOTE }],
+      activeTabId: 't1',
+    },
+  },
+};
+window._leafEl = (leafId, role) =>
+  document.querySelector(`.workspace-leaf[data-leaf-id="${leafId}"] [data-role="${role}"]`);
+window._activeLeaf = () => findNodeById(state.workspace.root, state.workspace.activeLeafId);
+window._activeTab = () => {
+  const l = _activeLeaf();
+  return l ? l.tabs.find(t => t.id === l.activeTabId) : null;
+};
+window.__calls = { afterTreeMutation: 0, saves: 0 };
+window._afterTreeMutation = () => { __calls.afterTreeMutation++; renderEditorForActiveTab('leaf-1'); };
+window.requestSaveWorkspace = () => { __calls.saves++; };
+window.renderTabs = () => {};
+window.unmountEditor = () => {};
+// The slice of workspace/views.js renderEditorForActiveTab this test needs:
+// mount the active tab's registered view, then shape the leaf DOM.
+window.renderEditorForActiveTab = (leafId) => {
+  const leaf = findNodeById(state.workspace.root, leafId);
+  const tab = leaf?.tabs.find(t => t.id === leaf.activeTabId);
+  if (!tab) return;
+  const view = getView(tab.type);
+  if (!view?._isPluginView) window._unmountPluginViewInLeaf?.(leafId);
+  view?.mount?.(leafId, tab);
+  window._syncLeafObsidianDom?.(leafId, tab);
+  window._emitWorkspaceActiveChange?.();
+};
+</script>
+
+<script src="../vendor/purify.min.js"></script>
+<script src="../vendor/moment.min.js"></script>
+<script src="../vendor/js-yaml.bundle.js"></script>
+<script src="../vendor/lucide-icons.bundle.js"></script>
+<script src="../vendor/cm-editor.bundle.js"></script>
+<script src="../js/workspace/workspace.js"></script>
+<script src="../js/workspace/view_registry.js"></script>
+<script src="../js/postprocessors/postprocessors.js"></script>
+<script src="../js/core/text_fold.js"></script>
+<script src="../js/plugins/plugins.js"></script>
+<script src="../js/obsidian/events.js"></script>
+<script src="../js/obsidian/files.js"></script>
+<script src="../js/obsidian/utils.js"></script>
+<script src="../js/obsidian/metadata_cache.js"></script>
+<script src="../js/obsidian/editor.js"></script>
+<script src="../js/obsidian/editor_suggest.js"></script>
+<script src="../js/obsidian/views.js"></script>
+<script src="../js/obsidian/workspace_bridge.js"></script>
+<script src="../js/obsidian/app.js"></script>
+<script src="../js/obsidian/settings.js"></script>
+<script src="../js/obsidian/settings_extra.js"></script>
+<script src="../js/obsidian/markdown.js"></script>
+<script src="../js/obsidian/ui.js"></script>
+<script src="../js/obsidian/hotkeys.js"></script>
+<script src="../js/obsidian/dom.js"></script>
+<script src="../js/obsidian/obsidian.js"></script>
+<script src="../js/plugins/node_polyfills.js"></script>
+<script src="../js/plugins/vault_fs_shim.js"></script>
+<script src="../js/plugins/plugin_loader.js"></script>
+<script src="../js/editor/editor_ui.js"></script>
+<script src="../js/editor/editor_commands.js"></script>
+<script src="../js/editor/reading_view.js"></script>
+
+<script>
+'use strict';
+const tick = (ms) => new Promise(r => setTimeout(r, ms));
+
+(async function runTests() {
+  const app = new App();
+  window.__pluginApp = app;
+  app._fileList = ['Tasks.md'];
+  const { Plugin, ItemView, MarkdownView, MarkdownRenderChild } = window.__obsidianModule;
+
+  // ── 1. Code-block processors render as Live Preview widgets ───────────
+  {
+    const handle = JasperEditor.create(_leafEl('leaf-1', 'editor-body'), {
+      initialDoc: NOTE,
+      mode: 'live',
+      getActivePath: () => 'Tasks.md',
+    });
+    editorHandles.set('leaf-1', handle);
+    const view = handle._view();
+    const content = view.contentDOM;
+    assert('before any processor: the tasks fence is plain code',
+      content.querySelectorAll('.cm-lp-plugin-block').length === 0);
+
+    // Registered AFTER the editor mounted, as a plugin loading later does:
+    // the open editor must pick the processor up without a doc change.
+    const p = new Plugin(app, { id: 'cb-plugin', dir: '/tmp/cb' });
+    await p.load();
+    const seen = { source: null, sourcePath: null, section: null, el: null, loaded: 0, unloaded: 0 };
+    p.registerMarkdownCodeBlockProcessor('tasks', (source, el, ctx) => {
+      seen.source = source;
+      seen.sourcePath = ctx.sourcePath;
+      seen.el = el;
+      seen.section = ctx.getSectionInfo(el);
+      const child = new MarkdownRenderChild(el);
+      child.onload = () => { seen.loaded++; el.textContent = 'RENDERED ' + source.trim().split('\n').length + ' lines'; };
+      child.onunload = () => { seen.unloaded++; };
+      ctx.addChild(child);
+    });
+    await tick(80);
+
+    const widget = content.querySelector('.cm-lp-plugin-block');
+    assert('a registered code-block language renders as a widget', !!widget,
+      content.innerHTML.slice(0, 200));
+    assert('the widget body is the processor container (block-language-tasks)',
+      widget?.querySelector('.block-language-tasks')?.textContent === 'RENDERED 2 lines');
+    assert('processor gets the fence source, sourcePath and its own section',
+      seen.source === 'not done\nsort by due' && seen.sourcePath === 'Tasks.md' &&
+      seen.section?.lineStart === 2 && seen.section?.lineEnd === 5 && seen.section?.text === NOTE,
+      JSON.stringify({ src: seen.source, path: seen.sourcePath, sec: seen.section && { s: seen.section.lineStart, e: seen.section.lineEnd } }));
+    assert('a fence with no processor keeps the normal code-block rendering',
+      content.querySelectorAll('.cm-lp-plugin-block').length === 1 && content.textContent.includes('const x = 1;'));
+    assert('the widget holds rendered content (data-action guard applies)',
+      widget?.closest('.cm-lp-plugin-block') === widget);
+
+    // Cursor into the block: Obsidian shows the source, and the render child unloads.
+    view.focus();
+    view.dispatch({ selection: { anchor: view.state.doc.line(4).from } });
+    await tick(30);
+    assert('cursor inside the fence shows its source instead of the widget',
+      content.querySelectorAll('.cm-lp-plugin-block').length === 0 && content.textContent.includes('sort by due'));
+    assert('destroying the widget unloads the MarkdownRenderChild', seen.unloaded === 1, `unloaded=${seen.unloaded}`);
+
+    // Cursor out again: the widget comes back.
+    view.dispatch({ selection: { anchor: view.state.doc.length } });
+    await tick(30);
+    assert('cursor leaving the fence renders the widget again',
+      content.querySelectorAll('.cm-lp-plugin-block').length === 1 && seen.loaded === 2);
+
+    // Plugin unload drops the processor: the fence goes back to code.
+    p.unload();
+    await tick(80);
+    assert('unregistering the processor turns the widget back into code',
+      content.querySelectorAll('.cm-lp-plugin-block').length === 0 && seen.unloaded === 2);
+    handle.destroy();
+    editorHandles.delete('leaf-1');
+  }
+
+  // ── 2. WorkspaceLeaf.detach() closes the tab it shows ─────────────────
+  {
+    const p = new Plugin(app, { id: 'view-plugin', dir: '/tmp/vp' });
+    await p.load();
+    const events = { opened: 0, closed: 0 };
+    class ProbeView extends ItemView {
+      getViewType() { return 'probe-view'; }
+      getDisplayText() { return 'Probe'; }
+      async onOpen() { events.opened++; }
+      async onClose() { events.closed++; }
+    }
+    p.registerView('probe-view', (leaf) => new ProbeView(leaf));
+    const pane = () => findNodeById(state.workspace.root, 'leaf-1');
+
+    let savesByDetach = 0;
+    for (let i = 0; i < 3; i++) {
+      const leaf = app.workspace.getLeaf('tab');
+      await leaf.setViewState({ type: 'probe-view', active: true });
+      await tick(0);
+      const before = __calls.saves;
+      leaf.detach();
+      savesByDetach += __calls.saves - before;
+    }
+    assert('open + detach three views leaves no dead tabs',
+      pane().tabs.length === 1 && pane().tabs[0].id === 't1',
+      JSON.stringify(pane().tabs.map(t => t.type)));
+    assert('each detach ran the view onClose', events.opened === 3 && events.closed === 3,
+      JSON.stringify(events));
+    assert('each detach saves the layout', savesByDetach === 3, `saves=${savesByDetach}`);
+
+    // The note tab stays when the detached view was opened next to it.
+    const leaf = app.workspace.getLeaf('tab');
+    await leaf.setViewState({ type: 'probe-view' });
+    pane().activeTabId = 't1'; // user went back to the note
+    leaf.detach();
+    assert('detach closes the tab the view was mounted in, not the active note',
+      pane().tabs.length === 1 && pane().tabs[0].id === 't1');
+
+    // A bulk unload (quit, vault switch, plugin reconcile) keeps the tab.
+    const leaf2 = app.workspace.getLeaf('tab');
+    await leaf2.setViewState({ type: 'probe-view' });
+    window._pluginsShuttingDown = true;
+    leaf2.detach();
+    window._pluginsShuttingDown = false;
+    assert('detach during a bulk plugin unload keeps the tab for the reload',
+      pane().tabs.length === 2 && pane().tabs[1].type === 'probe-view');
+    pane().tabs = pane().tabs.filter(t => t.id === 't1');
+    pane().activeTabId = 't1';
+    p.unload();
+  }
+
+  // ── 3. MarkdownView DOM shape + active-leaf-change per tab ────────────
+  {
+    renderEditorForActiveTab('leaf-1');
+    const leafContent = document.querySelector('.workspace-leaf[data-leaf-id="leaf-1"] .workspace-leaf-content');
+    const mdView = app.workspace.getActiveViewOfType(ItemView);
+    assert('getActiveViewOfType(ItemView) returns the MarkdownView', mdView instanceof MarkdownView);
+    assert('MarkdownView.containerEl is the leaf .workspace-leaf-content', mdView?.containerEl === leafContent);
+    assert('leaf content carries data-type="markdown"', leafContent.dataset.type === 'markdown');
+    // Editing Toolbar (top style) looks up its host like this (Le() in its bundle).
+    const host = mdView?.containerEl?.querySelector('.markdown-source-view');
+    assert('.markdown-source-view.mod-cm6 exists under containerEl (toolbar host)',
+      host === _leafEl('leaf-1', 'editor-content') && host.classList.contains('mod-cm6') &&
+      host.classList.contains('is-live-preview'));
+
+    const fired = { active: 0, layout: 0 };
+    app.workspace.on('active-leaf-change', () => fired.active++);
+    app.workspace.on('layout-change', () => fired.layout++);
+    state.workspace.root.tabs.push({ id: 't2', title: 'Other', type: 'md', path: 'Other.md', content: 'x' });
+    state.workspace.root.activeTabId = 't2';
+    renderEditorForActiveTab('leaf-1');
+    assert('switching tabs inside one pane fires active-leaf-change', fired.active === 1, JSON.stringify(fired));
+    state.workspace.root.tabs[1].readingView = true;
+    renderEditorForActiveTab('leaf-1');
+    assert('switching to reading view fires layout-change', fired.layout === 1 && fired.active === 1, JSON.stringify(fired));
+
+    state.workspace.root.tabs.push({ id: 't3', title: 'Graph', type: 'graph' });
+    state.workspace.root.activeTabId = 't3';
+    renderEditorForActiveTab('leaf-1');
+    assert('a non-note tab drops the source-view classes and sets its type',
+      leafContent.dataset.type === 'graph' && !_leafEl('leaf-1', 'editor-content').classList.contains('markdown-source-view'));
+  }
+
+  // 4. MarkdownRenderer output carries no whitespace text between blocks.
+  // The backend fragment ends with "\n"; Dataview's inline query
+  // (renderCompactMarkdown) unwraps a lone <p> into a span and kept that
+  // newline in front of the value, which `white-space: pre-line` showed as a
+  // line break. Same steps as Dataview, through the real render path.
+  {
+    const hadTauri = !!window.__TAURI__;
+    window.__TAURI__ = window.__TAURI__ || {};
+    window.api = window.api || {};
+    const prevFragment = window.api.renderMarkdownFragment;
+    window.api.renderMarkdownFragment = async () => '<p>active</p>\n';
+    try {
+      const { MarkdownRenderer } = window.__obsidianModule;
+      const host = document.createElement('p');
+      host.style.whiteSpace = 'pre-line';
+      document.body.appendChild(host);
+      const sub = host.appendChild(document.createElement('span'));
+      await MarkdownRenderer.render(window.__pluginApp, 'active', sub, 'Dataview.md', null);
+      const paragraph = sub.querySelector(':scope > p');
+      if (sub.children.length === 1 && paragraph) {
+        while (paragraph.firstChild) sub.appendChild(paragraph.firstChild);
+        sub.removeChild(paragraph);
+      }
+      assert('an unwrapped one-paragraph render has no stray newline',
+        sub.textContent === 'active', JSON.stringify(sub.textContent));
+      host.remove();
+    } finally {
+      window.api.renderMarkdownFragment = prevFragment;
+      if (!hadTauri) delete window.__TAURI__;
+    }
+  }
+
+  // 5. Editor formatting methods plugins call (Editing Toolbar's buttons).
+  // Obsidian's runtime Editor has them; without them the button's async
+  // handler threw and the click did nothing. The editor here is NOT the
+  // active leaf's, so the edit must land on the shim's own view.
+  {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const handle = JasperEditor.create(host, { initialDoc: 'word\nline', mode: 'source' });
+    const { Editor } = window.__obsidianModule;
+    const ed = new Editor(handle);
+    ed.setSelection({ line: 0, ch: 0 }, { line: 0, ch: 4 });
+    let threw = null;
+    try {
+      ed.toggleMarkdownFormatting('bold');
+      ed.toggleMarkdownFormatting('italic');
+      ed.setSelection({ line: 1, ch: 0 }, { line: 1, ch: 0 });
+      ed.toggleBulletList();
+    } catch (err) { threw = String(err); }
+    assert('Editor.toggleMarkdownFormatting / toggleBulletList edit the shim\'s own editor',
+      !threw && ed.getValue() === '***word***\n- line', threw || JSON.stringify(ed.getValue()));
+    ed.setSelection({ line: 0, ch: 3 }, { line: 0, ch: 7 });
+    ed.toggleMarkdownFormatting('bold');
+    assert('toggleMarkdownFormatting toggles off', ed.getLine(0) === '*word*', JSON.stringify(ed.getLine(0)));
+    ed.setSelection({ line: 1, ch: 0 }, { line: 1, ch: 0 });
+    ed.toggleNumberList();
+    ed.toggleCheckList(true);
+    assert('toggleNumberList then toggleCheckList', ed.getLine(1) === '- [ ] line', JSON.stringify(ed.getLine(1)));
+    handle.destroy?.();
+    host.remove();
+  }
+
+  const out = document.getElementById('output');
+  results.forEach(r => {
+    const pre = document.createElement('pre');
+    pre.textContent = `${r.pass ? 'PASS' : 'FAIL'}  ${r.label}${r.detail ? ' (' + r.detail + ')' : ''}`;
+    out.appendChild(pre);
+  });
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_DETAILS__ = results;
+})().catch(err => {
+  results.push({ pass: false, label: 'test harness threw', detail: String(err && err.stack || err) });
+  window.__TEST_RESULT__ = 'FAIL';
+  window.__TEST_FAILURES__ = (failures || 0) + 1;
+  window.__TEST_DETAILS__ = results;
+});
+</script>
+</body>
+</html>

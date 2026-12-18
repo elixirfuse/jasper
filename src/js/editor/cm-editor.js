@@ -40,6 +40,7 @@ import {
 import { findExtension } from "./find-panel.js";
 import { highlightCompletion } from "./highlight-complete.js";
 import { livePreviewExtension } from "./live-preview/index.js";
+import { refreshPluginBlocksEffect } from "./live-preview/state.js";
 import { slashSuggestExtension } from "./slash-suggest-ext.js";
 import { listHangIndent } from "./list-hang-indent.js";
 import { hoverFoldGutter } from "./fold-hover.js";
@@ -695,6 +696,7 @@ function livePreviewExt(mode, lpOpts) {
 // selection's .constructor (an undocumented CM6 internal).
 export {
   create,
+  refreshPluginBlocksEffect,
   getCM,
   Vim,
   EditorSelection,
@@ -709,6 +711,7 @@ export {
 };
 export default {
   create,
+  refreshPluginBlocksEffect,
   getCM,
   Vim,
   EditorSelection,

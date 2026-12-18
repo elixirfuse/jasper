@@ -10,6 +10,7 @@ import {
   livePreviewConfigFacet,
   livePreviewDocField,
   overlapsSelection,
+  refreshPluginBlocksEffect,
   setFocusEffect,
   setRustLivePreviewEffect,
 } from "./state.js";
@@ -30,6 +31,7 @@ import {
   isImageTarget,
   MermaidBlockWidget,
   NoteEmbedWidget,
+  PluginCodeBlockWidget,
   resolveEmbedMediaUrl,
   TableBlockWidget,
 } from "./widgets_blocks.js";
@@ -72,8 +74,20 @@ function buildBlockDecorations(state) {
     }
   }
 
+  // Fence languages a community plugin renders (Dataview, Tasks, ...).
+  const pluginLangs = typeof globalThis._pluginCodeBlockLanguages === "function"
+    ? globalThis._pluginCodeBlockLanguages()
+    : null;
+
   for (const b of doc.blocks) {
-    if (b.kind === "horizontal_rule") {
+    if (b.kind === "code_block" && !b.is_mermaid && pluginLangs && pluginLangs.has(b.lang)) {
+      // Obsidian shows the processor's output as a block widget and the
+      // fence source once the cursor enters it.
+      if (!overlapsSelection(state, b.from, b.to, hasFocus)) {
+        const code = textDoc.sliceString(b.code_from, b.code_to);
+        pushBlockReplace(b.from, b.to, new PluginCodeBlockWidget(b.lang, code, b.from));
+      }
+    } else if (b.kind === "horizontal_rule") {
       if (!overlapsSelection(state, b.from, b.to, hasFocus)) {
         pushBlockReplace(b.from, b.to, new HrWidget(b.from, b.to));
       }
@@ -181,7 +195,8 @@ export const livePreviewBlockField = StateField.define({
     if (!nextDoc) return value;
     // tr.reconfigured: a settings change (properties_display) reaches open
     // editors as a prefs reconfigure, with no doc or selection change.
-    if (tr.docChanged || tr.selection || tr.reconfigured || prevDoc !== nextDoc || prevFocus !== nextFocus) {
+    const refresh = tr.effects.some((e) => e.is(refreshPluginBlocksEffect));
+    if (refresh || tr.docChanged || tr.selection || tr.reconfigured || prevDoc !== nextDoc || prevFocus !== nextFocus) {
       return buildBlockDecorations(tr.state);
     }
     return value;

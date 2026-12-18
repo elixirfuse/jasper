@@ -151,6 +151,21 @@ window._reconfigurePluginEditorExtensions = function _reconfigurePluginEditorExt
   });
 };
 
+// A plugin code-block processor was registered or removed: rebuild the
+// Live Preview block widgets of every open editor (the doc did not change,
+// so the block field would not rebuild on its own).
+window._refreshLivePreviewPluginBlocks = function _refreshLivePreviewPluginBlocks() {
+  const effect = window.JasperEditor?.refreshPluginBlocksEffect;
+  if (!effect) return;
+  editorHandles.forEach((handle) => {
+    const view = handle && typeof handle._view === 'function' ? handle._view() : null;
+    if (!view) return;
+    try { view.dispatch({ effects: effect.of(null) }); } catch (err) {
+      console.warn('[plugins] live preview refresh failed', err);
+    }
+  });
+};
+
 // Vault-config keys that drive the CM6 prefs compartment (cm-editor.js
 // prefsExtensions). Missing keys fall back to the bundle's DEFAULT_PREFS.
 const EDITOR_PREF_KEYS = [
@@ -288,11 +303,16 @@ function toggleVimMode(on) {
 // Wrap (or unwrap) the CM6 selection with a marker pair (EH-0016 ⌘B/⌘I bold/
 // italic). If the selection already has the marker on both sides, it is removed
 // (toggle off). Operates through the live editor handle's CM6 view dispatch; a
-// no-op when no editor is mounted (e.g. reading/graph view).
-function wrapSelection(marker) {
-  const handle = getEditorHandle(_activeLeaf().id);
-  if (!handle) return;
-  const view = handle._view && handle._view();
+// no-op when no editor is mounted (e.g. reading/graph view). `targetView`
+// names a specific CM6 view (the plugin Editor shim's own editor, which need
+// not be the active leaf's); omitted, it is the active leaf's editor.
+function wrapSelection(marker, targetView) {
+  let view = targetView;
+  if (!view) {
+    const handle = getEditorHandle(_activeLeaf().id);
+    if (!handle) return;
+    view = handle._view && handle._view();
+  }
   if (!view) return;
   const editorState = view.state;
   // Prefer the named EditorSelection factory exported from the CM6 bundle;

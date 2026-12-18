@@ -450,9 +450,14 @@ async function _shutdownPlugins() {
   if (typeof window._unloadAllPlugins !== 'function') return;
   const app = window.__pluginApp;
   if (!app) return;
+  // Read by workspace_bridge.js _detachPluginLeaf: a detachLeavesOfType in
+  // onunload must not close tabs the reload (or the next launch) restores.
+  window._pluginsShuttingDown = true;
   try {
     await window._unloadAllPlugins(app);
   } catch (err) {
     console.error('[plugins] _shutdownPlugins failed:', err);
+  } finally {
+    window._pluginsShuttingDown = false;
   }
 }

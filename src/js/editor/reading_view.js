@@ -325,6 +325,9 @@ let _rerenderRvTimer = null;
 window._rerenderOpenReadingViews = function _rerenderOpenReadingViews() {
   clearTimeout(_rerenderRvTimer);
   _rerenderRvTimer = setTimeout(() => {
+    // Same trigger for the editing view: a new code-block processor turns
+    // its fences into Live Preview widgets.
+    window._refreshLivePreviewPluginBlocks?.();
     if (typeof state === 'undefined' || !state?.workspace?.root || typeof getAllLeafIds !== 'function') return;
     for (const leafId of getAllLeafIds(state.workspace.root)) {
       const leaf = findNodeById(state.workspace.root, leafId);
@@ -382,6 +385,13 @@ window._renderMarkdown = async function _renderMarkdownForPlugin(markdown, el, s
       // wrapper so post-processors never run twice over what was there.
       const target = el.firstChild ? el.appendChild(document.createElement('div')) : el;
       target.innerHTML = _sanitizeHtml(html);
+      // The backend ends each block with "\n". Obsidian's renderer leaves no
+      // whitespace text between blocks, and plugins rely on it: Dataview
+      // unwraps a lone <p> into an inline span, which then started with that
+      // newline and broke onto its own line under `white-space: pre-line`.
+      for (const node of Array.from(target.childNodes)) {
+        if (node.nodeType === Node.TEXT_NODE && !node.nodeValue.trim()) node.remove();
+      }
       await _rewriteMediaSrcs(target);
       if (target.isConnected && typeof runPostProcessors === 'function') {
         await runPostProcessors(target, sourcePath || '');

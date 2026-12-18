@@ -6,6 +6,9 @@ import { parseLivePreviewFallback } from "./fallback-parser.js";
 
 export const setRustLivePreviewEffect = StateEffect.define();
 export const setFocusEffect = StateEffect.define();
+// A plugin registered or removed a code-block processor: rebuild the block
+// widgets (the set of rendered fence languages changed, the doc did not).
+export const refreshPluginBlocksEffect = StateEffect.define();
 
 export const livePreviewConfigFacet = Facet.define({
   combine: (vals) => (vals.length ? vals[vals.length - 1] : {}),

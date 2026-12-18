@@ -1724,3 +1724,87 @@ fn the_importer_registers_with_no_extensions_and_the_default_folder() {
     assert!(importer.extensions().is_empty());
     assert_eq!(importer.default_output_folder(), "OneNote");
 }
+
+#[test]
+fn a_next_link_back_to_the_same_page_stops_the_walk() {
+    // A server whose nextLink points at the page just read recursed once
+    // per request until the stack overflowed.
+    let url = format!("{GRAPH_ROOT}/me/onenote/notebooks");
+    let transport = Scripted {
+        routes: vec![(
+            "/onenote/notebooks".to_string(),
+            Answer::Sequence(Mutex::new(vec![json_response(
+                200,
+                &json!({ "value": [], "@odata.nextLink": url.clone() }),
+            )])),
+        )],
+        requests: Mutex::new(Vec::new()),
+    };
+    let client = GraphClient::with_time(&transport, "t", Arc::new(|_| {}));
+    let error = client
+        .fetch_wrapped(None, &url, &mut Vec::new())
+        .unwrap_err();
+    assert!(error.to_string().contains("did not advance"), "{error}");
+    assert_eq!(transport.request_count(), 1);
+}
+
+#[test]
+fn an_endless_chain_of_section_groups_stops_at_the_depth_cap() {
+    // Every group's own collection holds one more group with a fresh URL.
+    let transport = Scripted {
+        routes: vec![
+            (
+                "/onenote/notebooks".to_string(),
+                Answer::Sequence(Mutex::new(vec![notebooks_answer(json!({
+                    "value": [notebook_json(
+                        "notebook",
+                        "Work",
+                        json!([group_json("g0", "G0", json!([]), json!([]))]),
+                        json!([]),
+                    )]
+                }))])),
+            ),
+            (
+                "/onenote/sectionGroups/".to_string(),
+                Answer::Dynamic(Arc::new(|request| {
+                    let id = request
+                        .url
+                        .split("/sectionGroups/")
+                        .nth(1)
+                        .and_then(|rest| rest.split('/').next())
+                        .unwrap_or_default();
+                    let k: u64 = id.trim_start_matches('g').parse().unwrap_or(0);
+                    let next = format!("g{}", k + 1);
+                    json_response(
+                        200,
+                        &json!({ "value": [group_json(&next, &next, json!([]), json!([]))] }),
+                    )
+                })),
+            ),
+        ],
+        requests: Mutex::new(Vec::new()),
+    };
+    let handle = std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || {
+            let client = GraphClient::with_time(&transport, "t", Arc::new(|_| {}));
+            let ctx = ImportContext::new();
+            let notebooks = read_notebooks(&client, &ctx).unwrap();
+            let mut depth = 0;
+            let mut level = &notebooks[0].groups;
+            while let Some(group) = level.first() {
+                depth += 1;
+                level = &group.groups;
+            }
+            let capped = ctx.log().iter().any(|e| {
+                e.reason
+                    .as_deref()
+                    .is_some_and(|r| r.contains("levels deep"))
+            });
+            (depth, capped)
+        })
+        .unwrap();
+    let (depth, capped) = handle.join().expect("no stack overflow");
+    assert!(capped, "the cap is reported");
+    assert_eq!(depth, MAX_SECTION_GROUP_DEPTH);
+}

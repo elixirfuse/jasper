@@ -492,21 +492,37 @@ fn read_notebooks(client: &GraphClient<'_>, ctx: &ImportContext) -> Result<Vec<N
     // they are read.
     for notebook in &mut notebooks {
         for group in &mut notebook.groups {
-            fetch_nested_section_groups(client, ctx, group)?;
+            fetch_nested_section_groups(client, ctx, group, 1)?;
         }
     }
     Ok(notebooks)
 }
 
+/// Deepest section-group nesting read. Each level is a request and a stack
+/// frame here and in `walk_sections`, and the URLs come from the server,
+/// which could nest fresh groups forever. OneNote nests a few levels.
+const MAX_SECTION_GROUP_DEPTH: usize = 32;
+
 fn fetch_nested_section_groups(
     client: &GraphClient<'_>,
     ctx: &ImportContext,
     group: &mut SectionGroup,
+    depth: usize,
 ) -> Result<()> {
     // The parent expand reaches only one level deep; every group's own
     // section-group collection is re-read (expanded with both its child
     // groups and its sections) the way the reference does.
     if group.groups_url.is_empty() {
+        return Ok(());
+    }
+    if depth >= MAX_SECTION_GROUP_DEPTH {
+        group.groups.clear();
+        ctx.report_failed(
+            format!("Section group {}", group.name),
+            Some(format!(
+                "section groups nested more than {MAX_SECTION_GROUP_DEPTH} levels deep; deeper groups skipped"
+            )),
+        );
         return Ok(());
     }
     let url = format!(
@@ -518,7 +534,7 @@ fn fetch_nested_section_groups(
     client.fetch_wrapped(Some(ctx), &url, &mut raw)?;
     group.groups = raw.iter().map(parse_section_group).collect();
     for child in &mut group.groups {
-        fetch_nested_section_groups(client, ctx, child)?;
+        fetch_nested_section_groups(client, ctx, child, depth + 1)?;
     }
     Ok(())
 }

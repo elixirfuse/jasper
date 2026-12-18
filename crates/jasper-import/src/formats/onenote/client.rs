@@ -224,28 +224,43 @@ impl<'a> GraphClient<'a> {
     }
 
     /// Every page of a Graph list endpoint, following `@odata.nextLink`
-    /// links through the same retry policy.
+    /// links through the same retry policy. A loop, not recursion: the
+    /// links come from the server, which could hand out fresh ones forever
+    /// (one stack frame each) or point back at a page already read.
     pub(crate) fn fetch_wrapped(
         &self,
         ctx: Option<&ImportContext>,
         url: &str,
         out: &mut Vec<Json>,
     ) -> Result<()> {
-        let response = self.send(ctx, url)?;
-        let value: Json = serde_json::from_slice(&response.body)
-            .map_err(|e| ImportError::Network(format!("invalid JSON response: {e}")))?;
-        let items = value
-            .get("value")
-            .and_then(Json::as_array)
-            .ok_or_else(|| {
-                ImportError::Network("Expected response to have a 'value' property".to_string())
-            })?
-            .clone();
-        out.extend(items);
-        if let Some(next) = value.get("@odata.nextLink").and_then(Json::as_str) {
-            self.fetch_wrapped(ctx, next, out)?;
+        let mut seen = std::collections::HashSet::new();
+        let mut url = url.to_string();
+        loop {
+            if ctx.is_some_and(|ctx| ctx.should_stop()) {
+                return Err(ImportError::Cancelled);
+            }
+            seen.insert(url.clone());
+            let response = self.send(ctx, &url)?;
+            let value: Json = serde_json::from_slice(&response.body)
+                .map_err(|e| ImportError::Network(format!("invalid JSON response: {e}")))?;
+            let items = value
+                .get("value")
+                .and_then(Json::as_array)
+                .ok_or_else(|| {
+                    ImportError::Network("Expected response to have a 'value' property".to_string())
+                })?
+                .clone();
+            out.extend(items);
+            let Some(next) = value.get("@odata.nextLink").and_then(Json::as_str) else {
+                return Ok(());
+            };
+            if seen.contains(next) {
+                return Err(ImportError::Network(
+                    "Graph pagination did not advance (repeated @odata.nextLink)".into(),
+                ));
+            }
+            url = next.to_string();
         }
-        Ok(())
     }
 
     fn grow_attachment_spacing(&self) {

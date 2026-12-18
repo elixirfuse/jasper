@@ -48,6 +48,22 @@ window.api = {
     memFiles.set(rel, new TextDecoder().decode(bytes));
   },
   createFolder: async (_rel) => {},
+  // fsio::list_dir_at: names one level below `rel`.
+  listDir: async (rel) => {
+    const prefix = rel ? rel + '/' : '';
+    const files = new Set();
+    const folders = new Set();
+    for (const k of memFiles.keys()) {
+      if (!k.startsWith(prefix)) continue;
+      const rest = k.slice(prefix.length);
+      if (rest.includes('/')) folders.add(rest.slice(0, rest.indexOf('/')));
+      else files.add(rest);
+    }
+    if (rel && !files.size && !folders.size) throw { code: 'NotFound', message: 'not found' };
+    const entries = [...files].map(name => ({ name, kind: 'file', size: 0, mtime_ms: 0 }))
+      .concat([...folders].map(name => ({ name, kind: 'folder', size: 0, mtime_ms: 0 })));
+    return { entries, truncated: false };
+  },
   deleteEntry: async (rel) => { memFiles.delete(rel); },
   renameEntry: async (oldRel, newRel) => {
     const val = memFiles.get(oldRel);

@@ -194,6 +194,7 @@ pub fn run() {
             commands::read_vault_tree,
             commands::read_file,
             commands::get_file_stat,
+            commands::list_dir,
             commands::get_vault_fs_info,
             commands::write_file,
             commands::create_note,

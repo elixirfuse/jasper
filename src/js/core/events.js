@@ -17,7 +17,7 @@
 // count too.
 function _isRenderedNoteContent(el) {
   return !!(el && typeof el.closest === 'function' && el.closest(
-    '.reading-view-body, .page-preview, .canvas-node-markdown, .cm-lp-html, .cm-callout .callout-content, .cm-lp-note-embed-body',
+    '.reading-view-body, .page-preview, .canvas-node-markdown, .cm-lp-html, .cm-callout .callout-content, .cm-lp-note-embed-body, .cm-lp-plugin-block',
   ));
 }
 

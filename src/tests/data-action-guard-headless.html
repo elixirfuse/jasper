@@ -156,6 +156,9 @@ function runTests() {
     ['cm-lp-html', 'lp-html'],
     ['cm-callout', 'lp-callout'],
     ['cm-lp-note-embed-body', 'lp-embed'],
+    // A plugin code-block widget (Dataview, Tasks) can hold note text the
+    // plugin rendered through MarkdownRenderer.
+    ['cm-lp-plugin-block', 'lp-plugin-block'],
   ];
   for (const [cls, id] of lpHosts) {
     const host = document.createElement('div');

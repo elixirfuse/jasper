@@ -368,6 +368,9 @@ window.__TAURI__ = { event: { listen: () => Promise.resolve(() => {}) }, window:
       jLeaf.tabs.length === 1 && jLeaf.tabs[0].type === 'board' && loaded === 'folder/Alpha.md');
     loaded = null;
     delete jLeaf.tabs[0].viewState;
+    // A restored tab has no view mounted yet (re-rendering a mounted tab
+    // keeps its view, as Obsidian keeps a leaf's view of the same type).
+    window._unmountPluginViewInLeaf('leaf-1');
     window.renderEditorForActiveTab('leaf-1');
     await sleep(20);
     assert('a restored plugin tab loads its file from tab.path', loaded === 'folder/Alpha.md');

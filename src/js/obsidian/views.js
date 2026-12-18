@@ -204,10 +204,13 @@ class MarkdownView extends TextFileView {
   set editor(v) {
     this._standaloneEditor = v;
   }
+  // Obsidian's MarkdownView.containerEl is the leaf's `.workspace-leaf-content`
+  // (view header + content); plugins query down from it for
+  // `.markdown-source-view`, `.cm-editor` and `.view-header`.
   get containerEl() {
     if (this._jasperLeafId && typeof _leafEl === 'function') {
       const dom = _leafEl(this._jasperLeafId, 'editor-content');
-      if (dom) return dom;
+      if (dom) return dom.closest('.workspace-leaf-content') || dom;
     }
     return this._fallbackContainerEl || (this._fallbackContainerEl = document.createElement('div'));
   }
@@ -320,13 +323,17 @@ class WorkspaceLeaf {
       await this._view.onLoadFile(file instanceof TFile ? file : new TFile(this.app?.vault, path));
     }
   }
+  // Closes the tab this leaf shows (workspace_bridge.js _detachPluginLeaf),
+  // which also runs the view's onClose + unload.
   detach() {
+    if (typeof window._detachPluginLeaf === 'function' && window._detachPluginLeaf(this)) {
+      this._view = null;
+      return;
+    }
     if (this._view && typeof this._view.unload === 'function') {
       try { this._view.unload(); } catch (_) {}
     }
-    if (typeof window._detachPluginLeaf === 'function') {
-      window._detachPluginLeaf(this);
-    }
+    this._view = null;
   }
   getDisplayText() { return this.view?.getDisplayText?.() || ''; }
   getIcon() { return this.view?.getIcon?.() || 'document'; }

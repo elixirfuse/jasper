@@ -1105,7 +1105,9 @@
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--duration-normal) var(--ease-standard), transform var(--duration-normal) var(--ease-standard);
-  white-space: nowrap;
+  /* Short messages stay on one line; long ones wrap at max-width. */
+  width: max-content;
+  overflow-wrap: anywhere;
 }
 #toast.show {
   opacity: 1;

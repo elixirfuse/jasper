@@ -252,3 +252,18 @@ test('window.require is the plugin\'s own require, only while main.js is evaluat
   expect(r.capturedStillRestricted).toBe('JASPER_UNSUPPORTED_MODULE');
   expect(r.capturedObsidian).toBe(true);
 });
+
+test('a long toast wraps inside its box and a short one stays on one line', async ({ page }) => {
+  await page.goto('/index.html');
+  const r = await page.evaluate(() => {
+    const t = document.getElementById('toast');
+    const measure = (text) => {
+      t.textContent = text;
+      return { over: t.scrollWidth - t.clientWidth, w: t.offsetWidth, h: t.offsetHeight };
+    };
+    const short = measure('Saved');
+    const long = measure(I18n.t('notice.plugins_failed_to_load', { names: 'Git, Importer, Claudian' }));
+    return { shortOver: short.over, longOver: long.over, taller: long.h > short.h, narrow: short.w < 120 };
+  });
+  expect(r).toEqual({ shortOver: 0, longOver: 0, taller: true, narrow: true });
+});

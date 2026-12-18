@@ -21,16 +21,20 @@ function registerWatcherListener() {
 
     for (const change of changes) _applyWatcherChangeToTabs(change && change.rel_path);
 
+    // The plugin file list before this batch, to tell a 'renamed' path that
+    // appeared from one that was rewritten (see _resolveRenamedChanges).
+    const knownBefore = new Set((window.__pluginApp && window.__pluginApp._fileList) || []);
     await reloadVaultTree();
     if (typeof scheduleSidebarViewsRefresh === 'function') scheduleSidebarViewsRefresh();
+    const resolved = window.__pluginApp ? await _resolveRenamedChanges(changes, knownBefore) : [];
 
     // Plugin API contract (docs/PLUGIN.md): refresh metadataCache mirror for
     // modified/created/removed files, then fire app.vault events.
     if (window.__pluginApp?.metadataCache && typeof api.getFileCachedMetadata === 'function') {
       const mc = window.__pluginApp.metadataCache;
       const seenPaths = new Set();
-      for (const change of changes) {
-        if (!change || !change.rel_path || seenPaths.has(change.rel_path)) continue;
+      for (const change of resolved) {
+        if (seenPaths.has(change.rel_path)) continue;
         seenPaths.add(change.rel_path);
         if (change.kind === 'removed') {
           mc._removeFile(change.rel_path);
@@ -44,10 +48,10 @@ function registerWatcherListener() {
     }
 
     if (window.__pluginApp?.vault) {
-      const kindMap = { created: 'create', modified: 'modify', removed: 'delete', renamed: 'rename' };
-      for (const change of changes) {
-        const evName = change && kindMap[change.kind];
-        if (evName && change.rel_path) {
+      const kindMap = { created: 'create', modified: 'modify', removed: 'delete' };
+      for (const change of resolved) {
+        const evName = kindMap[change.kind];
+        if (evName) {
           // The held instance (files.js _heldFile), so a plugin that stored
           // the TFile finds the same object; a removed path gets its last one.
           window.__pluginApp.vault.trigger(evName, _heldFile(window.__pluginApp.vault, change.rel_path));
@@ -55,6 +59,41 @@ function registerWatcherListener() {
       }
     }
   });
+}
+
+// A watcher 'renamed' entry names ONE path and never the old one: notify
+// reports each side of a rename on its own, and on macOS an atomic save is a
+// rename of a dot-prefixed temp file (filtered out) over the note. Obsidian's
+// vault 'rename' passes (file, oldPath), and plugin handlers read it (Kanban,
+// Excalidraw and Templater call oldPath.startsWith), so 'rename' is never
+// fired from here. Each 'renamed' path becomes what the disk says now:
+// present and known before = 'modified', present and new = 'created', gone
+// and known before = 'removed', gone and never known = nothing. Other kinds
+// pass through. A stat failure other than "not found" drops the entry.
+async function _resolveRenamedChanges(changes, knownBefore) {
+  const out = [];
+  for (const change of changes) {
+    if (!change || !change.rel_path) continue;
+    if (change.kind !== 'renamed') {
+      out.push(change);
+      continue;
+    }
+    const p = change.rel_path;
+    const known = knownBefore.has(p) || knownBefore.has(p + '/');
+    let present;
+    try {
+      await api.getFileStat(p);
+      present = true;
+    } catch (err) {
+      const missing = err && (err.code === 'NotFound'
+        || (err.code === 'Io' && /no such file or directory|os error 2\b/i.test(String(err.message || ''))));
+      if (!missing) continue;
+      present = false;
+    }
+    if (present) out.push({ kind: known ? 'modified' : 'created', rel_path: p });
+    else if (known) out.push({ kind: 'removed', rel_path: p });
+  }
+  return out;
 }
 
 // Subscribe to `vault://plugin-data-changed`: notify the loaded plugin's

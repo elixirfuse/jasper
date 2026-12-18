@@ -3,7 +3,9 @@
 // - adapter.list() lists one folder from disk (list_dir), dot-folders too
 //   (Iconize lists its icon packs under configDir);
 // - the sync fs shim (existsSync/statSync/readdirSync) agrees with the async
-//   adapter for dot-paths.
+//   adapter for dot-paths;
+// - a watcher 'renamed' entry never becomes a vault 'rename' without an old
+//   path (Kanban/Excalidraw/Templater call oldPath.startsWith).
 const { test, expect } = require('@playwright/test');
 const { freshApp } = require('./fixtures/vault-disk-stub.js');
 
@@ -125,4 +127,66 @@ test('sync fs calls agree with the async adapter for dot-paths', async ({ page }
     root: ['.jasper', 'Projects', 'Top.md'],
     visible: [{ exists: true, isDir: false }, { exists: true, isDir: true }],
   });
+});
+
+test("a watcher 'renamed' entry fires create/modify/delete, never rename without an old path", async ({ page }) => {
+  await freshApp(page, LIST);
+  const r = await page.evaluate(async () => {
+    const app = window.__pluginApp;
+    let batch = null;
+    window.__TAURI__ = { event: { listen: (name, cb) => {
+      if (name === 'vault://changed-batch') batch = cb;
+      return Promise.resolve(() => {});
+    } } };
+    registerWatcherListener();
+    // The tree the reload reads back is the fake disk.
+    api.readVaultTree = async () => [...window.__disk.entries()]
+      .filter(([k]) => !k.split('/').some(s => s.startsWith('.')))
+      .sort(([x], [y]) => (x < y ? -1 : 1))
+      .map(([k, v]) => ({
+        kind: v === 'dir' ? 'folder' : 'file',
+        name: k.split('/').pop(),
+        rel_path: k,
+        depth: k.split('/').length - 1,
+      }));
+    api.getFileCachedMetadata = async () => null;
+    // The plugin list mirrors the tree, as after boot.
+    VAULT = (await api.readVaultTree()).map(n => toVaultNode(n, new Set()));
+    app._fileList = _vaultPluginFileList();
+
+    const events = [];
+    const thrown = [];
+    for (const ev of ['create', 'modify', 'delete', 'rename']) {
+      app.vault.on(ev, (file, oldPath) => {
+        events.push([ev, file.path, oldPath === undefined ? 'no old path' : oldPath]);
+        // What Kanban / Excalidraw / Templater do with it.
+        if (ev === 'rename') try { oldPath.startsWith('x'); } catch (e) { thrown.push(e.message); }
+      });
+    }
+    const top = app.vault.getAbstractFileByPath('Top.md');
+    // macOS atomic save over Top.md (temp side filtered), a new note written
+    // the same way, an outside rename of Projects/Alpha.md (both sides), and
+    // a temp-like path that came and went within the batch.
+    window.__disk.set('Fresh.md', 'x');
+    window.__disk.delete('Projects/Alpha.md');
+    window.__disk.set('Projects/Moved.md', 'text');
+    await batch({ payload: [
+      { kind: 'renamed', rel_path: 'Top.md' },
+      { kind: 'renamed', rel_path: 'Fresh.md' },
+      { kind: 'renamed', rel_path: 'Projects/Alpha.md' },
+      { kind: 'renamed', rel_path: 'Projects/Moved.md' },
+      { kind: 'renamed', rel_path: 'Never.md' },
+      { kind: 'modified', rel_path: 'Projects/Moved.md' },
+    ] });
+    return { events, thrown, sameTop: events[0] && app.vault.getAbstractFileByPath('Top.md') === top };
+  });
+  expect(r.thrown).toEqual([]);
+  expect(r.events).toEqual([
+    ['modify', 'Top.md', 'no old path'],
+    ['create', 'Fresh.md', 'no old path'],
+    ['delete', 'Projects/Alpha.md', 'no old path'],
+    ['create', 'Projects/Moved.md', 'no old path'],
+    ['modify', 'Projects/Moved.md', 'no old path'],
+  ]);
+  expect(r.sameTop).toBe(true);
 });

@@ -71,6 +71,17 @@ pub async fn get_file_stat(rel: String, state: Session) -> Result<FileStat, Vaul
         .await
 }
 
+/// List ONE vault folder (dot-folders included) for the plugin adapter's
+/// `list()`. Read-only; containment, per-entry checks and the entry cap are
+/// `fsio::list_dir_at`'s.
+#[tauri::command]
+pub async fn list_dir(rel: String, state: Session) -> Result<fsio::DirListing, VaultError> {
+    crate::commands::helpers::blocking(move || {
+        with_root(&state, |root| fsio::list_dir_at(root, &rel))
+    })
+    .await
+}
+
 /// Vault-wide filesystem info surfaced to the frontend.
 #[tauri::command]
 pub fn get_vault_fs_info(state: Session) -> VaultFsInfo {

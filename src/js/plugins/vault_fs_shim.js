@@ -48,6 +48,12 @@ window._createVaultFsShim = function _createVaultFsShim(app) {
     return clean;
   }
 
+  // The vault adapter; `_isHiddenRel` is its global (obsidian/adapter.js
+  // loads before this file).
+  function _adapter() {
+    return app?.vault?.adapter;
+  }
+
   function _makeStat(st) {
     const isDir = st.type === 'folder';
     return {
@@ -190,15 +196,29 @@ window._createVaultFsShim = function _createVaultFsShim(app) {
     exists(p, cb) {
       promises.access(p).then(() => cb?.(true), () => cb?.(false));
     },
+    // The sync calls cannot ask the backend, so they answer from what is
+    // already known, on the same side the async adapter answers from:
+    // - visible paths: app._fileList (the vault tree; the watcher keeps it
+    //   current, so an outside change lags by one watcher batch);
+    // - dot-paths (plugin data under .jasper/...): what the adapter's own
+    //   async calls last saw on disk (adapter._seenStat / _seenChildren).
+    //   A dot-path no async call has touched yet reads as missing: call
+    //   fs.promises.stat / readdir (or the adapter) on it first.
     existsSync(p) {
       const rel = _resolveVaultRel(p);
       if (!rel) return true;
+      if (_isHiddenRel(rel)) return !!_adapter()?._seenStat?.(rel);
       const list = app._fileList || [];
       const dir = rel + '/';
       return list.includes(rel) || list.some(x => x === dir || x.startsWith(dir));
     },
     statSync(p) {
       const rel = _resolveVaultRel(p);
+      if (rel && _isHiddenRel(rel)) {
+        const st = _adapter()?._seenStat?.(rel);
+        if (!st) throw _enoent(p);
+        return _makeStat(st);
+      }
       const list = app._fileList || [];
       if (list.includes(rel)) {
         const st = app.metadataCache?._fileStats?.get(rel);
@@ -217,14 +237,20 @@ window._createVaultFsShim = function _createVaultFsShim(app) {
       const prefix = rel ? rel + '/' : '';
       const files = new Set();
       const folders = new Set();
-      for (const f of app._fileList || []) {
-        if (!f.startsWith(prefix)) continue;
-        const rest = f.slice(prefix.length);
-        if (!rest) continue;
-        const slash = rest.indexOf('/');
-        if (slash === -1) files.add(rest);
-        else folders.add(rest.slice(0, slash));
+      if (!_isHiddenRel(rel)) {
+        for (const f of app._fileList || []) {
+          if (!f.startsWith(prefix)) continue;
+          const rest = f.slice(prefix.length);
+          if (!rest) continue;
+          const slash = rest.indexOf('/');
+          if (slash === -1) files.add(rest);
+          else folders.add(rest.slice(0, slash));
+        }
       }
+      // Dot-children seen by the adapter (all children, under a dot-folder).
+      const seen = _adapter()?._seenChildren?.(rel);
+      for (const name of seen?.files || []) files.add(name);
+      for (const name of seen?.folders || []) folders.add(name);
       const out = [];
       for (const name of files) {
         out.push(opts?.withFileTypes ? { name, isFile: () => true, isDirectory: () => false } : name);

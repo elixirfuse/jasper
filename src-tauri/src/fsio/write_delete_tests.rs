@@ -107,3 +107,68 @@ fn delete_refuses_a_link_to_the_app_folder_or_out_of_the_vault() {
         "deleted outside the vault"
     );
 }
+
+// A link inside the vault is removed itself: deleting through it used to act
+// on the canonical path, so a link to a folder took the folder's contents.
+#[cfg(unix)]
+#[test]
+fn delete_removes_an_in_vault_link_not_its_target() {
+    let (_tmp, root) = vault();
+    fs::create_dir_all(root.join("folder")).unwrap();
+    fs::write(root.join("folder/keep.md"), "x").unwrap();
+    fs::write(root.join("real.md"), "x").unwrap();
+    std::os::unix::fs::symlink(root.join("real.md"), root.join("file-link.md")).unwrap();
+    std::os::unix::fs::symlink(root.join("folder"), root.join("dir-link")).unwrap();
+    std::os::unix::fs::symlink(root.join("real.md"), root.join("trash-link.md")).unwrap();
+
+    delete_at(&root, "file-link.md", "permanent").unwrap();
+    delete_at(&root, "dir-link", "permanent").unwrap();
+    delete_at(&root, "trash-link.md", "trash").unwrap();
+    for gone in ["file-link.md", "dir-link", "trash-link.md"] {
+        assert!(
+            fs::symlink_metadata(root.join(gone)).is_err(),
+            "{gone} still there"
+        );
+    }
+    assert!(
+        root.join("real.md").is_file(),
+        "the link's target file was deleted"
+    );
+    assert!(
+        root.join("folder/keep.md").is_file(),
+        "the link's target folder was emptied"
+    );
+    assert!(
+        fs::symlink_metadata(root.join(".trash/trash-link.md"))
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the trash holds the link, not its target"
+    );
+    // rmdir(path, false) on a link to a folder is refused, as Node's is.
+    std::os::unix::fs::symlink(root.join("folder"), root.join("dir-link2")).unwrap();
+    assert!(delete_at(&root, "dir-link2", "permanent-empty").is_err());
+    assert!(root.join("folder/keep.md").is_file());
+}
+
+// Containment is checked where the link lives: a name reached through a
+// folder link out of the vault is refused even when its target is back inside.
+#[cfg(unix)]
+#[test]
+fn delete_refuses_a_link_whose_location_is_outside_the_vault() {
+    let (_tmp, root) = vault();
+    fs::write(root.join("real.md"), "x").unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(root.join("real.md"), outside.path().join("back.md")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.join("out")).unwrap();
+
+    assert!(matches!(
+        delete_at(&root, "out/back.md", "permanent"),
+        Err(VaultError::OutsideVault)
+    ));
+    assert!(
+        root.join("real.md").is_file(),
+        "deleted through an outside link"
+    );
+    assert!(fs::symlink_metadata(outside.path().join("back.md")).is_ok());
+}

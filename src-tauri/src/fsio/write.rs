@@ -377,9 +377,20 @@ pub fn delete_at(root: &Path, rel: &str, mode: &str) -> Result<(), VaultError> {
             "the .jasper folder cannot be deleted".into(),
         ));
     }
+    // `abs` is the canonical path, so for a symlink it names the TARGET: a
+    // permanent delete of a link to a folder emptied that folder, and trash
+    // moved the target out of its place. Act on the link itself.
+    let link = link_location(root, rel)?;
+    let is_link = link.is_some();
+    let abs = link.unwrap_or(abs);
     match mode {
+        // A link is removed as a file entry (Windows directory links need
+        // remove_dir). Node's rmdir refuses a link, and so does permanent-empty.
+        "permanent" if is_link => {
+            std::fs::remove_file(&abs).or_else(|_| std::fs::remove_dir(&abs))?;
+        }
         "permanent-empty" => {
-            if !abs.is_dir() {
+            if is_link || !abs.is_dir() {
                 return Err(VaultError::InvalidPath(format!("not a folder: {rel}")));
             }
             // remove_dir fails on a non-empty folder ("Directory not empty").
@@ -406,6 +417,32 @@ pub fn delete_at(root: &Path, rel: &str, mode: &str) -> Result<(), VaultError> {
         }
     }
     Ok(())
+}
+
+/// Where `rel` itself lives when its last component is a symlink: the
+/// canonical parent joined with the link's name. `None` when it is not a
+/// link. The location must be inside the vault: a name reached through a
+/// folder link out of the vault is refused even if its target points back in.
+/// `rel` was already validated by `resolve_in_vault` (no `..`, no absolute).
+fn link_location(root: &Path, rel: &str) -> Result<Option<PathBuf>, VaultError> {
+    let lexical: PathBuf = Path::new(rel)
+        .components()
+        .filter(|c| matches!(c, std::path::Component::Normal(_)))
+        .collect();
+    let joined = root.join(&lexical);
+    let (Some(parent), Some(name)) = (joined.parent(), joined.file_name()) else {
+        return Ok(None);
+    };
+    // A link earlier in the path is a folder the name is reached through;
+    // canonicalizing the parent resolves those. Only the last one is removed.
+    let location = parent.canonicalize()?.join(name);
+    if !location.starts_with(root) {
+        return Err(VaultError::OutsideVault);
+    }
+    let is_link = std::fs::symlink_metadata(&location)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false);
+    Ok(is_link.then_some(location))
 }
 
 #[cfg(test)]

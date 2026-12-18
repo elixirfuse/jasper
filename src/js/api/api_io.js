@@ -27,6 +27,13 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // List ONE vault folder, dot-folders included ('' is the root):
+  // { entries: [{ name, kind: 'file' | 'folder', size, mtime_ms }], truncated }.
+  listDir(rel) {
+    return window.__TAURI__.core.invoke('list_dir', { rel })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // Vault-wide filesystem info: { case_insensitive }.
   getVaultFsInfo() {
     return window.__TAURI__.core.invoke('get_vault_fs_info')

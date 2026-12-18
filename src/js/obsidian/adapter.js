@@ -20,6 +20,20 @@ function _isHiddenRel(norm) {
   return norm.split('/').some(seg => seg.startsWith('.'));
 }
 
+function _parentRel(norm) {
+  const slash = norm.lastIndexOf('/');
+  return slash === -1 ? '' : norm.slice(0, slash);
+}
+
+// What this adapter's own async calls last saw on disk under a dot-path, so
+// the SYNC fs shim (vault_fs_shim.js existsSync/statSync/readdirSync) agrees
+// with it. Dot-paths only: visible paths answer from app._fileList, which the
+// watcher keeps current, while dot-paths get no watcher events at all. It is a
+// record, not the disk: a change made outside this adapter shows up after the
+// next async call on that path (stat, exists, list, write, mkdir, remove).
+const _DISK_SEEN_MAX = 50000;
+const _FOLDER_STAT = Object.freeze({ type: 'folder', ctime: 0, mtime: 0, size: 0 });
+
 // Obsidian's adapter rejects with Node fs errors (`err.code === 'ENOENT'`),
 // and plugins test that code. The backend reports a missing path as NotFound,
 // or as Io "No such file or directory" when a parent folder is missing.
@@ -34,6 +48,8 @@ function _adapterError(err, syscall, fullPath) {
     nodeCode = 'EEXIST';
   } else if (code === 'Io' && /directory not empty|os error (39|66|145)\b/i.test(message)) {
     nodeCode = 'ENOTEMPTY';
+  } else if (code === 'InvalidPath' && /^not a folder\b/.test(message)) {
+    nodeCode = 'ENOTDIR';
   }
   if (nodeCode) return _nodeError(nodeCode, _ERRTEXT[nodeCode], syscall, fullPath);
   const e = new Error(message || String(code || 'Unknown error'));
@@ -60,7 +76,83 @@ function _nodeError(code, text, syscall, fullPath) {
 }
 
 class FileSystemAdapter {
-  constructor(app) { this.app = app; }
+  constructor(app) {
+    this.app = app;
+    // path -> { type, ctime, mtime, size } seen on disk, or null (seen missing).
+    this._seen = new Map();
+  }
+  // Record what the disk said about `norm`. A path seen present makes its
+  // dot-path ancestors folders; one seen missing takes its subtree with it.
+  _remember(norm, st) {
+    if (!norm || !_isHiddenRel(norm)) return;
+    if (this._seen.size >= _DISK_SEEN_MAX) this._seen.clear();
+    // Parent first: turning a parent seen as a file into a folder clears
+    // what was recorded under it, which must not include this entry.
+    if (st) {
+      const parent = _parentRel(norm);
+      const known = this._seen.get(parent);
+      if (!known || known.type !== 'folder') this._remember(parent, _FOLDER_STAT);
+    }
+    const prev = this._seen.get(norm);
+    if (!st || (prev && prev.type !== st.type)) this._forgetUnder(norm);
+    this._seen.set(norm, st ? { ...st } : null);
+  }
+  _forgetUnder(norm) {
+    const prefix = norm + '/';
+    for (const k of [...this._seen.keys()]) if (k.startsWith(prefix)) this._seen.delete(k);
+  }
+  // A full listing also says which children are gone.
+  _rememberListing(norm, listing) {
+    const prefix = norm ? norm + '/' : '';
+    const entries = (listing && listing.entries) || [];
+    if (!(listing && listing.truncated)) {
+      const names = new Set(entries.map(e => e.name));
+      for (const k of [...this._seen.keys()]) {
+        if (!k.startsWith(prefix) || k === norm) continue;
+        const rest = k.slice(prefix.length);
+        if (!rest.includes('/') && !names.has(rest)) this._remember(k, null);
+      }
+    }
+    if (norm && !(this._seen.get(norm) && this._seen.get(norm).type === 'folder')) {
+      this._remember(norm, _FOLDER_STAT);
+    }
+    for (const e of entries) {
+      const prev = this._seen.get(prefix + e.name);
+      this._remember(prefix + e.name, {
+        type: e.kind === 'folder' ? 'folder' : 'file',
+        ctime: (prev && prev.ctime) || 0,
+        mtime: Number(e.mtime_ms) || 0,
+        size: Number(e.size) || 0,
+      });
+    }
+  }
+  _rememberWrite(norm, prev, size) {
+    const now = Date.now();
+    this._remember(norm, { type: 'file', ctime: (prev && prev.ctime) || now, mtime: now, size });
+  }
+  // For the sync fs shim. A dot-path's stat as last seen; null when seen
+  // missing or never seen (a sync call cannot ask the backend).
+  _seenStat(path) {
+    const norm = _normVaultRel(path);
+    if (!norm) return { ..._FOLDER_STAT };
+    const st = this._seen.get(norm);
+    return st ? { ...st } : null;
+  }
+  // Names of the children seen under `path` (dot-paths only, so a visible
+  // folder gets its dot-children here and the rest from the file list).
+  _seenChildren(path) {
+    const norm = _normVaultRel(path);
+    const prefix = norm ? norm + '/' : '';
+    const files = [];
+    const folders = [];
+    for (const [k, st] of this._seen) {
+      if (!st || !k.startsWith(prefix) || k === norm) continue;
+      const rest = k.slice(prefix.length);
+      if (rest.includes('/')) continue;
+      (st.type === 'folder' ? folders : files).push(rest);
+    }
+    return { files: files.sort(), folders: folders.sort() };
+  }
   getName() { return 'jasper-fs'; }
   getBasePath() { return this.app._vaultRoot || ''; }
   getFilePath(file) { return file?.path || ''; }
@@ -79,15 +171,20 @@ class FileSystemAdapter {
     if (!norm) return { type: 'folder', ctime: 0, mtime: 0, size: 0 };
     try {
       const st = await api.getFileStat(norm);
-      return {
+      const out = {
         type: st && st.is_dir ? 'folder' : 'file',
         ctime: Number(st && st.ctime_ms) || 0,
         mtime: Number(st && st.mtime_ms) || 0,
         size: Number(st && st.size) || 0,
       };
+      this._remember(norm, out);
+      return out;
     } catch (err) {
       const e = _adapterError(err, syscall, this.getFullPath(norm));
-      if (e.code === 'ENOENT') return null;
+      if (e.code === 'ENOENT') {
+        this._remember(norm, null);
+        return null;
+      }
       throw e;
     }
   }
@@ -112,6 +209,7 @@ class FileSystemAdapter {
       if (_isHiddenRel(norm)) {
         if (st) await api.writeFile(norm, data);
         else await api.createNote(norm, data);
+        this._rememberWrite(norm, st, new TextEncoder().encode(String(data)).length);
         return;
       }
       if (st) await vault.modify(vault._fileForEvent(norm), data);
@@ -127,6 +225,7 @@ class FileSystemAdapter {
       if (_isHiddenRel(norm)) {
         if (st) await api.writeFileBinary(norm, new Uint8Array(data));
         else await api.createAttachment(norm, new Uint8Array(data));
+        this._rememberWrite(norm, st, data.byteLength || 0);
         return;
       }
       if (st) await vault.modifyBinary(vault._fileForEvent(norm), data);
@@ -157,6 +256,7 @@ class FileSystemAdapter {
       await this._wrap('mkdir', sub, () => (_isHiddenRel(sub)
         ? api.createFolder(sub)
         : this.app.vault.createFolder(sub)));
+      this._remember(sub, _FOLDER_STAT);
     }
   }
   // Permanent, like Obsidian's adapter (Node unlink / rmdir): plugins use it
@@ -171,6 +271,7 @@ class FileSystemAdapter {
     if (!st) throw _nodeError('ENOENT', null, 'unlink', full);
     if (st.type === 'folder') throw _nodeError(norm ? 'EISDIR' : 'EPERM', null, 'unlink', full);
     await this._wrap('unlink', norm, () => api.deleteEntry(norm, 'permanent'));
+    this._remember(norm, null);
     this._afterRemove(norm, false);
   }
   // Refuses a non-empty folder unless `recursive`, as Obsidian does. The
@@ -183,6 +284,7 @@ class FileSystemAdapter {
     if (!st) throw _nodeError('ENOENT', null, 'rmdir', full);
     if (st.type !== 'folder') throw _nodeError('ENOTDIR', null, 'rmdir', full);
     await this._wrap('rmdir', norm, () => api.deleteEntry(norm, recursive ? 'permanent' : 'permanent-empty'));
+    this._remember(norm, null);
     this._afterRemove(norm, true);
   }
   // Visible paths: drop them from the tree and fire 'delete' like vault.delete.
@@ -193,8 +295,13 @@ class FileSystemAdapter {
   }
   async rename(oldPath, newPath) {
     const from = _normVaultRel(oldPath);
+    const to = _normVaultRel(newPath);
     const vault = this.app.vault;
-    await vault.rename(vault.getAbstractFileByPath(from) || new TFile(vault, from), _normVaultRel(newPath));
+    await vault.rename(vault.getAbstractFileByPath(from) || new TFile(vault, from), to);
+    // The new path is learned on its next stat or list.
+    this._remember(from, null);
+    this._seen.delete(to);
+    this._forgetUnder(to);
   }
   async copy(oldPath, newPath) {
     const data = await this.read(oldPath);
@@ -206,24 +313,27 @@ class FileSystemAdapter {
   async exists(path, _sensitive) {
     return (await this._diskStat(_normVaultRel(path))) !== null;
   }
-  // Lists from the tree, so a dot-path folder lists as empty: no backend
-  // command lists a directory yet (see the vault-files hand-over notes).
+  // ONE folder from disk (list_dir), dot-folders included, as Obsidian's
+  // { files, folders } of vault-relative paths. A missing folder rejects with
+  // ENOENT and a file with ENOTDIR, like Node's readdir underneath Obsidian's.
+  // The backend reads at most 10,000 entries per folder.
   async list(path) {
     const norm = _normVaultRel(path);
+    let listing;
+    try {
+      listing = await api.listDir(norm);
+    } catch (err) {
+      const e = _adapterError(err, 'scandir', this.getFullPath(norm));
+      if (e.code === 'ENOENT') this._remember(norm, null);
+      throw e;
+    }
+    this._rememberListing(norm, listing);
     const prefix = norm ? norm + '/' : '';
     const files = [];
-    const folderSet = new Set();
-    for (const p of this.app._fileList || []) {
-      if (!p.startsWith(prefix)) continue;
-      const rest = p.slice(prefix.length);
-      if (!rest) continue;
-      const slash = rest.indexOf('/');
-      if (slash === -1) {
-        files.push(p);
-      } else {
-        folderSet.add(prefix + rest.slice(0, slash));
-      }
+    const folders = [];
+    for (const e of (listing && listing.entries) || []) {
+      (e.kind === 'folder' ? folders : files).push(prefix + e.name);
     }
-    return { files, folders: Array.from(folderSet).sort() };
+    return { files, folders };
   }
 }

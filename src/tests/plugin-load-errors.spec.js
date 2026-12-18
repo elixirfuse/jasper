@@ -176,7 +176,8 @@ test('plugins see a vault-relative manifest.dir; Jasper reads files from the rea
     ['read_plugin_data', abs],
     ['write_plugin_data', abs],
   ]));
-  expect(r.calls.every(c => c[1] === abs)).toBe(true);
+  // plugin_secrets_load (app.secretStorage preload) takes no plugin dir.
+  expect(r.calls.filter(c => c[0] !== 'plugin_secrets_load').every(c => c[1] === abs)).toBe(true);
 });
 
 // Importer calls `window.require("node:crypto")` at eval (2026-12-18 corpus).

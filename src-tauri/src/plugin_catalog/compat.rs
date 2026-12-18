@@ -55,6 +55,13 @@ const SUPPORTED: &[&str] = &[
 const MAX_REPORTED: usize = 20;
 const MAX_MODULE_LEN: usize = 100;
 
+/// Reported (in `unsupported_modules`) when a bundle reaches for Electron's
+/// global `window.require`. Jasper defines no global `require`, so code that
+/// calls it unguarded fails at eval (Importer 3.2.0 on `node:crypto`). It is
+/// a pseudo-entry rather than a separate field so the existing warning shows
+/// it without a UI change.
+const WINDOW_REQUIRE: &str = "window.require";
+
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 pub struct Compat {
     /// `manifest.isDesktopOnly`: Obsidian's own hint that the plugin uses
@@ -107,10 +114,28 @@ pub fn scan(main_js: &[u8], desktop_only: bool) -> Compat {
             }
         }
     }
+    if uses_window_require(main_js) {
+        found.insert(WINDOW_REQUIRE.to_owned());
+    }
     Compat {
         desktop_only,
         unsupported_modules: found.into_iter().collect(),
     }
+}
+
+/// `window.require` as a whole identifier (not `window.requireApiVersion`).
+fn uses_window_require(main_js: &[u8]) -> bool {
+    let needle = WINDOW_REQUIRE.as_bytes();
+    let mut i = 0;
+    while let Some(pos) = find(&main_js[i..], needle) {
+        let end = i + pos + needle.len();
+        let next = main_js.get(end).copied();
+        if !next.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$') {
+            return true;
+        }
+        i = end;
+    }
+    false
 }
 
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
@@ -146,6 +171,23 @@ mod tests {
     fn codemirror_collab_is_reported_as_unsupported() {
         let c = scan(br#"require("@codemirror/collab")"#, false);
         assert_eq!(c.unsupported_modules, ["@codemirror/collab"]);
+    }
+
+    /// Importer calls it unguarded at eval; QuickAdd and Templater hold it in
+    /// a variable (`let e=window.require`), which no `require("x")` scan sees.
+    #[test]
+    fn window_require_is_reported() {
+        let c = scan(br#"var c=window.require("node:crypto");"#, false);
+        assert_eq!(c.unsupported_modules, ["node:crypto", WINDOW_REQUIRE]);
+        let c = scan(br#"let e=window.require;return e?e(t):null"#, false);
+        assert_eq!(c.unsupported_modules, [WINDOW_REQUIRE]);
+        assert!(!c.is_clean());
+    }
+
+    #[test]
+    fn window_require_lookalikes_are_not_reported() {
+        let js = br#"var o=require("obsidian");o.requireApiVersion("1.4.0");window.requireX=1;window.require_=2"#;
+        assert!(scan(js, false).is_clean());
     }
 
     #[test]

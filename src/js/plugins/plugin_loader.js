@@ -306,7 +306,7 @@ async function _unloadOnePlugin(id) {
 //   module  — CommonJS module object (plugin sets module.exports)
 //   exports — alias for module.exports
 //   require — function that, when called as require('obsidian'), returns
-//             the Obsidian API shim (window.__obsidianModule).
+//             the Obsidian API shim (window.__obsidianModuleFor(id)).
 const _warnedDeprecatedCm6 = new Set();
 
 function _evalPlugin(code, id, pluginDir, app) {
@@ -314,10 +314,11 @@ function _evalPlugin(code, id, pluginDir, app) {
   const exports = module.exports;
   const poly = window.__jasperNodePolyfills || {};
   const liveApp = app || window.__pluginApp || null;
+  let obsidianModule = null;
 
   const require = function (name) {
     if (name === 'obsidian') {
-      return window.__obsidianModule;
+      return (obsidianModule ||= window.__obsidianModuleFor?.(id) ?? window.__obsidianModule);
     }
     const realModules = window.JasperEditor?.modules;
     if (realModules && Object.prototype.hasOwnProperty.call(realModules, name)) {

@@ -235,7 +235,9 @@ test('window.require is the plugin\'s own require, only while main.js is evaluat
       duringThrow: window.__capThrow,
       duringSentinel: window.__capSentinel,
       capturedStillRestricted: leaked,
-      capturedObsidian: typeof a.fn === 'function' && a.fn('obsidian') === window.__obsidianModule,
+      // Each plugin has its own module object over the shared classes.
+      capturedObsidian: typeof a.fn === 'function' && a.fn('obsidian') === a.fn('obsidian')
+        && a.fn('obsidian').Plugin === window.__obsidianModule.Plugin,
     };
   });
   expect(r.before).toBe(false);

@@ -178,3 +178,17 @@ const obsidian = {
 
 window.__obsidian = obsidian;
 window.__obsidianModule = obsidian;
+
+// The module one plugin gets: the same classes, with its requests carrying its
+// id. Descriptors are copied so the lazy getters stay lazy.
+window.__obsidianModuleFor = (pluginId) => Object.defineProperties({}, {
+  ...Object.getOwnPropertyDescriptors(window.__obsidianModule),
+  requestUrl: {
+    value: (opts) => _requestUrlAs(pluginId, opts),
+    enumerable: true, configurable: true, writable: true,
+  },
+  request: {
+    value: async (opts) => (await _requestUrlAs(pluginId, opts)).text,
+    enumerable: true, configurable: true, writable: true,
+  },
+});

@@ -158,6 +158,7 @@ Contributor rules live in [AGENTS.md](AGENTS.md).
 |---|---|
 | [docs/VAULT.md](docs/VAULT.md) | Vault layout, `.jasper/` config, Obsidian compatibility and settings import |
 | [docs/PLUGIN.md](docs/PLUGIN.md) and [docs/PLUGIN-API.md](docs/PLUGIN-API.md) | Plugin system, trust model, compatibility corpus and API reference |
+| [docs/PLUGIN_PERMISSIONS.md](docs/PLUGIN_PERMISSIONS.md) | What plugins may do, how approval works, and the Node.js and `child_process` limits |
 | [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | Startup timeline, memory and leak measurements |
 | [docs/SECURITY.md](docs/SECURITY.md) | Trust boundaries, sanitizers, `jasper-vault://`, CSP and accepted risks |
 | [docs/CANVAS.md](docs/CANVAS.md) | Canvas renderer, embeds, edges and indexing |

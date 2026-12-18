@@ -163,6 +163,11 @@ pub struct GlobalConfig {
     #[serde(default)]
     pub trusted_plugin_hashes: BTreeMap<String, BTreeMap<String, String>>,
 
+    /// What plugins may connect to, keyed by vault id. Here and not in the
+    /// synced `.jasper/`, so a vault cannot grant its own plugins anything.
+    #[serde(default)]
+    pub plugin_permissions: BTreeMap<String, crate::plugin_net::PluginPermissions>,
+
     /// Per-device opt-in for CSS snippets, keyed by vault id -> snippet names
     /// (see `crate::snippets`). A synced `.jasper/snippets.json` "enabled"
     /// flag alone never applies a snippet on a new device. Missing key =

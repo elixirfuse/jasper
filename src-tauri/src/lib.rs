@@ -73,6 +73,7 @@ mod pending_config;
 pub mod periodic_notes;
 /// Community plugin registry fetch + validation (Settings > Browse).
 pub mod plugin_catalog;
+pub mod plugin_net;
 /// Plugin discovery and manifest validation (EH-0003).
 pub mod plugins;
 mod protocol;

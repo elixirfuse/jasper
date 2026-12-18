@@ -64,4 +64,18 @@ SETTINGS_PANELS['community-plugins'] = `
     <input type="text" class="settings-search-input" placeholder="Search installed plugins..." data-i18n-placeholder="settings.community_plugins.search_placeholder" />
     <div id="community-plugins-list"></div>
     <div id="community-plugins-empty" class="settings-item-desc" hidden data-i18n-text="settings.community_plugins.empty">No community plugins installed.</div>
+    <div class="settings-group-heading" data-i18n-text="settings.community_plugins.conn_heading">Connections</div>
+    <div class="settings-item">
+      <div class="settings-item-info">
+        <div class="settings-item-label" id="plugin-connections-ask-lbl" data-i18n-text="settings.community_plugins.conn_ask_label">Ask before new connections</div>
+        <div class="settings-item-desc" id="plugin-connections-ask-desc" data-i18n-text="settings.community_plugins.conn_ask_desc">Ask before a plugin first connects to an internet address. Connections to this computer and your local network always ask.</div>
+      </div>
+      <div class="settings-item-control">
+        <label class="toggle"><input type="checkbox" id="plugin-connections-ask" disabled aria-labelledby="plugin-connections-ask-lbl" aria-describedby="plugin-connections-ask-desc" /><span class="toggle-track"></span><span class="toggle-knob"></span></label>
+      </div>
+    </div>
+    <div class="settings-item-desc" data-i18n-text="settings.community_plugins.conn_note">Addresses plugins contacted since this vault was opened, and your saved choices. Plugins report their own name, so it is only a hint. A block applies to every plugin.</div>
+    <div id="plugin-connections-list"></div>
+    <div id="plugin-connections-truncated" class="settings-item-desc" hidden data-i18n-text="settings.community_plugins.conn_truncated">There were more addresses than this list can hold.</div>
+    <div id="plugin-connections-empty" class="settings-item-desc" hidden data-i18n-text="settings.community_plugins.conn_empty">No plugin has contacted anything since this vault was opened.</div>
   `;

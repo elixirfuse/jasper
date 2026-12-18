@@ -786,8 +786,8 @@ Obsidian 1.15–1.16 deprecated `Node.prototype.instanceOf` and `UIEvent.prototy
 - Plugins run at the same privilege level as Jasper's own frontend code (Tauri webview origin)
 - Only plugins the user explicitly enabled in Settings are loaded
 - Community plugin enable-state from synced vaults is **never auto-loaded** without per-device consent **and** a matching TOFU SHA-256 hash of `main.js` (revoked on uninstall). The loader receives `main.js` from `read_trusted_plugin_main`, which hashes the exact bytes it returns, and a plugin folder must be named exactly its manifest `id`
-- If a trusted plugin's `main.js` changes (e.g. a sync pulls an update) it stops loading and the user is told it changed; toggling it off and on in Settings re-trusts the new code
-- Catalog installs (Settings > Community plugins > Browse) refuse versions on Obsidian's `community-plugin-deprecation.json`. Before trusting, they warn when `main.js` requires modules Jasper cannot provide (Node/Electron) or the manifest is `isDesktopOnly`. Check for updates also flags installed plugins Obsidian deprecated or removed from its registry. See [PLUGIN.md §6](./PLUGIN.md#6-pulling-from-obsidians-community-plugin-marketplace)
+- If a trusted plugin's `main.js` changes (e.g. a sync pulls an update) it stops loading and the user is told it changed; turning it back on in Settings asks again, in a native dialog, before the new code is trusted
+- Catalog installs (Settings > Community plugins > Browse) refuse versions on Obsidian's `community-plugin-deprecation.json`. The native trust dialog says so when `main.js` requires modules Jasper cannot provide (Node/Electron) or the manifest is `isDesktopOnly`. Check for updates also flags installed plugins Obsidian deprecated or removed from its registry. See [PLUGIN.md §6](./PLUGIN.md#6-pulling-from-obsidians-community-plugin-marketplace)
 - Re-installing or overwriting a plugin quarantines any pre-existing `data.json` to `data.json.bak` and validates nested filenames against Windows reserved/ADS/traversal rules
 - Icon, command, listener, and property-type registries use null-prototype maps (`Object.create(null)`) so plugin-supplied keys (`__proto__`, `constructor`, `toString`) cannot collide with `Object.prototype`
 - Plugin CSS is scoped to the plugin id, sanitized against `@import` and remote `url(...)` / `image-set(...)` (including CSS escape sequences), and auto-removed on unload
@@ -822,7 +822,7 @@ Refreshed after the `plugin_safety_compatibility` merge — most of the 2026-12-
 
 - **`Component`** surface is 1:1 with the documented API (load/unload idempotence, LIFO teardown, `register*` family, `addChild`/`removeChild`).
 - **`Vault` events work**: the watcher bridge (`src/js/core/listeners.js`) triggers `create`/`modify`/`delete`/`rename` on `app.vault` per file after each change batch.
-- **`requestUrl`/`request`** keep the documented request shape (`method`, `headers`, `body`, `contentType`, `throw`) with a Rust proxy standing in for Electron `net.request`.
+- **`requestUrl`/`request`** keep the documented request shape (`method`, `headers`, `body`, `contentType`, `throw`) with a Rust proxy standing in for Electron `net.request`. A call rejects with an `Error` when the user blocked the host or refused a connection to this computer or the local network; such a call can wait on a dialog ([PLUGIN_PERMISSIONS.md](PLUGIN_PERMISSIONS.md)).
 - **`prepareFuzzySearch`/`prepareSimpleSearch`** implement the 1.15 diacritic/Latin-transliteration folding semantics.
 - **Manifest forward-compat**: unknown fields survive round-trips via the Rust `#[serde(flatten)]` catch-all, and `authorUrl`/`fundingUrl` are accepted and preserved.
 - **`registerPropertyType`** mirrors the in-memory property-type registry (1.16-era, undocumented in the snapshot; Jasper's variant is also in-memory and unload-cleaned).

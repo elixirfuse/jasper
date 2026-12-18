@@ -4,6 +4,15 @@
 
 use super::*;
 use crate::http_test_server::{endless, redirect, response, TestServer};
+use crate::plugin_net::{Answer, NetSession, PluginPermissions, Target};
+
+/// The command's agent, with this loopback server already allowed.
+fn agent_for(server: &TestServer) -> ureq::Agent {
+    let net = Arc::new(NetSession::default());
+    let target = Target::of(&server.base.parse().unwrap()).unwrap();
+    net.remember("p", &target, Answer::ForNow);
+    plugin_http_agent(Gate::new(net, PluginPermissions::default(), "p"))
+}
 
 fn get(url: String) -> PluginHttpRequest {
     PluginHttpRequest {
@@ -26,7 +35,7 @@ fn hops() -> TestServer {
 
 #[test]
 fn the_agent_carries_the_promised_limits() {
-    let agent = plugin_http_agent();
+    let agent = agent_for(&hops());
     let config = agent.config();
     assert_eq!(config.max_redirects(), 5);
     assert!(config.proxy().is_none());
@@ -40,11 +49,11 @@ fn the_agent_carries_the_promised_limits() {
 fn five_redirects_are_followed_and_a_sixth_is_refused() {
     let server = hops();
     let ok =
-        send_plugin_request(&plugin_http_agent(), get(format!("{}/hop/5", server.base))).unwrap();
+        send_plugin_request(&agent_for(&server), &get(format!("{}/hop/5", server.base))).unwrap();
     assert_eq!((ok.status, ok.text.as_str()), (200, "done"));
 
     let server = hops();
-    let err = send_plugin_request(&plugin_http_agent(), get(format!("{}/hop/6", server.base)));
+    let err = send_plugin_request(&agent_for(&server), &get(format!("{}/hop/6", server.base)));
     assert!(err.is_err(), "a sixth redirect must not be followed");
     // The sixth redirect's target is never asked for.
     let heads = server.heads();
@@ -60,11 +69,11 @@ fn the_body_is_capped_at_five_megabytes_while_reading() {
         "/over" => response(200, &[], &vec![b'a'; cap + 1]),
         _ => endless(),
     });
-    let agent = plugin_http_agent();
-    let exact = send_plugin_request(&agent, get(format!("{}/exact", server.base))).unwrap();
+    let agent = agent_for(&server);
+    let exact = send_plugin_request(&agent, &get(format!("{}/exact", server.base))).unwrap();
     assert_eq!(exact.text.len(), cap);
     for path in ["/over", "/endless"] {
-        let err = send_plugin_request(&agent, get(format!("{}{path}", server.base)))
+        let err = send_plugin_request(&agent, &get(format!("{}{path}", server.base)))
             .err()
             .unwrap_or_else(|| panic!("{path} must exceed the cap"));
         assert!(
@@ -78,7 +87,7 @@ fn the_body_is_capped_at_five_megabytes_while_reading() {
 fn an_error_status_is_a_response_not_a_failure() {
     let server = TestServer::start(|_| response(404, &[("X-Thing", "yes")], b"nope"));
     let resp =
-        send_plugin_request(&plugin_http_agent(), get(format!("{}/x", server.base))).unwrap();
+        send_plugin_request(&agent_for(&server), &get(format!("{}/x", server.base))).unwrap();
     assert_eq!(resp.status, 404);
     assert_eq!(resp.text, "nope");
     assert_eq!(resp.headers.get("x-thing").map(String::as_str), Some("yes"));
@@ -92,12 +101,12 @@ fn custom_methods_and_bodies_go_out_and_a_bodyless_get_sends_none() {
     req.body = Some("<x/>".into());
     req.headers = Some(BTreeMap::from([("Depth".into(), "1".into())]));
     assert_eq!(
-        send_plugin_request(&plugin_http_agent(), req)
+        send_plugin_request(&agent_for(&server), &req)
             .unwrap()
             .status,
         207
     );
-    send_plugin_request(&plugin_http_agent(), get(format!("{}/plain", server.base))).unwrap();
+    send_plugin_request(&agent_for(&server), &get(format!("{}/plain", server.base))).unwrap();
     let heads = server.heads();
     assert!(heads[0].starts_with("propfind /dav "));
     assert!(heads[0].contains("depth: 1\r\n"));
@@ -107,13 +116,13 @@ fn custom_methods_and_bodies_go_out_and_a_bodyless_get_sends_none() {
 }
 
 #[test]
-fn the_command_refuses_other_schemes_before_any_request() {
+fn other_schemes_are_refused() {
     for url in [
         "file:///etc/passwd",
         "ftp://example.com/x",
         "jasper-vault://t/n.md",
     ] {
-        let outcome = tauri::async_runtime::block_on(plugin_request_url(get(url.into())));
+        let outcome = validate_http_url(url);
         assert!(
             matches!(outcome, Err(VaultError::InvalidPath(_))),
             "{url}: {outcome:?}"

@@ -13,14 +13,17 @@ use crate::session::{Session, VaultSession};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::AppHandle;
+use ureq::unversioned::transport::DefaultConnector;
 
 use super::helpers::{jasper_job, with_root};
 use crate::config::atomic_write_json;
+use crate::plugin_net::{Gate, GateResolver};
 use crate::plugins::{
     load_community_plugins, load_core_plugins, load_manifest, plugins_dir, save_community_plugins,
     save_core_plugins, scan_plugins, PluginManifest, MANIFEST_FILE,
@@ -39,6 +42,8 @@ const MAX_INSTALL_FILES: usize = 512;
 const MAX_INSTALL_BYTES: u64 = 50 * 1024 * 1024;
 /// Cap for Rust-proxied `plugin_request_url` HTTP response bodies.
 const MAX_HTTP_RESPONSE_BYTES: u64 = 5 * 1024 * 1024;
+/// Redirects followed for one plugin request.
+pub(super) const MAX_HTTP_REDIRECTS: u32 = 5;
 
 /// Depth cap for [`copy_dir_recursive`]. A user-picked install folder is a
 /// weaker trust boundary than synced vault files, but an unbounded recursive
@@ -647,7 +652,11 @@ pub enum PluginTrustStatus {
 
 /// Pinned digest for `plugin_id`, or `None` when the id is not trusted (or the
 /// entry is a legacy unhashed one, which fails closed).
-fn pinned_hash<'a>(cfg: &'a GlobalConfig, vault_id: &str, plugin_id: &str) -> Option<&'a String> {
+pub(super) fn pinned_hash<'a>(
+    cfg: &'a GlobalConfig,
+    vault_id: &str,
+    plugin_id: &str,
+) -> Option<&'a String> {
     let is_id_trusted = cfg
         .trusted_plugins
         .get(vault_id)
@@ -705,7 +714,7 @@ fn verify_plugin_trust(
 /// The open vault's `(root, id)` only when `vault_id` names it. Trust is keyed
 /// by vault id but hashed against the open vault's files; a mismatched id
 /// would compare one vault's pin against another vault's `main.js`.
-fn active_vault_for(state: &VaultSession, vault_id: &str) -> Option<PathBuf> {
+pub(super) fn active_vault_for(state: &VaultSession, vault_id: &str) -> Option<PathBuf> {
     match (state.active_vault_id(), state.vault_root()) {
         (Some(active), Some(root)) if active == vault_id => Some(root),
         _ => None,
@@ -853,50 +862,6 @@ pub async fn list_plugin_statuses(
     .await
 }
 
-/// Trust pins the hash the user reviewed, so one must be given: with none,
-/// trust would pin whatever `main.js` holds at the moment of the call.
-fn verify_expected_hash(live: &str, expected: Option<&str>) -> Result<(), SettingsError> {
-    match expected {
-        Some(exp) if exp == live => Ok(()),
-        Some(_) => Err(SettingsError::Io(
-            "plugin main.js changed since review".to_string(),
-        )),
-        None => Err(SettingsError::Io(
-            "plugin trust needs the reviewed main.js hash".to_string(),
-        )),
-    }
-}
-
-/// Record per-device trust and pin `main.js`'s SHA-256 digest for `plugin_id`
-/// under `vault_id`, then persist the global config. Fails unless
-/// `expected_hash` is the live hash: `main.js` must be what was reviewed.
-#[tauri::command]
-pub fn trust_plugin(
-    app: AppHandle,
-    state: Session,
-    vault_id: String,
-    plugin_id: String,
-    expected_hash: Option<String>,
-) -> Result<(), SettingsError> {
-    let root = active_vault_for(&state, &vault_id)
-        .ok_or_else(|| SettingsError::Io("vault id does not match the open vault".into()))?;
-    let hash = hash_plugin_main(&root, &plugin_id).map_err(|e| SettingsError::Io(e.to_string()))?;
-    verify_expected_hash(&hash, expected_hash.as_deref())?;
-    {
-        let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
-        cfg.trusted_plugins
-            .entry(vault_id.clone())
-            .or_default()
-            .insert(plugin_id.clone());
-        cfg.trusted_plugin_hashes
-            .entry(vault_id)
-            .or_default()
-            .insert(plugin_id, hash);
-    }
-    crate::config::persist(&app, &state.config)?;
-    Ok(())
-}
-
 /// Revoke per-device trust and pinned hash for `plugin_id` under `vault_id`.
 #[tauri::command]
 pub fn revoke_plugin_trust(
@@ -913,7 +878,11 @@ pub fn revoke_plugin_trust(
         if let Some(map) = cfg.trusted_plugin_hashes.get_mut(&vault_id) {
             map.remove(&plugin_id);
         }
+        if let Some(saved) = cfg.plugin_permissions.get_mut(&vault_id) {
+            saved.connect.remove(&plugin_id);
+        }
     }
+    state.plugin_net().forget_plugin(&plugin_id);
     crate::config::persist(&app, &state.config)?;
     Ok(())
 }
@@ -970,7 +939,7 @@ fn base64_encode(input: &[u8]) -> String {
     out
 }
 
-fn validate_http_url(url: &str) -> Result<(), VaultError> {
+pub(super) fn validate_http_url(url: &str) -> Result<(), VaultError> {
     let trimmed = url.trim();
     if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
         return Err(VaultError::InvalidPath("invalid HTTP URL".to_string()));
@@ -986,25 +955,25 @@ fn validate_http_url(url: &str) -> Result<(), VaultError> {
 
 /// The agent behind `plugin_request_url`. Every limit lives here, so the
 /// tests run against the same agent the command uses.
-fn plugin_http_agent() -> ureq::Agent {
+pub(super) fn plugin_http_agent(gate: Arc<Gate>) -> ureq::Agent {
     let config = crate::http_agent::config()
         .timeout_connect(Some(Duration::from_secs(10)))
         // The whole exchange, redirects and body included (ureq 2 `timeout`).
         .timeout_global(Some(Duration::from_secs(30)))
-        .max_redirects(5)
+        .max_redirects(MAX_HTTP_REDIRECTS)
         // Plugins read error statuses themselves (`requestUrl` with
         // `throw: false`), as they did through ureq 2's `Error::Status`.
         .http_status_as_error(false)
         // ureq 2 sent any method; plugins may use WebDAV or custom verbs.
         .allow_non_standard_methods(true)
         .build();
-    ureq::Agent::new_with_config(config)
+    ureq::Agent::with_parts(config, DefaultConnector::new(), GateResolver::new(gate))
 }
 
 /// Blocking half of `plugin_request_url`. The URL has been validated.
-fn send_plugin_request(
+pub(super) fn send_plugin_request(
     agent: &ureq::Agent,
-    req: PluginHttpRequest,
+    req: &PluginHttpRequest,
 ) -> Result<PluginHttpResponse, VaultError> {
     let method = req
         .method
@@ -1019,7 +988,10 @@ fn send_plugin_request(
     for (k, v) in req.headers.iter().flatten() {
         builder = builder.header(k, v);
     }
-    let body = req.body_bytes.or(req.body.map(String::into_bytes));
+    let body = req
+        .body_bytes
+        .as_deref()
+        .or(req.body.as_deref().map(str::as_bytes));
     let invalid = |e: ureq::http::Error| VaultError::Io(format!("invalid HTTP request: {e}"));
     // `()` sends no body at all; an empty Vec would still send
     // `Content-Length: 0`, which ureq 2's `call()` never did.
@@ -1058,16 +1030,6 @@ fn send_plugin_request(
         text,
         bytes_base64: base64_encode(&buf),
     })
-}
-
-/// Execute an HTTP(S) request from Rust on behalf of a trusted plugin's
-/// `requestUrl()` call so webview CSP `connect-src` remains locked down.
-#[tauri::command]
-pub async fn plugin_request_url(req: PluginHttpRequest) -> Result<PluginHttpResponse, VaultError> {
-    validate_http_url(&req.url)?;
-    tokio::task::spawn_blocking(move || send_plugin_request(&plugin_http_agent(), req))
-        .await
-        .map_err(|e| VaultError::Io(e.to_string()))?
 }
 
 #[cfg(test)]
@@ -1598,13 +1560,6 @@ mod tests {
             .filter(|name| name.contains(".bak-"))
             .collect();
         assert!(leftovers.is_empty(), "leftover backups: {leftovers:?}");
-    }
-
-    #[test]
-    fn verify_expected_hash_rejects_mismatch_and_accepts_match() {
-        assert!(verify_expected_hash("abc", None).is_err());
-        assert!(verify_expected_hash("abc", Some("abc")).is_ok());
-        assert!(verify_expected_hash("abc", Some("def")).is_err());
     }
 
     #[test]

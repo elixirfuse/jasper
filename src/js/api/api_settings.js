@@ -305,9 +305,10 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
-  // Record per-device trust for `pluginId` under `vaultId`, persisting to
-  // jasper.json. When `expectedHash` is given, rejects if main.js changed
-  // between review and trust click.
+  // Ask the user (native dialog, worded in Rust) to trust `pluginId` under
+  // `vaultId`. Resolves true when trusted, false when they declined. No dialog
+  // when this exact main.js is already trusted. Rejects unless `expectedHash`
+  // is the live main.js hash.
   trustPlugin(vaultId, pluginId, expectedHash) {
     return window.__TAURI__.core.invoke('trust_plugin', {
       vaultId,
@@ -319,6 +320,32 @@ Object.assign(api, {
   // Revoke per-device trust and pinned hash for `pluginId` under `vaultId`.
   revokePluginTrust(vaultId, pluginId) {
     return window.__TAURI__.core.invoke('revoke_plugin_trust', { vaultId, pluginId })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // ── What plugins may connect to (plugin_net.rs) ──
+  // { ask_new_hosts, truncated, connections: [{ plugin, address, requests,
+  //   refused, local, state }] } for the open vault.
+  pluginConnections() {
+    return window.__TAURI__.core.invoke('plugin_connections')
+      .catch(err => { throw _normaliseError(err); });
+  },
+  blockPluginHost(address) {
+    return window.__TAURI__.core.invoke('plugin_block_host', { address })
+      .catch(err => { throw _normaliseError(err); });
+  },
+  // Native question. Resolves false when the user keeps the block.
+  unblockPluginHost(address) {
+    return window.__TAURI__.core.invoke('plugin_unblock_host', { address })
+      .catch(err => { throw _normaliseError(err); });
+  },
+  revokePluginConnection(pluginId, address) {
+    return window.__TAURI__.core.invoke('plugin_revoke_connection', { pluginId, address })
+      .catch(err => { throw _normaliseError(err); });
+  },
+  // Turning it off raises a native question. Resolves the setting in force.
+  setPluginAskNewHosts(ask) {
+    return window.__TAURI__.core.invoke('plugin_set_ask_new_hosts', { ask })
       .catch(err => { throw _normaliseError(err); });
   },
 

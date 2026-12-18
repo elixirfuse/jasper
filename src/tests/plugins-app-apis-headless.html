@@ -252,6 +252,26 @@ window.api = {
       fm.n === 3 && fm.ok === true && Array.isArray(fm.tags) && fm.tags[1] === 'b' && fm.none === null, JSON.stringify(fm));
   });
 
+  await section('9. app.keymap scope stack (Excalidraw, QuickAdd, TaskNotes, Copilot, Importer)', async () => {
+    const km = app.keymap;
+    const root = km.getRootScope();
+    assert('getRootScope returns a Scope with keys (Excalidraw)', root && Array.isArray(root.keys) && typeof root.register === 'function');
+    assert('root scope is stable', km.getRootScope() === root);
+    // Excalidraw's exact pattern: register, then move the ref to the front.
+    const ref = root.register(['Mod'], 'z', () => true);
+    root.keys.unshift(root.keys.pop());
+    assert('a registered key is in root.keys', root.keys[0] === ref);
+    root.unregister(ref);
+    const { Scope } = window.__obsidianModule;
+    const modalScope = new Scope(root);
+    km.pushScope(modalScope);
+    assert('pushScope makes it the active scope', km.getActiveScope?.() === modalScope);
+    km.popScope(modalScope);
+    assert('popScope restores the root', km.getActiveScope() === root);
+    km.popScope(modalScope);
+    assert('popping a scope not on the stack is harmless', km.getActiveScope() === root);
+  });
+
   window.__TEST_DETAILS__ = results;
   window.__TEST_FAILURES__ = failures;
   window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';

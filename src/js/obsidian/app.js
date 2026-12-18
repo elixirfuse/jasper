@@ -408,6 +408,20 @@ class App {
     const ws = this;
     try { _installBundledLocaleWeekSpec(); } catch (_) { /* non-DOM fixture */ }
     this.scope = typeof Scope === 'function' ? new Scope() : null;
+    // Obsidian's scope stack (modals push one, pop it on close). Six corpus
+    // plugins call it unguarded. Jasper's Scope does not dispatch keys, so
+    // this only tracks the stack; registered handlers do not run.
+    const rootScope = this.scope;
+    const scopeStack = [];
+    this.keymap = {
+      getRootScope: () => rootScope,
+      getActiveScope: () => scopeStack[scopeStack.length - 1] || rootScope,
+      pushScope(scope) { if (scope) scopeStack.push(scope); },
+      popScope(scope) {
+        const i = scopeStack.lastIndexOf(scope);
+        if (i !== -1) scopeStack.splice(i, 1);
+      },
+    };
     this.workspace = new Workspace(this);
     this._wireWorkspaceEvents();
     const defaultEmbeds = Object.create(null);

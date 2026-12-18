@@ -551,6 +551,10 @@ class App {
         }
       },
       openTabById(id) { this.open({ id }); },
+      // Obsidian's names: Smart Connections reads pluginTabs; Copilot,
+      // Excalidraw and Importer call close().
+      get pluginTabs() { return this._tabs; },
+      close() { if (typeof window.closeSettings === 'function') window.closeSettings(); },
     };
     this.viewRegistry = {
       _views: {},

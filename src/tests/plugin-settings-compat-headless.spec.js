@@ -226,3 +226,27 @@ test('plugin modal buttons and checkboxes get the Obsidian control look, scoped 
     outsideBg: 'rgba(0, 0, 0, 0)', outsideBorder: '0px',
   });
 });
+
+test('Setting.then chains (Style Settings, Kanban) and app.setting has pluginTabs / close', async ({ page }) => {
+  await page.goto('/index.html');
+  await page.getByRole('button', { name: 'Browse without a vault' }).click();
+  const r = await page.evaluate(() => {
+    const O = window.__obsidianModule;
+    const app = window.__pluginApp = new O.App();
+    const host = document.createElement('div');
+    let seen = null;
+    const s = new O.Setting(host).then(x => { seen = x; });
+    const plugin = new O.Plugin(app, { id: 'smart-connections', name: 'Smart Connections' });
+    class EnvTab extends O.PluginSettingTab {
+      constructor(a, p) { super(a, p); this.id = 'smart-environment'; }
+    }
+    plugin.addSettingTab(new EnvTab(app, plugin));
+    // Smart Connections' get_env_settings_tab, reduced.
+    const found = app.setting.pluginTabs.find(t => t.id === 'smart-environment');
+    app.setting.openTabById('smart-environment');
+    const opened = state.settingsOpen;
+    app.setting.close();
+    return { chained: seen === s, found: found?.id, opened, closed: state.settingsOpen };
+  });
+  expect(r).toEqual({ chained: true, found: 'smart-environment', opened: true, closed: false });
+});

@@ -368,17 +368,21 @@ fn highlights(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
 /// Bracketless "pill" footnote refs with working anchors and backrefs.
 /// Numbers are assigned by first appearance (ref or definition), matching
 /// pulldown-cmark; ids are numeric so no user text reaches an attribute.
+/// Definitions are moved after the last block, in number order, wherever
+/// they were written: Obsidian's footnote section sits at the end of the note.
 fn footnotes(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
     let mut numbers: HashMap<String, usize> = HashMap::new();
     let mut ref_counts: HashMap<usize, usize> = HashMap::new();
-    let mut def_stack: Vec<usize> = Vec::new();
     let mut number_of = |name: &str| {
         let next = numbers.len() + 1;
         *numbers.entry(name.to_string()).or_insert(next)
     };
     let mut out = Vec::with_capacity(events.len());
+    // Each definition's events, collected whole; `open` is the one being read.
+    let mut defs: Vec<(usize, Vec<Event<'_>>)> = Vec::new();
+    let mut open = false;
     for ev in events {
-        match ev {
+        let ev = match ev {
             Event::FootnoteReference(name) => {
                 let n = number_of(&name);
                 let k = ref_counts.entry(n).or_insert(0);
@@ -390,28 +394,42 @@ fn footnotes(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
                 } else {
                     format!("fnref-{n}-{k}")
                 };
-                out.push(Event::InlineHtml(CowStr::from(format!(
+                Event::InlineHtml(CowStr::from(format!(
                     "<sup class=\"footnote-ref\" id=\"{id}\"><a href=\"#{ID_PREFIX}fn-{n}\" \
                      class=\"footnote-link\">{n}</a></sup>"
-                ))));
+                )))
             }
             Event::Start(Tag::FootnoteDefinition(name)) => {
                 let n = number_of(&name);
-                def_stack.push(n);
-                out.push(Event::Html(CowStr::from(format!(
-                    "<div class=\"footnote-definition\" id=\"fn-{n}\">\
-                     <sup class=\"footnote-definition-label\">{n}</sup>"
-                ))));
+                open = true;
+                defs.push((
+                    n,
+                    vec![Event::Html(CowStr::from(format!(
+                        "<div class=\"footnote-definition\" id=\"fn-{n}\">\
+                         <sup class=\"footnote-definition-label\">{n}</sup>"
+                    )))],
+                ));
+                continue;
             }
             Event::End(TagEnd::FootnoteDefinition) => {
-                let n = def_stack.pop().unwrap_or(0);
-                out.push(Event::Html(CowStr::from(format!(
-                    "<a href=\"#{ID_PREFIX}fnref-{n}\" class=\"footnote-backref\">\u{21A9}\u{FE0E}</a></div>\n"
-                ))));
+                open = false;
+                if let Some((n, body)) = defs.last_mut() {
+                    body.push(Event::Html(CowStr::from(format!(
+                        "<a href=\"#{ID_PREFIX}fnref-{n}\" class=\"footnote-backref\">\u{21A9}\u{FE0E}</a></div>\n"
+                    ))));
+                }
+                continue;
             }
-            other => out.push(other),
+            other => other,
+        };
+        match defs.last_mut() {
+            Some((_, body)) if open => body.push(ev),
+            _ => out.push(ev),
         }
     }
+    // Stable: two definitions of one name keep their source order.
+    defs.sort_by_key(|(n, _)| *n);
+    out.extend(defs.into_iter().flat_map(|(_, body)| body));
     out
 }
 

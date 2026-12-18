@@ -165,3 +165,22 @@ fn raw_html_ids_are_prefixed() {
     let html = r("<div id=\"state\">x</div>\n");
     assert!(html.contains("id=\"user-content-state\""), "{html}");
 }
+
+#[test]
+fn footnote_definitions_move_to_the_end_in_number_order() {
+    // Obsidian collects the definitions after the last block, whatever
+    // their position in the source, numbered by first reference.
+    let html = r(
+        "A[^b] B[^a].\n\n[^a]: Second note.\n\nMiddle.\n\n> [^b]: First note.\n\n## Later\n\nEnd text.\n",
+    );
+    let at = |s: &str| html.find(s).unwrap_or_else(|| panic!("no `{s}`: {html}"));
+    assert!(at("End text.") < at("First note."), "{html}");
+    assert!(at("First note.") < at("Second note."), "{html}");
+    assert!(at("Middle.") < at("Later</h2>"), "{html}");
+    // The blockquote that held a definition still opens and closes.
+    assert_eq!(
+        html.matches("<blockquote").count(),
+        html.matches("</blockquote>").count(),
+        "{html}"
+    );
+}

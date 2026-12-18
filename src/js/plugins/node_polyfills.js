@@ -1,7 +1,8 @@
 /* ═══════════════════════════════════════════════════════
    JASPER UI — plugins/node_polyfills.js
    Tier 3 pure-JS sandbox-neutral polyfills (zero IPC, zero OS access):
-   path, events, buffer, util, url, querystring, and minimal os.platform().
+   path, events, buffer, util, url, querystring, minimal os.platform(), and
+   the Web-Crypto-equivalent crypto subset from node_crypto.js.
    ═══════════════════════════════════════════════════════ */
 
 'use strict';
@@ -329,6 +330,12 @@
     nextTick(fn, ...args) { Promise.resolve().then(() => fn(...args)); },
   });
 
+  // Node `crypto` subset lives in node_crypto.js (loaded first); it needs
+  // this file's Buffer, so it is built here.
+  const cryptoPolyfill = typeof window.__jasperNodeCrypto === 'function'
+    ? window.__jasperNodeCrypto(PolyfillBuffer)
+    : null;
+
   window.__jasperNodePolyfills = {
     path: pathPolyfill,
     events: EventEmitter,
@@ -340,4 +347,5 @@
     Buffer: PolyfillBuffer,
     process: frozenProcess,
   };
+  if (cryptoPolyfill) window.__jasperNodePolyfills.crypto = cryptoPolyfill;
 })();

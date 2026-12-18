@@ -181,15 +181,17 @@ test('plugins see a vault-relative manifest.dir; Jasper reads files from the rea
 });
 
 // Importer calls `window.require("node:crypto")` at eval (2026-12-18 corpus).
-// While main.js is first evaluated, window.require is that plugin's own
-// restricted require, and only then: it is put back afterwards, even when
-// the eval throws, so no later code (or later plugin) can reach it.
+// `crypto` is now provided (a Web Crypto subset); its next call,
+// `node:original-fs`, still fails. While main.js is first evaluated,
+// window.require is that plugin's own restricted require, and only then: it
+// is put back afterwards, even when the eval throws, so no later code (or
+// later plugin) can reach it.
 test('window.require is the plugin\'s own require, only while main.js is evaluated', async ({ page }) => {
   await page.goto('/index.html');
   const r = await page.evaluate(async () => {
     const plugin = "module.exports = class extends require('obsidian').Plugin {};";
     const bundles = {
-      'importer-like': 'window.require("node:crypto");\n' + plugin,
+      'importer-like': 'window.require("node:crypto").randomUUID();\nwindow.require("node:original-fs");\n' + plugin,
       'cap-a': 'window.__capA = { same: window.require === require, viaGlobal: global.require === require, fn: window.require };\n'
         + "module.exports = class extends require('obsidian').Plugin { onload() { window.__capAOnload = 'require' in window; } };",
       'cap-b': 'window.__capB = { same: window.require === require, isA: window.require === window.__capA.fn };\n' + plugin,
@@ -240,7 +242,7 @@ test('window.require is the plugin\'s own require, only while main.js is evaluat
   expect(r.afterLoad).toBe(false);
   expect(r.afterThrow).toBe(false);
   expect(r.sentinelRestored).toBe(true);
-  expect(r.importer).toMatchObject({ stage: 'eval', module: 'node:crypto' });
+  expect(r.importer).toMatchObject({ stage: 'eval', module: 'node:original-fs' });
   expect(r.throwErr).toMatchObject({ stage: 'eval', message: 'Error: eval boom' });
   expect(r.a).toEqual({ same: true, viaGlobal: true });
   expect(r.b).toEqual({ same: true, isA: false });

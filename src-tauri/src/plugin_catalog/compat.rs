@@ -14,6 +14,9 @@ use serde::Serialize;
 /// and pure-JS sandbox-neutral polyfills). Keep in step with `plugin_loader.js`.
 /// Deliberately omits `fs`, `os`, `electron`, `child_process`, `net`, `http`, etc.
 /// so plugins needing OS/filesystem/Node features still surface a warning.
+/// `crypto` is the Web-Crypto-equivalent subset in `node_crypto.js` (user
+/// decision, 2026-12-18): random values, sync digests, a constant-time
+/// compare. It must never grow members with native or key-storage capability.
 const SUPPORTED: &[&str] = &[
     "obsidian",
     "@codemirror/autocomplete",
@@ -51,6 +54,8 @@ const SUPPORTED: &[&str] = &[
     "node:url",
     "querystring",
     "node:querystring",
+    "crypto",
+    "node:crypto",
 ];
 const MAX_REPORTED: usize = 20;
 const MAX_MODULE_LEN: usize = 100;
@@ -59,7 +64,7 @@ const MAX_MODULE_LEN: usize = 100;
 /// global `window.require`. Jasper sets it only while a plugin's `main.js`
 /// is first evaluated, to that plugin's own restricted `require`; later it is
 /// absent. So a bundle that calls it expects Node modules Jasper mostly does
-/// not have (Importer 3.2.0 fails at eval on `node:crypto`), or loses a
+/// not have (Importer 3.2.0 fails at eval on `node:original-fs`), or loses a
 /// feature at run time. It is a pseudo-entry rather than a separate field so
 /// the existing warning shows it without a UI change.
 const WINDOW_REQUIRE: &str = "window.require";
@@ -167,6 +172,31 @@ mod tests {
         assert!(!c.is_clean());
     }
 
+    /// `crypto` is the Web Crypto subset (node_crypto.js), so Copilot's ten
+    /// `require("crypto")` no longer warn; the modules that reach the network,
+    /// processes or a fresh JS realm still do.
+    #[test]
+    fn crypto_is_supported_but_network_and_process_modules_are_not() {
+        assert!(scan(br#"require("crypto");require('node:crypto')"#, false).is_clean());
+        let denied = [
+            "child_process",
+            "electron",
+            "net",
+            "http",
+            "https",
+            "tls",
+            "vm",
+            "@codemirror/collab",
+        ];
+        let js: String = denied
+            .iter()
+            .map(|m| format!("require(\"{m}\");"))
+            .collect();
+        let mut want: Vec<&str> = denied.to_vec();
+        want.sort_unstable();
+        assert_eq!(scan(js.as_bytes(), false).unsupported_modules, want);
+    }
+
     /// The loader does not bundle `@codemirror/collab` (`require` throws), so
     /// a plugin that needs it must be flagged before it is trusted.
     #[test]
@@ -179,8 +209,11 @@ mod tests {
     /// a variable (`let e=window.require`), which no `require("x")` scan sees.
     #[test]
     fn window_require_is_reported() {
-        let c = scan(br#"var c=window.require("node:crypto");"#, false);
-        assert_eq!(c.unsupported_modules, ["node:crypto", WINDOW_REQUIRE]);
+        let c = scan(
+            br#"var c=window.require("node:crypto"),f=window.require("node:original-fs");"#,
+            false,
+        );
+        assert_eq!(c.unsupported_modules, ["node:original-fs", WINDOW_REQUIRE]);
         let c = scan(br#"let e=window.require;return e?e(t):null"#, false);
         assert_eq!(c.unsupported_modules, [WINDOW_REQUIRE]);
         assert!(!c.is_clean());

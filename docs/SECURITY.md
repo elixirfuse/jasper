@@ -328,14 +328,24 @@ content first gains code execution. That is why the controls above matter.
 - **Plugins run with app privilege once consented.** Trust is pinned to a hash
   of `main.js`. A plugin that fetches remote code at runtime defeats the pin.
   The loader's `require` is a compatibility layer, not a sandbox: it refuses
-  `child_process`, `electron`, `net`, `http(s)`, `tls`, `crypto` and `vm`, and
-  scopes `fs` to the vault, but app-origin script has IPC either way. For
-  Electron-style bundles, `window.require` is that plugin's own restricted
-  `require` during the synchronous eval of its `main.js` only, restored in a
-  `finally` (`plugin_loader.js::_evalPlugin`). Never make it a lasting global
+  `child_process`, `electron`, `net`, `http(s)`, `tls` and `vm`, gives `crypto`
+  only a Web Crypto equivalent (below), and scopes `fs` to the vault, but
+  app-origin script has IPC either way. For Electron-style bundles,
+  `window.require` is that plugin's own restricted `require` during the
+  synchronous eval of its `main.js` only, restored in a `finally`
+  (`plugin_loader.js::_evalPlugin`). Never make it a lasting global
   and never point it at an unrestricted `require`: a global `require` is the
   usual "running in Electron" test, so it would also switch other plugins and
   user scripts onto Node code paths (`plugin-load-errors.spec.js`).
+- **Plugin `crypto` adds no privilege** (`node_crypto.js`, user decision
+  2026-12-18, for Copilot). Randomness is the page's own
+  `crypto.getRandomValues`, `webcrypto`/`subtle` are the page's own objects,
+  and the digests and `timingSafeEqual` are pure JS computation: nothing any
+  app-origin script cannot already do. No member reaches IPC or native code or
+  stores a key. Ciphers, signing, key objects, KDFs, Diffie-Hellman and
+  `createHmac` throw `ERR_NOT_SUPPORTED`. Keep it that way: a member with
+  native or key-storage capability needs its own security decision
+  (`node-crypto.spec.js`, `compat.rs`).
 - **Plugin secrets are shared by the vault's trusted plugins.** Obsidian's
   `app.secretStorage` is vault-scoped on purpose (the user names a secret once
   and several plugins link to it), and plugins share one webview origin, so

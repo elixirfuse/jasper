@@ -235,6 +235,11 @@ test('adapter.mkdir is recursive and errors are Node-shaped (Iconize onload)', a
     out.created = window.__calls.filter(c => c[0] === 'createFolder').map(c => c[1]);
     await a.mkdir('.obsidian/icons'); // existing folder: no error
     out.listUntouched = !window.__pluginApp._fileList.some(p => p.startsWith('.obsidian'));
+    // A nested visible path goes through the vault, so the tree sees each level.
+    window.__calls.length = 0;
+    await a.mkdir('zz-probe-a/b/c/');
+    out.nested = window.__calls.filter(c => c[0] === 'createFolder').map(c => c[1]);
+    out.nestedInTree = !!window.__pluginApp.vault.getFolderByPath('zz-probe-a/b/c');
     const err = await a.read('.obsidian/missing/x.svg').catch(e => e);
     out.err = { isError: err instanceof Error, code: err.code, msg: err.message };
     return out;
@@ -242,6 +247,8 @@ test('adapter.mkdir is recursive and errors are Node-shaped (Iconize onload)', a
   expect(r.iconsExists).toBe(false);
   expect(r.created).toEqual(['.obsidian', '.obsidian/icons']);
   expect(r.listUntouched).toBe(true);
+  expect(r.nested).toEqual(['zz-probe-a', 'zz-probe-a/b', 'zz-probe-a/b/c']);
+  expect(r.nestedInTree).toBe(true);
   expect(r.err.isError).toBe(true);
   expect(r.err.code).toBe('ENOENT');
   expect(r.err.msg).toBe("ENOENT: no such file or directory, open '/vault/.obsidian/missing/x.svg'");

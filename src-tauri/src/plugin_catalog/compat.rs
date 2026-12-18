@@ -56,10 +56,12 @@ const MAX_REPORTED: usize = 20;
 const MAX_MODULE_LEN: usize = 100;
 
 /// Reported (in `unsupported_modules`) when a bundle reaches for Electron's
-/// global `window.require`. Jasper defines no global `require`, so code that
-/// calls it unguarded fails at eval (Importer 3.2.0 on `node:crypto`). It is
-/// a pseudo-entry rather than a separate field so the existing warning shows
-/// it without a UI change.
+/// global `window.require`. Jasper sets it only while a plugin's `main.js`
+/// is first evaluated, to that plugin's own restricted `require`; later it is
+/// absent. So a bundle that calls it expects Node modules Jasper mostly does
+/// not have (Importer 3.2.0 fails at eval on `node:crypto`), or loses a
+/// feature at run time. It is a pseudo-entry rather than a separate field so
+/// the existing warning shows it without a UI change.
 const WINDOW_REQUIRE: &str = "window.require";
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]

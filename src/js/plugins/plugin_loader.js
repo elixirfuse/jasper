@@ -445,7 +445,16 @@ function _evalPlugin(code, id, pluginDir, app) {
   const sourceUrl = `jasper-plugin://${encodeURIComponent(id)}/main.js`;
   const wrapped = `(function(module,exports,require,console,setTimeout,setInterval,clearTimeout,clearInterval,Promise,Array,Object,String,Number,Boolean,RegExp,Error,Date,JSON,Math,parseInt,parseFloat,isNaN,isFinite,Buffer,process,global,undefined){\n${code}\nreturn module.exports;})\n//# sourceURL=${sourceUrl}`;
 
+  // Some bundles (Importer) call `window.require(...)` at top level, as
+  // Electron's renderer has one. For the synchronous eval only, that global
+  // is this plugin's own restricted `require` (same module map, never an
+  // unrestricted one); `finally` puts back whatever was there before, so a
+  // throwing eval cannot leave it installed and later code cannot reach it.
+  const prevRequire = Object.getOwnPropertyDescriptor(window, 'require');
   try {
+    Object.defineProperty(window, 'require', {
+      value: require, writable: true, configurable: true, enumerable: false,
+    });
     // Use indirect eval through Function to get the module's export.
     const fn = (0, eval)(wrapped);
     // CommonJS semantics: top-level `this` is module.exports.
@@ -465,6 +474,9 @@ function _evalPlugin(code, id, pluginDir, app) {
   } catch (err) {
     console.error(`[plugins] ${id}: eval failed`, err);
     throw err;
+  } finally {
+    if (prevRequire) Object.defineProperty(window, 'require', prevRequire);
+    else delete window.require;
   }
 }
 

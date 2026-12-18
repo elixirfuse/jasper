@@ -178,3 +178,74 @@ test('plugins see a vault-relative manifest.dir; Jasper reads files from the rea
   ]));
   expect(r.calls.every(c => c[1] === abs)).toBe(true);
 });
+
+// Importer calls `window.require("node:crypto")` at eval (2026-12-18 corpus).
+// While main.js is first evaluated, window.require is that plugin's own
+// restricted require, and only then: it is put back afterwards, even when
+// the eval throws, so no later code (or later plugin) can reach it.
+test('window.require is the plugin\'s own require, only while main.js is evaluated', async ({ page }) => {
+  await page.goto('/index.html');
+  const r = await page.evaluate(async () => {
+    const plugin = "module.exports = class extends require('obsidian').Plugin {};";
+    const bundles = {
+      'importer-like': 'window.require("node:crypto");\n' + plugin,
+      'cap-a': 'window.__capA = { same: window.require === require, viaGlobal: global.require === require, fn: window.require };\n'
+        + "module.exports = class extends require('obsidian').Plugin { onload() { window.__capAOnload = 'require' in window; } };",
+      'cap-b': 'window.__capB = { same: window.require === require, isA: window.require === window.__capA.fn };\n' + plugin,
+      'eval-throws': 'window.__capThrow = window.require === require; throw new Error("eval boom");',
+      'sentinel': 'window.__capSentinel = window.require === require;\n' + plugin,
+    };
+    window.__TAURI__ = { core: { invoke: async (cmd, args) => {
+      if (cmd === 'read_trusted_plugin_main') return bundles[args.pluginId] ?? null;
+      if (cmd === 'read_plugin_file' && args.filename === 'manifest.json') {
+        const id = args.dir.split('/').pop();
+        return JSON.stringify({ id, name: id, version: '1.0.0' });
+      }
+      return null;
+    } } };
+    window.showToast = () => {};
+    const app = window.__pluginApp = new window.__obsidianModule.App();
+    app._syncFromJasper('v', [], '', '/v');
+    const load = ids => window._loadPlugins(ids.map(id => ({ id, dir: '.jasper/plugins/' + id })), app);
+
+    const out = { before: 'require' in window };
+    await load(['importer-like', 'cap-a', 'cap-b']);
+    out.afterLoad = 'require' in window;
+    await load(['eval-throws']);
+    out.afterThrow = 'require' in window;
+    const sentinel = () => 'not the plugin require';
+    window.require = sentinel;
+    await load(['sentinel']);
+    out.sentinelRestored = window.require === sentinel;
+    delete window.require;
+
+    const a = window.__capA || {};
+    let leaked;
+    try { a.fn('child_process'); leaked = 'no throw'; } catch (e) { leaked = e.code; }
+    return {
+      ...out,
+      importer: window._pluginLoadError('importer-like'),
+      throwErr: window._pluginLoadError('eval-throws'),
+      a: { same: a.same, viaGlobal: a.viaGlobal },
+      b: window.__capB,
+      atOnload: window.__capAOnload,
+      duringThrow: window.__capThrow,
+      duringSentinel: window.__capSentinel,
+      capturedStillRestricted: leaked,
+      capturedObsidian: typeof a.fn === 'function' && a.fn('obsidian') === window.__obsidianModule,
+    };
+  });
+  expect(r.before).toBe(false);
+  expect(r.afterLoad).toBe(false);
+  expect(r.afterThrow).toBe(false);
+  expect(r.sentinelRestored).toBe(true);
+  expect(r.importer).toMatchObject({ stage: 'eval', module: 'node:crypto' });
+  expect(r.throwErr).toMatchObject({ stage: 'eval', message: 'Error: eval boom' });
+  expect(r.a).toEqual({ same: true, viaGlobal: true });
+  expect(r.b).toEqual({ same: true, isA: false });
+  expect(r.atOnload).toBe(false);
+  expect(r.duringThrow).toBe(true);
+  expect(r.duringSentinel).toBe(true);
+  expect(r.capturedStillRestricted).toBe('JASPER_UNSUPPORTED_MODULE');
+  expect(r.capturedObsidian).toBe(true);
+});

@@ -41,6 +41,12 @@ pub struct FileMetadataView {
     pub tags: Vec<String>,
     pub links: Vec<LinkRefView>,
     pub frontmatter: Option<std::collections::HashMap<String, String>>,
+    /// `frontmatter`'s keys in file order (a JSON object's key order is not
+    /// the file's: the map is a `HashMap`).
+    pub frontmatter_keys: Vec<String>,
+    /// Each key's inferred type (`text`, `list`, `number`, `checkbox`, `date`,
+    /// `datetime`), for the properties panel's type icons.
+    pub frontmatter_kinds: std::collections::HashMap<String, String>,
     pub link_count: usize,
 }
 
@@ -304,6 +310,8 @@ pub async fn get_file_metadata(
                     tags: Vec::new(),
                     links: Vec::new(),
                     frontmatter: None,
+                    frontmatter_keys: Vec::new(),
+                    frontmatter_kinds: Default::default(),
                     link_count: 0,
                 });
             };
@@ -312,6 +320,8 @@ pub async fn get_file_metadata(
                     tags: Vec::new(),
                     links: Vec::new(),
                     frontmatter: None,
+                    frontmatter_keys: Vec::new(),
+                    frontmatter_kinds: Default::default(),
                     link_count: 0,
                 });
             };
@@ -328,6 +338,16 @@ pub async fn get_file_metadata(
                     })
                     .collect(),
                 tags: md.tags.clone(),
+                frontmatter_keys: md
+                    .frontmatter
+                    .as_ref()
+                    .map(|fm| parse::frontmatter_key_order(md.frontmatter_raw.as_deref(), fm))
+                    .unwrap_or_default(),
+                frontmatter_kinds: md
+                    .frontmatter
+                    .as_ref()
+                    .map(|fm| parse::frontmatter_key_kinds(md.frontmatter_raw.as_deref(), fm))
+                    .unwrap_or_default(),
                 frontmatter: md.frontmatter.clone(),
             })
         })

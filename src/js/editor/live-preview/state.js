@@ -106,7 +106,9 @@ export function isSafeUrl(url) {
 export function sanitizeFragmentHtml(html) {
   if (typeof globalThis._sanitizeHtml === "function") return globalThis._sanitizeHtml(html);
   if (typeof globalThis.DOMPurify !== "undefined" && globalThis.DOMPurify?.sanitize) {
-    return globalThis.DOMPurify.sanitize(html);
+    // No data-* at all without the app's allowlist config: the delegated
+    // [data-action] handler would turn a surviving one into an app command.
+    return globalThis.DOMPurify.sanitize(html, { ALLOW_DATA_ATTR: false });
   }
   const div = document.createElement("div");
   div.textContent = String(html || "");

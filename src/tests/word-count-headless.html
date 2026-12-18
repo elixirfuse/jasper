@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<!--
+  Status-bar word/character counts (word_count.js), Obsidian 1.15.1 parity.
+  The spec feeds note text to _renderWordCount and reads the two spans.
+-->
+<html lang="en">
+<head><meta charset="UTF-8" /><title>Word count headless</title></head>
+<body>
+<span id="word-count"></span>
+<span id="char-count"></span>
+<script>const $ = id => document.getElementById(id);</script>
+<script src="../js/translations/translations.js"></script>
+<script src="../js/core/l10n.js"></script>
+<script src="../js/ui/word_count.js"></script>
+<script>I18n.init('en');</script>
+</body>
+</html>

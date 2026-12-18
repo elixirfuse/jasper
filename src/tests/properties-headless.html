@@ -32,6 +32,7 @@
      index.html (EH-0013): renderPropertiesPanel() looks up its DOM scoped to
      `.workspace-leaf[data-leaf-id]`, not by global id. -->
 <div id="output"></div>
+<span id="property-count" class="hidden"></span>
 <div class="workspace-leaf" data-leaf-id="leaf-1">
   <div data-role="editor-content">
     <div class="properties-panel hidden" data-role="properties-panel"></div>
@@ -111,6 +112,7 @@ function _teardownGraph() {}
 function disposeCanvasLeaf(_leafId) {}
 </script>
 
+<script src="../vendor/lucide-icons.bundle.js"></script>
 <script src="../js/api/api.js"></script>
   <script src="../js/translations/translations.js"></script>
   <script src="../js/core/l10n.js"></script>
@@ -140,10 +142,15 @@ function disposeCanvasLeaf(_leafId) {}
 const _invocations = [];
 
 // Frontmatter + tags the cache would return for note.md.
+// `tags` mixes frontmatter tags (demo, rust) with a body #inline tag; only
+// the frontmatter belongs in the panel (Obsidian). frontmatter_keys is the
+// file order, which the frontmatter object's own key order is not.
 const MOCK_META = {
-  tags: ['demo', 'rust'],
+  tags: ['demo', 'rust', 'inline'],
   links: [{ link: 'Ideas', display: 'Ideas', line_no: 4 }],
-  frontmatter: { title: 'Hello', status: 'active' },
+  frontmatter: { status: 'active', tags: 'demo, rust', title: 'Hello', rating: '4' },
+  frontmatter_keys: ['title', 'tags', 'status', 'rating'],
+  frontmatter_kinds: { title: 'text', tags: 'list', status: 'text', rating: 'number' },
   link_count: 1,
 };
 
@@ -203,17 +210,33 @@ window.__TAURI__ = {
     panel.innerHTML,
   );
 
-  // Tag chips (prefixed with #).
-  assert(
-    'tag chip "#demo" renders',
-    panel.innerHTML.includes('#demo'),
-    panel.innerHTML,
-  );
-  assert(
-    'tag chip "#rust" renders',
-    panel.innerHTML.includes('#rust'),
-    panel.innerHTML,
-  );
+  // Frontmatter `tags` render as chips in their own row, without '#'.
+  const chips = [...panel.querySelectorAll('.property-tags .property-tag')].map(c => c.textContent);
+  assert('frontmatter tags render as chips in the tags row', JSON.stringify(chips) === '["demo","rust"]', JSON.stringify(chips));
+  // A body #tag is not a property.
+  assert('body #tags are not pulled into the panel', !panel.textContent.includes('inline'), panel.textContent);
+  // Rows follow the file order, not the object's key order.
+  const keys = [...panel.querySelectorAll('.property-key')].map(k => k.textContent);
+  assert('rows follow frontmatter file order', JSON.stringify(keys) === '["title","tags","status","rating"]', JSON.stringify(keys));
+  // Type icons: reserved `tags`, then the inferred kind (Obsidian).
+  const icons = [...panel.querySelectorAll('.property-key .property-icon')];
+  const iconTypes = icons.map(i => i.dataset.propertyType);
+  assert('each row has its type icon', JSON.stringify(iconTypes) === '["text","tags","text","number"]', JSON.stringify(iconTypes));
+  assert('type icons are Lucide SVGs', icons.every(i => i.querySelector('svg')) &&
+    icons[3].querySelector('svg').classList.contains('lucide-binary'), panel.innerHTML);
+  // Status bar "N properties" follows the active leaf's panel.
+  const countEl = document.getElementById('property-count');
+  assert('status bar shows the property count', !countEl.classList.contains('hidden') &&
+    countEl.textContent === I18n.t('status.properties', { count: 4 }), countEl.outerHTML);
+  // types.json is vault input: an unknown or inherited name is plain text.
+  const typed = document.createElement('div');
+  _fillPropertiesPanel(typed, { frontmatter: { a: '1', b: 'x' }, frontmatter_keys: ['a', 'b'] },
+    { types: { a: 'constructor', B: 'checkbox' } });
+  const typedIcons = [...typed.querySelectorAll('.property-icon')].map(i => i.dataset.propertyType);
+  assert('types.json picks the icon, unknown names fall back to text', JSON.stringify(typedIcons) === '["text","checkbox"]', JSON.stringify(typedIcons));
+  assert('a "Properties" heading leads the panel',
+    panel.firstElementChild && panel.firstElementChild.classList.contains('properties-heading') &&
+    panel.firstElementChild.textContent === I18n.t('properties.heading'), panel.innerHTML);
 
   // HTML escaping: a malicious value must be escaped (no raw injection).
   // NOTE: the payload is assembled at runtime so the literal closing-script
@@ -233,6 +256,11 @@ window.__TAURI__ = {
     evilPanel.innerHTML,
   );
 
+  // Body tags alone are not properties: no frontmatter, no panel.
+  const bodyOnly = document.createElement('div');
+  _fillPropertiesPanel(bodyOnly, { tags: ['inline'], links: [], frontmatter: null, link_count: 0 });
+  assert('a note with only body #tags shows no panel', bodyOnly.classList.contains('hidden'), bodyOnly.outerHTML);
+
   // ─────────────────────────────────────────────────────────
   // Acceptance 3: an active tab with NO frontmatter/tags hides the panel
   // (empty state). Switch the active tab to an empty-metadata file.
@@ -249,6 +277,8 @@ window.__TAURI__ = {
     panel.classList.contains('hidden'),
     'className=' + panel.className,
   );
+  assert('status bar property count hides with no properties',
+    document.getElementById('property-count').classList.contains('hidden'), document.getElementById('property-count').outerHTML);
 
   printResults();
 })();

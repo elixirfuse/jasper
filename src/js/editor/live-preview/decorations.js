@@ -34,6 +34,7 @@ import {
   TableBlockWidget,
 } from "./widgets_blocks.js";
 import { MediaEmbedWidget, mediaEmbedKind } from "./widgets_media.js";
+import { findHtmlBlocks, findInlineHtml, HtmlBlockWidget, HtmlInlineWidget } from "./widgets_html.js";
 
 const DECO_HIDE = Decoration.replace({});
 
@@ -61,7 +62,10 @@ function buildBlockDecorations(state) {
     replacedSpans.push([f, t]);
   };
 
-  if (doc.frontmatter) {
+  // The properties panel above the editor shows the frontmatter, so the YAML
+  // is hidden outright (Obsidian). 'source' mode keeps it as plain text.
+  const propsDisplay = typeof cfg.getPropertiesDisplay === "function" ? cfg.getPropertiesDisplay() : "visible";
+  if (doc.frontmatter && propsDisplay !== "source") {
     const { from, to } = doc.frontmatter;
     if (!overlapsSelection(state, from, to, hasFocus)) {
       pushBlockReplace(from, to, new FrontmatterFoldWidget(from, to));
@@ -98,6 +102,12 @@ function buildBlockDecorations(state) {
         pushBlockReplace(b.from, b.to, w);
       }
     }
+  }
+
+  // Raw HTML blocks (`<details>…`) render through the sanitizer when unfocused.
+  for (const hb of findHtmlBlocks(textDoc, doc)) {
+    if (blockOverlaps(replacedSpans, hb.from, hb.to) || overlapsSelection(state, hb.from, hb.to, hasFocus)) continue;
+    pushBlockReplace(hb.from, hb.to, new HtmlBlockWidget(textDoc.sliceString(hb.from, hb.to), hb.from, hb.to));
   }
 
   // Standalone single-line image or note embeds become block widgets when unfocused.
@@ -169,7 +179,9 @@ export const livePreviewBlockField = StateField.define({
     const prevFocus = tr.startState.field(editorFocusField, false);
     const nextFocus = tr.state.field(editorFocusField, false);
     if (!nextDoc) return value;
-    if (tr.docChanged || tr.selection || prevDoc !== nextDoc || prevFocus !== nextFocus) {
+    // tr.reconfigured: a settings change (properties_display) reaches open
+    // editors as a prefs reconfigure, with no doc or selection change.
+    if (tr.docChanged || tr.selection || tr.reconfigured || prevDoc !== nextDoc || prevFocus !== nextFocus) {
       return buildBlockDecorations(tr.state);
     }
     return value;
@@ -302,7 +314,21 @@ function buildInlineDecorations(view) {
     } else if (b.kind === "footnote_def") {
       if (!inVisible(b.from, b.to)) continue;
       decos.push(Decoration.line({ class: "cm-lp-footnote-def" }).range(b.from));
-      decos.push(Decoration.mark({ class: "cm-lp-footnote-def-label" }).range(b.label_from, b.label_to));
+      // `[^1]: text` reads as a superscript `1` then the text (Obsidian);
+      // the line shows its source while the caret is on it.
+      if (lineHasSelection(state, b.from, hasFocus)) {
+        decos.push(Decoration.mark({ class: "cm-lp-footnote-def-label" }).range(b.label_from, b.label_to));
+      } else {
+        const nameFrom = b.label_from + 2;
+        const nameTo = b.label_to - 2;
+        let markerEnd = b.label_to;
+        while (markerEnd < b.to && /[ \t]/.test(textDoc.sliceString(markerEnd, markerEnd + 1))) markerEnd++;
+        addReplace(b.label_from, nameFrom, DECO_HIDE);
+        if (nameTo > nameFrom) {
+          decos.push(Decoration.mark({ class: "cm-lp-footnote-def-label is-rendered" }).range(nameFrom, nameTo));
+        }
+        addReplace(nameTo, markerEnd, DECO_HIDE);
+      }
     }
   }
 
@@ -363,11 +389,9 @@ function buildInlineDecorations(view) {
         }
         break;
       case "comment":
-        if (!focused) {
-          addReplace(inl.from, inl.to, DECO_HIDE);
-        } else {
-          decos.push(Decoration.mark({ class: "cm-lp-comment" }).range(inl.from, inl.to));
-        }
+        // Obsidian's live preview keeps `%%comment%%` on screen, faint; only
+        // reading view drops it.
+        decos.push(Decoration.mark({ class: "cm-lp-comment" }).range(inl.from, inl.to));
         break;
       case "escape":
         if (!lineHasSelection(state, inl.from, hasFocus)) {
@@ -422,9 +446,17 @@ function buildInlineDecorations(view) {
         }
         break;
       }
-      case "bare_url":
+      case "bare_url": {
         decos.push(Decoration.mark({ class: "cm-lp-url", attributes: { "data-href": inl.url } }).range(inl.from, inl.to));
+        // `<https://…>` autolink: the angle brackets hide like link syntax.
+        const lt = inl.from > 0 && textDoc.sliceString(inl.from - 1, inl.from) === "<";
+        const gt = textDoc.sliceString(inl.to, inl.to + 1) === ">";
+        if (lt && gt && !overlapsSelection(state, inl.from - 1, inl.to + 1, hasFocus)) {
+          addReplace(inl.from - 1, inl.from, DECO_HIDE);
+          addReplace(inl.to, inl.to + 1, DECO_HIDE);
+        }
         break;
+      }
       case "tag":
         decos.push(Decoration.mark({ class: "cm-lp-tag", attributes: { "data-tag": inl.name } }).range(inl.from, inl.to));
         break;
@@ -437,15 +469,18 @@ function buildInlineDecorations(view) {
         }
         break;
       case "footnote_ref":
+        // Obsidian shows the raw `[^1]` as a faint superscript, brackets kept.
         decos.push(Decoration.mark({ class: "cm-lp-footnote-ref" }).range(inl.from, inl.to));
-        if (!focused) {
-          addReplace(inl.from, inl.from + 2, DECO_HIDE);
-          addReplace(inl.to - 1, inl.to, DECO_HIDE);
-        }
         break;
       default:
         break;
     }
+  }
+
+  // 3. Inline raw HTML (`<kbd>Ctrl</kbd>`), rendered when the caret is elsewhere.
+  for (const ih of findInlineHtml(view, doc)) {
+    if (overlapsSelection(state, ih.from, ih.to, hasFocus)) continue;
+    addReplace(ih.from, ih.to, Decoration.replace({ widget: new HtmlInlineWidget(ih.html) }));
   }
 
   // Enforce non-overlapping replaces strictly before building RangeSets.

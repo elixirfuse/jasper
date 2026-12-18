@@ -107,6 +107,10 @@ function mountEditor(leafId, docText) {
       const curTab = curLeaf && curLeaf.tabs ? curLeaf.tabs.find(t => t.id === curLeaf.activeTabId) : null;
       return curTab && curTab.path != null ? curTab.path : null;
     },
+    // Settings > Editor > Properties in document. 'source' keeps the raw YAML
+    // in the editor; otherwise the properties panel shows it and the editor
+    // hides the frontmatter, as Obsidian does.
+    getPropertiesDisplay: () => (state.vaultConfig && state.vaultConfig.properties_display) || 'visible',
     onPaste: (payload) => handleEditorPaste(leafId, payload),
     prefs: _editorPrefs(),
     pluginExtensions: window.__pluginApp?.workspace?._editorExtensions?.slice() || [],

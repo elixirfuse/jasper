@@ -12,9 +12,13 @@
 // run app commands for it. Both sanitizers strip raw `data-*` from notes
 // (render.rs + reading_view.js allowlist exactly four attributes), so this is
 // the second layer — it holds even if a `data-action` survives them through a
-// plugin post-processor or a sanitizer regression.
+// plugin post-processor or a sanitizer regression. The editor's live-preview
+// widgets that hold rendered note HTML (raw HTML, callout bodies, note embeds)
+// count too.
 function _isRenderedNoteContent(el) {
-  return !!(el && typeof el.closest === 'function' && el.closest('.reading-view-body, .page-preview, .canvas-node-markdown'));
+  return !!(el && typeof el.closest === 'function' && el.closest(
+    '.reading-view-body, .page-preview, .canvas-node-markdown, .cm-lp-html, .cm-callout .callout-content, .cm-lp-note-embed-body',
+  ));
 }
 
 function bindEvents() {

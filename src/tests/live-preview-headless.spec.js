@@ -81,8 +81,8 @@ test.describe('Obsidian-parity Live Preview — headless', () => {
     await expect(page.locator('.cm-lp-inline-code')).toHaveText('code');
     await expect(page.locator('.cm-lp-hl-red')).toHaveText('重要なテキスト');
 
-    // 3. Comment hidden when unfocused.
-    await expect(page.locator('.cm-lp-comment')).toHaveCount(0);
+    // 3. Comment shown faint even when unfocused (Obsidian's live preview).
+    await expect(page.locator('.cm-lp-comment')).toHaveText('%%secret%%');
 
     // 4. Bullet, ordered, and interactive task checkbox toggling.
     await expect(page.locator('.cm-lp-bullet')).toHaveCount(1);
@@ -106,7 +106,7 @@ test.describe('Obsidian-parity Live Preview — headless', () => {
     expect(ev.rustCalls).toBeGreaterThan(0);
 
     // 6. Code block flair & HR & Callout & Table widgets.
-    await expect(page.locator('.code-block-flair')).toHaveText('js');
+    await expect(page.locator('.code-block-flair')).toHaveText('JavaScript');
     await expect(page.locator('.cm-lp-hr hr')).toHaveCount(1);
     await expect(page.locator('.cm-callout .callout[data-callout="tip"]')).toHaveCount(1);
     await expect(page.locator('.cm-table-widget table')).toHaveCount(1);

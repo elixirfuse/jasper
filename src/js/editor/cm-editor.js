@@ -27,7 +27,7 @@ import { css } from "@codemirror/lang-css";
 import { html } from "@codemirror/lang-html";
 import {
   HighlightStyle, syntaxHighlighting, LanguageDescription, LanguageSupport,
-  foldGutter, foldKeymap, foldService, foldNodeProp, indentUnit,
+  foldKeymap, foldService, foldNodeProp, indentUnit,
 } from "@codemirror/language";
 import { tags as t } from "@lezer/highlight";
 import { vim, getCM, Vim } from "@replit/codemirror-vim";
@@ -42,6 +42,7 @@ import { highlightCompletion } from "./highlight-complete.js";
 import { livePreviewExtension } from "./live-preview/index.js";
 import { slashSuggestExtension } from "./slash-suggest-ext.js";
 import { listHangIndent } from "./list-hang-indent.js";
+import { hoverFoldGutter } from "./fold-hover.js";
 import {
   modules,
   deprecatedAliases,
@@ -339,7 +340,7 @@ function prefsExtensions(rawPrefs) {
   if (p.fold_heading) exts.push(headingFold);
   if (p.fold_indent) exts.push(indentFold);
   if (p.fold_heading || p.fold_indent) {
-    exts.push(foldGutter(), keymap.of(foldKeymap));
+    exts.push(hoverFoldGutter(), keymap.of(foldKeymap));
   }
   // The base theme hides .cm-gutters; show them only when one is in use.
   if (gutters) {
@@ -479,6 +480,16 @@ function baseExtensions({ onChange, onPaste, slashSuggest }) {
   ];
 }
 
+// Where a note's body starts: after its frontmatter block, if any. A note
+// opens with the caret there. Left at 0 it sat inside the hidden YAML, so the
+// first click revealed the YAML and the lines under the pointer moved before
+// CM6 placed the caret (it landed several lines above the click).
+const FRONTMATTER_RE = /^---\r?\n(?:[\s\S]*?\r?\n)?(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/;
+function bodyStart(text) {
+  const m = FRONTMATTER_RE.exec(text || "");
+  return m ? m[0].length : 0;
+}
+
 /**
  * Create a CodeMirror 6 editor mounted into `parentEl`.
  *
@@ -504,6 +515,7 @@ function create(parentEl, opts) {
     renderMarkdownFragment,
     renderMarkdown,
     getActivePath,
+    getPropertiesDisplay,
     mode = "source",
     vim: vimOn = false,
     prefs,
@@ -518,6 +530,7 @@ function create(parentEl, opts) {
     renderMarkdownFragment,
     renderMarkdown,
     getActivePath,
+    getPropertiesDisplay,
   };
 
   // Clear any previous editor content (e.g. re-mounting a tab).
@@ -525,6 +538,7 @@ function create(parentEl, opts) {
 
   const state = EditorState.create({
     doc: initialDoc,
+    selection: { anchor: bodyStart(initialDoc) },
     extensions: [
       ...baseExtensions({ onChange, onPaste, slashSuggest }),
       editorInfoField,
@@ -580,6 +594,7 @@ function create(parentEl, opts) {
     loadDoc(text) {
       view.dispatch({
         changes: { from: 0, to: view.state.doc.length, insert: text || "" },
+        selection: { anchor: bodyStart(text) },
         annotations: [docLoad.of(true), Transaction.addToHistory.of(false)],
         effects: historyCompartment.reconfigure([]),
       });

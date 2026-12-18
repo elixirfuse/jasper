@@ -163,9 +163,150 @@ pub(crate) fn extract_frontmatter(
     Some(map)
 }
 
+/// The keys of `map` (an [`extract_frontmatter`] result) in the order they
+/// appear in `raw`, the YAML between the fences. The map is a `HashMap`, so
+/// without this a properties panel lists keys in a different order on every
+/// launch; Obsidian lists them in file order. Keys are read with the same rule
+/// as `extract_frontmatter` (trimmed line, first `:`). A key not found in
+/// `raw` goes last, sorted, so the order is always stable.
+pub(crate) fn frontmatter_key_order(
+    raw: Option<&str>,
+    map: &std::collections::HashMap<String, String>,
+) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::with_capacity(map.len());
+    for line in raw.unwrap_or("").lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with('-') {
+            continue;
+        }
+        let Some((key, _)) = line.split_once(':') else {
+            continue;
+        };
+        let key = key.trim();
+        if map.contains_key(key) && !keys.iter().any(|k| k == key) {
+            keys.push(key.to_owned());
+        }
+    }
+    let mut rest: Vec<String> = map
+        .keys()
+        .filter(|k| !keys.iter().any(|seen| seen == *k))
+        .cloned()
+        .collect();
+    rest.sort();
+    keys.extend(rest);
+    keys
+}
+
+/// Each top-level key's value type as Obsidian infers it when the vault has no
+/// `types.json` entry: `list` (block `- x` items or a `[..]` flow list),
+/// `checkbox`, `number`, `date`, `datetime`, else `text`. Keys missing from
+/// `map` are skipped. The frontmatter map flattens lists into "a, b", so the
+/// type has to come from the raw YAML.
+pub(crate) fn frontmatter_key_kinds(
+    raw: Option<&str>,
+    map: &std::collections::HashMap<String, String>,
+) -> std::collections::HashMap<String, String> {
+    let lines: Vec<&str> = raw.unwrap_or("").lines().collect();
+    let mut kinds = std::collections::HashMap::new();
+    for (i, line) in lines.iter().enumerate() {
+        if line.starts_with([' ', '\t', '-', '#']) {
+            continue;
+        }
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let key = key.trim();
+        if !map.contains_key(key) || kinds.contains_key(key) {
+            continue;
+        }
+        let value = value.trim();
+        let kind = if value.is_empty() {
+            let next = lines[i + 1..]
+                .iter()
+                .map(|l| l.trim())
+                .find(|l| !l.is_empty());
+            if next.is_some_and(|l| l.starts_with('-')) {
+                "list"
+            } else {
+                "text"
+            }
+        } else {
+            scalar_kind(value)
+        };
+        kinds.insert(key.to_owned(), kind.to_owned());
+    }
+    kinds
+}
+
+fn scalar_kind(value: &str) -> &'static str {
+    let b = value.as_bytes();
+    let digits =
+        |r: std::ops::Range<usize>| b.get(r).is_some_and(|s| s.iter().all(u8::is_ascii_digit));
+    let is_date = b.len() >= 10
+        && digits(0..4)
+        && b[4] == b'-'
+        && digits(5..7)
+        && b[7] == b'-'
+        && digits(8..10);
+    if value.starts_with('[') {
+        "list"
+    } else if value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("false") {
+        "checkbox"
+    } else if is_date && b.len() == 10 {
+        "date"
+    } else if is_date && (b[10] == b'T' || b[10] == b' ') && b.len() >= 16 {
+        "datetime"
+    } else if value.parse::<f64>().is_ok_and(f64::is_finite) {
+        "number"
+    } else {
+        "text"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::extract;
+
+    #[test]
+    fn frontmatter_key_kinds_follow_obsidian_inference() {
+        let raw = "title: Markdown Test\ntags:\n  - test\n  - render\nrating: 4\nscore: -2.5\n\
+                   done: true\nwhen: 2026-12-17\nat: 2026-12-17T09:30\nflow: [a, b]\n\
+                   quoted: \"4\"\nempty:\nlast: x";
+        let md = format!("---\n{raw}\n---\nbody");
+        let map = super::extract_frontmatter(&md).expect("frontmatter");
+        let kinds = super::frontmatter_key_kinds(Some(raw), &map);
+        let kind = |k: &str| kinds.get(k).map(String::as_str);
+        assert_eq!(kind("title"), Some("text"));
+        assert_eq!(kind("tags"), Some("list"));
+        assert_eq!(kind("rating"), Some("number"));
+        assert_eq!(kind("score"), Some("number"));
+        assert_eq!(kind("done"), Some("checkbox"));
+        assert_eq!(kind("when"), Some("date"));
+        assert_eq!(kind("at"), Some("datetime"));
+        assert_eq!(kind("flow"), Some("list"));
+        assert_eq!(kind("quoted"), Some("text"));
+        assert_eq!(kind("empty"), map.contains_key("empty").then_some("text"));
+    }
+
+    #[test]
+    fn frontmatter_keys_come_back_in_file_order() {
+        let raw = "title: Markdown Test\ntags:\n  - test\n  - render\nstatus: draft\nrating: 4";
+        let md = format!("---\n{raw}\n---\nbody");
+        let map = super::extract_frontmatter(&md).expect("frontmatter");
+        assert_eq!(
+            super::frontmatter_key_order(Some(raw), &map),
+            ["title", "tags", "status", "rating"]
+        );
+        // A key the raw text does not show still comes back, last and sorted.
+        let mut extra = map.clone();
+        extra.insert("zeta".into(), "1".into());
+        extra.insert("alpha".into(), "1".into());
+        assert_eq!(
+            super::frontmatter_key_order(Some(raw), &extra),
+            ["title", "tags", "status", "rating", "alpha", "zeta"]
+        );
+        assert_eq!(super::frontmatter_key_order(None, &map).len(), 4);
+    }
 
     #[test]
     fn multiline_frontmatter_tags_and_links_are_excluded() {

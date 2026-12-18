@@ -658,7 +658,7 @@ impl<'a> Converter<'a> {
             return;
         }
         if style.contains("-en-codeblock:true") {
-            let code = raw_code_text(node, 0);
+            let code = raw_code_text(node, depth);
             let lang = code_language_from_style(&style);
             push_block(out, &fence_code(&code, &lang));
             return;

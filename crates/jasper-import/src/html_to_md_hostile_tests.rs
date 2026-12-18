@@ -178,3 +178,22 @@ fn every_nesting_shape_at_the_depth_limit_fits_a_small_stack() {
         assert!(md.contains("deep"), "nesting {open} lost its text");
     }
 }
+
+#[test]
+fn an_evernote_code_block_continues_the_render_depth() {
+    // The style-driven code block reads its text with its own walker. It
+    // must continue the renderer's depth, not restart at 0: restarting
+    // stacked the two caps (MAX_DEPTH render frames plus MAX_DEPTH * 2
+    // more), so text this deep was still read.
+    let outer = MAX_DEPTH - 2;
+    let inner = MAX_DEPTH + 150;
+    let html = format!(
+        "{}<div style=\"-en-codeblock:true\">{}deepcode{}</div>{}",
+        "<blockquote>".repeat(outer),
+        "<div>".repeat(inner),
+        "</div>".repeat(inner),
+        "</blockquote>".repeat(outer),
+    );
+    let md = on_small_stack(move || html_to_markdown(&html));
+    assert!(!md.contains("deepcode"), "read past the combined depth cap");
+}

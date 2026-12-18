@@ -65,6 +65,20 @@ let _pluginLoadGen = 0;
 // looked enabled and healthy.
 const _pluginLoadErrors = new Map();
 
+// Absolute install folder per plugin id, from list_plugins. Plugins see the
+// vault-relative `manifest.dir` (`.jasper/plugins/<id>`, Obsidian's
+// `<configDir>/plugins/<id>`) and join it into `vault.adapter` paths; the
+// adapter refuses absolute paths, so handing them this one broke every plugin
+// that keeps files next to its data.json (QuickAdd, Copilot, Iconize...).
+// Jasper's own Plugin.loadCSS/loadData/saveData read this map instead, since
+// the Rust plugin-file commands validate an absolute folder.
+const _pluginAbsDirs = new Map();
+
+function _vaultRelativePluginDir(app, id) {
+  const configDir = (typeof app?.vault?.configDir === 'string' && app.vault.configDir) || '.jasper';
+  return `${configDir}/plugins/${id}`;
+}
+
 // Thrown by the plugin `require` for a module Jasper does not provide; the
 // `module` field lets the UI say which one, in the user's language.
 const UNSUPPORTED_MODULE = 'JASPER_UNSUPPORTED_MODULE';
@@ -230,10 +244,11 @@ async function _loadOnePluginInner(id, dir, app, gen) {
 
     // 4. Instantiate. On success, CSS is injected by Plugin.loadCSS()
     //    which registers style removal so the unload chain handles cleanup.
+    _pluginAbsDirs.set(id, dir);
     const instance = new PluginClass(app, {
       ...manifest,
       id,
-      dir,
+      dir: _vaultRelativePluginDir(app, id),
     });
 
     // 5. Load CSS (inside Plugin.register() so it auto-removes on unload).
@@ -575,6 +590,8 @@ window._loadedPluginIds = () => [..._loadedPlugins.keys()];
 window._getLoadedPlugin = (id) => _loadedPlugins.get(id) || null;
 window._getLoadedPluginsMap = () => Object.fromEntries(_loadedPlugins.entries());
 // { stage, module?, message, name } for an enabled plugin that failed to load, else null.
+// Absolute install folder for a plugin the loader instantiated (see _pluginAbsDirs).
+window._pluginAbsDir = (id) => _pluginAbsDirs.get(id) || null;
 window._pluginLoadError = (id) => {
   const e = _pluginLoadErrors.get(id);
   return e ? { ...e } : null;

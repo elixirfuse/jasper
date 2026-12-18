@@ -146,3 +146,35 @@ test('a plugin that fails to load says why in Settings and in a notice', async (
   expect(r.toastsAfterRetry).toBe(1);
   expect(r.clearedOnUnload).toBeNull();
 });
+
+// Obsidian's manifest.dir is `<configDir>/plugins/<id>` and plugins join it
+// into vault.adapter paths; an absolute dir made those writes fail with an Io
+// "No such file or directory" (QuickAdd settings migration, 2026-12-18).
+test('plugins see a vault-relative manifest.dir; Jasper reads files from the real folder', async ({ page }) => {
+  await page.goto('/index.html');
+  const r = await page.evaluate(async () => {
+    const calls = [];
+    window.__TAURI__ = { core: { invoke: async (cmd, args) => {
+      calls.push([cmd, args?.dir ?? args?.pluginId]);
+      if (cmd === 'read_trusted_plugin_main') {
+        return "module.exports = class extends require('obsidian').Plugin { async onload() { window.__seenDir = this.manifest.dir; await this.loadData(); await this.saveData({ a: 1 }); } };";
+      }
+      if (cmd === 'read_plugin_file' && args.filename === 'manifest.json') return JSON.stringify({ id: 'dir-probe', name: 'Dir probe' });
+      return null;
+    } } };
+    const app = window.__pluginApp = new window.__obsidianModule.App();
+    app._syncFromJasper('v', [], '', '/abs/vault');
+    await window._loadPlugins([{ id: 'dir-probe', dir: '/abs/vault/.jasper/plugins/dir-probe' }], app);
+    if (typeof api !== 'undefined' && api.waitForPendingWrites) await api.waitForPendingWrites();
+    return { seen: window.__seenDir, calls: calls.filter(c => c[0] !== 'read_trusted_plugin_main'), error: window._pluginLoadError('dir-probe') };
+  });
+  expect(r.error).toBeNull();
+  expect(r.seen).toBe('.jasper/plugins/dir-probe');
+  const abs = '/abs/vault/.jasper/plugins/dir-probe';
+  expect(r.calls).toEqual(expect.arrayContaining([
+    ['read_plugin_file', abs], // manifest.json, then styles.css from loadCSS
+    ['read_plugin_data', abs],
+    ['write_plugin_data', abs],
+  ]));
+  expect(r.calls.every(c => c[1] === abs)).toBe(true);
+});

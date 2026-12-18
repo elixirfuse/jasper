@@ -272,8 +272,11 @@ export class TableBlockWidget extends WidgetType {
     outer.append(wrapper, makeEditButton(view, t.from));
     return outer;
   }
-  ignoreEvent() {
-    return false;
+  // A cell click places the caret itself (above). Left to CM6, the mousedown
+  // put the caret at the table's edge first, which switched the table to
+  // source before the click reached the cell.
+  ignoreEvent(e) {
+    return e.type === "mousedown" && !!(e.target && e.target.closest && e.target.closest("td, th"));
   }
   get estimatedHeight() {
     return 44 + this.table.rows.length * 34;

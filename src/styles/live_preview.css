@@ -28,7 +28,7 @@
 .cm-live-preview .cm-lp-strong { font-weight: 700; }
 .cm-live-preview .cm-lp-em { font-style: italic; }
 .cm-live-preview .cm-lp-strike { text-decoration: line-through; color: var(--text-muted); }
-.cm-live-preview .cm-lp-comment { color: var(--text-faint); font-style: italic; }
+.cm-live-preview .cm-lp-comment { color: var(--text-faint); }
 
 .cm-live-preview .cm-lp-inline-code {
   font-family: var(--font-mono, monospace);
@@ -113,11 +113,16 @@
 .cm-live-preview .cm-lp-footnote-ref {
   vertical-align: super;
   font-size: var(--footnote-ref-size, 0.75em);
-  background: var(--footnote-ref-background, var(--hover-bg));
-  color: var(--footnote-ref-color, var(--link));
-  border-radius: var(--footnote-ref-radius, 999px);
-  padding: 0 0.42em;
-  line-height: 1.35;
+  /* Not --footnote-ref-color: that is the link color reading view uses. */
+  color: var(--text-faint);
+  line-height: 1;
+}
+/* The markdown highlighter marks `[^1]` as a link inside this mark: keep it
+   plain and faint, as Obsidian does. Same for the definition's label. */
+.cm-live-preview .cm-lp-footnote-ref *,
+.cm-live-preview .cm-lp-footnote-def-label * {
+  color: inherit;
+  text-decoration: none;
 }
 .cm-live-preview .cm-lp-footnote-def-label {
   color: var(--text-muted);
@@ -280,10 +285,30 @@
   border-color: var(--success, #52ad7e);
 }
 
+/* `<kbd>` in a note looks like inline code, as in Obsidian (the global kbd
+   rule is for app hotkey chips). */
+.cm-live-preview .cm-lp-html kbd {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.86em;
+  background: var(--hover-bg);
+  border: none;
+  border-radius: var(--radius-xs, 3px);
+  padding: 0.08em 0.32em;
+  color: var(--text);
+}
+
 /* ── Block Embed Container & Hover Edit Button ── */
+/* CM6 measures a block widget by its border box and ignores margins, so a
+   margin here put every later gutter marker and click target 16px out of step
+   with its line. The gap is a transparent border instead, with backgrounds
+   clipped inside it. Widgets that draw a frame do it with an inset shadow
+   (below), because their top and bottom border is the gap. */
 .cm-live-preview .cm-embed-block {
   position: relative;
-  margin: 8px 0;
+  margin: 0;
+  border-top: 8px solid transparent;
+  border-bottom: 8px solid transparent;
+  background-clip: padding-box;
 }
 .cm-lp-edit-btn {
   position: absolute;
@@ -362,7 +387,8 @@
   cursor: pointer;
 }
 .cm-callout .callout-icon { display: inline-flex; align-items: center; }
-.cm-callout .callout-fold { margin-inline-start: auto; display: inline-flex; transition: transform 0.15s; }
+/* Obsidian puts the fold chevron right after the title, not at the far edge. */
+.cm-callout .callout-fold { margin-inline-start: 0; display: inline-flex; transition: transform 0.15s; }
 .cm-callout .callout.is-collapsed .callout-fold { transform: rotate(-90deg); }
 .cm-callout .callout.is-collapsed .callout-content { display: none; }
 .cm-callout .callout-content {
@@ -452,8 +478,8 @@
 }
 /* Section embed: an accent bar on the start side, no box (Obsidian). */
 .cm-lp-note-embed.is-section {
-  border: none;
-  border-inline-start: 2px solid var(--accent);
+  border-inline: none;
+  box-shadow: inset 2px 0 0 var(--accent);
   border-radius: 0;
   background: none;
   padding: 0 40px 0 16px;
@@ -464,6 +490,9 @@
   max-height: none;
 }
 .cm-lp-note-embed.is-section .cm-lp-note-embed-body > :first-child { margin-top: 0; }
+.cm-lp-note-embed.is-section .cm-lp-note-embed-body > :last-child { margin-bottom: 0; }
+.cm-lp-note-embed.is-section .cm-lp-note-embed-body :is(h1, h2, h3, h4, h5, h6) { margin: 0 0 0.3em; }
+.cm-lp-note-embed.is-section .cm-lp-note-embed-body p { margin: 0 0 0.5em; }
 .cm-lp-embed-open-btn {
   position: absolute;
   top: 2px;
@@ -486,6 +515,13 @@
   margin-bottom: 6px;
   border-bottom: 1px solid var(--border-subtle);
   cursor: pointer;
+}
+/* Rendered HTML inside the editor: .cm-content is pre-wrap, so without this
+   the newlines between rendered blocks drew empty lines (a section embed was
+   twice its height). */
+.cm-lp-note-embed-body,
+.cm-live-preview .cm-lp-html-block {
+  white-space: normal;
 }
 .cm-lp-note-embed-body {
   font-size: 0.94em;
@@ -529,4 +565,21 @@
 }
 .cm-lp-html-block summary {
   cursor: pointer;
+}
+
+/* Framed block widgets (see .cm-embed-block): the frame is an inset shadow on
+   the padding box, and the vertical radius grows by the 8px gap so the inner
+   corners keep the same rounding. */
+.cm-live-preview .cm-embed-block.cm-lang-mermaid,
+.cm-live-preview .cm-embed-block.cm-lp-note-embed:not(.is-section),
+.cm-live-preview .cm-embed-block.cm-lp-media-embed.is-pdf {
+  border-inline: none;
+  box-shadow: inset 0 0 0 1px var(--border);
+  background-clip: padding-box;
+}
+.cm-live-preview .cm-embed-block.cm-lang-mermaid,
+.cm-live-preview .cm-embed-block.cm-lp-note-embed:not(.is-section),
+.cm-live-preview .cm-embed-block.cm-lp-media-embed.is-pdf,
+.cm-live-preview .cm-embed-block.cm-lp-math-block {
+  border-radius: var(--radius-sm, 4px) / calc(var(--radius-sm, 4px) + 8px);
 }

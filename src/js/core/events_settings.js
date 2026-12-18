@@ -219,6 +219,8 @@ function bindSettingsEvents() {
       if (configKey === 'rtl_content') window._rerenderOpenReadingViews?.();
       if (configKey === 'properties_display' && typeof renderAllPropertiesPanels === 'function') {
         renderAllPropertiesPanels();
+        // Live preview hides or shows the YAML by this setting: re-decorate.
+        if (typeof applyEditorPrefs === 'function') applyEditorPrefs();
       }
       if (typeof EDITOR_PREF_KEYS !== 'undefined' && EDITOR_PREF_KEYS.includes(configKey)
           && typeof applyEditorPrefs === 'function') {

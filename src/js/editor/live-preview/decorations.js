@@ -179,7 +179,9 @@ export const livePreviewBlockField = StateField.define({
     const prevFocus = tr.startState.field(editorFocusField, false);
     const nextFocus = tr.state.field(editorFocusField, false);
     if (!nextDoc) return value;
-    if (tr.docChanged || tr.selection || prevDoc !== nextDoc || prevFocus !== nextFocus) {
+    // tr.reconfigured: a settings change (properties_display) reaches open
+    // editors as a prefs reconfigure, with no doc or selection change.
+    if (tr.docChanged || tr.selection || tr.reconfigured || prevDoc !== nextDoc || prevFocus !== nextFocus) {
       return buildBlockDecorations(tr.state);
     }
     return value;
@@ -387,11 +389,9 @@ function buildInlineDecorations(view) {
         }
         break;
       case "comment":
-        if (!focused) {
-          addReplace(inl.from, inl.to, DECO_HIDE);
-        } else {
-          decos.push(Decoration.mark({ class: "cm-lp-comment" }).range(inl.from, inl.to));
-        }
+        // Obsidian's live preview keeps `%%comment%%` on screen, faint; only
+        // reading view drops it.
+        decos.push(Decoration.mark({ class: "cm-lp-comment" }).range(inl.from, inl.to));
         break;
       case "escape":
         if (!lineHasSelection(state, inl.from, hasFocus)) {
@@ -469,11 +469,8 @@ function buildInlineDecorations(view) {
         }
         break;
       case "footnote_ref":
+        // Obsidian shows the raw `[^1]` as a faint superscript, brackets kept.
         decos.push(Decoration.mark({ class: "cm-lp-footnote-ref" }).range(inl.from, inl.to));
-        if (!focused) {
-          addReplace(inl.from, inl.from + 2, DECO_HIDE);
-          addReplace(inl.to - 1, inl.to, DECO_HIDE);
-        }
         break;
       default:
         break;

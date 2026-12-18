@@ -223,6 +223,7 @@ TRANSLATIONS["ru"] = {
   "canvas.convert_to_file": "Преобразовать в заметку",
   "canvas.open_file": "Открыть файл",
   "canvas.open_link": "Открыть ссылку",
+  "reading_view.open_embed": "Открыть ссылку",
   "canvas.edit_url": "Изменить URL",
   "canvas.edit_label": "Изменить подпись",
   "canvas.edit_subpath": "Изменить подпуть",

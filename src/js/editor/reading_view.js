@@ -147,13 +147,18 @@ async function _transcludeNotes(container) {
     if (!_isVaultRelativePath(path)) return;
     const box = document.createElement('div');
     box.className = 'markdown-embed';
-    const title = document.createElement('a');
-    title.className = 'markdown-embed-title';
-    title.setAttribute('href', src);
-    title.textContent = img.getAttribute('alt') || path;
+    // Obsidian shows no title on an embed, only a corner icon that opens it.
+    const open = document.createElement('a');
+    open.className = 'markdown-embed-link';
+    open.setAttribute('href', src);
+    const label = typeof I18n !== 'undefined' ? I18n.t('reading_view.open_embed') : 'Open link';
+    open.setAttribute('aria-label', label);
+    open.setAttribute('title', label);
+    const icon = typeof getIconElement === 'function' ? getIconElement('maximize-2') : null;
+    if (icon) open.append(icon); else open.textContent = label;
     const body = document.createElement('div');
     img.replaceWith(box);
-    box.append(title, body);
+    box.append(open, body);
     try {
       body.innerHTML = _sanitizeHtml(await api.renderMarkdown(path, subpath || null));
     } catch (_) { return; }

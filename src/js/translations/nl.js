@@ -224,6 +224,7 @@ TRANSLATIONS["nl"] = {
   "canvas.convert_to_file": "Omzetten naar notitie",
   "canvas.open_file": "Bestand openen",
   "canvas.open_link": "Link openen",
+  "reading_view.open_embed": "Link openen",
   "canvas.edit_url": "URL bewerken",
   "canvas.edit_label": "Label bewerken",
   "canvas.edit_subpath": "Subpad bewerken",

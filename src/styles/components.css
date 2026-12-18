@@ -1933,8 +1933,23 @@ mark.fold-match {
 
 .unlinked-title { padding: 12px 8px 4px; }
 
-.markdown-embed { border-left: 2px solid var(--accent); padding-left: 12px; margin: 8px 0; }
-.markdown-embed-title { display: block; font-size: 0.85em; }
+.markdown-embed { position: relative; border-left: 2px solid var(--accent); padding-left: 12px; margin: 8px 0; }
+/* Obsidian's `.markdown-embed-link` (app.css 1.15.1): a faint icon in the
+   top corner opens the embedded note; the embed itself shows no title. */
+.markdown-embed-link {
+  position: absolute;
+  top: 4px;
+  inset-inline-end: 4px;
+  display: flex;
+  align-items: center;
+  padding: 4px;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  opacity: 0.7;
+  text-decoration: none;
+}
+.markdown-embed-link:hover { opacity: 1; background: var(--hover-bg); }
+.markdown-embed-link svg { width: 16px; height: 16px; }
 
 .graph-group-row { display: flex; gap: 6px; align-items: center; margin: 4px 0; }
 .graph-group-row input[type="text"] { flex: 1; min-width: 0; }

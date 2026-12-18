@@ -223,6 +223,7 @@ TRANSLATIONS["hi"] = {
   "canvas.convert_to_file": "नोट में बदलें",
   "canvas.open_file": "फ़ाइल खोलें",
   "canvas.open_link": "लिंक खोलें",
+  "reading_view.open_embed": "लिंक खोलें",
   "canvas.edit_url": "URL संपादित करें",
   "canvas.edit_label": "लेबल संपादित करें",
   "canvas.edit_subpath": "सबपाथ संपादित करें",

@@ -224,6 +224,7 @@ TRANSLATIONS["id"] = {
   "canvas.convert_to_file": "Ubah ke catatan",
   "canvas.open_file": "Buka berkas",
   "canvas.open_link": "Buka tautan",
+  "reading_view.open_embed": "Buka tautan",
   "canvas.edit_url": "Sunting URL",
   "canvas.edit_label": "Sunting label",
   "canvas.edit_subpath": "Sunting subjalur",

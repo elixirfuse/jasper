@@ -223,6 +223,7 @@ TRANSLATIONS["it"] = {
   "canvas.convert_to_file": "Converti in nota",
   "canvas.open_file": "Apri file",
   "canvas.open_link": "Apri link",
+  "reading_view.open_embed": "Apri link",
   "canvas.edit_url": "Modifica URL",
   "canvas.edit_label": "Modifica etichetta",
   "canvas.edit_subpath": "Modifica sottopercorso",

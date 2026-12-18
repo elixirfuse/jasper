@@ -55,6 +55,7 @@ window.api = {
 <script src="../vendor/lucide-icons.bundle.js"></script>
 <script src="../js/core/text_fold.js"></script>
 <script src="../js/ui/date_fmt.js"></script>
+<script src="../vendor/cm-editor.bundle.js"></script>
 <script src="../js/plugins/plugins.js"></script>
 <script src="../js/obsidian/events.js"></script>
 <script src="../js/obsidian/files.js"></script>
@@ -173,6 +174,40 @@ window.api = {
     assert('moment accepts it (Calendar "Locale default")', window.moment.localeData().firstDayOfWeek() === 6);
     window._bundledLocaleWeekSpec = { dow: 3, doy: 9 };
     assert('a plugin assignment wins', window._bundledLocaleWeekSpec.dow === 3);
+  });
+
+  await section('6. embedRegistry md editMode is a MarkdownEditor base (Kanban lane/card editor)', async () => {
+    // Kanban's exact resolution (bundle: RB()): the grandparent prototype of
+    // an md embed's editMode is the class it subclasses for its editors.
+    const t = app.embedRegistry.embedByExtension.md({ app, containerEl: createDiv(), state: {} }, null, '');
+    t.load(); t.editable = true; t.showEditor();
+    const Base = Object.getPrototypeOf(Object.getPrototypeOf(t.editMode)).constructor;
+    t.unload();
+    let updates = 0;
+    class KanbanLike extends Base {
+      constructor() { super(...arguments); this.isKanbanEditor = true; }
+      onUpdate(u, changed) { super.onUpdate(u, changed); if (changed) updates++; }
+      buildLocalExtensions() { const ext = super.buildLocalExtensions(); assert('base extensions are an array', Array.isArray(ext)); return ext; }
+    }
+    const host = new Plugin(app, { id: 'kanban-like' });
+    await host.load();
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    const owner = { file: null };
+    // Kanban runs this inside a Preact effect: a throw here stops every
+    // later render of the plugin, so the board never shows its lanes.
+    const ed = host.addChild(new KanbanLike(app, el, owner));
+    assert('addChild loads it (a Component)', ed._loaded === true);
+    assert('cm is a live EditorView mounted in the container',
+      ed.cm && typeof ed.cm.dispatch === 'function' && el.contains(ed.cm.dom));
+    assert('app, owner and containerEl are kept', ed.app === app && ed.owner === owner && ed.containerEl === el);
+    ed.set('Todo lane');
+    assert('set()/get() round-trip', ed.get() === 'Todo lane');
+    assert('editor wraps the same view', ed.editor && ed.editor.getValue() === 'Todo lane');
+    assert('onUpdate runs on a doc change', updates > 0);
+    host.removeChild(ed);
+    assert('removeChild destroys the view', !el.contains(ed.cm.dom));
+    el.remove();
   });
 
   window.__TEST_DETAILS__ = results;

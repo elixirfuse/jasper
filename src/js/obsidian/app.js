@@ -343,6 +343,63 @@ function _installBundledLocaleWeekSpec() {
   });
 }
 
+// ── Embedded markdown editor ────────────────────────────────────────────
+// Obsidian has no public MarkdownEditor class. Kanban (and others) take it
+// from an md embed: the grandparent prototype of `embed.editMode` is the
+// class they subclass, then `addChild(new Sub(app, containerEl, owner))`
+// and read `.cm` at once. A bare class there made addChild throw inside a
+// Preact effect, which stops every later render: Kanban showed no lanes.
+// This is a small CM6 editor on Jasper's shared modules (one
+// @codemirror/state, so plugin extensions work), not the live-preview one.
+function _markdownEditorBase() {
+  const Base = typeof Component === 'function' ? Component : class {};
+  return class MarkdownEditor extends Base {
+    constructor(app, containerEl, owner) {
+      super();
+      this.app = app || null;
+      this.owner = owner || null;
+      this.containerEl = containerEl || document.createElement('div');
+      this.editorEl = this.containerEl;
+      this.cm = null;
+      this.editor = null;
+      const m = window.JasperEditor?.modules;
+      if (!m) return; // no editor bundle (headless fixture without it)
+      const { EditorView } = m['@codemirror/view'];
+      const { EditorState } = m['@codemirror/state'];
+      this.cm = new EditorView({
+        state: EditorState.create({ doc: '', extensions: this.buildLocalExtensions() }),
+        parent: this.containerEl,
+      });
+      this.editor = typeof Editor === 'function' ? new Editor(this.cm, this) : null;
+    }
+    get activeCM() { return this.cm; }
+    buildLocalExtensions() {
+      const m = window.JasperEditor.modules;
+      const { EditorView, keymap } = m['@codemirror/view'];
+      const { history, defaultKeymap, historyKeymap } = m['@codemirror/commands'];
+      return [
+        history(),
+        keymap.of([...defaultKeymap, ...historyKeymap]),
+        EditorView.lineWrapping,
+        EditorView.updateListener.of(u => this.onUpdate(u, u.docChanged)),
+      ];
+    }
+    onUpdate(_update, _changed) {}
+    getFile() { return this.owner?.file || null; }
+    get() { return this.cm ? this.cm.state.doc.toString() : ''; }
+    set(data, _clear) {
+      if (!this.cm) return;
+      this.cm.dispatch({ changes: { from: 0, to: this.cm.state.doc.length, insert: String(data ?? '') } });
+    }
+    focus() { this.cm?.focus(); }
+    destroy() {
+      if (this.cm && !this._destroyed) this.cm.destroy();
+      this._destroyed = true;
+    }
+    onunload() { this.destroy(); }
+  };
+}
+
 // ── App singleton ───────────────────────────────────────────────────────
 
 class App {
@@ -354,16 +411,16 @@ class App {
     this.workspace = new Workspace(this);
     this._wireWorkspaceEvents();
     const defaultEmbeds = Object.create(null);
-    class _MarkdownEmbedSubView {}
-    class _MarkdownEmbedEditor extends _MarkdownEmbedSubView {}
+    const MarkdownEditorBase = _markdownEditorBase();
+    class _MarkdownEmbedEditor extends MarkdownEditorBase {}
     const noopEmbed = (ctx) => ({
       containerEl: ctx?.containerEl || document.createElement('div'),
       editable: false,
       editMode: null,
-      showEditor() { this.editMode ||= new _MarkdownEmbedEditor(); },
+      showEditor() { this.editMode ||= new _MarkdownEmbedEditor(ctx?.app || ws, null, null); },
       load() {},
       onload() {},
-      unload() {},
+      unload() { this.editMode?.destroy(); },
       onunload() {},
     });
     for (const ext of ['md', 'canvas', 'png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'pdf']) {

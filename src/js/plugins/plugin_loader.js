@@ -58,6 +58,56 @@ const _loadingPlugins = new Map();
 // carries the generation it started in and stops once it moves on.
 let _pluginLoadGen = 0;
 
+// Why each plugin that was enabled and trusted did not come up, kept until the
+// next unloadAllPlugins so Settings → Community plugins can show it:
+// id -> { stage: 'eval' | 'onload' | 'export', module?: string, message }.
+// Before this a failed plugin only logged to the console and its row still
+// looked enabled and healthy.
+const _pluginLoadErrors = new Map();
+
+// Absolute install folder per plugin id, from list_plugins. Plugins see the
+// vault-relative `manifest.dir` (`.jasper/plugins/<id>`, Obsidian's
+// `<configDir>/plugins/<id>`) and join it into `vault.adapter` paths; the
+// adapter refuses absolute paths, so handing them this one broke every plugin
+// that keeps files next to its data.json (QuickAdd, Copilot, Iconize...).
+// Jasper's own Plugin.loadCSS/loadData/saveData read this map instead, since
+// the Rust plugin-file commands validate an absolute folder.
+const _pluginAbsDirs = new Map();
+
+function _vaultRelativePluginDir(app, id) {
+  const configDir = (typeof app?.vault?.configDir === 'string' && app.vault.configDir) || '.jasper';
+  return `${configDir}/plugins/${id}`;
+}
+
+// Thrown by the plugin `require` for a module Jasper does not provide; the
+// `module` field lets the UI say which one, in the user's language.
+const UNSUPPORTED_MODULE = 'JASPER_UNSUPPORTED_MODULE';
+function _unsupportedModuleError(id, name) {
+  const err = new Error(`[plugins] ${id}: require('${name}') is not supported`);
+  err.code = UNSUPPORTED_MODULE;
+  err.module = String(name);
+  return err;
+}
+
+// First line of whatever a plugin threw. Plugins also reject with plain
+// objects (Iconize: an IPC error `{ code, message }`), so not only Errors.
+function _firstErrorLine(err) {
+  let text;
+  if (err instanceof Error) text = err.message ? `${err.name}: ${err.message}` : err.name;
+  else if (err && typeof err === 'object' && typeof err.message === 'string') text = err.message;
+  else if (err && typeof err === 'object') {
+    try { text = JSON.stringify(err); } catch (_) { text = String(err); }
+  } else text = String(err);
+  const line = String(text).split('\n').map(l => l.trim()).find(Boolean) || '';
+  return line.length > 300 ? line.slice(0, 299) + '…' : line;
+}
+
+function _recordLoadError(id, stage, err, name) {
+  const entry = { stage, name, message: _firstErrorLine(err) };
+  if (err && err.code === UNSUPPORTED_MODULE && typeof err.module === 'string') entry.module = err.module;
+  _pluginLoadErrors.set(id, entry);
+}
+
 // ── Public API ──────────────────────────────────────────────────────────
 
 // Load every plugin whose id is in `enabledIds` (from core or community
@@ -72,6 +122,7 @@ async function loadPlugins(pluginDirs, app) {
   const sorted = [...pluginDirs].sort((a, b) => a.id.localeCompare(b.id));
 
   const gen = _pluginLoadGen;
+  const failedBefore = new Set(_pluginLoadErrors.keys());
   for (const { id, dir } of sorted) {
     if (gen !== _pluginLoadGen) return; // everything was unloaded meanwhile
     // An earlier load of this id may still be finishing (or cancelling
@@ -82,6 +133,14 @@ async function loadPlugins(pluginDirs, app) {
     await _loadOnePlugin(id, dir, app);
   }
   if (gen !== _pluginLoadGen) return;
+
+  // One notice per run for plugins that newly failed (Obsidian shows one per
+  // plugin); the reason is in Settings → Community plugins.
+  const failed = sorted.map(p => p.id).filter(id => _pluginLoadErrors.has(id) && !failedBefore.has(id));
+  if (failed.length && typeof showToast === 'function' && typeof I18n !== 'undefined') {
+    const names = failed.map(id => _pluginLoadErrors.get(id).name || id).join(', ');
+    showToast(I18n.t('notice.plugins_failed_to_load', { names }));
+  }
 
   // Emit plugin-load event and flush queued onLayoutReady callbacks.
   if (typeof app?.workspace?.onLayoutReady === 'function') {
@@ -97,6 +156,7 @@ async function loadPlugins(pluginDirs, app) {
 // (children, events, intervals). Clears CSS injection.
 async function unloadAllPlugins(app) {
   _pluginLoadGen++; // cancels loads still in flight (see _pluginLoadGen)
+  _pluginLoadErrors.clear();
   const ids = [..._loadedPlugins.keys()].reverse();
   for (const id of ids) {
     await _unloadOnePlugin(id);
@@ -133,6 +193,9 @@ function _teardownCancelledLoad(id, instance) {
 
 async function _loadOnePluginInner(id, dir, app, gen) {
   const cancelled = () => gen !== _pluginLoadGen;
+  _pluginLoadErrors.delete(id);
+  let stage = 'eval';
+  let pluginName = '';
   try {
     // 1. Read main.js, verified against its pinned hash in the same read.
     const code = await _readTrustedPluginMain(id);
@@ -151,6 +214,7 @@ async function _loadOnePluginInner(id, dir, app, gen) {
       manifest = null;
     }
     if (cancelled()) return;
+    if (typeof manifest?.name === 'string') pluginName = manifest.name;
 
     // minAppVersion targets Obsidian's version; Jasper emulates apiVersion.
     // Warn rather than skip: most plugins run fine one minor version ahead.
@@ -173,15 +237,18 @@ async function _loadOnePluginInner(id, dir, app, gen) {
 
     if (!PluginClass || typeof PluginClass !== 'function') {
       console.warn(`[plugins] ${id}: main.js did not export a Plugin class, got ${typeof PluginClass}`);
+      _pluginLoadErrors.set(id, { stage: 'export', message: '', name: pluginName });
       return;
     }
+    stage = 'onload';
 
     // 4. Instantiate. On success, CSS is injected by Plugin.loadCSS()
     //    which registers style removal so the unload chain handles cleanup.
+    _pluginAbsDirs.set(id, dir);
     const instance = new PluginClass(app, {
       ...manifest,
       id,
-      dir,
+      dir: _vaultRelativePluginDir(app, id),
     });
 
     // 5. Load CSS (inside Plugin.register() so it auto-removes on unload).
@@ -200,9 +267,11 @@ async function _loadOnePluginInner(id, dir, app, gen) {
       // Roll back injected CSS and partial registrations so failed plugins don't leak.
       _loadedPlugins.delete(id);
       try { instance.unload(); } catch (_) {}
+      if (!cancelled()) _recordLoadError(id, 'onload', err, pluginName);
     }
   } catch (err) {
     console.error(`[plugins] ${id}: failed to load`, err);
+    if (!cancelled()) _recordLoadError(id, stage, err, pluginName);
   }
 }
 
@@ -365,7 +434,7 @@ function _evalPlugin(code, id, pluginDir, app) {
         classHighlightStyle: () => ({}),
       });
     }
-    throw new Error(`[plugins] ${id}: require('${name}') is not supported`);
+    throw _unsupportedModuleError(id, name);
   };
 
   // Wrap the plugin code in an IIFE so `module`, `exports`, and
@@ -376,7 +445,16 @@ function _evalPlugin(code, id, pluginDir, app) {
   const sourceUrl = `jasper-plugin://${encodeURIComponent(id)}/main.js`;
   const wrapped = `(function(module,exports,require,console,setTimeout,setInterval,clearTimeout,clearInterval,Promise,Array,Object,String,Number,Boolean,RegExp,Error,Date,JSON,Math,parseInt,parseFloat,isNaN,isFinite,Buffer,process,global,undefined){\n${code}\nreturn module.exports;})\n//# sourceURL=${sourceUrl}`;
 
+  // Some bundles (Importer) call `window.require(...)` at top level, as
+  // Electron's renderer has one. For the synchronous eval only, that global
+  // is this plugin's own restricted `require` (same module map, never an
+  // unrestricted one); `finally` puts back whatever was there before, so a
+  // throwing eval cannot leave it installed and later code cannot reach it.
+  const prevRequire = Object.getOwnPropertyDescriptor(window, 'require');
   try {
+    Object.defineProperty(window, 'require', {
+      value: require, writable: true, configurable: true, enumerable: false,
+    });
     // Use indirect eval through Function to get the module's export.
     const fn = (0, eval)(wrapped);
     // CommonJS semantics: top-level `this` is module.exports.
@@ -396,6 +474,9 @@ function _evalPlugin(code, id, pluginDir, app) {
   } catch (err) {
     console.error(`[plugins] ${id}: eval failed`, err);
     throw err;
+  } finally {
+    if (prevRequire) Object.defineProperty(window, 'require', prevRequire);
+    else delete window.require;
   }
 }
 
@@ -520,6 +601,13 @@ window._reloadPlugins = reloadPlugins;
 window._loadedPluginIds = () => [..._loadedPlugins.keys()];
 window._getLoadedPlugin = (id) => _loadedPlugins.get(id) || null;
 window._getLoadedPluginsMap = () => Object.fromEntries(_loadedPlugins.entries());
+// { stage, module?, message, name } for an enabled plugin that failed to load, else null.
+// Absolute install folder for a plugin the loader instantiated (see _pluginAbsDirs).
+window._pluginAbsDir = (id) => _pluginAbsDirs.get(id) || null;
+window._pluginLoadError = (id) => {
+  const e = _pluginLoadErrors.get(id);
+  return e ? { ...e } : null;
+};
 window.registerPluginCommand = registerPluginCommand;
 window.unregisterPluginCommand = unregisterPluginCommand;
 

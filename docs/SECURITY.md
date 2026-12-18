@@ -326,6 +326,15 @@ content first gains code execution. That is why the controls above matter.
   has no destination policy, and sealing it alone changes little.
 - **Plugins run with app privilege once consented.** Trust is pinned to a hash
   of `main.js`. A plugin that fetches remote code at runtime defeats the pin.
+  The loader's `require` is a compatibility layer, not a sandbox: it refuses
+  `child_process`, `electron`, `net`, `http(s)`, `tls`, `crypto` and `vm`, and
+  scopes `fs` to the vault, but app-origin script has IPC either way. For
+  Electron-style bundles, `window.require` is that plugin's own restricted
+  `require` during the synchronous eval of its `main.js` only, restored in a
+  `finally` (`plugin_loader.js::_evalPlugin`). Never make it a lasting global
+  and never point it at an unrestricted `require`: a global `require` is the
+  usual "running in Electron" test, so it would also switch other plugins and
+  user scripts onto Node code paths (`plugin-load-errors.spec.js`).
 - **There is no first-open vault-trust prompt.** A vault that ships themes,
   snippets or plugins is not flagged on first open
   ([VAULT.md §4](VAULT.md#4-security-comparison)).

@@ -32,19 +32,26 @@ function _adapterError(err, syscall, fullPath) {
     nodeCode = 'ENOENT';
   } else if (code === 'AlreadyExists') {
     nodeCode = 'EEXIST';
+  } else if (code === 'Io' && /directory not empty|os error (39|66|145)\b/i.test(message)) {
+    nodeCode = 'ENOTEMPTY';
   }
-  if (nodeCode) {
-    const text = nodeCode === 'ENOENT' ? 'no such file or directory' : 'file already exists';
-    return _nodeError(nodeCode, text, syscall, fullPath);
-  }
+  if (nodeCode) return _nodeError(nodeCode, _ERRTEXT[nodeCode], syscall, fullPath);
   const e = new Error(message || String(code || 'Unknown error'));
   if (code) e.code = code;
   return e;
 }
 
-const _ERRNO = { ENOENT: -2, EEXIST: -17, EISDIR: -21 };
+const _ERRNO = { EPERM: -1, ENOENT: -2, EEXIST: -17, ENOTDIR: -20, EISDIR: -21, ENOTEMPTY: -39 };
+const _ERRTEXT = {
+  EPERM: 'operation not permitted',
+  ENOENT: 'no such file or directory',
+  EEXIST: 'file already exists',
+  ENOTDIR: 'not a directory',
+  EISDIR: 'illegal operation on a directory',
+  ENOTEMPTY: 'directory not empty',
+};
 function _nodeError(code, text, syscall, fullPath) {
-  const e = new Error(`${code}: ${text}, ${syscall} '${fullPath}'`);
+  const e = new Error(`${code}: ${text || _ERRTEXT[code]}, ${syscall} '${fullPath}'`);
   e.code = code;
   e.errno = _ERRNO[code];
   e.syscall = syscall;
@@ -152,11 +159,37 @@ class FileSystemAdapter {
         : this.app.vault.createFolder(sub)));
     }
   }
+  // Permanent, like Obsidian's adapter (Node unlink / rmdir): plugins use it
+  // for their own scratch files and expect them gone, not in .trash.
+  // vault.delete still goes to .trash. The backend's delete_entry keeps every
+  // containment rule (resolve_in_vault, never the root, never .jasper itself)
+  // and records the write first, so the watcher does not echo it.
   async remove(path) {
-    await this.app.vault.delete(new TFile(this.app.vault, _normVaultRel(path)), false);
+    const norm = _normVaultRel(path);
+    const st = await this._diskStat(norm, 'unlink');
+    const full = this.getFullPath(norm);
+    if (!st) throw _nodeError('ENOENT', null, 'unlink', full);
+    if (st.type === 'folder') throw _nodeError(norm ? 'EISDIR' : 'EPERM', null, 'unlink', full);
+    await this._wrap('unlink', norm, () => api.deleteEntry(norm, 'permanent'));
+    this._afterRemove(norm, false);
   }
-  async rmdir(path, _recursive) {
-    await this.app.vault.delete(new TFolder(this.app.vault, _normVaultRel(path)), false);
+  // Refuses a non-empty folder unless `recursive`, as Obsidian does. The
+  // emptiness check is the backend's (remove_dir), not the cached file list.
+  async rmdir(path, recursive) {
+    const norm = _normVaultRel(path);
+    const full = this.getFullPath(norm);
+    if (!norm) throw _nodeError('EPERM', null, 'rmdir', full);
+    const st = await this._diskStat(norm, 'rmdir');
+    if (!st) throw _nodeError('ENOENT', null, 'rmdir', full);
+    if (st.type !== 'folder') throw _nodeError('ENOTDIR', null, 'rmdir', full);
+    await this._wrap('rmdir', norm, () => api.deleteEntry(norm, recursive ? 'permanent' : 'permanent-empty'));
+    this._afterRemove(norm, true);
+  }
+  // Visible paths: drop them from the tree and fire 'delete' like vault.delete.
+  _afterRemove(norm, isFolder) {
+    if (_isHiddenRel(norm)) return;
+    const vault = this.app.vault;
+    vault._afterDelete(vault._fileAt(norm) || (isFolder ? new TFolder(vault, norm) : vault._fileForEvent(norm)));
   }
   async rename(oldPath, newPath) {
     const from = _normVaultRel(oldPath);

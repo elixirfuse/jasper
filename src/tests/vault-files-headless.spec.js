@@ -60,7 +60,18 @@ const DISK_STUB = () => {
     }
     return { old_rel: from, new_rel: to };
   };
-  api.deleteEntry = async rel => {
+  // Modes as fsio::delete_at: 'permanent-empty' refuses a file or a
+  // non-empty folder; every mode refuses a path that names the root.
+  api.deleteEntry = async (rel, mode = 'trash') => {
+    window.__calls.push(['deleteEntry', rel, mode]);
+    if (!rel) throw { code: 'InvalidPath', message: 'path names the vault root' };
+    if (!disk.has(rel)) throw { code: 'NotFound', message: 'not found' };
+    if (mode === 'permanent-empty') {
+      if (disk.get(rel) !== 'dir') throw { code: 'InvalidPath', message: 'not a folder: ' + rel };
+      if ([...disk.keys()].some(k => k.startsWith(rel + '/'))) {
+        throw { code: 'Io', message: 'Directory not empty (os error 66)' };
+      }
+    }
     for (const k of [...disk.keys()]) if (k === rel || k.startsWith(rel + '/')) disk.delete(k);
   };
 };
@@ -252,4 +263,84 @@ test('adapter.mkdir is recursive and errors are Node-shaped (Iconize onload)', a
   expect(r.err.isError).toBe(true);
   expect(r.err.code).toBe('ENOENT');
   expect(r.err.msg).toBe("ENOENT: no such file or directory, open '/vault/.obsidian/missing/x.svg'");
+});
+
+// Obsidian's adapter deletes for real (Node unlink / rmdir); vault.delete
+// keeps going to .trash. Containment and the .jasper refusal are Rust-side
+// (fsio/write_delete_tests.rs).
+test('adapter.remove and rmdir delete permanently, with Node-shaped refusals', async ({ page }) => {
+  await freshApp(page, LIST);
+  const r = await page.evaluate(async () => {
+    const app = window.__pluginApp;
+    const v = app.vault;
+    const a = v.adapter;
+    const out = {};
+    const deletes = () => window.__calls.filter(c => c[0] === 'deleteEntry').map(c => c.slice(1));
+    const code = p => p.then(() => 'resolved', e => (e instanceof Error ? e.code : 'not an Error'));
+    const events = [];
+    v.on('delete', f => events.push(f));
+    // A throw ends the run but keeps what was measured, so a red is a diff.
+    try {
+
+    const top = v.getAbstractFileByPath('Top.md');
+    window.__calls.length = 0;
+    await a.remove('Top.md');
+    out.removeMode = deletes();
+    out.removeGone = !window.__disk.has('Top.md') && !app._fileList.includes('Top.md')
+      && v.getAbstractFileByPath('Top.md') === null;
+    out.removeEvent = events.length === 1 && events[0] === top;
+
+    window.__calls.length = 0;
+    out.removeMissing = await code(a.remove('Top.md'));
+    out.removeFolder = await code(a.remove('Projects'));
+    out.rmdirFile = await code(a.rmdir('Projects/Alpha.md', false));
+    out.rmdirRoot = await code(a.rmdir('/', true));
+    out.rmdirMissing = await code(a.rmdir('Nope', true));
+    out.noDeleteOnRefusal = deletes().length === 0;
+
+    window.__calls.length = 0;
+    out.rmdirNotEmpty = await code(a.rmdir('Projects', false));
+    out.notEmptyKept = window.__disk.get('Projects/sub/Beta.md') === 'text'
+      && v.getFolderByPath('Projects')?.children.length === 2;
+    await a.mkdir('Empty');
+    await a.rmdir('Empty', false);
+    await a.rmdir('Projects', true);
+    out.rmdirModes = deletes();
+    out.rmdirGone = !window.__disk.has('Projects') && !window.__disk.has('Empty')
+      && v.getAbstractFileByPath('Projects') === null && v.getAbstractFileByPath('Projects/sub/Beta.md') === null
+      && !app._fileList.some(p => p.startsWith('Projects') || p.startsWith('Empty'));
+
+    // A plugin's own data under configDir: deleted, never in the list or events.
+    window.__disk.set('.jasper', 'dir');
+    window.__disk.set('.jasper/plugins', 'dir');
+    window.__disk.set('.jasper/plugins/p', 'dir');
+    window.__disk.set('.jasper/plugins/p/cache.json', '{}');
+    const before = app._fileList.length;
+    const evBefore = events.length;
+    window.__calls.length = 0;
+    await a.remove('.jasper/plugins/p/cache.json');
+    await a.rmdir('.jasper/plugins/p', false);
+    out.dotModes = deletes();
+    out.dotQuiet = !window.__disk.has('.jasper/plugins/p') && app._fileList.length === before
+      && events.length === evBefore;
+    } catch (e) { out.threw = (e && (e.code || e.message)) || String(e); }
+    return out;
+  });
+  expect(r).toEqual({
+    removeMode: [['Top.md', 'permanent']],
+    removeGone: true,
+    removeEvent: true,
+    removeMissing: 'ENOENT',
+    removeFolder: 'EISDIR',
+    rmdirFile: 'ENOTDIR',
+    rmdirRoot: 'EPERM',
+    rmdirMissing: 'ENOENT',
+    noDeleteOnRefusal: true,
+    rmdirNotEmpty: 'ENOTEMPTY',
+    notEmptyKept: true,
+    rmdirModes: [['Projects', 'permanent-empty'], ['Empty', 'permanent-empty'], ['Projects', 'permanent']],
+    rmdirGone: true,
+    dotModes: [['.jasper/plugins/p/cache.json', 'permanent'], ['.jasper/plugins/p', 'permanent-empty']],
+    dotQuiet: true,
+  });
 });

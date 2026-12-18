@@ -13,13 +13,21 @@ class WorkspaceRibbon {
     this._side = side;
     this._items = [];
   }
+  // Obsidian's item list. An item's id is `<plugin id>:<title>`; a plugin sets
+  // `hidden` and calls onChange() (TaskNotes hides duplicate icons this way).
+  // Session-only here: Jasper does not save ribbon visibility.
+  get items() { return this._items; }
+  onChange(_save) {
+    for (const item of this._items) item.el.style.display = item.hidden ? 'none' : '';
+  }
   addRibbonItemButton(pluginId, el) {
     el.dataset.pluginIcon = pluginId;
     const container = this._side === 'left'
       ? document.querySelector('#ribbon .ribbon-icons')
       : null;
     if (container) container.appendChild(el);
-    this._items.push({ pluginId, el });
+    const title = el.getAttribute('aria-label') || el.title || '';
+    this._items.push({ pluginId, el, id: `${pluginId}:${title}`, title, icon: el.dataset.icon || '', buttonEl: el, hidden: false });
     return el;
   }
   removeRibbonItemButton(pluginId, el) {
@@ -100,9 +108,16 @@ class Workspace extends Events {
     }
     return null;
   }
-  createLeafInParent(parent, _index) {
+  createLeafInParent(parent, index) {
     if (parent === this.rightSplit) return this.getRightLeaf(false);
     if (parent === this.leftSplit) return this.getLeftLeaf(false);
+    // A split the plugin built (Excalidraw's embedded notes) gets its own
+    // leaf. getLeaf(true) opened a tab in the user's pane instead.
+    if (typeof WorkspaceParent === 'function' && parent instanceof WorkspaceParent) {
+      const leaf = new WorkspaceLeaf(this._app);
+      parent.insertChild(index, leaf);
+      return leaf;
+    }
     return this.getLeaf(true);
   }
   getMostRecentLeaf(_root) {
@@ -275,6 +290,20 @@ const _OBSIDIAN_TO_JASPER_CORE_ID = {
   'markdown-importer': 'format-converter',
   'editor-status': null,
 };
+
+// The canvas core plugin's view creator and Component state, as Excalidraw's
+// canvasNodeFactory drives them: `if (!p._loaded) await p.load()`, then
+// `p.views.canvas(leaf).canvas` (obsidian/views.js CanvasView). Loading on
+// demand does not change the user's enable-state, as in Obsidian.
+function _addCanvasInternals(entry) {
+  let loadedOnDemand = false;
+  Object.defineProperty(entry, '_loaded', {
+    enumerable: false,
+    get() { return loadedOnDemand || entry.enabled; },
+  });
+  entry.load = function load() { loadedOnDemand = true; };
+  entry.views = { canvas: leaf => new CanvasView(leaf) };
+}
 
 // The `instance` object of one core plugin: only the members plugins in the
 // corpus read. Getters, so a value is never stale after a settings change.
@@ -937,6 +966,7 @@ class App {
         },
         instance: _coreInstance(cid),
       };
+      if (cid === 'canvas') _addCanvasInternals(internalPluginsMap[cid]);
     }
     this.internalPlugins = {
       plugins: internalPluginsMap,

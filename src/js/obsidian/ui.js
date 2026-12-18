@@ -534,9 +534,18 @@ const _LEGACY_ICONS = {
   'question-mark-glyph': 'help-circle',
 };
 
+// Obsidian's addIcon takes the svg's INNER content, drawn in a 100x100 box,
+// and wraps it on use. Content that already has an <svg> root is kept as
+// registered. Either way it is markup only: every DOM sink sanitizes it.
+function _registeredIconSvg(iconId) {
+  const raw = _iconRegistry[iconId];
+  if (/^\s*<svg[\s>]/i.test(raw)) return raw;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 100 100" class="svg-icon ${iconId.replace(/[^a-z0-9_-]/gi, '')}">${raw}</svg>`;
+}
+
 function _lookupIconSvg(iconId) {
   if (typeof iconId !== 'string' || !iconId) return '';
-  if (typeof _iconRegistry[iconId] === 'string') return _iconRegistry[iconId];
+  if (typeof _iconRegistry[iconId] === 'string') return _registeredIconSvg(iconId);
   const lucide = window.__jasperLucideIcons;
   if (!lucide) return '';
   const bare = iconId.startsWith('lucide-') ? iconId.slice(7) : iconId;

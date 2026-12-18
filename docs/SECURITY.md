@@ -241,7 +241,7 @@ not covered by tests.
 From [`tauri.conf.json`](../src-tauri/tauri.conf.json):
 
 ```
-default-src 'self'; img-src 'self' asset: http://asset.localhost data: jasper-vault:; media-src 'self' blob: jasper-vault:; frame-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-eval'; worker-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'
+default-src 'self'; img-src 'self' asset: http://asset.localhost data: jasper-vault:; media-src 'self' blob: jasper-vault:; font-src 'self' data:; frame-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-eval'; worker-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'
 ```
 
 | Directive | Why it is what it is |
@@ -249,7 +249,7 @@ default-src 'self'; img-src 'self' asset: http://asset.localhost data: jasper-va
 | `script-src 'self' 'unsafe-eval'` | No `'unsafe-inline'` for scripts, so an injected `javascript:` URL or `on*` handler cannot run. `'unsafe-eval'` is required by the plugin loader. It is the one deliberate relaxation |
 | `worker-src 'self' blob:` | `'self'` for pdf.js. `blob:` because plugins (Dataview) build their Web Workers at run time. A blob worker inherits this policy, so it gets no remote origin. It grants nothing that `'unsafe-eval'` had not already |
 | `connect-src 'self' ipc: http://ipc.localhost` | `fetch` and XHR reach only the app and IPC. No remote origin, ever |
-| `img-src`, `media-src`, `font-src` (default) | Only app assets, `data:` images and vault files. No remote origin. This is what makes theme CSS unable to exfiltrate |
+| `img-src`, `media-src`, `font-src` | Only app assets, `data:` images and fonts, and vault files. No remote origin. This is what makes theme CSS unable to exfiltrate. `font-src` gained `data:` (and only that) for plugins that inline their fonts (Excalidraw's `data:font/woff2` faces): an inline font is bytes already in the page, so it opens no request to anywhere. Pinned by `csp-font-src-headless` |
 | `frame-src 'self'` | No sanitizer emits an `iframe`, and the app creates none (canvas PDF nodes use pdf.js like the reading view). Vault responses are unframeable. Never add `jasper-vault:`, `http:` or `https:` |
 | `style-src 'self' 'unsafe-inline'` | Layout writes inline styles; community themes and snippets are injected as style elements. CSS cannot execute script under the rest of this policy |
 | `object-src 'none'`, `base-uri 'self'`, `frame-ancestors 'none'`, `form-action 'none'` | No plugins, no `<base>` redirect, the app cannot be framed, no form submission (the app uses no `<form>`) |
@@ -294,7 +294,7 @@ copied unchanged from `es5/output/chtml/fonts/woff-v2/` in the npm tarball
 path (`vendor/output/chtml/fonts/woff-v2/`) does not exist, and Tauri answers a
 missing asset with `index.html`, so every MathJax face failed or stayed
 `loading`. Do not point `fontURL` at a CDN: `font-src` has no remote origin
-(it falls back to `default-src 'self'`), and that stays. Re-copy the folder
+(it is `'self' data:`), and that stays. Re-copy the folder
 when bumping MathJax (`mathjax-fonts-headless` fails if a referenced file is
 missing).
 

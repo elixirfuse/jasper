@@ -313,9 +313,20 @@ class WorkspaceLeaf {
       await window._applyPluginViewState(this, viewState, eState);
     }
   }
+  // Jasper never defers loading a leaf's view (Obsidian 1.7.2+ API; Iconize
+  // waits on it for the file explorer, bookmarks and outline leaves).
+  get isDeferred() { return false; }
+  loadIfDeferred() { return Promise.resolve(); }
+  // Neither a Jasper pane nor a sidebar leaf: a plugin built it, usually in
+  // its own WorkspaceSplit (Excalidraw's embedded notes).
+  _isDetached() { return !this._jasperLeafId && !this._side; }
   async openFile(file, openState) {
     const path = typeof file === 'string' ? file : file?.path;
     if (!path) return;
+    if (this._isDetached()) {
+      await this._openFileDetached(file, path, openState);
+      return;
+    }
     if (typeof openFileInEditor === 'function') {
       const name = path.split('/').pop().replace(/\.md$/i, '');
       openFileInEditor(name, path, openState?.eState?.line || null);
@@ -323,8 +334,34 @@ class WorkspaceLeaf {
       await this._view.onLoadFile(file instanceof TFile ? file : new TFile(this.app?.vault, path));
     }
   }
+  // Load into this leaf, as Obsidian does for any leaf. Handing a detached
+  // leaf's file to openFileInEditor replaced the note in the user's pane.
+  async _openFileDetached(file, path, openState) {
+    const vault = this.app?.vault;
+    const f = file instanceof TFile ? file
+      : (vault?.getAbstractFileByPath?.(path) || (typeof _heldFile === 'function' ? _heldFile(vault, path) : new TFile(vault, path)));
+    if (this._view instanceof FileView) {
+      await this._view.onLoadFile(f);
+      return;
+    }
+    const ext = String(f.extension || '').toLowerCase();
+    const type = ext === 'md' ? 'markdown' : (this.app?.viewRegistry?.getTypeByExtension?.(ext) || 'empty');
+    this._viewState = { type, state: { ...(openState?.state || {}), file: f.path } };
+    if (type === 'markdown') {
+      const view = new MarkdownView(this);
+      this._view = view;
+      try { await view.onLoadFile(f); } catch (err) { console.warn('[plugins] detached leaf could not read', f.path, err); }
+      return;
+    }
+    const view = new View(this);
+    view.getViewType = () => type;
+    view.getDisplayText = () => f.basename || f.name;
+    view.file = f;
+    this._view = view;
+  }
   // Closes the tab this leaf shows (workspace_bridge.js _detachPluginLeaf),
-  // which also runs the view's onClose + unload.
+  // which also runs the view's onClose + unload. A leaf in a plugin's own
+  // split also leaves that split.
   detach() {
     if (typeof window._detachPluginLeaf === 'function' && window._detachPluginLeaf(this)) {
       this._view = null;
@@ -334,10 +371,212 @@ class WorkspaceLeaf {
       try { this._view.unload(); } catch (_) {}
     }
     this._view = null;
+    if (this.parent instanceof WorkspaceParent) this.parent.removeChild(this);
   }
   getDisplayText() { return this.view?.getDisplayText?.() || ''; }
   getIcon() { return this.view?.getIcon?.() || 'document'; }
-  getRoot() { return this._side ? (this._side === 'left' ? this.app?.workspace?.leftSplit : this.app?.workspace?.rightSplit) : this.app?.workspace?.rootSplit; }
-  getContainer() { return this.getRoot(); }
+  getRoot() {
+    if (this.parent instanceof WorkspaceItem) return this.parent.getRoot();
+    return this._side ? (this._side === 'left' ? this.app?.workspace?.leftSplit : this.app?.workspace?.rightSplit) : this.app?.workspace?.rootSplit;
+  }
+  getContainer() {
+    if (this.parent instanceof WorkspaceItem) return this.parent.getContainer();
+    return this.getRoot();
+  }
   setPinned(pinned) { this.pinned = !!pinned; }
+}
+
+// ── Workspace splits ────────────────────────────────────────────────────
+// Obsidian's layout tree, for splits a plugin builds itself. Jasper's panes
+// are its own tree (workspace/workspace.js) and are not WorkspaceItems; a
+// leaf inserted here is detached from them (see WorkspaceLeaf.openFile).
+// Excalidraw: `new WorkspaceSplit(ws, 'vertical')`, then `insertChild(0, leaf)`
+// or `workspace.createLeafInParent(split, 0)`, and it appends the split's
+// containerEl to its embeddable.
+
+class WorkspaceItem extends Events {
+  constructor(workspace) {
+    super();
+    this.workspace = workspace || null;
+    this.parent = null;
+    this.containerEl = document.createElement('div');
+  }
+  getRoot() { return this.parent instanceof WorkspaceItem ? this.parent.getRoot() : this; }
+  getContainer() { return this.parent instanceof WorkspaceItem ? this.parent.getContainer() : this; }
+}
+
+class WorkspaceParent extends WorkspaceItem {
+  constructor(workspace) {
+    super(workspace);
+    this.children = [];
+  }
+  insertChild(index, child, _resize) {
+    if (!child) return;
+    if (child.parent instanceof WorkspaceParent) child.parent.removeChild(child);
+    const at = Math.max(0, Math.min(Number.isInteger(index) ? index : this.children.length, this.children.length));
+    const next = this.children[at];
+    this.children.splice(at, 0, child);
+    child.parent = this;
+    if (child.containerEl) this.containerEl.insertBefore(child.containerEl, next?.containerEl?.parentNode === this.containerEl ? next.containerEl : null);
+  }
+  removeChild(child, _resize) {
+    const idx = this.children.indexOf(child);
+    if (idx === -1) return;
+    this.children.splice(idx, 1);
+    child.parent = null;
+    child.containerEl?.remove();
+  }
+}
+
+class WorkspaceSplit extends WorkspaceParent {
+  constructor(workspace, direction) {
+    super(workspace);
+    this.direction = direction === 'horizontal' ? 'horizontal' : 'vertical';
+    this.containerEl.className = `workspace-split mod-${this.direction}`;
+  }
+}
+
+// ── Canvas (the core plugin's internals) ────────────────────────────────
+// Obsidian's internal Canvas, reduced to what plugins drive from outside a
+// canvas view. Excalidraw's canvasNodeFactory shows an embedded note inside a
+// drawing through `internalPlugins.plugins.canvas.views.canvas(leaf).canvas
+// .createFileNode(...)`, then setFilePath, render, removeNode and detach.
+// Jasper's own .canvas editor (src/js/canvas/) is separate. These nodes are
+// read-only: isEditable() is false, so Excalidraw never starts editing one.
+
+class CanvasFileNode {
+  constructor(canvas, opts = {}) {
+    this.canvas = canvas;
+    this.app = canvas.app;
+    this.id = 'node-' + Math.random().toString(36).slice(2, 10);
+    const pos = opts.pos || {};
+    const size = opts.size || {};
+    this.x = Number(pos.x) || 0;
+    this.y = Number(pos.y) || 0;
+    this.width = Number(size.width) || 400;
+    this.height = Number(size.height) || 400;
+    this.isEditing = false;
+    this.file = opts.file || null;
+    this.subpath = opts.subpath || '';
+    this.nodeEl = document.createElement('div');
+    this.nodeEl.className = 'canvas-node';
+    this.containerEl = this.nodeEl.appendChild(document.createElement('div'));
+    this.containerEl.className = 'canvas-node-container';
+    this.contentEl = this.containerEl.appendChild(document.createElement('div'));
+    this.contentEl.className = 'canvas-node-content';
+    this.contentBlockerEl = this.containerEl.appendChild(document.createElement('div'));
+    this.contentBlockerEl.className = 'canvas-node-content-blocker';
+    // Obsidian's file node child is the embed's Component; it owns what the
+    // renderer registers, so detach() can unload it.
+    this.child = new Component();
+    this.child.containerEl = this.contentEl;
+    this.child.editor = null;
+    this.child.showPreview = () => {};
+    this._renderGen = 0;
+    this._pendingRender = null;
+  }
+  setFile(file, subpath) {
+    this.file = file || null;
+    this.subpath = subpath || '';
+    this.render();
+  }
+  setFilePath(path, subpath) {
+    const vault = this.app?.vault;
+    const found = vault?.getAbstractFileByPath?.(path);
+    if (found instanceof TFile) this.file = found;
+    else if (!this.file || this.file.path !== path) this.file = typeof _heldFile === 'function' ? _heldFile(vault, path) : new TFile(vault, path);
+    this.subpath = subpath || '';
+  }
+  isEditable() { return false; }
+  startEditing() {}
+  // Coalesced: createFileNode renders, and callers set the path and render
+  // again in the same tick (Excalidraw); one read serves both.
+  render() {
+    if (!this._pendingRender) {
+      this._pendingRender = Promise.resolve().then(() => {
+        this._pendingRender = null;
+        return this._render();
+      }).catch(err => console.warn('[plugins] canvas node render failed', err));
+    }
+    return this._pendingRender;
+  }
+  async _render() {
+    const gen = ++this._renderGen;
+    const file = this.file;
+    this.child.unload();
+    this.contentEl.replaceChildren();
+    if (!file) return;
+    const isNote = String(file.extension || '').toLowerCase() === 'md';
+    this.contentEl.classList.toggle('markdown-embed', isNote);
+    let markdown;
+    if (isNote) {
+      const vault = this.app?.vault;
+      const read = vault?.cachedRead || vault?.read;
+      if (typeof read !== 'function') return;
+      const text = String(await read.call(vault, file) ?? '');
+      if (gen !== this._renderGen) return;
+      markdown = this._noteSection(file, text);
+    } else {
+      // Media and PDFs go through the reading view's own embed handling.
+      markdown = `![[${file.path}${this.subpath ? '#' + String(this.subpath).replace(/^#/, '') : ''}]]`;
+    }
+    const body = this.contentEl.appendChild(document.createElement('div'));
+    body.className = 'markdown-preview-view markdown-rendered';
+    this.child.load();
+    await MarkdownRenderer.render(this.app, markdown, body, file.path, this.child);
+  }
+  // The heading or block the subpath names, else the body after frontmatter.
+  _noteSection(file, text) {
+    const sub = String(this.subpath || '').replace(/^#/, '');
+    if (sub && typeof resolveSubpath === 'function') {
+      const hit = resolveSubpath(this.app?.metadataCache?.getFileCache?.(file), sub);
+      const start = hit?.start?.offset;
+      if (Number.isInteger(start)) {
+        const end = hit.end?.offset;
+        return text.slice(start, Number.isInteger(end) ? end : text.length);
+      }
+    }
+    const info = typeof getFrontMatterInfo === 'function' ? getFrontMatterInfo(text) : null;
+    return info?.exists && Number.isInteger(info.contentStart?.offset) ? text.slice(info.contentStart.offset) : text;
+  }
+  detach() {
+    this._renderGen++;
+    this.child.unload();
+    this.canvas?.nodes?.delete(this.id);
+    this.containerEl.remove();
+    this.nodeEl.remove();
+  }
+}
+
+class Canvas {
+  constructor(view) {
+    this.view = view;
+    this.app = view?.app || window.__pluginApp || null;
+    this.nodes = new Map();
+    this.edges = new Map();
+    this.readonly = false;
+    this.wrapperEl = document.createElement('div');
+    this.wrapperEl.className = 'canvas-wrapper';
+  }
+  createFileNode(opts = {}) {
+    const node = new CanvasFileNode(this, opts);
+    this.nodes.set(node.id, node);
+    if (node.file) node.render();
+    return node;
+  }
+  removeNode(node) {
+    if (!node) return;
+    this.nodes.delete(node.id);
+    node.nodeEl?.remove();
+  }
+  setReadonly(readonly) { this.readonly = !!readonly; }
+}
+
+class CanvasView extends View {
+  constructor(leaf) {
+    super(leaf);
+    this.canvas = new Canvas(this);
+  }
+  getViewType() { return 'canvas'; }
+  getDisplayText() { return 'Canvas'; }
 }

@@ -163,9 +163,63 @@ pub(crate) fn extract_frontmatter(
     Some(map)
 }
 
+/// The keys of `map` (an [`extract_frontmatter`] result) in the order they
+/// appear in `raw`, the YAML between the fences. The map is a `HashMap`, so
+/// without this a properties panel lists keys in a different order on every
+/// launch; Obsidian lists them in file order. Keys are read with the same rule
+/// as `extract_frontmatter` (trimmed line, first `:`). A key not found in
+/// `raw` goes last, sorted, so the order is always stable.
+pub(crate) fn frontmatter_key_order(
+    raw: Option<&str>,
+    map: &std::collections::HashMap<String, String>,
+) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::with_capacity(map.len());
+    for line in raw.unwrap_or("").lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with('-') {
+            continue;
+        }
+        let Some((key, _)) = line.split_once(':') else {
+            continue;
+        };
+        let key = key.trim();
+        if map.contains_key(key) && !keys.iter().any(|k| k == key) {
+            keys.push(key.to_owned());
+        }
+    }
+    let mut rest: Vec<String> = map
+        .keys()
+        .filter(|k| !keys.iter().any(|seen| seen == *k))
+        .cloned()
+        .collect();
+    rest.sort();
+    keys.extend(rest);
+    keys
+}
+
 #[cfg(test)]
 mod tests {
     use super::extract;
+
+    #[test]
+    fn frontmatter_keys_come_back_in_file_order() {
+        let raw = "title: Markdown Test\ntags:\n  - test\n  - render\nstatus: draft\nrating: 4";
+        let md = format!("---\n{raw}\n---\nbody");
+        let map = super::extract_frontmatter(&md).expect("frontmatter");
+        assert_eq!(
+            super::frontmatter_key_order(Some(raw), &map),
+            ["title", "tags", "status", "rating"]
+        );
+        // A key the raw text does not show still comes back, last and sorted.
+        let mut extra = map.clone();
+        extra.insert("zeta".into(), "1".into());
+        extra.insert("alpha".into(), "1".into());
+        assert_eq!(
+            super::frontmatter_key_order(Some(raw), &extra),
+            ["title", "tags", "status", "rating", "alpha", "zeta"]
+        );
+        assert_eq!(super::frontmatter_key_order(None, &map).len(), 4);
+    }
 
     #[test]
     fn multiline_frontmatter_tags_and_links_are_excluded() {

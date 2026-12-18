@@ -400,13 +400,14 @@
       <div class="workspace-tab-container">
         <!-- Markdown editor content (default) -->
         <div class="editor-content" data-role="editor-content">
-          <!-- Properties panel: frontmatter + tags from the metadata cache.
+          <h1 class="inline-title" contenteditable="true" data-placeholder="Untitled" data-role="inline-title" data-i18n-placeholder="editor.placeholder">Welcome</h1>
+          <!-- Properties panel: the note's frontmatter, from the metadata cache.
+               Below the inline title, as in Obsidian.
                Populated by renderPropertiesPanel() in views.js; hidden when the
                active tab has no frontmatter/tags or is a special view. Per-leaf
                (not a singular global): each pane can show a different file, so
                each pane shows that file's own properties. -->
           <div class="properties-panel metadata-container hidden" data-role="properties-panel" aria-label="Note properties"></div>
-          <h1 class="inline-title" contenteditable="true" data-placeholder="Untitled" data-role="inline-title" data-i18n-placeholder="editor.placeholder">Welcome</h1>
           <div class="editor-body" contenteditable="true" data-role="editor-body">
             <p data-i18n-text="welcome.body">Welcome to your Jasper vault. Start typing here...</p>
             <p data-i18n-text="welcome.body_app">This is the Jasper note-taking app UI.</p>

@@ -140,10 +140,14 @@ function disposeCanvasLeaf(_leafId) {}
 const _invocations = [];
 
 // Frontmatter + tags the cache would return for note.md.
+// `tags` mixes frontmatter tags (demo, rust) with a body #inline tag; only
+// the frontmatter belongs in the panel (Obsidian). frontmatter_keys is the
+// file order, which the frontmatter object's own key order is not.
 const MOCK_META = {
-  tags: ['demo', 'rust'],
+  tags: ['demo', 'rust', 'inline'],
   links: [{ link: 'Ideas', display: 'Ideas', line_no: 4 }],
-  frontmatter: { title: 'Hello', status: 'active' },
+  frontmatter: { status: 'active', tags: 'demo, rust', title: 'Hello' },
+  frontmatter_keys: ['title', 'tags', 'status'],
   link_count: 1,
 };
 
@@ -203,17 +207,17 @@ window.__TAURI__ = {
     panel.innerHTML,
   );
 
-  // Tag chips (prefixed with #).
-  assert(
-    'tag chip "#demo" renders',
-    panel.innerHTML.includes('#demo'),
-    panel.innerHTML,
-  );
-  assert(
-    'tag chip "#rust" renders',
-    panel.innerHTML.includes('#rust'),
-    panel.innerHTML,
-  );
+  // Frontmatter `tags` render as chips in their own row, without '#'.
+  const chips = [...panel.querySelectorAll('.property-tags .property-tag')].map(c => c.textContent);
+  assert('frontmatter tags render as chips in the tags row', JSON.stringify(chips) === '["demo","rust"]', JSON.stringify(chips));
+  // A body #tag is not a property.
+  assert('body #tags are not pulled into the panel', !panel.textContent.includes('inline'), panel.textContent);
+  // Rows follow the file order, not the object's key order.
+  const keys = [...panel.querySelectorAll('.property-key')].map(k => k.textContent);
+  assert('rows follow frontmatter file order', JSON.stringify(keys) === '["title","tags","status"]', JSON.stringify(keys));
+  assert('a "Properties" heading leads the panel',
+    panel.firstElementChild && panel.firstElementChild.classList.contains('properties-heading') &&
+    panel.firstElementChild.textContent === I18n.t('properties.heading'), panel.innerHTML);
 
   // HTML escaping: a malicious value must be escaped (no raw injection).
   // NOTE: the payload is assembled at runtime so the literal closing-script
@@ -232,6 +236,11 @@ window.__TAURI__ = {
     !evilPanel.innerHTML.includes('<' + 'script>'),
     evilPanel.innerHTML,
   );
+
+  // Body tags alone are not properties: no frontmatter, no panel.
+  const bodyOnly = document.createElement('div');
+  _fillPropertiesPanel(bodyOnly, { tags: ['inline'], links: [], frontmatter: null, link_count: 0 });
+  assert('a note with only body #tags shows no panel', bodyOnly.classList.contains('hidden'), bodyOnly.outerHTML);
 
   // ─────────────────────────────────────────────────────────
   // Acceptance 3: an active tab with NO frontmatter/tags hides the panel

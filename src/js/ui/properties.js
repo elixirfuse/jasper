@@ -222,50 +222,65 @@ function renderAllPropertiesPanels() {
 // fixture object, independent of the Tauri bridge.
 // `opts` = { types: types.json map, path: vault-relative note path }; both
 // optional (without them every row is plain text, the pre-picker behavior).
+// Obsidian's layout: a "Properties" heading, then one row per frontmatter key
+// in file order, the `tags` list as chips. Only frontmatter belongs here:
+// `#tags` written in the note body are not properties (meta.tags mixes both).
 function _fillPropertiesPanel(panel, meta, opts) {
   const fm = meta.frontmatter || null;
   const types = (opts && opts.types) || {};
-  const tags = Array.isArray(meta.tags) ? meta.tags : [];
   const hasFrontmatter = fm && Object.keys(fm).length > 0;
-  if (!hasFrontmatter && tags.length === 0) {
+  if (!hasFrontmatter) {
     _clearPropertiesPanel(panel);
     return;
   }
   panel.classList.remove('hidden');
 
+  // File order from the backend (the frontmatter map itself is unordered);
+  // keys it does not list still render, after the ordered ones.
+  const ordered = Array.isArray(meta.frontmatter_keys)
+    ? meta.frontmatter_keys.filter(k => Object.prototype.hasOwnProperty.call(fm, k))
+    : [];
+  const keys = ordered.concat(Object.keys(fm).filter(k => !ordered.includes(k)));
+
   const parts = [];
-  if (hasFrontmatter) {
-    parts.push('<div class="properties-rows metadata-content">');
-    for (const [key, value] of Object.entries(fm)) {
-      // Values are plain strings from the cache; escape before injecting.
-      const k = _escapeHtml(key);
-      const kind = _propertyDateKind(types, key);
-      if (kind) {
-        const raw = value == null ? '' : String(value);
-        const shown = raw ? dtDisplay(raw, kind) : I18n.t('date_picker.empty');
-        parts.push(
-          `<div class="property-row metadata-property"><span class="property-key metadata-property-key">${k}</span>` +
-          `<button type="button" class="property-value metadata-property-value property-date${raw ? '' : ' is-empty'}" ` +
-          `data-prop-key="${k}" data-prop-kind="${kind}" data-prop-value="${_escapeHtml(raw)}" ` +
-          `aria-haspopup="dialog">${_escapeHtml(shown)}</button></div>`,
-        );
-        continue;
-      }
-      const v = _escapeHtml(String(value));
+  parts.push(`<div class="properties-heading">${_escapeHtml(I18n.t('properties.heading'))}</div>`);
+  parts.push('<div class="properties-rows metadata-content">');
+  for (const key of keys) {
+    const value = fm[key];
+    // Values are plain strings from the cache; escape before injecting.
+    const k = _escapeHtml(key);
+    const kind = _propertyDateKind(types, key);
+    if (kind) {
+      const raw = value == null ? '' : String(value);
+      const shown = raw ? dtDisplay(raw, kind) : I18n.t('date_picker.empty');
       parts.push(
         `<div class="property-row metadata-property"><span class="property-key metadata-property-key">${k}</span>` +
-        `<span class="property-value metadata-property-value">${v}</span></div>`,
+        `<button type="button" class="property-value metadata-property-value property-date${raw ? '' : ' is-empty'}" ` +
+        `data-prop-key="${k}" data-prop-kind="${kind}" data-prop-value="${_escapeHtml(raw)}" ` +
+        `aria-haspopup="dialog">${_escapeHtml(shown)}</button></div>`,
       );
+      continue;
     }
-    parts.push('</div>');
-  }
-  if (tags.length > 0) {
-    parts.push('<div class="properties-tags metadata-property">');
-    for (const tag of tags) {
-      parts.push(`<span class="property-tag tag">#${_escapeHtml(tag)}</span>`);
+    if (String(key).toLowerCase() === 'tags') {
+      // The cache joins list values with ", ". Shown without '#', as Obsidian.
+      const chips = String(value == null ? '' : value).split(',')
+        .map(t => t.trim().replace(/^#/, ''))
+        .filter(Boolean)
+        .map(t => `<span class="property-tag tag">${_escapeHtml(t)}</span>`)
+        .join('');
+      parts.push(
+        `<div class="property-row metadata-property"><span class="property-key metadata-property-key">${k}</span>` +
+        `<span class="property-value metadata-property-value property-tags">${chips}</span></div>`,
+      );
+      continue;
     }
-    parts.push('</div>');
+    const v = _escapeHtml(String(value));
+    parts.push(
+      `<div class="property-row metadata-property"><span class="property-key metadata-property-key">${k}</span>` +
+      `<span class="property-value metadata-property-value">${v}</span></div>`,
+    );
   }
+  parts.push('</div>');
   panel.innerHTML = parts.join('');
   // Set together with the rows, so the path a commit writes to always names
   // the note whose rows are showing.

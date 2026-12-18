@@ -41,4 +41,13 @@ test.describe('EH-0019 properties panel — headless acceptance', () => {
 
     expect(result, `${failures} assertion(s) failed`).toBe('PASS');
   });
+
+  test('the panel sits below the inline title, as in Obsidian', async ({ page }) => {
+    await page.goto('/index.html');
+    const order = await page.evaluate(() => {
+      const content = document.querySelector('[data-role="editor-content"]');
+      return [...content.children].map(el => el.dataset.role).filter(Boolean).slice(0, 3);
+    });
+    expect(order).toEqual(['inline-title', 'properties-panel', 'editor-body']);
+  });
 });

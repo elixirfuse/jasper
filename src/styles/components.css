@@ -1209,23 +1209,28 @@ body.platform-mac .platform-non-mac-only {
 .modal { animation: fadeIn 0.12s ease; }
 
 /* ═══════════════════════════════════════════════════════
-   PROPERTIES PANEL (frontmatter + tags from the metadata cache)
-   Rendered at the top of #editor-content for vault-backed files.
+   PROPERTIES PANEL (frontmatter from the metadata cache)
+   Between the inline title and the note, unboxed, as in Obsidian.
    ═══════════════════════════════════════════════════════ */
 .properties-panel {
-  max-width: 700px;
-  margin: 8px auto 0;
-  padding: 8px 10px;
-  background: var(--panel-bg);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  margin: -8px 0 24px;
   font-size: var(--font-size-sm);
+}
+.properties-heading {
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 8px;
 }
 .properties-rows {
   display: grid;
   grid-template-columns: minmax(80px, 160px) 1fr;
-  gap: 2px 10px;
+  gap: 6px 10px;
   align-items: baseline;
+}
+.property-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 .property-row {
   display: contents; /* let the grid lay key/value out directly */

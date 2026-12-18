@@ -11,7 +11,8 @@ with a set of smaller hardening items.
 
 Related pages: [VAULT.md §4](VAULT.md#4-security-comparison) (vault-settings
 comparison), [THEME.md](THEME.md) (theme CSS), [PLUGIN-API.md](PLUGIN-API.md)
-and [PLUGIN.md](PLUGIN.md) (plugin trust model), [SYNC.md](SYNC.md) (cloud
+and [PLUGIN.md](PLUGIN.md) (plugin trust model),
+[PLUGIN_PERMISSIONS.md](PLUGIN_PERMISSIONS.md) (plugin permission levels), [SYNC.md](SYNC.md) (cloud
 sync and version history),
 [RELEASE.md §8](RELEASE.md) (release checklist).
 
@@ -58,7 +59,7 @@ permissions. Same-user processes are not told apart from the app.
 | Web permissions | [`nav_policy.rs`](../src-tauri/src/nav_policy.rs), [`lifecycle.rs`](../src-tauri/src/lifecycle.rs) | Camera, microphone, display capture, geolocation, notifications and sensors denied in every webview | `nav_policy` unit tests |
 | Web viewer reader fetch | [`webviewer.rs`](../src-tauri/src/webviewer.rs) | `http(s)` only; loopback, private, link-local, benchmarking (198.18/15) and reserved (240/4) addresses refused at DNS resolution, including IPv4 inside NAT64 and 6to4 addresses, so redirects and rebinding are covered; 5 MB cap; output sanitized, relative URLs made absolute against the page (never the app origin) | `webviewer` unit tests |
 | Deep links | [`deep_link.rs`](../src-tauri/src/deep_link.rs), [`commands/deep_link.rs`](../src-tauri/src/commands/deep_link.rs), [`core/deep_link.js`](../src/js/core/deep_link.js) | Four actions (`open`, `new`, `search`, and periodic `daily`/`weekly`/`monthly`/`quarterly`); writes, including creating a note with `new` and a missing periodic note, need confirmation; dot-prefixed paths unreachable; an absolute `path=` that names a network location (`\\\\host`, `//host`, `file:`) is refused before the filesystem is touched | `deep_link` unit tests, `deep-link-headless` |
-| Plugins | [`plugins/`](../src-tauri/src/plugins/), [`commands/plugins.rs`](../src-tauri/src/commands/plugins.rs), [`plugin_loader.js`](../src/js/plugins/plugin_loader.js) | Per-device consent, pinned `main.js` hash (trust requires the reviewed hash; a changed plugin is re-confirmed, also from its toggle), folder name must equal id, real directories only | `plugins` unit tests, `plugin-consent-headless` |
+| Plugins | [`plugins/`](../src-tauri/src/plugins/), [`commands/plugins.rs`](../src-tauri/src/commands/plugins.rs), [`commands/plugin_trust.rs`](../src-tauri/src/commands/plugin_trust.rs), [`plugin_loader.js`](../src/js/plugins/plugin_loader.js) | Per-device consent in a native dialog, pinned `main.js` hash (trust requires the reviewed hash; a changed plugin asks again), folder name must equal id, real directories only | `plugins` and `plugin_trust` unit tests, `plugin-consent-headless` |
 | Plugin secrets (`app.secretStorage`) | [`keychain/plugin_secrets.rs`](../src-tauri/src/keychain/plugin_secrets.rs), [`commands/keychain.rs`](../src-tauri/src/commands/keychain.rs), [`obsidian/app.js`](../src/js/obsidian/app.js) | The only command that returns stored keychain values, `plugin_secrets_load`. The vault id comes from the calling window's Rust `Session`, and every name read is rebuilt as `plugin-secret.<vault id>.<id>` with `id` matching `[a-z0-9-]{1,64}`, so it cannot reach `import.*` or `sync.*` tokens, user-added Keychain entries or another vault's secrets. `keychain_set` refuses the `plugin-secret.` prefix (no cross-vault writes). Read only when a community plugin is about to load | `keychain::plugin_secrets` unit tests, `plugins-app-apis-headless` |
 | Theme and snippet CSS | see table in [section 1](#1-trust-boundaries) | `@import`, off-origin `url()` and `image-set()` targets rejected after comments and escapes are decoded and targets are read as the URL parser reads them; CSP admits no remote style, image or font origin | `themes` unit tests, `themes-headless` |
 | Paste and drag-drop | [`paste-handler.js`](../src/js/editor/paste-handler.js) | HTML becomes Markdown; vault URLs lose their token | `editor-headless` |
@@ -326,7 +327,9 @@ content first gains code execution. That is why the controls above matter.
   enforces `http(s)`, timeouts, a redirect limit and a 5 MB response cap. It
   has no destination policy, and sealing it alone changes little.
 - **Plugins run with app privilege once consented.** Trust is pinned to a hash
-  of `main.js`. A plugin that fetches remote code at runtime defeats the pin.
+  of `main.js`, and only a native dialog worded in Rust grants it
+  (`commands/plugin_trust.rs`): an enabled plugin can call `trust_plugin`, but
+  cannot answer for the user. A plugin that fetches remote code at runtime defeats the pin.
   The loader's `require` is a compatibility layer, not a sandbox: it refuses
   `child_process`, `electron`, `net`, `http(s)`, `tls` and `vm`, gives `crypto`
   only a Web Crypto equivalent (below), and scopes `fs` to the vault, but

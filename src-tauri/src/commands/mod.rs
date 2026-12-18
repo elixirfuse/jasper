@@ -34,6 +34,8 @@ pub mod paste;
 pub mod periodic;
 /// Community plugin catalog: browse, install, update (GitHub-only).
 pub mod plugin_catalog;
+/// Trusting a community plugin: the native confirm and the pinned hash.
+pub mod plugin_trust;
 /// Tauri command handlers for the plugin system (discovery/listing).
 pub mod plugins;
 /// Tauri command handlers for Jasper Publish.
@@ -88,6 +90,7 @@ pub use meta_snapshot::*;
 pub use paste::*;
 pub use periodic::*;
 pub use plugin_catalog::*;
+pub use plugin_trust::*;
 pub use plugins::*;
 pub use publish::*;
 pub use recovery::*;

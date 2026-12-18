@@ -168,22 +168,11 @@ function _refreshCommunityOptionsButtons(listEl) {
   }
 }
 
-async function _confirmCompatIfNeeded(manifest, compat) {
-  if (!compat || (!compat.desktop_only && !(compat.unsupported_modules || []).length)) return true;
-  if (typeof _confirmCatalogCompat === 'function') {
-    return _confirmCatalogCompat({ name: manifest?.name || manifest?.id, compat }, manifest || {});
-  }
-  return true;
-}
-
 async function _handleCommunityToggle(cb, listEl) {
   const id = cb.getAttribute('data-plugin-id');
   if (!id) return;
-  const manifest = _communityPluginsList.find(p => p.id === id);
   const status = _communityStatusMap[id];
   if (cb.checked) {
-    // main.js changed since it was trusted: the toggle is not a review, so
-    // it goes through the same "this changed" confirm as Re-trust.
     if (status?.trust_status === 'changed') {
       cb.checked = false;
       await _handleCommunityRetrust(id);
@@ -194,14 +183,15 @@ async function _handleCommunityToggle(cb, listEl) {
       cb.checked = false;
       return;
     }
-    if (!(await _confirmCompatIfNeeded(manifest, status?.compat))) {
-      cb.checked = false;
-      return;
-    }
     _communityEnabledSet.add(id);
     if (state.activeVaultId) {
       try {
-        await api.trustPlugin(state.activeVaultId, id, status.main_hash);
+        // The consent question is the native dialog behind this call.
+        if ((await api.trustPlugin(state.activeVaultId, id, status.main_hash)) !== true) {
+          _communityEnabledSet.delete(id);
+          cb.checked = false;
+          return;
+        }
       } catch (err) {
         console.error('[settings] trustPlugin failed for', id, err);
         _communityEnabledSet.delete(id);
@@ -235,20 +225,11 @@ async function _handleCommunityToggle(cb, listEl) {
 }
 
 async function _handleCommunityRetrust(id) {
-  const manifest = _communityPluginsList.find(p => p.id === id);
   const status = _communityStatusMap[id];
   if (!status?.main_hash) return;
-  const msg = I18n.t('settings.community_plugins.retrust_confirm', {
-    name: manifest?.name || id,
-    id,
-    hash: status.main_hash.slice(0, 12),
-  });
-  if (!window.confirm || (await window.confirm(msg)) !== true) return;
-  if (!(await _confirmCompatIfNeeded(manifest, status.compat))) return;
   try {
-    if (state.activeVaultId) {
-      await api.trustPlugin(state.activeVaultId, id, status.main_hash);
-    }
+    if (state.activeVaultId
+        && (await api.trustPlugin(state.activeVaultId, id, status.main_hash)) !== true) return;
     _communityEnabledSet.add(id);
     await api.setCommunityPlugins(Array.from(_communityEnabledSet));
     await _reconcileCommunityPlugins();
@@ -413,14 +394,8 @@ async function _initCommunityPluginsPanel() {
       const prevIds = new Set(_communityPluginsList.map(p => p.id));
       try {
         const installed = await api.installPlugin(folder);
-        const confirmMsg = I18n.t('settings.community_plugins.folder_install_confirm', {
-          name: installed.name || installed.id,
-          id: installed.id,
-          author: (installed.author && installed.author.trim()) || I18n.t('settings.community_plugins.default_author'),
-          hash: (installed.main_hash || '').slice(0, 12),
-        });
-        const accepted = window.confirm && (await window.confirm(confirmMsg)) === true
-          && await _confirmCompatIfNeeded(installed, installed.compat);
+        const accepted = !state.activeVaultId
+          || (await api.trustPlugin(state.activeVaultId, installed.id, installed.main_hash || null)) === true;
         if (!accepted) {
           if (!prevIds.has(installed.id)) {
             await api.uninstallPlugin(installed.id).catch(() => {});
@@ -430,7 +405,6 @@ async function _initCommunityPluginsPanel() {
           return;
         }
         if (state.activeVaultId) {
-          await api.trustPlugin(state.activeVaultId, installed.id, installed.main_hash || null);
           _communityEnabledSet.add(installed.id);
           await api.setCommunityPlugins(Array.from(_communityEnabledSet));
         }

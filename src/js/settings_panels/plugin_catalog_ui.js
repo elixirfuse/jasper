@@ -50,20 +50,6 @@ function _renderCatalogResults(installedIds) {
   }).join('');
 }
 
-// Second confirm when the Rust scan found Node/Electron requires or the
-// manifest is desktop-only. A heuristic: true when clean or accepted.
-async function _confirmCatalogCompat(manifest, entry) {
-  const c = manifest && manifest.compat;
-  if (!c || (!c.desktop_only && !(c.unsupported_modules || []).length)) return true;
-  const parts = [];
-  if (c.desktop_only) parts.push(I18n.t('settings.community_plugins.compat_desktop_only'));
-  if ((c.unsupported_modules || []).length) {
-    parts.push(I18n.t('settings.community_plugins.compat_modules', { modules: c.unsupported_modules.join(', ') }));
-  }
-  return await window.confirm(I18n.t('settings.community_plugins.compat_warning',
-    { name: manifest.name || entry.name, details: parts.join('; ') }));
-}
-
 // Install or update `entry` ({id, name, author, repo}). `update` carries
 // {current, latest} for the confirm text. Returns true on success.
 async function _installFromCatalog(entry, update) {
@@ -76,19 +62,16 @@ async function _installFromCatalog(entry, update) {
     const manifest = await api.pluginCatalogInstall(entry.id, entry.repo);
     const vaultId = state.activeVaultId;
     const wasEnabled = _communityEnabledSet.has(manifest.id);
-    // Files are on disk but nothing has run yet: trust is what lets main.js
-    // execute, so the compatibility warning has to come before it.
-    if (!(await _confirmCatalogCompat(manifest, entry))) {
-      // A declined fresh install is removed. A declined update keeps the new
-      // files untrusted, so the plugin stays off until re-enabled.
-      if (!update) await api.uninstallPlugin(manifest.id);
-      showToast(I18n.t('settings.community_plugins.compat_declined', { name: manifest.name || entry.name }));
-      return Boolean(update);
-    }
     if (vaultId && (!update || wasEnabled)) {
-      // Same consent gate as Install from folder: trust (pins the reviewed
-      // main.js hash) before the id is persisted as enabled.
-      await api.trustPlugin(vaultId, manifest.id, manifest.main_hash);
+      // Files are on disk but nothing has run yet: trust is what lets main.js
+      // execute, and the native dialog behind this call is the consent.
+      if ((await api.trustPlugin(vaultId, manifest.id, manifest.main_hash)) !== true) {
+        // A declined fresh install is removed. A declined update keeps the new
+        // files untrusted, so the plugin stays off until re-enabled.
+        if (!update) await api.uninstallPlugin(manifest.id);
+        showToast(I18n.t('settings.community_plugins.compat_declined', { name: manifest.name || entry.name }));
+        return Boolean(update);
+      }
       if (!wasEnabled) {
         _communityEnabledSet.add(manifest.id);
         await api.setCommunityPlugins(Array.from(_communityEnabledSet));

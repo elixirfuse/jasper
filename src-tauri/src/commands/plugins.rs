@@ -647,7 +647,11 @@ pub enum PluginTrustStatus {
 
 /// Pinned digest for `plugin_id`, or `None` when the id is not trusted (or the
 /// entry is a legacy unhashed one, which fails closed).
-fn pinned_hash<'a>(cfg: &'a GlobalConfig, vault_id: &str, plugin_id: &str) -> Option<&'a String> {
+pub(super) fn pinned_hash<'a>(
+    cfg: &'a GlobalConfig,
+    vault_id: &str,
+    plugin_id: &str,
+) -> Option<&'a String> {
     let is_id_trusted = cfg
         .trusted_plugins
         .get(vault_id)
@@ -705,7 +709,7 @@ fn verify_plugin_trust(
 /// The open vault's `(root, id)` only when `vault_id` names it. Trust is keyed
 /// by vault id but hashed against the open vault's files; a mismatched id
 /// would compare one vault's pin against another vault's `main.js`.
-fn active_vault_for(state: &VaultSession, vault_id: &str) -> Option<PathBuf> {
+pub(super) fn active_vault_for(state: &VaultSession, vault_id: &str) -> Option<PathBuf> {
     match (state.active_vault_id(), state.vault_root()) {
         (Some(active), Some(root)) if active == vault_id => Some(root),
         _ => None,
@@ -851,50 +855,6 @@ pub async fn list_plugin_statuses(
         Ok(collect_plugin_statuses_at(&cfg, &root, vault_id.as_deref()))
     })
     .await
-}
-
-/// Trust pins the hash the user reviewed, so one must be given: with none,
-/// trust would pin whatever `main.js` holds at the moment of the call.
-fn verify_expected_hash(live: &str, expected: Option<&str>) -> Result<(), SettingsError> {
-    match expected {
-        Some(exp) if exp == live => Ok(()),
-        Some(_) => Err(SettingsError::Io(
-            "plugin main.js changed since review".to_string(),
-        )),
-        None => Err(SettingsError::Io(
-            "plugin trust needs the reviewed main.js hash".to_string(),
-        )),
-    }
-}
-
-/// Record per-device trust and pin `main.js`'s SHA-256 digest for `plugin_id`
-/// under `vault_id`, then persist the global config. Fails unless
-/// `expected_hash` is the live hash: `main.js` must be what was reviewed.
-#[tauri::command]
-pub fn trust_plugin(
-    app: AppHandle,
-    state: Session,
-    vault_id: String,
-    plugin_id: String,
-    expected_hash: Option<String>,
-) -> Result<(), SettingsError> {
-    let root = active_vault_for(&state, &vault_id)
-        .ok_or_else(|| SettingsError::Io("vault id does not match the open vault".into()))?;
-    let hash = hash_plugin_main(&root, &plugin_id).map_err(|e| SettingsError::Io(e.to_string()))?;
-    verify_expected_hash(&hash, expected_hash.as_deref())?;
-    {
-        let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
-        cfg.trusted_plugins
-            .entry(vault_id.clone())
-            .or_default()
-            .insert(plugin_id.clone());
-        cfg.trusted_plugin_hashes
-            .entry(vault_id)
-            .or_default()
-            .insert(plugin_id, hash);
-    }
-    crate::config::persist(&app, &state.config)?;
-    Ok(())
 }
 
 /// Revoke per-device trust and pinned hash for `plugin_id` under `vault_id`.
@@ -1598,13 +1558,6 @@ mod tests {
             .filter(|name| name.contains(".bak-"))
             .collect();
         assert!(leftovers.is_empty(), "leftover backups: {leftovers:?}");
-    }
-
-    #[test]
-    fn verify_expected_hash_rejects_mismatch_and_accepts_match() {
-        assert!(verify_expected_hash("abc", None).is_err());
-        assert!(verify_expected_hash("abc", Some("abc")).is_ok());
-        assert!(verify_expected_hash("abc", Some("def")).is_err());
     }
 
     #[test]

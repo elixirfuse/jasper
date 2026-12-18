@@ -197,7 +197,7 @@
   many.unshift({ id: 'evil', name: '<img src=x onerror=alert(1)>', author: 'E', description: 'd', repo: 'o/evil' });
   api.pluginCatalogList = async () => many;
   api.pluginCatalogInstall = async (id, repo) => { ap.push(['install', id, repo]); return { id, name: id, version: '2.0.0' }; };
-  api.trustPlugin = async (v, id) => { ap.push(['trust', id]); };
+  api.trustPlugin = async (v, id) => { ap.push(['trust', id]); return true; };
   api.setCommunityPlugins = async (ids) => { ap.push(['enable', ids.slice()]); };
   api.pluginCatalogCheckUpdates = async () => [{ id: 'p5', name: 'Plugin 5', repo: 'o/p5', current: '1.0.0', latest: '2.0.0' }];
   api.pluginCatalogFlagged = async () => [

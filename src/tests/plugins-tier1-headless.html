@@ -131,6 +131,7 @@ window.__TAURI__ = { event: { listen: () => Promise.resolve(() => {}) }, window:
   {
     const calls = { install: 0, uninstall: [], trust: [], enabled: null };
     let deferredFirst = true;
+    let trustAnswer = false;
     window.api = {
       listPlugins: async () => {
         if (deferredFirst) {
@@ -154,7 +155,8 @@ window.__TAURI__ = { event: { listen: () => Promise.resolve(() => {}) }, window:
       },
       uninstallPlugin: async (id) => { calls.uninstall.push(id); },
       revokePluginTrust: async () => {},
-      trustPlugin: async (vid, id, hash) => { calls.trust.push({ vid, id, hash }); },
+      // Resolves what the user answered in the native dialog.
+      trustPlugin: async (vid, id, hash) => { calls.trust.push({ vid, id, hash }); return trustAnswer; },
       setCommunityPlugins: async (arr) => { calls.enabled = arr; },
     };
 
@@ -172,23 +174,21 @@ window.__TAURI__ = { event: { listen: () => Promise.resolve(() => {}) }, window:
     assert('trusted plugin toggle is checked', okCb && okCb.checked === true);
     assert('changed plugin renders warning badge + Re-trust button', !!badge && !!retrustBtn);
 
-    // Audit L9: turning a CHANGED plugin back on asks first, like Re-trust.
-    // Declining trusts nothing and leaves it off.
-    let asked = 0;
-    window.confirm = () => { asked++; return false; };
+    // Audit L9: turning a CHANGED plugin back on asks (natively), like
+    // Re-trust. Declining leaves it off and enables nothing.
     changedCb.checked = true;
     changedCb.dispatchEvent(new Event('change', { bubbles: true }));
     await new Promise(r => setTimeout(r, 20));
-    assert('enabling a changed plugin asks before trusting it', asked === 1, 'asked=' + asked);
-    assert('declining leaves a changed plugin untrusted',
-      !calls.trust.some(c => c.id === 'p-changed'), JSON.stringify(calls.trust));
+    assert('enabling a changed plugin asks to trust the hash on screen',
+      calls.trust.length === 1 && calls.trust[0].hash === 'deadbeef12345678', JSON.stringify(calls.trust));
+    assert('declining leaves a changed plugin off', !changedCb.checked && calls.enabled === null,
+      JSON.stringify(calls.enabled));
 
-    // Click Re-trust with confirm = true -> passes pinned hash.
-    window.confirm = () => true;
+    trustAnswer = true;
     retrustBtn.click();
     await new Promise(r => setTimeout(r, 20));
-    assert('Re-trust passes exact main_hash to trustPlugin',
-      calls.trust.some(c => c.id === 'p-changed' && c.hash === 'deadbeef12345678'));
+    assert('Re-trust passes exact main_hash and enables',
+      calls.trust[1]?.hash === 'deadbeef12345678' && calls.enabled?.includes('p-changed'));
 
     // Click Uninstall and cancel -> never deletes.
     window.confirm = () => false;
@@ -196,20 +196,21 @@ window.__TAURI__ = { event: { listen: () => Promise.resolve(() => {}) }, window:
     await new Promise(r => setTimeout(r, 20));
     assert('Cancel on uninstall does not call uninstallPlugin', calls.uninstall.length === 0);
 
-    // Folder install: decline confirm -> uninstalls staged folder & skips trustPlugin.
+    // Folder install: declined in the native dialog -> staged folder removed.
     window.__TAURI__.dialog = { open: async () => '/tmp/folder-plugin' };
-    window.confirm = () => false;
+    trustAnswer = false;
+    calls.enabled = null;
     document.getElementById('setting-community-install-btn').click();
     await new Promise(r => setTimeout(r, 30));
-    assert('Declining folder install confirmation uninstalls staged plugin',
-      calls.uninstall.includes('p-folder') && !calls.trust.some(c => c.id === 'p-folder'));
+    assert('Declining a folder install removes it and enables nothing',
+      calls.uninstall.includes('p-folder') && calls.enabled === null);
 
-    // Folder install: accept confirm -> trusts with main_hash.
-    window.confirm = () => true;
+    trustAnswer = true;
     document.getElementById('setting-community-install-btn').click();
     await new Promise(r => setTimeout(r, 30));
-    assert('Accepting folder install confirmation passes main_hash to trustPlugin',
-      calls.trust.some(c => c.id === 'p-folder' && c.hash === '1234567890abcdef'));
+    assert('Accepting a folder install trusts main_hash and enables it',
+      calls.trust.some(c => c.id === 'p-folder' && c.hash === '1234567890abcdef')
+        && calls.enabled?.includes('p-folder'));
   }
 
   // ── 2. MetadataCache + processFrontMatter + promptForDeletion

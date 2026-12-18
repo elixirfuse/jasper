@@ -305,9 +305,10 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
-  // Record per-device trust for `pluginId` under `vaultId`, persisting to
-  // jasper.json. When `expectedHash` is given, rejects if main.js changed
-  // between review and trust click.
+  // Ask the user (native dialog, worded in Rust) to trust `pluginId` under
+  // `vaultId`. Resolves true when trusted, false when they declined. No dialog
+  // when this exact main.js is already trusted. Rejects unless `expectedHash`
+  // is the live main.js hash.
   trustPlugin(vaultId, pluginId, expectedHash) {
     return window.__TAURI__.core.invoke('trust_plugin', {
       vaultId,

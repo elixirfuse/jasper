@@ -61,9 +61,13 @@ class Workspace extends Events {
       },
     };
     this.hoverLinkSources = [];
-    this.rootSplit = { id: 'root', type: 'split' };
-    this.leftSplit = { id: 'left', type: 'sidedock', get collapsed() { return typeof state !== 'undefined' ? !state.leftPanelOpen : false; } };
-    this.rightSplit = { id: 'right', type: 'sidedock', get collapsed() { return typeof state !== 'undefined' ? !state.rightPanelOpen : true; } };
+    // Each split is its own root, as in Obsidian. Excalidraw patches
+    // WorkspaceLeaf.getRoot to call getRoot() on the split it returns, so
+    // without these every leaf.getRoot() threw (Notebook Navigator's view).
+    const selfRoot = { getRoot() { return this; }, getContainer() { return this; } };
+    this.rootSplit = { ...selfRoot, id: 'root', type: 'split' };
+    this.leftSplit = { ...selfRoot, id: 'left', type: 'sidedock', get collapsed() { return typeof state !== 'undefined' ? !state.leftPanelOpen : false; } };
+    this.rightSplit = { ...selfRoot, id: 'right', type: 'sidedock', get collapsed() { return typeof state !== 'undefined' ? !state.rightPanelOpen : true; } };
   }
 
   get layoutReady() {

@@ -272,6 +272,25 @@ window.api = {
     assert('popping a scope not on the stack is harmless', km.getActiveScope() === root);
   });
 
+  await section('10. workspace splits have getRoot/getContainer (Excalidraw getRoot patch, Notebook Navigator)', async () => {
+    const ws = app.workspace;
+    for (const name of ['rootSplit', 'leftSplit', 'rightSplit']) {
+      assert(`${name}.getRoot() is itself`, typeof ws[name].getRoot === 'function' && ws[name].getRoot() === ws[name]);
+      assert(`${name}.getContainer() is itself`, ws[name].getContainer?.() === ws[name]);
+    }
+    // Excalidraw's patch of WorkspaceLeaf.prototype.getRoot (bundle text).
+    const { WorkspaceLeaf } = window.__obsidianModule;
+    const orig = WorkspaceLeaf.prototype.getRoot;
+    WorkspaceLeaf.prototype.getRoot = function () { const t = orig.call(this); return t.getRoot === this.getRoot ? t : t.getRoot(); };
+    try {
+      const leaf = new WorkspaceLeaf(app);
+      leaf._side = 'left';
+      assert('a patched leaf.getRoot() resolves to the left split', leaf.getRoot() === ws.leftSplit);
+    } finally {
+      WorkspaceLeaf.prototype.getRoot = orig;
+    }
+  });
+
   window.__TEST_DETAILS__ = results;
   window.__TEST_FAILURES__ = failures;
   window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';

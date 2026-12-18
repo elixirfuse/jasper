@@ -31,7 +31,11 @@ function parseYaml(yaml) {
   const src = String(yaml ?? '');
   if (!src.trim()) return null;
   if (window.JasperYaml && typeof window.JasperYaml.load === 'function') {
-    const parsed = window.JasperYaml.load(src);
+    // Core schema: no timestamp type, so `due: 2026-12-31` stays a string
+    // as in Obsidian. The default schema made it a Date, which the strip
+    // pass below then copied to {} (Dataview showed empty date columns).
+    const schema = window.JasperYaml.CORE_SCHEMA;
+    const parsed = window.JasperYaml.load(src, schema ? { schema } : undefined);
     return _stripDangerousYamlKeys(parsed);
   }
   // Minimal key: value fallback when bundle isn't loaded.

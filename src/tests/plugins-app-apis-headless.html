@@ -244,6 +244,14 @@ window.api = {
     assert('a view unloaded during the read gets no setViewData', !dead.calls, String(dead.calls));
   });
 
+  await section('8. parseYaml keeps frontmatter dates as strings (Dataview, Tasks)', async () => {
+    const fm = parseYaml('due: 2026-12-31\nstart: 2026-12-18T10:00:00Z\nn: 3\nok: true\ntags: [a, b]\nnone:');
+    assert('a date stays the string Obsidian gives', fm.due === '2026-12-31', JSON.stringify(fm.due));
+    assert('a timestamp stays a string', fm.start === '2026-12-18T10:00:00Z', JSON.stringify(fm.start));
+    assert('numbers, booleans, lists and null still typed',
+      fm.n === 3 && fm.ok === true && Array.isArray(fm.tags) && fm.tags[1] === 'b' && fm.none === null, JSON.stringify(fm));
+  });
+
   window.__TEST_DETAILS__ = results;
   window.__TEST_FAILURES__ = failures;
   window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';

@@ -281,7 +281,7 @@ one of them stays invisible to CI until someone bumps the file by hand.
 | highlight bundle (`@lezer/highlight` 1.2.5 and grammars) | built | Eager | Emits class names only |
 | Turndown | 7.2.5 | Eager (built bundle) | HTML to Markdown conversion on paste |
 | Moment.js (`moment.min.js`) | 2.31.0 | Eager | Pure date/time utility for Obsidian plugin compatibility |
-| `js-yaml` (`js-yaml.bundle.js`) | 4.3.3 | Eager (built bundle) | JSON-schema YAML parsing/dumping (`parseYaml`/`stringifyYaml`); `__proto__`/`constructor` stripped |
+| `js-yaml` (`js-yaml.bundle.js`) | 4.3.3 | Eager (built bundle) | YAML parsing with the core schema (no timestamp type, so frontmatter dates stay strings) and dumping (`parseYaml`/`stringifyYaml`); `__proto__`/`constructor` stripped |
 | Lucide (`lucide-icons.bundle.js`) | 1.94.0 | Eager (built icon data) | Bundled SVG paths (`2,199` icons); rendered via `DOMPurify` SVG profile in `setIcon()` / `getIcon()` |
 
 The MathJax fonts are the 22 `woff-v2` files `mathjax.min.js` references,

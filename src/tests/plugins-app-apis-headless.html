@@ -31,7 +31,7 @@ var state = {
 const invoked = [];
 const TRUSTED_MAIN = `
   const { Plugin } = require('obsidian');
-  module.exports = class extends Plugin { onload() { window.__trustedLoaded = true; } };
+  module.exports = class extends Plugin { onload() { window.__trustedLoaded = true; window.__secretAtOnload = this.app.secretStorage?.getSecret('shared-key'); } };
 `;
 window.__TAURI__ = { core: { invoke: async (cmd, args) => {
   invoked.push({ cmd, args });
@@ -312,6 +312,49 @@ window.api = {
       vr.getTypeByExtension('excalidraw') === 'excalidraw-view' && vr.isExtensionRegistered('excalidraw'));
     host.unload();
     assert('unload removes it', !vr.isExtensionRegistered('excalidraw') && vr.typeByExtension.md === 'markdown');
+  });
+
+  await section('12. app.secretStorage: synchronous, preloaded before onload, write-through (TaskNotes, Copilot)', async () => {
+    const loads = [];
+    const writes = [];
+    let stored = { 'shared-key': 'from-keychain' };
+    Object.assign(window.api, {
+      waitForPendingWrites: async () => {},
+      pluginSecretsLoad: async () => { loads.push(app._vaultRoot); return { ...stored }; },
+      pluginSecretSet: async (id, value) => { writes.push([id, value]); },
+    });
+
+    // A vault with no plugin loaded never reads the secrets.
+    const fresh = new window.__obsidianModule.App();
+    assert('a plugin-free App reads nothing', loads.length === 0 && fresh.secretStorage.getSecret('shared-key') === null);
+
+    await window._unloadAllPlugins(app);
+    window.__secretAtOnload = undefined;
+    await window._loadPlugins([{ id: 'trusted-x', dir: '/v/.jasper/plugins/trusted-x' }], app);
+    assert('the loader reads the secrets before onload', loads.length === 1 && window.__secretAtOnload === 'from-keychain');
+
+    const ss = app.secretStorage;
+    ss.setSecret('tasknotes-ics-a', 'v1');
+    assert('read-after-write is synchronous', ss.getSecret('tasknotes-ics-a') === 'v1');
+    ss.setSecret('tasknotes-ics-a', '');
+    assert('clearing with "" reads back ""', ss.getSecret('tasknotes-ics-a') === '');
+    ss.deleteSecret('tasknotes-ics-a');
+    assert('deleteSecret leaves null', ss.getSecret('tasknotes-ics-a') === null);
+    assert('listSecrets lists the loaded ids', JSON.stringify(ss.listSecrets()) === '["shared-key"]');
+    assert('writes go through in order, "" deletes',
+      JSON.stringify(writes) === '[["tasknotes-ics-a","v1"],["tasknotes-ics-a",""],["tasknotes-ics-a",""]]');
+
+    let threw = 0;
+    for (const bad of ['', 'API', 'a.b', 'sync.x', 'x'.repeat(65)]) {
+      try { ss.setSecret(bad, 'v'); } catch (_) { threw++; }
+    }
+    try { ss.setSecret('big', 'x'.repeat(8 * 1024 + 1)); } catch (_) { threw++; }
+    assert('invalid ids and oversized values throw and write nothing', threw === 6 && writes.length === 3);
+
+    await ss._ensureLoaded();
+    assert('loaded once per vault', loads.length === 1);
+    await window._unloadAllPlugins(app);
+    assert('unloading every plugin drops the values', ss.getSecret('shared-key') === null);
   });
 
   window.__TEST_DETAILS__ = results;

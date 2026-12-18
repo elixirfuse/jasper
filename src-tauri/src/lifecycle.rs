@@ -294,6 +294,8 @@ pub fn run() {
             commands::keychain_list,
             commands::keychain_set,
             commands::keychain_delete,
+            commands::plugin_secrets_load,
+            commands::plugin_secret_set,
             commands::plugin_catalog_list,
             commands::plugin_catalog_install,
             commands::plugin_catalog_check_updates,

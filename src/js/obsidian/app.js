@@ -404,6 +404,95 @@ function _markdownEditorBase() {
   };
 }
 
+// Obsidian's app.secretStorage (1.11): vault-scoped secrets shared by every
+// trusted plugin in the vault, kept in the OS keychain under
+// `plugin-secret.<vault id>.<id>` (Rust: keychain/plugin_secrets.rs). The API
+// is synchronous, so the values are read into memory before a plugin runs
+// (_ensureLoaded, awaited by the plugin loader) and writes go through to the
+// keychain in the background. A plugin-free vault never reads them.
+const _SECRET_ID_RE = /^[a-z0-9-]{1,64}$/;
+const _SECRET_MAX_BYTES = 8 * 1024; // keychain.rs MAX_VALUE_LEN
+class SecretStorage extends Events {
+  constructor(app) {
+    super();
+    this._app = app;
+    this._values = new Map();
+    this._loadedFor = null;
+    this._loading = null;
+  }
+
+  _checkId(id) {
+    if (typeof id !== 'string' || !_SECRET_ID_RE.test(id)) {
+      throw new Error(`Invalid secret id "${id}": use lowercase letters, digits and dashes (1-64)`);
+    }
+  }
+
+  // Validated here so memory and the keychain never disagree: a value Rust
+  // would refuse is refused before the in-memory write.
+  _write(id, value) {
+    if (!window.__TAURI__ || typeof api === 'undefined' || typeof api.pluginSecretSet !== 'function') return;
+    api.pluginSecretSet(id, value).catch(err => console.error(`[secretStorage] could not store "${id}":`, err));
+  }
+
+  setSecret(id, secret) {
+    this._checkId(id);
+    const value = secret == null ? '' : String(secret);
+    if (value.includes('\0') || new TextEncoder().encode(value).length > _SECRET_MAX_BYTES) {
+      throw new Error(`Secret "${id}" must be at most ${_SECRET_MAX_BYTES} bytes with no NUL`);
+    }
+    // '' is kept as '' (plugins clear a secret this way and read it back);
+    // the keychain entry is deleted.
+    this._values.set(id, value);
+    this._write(id, value);
+  }
+
+  getSecret(id) {
+    this._checkId(id);
+    return this._values.has(id) ? this._values.get(id) : null;
+  }
+
+  listSecrets() {
+    return [...this._values.keys()].sort();
+  }
+
+  deleteSecret(id) {
+    this._checkId(id);
+    this._values.delete(id);
+    this._write(id, '');
+  }
+
+  async _ensureLoaded() {
+    const key = this._app?._vaultRoot || '';
+    if (this._loadedFor === key) return;
+    if (this._loading?.key === key) return this._loading.promise;
+    // Started a tick later, so the body can compare against `promise`.
+    const promise = Promise.resolve().then(async () => {
+      let values = {};
+      if (window.__TAURI__ && typeof api !== 'undefined' && typeof api.pluginSecretsLoad === 'function') {
+        try {
+          await api.waitForPendingWrites?.(); // a write still queued must be read back
+          values = await api.pluginSecretsLoad();
+        } catch (err) {
+          console.warn('[secretStorage] could not read plugin secrets:', err);
+        }
+      }
+      if (this._loading?.promise !== promise) return; // reset or vault changed meanwhile
+      this._values = new Map(Object.entries(values || {}));
+      this._loadedFor = key;
+      this._loading = null;
+    });
+    this._loading = { key, promise };
+    return promise;
+  }
+
+  // All plugins unloaded (vault switch, reload): drop the values from memory.
+  _reset() {
+    this._values = new Map();
+    this._loadedFor = null;
+    this._loading = null;
+  }
+}
+
 // ── App singleton ───────────────────────────────────────────────────────
 
 class App {
@@ -428,6 +517,7 @@ class App {
     };
     this.workspace = new Workspace(this);
     this._wireWorkspaceEvents();
+    this.secretStorage = new SecretStorage(this);
     const defaultEmbeds = Object.create(null);
     const MarkdownEditorBase = _markdownEditorBase();
     class _MarkdownEmbedEditor extends MarkdownEditorBase {}
@@ -953,5 +1043,6 @@ class App {
     this.viewRegistry._teardownAll();
     this._propertyTypes = Object.create(null);
     this.markdownPostProcessors.length = 0;
+    this.secretStorage._reset();
   }
 }

@@ -359,12 +359,32 @@ fn move_to_vault_trash(root: &Path, abs: &Path) -> Result<(), VaultError> {
 ///   Linux). Returns an error if moving to the system trash fails instead of
 ///   silently falling back to `<vault>/.trash/` (Obsidian 1.15.1 parity: keeps
 ///   deleted sensitive files out of synced vault folders).
+/// - `"permanent-empty"`: removes an empty folder only (the plugin API's
+///   `adapter.rmdir(path, false)`); a file or a non-empty folder is refused.
+///
+/// The app folder `.jasper` itself is refused in every mode (its contents are
+/// not): a plugin can reach this command, and losing it loses every setting.
 pub fn delete_at(root: &Path, rel: &str, mode: &str) -> Result<(), VaultError> {
     let abs = resolve_in_vault(root, rel)?;
     if !abs.exists() {
         return Err(VaultError::NotFound);
     }
+    // Checked on the resolved path, so `./.jasper/`, `.JASPER` on a
+    // case-insensitive disk and a dot-named symlink to it are all caught.
+    let inside = abs.strip_prefix(root).unwrap_or(&abs);
+    if inside.as_os_str().eq_ignore_ascii_case(".jasper") {
+        return Err(VaultError::InvalidPath(
+            "the .jasper folder cannot be deleted".into(),
+        ));
+    }
     match mode {
+        "permanent-empty" => {
+            if !abs.is_dir() {
+                return Err(VaultError::InvalidPath(format!("not a folder: {rel}")));
+            }
+            // remove_dir fails on a non-empty folder ("Directory not empty").
+            std::fs::remove_dir(&abs)?;
+        }
         "permanent" => {
             if abs.is_dir() {
                 std::fs::remove_dir_all(&abs)?;
@@ -387,3 +407,7 @@ pub fn delete_at(root: &Path, rel: &str, mode: &str) -> Result<(), VaultError> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "write_delete_tests.rs"]
+mod delete_tests;

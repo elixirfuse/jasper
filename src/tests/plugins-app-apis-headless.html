@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Obsidian App API shim gaps (corpus run 2026-12-18) Headless Tests</title>
+</head>
+<body>
+<div id="output"></div>
+
+<script>
+'use strict';
+const results = [];
+let failures = 0;
+function assert(label, cond, detail) {
+  const pass = !!cond;
+  if (!pass) failures++;
+  results.push({ pass, label, detail: detail || '' });
+}
+
+// Jasper app state the shim reads (normally core/data.js).
+var state = {
+  activeVaultId: 'c0ffee0000000025',
+  settings: { first_day_of_week: 'monday', locale: 'en-US' },
+  vaultConfig: { daily_notes_format: 'YYYY-MM-DD', daily_notes_folder: 'Daily' },
+  corePluginStates: { 'daily-notes': true, bookmarks: true, files: false, search: true },
+  bookmarkItems: [{ type: 'file', path: 'Notes/Alpha.md' }],
+};
+
+// Tauri stub: the Rust trust gate. read_trusted_plugin_main returns code only
+// for a plugin pinned as trusted; anything else is refused, as in Rust.
+const invoked = [];
+const TRUSTED_MAIN = `
+  const { Plugin } = require('obsidian');
+  module.exports = class extends Plugin { onload() { window.__trustedLoaded = true; window.__secretAtOnload = this.app.secretStorage?.getSecret('shared-key'); } };
+`;
+window.__TAURI__ = { core: { invoke: async (cmd, args) => {
+  invoked.push({ cmd, args });
+  if (cmd === 'read_trusted_plugin_main') {
+    if (args && args.pluginId === 'trusted-x') return TRUSTED_MAIN;
+    throw { code: 'NotTrusted', message: 'plugin is not trusted' };
+  }
+  return null;
+} } };
+window.api = {
+  listPlugins: async () => [
+    { id: 'trusted-x', name: 'Trusted X', version: '1.0.0', dir: '/v/.jasper/plugins/trusted-x' },
+    { id: 'untrusted-y', name: 'Untrusted Y', version: '2.0.0', dir: '/v/.jasper/plugins/untrusted-y' },
+  ],
+};
+</script>
+
+<script src="../vendor/purify.min.js"></script>
+<script src="../vendor/moment.min.js"></script>
+<script src="../vendor/js-yaml.bundle.js"></script>
+<script src="../vendor/lucide-icons.bundle.js"></script>
+<script src="../js/core/text_fold.js"></script>
+<script src="../js/ui/date_fmt.js"></script>
+<script src="../vendor/cm-editor.bundle.js"></script>
+<script src="../js/plugins/plugins.js"></script>
+<script src="../js/obsidian/events.js"></script>
+<script src="../js/obsidian/files.js"></script>
+<script src="../js/obsidian/utils.js"></script>
+<script src="../js/obsidian/metadata_cache.js"></script>
+<script src="../js/obsidian/editor.js"></script>
+<script src="../js/obsidian/editor_suggest.js"></script>
+<script src="../js/obsidian/views.js"></script>
+<script src="../js/obsidian/workspace_bridge.js"></script>
+<script src="../js/obsidian/app.js"></script>
+<script src="../js/obsidian/settings.js"></script>
+<script src="../js/obsidian/settings_extra.js"></script>
+<script src="../js/obsidian/markdown.js"></script>
+<script src="../js/obsidian/ui.js"></script>
+<script src="../js/obsidian/hotkeys.js"></script>
+<script src="../js/obsidian/dom.js"></script>
+<script src="../js/obsidian/obsidian.js"></script>
+<script src="../js/plugins/node_polyfills.js"></script>
+<script src="../js/plugins/vault_fs_shim.js"></script>
+<script src="../js/plugins/plugin_loader.js"></script>
+
+<script>
+'use strict';
+(async function runTests() {
+  const { App, Plugin } = window.__obsidianModule;
+  const app = new App();
+  // Each section runs on its own, so removing one fix turns only its
+  // section red instead of aborting the rest.
+  async function section(name, fn) {
+    try { await fn(); } catch (err) { assert(`${name}: no exception`, false, String(err && err.stack || err)); }
+  }
+  await section('1. internalPlugins.getEnabledPluginById (Templater, Recent Files)', async () => {
+    const ip = app.internalPlugins;
+    assert('getEnabledPluginById is a function', typeof ip.getEnabledPluginById === 'function');
+    const daily = ip.getEnabledPluginById('daily-notes');
+    assert('enabled daily-notes returns its instance with options (Templater)',
+      daily && daily.options && daily.options.format === 'YYYY-MM-DD' && daily.options.folder === 'Daily',
+      JSON.stringify(daily && daily.options));
+    const bm = ip.getEnabledPluginById('bookmarks');
+    assert('enabled bookmarks returns items (Recent Files)',
+      bm && Array.isArray(bm.items) && bm.items.some(({ path }) => path === 'Notes/Alpha.md'));
+    assert('Obsidian id maps to Jasper id: global-search -> search (enabled)',
+      ip.getEnabledPluginById('global-search') !== null);
+    assert('Obsidian id maps to Jasper id: file-explorer -> files (disabled) is null',
+      ip.getEnabledPluginById('file-explorer') === null);
+    assert('getPluginById still returns a disabled core plugin', ip.getPluginById('file-explorer')?.enabled === false);
+  // Kanban settings (bundle: kh()) reads plugins.templates.enabled and
+  // .instance.options.folder; the entry used to be missing entirely.
+  state.vaultConfig.template_folder_location = 'Templates';
+  const tpl = ip.plugins.templates;
+  assert('plugins.templates exists with the template folder (Kanban settings)',
+    tpl && tpl.enabled === false && tpl.instance.options.folder === 'Templates');
+    assert('no Jasper equivalent (editor-status) and unknown ids are null',
+      ip.getEnabledPluginById('editor-status') === null && ip.getEnabledPluginById('nope') === null);
+    state.corePluginStates.files = true;
+    assert('enabled reads live state, not a construction-time snapshot',
+      ip.getEnabledPluginById('file-explorer') !== null);
+  });
+  await section('2. workspace.editorSuggest.suggests (Kanban)', async () => {
+    const host = new Plugin(app, { id: 'tasks-like' });
+    await host.load();
+    const tasksSuggest = { settings: { taskFormat: 'tasksPluginEmoji', statusSettings: {} } };
+    host.registerEditorSuggest(tasksSuggest);
+    const es = app.workspace.editorSuggest;
+    assert('editorSuggest.suggests is an array holding registered suggests',
+      Array.isArray(es.suggests) && es.suggests.includes(tasksSuggest));
+    // Kanban's exact lookup (bundle: bh()).
+    assert('Kanban lookup finds the Tasks suggest settings',
+      es.suggests.find(t => t.settings && t.settings.taskFormat)?.settings === tasksSuggest.settings);
+    assert('_suggests alias is the same array (editor_suggest.js)', es._suggests === es.suggests);
+    host.unload();
+    assert('unregister on unload removes it', !es.suggests.includes(tasksSuggest));
+  });
+  await section('3. app.appId (Notebook Navigator, Dataview, Omnisearch, Excalidraw)', async () => {
+    assert('appId is the vault id', app.appId === 'c0ffee0000000025', String(app.appId));
+    assert('appId is stable across reads', app.appId === app.appId);
+    state.activeVaultId = 'feedface00000001';
+    assert('appId differs for another vault', app.appId === 'feedface00000001');
+    state.activeVaultId = 'c0ffee0000000025';
+  });
+  await section('4. app.plugins.manifests and friends', async () => {
+    assert('plugins.manifests exists before sync', app.plugins.manifests && typeof app.plugins.manifests === 'object');
+    await app.plugins.loadManifests();
+    assert('manifests lists installed plugins, enabled or not',
+      app.plugins.manifests['trusted-x']?.name === 'Trusted X' && app.plugins.manifests['untrusted-y']?.version === '2.0.0');
+    assert('getPluginFolder is the plugins folder', app.plugins.getPluginFolder() === '.jasper/plugins');
+    assert('manifests[id].dir is vault-relative, as in Obsidian (loader-node 2b0d332)',
+      app.plugins.manifests['trusted-x'].dir === '.jasper/plugins/trusted-x', app.plugins.manifests['trusted-x'].dir);
+    const origLoad = window._loadPlugins;
+    let handedDir = null;
+    window._loadPlugins = async (list) => { handedDir = list[0].dir; };
+    await app.plugins.enablePlugin('trusted-x');
+    window._loadPlugins = origLoad;
+    assert('enablePlugin still hands the loader the absolute folder', handedDir === '/v/.jasper/plugins/trusted-x', String(handedDir));
+    assert('requestSaveConfig is a no-op function', typeof app.plugins.requestSaveConfig === 'function');
+    assert('isEnabled is false before load', app.plugins.isEnabled('trusted-x') === false);
+
+    const refused = await app.plugins.enablePlugin('untrusted-y');
+    assert('enablePlugin cannot load an untrusted plugin (Rust trust gate refuses)',
+      refused === false && !app.plugins.isEnabled('untrusted-y') &&
+      invoked.some(c => c.cmd === 'read_trusted_plugin_main' && c.args.pluginId === 'untrusted-y'));
+    assert('enablePlugin of an id not installed does nothing',
+      (await app.plugins.enablePlugin('not-installed')) === false &&
+      !invoked.some(c => c.args && c.args.pluginId === 'not-installed'));
+    const ok = await app.plugins.enablePlugin('trusted-x');
+    assert('enablePlugin loads a trusted plugin through the loader',
+      ok === true && window.__trustedLoaded === true && app.plugins.isEnabled('trusted-x'));
+    await app.plugins.disablePlugin('trusted-x');
+    assert('disablePlugin unloads it', !app.plugins.isEnabled('trusted-x'));
+  });
+  await section('5. window._bundledLocaleWeekSpec (Calendar settings)', async () => {
+    assert('_bundledLocaleWeekSpec follows first_day_of_week=monday',
+      window._bundledLocaleWeekSpec?.dow === 1 && window._bundledLocaleWeekSpec?.doy === 4,
+      JSON.stringify(window._bundledLocaleWeekSpec));
+    state.settings.first_day_of_week = 'sunday';
+    assert('_bundledLocaleWeekSpec follows first_day_of_week=sunday',
+      window._bundledLocaleWeekSpec.dow === 0 && window._bundledLocaleWeekSpec.doy === 6);
+    state.settings.first_day_of_week = 'saturday';
+    assert('_bundledLocaleWeekSpec follows first_day_of_week=saturday',
+      window._bundledLocaleWeekSpec.dow === 6 && window._bundledLocaleWeekSpec.doy === 12);
+    // Calendar's own path: falsy check, then moment.updateLocale with it.
+    if (!window._bundledLocaleWeekSpec) throw new Error('Calendar would overwrite it');
+    window.moment.updateLocale(window.moment.locale(), { week: window._bundledLocaleWeekSpec });
+    assert('moment accepts it (Calendar "Locale default")', window.moment.localeData().firstDayOfWeek() === 6);
+    window._bundledLocaleWeekSpec = { dow: 3, doy: 9 };
+    assert('a plugin assignment wins', window._bundledLocaleWeekSpec.dow === 3);
+  });
+
+  await section('6. embedRegistry md editMode is a MarkdownEditor base (Kanban lane/card editor)', async () => {
+    // Kanban's exact resolution (bundle: RB()): the grandparent prototype of
+    // an md embed's editMode is the class it subclasses for its editors.
+    const t = app.embedRegistry.embedByExtension.md({ app, containerEl: createDiv(), state: {} }, null, '');
+    t.load(); t.editable = true; t.showEditor();
+    const Base = Object.getPrototypeOf(Object.getPrototypeOf(t.editMode)).constructor;
+    t.unload();
+    let updates = 0;
+    class KanbanLike extends Base {
+      constructor() { super(...arguments); this.isKanbanEditor = true; }
+      onUpdate(u, changed) { super.onUpdate(u, changed); if (changed) updates++; }
+      buildLocalExtensions() { const ext = super.buildLocalExtensions(); assert('base extensions are an array', Array.isArray(ext)); return ext; }
+    }
+    const host = new Plugin(app, { id: 'kanban-like' });
+    await host.load();
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    const owner = { file: null };
+    // Kanban runs this inside a Preact effect: a throw here stops every
+    // later render of the plugin, so the board never shows its lanes.
+    const ed = host.addChild(new KanbanLike(app, el, owner));
+    assert('addChild loads it (a Component)', ed._loaded === true);
+    assert('cm is a live EditorView mounted in the container',
+      ed.cm && typeof ed.cm.dispatch === 'function' && el.contains(ed.cm.dom));
+    assert('app, owner and containerEl are kept', ed.app === app && ed.owner === owner && ed.containerEl === el);
+    ed.set('Todo lane');
+    assert('set()/get() round-trip', ed.get() === 'Todo lane');
+    assert('editor wraps the same view', ed.editor && ed.editor.getValue() === 'Todo lane');
+    assert('onUpdate runs on a doc change', updates > 0);
+    host.removeChild(ed);
+    assert('removeChild destroys the view', !el.contains(ed.cm.dom));
+    el.remove();
+  });
+
+  await section('7. TextFileView.onLoadFile: sets data, skips a view closed mid-read (Kanban board, views.js)', async () => {
+    const { TextFileView, TFile } = window.__obsidianModule;
+    // Kanban overrides setViewData without calling super, then reparses from
+    // view.data on every metadata change; Obsidian sets data itself.
+    class KanbanLikeView extends TextFileView {
+      setViewData(d, _clear) { this.calls = (this.calls || 0) + 1; this.got = d; }
+    }
+    let release;
+    const gate = new Promise(r => { release = r; });
+    const fakeApp = { vault: { read: async () => { await gate; return '## Todo\n- [ ] card'; } } };
+    const live = new KanbanLikeView({ app: fakeApp });
+    const file = new TFile(null, 'Board.md');
+    await live.load();
+    const p1 = live.onLoadFile(file);
+    release();
+    await p1;
+    assert('data holds the file text even when setViewData is overridden',
+      live.data === '## Todo\n- [ ] card' && live.got === live.data, JSON.stringify(live.data));
+
+    // Jasper mounts a view, unloads it and mounts another while the first
+    // read is pending; the dead view must not receive the data (Kanban then
+    // registers it and never renders the live one).
+    let release2;
+    const gate2 = new Promise(r => { release2 = r; });
+    fakeApp.vault.read = async () => { await gate2; return 'late'; };
+    const dead = new KanbanLikeView({ app: fakeApp });
+    await dead.load();
+    const p2 = dead.onLoadFile(file);
+    dead.unload();
+    release2();
+    await p2;
+    assert('a view unloaded during the read gets no setViewData', !dead.calls, String(dead.calls));
+  });
+
+  await section('8. parseYaml keeps frontmatter dates as strings (Dataview, Tasks)', async () => {
+    const fm = parseYaml('due: 2026-12-31\nstart: 2026-12-18T10:00:00Z\nn: 3\nok: true\ntags: [a, b]\nnone:');
+    assert('a date stays the string Obsidian gives', fm.due === '2026-12-31', JSON.stringify(fm.due));
+    assert('a timestamp stays a string', fm.start === '2026-12-18T10:00:00Z', JSON.stringify(fm.start));
+    assert('numbers, booleans, lists and null still typed',
+      fm.n === 3 && fm.ok === true && Array.isArray(fm.tags) && fm.tags[1] === 'b' && fm.none === null, JSON.stringify(fm));
+  });
+
+  await section('9. app.keymap scope stack (Excalidraw, QuickAdd, TaskNotes, Copilot, Importer)', async () => {
+    const km = app.keymap;
+    const root = km.getRootScope();
+    assert('getRootScope returns a Scope with keys (Excalidraw)', root && Array.isArray(root.keys) && typeof root.register === 'function');
+    assert('root scope is stable', km.getRootScope() === root);
+    // Excalidraw's exact pattern: register, then move the ref to the front.
+    const ref = root.register(['Mod'], 'z', () => true);
+    root.keys.unshift(root.keys.pop());
+    assert('a registered key is in root.keys', root.keys[0] === ref);
+    root.unregister(ref);
+    const { Scope } = window.__obsidianModule;
+    const modalScope = new Scope(root);
+    km.pushScope(modalScope);
+    assert('pushScope makes it the active scope', km.getActiveScope?.() === modalScope);
+    km.popScope(modalScope);
+    assert('popScope restores the root', km.getActiveScope() === root);
+    km.popScope(modalScope);
+    assert('popping a scope not on the stack is harmless', km.getActiveScope() === root);
+  });
+
+  await section('10. workspace splits have getRoot/getContainer (Excalidraw getRoot patch, Notebook Navigator)', async () => {
+    const ws = app.workspace;
+    for (const name of ['rootSplit', 'leftSplit', 'rightSplit']) {
+      assert(`${name}.getRoot() is itself`, typeof ws[name].getRoot === 'function' && ws[name].getRoot() === ws[name]);
+      assert(`${name}.getContainer() is itself`, ws[name].getContainer?.() === ws[name]);
+    }
+    // Excalidraw's patch of WorkspaceLeaf.prototype.getRoot (bundle text).
+    const { WorkspaceLeaf } = window.__obsidianModule;
+    const orig = WorkspaceLeaf.prototype.getRoot;
+    WorkspaceLeaf.prototype.getRoot = function () { const t = orig.call(this); return t.getRoot === this.getRoot ? t : t.getRoot(); };
+    try {
+      const leaf = new WorkspaceLeaf(app);
+      leaf._side = 'left';
+      assert('a patched leaf.getRoot() resolves to the left split', leaf.getRoot() === ws.leftSplit);
+    } finally {
+      WorkspaceLeaf.prototype.getRoot = orig;
+    }
+  });
+
+  await section('11. viewRegistry.typeByExtension and registerExtensions (Homepage settings, Excalidraw)', async () => {
+    const vr = app.viewRegistry;
+    // Homepage's exact check (bundle: Ue()).
+    assert('typeByExtension lists the built-in types Jasper opens',
+      Object.keys(vr.typeByExtension).includes('md') && vr.typeByExtension.md === 'markdown' &&
+      vr.typeByExtension.canvas === 'canvas' && vr.typeByExtension.png === 'image' && vr.typeByExtension.pdf === 'pdf');
+    const host = new Plugin(app, { id: 'ext-plugin' });
+    await host.load();
+    host.registerExtensions(['excalidraw'], 'excalidraw-view');
+    assert('a plugin registerExtensions lands in the map',
+      vr.getTypeByExtension('excalidraw') === 'excalidraw-view' && vr.isExtensionRegistered('excalidraw'));
+    host.unload();
+    assert('unload removes it', !vr.isExtensionRegistered('excalidraw') && vr.typeByExtension.md === 'markdown');
+  });
+
+  await section('12. app.secretStorage: synchronous, preloaded before onload, write-through (TaskNotes, Copilot)', async () => {
+    const loads = [];
+    const writes = [];
+    let stored = { 'shared-key': 'from-keychain' };
+    Object.assign(window.api, {
+      waitForPendingWrites: async () => {},
+      pluginSecretsLoad: async () => { loads.push(app._vaultRoot); return { ...stored }; },
+      pluginSecretSet: async (id, value) => { writes.push([id, value]); },
+    });
+
+    // A vault with no plugin loaded never reads the secrets.
+    const fresh = new window.__obsidianModule.App();
+    assert('a plugin-free App reads nothing', loads.length === 0 && fresh.secretStorage.getSecret('shared-key') === null);
+
+    await window._unloadAllPlugins(app);
+    window.__secretAtOnload = undefined;
+    await window._loadPlugins([{ id: 'trusted-x', dir: '/v/.jasper/plugins/trusted-x' }], app);
+    assert('the loader reads the secrets before onload', loads.length === 1 && window.__secretAtOnload === 'from-keychain');
+
+    const ss = app.secretStorage;
+    ss.setSecret('tasknotes-ics-a', 'v1');
+    assert('read-after-write is synchronous', ss.getSecret('tasknotes-ics-a') === 'v1');
+    ss.setSecret('tasknotes-ics-a', '');
+    assert('clearing with "" reads back ""', ss.getSecret('tasknotes-ics-a') === '');
+    ss.deleteSecret('tasknotes-ics-a');
+    assert('deleteSecret leaves null', ss.getSecret('tasknotes-ics-a') === null);
+    assert('listSecrets lists the loaded ids', JSON.stringify(ss.listSecrets()) === '["shared-key"]');
+    assert('writes go through in order, "" deletes',
+      JSON.stringify(writes) === '[["tasknotes-ics-a","v1"],["tasknotes-ics-a",""],["tasknotes-ics-a",""]]');
+
+    let threw = 0;
+    for (const bad of ['', 'API', 'a.b', 'sync.x', 'x'.repeat(65)]) {
+      try { ss.setSecret(bad, 'v'); } catch (_) { threw++; }
+    }
+    try { ss.setSecret('big', 'x'.repeat(8 * 1024 + 1)); } catch (_) { threw++; }
+    assert('invalid ids and oversized values throw and write nothing', threw === 6 && writes.length === 3);
+
+    await ss._ensureLoaded();
+    assert('loaded once per vault', loads.length === 1);
+    await window._unloadAllPlugins(app);
+    assert('unloading every plugin drops the values', ss.getSecret('shared-key') === null);
+  });
+
+  window.__TEST_DETAILS__ = results;
+  window.__TEST_FAILURES__ = failures;
+  window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+  document.getElementById('output').textContent =
+    results.map(r => `${r.pass ? 'PASS' : 'FAIL'} ${r.label} ${r.detail}`).join('\n');
+})();
+</script>
+</body>
+</html>

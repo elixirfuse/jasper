@@ -6,8 +6,9 @@
 //! - Values are WRITE-ONLY from the webview. There is deliberately no command
 //!   that returns a stored value: community plugins run in the same webview
 //!   as the settings UI, so a `get` command would hand every plugin every
-//!   secret. A future plugin-facing read API needs its own per-plugin scoping
-//!   decision before it exists.
+//!   secret. The one exception is [`plugin_secrets`] (Obsidian's
+//!   `app.secretStorage`): it reads only `plugin-secret.<vault id>.*` for the
+//!   calling window's vault, with names it builds itself.
 //! - The OS store cannot enumerate entries, so the secret NAMES (never the
 //!   values) are kept in `<app_config_dir>/keychain.json`. That file is app
 //!   data, not vault data, so a synced vault cannot plant entries.
@@ -20,11 +21,15 @@
 //! worst an orphaned OS entry (re-adding the name overwrites it), never an
 //! index entry pointing at nothing the user can't remove.
 
+pub mod plugin_secrets;
+
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-pub const MAX_NAME_LEN: usize = 64;
+/// Room for `plugin-secret.<vault id>.<64-char secret id>`. The Settings
+/// input still limits names a user types to 64.
+pub const MAX_NAME_LEN: usize = 128;
 pub const MAX_VALUE_LEN: usize = 8 * 1024;
 pub const MAX_SECRETS: usize = 256;
 /// Index file cap: names only, so 256 * ~70 bytes is far below this.

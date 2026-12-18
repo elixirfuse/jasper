@@ -59,6 +59,7 @@ permissions. Same-user processes are not told apart from the app.
 | Web viewer reader fetch | [`webviewer.rs`](../src-tauri/src/webviewer.rs) | `http(s)` only; loopback, private, link-local, benchmarking (198.18/15) and reserved (240/4) addresses refused at DNS resolution, including IPv4 inside NAT64 and 6to4 addresses, so redirects and rebinding are covered; 5 MB cap; output sanitized, relative URLs made absolute against the page (never the app origin) | `webviewer` unit tests |
 | Deep links | [`deep_link.rs`](../src-tauri/src/deep_link.rs), [`commands/deep_link.rs`](../src-tauri/src/commands/deep_link.rs), [`core/deep_link.js`](../src/js/core/deep_link.js) | Four actions (`open`, `new`, `search`, and periodic `daily`/`weekly`/`monthly`/`quarterly`); writes, including creating a note with `new` and a missing periodic note, need confirmation; dot-prefixed paths unreachable; an absolute `path=` that names a network location (`\\\\host`, `//host`, `file:`) is refused before the filesystem is touched | `deep_link` unit tests, `deep-link-headless` |
 | Plugins | [`plugins/`](../src-tauri/src/plugins/), [`commands/plugins.rs`](../src-tauri/src/commands/plugins.rs), [`plugin_loader.js`](../src/js/plugins/plugin_loader.js) | Per-device consent, pinned `main.js` hash (trust requires the reviewed hash; a changed plugin is re-confirmed, also from its toggle), folder name must equal id, real directories only | `plugins` unit tests, `plugin-consent-headless` |
+| Plugin secrets (`app.secretStorage`) | [`keychain/plugin_secrets.rs`](../src-tauri/src/keychain/plugin_secrets.rs), [`commands/keychain.rs`](../src-tauri/src/commands/keychain.rs), [`obsidian/app.js`](../src/js/obsidian/app.js) | The only command that returns stored keychain values, `plugin_secrets_load`. The vault id comes from the calling window's Rust `Session`, and every name read is rebuilt as `plugin-secret.<vault id>.<id>` with `id` matching `[a-z0-9-]{1,64}`, so it cannot reach `import.*` or `sync.*` tokens, user-added Keychain entries or another vault's secrets. `keychain_set` refuses the `plugin-secret.` prefix (no cross-vault writes). Read only when a community plugin is about to load | `keychain::plugin_secrets` unit tests, `plugins-app-apis-headless` |
 | Theme and snippet CSS | see table in [section 1](#1-trust-boundaries) | `@import`, off-origin `url()` and `image-set()` targets rejected after comments and escapes are decoded and targets are read as the URL parser reads them; CSP admits no remote style, image or font origin | `themes` unit tests, `themes-headless` |
 | Paste and drag-drop | [`paste-handler.js`](../src/js/editor/paste-handler.js) | HTML becomes Markdown; vault URLs lose their token | `editor-headless` |
 | Structured parsers | [`bases/`](../src-tauri/src/bases/) | Nesting depth cap (shared across `formula.x` references), token cap, 1 MiB formula value cap, regex step budget that also charges quantifier scans | `bases` unit tests |
@@ -281,7 +282,7 @@ one of them stays invisible to CI until someone bumps the file by hand.
 | highlight bundle (`@lezer/highlight` 1.2.5 and grammars) | built | Eager | Emits class names only |
 | Turndown | 7.2.5 | Eager (built bundle) | HTML to Markdown conversion on paste |
 | Moment.js (`moment.min.js`) | 2.31.0 | Eager | Pure date/time utility for Obsidian plugin compatibility |
-| `js-yaml` (`js-yaml.bundle.js`) | 4.3.3 | Eager (built bundle) | JSON-schema YAML parsing/dumping (`parseYaml`/`stringifyYaml`); `__proto__`/`constructor` stripped |
+| `js-yaml` (`js-yaml.bundle.js`) | 4.3.3 | Eager (built bundle) | YAML parsing with the core schema (no timestamp type, so frontmatter dates stay strings) and dumping (`parseYaml`/`stringifyYaml`); `__proto__`/`constructor` stripped |
 | Lucide (`lucide-icons.bundle.js`) | 1.94.0 | Eager (built icon data) | Bundled SVG paths (`2,199` icons); rendered via `DOMPurify` SVG profile in `setIcon()` / `getIcon()` |
 
 The MathJax fonts are the 22 `woff-v2` files `mathjax.min.js` references,
@@ -335,6 +336,13 @@ content first gains code execution. That is why the controls above matter.
   and never point it at an unrestricted `require`: a global `require` is the
   usual "running in Electron" test, so it would also switch other plugins and
   user scripts onto Node code paths (`plugin-load-errors.spec.js`).
+- **Plugin secrets are shared by the vault's trusted plugins.** Obsidian's
+  `app.secretStorage` is vault-scoped on purpose (the user names a secret once
+  and several plugins link to it), and plugins share one webview origin, so
+  per-plugin isolation could not be enforced anyway. Once a community plugin
+  loads, that vault's plugin secret values stay in webview memory until every
+  plugin unloads, readable by every trusted plugin in the vault. Values of the
+  global Keychain entries, import tokens and sync passwords are never sent.
 - **There is no first-open vault-trust prompt.** A vault that ships themes,
   snippets or plugins is not flagged on first open
   ([VAULT.md §4](VAULT.md#4-security-comparison)).

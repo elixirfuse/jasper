@@ -104,7 +104,15 @@ class TextFileView extends EditableFileView {
   async onLoadFile(file) {
     this.file = file || null;
     if (file && this.app?.vault) {
+      const wasLoaded = this._loaded;
       const text = await this.app.vault.read(file);
+      // Closed (or handed another file) while the read was pending: Jasper
+      // can mount a view, unload it and mount a fresh one during one open,
+      // and Kanban registers whichever view gets data first.
+      if ((wasLoaded && !this._loaded) || this.file !== file) return;
+      // Set here, as Obsidian does: subclasses (Kanban) override
+      // setViewData without calling super and read this.data later.
+      this.data = text;
       this.setViewData(text, true);
     }
   }

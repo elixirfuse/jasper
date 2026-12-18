@@ -1,8 +1,11 @@
 //! Tauri commands for Settings > Keychain. Thin wrappers over
 //! [`crate::keychain`]; see that module for the security model (values are
-//! write-only from the webview: there is intentionally no get command).
+//! write-only from the webview: there is intentionally no get command). The
+//! one exception is `plugin_secrets_load`, scoped to the calling window's vault.
 
-use crate::keychain::{self, KeychainError, OsBackend};
+use crate::keychain::{self, plugin_secrets, KeychainError, OsBackend};
+use crate::session::Session;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 
@@ -29,8 +32,11 @@ pub fn keychain_list(app: AppHandle) -> Result<Vec<String>, KeychainError> {
 /// `sync_connect` after its native OK/Cancel dialog; through this generic
 /// setter, any script in the window (plugins included) could replace it with
 /// no dialog. Deleting stays allowed so Settings > Keychain can remove it.
+/// `plugin-secret.` is reserved too: `plugin_secret_set` writes only the
+/// calling window's vault, and through this setter a script could write into
+/// another vault's plugin secrets.
 fn reserved_for_rust(name: &str) -> bool {
-    name.starts_with("sync.")
+    name.starts_with("sync.") || name.starts_with(plugin_secrets::PREFIX)
 }
 
 /// Store (or overwrite) a secret in the OS credential store.
@@ -60,6 +66,45 @@ pub async fn keychain_delete(app: AppHandle, name: String) -> Result<(), Keychai
     .await
 }
 
+fn session_vault_id(session: &Session) -> Result<String, KeychainError> {
+    session
+        .active_vault_id()
+        .ok_or_else(|| KeychainError::Store("no vault is open".into()))
+}
+
+/// Every plugin secret of the CALLING window's vault (`app.secretStorage`).
+/// The only command that returns stored values: the vault id comes from the
+/// Rust session and the names are built under `plugin-secret.<vault id>.`, so
+/// it cannot reach `import.*`, `sync.*`, user Keychain entries or another
+/// vault (see `keychain::plugin_secrets`). The frontend calls it only when a
+/// community plugin is about to load.
+#[tauri::command]
+pub async fn plugin_secrets_load(
+    app: AppHandle,
+    session: Session,
+) -> Result<BTreeMap<String, String>, KeychainError> {
+    let vault_id = session_vault_id(&session)?;
+    crate::commands::helpers::blocking(move || {
+        plugin_secrets::load(&backend(&app), &index_path(&app)?, &vault_id)
+    })
+    .await
+}
+
+/// Write-through for `app.secretStorage.setSecret`; `""` deletes the secret.
+#[tauri::command]
+pub async fn plugin_secret_set(
+    app: AppHandle,
+    session: Session,
+    id: String,
+    value: String,
+) -> Result<(), KeychainError> {
+    let vault_id = session_vault_id(&session)?;
+    crate::commands::helpers::blocking(move || {
+        plugin_secrets::set(&backend(&app), &index_path(&app)?, &vault_id, &id, &value)
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::reserved_for_rust;
@@ -70,5 +115,7 @@ mod tests {
         // The import modal stores its API token through keychain_set.
         assert!(!reserved_for_rust("import.notion.token"));
         assert!(!reserved_for_rust("openai-key"));
+        // Plugin secrets go through plugin_secret_set, scoped to the session.
+        assert!(reserved_for_rust("plugin-secret.0123456789abcdef.api-key"));
     }
 }

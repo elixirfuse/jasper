@@ -27,23 +27,26 @@
 use base64::Engine as _;
 use jasper_import::{
     clear_default_http_transport, detect_format, importer_for, set_default_http_transport,
-    FormatId, HttpRequest, HttpResponse, HttpTransport, ImportContext, ImportError, ImportHooks,
-    ImportLogEntry, ImportOptions, SourceRoot,
+    spec_for, validate_format_options, validate_import_source, FormatId, HttpRequest, HttpResponse,
+    HttpTransport, ImportContext, ImportError, ImportHooks, ImportLogEntry, ImportOptions,
+    SourceRoot,
 };
 use std::ffi::{c_char, c_void, CStr, CString};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::Path;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
+
+/// Maximum serialized JSON envelope size accepted from the FFI HTTP callback.
+const MAX_FFI_HTTP_JSON_BYTES: usize = 64 * 1024 * 1024; // 64 MiB
 
 /// Progress callback: `kind` 0 = status, 1 = progress, 2 = log entry.
 pub type JasperImportProgressCb =
     extern "C" fn(kind: u32, a: u64, b: u64, message: *const c_char, user_data: *mut c_void);
 
-/// Host HTTP callback for network-backed importers (`notion-api`, `airtable-api`,
-/// `onenote`). Must return a NUL-terminated UTF-8 JSON string of shape:
-/// `{"status": 200, "headers": [["k", "v"]], "bodyBase64": "...", "error": null}`
-/// (or `"body"` string instead of `"bodyBase64"`), freed with `free_cb` when provided.
+/// Legacy host HTTP callback returning a NUL-terminated UTF-8 JSON string.
+/// Prefer [`JasperImportHttpBufCb`] so the host supplies an explicit byte length.
 pub type JasperImportHttpCb = unsafe extern "C" fn(
     method: *const c_char,
     url: *const c_char,
@@ -53,12 +56,38 @@ pub type JasperImportHttpCb = unsafe extern "C" fn(
     user_data: *mut c_void,
 ) -> *mut c_char;
 
+/// Host HTTP callback returning an explicit `(ptr, *out_len)` UTF-8 JSON buffer
+/// of shape `{"status": 200, "headers": [["k", "v"]], "bodyBase64": "...", "error": null}`
+/// (or `"body"` string instead of `"bodyBase64"`), freed with `free_cb` when provided.
+pub type JasperImportHttpBufCb = unsafe extern "C" fn(
+    method: *const c_char,
+    url: *const c_char,
+    headers_json: *const c_char,
+    body_ptr: *const u8,
+    body_len: usize,
+    out_len: *mut usize,
+    user_data: *mut c_void,
+) -> *mut u8;
+
 /// Callback used to free the pointer returned by [`JasperImportHttpCb`].
 pub type JasperImportFreeFn = unsafe extern "C" fn(ptr: *mut c_char);
 
+/// Callback used to free the pointer returned by [`JasperImportHttpBufCb`].
+pub type JasperImportBufFreeFn = unsafe extern "C" fn(ptr: *mut u8, len: usize);
+
+enum HttpCbKind {
+    CString {
+        cb: JasperImportHttpCb,
+        free_cb: Option<JasperImportFreeFn>,
+    },
+    Buffer {
+        cb: JasperImportHttpBufCb,
+        free_cb: Option<JasperImportBufFreeFn>,
+    },
+}
+
 struct FfiHttpTransport {
-    cb: JasperImportHttpCb,
-    free_cb: Option<JasperImportFreeFn>,
+    kind: HttpCbKind,
     user_data: *mut c_void,
 }
 
@@ -80,8 +109,25 @@ struct FfiHttpResponsePayload {
     error: Option<String>,
 }
 
+/// Scan at most `max_len` bytes from `ptr` looking for a NUL terminator.
+/// Returns `None` if no terminator appears within `max_len`.
+unsafe fn bounded_cstr_bytes(ptr: *const c_char, max_len: usize) -> Option<Vec<u8>> {
+    let bytes = ptr as *const u8;
+    for i in 0..max_len {
+        if *bytes.add(i) == 0 {
+            return Some(std::slice::from_raw_parts(bytes, i).to_vec());
+        }
+    }
+    None
+}
+
 impl HttpTransport for FfiHttpTransport {
     fn request(&self, request: HttpRequest) -> jasper_import::Result<HttpResponse> {
+        if !request.url.starts_with("https://") {
+            return Err(ImportError::Network(
+                "FFI HTTP transport only allows https:// URLs".into(),
+            ));
+        }
         let method = CString::new(request.method.replace('\0', ""))
             .map_err(|e| ImportError::Network(format!("invalid HTTP method: {e}")))?;
         let url = CString::new(request.url.replace('\0', ""))
@@ -100,31 +146,69 @@ impl HttpTransport for FfiHttpTransport {
             _ => (ptr::null(), 0),
         };
 
-        let raw_ptr = unsafe {
-            (self.cb)(
-                method.as_ptr(),
-                url.as_ptr(),
-                headers_c.as_ptr(),
-                body_ptr,
-                body_len,
-                self.user_data,
-            )
-        };
-        if raw_ptr.is_null() {
-            return Err(ImportError::Network(
-                "HTTP transport callback returned null".into(),
-            ));
-        }
-
-        let payload_str = unsafe {
-            let s = CStr::from_ptr(raw_ptr).to_string_lossy().into_owned();
-            if let Some(free_fn) = self.free_cb {
-                free_fn(raw_ptr);
+        let payload_bytes: Vec<u8> = match &self.kind {
+            HttpCbKind::CString { cb, free_cb } => {
+                let raw_ptr = unsafe {
+                    cb(
+                        method.as_ptr(),
+                        url.as_ptr(),
+                        headers_c.as_ptr(),
+                        body_ptr,
+                        body_len,
+                        self.user_data,
+                    )
+                };
+                if raw_ptr.is_null() {
+                    return Err(ImportError::Network(
+                        "HTTP transport callback returned null".into(),
+                    ));
+                }
+                let res = unsafe { bounded_cstr_bytes(raw_ptr, MAX_FFI_HTTP_JSON_BYTES) };
+                if let Some(free_fn) = free_cb {
+                    unsafe { free_fn(raw_ptr) };
+                }
+                res.ok_or_else(|| {
+                    ImportError::Network(
+                        "HTTP response exceeded maximum allowed size or lacked NUL terminator"
+                            .into(),
+                    )
+                })?
             }
-            s
+            HttpCbKind::Buffer { cb, free_cb } => {
+                let mut out_len: usize = 0;
+                let raw_ptr = unsafe {
+                    cb(
+                        method.as_ptr(),
+                        url.as_ptr(),
+                        headers_c.as_ptr(),
+                        body_ptr,
+                        body_len,
+                        &mut out_len,
+                        self.user_data,
+                    )
+                };
+                if raw_ptr.is_null() {
+                    return Err(ImportError::Network(
+                        "HTTP transport callback returned null".into(),
+                    ));
+                }
+                if out_len > MAX_FFI_HTTP_JSON_BYTES {
+                    if let Some(free_fn) = free_cb {
+                        unsafe { free_fn(raw_ptr, out_len) };
+                    }
+                    return Err(ImportError::Network(
+                        "HTTP response exceeded maximum allowed size".into(),
+                    ));
+                }
+                let bytes = unsafe { std::slice::from_raw_parts(raw_ptr, out_len).to_vec() };
+                if let Some(free_fn) = free_cb {
+                    unsafe { free_fn(raw_ptr, out_len) };
+                }
+                bytes
+            }
         };
 
-        let parsed: FfiHttpResponsePayload = serde_json::from_str(&payload_str)
+        let parsed: FfiHttpResponsePayload = serde_json::from_slice(&payload_bytes)
             .map_err(|e| ImportError::Network(format!("invalid FFI HTTP response JSON: {e}")))?;
         if let Some(err) = parsed.error.filter(|e| !e.trim().is_empty()) {
             return Err(ImportError::Network(err));
@@ -176,27 +260,46 @@ pub unsafe extern "C" fn jasper_import_set_http_transport(
     free_cb: Option<JasperImportFreeFn>,
     user_data: *mut c_void,
 ) {
-    match cb {
+    let _ = catch_unwind(AssertUnwindSafe(|| match cb {
         Some(cb) => set_default_http_transport(Arc::new(FfiHttpTransport {
-            cb,
-            free_cb,
+            kind: HttpCbKind::CString { cb, free_cb },
             user_data,
         })),
         None => clear_default_http_transport(),
-    }
+    }));
 }
 
-/// Opaque background-job handle.
+/// Register (or clear when `cb` is null) an explicit `(ptr, len)` host HTTP
+/// transport callback used by network-backed importers.
+///
+/// # Safety
+/// If `cb` is non-null, it (and `free_cb` / `user_data` if provided) must
+/// remain valid and thread-safe for the lifetime of any running import.
+#[no_mangle]
+pub unsafe extern "C" fn jasper_import_set_http_transport_buf(
+    cb: Option<JasperImportHttpBufCb>,
+    free_cb: Option<JasperImportBufFreeFn>,
+    user_data: *mut c_void,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| match cb {
+        Some(cb) => set_default_http_transport(Arc::new(FfiHttpTransport {
+            kind: HttpCbKind::Buffer { cb, free_cb },
+            user_data,
+        })),
+        None => clear_default_http_transport(),
+    }));
+}
+
+struct JobState {
+    thread: Option<std::thread::JoinHandle<String>>,
+    finished: bool,
+}
+
+/// Opaque background-job handle with internally synchronized state.
 pub struct JasperImportJob {
     ctx: Arc<ImportContext>,
-    thread: Option<std::thread::JoinHandle<String>>,
-    finished: AtomicBool,
+    state: Mutex<JobState>,
 }
-
-// The job crosses FFI as an opaque pointer; the host is responsible for
-// keeping calls to one job serialized or using run_async's thread only.
-unsafe impl Send for JasperImportJob {}
-unsafe impl Sync for JasperImportJob {}
 
 struct CbHooks {
     cb: JasperImportProgressCb,
@@ -253,35 +356,41 @@ fn hand_out(value: String) -> *mut c_char {
 /// freed twice.
 #[no_mangle]
 pub unsafe extern "C" fn jasper_import_string_free(s: *mut c_char) {
-    if !s.is_null() {
-        drop(CString::from_raw(s));
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !s.is_null() {
+            drop(CString::from_raw(s));
+        }
+    }));
 }
 
 /// Engine version as a semver string.
 #[no_mangle]
 pub extern "C" fn jasper_import_version() -> *mut c_char {
-    hand_out(jasper_import::VERSION.to_string())
+    catch_unwind(|| hand_out(jasper_import::VERSION.to_string()))
+        .unwrap_or_else(|_| hand_out(String::new()))
 }
 
 /// The supported formats as a JSON array:
 /// `[{"id","label","extensions":[...],"defaultFolder","description"}]`.
 #[no_mangle]
 pub extern "C" fn jasper_import_formats() -> *mut c_char {
-    let formats: Vec<serde_json::Value> = FormatId::all()
-        .iter()
-        .map(|id| {
-            let importer = importer_for(*id);
-            serde_json::json!({
-                "id": id.id(),
-                "label": id.label(),
-                "extensions": importer.extensions(),
-                "defaultFolder": importer.default_output_folder(),
-                "description": importer.description(),
+    catch_unwind(|| {
+        let formats: Vec<serde_json::Value> = FormatId::all()
+            .iter()
+            .map(|id| {
+                let importer = importer_for(*id);
+                serde_json::json!({
+                    "id": id.id(),
+                    "label": id.label(),
+                    "extensions": importer.extensions(),
+                    "defaultFolder": importer.default_output_folder(),
+                    "description": importer.description(),
+                })
             })
-        })
-        .collect();
-    hand_out(serde_json::Value::Array(formats).to_string())
+            .collect();
+        hand_out(serde_json::Value::Array(formats).to_string())
+    })
+    .unwrap_or_else(|_| hand_out("[]".to_string()))
 }
 
 /// Best-effort format detection for the given source paths.
@@ -289,19 +398,25 @@ pub extern "C" fn jasper_import_formats() -> *mut c_char {
 ///
 /// # Safety
 /// `paths_json` must be a NUL-terminated UTF-8 C string holding a JSON
-/// array of path strings.
+/// array of path strings, or null.
 #[no_mangle]
 pub unsafe extern "C" fn jasper_import_detect(paths_json: *const c_char) -> *mut c_char {
-    let detected: Option<String> = (|| {
-        let paths: Vec<String> =
-            serde_json::from_slice(CStr::from_ptr(paths_json).to_bytes()).ok()?;
-        let root = SourceRoot::from_disk_paths(&paths).ok()?;
-        let format = detect_format(&root)?;
-        Some(format.id().to_string())
-    })();
+    catch_unwind(AssertUnwindSafe(|| {
+        let detected: Option<String> = (|| {
+            if paths_json.is_null() {
+                return None;
+            }
+            let paths: Vec<String> =
+                serde_json::from_slice(CStr::from_ptr(paths_json).to_bytes()).ok()?;
+            let root = SourceRoot::from_disk_paths(&paths).ok()?;
+            let format = detect_format(&root)?;
+            Some(format.id().to_string())
+        })();
 
-    let value = serde_json::json!({ "format": detected });
-    hand_out(value.to_string())
+        let value = serde_json::json!({ "format": detected });
+        hand_out(value.to_string())
+    }))
+    .unwrap_or_else(|_| hand_out(r#"{"format":null}"#.to_string()))
 }
 
 /// Configuration for one import run (JSON keys are camelCase).
@@ -321,62 +436,40 @@ struct RunConfig {
     options: ImportOptions,
 }
 
-fn run_to_string(config: &RunConfig, hooks: Option<Arc<dyn ImportHooks>>) -> String {
-    let started = SystemTime::now();
-    let result = (|| -> Result<jasper_import::ImportStats, String> {
-        let format = FormatId::all()
-            .iter()
-            .find(|id| id.id() == config.format)
-            .ok_or_else(|| format!("unknown format id {:?}", config.format))?
-            .to_owned();
-        let source = SourceRoot::from_disk_paths(&config.source_paths)
-            .map_err(|e| format!("could not read sources: {e}"))?;
-        let vault = jasper_import::FsVaultWriter::new(&config.vault_path);
-        let ctx = match hooks {
-            Some(hooks) => ImportContext::with_hooks(hooks),
-            None => ImportContext::new(),
-        };
-        importer_for(format)
-            .import(&ctx, &source, &config.options, &vault)
-            .map_err(|e| e.to_string())?;
-        Ok(ctx.stats())
-    })();
-
-    let stats = result.as_ref().ok();
-    let log_summary = serde_json::json!({
-        "ok": result.is_ok(),
-        "error": result.as_ref().err(),
-        "durationMs": started
-            .elapsed()
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0),
-        "stats": stats,
-    });
-    log_summary.to_string()
+fn error_json_string(msg: &str) -> String {
+    serde_json::json!({ "ok": false, "error": msg }).to_string()
 }
 
 /// Run an import to completion. Blocking; returns the run-result JSON.
 ///
 /// # Safety
-/// `config_json` must be a NUL-terminated UTF-8 C string.
+/// `config_json` must be a NUL-terminated UTF-8 C string, or null.
 #[no_mangle]
 pub unsafe extern "C" fn jasper_import_run(config_json: *const c_char) -> *mut c_char {
-    let value = (|| -> Result<String, String> {
-        let config: RunConfig = serde_json::from_slice(CStr::from_ptr(config_json).to_bytes())
-            .map_err(|e| format!("invalid run config: {e}"))?;
-        Ok(run_to_string(&config, None))
-    })();
+    catch_unwind(AssertUnwindSafe(|| {
+        let value = (|| -> Result<String, String> {
+            if config_json.is_null() {
+                return Err("null config_json".into());
+            }
+            let config: RunConfig = serde_json::from_slice(CStr::from_ptr(config_json).to_bytes())
+                .map_err(|e| format!("invalid run config: {e}"))?;
+            let ctx = Arc::new(ImportContext::new());
+            Ok(run_with_ctx(&config, ctx))
+        })();
 
-    hand_out(value.unwrap_or_else(|e| serde_json::json!({ "ok": false, "error": e }).to_string()))
+        hand_out(value.unwrap_or_else(|e| error_json_string(&e)))
+    }))
+    .unwrap_or_else(|_| hand_out(error_json_string("internal panic in jasper_import_run")))
 }
 
 /// Start an import on a background thread. Returns an opaque job handle
 /// (release with [`jasper_import_job_free`] after [`jasper_import_wait`]).
-/// Returns null when `config_json` is malformed (reason in `error_json`).
+/// Returns null when `config_json` is null or malformed (reason in `error_json`).
 ///
 /// # Safety
-/// `config_json` and `error_json` must be valid pointers to `*mut c_char`
-/// slots; `user_data` must outlive the job or be null.
+/// `config_json` must be null or a valid NUL-terminated UTF-8 C string.
+/// `error_json` must be null or a valid writable pointer to a `*mut c_char` slot
+/// (need not be initialized). `user_data` must outlive the job or be null.
 #[no_mangle]
 pub unsafe extern "C" fn jasper_import_run_async(
     config_json: *const c_char,
@@ -384,39 +477,64 @@ pub unsafe extern "C" fn jasper_import_run_async(
     user_data: *mut c_void,
     error_json: *mut *mut c_char,
 ) -> *mut JasperImportJob {
-    let parsed: Result<RunConfig, String> =
-        serde_json::from_slice(CStr::from_ptr(config_json).to_bytes())
-            .map_err(|e| format!("invalid run config: {e}"));
-    let config = match parsed {
-        Ok(config) => config,
-        Err(e) => {
+    catch_unwind(AssertUnwindSafe(|| {
+        if config_json.is_null() {
             if !error_json.is_null() {
-                let message = hand_out(serde_json::json!({ "ok": false, "error": e }).to_string());
-                ptr::write(error_json, message);
+                ptr::write(error_json, hand_out(error_json_string("null config_json")));
             }
             return ptr::null_mut();
         }
-    };
+        let parsed: Result<RunConfig, String> =
+            serde_json::from_slice(CStr::from_ptr(config_json).to_bytes())
+                .map_err(|e| format!("invalid run config: {e}"));
+        let config = match parsed {
+            Ok(config) => config,
+            Err(e) => {
+                if !error_json.is_null() {
+                    let message = hand_out(error_json_string(&e));
+                    ptr::write(error_json, message);
+                }
+                return ptr::null_mut();
+            }
+        };
 
-    let ctx = Arc::new(ImportContext::new());
-    let hooks: Option<Arc<dyn ImportHooks>> =
-        progress_cb.map(|cb| Arc::new(CbHooks { cb, user_data }) as Arc<dyn ImportHooks>);
-    if let Some(hooks) = &hooks {
-        ctx.set_hooks(Arc::clone(hooks));
-    }
+        let ctx = Arc::new(ImportContext::new());
+        let hooks: Option<Arc<dyn ImportHooks>> =
+            progress_cb.map(|cb| Arc::new(CbHooks { cb, user_data }) as Arc<dyn ImportHooks>);
+        if let Some(hooks) = &hooks {
+            ctx.set_hooks(Arc::clone(hooks));
+        }
 
-    let thread_ctx = Arc::clone(&ctx);
-    let thread = std::thread::spawn(move || run_with_ctx(&config, thread_ctx));
+        let thread_ctx = Arc::clone(&ctx);
+        let thread = std::thread::spawn(move || {
+            catch_unwind(AssertUnwindSafe(|| run_with_ctx(&config, thread_ctx)))
+                .unwrap_or_else(|_| error_json_string("import thread panicked"))
+        });
 
-    let job = Box::new(JasperImportJob {
-        ctx,
-        thread: Some(thread),
-        finished: AtomicBool::new(false),
-    });
-    Box::into_raw(job)
+        let job = Box::new(JasperImportJob {
+            ctx,
+            state: Mutex::new(JobState {
+                thread: Some(thread),
+                finished: false,
+            }),
+        });
+        Box::into_raw(job)
+    }))
+    .unwrap_or_else(|_| {
+        if !error_json.is_null() {
+            ptr::write(
+                error_json,
+                hand_out(error_json_string(
+                    "internal panic in jasper_import_run_async",
+                )),
+            );
+        }
+        ptr::null_mut()
+    })
 }
 
-/// Shared run body for both entry points; keeps the ctx the caller owns.
+/// Shared run body for both entry points; keeps the ctx the caller owns and
+/// enforces the same host protections as the desktop bridge.
 fn run_with_ctx(config: &RunConfig, ctx: Arc<ImportContext>) -> String {
     let started = SystemTime::now();
     let result = (|| -> Result<(), String> {
@@ -425,6 +543,18 @@ fn run_with_ctx(config: &RunConfig, ctx: Arc<ImportContext>) -> String {
             .find(|id| id.id() == config.format)
             .ok_or_else(|| format!("unknown format id {:?}", config.format))?
             .to_owned();
+        let vault_path = Path::new(&config.vault_path);
+        for src in &config.source_paths {
+            validate_import_source(vault_path, Path::new(src)).map_err(|e| e.to_string())?;
+        }
+        let spec = spec_for(format);
+        if let Some(serde_json::Value::Object(map)) =
+            config.options.format_options.get(spec.options_key)
+        {
+            if !map.values().any(|v| v.is_object()) {
+                validate_format_options(format, map)?;
+            }
+        }
         let source = SourceRoot::from_disk_paths(&config.source_paths)
             .map_err(|e| format!("could not read sources: {e}"))?;
         let vault = jasper_import::FsVaultWriter::new(&config.vault_path);
@@ -449,10 +579,11 @@ fn run_with_ctx(config: &RunConfig, ctx: Arc<ImportContext>) -> String {
 /// `job` must be a handle from [`jasper_import_run_async`], not yet freed.
 #[no_mangle]
 pub unsafe extern "C" fn jasper_import_cancel(job: *mut JasperImportJob) {
-    if job.is_null() {
-        return;
-    }
-    (*job).ctx.cancel();
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !job.is_null() {
+            (*job).ctx.cancel();
+        }
+    }));
 }
 
 /// Wait for a job to finish, returning the run-result JSON. The job stays
@@ -462,19 +593,32 @@ pub unsafe extern "C" fn jasper_import_cancel(job: *mut JasperImportJob) {
 /// `job` must be a handle from [`jasper_import_run_async`], not yet freed.
 #[no_mangle]
 pub unsafe extern "C" fn jasper_import_wait(job: *mut JasperImportJob) -> *mut c_char {
-    if job.is_null() {
-        return hand_out(serde_json::json!({ "ok": false, "error": "null job" }).to_string());
-    }
-    let job = &mut *job;
-    if let Some(thread) = job.thread.take() {
-        let result = thread.join().unwrap_or_else(|_| {
-            serde_json::json!({ "ok": false, "error": "import thread panicked" }).to_string()
-        });
-        job.finished.store(true, Ordering::SeqCst);
-        hand_out(result)
-    } else {
-        hand_out(serde_json::json!({ "ok": false, "error": "job already waited" }).to_string())
-    }
+    catch_unwind(AssertUnwindSafe(|| {
+        if job.is_null() {
+            return hand_out(error_json_string("null job"));
+        }
+        let job_ref = &*job;
+        let thread = job_ref
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .thread
+            .take();
+        if let Some(thread) = thread {
+            let result = thread
+                .join()
+                .unwrap_or_else(|_| error_json_string("import thread panicked"));
+            job_ref
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .finished = true;
+            hand_out(result)
+        } else {
+            hand_out(error_json_string("job already waited"))
+        }
+    }))
+    .unwrap_or_else(|_| hand_out(error_json_string("internal panic in jasper_import_wait")))
 }
 
 /// Whether a job has finished (non-blocking).
@@ -483,12 +627,19 @@ pub unsafe extern "C" fn jasper_import_wait(job: *mut JasperImportJob) -> *mut c
 /// `job` must be a handle from [`jasper_import_run_async`], not yet freed.
 #[no_mangle]
 pub unsafe extern "C" fn jasper_import_job_is_finished(job: *mut JasperImportJob) -> bool {
-    !job.is_null()
-        && (*job)
-            .thread
-            .as_ref()
-            .map(|t| t.is_finished())
-            .unwrap_or(true)
+    catch_unwind(AssertUnwindSafe(|| {
+        if job.is_null() {
+            return false;
+        }
+        let state = (*job).state.lock().unwrap_or_else(|e| e.into_inner());
+        state.finished
+            || state
+                .thread
+                .as_ref()
+                .map(|t| t.is_finished())
+                .unwrap_or(true)
+    }))
+    .unwrap_or(false)
 }
 
 /// Free a job handle. Wait first ([`jasper_import_wait`]); freeing a
@@ -498,9 +649,11 @@ pub unsafe extern "C" fn jasper_import_job_is_finished(job: *mut JasperImportJob
 /// `job` must be a handle from [`jasper_import_run_async`], freed once.
 #[no_mangle]
 pub unsafe extern "C" fn jasper_import_job_free(job: *mut JasperImportJob) {
-    if !job.is_null() {
-        drop(Box::from_raw(job));
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !job.is_null() {
+            drop(Box::from_raw(job));
+        }
+    }));
 }
 
 #[cfg(test)]

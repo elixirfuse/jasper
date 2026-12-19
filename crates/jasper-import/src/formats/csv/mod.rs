@@ -195,7 +195,13 @@ mod engine {
         }
 
         if !ctx.is_cancelled() && !folder.is_empty() {
-            create_base_file(ctx, vault, &folder, &headers);
+            create_base_file(
+                ctx,
+                vault,
+                &folder,
+                &headers,
+                opts.duplicates == crate::options::DuplicateHandling::Skip,
+            );
         }
         Ok(())
     }
@@ -269,13 +275,19 @@ mod engine {
         vault: &dyn VaultWriter,
         folder: &str,
         headers: &[String],
+        skip_existing: bool,
     ) {
-        if let Err(err) = write_base_file(vault, folder, headers) {
+        if let Err(err) = write_base_file(vault, folder, headers, skip_existing) {
             ctx.report_failed_err(format!("{folder}.base"), err);
         }
     }
 
-    fn write_base_file(vault: &dyn VaultWriter, folder: &str, headers: &[String]) -> Result<()> {
+    fn write_base_file(
+        vault: &dyn VaultWriter,
+        folder: &str,
+        headers: &[String],
+        skip_existing: bool,
+    ) -> Result<()> {
         let parent = parent_of(folder).unwrap_or_default();
         let folder_name = base_name(folder);
         let mut order = vec!["file.name".to_string()];
@@ -285,10 +297,11 @@ mod engine {
                 order.push(property);
             }
         }
+        let escaped_folder = folder.replace('\\', "\\\\").replace('"', "\\\"");
         let contents = Yaml::Map(vec![
             (
                 "filters".to_string(),
-                Yaml::Str(format!("file.folder == \"{folder}\"")),
+                Yaml::Str(format!("file.folder == \"{escaped_folder}\"")),
             ),
             (
                 "views".to_string(),
@@ -308,6 +321,9 @@ mod engine {
         } else {
             format!("{parent}/{folder_name}.base")
         };
+        if vault.exists(&path) && skip_existing {
+            return Ok(());
+        }
         vault.write_file(&path, text.as_bytes(), FileTimes::default())
     }
 }

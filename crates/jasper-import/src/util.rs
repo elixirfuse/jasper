@@ -673,6 +673,65 @@ pub(crate) fn create_private_temp_dir(prefix: &str) -> std::io::Result<std::path
     Err(last_err.unwrap_or_else(|| std::io::Error::other("no free temp directory name")))
 }
 
+/// Open an untrusted SQLite database read-only with defensive hardening so a
+/// crafted file cannot trigger shadow-table corruption, writable-schema writes,
+/// view/trigger/recursive-CTE DoS, arbitrary `ATTACH`, or unbounded allocations.
+#[cfg(feature = "sqlite")]
+pub(crate) fn open_untrusted_readonly(
+    path: &std::path::Path,
+) -> crate::error::Result<rusqlite::Connection> {
+    use crate::error::ImportError;
+    use rusqlite::config::DbConfig;
+    use rusqlite::limits::Limit;
+    use rusqlite::{Connection, OpenFlags};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let mut conn = Connection::open_with_flags(path, flags)
+        .map_err(|e| ImportError::Database(e.to_string()))?;
+
+    let db_err = |e: rusqlite::Error| ImportError::Database(e.to_string());
+    // Defensive mode blocks corrupt shadow-table writes/memory corruption.
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
+        .map_err(db_err)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_VIEW, false)
+        .map_err(db_err)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false)
+        .map_err(db_err)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_FTS3_TOKENIZER, false)
+        .map_err(db_err)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)
+        .map_err(db_err)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_WRITABLE_SCHEMA, false)
+        .map_err(db_err)?;
+
+    conn.pragma_update(None, "trusted_schema", "OFF")
+        .map_err(db_err)?;
+    conn.pragma_update(None, "query_only", "ON")
+        .map_err(db_err)?;
+    conn.pragma_update(None, "cell_size_check", "ON")
+        .map_err(db_err)?;
+    conn.pragma_update(None, "mmap_size", 0).map_err(db_err)?;
+
+    conn.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)
+        .map_err(db_err)?;
+    conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, 64 * 1024 * 1024)
+        .map_err(db_err)?;
+    conn.set_limit(Limit::SQLITE_LIMIT_VDBE_OP, 50_000_000)
+        .map_err(db_err)?;
+
+    // Progress interrupt budget: 5,000 callbacks * 10,000 VM ops = 50M ops.
+    let ticks = Arc::new(AtomicUsize::new(0));
+    conn.progress_handler(
+        10_000,
+        Some(move || ticks.fetch_add(1, Ordering::Relaxed) >= 5_000),
+    )
+    .map_err(db_err)?;
+
+    Ok(conn)
+}
+
 #[cfg(all(test, feature = "sqlite"))]
 mod temp_dir_tests {
     #[test]

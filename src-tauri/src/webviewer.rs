@@ -114,7 +114,7 @@ fn embedded_v4(v6: std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
 /// actually connected to (no DNS rebinding gap). Proxies are off
 /// (`http_agent`), so nothing else resolves a host.
 #[derive(Debug, Default)]
-struct PublicResolver(DefaultResolver);
+pub(crate) struct PublicResolver(DefaultResolver);
 
 impl Resolver for PublicResolver {
     fn resolve(

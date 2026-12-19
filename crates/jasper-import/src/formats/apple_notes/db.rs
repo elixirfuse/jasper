@@ -141,11 +141,9 @@ pub(crate) struct NotesDb {
 }
 
 impl NotesDb {
-    /// Open the snapshot read-only and load the entity key table.
+    /// Open the snapshot read-only with defensive SQLite hardening and load the entity key table.
     pub fn open(path: &Path) -> Result<Self> {
-        let mut conn =
-            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .map_err(|e| ImportError::Database(e.to_string()))?;
+        let mut conn = crate::util::open_untrusted_readonly(path)?;
         let mut ticks = 0usize;
         conn.progress_handler(
             10_000,
@@ -268,7 +266,9 @@ impl NotesDb {
         let mut out = Vec::new();
         while let Some(row) = rows.next().map_err(db_err)? {
             if out.len() >= MAX_SQLITE_ROWS {
-                return Err(ImportError::Database("SQLite row limit exceeded".into()));
+                return Err(ImportError::Database(
+                    "Apple Notes database exceeded maximum account row limit".into(),
+                ));
             }
             out.push(AccountRow {
                 pk: row.get::<_, Option<i64>>(0).map_err(db_err)?.unwrap_or(0),
@@ -298,7 +298,9 @@ impl NotesDb {
         let mut out = Vec::new();
         while let Some(row) = rows.next().map_err(db_err)? {
             if out.len() >= MAX_SQLITE_ROWS {
-                return Err(ImportError::Database("SQLite row limit exceeded".into()));
+                return Err(ImportError::Database(
+                    "Apple Notes database exceeded maximum folder row limit".into(),
+                ));
             }
             out.push(FolderRow {
                 pk: row.get::<_, Option<i64>>(0).map_err(db_err)?.unwrap_or(0),
@@ -339,7 +341,9 @@ impl NotesDb {
         while let Some(row) = rows.next().map_err(db_err)? {
             count += 1;
             if count > MAX_SQLITE_ROWS {
-                return Err(ImportError::Database("SQLite row limit exceeded".into()));
+                return Err(ImportError::Database(
+                    "Apple Notes database exceeded maximum note row limit".into(),
+                ));
             }
             let pk: i64 = row.get::<_, Option<i64>>(0).map_err(db_err)?.unwrap_or(0);
             let title: String = row

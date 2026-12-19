@@ -85,7 +85,8 @@ pub(super) fn set_birthtime(target: &Path, time: SystemTime) -> std::io::Result<
 
     // Safety: `c_path` is a valid NUL-terminated C string kept alive for the
     // duration of the call; `attrs`/`ts` are valid, correctly-sized local
-    // buffers matching the `attr_buf_size` we pass.
+    // buffers matching the `attr_buf_size` we pass. `FSOPT_NOFOLLOW` prevents
+    // following a symlink if the target was swapped after creation.
     let ret = unsafe {
         setattrlist(
             c_path.as_ptr(),

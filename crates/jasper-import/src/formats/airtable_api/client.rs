@@ -124,7 +124,10 @@ impl<'a> AirtableClient<'a> {
     /// A base's table schemas, including the per-view `visibleFieldIds`
     /// the plain schema omits.
     pub fn fetch_table_schema(&self, ctx: &ImportContext, base_id: &str) -> Result<Vec<Json>> {
-        let url = format!("{META_API_BASE}/bases/{base_id}/tables?include[]=visibleFieldIds");
+        let url = format!(
+            "{META_API_BASE}/bases/{}/tables?include[]=visibleFieldIds",
+            encode_path_segment(base_id)
+        );
         let response = self.request(ctx, &url, true)?;
         Ok(response
             .get("tables")

@@ -142,7 +142,7 @@ fn parse_inkml(content: &str) -> Option<Parsed> {
                     let prop_name = attribute(&attributes, "name").unwrap_or_default();
                     let value = attribute(&attributes, "value").unwrap_or_default();
                     match prop_name.as_str() {
-                        "color" if !value.is_empty() => brush.color = value,
+                        "color" if is_valid_svg_hex_color(&value) => brush.color = value,
                         "width" => brush.width = value.parse().unwrap_or(brush.width),
                         "height" => brush.height = value.parse().unwrap_or(brush.height),
                         "transparency" => {
@@ -466,6 +466,14 @@ fn round(value: f64) -> String {
         text = text.trim_end_matches('0').trim_end_matches('.').to_string();
     }
     text
+}
+
+/// Only allow safe hex colors (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`) in SVG attributes.
+fn is_valid_svg_hex_color(value: &str) -> bool {
+    let Some(hex) = value.strip_prefix('#') else {
+        return false;
+    };
+    matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 #[cfg(test)]

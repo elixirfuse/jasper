@@ -93,8 +93,9 @@ fn read_regular_capped(path: &Path, cap: u64) -> Result<Vec<u8>> {
     if meta.len() > cap {
         return Err(too_large(path, cap));
     }
-    // The file can grow after the stat; take() bounds the read regardless.
-    let mut out = Vec::with_capacity(meta.len() as usize);
+    // The file can grow after the stat; take() bounds the read regardless, and
+    // capping the initial reservation avoids OOM on huge sparse files.
+    let mut out = Vec::with_capacity(meta.len().min(1 << 20) as usize);
     file.take(cap + 1).read_to_end(&mut out)?;
     if out.len() as u64 > cap {
         return Err(too_large(path, cap));
@@ -124,19 +125,15 @@ fn too_large(path: &Path, cap: u64) -> ImportError {
 }
 
 /// Opening a FIFO for reading blocks until a writer appears, before any
-/// fstat can reject it, so open with O_NONBLOCK on Unix. Regular-file reads
-/// ignore the flag.
+/// fstat can reject it, so open with `O_NONBLOCK | O_NOFOLLOW` on Unix.
+/// Regular-file reads ignore `O_NONBLOCK`; `O_NOFOLLOW` prevents following a
+/// symlink to sensitive files or devices.
 #[cfg(unix)]
 fn open_nonblocking(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
-    // O_NONBLOCK: 0x4 on macOS/BSD, 0x800 on Linux/Android.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    const O_NONBLOCK: i32 = 0o4000;
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    const O_NONBLOCK: i32 = 0x0004;
     std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(O_NONBLOCK)
+        .custom_flags(crate::vault::unix_open_nofollow_nonblock_flags())
         .open(path)
 }
 
@@ -282,27 +279,48 @@ impl SourceFolder {
     pub const MAX_FOLDER_DEPTH: usize = 128;
 
     /// Recursively snapshot a folder from disk. Bytes stay lazy.
+    ///
+    /// Skips symlinks (both directory and file symlinks), enforces a maximum
+    /// nesting depth (64) and total entry budget (500,000) to prevent stack
+    /// overflow and resource exhaustion on untrusted exports.
     pub fn from_disk(path: impl Into<PathBuf>) -> Result<Self> {
-        fn walk(dir: &Path, display: &str, depth: usize) -> Result<Vec<SourceEntry>> {
+        const MAX_WALK_DEPTH: usize = 64;
+        const MAX_WALK_ENTRIES: usize = 500_000;
+
+        fn walk(
+            dir: &Path,
+            display: &str,
+            depth: usize,
+            count: &mut usize,
+        ) -> Result<Vec<SourceEntry>> {
+            if depth > MAX_WALK_DEPTH {
+                return Err(ImportError::invalid_data(format!(
+                    "import source directory exceeds maximum nesting depth ({MAX_WALK_DEPTH})"
+                )));
+            }
             let mut entries = Vec::new();
             for item in std::fs::read_dir(dir)? {
                 let item = item?;
+                let ft = item.file_type()?;
+                if ft.is_symlink() {
+                    continue;
+                }
+                *count += 1;
+                if *count > MAX_WALK_ENTRIES {
+                    return Err(ImportError::invalid_data(format!(
+                        "import source directory exceeds maximum entry count ({MAX_WALK_ENTRIES})"
+                    )));
+                }
                 let child_display = format!("{display}/{}", item.file_name().to_string_lossy());
-                if item.file_type()?.is_dir() {
-                    if depth >= SourceFolder::MAX_FOLDER_DEPTH {
-                        continue;
-                    }
+                if ft.is_dir() {
                     let name = item.file_name().to_string_lossy().into_owned();
-                    let children = walk(&item.path(), &child_display, depth + 1)?;
+                    let children = walk(&item.path(), &child_display, depth + 1, count)?;
                     entries.push(SourceEntry::Folder(SourceFolder::new(
                         name,
                         child_display,
                         children,
                     )));
-                } else {
-                    // A dangling symlink fails the stat in on_disk; keep it as
-                    // a file whose read reports the error, instead of letting
-                    // one broken link abort the whole folder snapshot.
+                } else if ft.is_file() {
                     let file = SourceFile::on_disk(item.path()).unwrap_or_else(|_| {
                         let path = item.path();
                         SourceFile::new(
@@ -333,7 +351,8 @@ impl SourceFolder {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| display.clone());
-        let children = walk(&path, &display, 0)?;
+        let mut count = 0usize;
+        let children = walk(&path, &display, 0, &mut count)?;
         Ok(Self {
             name,
             fullpath: display,
@@ -370,10 +389,13 @@ impl SourceFolder {
     }
 
     fn collect_files<'a>(&'a self, out: &mut Vec<&'a SourceFile>) {
-        for entry in &self.children {
+        let mut stack: Vec<&'a SourceEntry> = self.children.iter().rev().collect();
+        while let Some(entry) = stack.pop() {
             match entry {
                 SourceEntry::File(f) => out.push(f),
-                SourceEntry::Folder(sub) => sub.collect_files(out),
+                SourceEntry::Folder(sub) => {
+                    stack.extend(sub.children.iter().rev());
+                }
             }
         }
     }
@@ -387,6 +409,17 @@ impl SourceFolder {
                 SourceEntry::File(_) => None,
             })
             .collect()
+    }
+}
+
+impl Drop for SourceFolder {
+    fn drop(&mut self) {
+        let mut stack = std::mem::take(&mut self.children);
+        while let Some(entry) = stack.pop() {
+            if let SourceEntry::Folder(mut sub) = entry {
+                stack.extend(std::mem::take(&mut sub.children));
+            }
+        }
     }
 }
 
@@ -577,7 +610,7 @@ mod tests {
         let tmp = tempfile_dir();
         std::os::unix::fs::symlink("/dev/zero", tmp.join("zero.md")).unwrap();
         let folder = SourceFolder::from_disk(&tmp).unwrap();
-        assert!(folder.files()[0].read_bytes().is_err());
+        assert!(folder.files().is_empty(), "symlinks must be skipped");
         std::fs::remove_dir_all(&tmp).ok();
     }
 
@@ -590,9 +623,8 @@ mod tests {
         std::os::unix::fs::symlink(tmp.join("missing"), tmp.join("b.md")).unwrap();
         let folder = SourceFolder::from_disk(&tmp).unwrap();
         let files = folder.files();
-        assert_eq!(files.len(), 2);
+        assert_eq!(files.len(), 1);
         assert_eq!(files[0].read_text().unwrap(), "A");
-        assert!(files[1].read_bytes().is_err());
         std::fs::remove_dir_all(&tmp).ok();
     }
 

@@ -72,7 +72,8 @@ impl<'a> Cursor<'a> {
             ));
         }
 
-        let mut ids = Vec::with_capacity((count as usize).min(1_024));
+        let remaining = self.data.len().saturating_sub(self.position);
+        let mut ids = Vec::with_capacity((count as usize).min(remaining).min(1_024));
         for _ in 0..count {
             ids.push(self.read_compact_id()?);
         }
@@ -174,7 +175,9 @@ impl<'a> Cursor<'a> {
                         }
 
                         property.child_property_id = Some(child_property_id);
-                        let mut children = Vec::with_capacity((child_count as usize).min(256));
+                        let remaining = self.data.len().saturating_sub(self.position);
+                        let mut children =
+                            Vec::with_capacity((child_count as usize).min(remaining).min(256));
                         for _ in 0..child_count {
                             children.push(self.read_property_set(counters, depth + 1)?);
                         }

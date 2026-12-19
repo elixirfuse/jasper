@@ -67,6 +67,9 @@ pub(crate) fn retrieve_owned_data_source(
     database_id: &str,
 ) -> Result<Option<(Json, Json)>> {
     let database = run.remember_database(database_id, || {
+        if !super::is_safe_notion_id(database_id) {
+            return Err(ImportError::invalid_data("invalid Notion database id"));
+        }
         client.get(ctx, &format!("/databases/{database_id}"))
     })?;
     let sources = model::array_of(&database, "data_sources");
@@ -75,6 +78,9 @@ pub(crate) fn retrieve_owned_data_source(
     }
     let source_id = model::string_of(&sources[0], "id");
     let data_source = run.remember_data_source(&source_id, || {
+        if !super::is_safe_notion_id(&source_id) {
+            return Err(ImportError::invalid_data("invalid Notion data source id"));
+        }
         client.get(ctx, &format!("/data_sources/{source_id}"))
     })?;
     let owner = model::object_of(&data_source, "parent")
@@ -113,6 +119,9 @@ pub(crate) fn import_database_core(
         data_source_id = database_id.to_string();
         ctx.status(format!("Processing data source {data_source_id}"));
         data_source = run.remember_data_source(database_id, || {
+            if !super::is_safe_notion_id(database_id) {
+                return Err(ImportError::invalid_data("invalid Notion database id"));
+            }
             client.get(ctx, &format!("/data_sources/{database_id}"))
         })?;
         sanitized_title =
@@ -298,6 +307,9 @@ pub(crate) fn retrieve_database_views(
             let page = super::client::ListPage::from_response(&response)?;
             for item in &page.results {
                 let view_id = model::string_of(item, "id");
+                if !super::is_safe_notion_id(&view_id) {
+                    continue;
+                }
                 let view = client.get(ctx, &format!("/views/{view_id}"))?;
                 let view_source = model::string_of(&view, "data_source_id");
                 let named = view.get("name").and_then(Value::as_str).is_some();

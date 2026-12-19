@@ -232,7 +232,7 @@ fn decompress_folder(
             &sizes,
             ((folder.compression >> 8) & 0x1f) as u32,
             max_expanded_bytes,
-            Some(required_bytes as usize),
+            Some(required_bytes.max(0) as usize),
         ),
         COMPRESSION_MSZIP => Err(OneNoteError::new(
             "ONENOTE_CAB_MSZIP",

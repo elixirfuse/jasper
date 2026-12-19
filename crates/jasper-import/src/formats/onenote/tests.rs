@@ -911,7 +911,11 @@ fn throttled_background_reads_refuse_at_once() {
         json!({"error": {"code": "20166", "message": "throttled"}}),
     );
     let client = GraphClient::with_time(&transport, "t", Arc::new(|_| {}));
-    let error = client.fetch_wrapped(None, "https://x.test/list", &mut Vec::new());
+    let error = client.fetch_wrapped(
+        None,
+        "https://graph.microsoft.com/v1.0/list",
+        &mut Vec::new(),
+    );
     assert!(error.is_err(), "no run context: no waiting");
 }
 
@@ -926,7 +930,11 @@ fn settled_statuses_fail_without_retry() {
             requests: Mutex::new(Vec::new()),
         };
         let client = GraphClient::with_time(&transport, "t", Arc::new(|_| {}));
-        let error = client.fetch_wrapped(None, "https://x.test/list", &mut Vec::new());
+        let error = client.fetch_wrapped(
+            None,
+            "https://graph.microsoft.com/v1.0/list",
+            &mut Vec::new(),
+        );
         assert!(error.is_err());
         assert_eq!(
             transport.request_count(),
@@ -946,7 +954,11 @@ fn the_scope_refused_code_fails_whatever_status_carries_it() {
         requests: Mutex::new(Vec::new()),
     };
     let client = GraphClient::with_time(&transport, "t", Arc::new(|_| {}));
-    let error = client.fetch_wrapped(None, "https://x.test/list", &mut Vec::new());
+    let error = client.fetch_wrapped(
+        None,
+        "https://graph.microsoft.com/v1.0/list",
+        &mut Vec::new(),
+    );
     assert!(error.is_err());
     assert_eq!(transport.request_count(), 1);
 }
@@ -962,7 +974,11 @@ fn transient_failures_retry_within_the_budget() {
             requests: Mutex::new(Vec::new()),
         };
         let client = GraphClient::with_time(&transport, "t", Arc::new(|_| {}));
-        let error = client.fetch_wrapped(None, "https://x.test/list", &mut Vec::new());
+        let error = client.fetch_wrapped(
+            None,
+            "https://graph.microsoft.com/v1.0/list",
+            &mut Vec::new(),
+        );
         assert!(error.is_err(), "status {status} eventually fails");
         assert_eq!(
             transport.request_count(),
@@ -987,7 +1003,11 @@ fn a_rejected_token_reports_the_host_side_refresh() {
     };
     let client = GraphClient::with_time(&transport, "t", Arc::new(|_| {}));
     let error = client
-        .fetch_wrapped(None, "https://x.test/list", &mut Vec::new())
+        .fetch_wrapped(
+            None,
+            "https://graph.microsoft.com/v1.0/list",
+            &mut Vec::new(),
+        )
         .unwrap_err();
     assert!(error.to_string().contains("format_options"), "{error}");
     assert_eq!(transport.request_count(), 1, "refreshing is the host's job");
@@ -1032,7 +1052,7 @@ fn attachment_spacing_grows_after_throttling_and_shrinks_after_downloads() {
     assert_eq!(client.throttle_spacing_ms(), 0.0);
     // The download itself retries through two throttle answers.
     let bytes = client
-        .download_attachment(&ctx, "https://x.test/resource", "f.bin")
+        .download_attachment(&ctx, "https://graph.microsoft.com/v1.0/resource", "f.bin")
         .unwrap();
     assert_eq!(bytes, &[1, 2, 3]);
     assert_eq!(
@@ -1048,7 +1068,7 @@ fn attachment_spacing_grows_after_throttling_and_shrinks_after_downloads() {
     assert_eq!(transport.request_count(), 3);
 
     let bytes = client
-        .download_attachment(&ctx, "https://x.test/resource", "f.bin")
+        .download_attachment(&ctx, "https://graph.microsoft.com/v1.0/resource", "f.bin")
         .unwrap();
     assert_eq!(bytes, &[4, 5, 6]);
     assert_eq!(

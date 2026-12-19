@@ -206,15 +206,20 @@ fn quote_yaml_scalar(value: &str) -> String {
         || value.ends_with(':')
         || value.starts_with('"')
         || value.starts_with('\'')
-        || value.starts_with('#');
+        || value.starts_with('#')
+        || value.contains('\n')
+        || value.contains('\r');
     if needs_quoting {
         let mut out = String::with_capacity(value.len() + 2);
         out.push('"');
         for c in value.chars() {
-            if c == '\\' || c == '"' {
-                out.push('\\');
+            match c {
+                '\\' => out.push_str("\\\\"),
+                '"' => out.push_str("\\\""),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                _ => out.push(c),
             }
-            out.push(c);
         }
         out.push('"');
         out

@@ -158,7 +158,13 @@ impl SamsungText {
 
     /// The substring over UTF-16 units `[start, end)`.
     pub fn slice_string(&self, start: usize, end: usize) -> String {
-        String::from_utf16_lossy(&self.text[start.min(self.text.len())..end.min(self.text.len())])
+        let len = self.text.len();
+        let s = start.min(len);
+        let e = end.min(len);
+        if s >= e {
+            return String::new();
+        }
+        String::from_utf16_lossy(&self.text[s..e])
     }
 }
 

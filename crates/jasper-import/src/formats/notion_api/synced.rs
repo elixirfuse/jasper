@@ -64,6 +64,11 @@ fn create_synced_block_file(
     counters: &mut HashMap<usize, usize>,
 ) -> crate::error::Result<String> {
     // Fetch the block itself for its times and children.
+    if !super::is_safe_notion_id(block_id) {
+        return Err(crate::error::ImportError::invalid_data(
+            "invalid Notion block id",
+        ));
+    }
     let retrieved = cc.client.get(cc.ctx, &format!("/blocks/{block_id}"))?;
     if block_type_of(&retrieved).is_none() {
         return Err(crate::error::ImportError::Network(format!(

@@ -12,6 +12,7 @@ mod full {
 
     use std::collections::BTreeMap;
     use std::io::Read;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
 
     type SharedArchive = Arc<Mutex<zip::ZipArchive<Box<dyn ReadSeek>>>>;
@@ -26,6 +27,13 @@ mod full {
     /// stream can expand ~1000x, so a small archive could otherwise ask for
     /// gigabytes (zip bomb). Real note exports stay far below this.
     pub const MAX_ENTRY_BYTES: u64 = 1 << 30;
+
+    /// Maximum cumulative decompressed bytes allowed across all entries read
+    /// from one [`ZipSource`] (stops multi-entry zip bombs).
+    pub const MAX_TOTAL_BYTES: u64 = 2 << 30;
+
+    /// Maximum number of entries indexed from one zip archive.
+    pub const MAX_ARCHIVE_ENTRIES: usize = 100_000;
 
     /// Deepest entry path accepted (in components). Folder snapshots are
     /// built recursively, so an entry like `a/a/a/...` thousands deep
@@ -42,10 +50,19 @@ mod full {
         archive: SharedArchive,
         index: usize,
         name: String,
+        total_bytes: Arc<AtomicU64>,
     }
 
     impl SourceLoader for ZipEntryLoader {
         fn read(&self) -> Result<Vec<u8>> {
+            let used = self.total_bytes.load(Ordering::Relaxed);
+            if used >= MAX_TOTAL_BYTES {
+                return Err(ImportError::Archive(
+                    "zip archive exceeded cumulative decompressed size limit".into(),
+                ));
+            }
+            let remaining = MAX_TOTAL_BYTES - used;
+            let cap = MAX_ENTRY_BYTES.min(remaining);
             // A poisoned lock only means another reader panicked mid-read;
             // every read re-seeks via by_index, so the archive is still usable.
             let mut archive = self
@@ -56,7 +73,17 @@ mod full {
                 ImportError::Archive(format!("missing zip entry {:?}: {e}", self.name))
             })?;
             let declared = file.size();
-            read_capped(file, declared, &self.name, MAX_ENTRY_BYTES)
+            let bytes = read_capped(file, declared, &self.name, cap)?;
+            let new_total = self
+                .total_bytes
+                .fetch_add(bytes.len() as u64, Ordering::Relaxed)
+                + bytes.len() as u64;
+            if new_total > MAX_TOTAL_BYTES {
+                return Err(ImportError::Archive(
+                    "zip archive exceeded cumulative decompressed size limit".into(),
+                ));
+            }
+            Ok(bytes)
         }
     }
 
@@ -86,6 +113,7 @@ mod full {
     pub struct ZipSource {
         archive: SharedArchive,
         index: EntryIndex,
+        total_bytes: Arc<AtomicU64>,
     }
 
     impl ZipSource {
@@ -109,6 +137,11 @@ mod full {
             let mut archive = zip::ZipArchive::new(reader)
                 .map_err(|e| ImportError::Archive(format!("could not open zip: {e}")))?;
             let mut index = BTreeMap::new();
+            if archive.len() > MAX_ARCHIVE_ENTRIES {
+                return Err(ImportError::Archive(format!(
+                    "zip archive has more than {MAX_ARCHIVE_ENTRIES} entries"
+                )));
+            }
             for i in 0..archive.len() {
                 let Ok(f) = archive.by_index_raw(i) else {
                     continue;
@@ -128,6 +161,7 @@ mod full {
             Ok(Self {
                 archive: Arc::new(Mutex::new(archive)),
                 index: Arc::new(index),
+                total_bytes: Arc::new(AtomicU64::new(0)),
             })
         }
 
@@ -143,6 +177,7 @@ mod full {
                 archive: Arc::clone(&self.archive),
                 index,
                 name: normalized,
+                total_bytes: Arc::clone(&self.total_bytes),
             }
             .read()
         }
@@ -306,6 +341,7 @@ mod full {
                 archive: Arc::clone(&zip.archive),
                 index,
                 name: archive_path.to_string(),
+                total_bytes: Arc::clone(&zip.total_bytes),
             }),
         ))
     }

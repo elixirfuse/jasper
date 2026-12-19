@@ -625,10 +625,14 @@ fn write_base_file(
     );
 
     let document = crate::yaml::Yaml::from_json(Json::Object(config));
+    let safe_comment: String = table_name
+        .chars()
+        .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+        .collect();
     vault.write_file(
         &path,
         format!(
-            "# {table_name}\n\n{}",
+            "# {safe_comment}\n\n{}",
             crate::yaml::emit_document(&document)
         )
         .as_bytes(),

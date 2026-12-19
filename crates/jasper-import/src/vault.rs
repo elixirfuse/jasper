@@ -78,24 +78,32 @@ impl FsVaultWriter {
     }
 
     /// Resolve and validate a vault-relative path: rejects absolute paths,
-    /// `..` traversal, empty components, and Windows-hostile names so a
-    /// hostile export cannot escape the destination vault.
+    /// `..` traversal, empty components, NUL bytes, hidden dot-prefixed
+    /// components (`.jasper`, `.git`, `.obsidian`, `.trash`), and
+    /// Windows-hostile names so a hostile export cannot escape the
+    /// destination vault or plant config/plugins.
     pub fn resolve(&self, path: &str) -> Result<PathBuf> {
         let rel = normalize_vault_path(path)?;
         let mut out = self.root.clone();
-        for comp in rel.split('/') {
-            validate_component(comp)?;
-            out.push(comp);
+        if !rel.is_empty() {
+            for comp in rel.split('/') {
+                validate_component(comp)?;
+                if comp.starts_with('.') {
+                    return Err(ImportError::invalid_data(format!(
+                        "refusing hidden path component: {comp:?}"
+                    )));
+                }
+                out.push(comp);
+            }
         }
         Ok(out)
     }
 
     /// [`resolve`](Self::resolve), then refuse any existing component below
-    /// the root that is a symlink. `std::fs` follows links, so a link planted
-    /// in the vault (synced folder, earlier import) would otherwise send
-    /// writes, reads, and deletes outside it. The root itself may be a link.
-    /// Check-then-use is a TOCTOU window; accepted for a local import, same
-    /// as the app's `resolve_in_vault`.
+    /// the root that is a symlink, and canonicalize the deepest existing
+    /// ancestor to verify containment and catch Windows 8.3 short-name aliases
+    /// (e.g. `JASPER~1` -> `.jasper`) or links into hidden directories.
+    /// The root itself may be a link.
     fn resolve_contained(&self, path: &str) -> Result<PathBuf> {
         let target = self.resolve(path)?;
         let mut cur = self.root.clone();
@@ -116,7 +124,213 @@ impl FsVaultWriter {
                 Err(_) => break,
             }
         }
+        if let Ok(canon_root) = self.root.canonicalize() {
+            let canon = match target.canonicalize() {
+                Ok(p) => p,
+                Err(_) => {
+                    let mut existing = target.as_path();
+                    let mut found = None;
+                    while let Some(parent) = existing.parent() {
+                        if let Ok(cp) = parent.canonicalize() {
+                            found = Some(cp);
+                            break;
+                        }
+                        if parent == self.root {
+                            break;
+                        }
+                        existing = parent;
+                    }
+                    match found {
+                        Some(cp) => cp,
+                        None => canon_root.clone(),
+                    }
+                }
+            };
+            if !canon.starts_with(&canon_root) {
+                return Err(ImportError::invalid_data(format!(
+                    "path escapes the vault: {path:?}"
+                )));
+            }
+            if let Ok(inside) = canon.strip_prefix(&canon_root) {
+                if has_hidden_component(inside) {
+                    return Err(ImportError::invalid_data(format!(
+                        "refusing hidden path inside the vault: {path:?}"
+                    )));
+                }
+            }
+        }
         Ok(target)
+    }
+}
+
+/// Reject importing paths that live inside, equal, or contain the destination
+/// vault root, preventing recursive self-import.
+///
+/// Works even when `vault_root` does not exist yet (resolves its nearest
+/// existing ancestor canonically and reattaches the remaining tail).
+pub fn validate_import_source(vault_root: &Path, source: &Path) -> Result<PathBuf> {
+    let canon_source = source.canonicalize().map_err(|_| {
+        ImportError::invalid_data(format!("import source not found: {}", source.display()))
+    })?;
+    let canon_vault = canonicalize_best_effort(vault_root)?;
+    if canon_source == canon_vault
+        || canon_source.starts_with(&canon_vault)
+        || canon_vault.starts_with(&canon_source)
+    {
+        return Err(ImportError::invalid_data(
+            "cannot import from inside or containing the destination vault",
+        ));
+    }
+    Ok(canon_source)
+}
+
+fn canonicalize_best_effort(path: &Path) -> Result<PathBuf> {
+    if let Ok(p) = path.canonicalize() {
+        return Ok(p);
+    }
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let mut existing = abs.as_path();
+    let mut tail = Vec::new();
+    while !existing.exists() {
+        let Some(name) = existing.file_name() else {
+            break;
+        };
+        tail.push(name.to_os_string());
+        let Some(parent) = existing.parent() else {
+            break;
+        };
+        existing = parent;
+    }
+    let mut canon = existing
+        .canonicalize()
+        .unwrap_or_else(|_| existing.to_path_buf());
+    for seg in tail.into_iter().rev() {
+        canon.push(seg);
+    }
+    Ok(canon)
+}
+
+fn has_hidden_component(p: &Path) -> bool {
+    p.components().any(|c| match c {
+        std::path::Component::Normal(s) => s.to_string_lossy().starts_with('.'),
+        _ => false,
+    })
+}
+
+/// Maximum bytes [`FsVaultWriter::read_file`] will read into memory.
+const MAX_VAULT_READ_BYTES: u64 = 100 * 1024 * 1024; // 100 MiB
+
+fn tmp_suffix() -> String {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{nanos}-{seq}")
+}
+
+fn atomic_write_via_tmp(target: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let parent = target
+        .parent()
+        .ok_or_else(|| ImportError::invalid_data("target has no parent directory"))?;
+    let tmp = parent.join(format!(".jasper-tmp-{}", tmp_suffix()));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)?;
+    if let Err(e) = file.write_all(bytes) {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    drop(file);
+    std::fs::rename(&tmp, target).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })?;
+    Ok(())
+}
+
+fn read_regular_file_capped(target: &Path, max_bytes: u64) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_open_nofollow_nonblock_flags());
+    }
+    let file = opts.open(target)?;
+    let meta = file.metadata()?;
+    if !meta.file_type().is_file() {
+        return Err(ImportError::invalid_data(
+            "refusing to read non-regular file inside vault",
+        ));
+    }
+    if meta.len() > max_bytes {
+        return Err(ImportError::invalid_data(
+            "vault file exceeds maximum allowed read size",
+        ));
+    }
+    let mut buf = Vec::with_capacity(meta.len().min(1 << 20) as usize);
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if buf.len() as u64 > max_bytes {
+        return Err(ImportError::invalid_data(
+            "vault file exceeds maximum allowed read size",
+        ));
+    }
+    Ok(buf)
+}
+
+#[cfg(unix)]
+pub(crate) fn unix_open_nofollow_nonblock_flags() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "watchos",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0100 | 0x0004 // O_NOFOLLOW | O_NONBLOCK
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "aarch64", target_arch = "arm")
+    ))]
+    {
+        0x8000 | 0x0800 // O_NOFOLLOW | O_NONBLOCK
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0x20000 | 0x0800 // O_NOFOLLOW | O_NONBLOCK
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "watchos",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly",
+        target_os = "linux",
+        target_os = "android"
+    )))]
+    {
+        0
     }
 }
 
@@ -146,14 +360,14 @@ impl VaultWriter for FsVaultWriter {
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(&target, bytes)?;
+        atomic_write_via_tmp(&target, bytes)?;
         apply_times(&target, times)?;
         Ok(())
     }
 
     fn read_file(&self, path: &str) -> Result<Vec<u8>> {
         let target = self.resolve_contained(path)?;
-        Ok(std::fs::read(target)?)
+        read_regular_file_capped(&target, MAX_VAULT_READ_BYTES)
     }
 
     fn remove_file(&self, path: &str) -> Result<()> {
@@ -399,11 +613,44 @@ pub fn base_name(path: &str) -> &str {
 }
 
 fn validate_component(comp: &str) -> Result<()> {
+    if comp.contains('\0') {
+        return Err(ImportError::invalid_data(format!(
+            "NUL byte in path component: {comp:?}"
+        )));
+    }
     let upper = comp.to_ascii_uppercase();
     let stem = upper.split('.').next().unwrap_or("");
-    const RESERVED: [&str; 22] = [
-        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    const RESERVED: [&str; 30] = [
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        "CONIN$",
+        "CONOUT$",
+        "COM1",
+        "COM2",
+        "COM3",
+        "COM4",
+        "COM5",
+        "COM6",
+        "COM7",
+        "COM8",
+        "COM9",
+        "COM\u{b9}",
+        "COM\u{b2}",
+        "COM\u{b3}",
+        "LPT1",
+        "LPT2",
+        "LPT3",
+        "LPT4",
+        "LPT5",
+        "LPT6",
+        "LPT7",
+        "LPT8",
+        "LPT9",
+        "LPT\u{b9}",
+        "LPT\u{b2}",
+        "LPT\u{b3}",
     ];
     if RESERVED.contains(&stem) {
         return Err(ImportError::invalid_data(format!(
@@ -503,13 +750,14 @@ fn set_created_macos(path: &Path, t: std::time::SystemTime) {
         ) -> i32;
     }
     if let Ok(cpath) = std::ffi::CString::new(path.to_string_lossy().as_bytes()) {
+        const FSOPT_NOFOLLOW: u32 = 0x0000_0001;
         unsafe {
             let _ = setattrlist(
                 cpath.as_ptr(),
                 &list,
                 &crtime as *const TimeSpec as *const _,
                 std::mem::size_of::<TimeSpec>() as u64,
-                0,
+                FSOPT_NOFOLLOW,
             );
         }
     }

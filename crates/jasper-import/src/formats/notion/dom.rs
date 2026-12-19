@@ -23,6 +23,9 @@ const MAX_NESTING: usize = 256;
 pub fn parse_document(html: &str) -> RcDom {
     use html5ever::parse_document;
     use html5ever::tendril::TendrilSink;
+    if crate::html_to_md::exceeds_html_limits(html) {
+        return RcDom::default();
+    }
     let dom = parse_document(RcDom::default(), Default::default()).one(html);
     prune_deep_nesting(&dom.document);
     dom

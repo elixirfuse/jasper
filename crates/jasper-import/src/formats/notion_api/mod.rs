@@ -590,7 +590,12 @@ fn import_page_inner(
     };
     let page = match params.page {
         Some(page) => page.clone(),
-        None => client.get(ctx, &format!("/pages/{page_id}"))?,
+        None => {
+            if !is_safe_notion_id(&page_id) {
+                return Err(ImportError::invalid_data("invalid Notion page id"));
+            }
+            client.get(ctx, &format!("/pages/{page_id}"))?
+        }
     };
 
     let raw_title = params
@@ -1372,8 +1377,21 @@ impl Run {
         if let Some(cached) = map.get(&key) {
             return cached.clone();
         }
+        if !is_safe_notion_id(user_id) {
+            map.insert(key, None);
+            return None;
+        }
         let fetched = client.get(ctx, &format!("/users/{user_id}")).ok();
         map.insert(key, fetched.clone());
         fetched
     }
+}
+
+/// Only allow safe Notion API identifier segments (ASCII alphanumerics, `-`, `_`).
+pub(crate) fn is_safe_notion_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }

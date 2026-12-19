@@ -58,7 +58,7 @@ fn read_string(input: &str, start: usize) -> (String, usize) {
                 .get(i..i + 4)
                 .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
         {
-            if let Ok(hex) = std::str::from_utf8(&bytes[i..i + 4]) {
+            if let Some(hex) = input.get(i..i + 4) {
                 if let Ok(code) = u32::from_str_radix(hex, 16) {
                     if let Some(c) = char::from_u32(code) {
                         value.push(c);

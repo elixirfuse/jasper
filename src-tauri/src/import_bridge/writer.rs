@@ -102,7 +102,8 @@ impl VaultWriter for BridgeWriter {
     }
 
     fn read_file(&self, path: &str) -> jasper_import::Result<Vec<u8>> {
-        self.inner.read_file(path)
+        let rel = self.check(path)?;
+        self.inner.read_file(&rel)
     }
 
     fn remove_file(&self, path: &str) -> jasper_import::Result<()> {

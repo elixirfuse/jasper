@@ -81,6 +81,7 @@ struct BearRun<'a> {
     flatten_tags: bool,
     tags_as_properties: bool,
     attachment_map: HashMap<String, String>,
+    used_attachment_paths: HashSet<String>,
     written_attachment_paths: HashSet<String>,
     id_mapping: Vec<(Option<String>, IdMappingEntry)>,
 }
@@ -181,6 +182,7 @@ impl BearImporter {
             flatten_tags: run_options.flatten_tags,
             tags_as_properties: run_options.tags_as_properties,
             attachment_map: HashMap::new(),
+            used_attachment_paths: HashSet::new(),
             written_attachment_paths: HashSet::new(),
             id_mapping: Vec::new(),
         };
@@ -263,7 +265,7 @@ impl<'a> BearRun<'a> {
         }
 
         let folder = self.attachments_folder.clone();
-        let used: Vec<String> = self.attachment_map.values().cloned().collect();
+        let used = &self.used_attachment_paths;
         let vault = self.vault;
         let base = &self.base;
         let name = crate::vault::base_name(&normalized).to_string();
@@ -281,6 +283,7 @@ impl<'a> BearRun<'a> {
         } else {
             format!("{folder}/{stripped}")
         };
+        self.used_attachment_paths.insert(output.clone());
         self.attachment_map.insert(normalized, output.clone());
         Ok(output)
     }

@@ -19,6 +19,8 @@ use std::collections::HashMap;
 
 /// Core Data files count seconds from 2001-01-01T00:00:00Z.
 const CORE_DATA_EPOCH: f64 = 978_307_200.0;
+const MAX_SQLITE_ROWS: usize = 500_000;
+const MAX_SQLITE_PROGRESS_TICKS: usize = 50_000;
 
 /// One attachment row: its Bear id and stored file name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,7 +110,18 @@ pub fn read_bear_application_database_with_wal(
         .and_then(|()| {
             Connection::open(&db_path)
                 .map_err(|e| ImportError::Database(e.to_string()))
-                .and_then(|conn| read_notes(&conn))
+                .and_then(|mut conn| {
+                    let mut ticks = 0usize;
+                    conn.progress_handler(
+                        10_000,
+                        Some(move || {
+                            ticks += 1;
+                            ticks > MAX_SQLITE_PROGRESS_TICKS
+                        }),
+                    )
+                    .map_err(|e| ImportError::Database(e.to_string()))?;
+                    read_notes(&conn)
+                })
         });
     let _ = std::fs::remove_dir_all(&dir);
     result
@@ -129,6 +142,9 @@ fn read_notes(conn: &Connection) -> Result<Vec<BearApplicationNote>> {
             .map_err(db_err)?;
         let mut rows = stmt.query([]).map_err(db_err)?;
         while let Some(row) = rows.next().map_err(db_err)? {
+            if notes.len() >= MAX_SQLITE_ROWS {
+                return Err(ImportError::Database("SQLite row limit exceeded".into()));
+            }
             notes.push((
                 sql_number(cell(row, 0)?) as i64,
                 BearApplicationNote {
@@ -169,7 +185,12 @@ fn read_notes(conn: &Connection) -> Result<Vec<BearApplicationNote>> {
             .map_err(db_err)?;
         let mut rows = stmt.query([]).map_err(db_err)?;
         let mut order = 0usize;
+        let mut row_count = 0usize;
         while let Some(row) = rows.next().map_err(db_err)? {
+            row_count += 1;
+            if row_count > MAX_SQLITE_ROWS {
+                return Err(ImportError::Database("SQLite row limit exceeded".into()));
+            }
             let note_key = sql_number(cell(row, 0)?) as i64;
             let id = sql_string(cell(row, 1)?);
             let filename = sql_string(cell(row, 2)?);

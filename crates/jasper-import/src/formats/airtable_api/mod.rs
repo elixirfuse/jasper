@@ -253,6 +253,7 @@ fn import_base(
     // linked records resolve regardless of import order.
     let mut planned: HashMap<String, String> = HashMap::new();
     let mut claimed: HashSet<String> = HashSet::new();
+    let mut next_suffix: HashMap<String, u32> = HashMap::new();
     // Record ids whose planned path is that record's earlier import.
     let mut earlier: HashSet<String> = HashSet::new();
     for table in &table_infos {
@@ -299,11 +300,13 @@ fn import_base(
                     Some(idx) if idx > 0 => (&file_name[..idx], &file_name[idx..]),
                     _ => (file_name.as_str(), ""),
                 };
-                for n in 1..100_000u32 {
-                    let candidate =
-                        normalize_vault_path(&format!("{table_folder}/{stem} {n}{ext}"))?;
-                    if !claimed.contains(&candidate.to_lowercase()) && !vault.exists(&candidate) {
-                        final_path = candidate;
+                let key = candidate.to_lowercase();
+                let start = *next_suffix.get(&key).unwrap_or(&1);
+                for n in start..100_000u32 {
+                    let probe = normalize_vault_path(&format!("{table_folder}/{stem} {n}{ext}"))?;
+                    if !claimed.contains(&probe.to_lowercase()) && !vault.exists(&probe) {
+                        next_suffix.insert(key, n + 1);
+                        final_path = probe;
                         break;
                     }
                 }

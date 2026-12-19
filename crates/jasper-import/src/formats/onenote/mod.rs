@@ -53,7 +53,7 @@
 mod client;
 mod convert;
 mod ink;
-mod sha2;
+pub(crate) mod sha2;
 
 #[cfg(test)]
 mod tests;

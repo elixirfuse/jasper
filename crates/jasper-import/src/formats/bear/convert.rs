@@ -452,13 +452,16 @@ pub(crate) fn transform_outside_code(
 /// One balanced paren level covers Bear attachment filenames while keeping
 /// the rewrite scoped to actual markdown links and images.
 #[cfg(any(feature = "sqlite", test))]
-fn match_markdown_link(chars: &[char], open_idx: usize) -> Option<(usize, (usize, usize))> {
+fn match_markdown_link(
+    chars: &[char],
+    open_idx: usize,
+) -> std::result::Result<(usize, (usize, usize)), usize> {
     let mut label = open_idx + 1;
     while label < chars.len() && chars[label] != ']' && chars[label] != '\n' {
         label += 1;
     }
     if chars.get(label) != Some(&']') || chars.get(label + 1) != Some(&'(') {
-        return None;
+        return Err((label + 1).min(chars.len()));
     }
     let target_start = label + 2;
     let mut t = target_start;
@@ -492,10 +495,10 @@ fn match_markdown_link(chars: &[char], open_idx: usize) -> Option<(usize, (usize
     // Greedy longest target that ends exactly on the closing paren.
     for &boundary in boundaries.iter().rev() {
         if chars.get(boundary) == Some(&')') {
-            return Some((boundary + 1, (target_start, boundary)));
+            return Ok((boundary + 1, (target_start, boundary)));
         }
     }
-    None
+    Err((label + 1).min(chars.len()))
 }
 
 /// Rewrite markdown link targets outside code (the reference
@@ -511,13 +514,20 @@ pub(crate) fn transform_markdown_links(
         let mut i = 0;
         while i < chars.len() {
             if chars[i] == '[' {
-                if let Some((end, (t0, t1))) = match_markdown_link(&chars, i) {
-                    let target: String = chars[t0..t1].iter().collect();
-                    out.extend(&chars[i..t0]);
-                    out.push_str(&transform_target(&target));
-                    out.push(')');
-                    i = end;
-                    continue;
+                match match_markdown_link(&chars, i) {
+                    Ok((end, (t0, t1))) => {
+                        let target: String = chars[t0..t1].iter().collect();
+                        out.extend(&chars[i..t0]);
+                        out.push_str(&transform_target(&target));
+                        out.push(')');
+                        i = end;
+                        continue;
+                    }
+                    Err(next_i) => {
+                        out.extend(&chars[i..next_i]);
+                        i = next_i;
+                        continue;
+                    }
                 }
             }
             out.push(chars[i]);
@@ -542,9 +552,8 @@ pub(crate) fn markdown_link_targets(content: &str) -> Vec<String> {
     targets
 }
 
-/// `![](assets/...)` links: `(full match, target)` pairs in order.
-pub(crate) fn find_asset_links(content: &str) -> Vec<(String, String)> {
-    let chars: Vec<char> = content.chars().collect();
+/// `![](assets/...)` link spans as `(target_start, target_end)` in `chars`.
+fn find_asset_link_spans(chars: &[char]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < chars.len() {
@@ -561,19 +570,43 @@ pub(crate) fn find_asset_links(content: &str) -> Vec<(String, String)> {
                         t += 1;
                     }
                     if t > target_start + "assets/".len() && chars.get(t) == Some(&')') {
-                        out.push((
-                            chars[i..t + 1].iter().collect(),
-                            chars[target_start..t].iter().collect(),
-                        ));
+                        out.push((target_start, t));
                         i = t + 1;
                         continue;
                     }
                 }
             }
+            i = (label + 1).min(chars.len());
+            continue;
         }
         i += 1;
     }
     out
+}
+
+/// Rewrite `![](assets/...)` link targets in a single pass.
+fn rewrite_asset_links(
+    content: &str,
+    mut rewrite: impl FnMut(&str) -> Result<String>,
+) -> Result<String> {
+    if !content.contains("assets/") {
+        return Ok(content.to_string());
+    }
+    let chars: Vec<char> = content.chars().collect();
+    let spans = find_asset_link_spans(&chars);
+    if spans.is_empty() {
+        return Ok(content.to_string());
+    }
+    let mut out = String::with_capacity(content.len());
+    let mut cursor = 0;
+    for (t0, t1) in spans {
+        out.extend(&chars[cursor..t0]);
+        let link_path: String = chars[t0..t1].iter().collect();
+        out.push_str(&rewrite(&link_path)?);
+        cursor = t1;
+    }
+    out.extend(&chars[cursor..]);
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------
@@ -1080,21 +1113,11 @@ pub fn convert_bear_note(
     content = apply_image_sizes(&content);
     content = write_underlines(&content);
 
-    for (full, link_path) in find_asset_links(&content) {
-        let decoded = decoded_target(&link_path);
+    content = rewrite_asset_links(&content, |link_path| {
+        let decoded = decoded_target(link_path);
         let asset_path = normalize_path(&format!("{parent}/{decoded}"));
-        let replacement = encode_uri(&resolve_asset(&asset_path)?);
-        let new_full = match full.find(&link_path) {
-            Some(pos) => format!(
-                "{}{}{}",
-                &full[..pos],
-                replacement,
-                &full[pos + link_path.len()..]
-            ),
-            None => full.clone(),
-        };
-        content = content.replacen(&full, &new_full, 1);
-    }
+        Ok(encode_uri(&resolve_asset(&asset_path)?))
+    })?;
 
     content = normalize_tags(&content);
 

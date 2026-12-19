@@ -123,6 +123,7 @@ impl<'a> RoamGraphConverter<'a> {
         let mut pages: Vec<ConvertedPage> = Vec::new();
         let mut positions: HashMap<String, usize> = HashMap::new();
         let mut attribute_names: Vec<String> = Vec::new();
+        let mut seen_attributes: HashSet<String> = HashSet::new();
         let mut failures = Vec::new();
 
         for page_data in all_pages {
@@ -146,7 +147,7 @@ impl<'a> RoamGraphConverter<'a> {
             let markdown =
                 converter.json_to_markdown(&self.graph_folder, &filename, page_data, &leading);
             for name in converter.attribute_names {
-                if !attribute_names.contains(&name) {
+                if seen_attributes.insert(name.clone()) {
                     attribute_names.push(name);
                 }
             }

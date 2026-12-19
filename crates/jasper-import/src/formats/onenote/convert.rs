@@ -500,90 +500,63 @@ fn is_paragraph_wrapping_only_code(node: &Handle) -> bool {
             .all(|c| is_code(c) || is_br(c))
 }
 
-/// Siblings after `element` that share its code block (code spans and the
-/// line breaks between them), trailing breaks trimmed so the run ends on
-/// code.
-fn siblings_in_same_code_block(element: &Handle, parent: &Handle) -> Vec<Handle> {
-    let siblings = dom::children_of(parent);
-    let idx = siblings
-        .iter()
-        .position(|c| Rc::ptr_eq(c, element))
-        .unwrap_or(siblings.len());
-    let mut run: Vec<Handle> = Vec::new();
-    for sibling in siblings.iter().skip(idx + 1) {
-        if is_code(sibling) || is_br(sibling) {
-            run.push(sibling.clone());
-        } else {
-            break;
-        }
-    }
-    // Trim trailing breaks: end on a code block.
-    let end = run.iter().rposition(is_code).map(|at| at + 1).unwrap_or(0);
-    run.truncate(end);
-    run
-}
-
-fn is_inline_code_span(node: &Handle, parent: &Handle) -> bool {
-    dom::element_name(node).as_deref() == Some("span")
-        && is_code(node)
-        && siblings_in_same_code_block(node, parent).is_empty()
-        && dom::children_of(node)
-            .iter()
-            .all(|c| matches!(&c.data, NodeData::Text { .. }))
-        && !dom::text_content(node).trim().contains('\n')
-}
-
-fn is_fence_code_block(node: &Handle, parent: &Handle) -> bool {
-    is_code(node) && !is_inline_code_span(node, parent)
-}
-
 /// Given code blocks in separate paragraphs that are only separated by a
 /// single line break, combine them.
 fn combine_code_blocks(root: &Handle) {
-    let paragraphs = dom::collect_located(root, &|n| dom::element_name(n).as_deref() == Some("p"));
-    // Document order, combined from the end so earlier merges still see
-    // the later ones' results.
-    for located in paragraphs.into_iter().rev() {
-        let Some(line_break) = located.next_element_sibling() else {
-            continue;
-        };
-        if !is_br(&line_break) {
-            continue;
+    fn walk(node: &Handle, depth: usize) {
+        if depth > 256 || !dom::is_element(node) && !matches!(node.data, NodeData::Document) {
+            return;
         }
-        let Some(second) = next_element_sibling_after(&located.parent, &line_break) else {
-            continue;
-        };
-        if is_paragraph_wrapping_only_code(&located.node)
-            && is_paragraph_wrapping_only_code(&second)
-        {
-            // Move the break into the first paragraph, add a clone for the
-            // newline between the two, move the second's content over, and
-            // drop the emptied second paragraph.
-            detach(&line_break, &located.parent);
-            dom::append_child(&located.node, line_break);
-            dom::append_child(&located.node, dom::element("br"));
-            for child in dom::take_children(&second) {
-                dom::append_child(&located.node, child);
+        let old_children = dom::take_children(node);
+        let mut new_children: Vec<Handle> = Vec::with_capacity(old_children.len());
+        let mut i = 0;
+        while i < old_children.len() {
+            let child = old_children[i].clone();
+            walk(&child, depth + 1);
+            if is_paragraph_wrapping_only_code(&child) {
+                let mut cursor = i + 1;
+                while let Some(br_idx) =
+                    (cursor..old_children.len()).find(|&idx| dom::is_element(&old_children[idx]))
+                {
+                    if !is_br(&old_children[br_idx]) {
+                        break;
+                    }
+                    let Some(second_idx) = (br_idx + 1..old_children.len())
+                        .find(|&idx| dom::is_element(&old_children[idx]))
+                    else {
+                        break;
+                    };
+                    if !is_paragraph_wrapping_only_code(&old_children[second_idx]) {
+                        break;
+                    }
+                    // Preserve any non-element nodes between the merged elements.
+                    for non_elem in &old_children[cursor..br_idx] {
+                        new_children.push(non_elem.clone());
+                    }
+                    for non_elem in &old_children[br_idx + 1..second_idx] {
+                        new_children.push(non_elem.clone());
+                    }
+                    let line_break = old_children[br_idx].clone();
+                    let second = old_children[second_idx].clone();
+                    dom::append_child(&child, line_break);
+                    dom::append_child(&child, dom::element("br"));
+                    for gc in dom::take_children(&second) {
+                        dom::append_child(&child, gc);
+                    }
+                    cursor = second_idx + 1;
+                }
+                new_children.push(child);
+                i = cursor;
+            } else {
+                new_children.push(child);
+                i += 1;
             }
-            detach(&second, &located.parent);
+        }
+        for child in new_children {
+            dom::append_child(node, child);
         }
     }
-}
-
-fn next_element_sibling_after(parent: &Handle, node: &Handle) -> Option<Handle> {
-    let siblings = dom::children_of(parent);
-    let idx = siblings.iter().position(|c| Rc::ptr_eq(c, node))?;
-    siblings[idx + 1..]
-        .iter()
-        .find(|c| dom::is_element(c))
-        .cloned()
-}
-
-fn detach(node: &Handle, parent: &Handle) {
-    parent
-        .children
-        .borrow_mut()
-        .retain(|c| !Rc::ptr_eq(c, node));
+    walk(root, 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -611,62 +584,110 @@ fn style_replacement_tag(style: &str) -> Option<&'static str> {
 /// Convert OneNote styled elements to valid HTML for proper
 /// HTML-to-markdown conversion.
 fn styled_element_to_html(root: &Handle) {
-    // Cites do not survive HTML-to-markdown conversion as quotes, so they
-    // are marked up by hand first.
-    for cite in dom::collect_located(root, &|n| dom::element_name(n).as_deref() == Some("cite")) {
-        if cite.is_attached() {
-            prepend_text(&cite.node, "> ");
-            dom::append_child(&cite.node, dom::element("br"));
+    fn mark_cites(node: &Handle, depth: usize) {
+        if depth > 256 {
+            return;
+        }
+        for child in dom::children_of(node) {
+            if dom::element_name(&child).as_deref() == Some("cite") {
+                prepend_text(&child, "> ");
+                dom::append_child(&child, dom::element("br"));
+            }
+            mark_cites(&child, depth + 1);
         }
     }
 
-    let located = dom::collect_located(root, &|n| dom::is_element(n));
-    for item in located {
-        // Already processed and removed: skip.
-        if !item.is_attached() {
-            continue;
+    fn walk(node: &Handle, depth: usize) {
+        if depth > 256 {
+            return;
         }
-        let name = dom::element_name(&item.node).unwrap_or_default();
-        if is_inline_code_span(&item.node, &item.parent) {
-            // Preformatted text that stands alone becomes a code span.
-            let code = dom::element("code");
-            for child in dom::take_children(&item.node) {
-                dom::append_child(&code, child);
+        let old_children = dom::take_children(node);
+        let mut new_children: Vec<Handle> = Vec::with_capacity(old_children.len());
+        let mut i = 0;
+        while i < old_children.len() {
+            let child = old_children[i].clone();
+            if !dom::is_element(&child) {
+                new_children.push(child);
+                i += 1;
+                continue;
             }
-            item.replace_with(vec![code]);
-        } else if is_fence_code_block(&item.node, &item.parent) {
-            // A run of code spans and breaks becomes one fenced block.
-            let pre = dom::element("pre");
-            dom::append_child(&pre, dom::text_node("```\n"));
-            for child in dom::take_children(&item.node) {
-                dom::append_child(&pre, child);
-            }
-            for sibling in siblings_in_same_code_block(&item.node, &item.parent) {
-                if is_br(&sibling) {
-                    dom::append_child(&pre, dom::text_node("\n"));
-                } else {
-                    for child in dom::take_children(&sibling) {
-                        dom::append_child(&pre, child);
+            let name = dom::element_name(&child).unwrap_or_default();
+            if is_code(&child) {
+                // Find run of code/br siblings following `child`, trimming trailing brs.
+                let mut run_end = i + 1;
+                while run_end < old_children.len()
+                    && (is_code(&old_children[run_end]) || is_br(&old_children[run_end]))
+                {
+                    run_end += 1;
+                }
+                while run_end > i + 1 && !is_code(&old_children[run_end - 1]) {
+                    run_end -= 1;
+                }
+                let has_run = run_end > i + 1;
+                let is_inline = !has_run
+                    && name == "span"
+                    && dom::children_of(&child)
+                        .iter()
+                        .all(|c| matches!(&c.data, NodeData::Text { .. }))
+                    && !dom::text_content(&child).trim().contains('\n');
+                if is_inline {
+                    let code = dom::element("code");
+                    for gc in dom::take_children(&child) {
+                        dom::append_child(&code, gc);
                     }
+                    walk(&code, depth + 1);
+                    new_children.push(code);
+                    i += 1;
+                } else {
+                    let pre = dom::element("pre");
+                    dom::append_child(&pre, dom::text_node("```\n"));
+                    for gc in dom::take_children(&child) {
+                        dom::append_child(&pre, gc);
+                    }
+                    for sibling in &old_children[i + 1..run_end] {
+                        if is_br(sibling) {
+                            dom::append_child(&pre, dom::text_node("\n"));
+                        } else {
+                            for gc in dom::take_children(sibling) {
+                                dom::append_child(&pre, gc);
+                            }
+                        }
+                    }
+                    dom::append_child(&pre, dom::text_node("\n```"));
+                    walk(&pre, depth + 1);
+                    new_children.push(pre);
+                    i = run_end;
                 }
-                detach(&sibling, &item.parent);
-            }
-            dom::append_child(&pre, dom::text_node("\n```"));
-            item.replace_with(vec![pre]);
-        } else if name == "td" {
-            // Table cells keep their content; only the styling goes.
-            dom::remove_attr(&item.node, "style");
-        } else {
-            let style = dom::get_attr(&item.node, "style").unwrap_or_default();
-            if let Some(tag) = style_replacement_tag(&style) {
-                let replacement = dom::element(tag);
-                for child in dom::take_children(&item.node) {
-                    dom::append_child(&replacement, child);
+            } else if name == "td" {
+                dom::remove_attr(&child, "style");
+                walk(&child, depth + 1);
+                new_children.push(child);
+                i += 1;
+            } else {
+                let style = dom::get_attr(&child, "style").unwrap_or_default();
+                if let Some(tag) = style_replacement_tag(&style) {
+                    let replacement = dom::element(tag);
+                    for gc in dom::take_children(&child) {
+                        dom::append_child(&replacement, gc);
+                    }
+                    walk(&replacement, depth + 1);
+                    new_children.push(replacement);
+                } else {
+                    walk(&child, depth + 1);
+                    new_children.push(child);
                 }
-                item.replace_with(vec![replacement]);
+                i += 1;
             }
+        }
+        for child in new_children {
+            dom::append_child(node, child);
         }
     }
+
+    // Cites do not survive HTML-to-markdown conversion as quotes, so they
+    // are marked up by hand first.
+    mark_cites(root, 0);
+    walk(root, 0);
 }
 
 // ---------------------------------------------------------------------------

@@ -630,7 +630,10 @@ impl<'a> GraphReader<'a> {
             ));
         }
         if length > self.options.max_asset_bytes
-            || self.total_asset_bytes > self.options.max_total_asset_bytes - length
+            || self
+                .total_asset_bytes
+                .checked_add(length)
+                .is_none_or(|total| total > self.options.max_total_asset_bytes)
         {
             return Err(OneNoteError::at(
                 "ONENOTE_ASSET_LIMIT",

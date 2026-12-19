@@ -19,6 +19,8 @@ use std::path::Path;
 
 /// Apple CoreTime timestamps count seconds from 2001-01-01.
 pub(crate) const CORETIME_OFFSET: f64 = 978_307_200.0;
+const MAX_SQLITE_ROWS: usize = 500_000;
+const MAX_SQLITE_PROGRESS_TICKS: usize = 50_000;
 
 /// A snapshot copy of the picked database, deleted when the run ends.
 pub(crate) struct TempDb {
@@ -141,15 +143,30 @@ pub(crate) struct NotesDb {
 impl NotesDb {
     /// Open the snapshot read-only and load the entity key table.
     pub fn open(path: &Path) -> Result<Self> {
-        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|e| ImportError::Database(e.to_string()))?;
+        let mut conn =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|e| ImportError::Database(e.to_string()))?;
+        let mut ticks = 0usize;
+        conn.progress_handler(
+            10_000,
+            Some(move || {
+                ticks += 1;
+                ticks > MAX_SQLITE_PROGRESS_TICKS
+            }),
+        )
+        .map_err(db_err)?;
         let mut keys = HashMap::new();
         {
             let mut stmt = conn
                 .prepare("SELECT z_ent, z_name FROM z_primarykey")
                 .map_err(db_err)?;
             let mut rows = stmt.query([]).map_err(db_err)?;
+            let mut count = 0usize;
             while let Some(row) = rows.next().map_err(db_err)? {
+                count += 1;
+                if count > MAX_SQLITE_ROWS {
+                    return Err(ImportError::Database("SQLite row limit exceeded".into()));
+                }
                 let ent: i64 = row.get(0).map_err(db_err)?;
                 let name: String = row.get(1).map_err(db_err)?;
                 keys.insert(name, ent);
@@ -161,7 +178,12 @@ impl NotesDb {
                 .prepare("PRAGMA table_info(ziccloudsyncingobject)")
                 .map_err(db_err)?;
             let mut rows = stmt.query([]).map_err(db_err)?;
+            let mut count = 0usize;
             while let Some(row) = rows.next().map_err(db_err)? {
+                count += 1;
+                if count > MAX_SQLITE_ROWS {
+                    return Err(ImportError::Database("SQLite row limit exceeded".into()));
+                }
                 let name: String = row.get(1).map_err(db_err)?;
                 object_columns.insert(name.to_ascii_lowercase());
             }
@@ -224,6 +246,9 @@ impl NotesDb {
         let mut rows = stmt.query([ent]).map_err(db_err)?;
         let mut out = Vec::new();
         while let Some(row) = rows.next().map_err(db_err)? {
+            if out.len() >= MAX_SQLITE_ROWS {
+                return Err(ImportError::Database("SQLite row limit exceeded".into()));
+            }
             out.push(AccountRow {
                 pk: row.get::<_, Option<i64>>(0).map_err(db_err)?.unwrap_or(0),
                 name: row
@@ -251,6 +276,9 @@ impl NotesDb {
         let mut rows = stmt.query([ent]).map_err(db_err)?;
         let mut out = Vec::new();
         while let Some(row) = rows.next().map_err(db_err)? {
+            if out.len() >= MAX_SQLITE_ROWS {
+                return Err(ImportError::Database("SQLite row limit exceeded".into()));
+            }
             out.push(FolderRow {
                 pk: row.get::<_, Option<i64>>(0).map_err(db_err)?.unwrap_or(0),
                 title: row
@@ -286,7 +314,12 @@ impl NotesDb {
             )
             .map_err(db_err)?;
         let mut rows = stmt.query([ent]).map_err(db_err)?;
+        let mut count = 0usize;
         while let Some(row) = rows.next().map_err(db_err)? {
+            count += 1;
+            if count > MAX_SQLITE_ROWS {
+                return Err(ImportError::Database("SQLite row limit exceeded".into()));
+            }
             let pk: i64 = row.get::<_, Option<i64>>(0).map_err(db_err)?.unwrap_or(0);
             let title: String = row
                 .get::<_, Option<String>>(1)

@@ -79,6 +79,8 @@ pub fn run() {
                 commands::updater::forget_pending_update(label);
                 commands::webviewer::close_all_for_window(window.app_handle(), label);
                 commands::window::forget_boot_vault(label);
+                commands::plugin_trust::on_prompt_window_destroyed(label);
+                commands::plugin_trust::close_prompt_for_owner(window.app_handle(), label);
                 let app = window.app_handle();
                 if let Some(state) = app.try_state::<AppState>() {
                     state.external_open.lock().unwrap().forget(label);
@@ -93,10 +95,11 @@ pub fn run() {
                         }
                         // Other top-level windows still open = the user closed
                         // just this vault; none left = the app is exiting.
-                        let others = app
-                            .webview_windows()
-                            .keys()
-                            .any(|l| l != label && !l.starts_with("floating-"));
+                        let others = app.webview_windows().keys().any(|l| {
+                            l != label
+                                && !l.starts_with("floating-")
+                                && !l.starts_with("plugin-trust-")
+                        });
                         let quitting = crate::quit::keeps_vault_open(
                             state.exiting.load(std::sync::atomic::Ordering::Relaxed),
                             others,
@@ -282,6 +285,9 @@ pub fn run() {
             commands::list_plugin_statuses,
             commands::read_trusted_plugin_main,
             commands::trust_plugin,
+            commands::get_plugin_trust_prompt,
+            commands::ready_plugin_trust_prompt,
+            commands::resolve_plugin_trust_prompt,
             commands::revoke_plugin_trust,
             commands::plugin_request_url,
             commands::plugin_request_url_stream,

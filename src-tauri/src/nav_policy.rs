@@ -155,7 +155,36 @@ pub fn classify(url: &Url) -> NavDecision {
 ///   and ALL app-internal origins (`tauri://`, `jasper-vault://`, `chrome://`,
 ///   `edge://`, `ms-appx-web://`, `tauri.localhost`).
 /// - Hand `mailto:`/`tel:`/`sms:` to OS opener; confirm unknown schemes.
+///
+/// Only `/trust-prompt.html` on the app origin is allowed inside an isolated
+/// Rust-owned plugin trust prompt window (`plugin-trust-*`). Everything else
+/// — including `/index.html`, `about:blank`, external URLs, and scripts — is
+/// hard-denied.
+fn classify_trust_prompt(url: &Url) -> NavDecision {
+    if jasper_core::nav_policy::contains_obfuscated_uri_chars(url.as_str()) {
+        return NavDecision::Deny;
+    }
+    let scheme = url.scheme();
+    if DENIED_SCHEMES.contains(&scheme) || url.path() != "/trust-prompt.html" {
+        return NavDecision::Deny;
+    }
+    let host = url.host_str().unwrap_or("");
+    let is_app_origin = (scheme == "tauri" && host == "localhost")
+        || ((scheme == "https" || scheme == "http") && host == "tauri.localhost")
+        || (cfg!(debug_assertions)
+            && (scheme == "https" || scheme == "http")
+            && LOCAL_HOSTS.contains(&host));
+    if is_app_origin {
+        NavDecision::Allow
+    } else {
+        NavDecision::Deny
+    }
+}
+
 pub fn classify_for_webview(label: &str, url: &Url) -> NavDecision {
+    if label.starts_with("plugin-trust-") {
+        return classify_trust_prompt(url);
+    }
     if !label.starts_with("wv-") {
         return classify(url);
     }
@@ -199,7 +228,7 @@ pub fn classify_for_webview(label: &str, url: &Url) -> NavDecision {
 /// launch the same OS handler silently. Approvals given there are not
 /// remembered either.
 fn remembered_scheme_applies(label: &str) -> bool {
-    !label.starts_with("wv-")
+    !label.starts_with("wv-") && !label.starts_with("plugin-trust-")
 }
 
 /// `c:/Windows/System32/calc.exe` parses with scheme `c`: a drive path, not a
@@ -613,6 +642,37 @@ mod tests {
         assert!(remembered_scheme_applies("main"));
         assert!(remembered_scheme_applies("floating-1"));
         assert!(!remembered_scheme_applies("wv-leaf-1"));
+        assert!(!remembered_scheme_applies("plugin-trust-abc"));
+    }
+
+    #[test]
+    fn trust_prompt_webview_allows_only_trust_prompt_html() {
+        for allowed in [
+            "tauri://localhost/trust-prompt.html",
+            "https://tauri.localhost/trust-prompt.html",
+        ] {
+            assert_eq!(
+                classify_for_webview("plugin-trust-abc123", &u(allowed)),
+                NavDecision::Allow,
+                "{allowed}"
+            );
+        }
+        for denied in [
+            "tauri://localhost/",
+            "tauri://localhost/index.html",
+            "https://tauri.localhost/index.html",
+            "about:blank",
+            "https://example.com/trust-prompt.html",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "ftp://example.com/file",
+        ] {
+            assert_eq!(
+                classify_for_webview("plugin-trust-abc123", &u(denied)),
+                NavDecision::Deny,
+                "{denied}"
+            );
+        }
     }
 
     #[test]

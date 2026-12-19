@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Plugin Trust Prompt — Headless Test</title>
+</head>
+<body>
+  <iframe id="frame" src="/trust-prompt.html" style="width:520px;height:680px;border:0"></iframe>
+  <script>
+  'use strict';
+  const details = [];
+  let failures = 0;
+  function assert(label, cond, detail) {
+    if (!cond) failures++;
+    details.push({ label, pass: Boolean(cond), detail: detail || '' });
+  }
+
+  async function waitFrame() {
+    const frame = document.getElementById('frame');
+    if (frame.contentDocument?.readyState === 'complete' && frame.contentWindow?.__jasperTrustPrompt) {
+      return frame.contentWindow;
+    }
+    await new Promise(resolve => frame.addEventListener('load', resolve, { once: true }));
+    return frame.contentWindow;
+  }
+
+  async function reloadFrame(mockInvoke) {
+    const old = document.getElementById('frame');
+    const next = document.createElement('iframe');
+    next.id = 'frame';
+    next.style.cssText = 'width:520px;height:680px;border:0';
+    const loaded = new Promise(resolve => next.addEventListener('load', resolve, { once: true }));
+    next.src = '/trust-prompt.html';
+    old.replaceWith(next);
+    await loaded;
+    next.contentWindow.__TAURI__ = { core: { invoke: mockInvoke } };
+    await next.contentWindow.__jasperTrustPrompt.init();
+    await new Promise(r => next.contentWindow.requestAnimationFrame(() => next.contentWindow.requestAnimationFrame(r)));
+    return next.contentWindow;
+  }
+
+  async function run() {
+    const win = await waitFrame();
+    const doc = win.document;
+
+    // 1. Single permission
+    win.__jasperTrustPrompt.render({
+      token: 'tok-1',
+      plugin_name: 'Vault Auth',
+      plugin_id: 'vault-auth',
+      plugin_version: '1.0.0',
+      plugin_author: 'Ann',
+      code_hash_short: 'abcdef123456',
+      prev_hash_short: null,
+      changed: false,
+      risk_level: 'medium',
+      permissions: [{
+        id: 'secrets',
+        icon: 'key-round',
+        severity: 'medium',
+        title: 'Store or read vault secrets',
+        summary: 'Uses secret storage for passwords, tokens, or API keys saved for this vault.',
+        details: ['app.secretStorage'],
+        more_count: 0,
+        note: null,
+      }],
+      theme_mode: 'dark',
+      css_theme: 'jasper',
+      accent_color: null,
+    });
+    const cards1 = doc.querySelectorAll('.tp-card');
+    assert('single permission renders 1 card', cards1.length === 1, 'count=' + cards1.length);
+    assert('single permission heading is singular',
+      doc.getElementById('tp-section-title').textContent === '1 permission requires your review',
+      doc.getElementById('tp-section-title').textContent);
+    assert('card icon renders decorative SVG',
+      Boolean(cards1[0]?.querySelector('svg[aria-hidden="true"]')));
+    assert('Cancel button is focused by default',
+      doc.activeElement === doc.getElementById('tp-cancel'));
+    assert('monospace chip shows detail',
+      cards1[0]?.querySelector('.tp-chip')?.textContent === 'app.secretStorage');
+
+    // 2. Multiple permissions (5 cards) + >5 domain disclosure
+    const domains = Array.from({ length: 8 }, (_, i) => `api${i}.service.example`);
+    win.__jasperTrustPrompt.render({
+      token: 'tok-2',
+      plugin_name: 'Power Tool',
+      plugin_id: 'power-tool',
+      plugin_version: '2.3.0',
+      plugin_author: 'Dev',
+      code_hash_short: '111122223333',
+      prev_hash_short: null,
+      changed: false,
+      risk_level: 'high',
+      permissions: [
+        { id: 'shell', icon: 'terminal', severity: 'high', title: 'Run shell commands', summary: 'Shell.', details: ['sh', 'node'], more_count: 0, note: 'Blocked today.' },
+        { id: 'certificates', icon: 'shield-alert', severity: 'high', title: 'Bypass HTTPS certificate checks', summary: 'TLS.', details: ['rejectUnauthorized: false'], more_count: 0, note: null },
+        { id: 'local_network', icon: 'server', severity: 'high', title: 'Local network', summary: 'Local.', details: ['localhost:11434'], more_count: 0, note: null },
+        { id: 'external_domains', icon: 'globe', severity: 'medium', title: 'External websites & APIs', summary: 'Domains.', details: domains, more_count: 2, note: null },
+        { id: 'secrets', icon: 'key-round', severity: 'medium', title: 'Vault secrets', summary: 'Secrets.', details: ['app.secretStorage'], more_count: 0, note: null },
+      ],
+      theme_mode: 'dark',
+      css_theme: 'jasper',
+      accent_color: null,
+    });
+    const cards5 = doc.querySelectorAll('.tp-card');
+    assert('multiple permissions renders 5 cards', cards5.length === 5, 'count=' + cards5.length);
+    assert('multiple permissions heading is plural',
+      doc.getElementById('tp-section-title').textContent === '5 permissions require your review');
+    const domCard = doc.querySelector('[data-permission-id="external_domains"]');
+    const inlineChips = domCard.querySelectorAll(':scope .tp-card-content > .tp-chips .tp-chip');
+    const disclosure = domCard.querySelector('details.tp-more-details');
+    assert('domain card shows 5 inline chips', inlineChips.length === 5, 'inline=' + inlineChips.length);
+    assert('disclosure shows remaining 3 + 2 more count',
+      disclosure && disclosure.querySelector('summary').textContent.includes('Show 5 more'),
+      disclosure?.querySelector('summary')?.textContent);
+    disclosure.open = true;
+    const moreChips = disclosure.querySelectorAll('.tp-chip');
+    assert('opening disclosure reveals remaining 3 domains plus +2 more chip',
+      moreChips.length === 4 && moreChips[3].textContent === '+2 more',
+      'moreChips=' + moreChips.length);
+    assert('high-risk CTA class applied to Trust button',
+      doc.getElementById('tp-trust').classList.contains('tp-btn-high-risk'));
+
+    // 3. Code-changed mode
+    win.__jasperTrustPrompt.render({
+      token: 'tok-3',
+      plugin_name: 'My Plugin',
+      plugin_id: 'my-plugin',
+      plugin_version: '1.1.0',
+      plugin_author: 'Ann',
+      code_hash_short: 'bbbbbbbbbbbb',
+      prev_hash_short: 'aaaaaaaaaaaa',
+      changed: true,
+      risk_level: 'high',
+      permissions: [{
+        id: 'code_changed',
+        icon: 'refresh-cw',
+        severity: 'high',
+        title: 'Plugin code changed',
+        summary: 'Confirm this update.',
+        details: ['Previous: aaaaaaaaaaaa…', 'Current: bbbbbbbbbbbb…'],
+        more_count: 0,
+        note: null,
+      }],
+      theme_mode: 'dark',
+      css_theme: 'jasper',
+      accent_color: null,
+    });
+    assert('code-changed banner visible with old and new hashes',
+      !doc.getElementById('tp-changed-banner').hidden
+        && doc.getElementById('tp-changed-detail').textContent.includes('aaaaaaaaaaaa')
+        && doc.getElementById('tp-changed-detail').textContent.includes('bbbbbbbbbbbb'));
+    assert('code-changed CTA reads Trust New Version',
+      doc.getElementById('tp-trust').textContent === 'Trust New Version');
+
+    // 4. XSS / injection safety
+    const xssPayload = '<img src=x onerror="window.__xss=1">';
+    win.__jasperTrustPrompt.render({
+      token: 'tok-4',
+      plugin_name: xssPayload,
+      plugin_id: 'xss-test',
+      plugin_version: '1.0.0',
+      plugin_author: xssPayload,
+      code_hash_short: '1234567890ab',
+      prev_hash_short: null,
+      changed: false,
+      risk_level: 'medium',
+      permissions: [{
+        id: 'external_domains',
+        icon: 'globe',
+        severity: 'medium',
+        title: 'External domains',
+        summary: 'Summary',
+        details: [xssPayload],
+        more_count: 0,
+        note: null,
+      }],
+      theme_mode: 'light',
+      css_theme: 'jasper',
+      accent_color: '#2266cc',
+    });
+    assert('XSS payload renders as text and never executes',
+      !win.__xss
+        && !doc.querySelector('img')
+        && doc.getElementById('tp-title').textContent.includes('<img src=x'));
+
+    // 5. Theming (light + accent)
+    assert('light theme applies .theme-light, data-theme, and --accent',
+      doc.documentElement.classList.contains('theme-light')
+        && doc.documentElement.dataset.theme === 'jasper'
+        && doc.documentElement.style.getPropertyValue('--accent') === '#2266cc');
+
+    // 6. Interactions via mocked Tauri IPC (Cancel, Escape, Trust)
+    const calls = [];
+    const sample = {
+      token: 'tok-cancel',
+      plugin_name: 'Demo',
+      plugin_id: 'demo',
+      plugin_version: '1.0.0',
+      plugin_author: 'A',
+      code_hash_short: '000000000000',
+      prev_hash_short: null,
+      changed: false,
+      risk_level: 'medium',
+      permissions: [{
+        id: 'desktop_only', icon: 'monitor', severity: 'medium',
+        title: 'Desktop only', summary: 'Desktop.', details: ['isDesktopOnly: true'], more_count: 0, note: null,
+      }],
+      theme_mode: 'dark',
+      css_theme: 'jasper',
+      accent_color: null,
+    };
+    const mockInvoke = (cmd, args) => {
+      calls.push({ cmd, args });
+      if (cmd === 'get_plugin_trust_prompt') return Promise.resolve(sample);
+      return Promise.resolve();
+    };
+
+    const wCancel = await reloadFrame(mockInvoke);
+    assert('init invokes ready_plugin_trust_prompt with height',
+      calls.some(c => c.cmd === 'ready_plugin_trust_prompt' && c.args.token === 'tok-cancel' && c.args.height > 100),
+      JSON.stringify(calls));
+    wCancel.document.getElementById('tp-cancel').click();
+    await new Promise(r => setTimeout(r, 20));
+    const cancelCall = calls.find(c => c.cmd === 'resolve_plugin_trust_prompt');
+    assert('Cancel resolves false and disables buttons',
+      cancelCall && cancelCall.args.approved === false
+        && wCancel.document.getElementById('tp-cancel').disabled
+        && wCancel.document.getElementById('tp-trust').disabled,
+      JSON.stringify(cancelCall));
+
+    calls.length = 0;
+    sample.token = 'tok-esc';
+    const wEsc = await reloadFrame(mockInvoke);
+    wEsc.document.dispatchEvent(new wEsc.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await new Promise(r => setTimeout(r, 20));
+    const escCall = calls.find(c => c.cmd === 'resolve_plugin_trust_prompt');
+    assert('Escape resolves false',
+      escCall && escCall.args.token === 'tok-esc' && escCall.args.approved === false,
+      JSON.stringify(escCall));
+
+    calls.length = 0;
+    sample.token = 'tok-trust';
+    const wTrust = await reloadFrame(mockInvoke);
+    wTrust.document.getElementById('tp-trust').click();
+    await new Promise(r => setTimeout(r, 20));
+    const trustCall = calls.find(c => c.cmd === 'resolve_plugin_trust_prompt');
+    assert('Trust button resolves true',
+      trustCall && trustCall.args.token === 'tok-trust' && trustCall.args.approved === true,
+      JSON.stringify(trustCall));
+
+    window.__TEST_DETAILS__ = details;
+    window.__TEST_FAILURES__ = failures;
+    window.__TEST_RESULT__ = failures === 0 ? 'PASS' : 'FAIL';
+  }
+
+  run().catch(err => {
+    details.push({ label: 'fatal error', pass: false, detail: String(err && err.stack || err) });
+    window.__TEST_DETAILS__ = details;
+    window.__TEST_FAILURES__ = failures + 1;
+    window.__TEST_RESULT__ = 'FAIL';
+  });
+  </script>
+</body>
+</html>

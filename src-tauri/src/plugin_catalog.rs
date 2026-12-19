@@ -23,6 +23,7 @@ pub mod compat;
 #[cfg(test)]
 mod fetch_tests;
 pub mod flags;
+pub mod permissions;
 
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;

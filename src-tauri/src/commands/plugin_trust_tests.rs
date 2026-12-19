@@ -28,7 +28,14 @@ impl Fixture {
     fn plain() -> Self {
         Self::new(
             r#"{"id":"my-plugin","name":"My Plugin","version":"1.2.0","author":"Ann"}"#,
-            "one",
+            "require('obsidian');",
+        )
+    }
+
+    fn elevated() -> Self {
+        Self::new(
+            r#"{"id":"my-plugin","name":"My Plugin","version":"1.2.0","author":"Ann","isDesktopOnly":true}"#,
+            r#"require("child_process").exec("ls");"#,
         )
     }
 
@@ -40,7 +47,10 @@ impl Fixture {
         sha256_hex(&read_plugin_main(&self.root, ID).unwrap())
     }
 
-    fn ask(&self, confirm: impl FnOnce(&str) -> bool) -> Result<bool, SettingsError> {
+    fn ask(
+        &self,
+        confirm: impl FnOnce(&TrustPromptPayload) -> bool,
+    ) -> Result<bool, SettingsError> {
         let hash = self.hash();
         self.ask_for(Some(&hash), confirm)
     }
@@ -48,10 +58,18 @@ impl Fixture {
     fn ask_for(
         &self,
         hash: Option<&str>,
-        confirm: impl FnOnce(&str) -> bool,
+        confirm: impl FnOnce(&TrustPromptPayload) -> bool,
     ) -> Result<bool, SettingsError> {
         let root = || Some(self.root.clone());
-        trust_with(&self.config, root, "v1", ID, hash, confirm)
+        trust_with(
+            &self.config,
+            root,
+            "v1",
+            ID,
+            hash,
+            ThemeContext::default(),
+            confirm,
+        )
     }
 
     fn pinned(&self) -> Option<String> {
@@ -59,18 +77,26 @@ impl Fixture {
     }
 }
 
-fn never(_: &str) -> bool {
+fn never(_: &TrustPromptPayload) -> bool {
     panic!("must not ask")
 }
 
-/// The gap this command closes: a plugin calling it through IPC used to be
-/// enough to trust another plugin.
 #[test]
-fn nothing_is_trusted_unless_the_dialog_says_yes() {
+fn clean_plugin_is_trusted_without_prompt() {
     let f = Fixture::plain();
+    assert!(f.ask(never).unwrap());
+    assert_eq!(f.pinned(), Some(f.hash()));
+}
+
+#[test]
+fn elevated_plugin_requires_dialog_approval() {
+    let f = Fixture::elevated();
     let asked = Cell::new(false);
-    let trusted = f.ask(|_| {
+    let trusted = f.ask(|p| {
         asked.set(true);
+        assert_eq!(p.risk_level, RiskLevel::High);
+        assert!(!p.permissions.is_empty());
+        assert_eq!(p.permissions[0].id, "shell");
         false
     });
     assert!(!trusted.unwrap());
@@ -83,7 +109,7 @@ fn nothing_is_trusted_unless_the_dialog_says_yes() {
 
 #[test]
 fn a_missing_or_stale_hash_is_refused_before_asking() {
-    let f = Fixture::plain();
+    let f = Fixture::elevated();
     assert!(f.ask_for(None, never).is_err());
     assert!(f.ask_for(Some("abc"), never).is_err());
     assert_eq!(f.pinned(), None);
@@ -92,17 +118,17 @@ fn a_missing_or_stale_hash_is_refused_before_asking() {
 #[test]
 fn re_enabling_asks_again_only_when_the_code_changed() {
     let f = Fixture::plain();
-    f.ask(|m| {
-        assert!(m.starts_with("Its code will run inside Jasper."), "{m}");
-        true
-    })
-    .unwrap();
+    assert!(f.ask(never).unwrap());
     assert!(f.ask(never).unwrap());
 
     let old = f.pinned();
-    f.write("main.js", "two");
-    let declined = f.ask(|m| {
-        assert!(m.contains("code changed since you trusted it"), "{m}");
+    f.write("main.js", "require('obsidian'); // two");
+    let declined = f.ask(|p| {
+        assert!(p.changed);
+        assert!(p.prev_hash_short.is_some());
+        assert_eq!(p.permissions.len(), 1);
+        assert_eq!(p.permissions[0].id, "code_changed");
+        assert_eq!(p.permissions[0].icon, "refresh-cw");
         false
     });
     assert!(!declined.unwrap());
@@ -111,7 +137,7 @@ fn re_enabling_asks_again_only_when_the_code_changed() {
 
 #[test]
 fn code_swapped_while_the_dialog_is_open_is_not_trusted() {
-    let f = Fixture::plain();
+    let f = Fixture::elevated();
     let result = f.ask(|_| {
         f.write("main.js", "swapped");
         true
@@ -122,7 +148,7 @@ fn code_swapped_while_the_dialog_is_open_is_not_trusted() {
 
 #[test]
 fn a_vault_switch_while_the_dialog_is_open_is_not_trusted() {
-    let f = Fixture::plain();
+    let f = Fixture::elevated();
     let switched = Cell::new(false);
     let result = trust_with(
         &f.config,
@@ -130,6 +156,7 @@ fn a_vault_switch_while_the_dialog_is_open_is_not_trusted() {
         "v1",
         ID,
         Some(&f.hash()),
+        ThemeContext::default(),
         |_| {
             switched.set(true);
             true
@@ -140,17 +167,18 @@ fn a_vault_switch_while_the_dialog_is_open_is_not_trusted() {
 }
 
 #[test]
-fn a_manifest_cannot_reword_the_dialog() {
+fn a_manifest_cannot_reword_or_inject_bidi_into_the_dialog() {
     let name = format!(r"Nice\n\nID: other\u202e{}", "x".repeat(500));
     let f = Fixture::new(
-        &format!(r#"{{"id":"my-plugin","name":"{name}","version":"1\n2"}}"#),
+        &format!(r#"{{"id":"my-plugin","name":"{name}","version":"1\n2","isDesktopOnly":true}}"#),
         "one",
     );
-    f.ask(|m| {
-        assert_eq!(m.matches("\nID: ").count(), 1, "{m}");
-        assert!(m.contains("\nID: my-plugin\n"), "{m}");
-        assert!(!m.contains('\u{202e}'));
-        assert!(m.len() < 700, "{}", m.len());
+    f.ask(|p| {
+        assert_eq!(p.plugin_id, "my-plugin");
+        assert!(!p.plugin_name.contains('\u{202e}'));
+        assert!(!p.plugin_name.contains('\n'));
+        assert!(p.plugin_name.chars().count() <= MAX_SHOWN + 1);
+        assert!(!p.plugin_version.contains('\n'));
         true
     })
     .unwrap();
@@ -163,56 +191,139 @@ fn a_manifest_naming_another_id_is_refused() {
 }
 
 #[test]
-fn missing_features_are_listed() {
-    let f = Fixture::new(
-        r#"{"id":"my-plugin","name":"P","isDesktopOnly":true}"#,
-        r#"require("child_process")"#,
-    );
-    f.ask(|m| {
-        assert!(m.contains("desktop-only"), "{m}");
-        assert!(m.contains("child_process"), "{m}");
-        true
-    })
-    .unwrap();
-}
-
-/// Changed code keeps what the plugin could reach, so the dialog must say it.
-#[test]
-fn kept_connections_are_named_when_the_code_changed() {
+fn kept_connections_are_shown_when_the_code_changed() {
     let f = Fixture::plain();
-    f.ask(|m| {
-        assert!(!m.contains("permission to connect"), "{m}");
-        true
-    })
-    .unwrap();
+    assert!(f.ask(never).unwrap());
+
     let mut cfg = f.config.lock().unwrap();
     let saved = cfg.plugin_permissions.entry("v1".into()).or_default();
     let keys = saved.connect.entry(ID.into()).or_default();
     keys.insert("localhost:11434".into());
     drop(cfg);
-    f.write("main.js", "two");
-    f.ask(|m| {
-        assert!(
-            m.contains("permission to connect to: localhost:11434."),
-            "{m}"
-        );
+
+    f.write("main.js", "require('obsidian'); // v2");
+    f.ask(|p| {
+        assert!(p.changed);
+        let kept = p
+            .permissions
+            .iter()
+            .find(|i| i.id == "kept_connections")
+            .expect("expected kept_connections card");
+        assert!(kept.details.contains(&"localhost:11434".to_owned()));
         true
     })
     .unwrap();
+}
+
+#[test]
+fn theme_context_filters_community_themes_and_invalid_accents() {
+    let cfg = GlobalConfig {
+        theme: "light".into(),
+        css_theme: "evil-community-theme".into(),
+        ..Default::default()
+    };
+    let mut vcfg = serde_json::Map::new();
+    vcfg.insert("accent_color".into(), serde_json::json!("#2266cc"));
+    let t = theme_context(&cfg, &vcfg);
+    assert_eq!(t.theme_mode, "light");
+    assert_eq!(t.css_theme, "jasper");
+    assert_eq!(t.accent_color.as_deref(), Some("#2266cc"));
+
+    vcfg.insert(
+        "accent_color".into(),
+        serde_json::json!("red; background:url(x)"),
+    );
+    assert_eq!(theme_context(&cfg, &vcfg).accent_color, None);
+}
+
+#[test]
+fn prompt_auth_rejects_wrong_label_wrong_token_and_replay() {
+    let (tx, rx) = mpsc::channel();
+    let f = Fixture::elevated();
+    let manifest = load_manifest(&plugins_dir(&f.root).join(ID).join(MANIFEST_FILE)).unwrap();
+    let mut payload = build_prompt_payload(
+        &manifest,
+        &f.hash(),
+        None,
+        Vec::new(),
+        &[],
+        &[],
+        ThemeContext::default(),
+    );
+    payload.token = "secret-token".into();
+    let slot = Mutex::new(Some(ActivePrompt {
+        label: "plugin-trust-a1".into(),
+        owner_label: "main".into(),
+        token: "secret-token".into(),
+        payload,
+        tx,
+    }));
+
+    assert!(get_prompt_for(&slot, "main").is_err());
+    assert!(get_prompt_for(&slot, "plugin-trust-other").is_err());
+    assert!(get_prompt_for(&slot, "plugin-trust-a1").is_ok());
+
+    assert!(resolve_prompt_state(&slot, "main", "secret-token", true).is_err());
+    assert!(resolve_prompt_state(&slot, "plugin-trust-a1", "wrong", true).is_err());
+    assert!(resolve_prompt_state(&slot, "plugin-trust-a1", "secret-token", true).is_ok());
+    assert!(rx.recv().unwrap());
+    // Replay after consumption fails.
+    assert!(resolve_prompt_state(&slot, "plugin-trust-a1", "secret-token", true).is_err());
+}
+
+#[test]
+fn destroying_prompt_window_resolves_false() {
+    let (tx, rx) = mpsc::channel();
+    let f = Fixture::plain();
+    let manifest = load_manifest(&plugins_dir(&f.root).join(ID).join(MANIFEST_FILE)).unwrap();
+    let payload = build_prompt_payload(
+        &manifest,
+        &f.hash(),
+        None,
+        Vec::new(),
+        &[],
+        &[],
+        ThemeContext::default(),
+    );
+    let slot = Mutex::new(Some(ActivePrompt {
+        label: "plugin-trust-close".into(),
+        owner_label: "main".into(),
+        token: "tok".into(),
+        payload,
+        tx,
+    }));
+
+    assert!(!destroy_prompt_state(&slot, "plugin-trust-other"));
+    assert!(destroy_prompt_state(&slot, "plugin-trust-close"));
+    assert!(!rx.recv().unwrap());
 }
 
 #[test]
 fn jasper_permissions_and_kept_exec_grants_are_shown_and_clipped() {
     let f = Fixture::new(
         r#"{"id":"my-plugin","name":"J","jasper":{"apiVersion":"1","runtime":"worker","permissions":{"net":["api.example.com\nfake"],"exec":["git"],"fs":["pick-read"]}}}"#,
-        "one",
+        "require('jasper');",
     );
-    f.ask(|m| {
-        assert!(m.contains("runs in an isolated worker"), "{m}");
-        assert!(m.contains("net: api.example.com"), "{m}");
-        assert!(!m.contains("\nfake"), "{m}");
-        assert!(m.contains("exec: git"), "{m}");
-        assert!(m.contains("fs: pick-read"), "{m}");
+    f.ask(|p| {
+        assert_eq!(p.risk_level, RiskLevel::High);
+        let prog = p.permissions.iter().find(|i| i.id == "programs").unwrap();
+        assert!(prog.details.contains(&"git".to_owned()));
+        let ext = p
+            .permissions
+            .iter()
+            .find(|i| i.id == "external_domains")
+            .unwrap();
+        assert!(ext.details.iter().any(|d| d.contains("api.example.com")));
+        assert!(ext.details.iter().all(|d| !d.contains('\n')));
+        let fs_item = p.permissions.iter().find(|i| i.id == "filesystem").unwrap();
+        assert!(fs_item.details.contains(&"pick-read".to_owned()));
+        let worker = p
+            .permissions
+            .iter()
+            .find(|i| i.id == "jasper_worker")
+            .unwrap();
+        assert_eq!(worker.severity, RiskLevel::Low);
+        assert!(worker.details.contains(&"runtime: worker".to_owned()));
         true
     })
     .unwrap();
@@ -225,9 +336,37 @@ fn jasper_permissions_and_kept_exec_grants_are_shown_and_clipped() {
         .or_default()
         .insert("/usr/bin/git".into());
     drop(cfg);
-    f.write("main.js", "two");
-    f.ask(|m| {
-        assert!(m.contains("permission to run: /usr/bin/git."), "{m}");
+
+    f.write("main.js", "require('jasper'); // v2");
+    f.ask(|p| {
+        assert!(p.changed);
+        let kept = p
+            .permissions
+            .iter()
+            .find(|i| i.id == "kept_exec_grants")
+            .expect("expected kept_exec_grants card");
+        assert_eq!(kept.severity, RiskLevel::High);
+        assert!(kept.details.contains(&"/usr/bin/git".to_owned()));
+        true
+    })
+    .unwrap();
+}
+
+#[test]
+fn clean_worker_auto_trusts_first_and_prompts_on_code_change() {
+    let f = Fixture::new(
+        r#"{"id":"my-plugin","name":"Clean Worker","jasper":{"apiVersion":"1","runtime":"worker","permissions":{}}}"#,
+        "require('jasper');",
+    );
+    assert!(f.ask(never).unwrap());
+    assert_eq!(f.pinned(), Some(f.hash()));
+
+    f.write("main.js", "require('jasper'); // updated");
+    f.ask(|p| {
+        assert!(p.changed);
+        let ids: Vec<&str> = p.permissions.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, vec!["code_changed", "jasper_worker"]);
+        assert_eq!(p.risk_level, RiskLevel::High);
         true
     })
     .unwrap();

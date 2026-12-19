@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="jasper" class="theme-dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="color-scheme" content="light dark">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Plugin Permissions Review — Jasper</title>
+  <link rel="stylesheet" href="styles/base.css">
+  <link rel="stylesheet" href="styles/themes.css">
+  <link rel="stylesheet" href="styles/trust_prompt.css">
+</head>
+<body class="tp-shell">
+  <header class="tp-header" id="tp-header">
+    <div class="tp-header-top">
+      <div class="tp-header-icon" id="tp-header-icon" aria-hidden="true"></div>
+      <div class="tp-header-titles">
+        <div class="tp-title-row">
+          <h1 class="tp-title" id="tp-title">Review plugin permissions</h1>
+          <span class="tp-risk-pill" id="tp-risk-pill" hidden></span>
+        </div>
+        <p class="tp-meta" id="tp-meta"></p>
+      </div>
+    </div>
+    <div class="tp-changed-banner" id="tp-changed-banner" hidden>
+      <span class="tp-changed-icon" id="tp-changed-icon" aria-hidden="true"></span>
+      <div class="tp-changed-text">
+        <strong id="tp-changed-heading">This plugin's code changed</strong>
+        <p id="tp-changed-detail"></p>
+      </div>
+    </div>
+  </header>
+
+  <main class="tp-body" id="tp-body">
+    <div class="tp-section-head">
+      <h2 class="tp-section-title" id="tp-section-title">Permissions detected</h2>
+    </div>
+    <ul class="tp-list" id="tp-list" role="list"></ul>
+    <p class="tp-consent-note" id="tp-consent-note">
+      Community plugins run inside Jasper with access to this vault. Static analysis shows what
+      was found in the plugin bundle — continue only if you trust this plugin and its author.
+    </p>
+  </main>
+
+  <footer class="tp-footer" id="tp-footer">
+    <span class="tp-footer-hint" id="tp-footer-hint">Press Esc to cancel</span>
+    <div class="tp-footer-actions">
+      <button id="tp-cancel" type="button" class="settings-btn" autofocus>Cancel</button>
+      <button id="tp-trust" type="button" class="settings-btn primary">Trust &amp; Enable</button>
+    </div>
+  </footer>
+
+  <script src="vendor/lucide-icons.bundle.js"></script>
+  <script src="js/ui/trust_prompt.js"></script>
+</body>
+</html>

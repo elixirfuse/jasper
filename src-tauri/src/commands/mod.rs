@@ -34,10 +34,16 @@ pub mod paste;
 pub mod periodic;
 /// Community plugin catalog: browse, install, update (GitHub-only).
 pub mod plugin_catalog;
+/// Capability-gated plugin subprocess runner (`child_process`, `jasper.exec`).
+pub mod plugin_exec;
+/// Native-picker outside-vault capability handle commands for plugins.
+pub mod plugin_fs;
 /// Plugin `requestUrl`, its connection questions and the Settings list.
 pub mod plugin_permissions;
 /// Trusting a community plugin: the native confirm and the pinned hash.
 pub mod plugin_trust;
+/// Capability token commands for isolated Worker-runtime Jasper plugins.
+pub mod plugin_worker;
 /// Tauri command handlers for the plugin system (discovery/listing).
 pub mod plugins;
 /// Tauri command handlers for Jasper Publish.
@@ -92,8 +98,11 @@ pub use meta_snapshot::*;
 pub use paste::*;
 pub use periodic::*;
 pub use plugin_catalog::*;
+pub use plugin_exec::*;
+pub use plugin_fs::*;
 pub use plugin_permissions::*;
 pub use plugin_trust::*;
+pub use plugin_worker::*;
 pub use plugins::*;
 pub use publish::*;
 pub use recovery::*;

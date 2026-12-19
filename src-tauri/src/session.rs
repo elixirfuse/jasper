@@ -78,6 +78,12 @@ pub struct VaultSession {
     /// Addresses plugins reached in this vault, and unsaved answers. Replaced,
     /// not emptied, on teardown: a request still running keeps its own.
     plugin_net: Mutex<Arc<crate::plugin_net::NetSession>>,
+    /// Subprocesses spawned by plugins in this vault. Stopped and replaced on teardown.
+    plugin_exec: Mutex<Arc<crate::plugin_exec::ExecSession>>,
+    /// Scoped outside-vault capability handles minted via native pickers.
+    plugin_fs: Mutex<Arc<crate::plugin_fs_handles::PluginFsHandles>>,
+    /// Unforgeable capability tokens for isolated Worker-runtime Jasper plugins.
+    plugin_tokens: Mutex<Arc<crate::plugin_tokens::PluginTokenRegistry>>,
     /// Cloud sync for this vault: the background thread, when one is running.
     #[cfg(feature = "sync")]
     pub(crate) sync: crate::sync::cloud::runner::SyncSlots,
@@ -105,6 +111,9 @@ impl VaultSession {
             publish: Default::default(),
             core_plugins_lock: Mutex::new(()),
             plugin_net: Default::default(),
+            plugin_exec: Default::default(),
+            plugin_fs: Default::default(),
+            plugin_tokens: Default::default(),
             #[cfg(feature = "sync")]
             sync: Default::default(),
         }
@@ -178,11 +187,36 @@ impl VaultSession {
         self.import.reset();
         self.export.reset();
         self.publish.reset();
-        *self.plugin_net.lock().unwrap_or_else(|e| e.into_inner()) = Arc::default();
+        let old_net =
+            std::mem::take(&mut *self.plugin_net.lock().unwrap_or_else(|e| e.into_inner()));
+        old_net.streams.abort_all();
+        let old_exec =
+            std::mem::take(&mut *self.plugin_exec.lock().unwrap_or_else(|e| e.into_inner()));
+        old_exec.stop_all();
+        self.plugin_fs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.plugin_tokens
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 
     pub(crate) fn plugin_net(&self) -> Arc<crate::plugin_net::NetSession> {
         Arc::clone(&self.plugin_net.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    pub(crate) fn plugin_exec(&self) -> Arc<crate::plugin_exec::ExecSession> {
+        Arc::clone(&self.plugin_exec.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    pub(crate) fn plugin_fs(&self) -> Arc<crate::plugin_fs_handles::PluginFsHandles> {
+        Arc::clone(&self.plugin_fs.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    pub(crate) fn plugin_tokens(&self) -> Arc<crate::plugin_tokens::PluginTokenRegistry> {
+        Arc::clone(&self.plugin_tokens.lock().unwrap_or_else(|e| e.into_inner()))
     }
 }
 

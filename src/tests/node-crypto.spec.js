@@ -191,7 +191,7 @@ test('key, cipher and KDF members throw; network and process modules stay refuse
     const req = _evalPlugin('module.exports = require;', 'crypto-probe', '', null);
     const c = req('crypto');
     const members = {};
-    for (const name of ['createHmac', 'createCipheriv', 'createDecipheriv', 'createSign', 'sign',
+    for (const name of ['createCipheriv', 'createDecipheriv', 'createSign', 'sign',
       'generateKeyPairSync', 'createPrivateKey', 'pbkdf2Sync', 'scryptSync', 'hkdfSync',
       'createECDH', 'publicEncrypt', 'privateDecrypt']) {
       try { c[name](); members[name] = 'no throw'; } catch (e) {
@@ -199,7 +199,7 @@ test('key, cipher and KDF members throw; network and process modules stay refuse
       }
     }
     const modules = {};
-    for (const name of ['net', 'node:net', 'child_process', 'tls', 'vm', 'http', 'https', 'electron', '@codemirror/collab']) {
+    for (const name of ['net', 'node:net', 'tls', 'vm', '@codemirror/collab']) {
       try { req(name); modules[name] = 'loaded'; } catch (e) { modules[name] = e.code; }
     }
     return { members, modules, noKeyStore: typeof c.KeyObject === 'undefined' && typeof c.Cipher === 'undefined' };
@@ -207,6 +207,44 @@ test('key, cipher and KDF members throw; network and process modules stay refuse
   for (const [name, v] of Object.entries(r.members)) expect(v, name).toBe('refused');
   for (const [name, v] of Object.entries(r.modules)) expect(v, name).toBe('JASPER_UNSUPPORTED_MODULE');
   expect(r.noKeyStore).toBe(true);
+});
+
+// RFC 2202 / RFC 4231 vectors for pure-JS RFC 2104 HMAC.
+test('createHmac matches RFC 2202/4231 vectors, long keys, chunks, and finalization', async ({ page }) => {
+  await page.goto('/index.html');
+  const r = await page.evaluate(() => {
+    const c = _evalPlugin('module.exports = require("crypto");', 'hmac-probe', '', null);
+    const code = fn => { try { fn(); return 'no throw'; } catch (e) { return e.code || e.name; } };
+    const key20 = new Uint8Array(20).fill(0x0b);
+    const longKey = new Uint8Array(131).fill(0xaa);
+    const longData = 'Test Using Larger Than Block-Size Key - Hash Key First';
+    const h = c.createHmac('sha256', key20);
+    h.update('Hi ');
+    h.update('There');
+    const chunked = h.digest('hex');
+    return {
+      md5: c.createHmac('md5', new Uint8Array(16).fill(0x0b)).update('Hi There').digest('hex'),
+      sha1: c.createHmac('sha1', key20).update('Hi There').digest('hex'),
+      sha256: c.createHmac('sha256', key20).update('Hi There').digest('hex'),
+      sha384: c.createHmac('sha384', key20).update('Hi There').digest('hex'),
+      sha512: c.createHmac('sha512', key20).update('Hi There').digest('hex'),
+      sha256Long: c.createHmac('sha256', longKey).update(longData).digest('hex'),
+      chunked,
+      digestTwice: code(() => h.digest('hex')),
+      updateAfter: code(() => h.update('x')),
+    };
+  });
+  expect(r).toEqual({
+    md5: '9294727a3638bb1c13f48ef8158bfc9d',
+    sha1: 'b617318655057264e28bc0b6fb378c8ef146be00',
+    sha256: 'b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7',
+    sha384: 'afd03944d84895626b0825f4ab46907f15f9dadbe4101ec682aa034c7cebc59cfaea9ea9076ede7f4af152e8b2fa9cb6',
+    sha512: '87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854',
+    sha256Long: '60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54',
+    chunked: 'b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7',
+    digestTwice: 'ERR_CRYPTO_HASH_FINALIZED',
+    updateAfter: 'ERR_CRYPTO_HASH_FINALIZED',
+  });
 });
 
 // Copilot's own use, verbatim apart from names (copilot 2026-12 bundle):

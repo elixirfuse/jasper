@@ -4,7 +4,7 @@
    requires it at eval). Only what any page script can already do with Web
    Crypto: random values, the page's own `crypto`/`subtle`, synchronous
    digests (pure JS, because Web Crypto's digest is async and Node's is not)
-   and a constant-time compare. No IPC, no native code, no key storage.
+   and a constant-time compare, plus pure-JS RFC 2104 createHmac. No IPC, no native code, no key storage.
    Members that would need more (ciphers, signing, key objects, KDFs,
    Diffie-Hellman) throw ERR_NOT_SUPPORTED. Never add a member with native or
    key-storage capability (AGENTS.md, plugin compat scanner rule).
@@ -311,6 +311,44 @@
       }
     }
 
+    // ── RFC 2104 HMAC (pure JS over the existing Hash class) ─────────────
+    class Hmac {
+      constructor(algorithm, key) {
+        const alg = _algorithm(algorithm);
+        const raw = _bytes(key, 'utf8', 'key');
+        const size = alg.block;
+        const k = new Uint8Array(size);
+        if (raw.length > size) {
+          const hashed = new Hash(algorithm).update(raw).digest();
+          k.set(hashed);
+        } else {
+          k.set(raw);
+        }
+        const ipad = new Uint8Array(size);
+        this._opad = new Uint8Array(size);
+        for (let i = 0; i < size; i++) {
+          ipad[i] = k[i] ^ 0x36;
+          this._opad[i] = k[i] ^ 0x5c;
+        }
+        this._algorithm = algorithm;
+        this._inner = new Hash(algorithm).update(ipad);
+        this._done = false;
+      }
+
+      update(data, encoding) {
+        if (this._done) throw _err(Error, 'ERR_CRYPTO_HASH_FINALIZED', 'Digest already called');
+        this._inner.update(data, encoding);
+        return this;
+      }
+
+      digest(encoding) {
+        if (this._done) throw _err(Error, 'ERR_CRYPTO_HASH_FINALIZED', 'Digest already called');
+        this._done = true;
+        const innerDigest = this._inner.digest();
+        return new Hash(this._algorithm).update(this._opad).update(innerDigest).digest(encoding);
+      }
+    }
+
     // ── Randomness: the page's own CSPRNG ──────────────────────────────
     function _fillRandom(view) {
       // getRandomValues refuses more than 65,536 bytes per call.
@@ -376,6 +414,8 @@
     const mod = {
       createHash: (algorithm) => new Hash(algorithm),
       Hash,
+      createHmac: (algorithm, key) => new Hmac(algorithm, key),
+      Hmac,
       getHashes: () => HASHES.slice(),
       randomBytes,
       randomFillSync,
@@ -387,7 +427,7 @@
     };
     // Node members that hold keys, run ciphers or derive key material.
     // Present only to fail with a clear reason instead of "not a function".
-    for (const name of ('createHmac createCipheriv createDecipheriv createSign createVerify sign verify '
+    for (const name of ('createCipheriv createDecipheriv createSign createVerify sign verify '
       + 'generateKey generateKeySync generateKeyPair generateKeyPairSync createPrivateKey createPublicKey '
       + 'createSecretKey pbkdf2 pbkdf2Sync scrypt scryptSync hkdf hkdfSync createDiffieHellman '
       + 'createDiffieHellmanGroup getDiffieHellman createECDH diffieHellman publicEncrypt publicDecrypt '

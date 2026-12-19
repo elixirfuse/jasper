@@ -349,6 +349,24 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // ── Programs plugins may run (plugin_exec.rs) ──
+  pluginExecStatus() {
+    return window.__TAURI__.core.invoke('plugin_exec_status')
+      .catch(err => { throw _normaliseError(err); });
+  },
+  killPluginExec(procId) {
+    return window.__TAURI__.core.invoke('plugin_exec_kill', { procId })
+      .catch(err => { throw _normaliseError(err); });
+  },
+  stopPluginExec(pluginId) {
+    return window.__TAURI__.core.invoke('plugin_exec_stop_plugin', { pluginId })
+      .catch(err => { throw _normaliseError(err); });
+  },
+  revokePluginExec(pluginId, programPath) {
+    return window.__TAURI__.core.invoke('plugin_exec_revoke', { pluginId, programPath })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // Delete an installed community plugin's folder under
   // <vaultRoot>/.jasper/plugins/<id>/`. Idempotent — a missing folder is a
   // no-op. The caller drops the id from the enabled list separately.

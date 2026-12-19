@@ -1,0 +1,608 @@
+//! Capability-gated subprocess runner for plugins (`child_process`, `jasper.exec`).
+//!
+//! Security invariants (see `docs/PLUGIN_PERMISSIONS.md` §5):
+//! - Binaries are resolved by Rust and pinned by canonical path; a binary
+//!   inside the open vault is REFUSED so a synced vault cannot supply code.
+//! - No implicit shell: `exec()` / `shell: true` and known shells/interpreters
+//!   classify as [`ExecLevel::ShellOrInterpreter`] (Level 4, stronger warning).
+//! - Working directory stays strictly inside the vault root.
+//! - Environment starts empty (`env_clear()`) with a strict allowlist; loader
+//!   and injection variables (`LD_*`, `DYLD_*`, `NODE_OPTIONS`, `GIT_SSH_COMMAND`,
+//!   etc.) are dropped from both inherited and plugin-supplied env maps.
+//! - Process count, argument count/size, output size, and runtime are capped.
+//! - Process trees are killed on disable, revoke, vault close, or quit.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+pub const MAX_RUNNING_PROCS: usize = 8;
+pub const MAX_ARGS: usize = 256;
+pub const MAX_ARG_BYTES: usize = 32 * 1024;
+pub const MAX_TOTAL_ARGS_BYTES: usize = 256 * 1024;
+pub const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_STDIN_CHUNK: usize = 1024 * 1024;
+pub const DEFAULT_TIMEOUT_SECS: u64 = 120;
+pub const MAX_TIMEOUT_SECS: u64 = 600;
+pub const MAX_RECENT_RUNS: usize = 50;
+pub const MAX_DENIALS: u32 = 3;
+
+const INHERIT_ENV: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "TMP",
+    "TEMP",
+    "TMPDIR",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "SYSTEMROOT",
+    "WINDIR",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "SSH_AUTH_SOCK",
+    "XDG_CONFIG_HOME",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "DEVELOPER_DIR",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_NOSYSTEM",
+];
+
+const BLOCKED_EXTRA_EXACT: &[&str] = &[
+    "NODE_OPTIONS",
+    "NODE_EXTRA_CA_CERTS",
+    "RUBYOPT",
+    "PERL5OPT",
+    "BASH_ENV",
+    "ENV",
+    "ZDOTDIR",
+    "IFS",
+    "PROMPT_COMMAND",
+    "GIT_SSH_COMMAND",
+    "GIT_EXEC_PATH",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_PAGER",
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+];
+
+const LEVEL4_PROGRAMS: &[&str] = &[
+    "sh",
+    "bash",
+    "zsh",
+    "dash",
+    "fish",
+    "csh",
+    "tcsh",
+    "ksh",
+    "cmd",
+    "powershell",
+    "pwsh",
+    "node",
+    "deno",
+    "bun",
+    "python",
+    "python2",
+    "python3",
+    "ruby",
+    "perl",
+    "php",
+    "lua",
+    "osascript",
+    "wscript",
+    "cscript",
+    "claude",
+    "codex",
+    "env",
+    "xargs",
+    "find",
+    "awk",
+    "sed",
+];
+
+#[cfg(unix)]
+const FALLBACK_BIN_DIRS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecLevel {
+    /// Level 3: one named non-shell executable (e.g., `git`).
+    Program,
+    /// Level 4: shell, interpreter, or AI agent (full access to computer).
+    ShellOrInterpreter,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecSpawnRequest {
+    pub program: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    pub cwd: Option<String>,
+    pub env: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    pub shell: bool,
+    pub timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunningProcInfo {
+    pub proc_id: String,
+    pub plugin_id: String,
+    pub program: String,
+    pub args_preview: String,
+    pub pid: u32,
+    pub started_at_ms: u64,
+    pub level: ExecLevel,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentRunInfo {
+    pub plugin_id: String,
+    pub program: String,
+    pub args_preview: String,
+    pub exit_code: Option<i32>,
+    pub started_at_ms: u64,
+    pub ended_at_ms: u64,
+    pub level: ExecLevel,
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub fn validate_args(args: &[String]) -> Result<(), String> {
+    if args.len() > MAX_ARGS {
+        return Err(format!("too many arguments (max {MAX_ARGS})"));
+    }
+    let mut total = 0usize;
+    for a in args {
+        if a.contains('\0') {
+            return Err("argument contains NUL byte".to_owned());
+        }
+        if a.len() > MAX_ARG_BYTES {
+            return Err(format!(
+                "argument exceeds max length ({MAX_ARG_BYTES} bytes)"
+            ));
+        }
+        total = total.saturating_add(a.len());
+        if total > MAX_TOTAL_ARGS_BYTES {
+            return Err(format!(
+                "total arguments exceed max size ({MAX_TOTAL_ARGS_BYTES} bytes)"
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn clamp_timeout(timeout_ms: Option<u64>) -> Duration {
+    let secs = timeout_ms
+        .map(|ms| ms.div_ceil(1000))
+        .unwrap_or(DEFAULT_TIMEOUT_SECS)
+        .clamp(1, MAX_TIMEOUT_SECS);
+    Duration::from_secs(secs)
+}
+
+pub fn args_preview(args: &[String]) -> String {
+    let joined = args.join(" ");
+    let clean = jasper_core::security::single_line_display(&joined);
+    if clean.chars().count() <= 160 {
+        clean
+    } else {
+        let cut: String = clean.chars().take(160).collect();
+        format!("{cut}…")
+    }
+}
+
+pub fn classify_program(path: &Path, shell_flag: bool) -> ExecLevel {
+    if shell_flag {
+        return ExecLevel::ShellOrInterpreter;
+    }
+    let full = path.to_string_lossy();
+    let name = full
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    for ext in [".cmd", ".bat", ".ps1", ".vbs", ".js"] {
+        if name.ends_with(ext) {
+            return ExecLevel::ShellOrInterpreter;
+        }
+    }
+    let stem = name.strip_suffix(".exe").unwrap_or(&name);
+    if LEVEL4_PROGRAMS.contains(&stem) {
+        ExecLevel::ShellOrInterpreter
+    } else {
+        ExecLevel::Program
+    }
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn find_candidate(program: &str) -> Option<PathBuf> {
+    if program.contains('/') || program.contains('\\') {
+        let p = PathBuf::from(program);
+        return is_executable_file(&p).then_some(p);
+    }
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    #[cfg(unix)]
+    for extra in FALLBACK_BIN_DIRS {
+        let p = PathBuf::from(extra);
+        if !dirs.contains(&p) {
+            dirs.push(p);
+        }
+    }
+    for dir in dirs {
+        let candidate = dir.join(program);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+        #[cfg(windows)]
+        for ext in [".exe", ".cmd", ".bat"] {
+            let with_ext = dir.join(format!("{program}{ext}"));
+            if is_executable_file(&with_ext) {
+                return Some(with_ext);
+            }
+        }
+    }
+    None
+}
+
+/// Resolve `program` to a canonical executable strictly OUTSIDE `vault_root`.
+pub fn resolve_program(
+    program: &str,
+    vault_root: &Path,
+    shell_flag: bool,
+) -> Result<(PathBuf, ExecLevel), String> {
+    if program.is_empty() || program.contains('\0') || program.chars().any(|c| c.is_control()) {
+        return Err("invalid program name".to_owned());
+    }
+    let target = if shell_flag {
+        #[cfg(unix)]
+        {
+            "/bin/sh".to_owned()
+        }
+        #[cfg(windows)]
+        {
+            std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_owned())
+        }
+    } else {
+        program.to_owned()
+    };
+    let found = find_candidate(&target).ok_or_else(|| format!("program not found: {target}"))?;
+    let canon = std::fs::canonicalize(&found)
+        .map_err(|e| format!("cannot resolve program {target}: {e}"))?;
+    if !is_executable_file(&canon) {
+        return Err(format!("program is not an executable file: {target}"));
+    }
+    let canon_vault =
+        std::fs::canonicalize(vault_root).unwrap_or_else(|_| vault_root.to_path_buf());
+    if canon.starts_with(&canon_vault) {
+        return Err("refusing to run an executable located inside the vault".to_owned());
+    }
+    let level = classify_program(&canon, shell_flag);
+    Ok((canon, level))
+}
+
+/// Resolve working directory strictly inside `vault_root`.
+pub fn resolve_cwd(vault_root: &Path, cwd: Option<&str>) -> Result<PathBuf, String> {
+    let canon_vault =
+        std::fs::canonicalize(vault_root).map_err(|e| format!("invalid vault root: {e}"))?;
+    let Some(raw) = cwd.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(canon_vault);
+    };
+    let p = Path::new(raw);
+    let rel = if p.is_absolute() {
+        let canon = std::fs::canonicalize(p)
+            .map_err(|_| "working directory must exist inside the vault".to_owned())?;
+        if !canon.starts_with(&canon_vault) {
+            return Err("working directory must stay inside the vault".to_owned());
+        }
+        if !canon.is_dir() {
+            return Err("working directory is not a folder".to_owned());
+        }
+        return Ok(canon);
+    } else {
+        raw.replace('\\', "/")
+    };
+    let resolved = crate::security::resolve_in_vault(&canon_vault, &rel)
+        .map_err(|e| format!("invalid working directory: {e}"))?;
+    if !resolved.is_dir() {
+        return Err("working directory is not a folder".to_owned());
+    }
+    Ok(resolved)
+}
+
+fn is_blocked_env_key(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    upper.starts_with("LD_")
+        || upper.starts_with("DYLD_")
+        || upper.starts_with("PYTHON")
+        || BLOCKED_EXTRA_EXACT.iter().any(|b| *b == upper)
+}
+
+pub fn build_sanitized_env(extra: Option<&BTreeMap<String, String>>) -> BTreeMap<String, String> {
+    let mut env = BTreeMap::new();
+    for key in INHERIT_ENV {
+        if let Ok(val) = std::env::var(key) {
+            env.insert((*key).to_owned(), val);
+        }
+    }
+    if let Some(map) = extra {
+        for (k, v) in map {
+            if k.is_empty()
+                || k.contains('\0')
+                || k.contains('=')
+                || v.contains('\0')
+                || is_blocked_env_key(k)
+            {
+                continue;
+            }
+            env.insert(k.clone(), v.clone());
+        }
+    }
+    env
+}
+
+/// Configure `cmd` in its own process group so stopping kills child processes too.
+pub fn configure_process_group(cmd: &mut Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        extern "C" {
+            fn setpgid(pid: i32, pgid: i32) -> i32;
+        }
+        unsafe {
+            cmd.pre_exec(|| {
+                if setpgid(0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0000_0200); // CREATE_NEW_PROCESS_GROUP
+    }
+}
+
+pub fn kill_process_tree(pid: u32, child: &Arc<Mutex<Option<Child>>>, killed: &Arc<AtomicBool>) {
+    killed.store(true, Ordering::SeqCst);
+    #[cfg(unix)]
+    {
+        if pid == 0 || pid > i32::MAX as u32 {
+            if let Some(c) = child.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                let _ = c.kill();
+            }
+            return;
+        }
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        const SIGTERM: i32 = 15;
+        const SIGKILL: i32 = 9;
+        let pgid = -(pid as i32);
+        unsafe {
+            kill(pgid, SIGTERM);
+        }
+        std::thread::sleep(Duration::from_millis(120));
+        if let Some(c) = child.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            if c.try_wait().ok().flatten().is_none() {
+                unsafe {
+                    kill(pgid, SIGKILL);
+                }
+                let _ = c.kill();
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if let Some(c) = child.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            let _ = c.kill();
+        }
+    }
+}
+
+struct RunningProc {
+    info: RunningProcInfo,
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
+    child: Arc<Mutex<Option<Child>>>,
+    killed: Arc<AtomicBool>,
+}
+
+type ProcKillTarget = (u32, Arc<Mutex<Option<Child>>>, Arc<AtomicBool>);
+
+#[derive(Default)]
+struct ExecState {
+    running: HashMap<String, RunningProc>,
+    recent: VecDeque<RecentRunInfo>,
+    denials: HashMap<(String, String), u32>,
+}
+
+/// Per-vault subprocess registry. Replaced on teardown (after `stop_all`).
+#[derive(Default)]
+pub struct ExecSession(Mutex<ExecState>);
+
+impl ExecSession {
+    fn state(&self) -> MutexGuard<'_, ExecState> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn is_denied(&self, plugin_id: &str, canon_path: &str) -> bool {
+        self.state()
+            .denials
+            .get(&(plugin_id.to_owned(), canon_path.to_owned()))
+            .is_some_and(|&n| n >= MAX_DENIALS)
+    }
+
+    pub fn record_denial(&self, plugin_id: &str, canon_path: &str) {
+        let mut s = self.state();
+        let entry = s
+            .denials
+            .entry((plugin_id.to_owned(), canon_path.to_owned()))
+            .or_default();
+        *entry = entry.saturating_add(1);
+    }
+
+    pub fn can_spawn(&self) -> bool {
+        self.state().running.len() < MAX_RUNNING_PROCS
+    }
+
+    pub fn register(
+        &self,
+        info: RunningProcInfo,
+        stdin: Option<ChildStdin>,
+        child: Child,
+    ) -> (Arc<Mutex<Option<Child>>>, Arc<AtomicBool>) {
+        let child_arc = Arc::new(Mutex::new(Some(child)));
+        let killed = Arc::new(AtomicBool::new(false));
+        let proc_id = info.proc_id.clone();
+        self.state().running.insert(
+            proc_id,
+            RunningProc {
+                info,
+                stdin: Arc::new(Mutex::new(stdin)),
+                child: Arc::clone(&child_arc),
+                killed: Arc::clone(&killed),
+            },
+        );
+        (child_arc, killed)
+    }
+
+    pub fn write_stdin(&self, proc_id: &str, data: &[u8], close: bool) -> Result<(), String> {
+        if data.len() > MAX_STDIN_CHUNK {
+            return Err(format!("stdin chunk exceeds max ({MAX_STDIN_CHUNK} bytes)"));
+        }
+        let stdin_arc = self
+            .state()
+            .running
+            .get(proc_id)
+            .map(|p| Arc::clone(&p.stdin))
+            .ok_or_else(|| "process not found".to_owned())?;
+        let mut guard = stdin_arc.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(stdin) = guard.as_mut() {
+            if !data.is_empty() {
+                stdin
+                    .write_all(data)
+                    .map_err(|e| format!("stdin write failed: {e}"))?;
+                let _ = stdin.flush();
+            }
+        }
+        if close {
+            *guard = None;
+        }
+        Ok(())
+    }
+
+    pub fn finish(&self, proc_id: &str, exit_code: Option<i32>) {
+        let mut s = self.state();
+        if let Some(proc) = s.running.remove(proc_id) {
+            s.recent.push_front(RecentRunInfo {
+                plugin_id: proc.info.plugin_id,
+                program: proc.info.program,
+                args_preview: proc.info.args_preview,
+                exit_code,
+                started_at_ms: proc.info.started_at_ms,
+                ended_at_ms: now_ms(),
+                level: proc.info.level,
+            });
+            while s.recent.len() > MAX_RECENT_RUNS {
+                s.recent.pop_back();
+            }
+        }
+    }
+
+    fn take_matching(&self, pred: impl Fn(&RunningProc) -> bool) -> Vec<ProcKillTarget> {
+        self.state()
+            .running
+            .values()
+            .filter(|p| pred(p))
+            .map(|p| (p.info.pid, Arc::clone(&p.child), Arc::clone(&p.killed)))
+            .collect()
+    }
+
+    pub fn kill(&self, proc_id: &str) -> bool {
+        let targets = self.take_matching(|p| p.info.proc_id == proc_id);
+        let found = !targets.is_empty();
+        for (pid, child, killed) in targets {
+            kill_process_tree(pid, &child, &killed);
+        }
+        found
+    }
+
+    pub fn stop_plugin(&self, plugin_id: &str) {
+        for (pid, child, killed) in self.take_matching(|p| p.info.plugin_id == plugin_id) {
+            kill_process_tree(pid, &child, &killed);
+        }
+    }
+
+    pub fn stop_matching(&self, plugin_id: &str, program_path: &str) {
+        for (pid, child, killed) in
+            self.take_matching(|p| p.info.plugin_id == plugin_id && p.info.program == program_path)
+        {
+            kill_process_tree(pid, &child, &killed);
+        }
+    }
+
+    pub fn stop_all(&self) {
+        for (pid, child, killed) in self.take_matching(|_| true) {
+            kill_process_tree(pid, &child, &killed);
+        }
+    }
+
+    pub fn running_list(&self) -> Vec<RunningProcInfo> {
+        self.state()
+            .running
+            .values()
+            .map(|p| p.info.clone())
+            .collect()
+    }
+
+    pub fn recent_list(&self) -> Vec<RecentRunInfo> {
+        self.state().recent.iter().cloned().collect()
+    }
+}
+
+#[cfg(test)]
+#[path = "plugin_exec_tests.rs"]
+mod tests;

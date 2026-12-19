@@ -222,11 +222,17 @@ window.api = {
     assert('fs.readFileSync & writeFileSync throw ENOTSUP', rCode === 'ENOTSUP' && wCode === 'ENOTSUP');
 
     // Blocked dangerous modules -> throw
-    for (const blocked of ['child_process', 'node:child_process', 'electron', 'net', 'http']) {
+    for (const blocked of ['child_process', 'node:child_process', 'net', 'http', 'tls', 'vm']) {
       let threw = false;
       try { mod.req(blocked); } catch (_) { threw = true; }
       assert(`require('${blocked}') throws`, threw === true);
     }
+    // Narrow safe electron subset: no remote/app/dialog, ipcRenderer throws for generic plugins.
+    const el = mod.req('electron');
+    let elIpcThrew = false;
+    try { el.ipcRenderer.sendSync('cli'); } catch (e) { elIpcThrew = e.code === 'ERR_NOT_SUPPORTED'; }
+    assert('electron exposes only safe subset without remote/ipc',
+      typeof el.shell?.openExternal === 'function' && el.remote === undefined && elIpcThrew);
 
     // Templater alone gets a child_process that loads and refuses to run.
     const tpl = _evalPlugin("module.exports = require('child_process');", 'templater-obsidian', '', window.__pluginApp);

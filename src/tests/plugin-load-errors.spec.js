@@ -82,7 +82,7 @@ test('a plugin that fails to load says why in Settings and in a notice', async (
   await page.goto('/index.html');
   const r = await page.evaluate(async () => {
     const bundles = {
-      'needs-cp': "require('child_process'); module.exports = class extends require('obsidian').Plugin {};",
+      'needs-vm': "require('vm'); module.exports = class extends require('obsidian').Plugin {};",
       'throws-onload': "module.exports = class extends require('obsidian').Plugin { onload() { throw new TypeError('boom <img src=x onerror=alert(1)>\\nsecond line'); } };",
       'rejects-object': "module.exports = class extends require('obsidian').Plugin { async onload() { throw { code: 'Io', message: 'No such file or directory (os error 2)' }; } };",
       'no-class': 'module.exports = 42;',
@@ -113,7 +113,7 @@ test('a plugin that fails to load says why in Settings and in a notice', async (
     const badges = Object.fromEntries(Object.keys(bundles).map(id => [id, badge(id)]));
     // A plugin the user turned off shows no failure.
     const host = document.createElement('div');
-    host.innerHTML = _renderCommunityPluginRow({ id: 'needs-cp' }, false, { trust_status: 'trusted' });
+    host.innerHTML = _renderCommunityPluginRow({ id: 'needs-vm' }, false, { trust_status: 'trusted' });
     const disabledBadge = !!host.querySelector('.plugin-load-error');
 
     // Loading the same set again does not repeat the notice.
@@ -123,25 +123,25 @@ test('a plugin that fails to load says why in Settings and in a notice', async (
     return {
       loaded: window._loadedPluginIds(),
       errors, badges, disabledBadge, toasts, toastsAfterRetry,
-      clearedOnUnload: window._pluginLoadError('needs-cp'),
+      clearedOnUnload: window._pluginLoadError('needs-vm'),
     };
   });
 
   expect(r.errors['works']).toBeNull();
-  expect(r.errors['needs-cp']).toMatchObject({ stage: 'eval', module: 'child_process', name: 'Name of needs-cp' });
+  expect(r.errors['needs-vm']).toMatchObject({ stage: 'eval', module: 'vm', name: 'Name of needs-vm' });
   expect(r.errors['throws-onload']).toMatchObject({ stage: 'onload', message: 'TypeError: boom <img src=x onerror=alert(1)>' });
   expect(r.errors['rejects-object']).toMatchObject({ stage: 'onload', message: 'No such file or directory (os error 2)' });
   expect(r.errors['no-class']).toMatchObject({ stage: 'export' });
 
   expect(r.badges['works']).toBeNull();
-  expect(r.badges['needs-cp'].text).toBe('Failed to load: it needs the Node.js module "child_process", which Jasper does not provide.');
+  expect(r.badges['needs-vm'].text).toBe('Failed to load: it needs the Node.js module "vm", which Jasper does not provide.');
   expect(r.badges['throws-onload']).toEqual({ text: 'Failed to load: TypeError: boom <img src=x onerror=alert(1)>', injected: false });
   expect(r.badges['rejects-object'].text).toBe('Failed to load: No such file or directory (os error 2)');
   expect(r.badges['no-class'].text).toBe('Failed to load: main.js does not export a plugin.');
   expect(r.disabledBadge).toBe(false);
 
   expect(r.toasts).toEqual([
-    'Community plugin(s) failed to load: Name of needs-cp, Name of no-class, Name of rejects-object, Name of throws-onload. See Settings → Community Plugins for the reason.',
+    'Community plugin(s) failed to load: Name of needs-vm, Name of no-class, Name of rejects-object, Name of throws-onload. See Settings → Community Plugins for the reason.',
   ]);
   expect(r.toastsAfterRetry).toBe(1);
   expect(r.clearedOnUnload).toBeNull();
@@ -224,7 +224,7 @@ test('window.require is the plugin\'s own require, only while main.js is evaluat
 
     const a = window.__capA || {};
     let leaked;
-    try { a.fn('child_process'); leaked = 'no throw'; } catch (e) { leaked = e.code; }
+    try { a.fn('vm'); leaked = 'no throw'; } catch (e) { leaked = e.code; }
     return {
       ...out,
       importer: window._pluginLoadError('importer-like'),

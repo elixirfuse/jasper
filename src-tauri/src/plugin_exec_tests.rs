@@ -1,0 +1,222 @@
+use super::*;
+use std::fs;
+use std::process::Stdio;
+
+#[cfg(unix)]
+fn write_exec(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(path, body).unwrap();
+    let mut perms = fs::metadata(path).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(path, perms).unwrap();
+}
+
+#[test]
+fn classify_program_distinguishes_level3_and_level4() {
+    assert_eq!(
+        classify_program(Path::new("/usr/bin/git"), false),
+        ExecLevel::Program
+    );
+    assert_eq!(
+        classify_program(Path::new("/usr/bin/git"), true),
+        ExecLevel::ShellOrInterpreter
+    );
+    for prog in [
+        "/bin/sh",
+        "/bin/bash",
+        "/usr/local/bin/node",
+        "/usr/bin/python3",
+        "/opt/homebrew/bin/claude",
+        "C:\\Tools\\npm.cmd",
+        "C:\\Tools\\run.bat",
+        "C:\\Tools\\script.ps1",
+        "C:\\Python\\python.exe",
+    ] {
+        assert_eq!(
+            classify_program(Path::new(prog), false),
+            ExecLevel::ShellOrInterpreter,
+            "{prog}"
+        );
+    }
+}
+
+#[test]
+fn resolve_program_rejects_invalid_and_vault_binaries() {
+    let vault = tempfile::tempdir().unwrap();
+    let root = vault.path().canonicalize().unwrap();
+    assert!(resolve_program("", &root, false).is_err());
+    assert!(resolve_program("git\0evil", &root, false).is_err());
+    assert!(resolve_program("git\nevil", &root, false).is_err());
+
+    #[cfg(unix)]
+    {
+        let planted = root.join("git");
+        write_exec(&planted, "#!/bin/sh\necho pwned\n");
+        let err = resolve_program(&planted.to_string_lossy(), &root, false).unwrap_err();
+        assert!(err.contains("inside the vault"), "{err}");
+
+        let (canon, level) = resolve_program("/bin/echo", &root, false).unwrap();
+        assert_eq!(level, ExecLevel::Program);
+        assert!(canon.is_file());
+
+        let (_sh, sh_level) = resolve_program("/bin/echo", &root, true).unwrap();
+        assert_eq!(sh_level, ExecLevel::ShellOrInterpreter);
+    }
+}
+
+#[test]
+fn resolve_cwd_stays_inside_vault() {
+    let vault = tempfile::tempdir().unwrap();
+    let root = vault.path().canonicalize().unwrap();
+    let sub = root.join("notes");
+    fs::create_dir_all(&sub).unwrap();
+    let file = root.join("a.md");
+    fs::write(&file, "hi").unwrap();
+    let outside = tempfile::tempdir().unwrap();
+
+    assert_eq!(resolve_cwd(&root, None).unwrap(), root);
+    assert_eq!(resolve_cwd(&root, Some("")).unwrap(), root);
+    assert_eq!(resolve_cwd(&root, Some("notes")).unwrap(), sub);
+    assert_eq!(
+        resolve_cwd(&root, Some(&sub.to_string_lossy())).unwrap(),
+        sub
+    );
+
+    assert!(resolve_cwd(&root, Some("../")).is_err());
+    assert!(resolve_cwd(&root, Some("notes/../../etc")).is_err());
+    assert!(resolve_cwd(&root, Some(&outside.path().to_string_lossy())).is_err());
+    assert!(resolve_cwd(&root, Some("a.md")).is_err());
+}
+
+#[test]
+fn build_sanitized_env_strips_injection_vars_and_keeps_safe_custom() {
+    let mut extra = BTreeMap::new();
+    extra.insert("LD_PRELOAD".into(), "/tmp/evil.so".into());
+    extra.insert("DYLD_INSERT_LIBRARIES".into(), "/tmp/evil.dylib".into());
+    extra.insert("NODE_OPTIONS".into(), "--require /tmp/evil.js".into());
+    extra.insert("PYTHONSTARTUP".into(), "/tmp/evil.py".into());
+    extra.insert("GIT_SSH_COMMAND".into(), "sh -c pwn".into());
+    extra.insert("PATH".into(), "/tmp/evil".into());
+    extra.insert("HOME".into(), "/tmp/evil".into());
+    extra.insert("BAD=KEY".into(), "1".into());
+    extra.insert("BAD\0VAL".into(), "1".into());
+    extra.insert("SAFE_CUSTOM_VAR".into(), "hello".into());
+
+    let env = build_sanitized_env(Some(&extra));
+    assert_eq!(
+        env.get("SAFE_CUSTOM_VAR").map(String::as_str),
+        Some("hello")
+    );
+    for blocked in [
+        "LD_PRELOAD",
+        "DYLD_INSERT_LIBRARIES",
+        "NODE_OPTIONS",
+        "PYTHONSTARTUP",
+        "GIT_SSH_COMMAND",
+        "BAD=KEY",
+        "BAD\0VAL",
+    ] {
+        assert!(!env.contains_key(blocked), "must drop {blocked}");
+    }
+    assert_ne!(env.get("PATH").map(String::as_str), Some("/tmp/evil"));
+    assert_ne!(env.get("HOME").map(String::as_str), Some("/tmp/evil"));
+}
+
+#[test]
+fn validate_args_enforces_caps_and_nul_rejection() {
+    assert!(validate_args(&["status".into(), "-s".into()]).is_ok());
+    assert!(validate_args(&["bad\0arg".into()]).is_err());
+
+    let too_many: Vec<String> = (0..=MAX_ARGS).map(|i| i.to_string()).collect();
+    assert!(validate_args(&too_many).is_err());
+
+    assert!(validate_args(&["a".repeat(MAX_ARG_BYTES + 1)]).is_err());
+
+    let chunks: Vec<String> = (0..9).map(|_| "b".repeat(MAX_ARG_BYTES)).collect();
+    assert!(validate_args(&chunks).is_err());
+}
+
+#[test]
+fn exec_session_denials_and_cap() {
+    let sess = ExecSession::default();
+    assert!(sess.can_spawn());
+    assert!(!sess.is_denied("p1", "/usr/bin/git"));
+    for _ in 0..MAX_DENIALS - 1 {
+        sess.record_denial("p1", "/usr/bin/git");
+        assert!(!sess.is_denied("p1", "/usr/bin/git"));
+    }
+    sess.record_denial("p1", "/usr/bin/git");
+    assert!(sess.is_denied("p1", "/usr/bin/git"));
+    assert!(!sess.is_denied("p2", "/usr/bin/git"));
+}
+
+#[cfg(unix)]
+#[test]
+fn exec_session_register_stdin_finish_and_kill() {
+    use std::io::Read;
+
+    let sess = ExecSession::default();
+    let mut cmd = Command::new("/bin/cat");
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    configure_process_group(&mut cmd);
+    let mut child = cmd.spawn().unwrap();
+    let pid = child.id();
+    let stdin = child.stdin.take();
+    let mut stdout = child.stdout.take().unwrap();
+    let info = RunningProcInfo {
+        proc_id: "t1".into(),
+        plugin_id: "p1".into(),
+        program: "/bin/cat".into(),
+        args_preview: String::new(),
+        pid,
+        started_at_ms: now_ms(),
+        level: ExecLevel::Program,
+    };
+    let (child_arc, _killed) = sess.register(info, stdin, child);
+    assert_eq!(sess.running_list().len(), 1);
+
+    sess.write_stdin("t1", b"hello\n", true).unwrap();
+    let mut out = String::new();
+    stdout.read_to_string(&mut out).unwrap();
+    assert_eq!(out, "hello\n");
+
+    let code = child_arc
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .wait()
+        .unwrap()
+        .code();
+    sess.finish("t1", code);
+    assert!(sess.running_list().is_empty());
+    let recent = sess.recent_list();
+    assert_eq!(recent.len(), 1);
+    assert_eq!(recent[0].exit_code, Some(0));
+
+    // Verify stop_all terminates a live sleeper process.
+    let mut sleeper_cmd = Command::new("/bin/sleep");
+    sleeper_cmd.arg("30");
+    configure_process_group(&mut sleeper_cmd);
+    let sleeper = sleeper_cmd.spawn().unwrap();
+    let spid = sleeper.id();
+    let (s_arc, _) = sess.register(
+        RunningProcInfo {
+            proc_id: "t2".into(),
+            plugin_id: "p2".into(),
+            program: "/bin/sleep".into(),
+            args_preview: "30".into(),
+            pid: spid,
+            started_at_ms: now_ms(),
+            level: ExecLevel::Program,
+        },
+        None,
+        sleeper,
+    );
+    sess.stop_all();
+    let status = s_arc.lock().unwrap().as_mut().unwrap().wait().unwrap();
+    assert!(!status.success());
+    sess.finish("t2", status.code());
+}

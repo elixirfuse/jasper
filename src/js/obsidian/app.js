@@ -566,6 +566,14 @@ class App {
     this.workspace = new Workspace(this);
     this._wireWorkspaceEvents();
     this.secretStorage = new SecretStorage(this);
+    let _jasperApi = null;
+    Object.defineProperty(this, 'jasper', {
+      configurable: true,
+      enumerable: true,
+      get: () => (_jasperApi ||= (typeof window.__jasperApiFor === 'function'
+        ? window.__jasperApiFor(null, this, null)
+        : null)),
+    });
     const defaultEmbeds = Object.create(null);
     const MarkdownEditorBase = _markdownEditorBase();
     class _MarkdownEmbedEditor extends MarkdownEditorBase {}

@@ -10,9 +10,12 @@ not code you can use yet.
 | Part | State |
 |---|---|
 | Trusting a plugin through a native dialog | **Built** |
-| Connection list, blocking, and questions for local addresses | **Built** |
-| Running programs (`child_process`), starting with Git | Planned, step 3 |
-| Claudian and Copilot's local agents | Open question, step 4 |
+| Connection list, blocking, streaming HTTP, and questions for local addresses | **Built** |
+| Pure-JS `stream`, bounded `zlib`, RFC 2104 `crypto.createHmac`, safe `electron` subset | **Built** |
+| Running programs (`child_process`), starting with Git (Level 3 / Level 4) | **Built** |
+| Scoped outside-vault file picker capability handles (`plugin_fs`) | **Built** |
+| Jasper-native plugin API (`require('jasper')` / `app.jasper`), declarative `manifest.jasper.permissions`, and isolated Web Worker runtime | **Built** |
+| Claudian and Copilot's local agents (sync file I/O, raw `net`/`tls`) | Open question, step 4 |
 
 ## 1. In short
 
@@ -36,8 +39,8 @@ Each level includes the ones above it.
 | **0. Off** | Nothing. Its files are on disk but its code never runs | Default, also for plugins that arrive through a synced vault | Built |
 | **1. Trusted** | Run inside Jasper's page: read and change the whole vault, call Jasper's own commands, connect to the internet | "Trust Plugin" in the native dialog | Built |
 | **2. Connect, controlled** | Same as level 1, but the hosts it contacts are listed and can be blocked. Your own computer and local network always ask | Settings, and a native dialog for local addresses | Built |
-| **3. Run one program** | Start one named program, such as `git` | Native dialog: once, always, or no | Planned |
-| **4. Run anything** | Start a shell, an interpreter or an AI agent (`sh`, `node`, `python`, `claude`). **This is full access to your computer** | Same dialog, with a stronger warning | Planned |
+| **3. Run one program** | Start one named program, such as `git` | Native dialog: Allow Once, Always Allow, or Don't Allow | **Built** |
+| **4. Run anything** | Start a shell, an interpreter or an AI agent (`sh`, `node`, `python`, `claude`). **This is full access to your computer** | Same dialog, with a stronger full-access warning | **Built** |
 
 Level 2 narrows level 1; it does not add a right, and it applies to every
 trusted plugin.
@@ -141,31 +144,36 @@ GateResolver           plugin_net.rs: runs inside the HTTP client's name lookup
 Not in the list: what Jasper itself contacts, and other ways out of the app
 (section 6).
 
-## 5. How program permissions will work *(Planned)*
+## 5. How program permissions work *(Built)*
 
 1. **Install.** Obsidian's manifest has no permissions field, so Jasper scans
-   `main.js` (`plugin_catalog/compat.rs`) and adds a short table of known
-   programs. The trust dialog lists what was **found**. A scan can miss a name
-   built at run time, so it never claims to be complete.
-2. **First use.** Anything not granted opens a native dialog with the real
-   program path, the arguments and the folder: *Allow once*, *Always allow*,
-   *Don't allow*. Repeated refusals stop the questions until restart.
-3. **Enforcement, in Rust.**
-   - The program is found by Rust and pinned by absolute path. It must be
-     outside the vault, so a synced vault cannot supply it.
-   - No implicit shell. `exec()` and `shell: true` count as running `sh` or
-     `cmd`, which is level 4.
-   - The working folder stays inside the vault. Only an allow-list of
-     environment variables is passed on; loader variables such as `NODE_OPTIONS`,
-     `LD_PRELOAD` and `DYLD_*` are dropped.
-   - Limits on processes, output and arguments.
-   - All of a plugin's processes, children included, are stopped when it is
-     disabled or revoked, the vault closes, or Jasper quits.
-4. **Undo.** Settings lists grants, running programs (with Stop) and recent
-   runs. The page may revoke a grant; only a native dialog may add one.
+   `main.js` (`plugin_catalog/compat.rs`) and warns on `child_process`, `http`,
+   `https`, `electron`, `fs`, `os`, `net`, `tls`, `vm`, and `@codemirror/collab`.
+   Jasper-native plugins may also declare `manifest.jasper.permissions`
+   (`net`, `exec`, `fs`) and `"runtime": "worker"`; the trust dialog displays them.
+2. **First use.** Any program without a saved grant opens a native dialog
+   (`commands/plugin_exec.rs`) with the real canonical path, arguments, and
+   vault folder: *Allow Once* (single invocation), *Always Allow* (saved in
+   `jasper.json`), or *Don't Allow* (3 refusals stop prompts until restart).
+3. **Enforcement, in Rust (`plugin_exec.rs`).**
+   - Binaries are resolved by Rust and pinned by canonical path. Any binary
+     inside the vault is refused, so a synced vault cannot supply it.
+   - No implicit shell. `exec()` / `shell: true` and known shells/interpreters
+     (`sh`, `bash`, `node`, `python`, `claude`, `.cmd`, `.bat`, `.ps1`, etc.)
+     classify as Level 4 with a full-computer-access warning.
+   - Working folder stays strictly inside the vault (`resolve_cwd`).
+   - Environment starts empty (`env_clear()`) with an allowlist; `LD_*`,
+     `DYLD_*`, `NODE_OPTIONS`, `PYTHON*`, `GIT_SSH_COMMAND`, etc. are dropped.
+   - Limits on concurrent processes (8), args (256 / 256 KiB), output (16 MiB),
+     stdin chunks (1 MiB), and timeout (default 120 s, max 600 s).
+   - Process groups (`setpgid` / `CREATE_NEW_PROCESS_GROUP`) are stopped on
+     disable, revoke, vault close, or quit.
+4. **Undo.** Settings > Community plugins > **Programs** lists running
+   processes (with **Stop**), saved grants (with **Revoke**), and recent runs.
+   The page may only stop and revoke; only a native dialog may grant.
 
-Grants will sit beside the connection choices in `jasper.json`. When a plugin's
-code changes, its grants are shown again and kept only if you confirm them.
+Grants sit in `jasper.json` under `plugin_permissions[vault].exec`. When a
+plugin's code changes, the trust dialog names kept `connect` and `exec` grants.
 
 ## 6. What this cannot promise
 
@@ -197,10 +205,15 @@ no Node.js inside**, so each module is either rebuilt, replaced, or refused:
 
 | Module | In Jasper |
 |---|---|
-| `path`, `events`, `util`, `buffer`, `url`, `querystring`, `string_decoder`, small parts of `os` and `process` | Rebuilt in plain JavaScript. No system access |
-| `crypto` | Random values and hashes only. Ciphers, signing and keys throw `ERR_NOT_SUPPORTED` |
-| `fs`, `fs/promises` | Vault only, async. Outside the vault: `EACCES`. `readFileSync` and `writeFileSync`: `ENOTSUP` |
-| `child_process`, `net`, `http`, `https`, `tls`, `vm`, `electron`, `original-fs`, `zlib`, native addons | Refused: the plugin fails to load and Settings names the module |
+| `path`, `events`, `util`, `buffer`, `url`, `querystring`, `string_decoder`, `stream`, small parts of `os` and `process` | Rebuilt in plain JavaScript. No system access |
+| `zlib` | Async & streaming via Web `CompressionStream` / `DecompressionStream` with a 32 MiB default (64 MiB hard) output cap. Sync & brotli throw `ERR_NOT_SUPPORTED` |
+| `crypto` | Random values, hashes (`md5`/`sha1`/`sha256`/`sha384`/`sha512`), RFC 2104 `createHmac`, and `timingSafeEqual`. Ciphers, signing and keys throw `ERR_NOT_SUPPORTED` |
+| `fs`, `fs/promises` | Vault only, async. Outside the vault: `EACCES`. `readFileSync` and `writeFileSync`: `ENOTSUP`. Outside-vault access uses native-picker capability handles (`jasper.fs.pickFile` / `pickDirectory`) |
+| `http`, `https` | Client-only streaming via `plugin_request_url_stream` (same `GateResolver`, redirect checks, local/LAN prompts, global blocks). `createServer` throws `ERR_NOT_SUPPORTED` |
+| `child_process` | Capability-gated async `spawn` / `execFile` / `exec` via Rust `plugin_exec_spawn` (native Level 3 / Level 4 dialogs, outside-vault pinned binary, env allowlist, process-group kill). Sync forms & `fork` throw `ERR_NOT_SUPPORTED` |
+| `electron` | Narrow safe subset: `shell.openExternal` (http/https only via Rust `nav_policy`), `clipboard.readText`/`writeText`, inert `ipcRenderer` (copilot) or throwing (others). `remote`, `webFrame`, `app`, `dialog` absent |
+| `jasper` | First-class async API (`net`, argv-only `exec`, `fs` picker handles, `compress`, `shell`, `clipboard`, `secrets`, `vault`) plus optional isolated Web Worker runtime (`manifest.jasper.runtime === "worker"`) |
+| `net`, `tls`, `vm`, `original-fs`, native addons | Refused: the plugin fails to load and Settings names the module |
 
 A few plugins need such a module only for one feature. Templater and Copilot get
 a **stand-in** (`node_standins.js`) so the rest of the plugin works. It loads,
@@ -252,7 +265,8 @@ Rules:
 2. Treat a plugin id sent by the page as a claim. Use it for labels and for
    stopping the right processes, never as proof.
 3. Enable a plugin only when `trustPlugin` returns `=== true`.
-4. Do not add `child_process` or the other refused modules to `SUPPORTED` in
-   `compat.rs`. Step 3 must change that rule here, in `AGENTS.md`,
-   `SECURITY.md` and `PLUGIN.md` together.
+4. Do not add `child_process`, `http`, `https`, `electron`, `net`, `tls`, `vm`,
+   `fs`, `os`, or `@codemirror/collab` to `SUPPORTED` in `compat.rs` so pre-trust
+   warnings stay honest even for capability-gated modules. `stream`, `zlib`, and
+   `jasper` are in `SUPPORTED`.
 5. Every check needs a test that fails when the check is removed.

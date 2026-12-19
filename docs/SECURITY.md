@@ -353,15 +353,36 @@ content first gains code execution. That is why the controls above matter.
   own `window` is never changed. It returns only the same inert stand-ins (an
   `electron` whose `ipcRenderer` sends nothing), never a real module. It is a
   compatibility shim, not a boundary: the plugin still shares the page.
-- **Plugin `crypto` adds no privilege** (`node_crypto.js`, user decision
-  2026-12-18, for Copilot). Randomness is the page's own
-  `crypto.getRandomValues`, `webcrypto`/`subtle` are the page's own objects,
-  and the digests and `timingSafeEqual` are pure JS computation: nothing any
-  app-origin script cannot already do. No member reaches IPC or native code or
-  stores a key. Ciphers, signing, key objects, KDFs, Diffie-Hellman and
-  `createHmac` throw `ERR_NOT_SUPPORTED`. Keep it that way: a member with
-  native or key-storage capability needs its own security decision
-  (`node-crypto.spec.js`, `compat.rs`).
+- **Plugin `crypto` adds no privilege** (`node_crypto.js`). Randomness is the
+  page's own `crypto.getRandomValues`, `webcrypto`/`subtle` are the page's own
+  objects, and digests, RFC 2104 `createHmac`, and `timingSafeEqual` are pure JS
+  computation: nothing any app-origin script cannot already do. No member
+  reaches IPC or native code or stores a key. Ciphers, signing, key objects,
+  KDFs, and Diffie-Hellman throw `ERR_NOT_SUPPORTED`.
+- **Plugin `stream`, `zlib`, `http(s)`, `child_process`, `electron`, and `jasper` API:**
+  - `node_stream.js` and `node_zlib.js` are zero-privilege pure-JS / Web
+    `CompressionStream` shims; `zlib` enforces a 32 MiB default (64 MiB hard)
+    output cap against zip bombs.
+  - `plugin_request_url_stream` / `node_http.js` reuse `GateResolver` (every
+    redirect hop and resolved IP checked, local/LAN native dialog, global host
+    blocks), capped at 32 MiB / 120 s / 32 concurrent streams. `createServer`
+    throws `ERR_NOT_SUPPORTED`.
+  - `plugin_exec.rs` / `node_child_process.js` enforce native Level 3/4 consent
+    dialogs, outside-vault canonical binary checks, vault-confined `cwd`,
+    `env_clear()` + allowlist (dropping `LD_*`, `DYLD_*`, `NODE_OPTIONS`,
+    `PYTHON*`, `GIT_SSH_COMMAND`), caps (8 procs, 256 args, 16 MiB output,
+    600 s max timeout), and process-group kill on disable/revoke/close/quit.
+  - `plugin_fs_handles.rs` / `commands/plugin_fs.rs` mint opaque 32-hex handles
+    only via native picker dialogs (confirming write access explicitly), reject
+    sensitive locations (`~/.ssh`, `~/.gnupg`, `~/.aws`, app config dir, OS
+    dirs), re-verify canonical containment on every op, and clear on teardown.
+  - `plugin_tokens.rs` / `worker_host.js` run `manifest.jasper.runtime === "worker"`
+    plugins inside a `blob:` Web Worker with no `window`, `document`, or
+    `__TAURI__`. The host-side capability token is validated in Rust and
+    enforces `manifest.jasper.permissions` as a hard default-deny ceiling.
+  - `node_standins.js::__jasperSafeElectron` exposes only `http(s)`-validated
+    `shell.openExternal` (via `webviewer_open_external` / `nav_policy`) and Web
+    Clipboard; `remote`, `webFrame`, `app`, and `dialog` are absent.
 - **Plugin secrets are shared by the vault's trusted plugins.** Obsidian's
   `app.secretStorage` is vault-scoped on purpose (the user names a secret once
   and several plugins link to it), and plugins share one webview origin, so

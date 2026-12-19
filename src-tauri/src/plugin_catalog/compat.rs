@@ -63,6 +63,12 @@ const SUPPORTED: &[&str] = &[
     "node:process",
     "string_decoder",
     "node:string_decoder",
+    // Pure-JS stream, bounded Web-CompressionStream zlib, and Jasper-native API.
+    "stream",
+    "node:stream",
+    "zlib",
+    "node:zlib",
+    "jasper",
 ];
 const MAX_REPORTED: usize = 20;
 const MAX_MODULE_LEN: usize = 100;
@@ -241,6 +247,32 @@ mod tests {
     fn window_require_lookalikes_are_not_reported() {
         let js = br#"var o=require("obsidian");o.requireApiVersion("1.4.0");window.requireX=1;window.require_=2"#;
         assert!(scan(js, false).is_clean());
+    }
+
+    #[test]
+    fn stream_zlib_and_jasper_are_clean_but_gated_modules_still_warn() {
+        assert!(scan(
+            br#"require("stream");require("node:stream");require("zlib");require("node:zlib");require("jasper")"#,
+            false
+        )
+        .is_clean());
+        let c = scan(
+            br#"require("child_process");require("http");require("https");require("electron");require("net");require("tls");require("vm");require("@codemirror/collab")"#,
+            false,
+        );
+        assert_eq!(
+            c.unsupported_modules,
+            [
+                "@codemirror/collab",
+                "child_process",
+                "electron",
+                "http",
+                "https",
+                "net",
+                "tls",
+                "vm"
+            ]
+        );
     }
 
     #[test]

@@ -193,10 +193,85 @@
     return proxy;
   };
 
+  function _errNotSupported(label) {
+    const err = new Error(label);
+    err.code = 'ERR_NOT_SUPPORTED';
+    return err;
+  }
+
+  function _validateHttpUrl(url) {
+    if (typeof url !== 'string' || !url.trim()) {
+      throw _errNotSupported('electron.shell.openExternal requires an http:// or https:// URL');
+    }
+    let parsed;
+    try { parsed = new URL(url); } catch (_) {
+      throw _errNotSupported(`electron.shell.openExternal: invalid URL`);
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw _errNotSupported(`electron.shell.openExternal: scheme ${parsed.protocol} is not permitted in Jasper`);
+    }
+    return parsed.href;
+  }
+
+  // Narrow safe `electron` subset available to plugins (Phase 1.4):
+  // - shell.openExternal: http(s) only, routed through Rust nav_policy via webviewer_open_external
+  // - clipboard.readText / writeText: standard Web Clipboard API
+  // - ipcRenderer: inert no-op for copilot (CLI check), throwing for others
+  // - remote, webFrame, app, dialog: intentionally absent (undefined)
+  window.__jasperSafeElectron = function (id) {
+    const noop = () => {};
+    const shell = Object.freeze({
+      openExternal: async (url) => {
+        const href = _validateHttpUrl(url);
+        if (window.__TAURI__?.core?.invoke) {
+          return window.__TAURI__.core.invoke('webviewer_open_external', { url: href });
+        }
+        throw _errNotSupported('electron.shell.openExternal is unavailable outside Tauri');
+      },
+      openPath: async () => { throw _errNotSupported(`[plugins] ${id}: electron.shell.openPath is not supported in Jasper`); },
+      showItemInFolder: () => { throw _errNotSupported(`[plugins] ${id}: electron.shell.showItemInFolder is not supported in Jasper`); },
+      trashItem: async () => { throw _errNotSupported(`[plugins] ${id}: electron.shell.trashItem is not supported in Jasper`); },
+      beep: () => { throw _errNotSupported(`[plugins] ${id}: electron.shell.beep is not supported in Jasper`); },
+    });
+    const clipboard = Object.freeze({
+      readText: async () => {
+        if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+          return navigator.clipboard.readText();
+        }
+        throw _errNotSupported('electron.clipboard.readText is unavailable');
+      },
+      writeText: async (text) => {
+        if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          return navigator.clipboard.writeText(String(text ?? ''));
+        }
+        throw _errNotSupported('electron.clipboard.writeText is unavailable');
+      },
+    });
+    const ipcRenderer = id === 'copilot'
+      ? Object.freeze({
+          sendSync: () => undefined,
+          send: noop, on: noop, once: noop, off: noop,
+          removeListener: noop, removeAllListeners: noop,
+          invoke: async () => refuser(id, 'electron', 'ipcRenderer.invoke')(),
+        })
+      : Object.freeze({
+          sendSync: refuser(id, 'electron', 'ipcRenderer.sendSync'),
+          send: refuser(id, 'electron', 'ipcRenderer.send'),
+          on: refuser(id, 'electron', 'ipcRenderer.on'),
+          once: refuser(id, 'electron', 'ipcRenderer.once'),
+          off: refuser(id, 'electron', 'ipcRenderer.off'),
+          removeListener: refuser(id, 'electron', 'ipcRenderer.removeListener'),
+          removeAllListeners: refuser(id, 'electron', 'ipcRenderer.removeAllListeners'),
+          invoke: async () => refuser(id, 'electron', 'ipcRenderer.invoke')(),
+        });
+    return Object.freeze({ shell, clipboard, ipcRenderer });
+  };
+
   // Returns the module for `bare` (no `node:` prefix), or null to let the
   // loader refuse it.
   window.__jasperNodeStandin = function (id, bare) {
     if (Object.prototype.hasOwnProperty.call(_common, bare)) return _common[bare]();
+    if (bare === 'electron') return window.__jasperSafeElectron(id);
     const allowed = _STANDIN_PLUGINS.get(id);
     if (!allowed || !allowed.has(bare)) return null;
     return Object.freeze(buildStandin(id, bare));

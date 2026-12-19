@@ -133,6 +133,14 @@ window.__TAURI__ = {
               connectionCalls.push([cmd, args]);
               resolve(undefined);
               break;
+            case 'plugin_exec_status':
+              resolve(JSON.parse(JSON.stringify(window._programs || { grants: {}, running: [], recent: [] })));
+              break;
+            case 'plugin_exec_kill':
+            case 'plugin_exec_revoke':
+              (window._programCalls ||= []).push([cmd, args]);
+              resolve(true);
+              break;
             case 'revoke_plugin_trust':
               resolve(undefined);
               break;
@@ -168,6 +176,7 @@ window.__TAURI__ = {
 <script src="../js/api/api_settings.js"></script>
 <script src="../js/settings_panels/community_plugins.js"></script>
 <script src="../js/settings_panels/plugin_connections.js"></script>
+<script src="../js/settings_panels/plugin_programs.js"></script>
 <script src="../js/settings_panels/settings_ui_plugins.js"></script>
 <script src="../js/settings_panels/plugin_catalog_ui.js"></script>
 
@@ -360,6 +369,36 @@ async function runTests() {
   await _initPluginConnections();
   assert('an empty list says so', !$('plugin-connections-empty').hidden
     && $('plugin-connections-truncated').hidden && !$('plugin-connections-ask').checked);
+
+  // Programs section: running Stop, saved grant Revoke, recent, XSS escape, empty state.
+  window._programs = {
+    running: [{ procId: 'px-1', pluginId: 'obsidian-git', program: '/usr/bin/git', argsPreview: 'status', pid: 4242, startedAtMs: 1, level: 'program' }],
+    grants: { 'obsidian-git': ['/usr/bin/git'], [hostile]: [hostile] },
+    recent: [{ pluginId: 'templater', program: '/bin/sh', argsPreview: '-c echo', exitCode: 0, startedAtMs: 1, endedAtMs: 2, level: 'shell_or_interpreter' }],
+  };
+  await _initPluginPrograms();
+  const progRows = [...$('plugin-programs-list').querySelectorAll('.settings-item')];
+  assert('programs renders running, grants, and recent rows', progRows.length === 4, String(progRows.length));
+  assert('program names and plugins are escaped as text',
+    !$('plugin-programs-list').querySelector('img') && !window.__pwned);
+  window._programCalls = [];
+  progRows[0].querySelector('[data-program-action="kill"]').click();
+  for (let i = 0; i < 50 && !window._programCalls.length; i++) await new Promise(r => setTimeout(r, 10));
+  await new Promise(r => setTimeout(r, 20));
+  assert('Stop calls plugin_exec_kill with procId',
+    JSON.stringify(window._programCalls) === '[["plugin_exec_kill",{"procId":"px-1"}]]',
+    JSON.stringify(window._programCalls));
+  window._programCalls = [];
+  $('plugin-programs-list').querySelector('[data-program-action="revoke"]').click();
+  for (let i = 0; i < 50 && !window._programCalls.length; i++) await new Promise(r => setTimeout(r, 10));
+  await new Promise(r => setTimeout(r, 20));
+  assert('Revoke calls plugin_exec_revoke with pluginId and program',
+    window._programCalls[0]?.[0] === 'plugin_exec_revoke'
+      && window._programCalls[0]?.[1]?.pluginId === 'obsidian-git',
+    JSON.stringify(window._programCalls));
+  window._programs = { running: [], grants: {}, recent: [] };
+  await _initPluginPrograms();
+  assert('empty programs list shows empty message', !$('plugin-programs-empty').hidden);
 
   printResults();
 }

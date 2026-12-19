@@ -200,3 +200,35 @@ fn kept_connections_are_named_when_the_code_changed() {
     })
     .unwrap();
 }
+
+#[test]
+fn jasper_permissions_and_kept_exec_grants_are_shown_and_clipped() {
+    let f = Fixture::new(
+        r#"{"id":"my-plugin","name":"J","jasper":{"apiVersion":"1","runtime":"worker","permissions":{"net":["api.example.com\nfake"],"exec":["git"],"fs":["pick-read"]}}}"#,
+        "one",
+    );
+    f.ask(|m| {
+        assert!(m.contains("runs in an isolated worker"), "{m}");
+        assert!(m.contains("net: api.example.com"), "{m}");
+        assert!(!m.contains("\nfake"), "{m}");
+        assert!(m.contains("exec: git"), "{m}");
+        assert!(m.contains("fs: pick-read"), "{m}");
+        true
+    })
+    .unwrap();
+
+    let mut cfg = f.config.lock().unwrap();
+    let saved = cfg.plugin_permissions.entry("v1".into()).or_default();
+    saved
+        .exec
+        .entry(ID.into())
+        .or_default()
+        .insert("/usr/bin/git".into());
+    drop(cfg);
+    f.write("main.js", "two");
+    f.ask(|m| {
+        assert!(m.contains("permission to run: /usr/bin/git."), "{m}");
+        true
+    })
+    .unwrap();
+}

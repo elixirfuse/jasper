@@ -19,6 +19,35 @@ pub const MAX_MANIFEST_SIZE: u64 = 256 * 1024; // 256 KB
 /// hostile `.jasper/plugins/` tree with hundreds of thousands of subfolders.
 pub const MAX_SCANNED_PLUGINS: usize = 512;
 
+/// Declarative permissions inside `manifest.json`'s optional `"jasper"` block.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JasperManifestPermissions {
+    /// Allowed HTTP(S) hosts (`example.com` or `example.com:8443`).
+    pub net: Vec<String>,
+    /// Allowed executable basenames (e.g. `git`).
+    pub exec: Vec<String>,
+    /// Allowed filesystem scopes (`vault`, `pick-read`, `pick-write`).
+    pub fs: Vec<String>,
+}
+
+impl JasperManifestPermissions {
+    pub fn is_empty(&self) -> bool {
+        self.net.is_empty() && self.exec.is_empty() && self.fs.is_empty()
+    }
+}
+
+/// Optional `"jasper"` metadata block on a plugin's `manifest.json`.
+/// Plain Obsidian manifests omit it and deserialize with `jasper: None`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct JasperManifestMeta {
+    pub api_version: String,
+    /// `"webview"` (default) or `"worker"` (isolated Web Worker realm).
+    pub runtime: String,
+    pub permissions: JasperManifestPermissions,
+}
+
 /// One discovered plugin's manifest. Field names match Obsidian's
 /// `PluginManifest` (TODO.md §11 collapsed appendix) via `camelCase` rename.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -51,6 +80,9 @@ pub struct PluginManifest {
     /// manifest.json is unaffected.
     #[serde(default)]
     pub dir: String,
+    /// Optional Jasper-native API/runtime/permissions declaration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jasper: Option<JasperManifestMeta>,
     /// Catch-all for unknown fields. Preserves forward-compat: a newer
     /// Obsidian/Jasper manifest key not in this struct round-trips through
     /// serde instead of being silently dropped on deserialize.

@@ -7,8 +7,9 @@
 //! (`docs/PLUGIN_PERMISSIONS.md`). Blocks therefore hold for every plugin in
 //! the vault: one that could be dodged by naming another plugin is no block.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,8 @@ use ureq::unversioned::transport::NextTimeout;
 /// Addresses remembered per open vault. A plugin chooses the names, so the
 /// list must not grow without bound.
 const MAX_SEEN: usize = 500;
+/// Concurrent streaming HTTP requests allowed per open vault.
+pub const MAX_CONCURRENT_STREAMS: usize = 32;
 
 /// Saved answers for one vault, in `jasper.json` (per device, never synced).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,6 +33,55 @@ pub struct PluginPermissions {
     pub blocked_hosts: BTreeSet<String>,
     /// Ask before any address without a saved answer, not only local ones.
     pub ask_new_hosts: bool,
+    /// Plugin id -> canonical executable paths it may run without re-asking.
+    #[serde(default)]
+    pub exec: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// Active streaming HTTP cancellation handles for one open vault.
+#[derive(Debug, Default)]
+pub struct StreamRegistry(Mutex<HashMap<String, Arc<AtomicBool>>>);
+
+impl StreamRegistry {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Arc<AtomicBool>>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn register(&self, id: &str) -> Result<Arc<AtomicBool>, &'static str> {
+        if id.is_empty() || id.len() > 128 {
+            return Err("invalid stream id");
+        }
+        let mut map = self.lock();
+        if map.contains_key(id) {
+            return Err("duplicate stream id");
+        }
+        if map.len() >= MAX_CONCURRENT_STREAMS {
+            return Err("too many concurrent HTTP streams");
+        }
+        let flag = Arc::new(AtomicBool::new(false));
+        map.insert(id.to_owned(), Arc::clone(&flag));
+        Ok(flag)
+    }
+
+    pub fn abort(&self, id: &str) -> bool {
+        if let Some(flag) = self.lock().get(id) {
+            flag.store(true, Ordering::SeqCst);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn remove(&self, id: &str) {
+        self.lock().remove(id);
+    }
+
+    pub fn abort_all(&self) {
+        for flag in self.lock().values() {
+            flag.store(true, Ordering::SeqCst);
+        }
+        self.lock().clear();
+    }
 }
 
 /// Where a request goes, in the one spelling used for rules and the list.
@@ -107,13 +159,16 @@ struct NetState {
     denied: BTreeSet<PluginAndKey>,
 }
 
-/// One open vault's contacted addresses and unsaved answers. Memory only.
+/// One open vault's contacted addresses, unsaved answers, and active HTTP streams.
 #[derive(Debug, Default)]
-pub struct NetSession(Mutex<NetState>);
+pub struct NetSession {
+    state: Mutex<NetState>,
+    pub streams: StreamRegistry,
+}
 
 impl NetSession {
     fn state(&self) -> MutexGuard<'_, NetState> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn verdict(
@@ -296,6 +351,9 @@ pub struct Gate {
     pub net: Arc<NetSession>,
     pub saved: PluginPermissions,
     pub plugin: String,
+    /// Optional manifest ceiling for isolated Worker-runtime plugins: every hop
+    /// must match one of these entries or the attempt fails closed.
+    pub ceiling: Option<crate::plugin_tokens::WorkerIdentity>,
     /// `(hops resolved, what stopped the attempt)`.
     progress: Mutex<(u32, Option<Refusal>)>,
 }
@@ -306,6 +364,22 @@ impl Gate {
             net,
             saved,
             plugin: plugin.to_owned(),
+            ceiling: None,
+            progress: Mutex::default(),
+        })
+    }
+
+    pub fn with_ceiling(
+        net: Arc<NetSession>,
+        saved: PluginPermissions,
+        plugin: &str,
+        ceiling: Option<crate::plugin_tokens::WorkerIdentity>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            net,
+            saved,
+            plugin: plugin.to_owned(),
+            ceiling,
             progress: Mutex::default(),
         })
     }
@@ -319,6 +393,26 @@ impl Gate {
     }
 
     fn check(&self, target: &Target, local: Option<IpAddr>, hop: u32) -> Result<(), ureq::Error> {
+        if let Some(worker) = &self.ceiling {
+            if !worker.allows_net(&target.host, target.port) {
+                self.net.record(&self.plugin, target, local.is_some(), true);
+                let refusal = Refusal {
+                    target: target.clone(),
+                    verdict: Verdict::Blocked,
+                    local,
+                    first_hop: hop == 1,
+                };
+                let error = std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!(
+                        "{} is outside this worker plugin's declared net permissions",
+                        target.key()
+                    ),
+                );
+                self.progress.lock().unwrap_or_else(|e| e.into_inner()).1 = Some(refusal);
+                return Err(ureq::Error::Io(error));
+            }
+        }
         let verdict = self
             .net
             .verdict(&self.saved, &self.plugin, target, local.is_some());

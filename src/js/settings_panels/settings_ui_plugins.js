@@ -321,6 +321,7 @@ async function _initCommunityPluginsPanel() {
 
   const gen = ++_communityPanelRenderGen;
   if (typeof _initPluginConnections === 'function') _initPluginConnections();
+  if (typeof _initPluginPrograms === 'function') _initPluginPrograms();
   _bindCommunityListDelegation(listEl);
 
   let plugins = [];

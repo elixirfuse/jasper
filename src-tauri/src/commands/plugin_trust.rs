@@ -56,6 +56,7 @@ fn trust_message(
     changed: bool,
     compat: &Compat,
     connect: &[String],
+    exec_grants: &[String],
 ) -> String {
     let author = shown(&manifest.author);
     let by = if author.is_empty() {
@@ -93,10 +94,43 @@ fn trust_message(
             limits.join("; ")
         ));
     }
+    if let Some(jasper) = &manifest.jasper {
+        let mut declared = Vec::new();
+        if jasper.runtime == "worker" {
+            declared.push("runs in an isolated worker".to_owned());
+        }
+        if !jasper.permissions.net.is_empty() {
+            declared.push(format!(
+                "net: {}",
+                shown(&jasper.permissions.net.join(", "))
+            ));
+        }
+        if !jasper.permissions.exec.is_empty() {
+            declared.push(format!(
+                "exec: {}",
+                shown(&jasper.permissions.exec.join(", "))
+            ));
+        }
+        if !jasper.permissions.fs.is_empty() {
+            declared.push(format!("fs: {}", shown(&jasper.permissions.fs.join(", "))));
+        }
+        if !declared.is_empty() {
+            out.push_str(&format!(
+                "\n\nDeclared Jasper permissions: {}.",
+                declared.join("; ")
+            ));
+        }
+    }
     if !connect.is_empty() {
         out.push_str(&format!(
             "\n\nIt keeps your permission to connect to: {}.",
             shown(&connect.join(", "))
+        ));
+    }
+    if !exec_grants.is_empty() {
+        out.push_str(&format!(
+            "\n\nIt keeps your permission to run: {}.",
+            shown(&exec_grants.join(", "))
         ));
     }
     out.push_str("\n\nContinue only if you chose to enable it.");
@@ -126,7 +160,7 @@ fn trust_with(
     let hash = sha256_hex(&main);
     verify_expected_hash(&hash, expected_hash)?;
 
-    let (pinned, connect) = {
+    let (pinned, connect, exec_grants) = {
         let cfg = config.lock().unwrap_or_else(|e| e.into_inner());
         let connect: Vec<String> = cfg
             .plugin_permissions
@@ -134,7 +168,17 @@ fn trust_with(
             .and_then(|saved| saved.connect.get(plugin_id))
             .map(|keys| keys.iter().cloned().collect())
             .unwrap_or_default();
-        (pinned_hash(&cfg, vault_id, plugin_id).cloned(), connect)
+        let exec_grants: Vec<String> = cfg
+            .plugin_permissions
+            .get(vault_id)
+            .and_then(|saved| saved.exec.get(plugin_id))
+            .map(|keys| keys.iter().cloned().collect())
+            .unwrap_or_default();
+        (
+            pinned_hash(&cfg, vault_id, plugin_id).cloned(),
+            connect,
+            exec_grants,
+        )
     };
     // Switching a trusted plugin off and on again grants nothing new.
     if pinned.as_deref() == Some(hash.as_str()) {
@@ -150,7 +194,14 @@ fn trust_with(
         ));
     }
     let compat = compat::scan(&main, manifest.is_desktop_only);
-    let message = trust_message(&manifest, &hash, pinned.is_some(), &compat, &connect);
+    let message = trust_message(
+        &manifest,
+        &hash,
+        pinned.is_some(),
+        &compat,
+        &connect,
+        &exec_grants,
+    );
     if !confirm(&message) {
         return Ok(false);
     }

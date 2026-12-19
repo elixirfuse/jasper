@@ -42,6 +42,10 @@ const MAX_INSTALL_FILES: usize = 512;
 const MAX_INSTALL_BYTES: u64 = 50 * 1024 * 1024;
 /// Cap for Rust-proxied `plugin_request_url` HTTP response bodies.
 const MAX_HTTP_RESPONSE_BYTES: u64 = 5 * 1024 * 1024;
+/// Cap for Rust-proxied `plugin_request_url_stream` HTTP response bodies.
+pub(super) const MAX_HTTP_STREAM_BYTES: u64 = 32 * 1024 * 1024;
+/// Chunk size read per event during HTTP streaming.
+const HTTP_STREAM_CHUNK_BYTES: usize = 32 * 1024;
 /// Redirects followed for one plugin request.
 pub(super) const MAX_HTTP_REDIRECTS: u32 = 5;
 
@@ -880,9 +884,13 @@ pub fn revoke_plugin_trust(
         }
         if let Some(saved) = cfg.plugin_permissions.get_mut(&vault_id) {
             saved.connect.remove(&plugin_id);
+            saved.exec.remove(&plugin_id);
         }
     }
     state.plugin_net().forget_plugin(&plugin_id);
+    state.plugin_exec().stop_plugin(&plugin_id);
+    state.plugin_fs().revoke_plugin(&plugin_id);
+    state.plugin_tokens().revoke_plugin(&plugin_id);
     crate::config::persist(&app, &state.config)?;
     Ok(())
 }
@@ -912,8 +920,8 @@ pub struct PluginHttpResponse {
 }
 
 /// Standard base64 (RFC 4648, padded). Hand-rolled: `base64` is only a
-/// dev-dependency and this is the sole runtime use.
-fn base64_encode(input: &[u8]) -> String {
+/// dev-dependency and this is reused across plugin commands.
+pub(crate) fn base64_encode(input: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
@@ -970,11 +978,22 @@ pub(super) fn plugin_http_agent(gate: Arc<Gate>) -> ureq::Agent {
     ureq::Agent::with_parts(config, DefaultConnector::new(), GateResolver::new(gate))
 }
 
-/// Blocking half of `plugin_request_url`. The URL has been validated.
-pub(super) fn send_plugin_request(
-    agent: &ureq::Agent,
+/// The agent behind `plugin_request_url_stream`. Same limits as
+/// [`plugin_http_agent`] except a longer global timeout for SSE/chunked bodies.
+pub(super) fn plugin_http_stream_agent(gate: Arc<Gate>) -> ureq::Agent {
+    let config = crate::http_agent::config()
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_global(Some(Duration::from_secs(120)))
+        .max_redirects(MAX_HTTP_REDIRECTS)
+        .http_status_as_error(false)
+        .allow_non_standard_methods(true)
+        .build();
+    ureq::Agent::with_parts(config, DefaultConnector::new(), GateResolver::new(gate))
+}
+
+fn build_plugin_request(
     req: &PluginHttpRequest,
-) -> Result<PluginHttpResponse, VaultError> {
+) -> Result<ureq::http::Request<Option<&[u8]>>, VaultError> {
     let method = req
         .method
         .as_deref()
@@ -992,16 +1011,12 @@ pub(super) fn send_plugin_request(
         .body_bytes
         .as_deref()
         .or(req.body.as_deref().map(str::as_bytes));
-    let invalid = |e: ureq::http::Error| VaultError::Io(format!("invalid HTTP request: {e}"));
-    // `()` sends no body at all; an empty Vec would still send
-    // `Content-Length: 0`, which ureq 2's `call()` never did.
-    let outcome = match body {
-        Some(bytes) => agent.run(builder.body(bytes).map_err(invalid)?),
-        None => agent.run(builder.body(()).map_err(invalid)?),
-    };
-    let resp = outcome.map_err(|e| VaultError::Io(e.to_string()))?;
-    let status = resp.status().as_u16();
-    // Names arrive lowercased; a repeated header keeps its first value.
+    builder
+        .body(body)
+        .map_err(|e| VaultError::Io(format!("invalid HTTP request: {e}")))
+}
+
+fn collect_response_headers(resp: &ureq::http::Response<ureq::Body>) -> BTreeMap<String, String> {
     let mut headers = BTreeMap::new();
     for (name, value) in resp.headers() {
         if let Ok(value) = value.to_str() {
@@ -1010,6 +1025,25 @@ pub(super) fn send_plugin_request(
                 .or_insert_with(|| value.to_owned());
         }
     }
+    headers
+}
+
+/// Blocking half of `plugin_request_url`. The URL has been validated.
+pub(super) fn send_plugin_request(
+    agent: &ureq::Agent,
+    req: &PluginHttpRequest,
+) -> Result<PluginHttpResponse, VaultError> {
+    let built = build_plugin_request(req)?;
+    let (parts, body) = built.into_parts();
+    // `()` sends no body at all; an empty Vec would still send
+    // `Content-Length: 0`, which ureq 2's `call()` never did.
+    let outcome = match body {
+        Some(bytes) => agent.run(ureq::http::Request::from_parts(parts, bytes)),
+        None => agent.run(ureq::http::Request::from_parts(parts, ())),
+    };
+    let resp = outcome.map_err(|e| VaultError::Io(e.to_string()))?;
+    let status = resp.status().as_u16();
+    let headers = collect_response_headers(&resp);
     // `into_reader` has no limit of its own: the `take` is the cap, and it
     // stops reading one byte past it.
     let mut buf = Vec::new();
@@ -1030,6 +1064,56 @@ pub(super) fn send_plugin_request(
         text,
         bytes_base64: base64_encode(&buf),
     })
+}
+
+/// Streaming half of `plugin_request_url_stream`. Reads in 32 KiB chunks,
+/// checks `cancel` before and after each read, and enforces `MAX_HTTP_STREAM_BYTES`.
+pub(super) fn send_plugin_request_stream(
+    agent: &ureq::Agent,
+    req: &PluginHttpRequest,
+    cancel: &std::sync::atomic::AtomicBool,
+    mut on_headers: impl FnMut(u16, BTreeMap<String, String>),
+    mut on_chunk: impl FnMut(&[u8]),
+) -> Result<(), VaultError> {
+    use std::sync::atomic::Ordering;
+    if cancel.load(Ordering::SeqCst) {
+        return Err(VaultError::Io("HTTP stream aborted".to_string()));
+    }
+    let built = build_plugin_request(req)?;
+    let (parts, body) = built.into_parts();
+    let outcome = match body {
+        Some(bytes) => agent.run(ureq::http::Request::from_parts(parts, bytes)),
+        None => agent.run(ureq::http::Request::from_parts(parts, ())),
+    };
+    let resp = outcome.map_err(|e| VaultError::Io(e.to_string()))?;
+    let status = resp.status().as_u16();
+    let headers = collect_response_headers(&resp);
+    on_headers(status, headers);
+    let mut reader = resp.into_body().into_reader();
+    let mut buf = vec![0u8; HTTP_STREAM_CHUNK_BYTES];
+    let mut total: u64 = 0;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(VaultError::Io("HTTP stream aborted".to_string()));
+        }
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| VaultError::Io(e.to_string()))?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n as u64);
+        if total > MAX_HTTP_STREAM_BYTES {
+            return Err(VaultError::Io(format!(
+                "HTTP stream exceeds max size ({MAX_HTTP_STREAM_BYTES} bytes)"
+            )));
+        }
+        if cancel.load(Ordering::SeqCst) {
+            return Err(VaultError::Io("HTTP stream aborted".to_string()));
+        }
+        on_chunk(&buf[..n]);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -15,14 +15,17 @@ use tauri_plugin_dialog::{
 
 use super::helpers::blocking;
 use super::plugins::{
-    plugin_http_agent, send_plugin_request, validate_http_url, PluginHttpRequest,
-    PluginHttpResponse, MAX_HTTP_REDIRECTS,
+    base64_encode, plugin_http_agent, plugin_http_stream_agent, send_plugin_request,
+    send_plugin_request_stream, validate_http_url, PluginHttpRequest, PluginHttpResponse,
+    MAX_HTTP_REDIRECTS,
 };
 use crate::plugin_net::{
     Answer, ConnectionsView, Gate, PluginPermissions, Refusal, Target, Verdict,
 };
-use crate::session::{Session, VaultSession};
+use crate::session::{emit_to_session, Session, VaultSession};
 use crate::{GlobalConfig, SettingsError, VaultError};
+
+pub(super) const HTTP_STREAM_EVENT: &str = "plugin://http-stream";
 
 const ALWAYS: &str = "Always Allow";
 const FOR_NOW: &str = "Allow for Now";
@@ -117,6 +120,47 @@ fn dialog(
     }
 }
 
+/// Shared prompt/retry handler for both `plugin_request_url` and
+/// `plugin_request_url_stream`. Returns `Ok(true)` to retry the attempt.
+async fn handle_refusal(
+    app: &AppHandle,
+    state: &VaultSession,
+    vault_id: &str,
+    net: &Arc<crate::plugin_net::NetSession>,
+    plugin: &str,
+    method: Option<&str>,
+    refusal: &Refusal,
+) -> Result<(), VaultError> {
+    let refused = VaultError::Io(refusal.to_string());
+    if refusal.verdict != Verdict::Ask || !may_retry(refusal, method) {
+        return Err(refused);
+    }
+    let _one_at_a_time = ASKING.lock().await;
+    if !Arc::ptr_eq(net, &state.plugin_net()) {
+        return Err(VaultError::NoVault);
+    }
+    let saved = saved_for(state, vault_id);
+    if net.verdict(&saved, plugin, &refusal.target, refusal.local.is_some()) == Verdict::Ask {
+        let message = connect_message(plugin, refusal);
+        let buttons =
+            MessageDialogButtons::YesNoCancelCustom(FOR_NOW.into(), ALWAYS.into(), NO.into());
+        let ask = dialog(app, state, "Allow this connection?", message).buttons(buttons);
+        let answer = blocking(move || answer_of(&ask.blocking_show_with_result())).await;
+        net.remember(plugin, &refusal.target, answer);
+        if answer == Answer::Always {
+            update(app, state, vault_id, |saved| {
+                saved
+                    .connect
+                    .entry(plugin.to_owned())
+                    .or_default()
+                    .insert(refusal.target.key());
+            })
+            .map_err(|e| VaultError::Io(e.to_string()))?;
+        }
+    }
+    Ok(())
+}
+
 /// Execute an HTTP(S) request from Rust on behalf of a trusted plugin's
 /// `requestUrl()` call so webview CSP `connect-src` remains locked down.
 /// `plugin_id` is what the page says; see [`crate::plugin_net`].
@@ -126,56 +170,200 @@ pub async fn plugin_request_url(
     state: Session,
     req: PluginHttpRequest,
     plugin_id: Option<String>,
+    worker_token: Option<String>,
 ) -> Result<PluginHttpResponse, VaultError> {
     validate_http_url(&req.url)?;
     let vault_id = state.active_vault_id().ok_or(VaultError::NoVault)?;
+    let worker = super::plugin_worker::resolve_worker_token(&state, worker_token.as_deref())?;
     let net = state.plugin_net();
-    let plugin = {
-        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
-        known_plugin(&cfg, &vault_id, plugin_id.as_deref())
+    let plugin = match &worker {
+        Some(w) => w.plugin_id.clone(),
+        None => {
+            let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+            known_plugin(&cfg, &vault_id, plugin_id.as_deref())
+        }
     };
     let req = Arc::new(req);
     let mut last = None;
-    // Each round answers one more hop, so this ends with the redirects.
     for _ in 0..=MAX_HTTP_REDIRECTS + 1 {
-        let gate = Gate::new(Arc::clone(&net), saved_for(&state, &vault_id), &plugin);
+        let gate = Gate::with_ceiling(
+            Arc::clone(&net),
+            saved_for(&state, &vault_id),
+            &plugin,
+            worker.clone(),
+        );
         let (attempt, body) = (Arc::clone(&gate), Arc::clone(&req));
         let result =
             blocking(move || send_plugin_request(&plugin_http_agent(attempt), &body)).await;
         let Some(refusal) = gate.refusal() else {
             return result;
         };
-        let refused = VaultError::Io(refusal.to_string());
-        if refusal.verdict != Verdict::Ask || !may_retry(&refusal, req.method.as_deref()) {
-            return Err(refused);
-        }
-        let _one_at_a_time = ASKING.lock().await;
-        if !Arc::ptr_eq(&net, &state.plugin_net()) {
-            return Err(VaultError::NoVault); // the vault closed while waiting
-        }
-        // A request that waited here may have had its answer given meanwhile.
-        let saved = saved_for(&state, &vault_id);
-        if net.verdict(&saved, &plugin, &refusal.target, refusal.local.is_some()) == Verdict::Ask {
-            let message = connect_message(&plugin, &refusal);
-            let buttons =
-                MessageDialogButtons::YesNoCancelCustom(FOR_NOW.into(), ALWAYS.into(), NO.into());
-            let ask = dialog(&app, &state, "Allow this connection?", message).buttons(buttons);
-            let answer = blocking(move || answer_of(&ask.blocking_show_with_result())).await;
-            net.remember(&plugin, &refusal.target, answer);
-            if answer == Answer::Always {
-                update(&app, &state, &vault_id, |saved| {
-                    saved
-                        .connect
-                        .entry(plugin.clone())
-                        .or_default()
-                        .insert(refusal.target.key());
-                })
-                .map_err(|e| VaultError::Io(e.to_string()))?;
-            }
-        }
-        last = Some(refused);
+        handle_refusal(
+            &app,
+            &state,
+            &vault_id,
+            &net,
+            &plugin,
+            req.method.as_deref(),
+            &refusal,
+        )
+        .await?;
+        last = Some(VaultError::Io(refusal.to_string()));
     }
     Err(last.unwrap_or(VaultError::NotFound))
+}
+
+#[derive(serde::Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct HttpStreamEvent {
+    stream_id: String,
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    headers: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data_base64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+}
+
+/// Stream an HTTP(S) request on behalf of a plugin's `http`/`https` client or
+/// `jasper.net.stream`. Uses the exact same `GateResolver`, redirect checks,
+/// and native dialog questions as [`plugin_request_url`].
+#[tauri::command]
+pub async fn plugin_request_url_stream(
+    app: AppHandle,
+    state: Session,
+    req: PluginHttpRequest,
+    plugin_id: Option<String>,
+    stream_id: String,
+    worker_token: Option<String>,
+) -> Result<(), VaultError> {
+    validate_http_url(&req.url)?;
+    let vault_id = state.active_vault_id().ok_or(VaultError::NoVault)?;
+    let worker = super::plugin_worker::resolve_worker_token(&state, worker_token.as_deref())?;
+    let net = state.plugin_net();
+    let cancel = net
+        .streams
+        .register(&stream_id)
+        .map_err(|e| VaultError::Io(e.to_owned()))?;
+    let plugin = match &worker {
+        Some(w) => w.plugin_id.clone(),
+        None => {
+            let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+            known_plugin(&cfg, &vault_id, plugin_id.as_deref())
+        }
+    };
+    let req = Arc::new(req);
+    let mut last = None;
+    let outcome: Result<(), VaultError> = async {
+        for _ in 0..=MAX_HTTP_REDIRECTS + 1 {
+            let gate = Gate::with_ceiling(
+                Arc::clone(&net),
+                saved_for(&state, &vault_id),
+                &plugin,
+                worker.clone(),
+            );
+            let (attempt, body, flag) = (Arc::clone(&gate), Arc::clone(&req), Arc::clone(&cancel));
+            let (app_h, label, sid_h) = (app.clone(), state.label.clone(), stream_id.clone());
+            let (app_c, label_c, sid_c) = (app.clone(), state.label.clone(), stream_id.clone());
+            let result = blocking(move || {
+                send_plugin_request_stream(
+                    &plugin_http_stream_agent(attempt),
+                    &body,
+                    &flag,
+                    |status, headers| {
+                        let _ = emit_to_session(
+                            &app_h,
+                            &label,
+                            HTTP_STREAM_EVENT,
+                            HttpStreamEvent {
+                                stream_id: sid_h.clone(),
+                                kind: "headers",
+                                status: Some(status),
+                                headers: Some(headers),
+                                data_base64: None,
+                                message: None,
+                            },
+                        );
+                    },
+                    |chunk| {
+                        let _ = emit_to_session(
+                            &app_c,
+                            &label_c,
+                            HTTP_STREAM_EVENT,
+                            HttpStreamEvent {
+                                stream_id: sid_c.clone(),
+                                kind: "chunk",
+                                status: None,
+                                headers: None,
+                                data_base64: Some(base64_encode(chunk)),
+                                message: None,
+                            },
+                        );
+                    },
+                )
+            })
+            .await;
+            let Some(refusal) = gate.refusal() else {
+                return result;
+            };
+            handle_refusal(
+                &app,
+                &state,
+                &vault_id,
+                &net,
+                &plugin,
+                req.method.as_deref(),
+                &refusal,
+            )
+            .await?;
+            last = Some(VaultError::Io(refusal.to_string()));
+        }
+        Err(last.unwrap_or(VaultError::NotFound))
+    }
+    .await;
+    net.streams.remove(&stream_id);
+    match &outcome {
+        Ok(()) => {
+            let _ = emit_to_session(
+                &app,
+                &state.label,
+                HTTP_STREAM_EVENT,
+                HttpStreamEvent {
+                    stream_id,
+                    kind: "end",
+                    status: None,
+                    headers: None,
+                    data_base64: None,
+                    message: None,
+                },
+            );
+        }
+        Err(err) => {
+            let _ = emit_to_session(
+                &app,
+                &state.label,
+                HTTP_STREAM_EVENT,
+                HttpStreamEvent {
+                    stream_id,
+                    kind: "error",
+                    status: None,
+                    headers: None,
+                    data_base64: None,
+                    message: Some(err.to_string()),
+                },
+            );
+        }
+    }
+    outcome
+}
+
+/// Abort an active plugin HTTP stream by id.
+#[tauri::command]
+pub fn plugin_abort_http_stream(state: Session, stream_id: String) -> bool {
+    state.plugin_net().streams.abort(&stream_id)
 }
 
 /// Change this vault's saved answers and write `jasper.json`.

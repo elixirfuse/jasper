@@ -78,4 +78,8 @@ SETTINGS_PANELS['community-plugins'] = `
     <div id="plugin-connections-list"></div>
     <div id="plugin-connections-truncated" class="settings-item-desc" hidden data-i18n-text="settings.community_plugins.conn_truncated">There were more addresses than this list can hold.</div>
     <div id="plugin-connections-empty" class="settings-item-desc" hidden data-i18n-text="settings.community_plugins.conn_empty">No plugin has contacted anything since this vault was opened.</div>
+    <div class="settings-group-heading" data-i18n-text="settings.community_plugins.prog_heading">Programs</div>
+    <div class="settings-item-desc" data-i18n-text="settings.community_plugins.prog_note">Programs plugins have run or been allowed to run on this device. Shells and interpreters give full access to your computer.</div>
+    <div id="plugin-programs-list"></div>
+    <div id="plugin-programs-empty" class="settings-item-desc" hidden data-i18n-text="settings.community_plugins.prog_empty">No plugin has run any program on this device.</div>
   `;

@@ -129,3 +129,107 @@ fn other_schemes_are_refused() {
         );
     }
 }
+
+#[test]
+fn streaming_request_delivers_chunks_and_honors_abort_flag() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let payload = vec![b'x'; 80_000];
+    let p_clone = payload.clone();
+    let server = TestServer::start(move |path| match path {
+        "/data" => response(200, &[("X-Stream", "1")], &p_clone),
+        _ => endless(),
+    });
+    let net = Arc::new(NetSession::default());
+    let target = Target::of(&server.base.parse().unwrap()).unwrap();
+    net.remember("p", &target, Answer::ForNow);
+    let agent = plugin_http_stream_agent(Gate::new(
+        Arc::clone(&net),
+        PluginPermissions::default(),
+        "p",
+    ));
+
+    let cancel = AtomicBool::new(false);
+    let mut got_status = 0;
+    let mut got_header = None;
+    let mut received = Vec::new();
+    send_plugin_request_stream(
+        &agent,
+        &get(format!("{}/data", server.base)),
+        &cancel,
+        |status, headers| {
+            got_status = status;
+            got_header = headers.get("x-stream").cloned();
+        },
+        |chunk| received.extend_from_slice(chunk),
+    )
+    .unwrap();
+    assert_eq!(got_status, 200);
+    assert_eq!(got_header.as_deref(), Some("1"));
+    assert_eq!(received.len(), payload.len());
+    assert_eq!(received, payload);
+
+    // Pre-cancelled stream fails before sending.
+    cancel.store(true, Ordering::SeqCst);
+    let err = send_plugin_request_stream(
+        &agent,
+        &get(format!("{}/data", server.base)),
+        &cancel,
+        |_, _| panic!("must not emit headers"),
+        |_| panic!("must not emit chunks"),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("aborted"), "{err}");
+}
+
+#[test]
+fn worker_ceiling_allows_declared_host_and_blocks_undeclared_host() {
+    let target_server = TestServer::start(|_| response(200, &[], b"secret"));
+    let target_uri: ureq::http::Uri = target_server.base.parse().unwrap();
+    let allowed_host = format!(
+        "{}:{}",
+        target_uri.host().unwrap(),
+        target_uri.port_u16().unwrap()
+    );
+
+    let net = Arc::new(NetSession::default());
+    let target = Target::of(&target_uri).unwrap();
+    net.remember("w", &target, Answer::ForNow);
+
+    let allowed = crate::plugin_tokens::WorkerIdentity {
+        plugin_id: "w".into(),
+        permissions: crate::plugins::JasperManifestPermissions {
+            net: vec![allowed_host],
+            exec: vec![],
+            fs: vec![],
+        },
+    };
+    let ok_agent = plugin_http_agent(Gate::with_ceiling(
+        Arc::clone(&net),
+        PluginPermissions::default(),
+        "w",
+        Some(allowed),
+    ));
+    let ok = send_plugin_request(&ok_agent, &get(format!("{}/ok", target_server.base))).unwrap();
+    assert_eq!(ok.text, "secret");
+
+    let denied = crate::plugin_tokens::WorkerIdentity {
+        plugin_id: "w".into(),
+        permissions: crate::plugins::JasperManifestPermissions {
+            net: vec!["other.example.com".into()],
+            exec: vec![],
+            fs: vec![],
+        },
+    };
+    let bad_agent = plugin_http_agent(Gate::with_ceiling(
+        net,
+        PluginPermissions::default(),
+        "w",
+        Some(denied),
+    ));
+    let err =
+        send_plugin_request(&bad_agent, &get(format!("{}/ok", target_server.base))).unwrap_err();
+    assert!(
+        err.to_string().contains("declared net permissions"),
+        "{err}"
+    );
+}

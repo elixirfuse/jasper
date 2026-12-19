@@ -5,8 +5,8 @@ mod state;
 mod tests;
 
 pub use manifest::{
-    load_manifest, plugins_dir, scan_plugins, DiscoveredPlugin, PluginManifest,
-    PluginManifestError, MANIFEST_FILE,
+    load_manifest, plugins_dir, scan_plugins, DiscoveredPlugin, JasperManifestMeta,
+    JasperManifestPermissions, PluginManifest, PluginManifestError, MANIFEST_FILE,
 };
 pub use state::{
     community_plugins_path, core_plugins_path, load_community_plugins, load_core_plugins,

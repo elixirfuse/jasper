@@ -269,6 +269,19 @@ async function _loadOnePluginInner(id, dir, app, gen) {
     await app?.secretStorage?._ensureLoaded?.();
     if (cancelled()) return;
 
+    // 3. Isolated Web Worker runtime for Jasper-native plugins declaring
+    //    `manifest.jasper.runtime === "worker"`. No window, document, or __TAURI__.
+    if (manifest?.jasper?.runtime === 'worker' && typeof window.__jasperLaunchWorkerPlugin === 'function') {
+      stage = 'onload';
+      _pluginAbsDirs.set(id, dir);
+      const workerManifest = { ...manifest, id, dir: _vaultRelativePluginDir(app, id) };
+      const host = await window.__jasperLaunchWorkerPlugin(id, code, workerManifest, app);
+      if (cancelled()) { host.unload(); return; }
+      _loadedPlugins.set(id, host);
+      console.log(`[plugins] loaded (worker): ${id} (${manifest?.name || id})`);
+      return;
+    }
+
     // 3. Evaluate the plugin code. The code should export a Plugin
     //    subclass via module.exports (CommonJS) or a default export.
     const pluginDir = dir;
@@ -326,6 +339,9 @@ async function _unloadOnePlugin(id) {
   } catch (err) {
     console.error(`[plugins] ${id}: onunload() threw`, err);
   }
+  if (window.__TAURI__?.core?.invoke) {
+    window.__TAURI__.core.invoke('plugin_exec_stop_plugin', { pluginId: id }).catch(() => {});
+  }
 
   console.log(`[plugins] unloaded: ${id}`);
 }
@@ -368,6 +384,23 @@ function _evalPlugin(code, id, pluginDir, app) {
       return realAliases[name];
     }
     const bare = typeof name === 'string' && name.startsWith('node:') ? name.slice(5) : name;
+    if (bare === 'jasper') {
+      if (typeof window.__jasperApiFor === 'function') {
+        return window.__jasperApiFor(id, liveApp, null);
+      }
+    }
+    if (bare === 'stream' && window.__jasperNodeStream) {
+      return window.__jasperNodeStream;
+    }
+    if (bare === 'zlib' && window.__jasperNodeZlib) {
+      return window.__jasperNodeZlib;
+    }
+    if ((bare === 'http' || bare === 'https') && typeof window.__jasperNodeHttpFor === 'function') {
+      return window.__jasperNodeHttpFor(id, `${bare}:`);
+    }
+    if (bare === 'child_process' && typeof window.__jasperNodeChildProcessFor === 'function') {
+      return window.__jasperNodeChildProcessFor(id);
+    }
     if (bare === 'fs/promises') {
       if (typeof window._createVaultFsShim === 'function' && liveApp) {
         return (liveApp._vaultFsShim ||= window._createVaultFsShim(liveApp)).promises;

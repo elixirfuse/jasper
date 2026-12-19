@@ -20,15 +20,16 @@ test.beforeEach(async ({ page }) => {
   await page.goto('/index.html');
 });
 
-test('copilot gets load-only child_process, net, readline and async_hooks', async ({ page }) => {
+test('copilot gets load-only net, readline, async_hooks and capability-gated child_process', async ({ page }) => {
   const r = await run(page, 'copilot', `
     const cp = require('node:child_process'), net = require('net'),
       rl = require('readline'), ah = require('node:async_hooks');
     const tryIt = f => { try { f(); return 'ran'; } catch (e) { return e.code; } };
     const als = new ah.AsyncLocalStorage();
     module.exports = {
-      spawn: tryIt(() => cp.spawn('ls')),
-      execFile: tryIt(() => cp.execFile('ls')),
+      spawnSync: tryIt(() => cp.spawnSync('ls')),
+      execSync: tryIt(() => cp.execSync('ls')),
+      fork: tryIt(() => cp.fork('x.js')),
       connect: tryIt(() => net.createConnection(80)),
       socket: tryIt(() => new net.Socket()),
       rl: tryIt(() => rl.createInterface({})),
@@ -40,14 +41,14 @@ test('copilot gets load-only child_process, net, readline and async_hooks', asyn
     };`);
   expect(r.ok).toBe(true);
   expect(r.value).toEqual({
-    spawn: 'ERR_NOT_SUPPORTED', execFile: 'ERR_NOT_SUPPORTED',
+    spawnSync: 'ERR_NOT_SUPPORTED', execSync: 'ERR_NOT_SUPPORTED', fork: 'ERR_NOT_SUPPORTED',
     connect: 'ERR_NOT_SUPPORTED', socket: 'ERR_NOT_SUPPORTED', rl: 'ERR_NOT_SUPPORTED',
     ipv4: true, notIpv4: false, ipv6: true, notIpv6: false, isIP: [4, 6, 0],
     inside: 7, outside: undefined, frozen: true,
   });
 });
 
-test('templater still gets only child_process', async ({ page }) => {
+test('templater gets capability-gated child_process and still refuses net', async ({ page }) => {
   const ok = await run(page, 'templater-obsidian', `module.exports = typeof require('child_process').exec;`);
   expect(ok).toEqual({ ok: true, value: 'function' });
   const net = await run(page, 'templater-obsidian', `require('net')`);
@@ -55,8 +56,8 @@ test('templater still gets only child_process', async ({ page }) => {
   expect(net.error).toMatch(/not supported/);
 });
 
-test('other plugins keep the clear refusal for refusing stand-ins', async ({ page }) => {
-  for (const mod of ['child_process', 'net', 'readline', 'async_hooks']) {
+test('other plugins keep the clear refusal for refusing stand-ins and raw modules', async ({ page }) => {
+  for (const mod of ['net', 'readline', 'async_hooks', 'vm', 'tls']) {
     const r = await run(page, 'some-plugin', `require('${mod}')`);
     expect(r.ok, mod).toBe(false);
     expect(r.error, mod).toMatch(/not supported/);
@@ -117,7 +118,7 @@ test('only copilot gets a window with require, and the page window is untouched'
     const probe = `module.exports = () => {
       if (typeof window.require !== 'function') return 'none';
       const e = window.require('electron');
-      let cp; try { window.require('child_process').execFile('x'); cp = 'ran'; } catch (err) { cp = err.code; }
+      let cp; try { window.require('child_process').execSync('x'); cp = 'ran'; } catch (err) { cp = err.code; }
       return { cli: e.ipcRenderer.sendSync('cli', null), cp };
     };`;
     const copilot = _evalPlugin(probe, 'copilot', '', null);

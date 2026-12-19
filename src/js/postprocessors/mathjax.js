@@ -209,6 +209,9 @@ function _ensureMathJaxLoaded() {
           class: ['{#2}', 2], // \class{name}{math} -> math
           cssId: ['{#2}', 2], // \cssId{id}{math}   -> math
           data: ['{#2}', 2], // \data{attrs}{math} -> math
+          // `bbox` is preloaded in tex-chtml-full and accepts arbitrary CSS
+          // declarations in its optional `[...]` argument; strip the options.
+          bbox: ['{#2}', 2, ''], // \bbox[css]{math} -> math
         },
         // Redundant defence-in-depth (autoload can't gate a preloaded
         // package); kept in case a future non-preloading bundle is vendored.

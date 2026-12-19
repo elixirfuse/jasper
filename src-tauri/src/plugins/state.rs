@@ -20,21 +20,29 @@ pub const COMMUNITY_PLUGINS_STEM: &str = "community-plugins";
 /// mapping plugin id -> enabled bool (Obsidian's `core-plugins.json` shape).
 pub const CORE_PLUGINS_STEM: &str = "core-plugins";
 
-/// Read a small untrusted `.jasper/*.json` file with a size cap. Returns
-/// `None` (read as "empty/absent") on missing file, oversize, or IO error —
-/// the caller's "corrupt per-vault JSON never bricks vault open" posture.
+/// Read a small untrusted `.jasper/*.json` file with a size cap and
+/// regular-file check. Returns `None` (read as "empty/absent") on missing file,
+/// non-regular file (FIFO/device), oversize, or IO error — the caller's
+/// "corrupt per-vault JSON never bricks vault open" posture.
 pub fn read_capped(path: &Path) -> Option<String> {
-    let meta = std::fs::metadata(path).ok()?;
-    if meta.len() > MAX_ENABLE_STATE_SIZE {
-        eprintln!(
-            "[plugins] skipping {} ({} bytes, max {MAX_ENABLE_STATE_SIZE})",
-            path.display(),
-            meta.len()
-        );
-        return None;
+    match jasper_core::vault_io::read_regular_string_capped(
+        path,
+        MAX_ENABLE_STATE_SIZE,
+        "enable state",
+    ) {
+        Ok(s) => Some(s),
+        Err(crate::VaultError::NotFound) => None,
+        Err(e) => {
+            eprintln!("[plugins] skipping {}: {e}", path.display());
+            None
+        }
     }
-    std::fs::read_to_string(path).ok()
 }
+
+/// Off-by-default core plugins that expand network or active-content surface;
+/// they also require per-device opt-in in `GlobalConfig.trusted_core_plugins`
+/// so a synced `.jasper/core-plugins.json` cannot silently enable them.
+pub const DEVICE_LOCAL_CORE_PLUGINS: &[&str] = &["web-viewer", "publish", "genui"];
 
 /// Jasper's built-in ("core") plugin ids and their shipped-enabled default,
 /// mirroring the cosmetic list in `src/js/settings_panels/core_plugins.js`

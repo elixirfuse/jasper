@@ -102,6 +102,12 @@ pub fn read_tree(root: &Path) -> Result<Vec<FileNode>, VaultError> {
     read_tree_sorted(root, TreeSort::Alpha)
 }
 
+/// Upper bounds for recursive vault directory walks so a hostile synced vault
+/// with extreme nesting or hundreds of thousands of files cannot exhaust RAM
+/// or IPC payload limits.
+pub const MAX_VAULT_WALK_DEPTH: usize = 64;
+pub const MAX_VAULT_WALK_ENTRIES: usize = 200_000;
+
 /// [`read_tree`] with an explicit sort mode. Sorting happens per directory
 /// inside the walk, so the result stays depth-first: every node's children
 /// follow it directly. Sorting the flat list afterwards would scatter them
@@ -109,7 +115,9 @@ pub fn read_tree(root: &Path) -> Result<Vec<FileNode>, VaultError> {
 pub fn read_tree_sorted(root: &Path, sort: TreeSort) -> Result<Vec<FileNode>, VaultError> {
     let mut nodes = Vec::new();
 
-    let walker = WalkDir::new(root).max_open(10);
+    let walker = WalkDir::new(root)
+        .max_open(10)
+        .max_depth(MAX_VAULT_WALK_DEPTH);
     let walker = match sort {
         TreeSort::Alpha => walker.sort_by_file_name(),
         TreeSort::AlphaDesc => walker.sort_by(|a, b| b.file_name().cmp(a.file_name())),
@@ -119,6 +127,10 @@ pub fn read_tree_sorted(root: &Path, sort: TreeSort) -> Result<Vec<FileNode>, Va
         .filter_entry(|e| e.depth() == 0 || !is_hidden(e));
 
     for entry in walker {
+        if nodes.len() >= MAX_VAULT_WALK_ENTRIES {
+            eprintln!("[read_tree] hit entry cap ({MAX_VAULT_WALK_ENTRIES}); truncating");
+            break;
+        }
         let entry = match entry {
             Ok(e) => e,
             Err(e) => {
@@ -159,11 +171,16 @@ pub fn read_tree_under(root: &Path, subdir: &str) -> Result<Vec<FileNode>, Vault
 
     let walker = WalkDir::new(&base)
         .max_open(10)
+        .max_depth(MAX_VAULT_WALK_DEPTH)
         .sort_by_file_name()
         .into_iter()
         .filter_entry(|e| e.depth() == 0 || !is_hidden(e));
 
     for entry in walker {
+        if nodes.len() >= MAX_VAULT_WALK_ENTRIES {
+            eprintln!("[read_tree_under] hit entry cap ({MAX_VAULT_WALK_ENTRIES}); truncating");
+            break;
+        }
         let entry = match entry {
             Ok(e) => e,
             Err(_) => continue,
@@ -202,22 +219,68 @@ pub fn read_file_binary_at(root: &Path, rel: &str) -> Result<Vec<u8>, VaultError
     read_capped(root, rel, MAX_BINARY_FILE_SIZE, "binary")
 }
 
-/// Read at most `max` bytes of a regular file.
+/// Open `abs` only if it is a regular file, avoiding indefinite blocking on
+/// FIFOs/named pipes or endless reads from device nodes.
 ///
-/// Only regular files: opening a FIFO blocks until a writer appears, and a
-/// device file can be endless. The size is checked again while reading, since
-/// the file can grow after `metadata` was taken.
-pub fn read_capped(root: &Path, rel: &str, max: u64, kind: &str) -> Result<Vec<u8>, VaultError> {
-    use std::io::Read;
-    let abs = resolve_in_vault(root, rel)?;
+/// On Unix platforms where `O_NONBLOCK` is known, the file is opened with
+/// `O_NONBLOCK` so even a race replacing a regular file with a FIFO between
+/// `metadata` and `open` returns immediately instead of hanging; `fstat`
+/// (`file.metadata()`) then rejects non-regular files.
+pub fn open_regular_file(abs: &Path) -> Result<(std::fs::File, std::fs::Metadata), VaultError> {
     let io_err = |e: std::io::Error| match e.kind() {
         std::io::ErrorKind::NotFound => VaultError::NotFound,
         _ => VaultError::Io(e.to_string()),
     };
-    let meta = std::fs::metadata(&abs).map_err(io_err)?;
+    let meta = std::fs::metadata(abs).map_err(io_err)?;
     if !meta.is_file() {
         return Err(VaultError::InvalidPath("not a regular file".into()));
     }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+    ))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0x0004); // O_NONBLOCK on BSD/macOS
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86",
+            target_arch = "x86_64",
+            target_arch = "arm",
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+        )
+    ))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0o4000); // O_NONBLOCK on Linux (standard arches)
+    }
+    let file = opts.open(abs).map_err(io_err)?;
+    let file_meta = file.metadata().map_err(io_err)?;
+    if !file_meta.is_file() {
+        return Err(VaultError::InvalidPath("not a regular file".into()));
+    }
+    Ok((file, file_meta))
+}
+
+/// Read at most `max` bytes of a regular file at `abs` (already resolved /
+/// contained by the caller). Rejects FIFOs, directories, devices, and files
+/// that exceed `max` either at `fstat` time or while reading.
+pub fn read_regular_capped(abs: &Path, max: u64, kind: &str) -> Result<Vec<u8>, VaultError> {
+    use std::io::Read;
+    let io_err = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::NotFound => VaultError::NotFound,
+        _ => VaultError::Io(e.to_string()),
+    };
+    let (file, meta) = open_regular_file(abs)?;
     let too_large = |len: u64| {
         VaultError::Io(format!(
             "file too large for {kind} read ({len} bytes, max {max})"
@@ -226,16 +289,28 @@ pub fn read_capped(root: &Path, rel: &str, max: u64, kind: &str) -> Result<Vec<u
     if meta.len() > max {
         return Err(too_large(meta.len()));
     }
-    let mut buf = Vec::with_capacity(meta.len() as usize);
-    std::fs::File::open(&abs)
-        .map_err(io_err)?
-        .take(max + 1)
-        .read_to_end(&mut buf)
-        .map_err(io_err)?;
+    let mut buf = Vec::with_capacity(meta.len().min(max) as usize);
+    file.take(max + 1).read_to_end(&mut buf).map_err(io_err)?;
     if buf.len() as u64 > max {
         return Err(too_large(buf.len() as u64));
     }
     Ok(buf)
+}
+
+/// Read at most `max` bytes of a regular UTF-8 text file at `abs`.
+pub fn read_regular_string_capped(abs: &Path, max: u64, kind: &str) -> Result<String, VaultError> {
+    let bytes = read_regular_capped(abs, max, kind)?;
+    String::from_utf8(bytes).map_err(|e| VaultError::Io(e.to_string()))
+}
+
+/// Read at most `max` bytes of a regular file.
+///
+/// Only regular files: opening a FIFO blocks until a writer appears, and a
+/// device file can be endless. The size is checked again while reading, since
+/// the file can grow after `metadata` was taken.
+pub fn read_capped(root: &Path, rel: &str, max: u64, kind: &str) -> Result<Vec<u8>, VaultError> {
+    let abs = resolve_in_vault(root, rel)?;
+    read_regular_capped(&abs, max, kind)
 }
 
 /// Walk `root`, collect `.md` file paths, skipping hidden segments.
@@ -256,6 +331,7 @@ pub fn collect_canvas_files(root: &Path) -> Vec<PathBuf> {
 fn collect_by_ext(root: &Path, exts: &[&str]) -> Vec<PathBuf> {
     WalkDir::new(root)
         .max_open(10)
+        .max_depth(MAX_VAULT_WALK_DEPTH)
         .sort_by_file_name()
         .into_iter()
         .filter_entry(|e| {
@@ -274,6 +350,7 @@ fn collect_by_ext(root: &Path, exts: &[&str]) -> Vec<PathBuf> {
                     .map(|x| exts.iter().any(|w| x.eq_ignore_ascii_case(w)))
                     .unwrap_or(false)
         })
+        .take(MAX_VAULT_WALK_ENTRIES)
         .map(|e| e.path().to_path_buf())
         .collect()
 }
@@ -282,6 +359,7 @@ fn collect_by_ext(root: &Path, exts: &[&str]) -> Vec<PathBuf> {
 pub fn collect_all_files(root: &Path) -> Vec<String> {
     WalkDir::new(root)
         .max_open(10)
+        .max_depth(MAX_VAULT_WALK_DEPTH)
         .sort_by_file_name()
         .into_iter()
         .filter_entry(|e| {
@@ -299,6 +377,7 @@ pub fn collect_all_files(root: &Path) -> Vec<String> {
                 .ok()
                 .map(|r| r.to_string_lossy().replace('\\', "/"))
         })
+        .take(MAX_VAULT_WALK_ENTRIES)
         .collect()
 }
 

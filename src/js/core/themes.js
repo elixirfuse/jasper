@@ -289,7 +289,7 @@ async function applyTheme() {
   if (!_THEME_NAME_RE.test(t)) { fallBackToDefault(); return; }
   await _ensureCommunityList();
   const found = _communityThemes.find(x => x.name === t);
-  if (!found) { fallBackToDefault(); return; }
+  if (!found || !found.trusted) { fallBackToDefault(); return; }
 
   root.dataset.theme = 'jasper'; // neutral token baseline under community CSS
   const ok = await _injectThemeCss(found.dir, t);
@@ -352,9 +352,21 @@ async function _initThemesControl() {
   const known = BUILTIN_THEMES.includes(current) || _communityThemes.some(t => t.name === current);
   select.value = known ? current : 'jasper';
 
-  select.onchange = () => {
+  select.onchange = async () => {
     const v = select.value;
     if (!state.settings) state.settings = {};
+    if (!BUILTIN_THEMES.includes(v)) {
+      const chosen = _communityThemes.find(x => x.name === v);
+      if (chosen && typeof api !== 'undefined' && typeof api.trustTheme === 'function') {
+        try {
+          await api.trustTheme(chosen.dir);
+          chosen.trusted = true;
+        } catch (e) {
+          if (typeof showToast === 'function') showToast(String(e.message || e));
+          return;
+        }
+      }
+    }
     state.settings.css_theme = v;
     if (typeof _persistSettings === 'function') _persistSettings();
     applyTheme();

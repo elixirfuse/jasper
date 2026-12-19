@@ -52,6 +52,10 @@ pub struct ThemeManifest {
     /// `read_theme_css`. Defaults to empty when read straight from disk.
     #[serde(default)]
     pub dir: String,
+    /// Whether this theme's current `theme.css` SHA-256 is trusted on this
+    /// device (populated by `list_themes`). NOT part of the on-disk manifest.
+    #[serde(default)]
+    pub trusted: bool,
     /// Catch-all for unknown manifest keys (forward-compat), matching
     /// `PluginManifest::extra`.
     #[serde(flatten)]
@@ -105,10 +109,18 @@ pub fn load_theme_manifest(
     folder: &str,
 ) -> Result<ThemeManifest, ThemeManifestError> {
     let meta = std::fs::metadata(manifest_path)?;
+    if !meta.is_file() {
+        return Err(ThemeManifestError::Io("not a regular file".into()));
+    }
     if meta.len() > MAX_MANIFEST_SIZE {
         return Err(ThemeManifestError::TooLarge(meta.len()));
     }
-    let raw = std::fs::read_to_string(manifest_path)?;
+    let raw = jasper_core::vault_io::read_regular_string_capped(
+        manifest_path,
+        MAX_MANIFEST_SIZE,
+        "theme manifest",
+    )
+    .map_err(|e| ThemeManifestError::Io(e.to_string()))?;
     let manifest: ThemeManifest = serde_json::from_str(&raw)?;
     validate_theme_manifest(&manifest, folder)?;
     Ok(manifest)
@@ -154,10 +166,11 @@ pub fn scan_themes(root: &Path) -> Vec<DiscoveredTheme> {
             eprintln!("[themes] theme scan hit cap ({MAX_SCANNED_THEMES}); ignoring rest");
             break;
         }
-        let dir = entry.path();
-        if !dir.is_dir() {
+        let is_real_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        if !is_real_dir {
             continue;
         }
+        let dir = entry.path();
         let folder = match dir.file_name().and_then(|s| s.to_str()) {
             Some(f) => f.to_owned(),
             None => continue,

@@ -89,19 +89,17 @@ fn is_atx_heading(line: &str) -> bool {
     matches!(line[hashes..].chars().next(), None | Some(' ') | Some('\t'))
 }
 
-/// Read a vault-relative file's text only when its size is within `max_bytes`.
-/// Bounds memory usage in search so an oversized/binary `.md` file cannot OOM.
+/// Read a vault-relative file's text only when it is a regular file within
+/// `max_bytes`. Bounds memory usage and avoids FIFO deadlocks in search.
 pub(super) fn read_capped_text(path: &Path, max_bytes: u64) -> Option<String> {
-    let meta = std::fs::metadata(path).ok()?;
-    if meta.len() > max_bytes {
-        eprintln!(
-            "[search] skipping oversized file ({} bytes): {}",
-            meta.len(),
-            path.display()
-        );
-        return None;
+    match jasper_core::vault_io::read_regular_string_capped(path, max_bytes, "search") {
+        Ok(s) => Some(s),
+        Err(crate::VaultError::NotFound) => None,
+        Err(e) => {
+            eprintln!("[search] skipping {}: {e}", path.display());
+            None
+        }
     }
-    std::fs::read_to_string(path).ok()
 }
 
 /// Scan one file against the query; return all hits.

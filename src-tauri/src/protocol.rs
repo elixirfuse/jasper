@@ -212,8 +212,8 @@ pub(crate) fn build_vault_response(
     //    the entire file into memory on every Range request (EH review #15).
     const MAX_PROTOCOL_FILE_SIZE: u64 = 100 * 1024 * 1024;
     let total = match std::fs::metadata(&abs) {
-        Ok(m) => m.len(),
-        Err(_) => return empty(StatusCode::NOT_FOUND),
+        Ok(m) if m.is_file() => m.len(),
+        _ => return empty(StatusCode::NOT_FOUND),
     };
     if total > MAX_PROTOCOL_FILE_SIZE {
         return security_headers(ResponseBuilder::new())
@@ -268,8 +268,18 @@ pub(crate) fn build_vault_response(
     }
 
     // 5. Full file (200) — a non-ranged request wants the whole body anyway.
-    let data = match std::fs::read(&abs) {
+    let data = match jasper_core::vault_io::read_regular_capped(
+        &abs,
+        MAX_PROTOCOL_FILE_SIZE,
+        "protocol",
+    ) {
         Ok(d) => d,
+        Err(crate::VaultError::Io(ref msg)) if msg.starts_with("file too large") => {
+            return security_headers(ResponseBuilder::new())
+                .status(StatusCode::PAYLOAD_TOO_LARGE)
+                .body(Vec::new())
+                .unwrap();
+        }
         Err(_) => return empty(StatusCode::NOT_FOUND),
     };
     security_headers(ResponseBuilder::new())
@@ -285,7 +295,8 @@ pub(crate) fn build_vault_response(
 /// file reads only the requested span (EH review #15).
 fn read_span(path: &Path, start: u64, len: usize) -> std::io::Result<Vec<u8>> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(path)?;
+    let (mut file, _meta) = jasper_core::vault_io::open_regular_file(path)
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
     file.seek(SeekFrom::Start(start))?;
     let mut buf = vec![0u8; len];
     file.read_exact(&mut buf)?;

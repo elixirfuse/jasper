@@ -39,6 +39,9 @@ pub async fn webviewer_ensure(
     let emit_win = window.clone();
     let emit_label = label.clone();
     let builder = WebviewBuilder::new(&label, WebviewUrl::External(parsed))
+        // Isolate cookies/storage so an untrusted vault cannot reuse logged-in
+        // Web Viewer sessions from other vaults.
+        .incognito(true)
         .on_document_title_changed(move |_wv, title| {
             use tauri::Emitter;
             let _ = emit_win.emit(

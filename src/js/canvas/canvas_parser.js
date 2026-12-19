@@ -59,6 +59,9 @@ function _normalizeColorField(raw) {
   return s || null;
 }
 
+const CANVAS_MAX_NODES = 5000;
+const CANVAS_MAX_EDGES = 10000;
+
 // Parses raw .canvas file text (JSON) into { nodes, edges, _extra? }.
 function parseCanvasFile(text) {
   let raw;
@@ -73,6 +76,12 @@ function parseCanvasFile(text) {
 
   const rawNodes = Array.isArray(raw.nodes) ? raw.nodes : [];
   const rawEdges = Array.isArray(raw.edges) ? raw.edges : [];
+  if (rawNodes.length > CANVAS_MAX_NODES) {
+    throw new CanvasParseError(`Canvas has too many nodes (${rawNodes.length}, max ${CANVAS_MAX_NODES})`);
+  }
+  if (rawEdges.length > CANVAS_MAX_EDGES) {
+    throw new CanvasParseError(`Canvas has too many edges (${rawEdges.length}, max ${CANVAS_MAX_EDGES})`);
+  }
 
   const nodes = [];
   const nodeIds = new Set();

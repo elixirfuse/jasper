@@ -216,6 +216,40 @@ function _mountWebViewerLeaf(leafId, tab) {
     _bindWebViewerToolbar(leafId, viewEl);
   }
 
+  // Never mount or navigate a native child webview (or fetch reader mode)
+  // when the `web-viewer` core plugin is disabled.
+  if (!isWebViewerEnabled()) {
+    _applyWebViewerModeDom(leafId, 'blank');
+    if (window.__TAURI__) api.webviewerSetVisible(st.label, false).catch(() => {});
+    const blankEl = _leafEl(leafId, 'wv-blank');
+    if (blankEl) {
+      blankEl.innerHTML = `<div class="wv-blank-title">${_escapeHtml(I18n.t('webviewer.disabled_title') || 'Web Viewer is disabled')}</div>`
+        + `<div class="wv-blank-desc">${_escapeHtml(I18n.t('webviewer.disabled_desc') || 'Enable the Web Viewer core plugin in Settings to load this tab.')}</div>`;
+    }
+    return;
+  }
+
+  // Restored from `.jasper/workspace.json`: require an explicit click before
+  // making any outbound request or mounting a remote URL.
+  if (tab._restored && st.url && st.url !== 'about:blank') {
+    _applyWebViewerModeDom(leafId, 'blank');
+    if (window.__TAURI__) api.webviewerSetVisible(st.label, false).catch(() => {});
+    const blankEl = _leafEl(leafId, 'wv-blank');
+    if (blankEl) {
+      const targetUrl = st.url;
+      const targetMode = st.mode === 'reader' ? 'reader' : 'webview';
+      blankEl.innerHTML = `<div class="wv-blank-title">${_escapeHtml(st.title || I18n.t('webviewer.new_tab'))}</div>`
+        + `<div class="wv-blank-desc">${_escapeHtml(targetUrl)}</div>`
+        + `<button type="button" class="settings-btn primary" data-role="wv-load-restored">${_escapeHtml(I18n.t('webviewer.load_page') || 'Load page')}</button>`;
+      blankEl.querySelector('[data-role="wv-load-restored"]')?.addEventListener('click', () => {
+        tab._restored = false;
+        st.mode = targetMode;
+        _mountWebViewerLeaf(leafId, tab);
+      });
+    }
+    return;
+  }
+
   const vp = _leafEl(leafId, 'wv-viewport');
   if (vp && st.vp !== vp && typeof ResizeObserver === 'function') {
     if (st.ro) { st.ro.disconnect(); st.ro = null; }
@@ -266,6 +300,9 @@ function _bindWebViewerToolbar(leafId, viewEl) {
 function navigateWebViewerLeaf(leafId, url) {
   const st = _wvStates.get(leafId);
   if (!st) return;
+  const leaf = findNodeById(state.workspace.root, leafId);
+  const tab = leaf ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
+  if (tab) tab._restored = false;
   st.url = url || 'about:blank';
   st.mode = st.url === 'about:blank' ? 'blank' : 'webview';
   _applyWebViewerModeDom(leafId, st.mode);
@@ -295,7 +332,9 @@ async function _enterWebViewerReaderMode(leafId, st) {
     st.title = page.title || st.title;
     _updateWebViewerTabState(leafId, page.url || st.url, st.title, 'reader');
     if (readerEl) {
-      const clean = window.DOMPurify ? window.DOMPurify.sanitize(page.html) : _escapeHtml(page.html);
+      const clean = window.DOMPurify
+        ? window.DOMPurify.sanitize(page.html, { ALLOW_DATA_ATTR: false })
+        : _escapeHtml(page.html);
       readerEl.innerHTML = `<h1>${_escapeHtml(st.title)}</h1>` + clean;
     }
   } catch (err) {

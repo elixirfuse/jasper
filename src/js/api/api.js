@@ -177,6 +177,12 @@ const api = {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // Native OS confirmation dialog before a jasper:// deep link writes a note.
+  confirmDeepLinkWrite(path, mode) {
+    return window.__TAURI__.core.invoke('confirm_deep_link_write', { path, mode })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // ── Vault registry (EH-0009) ──────────────────────────
   // Register a vault directory by absolute path. Dedups by canonical path.
   // Returns { id, path }. Does NOT open — call openVault(id) afterwards.

@@ -289,10 +289,13 @@ pub fn scan_changes(
         if manifest.files.contains_key(path) || local.flag == Some(false) {
             continue;
         }
+        // Never auto-check custom `publish.js` (untrusted synced JS executes
+        // in every published HTML page and local preview).
+        let is_custom_js = path.eq_ignore_ascii_case("publish.js");
         items.push(PublishDiffItem {
             path: path.clone(),
             status: "new".to_owned(),
-            checked: local.flag == Some(true),
+            checked: local.flag == Some(true) && !is_custom_js,
             size: local.size,
             mtime_ms: local.mtime_ms,
             is_note: local.is_note,

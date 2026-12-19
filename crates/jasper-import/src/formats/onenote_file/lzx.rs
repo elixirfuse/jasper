@@ -308,7 +308,7 @@ impl LzxDecoder {
             position_footer_bits: bits,
             main_path_lengths,
             length_path_lengths: vec![0u8; LENGTH_TREE_SYMBOLS],
-            decoded: vec![0u8; output_length],
+            decoded: Vec::with_capacity(output_length.min(1 << 20)),
             main_tree: None,
             length_tree: None,
             aligned_tree: None,
@@ -341,8 +341,8 @@ impl LzxDecoder {
         }
 
         let complete = frames == chunks.len();
-        if complete && (self.output_offset != self.decoded.len() || self.block_bytes_remaining != 0)
-        {
+        let expected_output: usize = sizes.iter().sum();
+        if complete && (self.output_offset != expected_output || self.block_bytes_remaining != 0) {
             return Err(corrupt(
                 "The LZX stream does not describe the expected expanded size.",
             ));
@@ -359,11 +359,21 @@ impl LzxDecoder {
             }
         }
 
+        self.decoded.resize(expected_output, 0);
         Ok(std::mem::take(&mut self.decoded))
     }
 
     fn decode_frame(&mut self, chunk: &[u8], expanded_size: usize) -> OrResult<()> {
         let frame_end = self.output_offset + expanded_size;
+        if chunk.is_empty() && expanded_size > 0 {
+            return Err(OneNoteError::new(
+                "ONENOTE_CAB_LZX_TRUNCATED",
+                "The LZX stream ended before the expected frame data.",
+            ));
+        }
+        if self.decoded.len() < frame_end {
+            self.decoded.resize(frame_end, 0);
+        }
         let mut reader = BitReader::new(chunk);
 
         if self.uncompressed_padding_pending {

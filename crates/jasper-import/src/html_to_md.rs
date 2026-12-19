@@ -630,7 +630,7 @@ impl<'a> Converter<'a> {
         match name.as_str() {
             // Non-content wrappers: dropped entirely.
             "style" | "script" | "template" | "meta" | "link" | "title" | "head" => {}
-            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => self.render_heading(node, out),
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => self.render_heading(node, depth, out),
             "hr" => push_block(out, "---"),
             "p" => {
                 let content = self.render_inline_children(node, depth + 1, false);
@@ -686,10 +686,10 @@ impl<'a> Converter<'a> {
         push_block(out, &inner);
     }
 
-    fn render_heading(&self, node: &Rc<Node>, out: &mut String) {
+    fn render_heading(&self, node: &Rc<Node>, depth: usize, out: &mut String) {
         let name = element_name(node).unwrap_or_default();
         let level: usize = name[1..].parse().unwrap_or(1);
-        let content = self.render_inline_children(node, 1, false);
+        let content = self.render_inline_children(node, depth + 1, false);
         if content.is_empty() {
             return;
         }

@@ -116,6 +116,27 @@ pub fn read_bear_application_database_with_wal(
 
 fn read_notes(conn: &Connection) -> Result<Vec<BearApplicationNote>> {
     let db_err = |e: rusqlite::Error| ImportError::Database(e.to_string());
+    conn.set_limit(
+        rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH,
+        64 * 1024 * 1024,
+    )
+    .map_err(db_err)?;
+    for table in ["zsfnote", "zsfnotefile"] {
+        let kind: Option<String> = conn
+            .query_row(
+                "SELECT type FROM sqlite_master WHERE lower(name) = ?1",
+                [table],
+                |row| row.get(0),
+            )
+            .ok();
+        if let Some(kind) = kind {
+            if kind != "table" {
+                return Err(ImportError::Database(format!(
+                    "expected {table} to be a table, found {kind}"
+                )));
+            }
+        }
+    }
 
     let mut notes = Vec::new();
     {

@@ -14,6 +14,8 @@ use super::proto::{self, style_type, AttributeRun, Document, Note};
 use super::text;
 use crate::error::Result;
 
+const MAX_INDENT: i32 = 32;
+
 /// UTIs the converter treats specially when rendering attachments.
 pub(crate) mod uti {
     pub const DRAWING: &str = "com.apple.paper";
@@ -487,7 +489,8 @@ impl NoteConverter {
         };
         if let Some(ps) = style {
             if !in_code && is_list_style(ps.style_type) {
-                indent.push_str(&"\t".repeat((ps.indent_amount + 1).max(0) as usize));
+                let tabs = ps.indent_amount.clamp(0, MAX_INDENT) as usize + 1;
+                indent.push_str(&"\t".repeat(tabs));
             }
         }
 
@@ -603,7 +606,10 @@ impl NoteConverter {
     /// List markers, headings, checkboxes and indentation for a line.
     fn format_paragraph(&mut self, frag: &Fragment) -> String {
         let ps = frag.attr.paragraph_style.as_ref();
-        let indent_amount = ps.map(|p| p.indent_amount).unwrap_or(0).max(0) as usize;
+        let indent_amount = ps
+            .map(|p| p.indent_amount)
+            .unwrap_or(0)
+            .clamp(0, MAX_INDENT) as usize;
         let indent = "\t".repeat(indent_amount);
         let style = ps.map(|p| p.style_type);
         let mut prelude = if ps.is_some_and(|p| p.blockquote != 0) {

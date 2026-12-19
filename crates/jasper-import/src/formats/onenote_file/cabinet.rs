@@ -161,7 +161,16 @@ fn decompress_folder(
         let declared_checksum = read_uint32(cabinet, offset)?;
         let compressed_length = read_uint16(cabinet, offset + 4)? as usize;
         let expanded_length = read_uint16(cabinet, offset + 6)? as usize;
-        let data_offset = offset + 8 + data_reserve;
+        let data_offset = offset
+            .checked_add(8)
+            .and_then(|v| v.checked_add(data_reserve))
+            .ok_or_else(|| {
+                OneNoteError::at(
+                    "ONENOTE_CAB_TRUNCATED",
+                    "The CAB data block offset overflows.",
+                    offset as u64,
+                )
+            })?;
         ensure(cabinet, data_offset, compressed_length, "CFDATA payload")?;
 
         // Undecoded blocks cannot be checksummed.
@@ -191,8 +200,6 @@ fn decompress_folder(
 
     match folder.compression & COMPRESSION_MASK {
         COMPRESSION_NONE => {
-            let mut output = vec![0u8; total as usize];
-            let mut output_offset = 0usize;
             for (index, block) in blocks.iter().enumerate() {
                 if block.len() != sizes[index] {
                     return Err(OneNoteError::new(
@@ -200,6 +207,10 @@ fn decompress_folder(
                         "An uncompressed CAB block has inconsistent sizes.",
                     ));
                 }
+            }
+            let mut output = vec![0u8; total as usize];
+            let mut output_offset = 0usize;
+            for block in &blocks {
                 output[output_offset..output_offset + block.len()].copy_from_slice(block);
                 output_offset += block.len();
             }
@@ -210,7 +221,7 @@ fn decompress_folder(
             &sizes,
             ((folder.compression >> 8) & 0x1f) as u32,
             max_expanded_bytes,
-            None,
+            Some(required_bytes as usize),
         ),
         COMPRESSION_MSZIP => Err(OneNoteError::new(
             "ONENOTE_CAB_MSZIP",
@@ -395,8 +406,9 @@ pub(crate) fn read_cabinet(
             .get(file.folder_index as usize)
             .and_then(|data| data.as_deref());
         let in_range = source.is_some_and(|source| {
-            file.folder_offset as usize <= source.len()
-                && file.folder_offset as usize + file.length as usize <= source.len()
+            (file.folder_offset as usize)
+                .checked_add(file.length as usize)
+                .is_some_and(|end| end <= source.len())
         });
         if !in_range {
             return Err(OneNoteError::new(

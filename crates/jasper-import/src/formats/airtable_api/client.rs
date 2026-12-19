@@ -146,8 +146,9 @@ impl<'a> AirtableClient<'a> {
         let mut offset: Option<String> = None;
         // Offsets already followed: a server repeating or cycling offsets
         // would otherwise loop forever while `records` grows.
+        const MAX_PAGES: usize = 10_000;
         let mut seen: HashSet<String> = HashSet::new();
-        loop {
+        for _ in 0..MAX_PAGES {
             if ctx.should_stop() {
                 return Err(ImportError::Cancelled);
             }
@@ -189,6 +190,9 @@ impl<'a> AirtableClient<'a> {
                 None => return Ok(records),
             }
         }
+        Err(ImportError::Network(
+            "Airtable API error: pagination exceeded maximum page limit".into(),
+        ))
     }
 
     /// Download one attachment URL. Attachment storage is pre-signed and
@@ -220,7 +224,8 @@ impl<'a> AirtableClient<'a> {
 
             if response.status != 429 {
                 if response.status >= 400 {
-                    let snippet: String = response.text().chars().take(300).collect();
+                    let head = &response.body[..response.body.len().min(1_200)];
+                    let snippet: String = String::from_utf8_lossy(head).chars().take(300).collect();
                     let detail = if snippet.is_empty() {
                         format!("HTTP {}", response.status)
                     } else {

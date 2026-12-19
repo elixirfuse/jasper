@@ -46,16 +46,28 @@ pub fn inspect_document(html: &str) -> DocumentMeta {
     let title_tag = find_first(&dom.document, &["title"])
         .map(|node| normalized_text(&node))
         .unwrap_or_default();
+    const MAX_HEADING_TEXT_BYTES: usize = 4_096;
     let mut first_heading = String::new();
     let mut headings = HashMap::new();
-    for node in find_all(&dom.document, &["h1", "h2", "h3", "h4", "h5", "h6"]) {
+    let mut heading_nodes = Vec::new();
+    collect_outer_headings(&dom.document, &mut heading_nodes);
+    for node in heading_nodes {
         let text = normalized_text(&node);
         if first_heading.is_empty() && !text.is_empty() && matches_any(&node, &["h1"]) {
             first_heading = text.clone();
         }
         if let Some(id) = get_attr(&node, "id") {
             if !id.is_empty() && !text.is_empty() {
-                headings.insert(id, text);
+                let capped = if text.len() > MAX_HEADING_TEXT_BYTES {
+                    let mut end = MAX_HEADING_TEXT_BYTES;
+                    while !text.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    text[..end].to_string()
+                } else {
+                    text
+                };
+                headings.insert(id, capped);
             }
         }
     }
@@ -63,6 +75,16 @@ pub fn inspect_document(html: &str) -> DocumentMeta {
         title_tag,
         first_heading,
         headings,
+    }
+}
+
+fn collect_outer_headings(node: &Handle, out: &mut Vec<Handle>) {
+    if matches_any(node, &["h1", "h2", "h3", "h4", "h5", "h6"]) {
+        out.push(node.clone());
+        return;
+    }
+    for child in children_of(node) {
+        collect_outer_headings(&child, out);
     }
 }
 
@@ -234,22 +256,6 @@ fn find_first(node: &Handle, names: &[&str]) -> Option<Handle> {
     None
 }
 
-/// Every element with one of the given names, in document order.
-fn find_all(node: &Handle, names: &[&str]) -> Vec<Handle> {
-    let mut out = Vec::new();
-    collect_all(node, names, &mut out);
-    out
-}
-
-fn collect_all(node: &Handle, names: &[&str], out: &mut Vec<Handle>) {
-    if is_element(node) && matches_any(node, names) {
-        out.push(node.clone());
-    }
-    for child in children_of(node) {
-        collect_all(&child, names, out);
-    }
-}
-
 fn get_attr(node: &Handle, name: &str) -> Option<String> {
     if let NodeData::Element { attrs, .. } = &node.data {
         for attr in attrs.borrow().iter() {
@@ -395,13 +401,17 @@ fn drop_duplicate_title_heading(node: &Handle, title: &str, title_from_tag: bool
         return;
     }
     let wanted = collapse_whitespace(title);
+    drop_duplicate_title_heading_inner(node, &wanted);
+}
+
+fn drop_duplicate_title_heading_inner(node: &Handle, wanted: &str) {
     let mut rebuilt = Vec::with_capacity(children_of(node).len());
     for child in children_of(node) {
         if matches_any(&child, &["h1"]) && normalized_text(&child) == wanted {
             continue;
         }
         if is_element(&child) {
-            drop_duplicate_title_heading(&child, title, title_from_tag);
+            drop_duplicate_title_heading_inner(&child, wanted);
         }
         rebuilt.push(child);
     }

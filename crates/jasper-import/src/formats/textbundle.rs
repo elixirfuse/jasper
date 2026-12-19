@@ -121,10 +121,10 @@ fn convert_textbundle_note_with(
         out.push_str(&rest[..pos]);
         let after = &rest[pos + ASSET_LINK_PREFIX.len()..];
         let Some(end) = after.find(')') else {
-            // Unterminated link: keep the literal text and move past it.
-            out.push_str(ASSET_LINK_PREFIX);
-            rest = after;
-            continue;
+            // No closing paren remains anywhere in the rest of the note:
+            // copy verbatim and stop so repeated openers stay linear.
+            out.push_str(&rest[pos..]);
+            return out;
         };
         match written.get(&after[..end]) {
             Some(path) => out.push_str(&format!("![[{path}]]")),

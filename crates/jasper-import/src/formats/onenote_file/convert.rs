@@ -686,8 +686,7 @@ impl<'a, 'b> PageWriter<'a, 'b> {
             }
         }
 
-        let children = paragraph.children.clone();
-        self.write_elements(&children);
+        self.write_elements(&paragraph.children);
     }
 
     fn write_table(&mut self, table: &Table) {
@@ -703,8 +702,7 @@ impl<'a, 'b> PageWriter<'a, 'b> {
         {
             for row in &table.rows {
                 for cell in &row.cells {
-                    let children = cell.children.clone();
-                    self.write_elements(&children);
+                    self.write_elements(&cell.children);
                 }
             }
             return;
@@ -717,16 +715,23 @@ impl<'a, 'b> PageWriter<'a, 'b> {
             .max()
             .unwrap_or(0);
 
+        let real_cells: usize = table.rows.iter().map(|r| r.cells.len()).sum();
+        let missing_cells: usize = table.rows.iter().map(|r| columns - r.cells.len()).sum();
+        let pad_rows = missing_cells <= real_cells.saturating_mul(8).saturating_add(4_096);
+
         let mut rendered: Vec<Vec<String>> = Vec::new();
         for row in &table.rows {
-            let mut cells: Vec<String> = Vec::new();
-            for index in 0..columns {
-                let children = row
-                    .cells
-                    .get(index)
-                    .map(|cell| cell.children.clone())
-                    .unwrap_or_default();
-                let text = self.render_cell(&children);
+            let row_width = if pad_rows {
+                columns
+            } else {
+                row.cells.len().max(1)
+            };
+            let mut cells: Vec<String> = Vec::with_capacity(row_width);
+            for index in 0..row_width {
+                let text = match row.cells.get(index) {
+                    Some(cell) => self.render_cell(&cell.children),
+                    None => String::new(),
+                };
                 let flattened: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
                 cells.push(flattened.replace('|', "\\|").trim().to_string());
             }
@@ -837,8 +842,7 @@ impl<'a, 'b> PageWriter<'a, 'b> {
             match child {
                 Element::Paragraph(paragraph) => {
                     parts.push(render_runs(&paragraph.runs, self.options));
-                    let nested = paragraph.children.clone();
-                    parts.push(self.render_cell(&nested));
+                    parts.push(self.render_cell(&paragraph.children));
                 }
                 Element::Outline(outline) => {
                     parts.push(self.render_cell(&outline.children));

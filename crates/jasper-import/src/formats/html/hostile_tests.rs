@@ -185,3 +185,39 @@ fn a_deeply_nested_page_does_not_overflow_the_stack() {
         .expect("no stack overflow");
     assert!(md.contains("top"), "{md}");
 }
+
+#[test]
+fn huge_heading_text_and_many_anchor_links_do_not_amplify_memory() {
+    let huge = "H".repeat(100_000);
+    let links = "<a href=\"#x\">go</a> ".repeat(1_000);
+    let html = format!(
+        "<html><head><title>Anchors</title></head><body><h1 id=\"x\">{huge}</h1><p>{links}</p></body></html>"
+    );
+    let (_, vault) = import(
+        vec![file("Anchors.html", html.into_bytes())],
+        &ImportOptions::default(),
+    );
+    let body = String::from_utf8(vault.read_file("HTML import/Anchors.md").unwrap()).unwrap();
+    // Each stored heading anchor is capped at MAX_HEADING_TEXT_BYTES (4 KiB),
+    // so 1,000 links to a 100 KiB heading stay well under 5 MiB instead of 100 MiB.
+    assert!(
+        body.len() < 5 * 1024 * 1024,
+        "body blew up to {} bytes",
+        body.len()
+    );
+}
+
+#[test]
+fn huge_title_with_many_empty_divs_runs_fast() {
+    let title = "word ".repeat(20_000);
+    let divs = "<div></div>".repeat(20_000);
+    let html =
+        format!("<html><head><title>{title}</title></head><body>{divs}<p>ok</p></body></html>");
+    let started = Instant::now();
+    let (_, vault) = import(
+        vec![file("Title.html", html.into_bytes())],
+        &ImportOptions::default(),
+    );
+    assert_fast(started, 5);
+    assert!(vault.snapshot().iter().any(|(p, _)| p.ends_with(".md")));
+}

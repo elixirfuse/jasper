@@ -155,3 +155,36 @@ fn a_backup_on_disk_is_streamed_not_read_whole() {
     let archive = BearZipArchive::from_source(&file).expect("streamed open");
     assert!(!archive.entries.is_empty());
 }
+
+#[test]
+fn invalid_image_size_comments_do_not_amplify_or_duplicate_tail() {
+    let single = convert::apply_image_sizes("![](a.png)<!--{}--> tail");
+    assert_eq!(single, "![](a.png)<!--{}--> tail");
+
+    let repeated = "![](a)<!--{}-->".repeat(5_000);
+    let out = convert::apply_image_sizes(&repeated);
+    assert_eq!(out, repeated);
+}
+
+#[test]
+fn application_database_refuses_views() {
+    let bytes_path =
+        std::env::temp_dir().join(format!("jasper-bear-view-{}.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&bytes_path);
+    let disk = rusqlite::Connection::open(&bytes_path).unwrap();
+    disk.execute_batch(
+        "CREATE VIEW ZSFNOTE AS
+         WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r)
+         SELECT n AS Z_PK, 'x' AS ZUNIQUEIDENTIFIER, 't' AS ZTITLE, 'b' AS ZTEXT,
+                0 AS ZCREATIONDATE, 0 AS ZMODIFICATIONDATE, 0 AS ZARCHIVED,
+                0 AS ZARCHIVEDDATE, 0 AS ZTRASHED, 0 AS ZTRASHEDDATE, 0 AS ZENCRYPTED,
+                0 AS ZPERMANENTLYDELETED
+         FROM r;",
+    )
+    .unwrap();
+    drop(disk);
+    let bytes = std::fs::read(&bytes_path).unwrap();
+    let _ = std::fs::remove_file(&bytes_path);
+    let err = appdata::read_bear_application_database_with_wal(&bytes, None).unwrap_err();
+    assert!(err.to_string().contains("table"), "{err}");
+}

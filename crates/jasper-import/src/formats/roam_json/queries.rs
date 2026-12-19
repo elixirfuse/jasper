@@ -85,7 +85,11 @@ fn rewrite_queries(text: &str, drop: bool) -> String {
         let whole = &rest[opens_at..closes_at + 1];
         // `{{query: ...}}` minus the outer braces; the clause follows the
         // first `:`.
-        let named = &whole[2..whole.len() - 2];
+        let Some(named) = whole.strip_prefix("{{").and_then(|s| s.strip_suffix("}}")) else {
+            result.push_str(&rest[..closes_at + 1]);
+            rest = &rest[closes_at + 1..];
+            continue;
+        };
         let search = if drop {
             None
         } else {

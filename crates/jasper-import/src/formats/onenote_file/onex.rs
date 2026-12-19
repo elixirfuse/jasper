@@ -57,7 +57,11 @@ pub(crate) fn inspect_onex(data: &[u8]) -> OrResult<OnexKind> {
         }
     }
 
-    let mut streams: Vec<String> = Vec::new();
+    const PROTECTED_BY: [&str; 3] = [
+        "EncryptedPackage",
+        "DRMEncryptedTransform",
+        "DRMEncryptedDataSpace",
+    ];
     let mut seen = std::collections::HashSet::new();
     let mut sector = first_directory_sector;
 
@@ -75,11 +79,18 @@ pub(crate) fn inspect_onex(data: &[u8]) -> OrResult<OnexKind> {
         let mut offset = 0u64;
         while offset < sector_size {
             let name_length = read_uint16(data, base + offset + 64)?;
-            if name_length >= 2 && data[(base + offset + 66) as usize] != 0 {
+            // MS-CFB DirectoryEntryName is a fixed 64-byte slot before offset +64.
+            if (2..=64).contains(&name_length)
+                && name_length.is_multiple_of(2)
+                && data[(base + offset + 66) as usize] != 0
+            {
                 let start = (base + offset) as usize;
                 let end = start + name_length as usize - 2;
                 if end <= data.len() {
-                    streams.push(utf16le_decode(&data[start..end]));
+                    let name = utf16le_decode(&data[start..end]);
+                    if PROTECTED_BY.contains(&name.as_str()) {
+                        return Ok(OnexKind::RightsProtected);
+                    }
                 }
             }
             offset += DIRECTORY_ENTRY_LENGTH;
@@ -88,17 +99,5 @@ pub(crate) fn inspect_onex(data: &[u8]) -> OrResult<OnexKind> {
         sector = fat.get(sector as usize).copied().unwrap_or(0xffff_fffe);
     }
 
-    const PROTECTED_BY: [&str; 3] = [
-        "EncryptedPackage",
-        "DRMEncryptedTransform",
-        "DRMEncryptedDataSpace",
-    ];
-    if streams
-        .iter()
-        .any(|name| PROTECTED_BY.contains(&name.as_str()))
-    {
-        Ok(OnexKind::RightsProtected)
-    } else {
-        Ok(OnexKind::Unrecognised)
-    }
+    Ok(OnexKind::Unrecognised)
 }

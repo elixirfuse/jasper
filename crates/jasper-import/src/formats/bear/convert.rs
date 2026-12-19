@@ -653,7 +653,6 @@ pub(crate) fn apply_image_sizes(content: &str) -> String {
 }
 
 fn match_image_size(chars: &[char], start: usize) -> Option<(usize, String)> {
-    let original: String = chars[start..].iter().collect();
     let mut p = start + 2;
     while p < chars.len() && chars[p] != ']' {
         p += 1;
@@ -696,11 +695,15 @@ fn match_image_size(chars: &[char], start: usize) -> Option<(usize, String)> {
     let json_text: String = chars[q..e + 1].iter().collect();
     let parsed: serde_json::Value = match serde_json::from_str(&json_text) {
         Ok(v) => v,
-        Err(_) => return Some((r + 3, original)),
+        Err(_) => {
+            let original: String = chars[start..r + 3].iter().collect();
+            return Some((r + 3, original));
+        }
     };
     let width = number_from_json(parsed.get("width"));
     let height = number_from_json(parsed.get("height"));
     let Some(width) = width.filter(|w| w.is_finite() && *w > 0.0) else {
+        let original: String = chars[start..r + 3].iter().collect();
         return Some((r + 3, original));
     };
     let size = match height {

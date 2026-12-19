@@ -38,8 +38,10 @@ fn read_string(input: &str, start: usize) -> (String, usize) {
     let mut value = String::new();
     let mut i = start + 1;
     while i < bytes.len() {
-        let ch = bytes[i] as char;
-        i += 1;
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
+        i += ch.len_utf8();
         if ch == '"' {
             return (value, i);
         }
@@ -47,20 +49,22 @@ fn read_string(input: &str, start: usize) -> (String, usize) {
             value.push(ch);
             continue;
         }
-        if i >= bytes.len() {
+        let Some(escaped) = input[i..].chars().next() else {
             break;
-        }
-        let escaped = bytes[i] as char;
-        i += 1;
+        };
+        i += escaped.len_utf8();
         if escaped == 'u'
-            && i + 4 <= bytes.len()
-            && input[i..i + 4].bytes().all(|b| b.is_ascii_hexdigit())
+            && bytes
+                .get(i..i + 4)
+                .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
         {
-            if let Ok(code) = u32::from_str_radix(&input[i..i + 4], 16) {
-                if let Some(c) = char::from_u32(code) {
-                    value.push(c);
-                    i += 4;
-                    continue;
+            if let Ok(hex) = std::str::from_utf8(&bytes[i..i + 4]) {
+                if let Ok(code) = u32::from_str_radix(hex, 16) {
+                    if let Some(c) = char::from_u32(code) {
+                        value.push(c);
+                        i += 4;
+                        continue;
+                    }
                 }
             }
         }

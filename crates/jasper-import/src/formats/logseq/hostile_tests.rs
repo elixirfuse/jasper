@@ -456,3 +456,46 @@ fn asset_and_date_links_still_convert_after_hostile_prefixes() {
     let out = import_page(&body);
     assert!(out.contains("[[2024-01-15]]"), "{out}");
 }
+
+#[test]
+fn unicode_paths_config_escapes_and_schedule_prefixes_do_not_panic() {
+    use crate::context::ImportContext;
+    use crate::formats::FormatImporter;
+    use crate::model::{SourceEntry, SourceFile, SourceFolder, SourceRoot};
+    use crate::options::ImportOptions;
+    use crate::vault::MemoryVaultWriter;
+
+    // Pages directory containing 'İ' whose lowercase expands from 2 to 3 bytes.
+    let src = SourceRoot::new(vec![SourceEntry::Folder(SourceFolder::new(
+        "G",
+        "G",
+        vec![
+            SourceEntry::Folder(SourceFolder::new(
+                "logseq",
+                "logseq",
+                vec![SourceEntry::File(SourceFile::from_bytes(
+                    "config.edn",
+                    b"{:pages-directory \"\xc4\xb0pages\" :ignored \"\\u0\xf0\x9f\x98\x80\" :esc \"\\\xc3\xa9\"}".to_vec(),
+                ))],
+            )),
+            SourceEntry::Folder(SourceFolder::new(
+                "İpages",
+                "İpages",
+                vec![SourceEntry::File(SourceFile::from_bytes(
+                    "p.md",
+                    "- SCHEDULED: <ééé>\n".as_bytes().to_vec(),
+                ))],
+            )),
+        ],
+    ))]);
+    let ctx = ImportContext::new();
+    let vault = MemoryVaultWriter::new();
+    super::LogseqImporter
+        .import(&ctx, &src, &ImportOptions::default(), &vault)
+        .expect("import succeeds");
+
+    // Also exercise EDN string parsing directly for both hostile escapes.
+    let _ = super::config::parse_logseq_config("{:pages-directory \"\\u0😀\" :note \"\\é\"}");
+    // And bare horizontal rule body must not panic on frontmatter check.
+    assert!(!super::is_frontmatter_block("---"));
+}

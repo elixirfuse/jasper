@@ -104,6 +104,19 @@ fn unterminated_asset_links_are_left_in_place() {
     );
 }
 
+#[test]
+fn many_unterminated_asset_links_convert_in_linear_time() {
+    let body = "![](assets/".repeat(50_000);
+    let started = std::time::Instant::now();
+    let out = convert_textbundle_note(&body, "Textbundle/assets");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(out, body);
+}
+
 // ------------------------------------------------------------------
 // The three source shapes against the recorded fixtures
 // ------------------------------------------------------------------

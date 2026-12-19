@@ -403,3 +403,125 @@ fn a_chunk_declared_twice_within_the_file_size_still_reads() {
     .expect("small graph reads");
     assert_eq!(graph.objects.len(), 2);
 }
+
+#[test]
+fn nested_property_set_array_does_not_preallocate_gigabytes() {
+    // 100 levels of representation 0x10 claiming 1,000,000 children each
+    // (~1.4 KiB input). Without capping Vec::with_capacity this pre-allocated
+    // ~3.2 GiB before failing on EOF.
+    let mut data = 0x8000_0000u32.to_le_bytes().to_vec();
+    for _ in 0..64 {
+        data.extend_from_slice(&1u16.to_le_bytes());
+        data.extend_from_slice(&(0x10u32 << 26).to_le_bytes());
+        data.extend_from_slice(&1_000_000u32.to_le_bytes());
+        data.extend_from_slice(&(0x11u32 << 26).to_le_bytes());
+    }
+    let result = read_property_set(&data, &HashMap::new(), &ReaderOptions::default(), 0);
+    assert!(result.is_err());
+}
+
+#[test]
+fn onex_ignores_oversized_directory_name_lengths() {
+    let mut data = compound_header(9, 0);
+    // Sector 0 sits at offset 1024; place a directory entry with name_length = 65534.
+    data.resize(70_000, 0x41);
+    let entry = 1024usize;
+    data[entry + 64..entry + 66].copy_from_slice(&65_534u16.to_le_bytes());
+    data[entry + 66] = 2; // stream object type
+    assert!(inspect_onex(&data).is_ok());
+}
+
+#[test]
+fn cab_none_rejects_zero_payload_huge_declared_size_without_allocating() {
+    use super::cabinet::{read_cabinet, CabinetLimits};
+    // Minimal CAB header with 1 folder (COMPRESSION_NONE), 1 file, 1 CFDATA block
+    // claiming compressed_length = 0 and expanded_length = 65535.
+    let mut cab = Vec::new();
+    let files_off = 44u32;
+    let file_entry_len = 16u32 + 6;
+    let data_off = files_off + file_entry_len;
+    let total_len = data_off + 8;
+    cab.extend_from_slice(b"MSCF");
+    cab.extend_from_slice(&0u32.to_le_bytes());
+    cab.extend_from_slice(&total_len.to_le_bytes());
+    cab.extend_from_slice(&0u32.to_le_bytes());
+    cab.extend_from_slice(&files_off.to_le_bytes());
+    cab.extend_from_slice(&0u32.to_le_bytes());
+    cab.push(3);
+    cab.push(1);
+    cab.extend_from_slice(&1u16.to_le_bytes());
+    cab.extend_from_slice(&1u16.to_le_bytes());
+    cab.extend_from_slice(&0u16.to_le_bytes());
+    cab.extend_from_slice(&0u16.to_le_bytes());
+    cab.extend_from_slice(&0u16.to_le_bytes());
+    // CFFOLDER
+    cab.extend_from_slice(&data_off.to_le_bytes());
+    cab.extend_from_slice(&1u16.to_le_bytes());
+    cab.extend_from_slice(&0u16.to_le_bytes());
+    // CFFILE
+    cab.extend_from_slice(&1u32.to_le_bytes()); // cbFile
+    cab.extend_from_slice(&0u32.to_le_bytes()); // uoffFolderStart
+    cab.extend_from_slice(&0u16.to_le_bytes()); // iFolder
+    cab.extend_from_slice(&0u16.to_le_bytes()); // date
+    cab.extend_from_slice(&0u16.to_le_bytes()); // time
+    cab.extend_from_slice(&0u16.to_le_bytes()); // attribs
+    cab.extend_from_slice(b"a.one\0");
+    // CFDATA claiming 0 compressed, 65535 expanded
+    cab.extend_from_slice(&0u32.to_le_bytes());
+    cab.extend_from_slice(&0u16.to_le_bytes());
+    cab.extend_from_slice(&65_535u16.to_le_bytes());
+    let err = read_cabinet(&cab, &CabinetLimits::default(), None).unwrap_err();
+    assert_eq!(err.code, "ONENOTE_CAB_UNCOMPRESSED");
+}
+
+#[test]
+fn aliased_table_rows_and_cells_hit_the_budget() {
+    let mut store = fixture_store();
+    let revision = reparent_page(&mut store, vec![object_id("table")]);
+    store.graph.objects.push(object(
+        "table",
+        jcid::TABLE_NODE,
+        &revision,
+        vec![references(
+            property::ELEMENT_CHILD_NODES,
+            vec![object_id("row"); 1_000],
+        )],
+    ));
+    store.graph.objects.push(object(
+        "row",
+        jcid::TABLE_ROW_NODE,
+        &revision,
+        vec![references(
+            property::ELEMENT_CHILD_NODES,
+            vec![object_id("cell"); 1_000],
+        )],
+    ));
+    store
+        .graph
+        .objects
+        .push(object("cell", jcid::TABLE_CELL_NODE, &revision, Vec::new()));
+    let err = map_section(&store, &ReaderOptions::default()).expect_err("table must hit cell cap");
+    assert_eq!(err.code, "ONENOTE_PAGE_GRAPH_LIMIT");
+}
+
+#[test]
+fn ragged_table_does_not_pad_every_row_to_widest_row() {
+    use super::semantic::content::{Table, TableCell, TableRow};
+    let wide = TableRow {
+        cells: vec![
+            TableCell {
+                children: Vec::new()
+            };
+            2_000
+        ],
+    };
+    let short = TableRow {
+        cells: vec![TableCell {
+            children: Vec::new(),
+        }],
+    };
+    let mut rows = vec![wide];
+    rows.extend(std::iter::repeat_n(short, 2_000));
+    let md = convert(&page_with(vec![Element::Table(Table { rows })]));
+    assert!(md.len() < 100_000, "table blew up to {} bytes", md.len());
+}

@@ -307,11 +307,8 @@ impl<'a> RoamPageConverter<'a> {
 
         let text = scrubbed.map(|scrubbed| match block_heading(block) {
             Some(heading) if heading > 0 => {
-                format!(
-                    "{} {}",
-                    "#".repeat(heading as usize),
-                    without_whole_bold(&scrubbed)
-                )
+                let level = (heading as usize).min(6);
+                format!("{} {}", "#".repeat(level), without_whole_bold(&scrubbed))
             }
             _ => scrubbed,
         });

@@ -116,3 +116,33 @@ fn oversized_formulas_are_not_converted() {
         Some("true")
     );
 }
+
+#[test]
+fn huge_field_and_rollup_value_expansions_are_rejected() {
+    let mut names = std::collections::BTreeMap::new();
+    names.insert("fldHuge".to_string(), "x".repeat(2_000));
+    let repeated = "{fldHuge}+".repeat(32) + "1";
+    assert_eq!(formula::convert_airtable_formula(&repeated, &names), None);
+
+    names.insert("fldLink".to_string(), "L".repeat(500));
+    let rollup_field = model::FieldSchema {
+        id: "fldRoll".into(),
+        name: "Roll".into(),
+        kind: "rollup".into(),
+        options: json!({
+            "recordLinkFieldId": "fldLink",
+            "fieldIdInLinkedTable": "fldHuge",
+            "formula": "VALUES+".repeat(16) + "1",
+        }),
+    };
+    let formulas = table_formulas::compute_table_formulas(table_formulas::TableFormulaOptions {
+        fields: &[rollup_field],
+        primary_field_id: "fldPrimary",
+        field_name_by_id: &names,
+        property_name_for_field: &|name| name.to_string(),
+    });
+    assert!(
+        !formulas.contains_key("Roll"),
+        "expected oversized rollup expansion to be omitted"
+    );
+}

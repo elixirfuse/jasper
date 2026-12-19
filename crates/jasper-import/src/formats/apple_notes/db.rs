@@ -143,6 +143,27 @@ impl NotesDb {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|e| ImportError::Database(e.to_string()))?;
+        conn.set_limit(
+            rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH,
+            64 * 1024 * 1024,
+        )
+        .map_err(db_err)?;
+        for table in ["z_primarykey", "ziccloudsyncingobject", "zicnotedata"] {
+            let kind: Option<String> = conn
+                .query_row(
+                    "SELECT type FROM sqlite_master WHERE lower(name) = ?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .ok();
+            if let Some(kind) = kind {
+                if kind != "table" {
+                    return Err(ImportError::Database(format!(
+                        "expected {table} to be a table, found {kind}"
+                    )));
+                }
+            }
+        }
         let mut keys = HashMap::new();
         {
             let mut stmt = conn

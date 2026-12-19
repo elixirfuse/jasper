@@ -192,11 +192,13 @@ impl<'a> ObjectSpaceMaterializer<'a> {
             }
             visited.insert(key);
             chain.push(revision);
+            let current_space = revision.object_space_id.as_ref().map(key_of);
             current = revision
                 .dependency_id
                 .as_ref()
                 .and_then(|dependency| self.revisions.get(&key_of(dependency)))
-                .copied();
+                .copied()
+                .filter(|dep| dep.object_space_id.as_ref().map(key_of) == current_space);
         }
 
         chain.reverse();

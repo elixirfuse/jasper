@@ -137,13 +137,27 @@ fn parent_tree_path(path: &str) -> String {
     }
 }
 
-/// Case-insensitive `directory/` prefix check.
+/// Case-insensitive `directory/` prefix check without slicing `path` by a
+/// byte length computed on a Unicode-lowercased copy.
 fn relative_to_graph_directory(path: &str, directory: &str) -> Option<String> {
-    let lower_path = path.to_lowercase();
-    let prefix = format!("{}/", directory.to_lowercase());
-    lower_path
-        .starts_with(&prefix)
-        .then(|| path[prefix.len()..].to_string())
+    let dir_parts: Vec<String> = directory
+        .trim_end_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    if dir_parts.is_empty() {
+        return None;
+    }
+    let path_parts: Vec<&str> = path.split('/').collect();
+    if path_parts.len() <= dir_parts.len() {
+        return None;
+    }
+    let matched = path_parts[..dir_parts.len()]
+        .iter()
+        .zip(&dir_parts)
+        .all(|(p, d)| p.to_lowercase() == *d);
+    matched.then(|| path_parts[dir_parts.len()..].join("/"))
 }
 
 fn decoded_path(path: &str) -> String {
@@ -180,11 +194,10 @@ fn apply_source_id(content: &str, source_id: &str) -> String {
 /// Whether the content opens with a closed `---` YAML block (a bare
 /// `---` line that never closes is a horizontal rule, not frontmatter).
 fn is_frontmatter_block(content: &str) -> bool {
-    if !content.starts_with("---\n") && content != "---" {
+    let Some(rest) = content.strip_prefix("---\n") else {
         return false;
-    }
-    content[4..]
-        .split('\n')
+    };
+    rest.split('\n')
         .any(|line| line.trim_end_matches('\r') == "---")
 }
 

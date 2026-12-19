@@ -490,9 +490,10 @@ fn read_notebooks(client: &GraphClient<'_>, ctx: &ImportContext) -> Result<Vec<N
     // The top-level expand reaches one group deep; deeper levels come
     // from each group's own sectionGroups collection, fully expanded as
     // they are read.
+    let mut total_groups = 0usize;
     for notebook in &mut notebooks {
         for group in &mut notebook.groups {
-            fetch_nested_section_groups(client, ctx, group, 1)?;
+            fetch_nested_section_groups(client, ctx, group, 1, &mut total_groups)?;
         }
     }
     Ok(notebooks)
@@ -502,12 +503,15 @@ fn read_notebooks(client: &GraphClient<'_>, ctx: &ImportContext) -> Result<Vec<N
 /// frame here and in `walk_sections`, and the URLs come from the server,
 /// which could nest fresh groups forever. OneNote nests a few levels.
 const MAX_SECTION_GROUP_DEPTH: usize = 32;
+const MAX_SECTION_GROUPS: usize = 5_000;
+const MAX_SECTION_PAGE_BATCHES: usize = 10_000;
 
 fn fetch_nested_section_groups(
     client: &GraphClient<'_>,
     ctx: &ImportContext,
     group: &mut SectionGroup,
     depth: usize,
+    total_groups: &mut usize,
 ) -> Result<()> {
     // The parent expand reaches only one level deep; every group's own
     // section-group collection is re-read (expanded with both its child
@@ -525,6 +529,17 @@ fn fetch_nested_section_groups(
         );
         return Ok(());
     }
+    *total_groups += 1;
+    if *total_groups > MAX_SECTION_GROUPS {
+        group.groups.clear();
+        ctx.report_failed(
+            format!("Section group {}", group.name),
+            Some(format!(
+                "section group count exceeded {MAX_SECTION_GROUPS}; remaining groups skipped"
+            )),
+        );
+        return Ok(());
+    }
     let url = format!(
         "{}?{}",
         group.groups_url,
@@ -534,7 +549,7 @@ fn fetch_nested_section_groups(
     client.fetch_wrapped(Some(ctx), &url, &mut raw)?;
     group.groups = raw.iter().map(parse_section_group).collect();
     for child in &mut group.groups {
-        fetch_nested_section_groups(client, ctx, child, depth + 1)?;
+        fetch_nested_section_groups(client, ctx, child, depth + 1, total_groups)?;
     }
     Ok(())
 }
@@ -550,7 +565,7 @@ fn fetch_section_pages(
     let mut pages: Vec<Page> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     let mut skip = 0usize;
-    loop {
+    for _ in 0..MAX_SECTION_PAGE_BATCHES {
         let query = client::query_string(&[
             (
                 "$select",
@@ -587,6 +602,7 @@ fn fetch_section_pages(
         }
         skip += PAGES_PER_REQUEST;
     }
+    Ok(pages)
 }
 
 /// The selected sections, in notebook order (groups before sections at

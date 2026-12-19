@@ -467,8 +467,8 @@ pub(crate) fn logseq_date_to_iso(text: &str) -> Option<String> {
     if month_at < 3 {
         return None;
     }
-    let month_prefix: String = chars[..month_at].iter().collect();
-    let month = month_from_prefix(&month_prefix[..3].to_lowercase())?;
+    let month_prefix: String = chars[..3].iter().collect();
+    let month = month_from_prefix(&month_prefix.to_ascii_lowercase())?;
     // The regex requires the rest to be lowercase letters up to here;
     // verify the whole alphabetic run is `Month` plus `[a-z]*`.
     if !chars[3..month_at].iter().all(|c| c.is_ascii_lowercase()) {

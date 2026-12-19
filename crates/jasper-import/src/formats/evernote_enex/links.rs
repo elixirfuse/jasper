@@ -230,6 +230,9 @@ fn tag_attr(attrs: &str, name: &str) -> Option<String> {
         {
             i += 1;
         }
+        if i == start && bytes.get(i) == Some(&b'>') {
+            break;
+        }
         let attr_name = attrs[start..i].to_ascii_lowercase();
         // Optional `= value`.
         let mut j = i;
@@ -345,6 +348,7 @@ pub fn apply_links(
         .map(|(i, link)| (link.token.as_str(), i))
         .collect();
     let mut resolved: Vec<Option<String>> = vec![None; links.len()];
+    let mut used: Vec<bool> = vec![false; links.len()];
     let mut body = String::with_capacity(markdown.len());
     let mut unresolved = 0usize;
     let mut cursor = 0usize;
@@ -364,6 +368,11 @@ pub fn apply_links(
             search = after;
             continue;
         };
+        if used[index] {
+            search = after;
+            continue;
+        }
+        used[index] = true;
         if resolved[index].is_none() {
             let (text, missed) = resolve_link(&links[index], from, planned, notebook_name);
             if missed {

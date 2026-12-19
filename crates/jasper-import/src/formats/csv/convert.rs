@@ -195,8 +195,9 @@ fn list_property_values(value: &Yaml, property: &str) -> Option<Vec<String>> {
     for item in values {
         let mut item = item.trim().to_string();
         if property == "tags" {
-            while item.starts_with('#') {
-                item.remove(0);
+            let trimmed = item.trim_start_matches('#');
+            if trimmed.len() != item.len() {
+                item = trimmed.to_string();
             }
         }
         if !item.is_empty() {

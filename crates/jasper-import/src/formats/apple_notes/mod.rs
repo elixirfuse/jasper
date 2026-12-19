@@ -178,11 +178,10 @@ fn apply_source_id(content: &str, source_id: &str) -> String {
 /// line that never closes is a horizontal rule, not frontmatter).
 #[cfg(feature = "sqlite")]
 fn is_frontmatter_block(content: &str) -> bool {
-    if !content.starts_with("---\n") && content != "---" {
+    let Some(rest) = content.strip_prefix("---\n") else {
         return false;
-    }
-    content[4..]
-        .split('\n')
+    };
+    rest.split('\n')
         .any(|line| line.trim_end_matches('\r') == "---")
 }
 

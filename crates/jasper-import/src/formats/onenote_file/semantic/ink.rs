@@ -100,7 +100,7 @@ pub fn decode_signed_vector(data: Option<&[u8]>, maximum_values: usize) -> OrRes
         ));
     }
 
-    let mut values = Vec::with_capacity(count);
+    let mut values = Vec::with_capacity(count.min(4_096));
     for _ in 0..count {
         if cursor >= data.len() {
             return Err(OneNoteError::new(
@@ -122,7 +122,7 @@ pub fn decode_signed_vector(data: Option<&[u8]>, maximum_values: usize) -> OrRes
 }
 
 pub fn decode_packet_values(encoded: &[i64], start: usize, count: usize) -> Vec<i64> {
-    let mut values = Vec::with_capacity(count);
+    let mut values = Vec::with_capacity(count.min(4_096));
     if count == 0 {
         return values;
     }

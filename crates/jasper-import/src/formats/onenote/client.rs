@@ -61,9 +61,12 @@ const MAX_ATTACHMENT_SPACING_MS: f64 = 3000.0;
 /// Pause for a number of seconds. Injectable; tests record and skip.
 pub type SleepFn = Arc<dyn Fn(f64) + Send + Sync>;
 
+const MAX_RETRY_AFTER_SECS: f64 = 60.0;
+const MAX_PAGES: usize = 10_000;
+
 pub(crate) fn default_sleep(seconds: f64) {
-    if seconds > 0.0 {
-        std::thread::sleep(std::time::Duration::from_secs_f64(seconds));
+    if let Ok(duration) = std::time::Duration::try_from_secs_f64(seconds) {
+        std::thread::sleep(duration);
     }
 }
 
@@ -171,6 +174,9 @@ impl<'a> GraphClient<'a> {
                 ));
                 self.grow_attachment_spacing();
                 (self.sleep)(wait);
+                if ctx.is_some_and(|c| c.should_stop()) {
+                    return Err(ImportError::Cancelled);
+                }
                 throttle_waits += 1;
                 continue;
             }
@@ -239,6 +245,11 @@ impl<'a> GraphClient<'a> {
             if ctx.is_some_and(|ctx| ctx.should_stop()) {
                 return Err(ImportError::Cancelled);
             }
+            if seen.len() >= MAX_PAGES {
+                return Err(ImportError::Network(
+                    "Graph pagination exceeded maximum page limit".into(),
+                ));
+            }
             seen.insert(url.clone());
             let response = self.send(ctx, &url)?;
             let value: Json = serde_json::from_slice(&response.body)
@@ -292,26 +303,29 @@ fn graph_error_fields(response: &HttpResponse) -> (Option<String>, String) {
 }
 
 fn describe_graph_failure(response: &HttpResponse, code: &Option<String>, message: &str) -> String {
+    let detail = if message.is_empty() {
+        let head = &response.body[..response.body.len().min(1_200)];
+        String::from_utf8_lossy(head).chars().take(300).collect()
+    } else {
+        message.to_string()
+    };
     format!(
-        "OneNote returned {}{}: {}",
+        "OneNote returned {}{}: {detail}",
         response.status,
         code.as_deref()
             .map(|c| format!(" ({c})"))
             .unwrap_or_default(),
-        if message.is_empty() {
-            response.text()
-        } else {
-            message.to_string()
-        }
     )
 }
 
-/// `Retry-After` as seconds, when the header carries a number (a literal
+/// `Retry-After` as seconds, clamped to [`MAX_RETRY_AFTER_SECS`] (a literal
 /// zero is honored, the way the reference reads it).
 fn retry_after_seconds(response: &HttpResponse) -> Option<f64> {
     response
         .header("retry-after")
         .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|s| *s >= 0.0)
+        .map(|s| s.min(MAX_RETRY_AFTER_SECS))
 }
 
 /// Percent-encode a query value the way the reference's

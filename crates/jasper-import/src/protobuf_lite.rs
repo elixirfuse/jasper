@@ -64,7 +64,7 @@ impl<'a> PbReader<'a> {
     }
 
     fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-        if self.pos + n > self.buf.len() {
+        if n > self.buf.len() - self.pos {
             return Err(ImportError::invalid_data("protobuf buffer exhausted"));
         }
         let out = &self.buf[self.pos..self.pos + n];
@@ -114,7 +114,8 @@ impl<'a> PbReader<'a> {
     /// Read a length-delimited payload as bytes.
     pub fn bytes(&mut self) -> Result<&'a [u8]> {
         self.step()?;
-        let len = self.varint()? as usize;
+        let len = usize::try_from(self.varint()?)
+            .map_err(|_| ImportError::invalid_data("protobuf length overrun"))?;
         if len > self.buf.len() - self.pos {
             return Err(ImportError::invalid_data("protobuf length overrun"));
         }

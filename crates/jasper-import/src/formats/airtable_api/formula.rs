@@ -141,14 +141,17 @@ pub fn convert_airtable_formula(
     if airtable_formula.len() > MAX_FORMULA_LEN {
         return None;
     }
-    let mut result = airtable_formula.to_string();
+    let result = airtable_formula.to_string();
 
     if !can_convert(&result) {
         return None;
     }
 
     // Step 1: field references {Field Id or Name} -> note["Field Name"].
-    result = replace_field_references(&result, field_name_by_id);
+    let mut result = replace_field_references(&result, field_name_by_id)?;
+    if result.len() > MAX_EXPANDED_FORMULA_LEN {
+        return None;
+    }
 
     // Step 2: the & concatenation operator becomes + (outside strings).
     result = map_outside_strings(&result, |ch, _, _| {
@@ -418,11 +421,15 @@ fn function_calls_impl(source: &str, strict: bool) -> Vec<(String, usize, usize)
     out
 }
 
+pub(crate) const MAX_EXPANDED_FORMULA_LEN: usize = 32 * 1024;
+const MAX_CALL_REPLACEMENTS: usize = 256;
+
 /// Replace `NAME()` calls with no arguments by a literal.
 fn replace_call(source: &str, name: &str, args: &[&str], literal: &str) -> String {
     let mut result = source.to_string();
     let mut replaced = true;
-    while replaced {
+    let mut count = 0usize;
+    while replaced && count < MAX_CALL_REPLACEMENTS {
         replaced = false;
         for (candidate, name_start, open) in function_calls_strict(&result) {
             if candidate != name {
@@ -434,6 +441,13 @@ fn replace_call(source: &str, name: &str, args: &[&str], literal: &str) -> Strin
             let inner = result[open + 1..close].trim();
             let expected = args.join(", ");
             if inner == expected {
+                let new_len = result
+                    .len()
+                    .saturating_sub(close + 1 - name_start)
+                    .saturating_add(literal.len());
+                if new_len > MAX_EXPANDED_FORMULA_LEN {
+                    return result;
+                }
                 result = format!(
                     "{}{}{}",
                     &result[..name_start],
@@ -441,6 +455,7 @@ fn replace_call(source: &str, name: &str, args: &[&str], literal: &str) -> Strin
                     &result[close + 1..]
                 );
                 replaced = true;
+                count += 1;
                 break;
             }
         }
@@ -474,7 +489,10 @@ fn map_outside_strings(source: &str, replace: impl Fn(char, usize, &str) -> Stri
 
 /// Replace `{Field Id or Name}` references with `note["Field Name"]`,
 /// resolving ids through `field_name_by_id` when it has the id.
-fn replace_field_references(formula: &str, field_name_by_id: &BTreeMap<String, String>) -> String {
+fn replace_field_references(
+    formula: &str,
+    field_name_by_id: &BTreeMap<String, String>,
+) -> Option<String> {
     let mut out = String::with_capacity(formula.len());
     let mut rest = formula;
     while let Some(open) = rest.find('{') {
@@ -486,13 +504,21 @@ fn replace_field_references(formula: &str, field_name_by_id: &BTreeMap<String, S
         let reference = &rest[open + 1..close];
         let name = field_name_by_id
             .get(reference)
-            .cloned()
-            .unwrap_or_else(|| reference.to_string());
-        out.push_str(&format!("note[\"{name}\"]"));
+            .map(String::as_str)
+            .unwrap_or(reference);
+        if out.len().saturating_add(name.len()).saturating_add(8) > MAX_EXPANDED_FORMULA_LEN {
+            return None;
+        }
+        out.push_str("note[\"");
+        out.push_str(name);
+        out.push_str("\"]");
         rest = &rest[close + 1..];
     }
+    if out.len().saturating_add(rest.len()) > MAX_EXPANDED_FORMULA_LEN {
+        return None;
+    }
     out.push_str(rest);
-    out
+    Some(out)
 }
 
 /// Split a function call's argument list on top-level commas

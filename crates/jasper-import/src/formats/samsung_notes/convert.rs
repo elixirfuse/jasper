@@ -77,13 +77,13 @@ fn render_text(source: &SamsungText, options: &ConvertOptions) -> Vec<Line> {
     }
     let objects = &objects;
     let mut lines: Vec<Line> = Vec::new();
+    let line_slices = split_on_newline(&source.text);
+    let formats = compute_paragraph_formats(&source.paragraphs, line_slices.len());
 
     let mut start = 0usize;
-    let mut index = 0usize;
-    #[allow(clippy::explicit_counter_loop)] // index is reassigned inside the loop body
-    for line_units in split_on_newline(&source.text) {
+    for (index, line_units) in line_slices.into_iter().enumerate() {
         let end = start + line_units.len();
-        let format = paragraph_format(&source.paragraphs, index);
+        let format = formats[index];
 
         let mut on_line: Vec<&SamsungObject> = Vec::new();
         for at in start..end {
@@ -133,7 +133,6 @@ fn render_text(source: &SamsungText, options: &ConvertOptions) -> Vec<Line> {
         }
 
         start = end + 1;
-        index += 1;
     }
 
     lines
@@ -147,40 +146,55 @@ struct ParagraphFormat {
     style: Option<u32>,
 }
 
-/// The format of one paragraph; a later record overrides an earlier one.
-fn paragraph_format(records: &[SamsungParagraphFormat], index: usize) -> ParagraphFormat {
-    let mut format = ParagraphFormat {
-        indent: 0,
-        bullet: None,
-        number: 1,
-        style: None,
-    };
+/// Resolve paragraph formats for every line in one bounded pass (a later
+/// record overrides an earlier one).
+fn compute_paragraph_formats(
+    records: &[SamsungParagraphFormat],
+    line_count: usize,
+) -> Vec<ParagraphFormat> {
+    let mut formats = vec![
+        ParagraphFormat {
+            indent: 0,
+            bullet: None,
+            number: 1,
+            style: None,
+        };
+        line_count
+    ];
+    let mut budget = MAX_STYLE_UNIT_WRITES;
     for record in records {
-        let start = record.start as i64;
-        let end = (record.end as i64).max(record.start as i64 + 1);
-        if (index as i64) < start || (index as i64) >= end {
+        let start = (record.start as usize).min(line_count);
+        let end_raw = (record.end as u64).max(record.start as u64 + 1);
+        let end = end_raw.min(line_count as u64) as usize;
+        if end <= start {
             continue;
         }
-
-        if record.record_type == super::parse::PARAGRAPH_INDENT {
-            format.indent = record.first;
-        } else if record.record_type == super::parse::PARAGRAPH_BULLET {
-            format.bullet = if record.first != 0 {
-                Some(record.first)
-            } else {
-                None
-            };
-            format.number = if record.second != 0 { record.second } else { 1 };
-        } else if record.record_type == super::parse::PARAGRAPH_STYLE {
-            format.style = Some(record.first);
+        let cost = end - start;
+        if cost > budget {
+            break;
+        }
+        budget -= cost;
+        for format in &mut formats[start..end] {
+            if record.record_type == super::parse::PARAGRAPH_INDENT {
+                format.indent = record.first;
+            } else if record.record_type == super::parse::PARAGRAPH_BULLET {
+                format.bullet = if record.first != 0 {
+                    Some(record.first)
+                } else {
+                    None
+                };
+                format.number = if record.second != 0 { record.second } else { 1 };
+            } else if record.record_type == super::parse::PARAGRAPH_STYLE {
+                format.style = Some(record.first);
+            }
         }
     }
-    format
+    formats
 }
 
 fn prefix_line(text: &str, format: &ParagraphFormat, heading: bool) -> Line {
     if heading {
-        let hashes = "#".repeat(format.style.unwrap_or(0) as usize + 1);
+        let hashes = "#".repeat(format.style.unwrap_or(0).min(5) as usize + 1);
         return Line {
             kind: LineKind::Text,
             text: format!("{hashes} {text}"),

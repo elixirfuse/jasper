@@ -369,3 +369,25 @@ fn memoized_scanners_still_match_after_hostile_prefixes() {
     let out = import_block(&("((".repeat(500) + " {{embed: [[Other]]}}"));
     assert!(out.contains("Other"), "{out}");
 }
+
+#[test]
+fn huge_heading_level_is_clamped() {
+    let (vault, _) = import(&[json!({
+        "title": "H",
+        "children": [{ "string": "title", "uid": "abcdefghi", "heading": i64::MAX }]
+    })]);
+    let body = vault
+        .snapshot()
+        .into_iter()
+        .find(|(path, _)| path.ends_with("/H.md"))
+        .map(|(_, bytes)| String::from_utf8(bytes).unwrap())
+        .expect("page written");
+    assert!(body.contains("###### title"), "{body}");
+    assert!(body.len() < 256, "unexpectedly large body: {}", body.len());
+}
+
+#[test]
+fn multibyte_media_and_query_blocks_do_not_panic() {
+    let _ = import_block("{{video:\u{00a0}https://\u{1f600}\u{00a0}}}");
+    let _ = super::queries::convert_roam_queries("{{query: }\u{1f600}}", false);
+}

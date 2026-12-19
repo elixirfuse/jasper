@@ -277,16 +277,23 @@ impl SourceFolder {
         }
     }
 
+    /// Deepest directory recursion performed by [`Self::from_disk`], matching
+    /// `zipio::MAX_ENTRY_DEPTH` and `source_ids::MAX_FOLDER_DEPTH`.
+    pub const MAX_FOLDER_DEPTH: usize = 128;
+
     /// Recursively snapshot a folder from disk. Bytes stay lazy.
     pub fn from_disk(path: impl Into<PathBuf>) -> Result<Self> {
-        fn walk(dir: &Path, display: &str) -> Result<Vec<SourceEntry>> {
+        fn walk(dir: &Path, display: &str, depth: usize) -> Result<Vec<SourceEntry>> {
             let mut entries = Vec::new();
             for item in std::fs::read_dir(dir)? {
                 let item = item?;
                 let child_display = format!("{display}/{}", item.file_name().to_string_lossy());
                 if item.file_type()?.is_dir() {
+                    if depth >= SourceFolder::MAX_FOLDER_DEPTH {
+                        continue;
+                    }
                     let name = item.file_name().to_string_lossy().into_owned();
-                    let children = walk(&item.path(), &child_display)?;
+                    let children = walk(&item.path(), &child_display, depth + 1)?;
                     entries.push(SourceEntry::Folder(SourceFolder::new(
                         name,
                         child_display,
@@ -326,7 +333,7 @@ impl SourceFolder {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| display.clone());
-        let children = walk(&path, &display)?;
+        let children = walk(&path, &display, 0)?;
         Ok(Self {
             name,
             fullpath: display,
@@ -586,6 +593,21 @@ mod tests {
         assert_eq!(files.len(), 2);
         assert_eq!(files[0].read_text().unwrap(), "A");
         assert!(files[1].read_bytes().is_err());
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn disk_folder_caps_recursion_depth() {
+        let tmp = tempfile_dir();
+        let mut cur = tmp.clone();
+        for i in 0..(SourceFolder::MAX_FOLDER_DEPTH + 5) {
+            cur.push(format!("d{i}"));
+        }
+        std::fs::create_dir_all(&cur).unwrap();
+        std::fs::write(cur.join("deep.md"), "too deep").unwrap();
+
+        let folder = SourceFolder::from_disk(&tmp).unwrap();
+        assert!(folder.files().is_empty());
         std::fs::remove_dir_all(&tmp).ok();
     }
 

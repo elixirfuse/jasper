@@ -928,7 +928,7 @@ impl LogseqImporter {
     ) -> Vec<PlannedAsset> {
         let mut planned: Vec<PlannedAsset> = Vec::new();
         let mut by_source: HashMap<String, String> = HashMap::new(); // source key -> target path
-        let mut planned_bytes: HashMap<String, Vec<u8>> = HashMap::new(); // target path -> bytes
+        let mut planned_hashes: HashMap<String, (usize, [u8; 32])> = HashMap::new(); // target path -> (len, sha256)
         let mut failed_sources: HashSet<String> = HashSet::new();
         // Host input: sanitize like Samsung so `..`, illegal characters
         // and stray separators cannot shape the vault path.
@@ -983,19 +983,21 @@ impl LogseqImporter {
                     }
                 };
                 let name = decoded_path(&reference.filename);
+                let data_hash = (data.len(), crate::formats::onenote::sha2::digest(&data));
                 let placed = Self::place_attachment(
                     base,
                     vault,
                     &attachments_folder,
                     &name,
                     &data,
+                    data_hash,
                     note_claims,
                     asset_claims,
-                    &planned_bytes,
+                    &planned_hashes,
                 );
                 by_source.insert(source_key, placed.path.clone());
                 asset_claims.insert(placed.path.clone());
-                planned_bytes.insert(placed.path.clone(), data.clone());
+                planned_hashes.insert(placed.path.clone(), data_hash);
                 planned.push(PlannedAsset {
                     file: source.file.clone(),
                     folder: attachments_folder.clone(),
@@ -1019,9 +1021,10 @@ impl LogseqImporter {
         folder: &str,
         name: &str,
         data: &[u8],
+        data_hash: (usize, [u8; 32]),
         note_claims: &HashSet<String>,
         asset_claims: &HashSet<String>,
-        planned_bytes: &HashMap<String, Vec<u8>>,
+        planned_hashes: &HashMap<String, (usize, [u8; 32])>,
     ) -> PlacedAttachment {
         let clean = util::sanitize_file_name(name, folder);
         let desired = if folder.is_empty() {
@@ -1044,10 +1047,15 @@ impl LogseqImporter {
         // among this run's own planned copies (the write pass runs
         // through `write_attachment`, which reuses identical bytes).
         let same_on_disk = vault
-            .read_file(&desired)
-            .map(|old| old == data)
-            .unwrap_or(false);
-        let same_planned = planned_bytes.get(&desired).is_some_and(|old| old == data);
+            .file_size(&desired)
+            .is_none_or(|sz| sz == data.len() as u64)
+            && vault
+                .read_file(&desired)
+                .map(|old| old == data)
+                .unwrap_or(false);
+        let same_planned = planned_hashes
+            .get(&desired)
+            .is_some_and(|old| *old == data_hash);
         if same_on_disk || same_planned {
             return PlacedAttachment {
                 path: desired,

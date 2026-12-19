@@ -190,11 +190,10 @@ pub(crate) fn logseq_date_format_to_moment(format: &str) -> String {
 }
 
 fn parse_moment_format(format: &str) -> Vec<MomentToken> {
-    let chars: Vec<char> = format.chars().collect();
     let mut tokens = Vec::new();
     let mut i = 0usize;
-    while i < chars.len() {
-        let rest: String = chars[i..].iter().collect();
+    while i < format.len() {
+        let rest = &format[i..];
         let (len, token) = if rest.starts_with("dddd") {
             (4, MomentToken::WeekdayFull)
         } else if rest.starts_with("MMMM") {
@@ -224,18 +223,19 @@ fn parse_moment_format(format: &str) -> Vec<MomentToken> {
             let mut literal = String::new();
             let mut j = i + 1;
             let mut closed = false;
-            while j < chars.len() {
-                if chars[j] == '\\' && chars.get(j + 1) == Some(&']') {
+            while j < format.len() {
+                if format[j..].starts_with("\\]") {
                     literal.push(']');
                     j += 2;
                     continue;
                 }
-                if chars[j] == ']' {
+                let ch = format[j..].chars().next().unwrap();
+                if ch == ']' {
                     closed = true;
                     break;
                 }
-                literal.push(chars[j]);
-                j += 1;
+                literal.push(ch);
+                j += ch.len_utf8();
             }
             tokens.push(MomentToken::Literal(literal));
             i = if closed { j + 1 } else { j };
@@ -243,12 +243,12 @@ fn parse_moment_format(format: &str) -> Vec<MomentToken> {
         } else {
             // Any other character is literal; merge with the previous
             // literal run.
-            let ch = chars[i];
+            let ch = rest.chars().next().unwrap();
             match tokens.last_mut() {
                 Some(MomentToken::Literal(text)) => text.push(ch),
                 _ => tokens.push(MomentToken::Literal(ch.to_string())),
             }
-            i += 1;
+            i += ch.len_utf8();
             continue;
         };
         tokens.push(token);

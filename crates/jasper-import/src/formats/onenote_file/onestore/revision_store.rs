@@ -124,9 +124,16 @@ fn link_reachable_lists(
                 continue;
             }
 
+            let Ok(length) = u32::try_from(child_length) else {
+                return Err(OneNoteError::at(
+                    "ONENOTE_CHUNK_LENGTH",
+                    "A file-node list chunk reference exceeds the 32-bit length limit.",
+                    node_file_offset,
+                ));
+            };
             let first_fragment = FileChunkReference {
                 offset: child_offset,
-                length: child_length as u32,
+                length,
                 is_nil: false,
             };
             let child = read_file_node_list(

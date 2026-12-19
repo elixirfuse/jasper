@@ -11,6 +11,10 @@
 const MAX_STEPS: usize = 200_000;
 /// Upper bound on strokes kept from one document.
 const MAX_TRACES: usize = 5_000;
+/// Upper bound on coordinate points kept per trace.
+const MAX_COORDS_PER_TRACE: usize = 10_000;
+/// Upper bound on coordinate points kept across all traces in one document.
+const MAX_TOTAL_COORDS: usize = 200_000;
 /// Upper bound on tracked open elements. Every close tag scans this stack,
 /// so unbounded it made `<a>` x N then `</b>` x N cost N^2 compares (40k
 /// pairs took 4 s in release). OneNote ink nests three or four deep.
@@ -63,7 +67,7 @@ struct Parsed {
 /// stack tracks which brush/trace a text run belongs to; the scan itself
 /// never recurses.
 fn parse_inkml(content: &str) -> Option<Parsed> {
-    let mut brushes: Vec<(String, Brush)> = Vec::new();
+    let mut brushes: std::collections::HashMap<String, Brush> = std::collections::HashMap::new();
     let mut traces: Vec<(Option<String>, Option<String>, String)> = Vec::new();
     let mut stack: Vec<String> = Vec::new();
     let mut open_brush: Option<(String, Brush)> = None;
@@ -107,7 +111,7 @@ fn parse_inkml(content: &str) -> Option<Parsed> {
             match name.as_str() {
                 "brush" => {
                     if let Some((id, brush)) = open_brush.take() {
-                        brushes.push((id, brush));
+                        brushes.entry(id).or_insert(brush);
                     }
                 }
                 "trace" => open_trace = None,
@@ -163,7 +167,7 @@ fn parse_inkml(content: &str) -> Option<Parsed> {
         if self_closing {
             if name == "brush" {
                 if let Some((id, brush)) = open_brush.take() {
-                    brushes.push((id, brush));
+                    brushes.entry(id).or_insert(brush);
                 }
             } else if name == "trace" {
                 open_trace = None;
@@ -178,22 +182,17 @@ fn parse_inkml(content: &str) -> Option<Parsed> {
     }
 
     // Resolve brush references after the whole document is known.
+    let mut remaining_coords = MAX_TOTAL_COORDS;
     let resolved: Vec<Trace> = traces
         .into_iter()
         .map(|(_id, brush_ref, text)| {
             let brush = brush_ref
                 .as_deref()
-                .and_then(|reference| {
-                    brushes
-                        .iter()
-                        .find(|(id, _)| *id == reference)
-                        .map(|(_, brush)| brush.clone())
-                })
+                .and_then(|reference| brushes.get(reference).cloned())
                 .unwrap_or_default();
-            Trace {
-                coords: parse_coords(&text),
-                brush,
-            }
+            let coords = parse_coords_capped(&text, remaining_coords.min(MAX_COORDS_PER_TRACE));
+            remaining_coords = remaining_coords.saturating_sub(coords.len());
+            Trace { coords, brush }
         })
         .collect();
 
@@ -293,12 +292,26 @@ fn attribute(attributes: &[(String, String)], name: &str) -> Option<String> {
 
 /// Trace text: comma-separated groups of space-separated numbers, each
 /// group at least (x, y). Fractional values scale up for precision.
+#[cfg(test)]
 fn parse_coords(text: &str) -> Vec<Vec<f64>> {
+    parse_coords_capped(text, MAX_COORDS_PER_TRACE)
+}
+
+fn parse_coords_capped(text: &str, max_points: usize) -> Vec<Vec<f64>> {
+    if max_points == 0 {
+        return Vec::new();
+    }
     let flattened = text.replace('\n', "");
     let mut coords = Vec::new();
     for group in flattened.split(',') {
+        if coords.len() >= max_points {
+            break;
+        }
         let mut point = Vec::new();
         for part in group.split(' ') {
+            if point.len() >= 16 {
+                break;
+            }
             let part = part.trim();
             if part.is_empty() {
                 continue;

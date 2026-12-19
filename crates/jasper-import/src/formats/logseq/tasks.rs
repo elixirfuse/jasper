@@ -464,6 +464,7 @@ fn remove_inline_date_markers(
 ) -> String {
     let bytes = segment.as_bytes();
     let mut out = String::with_capacity(segment.len());
+    let mut closer = crate::scan::ForwardFind::new(">");
     let mut i = 0usize;
     while i < bytes.len() {
         let boundary = i == 0 || bytes[i - 1] == b' ' || bytes[i - 1] == b'\t';
@@ -481,8 +482,8 @@ fn remove_inline_date_markers(
                 j += 1;
             }
             if bytes.get(j) == Some(&b'<') {
-                if let Some(close) = segment[j..].find('>') {
-                    let inner = &segment[j + 1..j + close];
+                if let Some(close_abs) = closer.find(segment, j + 1) {
+                    let inner = &segment[j + 1..close_abs];
                     if let Some(parsed) = parse_date_spec(inner) {
                         if keyword == "SCHEDULED" {
                             *scheduled = Some(parsed);
@@ -492,7 +493,7 @@ fn remove_inline_date_markers(
                         // The regex consumed the whitespace before the
                         // keyword; drop what the removal strands.
                         out = out.trim_end_matches([' ', '\t']).to_string();
-                        i = j + close + 1;
+                        i = close_abs + 1;
                         continue;
                     }
                 }

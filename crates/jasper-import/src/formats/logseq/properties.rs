@@ -277,13 +277,14 @@ fn tags_from_item(item: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut rest = String::new();
     let bytes = item.as_bytes();
+    let mut closer = crate::scan::ForwardFind::new("]]");
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes[i] == b'[' && bytes.get(i + 1) == Some(&b'[') {
-            if let Some(end) = item[i + 2..].find("]]") {
-                tokens.push(item[i + 2..i + 2 + end].trim().to_string());
+            if let Some(end_abs) = closer.find(item, i + 2) {
+                tokens.push(item[i + 2..end_abs].trim().to_string());
                 rest.push(' ');
-                i = i + 2 + end + 2;
+                i = end_abs + 2;
                 continue;
             }
         }

@@ -39,33 +39,26 @@ pub(crate) fn split_fragments(s: &str) -> Vec<&str> {
     let mut last = 0usize;
     let mut i = 0usize;
     while i < s.len() {
-        if let Some((start, end)) = separator_at(s, i) {
-            out.push(&s[last..start]);
-            out.push(&s[start..end]);
-            last = end;
-            i = end;
-        } else {
-            i = next_boundary(s, i);
+        let Some(c) = s[i..].chars().next() else {
+            break;
+        };
+        if !js_whitespace(c) {
+            i += c.len_utf8();
+            continue;
         }
+        let end = whitespace_run_end(s, i);
+        if is_separator_run(s, i, end) {
+            out.push(&s[last..i]);
+            out.push(&s[i..end]);
+            last = end;
+        }
+        i = end;
     }
     out.push(&s[last..]);
     out
 }
 
-fn next_boundary(s: &str, i: usize) -> usize {
-    let mut next = i + 1;
-    while next < s.len() && !s.is_char_boundary(next) {
-        next += 1;
-    }
-    next
-}
-
-/// The separator regex match starting at byte `i`, if any:
-/// - at position 0, a leading whitespace run (`^\s+`),
-/// - elsewhere, a whitespace run containing a newline (`(?:\s+)?\n(?:\s+)?` —
-///   greedy re-matching makes the whole run the match),
-/// - elsewhere, a whitespace run reaching the end (`\s+$`).
-fn separator_at(s: &str, i: usize) -> Option<(usize, usize)> {
+fn whitespace_run_end(s: &str, i: usize) -> usize {
     let mut end = i;
     for (idx, c) in s[i..].char_indices() {
         if js_whitespace(c) {
@@ -74,19 +67,15 @@ fn separator_at(s: &str, i: usize) -> Option<(usize, usize)> {
             break;
         }
     }
-    if end == i {
-        return None; // not whitespace here
-    }
-    if i == 0 {
-        return Some((i, end));
-    }
-    if s[i..end].contains('\n') {
-        return Some((i, end));
-    }
-    if end == s.len() {
-        return Some((i, end));
-    }
-    None
+    end
+}
+
+/// Whether the whitespace run `s[i..end]` matches the separator regex:
+/// - at position 0, a leading whitespace run (`^\s+`),
+/// - elsewhere, a whitespace run containing a newline (`(?:\s+)?\n(?:\s+)?`),
+/// - elsewhere, a whitespace run reaching the end (`\s+$`).
+fn is_separator_run(s: &str, i: usize, end: usize) -> bool {
+    i == 0 || end == s.len() || s[i..end].contains('\n')
 }
 
 /// JS `String.prototype.replace(/([[\]])/g, '\\$1')`: escape brackets.

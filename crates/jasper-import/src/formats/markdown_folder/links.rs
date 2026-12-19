@@ -63,7 +63,9 @@ pub struct ImportedPathIndex {
     /// so a link spelled with a different case still resolves (unambiguously).
     folded: HashMap<String, Vec<String>>,
     /// Vault paths of imported notes, for shortest-linktext uniqueness.
-    note_outputs: Vec<String>,
+    note_outputs: std::collections::HashSet<String>,
+    /// Count of distinct `note_outputs` sharing each filename stem.
+    stem_counts: HashMap<String, usize>,
 }
 
 impl ImportedPathIndex {
@@ -81,9 +83,11 @@ impl ImportedPathIndex {
         }
         self.by_source.insert(key.clone(), output.to_string());
         if output.to_ascii_lowercase().ends_with(".md")
-            && !self.note_outputs.iter().any(|p| p == output)
+            && self.note_outputs.insert(output.to_string())
         {
-            self.note_outputs.push(output.to_string());
+            let base = crate::vault::base_name(output);
+            let stem = base.strip_suffix(".md").unwrap_or(base).to_string();
+            *self.stem_counts.entry(stem).or_insert(0) += 1;
         }
     }
 
@@ -108,14 +112,7 @@ impl ImportedPathIndex {
     pub fn link_text_for(&self, target_output: &str, from_output: &str) -> String {
         let base = crate::vault::base_name(target_output);
         let stem = base.strip_suffix(".md").unwrap_or(base);
-        let sharing = self
-            .note_outputs
-            .iter()
-            .filter(|other| {
-                let name = crate::vault::base_name(other);
-                name.strip_suffix(".md").unwrap_or(name) == stem
-            })
-            .count();
+        let sharing = self.stem_counts.get(stem).copied().unwrap_or(0);
         if sharing <= 1 {
             return stem.to_string();
         }
@@ -224,6 +221,8 @@ fn split_subpath(target: &str) -> (String, String) {
 pub fn collect_links(segment: &str) -> Vec<LinkRef> {
     let mut links = Vec::new();
     let bytes = segment.as_bytes();
+    let mut wiki_closer = crate::scan::ForwardFind::new("]]");
+    let mut last_no_md_link_before = 0usize;
     let mut i = 0usize;
 
     while i < bytes.len() {
@@ -231,9 +230,9 @@ pub fn collect_links(segment: &str) -> Vec<LinkRef> {
             // Wikilink (or embed).
             let embed = i > 0 && bytes[i - 1] == b'!';
             let content_start = i + 2;
-            if let Some(close_rel) = segment[content_start..].find("]]") {
-                let inner = &segment[content_start..content_start + close_rel];
-                let end = content_start + close_rel + 2;
+            if let Some(close_abs) = wiki_closer.find(segment, content_start) {
+                let inner = &segment[content_start..close_abs];
+                let end = close_abs + 2;
                 if !inner.is_empty() {
                     let (path_part, alias) = match inner.find('|') {
                         Some(idx) => (
@@ -265,7 +264,7 @@ pub fn collect_links(segment: &str) -> Vec<LinkRef> {
         }
 
         // Markdown link or embed: `[display](target)`.
-        if bytes[i] == b'[' {
+        if bytes[i] == b'[' && i >= last_no_md_link_before {
             let embed = i > 0 && bytes[i - 1] == b'!';
             let mut close = i + 1;
             while close < bytes.len() && bytes[close] != b']' && bytes[close] != b'\n' {
@@ -306,6 +305,7 @@ pub fn collect_links(segment: &str) -> Vec<LinkRef> {
                     continue;
                 }
             }
+            last_no_md_link_before = (close + 1).min(bytes.len());
             i += 1;
             continue;
         }

@@ -16,6 +16,10 @@ const FLAG_PREVIOUS_CABINET: u16 = 0x0001;
 const FLAG_NEXT_CABINET: u16 = 0x0002;
 const FLAG_RESERVE_PRESENT: u16 = 0x0004;
 const UTF_NAME_ATTRIBUTE: u16 = 0x0080;
+/// Maximum allowed expanded-to-compressed ratio once a compressed CAB folder
+/// exceeds 10 MiB, preventing zip/LZX-bomb amplification.
+const MAX_COMPRESSION_RATIO: i64 = 100;
+const RATIO_CHECK_FLOOR_BYTES: i64 = 10 * 1024 * 1024;
 
 /// Budgets bounding how much of a hostile archive is expanded.
 #[derive(Debug, Clone)]
@@ -155,6 +159,8 @@ fn decompress_folder(
     let mut blocks: Vec<&[u8]> = Vec::new();
     let mut sizes: Vec<usize> = Vec::new();
     let mut total: i64 = 0;
+    let mut total_compressed: i64 = 0;
+    let is_compressed = (folder.compression & COMPRESSION_MASK) != COMPRESSION_NONE;
 
     for _ in 0..folder.block_count {
         ensure(cabinet, offset, 8, "CFDATA")?;
@@ -180,7 +186,12 @@ fn decompress_folder(
         blocks.push(&cabinet[data_offset..data_offset + compressed_length]);
         sizes.push(expanded_length);
         total += expanded_length as i64;
-        if total > max_expanded_bytes {
+        total_compressed += compressed_length as i64;
+        if total > max_expanded_bytes
+            || (is_compressed
+                && total > RATIO_CHECK_FLOOR_BYTES
+                && total > total_compressed.saturating_mul(MAX_COMPRESSION_RATIO))
+        {
             return Err(OneNoteError::new(
                 "ONENOTE_CAB_EXPANDED_LIMIT",
                 "The expanded CAB folder exceeds the configured size limit.",
@@ -351,7 +362,9 @@ pub(crate) fn read_cabinet(
         .collect();
 
     let mut required_bytes = vec![0i64; layout.folders.len()];
-    for file in &selected {
+    let mut files_by_folder: Vec<Vec<(usize, &FileHeader)>> =
+        vec![Vec::new(); layout.folders.len()];
+    for (sel_idx, &file) in selected.iter().enumerate() {
         let index = file.folder_index as usize;
         if index >= layout.folders.len() {
             return Err(OneNoteError::new(
@@ -361,13 +374,14 @@ pub(crate) fn read_cabinet(
         }
         required_bytes[index] =
             required_bytes[index].max(file.folder_offset as i64 + file.length as i64);
+        files_by_folder[index].push((sel_idx, file));
     }
 
-    let mut folder_data: Vec<Option<Vec<u8>>> = Vec::with_capacity(layout.folders.len());
+    let mut ordered_entries: Vec<Option<CabinetEntry>> = vec![None; selected.len()];
     let mut total_expanded: i64 = 0;
+    let mut total_extracted_bytes: i64 = 0;
     for (index, folder) in layout.folders.iter().enumerate() {
-        if required_bytes[index] == 0 {
-            folder_data.push(None);
+        if files_by_folder[index].is_empty() || required_bytes[index] == 0 {
             continue;
         }
 
@@ -385,41 +399,31 @@ pub(crate) fn read_cabinet(
                 "The expanded .onepkg archive exceeds the configured size limit.",
             ));
         }
-        folder_data.push(Some(expanded));
+
+        for &(sel_idx, file) in &files_by_folder[index] {
+            let start = file.folder_offset as usize;
+            let end = start.saturating_add(file.length as usize);
+            if start > expanded.len() || end > expanded.len() {
+                return Err(OneNoteError::new(
+                    "ONENOTE_CAB_ENTRY_RANGE",
+                    "A .onepkg entry extends past its CAB folder.",
+                ));
+            }
+            if file.length as i64 > limits.max_expanded_bytes - total_extracted_bytes {
+                return Err(OneNoteError::new(
+                    "ONENOTE_CAB_EXPANDED_LIMIT",
+                    "The extracted .onepkg entries exceed the configured size limit.",
+                ));
+            }
+
+            total_extracted_bytes += file.length as i64;
+            ordered_entries[sel_idx] = Some(CabinetEntry {
+                name: file.name.clone(),
+                data: expanded[start..end].to_vec(),
+            });
+        }
+        // `expanded` is dropped here before the next folder is decompressed.
     }
 
-    let mut entries: Vec<CabinetEntry> = Vec::new();
-    let mut total_extracted_bytes: i64 = 0;
-    for file in selected {
-        let source = folder_data
-            .get(file.folder_index as usize)
-            .and_then(|data| data.as_deref());
-        let in_range = source.is_some_and(|source| {
-            file.folder_offset as usize <= source.len()
-                && file.folder_offset as usize + file.length as usize <= source.len()
-        });
-        if !in_range {
-            return Err(OneNoteError::new(
-                "ONENOTE_CAB_ENTRY_RANGE",
-                "A .onepkg entry extends past its CAB folder.",
-            ));
-        }
-        let source = source.expect("checked above");
-        if file.length as i64 > limits.max_expanded_bytes - total_extracted_bytes {
-            return Err(OneNoteError::new(
-                "ONENOTE_CAB_EXPANDED_LIMIT",
-                "The extracted .onepkg entries exceed the configured size limit.",
-            ));
-        }
-
-        total_extracted_bytes += file.length as i64;
-        entries.push(CabinetEntry {
-            name: file.name.clone(),
-            data: source
-                [file.folder_offset as usize..file.folder_offset as usize + file.length as usize]
-                .to_vec(),
-        });
-    }
-
-    Ok(entries)
+    Ok(ordered_entries.into_iter().flatten().collect())
 }

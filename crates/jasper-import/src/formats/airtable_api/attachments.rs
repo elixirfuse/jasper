@@ -126,18 +126,20 @@ fn download_attachment(attachment: &Attachment, dl: &mut DownloadContext<'_>) ->
     // compare, it is never mistaken for another.
     if let Some(size) = attachment.size {
         if dl.vault.exists(&desired) {
-            if let Ok(existing) = dl.vault.read_file(&desired) {
-                if existing.len() as u64 == size {
-                    dl.ctx
-                        .report_skipped(&sanitized, Some("already in vault".into()));
-                    return AttachmentResult {
-                        path: desired,
-                        is_local: true,
-                        filename: sanitized,
-                        mime_type: attachment.mime_type.clone(),
-                        reused: true,
-                    };
-                }
+            let existing_size = dl
+                .vault
+                .file_size(&desired)
+                .or_else(|| dl.vault.read_file(&desired).ok().map(|b| b.len() as u64));
+            if existing_size == Some(size) {
+                dl.ctx
+                    .report_skipped(&sanitized, Some("already in vault".into()));
+                return AttachmentResult {
+                    path: desired,
+                    is_local: true,
+                    filename: sanitized,
+                    mime_type: attachment.mime_type.clone(),
+                    reused: true,
+                };
             }
         }
     }

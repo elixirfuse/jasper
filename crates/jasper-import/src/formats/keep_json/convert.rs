@@ -134,15 +134,17 @@ pub(crate) fn sanitize_tags(text: &str, labels: &[String]) -> String {
     sanitize_tags_prepared(text, &prepare_labels(labels))
 }
 
+struct TrieNode {
+    children: Vec<(char, usize)>,
+    rank: Option<usize>,
+}
+
 /// Labels deduplicated (first occurrence wins) and ordered longest first,
-/// plus what [`sanitize_tags_prepared`] needs to find the labels a text can
-/// mention without testing every label against it.
+/// plus a character trie so [`next_mentioned`] matches `#label` prefixes in
+/// one pass without scanning every distinct label length at every `#`.
 struct PreparedLabels {
     ordered: Vec<String>,
-    /// Label -> its index in `ordered`.
-    rank: std::collections::HashMap<String, usize>,
-    /// The distinct label lengths in chars.
-    lengths: Vec<usize>,
+    trie: Vec<TrieNode>,
 }
 
 /// Computed once per note: redoing it per checklist item, with a `Vec`
@@ -155,37 +157,52 @@ fn prepare_labels(labels: &[String]) -> PreparedLabels {
         .cloned()
         .collect();
     ordered.sort_by_key(|label| std::cmp::Reverse(label.chars().count()));
-    let rank = ordered
-        .iter()
-        .enumerate()
-        .map(|(i, label)| (label.clone(), i))
-        .collect();
-    let mut lengths: Vec<usize> = ordered.iter().map(|l| l.chars().count()).collect();
-    lengths.sort_unstable();
-    lengths.dedup();
-    PreparedLabels {
-        ordered,
-        rank,
-        lengths,
+    let mut trie = vec![TrieNode {
+        children: Vec::new(),
+        rank: None,
+    }];
+    for (rank, label) in ordered.iter().enumerate() {
+        let mut node = 0usize;
+        for ch in label.chars() {
+            let next = match trie[node].children.iter().find(|(c, _)| *c == ch) {
+                Some(&(_, idx)) => idx,
+                None => {
+                    let idx = trie.len();
+                    trie.push(TrieNode {
+                        children: Vec::new(),
+                        rank: None,
+                    });
+                    trie[node].children.push((ch, idx));
+                    idx
+                }
+            };
+            node = next;
+        }
+        trie[node].rank = Some(rank);
     }
+    PreparedLabels { ordered, trie }
 }
 
 /// Lowest rank at or after `from` of a label written as `#label` somewhere
-/// in `text`. A label can only be rewritten where `#` is followed by its
-/// literal text, so looking up the text after each `#` (once per distinct
-/// label length) finds the same labels a scan of every label would.
+/// in `text`. Walks the label trie from each `#` so cost is bounded by the
+/// matching prefix depth rather than `#` count times distinct label lengths.
 fn next_mentioned(text: &str, labels: &PreparedLabels, from: usize) -> Option<usize> {
-    let chars: Vec<char> = text.chars().collect();
     let mut best: Option<usize> = None;
-    let mut candidate = String::new();
-    for (pos, _) in chars.iter().enumerate().filter(|(_, c)| **c == '#') {
-        for &len in &labels.lengths {
-            let Some(slice) = chars.get(pos + 1..pos + 1 + len) else {
+    for (idx, ch) in text.char_indices() {
+        if ch != '#' {
+            continue;
+        }
+        let mut node = 0usize;
+        for next_ch in text[idx + 1..].chars() {
+            let Some(&(_, next_node)) = labels.trie[node]
+                .children
+                .iter()
+                .find(|(c, _)| *c == next_ch)
+            else {
                 break;
             };
-            candidate.clear();
-            candidate.extend(slice);
-            if let Some(&rank) = labels.rank.get(&candidate) {
+            node = next_node;
+            if let Some(rank) = labels.trie[node].rank {
                 if rank >= from && best.is_none_or(|b| rank < b) {
                     best = Some(rank);
                 }

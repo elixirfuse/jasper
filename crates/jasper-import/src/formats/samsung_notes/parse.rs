@@ -427,7 +427,7 @@ pub fn parse_samsung_note(
         let body_size = reader.u32()? as i64;
         let body_object = reader.slice(body_size)?;
 
-        let body = text_object_at(&body_object, 0, format_version, 0).map(|(text, _)| text);
+        let body = text_object_at(&body_object, 0, format_version, 0, None).map(|(text, _)| text);
         if body.is_none() && body_object.len() > 0 {
             return Err(ParseError::Unreadable);
         }
@@ -444,7 +444,7 @@ pub fn parse_samsung_note(
             }
         }
 
-        let title = text_object_at(&title_object, 0, format_version, 0)
+        let title = text_object_at(&title_object, 0, format_version, 0, None)
             .map(|(text, _)| js_trim(&text.text_string()).to_string())
             .unwrap_or_default();
 
@@ -468,6 +468,7 @@ fn text_object_at(
     at: i64,
     format_version: u32,
     depth: u32,
+    seen_size_at: Option<&mut HashSet<i64>>,
 ) -> Option<(SamsungText, i64)> {
     let shape = shape_record_at(reader, at)?;
     if shape.mask & SHAPE_HAS_TEXT == 0 {
@@ -475,6 +476,11 @@ fn text_object_at(
     }
 
     let size_at = shape.at + shape.own_offset;
+    if let Some(seen) = seen_size_at {
+        if !seen.insert(size_at) {
+            return None;
+        }
+    }
     let size = reader.u32_at(size_at);
     if size < 0 || size_at + 4 + size > reader.len() as i64 {
         return None;
@@ -738,13 +744,14 @@ fn table_column_count(blob: &Reader) -> i64 {
 /// stored.
 fn nested_text_objects(blob: &Reader, format_version: u32, depth: u32) -> Vec<SamsungText> {
     let mut found = Vec::new();
+    let mut seen_size_at = HashSet::new();
     let container = shape_record_at(blob, 0);
     let mut at = match &container {
         Some(container) => container.at + blob.u32_at(container.at),
         None => 0,
     };
     while at < blob.len() as i64 - 6 {
-        match text_object_at(blob, at, format_version, depth) {
+        match text_object_at(blob, at, format_version, depth, Some(&mut seen_size_at)) {
             Some((text, end)) => {
                 found.push(text);
                 at = end;

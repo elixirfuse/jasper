@@ -126,6 +126,10 @@ impl FolderRun<'_> {
             if self.vault.exists(&path)
                 && self
                     .vault
+                    .file_size(&path)
+                    .is_none_or(|sz| sz == bytes.len() as u64)
+                && self
+                    .vault
                     .read_file(&path)
                     .map(|existing| existing == bytes)
                     .unwrap_or(false)

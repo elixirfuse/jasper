@@ -222,23 +222,10 @@ pub(crate) fn outside_code_spans(text: &str, rewrite: impl Fn(&str) -> String) -
 /// with content between the delimiters. Such a line never opens.
 fn fence_line_self_closing(line: &str) -> bool {
     let trimmed = line.trim();
-    if !trimmed.starts_with("```") {
-        return false;
-    }
-    let rest = &trimmed[3..];
-    // Find a closing ``` whose preceding content has a non-space and whose
-    // tail is blank.
-    let mut from = 0usize;
-    while let Some(rel) = rest[from..].find("```") {
-        let at = from + rel;
-        if rest[..at].chars().any(|c| !c.is_whitespace())
-            && rest[at + 3..].chars().all(|c| c.is_whitespace())
-        {
-            return true;
-        }
-        from = at + 1;
-    }
-    false
+    trimmed
+        .strip_prefix("```")
+        .and_then(|rest| rest.strip_suffix("```"))
+        .is_some_and(|inner| inner.chars().any(|c| !c.is_whitespace()))
 }
 
 /// Normalize fences so both delimiters stand on their own lines

@@ -294,37 +294,28 @@ pub(crate) fn has_keep_formatting(root: &Handle) -> bool {
 /// inside checklist items, where a heading would become literal
 /// hash-prefixed text in the Markdown item).
 pub(crate) fn replace_headings_with_paragraphs(root: &Handle) {
-    let mut headings: Vec<(Handle, Handle)> = Vec::new();
-    collect_headings(root, &mut headings);
-    for (parent, heading) in headings {
-        let paragraph = make_element("p");
-        for child in children_of(&heading) {
-            set_parent(&child, &paragraph);
-            paragraph.children.borrow_mut().push(child);
+    fn walk(node: &Handle, depth: usize) {
+        if depth > MAX_DEPTH || element_name(node).is_none() {
+            return;
         }
-        // Detach the heading before it leaves the tree: an rcdom node's
-        // Drop takes its children lists, which would strip the contents
-        // just moved into the paragraph.
-        heading.children.borrow_mut().clear();
-        let mut siblings = parent.children.borrow_mut();
-        if let Some(pos) = siblings.iter().position(|c| Rc::ptr_eq(c, &heading)) {
-            siblings.splice(pos..pos + 1, std::iter::once(paragraph.clone()));
-            set_parent(&paragraph, &parent);
-        }
-    }
-}
-
-fn collect_headings(node: &Handle, out: &mut Vec<(Handle, Handle)>) {
-    if element_name(node).is_some() {
-        for child in children_of(node) {
-            if let Some(name) = element_name(&child) {
+        let mut children = node.children.borrow_mut();
+        for child in children.iter_mut() {
+            walk(child, depth + 1);
+            if let Some(name) = element_name(child) {
                 if matches!(name.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6") {
-                    out.push((node.clone(), child.clone()));
+                    let paragraph = make_element("p");
+                    let moved = std::mem::take(&mut *child.children.borrow_mut());
+                    for grandchild in moved {
+                        set_parent(&grandchild, &paragraph);
+                        paragraph.children.borrow_mut().push(grandchild);
+                    }
+                    set_parent(&paragraph, node);
+                    *child = paragraph;
                 }
             }
-            collect_headings(&child, out);
         }
     }
+    walk(root, 0);
 }
 
 /// Convert style-driven formatting into semantic wrappers and strip the
@@ -378,25 +369,24 @@ pub(crate) fn unwrap_spans(root: &Handle) {
         if depth > MAX_DEPTH {
             return;
         }
-        for child in children_of(node) {
+        let old_children = std::mem::take(&mut *node.children.borrow_mut());
+        let mut new_children = Vec::with_capacity(old_children.len());
+        for child in old_children {
             let is_span = element_name(&child).as_deref() == Some("span");
             walk(&child, depth + 1);
             if is_span {
-                let grandchildren = children_of(&child);
-                {
-                    // Detach before splicing: dropping the span would
-                    // otherwise steal its (now re-parented) children.
-                    child.children.borrow_mut().clear();
+                // Detach before moving: dropping the span would otherwise
+                // steal its (now re-parented) children.
+                let grandchildren = std::mem::take(&mut *child.children.borrow_mut());
+                for grandchild in grandchildren {
+                    set_parent(&grandchild, node);
+                    new_children.push(grandchild);
                 }
-                let mut siblings = node.children.borrow_mut();
-                if let Some(pos) = siblings.iter().position(|c| Rc::ptr_eq(c, &child)) {
-                    for grandchild in &grandchildren {
-                        set_parent(grandchild, node);
-                    }
-                    siblings.splice(pos..pos + 1, grandchildren);
-                }
+            } else {
+                new_children.push(child);
             }
         }
+        *node.children.borrow_mut() = new_children;
     }
     walk(root, 0);
 }
@@ -405,42 +395,30 @@ pub(crate) fn unwrap_spans(root: &Handle) {
 /// children. Markdown has no underline syntax; the caller turns the
 /// markers back into literal `<u>`/`</u>` tags after conversion.
 pub(crate) fn unwrap_underlines_with_markers(root: &Handle, start: &str, end: &str) {
-    let mut underlines: Vec<(Handle, Handle)> = Vec::new();
-    collect_outer_underlines(root, false, &mut underlines);
-    for (parent, element) in underlines {
-        {
-            let mut kids = element.children.borrow_mut();
-            kids.insert(0, make_text(start));
-            kids.push(make_text(end));
+    fn walk(node: &Handle, inside_u: bool, start: &str, end: &str, depth: usize) {
+        if depth > MAX_DEPTH {
+            return;
         }
-        let grandchildren = children_of(&element);
-        // Detach the element before it leaves the tree (its Drop would
-        // otherwise take the re-parented children's contents).
-        element.children.borrow_mut().clear();
-        let mut siblings = parent.children.borrow_mut();
-        if let Some(pos) = siblings.iter().position(|c| Rc::ptr_eq(c, &element)) {
-            for grandchild in &grandchildren {
-                set_parent(grandchild, &parent);
-            }
-            siblings.splice(pos..pos + 1, grandchildren);
-        }
-    }
-}
-
-fn collect_outer_underlines(node: &Handle, inside_u: bool, out: &mut Vec<(Handle, Handle)>) {
-    for child in children_of(node) {
-        match element_name(&child) {
-            Some(name) => {
-                let is_u = name == "u";
-                if is_u && !inside_u {
-                    // Nested underlines flow through the outer one's markers.
-                    out.push((node.clone(), child.clone()));
+        let old_children = std::mem::take(&mut *node.children.borrow_mut());
+        let mut new_children = Vec::with_capacity(old_children.len());
+        for child in old_children {
+            let is_u = element_name(&child).as_deref() == Some("u");
+            walk(&child, inside_u || is_u, start, end, depth + 1);
+            if is_u && !inside_u {
+                let grandchildren = std::mem::take(&mut *child.children.borrow_mut());
+                new_children.push(make_text(start));
+                for grandchild in grandchildren {
+                    set_parent(&grandchild, node);
+                    new_children.push(grandchild);
                 }
-                collect_outer_underlines(&child, inside_u || is_u, out);
+                new_children.push(make_text(end));
+            } else {
+                new_children.push(child);
             }
-            None => collect_outer_underlines(&child, inside_u, out),
         }
+        *node.children.borrow_mut() = new_children;
     }
+    walk(root, false, start, end, 0);
 }
 
 // ---------------------------------------------------------------------------

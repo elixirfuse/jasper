@@ -91,6 +91,7 @@ pub(crate) struct RoamPageConverter<'a> {
     /// Attribute names this page lifted, in source order (read back by the
     /// graph layer to build the table-view columns).
     pub attribute_names: Vec<String>,
+    seen_attributes: std::collections::HashSet<String>,
 }
 
 impl<'a> RoamPageConverter<'a> {
@@ -106,6 +107,7 @@ impl<'a> RoamPageConverter<'a> {
             is_referenced,
             resolve_page_name,
             attribute_names: Vec::new(),
+            seen_attributes: std::collections::HashSet::new(),
         }
     }
 
@@ -440,7 +442,7 @@ impl<'a> RoamPageConverter<'a> {
         let mut entries: Vec<(String, Yaml)> = leading_props.to_vec();
         for (name, value) in &attributes {
             entries.push((name.clone(), Yaml::Str(value.clone())));
-            if !self.attribute_names.contains(name) {
+            if self.seen_attributes.insert(name.clone()) {
                 self.attribute_names.push(name.clone());
             }
         }

@@ -39,6 +39,10 @@ const ATTACHMENT_EXTS: [&str; 23] = [
 /// one level deep at most; without a cap a self-containing zip (zip quine)
 /// recursed until the stack overflowed.
 const MAX_NESTED_ZIP_DEPTH: usize = 3;
+/// Cumulative zip entry and decompressed-byte budgets across all nested
+/// zips in one Keep import.
+const MAX_TOTAL_ZIP_ENTRIES: usize = 100_000;
+const MAX_TOTAL_ZIP_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 fn is_attachment_ext(extension: &str) -> bool {
     ATTACHMENT_EXTS.contains(&extension)
@@ -60,6 +64,8 @@ struct KeepRun {
     folder: String,
     settings: KeepSettings,
     attachment_paths: HashMap<String, String>,
+    zip_entries_seen: usize,
+    zip_bytes_seen: u64,
 }
 
 impl FormatImporter for KeepJsonImporter {
@@ -98,6 +104,8 @@ impl FormatImporter for KeepJsonImporter {
                 import_trashed: ImportOptions::bool_option(&keep_options, "importTrashed", false),
             },
             attachment_paths: HashMap::new(),
+            zip_entries_seen: 0,
+            zip_bytes_seen: 0,
         };
         run.import(ctx, source, vault)
     }
@@ -121,7 +129,7 @@ impl KeepRun {
             if !is_attachment_ext(&file.extension) {
                 continue;
             }
-            if let Err(err) = self.import_attachment(ctx, vault, file) {
+            if let Err(err) = self.import_attachment(ctx, vault, file, false) {
                 ctx.report_failed_err(&file.fullpath, err);
             }
         }
@@ -149,11 +157,11 @@ impl KeepRun {
         let from_zip = zip_depth > 0;
         ctx.status(format!("Processing {}", file.name));
         match file.extension.as_str() {
-            "zip" if zip_depth > MAX_NESTED_ZIP_DEPTH => {
+            "zip" if zip_depth >= MAX_NESTED_ZIP_DEPTH => {
                 ctx.report_skipped(
                     &file.fullpath,
                     Some(format!(
-                        "zip nested more than {MAX_NESTED_ZIP_DEPTH} levels deep; not expanded"
+                        "zip nested {MAX_NESTED_ZIP_DEPTH} or more levels deep; not expanded"
                     )),
                 );
             }
@@ -163,7 +171,7 @@ impl KeepRun {
                 }
             }
             "json" => {
-                if let Err(err) = self.import_keep_note(ctx, vault, file) {
+                if let Err(err) = self.import_keep_note(ctx, vault, file, from_zip) {
                     ctx.report_failed_err(&file.fullpath, err);
                 }
             }
@@ -179,6 +187,16 @@ impl KeepRun {
         }
     }
 
+    fn record_zip_bytes(&mut self, len: usize) -> Result<()> {
+        self.zip_bytes_seen = self.zip_bytes_seen.saturating_add(len as u64);
+        if self.zip_bytes_seen > MAX_TOTAL_ZIP_BYTES {
+            return Err(crate::error::ImportError::Other(
+                "cumulative zip byte budget exceeded".into(),
+            ));
+        }
+        Ok(())
+    }
+
     fn read_zip_entries(
         &mut self,
         ctx: &ImportContext,
@@ -189,6 +207,12 @@ impl KeepRun {
         let zip = ZipSource::from_source(file)?;
         let entries_folder = zip.to_source_folder(&file.name)?;
         let entries = entries_folder.files();
+        self.zip_entries_seen = self.zip_entries_seen.saturating_add(entries.len());
+        if self.zip_entries_seen > MAX_TOTAL_ZIP_ENTRIES {
+            return Err(crate::error::ImportError::Other(
+                "cumulative zip entry budget exceeded".into(),
+            ));
+        }
 
         for entry in &entries {
             if ctx.should_stop() {
@@ -197,7 +221,7 @@ impl KeepRun {
             if !is_attachment_ext(&entry.extension) {
                 continue;
             }
-            if let Err(err) = self.import_attachment(ctx, vault, entry) {
+            if let Err(err) = self.import_attachment(ctx, vault, entry, true) {
                 ctx.report_failed_err(&entry.fullpath, err);
             }
         }
@@ -218,9 +242,13 @@ impl KeepRun {
         ctx: &ImportContext,
         vault: &dyn VaultWriter,
         file: &SourceFile,
+        from_zip: bool,
     ) -> Result<()> {
         ctx.status(format!("Importing attachment {}", file.name));
         let data = file.read_bytes()?;
+        if from_zip {
+            self.record_zip_bytes(data.len())?;
+        }
         let placed = self.base.write_attachment(
             ctx,
             vault,
@@ -242,9 +270,13 @@ impl KeepRun {
         ctx: &ImportContext,
         vault: &dyn VaultWriter,
         file: &SourceFile,
+        from_zip: bool,
     ) -> Result<()> {
         ctx.status(format!("Importing note {}", file.basename));
         let content = file.read_text()?;
+        if from_zip {
+            self.record_zip_bytes(content.len())?;
+        }
         let parsed: serde_json::Value = match serde_json::from_str(&content) {
             Ok(value) => value,
             Err(err) => {

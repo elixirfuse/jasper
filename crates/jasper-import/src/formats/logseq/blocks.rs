@@ -20,16 +20,17 @@ pub(crate) fn convert_highlights(content: &str) -> String {
 fn replace_highlights_line(line: &str) -> String {
     let bytes = line.as_bytes();
     let mut out = String::with_capacity(line.len());
+    let mut closer = crate::scan::ForwardFind::new("^^");
     let mut i = 0usize;
     while i < bytes.len() {
         if line[i..].starts_with("^^") {
-            if let Some(close) = line[i + 2..].find("^^") {
-                let inner = &line[i + 2..i + 2 + close];
+            if let Some(close_abs) = closer.find(line, i + 2) {
+                let inner = &line[i + 2..close_abs];
                 if !inner.is_empty() {
                     out.push_str("==");
                     out.push_str(inner);
                     out.push_str("==");
-                    i = i + 2 + close + 2;
+                    i = close_abs + 2;
                     continue;
                 }
             }

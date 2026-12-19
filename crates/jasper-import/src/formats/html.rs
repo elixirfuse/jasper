@@ -508,6 +508,8 @@ impl<'a> HtmlRun<'a> {
         let mut attachments = AttachmentIndex::default();
         let mut done = planned.len() as u64;
 
+        let files_by_path: HashMap<&str, &TreeFile> =
+            self.files.iter().map(|f| (f.path.as_str(), f)).collect();
         for page in planned {
             if self.ctx.should_stop() {
                 return;
@@ -535,7 +537,7 @@ impl<'a> HtmlRun<'a> {
                 vault: self.vault,
                 folder: &self.attachments_folder,
                 size_limit: self.size_limit_bytes,
-                files: &self.files,
+                files_by_path: &files_by_path,
                 page_dir: page.dir.clone(),
                 by_tree: &mut attachments.by_tree,
                 by_vault: &mut attachments.by_vault,
@@ -626,7 +628,7 @@ struct AttachmentSink<'a> {
     vault: &'a dyn VaultWriter,
     folder: &'a str,
     size_limit: u64,
-    files: &'a [TreeFile],
+    files_by_path: &'a HashMap<&'a str, &'a TreeFile>,
     page_dir: String,
     by_tree: &'a mut HashMap<String, LinkTarget>,
     by_vault: &'a mut HashMap<String, LinkTarget>,
@@ -646,7 +648,10 @@ impl AttachmentSink<'_> {
             return None;
         }
         let tree_path = resolve_tree_path(&self.page_dir, &path_part);
-        let entry = self.files.iter().find(|c| c.path == tree_path)?;
+        if let Some(existing) = self.by_tree.get(&tree_path) {
+            return Some(existing.full.clone());
+        }
+        let entry = *self.files_by_path.get(tree_path.as_str())?;
         let bytes = match entry.file.read_bytes() {
             Ok(bytes) => bytes,
             Err(err) => {

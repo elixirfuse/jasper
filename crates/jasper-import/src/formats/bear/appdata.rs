@@ -19,7 +19,6 @@ use std::collections::HashMap;
 
 /// Core Data files count seconds from 2001-01-01T00:00:00Z.
 const CORE_DATA_EPOCH: f64 = 978_307_200.0;
-const MAX_SQLITE_ROWS: usize = 500_000;
 const MAX_SQLITE_PROGRESS_TICKS: usize = 50_000;
 
 /// One attachment row: its Bear id and stored file name.

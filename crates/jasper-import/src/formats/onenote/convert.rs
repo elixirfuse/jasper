@@ -198,7 +198,12 @@ pub(crate) struct SplitPage {
 /// Split a page body into its HTML and InkML parts.
 pub(crate) fn convert_format(input: &str) -> Result<SplitPage> {
     let boundary = input.split('\n').next().unwrap_or_default();
-    let mut parts: Vec<&str> = input.split(boundary).collect();
+    if boundary.is_empty() {
+        return Err(ImportError::InvalidData(
+            "The input string is incorrect and may be missing data.".to_string(),
+        ));
+    }
+    let mut parts: Vec<&str> = input.splitn(4, boundary).collect();
     // The first slice is the empty text before the boundary line.
     if !parts.is_empty() {
         parts.remove(0);
@@ -268,6 +273,7 @@ pub(crate) fn convert_format(input: &str) -> Result<SplitPage> {
 fn fix_self_closing_tags(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let bytes = html.as_bytes();
+    let mut find_gt = crate::scan::ForwardFind::new(">");
     let mut i = 0;
     while i < html.len() {
         if bytes[i] == b'<' {
@@ -275,8 +281,7 @@ fn fix_self_closing_tags(html: &str) -> String {
             let name = tag_name_at(html, name_start);
             let lowered = name.to_ascii_lowercase();
             if matches!(lowered.as_str(), "object" | "iframe") {
-                if let Some(gt) = html[name_start..].find('>') {
-                    let abs_gt = name_start + gt;
+                if let Some(abs_gt) = find_gt.find(html, name_start) {
                     if abs_gt > name_start && bytes[abs_gt - 1] == b'/' {
                         out.push_str(&html[i..abs_gt - 1]);
                         out.push('>');
@@ -1053,8 +1058,10 @@ fn percent_decode(value: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hex = &value[i + 1..i + 3];
-            if let Ok(byte) = u8::from_str_radix(hex, 16) {
+            if let Some(byte) = std::str::from_utf8(&bytes[i + 1..i + 3])
+                .ok()
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+            {
                 out.push(byte);
                 i += 3;
                 continue;

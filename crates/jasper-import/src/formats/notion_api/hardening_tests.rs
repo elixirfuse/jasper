@@ -156,3 +156,18 @@ fn oversized_formulas_are_not_converted() {
         Some("(date(\"2024-11-03\")).year")
     );
 }
+
+#[test]
+fn views_pagination_that_repeats_its_cursor_stops() {
+    let (transport, calls) = counting(250, |_| list_page(vec![], true, Some("same")));
+    let (waits, clock) = time_hooks();
+    let client = client_with_time(&transport, &waits, &clock);
+    let ctx = ImportContext::new();
+    let views = database::retrieve_database_views(&client, &ctx, "db1", "ds1");
+    assert!(views.is_empty());
+    assert!(
+        *calls.lock().unwrap() <= 3,
+        "calls: {}",
+        calls.lock().unwrap()
+    );
+}

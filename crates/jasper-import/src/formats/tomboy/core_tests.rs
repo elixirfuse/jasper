@@ -363,3 +363,23 @@ fn notebook_tags_cannot_break_out_of_the_frontmatter_list() {
         serde_json::json!(["a\"]\ninjected: yes\nb: [\"c\\"])
     );
 }
+
+#[test]
+fn huge_xml_tag_name_wrapping_many_siblings_caps_path_bytes() {
+    let tag = "t".repeat(100_000);
+    let inner = "<x>a</x>".repeat(500);
+    let xml = format!(
+        "<note><title>T</title><text><note-content><{tag}>{inner}</{tag}></note-content></text></note>"
+    );
+    let note = parse_tomboy_note(&xml).expect("parses");
+    let total_path_bytes: usize = note
+        .content
+        .iter()
+        .flat_map(|line| &line.sections)
+        .map(|section| section.xml_path.len())
+        .sum();
+    assert!(
+        total_path_bytes < 512 * 1024,
+        "paths blew up to {total_path_bytes} bytes"
+    );
+}

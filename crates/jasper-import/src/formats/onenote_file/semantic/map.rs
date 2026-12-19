@@ -62,8 +62,12 @@ pub fn map_section(store: &RevisionStore, options: &ReaderOptions) -> OrResult<S
     };
 
     let mut visited_pages = HashSet::new();
+    let mut visited_series = HashSet::new();
     let budget = MapBudget::default();
     for page_series_id in read_references(Some(section_root), property::ELEMENT_CHILD_NODES) {
+        if !visited_series.insert(key_of(&page_series_id)) {
+            continue;
+        }
         let page_series = section_space.get_object(&page_series_id);
         let Some(page_series) = page_series.filter(|item| item.jcid == jcid::PAGE_SERIES_NODE)
         else {
@@ -195,9 +199,14 @@ struct MapContext<'a> {
     #[allow(dead_code)]
     materializer: &'a ObjectSpaceMaterializer<'a>,
     options: &'a ReaderOptions,
-    recognition: &'a HashMap<String, String>,
+    recognition: &'a HashMap<String, std::rc::Rc<str>>,
     budget: &'a MapBudget,
 }
+
+const MAX_TEXT_BYTES: usize = 128 << 20;
+const MAX_INK_POINTS: usize = 500_000;
+const MAX_TABLE_CELLS: usize = 100_000;
+const MAX_RECOGNITION_BYTES: usize = 16 << 20;
 
 /// Section-wide mapping budgets. The cycle check in `build_element` only
 /// covers the current path, so an object graph that lists one subtree
@@ -209,9 +218,45 @@ struct MapContext<'a> {
 struct MapBudget {
     elements: std::cell::Cell<u64>,
     asset_bytes: std::cell::Cell<u64>,
+    text_bytes: std::cell::Cell<usize>,
+    ink_points: std::cell::Cell<usize>,
 }
 
 impl MapBudget {
+    fn admit_element(&self, options: &ReaderOptions) -> OrResult<()> {
+        let visited = self.elements.get() + 1;
+        if visited > options.max_objects {
+            return Err(OneNoteError::new(
+                "ONENOTE_PAGE_GRAPH_LIMIT",
+                "The page content graph expands beyond the configured element limit.",
+            ));
+        }
+        self.elements.set(visited);
+        Ok(())
+    }
+
+    fn admit_text(&self, bytes: usize) -> bool {
+        let Some(total) = self.text_bytes.get().checked_add(bytes) else {
+            return false;
+        };
+        if total > MAX_TEXT_BYTES {
+            return false;
+        }
+        self.text_bytes.set(total);
+        true
+    }
+
+    fn admit_ink_points(&self, points: usize) -> bool {
+        let Some(total) = self.ink_points.get().checked_add(points) else {
+            return false;
+        };
+        if total > MAX_INK_POINTS {
+            return false;
+        }
+        self.ink_points.set(total);
+        true
+    }
+
     /// Admits one asset copy, or answers `None` once the section has
     /// materialized `max_total_asset_bytes` (the asset is then reported as
     /// having no bytes, like any other missing payload).
@@ -238,14 +283,7 @@ fn build_element(
     }
     // A section never legitimately maps more elements than its store may
     // declare objects; past that the graph is re-expanding shared nodes.
-    let visited = context.budget.elements.get() + 1;
-    if visited > context.options.max_objects {
-        return Err(OneNoteError::new(
-            "ONENOTE_PAGE_GRAPH_LIMIT",
-            "The page content graph expands beyond the configured element limit.",
-        ));
-    }
-    context.budget.elements.set(visited);
+    context.budget.admit_element(context.options)?;
     path.insert(path_key.clone());
 
     let result = build_element_inner(context, id, depth, path);
@@ -279,10 +317,17 @@ fn build_element_inner(
 
         jcid::OUTLINE_ELEMENT_NODE => Ok(Some(build_outline_element(context, item, depth, path)?)),
 
-        jcid::RICH_TEXT_NODE => Ok(Some(Element::Paragraph(build_paragraph(
-            context.space,
-            item,
-        )))),
+        jcid::RICH_TEXT_NODE => {
+            let paragraph = build_paragraph(context.space, item);
+            let bytes: usize = paragraph.runs.iter().map(|r| r.text.len()).sum();
+            if !context.budget.admit_text(bytes) {
+                return Err(OneNoteError::new(
+                    "ONENOTE_PAGE_GRAPH_LIMIT",
+                    "The page text exceeds the configured section text limit.",
+                ));
+            }
+            Ok(Some(Element::Paragraph(paragraph)))
+        }
 
         jcid::IMAGE_NODE => Ok(Some(Element::Image(build_image(context, item)))),
 
@@ -676,7 +721,9 @@ fn build_table(
 ) -> OrResult<Table> {
     let mut table = Table { rows: Vec::new() };
 
+    let mut cell_count = 0usize;
     for row_id in read_references(Some(item), property::ELEMENT_CHILD_NODES) {
+        context.budget.admit_element(context.options)?;
         let row_item = context.space.get_object(&row_id);
         let Some(row_item) = row_item.filter(|item| item.jcid == jcid::TABLE_ROW_NODE) else {
             continue;
@@ -684,6 +731,14 @@ fn build_table(
 
         let mut row = TableRow { cells: Vec::new() };
         for cell_id in read_references(Some(row_item), property::ELEMENT_CHILD_NODES) {
+            cell_count += 1;
+            if cell_count > MAX_TABLE_CELLS {
+                return Err(OneNoteError::new(
+                    "ONENOTE_PAGE_GRAPH_LIMIT",
+                    "The table expands beyond the configured cell limit.",
+                ));
+            }
+            context.budget.admit_element(context.options)?;
             let cell_item = context.space.get_object(&cell_id);
             let Some(cell_item) = cell_item.filter(|item| item.jcid == jcid::TABLE_CELL_NODE)
             else {
@@ -728,6 +783,7 @@ fn build_ink(context: &MapContext<'_>, container: &RevisionStoreObject) -> OrRes
     let mut words: Vec<String> = Vec::new();
 
     for stroke_id in read_references(Some(ink_data), property::INK_STROKES) {
+        context.budget.admit_element(context.options)?;
         let stroke_object = context.space.get_object(&stroke_id);
         let Some(stroke_object) = stroke_object.filter(|item| item.jcid == jcid::INK_STROKE_NODE)
         else {
@@ -745,7 +801,13 @@ fn build_ink(context: &MapContext<'_>, container: &RevisionStoreObject) -> OrRes
             continue;
         };
 
-        stroke.recognized_text = context.recognition.get(&key_of(&stroke_id)).cloned();
+        if !context.budget.admit_ink_points(stroke.points.len()) {
+            break;
+        }
+        stroke.recognized_text = context
+            .recognition
+            .get(&key_of(&stroke_id))
+            .map(|s| s.to_string());
         if let Some(text) = stroke.recognized_text.clone() {
             words.push(text);
         }
@@ -791,7 +853,7 @@ fn decode_stroke(
 
     let values = decode_signed_vector(
         Some(path_data),
-        (options.max_ink_path_values as usize).min(path_data.len() * 8),
+        (options.max_ink_path_values as usize).min(path_data.len()),
     )?;
     if values.is_empty() || values.len() % dimensions.len() != 0 {
         return Ok(None);
@@ -828,8 +890,8 @@ fn decode_stroke(
 fn collect_recognition(
     space: &MaterializedObjectSpace<'_>,
     page_node: &RevisionStoreObject,
-) -> HashMap<String, String> {
-    let mut recognition = HashMap::new();
+) -> HashMap<String, std::rc::Rc<str>> {
+    let mut recognition: HashMap<String, std::rc::Rc<str>> = HashMap::new();
     let Some(root_id) = read_references(Some(page_node), property::PAGE_RECOGNIZED_TEXT_CONTAINER)
         .into_iter()
         .next()
@@ -839,6 +901,7 @@ fn collect_recognition(
 
     let mut visited = HashSet::new();
     let mut stack: Vec<(ExtendedGuid, u32)> = vec![(root_id, 0)];
+    let mut total_bytes = 0usize;
 
     while let Some((id, depth)) = stack.pop() {
         if depth > 8 || !visited.insert(key_of(&id)) {
@@ -858,6 +921,11 @@ fn collect_recognition(
             let (Some(word), Some(references)) = (word, references) else {
                 continue;
             };
+            total_bytes = total_bytes.saturating_add(word.len());
+            if total_bytes > MAX_RECOGNITION_BYTES {
+                break;
+            }
+            let shared: std::rc::Rc<str> = std::rc::Rc::from(word.as_str());
 
             let mut offset = 0usize;
             while offset + 20 <= references.len() {
@@ -868,7 +936,7 @@ fn collect_recognition(
                         value,
                         encoded_length: 17,
                     }),
-                    word.clone(),
+                    std::rc::Rc::clone(&shared),
                 );
                 offset += 20;
             }

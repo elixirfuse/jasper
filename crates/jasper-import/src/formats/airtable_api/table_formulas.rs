@@ -124,7 +124,12 @@ fn convert_rollup_formula(
         return Some(format!("{map_expression}.join(\"{separator}\")"));
     }
 
-    let formula_with_map_expr = replace_values_word(rollup_formula, map_expression);
+    if rollup_formula.len() > super::formula::MAX_FORMULA_LEN
+        || map_expression.len() > super::formula::MAX_FORMULA_LEN
+    {
+        return None;
+    }
+    let formula_with_map_expr = replace_values_word(rollup_formula, map_expression)?;
     convert_airtable_formula(&formula_with_map_expr, field_name_by_id)
 }
 
@@ -146,7 +151,7 @@ fn join_separator(formula: &str) -> Option<String> {
 
 /// Replace the word `values` (any case) with the map expression, outside
 /// string literals and only at word boundaries.
-fn replace_values_word(formula: &str, map_expression: &str) -> String {
+fn replace_values_word(formula: &str, map_expression: &str) -> Option<String> {
     let mut out = String::with_capacity(formula.len());
     let bytes = formula.as_bytes();
     let mut i = 0usize;
@@ -154,16 +159,23 @@ fn replace_values_word(formula: &str, map_expression: &str) -> String {
     while i < bytes.len() {
         let b = bytes[i];
         if let Some(q) = in_string {
-            out.push(b as char);
+            let ch = formula[i..].chars().next()?;
+            if out.len().saturating_add(ch.len_utf8()) > super::formula::MAX_EXPANDED_FORMULA_LEN {
+                return None;
+            }
+            out.push(ch);
             let escaped = i > 0 && bytes[i - 1] == b'\\';
             if b == q && !escaped {
                 in_string = None;
             }
-            i += 1;
+            i += ch.len_utf8();
             continue;
         }
         if b == b'"' || b == b'\'' {
             in_string = Some(b);
+            if out.len().saturating_add(1) > super::formula::MAX_EXPANDED_FORMULA_LEN {
+                return None;
+            }
             out.push(b as char);
             i += 1;
             continue;
@@ -178,15 +190,24 @@ fn replace_values_word(formula: &str, map_expression: &str) -> String {
                 && (candidate.len() == 6
                     || !(candidate[6].is_ascii_alphanumeric() || candidate[6] == b'_'))
             {
+                if out.len().saturating_add(map_expression.len())
+                    > super::formula::MAX_EXPANDED_FORMULA_LEN
+                {
+                    return None;
+                }
                 out.push_str(map_expression);
                 i += 6;
                 continue;
             }
         }
-        out.push(b as char);
-        i += 1;
+        let ch = formula[i..].chars().next()?;
+        if out.len().saturating_add(ch.len_utf8()) > super::formula::MAX_EXPANDED_FORMULA_LEN {
+            return None;
+        }
+        out.push(ch);
+        i += ch.len_utf8();
     }
-    out
+    Some(out)
 }
 
 /// The set of field names a table's notes must not carry static values for.

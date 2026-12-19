@@ -27,6 +27,16 @@ fn short_rows_under_a_wide_header_cannot_amplify_memory() {
 }
 
 #[test]
+fn huge_header_name_across_many_rows_hits_byte_budget() {
+    let mut text = "h".repeat(256 * 1024);
+    text.push_str(",b\n");
+    text.push_str(&"x\n".repeat(1_000));
+    let parsed = parse_csv(&text, true);
+    assert!(parsed.dropped_rows > 0, "expected byte budget to drop rows");
+    assert_eq!(parsed.rows.len() + parsed.dropped_rows, 1_000);
+}
+
+#[test]
 fn ordinary_files_keep_every_row() {
     let mut text = String::from("a,b,c\n");
     for i in 0..10_000 {

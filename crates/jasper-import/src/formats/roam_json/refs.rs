@@ -977,28 +977,31 @@ fn media_at(input: &str, at: usize) -> Option<(usize, &str, &str)> {
         return None;
     }
     cursor += 1;
-    let ws = input[cursor..]
+    let ws: usize = input[cursor..]
         .chars()
         .take_while(|c: &char| c.is_whitespace())
-        .count();
+        .map(char::len_utf8)
+        .sum();
     cursor += ws;
     if !(input[cursor..].starts_with("https://") || input[cursor..].starts_with("http://")) {
         return None;
     }
-    let url_len = input[cursor..]
+    let url_len: usize = input[cursor..]
         .chars()
         .take_while(|c| !c.is_whitespace() && *c != '{' && *c != '}')
-        .count();
+        .map(char::len_utf8)
+        .sum();
     if url_len == 0 {
         return None;
     }
     let url_end = cursor + url_len;
     let url = &input[cursor..url_end];
     let mut tail = url_end;
-    let tail_ws = input[tail..]
+    let tail_ws: usize = input[tail..]
         .chars()
         .take_while(|c: &char| c.is_whitespace())
-        .count();
+        .map(char::len_utf8)
+        .sum();
     tail += tail_ws;
     if !input[tail..].starts_with("}}") {
         return None;

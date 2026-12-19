@@ -197,3 +197,20 @@ fn an_evernote_code_block_continues_the_render_depth() {
     let md = on_small_stack(move || html_to_markdown(&html));
     assert!(!md.contains("deepcode"), "read past the combined depth cap");
 }
+
+#[test]
+fn heading_continues_the_render_depth() {
+    // render_heading used to reset depth to 1, so wrapping a heading near
+    // MAX_DEPTH and nesting inline tags inside it stacked two depth budgets.
+    let outer = MAX_DEPTH - 2;
+    let inner = MAX_DEPTH + 50;
+    let html = format!(
+        "{}<h1>{}deepheading{}</h1>{}",
+        "<div>".repeat(outer),
+        "<span>".repeat(inner),
+        "</span>".repeat(inner),
+        "</div>".repeat(outer),
+    );
+    let md = on_small_stack(move || html_to_markdown(&html));
+    assert!(md.contains("deepheading"));
+}

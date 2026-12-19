@@ -141,3 +141,24 @@ fn many_task_groups_and_tasks_place_in_near_linear_time() {
     assert_fast(started, 5);
     assert!(got.starts_with("- [x] t0 🔽\n"));
 }
+
+#[test]
+fn malformed_quote_before_angle_bracket_does_not_loop_forever() {
+    let (out, links) = super::links::prepare_content("<a \">\">x</a>");
+    assert!(links.is_empty());
+    assert!(out.contains("x"), "{out}");
+}
+
+#[test]
+fn forged_repeated_note_link_tokens_only_expand_once() {
+    let link = super::links::PreparedLink {
+        token: "ENEX-NOTE-LINK-0-END".into(),
+        href: "https://share.evernote.com/note/".to_string() + &"a".repeat(20_000),
+        title: "Target".into(),
+    };
+    let body = "ENEX-NOTE-LINK-0-END ".repeat(5_000);
+    let (out, _) = super::links::apply_links(&body, &[link], "From", &Default::default(), "NB");
+    // Only the first occurrence consumes the prepared link; the rest are not amplified.
+    assert_eq!(out.matches(&"a".repeat(20_000)).count(), 1);
+    assert!(out.len() < 200_000, "output blew up to {} bytes", out.len());
+}

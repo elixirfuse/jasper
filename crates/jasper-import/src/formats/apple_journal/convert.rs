@@ -186,17 +186,42 @@ fn build_entry_document(root: &Handle) -> String {
             out.push_str("</p>");
         }
     }
-    for paragraph in query_all(root, &|node| has_class(node, "p2") || has_class(node, "p3")) {
+    let mut paragraphs = Vec::new();
+    collect_outer_matches(
+        root,
+        &|node| has_class(node, "p2") || has_class(node, "p3"),
+        &mut paragraphs,
+        0,
+    );
+    for paragraph in paragraphs {
         serialize_into(&paragraph, &mut out);
     }
     out.push_str("</article>");
     out
 }
 
+fn collect_outer_matches(
+    node: &Handle,
+    pred: &dyn Fn(&Handle) -> bool,
+    out: &mut Vec<Handle>,
+    depth: usize,
+) {
+    if depth > MAX_DOM_DEPTH {
+        return;
+    }
+    if matches!(node.data, NodeData::Element { .. }) && pred(node) {
+        out.push(node.clone());
+        return;
+    }
+    for child in children_of(node) {
+        collect_outer_matches(&child, pred, out, depth + 1);
+    }
+}
+
 /// Collect the asset grid's overlay tokens, bucketed per normalized asset
 /// type in first-seen order. `None` when no bucket ends up with tokens.
 fn collect_front_matter_tokens(root: &Handle) -> Option<Vec<(String, Vec<String>)>> {
-    let mut buckets: Vec<(String, Vec<String>)> = Vec::new();
+    let mut buckets: Vec<(String, Vec<String>, std::collections::HashSet<String>)> = Vec::new();
     for item in collect_grid_items(root) {
         let Some(asset_type) = normalize_asset_type(&item) else {
             continue;
@@ -208,19 +233,24 @@ fn collect_front_matter_tokens(root: &Handle) -> Option<Vec<(String, Vec<String>
         if tokens.is_empty() {
             continue;
         }
-        match buckets.iter_mut().find(|(key, _)| *key == asset_type) {
-            Some((_, list)) => {
+        match buckets.iter_mut().find(|(key, _, _)| *key == asset_type) {
+            Some((_, list, seen)) => {
                 for token in tokens {
-                    push_unique(list, &token);
+                    if seen.insert(token.clone()) {
+                        list.push(token);
+                    }
                 }
             }
-            None => buckets.push((asset_type, tokens)),
+            None => {
+                let seen: std::collections::HashSet<String> = tokens.iter().cloned().collect();
+                buckets.push((asset_type, tokens, seen));
+            }
         }
     }
     if buckets.is_empty() {
         None
     } else {
-        Some(buckets)
+        Some(buckets.into_iter().map(|(k, v, _)| (k, v)).collect())
     }
 }
 
@@ -241,6 +271,7 @@ fn walk_grid_items(node: &Handle, in_grid: bool, items: &mut Vec<Handle>, depth:
             inside = true;
         } else if inside && has_class(node, "gridItem") {
             items.push(node.clone());
+            return;
         }
     }
     for child in children_of(node) {
@@ -295,9 +326,10 @@ fn is_word_char(c: char) -> bool {
 fn parse_overlay_tokens(item: &Handle) -> Vec<String> {
     let values = collect_overlay_text(item);
     let mut tokens: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for value in values {
         for piece in value.split(',') {
-            push_unique(&mut tokens, piece.trim());
+            push_unique(&mut tokens, &mut seen, piece.trim());
         }
     }
     tokens
@@ -308,16 +340,19 @@ fn parse_overlay_tokens(item: &Handle) -> Vec<String> {
 /// `aria-label`/`title`/`alt` attributes.
 fn collect_overlay_text(item: &Handle) -> Vec<String> {
     let mut values: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for class in OVERLAY_TEXT_CLASSES {
-        for element in query_all(item, &|node| has_class(node, class)) {
+        let mut matches = Vec::new();
+        collect_outer_matches(item, &|node| has_class(node, class), &mut matches, 0);
+        for element in matches {
             let text = text_content(&element);
-            push_unique(&mut values, text.trim());
+            push_unique(&mut values, &mut seen, text.trim());
         }
     }
     for element in query_all(item, &has_any_overlay_attr) {
         for name in ["aria-label", "title", "alt"] {
             if let Some(value) = attr(&element, name) {
-                push_unique(&mut values, value.trim());
+                push_unique(&mut values, &mut seen, value.trim());
             }
         }
     }
@@ -331,11 +366,15 @@ fn has_any_overlay_attr(node: &Handle) -> bool {
 }
 
 /// Push a trimmed non-empty value when not already present (JS Set order).
-fn push_unique(values: &mut Vec<String>, value: &str) {
+fn push_unique(
+    values: &mut Vec<String>,
+    seen: &mut std::collections::HashSet<String>,
+    value: &str,
+) {
     if value.is_empty() {
         return;
     }
-    if !values.iter().any(|existing| existing == value) {
+    if seen.insert(value.to_string()) {
         values.push(value.to_string());
     }
 }

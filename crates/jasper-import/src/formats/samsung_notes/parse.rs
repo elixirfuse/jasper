@@ -299,11 +299,14 @@ impl<'a> Reader<'a> {
         Ok(f64::from_le_bytes(raw))
     }
 
-    /// A little-endian unsigned integer of up to four bytes.
+    /// A little-endian unsigned integer of up to eight bytes.
     fn uint(&mut self, count: usize) -> ReadResult<u64> {
+        if count > 8 {
+            return Err(Eof);
+        }
         let mut value = 0u64;
         for i in 0..count {
-            value += (self.u8()? as u64) << (8 * i);
+            value |= (self.u8()? as u64) << (8 * i);
         }
         Ok(value)
     }
@@ -1311,4 +1314,26 @@ pub(crate) fn is_js_space(c: char) -> bool {
                 | '\u{3000}'
                 | '\u{FEFF}'
     )
+}
+
+#[cfg(test)]
+mod hostile_parse_tests {
+    use super::*;
+
+    #[test]
+    fn stroke_with_wide_uint_length_does_not_overflow_shift() {
+        let valid_bytes = vec![0u8; 6 + 4 + 1 + 8 + 1 + 2 + 4];
+        let mut r = Reader::new(&valid_bytes);
+        r.pos = 11;
+        assert!(r.uint(8).is_ok(), "count=8 fits in u64");
+
+        for count in [9usize, 255] {
+            let mut bytes = vec![0u8; 6 + 4 + 1 + count + 1 + 2 + 4];
+            bytes[10] = count as u8;
+            let mut r = Reader::new(&bytes);
+            assert!(parse_stroke(&r).is_err(), "count={count} must error");
+            r.pos = 11;
+            assert!(r.uint(count).is_err(), "uint({count}) must error");
+        }
+    }
 }

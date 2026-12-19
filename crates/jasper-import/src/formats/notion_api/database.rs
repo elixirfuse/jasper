@@ -275,16 +275,21 @@ fn owner_of(data_source: &Json) -> Option<String> {
 /// The database's own views of one of its data sources, or none if Notion
 /// won't list them. Listing by data source instead would also return
 /// linked views of it on other pages.
-fn retrieve_database_views(
+pub(crate) fn retrieve_database_views(
     client: &NotionClient,
     ctx: &ImportContext,
     database_id: &str,
     data_source_id: &str,
 ) -> Vec<Json> {
+    const MAX_VIEW_PAGES: usize = 100;
     let fetch = || -> Result<Vec<Json>> {
         let mut out = Vec::new();
         let mut cursor: Option<String> = None;
-        loop {
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..MAX_VIEW_PAGES {
+            if ctx.should_stop() {
+                return Ok(out);
+            }
             let mut path = format!("/views?database_id={database_id}&page_size=100");
             if let Some(c) = cursor.as_deref() {
                 path.push_str(&format!("&start_cursor={c}"));
@@ -306,8 +311,14 @@ fn retrieve_database_views(
             if !page.has_more {
                 return Ok(out);
             }
-            cursor = page.next_cursor;
+            match page.next_cursor {
+                Some(next) if !next.is_empty() && seen.insert(next.clone()) => {
+                    cursor = Some(next);
+                }
+                _ => return Ok(out),
+            }
         }
+        Ok(out)
     };
     fetch().unwrap_or_default()
 }

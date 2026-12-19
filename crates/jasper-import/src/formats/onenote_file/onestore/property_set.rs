@@ -72,7 +72,7 @@ impl<'a> Cursor<'a> {
             ));
         }
 
-        let mut ids = Vec::with_capacity(count as usize);
+        let mut ids = Vec::with_capacity((count as usize).min(1_024));
         for _ in 0..count {
             ids.push(self.read_compact_id()?);
         }
@@ -112,12 +112,12 @@ impl<'a> Cursor<'a> {
         }
         self.total_properties += count as u64;
 
-        let mut raw_ids = Vec::with_capacity(count as usize);
+        let mut raw_ids = Vec::with_capacity((count as usize).min(1_024));
         for _ in 0..count {
             raw_ids.push(self.read_uint32()?);
         }
 
-        let mut properties: Vec<PropertyValue> = Vec::with_capacity(count as usize);
+        let mut properties: Vec<PropertyValue> = Vec::with_capacity((count as usize).min(1_024));
         for (index, raw_id) in raw_ids.into_iter().enumerate() {
             let mut property = PropertyValue {
                 raw_id,
@@ -174,7 +174,7 @@ impl<'a> Cursor<'a> {
                         }
 
                         property.child_property_id = Some(child_property_id);
-                        let mut children = Vec::with_capacity(child_count as usize);
+                        let mut children = Vec::with_capacity((child_count as usize).min(256));
                         for _ in 0..child_count {
                             children.push(self.read_property_set(counters, depth + 1)?);
                         }

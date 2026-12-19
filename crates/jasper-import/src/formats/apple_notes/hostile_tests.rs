@@ -294,3 +294,90 @@ fn notes_still_in_the_write_ahead_log_are_imported() {
     drop(conn);
     assert_eq!(ctx.stats().notes, 2, "{:?}", ctx.log());
 }
+
+#[test]
+fn bare_horizontal_rule_body_does_not_panic_when_stamping_source_id() {
+    assert!(!super::is_frontmatter_block("---"));
+    let stamped = super::apply_source_id("---", "NOTE-1");
+    assert!(
+        stamped.ends_with("---\n---") || stamped.ends_with("\n---\n---"),
+        "{stamped}"
+    );
+}
+
+#[test]
+fn hostile_indent_amount_is_clamped() {
+    use super::note::NoteConverter;
+    use super::proto::{self, AttributeRun, Document, Note, ParagraphStyle};
+    let doc = Document {
+        version: None,
+        note: Some(Note {
+            note_text: "item\u{2028}line2".to_string(),
+            attribute_runs: vec![AttributeRun {
+                length: 10,
+                paragraph_style: Some(ParagraphStyle {
+                    style_type: proto::style_type::DOTTED_LIST,
+                    indent_amount: i32::MAX,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+        }),
+    };
+    let built = build_store(&StoreSpec::default());
+    let db = super::db::NotesDb::open(&built.path).unwrap();
+    struct NoCtx {
+        db: super::db::NotesDb,
+    }
+    impl super::note::NoteContext for NoCtx {
+        fn omit_first_line(&self) -> bool {
+            false
+        }
+        fn include_handwriting(&self) -> bool {
+            false
+        }
+        fn strict_line_breaks(&self) -> bool {
+            false
+        }
+        fn db(&self) -> &super::db::NotesDb {
+            &self.db
+        }
+        fn resolve_attachment(
+            &mut self,
+            _id: i64,
+            _uti: &str,
+            _has_fallback: bool,
+        ) -> Option<String> {
+            None
+        }
+        fn resolve_note(&mut self, _pk: i64) -> Option<String> {
+            None
+        }
+    }
+    let out = NoteConverter::new(doc)
+        .format(&mut NoCtx { db }, false, "")
+        .unwrap();
+    assert!(out.len() < 1024, "output blew up to {} bytes", out.len());
+}
+
+#[test]
+fn notes_db_refuses_recursive_view() {
+    let path = std::env::temp_dir().join(format!(
+        "jasper-apple-notes-view-{}.sqlite",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE VIEW z_primarykey AS
+         WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r)
+         SELECT n AS z_ent, 'ICNote' AS z_name FROM r;",
+    )
+    .unwrap();
+    drop(conn);
+    let err = super::db::NotesDb::open(&path)
+        .err()
+        .expect("view must be rejected");
+    let _ = std::fs::remove_file(&path);
+    assert!(err.to_string().contains("table"), "{err}");
+}

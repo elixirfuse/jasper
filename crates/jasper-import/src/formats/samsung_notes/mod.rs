@@ -370,11 +370,20 @@ impl SamsungRun<'_> {
             files.push((rel[root.len()..].to_string(), (*entry).clone()));
         }
 
+        const MAX_TOTAL_PAGE_BYTES: usize = 256 << 20;
+        let mut total_page_bytes = 0usize;
         let mut pages: BTreeMap<String, Vec<u8>> = BTreeMap::new();
         for (path, entry) in &files {
             if !path.contains('/') && entry.extension == "page" {
+                let bytes = entry.read_bytes()?;
+                total_page_bytes = total_page_bytes.saturating_add(bytes.len());
+                if total_page_bytes > MAX_TOTAL_PAGE_BYTES {
+                    return Err(ImportError::Archive(
+                        "Samsung Notes .page entries exceed the 256 MiB per-note limit".into(),
+                    ));
+                }
                 let name = path.strip_suffix(".page").unwrap_or(path);
-                pages.insert(name.to_string(), entry.read_bytes()?);
+                pages.insert(name.to_string(), bytes);
             }
         }
         let media_info = files

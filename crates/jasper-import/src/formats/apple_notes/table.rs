@@ -161,6 +161,7 @@ impl TableConverter {
             .as_ref()
             .map(|d| d.elements.clone())
             .unwrap_or_default();
+        let mut evaluated = 0usize;
         for column in &elements {
             let Some(col) = self
                 .target_uuid(column.key.as_ref())
@@ -183,6 +184,10 @@ impl TableConverter {
                 .map(|d| d.elements.clone())
                 .unwrap_or_default();
             for row in &row_elements {
+                evaluated += 1;
+                if evaluated > MAX_TABLE_CELLS {
+                    return Ok(result);
+                }
                 let Some(row_loc) = self
                     .target_uuid(row.key.as_ref())
                     .and_then(|uuid| self.row_locations.get(&uuid).copied())

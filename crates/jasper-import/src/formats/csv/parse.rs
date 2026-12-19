@@ -92,11 +92,15 @@ pub fn parse_csv(content: &str, has_header_row: bool) -> ParsedCsv {
         )
     };
 
+    const MAX_HEADER_CLONE_BYTES: usize = 64 << 20;
     let budget = content.len().saturating_add(MAX_FILLED_CELLS);
     let kept = if headers.is_empty() {
         data.len()
     } else {
-        data.len().min(budget / headers.len())
+        let header_bytes: usize = headers.iter().map(String::len).sum();
+        let byte_budget = content.len().saturating_mul(8).max(MAX_HEADER_CLONE_BYTES);
+        let kept_by_bytes = byte_budget.checked_div(header_bytes).unwrap_or(data.len());
+        data.len().min(budget / headers.len()).min(kept_by_bytes)
     };
     let rows = data[..kept]
         .iter()

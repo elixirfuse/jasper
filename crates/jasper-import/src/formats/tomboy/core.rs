@@ -322,10 +322,19 @@ fn extract_content_sections(
             }
         }
         ContentNode::Element { name, children } => {
-            let new_path: Rc<str> = if current_path.is_empty() {
-                Rc::from(name.as_str())
+            const MAX_XML_PATH_SEGMENT: usize = 64;
+            const MAX_XML_PATH_BYTES: usize = 512;
+            let seg = if name.len() > MAX_XML_PATH_SEGMENT {
+                "_"
             } else {
-                Rc::from(format!("{current_path}/{name}"))
+                name.as_str()
+            };
+            let new_path: Rc<str> = if current_path.is_empty() {
+                Rc::from(seg)
+            } else if current_path.len() + 1 + seg.len() > MAX_XML_PATH_BYTES {
+                Rc::clone(current_path)
+            } else {
+                Rc::from(format!("{current_path}/{seg}"))
             };
             for child in children {
                 sections.extend(extract_content_sections(child, &new_path, depth + 1));

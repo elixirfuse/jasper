@@ -491,23 +491,30 @@ fn strip_export_root(entries: Vec<ExportEntry>) -> Vec<ExportEntry> {
 
 /// Every path already in the vault, for collision planning.
 fn vault_existing_paths(vault: &dyn VaultWriter) -> Vec<String> {
-    fn walk(vault: &dyn VaultWriter, prefix: &str, out: &mut Vec<String>) {
-        for name in vault.list_dir(prefix) {
+    const MAX_FOLDER_DEPTH: usize = 128;
+    const MAX_PATHS: usize = 200_000;
+    let mut out = Vec::new();
+    let mut stack = vec![(String::new(), 0usize)];
+    while let Some((prefix, depth)) = stack.pop() {
+        for name in vault.list_dir(&prefix) {
+            if out.len() >= MAX_PATHS {
+                return out;
+            }
             let path = if prefix.is_empty() {
-                name.clone()
+                name
             } else {
                 format!("{prefix}/{name}")
             };
             if vault.is_folder(&path) {
-                out.push(path.clone());
-                walk(vault, &path, out);
+                if depth < MAX_FOLDER_DEPTH {
+                    stack.push((path.clone(), depth + 1));
+                }
+                out.push(path);
             } else {
                 out.push(path);
             }
         }
     }
-    let mut out = Vec::new();
-    walk(vault, "", &mut out);
     out
 }
 

@@ -392,7 +392,7 @@ pub unsafe extern "C" fn jasper_import_run_async(
         Err(e) => {
             if !error_json.is_null() {
                 let message = hand_out(serde_json::json!({ "ok": false, "error": e }).to_string());
-                ptr::replace(error_json, message);
+                ptr::write(error_json, message);
             }
             return ptr::null_mut();
         }

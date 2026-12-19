@@ -208,6 +208,52 @@ function bindEvents() {
   // ── Search panel: debounced live search (EH-0010)
   _bindSearchInput();
 
+  // ── Native modal focus trap & focus restoration ──────────
+  let _lastOutsideModalFocus = null;
+  document.addEventListener('focusin', e => {
+    const t = e.target;
+    if (t && typeof t.closest === 'function' && !t.closest('.modal-overlay, .transfer-overlay, .context-menu')) {
+      _lastOutsideModalFocus = t;
+    }
+  });
+  const _getTopNativeModal = () => {
+    const open = Array.from(document.querySelectorAll('.modal-overlay:not(.hidden), .transfer-overlay:not(.hidden)'));
+    return open.length ? open[open.length - 1] : null;
+  };
+  const _getModalFocusables = (modal) => Array.from(modal.querySelectorAll(
+    'button:not(:disabled), [href], input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+  )).filter(el => el.offsetParent !== null || el.getClientRects().length > 0);
+  const _modalHiddenState = new WeakMap();
+  const _modalObserver = typeof MutationObserver === 'function' ? new MutationObserver(mutations => {
+    for (const m of mutations) {
+      const overlay = m.target;
+      const wasHidden = _modalHiddenState.get(overlay);
+      const isHidden = overlay.classList.contains('hidden');
+      if (wasHidden === isHidden) continue;
+      _modalHiddenState.set(overlay, isHidden);
+      if (wasHidden && !isHidden) {
+        overlay._returnFocus = _lastOutsideModalFocus;
+        if (!overlay.contains(document.activeElement)) {
+          _getModalFocusables(overlay)[0]?.focus({ preventScroll: true });
+        }
+      } else if (!wasHidden && isHidden) {
+        const prev = overlay._returnFocus;
+        overlay._returnFocus = null;
+        const active = document.activeElement;
+        const canRestore = !active || active === document.body || active === document.documentElement || overlay.contains(active);
+        if (canRestore && !_getTopNativeModal() && prev && prev.isConnected && typeof prev.focus === 'function') {
+          prev.focus({ preventScroll: true });
+        }
+      }
+    }
+  }) : null;
+  if (_modalObserver) {
+    document.querySelectorAll('.modal-overlay, .transfer-overlay').forEach(overlay => {
+      _modalHiddenState.set(overlay, overlay.classList.contains('hidden'));
+      _modalObserver.observe(overlay, { attributes: true, attributeFilter: ['class'] });
+    });
+  }
+
   // ── Keyboard shortcuts (EH-0016)
   // Single registry-driven matcher replaces the previously-hardcoded if-chain.
   // The registry lives in hotkeys.js (state.hotkeys); dispatchCommand applies
@@ -255,6 +301,23 @@ function bindEvents() {
         return;
       }
     }
+    if (e.key === 'Tab') {
+      const modal = _getTopNativeModal();
+      if (modal) {
+        const focusables = _getModalFocusables(modal);
+        if (focusables.length === 0) { e.preventDefault(); return; }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        if (!modal.contains(active)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+          return;
+        }
+        if (e.shiftKey && active === first) { e.preventDefault(); last.focus(); return; }
+        if (!e.shiftKey && active === last) { e.preventDefault(); first.focus(); return; }
+      }
+    }
     // Allow keyboard confirmation along tree scopes and custom interactive elements
     if (e.key === 'Enter' || e.key === ' ') {
       const activeEl = document.activeElement;
@@ -280,6 +343,7 @@ function bindEvents() {
   // ── Resize handles
   setupResize();
   setupSplitResize();
+  if (typeof setupResponsiveDrawers === 'function') setupResponsiveDrawers();
 
   // ── Tooltips
   setupTooltips();

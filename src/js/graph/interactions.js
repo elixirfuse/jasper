@@ -51,30 +51,30 @@ function _attachGraphInteractions(leafId, state) {
   // Pan state. `didDrag` suppresses the click that ends a pan-drag so a
   // panning gesture never opens a note.
   let panning = false;
+  let activePointerId = null;
   let didDrag = false;
   let lastX = 0, lastY = 0;
 
-  canvas.addEventListener('mousedown', (ev) => {
+  const startPan = (ev, pointerId) => {
+    if (panning) return;
     // Pan on background drag (button 0 with no node under cursor) or middle
     // mouse (button 1) regardless of what's under the cursor.
     const overNode = ev.button === 0 ? _graphNodeAt(leafId, ev.clientX, ev.clientY) : null;
     if (ev.button === 1 || (ev.button === 0 && !overNode)) {
       panning = true;
+      activePointerId = pointerId;
       didDrag = false;
       lastX = ev.clientX;
       lastY = ev.clientY;
       canvas.style.cursor = 'grabbing';
+      if (pointerId != null) {
+        try { canvas.setPointerCapture(pointerId); } catch (_) {}
+      }
       ev.preventDefault();
     }
-  }, { signal });
-
-  // Pan continuation lives on window (not canvas) so a pan continues even
-  // when the cursor leaves the canvas bounds mid-drag, matching native pan
-  // feel. Hover/tooltip logic is NOT handled here (see the canvas-scoped
-  // mousemove below) so app-wide mouse movement doesn't pay a hit-test cost
-  // while this listener is registered.
-  window.addEventListener('mousemove', (ev) => {
-    if (!panning) return;
+  };
+  const movePan = (ev, pointerId) => {
+    if (!panning || activePointerId !== pointerId) return;
     const dx = ev.clientX - lastX;
     const dy = ev.clientY - lastY;
     if (Math.abs(dx) + Math.abs(dy) > 2) didDrag = true;
@@ -84,20 +84,37 @@ function _attachGraphInteractions(leafId, state) {
     lastX = ev.clientX;
     lastY = ev.clientY;
     _kickGraph(state);
-  }, { signal });
-
-  window.addEventListener('mouseup', () => {
-    if (panning) {
-      panning = false;
-      // Restore a hover-appropriate cursor (will be re-derived on next move).
-      canvas.style.cursor = 'grab';
-      // If mouseup lands outside the canvas, no click event follows to
-      // consume didDrag via the click handler below — clear it a tick later
-      // (after any same-gesture click has already fired synchronously) so a
-      // later, unrelated click on this canvas isn't spuriously swallowed.
+  };
+  const endPan = (pointerId, cancelled) => {
+    if (!panning) return;
+    if (pointerId != null && activePointerId != null && pointerId !== activePointerId) return;
+    const pid = activePointerId;
+    panning = false;
+    activePointerId = null;
+    if (pid != null) {
+      try { canvas.releasePointerCapture(pid); } catch (_) {}
+    }
+    canvas.style.cursor = 'grab';
+    if (cancelled) {
+      didDrag = false;
+    } else {
+      // If pointerup lands outside the canvas, clear didDrag on the next tick
+      // so a later unrelated click isn't swallowed.
       setTimeout(() => { didDrag = false; }, 0);
     }
-  }, { signal });
+  };
+
+  canvas.addEventListener('pointerdown', (ev) => startPan(ev, ev.pointerId), { signal });
+  window.addEventListener('pointermove', (ev) => movePan(ev, ev.pointerId), { signal });
+  window.addEventListener('pointerup', (ev) => endPan(ev.pointerId, false), { signal });
+  window.addEventListener('pointercancel', (ev) => endPan(ev.pointerId, true), { signal });
+  canvas.addEventListener('lostpointercapture', (ev) => endPan(ev.pointerId, true), { signal });
+  window.addEventListener('blur', () => endPan(null, true), { signal });
+
+  // Synthetic MouseEvent fallback (headless tests without PointerEvent)
+  canvas.addEventListener('mousedown', (ev) => startPan(ev, null), { signal });
+  window.addEventListener('mousemove', (ev) => { if (panning && activePointerId === null) movePan(ev, null); }, { signal });
+  window.addEventListener('mouseup', () => { if (panning && activePointerId === null) endPan(null, false); }, { signal });
 
   // Hover: cursor + tooltip. Scoped to the canvas itself (not window) so the
   // hit-test only runs while the pointer is actually over the graph.

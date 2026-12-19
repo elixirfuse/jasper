@@ -28,6 +28,7 @@
   background-color: var(--canvas-bg, var(--background));
   user-select: none;
   -webkit-user-select: none;
+  touch-action: none;
   cursor: grab;
   --resizer-size: 16px;
   --zoom-multiplier: 1;
@@ -161,7 +162,7 @@
 .canvas-link-url { font-size: 12px; color: var(--text-muted, #a6a097); word-break: break-all; }
 .canvas-link-open {
   align-self: flex-start; padding: 5px 10px; border-radius: var(--radius-sm, 4px);
-  background: var(--accent, #c04a27); color: #fff; font-size: 12px;
+  background: var(--accent, #c04a27); color: var(--accent-foreground, #ffffff); font-size: 12px;
   font-weight: 600; text-decoration: none; cursor: pointer;
 }
 .canvas-link-invalid { font-size: 11px; color: var(--destructive, #eb6f67); }
@@ -298,7 +299,7 @@
   text-align: left; background: transparent; border: none; border-radius: var(--radius-sm, 4px);
   padding: 4px 6px; font-size: 12px; color: var(--text, #efece7); cursor: pointer;
 }
-.canvas-subpath-item:hover { background: var(--hover, rgba(255, 255, 255, 0.08)); }
+.canvas-subpath-item:hover { background: var(--hover-bg); }
 .canvas-base-preview { width: 100%; border-collapse: collapse; font-size: 11px; color: var(--text, #efece7); }
 .canvas-base-preview th, .canvas-base-preview td {
   text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.12));

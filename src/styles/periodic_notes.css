@@ -12,14 +12,14 @@
   font-size: var(--font-size-xs);
   padding: 1px 5px;
   border-radius: var(--radius-sm);
-  background: var(--bg-secondary);
+  background: var(--hover-bg);
   color: var(--text);
 }
 
 .settings-item-error {
   margin-top: 4px;
   font-size: var(--font-size-xs);
-  color: var(--danger, #e05252);
+  color: var(--destructive);
 }
 
 .periodic-sidebar {
@@ -46,7 +46,7 @@
   padding: 6px 8px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: var(--bg-secondary);
+  background: var(--panel-bg);
   color: var(--text);
   cursor: pointer;
   text-align: left;

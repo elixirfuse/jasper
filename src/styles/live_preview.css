@@ -67,12 +67,12 @@
   border: 1px solid var(--border);
   cursor: pointer;
 }
-.cm-highlight-color-widget[data-highlight="red"]    { background: #e05252; }
-.cm-highlight-color-widget[data-highlight="orange"] { background: #e08b3b; }
-.cm-highlight-color-widget[data-highlight="yellow"] { background: #d9b626; }
-.cm-highlight-color-widget[data-highlight="green"]  { background: #4ca86c; }
-.cm-highlight-color-widget[data-highlight="blue"]   { background: #4a90d9; }
-.cm-highlight-color-widget[data-highlight="purple"] { background: #9b6bd9; }
+.cm-highlight-color-widget[data-highlight="red"]    { background: var(--color-red); }
+.cm-highlight-color-widget[data-highlight="orange"] { background: var(--color-orange); }
+.cm-highlight-color-widget[data-highlight="yellow"] { background: var(--color-yellow); }
+.cm-highlight-color-widget[data-highlight="green"]  { background: var(--color-green); }
+.cm-highlight-color-widget[data-highlight="blue"]   { background: var(--color-blue); }
+.cm-highlight-color-widget[data-highlight="purple"] { background: var(--color-purple); }
 
 /* ── Links, Wikilinks, Tags & Footnote Refs ── */
 .cm-live-preview .cm-lp-wikilink,

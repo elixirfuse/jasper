@@ -119,13 +119,16 @@ function bindSettingsEvents() {
     }
     // Locale select (L10n): save to state.settings.locale, persist, set attribute, and call translateDOMTree.
     if (e.target.id === 'setting-locale') {
+      const nextLocale = e.target.value;
       if (!state.settings) state.settings = {};
-      state.settings.locale = e.target.value;
+      state.settings.locale = nextLocale;
       _persistSettings();
-      I18n.init(e.target.value);
-      translateDOMTree(document.body);
-      if (typeof syncPeriodicWeekStart === 'function') syncPeriodicWeekStart();
-      if (typeof refreshSidebarViews === 'function') refreshSidebarViews();
+      I18n.ensureLocale(nextLocale).then(() => {
+        if (state.settings && state.settings.locale !== nextLocale) return;
+        translateDOMTree(document.body);
+        if (typeof syncPeriodicWeekStart === 'function') syncPeriodicWeekStart();
+        if (typeof refreshSidebarViews === 'function') refreshSidebarViews();
+      });
     }
     // Date & time display prefs (global, jasper.json). Display-only: the
     // properties panel re-renders; stored frontmatter stays ISO. An invalid

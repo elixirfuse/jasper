@@ -68,7 +68,7 @@ async function _bootFloatingWindow() {
   // Apply the global theme + color scheme now that state.settings is loaded.
   if (typeof applyTheme === 'function') applyTheme();
   if (typeof applyColorScheme === 'function') applyColorScheme();
-  I18n.init((state.settings && state.settings.locale) || 'auto');
+  await I18n.ensureLocale((state.settings && state.settings.locale) || 'auto');
 
   setLeftPanel(false, { silent: true });
   setRightPanel(false, { silent: true });
@@ -149,7 +149,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     state.settingsLoaded = true;
     if (typeof applyTheme === 'function') applyTheme();
     if (typeof applyColorScheme === 'function') applyColorScheme();
-    I18n.init((state.settings && state.settings.locale) || 'auto');
+    await I18n.ensureLocale((state.settings && state.settings.locale) || 'auto');
   } catch (_) { /* outside Tauri: the later block logs and falls back */ }
 
   let noVaultMode = false;
@@ -254,7 +254,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (typeof applyColorScheme === 'function') applyColorScheme();
 
   // Initialize Localization State immediately following settings lookup
-  I18n.init((state.settings && state.settings.locale) || 'auto');
+  await I18n.ensureLocale((state.settings && state.settings.locale) || 'auto');
 
   // Build the workspace split-tree DOM (EH-0013) before renderTabs()/
   // bindEvents() look up #tab-bar — those elements now live inside the
@@ -422,6 +422,12 @@ async function _bootPlugins(vaultPathHint) {
   }
 
   if (enabledDirs.length === 0) return;
+
+  // Ensure moment and js-yaml are loaded before snapshot parse (CORE_SCHEMA)
+  // and plugin onload() evaluation.
+  if (typeof window._ensurePluginVendorBundles === 'function') {
+    await window._ensurePluginVendorBundles();
+  }
 
   // Pre-load the synchronous JS MetadataCache mirror before plugins run onload().
   // Only when a plugin will load: the snapshot read waits behind the index

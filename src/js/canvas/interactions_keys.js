@@ -178,6 +178,8 @@ function _attachCanvasWheelAndTouch(state, wrapper, redraw, signal) {
   }, { signal, passive: false });
 
   wrapper.addEventListener('touchend', () => { touchState = null; }, { signal });
+  wrapper.addEventListener('touchcancel', () => { touchState = null; }, { signal });
+  window.addEventListener('blur', () => { touchState = null; }, { signal });
 }
 
 function _canvasOpenSafeUrl(safeUrl) {

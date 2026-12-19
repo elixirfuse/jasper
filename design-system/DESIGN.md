@@ -48,7 +48,7 @@ spacing:
   2xl: 24px
   ribbon-width: 44px
   header-height: 40px
-  status-height: 24px
+  status-height: 26px
 rounded:
   xs: 3px
   sm: 4px
@@ -100,14 +100,14 @@ Jasper separates **named theme** (`data-theme="jasper" | "slate" | "obsidian" | 
 ## Layout
 
 - **Spacing Scale**: `4px` (`xs`), `8px` (`sm`), `12px` (`md`), `16px` (`lg`), `20px` (`xl`), `24px` (`2xl`).
-- **Window Chrome**: `44px` ribbon, `40px` header bar, `36px` tab strip, `260px` collapsible side docks, `24px` status bar.
+- **Window Chrome**: `44px` ribbon, `40px` header bar, `36px` tab strip, `260px` collapsible side docks, `26px` status bar.
 - **macOS Safe Area**: When `body.platform-mac.titlebar-overlay` is active, `--traffic-light-inset: 78px` offsets header controls and shifts the ribbon down by `--header-h` so traffic lights never collide with chrome.
-- **Desktop Hit Targets**: All interactive buttons enforce a minimum `20px × 20px` hit target (`.tab-close`, `.status-btn`, `.hk-action-btn` at `20px`; toolbar buttons `22px–36px`).
+- **Desktop Hit Targets**: All interactive buttons enforce a minimum `24px × 24px` hit target (`.tab-close`, `.status-btn`, `.hk-action-btn` at `24px`; toolbar buttons `24px–36px`; coarse-pointer targets scale up to `28px–36px`).
 - **Optional Title Bar**: `.tab-title-bar` stays hidden by default and reveals only when the user enables "Show tab title bar".
 
 ## Elevation & Depth
 
-- **Surface Step Model**: Canvas (`#111215`) → Sidebar (`#16181d`) → Card (`#1b1d23`) → Popover (`#1e2027`).
+- **Surface Step Model**: Canvas (`#141312`) → Sidebar (`#1b1918`) → Card (`#211f1d`) → Popover (`#262421`).
 - **Shadows & Layers**: Tooltips `--shadow-sm` (`z-index: 400`), menus/toasts `--shadow-md` (`300`/`500`), modals `--shadow-lg` (`200`) over `--overlay-bg` scrim.
 
 ## Shapes
@@ -116,12 +116,12 @@ Jasper separates **named theme** (`data-theme="jasper" | "slate" | "obsidian" | 
 
 ## Motion & Micro-interaction
 
-- **Durations**: `120ms ease` (`motion.fast`) for hover/focus color and surface transitions; `180ms ease` (`motion.normal`) for toggles and toasts.
-- **Reduced Motion**: `@media (prefers-reduced-motion: reduce)` collapses all animation and transition durations to `0.01ms` and disables smooth scrolling.
+- **Durations & Easing**: `120ms cubic-bezier(0.16, 1, 0.3, 1)` (`motion.fast`) for hover/focus color, surface transitions, compact dialogs, and chevron flips; `180ms cubic-bezier(0.16, 1, 0.3, 1)` (`motion.normal`) for toggles, toasts, and modal arrivals; `100ms` for context menus.
+- **Reduced Motion**: `@media (prefers-reduced-motion: reduce)` (overridable via `data-reduce-motion="off"`) removes spatial movement (`translate`/`scale`/rotation transitions and continuous spin animations) and disables smooth scrolling, while preserving gentle non-vestibular opacity fades (`fadeOpacityOnly`, `120ms ease-out`) and color/background/border feedback.
 
 ## Voice & Content Strategy
 
-- Use concise, specific verb labels ("Create", "Delete", "Register", "Install from folder") and localize every UI string across all 13 supported translation dictionaries via `I18n.t(...)` and `data-i18n-*` attributes.
+- Use concise, specific verb labels ("Create", "Delete", "Register", "Install from folder") and localize every UI string across all 16 supported translation dictionaries via `I18n.t(...)` and `data-i18n-*` attributes.
 
 ## Components
 
@@ -132,7 +132,7 @@ Jasper separates **named theme** (`data-theme="jasper" | "slate" | "obsidian" | 
 
 ## Do's and Don'ts
 
-- Do keep `--accent` (`#7c3aed`) on filled CTA surfaces and `--accent-text` on text, tags, and active icons so every text pair stays ≥ 4.5:1.
+- Do keep `--accent` (`#c04a27`) on filled CTA surfaces and `--accent-text` on text, tags, and active icons so every text pair stays ≥ 4.5:1.
 - Do mirror `aria-label` / `data-i18n-aria-label` onto every icon-only button.
 - Don't hardcode `#2a2a2a`, `#1a1a1a`, `#333`, or `#fff` in component CSS when a semantic token exists.
 - Don't mix display serifs and sans-serifs abruptly between Edit and Reading views without user selection.

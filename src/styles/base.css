@@ -213,7 +213,7 @@
   /* Motion */
   --duration-fast:            120ms;
   --duration-normal:          180ms;
-  --ease-standard:            ease;
+  --ease-standard:            cubic-bezier(0.16, 1, 0.3, 1);
 
   /* Sizes */
   --ribbon-width:             44px;
@@ -221,7 +221,7 @@
   --right-panel-w:            260px;
   --tab-bar-h:                36px;
   --header-h:                 40px;
-  --status-bar-h:             24px;
+  --status-bar-h:             26px;
   --title-bar-h:              40px;
   /* Left inset reserved for the macOS overlay-titlebar traffic lights.
      0 by default (Win/Linux, floating windows); widened only when the body
@@ -408,10 +408,57 @@ input[type="radio"] {
   vertical-align: middle;
 }
 input[type="range"] {
-  accent-color: var(--accent);
-  border: none;
+  appearance: none;
+  -webkit-appearance: none;
+  height: 20px;
   background: transparent;
+  border: none;
   padding: 0;
+  cursor: pointer;
+}
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: var(--radius-full);
+  background: var(--active-bg);
+  border: 1px solid var(--border);
+}
+input[type="range"]::-moz-range-track {
+  height: 4px;
+  border-radius: var(--radius-full);
+  background: var(--active-bg);
+  border: 1px solid var(--border);
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--modal-bg);
+  box-shadow: 0 0 0 1px var(--accent-border), var(--shadow-sm);
+  margin-top: -6px;
+  transition: transform var(--duration-fast) var(--ease-standard), background var(--duration-fast) var(--ease-standard);
+}
+input[type="range"]::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--modal-bg);
+  box-shadow: 0 0 0 1px var(--accent-border), var(--shadow-sm);
+  transition: transform var(--duration-fast) var(--ease-standard), background var(--duration-fast) var(--ease-standard);
+}
+input[type="range"]:hover::-webkit-slider-thumb { background: var(--accent-hover); transform: scale(1.08); }
+input[type="range"]:hover::-moz-range-thumb { background: var(--accent-hover); transform: scale(1.08); }
+input[type="range"]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+@media (pointer: coarse) {
+  input[type="range"] { height: 28px; }
+  input[type="range"]::-webkit-slider-thumb { width: 20px; height: 20px; margin-top: -9px; }
+  input[type="range"]::-moz-range-thumb { width: 20px; height: 20px; }
 }
 
 kbd {
@@ -427,15 +474,6 @@ kbd {
 .hidden { display: none !important; }
 
 /* ── ACCESSIBILITY MEDIA QUERIES ── */
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
-  }
-}
-
 @media (prefers-contrast: more) {
   :root {
     --border: var(--text-muted);
@@ -473,14 +511,97 @@ kbd {
   }
 }
 
-/* Reduce motion: forced by the setting, or inherited from the OS. */
+@keyframes fadeOpacityOnly {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+/* Reduce motion: calm non-vestibular alternative (preserves opacity & color feedback). */
 :root[data-reduce-motion="on"] *, :root[data-reduce-motion="on"] *::before, :root[data-reduce-motion="on"] *::after {
-  animation-duration: 0.01ms !important; animation-iteration-count: 1 !important;
-  transition-duration: 0.01ms !important; scroll-behavior: auto !important;
+  scroll-behavior: auto !important;
+  animation-iteration-count: 1 !important;
+}
+:root[data-reduce-motion="on"] .modal,
+:root[data-reduce-motion="on"] .quick-switcher,
+:root[data-reduce-motion="on"] .confirm-dialog,
+:root[data-reduce-motion="on"] .new-note-dialog,
+:root[data-reduce-motion="on"] .template-picker-modal,
+:root[data-reduce-motion="on"] .context-menu,
+:root[data-reduce-motion="on"] .page-preview {
+  animation: fadeOpacityOnly var(--duration-fast) var(--ease-standard) !important;
+}
+:root[data-reduce-motion="on"] .status-btn.syncing svg {
+  animation: none !important;
+}
+:root[data-reduce-motion="on"] #toast {
+  transform: translateX(-50%) !important;
+  transition: opacity var(--duration-fast) ease-out !important;
+}
+:root[data-reduce-motion="on"] #toast.show {
+  transform: translateX(-50%) !important;
+}
+:root[data-reduce-motion="on"] .folder-chevron,
+:root[data-reduce-motion="on"] .toggle-knob,
+:root[data-reduce-motion="on"] .checkbox-container::after,
+:root[data-reduce-motion="on"] .transfer-progress-fill {
+  transition: none !important;
+}
+:root[data-reduce-motion="on"] .accent-swatch-btn {
+  transition: box-shadow var(--duration-fast) ease-out !important;
+}
+:root[data-reduce-motion="on"] .accent-swatch-btn:hover {
+  transform: none !important;
+}
+:root[data-reduce-motion="on"] input[type="range"]::-webkit-slider-thumb,
+:root[data-reduce-motion="on"] input[type="range"]::-moz-range-thumb {
+  transition: background var(--duration-fast) ease-out !important;
+}
+:root[data-reduce-motion="on"] input[type="range"]:hover::-webkit-slider-thumb,
+:root[data-reduce-motion="on"] input[type="range"]:hover::-moz-range-thumb {
+  transform: none !important;
 }
 @media (prefers-reduced-motion: reduce) {
   :root:not([data-reduce-motion="off"]) *, :root:not([data-reduce-motion="off"]) *::before, :root:not([data-reduce-motion="off"]) *::after {
-    animation-duration: 0.01ms !important; animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important; scroll-behavior: auto !important;
+    scroll-behavior: auto !important;
+    animation-iteration-count: 1 !important;
+  }
+  :root:not([data-reduce-motion="off"]) .modal,
+  :root:not([data-reduce-motion="off"]) .quick-switcher,
+  :root:not([data-reduce-motion="off"]) .confirm-dialog,
+  :root:not([data-reduce-motion="off"]) .new-note-dialog,
+  :root:not([data-reduce-motion="off"]) .template-picker-modal,
+  :root:not([data-reduce-motion="off"]) .context-menu,
+  :root:not([data-reduce-motion="off"]) .page-preview {
+    animation: fadeOpacityOnly var(--duration-fast) var(--ease-standard) !important;
+  }
+  :root:not([data-reduce-motion="off"]) .status-btn.syncing svg {
+    animation: none !important;
+  }
+  :root:not([data-reduce-motion="off"]) #toast {
+    transform: translateX(-50%) !important;
+    transition: opacity var(--duration-fast) ease-out !important;
+  }
+  :root:not([data-reduce-motion="off"]) #toast.show {
+    transform: translateX(-50%) !important;
+  }
+  :root:not([data-reduce-motion="off"]) .folder-chevron,
+  :root:not([data-reduce-motion="off"]) .toggle-knob,
+  :root:not([data-reduce-motion="off"]) .checkbox-container::after,
+  :root:not([data-reduce-motion="off"]) .transfer-progress-fill {
+    transition: none !important;
+  }
+  :root:not([data-reduce-motion="off"]) .accent-swatch-btn {
+    transition: box-shadow var(--duration-fast) ease-out !important;
+  }
+  :root:not([data-reduce-motion="off"]) .accent-swatch-btn:hover {
+    transform: none !important;
+  }
+  :root:not([data-reduce-motion="off"]) input[type="range"]::-webkit-slider-thumb,
+  :root:not([data-reduce-motion="off"]) input[type="range"]::-moz-range-thumb {
+    transition: background var(--duration-fast) ease-out !important;
+  }
+  :root:not([data-reduce-motion="off"]) input[type="range"]:hover::-webkit-slider-thumb,
+  :root:not([data-reduce-motion="off"]) input[type="range"]:hover::-moz-range-thumb {
+    transform: none !important;
   }
 }

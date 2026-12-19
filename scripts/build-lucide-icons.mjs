@@ -4,10 +4,47 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const root = process.cwd();
-const esmDir = path.join(root, 'node_modules/lucide/dist/esm');
+function resolveLucideEsmDir() {
+  const candidates = [path.join(root, 'node_modules/lucide/dist/esm')];
+  if (process.env.NODE_PATH) {
+    for (const dir of process.env.NODE_PATH.split(path.delimiter)) {
+      if (dir) candidates.push(path.join(dir, 'lucide/dist/esm'));
+    }
+  }
+  for (const dir of candidates) {
+    if (fs.existsSync(dir)) return dir;
+  }
+  throw new Error(`Could not locate lucide/dist/esm in: ${candidates.join(', ')}`);
+}
+
+const esmDir = resolveLucideEsmDir();
 const iconsDir = path.join(esmDir, 'icons');
 const aliasesFile = path.join(esmDir, 'iconsAndAliases.mjs');
 const outFile = path.join(root, 'src/vendor/lucide-icons.bundle.js');
+const coreOutFile = path.join(root, 'src/vendor/lucide-icons-core.bundle.js');
+
+// Icons needed synchronously on boot by core UI (callouts, reading/live-preview,
+// properties panel, built-in Obsidian UI shims) and every _LEGACY_ICONS target.
+const CORE_ICON_NAMES = [
+  // Callouts, reading view & live preview
+  'pencil', 'clipboard-list', 'info', 'circle-check', 'flame', 'check',
+  'circle-help', 'triangle-alert', 'x', 'zap', 'bug', 'list', 'quote',
+  'chevron-down', 'maximize-2',
+  // Properties panel
+  'text', 'binary', 'square-check', 'calendar', 'clock', 'tags', 'forward', 'paintbrush',
+  // Built-in Obsidian UI shims
+  'settings', 'plus', 'chevron-right', 'layout', 'file',
+  // _LEGACY_ICONS targets (src/js/obsidian/ui.js)
+  'dices', 'files', 'clipboard-paste', 'calendar-check', 'circle-check-big',
+  'square-x', 'file-input', 'search', 'list-ordered', 'code', 'link', 'image',
+  'bold', 'italic', 'strikethrough', 'heading', 'circle-question-mark', 'repeat',
+  'external-link', 'vault', 'separator-vertical', 'separator-horizontal',
+  'arrow-left', 'arrow-right', 'chevron-up', 'arrow-up', 'arrow-down', 'keyboard',
+  'file-audio', 'file-image', 'file-text', 'file-plus', 'mic', 'send',
+  'rotate-ccw', 'layers', 'archive', 'menu', 'ellipsis-vertical', 'ellipsis',
+  'corner-down-left', 'download', 'trash', 'align-left', 'tag', 'hash', 'percent',
+  'git-fork', 'star', 'unlink', 'minimize', 'chevrons-up-down', 'columns-2', 'globe',
+];
 
 function pascalToKebab(name) {
   return name
@@ -111,10 +148,31 @@ async function main() {
     if (icons[target] && !icons[legacy]) aliasMap[legacy] = target;
   }
 
-  const out = `(function(){var i=${JSON.stringify(icons)};var a=${JSON.stringify(aliasMap)};for(var k in a){if(Object.prototype.hasOwnProperty.call(a,k)&&i[a[k]]&&!i[k])i[k]=i[a[k]];}window.__jasperLucideIcons=i;})();\n`;
+  const out = `(function(){var i=${JSON.stringify(icons)};var a=${JSON.stringify(aliasMap)};for(var k in a){if(Object.prototype.hasOwnProperty.call(a,k)&&i[a[k]]&&!i[k])i[k]=i[a[k]];}window.__jasperLucideIcons=i;window.__jasperLucideFull=true;})();\n`;
   fs.writeFileSync(outFile, out, 'utf8');
   const kb = (Buffer.byteLength(out, 'utf8') / 1024).toFixed(1);
   console.log(`Wrote ${outFile} (${sortedFiles.length} icons, ${Object.keys(aliasMap).length} aliases, ${kb} KB)`);
+
+  // Build compact core subset: resolve every requested name through aliasMap
+  // so renamed Lucide v1 icons include their backing SVG, and keep any alias
+  // pointing at a core backing icon.
+  const coreKeys = new Set();
+  for (const name of CORE_ICON_NAMES) {
+    if (icons[name]) coreKeys.add(name);
+    else if (aliasMap[name] && icons[aliasMap[name]]) coreKeys.add(aliasMap[name]);
+  }
+  const coreIcons = Object.create(null);
+  for (const name of [...coreKeys].sort()) {
+    coreIcons[name] = icons[name];
+  }
+  const coreAliases = Object.create(null);
+  for (const [alias, target] of Object.entries(aliasMap)) {
+    if (coreKeys.has(target)) coreAliases[alias] = target;
+  }
+  const coreOut = `(function(){if(window.__jasperLucideFull)return;var i=${JSON.stringify(coreIcons)};var a=${JSON.stringify(coreAliases)};for(var k in a){if(Object.prototype.hasOwnProperty.call(a,k)&&i[a[k]]&&!i[k])i[k]=i[a[k]];}window.__jasperLucideIcons=i;window.__jasperLucideFull=false;})();\n`;
+  fs.writeFileSync(coreOutFile, coreOut, 'utf8');
+  const coreKb = (Buffer.byteLength(coreOut, 'utf8') / 1024).toFixed(1);
+  console.log(`Wrote ${coreOutFile} (${Object.keys(coreIcons).length} icons, ${Object.keys(coreAliases).length} aliases, ${coreKb} KB)`);
 }
 
 main().catch((err) => {

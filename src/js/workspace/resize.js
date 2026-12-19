@@ -25,32 +25,57 @@ function _setupSidebarResize(handleId, panelId, side) {
   const handle = $(handleId);
   const panel  = $(panelId);
   if (!handle || !panel) return;
-  let dragging = false, startX, startW;
+  let dragging = false, activePointerId = null, startX = 0, startW = 0;
 
-  handle.addEventListener('mousedown', e => {
+  const start = (clientX, pointerId) => {
     dragging = true;
-    startX = e.clientX;
+    activePointerId = pointerId;
+    startX = clientX;
     startW = panel.offsetWidth;
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
-  });
-
-  document.addEventListener('mousemove', e => {
-    if (!dragging) return;
+    if (pointerId != null) {
+      try { handle.setPointerCapture(pointerId); } catch (_) {}
+    }
+  };
+  const move = (clientX, pointerId) => {
+    if (!dragging || activePointerId !== pointerId) return;
     // Left handle: drag right → grow. Right handle: drag left → grow.
-    const delta = side === 'left' ? (e.clientX - startX) : (startX - e.clientX);
-    const newW = Math.max(150, Math.min(500, startW + delta));
-    panel.style.width = newW + 'px';
-  });
-
-  document.addEventListener('mouseup', () => {
+    const delta = side === 'left' ? (clientX - startX) : (startX - clientX);
+    panel.style.width = Math.max(150, Math.min(500, startW + delta)) + 'px';
+  };
+  const finish = (pointerId) => {
     if (!dragging) return;
+    if (pointerId != null && activePointerId != null && pointerId !== activePointerId) return;
+    const pid = activePointerId;
     dragging = false;
+    activePointerId = null;
+    if (pid != null) {
+      try { handle.releasePointerCapture(pid); } catch (_) {}
+    }
     document.body.style.cursor = '';
     document.body.style.userSelect = '';
     // Once, at the end of the drag: plugins re-measure on workspace 'resize'.
     window.__pluginApp?.workspace?.trigger?.('resize');
+  };
+
+  handle.addEventListener('pointerdown', e => {
+    if (dragging || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    start(e.clientX, e.pointerId);
   });
+  document.addEventListener('pointermove', e => move(e.clientX, e.pointerId));
+  document.addEventListener('pointerup', e => finish(e.pointerId));
+  document.addEventListener('pointercancel', e => finish(e.pointerId));
+  handle.addEventListener('lostpointercapture', e => finish(e.pointerId));
+  window.addEventListener('blur', () => finish(null));
+
+  // Synthetic MouseEvent fallback (headless tests without PointerEvent)
+  handle.addEventListener('mousedown', e => {
+    if (dragging || e.button !== 0) return;
+    start(e.clientX, null);
+  });
+  document.addEventListener('mousemove', e => { if (dragging && activePointerId === null) move(e.clientX, null); });
+  document.addEventListener('mouseup', () => { if (dragging && activePointerId === null) finish(null); });
 }
 
 // ── Split-tree resize handles (EH-0013) ──────────────────
@@ -63,11 +88,12 @@ function _setupSidebarResize(handleId, panelId, side) {
 // container. Sizes are mutated directly on state.workspace's tree during the
 // drag, but the DOM is patched directly too (flex-basis on just the two
 // affected panes) — never via renderWorkspaceTree(), which would tear down
-// every live CM6 instance on every mousemove tick.
+// every live CM6 instance on every move tick.
 function setupSplitResize() {
   let dragging = null;
 
-  document.addEventListener('mousedown', e => {
+  const start = (e, pointerId) => {
+    if (dragging) return;
     const handle = e.target.closest('.workspace-split-handle');
     if (!handle) return;
     const splitNode = findNodeById(state.workspace.root, handle.dataset.splitId);
@@ -79,6 +105,8 @@ function setupSplitResize() {
     const direction = splitNode.direction;
     const rect = containerEl.getBoundingClientRect();
     dragging = {
+      handle,
+      pointerId,
       splitNode,
       index,
       direction,
@@ -89,12 +117,14 @@ function setupSplitResize() {
       elA: paneEls[index],
       elB: paneEls[index + 1],
     };
+    if (pointerId != null) {
+      try { handle.setPointerCapture(pointerId); } catch (_) {}
+    }
     document.body.style.cursor = direction === 'horizontal' ? 'col-resize' : 'row-resize';
     document.body.style.userSelect = 'none';
-  });
-
-  document.addEventListener('mousemove', e => {
-    if (!dragging) return;
+  };
+  const move = (e, pointerId) => {
+    if (!dragging || dragging.pointerId !== pointerId || !dragging.extent) return;
     const pos = dragging.direction === 'horizontal' ? e.clientX : e.clientY;
     const deltaPercent = ((pos - dragging.startPos) / dragging.extent) * 100;
     // Always computed from the drag's fixed starting size (not the running
@@ -108,14 +138,36 @@ function setupSplitResize() {
     dragging.splitNode.sizes[dragging.index + 1] = sizeB;
     dragging.elA.style.flexBasis = sizeA + '%';
     dragging.elB.style.flexBasis = sizeB + '%';
-  });
-
-  document.addEventListener('mouseup', () => {
+  };
+  const finish = (pointerId) => {
     if (!dragging) return;
+    if (pointerId != null && dragging.pointerId != null && pointerId !== dragging.pointerId) return;
+    const { handle, pointerId: pid } = dragging;
     dragging = null;
+    if (pid != null) {
+      try { handle.releasePointerCapture(pid); } catch (_) {}
+    }
     document.body.style.cursor = '';
     document.body.style.userSelect = '';
     requestSaveWorkspace();
     window.__pluginApp?.workspace?.trigger?.('resize');
+  };
+
+  document.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    start(e, e.pointerId);
   });
+  document.addEventListener('pointermove', e => move(e, e.pointerId));
+  document.addEventListener('pointerup', e => finish(e.pointerId));
+  document.addEventListener('pointercancel', e => finish(e.pointerId));
+  document.addEventListener('lostpointercapture', e => finish(e.pointerId));
+  window.addEventListener('blur', () => finish(null));
+
+  // Synthetic MouseEvent fallback (headless tests without PointerEvent)
+  document.addEventListener('mousedown', e => {
+    if (dragging || e.button !== 0) return;
+    start(e, null);
+  });
+  document.addEventListener('mousemove', e => { if (dragging && dragging.pointerId === null) move(e, null); });
+  document.addEventListener('mouseup', () => { if (dragging && dragging.pointerId === null) finish(null); });
 }

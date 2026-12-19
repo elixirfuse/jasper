@@ -89,9 +89,12 @@
   object-fit: contain;
   transform-origin: center center;
   cursor: grab;
-  will-change: transform;
 }
 .image-lightbox-img:active { cursor: grabbing; }
+.image-lightbox-img:active,
+.image-lightbox.is-panning .image-lightbox-img {
+  will-change: transform;
+}
 
 .image-lightbox-prev,
 .image-lightbox-next {

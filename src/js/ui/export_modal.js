@@ -167,7 +167,7 @@ function _renderTransferProgressSection(direction) {
         <strong id="transfer-progress-status">${_escapeHtml(p.status)}</strong>
         <span id="transfer-progress-pct">${pct}%</span>
       </div>
-      <div class="transfer-progress-bar"><div class="transfer-progress-fill" id="transfer-progress-fill" style="width:${pct}%"></div></div>
+      <div class="transfer-progress-bar"><div class="transfer-progress-fill" id="transfer-progress-fill" style="--progress:${pct / 100}"></div></div>
       ${statsHtml}
       ${logHtml}
     </div>`;
@@ -188,7 +188,7 @@ function _handleTransferProgressEvent(payload) {
     const pct = p.total > 0 ? Math.min(100, Math.round((p.current / p.total) * 100)) : 0;
     const fill = $('transfer-progress-fill');
     const pctEl = $('transfer-progress-pct');
-    if (fill) fill.style.width = `${pct}%`;
+    if (fill) fill.style.setProperty('--progress', String(pct / 100));
     if (pctEl) pctEl.textContent = `${pct}%`;
   } else if (payload.kind === 'log' && payload.entry) {
     p.log.push(payload.entry);

@@ -57,7 +57,7 @@ SETTINGS_PANELS['community-plugins'] = `
         <div class="settings-item-desc" id="setting-community-install-desc" data-i18n-text="settings.community_plugins.install_desc">Install a community plugin from a folder on this device.</div>
       </div>
       <div class="settings-item-control">
-        <button class="settings-btn primary" id="setting-community-install-btn" data-i18n-text="settings.community_plugins.install_btn" data-i18n-title="settings.community_plugins.install_title" aria-labelledby="setting-community-install-lbl" aria-describedby="setting-community-install-desc">Install from folder</button>
+        <button class="settings-btn" id="setting-community-install-btn" data-i18n-text="settings.community_plugins.install_btn" data-i18n-title="settings.community_plugins.install_title" aria-labelledby="setting-community-install-lbl" aria-describedby="setting-community-install-desc">Install from folder</button>
       </div>
     </div>
     <div class="settings-group-heading" data-i18n-text="settings.community_plugins.installed_heading">Installed plugins</div>

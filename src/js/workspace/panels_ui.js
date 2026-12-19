@@ -5,9 +5,18 @@
 
 'use strict';
 
+function _isNarrowViewport() {
+  return typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(max-width: 760px)').matches;
+}
+
 // ── Left panel toggle ────────────────────────────────────
 function setLeftPanel(open, opts) {
   opts = opts || {};
+  if (open && !opts.silent && _isNarrowViewport() && state.rightPanelOpen) {
+    setRightPanel(false, { silent: true });
+  }
   state.leftPanelOpen = open;
   const leftPanel = $('left-panel');
   if (leftPanel) {
@@ -43,6 +52,9 @@ function setLeftPanel(open, opts) {
 // for no readability gain.
 function setRightPanel(open, opts) {
   opts = opts || {};
+  if (open && !opts.silent && _isNarrowViewport() && state.leftPanelOpen) {
+    setLeftPanel(false, { silent: true });
+  }
   state.rightPanelOpen = open;
   const rightPanel = $('right-panel');
   if (rightPanel) {
@@ -100,4 +112,33 @@ function toggleAdvancedTablesPanel() {
     if (isCollapsed) setRightPanel(true);
     switchRightPanelView('advanced-tables');
   }
+}
+
+// ── Responsive overlay drawers (narrow viewports <= 760px) ──
+let _responsiveDrawersBound = false;
+function setupResponsiveDrawers() {
+  if (_responsiveDrawersBound) return;
+  _responsiveDrawersBound = true;
+
+  document.addEventListener('click', e => {
+    if (!_isNarrowViewport()) return;
+    if (!state.leftPanelOpen && !state.rightPanelOpen) return;
+    const target = e.target;
+    if (!target || typeof target.closest !== 'function') return;
+    if (target.closest('#left-panel, #right-panel, #ribbon, .header-bar')) return;
+    if (!target.closest('#workspace-root-mount')) return;
+    if (state.leftPanelOpen) setLeftPanel(false);
+    if (state.rightPanelOpen) setRightPanel(false);
+  });
+
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    if (!_isNarrowViewport()) return;
+    if (!state.leftPanelOpen && !state.rightPanelOpen) return;
+    if (document.querySelector('.modal-overlay:not(.hidden), .transfer-overlay:not(.hidden), #context-menu:not(.hidden), .modal-container.plugin-modal')) {
+      return;
+    }
+    if (state.leftPanelOpen) setLeftPanel(false);
+    if (state.rightPanelOpen) setRightPanel(false);
+  });
 }

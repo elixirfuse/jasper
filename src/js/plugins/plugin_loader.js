@@ -117,7 +117,42 @@ function _recordLoadError(id, stage, err, name) {
 //
 // `pluginDirs`: array of { id, dir } from list_plugins (the manifest scan),
 // filtered to only those whose id appears in enabledIds.
+let _pluginVendorPromise = null;
+
+function _injectVendorScript(src) {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = src;
+    script.async = true;
+    script.onload = () => resolve();
+    script.onerror = () => reject(new Error(`${src} failed to load`));
+    document.head.appendChild(script);
+  });
+}
+
+function _ensurePluginVendorBundles() {
+  const needMoment = typeof window.moment !== 'function';
+  const needYaml = !(window.JasperYaml && typeof window.JasperYaml.load === 'function');
+  const needLucideFull = window.__jasperLucideFull !== true;
+  if (!needMoment && !needYaml && !needLucideFull) return Promise.resolve();
+  if (_pluginVendorPromise) return _pluginVendorPromise;
+  const isTest = window.location.pathname.includes('/tests/');
+  const prefix = isTest ? '../vendor/' : 'vendor/';
+  const tasks = [];
+  if (needMoment) tasks.push(_injectVendorScript(`${prefix}moment.min.js`));
+  if (needYaml) tasks.push(_injectVendorScript(`${prefix}js-yaml.bundle.js`));
+  if (needLucideFull) tasks.push(_injectVendorScript(`${prefix}lucide-icons.bundle.js`));
+  _pluginVendorPromise = Promise.all(tasks).catch((err) => {
+    _pluginVendorPromise = null;
+    throw err;
+  });
+  return _pluginVendorPromise;
+}
+
 async function loadPlugins(pluginDirs, app) {
+  if (pluginDirs && pluginDirs.length > 0) {
+    await _ensurePluginVendorBundles();
+  }
   // Sort by id for deterministic load order.
   const sorted = [...pluginDirs].sort((a, b) => a.id.localeCompare(b.id));
 
@@ -607,6 +642,7 @@ async function _selectEnabledPlugins(installedPlugins, coreStates, communityIds,
 // ── Attach to window ────────────────────────────────────────────────────
 
 window._loadPlugins = loadPlugins;
+window._ensurePluginVendorBundles = _ensurePluginVendorBundles;
 window._selectEnabledPlugins = _selectEnabledPlugins;
 window._unloadAllPlugins = unloadAllPlugins;
 window._reloadPlugins = reloadPlugins;

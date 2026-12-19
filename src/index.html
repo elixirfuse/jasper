@@ -37,7 +37,7 @@
     <!-- Traffic lights handled by the OS window chrome -->
 
     <!-- ── RIBBON (left vertical toolbar) ── -->
-    <aside class="ribbon workspace-ribbon" id="ribbon" aria-label="Workspace tools">
+    <nav class="ribbon workspace-ribbon" id="ribbon" aria-label="Workspace tools">
       <div class="ribbon-icons">
         <button class="ribbon-icon" title="Open today's daily note" data-action="open-daily-note" data-i18n-title="ribbon.open_daily_note" data-i18n-aria-label="ribbon.open_daily_note">
           <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
@@ -83,7 +83,7 @@
           <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
         </button>
       </div>
-    </aside>
+    </nav>
 
     <!-- ── MAIN CONTENT AREA ── -->
     <div class="main-content">
@@ -766,6 +766,13 @@
          paste handler calls window.JasperTurndown.htmlToMarkdown() at paste
          time (not load time), but the symbol must exist by then. Lazily
          constructed inside the bundle, so no cost until the first HTML paste.
+       - vendor/moment.min.js, vendor/js-yaml.bundle.js, and the full 463 KB
+         vendor/lucide-icons.bundle.js are NOT static tags here:
+         plugins/plugin_loader.js lazy-loads them on demand before loading
+         enabled community plugins or the metadata snapshot.
+         vendor/lucide-icons-core.bundle.js stays synchronous because core
+         Properties, Reading View / Live Preview callouts, and legacy-compat
+         icon ids read it on boot.
        - workspace.js before data.js: data.js's initial `state` literal calls
          createInitialWorkspace() to seed state.workspace.
        - settings_panels.js before settings_panels/*.js: each panel file
@@ -871,9 +878,7 @@
   <script src="vendor/purify.min.js"></script>
   <script src="vendor/cm-editor.bundle.js"></script>
   <script src="vendor/turndown-gfm.bundle.js"></script>
-  <script src="vendor/moment.min.js"></script>
-  <script src="vendor/js-yaml.bundle.js"></script>
-  <script src="vendor/lucide-icons.bundle.js"></script>
+  <script src="vendor/lucide-icons-core.bundle.js"></script>
   <script src="js/api/api.js"></script>
   <script src="js/api/api_io.js"></script>
   <script src="js/api/api_settings.js"></script>
@@ -882,6 +887,7 @@
   <script src="js/api/api_webviewer.js"></script>
   <script src="js/api/api_sync.js"></script>
   <script src="js/translations/translations.js"></script>
+  <script src="js/translations/en.js"></script>
   <script src="js/core/l10n.js"></script>
   <script src="js/workspace/workspace.js"></script>
   <script src="js/workspace/workspace_persistence.js"></script>

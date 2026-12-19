@@ -123,33 +123,54 @@ const _Camera = {
   // `onBackgroundDrag` if provided, overrides the default pan behavior.
   attachViewportControls(canvas, viewState, redraw, signal, opts) {
     const _opts = opts || {};
-    let panning = false, lastX = 0, lastY = 0;
+    let panning = false, activePointerId = null, lastX = 0, lastY = 0;
 
-    canvas.addEventListener('mousedown', (ev) => {
-      // Middle button always pans. Left button pans only if not over a
-      // node (caller can override via opts.allowPan).
+    const startPan = (ev, pointerId) => {
+      if (panning) return;
       const allowPan = _opts.allowPan ? _opts.allowPan(ev) : (ev.button === 1);
       if (ev.button === 1 || (ev.button === 0 && allowPan)) {
         panning = true;
+        activePointerId = pointerId;
         lastX = ev.clientX;
         lastY = ev.clientY;
         canvas.style.cursor = 'grabbing';
+        if (pointerId != null) {
+          try { canvas.setPointerCapture(pointerId); } catch (_) {}
+        }
         ev.preventDefault();
       }
-    }, { signal });
-
-    window.addEventListener('mousemove', (ev) => {
-      if (!panning) return;
+    };
+    const movePan = (ev, pointerId) => {
+      if (!panning || activePointerId !== pointerId) return;
       viewState.offsetX += ev.clientX - lastX;
       viewState.offsetY += ev.clientY - lastY;
       lastX = ev.clientX;
       lastY = ev.clientY;
       if (typeof redraw === 'function') redraw();
-    }, { signal });
+    };
+    const endPan = (pointerId) => {
+      if (!panning) return;
+      if (pointerId != null && activePointerId != null && pointerId !== activePointerId) return;
+      const pid = activePointerId;
+      panning = false;
+      activePointerId = null;
+      if (pid != null) {
+        try { canvas.releasePointerCapture(pid); } catch (_) {}
+      }
+      canvas.style.cursor = 'grab';
+    };
 
-    window.addEventListener('mouseup', () => {
-      if (panning) { panning = false; canvas.style.cursor = 'grab'; }
-    }, { signal });
+    canvas.addEventListener('pointerdown', (ev) => startPan(ev, ev.pointerId), { signal });
+    window.addEventListener('pointermove', (ev) => movePan(ev, ev.pointerId), { signal });
+    window.addEventListener('pointerup', (ev) => endPan(ev.pointerId), { signal });
+    window.addEventListener('pointercancel', (ev) => endPan(ev.pointerId), { signal });
+    canvas.addEventListener('lostpointercapture', (ev) => endPan(ev.pointerId), { signal });
+    window.addEventListener('blur', () => endPan(null), { signal });
+
+    // Synthetic MouseEvent fallback (headless tests without PointerEvent)
+    canvas.addEventListener('mousedown', (ev) => startPan(ev, null), { signal });
+    window.addEventListener('mousemove', (ev) => { if (panning && activePointerId === null) movePan(ev, null); }, { signal });
+    window.addEventListener('mouseup', () => { if (panning && activePointerId === null) endPan(null); }, { signal });
 
     canvas.addEventListener('wheel', (ev) => {
       ev.preventDefault();

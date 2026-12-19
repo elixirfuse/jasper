@@ -1,6 +1,8 @@
 /* js/l10n.js */
 'use strict';
 
+const _localeLoads = Object.create(null);
+
 const I18n = {
   currentLocale: "en",
   
@@ -18,6 +20,41 @@ const I18n = {
       this.currentLocale = "en";
     }
     document.documentElement.setAttribute("lang", this.currentLocale);
+  },
+
+  ensureLocale(locale) {
+    const code = (locale === "auto" || !locale)
+      ? (navigator.language || navigator.userLanguage || "en").split("-")[0].toLowerCase()
+      : String(locale).toLowerCase();
+    if (TRANSLATIONS[code] || (typeof SUPPORTED_LOCALES !== "undefined" && !SUPPORTED_LOCALES.includes(code))) {
+      this.init(locale);
+      return Promise.resolve(this.currentLocale);
+    }
+    if (_localeLoads[code]) {
+      return _localeLoads[code].then(() => {
+        this.init(locale);
+        return this.currentLocale;
+      });
+    }
+    const isTest = window.location.pathname.includes("/tests/");
+    const prefix = isTest ? "../js/translations/" : "js/translations/";
+    const loadPromise = new Promise((resolve) => {
+      const script = document.createElement("script");
+      script.src = `${prefix}${code}.js`;
+      script.async = true;
+      script.onload = () => {
+        this.init(locale);
+        resolve(this.currentLocale);
+      };
+      script.onerror = () => {
+        delete _localeLoads[code];
+        this.init("en");
+        resolve("en");
+      };
+      document.head.appendChild(script);
+    });
+    _localeLoads[code] = loadPromise;
+    return loadPromise;
   },
   
   t(key, variables = {}) {

@@ -15,6 +15,7 @@ function _attachCanvasInteractions(leafId, state, redraw) {
   const signal = ctl.signal;
 
   let drag = null;
+  let activePointerId = null;
   let didDrag = false;
   let prevEdgeClickId = null;
 
@@ -101,12 +102,17 @@ function _attachCanvasInteractions(leafId, state, redraw) {
     redraw(state);
   }
 
-  wrapper.addEventListener('mousedown', (ev) => {
+  function _onDragStart(ev, pointerId) {
+    if (drag) return;
     const t = ev.target;
     if (t && t.closest && t.closest('.canvas-controls, .canvas-card-menu, .canvas-menu-container, .canvas-text-editor, [contenteditable="true"], .canvas-link-open, .canvas-node-label')) {
       return;
     }
     if (typeof _canvasCommitActiveEdit === 'function') _canvasCommitActiveEdit(state);
+    const capture = () => {
+      activePointerId = pointerId;
+      if (pointerId != null) { try { wrapper.setPointerCapture(pointerId); } catch (_) {} }
+    };
 
     const ep = t && t.closest && t.closest('.canvas-edge-endpoint');
     if (ep && ev.button === 0 && !state.readonly) {
@@ -115,6 +121,7 @@ function _attachCanvasInteractions(leafId, state, redraw) {
       if (edge && anchorNode) {
         drag = _canvasStartReconnectDrag(state, wrapper, edge, ep.dataset.end, anchorNode, ev);
         didDrag = false;
+        capture();
         ev.preventDefault();
         ev.stopPropagation();
         return;
@@ -137,6 +144,7 @@ function _attachCanvasInteractions(leafId, state, redraw) {
           origX: node.x, origY: node.y, origW: node.width || 250, origH: node.height || 60, pre,
         };
         didDrag = false;
+        capture();
         ev.preventDefault();
         ev.stopPropagation();
         redraw(state);
@@ -150,6 +158,7 @@ function _attachCanvasInteractions(leafId, state, redraw) {
       if (fromNode) {
         drag = _canvasStartConnectDrag(state, wrapper, fromNode, connPt.dataset.side || 'right', ev);
         didDrag = false;
+        capture();
         ev.preventDefault();
         ev.stopPropagation();
         return;
@@ -159,6 +168,7 @@ function _attachCanvasInteractions(leafId, state, redraw) {
     if (t && t.closest && t.closest('.canvas-selection.mod-group-selection') && ev.button === 0 && !state.readonly && state._selection && state._selection.size > 1) {
       const primary = Array.from(state._selection)[0];
       _startMoveDrag(ev, primary, state._selection);
+      capture();
       return;
     }
 
@@ -177,6 +187,7 @@ function _attachCanvasInteractions(leafId, state, redraw) {
     if (ev.button === 1 || ev.button === 2 || (ev.button === 0 && state._spaceDown)) {
       drag = { kind: 'pan', button: ev.button, startX: ev.clientX, startY: ev.clientY, origOffX: state.view.offsetX, origOffY: state.view.offsetY };
       didDrag = false;
+      capture();
       if (ev.button !== 2) wrapper.classList.add('is-dragging');
       ev.preventDefault();
       return;
@@ -197,6 +208,7 @@ function _attachCanvasInteractions(leafId, state, redraw) {
       if (node.type !== 'group') node._zIndex = ++state._zCounter;
       if (state.readonly) { redraw(state); return; }
       _startMoveDrag(ev, node, state._selection);
+      capture();
       return;
     }
 
@@ -205,6 +217,7 @@ function _attachCanvasInteractions(leafId, state, redraw) {
       state._selectedEdgeId = null;
       drag = { kind: 'marquee', startX: ev.clientX, startY: ev.clientY, startWorld };
       didDrag = false;
+      capture();
       ev.preventDefault();
       return;
     }
@@ -213,13 +226,14 @@ function _attachCanvasInteractions(leafId, state, redraw) {
     state._selectedEdgeId = null;
     drag = { kind: 'pan', startX: ev.clientX, startY: ev.clientY, origOffX: state.view.offsetX, origOffY: state.view.offsetY };
     didDrag = false;
+    capture();
     wrapper.classList.add('is-dragging');
     ev.preventDefault();
     redraw(state);
-  }, { signal });
+  }
 
-  window.addEventListener('mousemove', (ev) => {
-    if (!drag) return;
+  function _onDragMove(ev, pointerId) {
+    if (!drag || activePointerId !== pointerId) return;
     const dx = ev.clientX - drag.startX;
     const dy = ev.clientY - drag.startY;
     if (Math.abs(dx) + Math.abs(dy) > 2) didDrag = true;
@@ -306,16 +320,26 @@ function _attachCanvasInteractions(leafId, state, redraw) {
       state._selection = hits.length ? new Set(hits) : null;
       _syncCanvasNodes(state);
     }
-  }, { signal });
+  }
 
   let suppressContextMenu = false;
-  window.addEventListener('mouseup', (ev) => {
+  function _onDragEnd(ev, pointerId, cancelled) {
     if (!drag) return;
+    if (pointerId != null && activePointerId != null && pointerId !== activePointerId) return;
+    const pid = activePointerId;
+    activePointerId = null;
+    if (pid != null) { try { wrapper.releasePointerCapture(pid); } catch (_) {} }
     wrapper.classList.remove('is-dragging');
     state._isDragging = false;
     _syncCanvasSnapGuides(state, []);
-    if (drag.button === 2 && didDrag) suppressContextMenu = true;
+    if (!cancelled && drag.button === 2 && didDrag) suppressContextMenu = true;
 
+    if (cancelled) {
+      if (state.marqueeEl) state.marqueeEl.classList.add('hidden');
+      drag = null;
+      redraw(state);
+      return;
+    }
     if (drag.kind === 'marquee' && state.marqueeEl) {
       state.marqueeEl.classList.add('hidden');
     } else if (drag.kind === 'connect' || drag.kind === 'reconnect') {
@@ -328,7 +352,20 @@ function _attachCanvasInteractions(leafId, state, redraw) {
     }
     drag = null;
     redraw(state);
+  }
+
+  wrapper.addEventListener('pointerdown', (ev) => {
+    if (ev.pointerType === 'touch') return;
+    _onDragStart(ev, ev.pointerId);
   }, { signal });
+  window.addEventListener('pointermove', (ev) => _onDragMove(ev, ev.pointerId), { signal });
+  window.addEventListener('pointerup', (ev) => _onDragEnd(ev, ev.pointerId, false), { signal });
+  window.addEventListener('pointercancel', (ev) => _onDragEnd(ev, ev.pointerId, true), { signal });
+  wrapper.addEventListener('lostpointercapture', (ev) => _onDragEnd(ev, ev.pointerId, true), { signal });
+  window.addEventListener('blur', () => _onDragEnd(null, null, true), { signal });
+  wrapper.addEventListener('mousedown', (ev) => _onDragStart(ev, null), { signal });
+  window.addEventListener('mousemove', (ev) => { if (drag && activePointerId === null) _onDragMove(ev, null); }, { signal });
+  window.addEventListener('mouseup', (ev) => { if (drag && activePointerId === null) _onDragEnd(ev, null, false); }, { signal });
 
   wrapper.addEventListener('contextmenu', (ev) => {
     ev.preventDefault();

@@ -188,6 +188,7 @@ function openImageLightbox(img) {
 function closeImageLightbox() {
   if (!_lb.el || _lb.el.classList.contains('hidden')) return;
   _lb.el.classList.add('hidden');
+  _lb.el.classList.remove('is-panning');
   document.removeEventListener('keydown', _lb.onKey, true);
   _lb.onKey = null;
   _lb.images = [];
@@ -271,6 +272,7 @@ function _lbOnPointerMove(e) {
     // Capture only once a real drag starts: capturing on pointerdown would
     // retarget a plain click on the image to the stage (= backdrop close).
     d.moved = true;
+    _lb.el.classList.add('is-panning');
     const stage = _lb.img.parentElement;
     if (stage.setPointerCapture) { try { stage.setPointerCapture(d.id); } catch (_e) { /* pointer gone */ } }
   }
@@ -281,6 +283,7 @@ function _lbOnPointerMove(e) {
 function _lbOnPointerUp() {
   // A drag that ends over the backdrop must not read as a backdrop click.
   if (_lb.drag && _lb.drag.moved) _lb.suppressClick = true;
+  if (_lb.el) _lb.el.classList.remove('is-panning');
   _lb.drag = null;
 }
 

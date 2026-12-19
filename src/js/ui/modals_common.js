@@ -36,10 +36,45 @@ function _fireContextMenuOnHide() {
   try { cb(); } catch (err) { console.error('[context-menu] onHide callback failed:', err); }
 }
 
+let _contextMenuPrevFocus = null;
+let _ctxMenuKeyBound = false;
+
+function _bindContextMenuKeyboard(menu) {
+  if (_ctxMenuKeyBound || !menu) return;
+  _ctxMenuKeyBound = true;
+  menu.addEventListener('keydown', e => {
+    const enabled = Array.from(menu.querySelectorAll('.context-menu-item:not(:disabled)'));
+    const idx = enabled.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (enabled.length) enabled[(idx + 1) % enabled.length].focus({ preventScroll: true });
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (enabled.length) enabled[(idx <= 0 ? enabled.length : idx) - 1].focus({ preventScroll: true });
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      enabled[0]?.focus({ preventScroll: true });
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      enabled[enabled.length - 1]?.focus({ preventScroll: true });
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      hideContextMenu();
+    } else if (e.key === 'Tab') {
+      hideContextMenu();
+    }
+  });
+}
+
 function showContextMenu(x, y, items, opts) {
   const menu = $('context-menu');
   if (!menu) return;
+  _bindContextMenuKeyboard(menu);
   _fireContextMenuOnHide(); // the menu being replaced has closed
+  _contextMenuPrevFocus = (document.activeElement && !menu.contains(document.activeElement))
+    ? document.activeElement
+    : _contextMenuPrevFocus;
   _contextMenuOnHide = (opts && typeof opts.onHide === 'function') ? opts.onHide : null;
   menu.innerHTML = '';
 
@@ -47,14 +82,20 @@ function showContextMenu(x, y, items, opts) {
     if (!item) {
       const sep = document.createElement('div');
       sep.className = 'context-menu-separator';
+      sep.setAttribute('role', 'separator');
       menu.appendChild(sep);
     } else {
-      const el = document.createElement('div');
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.setAttribute('role', 'menuitem');
       el.className = 'context-menu-item' + (item.danger ? ' danger' : '') + (item.disabled ? ' disabled' : '');
       const label = _escapeHtml(item.label);
       const shortcut = item.shortcut ? _escapeHtml(item.shortcut) : '';
       el.innerHTML = `<span>${label}</span>${shortcut ? `<span class="context-menu-shortcut">${shortcut}</span>` : ''}`;
-      if (!item.disabled) {
+      if (item.disabled) {
+        el.disabled = true;
+        el.setAttribute('aria-disabled', 'true');
+      } else {
         el.addEventListener('click', () => { item.action?.(); hideContextMenu(); });
       }
       menu.appendChild(el);
@@ -64,15 +105,22 @@ function showContextMenu(x, y, items, opts) {
   menu.classList.remove('hidden');
   const rect = menu.getBoundingClientRect();
   const vw = window.innerWidth, vh = window.innerHeight;
-  menu.style.left = Math.min(x, vw - rect.width - 8) + 'px';
-  menu.style.top  = Math.min(y, vh - rect.height - 8) + 'px';
+  menu.style.left = Math.max(8, Math.min(x, vw - rect.width - 8)) + 'px';
+  menu.style.top  = Math.max(8, Math.min(y, vh - rect.height - 8)) + 'px';
+  menu.querySelector('.context-menu-item:not(:disabled)')?.focus({ preventScroll: true });
 }
 
 // Make sure hideContextMenu is globally accessible
 function hideContextMenu() {
   const menu = $('context-menu');
+  const wasInside = menu && menu.contains(document.activeElement);
   if (menu) menu.classList.add('hidden');
   _fireContextMenuOnHide();
+  const prev = _contextMenuPrevFocus;
+  _contextMenuPrevFocus = null;
+  if (wasInside && prev && prev.isConnected && typeof prev.focus === 'function') {
+    prev.focus({ preventScroll: true });
+  }
 }
 
 // ── Error dialog (EH-0012) ────────────────────────────────

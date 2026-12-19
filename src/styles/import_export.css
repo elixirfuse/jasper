@@ -55,7 +55,7 @@
   gap: 4px;
   padding: 3px;
   border-radius: var(--radius-md);
-  background: var(--bg-secondary, var(--bg));
+  background: var(--sidebar-bg);
   border: 1px solid var(--border);
 }
 
@@ -240,11 +240,15 @@
   overflow: hidden;
 }
 .transfer-progress-fill {
+  --progress: 0;
   height: 100%;
-  width: 0%;
+  width: 100%;
   background: var(--accent);
-  transition: width 120ms ease;
+  transform-origin: left center;
+  transform: scaleX(var(--progress, 0));
+  transition: transform 120ms ease;
 }
+[dir="rtl"] .transfer-progress-fill { transform-origin: right center; }
 
 .transfer-stats {
   display: flex;
@@ -329,5 +333,13 @@
   body.jasper-printing img {
     break-inside: avoid;
     page-break-inside: avoid;
+  }
+}
+
+@media (max-width: 640px) {
+  .transfer-modal-header {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 10px 14px;
   }
 }

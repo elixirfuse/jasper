@@ -31,8 +31,13 @@ function _applyGlobalSettingsChange(next) {
   if (typeof applyColorScheme === 'function') applyColorScheme();
   const locale = next.locale || 'auto';
   if (locale !== prevLocale) {
-    I18n.init(locale);
-    if (typeof translateDOMTree === 'function') translateDOMTree(document.body);
+    I18n.ensureLocale(locale).then(() => {
+      if (((state.settings && state.settings.locale) || 'auto') !== locale) return;
+      if (typeof translateDOMTree === 'function') translateDOMTree(document.body);
+      if (state.settingsOpen && typeof _applySettingsToPanel === 'function') {
+        _applySettingsToPanel();
+      }
+    });
   }
   // Date/time display prefs are global; the properties panel formats with them.
   if (typeof renderPropertiesPanel === 'function' && state.workspace) {

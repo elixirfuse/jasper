@@ -294,9 +294,7 @@ impl SourceFolder {
             count: &mut usize,
         ) -> Result<Vec<SourceEntry>> {
             if depth > MAX_WALK_DEPTH {
-                return Err(ImportError::invalid_data(format!(
-                    "import source directory exceeds maximum nesting depth ({MAX_WALK_DEPTH})"
-                )));
+                return Ok(Vec::new());
             }
             let mut entries = Vec::new();
             for item in std::fs::read_dir(dir)? {

@@ -64,6 +64,21 @@ void jasper_import_set_http_transport(jasper_import_http_cb cb,
                                       jasper_import_free_fn free_cb,
                                       void *user_data);
 
+/* Explicit (ptr, len) host HTTP transport callback (preferred over C-string). */
+typedef uint8_t *(*jasper_import_http_buf_cb)(const char *method,
+                                              const char *url,
+                                              const char *headers_json,
+                                              const uint8_t *body_ptr,
+                                              uintptr_t body_len,
+                                              uintptr_t *out_len,
+                                              void *user_data);
+typedef void (*jasper_import_buf_free_fn)(uint8_t *ptr, uintptr_t len);
+
+/* Register (or pass NULL cb to clear) the explicit-length host HTTP transport. */
+void jasper_import_set_http_transport_buf(jasper_import_http_buf_cb cb,
+                                          jasper_import_buf_free_fn free_cb,
+                                          void *user_data);
+
 /*
  * Best-effort format detection for picked paths.
  * paths_json: UTF-8 JSON array of path strings, NUL-terminated.

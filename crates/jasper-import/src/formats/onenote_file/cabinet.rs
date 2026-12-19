@@ -210,7 +210,7 @@ fn decompress_folder(
             &sizes,
             ((folder.compression >> 8) & 0x1f) as u32,
             max_expanded_bytes,
-            None,
+            Some(required_bytes.max(0) as usize),
         ),
         COMPRESSION_MSZIP => Err(OneNoteError::new(
             "ONENOTE_CAB_MSZIP",
@@ -395,8 +395,11 @@ pub(crate) fn read_cabinet(
             .get(file.folder_index as usize)
             .and_then(|data| data.as_deref());
         let in_range = source.is_some_and(|source| {
-            file.folder_offset as usize <= source.len()
-                && file.folder_offset as usize + file.length as usize <= source.len()
+            let start = file.folder_offset as usize;
+            let len = file.length as usize;
+            start
+                .checked_add(len)
+                .is_some_and(|end| end <= source.len())
         });
         if !in_range {
             return Err(OneNoteError::new(

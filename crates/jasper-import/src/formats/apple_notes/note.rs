@@ -487,7 +487,8 @@ impl NoteConverter {
         };
         if let Some(ps) = style {
             if !in_code && is_list_style(ps.style_type) {
-                indent.push_str(&"\t".repeat((ps.indent_amount + 1).max(0) as usize));
+                let count = ps.indent_amount.saturating_add(1).clamp(0, 32) as usize;
+                indent.push_str(&"\t".repeat(count));
             }
         }
 
@@ -540,11 +541,14 @@ impl NoteConverter {
         if let Some(link) = frag.attr.link.clone() {
             frag.fragment = if note_uri_identifier(&link).is_some() {
                 self.get_internal_link(ctx, &link, Some(&frag.fragment), parent_note_path)?
-            } else {
+            } else if is_safe_http_url(&link) {
+                let escaped_href = escape_html_attr(&link);
                 format!(
-                    "<a href=\"{link}\" rel=\"noopener\" class=\"external-link\" target=\"_blank\">{}</a>",
+                    "<a href=\"{escaped_href}\" rel=\"noopener\" class=\"external-link\" target=\"_blank\">{}</a>",
                     frag.fragment
                 )
+            } else {
+                frag.fragment.clone()
             };
         }
 
@@ -603,7 +607,7 @@ impl NoteConverter {
     /// List markers, headings, checkboxes and indentation for a line.
     fn format_paragraph(&mut self, frag: &Fragment) -> String {
         let ps = frag.attr.paragraph_style.as_ref();
-        let indent_amount = ps.map(|p| p.indent_amount).unwrap_or(0).max(0) as usize;
+        let indent_amount = ps.map(|p| p.indent_amount).unwrap_or(0).clamp(0, 32) as usize;
         let indent = "\t".repeat(indent_amount);
         let style = ps.map(|p| p.style_type);
         let mut prelude = if ps.is_some_and(|p| p.blockquote != 0) {
@@ -790,6 +794,26 @@ fn replace_spacey_newlines(s: &str) -> String {
                 i += 1;
             }
             out.push_str(&s[start..i]);
+        }
+    }
+    out
+}
+
+fn is_safe_http_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("https://") || lower.starts_with("http://")
+}
+
+fn escape_html_attr(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
         }
     }
     out

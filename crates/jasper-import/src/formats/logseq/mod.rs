@@ -137,13 +137,24 @@ fn parent_tree_path(path: &str) -> String {
     }
 }
 
-/// Case-insensitive `directory/` prefix check.
+/// Case-insensitive `directory/` prefix check without slicing using the
+/// lowercased byte length (some Unicode characters expand when lowercased).
 fn relative_to_graph_directory(path: &str, directory: &str) -> Option<String> {
-    let lower_path = path.to_lowercase();
-    let prefix = format!("{}/", directory.to_lowercase());
-    lower_path
-        .starts_with(&prefix)
-        .then(|| path[prefix.len()..].to_string())
+    let dir_chars = directory.chars().count();
+    let mut path_chars = path.char_indices();
+    let mut dir_iter = directory.chars();
+    for dc in dir_iter.by_ref() {
+        let (_, pc) = path_chars.next()?;
+        if !pc.eq_ignore_ascii_case(&dc) && pc.to_lowercase().ne(dc.to_lowercase()) {
+            return None;
+        }
+    }
+    let _ = dir_chars;
+    let (slash_idx, slash_ch) = path_chars.next()?;
+    if slash_ch != '/' {
+        return None;
+    }
+    Some(path[slash_idx + 1..].to_string())
 }
 
 fn decoded_path(path: &str) -> String {
@@ -180,11 +191,10 @@ fn apply_source_id(content: &str, source_id: &str) -> String {
 /// Whether the content opens with a closed `---` YAML block (a bare
 /// `---` line that never closes is a horizontal rule, not frontmatter).
 fn is_frontmatter_block(content: &str) -> bool {
-    if !content.starts_with("---\n") && content != "---" {
+    let Some(rest) = content.strip_prefix("---\n") else {
         return false;
-    }
-    content[4..]
-        .split('\n')
+    };
+    rest.split('\n')
         .any(|line| line.trim_end_matches('\r') == "---")
 }
 
@@ -193,15 +203,20 @@ fn quote_yaml_scalar(value: &str) -> String {
         || value.ends_with(':')
         || value.starts_with('"')
         || value.starts_with('\'')
-        || value.starts_with('#');
+        || value.starts_with('#')
+        || value.contains('\n')
+        || value.contains('\r');
     if needs_quoting {
         let mut out = String::with_capacity(value.len() + 2);
         out.push('"');
         for c in value.chars() {
-            if c == '\\' || c == '"' {
-                out.push('\\');
+            match c {
+                '\\' => out.push_str("\\\\"),
+                '"' => out.push_str("\\\""),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                _ => out.push(c),
             }
-            out.push(c);
         }
         out.push('"');
         out

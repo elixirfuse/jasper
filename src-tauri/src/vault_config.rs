@@ -629,14 +629,21 @@ fn is_valid_note_template(s: &str) -> bool {
             && s.to_ascii_lowercase().ends_with(".md"))
 }
 
-/// A safe `attachment_subfolder_path`: non-empty, bounded, forward-slashed,
-/// no absolute prefix, no `..` traversal, no empty/backslash segments.
+/// A safe vault-relative subfolder: non-empty, bounded, forward-slashed,
+/// no absolute prefix, no `..`/empty/backslash segments, no hidden dot-prefixed
+/// segments (`.jasper`, `.git`, `.obsidian`), and no Windows filename hazards.
 fn is_safe_subfolder(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 255
         && !s.starts_with('/')
         && !s.contains('\\')
-        && !s.split('/').any(|c| c.is_empty() || c == "..")
+        && !s.contains('\0')
+        && !s.split('/').any(|c| {
+            c.is_empty()
+                || c == ".."
+                || c.starts_with('.')
+                || crate::security::validate_component_name(std::ffi::OsStr::new(c)).is_err()
+        })
 }
 
 /// Partition the merged map and write `appearance.json` + `app.json`

@@ -250,6 +250,11 @@ pub fn create_attachment_at(
     contents: &[u8],
     mtime_ms: Option<u128>,
 ) -> Result<FileNode, VaultError> {
+    if rel.split('/').any(|c| c.starts_with('.')) {
+        return Err(VaultError::InvalidPath(
+            "refusing to write attachment into a hidden folder".into(),
+        ));
+    }
     // Create the (validated, containment-checked) parent chain first so a
     // nested `attachment_subfolder_path` like `assets/images` works — otherwise
     // `resolve_in_vault` fails canonicalizing a not-yet-existing parent, and the

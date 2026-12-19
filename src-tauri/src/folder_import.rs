@@ -97,14 +97,20 @@ fn name_ok(name: &OsStr) -> Result<&str, &'static str> {
 /// Walk `src_dir` (already known to be a real directory) into a creation-
 /// ordered op list. Pure read; enforces `limits`.
 fn plan_dir(src_dir: &Path, limits: &ImportLimits, report: &mut ImportReport) -> Vec<ImportOp> {
+    const MAX_SKIPPED: usize = 1_000;
+    let push_skip = |report: &mut ImportReport, path: &str, reason: &'static str| {
+        if report.skipped.len() < MAX_SKIPPED {
+            report.skipped.push(skip(path, reason));
+        }
+    };
     let mut ops = vec![ImportOp::Dir { rel: String::new() }];
     let mut stack: Vec<(PathBuf, String, usize)> = vec![(src_dir.to_path_buf(), String::new(), 0)];
-    let (mut files, mut bytes) = (0usize, 0u64);
+    let (mut files, mut dirs, mut bytes) = (0usize, 0usize, 0u64);
     while let Some((dir, rel, depth)) = stack.pop() {
         let mut entries: Vec<_> = match std::fs::read_dir(&dir) {
             Ok(rd) => rd.filter_map(Result::ok).collect(),
             Err(_) => {
-                report.skipped.push(skip(&rel, "unreadable"));
+                push_skip(report, &rel, "unreadable");
                 continue;
             }
         };
@@ -116,32 +122,36 @@ fn plan_dir(src_dir: &Path, limits: &ImportLimits, report: &mut ImportReport) ->
             let name = match name_ok(&fname) {
                 Ok(n) => n.to_owned(),
                 Err(reason) => {
-                    report.skipped.push(skip(&shown, reason));
+                    push_skip(report, &shown, reason);
                     continue;
                 }
             };
             let child_rel = join_rel(&rel, &name);
             // `DirEntry::file_type` does not follow symlinks.
             let Ok(ft) = e.file_type() else {
-                report.skipped.push(skip(&shown, "unreadable"));
+                push_skip(report, &shown, "unreadable");
                 continue;
             };
             if ft.is_symlink() {
-                report.skipped.push(skip(&shown, "symlink"));
+                push_skip(report, &shown, "symlink");
             } else if ft.is_dir() {
                 if depth + 1 > limits.max_depth {
                     report.truncated = true;
-                    report.skipped.push(skip(&shown, "too_deep"));
+                    push_skip(report, &shown, "too_deep");
+                } else if dirs + 1 > limits.max_files {
+                    report.truncated = true;
+                    push_skip(report, &shown, "limit");
                 } else {
+                    dirs += 1;
                     subdirs.push((e.path(), child_rel));
                 }
             } else if ft.is_file() {
                 let size = e.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
                 if size > limits.max_file_bytes {
-                    report.skipped.push(skip(&shown, "file_too_large"));
+                    push_skip(report, &shown, "file_too_large");
                 } else if files + 1 > limits.max_files || bytes + size > limits.max_bytes {
                     report.truncated = true;
-                    report.skipped.push(skip(&shown, "limit"));
+                    push_skip(report, &shown, "limit");
                 } else {
                     files += 1;
                     bytes += size;
@@ -152,7 +162,7 @@ fn plan_dir(src_dir: &Path, limits: &ImportLimits, report: &mut ImportReport) ->
                     });
                 }
             } else {
-                report.skipped.push(skip(&shown, "not_a_file"));
+                push_skip(report, &shown, "not_a_file");
             }
         }
         // Push in reverse so the stack pops them in sorted order; emit the Dir
@@ -213,10 +223,22 @@ pub fn copy_file_into(
             "source is no longer a regular file".into(),
         ));
     }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(crate::fsio::unix_open_nofollow_nonblock_flags());
+    }
+    let file = opts.open(src)?;
+    let fmeta = file.metadata()?;
+    if !fmeta.file_type().is_file() {
+        return Err(VaultError::InvalidPath(
+            "source is no longer a regular file".into(),
+        ));
+    }
     let mut buf = Vec::new();
-    std::fs::File::open(src)?
-        .take(max.saturating_add(1))
-        .read_to_end(&mut buf)?;
+    file.take(max.saturating_add(1)).read_to_end(&mut buf)?;
     if buf.len() as u64 > max {
         return Err(VaultError::InvalidPath(
             "source file grew past the size cap".into(),

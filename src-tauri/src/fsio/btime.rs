@@ -51,6 +51,7 @@ pub(super) fn set_birthtime(target: &Path, time: SystemTime) -> std::io::Result<
 
     const ATTR_BIT_MAP_COUNT: u16 = 5;
     const ATTR_CMN_CRTIME: u32 = 0x0000_0200;
+    const FSOPT_NOFOLLOW: u32 = 0x0000_0001;
 
     extern "C" {
         fn setattrlist(
@@ -84,14 +85,15 @@ pub(super) fn set_birthtime(target: &Path, time: SystemTime) -> std::io::Result<
 
     // Safety: `c_path` is a valid NUL-terminated C string kept alive for the
     // duration of the call; `attrs`/`ts` are valid, correctly-sized local
-    // buffers matching the `attr_buf_size` we pass.
+    // buffers matching the `attr_buf_size` we pass. `FSOPT_NOFOLLOW` prevents
+    // following a symlink if the target was swapped after creation.
     let ret = unsafe {
         setattrlist(
             c_path.as_ptr(),
             &mut attrs,
             std::ptr::from_mut(&mut ts).cast::<std::os::raw::c_void>(),
             std::mem::size_of::<TimeSpec>(),
-            0,
+            FSOPT_NOFOLLOW,
         )
     };
     if ret == 0 {

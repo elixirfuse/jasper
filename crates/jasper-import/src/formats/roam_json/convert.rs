@@ -63,16 +63,39 @@ impl RoamOptions {
     }
 }
 
+fn is_safe_http_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("https://") || lower.starts_with("http://")
+}
+
+fn escape_html_attr(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("&quot;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 /// The components a Roam player stands in for, resolved to an element
 /// pointing at the URL (`mediaComponentRe` handling).
 fn media_element(name: &str, url: &str) -> String {
+    if !is_safe_http_url(url) {
+        return escape_html_attr(url);
+    }
+    let safe_url = escape_html_attr(url);
     if name.eq_ignore_ascii_case("audio") {
-        return format!("<audio controls src=\"{url}\"></audio>");
+        return format!("<audio controls src=\"{safe_url}\"></audio>");
     }
     if is_media_file_url(url) {
-        format!("<video controls src=\"{url}\"></video>")
+        format!("<video controls src=\"{safe_url}\"></video>")
     } else {
-        format!("<iframe src=\"{url}\"></iframe>")
+        format!("<iframe src=\"{safe_url}\"></iframe>")
     }
 }
 
@@ -309,7 +332,7 @@ impl<'a> RoamPageConverter<'a> {
             Some(heading) if heading > 0 => {
                 format!(
                     "{} {}",
-                    "#".repeat(heading as usize),
+                    "#".repeat((heading.clamp(1, 6)) as usize),
                     without_whole_bold(&scrubbed)
                 )
             }

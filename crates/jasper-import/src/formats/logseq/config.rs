@@ -54,13 +54,15 @@ fn read_string(input: &str, start: usize) -> (String, usize) {
         i += 1;
         if escaped == 'u'
             && i + 4 <= bytes.len()
-            && input[i..i + 4].bytes().all(|b| b.is_ascii_hexdigit())
+            && bytes[i..i + 4].iter().all(|b| b.is_ascii_hexdigit())
         {
-            if let Ok(code) = u32::from_str_radix(&input[i..i + 4], 16) {
-                if let Some(c) = char::from_u32(code) {
-                    value.push(c);
-                    i += 4;
-                    continue;
+            if let Some(hex) = input.get(i..i + 4) {
+                if let Ok(code) = u32::from_str_radix(hex, 16) {
+                    if let Some(c) = char::from_u32(code) {
+                        value.push(c);
+                        i += 4;
+                        continue;
+                    }
                 }
             }
         }

@@ -871,10 +871,16 @@ impl BearZipArchive {
     fn open_reader(reader: Box<dyn crate::model::ReadSeek>) -> Result<Self> {
         let mut archive = zip::ZipArchive::new(reader)
             .map_err(|e| crate::error::ImportError::Archive(format!("could not open zip: {e}")))?;
+        const MAX_BEAR_ENTRIES: usize = 100_000;
+        if archive.len() > MAX_BEAR_ENTRIES {
+            return Err(crate::error::ImportError::Archive(format!(
+                "Bear zip archive has more than {MAX_BEAR_ENTRIES} entries"
+            )));
+        }
         let mut entries = Vec::new();
         for index in 0..archive.len() {
             let file = archive
-                .by_index(index)
+                .by_index_raw(index)
                 .map_err(|e| crate::error::ImportError::Archive(e.to_string()))?;
             if file.is_dir() {
                 continue;

@@ -106,9 +106,7 @@ pub fn read_bear_application_database_with_wal(
             None => Ok(()),
         })
         .and_then(|()| {
-            Connection::open(&db_path)
-                .map_err(|e| ImportError::Database(e.to_string()))
-                .and_then(|conn| read_notes(&conn))
+            crate::util::open_untrusted_readonly(&db_path).and_then(|conn| read_notes(&conn))
         });
     let _ = std::fs::remove_dir_all(&dir);
     result
@@ -116,6 +114,9 @@ pub fn read_bear_application_database_with_wal(
 
 fn read_notes(conn: &Connection) -> Result<Vec<BearApplicationNote>> {
     let db_err = |e: rusqlite::Error| ImportError::Database(e.to_string());
+
+    const MAX_BEAR_NOTES: usize = 200_000;
+    const MAX_BEAR_ATTACHMENTS: usize = 500_000;
 
     let mut notes = Vec::new();
     {
@@ -129,6 +130,11 @@ fn read_notes(conn: &Connection) -> Result<Vec<BearApplicationNote>> {
             .map_err(db_err)?;
         let mut rows = stmt.query([]).map_err(db_err)?;
         while let Some(row) = rows.next().map_err(db_err)? {
+            if notes.len() >= MAX_BEAR_NOTES {
+                return Err(ImportError::Database(
+                    "Bear database exceeded maximum note row limit".into(),
+                ));
+            }
             notes.push((
                 sql_number(cell(row, 0)?) as i64,
                 BearApplicationNote {
@@ -170,6 +176,11 @@ fn read_notes(conn: &Connection) -> Result<Vec<BearApplicationNote>> {
         let mut rows = stmt.query([]).map_err(db_err)?;
         let mut order = 0usize;
         while let Some(row) = rows.next().map_err(db_err)? {
+            if order >= MAX_BEAR_ATTACHMENTS {
+                return Err(ImportError::Database(
+                    "Bear database exceeded maximum attachment row limit".into(),
+                ));
+            }
             let note_key = sql_number(cell(row, 0)?) as i64;
             let id = sql_string(cell(row, 1)?);
             let filename = sql_string(cell(row, 2)?);

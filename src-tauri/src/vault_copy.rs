@@ -20,7 +20,7 @@
 //!   the copy step re-checks file type, and the residual race is the same
 //!   accepted local-single-user risk documented in `security.rs`.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
@@ -151,6 +151,7 @@ impl Planner<'_> {
 
     /// Add `rel` (relative to the source `.jasper/`), recursing into dirs.
     fn add(&mut self, rel: PathBuf, depth: usize) -> Result<(), VaultError> {
+        const MAX_SKIPPED: usize = 1_000;
         let abs = self.plan.src_cfg.join(&rel);
         let meta = match fs::symlink_metadata(&abs) {
             Ok(m) => m,
@@ -159,13 +160,15 @@ impl Planner<'_> {
         };
         let ft = meta.file_type();
         if ft.is_symlink() {
-            self.plan.skipped.push(rel.to_string_lossy().into_owned());
+            if self.plan.skipped.len() < MAX_SKIPPED {
+                self.plan.skipped.push(rel.to_string_lossy().into_owned());
+            }
             return Ok(());
         }
         if ft.is_file() {
             self.plan.total_bytes = self.plan.total_bytes.saturating_add(meta.len());
             self.plan.entries.push(Entry::File(rel));
-            if self.plan.file_count() > self.limits.max_files
+            if self.plan.entries.len() > self.limits.max_files
                 || self.plan.total_bytes > self.limits.max_bytes
             {
                 return Err(self.too_big());
@@ -173,10 +176,15 @@ impl Planner<'_> {
             return Ok(());
         }
         if !ft.is_dir() || depth >= self.limits.max_depth {
-            self.plan.skipped.push(rel.to_string_lossy().into_owned());
+            if self.plan.skipped.len() < MAX_SKIPPED {
+                self.plan.skipped.push(rel.to_string_lossy().into_owned());
+            }
             return Ok(());
         }
         self.plan.entries.push(Entry::Dir(rel.clone()));
+        if self.plan.entries.len() > self.limits.max_files {
+            return Err(self.too_big());
+        }
         let mut children: Vec<_> = fs::read_dir(&abs)?
             .filter_map(Result::ok)
             .map(|d| d.file_name())
@@ -184,9 +192,11 @@ impl Planner<'_> {
         children.sort();
         for name in children {
             if !safe_name(&name) {
-                self.plan
-                    .skipped
-                    .push(rel.join(&name).to_string_lossy().into_owned());
+                if self.plan.skipped.len() < MAX_SKIPPED {
+                    self.plan
+                        .skipped
+                        .push(rel.join(&name).to_string_lossy().into_owned());
+                }
                 continue;
             }
             self.add(rel.join(name), depth + 1)?;
@@ -248,7 +258,17 @@ fn copy_file(src: &Path, dst: &Path, budget: u64) -> Result<u64, VaultError> {
     if !meta.file_type().is_file() {
         return Err(VaultError::InvalidPath("source changed type".into()));
     }
-    let input = File::open(src)?;
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(crate::fsio::unix_open_nofollow_nonblock_flags());
+    }
+    let input = opts.open(src)?;
+    if !input.metadata()?.file_type().is_file() {
+        return Err(VaultError::InvalidPath("source changed type".into()));
+    }
     let mut out = OpenOptions::new().write(true).create_new(true).open(dst)?;
     // Read at most budget+1 so an over-budget file is detected, not truncated.
     let n = io::copy(&mut input.take(budget.saturating_add(1)), &mut out)?;

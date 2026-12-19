@@ -58,7 +58,8 @@ pub use options_spec::{
 };
 pub use time::FileTimes;
 pub use vault::{
-    base_name, normalize_vault_path, parent_of, FsVaultWriter, MemoryVaultWriter, VaultWriter,
+    base_name, normalize_vault_path, parent_of, validate_import_source, FsVaultWriter,
+    MemoryVaultWriter, VaultWriter,
 };
 
 /// Version of the import engine.

@@ -100,9 +100,124 @@ pub fn html_to_markdown_with_options(html: &str, opts: &HtmlToMarkdownOptions) -
     restore_intra_word_escaped_underscores(&markdown)
 }
 
+/// Pre-parse size cap before invoking html5ever.
+pub(crate) const MAX_HTML_INPUT_BYTES: usize = 16 * 1024 * 1024;
+/// Pre-parse nesting cap to prevent html5ever O(n^2) tree-builder CPU DoS.
+pub(crate) const MAX_HTML_PREPARSE_NESTING: usize = 4096;
+
+/// Linear-time over-approximation of block-element nesting depth before
+/// calling html5ever (which does O(depth) scope checks on block tags).
+pub(crate) fn exceeds_html_limits(html: &str) -> bool {
+    if html.len() > MAX_HTML_INPUT_BYTES {
+        return true;
+    }
+    let bytes = html.as_bytes();
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    while let Some(off) = bytes[i..].iter().position(|&b| b == b'<') {
+        i += off;
+        let rest = &bytes[i..];
+        if rest.starts_with(b"<!--") {
+            i = match rest.windows(3).position(|w| w == b"-->") {
+                Some(end) => i + end + 3,
+                None => break,
+            };
+            continue;
+        }
+        if rest.starts_with(b"</") {
+            depth = depth.saturating_sub(1);
+            i += 2;
+            continue;
+        }
+        if rest.get(1).is_some_and(|b| b.is_ascii_alphabetic()) {
+            let name_start = i + 1;
+            let mut name_end = name_start;
+            while name_end < bytes.len()
+                && (bytes[name_end].is_ascii_alphanumeric() || bytes[name_end] == b'-')
+            {
+                name_end += 1;
+            }
+            let tag = &bytes[name_start..name_end];
+            let is_block = matches!(
+                tag,
+                b"div"
+                    | b"blockquote"
+                    | b"ul"
+                    | b"ol"
+                    | b"table"
+                    | b"section"
+                    | b"article"
+                    | b"main"
+                    | b"header"
+                    | b"footer"
+                    | b"nav"
+                    | b"aside"
+                    | b"form"
+                    | b"fieldset"
+                    | b"details"
+                    | b"dialog"
+                    | b"DIV"
+                    | b"BLOCKQUOTE"
+                    | b"UL"
+                    | b"OL"
+                    | b"TABLE"
+                    | b"SECTION"
+                    | b"ARTICLE"
+                    | b"MAIN"
+                    | b"HEADER"
+                    | b"FOOTER"
+                    | b"NAV"
+                    | b"ASIDE"
+                    | b"FORM"
+                    | b"FIELDSET"
+                    | b"DETAILS"
+                    | b"DIALOG"
+            );
+            let close_pos = bytes[name_end..].iter().position(|&b| b == b'>');
+            let self_closing = close_pos
+                .and_then(|p| bytes.get(name_end + p - 1))
+                .is_some_and(|&b| b == b'/');
+            if is_block && !self_closing {
+                depth += 1;
+                if depth > MAX_HTML_PREPARSE_NESTING {
+                    return true;
+                }
+            }
+            i = match close_pos {
+                Some(p) => name_end + p + 1,
+                None => break,
+            };
+            continue;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Linear-time tag stripper used as a safe fallback when HTML exceeds
+/// [`MAX_HTML_INPUT_BYTES`] or [`MAX_HTML_PREPARSE_NESTING`].
+fn strip_tags_linear(html: &str) -> String {
+    let mut out = String::with_capacity(html.len().min(64 * 1024));
+    let mut in_tag = false;
+    for ch in html.chars() {
+        if ch == '<' {
+            in_tag = true;
+        } else if ch == '>' {
+            in_tag = false;
+        } else if !in_tag {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn parse_html(html: &str) -> RcDom {
     use html5ever::parse_document;
     use html5ever::tendril::TendrilSink;
+    if exceeds_html_limits(html) {
+        let plain = strip_tags_linear(html);
+        return parse_document(RcDom::default(), Default::default()).one(plain.as_str());
+    }
     parse_document(RcDom::default(), Default::default()).one(html)
 }
 

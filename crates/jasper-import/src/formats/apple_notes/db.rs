@@ -139,10 +139,9 @@ pub(crate) struct NotesDb {
 }
 
 impl NotesDb {
-    /// Open the snapshot read-only and load the entity key table.
+    /// Open the snapshot read-only with defensive SQLite hardening and load the entity key table.
     pub fn open(path: &Path) -> Result<Self> {
-        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|e| ImportError::Database(e.to_string()))?;
+        let conn = crate::util::open_untrusted_readonly(path)?;
         let mut keys = HashMap::new();
         {
             let mut stmt = conn
@@ -224,6 +223,11 @@ impl NotesDb {
         let mut rows = stmt.query([ent]).map_err(db_err)?;
         let mut out = Vec::new();
         while let Some(row) = rows.next().map_err(db_err)? {
+            if out.len() >= 200_000 {
+                return Err(ImportError::Database(
+                    "Apple Notes database exceeded maximum account row limit".into(),
+                ));
+            }
             out.push(AccountRow {
                 pk: row.get::<_, Option<i64>>(0).map_err(db_err)?.unwrap_or(0),
                 name: row
@@ -251,6 +255,11 @@ impl NotesDb {
         let mut rows = stmt.query([ent]).map_err(db_err)?;
         let mut out = Vec::new();
         while let Some(row) = rows.next().map_err(db_err)? {
+            if out.len() >= 200_000 {
+                return Err(ImportError::Database(
+                    "Apple Notes database exceeded maximum folder row limit".into(),
+                ));
+            }
             out.push(FolderRow {
                 pk: row.get::<_, Option<i64>>(0).map_err(db_err)?.unwrap_or(0),
                 title: row
@@ -287,6 +296,11 @@ impl NotesDb {
             .map_err(db_err)?;
         let mut rows = stmt.query([ent]).map_err(db_err)?;
         while let Some(row) = rows.next().map_err(db_err)? {
+            if out.len() >= 200_000 {
+                return Err(ImportError::Database(
+                    "Apple Notes database exceeded maximum note row limit".into(),
+                ));
+            }
             let pk: i64 = row.get::<_, Option<i64>>(0).map_err(db_err)?.unwrap_or(0);
             let title: String = row
                 .get::<_, Option<String>>(1)

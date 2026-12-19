@@ -313,6 +313,8 @@ fn expand_zip(
     let stripped = strip_root_prefix(&visible);
 
     let mut out = Vec::new();
+    let mut nested_count = 0usize;
+    const MAX_NESTED_ZIP_FANOUT: usize = 64;
     for (original, path) in stripped {
         let name = original.rsplit('/').next().unwrap_or(&original).to_string();
         let extension = entry_extension(&name);
@@ -335,11 +337,12 @@ fn expand_zip(
         // Only recurse into zip files at the root of the parent zip.
         if extension == "zip" && parent_of(&path).is_none() {
             let nested_display = format!("{zip_display}/{original}");
-            if depth >= MAX_NESTED_ZIP_DEPTH {
+            nested_count += 1;
+            if depth >= MAX_NESTED_ZIP_DEPTH || nested_count > MAX_NESTED_ZIP_FANOUT {
                 ctx.report_failed(
                     &nested_display,
                     Some(format!(
-                        "zip nested more than {MAX_NESTED_ZIP_DEPTH} levels deep; not expanded"
+                        "nested zip limit exceeded (max depth {MAX_NESTED_ZIP_DEPTH}, max count {MAX_NESTED_ZIP_FANOUT}); not expanded"
                     )),
                 );
                 continue;

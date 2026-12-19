@@ -178,11 +178,10 @@ fn apply_source_id(content: &str, source_id: &str) -> String {
 /// line that never closes is a horizontal rule, not frontmatter).
 #[cfg(feature = "sqlite")]
 fn is_frontmatter_block(content: &str) -> bool {
-    if !content.starts_with("---\n") && content != "---" {
+    let Some(rest) = content.strip_prefix("---\n") else {
         return false;
-    }
-    content[4..]
-        .split('\n')
+    };
+    rest.split('\n')
         .any(|line| line.trim_end_matches('\r') == "---")
 }
 
@@ -191,15 +190,20 @@ fn quote_yaml_scalar(value: &str) -> String {
     let needs_quoting = value.contains(": ")
         || value.ends_with(':')
         || value.starts_with('"')
-        || value.starts_with('#');
+        || value.starts_with('#')
+        || value.contains('\n')
+        || value.contains('\r');
     if needs_quoting {
         let mut out = String::with_capacity(value.len() + 2);
         out.push('"');
         for c in value.chars() {
-            if c == '\\' || c == '"' {
-                out.push('\\');
+            match c {
+                '\\' => out.push_str("\\\\"),
+                '"' => out.push_str("\\\""),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                _ => out.push(c),
             }
-            out.push(c);
         }
         out.push('"');
         out

@@ -181,11 +181,33 @@ pub async fn create_vault(
     state: Session,
     app: AppHandle,
 ) -> Result<Vec<FileNode>, VaultError> {
+    let mode = mode.unwrap_or_default();
+    if mode == CreateVaultMode::Overwrite {
+        use tauri::Manager;
+        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+        let display_name = jasper_core::security::single_line_display(&name);
+        let display_parent = jasper_core::security::single_line_display(&parent);
+        let mut dialog = app
+            .dialog()
+            .message(format!(
+                "Overwrite the existing folder \"{display_name}\" in \"{display_parent}\"?"
+            ))
+            .title("Overwrite existing folder?")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancel);
+        if let Some(window) = app.get_webview_window(&state.label) {
+            dialog = dialog.parent(&window);
+        }
+        if !dialog.blocking_show() {
+            return Err(VaultError::InvalidPath(
+                "overwrite cancelled by user".into(),
+            ));
+        }
+    }
     // The whole body is one lifecycle operation: the prelude reads and
     // flushes this window's current vault, which must not be torn down by
     // another command underneath it.
     let tree = lifecycle(&app, move |app, app_state| {
-        let mode = mode.unwrap_or_default();
         if mode == CreateVaultMode::Overwrite {
             let target = resolve_vault_target_child(&parent, &name)?;
             if state.vault_root().is_some_and(|r| r == target) {

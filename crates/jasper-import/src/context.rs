@@ -236,10 +236,16 @@ impl ImportContext {
     }
 
     fn log_entry(&self, entry: ImportLogEntry) {
+        const MAX_LOG_ENTRIES: usize = 10_000;
         if let Some(hooks) = self.current_hooks() {
             hooks.on_log(&entry);
         }
-        self.log.lock().unwrap().push(entry);
+        let mut log = self.log.lock().unwrap();
+        if log.len() >= MAX_LOG_ENTRIES {
+            let drain = log.len() - MAX_LOG_ENTRIES + 1;
+            log.drain(..drain);
+        }
+        log.push(entry);
     }
 }
 

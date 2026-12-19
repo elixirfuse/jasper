@@ -39,6 +39,7 @@ const ATTACHMENT_EXTS: [&str; 23] = [
 /// one level deep at most; without a cap a self-containing zip (zip quine)
 /// recursed until the stack overflowed.
 const MAX_NESTED_ZIP_DEPTH: usize = 3;
+const MAX_NESTED_ZIPS_TOTAL: usize = 64;
 
 fn is_attachment_ext(extension: &str) -> bool {
     ATTACHMENT_EXTS.contains(&extension)
@@ -60,6 +61,7 @@ struct KeepRun {
     folder: String,
     settings: KeepSettings,
     attachment_paths: HashMap<String, String>,
+    nested_zips_expanded: usize,
 }
 
 impl FormatImporter for KeepJsonImporter {
@@ -98,6 +100,7 @@ impl FormatImporter for KeepJsonImporter {
                 import_trashed: ImportOptions::bool_option(&keep_options, "importTrashed", false),
             },
             attachment_paths: HashMap::new(),
+            nested_zips_expanded: 0,
         };
         run.import(ctx, source, vault)
     }
@@ -149,15 +152,21 @@ impl KeepRun {
         let from_zip = zip_depth > 0;
         ctx.status(format!("Processing {}", file.name));
         match file.extension.as_str() {
-            "zip" if zip_depth > MAX_NESTED_ZIP_DEPTH => {
+            "zip"
+                if zip_depth > MAX_NESTED_ZIP_DEPTH
+                    || (zip_depth > 0 && self.nested_zips_expanded >= MAX_NESTED_ZIPS_TOTAL) =>
+            {
                 ctx.report_skipped(
                     &file.fullpath,
                     Some(format!(
-                        "zip nested more than {MAX_NESTED_ZIP_DEPTH} levels deep; not expanded"
+                        "nested zip limit exceeded (max depth {MAX_NESTED_ZIP_DEPTH}, max count {MAX_NESTED_ZIPS_TOTAL}); not expanded"
                     )),
                 );
             }
             "zip" => {
+                if zip_depth > 0 {
+                    self.nested_zips_expanded += 1;
+                }
                 if let Err(err) = self.read_zip_entries(ctx, vault, file, zip_depth + 1) {
                     ctx.report_failed_err(&file.fullpath, err);
                 }

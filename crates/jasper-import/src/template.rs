@@ -209,6 +209,9 @@ pub fn render_template(template: &str, vars: &Map<String, Json>) -> String {
     render_with_title(template, vars, None)
 }
 
+/// Cap on rendered template output size so repeating `{{content}}` cannot OOM.
+const MAX_TEMPLATE_OUTPUT_BYTES: usize = 32 * 1024 * 1024; // 32 MiB
+
 /// Render with an explicit `{{title}}` override (used for title templates
 /// where the fallback title should not leak into the output).
 pub fn render_with_title(
@@ -216,16 +219,22 @@ pub fn render_with_title(
     vars: &Map<String, Json>,
     title_override: Option<&str>,
 ) -> String {
-    let mut out = String::with_capacity(template.len());
+    let mut out = String::with_capacity(template.len().min(MAX_TEMPLATE_OUTPUT_BYTES));
     let bytes = template.as_bytes();
     let mut scan = PlaceholderScan::default();
     let mut i = 0usize;
-    while i < bytes.len() {
+    while i < bytes.len() && out.len() < MAX_TEMPLATE_OUTPUT_BYTES {
         if bytes[i] == b'{' && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
             match scan.body_end(template, i) {
                 Err(()) => {
                     // No `}}` remains: the rest is literal text.
-                    out.push_str(&template[i..]);
+                    let rest = &template[i..];
+                    let take = rest.len().min(MAX_TEMPLATE_OUTPUT_BYTES - out.len());
+                    let mut end = take;
+                    while !rest.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    out.push_str(&rest[..end]);
                     break;
                 }
                 Ok(Some(end)) => {
@@ -233,7 +242,18 @@ pub fn render_with_title(
                     // An empty placeholder or one holding a bare `}` is not
                     // a variable; leave the braces literal.
                     if !trimmed.is_empty() {
-                        out.push_str(&render_placeholder(trimmed, vars, title_override));
+                        let rendered = render_placeholder(trimmed, vars, title_override);
+                        let avail = MAX_TEMPLATE_OUTPUT_BYTES.saturating_sub(out.len());
+                        if rendered.len() <= avail {
+                            out.push_str(&rendered);
+                        } else {
+                            let mut cut = avail;
+                            while !rendered.is_char_boundary(cut) {
+                                cut -= 1;
+                            }
+                            out.push_str(&rendered[..cut]);
+                            break;
+                        }
                         i = end + 2;
                         continue;
                     }

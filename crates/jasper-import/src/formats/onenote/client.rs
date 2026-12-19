@@ -61,10 +61,27 @@ const MAX_ATTACHMENT_SPACING_MS: f64 = 3000.0;
 /// Pause for a number of seconds. Injectable; tests record and skip.
 pub type SleepFn = Arc<dyn Fn(f64) + Send + Sync>;
 
+/// Maximum seconds we ever honor from a server-supplied `Retry-After` header.
+const MAX_RETRY_AFTER_SECS: f64 = 300.0;
+
 pub(crate) fn default_sleep(seconds: f64) {
-    if seconds > 0.0 {
-        std::thread::sleep(std::time::Duration::from_secs_f64(seconds));
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return;
     }
+    let clamped = seconds.min(MAX_RETRY_AFTER_SECS);
+    if let Ok(dur) = std::time::Duration::try_from_secs_f64(clamped) {
+        std::thread::sleep(dur);
+    }
+}
+
+/// Only send Microsoft Graph OAuth bearer tokens to `https://graph.microsoft.com/`.
+fn is_graph_api_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..host_end];
+    authority.eq_ignore_ascii_case("graph.microsoft.com")
 }
 
 /// The OneNote surface of Microsoft Graph, over the injected transport.
@@ -113,6 +130,11 @@ impl<'a> GraphClient<'a> {
                 ));
             }
 
+            if !is_graph_api_url(url) {
+                return Err(ImportError::Network(
+                    "refusing to send Graph OAuth token to non-graph.microsoft.com URL".into(),
+                ));
+            }
             let request = HttpRequest::get(url).with_bearer(&self.token);
             let response = match self.transport.request(request) {
                 Ok(response) => response,
@@ -306,12 +328,14 @@ fn describe_graph_failure(response: &HttpResponse, code: &Option<String>, messag
     )
 }
 
-/// `Retry-After` as seconds, when the header carries a number (a literal
-/// zero is honored, the way the reference reads it).
+/// `Retry-After` as seconds, when the header carries a finite non-negative
+/// number (clamped to [`MAX_RETRY_AFTER_SECS`]).
 fn retry_after_seconds(response: &HttpResponse) -> Option<f64> {
     response
         .header("retry-after")
         .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|s| s.is_finite() && *s >= 0.0)
+        .map(|s| s.min(MAX_RETRY_AFTER_SECS))
 }
 
 /// Percent-encode a query value the way the reference's

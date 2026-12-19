@@ -52,7 +52,15 @@ fn agent(https_only: bool) -> ureq::Agent {
         // HTTP error statuses are responses for the importer to interpret.
         .http_status_as_error(false)
         .build();
-    ureq::Agent::new_with_config(config)
+    if https_only {
+        ureq::Agent::with_parts(
+            config,
+            ureq::unversioned::transport::DefaultConnector::new(),
+            crate::webviewer::PublicResolver::default(),
+        )
+    } else {
+        ureq::Agent::new_with_config(config)
+    }
 }
 
 /// Refuse anything but https before ureq sees it, so the error is ours and

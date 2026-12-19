@@ -166,7 +166,10 @@ impl MetadataCache {
         // atomic write bumps mtime). Watcher-driven external edits also move
         // mtime. NotFound => the file was deleted, so drop it.
         let fs_meta = match std::fs::metadata(&abs) {
-            Ok(m) => m,
+            Ok(m) if m.is_file() => m,
+            Ok(_) => {
+                return Ok(self.files.remove(rel).is_some());
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(self.files.remove(rel).is_some());
             }
@@ -197,12 +200,16 @@ impl MetadataCache {
             return Ok(false);
         }
 
-        let content = match std::fs::read_to_string(&abs) {
+        let content = match jasper_core::vault_io::read_regular_string_capped(
+            &abs,
+            MAX_METADATA_FILE_SIZE,
+            "metadata",
+        ) {
             Ok(c) => c,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err(VaultError::NotFound) | Err(VaultError::InvalidPath(_)) => {
                 return Ok(self.files.remove(rel).is_some());
             }
-            Err(e) => return Err(VaultError::Io(e.to_string())),
+            Err(e) => return Err(e),
         };
 
         let mut hasher = Sha256::new();

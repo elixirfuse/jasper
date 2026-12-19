@@ -8,6 +8,7 @@
 use crate::session::Session;
 use std::path::{Path, PathBuf};
 
+use sha2::{Digest, Sha256};
 use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 
@@ -16,7 +17,45 @@ use crate::themes::{
     contains_remote_reference, scan_themes, themes_dir, ThemeManifest, MAX_THEME_CSS_SIZE,
     THEME_CSS_FILE,
 };
-use crate::VaultError;
+use crate::{GlobalConfig, VaultError};
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+fn read_theme_css_checked(root: &Path, dir: &str) -> Result<(String, String, String), VaultError> {
+    let file_path = resolve_theme_css(root, dir)?;
+    let theme_name = file_path
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| VaultError::InvalidPath("invalid theme directory name".into()))?
+        .to_owned();
+    let css = jasper_core::vault_io::read_regular_string_capped(
+        &file_path,
+        MAX_THEME_CSS_SIZE,
+        "theme.css",
+    )?;
+    if contains_remote_reference(&css) {
+        return Err(VaultError::InvalidPath(
+            "theme.css references a remote resource (@import or off-origin url())".to_string(),
+        ));
+    }
+    let hash = sha256_hex(css.as_bytes());
+    Ok((theme_name, css, hash))
+}
+
+fn is_theme_hash_trusted(cfg: &GlobalConfig, vault_id: &str, name: &str, hash: &str) -> bool {
+    cfg.trusted_themes
+        .get(vault_id)
+        .and_then(|m| m.get(name))
+        .is_some_and(|pinned| pinned == hash)
+}
 
 /// List every well-formed theme found under `<vaultRoot>/.jasper/themes/`.
 /// `NoVault` if no vault is open. A malformed/foreign-named theme is silently
@@ -24,16 +63,52 @@ use crate::VaultError;
 #[tauri::command]
 pub async fn list_themes(state: Session) -> Result<Vec<ThemeManifest>, VaultError> {
     crate::commands::helpers::blocking(move || {
+        let (vault_id, trusted_map) = {
+            let vid = state.active_vault_id();
+            let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+            let map = vid
+                .as_deref()
+                .and_then(|v| cfg.trusted_themes.get(v))
+                .cloned()
+                .unwrap_or_default();
+            (vid, map)
+        };
         with_root(&state, |root| {
             Ok(scan_themes(root)
                 .into_iter()
                 .map(|t| {
                     let mut m = t.manifest;
-                    m.dir = t.dir.to_string_lossy().into_owned();
+                    let dir_str = t.dir.to_string_lossy().into_owned();
+                    m.trusted = vault_id.is_some()
+                        && trusted_map.get(&m.name).is_some_and(|pinned| {
+                            read_theme_css_checked(root, &dir_str)
+                                .is_ok_and(|(_, _, hash)| &hash == pinned)
+                        });
+                    m.dir = dir_str;
                     m
                 })
                 .collect())
         })
+    })
+    .await
+}
+
+/// Record per-device trust for a community theme's current `theme.css` SHA-256
+/// digest in `jasper.json`. Called only on explicit user selection in Settings.
+#[tauri::command]
+pub async fn trust_theme(app: AppHandle, state: Session, dir: String) -> Result<(), VaultError> {
+    crate::commands::helpers::blocking(move || {
+        let vault_id = state.active_vault_id().ok_or(VaultError::NoVault)?;
+        let (theme_name, _, hash) = with_root(&state, |root| read_theme_css_checked(root, &dir))?;
+        {
+            let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+            cfg.trusted_themes
+                .entry(vault_id)
+                .or_default()
+                .insert(theme_name, hash);
+        }
+        crate::config::persist(&app, &state.config).map_err(|e| VaultError::Io(e.to_string()))?;
+        Ok(())
     })
     .await
 }
@@ -44,31 +119,25 @@ pub async fn list_themes(state: Session) -> Result<Vec<ThemeManifest>, VaultErro
 /// **Security:** `dir` is canonicalized and verified inside the vault root;
 /// the `theme.css` leaf is routed through [`crate::security::resolve_in_vault`]
 /// (rejects Windows filename hazards + re-verifies containment); the read is
-/// stat-capped at [`MAX_THEME_CSS_SIZE`]; and the file is rejected outright if
-/// it references a remote resource ([`contains_remote_reference`]) — defense in
-/// depth over the CSP, mirroring Obsidian's no-remote-resources theme policy.
+/// regular-file-checked and capped at [`MAX_THEME_CSS_SIZE`]; the file is
+/// rejected outright if it references a remote resource
+/// ([`contains_remote_reference`]); and its SHA-256 digest must match the
+/// per-device trust pin in `jasper.json`.
 #[tauri::command]
 pub async fn read_theme_css(state: Session, dir: String) -> Result<String, VaultError> {
     crate::commands::helpers::blocking(move || {
-        with_root(&state, |root| {
-            let file_path = resolve_theme_css(root, &dir)?;
-            let meta = std::fs::metadata(&file_path).map_err(|_| VaultError::NotFound)?;
-            if meta.len() > MAX_THEME_CSS_SIZE {
-                return Err(VaultError::Io(format!(
-                    "theme.css too large: {} bytes (max {MAX_THEME_CSS_SIZE})",
-                    meta.len()
-                )));
-            }
-            let css =
-                std::fs::read_to_string(&file_path).map_err(|e| VaultError::Io(e.to_string()))?;
-            if contains_remote_reference(&css) {
-                return Err(VaultError::InvalidPath(
-                    "theme.css references a remote resource (@import or off-origin url())"
-                        .to_string(),
-                ));
-            }
-            Ok(css)
-        })
+        let vault_id = state.active_vault_id().ok_or(VaultError::NoVault)?;
+        let (theme_name, css, hash) = with_root(&state, |root| read_theme_css_checked(root, &dir))?;
+        let trusted = {
+            let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+            is_theme_hash_trusted(&cfg, &vault_id, &theme_name, &hash)
+        };
+        if !trusted {
+            return Err(VaultError::InvalidPath(format!(
+                "theme {theme_name} is not trusted on this device"
+            )));
+        }
+        Ok(css)
     })
     .await
 }
@@ -78,8 +147,14 @@ pub async fn read_theme_css(state: Session, dir: String) -> Result<String, Vault
 fn resolve_theme_css(root: &Path, dir: &str) -> Result<PathBuf, VaultError> {
     let canon_dir =
         std::fs::canonicalize(Path::new(dir)).map_err(|e| VaultError::Io(e.to_string()))?;
-    let allowed = std::fs::canonicalize(themes_dir(root)).unwrap_or_else(|_| themes_dir(root));
-    if !canon_dir.starts_with(&allowed) {
+    let base = themes_dir(root);
+    let allowed = match std::fs::canonicalize(&base) {
+        Ok(canon) if canon.starts_with(root) => canon,
+        Ok(_) => return Err(VaultError::OutsideVault),
+        Err(_) if base.symlink_metadata().is_err() => base,
+        Err(e) => return Err(VaultError::Io(e.to_string())),
+    };
+    if canon_dir.parent() != Some(allowed.as_path()) {
         return Err(VaultError::OutsideVault);
     }
     let rel_dir = canon_dir

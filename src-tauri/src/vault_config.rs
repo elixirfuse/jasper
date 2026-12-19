@@ -629,14 +629,17 @@ fn is_valid_note_template(s: &str) -> bool {
             && s.to_ascii_lowercase().ends_with(".md"))
 }
 
-/// A safe `attachment_subfolder_path`: non-empty, bounded, forward-slashed,
-/// no absolute prefix, no `..` traversal, no empty/backslash segments.
+/// A safe `attachment_subfolder_path` (and note/clipping folder setting):
+/// non-empty, bounded, forward-slashed, no absolute prefix, no `:`, no
+/// backslash, no empty or dot-prefixed segments (rejects `.`, `..`, `.jasper`,
+/// `.trash`, `.git`).
 fn is_safe_subfolder(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 255
         && !s.starts_with('/')
         && !s.contains('\\')
-        && !s.split('/').any(|c| c.is_empty() || c == "..")
+        && !s.contains(':')
+        && !s.split('/').any(|c| c.is_empty() || c.starts_with('.'))
 }
 
 /// Partition the merged map and write `appearance.json` + `app.json`

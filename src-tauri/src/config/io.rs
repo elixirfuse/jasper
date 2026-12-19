@@ -34,16 +34,16 @@ fn global_config_path(app: &tauri::AppHandle) -> Result<PathBuf, SettingsError> 
 /// are often synced folders, so these are untrusted input (OOM vector).
 pub const MAX_VAULT_JSON_SIZE: u64 = 1024 * 1024; // 1 MB
 
-/// `read_to_string` with a stat-first size cap for untrusted per-vault JSON.
+/// `read_to_string` with regular-file check (rejects FIFOs/devices) and a
+/// read-time size cap for untrusted per-vault JSON.
 pub(crate) fn read_capped_json(path: &Path) -> Result<String, SettingsError> {
-    let len = std::fs::metadata(path)?.len();
-    if len > MAX_VAULT_JSON_SIZE {
-        return Err(SettingsError::Io(format!(
-            "{} too large ({len} bytes, max {MAX_VAULT_JSON_SIZE})",
-            path.display()
-        )));
-    }
-    Ok(std::fs::read_to_string(path)?)
+    jasper_core::vault_io::read_regular_string_capped(path, MAX_VAULT_JSON_SIZE, "vault json")
+        .map_err(|e| match e {
+            crate::VaultError::NotFound => {
+                SettingsError::Io(std::io::Error::from(std::io::ErrorKind::NotFound).to_string())
+            }
+            other => SettingsError::Io(format!("{}: {other}", path.display())),
+        })
 }
 
 /// Atomic write via temp-then-rename so a crash never leaves a half-written

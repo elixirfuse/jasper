@@ -19,7 +19,7 @@
 // inline queries) with no wrapper class of ours. No app control lives in it.
 function _isRenderedNoteContent(el) {
   return !!(el && typeof el.closest === 'function' && el.closest(
-    '.reading-view-body, .page-preview, .canvas-node-markdown, .cm-lp-html, .cm-callout .callout-content, .cm-lp-note-embed-body, .cm-lp-plugin-block, .cm-content',
+    '.reading-view-body, .page-preview, .canvas-node-markdown, .wv-reader, .cm-lp-html, .cm-callout .callout-content, .cm-lp-note-embed-body, .cm-lp-plugin-block, .cm-content',
   ));
 }
 

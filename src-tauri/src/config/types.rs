@@ -175,6 +175,20 @@ pub struct GlobalConfig {
     #[serde(default)]
     pub trusted_snippets: BTreeMap<String, BTreeSet<String>>,
 
+    /// Per-device trust store for community themes, keyed by
+    /// `vault_id -> theme_name -> hex_sha256` of `theme.css`. Prevents a
+    /// synced vault containing a theme matching the global `css_theme` name
+    /// from injecting arbitrary CSS into the main UI on open.
+    #[serde(default)]
+    pub trusted_themes: BTreeMap<String, BTreeMap<String, String>>,
+
+    /// Per-device opt-in for high-surface off-by-default core plugins
+    /// (`web-viewer`, `publish`, `genui`), keyed by `vault_id -> plugin_ids`.
+    /// Prevents a synced `.jasper/core-plugins.json` from silently enabling
+    /// them on a new device.
+    #[serde(default)]
+    pub trusted_core_plugins: BTreeMap<String, BTreeSet<String>>,
+
     /// File Recovery snapshot interval/retention (per-device; snapshots live
     /// in the app config dir, never in the vault). See `crate::recovery`.
     #[serde(default)]

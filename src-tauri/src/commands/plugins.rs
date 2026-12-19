@@ -75,32 +75,76 @@ pub async fn list_plugins(state: Session) -> Result<Vec<PluginManifest>, VaultEr
 
 /// Read the current core plugin enable state (id -> enabled bool). Returns
 /// the full map with defaults injected for any missing keys, so the frontend
-/// always sees a complete picture even on first launch.
+/// always sees a complete picture even on first launch. High-surface
+/// off-by-default core plugins (`web-viewer`, `publish`, `genui`) stay off
+/// until explicitly opted in on this device (`GlobalConfig.trusted_core_plugins`).
 #[tauri::command]
 pub async fn get_core_plugins(state: Session) -> Result<BTreeMap<String, bool>, VaultError> {
     crate::commands::helpers::blocking(move || {
-        with_root(&state, |root| Ok(load_core_plugins(root)))
+        let trusted = {
+            let vid = state.active_vault_id();
+            let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+            vid.as_deref()
+                .and_then(|v| cfg.trusted_core_plugins.get(v))
+                .cloned()
+                .unwrap_or_default()
+        };
+        with_root(&state, |root| {
+            let mut states = load_core_plugins(root);
+            for &id in crate::plugins::DEVICE_LOCAL_CORE_PLUGINS {
+                if !trusted.contains(id) {
+                    states.insert(id.to_owned(), false);
+                }
+            }
+            Ok(states)
+        })
     })
     .await
 }
 
 /// Persist the core plugin enable state. The frontend sends the full map
-/// (not a delta) — this atomically writes `.jasper/core-plugins.json`.
+/// (not a delta) — this atomically writes `.jasper/core-plugins.json` and
+/// records per-device opt-in for `DEVICE_LOCAL_CORE_PLUGINS`.
 #[tauri::command]
 pub async fn set_core_plugins(
+    app: AppHandle,
     state: Session,
     states: BTreeMap<String, bool>,
 ) -> Result<(), VaultError> {
     crate::commands::helpers::blocking(move || {
+        let vault_id = state.active_vault_id().ok_or(VaultError::NoVault)?;
         let session = state.clone();
+        let saved = states.clone();
         jasper_job(&state, move |root| {
             // Same lock as the import's merge, so a replace never lands inside it.
             let _guard = session
                 .core_plugins_lock
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            save_core_plugins(root, &states).map_err(|e| VaultError::Io(e.to_string()))
-        })
+            save_core_plugins(root, &saved).map_err(|e| VaultError::Io(e.to_string()))
+        })?;
+        let mut changed = false;
+        {
+            let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = cfg.trusted_core_plugins.entry(vault_id).or_default();
+            for &id in crate::plugins::DEVICE_LOCAL_CORE_PLUGINS {
+                if let Some(&enabled) = states.get(id) {
+                    let was = entry.contains(id);
+                    if enabled && !was {
+                        entry.insert(id.to_owned());
+                        changed = true;
+                    } else if !enabled && was {
+                        entry.remove(id);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if changed {
+            crate::config::persist(&app, &state.config)
+                .map_err(|e| VaultError::Io(e.to_string()))?;
+        }
+        Ok(())
     })
     .await
 }
@@ -152,18 +196,20 @@ pub async fn read_plugin_file(
                 "filename must be a simple leaf name".to_string(),
             ));
         }
+        // Plugin executable code must go through `read_trusted_plugin_main`,
+        // which enforces the per-device trust + SHA-256 hash gate.
+        if filename.eq_ignore_ascii_case("main.js") {
+            return Err(VaultError::InvalidPath(
+                "main.js must be read via read_trusted_plugin_main".to_string(),
+            ));
+        }
         with_root(&state, |root| {
             let file_path = resolve_plugin_file(root, &dir, &filename)?;
-            // Stat before read to bound memory.
-            let meta = std::fs::metadata(&file_path).map_err(|_| VaultError::NotFound)?;
-            if meta.len() > MAX_PLUGIN_FILE_SIZE {
-                return Err(VaultError::Io(format!(
-                    "plugin file too large: {} bytes (max {MAX_PLUGIN_FILE_SIZE})",
-                    meta.len()
-                )));
-            }
-            let text =
-                std::fs::read_to_string(&file_path).map_err(|e| VaultError::Io(e.to_string()))?;
+            let text = jasper_core::vault_io::read_regular_string_capped(
+                &file_path,
+                MAX_PLUGIN_FILE_SIZE,
+                "plugin file",
+            )?;
             // Plugin CSS is injected as a <style>; neutralize remote fetch vectors
             // here so the webview never receives them (JS keeps a second layer).
             if filename.eq_ignore_ascii_case("styles.css") {
@@ -234,14 +280,11 @@ fn read_plugin_data_at(root: &Path, dir: &str) -> Result<Option<serde_json::Valu
         return Ok(None);
     }
     let file_path = resolve_plugin_file(root, dir, DATA_FILE)?;
-    let meta = std::fs::metadata(&file_path).map_err(|_| VaultError::NotFound)?;
-    if meta.len() > MAX_PLUGIN_DATA_SIZE {
-        return Err(VaultError::Io(format!(
-            "plugin data file too large: {} bytes (max {MAX_PLUGIN_DATA_SIZE})",
-            meta.len()
-        )));
-    }
-    let raw = std::fs::read_to_string(&file_path).map_err(|e| VaultError::Io(e.to_string()))?;
+    let raw = jasper_core::vault_io::read_regular_string_capped(
+        &file_path,
+        MAX_PLUGIN_DATA_SIZE,
+        "plugin data file",
+    )?;
     let val: serde_json::Value =
         serde_json::from_str(&raw).map_err(|e| VaultError::Io(e.to_string()))?;
     Ok(Some(val))

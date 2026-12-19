@@ -91,6 +91,41 @@ pub fn handle_deep_link(url: String, state: Session) -> Result<Vec<(String, Stri
     Ok(vec![(name.to_string(), payload)])
 }
 
+/// Show a native OS confirmation dialog for a `jasper://` deep-link write so
+/// injected vault CSS in the webview cannot redress or disguise the prompt.
+#[tauri::command]
+pub async fn confirm_deep_link_write(
+    app: AppHandle,
+    state: Session,
+    path: String,
+    mode: String,
+) -> Result<bool, VaultError> {
+    crate::commands::helpers::blocking(move || {
+        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+        let action = match mode.as_str() {
+            "append" => "append to",
+            "prepend" => "prepend to",
+            "overwrite" => "overwrite",
+            _ => "create",
+        };
+        let message = format!("A link asked Jasper to {action}:\n\n{path}\n\nAllow this write?");
+        let mut dialog = app
+            .dialog()
+            .message(message)
+            .title("Allow link write?")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "Allow".into(),
+                "Cancel".into(),
+            ));
+        if let Some(window) = app.get_webview_window(&state.label) {
+            dialog = dialog.parent(&window);
+        }
+        Ok(dialog.blocking_show())
+    })
+    .await
+}
+
 /// Route OS-delivered `jasper://` URLs. Returns true if any argument was a
 /// deep link (so the caller skips CLI-style argv dispatch for this launch).
 pub(crate) fn handle_os_deep_links(app: &AppHandle, urls: &[String]) -> bool {

@@ -71,38 +71,17 @@ async function _openDeepLinkTarget(rel, subpath) {
   openFileInEditor(displayName(rel), rel, line);
 }
 
-// Two-button confirm built on demand (textContent only: rel and the mode
-// label come from an untrusted link).
-function _deepLinkConfirmWrite(rel, mode) {
-  return new Promise(resolve => {
-    let el = document.getElementById('deep-link-confirm');
-    if (el) el.remove();
-    el = document.createElement('div');
-    el.className = 'modal-overlay';
-    el.id = 'deep-link-confirm';
-    el.setAttribute('role', 'dialog');
-    el.setAttribute('aria-modal', 'true');
-    el.innerHTML = `<div class="confirm-dialog">
-        <p class="confirm-dialog-message" data-role="msg"></p>
-        <p class="confirm-dialog-sub" data-role="sub"></p>
-        <div class="confirm-dialog-actions">
-          <button class="settings-btn" data-deep-link="cancel"></button>
-          <button class="settings-btn danger" data-deep-link="ok"></button>
-        </div>
-      </div>`;
-    el.querySelector('[data-role="msg"]').textContent = I18n.t('deep_link.confirm_write', { path: rel });
-    el.querySelector('[data-role="sub"]').textContent = I18n.t(`deep_link.mode_${mode}`);
-    el.querySelector('[data-deep-link="cancel"]').textContent = I18n.t('generic.cancel');
-    el.querySelector('[data-deep-link="ok"]').textContent = I18n.t('deep_link.allow');
-    const done = ok => { el.remove(); resolve(ok); };
-    el.addEventListener('click', e => {
-      if (e.target === el || e.target.closest('[data-deep-link="cancel"]')) done(false);
-      else if (e.target.closest('[data-deep-link="ok"]')) done(true);
-    });
-    el.addEventListener('keydown', e => { if (e.key === 'Escape') done(false); });
-    document.body.appendChild(el);
-    el.querySelector('[data-deep-link="cancel"]').focus();
-  });
+// Confirm a deep-link write via the native OS dialog so vault CSS cannot
+// redress or disguise the prompt. Fails closed outside Tauri.
+async function _deepLinkConfirmWrite(rel, mode) {
+  if (typeof api !== 'undefined' && typeof api.confirmDeepLinkWrite === 'function' && window.__TAURI__) {
+    try {
+      return !!(await api.confirmDeepLinkWrite(rel, mode));
+    } catch (_) {
+      return false;
+    }
+  }
+  return false;
 }
 
 async function _ensureDeepLinkFolders(rel) {

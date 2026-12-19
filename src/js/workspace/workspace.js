@@ -419,6 +419,9 @@ function _deserializeTab(raw) {
   if (type === 'webviewer') {
     if (typeof raw.url === 'string' && (/^https?:\/\//i.test(raw.url) || raw.url === 'about:blank')) {
       tab.url = raw.url;
+      // Restored from `.jasper/workspace.json` (untrusted synced input): do not
+      // auto-navigate or fetch until the user explicitly confirms loading.
+      if (raw.url !== 'about:blank') tab._restored = true;
     }
     if (['webview', 'reader', 'blank'].includes(raw.webMode)) {
       tab.webMode = raw.webMode;

@@ -403,6 +403,12 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
+  // Record per-device trust for a community theme's current theme.css SHA-256.
+  trustTheme(dir) {
+    return window.__TAURI__.core.invoke('trust_theme', { dir })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
   // Open <vaultRoot>/.jasper/themes/ in the OS file manager (Manage button).
   // Creates the folder if absent. Rejects with NoVault when no vault is open.
   openThemesFolder() {

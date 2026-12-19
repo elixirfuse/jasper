@@ -107,14 +107,8 @@ pub fn read_snippet(root: &Path, name: &str) -> Result<String, VaultError> {
     }
     let rel = format!("{VAULT_CONFIG_DIR}/snippets/{name}.css");
     let path = crate::security::resolve_in_vault(root, &rel)?;
-    let meta = std::fs::metadata(&path).map_err(|e| VaultError::Io(e.to_string()))?;
-    if meta.len() > MAX_SNIPPET_SIZE {
-        return Err(VaultError::Io(format!(
-            "snippet too large: {} bytes (max {MAX_SNIPPET_SIZE})",
-            meta.len()
-        )));
-    }
-    let css = std::fs::read_to_string(&path).map_err(|e| VaultError::Io(e.to_string()))?;
+    let css =
+        jasper_core::vault_io::read_regular_string_capped(&path, MAX_SNIPPET_SIZE, "snippet")?;
     if contains_remote_reference(&css) {
         return Err(VaultError::Io(format!(
             "snippet {name} references a remote resource (@import or remote url()); refused"

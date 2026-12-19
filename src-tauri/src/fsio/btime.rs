@@ -51,6 +51,7 @@ pub(super) fn set_birthtime(target: &Path, time: SystemTime) -> std::io::Result<
 
     const ATTR_BIT_MAP_COUNT: u16 = 5;
     const ATTR_CMN_CRTIME: u32 = 0x0000_0200;
+    const FSOPT_NOFOLLOW: u32 = 0x0001;
 
     extern "C" {
         fn setattrlist(
@@ -91,7 +92,7 @@ pub(super) fn set_birthtime(target: &Path, time: SystemTime) -> std::io::Result<
             &mut attrs,
             std::ptr::from_mut(&mut ts).cast::<std::os::raw::c_void>(),
             std::mem::size_of::<TimeSpec>(),
-            0,
+            FSOPT_NOFOLLOW,
         )
     };
     if ret == 0 {

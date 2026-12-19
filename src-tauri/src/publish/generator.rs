@@ -352,11 +352,7 @@ fn rebuild_site_with_manifest(
 
     for path in &note_paths {
         let entry = &manifest.files[path];
-        let abs = match resolve_in_vault(vault_root, path) {
-            Ok(p) if p.is_file() => p,
-            _ => continue,
-        };
-        let Ok(markdown) = std::fs::read_to_string(&abs) else {
+        let Ok(markdown) = jasper_core::vault_io::read_file_at(vault_root, path) else {
             continue;
         };
         let fm = extract_frontmatter(&markdown);

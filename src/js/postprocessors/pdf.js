@@ -137,11 +137,19 @@ async function _pdfFirstPageCanvas(src, pdfjsLib) {
     const loadingTask = pdfjsLib.getDocument({ url: src, isEvalSupported: false });
     const doc = await loadingTask.promise;
     const page = await doc.getPage(1);
-    const viewport = page.getViewport({ scale: 1.5 });
+    const MAX_PDF_DIM = 4096;
+    const MAX_PDF_PIXELS = 16 * 1024 * 1024;
+    const baseVp = page.getViewport({ scale: 1 });
+    if (!(baseVp.width > 0) || !(baseVp.height > 0)) return null;
+    const maxDimScale = Math.min(1.5, MAX_PDF_DIM / baseVp.width, MAX_PDF_DIM / baseVp.height);
+    const maxAreaScale = Math.sqrt(MAX_PDF_PIXELS / (baseVp.width * baseVp.height));
+    const scale = Math.min(maxDimScale, maxAreaScale);
+    if (!(scale > 0) || !Number.isFinite(scale)) return null;
+    const viewport = page.getViewport({ scale });
 
     const canvas = document.createElement('canvas');
-    canvas.width = viewport.width;
-    canvas.height = viewport.height;
+    canvas.width = Math.max(1, Math.min(MAX_PDF_DIM, Math.floor(viewport.width)));
+    canvas.height = Math.max(1, Math.min(MAX_PDF_DIM, Math.floor(viewport.height)));
     canvas.className = 'pdf-embed-canvas';
     // Sensible default so a full-resolution page canvas never overflows a
     // narrow reading pane; proportional scaling comes for free since only

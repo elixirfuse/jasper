@@ -11,5 +11,5 @@ pub use manifest::{
 pub use state::{
     community_plugins_path, core_plugins_path, load_community_plugins, load_core_plugins,
     read_capped, save_community_plugins, save_core_plugins, update_core_plugins,
-    CORE_PLUGIN_DEFAULTS,
+    CORE_PLUGIN_DEFAULTS, DEVICE_LOCAL_CORE_PLUGINS,
 };

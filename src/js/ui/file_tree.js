@@ -413,7 +413,7 @@ async function startRename(item, relPath, el) {
     updateBacklinkCount();
     renderPropertiesPanel();
   } catch (err) {
-    showToast(`Rename failed: ${err.message || err.code}`);
+    showToast(I18n.t('toast.rename_failed', { reason: err.message || err.code }));
   }
 }
 

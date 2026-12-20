@@ -229,10 +229,7 @@ function setupTooltips() {
     _activeEl = null;
   }
 
-  document.addEventListener('mouseover', e => {
-    const el = e.target.closest('[title]');
-    // If the cursor moved directly from one [title] element to another
-    // (no mouseout in between), restore the old element's title first.
+  function _showTooltipFor(el, delayMs) {
     if (!el || el !== _activeEl) _restoreTitle();
     if (!el) return;
     const title = el.getAttribute('title');
@@ -244,6 +241,7 @@ function setupTooltips() {
     el.removeAttribute('title');
     _activeEl = el;
 
+    clearTimeout(timer);
     timer = setTimeout(() => {
       tip.textContent = title;
       tip.classList.remove('hidden');
@@ -272,12 +270,30 @@ function setupTooltips() {
         ? r.top - tipHeight - 6
         : r.bottom + 6;
       tip.style.top = Math.max(top, 8) + 'px';
-    }, 600);
-  });
+    }, delayMs);
+  }
 
-  document.addEventListener('mouseout', e => {
+  function _hideTooltip() {
     clearTimeout(timer);
     tip.classList.add('hidden');
     _restoreTitle();
+  }
+
+  document.addEventListener('mouseover', e => {
+    _showTooltipFor(e.target.closest('[title]'), 600);
+  });
+
+  document.addEventListener('mouseout', _hideTooltip);
+
+  document.addEventListener('focusin', e => {
+    if (e.target && typeof e.target.matches === 'function' && e.target.matches(':focus-visible')) {
+      _showTooltipFor(e.target.closest('[title]'), 400);
+    }
+  });
+
+  document.addEventListener('focusout', _hideTooltip);
+
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') _hideTooltip();
   });
 }

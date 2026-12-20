@@ -138,7 +138,7 @@ function handleAction(action, btn) {
           startRename({ type: 'file', name: fileName, rel_path: node.rel_path }, node.rel_path, null);
         })
         .catch(e => {
-          showToast(`Create base failed: ${e && (e.message || e.code) || e}`);
+          showToast(I18n.t('toast.create_base_failed', { reason: e && (e.message || e.code) || e }));
         });
       break;
     }
@@ -202,7 +202,7 @@ function handleAction(action, btn) {
         })
         .catch(e => {
           if (e && e.code === 'AlreadyExists') openCanvas(fileName);
-          else showToast(`Create failed: ${e && (e.message || e.code) || e}`);
+          else showToast(I18n.t('toast.create_failed', { reason: e && (e.message || e.code) || e }));
         });
       break;
     }
@@ -299,7 +299,7 @@ function handleAction(action, btn) {
       if (!name || !name.trim()) break;
       api.createFolder(name.trim())
         .then(() => reloadVaultTree())
-        .catch(err => showToast(`Create folder failed: ${err.message || err.code}`));
+        .catch(err => showToast(I18n.t('toast.create_folder_failed', { reason: err.message || err.code })));
       break;
     }
 

@@ -108,14 +108,17 @@ function _appendGroupRows(panel, state) {
     const color = document.createElement('input');
     color.type = 'color';
     color.value = group.color;
+    color.setAttribute('aria-label', I18n.t('canvas.color'));
     const query = document.createElement('input');
     query.type = 'text';
     query.value = group.query;
-    query.placeholder = 'tag:#idea, path:Projects';
+    query.placeholder = I18n.t('graph.group_query_placeholder');
+    query.setAttribute('aria-label', query.placeholder);
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.textContent = '\u00d7';
     remove.title = I18n.t('graph.remove_group');
+    remove.setAttribute('aria-label', remove.title);
     const update = () => commit(_graphGroups().map((g, j) =>
       j === i ? { query: query.value, color: color.value } : g));
     color.addEventListener('change', update);

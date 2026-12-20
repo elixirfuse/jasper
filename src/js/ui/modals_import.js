@@ -40,7 +40,7 @@ function _ensureImportModal() {
   el.setAttribute('aria-labelledby', 'import-modal-title');
   el.innerHTML = `
   <div class="modal vault-manager import-modal">
-    <button class="modal-close" data-role="close" data-i18n-title="generic.close" data-i18n-aria-label="generic.close">×</button>
+    <button class="modal-close" data-role="close" title="Close" aria-label="Close" data-i18n-title="generic.close" data-i18n-aria-label="generic.close">×</button>
     <h2 id="import-modal-title" data-i18n-text="import.title">Import notes</h2>
     <div class="vault-create-form" data-role="form">
       <label class="vault-field-label" for="import-format" data-i18n-text="import.format_label">Format</label>

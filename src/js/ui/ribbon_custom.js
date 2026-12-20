@@ -59,15 +59,17 @@ function _ribbonMenuItems(target) {
       order.splice(to, 0, action);
       _saveRibbonLayout({ order, hidden: layout.hidden });
     };
+    const labelName = target.title || target.getAttribute('data-tooltip-title') || target.getAttribute('aria-label') || '';
     items.push(
-      { label: I18n.t('ribbon.hide', { name: target.title }), action: () => _saveRibbonLayout({ order: layout.order, hidden: [...layout.hidden, action] }) },
+      { label: I18n.t('ribbon.hide', { name: labelName }), action: () => _saveRibbonLayout({ order: layout.order, hidden: [...layout.hidden, action] }) },
       { label: I18n.t('ribbon.move_up'), disabled: at <= 0, action: () => move(-1) },
       { label: I18n.t('ribbon.move_down'), disabled: at >= siblings.length - 1, action: () => move(1) },
     );
   }
   box.querySelectorAll('.ribbon-user-hidden').forEach(el => {
+    const labelName = el.title || el.getAttribute('data-tooltip-title') || el.getAttribute('aria-label') || '';
     items.push({
-      label: I18n.t('ribbon.show', { name: el.title }),
+      label: I18n.t('ribbon.show', { name: labelName }),
       action: () => _saveRibbonLayout({ order: layout.order, hidden: layout.hidden.filter(a => a !== el.dataset.action) }),
     });
   });

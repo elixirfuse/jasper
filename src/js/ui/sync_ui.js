@@ -307,7 +307,7 @@ function _syncShell(id, titleKey) {
   el.setAttribute('aria-labelledby', id + '-title');
   el.innerHTML = `
     <div class="modal sync-modal">
-      <button class="modal-close" data-sync-close data-i18n-title="generic.close" data-i18n-aria-label="generic.close">×</button>
+      <button class="modal-close" data-sync-close title="${_escapeHtml(I18n.t('generic.close'))}" aria-label="${_escapeHtml(I18n.t('generic.close'))}" data-i18n-title="generic.close" data-i18n-aria-label="generic.close">×</button>
       <h2 class="sync-modal-title" id="${id}-title" data-i18n-text="${titleKey}"></h2>
       <div class="sync-modal-body" data-role="body"></div>
     </div>`;

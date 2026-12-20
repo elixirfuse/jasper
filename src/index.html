@@ -37,7 +37,7 @@
     <!-- Traffic lights handled by the OS window chrome -->
 
     <!-- ── RIBBON (left vertical toolbar) ── -->
-    <nav class="ribbon workspace-ribbon" id="ribbon" aria-label="Workspace tools">
+    <nav class="ribbon workspace-ribbon" id="ribbon" aria-label="Workspace tools" data-i18n-aria-label="aria.workspace_tools">
       <div class="ribbon-icons">
         <button class="ribbon-icon" title="Open today's daily note" data-action="open-daily-note" data-i18n-title="ribbon.open_daily_note" data-i18n-aria-label="ribbon.open_daily_note">
           <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
@@ -106,7 +106,7 @@
              own strip. Controls have no .workspace-leaf ancestor, so their
              data-action handlers fall back to the active leaf. -->
         <div class="header-tabs" id="header-tabs" data-tauri-drag-region>
-          <div class="tab-bar workspace-tab-header-container" data-role="tab-bar" role="tablist" aria-label="Note tabs" data-tauri-drag-region></div>
+          <div class="tab-bar workspace-tab-header-container" data-role="tab-bar" role="tablist" aria-label="Note tabs" data-i18n-aria-label="aria.note_tabs" data-tauri-drag-region></div>
           <div class="tab-strip-controls">
             <button class="tab-new" title="New tab (Cmd+T)" aria-label="New tab (Cmd+T)" data-action="new-tab" data-i18n-title="tabs.new_tab" data-i18n-aria-label="tabs.new_tab">
               <svg aria-hidden="true" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
@@ -116,7 +116,7 @@
             </button>
           </div>
           <div class="tab-actions">
-            <button class="tab-action-btn" title="Toggle reading view" aria-label="Toggle reading view" data-action="toggle-reading-view" data-i18n-title="tabs.toggle_reading_view" data-i18n-aria-label="tabs.toggle_reading_view">
+            <button class="tab-action-btn" title="Toggle reading view (Cmd+E)" aria-label="Toggle reading view (Cmd+E)" data-action="toggle-reading-view" data-i18n-title="tabs.toggle_reading_view" data-i18n-aria-label="tabs.toggle_reading_view">
               <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
             </button>
             <button class="tab-action-btn" title="More options" aria-label="More options" data-action="open-pane-menu" data-i18n-title="tabs.more_options" data-i18n-aria-label="tabs.more_options">
@@ -136,13 +136,13 @@
       <div class="body-area">
 
         <!-- Left sidebar panel -->
-        <aside class="left-panel mod-sidebar mod-left mod-left-split" id="left-panel" role="complementary" aria-label="Navigation Docks" aria-hidden="false">
+        <aside class="left-panel mod-sidebar mod-left mod-left-split" id="left-panel" role="complementary" aria-label="Navigation Docks" data-i18n-aria-label="aria.navigation_docks" aria-hidden="false">
           <!-- File Explorer (default visible) -->
-          <div class="panel-view active" id="panel-file-explorer" role="region" aria-label="File Explorer">
+          <div class="panel-view active" id="panel-file-explorer" role="region" aria-label="File Explorer" data-i18n-aria-label="aria.file_explorer">
             <div class="panel-header nav-header">
               <span class="panel-title" data-i18n-text="panel.files">Files</span>
               <div class="panel-toolbar nav-buttons-container">
-                <button class="panel-tool" title="New note" aria-label="New note" data-action="new-note-panel" data-i18n-title="panel_tool.new_note" data-i18n-aria-label="panel_tool.new_note">
+                <button class="panel-tool" title="New note (Cmd+N)" aria-label="New note (Cmd+N)" data-action="new-note-panel" data-i18n-title="panel_tool.new_note" data-i18n-aria-label="panel_tool.new_note">
                   <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
                 </button>
                 <button class="panel-tool" title="New folder" aria-label="New folder" data-action="new-folder-panel" data-i18n-title="panel_tool.new_folder" data-i18n-aria-label="panel_tool.new_folder">
@@ -165,19 +165,19 @@
             <div class="file-tree-filter-row">
               <input type="search" id="file-tree-filter" class="file-tree-filter-input" placeholder="Filter files (-term excludes)" aria-label="Filter files" data-i18n-placeholder="file_tree.filter_placeholder" data-i18n-aria-label="file_tree.filter_label" autocomplete="off" spellcheck="false" />
             </div>
-            <div class="file-tree nav-files-container" id="file-tree" role="tree" aria-label="Vault files">
+            <div class="file-tree nav-files-container" id="file-tree" role="tree" aria-label="Vault files" data-i18n-aria-label="aria.vault_files">
               <!-- File items injected by JS -->
             </div>
           </div>
 
           <!-- Search panel -->
-          <div class="panel-view" id="panel-search" role="region" aria-label="Search">
+          <div class="panel-view" id="panel-search" role="region" aria-label="Search" data-i18n-aria-label="aria.search">
             <div class="search-panel-header">
               <div class="search-input-row">
                 <svg aria-hidden="true" viewBox="0 0 24 24" class="search-icon-inline"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
                 <input type="text" id="panel-search-input" placeholder="Search..." aria-label="Search vault" data-i18n-placeholder="search.placeholder" data-i18n-aria-label="search.placeholder" />
-                <button class="search-opt-btn" title="Match case" aria-label="Match case">Aa</button>
-                <button class="search-opt-btn search-filter-btn" title="Search options" aria-label="Search options">
+                <button class="search-opt-btn" title="Match case" aria-label="Match case" data-i18n-title="find.match_case" data-i18n-aria-label="find.match_case">Aa</button>
+                <button class="search-opt-btn search-filter-btn" title="Search options" aria-label="Search options" data-i18n-title="search.options_title" data-i18n-aria-label="search.options_title">
                   <svg viewBox="0 0 24 24"><line x1="4" y1="6" x2="20" y2="6"/><line x1="8" y1="12" x2="16" y2="12"/><line x1="11" y1="18" x2="13" y2="18"/></svg>
                 </button>
               </div>
@@ -225,7 +225,7 @@
              uses. resize.js wires this handle through the same
              _setupSidebarResize helper as the left, with side='right'. -->
         <div class="resize-handle workspace-leaf-resize-handle" id="right-resize-handle" data-side="right"></div>
-        <aside class="right-panel mod-sidebar mod-right mod-right-split collapsed is-collapsed" id="right-panel" role="complementary" aria-label="Properties and Backlinks" aria-hidden="true">
+        <aside class="right-panel mod-sidebar mod-right mod-right-split collapsed is-collapsed" id="right-panel" role="complementary" aria-label="Properties and Backlinks" data-i18n-aria-label="aria.properties_and_backlinks" aria-hidden="true">
           <!-- Right-sidebar tab header — mirrors the left panel's header-bar
                tab pattern. Each button toggles its matching .panel-view.
                Backlinks is the default active; Advanced Tables shows when
@@ -243,7 +243,7 @@
                #backlink-count status item and #file-tree — NOT per-leaf.
                renderBacklinksPanel() in properties.js refreshes it at the same
                active-leaf-gated hooks as updateBacklinkCount(). -->
-          <div class="panel-view active" id="panel-backlinks" role="region" aria-label="Backlinks">
+          <div class="panel-view active" id="panel-backlinks" role="region" aria-label="Backlinks" data-i18n-aria-label="panel.backlinks">
             <div class="panel-header">
               <span class="panel-title" data-i18n-text="panel.backlinks">Backlinks</span>
               <div class="panel-toolbar">
@@ -260,7 +260,7 @@
                Shows when the user clicks the ribbon button or the right-panel
                tab. Table actions (format, add/remove row/col, sort) operate on
                the table at the cursor in the active editor leaf. -->
-          <div class="panel-view" id="panel-advanced-tables" role="region" aria-label="Advanced Tables">
+          <div class="panel-view" id="panel-advanced-tables" role="region" aria-label="Advanced Tables" data-i18n-aria-label="ribbon.advanced_tables">
             <div class="panel-header">
               <span class="panel-title" data-i18n-text="ribbon.advanced_tables">Advanced Tables</span>
               <div class="panel-toolbar">
@@ -329,14 +329,14 @@
       <!-- Status bar (bottom) -->
       <footer class="status-bar">
         <div class="status-left">
-          <span class="vault-name" data-action="open-vault-manager" role="button" tabindex="0" title="Switch vault" data-i18n-title="vault.switch">
+          <span class="vault-name" data-action="open-vault-manager" role="button" tabindex="0" title="Switch vault" aria-label="Switch vault" data-i18n-title="vault.switch" data-i18n-aria-label="vault.switch">
             <svg viewBox="0 0 24 24" class="status-icon"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
             <span id="vault-name-label" data-i18n-text="vault.no_vault_label">No vault</span>
           </span>
         </div>
         <div class="status-right">
           <span class="status-item status-bar-item hidden" id="index-status" role="status" aria-live="polite"></span>
-          <span class="status-item status-bar-item hidden" id="view-mode-status" role="button" tabindex="0" data-action="cycle-view-mode" title="Switch view mode" data-i18n-title="view_mode.cycle_title"></span>
+          <span class="status-item status-bar-item hidden" id="view-mode-status" role="button" tabindex="0" data-action="cycle-view-mode" title="Switch view mode" aria-label="Switch view mode" data-i18n-title="view_mode.cycle_title" data-i18n-aria-label="view_mode.cycle_title"></span>
           <span class="status-item status-bar-item" id="backlink-count" title="Backlinks" data-i18n-title="panel.backlinks">0 backlinks</span>
           <span class="status-item status-bar-item hidden" id="property-count" title="Properties" data-i18n-title="properties.heading"></span>
           <span class="status-divider"></span>
@@ -369,7 +369,7 @@
   ═══════════════════════════════════════════ -->
   <template id="workspace-leaf-template">
     <div class="workspace-tabs">
-      <div class="tab-bar workspace-tab-header-container" data-role="tab-bar" role="tablist" aria-label="Note tabs"></div>
+      <div class="tab-bar workspace-tab-header-container" data-role="tab-bar" role="tablist" aria-label="Note tabs" data-i18n-aria-label="aria.note_tabs"></div>
       <div class="tab-strip-controls">
         <button class="tab-new" title="New tab (Cmd+T)" aria-label="New tab (Cmd+T)" data-action="new-tab" data-i18n-title="tabs.new_tab" data-i18n-aria-label="tabs.new_tab">
           <svg aria-hidden="true" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
@@ -408,7 +408,7 @@
                active tab has no frontmatter/tags or is a special view. Per-leaf
                (not a singular global): each pane can show a different file, so
                each pane shows that file's own properties. -->
-          <div class="properties-panel metadata-container hidden" data-role="properties-panel" aria-label="Note properties"></div>
+          <div class="properties-panel metadata-container hidden" data-role="properties-panel" aria-label="Note properties" data-i18n-aria-label="properties.heading"></div>
           <div class="editor-body" contenteditable="true" data-role="editor-body">
             <p data-i18n-text="welcome.body">Welcome to your Jasper vault. Start typing here...</p>
             <p data-i18n-text="welcome.body_app">This is the Jasper note-taking app UI.</p>
@@ -440,11 +440,11 @@
                  switch — the only graph-ctrl-btn wired up today; the other
                  four (Zoom in/out, Reset zoom, Fit to screen) remain
                  decorative stubs pending their own follow-up. -->
-            <button class="graph-ctrl-btn" title="Settings" aria-label="Graph filter settings" data-action="toggle-graph-filters"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
-            <button class="graph-ctrl-btn hidden" title="Zoom in" aria-label="Zoom in">+</button>
-            <button class="graph-ctrl-btn hidden" title="Reset zoom" aria-label="Reset zoom"><svg aria-hidden="true" viewBox="0 0 24 24"><polyline points="1 4 1 10 7 10"/><polyline points="23 20 23 14 17 14"/><path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 0 1 3.51 15"/></svg></button>
-            <button class="graph-ctrl-btn hidden" title="Fit to screen" aria-label="Fit to screen"><svg aria-hidden="true" viewBox="0 0 24 24"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg></button>
-            <button class="graph-ctrl-btn hidden" title="Zoom out" aria-label="Zoom out">−</button>
+            <button class="graph-ctrl-btn" title="Graph filter settings" aria-label="Graph filter settings" data-action="toggle-graph-filters" data-i18n-title="graph.filter_settings" data-i18n-aria-label="graph.filter_settings"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
+            <button class="graph-ctrl-btn hidden" title="Zoom in" aria-label="Zoom in" data-i18n-title="graph.zoom_in" data-i18n-aria-label="graph.zoom_in">+</button>
+            <button class="graph-ctrl-btn hidden" title="Reset zoom" aria-label="Reset zoom" data-i18n-title="graph.reset_zoom" data-i18n-aria-label="graph.reset_zoom"><svg aria-hidden="true" viewBox="0 0 24 24"><polyline points="1 4 1 10 7 10"/><polyline points="23 20 23 14 17 14"/><path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 0 1 3.51 15"/></svg></button>
+            <button class="graph-ctrl-btn hidden" title="Fit to screen" aria-label="Fit to screen" data-i18n-title="graph.fit_to_screen" data-i18n-aria-label="graph.fit_to_screen"><svg aria-hidden="true" viewBox="0 0 24 24"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg></button>
+            <button class="graph-ctrl-btn hidden" title="Zoom out" aria-label="Zoom out" data-i18n-title="graph.zoom_out" data-i18n-aria-label="graph.zoom_out">−</button>
           </div>
           <!-- Folder-color legend + filter popover. Populated on each open by
                _renderGraphFilters() (graph/filters.js) from the live
@@ -544,7 +544,7 @@
   <div class="modal-overlay hidden" id="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
     <div class="modal settings-modal">
       <button class="modal-close" data-action="close-settings" data-i18n-title="generic.close" data-i18n-aria-label="generic.close">×</button>
-      <div class="settings-sidebar" aria-label="Settings navigation">
+      <div class="settings-sidebar" aria-label="Settings navigation" data-i18n-aria-label="aria.settings_navigation">
         <input type="search" class="settings-global-search" id="settings-search" autocomplete="off" spellcheck="false" placeholder="Search settings..." aria-label="Search settings" aria-controls="settings-content" data-i18n-placeholder="settings.search_placeholder" data-i18n-aria-label="settings.search_label" />
         <div class="settings-section-label" id="settings-title" data-i18n-text="settings.section_workspace">Workspace</div>
         <div class="settings-tablist" role="tablist" aria-orientation="vertical" aria-labelledby="settings-title">
@@ -613,20 +613,20 @@
   <div class="tooltip hidden" id="tooltip" role="tooltip"></div>
 
   <!-- Quick Switcher modal -->
-  <div class="modal-overlay hidden" id="quick-switcher-modal" role="dialog" aria-modal="true" aria-label="Quick Switcher">
+  <div class="modal-overlay hidden" id="quick-switcher-modal" role="dialog" aria-modal="true" aria-label="Quick Switcher" data-i18n-aria-label="aria.quick_switcher">
     <div class="quick-switcher">
       <div class="qs-input-wrap">
-        <input type="text" id="qs-input" placeholder="Find or create a note..." aria-label="Find or create a note" autocomplete="off" />
+        <input type="text" id="qs-input" placeholder="Find or create a note..." aria-label="Find or create a note" data-i18n-placeholder="quick_switcher.placeholder" data-i18n-aria-label="quick_switcher.placeholder" autocomplete="off" />
       </div>
       <div id="qs-results"></div>
     </div>
   </div>
 
   <!-- Command Palette modal -->
-  <div class="modal-overlay hidden" id="command-palette-modal" role="dialog" aria-modal="true" aria-label="Command Palette">
+  <div class="modal-overlay hidden" id="command-palette-modal" role="dialog" aria-modal="true" aria-label="Command Palette" data-i18n-aria-label="aria.command_palette">
     <div class="quick-switcher">
       <div class="qs-input-wrap">
-        <input type="text" id="cp-input" placeholder="Type a command..." aria-label="Type a command" autocomplete="off" />
+        <input type="text" id="cp-input" placeholder="Type a command..." aria-label="Type a command" data-i18n-placeholder="command_palette.placeholder" data-i18n-aria-label="command_palette.placeholder" autocomplete="off" />
       </div>
       <div id="cp-results"></div>
     </div>
@@ -639,7 +639,7 @@
   <div class="modal-overlay hidden" id="new-note-modal" role="dialog" aria-modal="true" aria-labelledby="new-note-title">
     <div class="new-note-dialog">
       <h2 id="new-note-title" data-i18n-text="dialog.new_note_title">New note</h2>
-      <input type="text" id="new-note-input" placeholder="Note name..." aria-label="Note name" data-i18n-placeholder="dialog.new_note_placeholder" />
+      <input type="text" id="new-note-input" placeholder="Note name..." aria-label="Note name" data-i18n-placeholder="dialog.new_note_placeholder" data-i18n-aria-label="dialog.new_note_placeholder" />
       <div class="new-note-actions">
         <button class="settings-btn" data-action="cancel-new-note" data-i18n-text="generic.cancel">Cancel</button>
         <button class="settings-btn primary" data-action="confirm-new-note" data-i18n-text="generic.create">Create</button>
@@ -708,10 +708,18 @@
       <h2 class="help-dialog-title" id="help-modal-title" data-i18n-text="help.title">Keyboard Shortcuts</h2>
       <div class="help-shortcuts-list">
         <div class="help-shortcut-row"><span data-i18n-text="commands.create-new-note">Create new note</span><kbd>Cmd/Ctrl + N</kbd></div>
+        <div class="help-shortcut-row"><span data-i18n-text="commands.new-tab">New tab</span><kbd>Cmd/Ctrl + T</kbd></div>
+        <div class="help-shortcut-row"><span data-i18n-text="commands.close-tab">Close tab</span><kbd>Cmd/Ctrl + W</kbd></div>
+        <div class="help-shortcut-row"><span data-i18n-text="commands.close-pane">Close pane</span><kbd>Cmd/Ctrl + Shift + W</kbd></div>
         <div class="help-shortcut-row"><span data-i18n-text="commands.open-quick-switcher">Open quick switcher</span><kbd>Cmd/Ctrl + O</kbd></div>
         <div class="help-shortcut-row"><span data-i18n-text="commands.open-command-palette">Open command palette</span><kbd>Cmd/Ctrl + P</kbd></div>
         <div class="help-shortcut-row"><span data-i18n-text="commands.toggle-reading-view">Toggle reading view</span><kbd>Cmd/Ctrl + E</kbd></div>
         <div class="help-shortcut-row"><span data-i18n-text="commands.search-in-vault">Search in vault</span><kbd>Cmd/Ctrl + Shift + F</kbd></div>
+        <div class="help-shortcut-row"><span data-i18n-text="commands.toggle-bold">Toggle bold</span><kbd>Cmd/Ctrl + B</kbd></div>
+        <div class="help-shortcut-row"><span data-i18n-text="commands.toggle-italic">Toggle italic</span><kbd>Cmd/Ctrl + I</kbd></div>
+        <div class="help-shortcut-row"><span data-i18n-text="commands.increase-font-size">Increase font size</span><kbd>Cmd/Ctrl + =</kbd></div>
+        <div class="help-shortcut-row"><span data-i18n-text="commands.decrease-font-size">Decrease font size</span><kbd>Cmd/Ctrl + -</kbd></div>
+        <div class="help-shortcut-row"><span data-i18n-text="commands.reset-font-size">Reset font size</span><kbd>Cmd/Ctrl + 0</kbd></div>
         <div class="help-shortcut-row"><span data-i18n-text="commands.open-settings">Open settings</span><kbd>Cmd/Ctrl + ,</kbd></div>
       </div>
     </div>

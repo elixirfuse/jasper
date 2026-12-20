@@ -137,13 +137,13 @@ async function createAndOpenNote(name, displayName, content = '') {
     }
     renderFileTree();
     openFileInEditor(displayName, node.rel_path);
-    showToast(`Created: ${parts[parts.length - 1]}`);
+    showToast(I18n.t('toast.created', { name: parts[parts.length - 1] }));
     return true;
   } catch (e) {
     if (e && e.code === 'AlreadyExists') {
       openFileInEditor(displayName, rel); // already on disk — just open it
     } else {
-      showToast(`Create failed: ${e && (e.message || e.code) || e}`);
+      showToast(I18n.t('toast.create_failed', { reason: e && (e.message || e.code) || e }));
     }
     return false;
   }

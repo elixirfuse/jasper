@@ -49,7 +49,7 @@ function _ensurePublishModalDom() {
     <div class="publish-modal" id="publish-modal-dialog">
       <div class="publish-modal-header">
         <div class="publish-modal-title" id="publish-modal-title">${_escapeHtml(I18n.t('publish.title'))}</div>
-        <button type="button" class="publish-close-btn" id="publish-modal-close" aria-label="${_escapeHtml(I18n.t('generic.close'))}">&times;</button>
+        <button type="button" class="publish-close-btn" id="publish-modal-close" title="${_escapeHtml(I18n.t('generic.close'))}" aria-label="${_escapeHtml(I18n.t('generic.close'))}" data-i18n-title="generic.close" data-i18n-aria-label="generic.close">&times;</button>
       </div>
       <div class="publish-error-banner hidden" id="publish-error-banner"></div>
       <div class="publish-modal-body" id="publish-modal-body"></div>

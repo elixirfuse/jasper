@@ -132,7 +132,7 @@ async function saveActiveCanvasTab(tabId, leafId) {
       renderTabs(leaf.id);
     }
   } catch (err) {
-    showToast(`Canvas save failed: ${err.message || err.code}`);
+    showToast(I18n.t('toast.canvas_save_failed', { reason: err.message || err.code }));
   }
 }
 

@@ -101,7 +101,7 @@ function _loadCanvasTab(leafId, tab) {
         model = parseCanvasFile(text);
       } catch (err) {
         canvasLoadFailedTabs.add(tab.id);
-        showToast(`Canvas parse failed: ${err.message}`);
+        showToast(I18n.t('toast.canvas_parse_failed', { reason: err.message }));
       }
     }
 
@@ -127,7 +127,7 @@ function _loadCanvasTab(leafId, tab) {
       // cannot overwrite a file that may still hold content.
       canvasLoadFailedTabs.add(tab.id);
       tab.content = '';
-      showToast(`Open failed: ${err.message || err.code}`);
+      showToast(I18n.t('toast.open_failed', { reason: err.message || err.code }));
       render();
     });
 }
@@ -240,7 +240,7 @@ function _loadMarkdownTab(leafId, tab) {
     })
     .catch(err => {
       tab._loading = false;
-      showToast(`Open failed: ${err.message || err.code}`);
+      showToast(I18n.t('toast.open_failed', { reason: err.message || err.code }));
     });
 }
 

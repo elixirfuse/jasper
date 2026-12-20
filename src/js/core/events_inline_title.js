@@ -44,9 +44,9 @@ async function _commitInlineTitleRename(el) {
     tab.path = (res && res.new_rel) || newRel;
     el.textContent = base;
     if (res && res.link_rewrite_error) {
-      showToast(`Renamed, but link update failed: ${res.link_rewrite_error}`);
+      showToast(I18n.t('toast.rename_link_error', { reason: res.link_rewrite_error }));
     } else if (res && res.links_rewritten > 0) {
-      showToast(`Renamed and updated ${res.links_rewritten} link${res.links_rewritten !== 1 ? 's' : ''}.`);
+      showToast(I18n.t('toast.rename_updated_links', { count: res.links_rewritten }));
     }
     // Refresh the tree from the backend (paths/links changed), then the tabs.
     const nodes = await api.readVaultTree();
@@ -56,7 +56,7 @@ async function _commitInlineTitleRename(el) {
     renderTabs(leafId);
     requestSaveWorkspace();
   } catch (err) {
-    showToast(`Rename failed: ${err.message || err.code}`);
+    showToast(I18n.t('toast.rename_failed', { reason: err.message || err.code }));
     el.textContent = tab.title; // revert
   }
 }

@@ -313,7 +313,7 @@ function canvasAddLink(leafId, url) {
   const commitUrl = (raw) => {
     const safe = typeof _canvasSafeHttpUrl === 'function' ? _canvasSafeHttpUrl(raw) : null;
     if (!safe) {
-      if (typeof showToast === 'function') showToast('Enter a valid http:// or https:// URL');
+      if (typeof showToast === 'function') showToast(_ct('canvas.invalid_url', 'Enter a valid http:// or https:// URL'));
       return;
     }
     const d = CANVAS_CONFIG.defaultLinkNode;
@@ -358,7 +358,7 @@ function canvasAddGroup(leafId, rect) {
     y: box ? box.y : Math.round(pos.y - d.height / 2),
     width: box ? box.width : d.width,
     height: box ? box.height : d.height,
-    label: 'Group',
+    label: _ct('canvas.group_default', 'Group'),
     background: null,
     backgroundStyle: null,
     color: null,

@@ -82,7 +82,7 @@ function _ensureCanvasDom(state) {
   if (!wrapper) return;
   wrapper.classList.add('canvas-wrapper');
   wrapper.setAttribute('role', 'region');
-  wrapper.setAttribute('aria-label', 'Canvas');
+  wrapper.setAttribute('aria-label', _ct('canvas.aria_label', 'Canvas'));
   wrapper.tabIndex = -1;
   if (state._domReady && state.canvasEl && state.canvasEl.parentNode === wrapper) return;
 

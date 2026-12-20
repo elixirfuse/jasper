@@ -276,7 +276,7 @@ async function _canvasConvertTextToFile(leafId, state, node) {
   const safeBase = firstLine.replace(/[\\/:*?"<>|#^[\]]+/g, ' ').trim().slice(0, 60) || 'Untitled';
   const relPath = _canvasUniqueMdPath(safeBase);
   if (!window.__TAURI__ || typeof api === 'undefined' || typeof api.writeFile !== 'function') {
-    if (typeof showToast === 'function') showToast('Convert to note requires an active vault');
+    if (typeof showToast === 'function') showToast(_ct('canvas.convert_requires_vault', 'Convert to note requires an active vault'));
     return;
   }
   try {
@@ -292,7 +292,13 @@ async function _canvasConvertTextToFile(leafId, state, node) {
     if (typeof refreshFileTree === 'function') refreshFileTree();
     drawCanvasScene(state);
   } catch (err) {
-    if (typeof showToast === 'function') showToast(`Convert failed: ${err && (err.message || err.code) || err}`);
+    if (typeof showToast === 'function') {
+      const reason = err && (err.message || err.code) || err;
+      const msg = typeof I18n !== 'undefined' && I18n.t
+        ? I18n.t('canvas.convert_failed', { reason })
+        : `Convert failed: ${reason}`;
+      showToast(msg);
+    }
   }
 }
 

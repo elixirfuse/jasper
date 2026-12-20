@@ -72,7 +72,7 @@ async function renderVaultManagerList() {
           <span class="vault-row-name">${_escapeHtml(name)}${badge}</span>
           <span class="vault-row-path">${_escapeHtml(v.path)}</span>
         </div>
-        <button class="vault-row-remove" data-role="remove" title="Remove from list" data-i18n-title="vault.remove">×</button>
+        <button class="vault-row-remove" data-role="remove" title="Remove from list" aria-label="Remove from list" data-i18n-title="vault.remove" data-i18n-aria-label="vault.remove">×</button>
       </div>`;
   }).join('');
   translateDOMTree(list);

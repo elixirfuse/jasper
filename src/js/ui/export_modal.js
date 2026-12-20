@@ -55,7 +55,7 @@ function _ensureTransferModalDom() {
             <button type="button" class="transfer-tab active" role="tab" id="transfer-tab-export" data-transfer-tab="export" data-i18n-text="transfer.tab_export" aria-selected="true">${_escapeHtml(I18n.t('transfer.tab_export'))}</button>
           </div>
         </div>
-        <button type="button" class="transfer-close-btn" id="transfer-modal-close" data-i18n-title="generic.close" aria-label="${_escapeHtml(I18n.t('generic.close'))}">&times;</button>
+        <button type="button" class="transfer-close-btn" id="transfer-modal-close" title="${_escapeHtml(I18n.t('generic.close'))}" aria-label="${_escapeHtml(I18n.t('generic.close'))}" data-i18n-title="generic.close" data-i18n-aria-label="generic.close">&times;</button>
       </div>
       <div class="transfer-error-banner hidden" id="transfer-error-banner"></div>
       <div class="transfer-modal-body" id="transfer-modal-body"></div>

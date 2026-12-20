@@ -26,7 +26,7 @@ async function openTemplatePicker() {
   try {
     templates = await api.listTemplateFiles();
   } catch (err) {
-    showToast(`Template list failed: ${err && (err.message || err.code) || err}`);
+    showToast(I18n.t('toast.template_list_failed', { reason: err && (err.message || err.code) || err }));
     return;
   }
 
@@ -64,6 +64,7 @@ function _showTemplatePickerModal(templates, activeTab, activeLeaf) {
   `;
 
   document.body.appendChild(overlay);
+  if (typeof translateDOMTree === 'function') translateDOMTree(overlay);
 
   // Event listeners
   overlay.addEventListener('click', e => {
@@ -114,7 +115,7 @@ async function _insertTemplate(templatePath, activeTab, activeLeaf) {
   try {
     expansion = await api.expandTemplate(templatePath, title, atCursorStart);
   } catch (err) {
-    showToast(`Template error: ${err && (err.message || err.code) || err}`);
+    showToast(I18n.t('toast.template_error', { reason: err && (err.message || err.code) || err }));
     return;
   }
 
@@ -146,7 +147,7 @@ async function _insertTemplate(templatePath, activeTab, activeLeaf) {
       });
     }
   } catch (e) {
-    showToast(`Template insertion failed: ${e.message || e}`);
+    showToast(I18n.t('toast.template_insert_failed', { reason: e.message || e }));
     return;
   }
 

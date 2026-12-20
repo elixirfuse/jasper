@@ -175,14 +175,19 @@ function _openCanvasColorSubmenu(state, menuEl, targets) {
   const resetBtn = document.createElement('button');
   resetBtn.type = 'button';
   resetBtn.className = 'canvas-color-picker-item is-reset';
-  resetBtn.title = 'Default';
+  resetBtn.title = _ct('canvas.color_default', 'Default');
+  resetBtn.setAttribute('aria-label', resetBtn.title);
   resetBtn.addEventListener('click', (e) => { e.stopPropagation(); applyColor(null); });
   sub.appendChild(resetBtn);
 
+  const colorNames = { '1': 'Red', '2': 'Orange', '3': 'Yellow', '4': 'Green', '5': 'Cyan', '6': 'Purple' };
   for (const idx of ['1', '2', '3', '4', '5', '6']) {
     const sw = document.createElement('button');
     sw.type = 'button';
     sw.className = `canvas-color-picker-item mod-canvas-color-${idx}`;
+    const cLabel = _ct(`canvas.color_${idx}`, colorNames[idx]);
+    sw.title = cLabel;
+    sw.setAttribute('aria-label', cLabel);
     sw.style.setProperty('--canvas-color', CANVAS_COLOR_PRESETS[idx]);
     sw.addEventListener('click', (e) => { e.stopPropagation(); applyColor(idx); });
     sub.appendChild(sw);
@@ -190,9 +195,12 @@ function _openCanvasColorSubmenu(state, menuEl, targets) {
 
   const customWrap = document.createElement('label');
   customWrap.className = 'canvas-color-picker-item canvas-color-picker-custom';
+  const customLabel = _ct('canvas.color_custom', 'Custom color');
+  customWrap.title = customLabel;
   const input = document.createElement('input');
   input.type = 'color';
   input.value = '#c04a27';
+  input.setAttribute('aria-label', customLabel);
   input.addEventListener('change', (e) => { e.stopPropagation(); applyColor(input.value); });
   customWrap.appendChild(input);
   sub.appendChild(customWrap);
@@ -339,7 +347,7 @@ function _syncCanvasSelectionMenu(leafId, state) {
       }));
     } else if (n.type === 'group') {
       menu.appendChild(_makeCanvasBtn('edit', _ct('canvas.edit_label', 'Edit label'), () => {
-        _openCanvasInlinePrompt(state, 'Group label', n.label || '', val => {
+        _openCanvasInlinePrompt(state, _ct('canvas.group_label_placeholder', 'Group label'), n.label || '', val => {
           if (typeof _canvasSnapshot === 'function') _canvasSnapshot(state);
           n.label = val.trim();
           if (typeof scheduleCanvasSave === 'function') scheduleCanvasSave(leafId);

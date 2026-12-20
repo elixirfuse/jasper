@@ -211,7 +211,7 @@ async function popOutLeaf(leafId) {
   try {
     await api.openFloatingLeaf(snapshot, bounds);
   } catch (err) {
-    showToast(`Pop-out failed: ${err.message || err.code}`);
+    showToast(I18n.t('toast.popout_failed', { reason: err.message || err.code }));
     return; // leaf stays put, nothing torn down, nothing persisted
   }
 
@@ -351,7 +351,7 @@ function renderTabs(leafId) {
     const icon = (registeredView && registeredView.icon) || TAB_ICONS[tab.icon] || TAB_ICONS.md;
     el.innerHTML = `
       ${icon}<span class="tab-title workspace-tab-header-inner-title">${_escapeHtml(displayTitle)}${tab.dirty ? ' •' : ''}</span>
-      ${isActive ? `<button class="tab-close workspace-tab-header-inner-close-button" title="${I18n.t("commands.close-tab")}" data-i18n-title="commands.close-tab" data-i18n-aria-label="commands.close-tab">×</button>` : ''}
+      ${isActive ? `<button class="tab-close workspace-tab-header-inner-close-button" title="${_escapeHtml(I18n.t("commands.close-tab"))}" aria-label="${_escapeHtml(I18n.t("commands.close-tab"))}" data-i18n-title="commands.close-tab" data-i18n-aria-label="commands.close-tab">×</button>` : ''}
     `;
     bar.insertBefore(el, newTabBtn);
   });
@@ -501,7 +501,7 @@ function openFileInEditor(name, path, lineNo, opts) {
         tab.content = text;
         tab._version = (tab._version || 0) + 1;
       })
-        .catch(err => showToast(`Open failed: ${err.message || err.code}`));
+        .catch(err => showToast(I18n.t('toast.open_failed', { reason: err.message || err.code })));
     }
     return;
   }
@@ -535,7 +535,7 @@ function openFileInEditor(name, path, lineNo, opts) {
         })
         .catch(err => {
           tab._loading = false;
-          showToast(`Open failed: ${err.message || err.code}`);
+          showToast(I18n.t('toast.open_failed', { reason: err.message || err.code }));
         });
     }
 

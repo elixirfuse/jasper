@@ -79,3 +79,63 @@ test('allowlist has no stale entries', () => {
   }
   expect(stale).toEqual([]);
 });
+
+test('all static i18n keys in index.html and js/ exist in en.js and every locale', () => {
+  const en = load('en');
+  const enKeys = new Set(Object.keys(en));
+  const srcRoot = path.resolve(__dirname, '..');
+
+  function walk(dir, out = []) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === 'tests' || entry.name === 'vendor' || entry.name === 'translations') continue;
+        walk(p, out);
+      } else if (/\.(html|js)$/.test(entry.name)) {
+        out.push(p);
+      }
+    }
+    return out;
+  }
+
+  const missingInEn = [];
+  for (const f of walk(srcRoot)) {
+    const text = fs.readFileSync(f, 'utf8');
+    const rel = path.relative(srcRoot, f);
+    let m;
+    const reT = /I18n\.t\(\s*["']([a-z0-9_.-]+)["']/gi;
+    while ((m = reT.exec(text)) !== null) {
+      if (!m[1].endsWith('.') && !enKeys.has(m[1])) missingInEn.push(`${rel}: ${m[1]}`);
+    }
+    const reAttr = /data-i18n-(?:text|title|placeholder|aria-label)=["']([a-z0-9_.-]+)["']/gi;
+    while ((m = reAttr.exec(text)) !== null) {
+      if (!enKeys.has(m[1])) missingInEn.push(`${rel}: ${m[1]}`);
+    }
+  }
+  expect(missingInEn, 'static i18n keys missing from en.js').toEqual([]);
+
+  for (const locale of locales) {
+    const t = load(locale);
+    const missing = [...enKeys].filter(k => !(k in t));
+    expect(missing, `keys missing in ${locale}.js`).toEqual([]);
+  }
+});
+
+test('icon-only buttons in index.html have title and aria-label', () => {
+  const html = fs.readFileSync(path.resolve(__dirname, '..', 'index.html'), 'utf8');
+  const btnRe = /<button\b([^>]*)>([\s\S]*?)<\/button>/g;
+  const bad = [];
+  let m;
+  while ((m = btnRe.exec(html)) !== null) {
+    const attrs = m[1];
+    const inner = m[2].replace(/<svg[\s\S]*?<\/svg>/g, '').replace(/<[^>]+>/g, '').trim();
+    if (!inner || /^[×✕+\-−⋯•↺▾▸↑↓←→Aaⓘ&times;&minus;]+$/.test(inner)) {
+      const hasTitle = /title=|data-i18n-title=/.test(attrs);
+      const hasAria = /aria-label=|data-i18n-aria-label=/.test(attrs);
+      if (!hasTitle || !hasAria) {
+        bad.push(attrs.trim().slice(0, 80));
+      }
+    }
+  }
+  expect(bad, 'icon-only buttons missing title or aria-label').toEqual([]);
+});

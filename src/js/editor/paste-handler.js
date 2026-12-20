@@ -259,7 +259,10 @@ export async function _handleHtmlPaste(html, view, event, onPaste) {
       const truncated = fallback.slice(0, _MAX_HTML_PASTE_BYTES);
       _insertAtSelection(view, truncated);
       if (typeof showToast === "function") {
-        showToast(`Paste truncated to ${_MAX_HTML_PASTE_BYTES} characters`);
+        const msg = typeof I18n !== "undefined" && I18n.t
+          ? I18n.t("toast.paste_truncated", { limit: _MAX_HTML_PASTE_BYTES })
+          : `Paste truncated to ${_MAX_HTML_PASTE_BYTES} characters`;
+        showToast(msg);
       }
       return;
     }

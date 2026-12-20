@@ -129,7 +129,7 @@ function _applyWatcherChangeToTabs(rel_path) {
   if (dirty) {
     // Never clobber unsaved edits — toast and let the user resolve.
     const label = dirty.t.title || rel_path;
-    showToast(`"${label}" was changed externally. Save or discard your edits to sync.`);
+    showToast(I18n.t('toast.external_change_conflict', { name: label }));
   }
   // Refresh every CLEAN open tab pointing at the changed file: its cached
   // tab.content / reading-view HTML are now stale relative to disk. The md
@@ -353,7 +353,7 @@ async function _handleCliOpenVault(vaultId) {
     renderFileTree();
     renderTabs();
   } catch (err) {
-    showToast(`CLI: open vault failed: ${err.message || err.code || err}`);
+    showToast(I18n.t('toast.cli_open_vault_failed', { reason: err.message || err.code || err }));
   }
 }
 

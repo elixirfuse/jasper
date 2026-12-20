@@ -539,7 +539,7 @@ async function handleEditorPaste(leafId, payload) {
   try {
     node = await api.createAttachment(rel, bytes);
   } catch (err) {
-    showToast(`Attachment paste failed: ${err.message || err.code}`);
+    showToast(I18n.t('toast.attachment_paste_failed', { reason: err.message || err.code }));
     return;
   }
 
@@ -558,7 +558,7 @@ async function handleEditorPaste(leafId, payload) {
   // writes into an orphaned node, so re-check liveness and swallow a late fail.
   const live = view && view.dom && view.dom.isConnected && typeof view.dispatch === 'function';
   if (!live) {
-    showToast(`Attachment saved as ${justName}; editor closed before the link was inserted`);
+    showToast(I18n.t('toast.attachment_saved_editor_closed', { name: justName }));
     return;
   }
   try {
@@ -568,7 +568,7 @@ async function handleEditorPaste(leafId, payload) {
       selection: { anchor: sel.from + insert.length },
     });
   } catch (_e) {
-    showToast(`Attachment saved as ${justName}; editor closed before the link was inserted`);
+    showToast(I18n.t('toast.attachment_saved_editor_closed', { name: justName }));
   }
 }
 
@@ -636,6 +636,6 @@ async function saveActiveTab(tabId, leafId) {
     }
   } catch (err) {
     // Keep dirty=true so the next debounce retries; surface the failure.
-    showToast(`Save failed: ${err.message || err.code}`);
+    showToast(I18n.t('toast.save_failed', { reason: err.message || err.code }));
   }
 }

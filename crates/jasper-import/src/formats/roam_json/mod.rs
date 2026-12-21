@@ -458,13 +458,16 @@ impl RoamJsonImporter {
             ),
             ("views".to_string(), Yaml::List(vec![view])),
         ]);
-        let path = if parent.is_empty() {
+        let mut path = if parent.is_empty() {
             format!("{graph_name}.base")
         } else {
             format!("{parent}/{graph_name}.base")
         };
-        // Skip mode leaves an earlier import's view (the user may have
-        // edited it) instead of overwriting it.
+        // The user may have edited an earlier import's view, so Create a
+        // copy writes beside it and Skip leaves it alone.
+        if base.duplicates() == DuplicateHandling::CreateCopy {
+            path = base.unique_path(vault, &parent, &format!("{graph_name}.base"));
+        }
         if base.duplicates() == DuplicateHandling::Skip && vault.exists(&path) {
             ctx.report_skipped(&path, Some("already exists".to_string()));
             return;
@@ -1032,6 +1035,33 @@ mod tests {
             ]
             .join("\n")
         );
+    }
+
+    #[test]
+    fn a_copy_mode_reimport_keeps_an_edited_table_view() {
+        let source = graph_source(
+            "MyGraph",
+            &[json!({ "title": "Dune", "uid": "dune", "children": [
+                { "string": "Status:: read", "uid": "b1" },
+            ]})],
+        );
+        let vault = MemoryVaultWriter::new();
+        let opts = ImportOptions {
+            output_folder: "Roam".to_string(),
+            ..Default::default()
+        };
+        let import = || {
+            RoamJsonImporter
+                .import(&ImportContext::new(), &source, &opts, &vault)
+                .expect("import succeeds")
+        };
+        import();
+        vault
+            .write_file("Roam/MyGraph.base", b"my view", FileTimes::default())
+            .unwrap();
+        import();
+        assert_eq!(vault.read_file("Roam/MyGraph.base").unwrap(), b"my view");
+        assert!(vault.exists("Roam/MyGraph 1.base"));
     }
 
     #[test]

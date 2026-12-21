@@ -563,6 +563,41 @@ fn writes_a_repeated_bear2bk_attachment_only_once_across_selected_exports() {
     assert!(vault_text(&vault, "Bear/NOTE.md").contains("![](Bear/shared.png)"));
 }
 
+/// One backup holding a single attachment per bundle, imported whole.
+fn import_assets(assets: &[(&str, u8)]) -> (ImportContext, MemoryVaultWriter) {
+    let mut entries = Vec::new();
+    for (index, (name, byte)) in assets.iter().enumerate() {
+        entries.push((
+            format!("N{index}.textbundle/text.md"),
+            format!("![](assets/{name})").into_bytes(),
+        ));
+        entries.push((format!("N{index}.textbundle/assets/{name}"), vec![*byte]));
+    }
+    run_import(vec![zip_entry(
+        "Backup.bear2bk",
+        crate::zipio::write_zip(&entries).expect("zip"),
+    )])
+}
+
+#[test]
+fn attachment_names_equal_after_colons_are_stripped_keep_their_own_files() {
+    // The free-name search ran on `1:2.png`, then the colon was dropped, so
+    // the result could be a name already handed out.
+    let (_, vault) = import_assets(&[("12.png", 1), ("1:2.png", 2)]);
+    assert_eq!(vault.read_file("Bear/12.png").unwrap(), [1]);
+    assert_eq!(vault.read_file("Bear/12 1.png").unwrap(), [2]);
+    assert!(vault_text(&vault, "Bear/N1.md").contains("Bear/12%201.png"));
+}
+
+#[test]
+fn attachment_names_differing_only_in_case_keep_their_own_files() {
+    // One file on macOS and Windows disks.
+    let (_, vault) = import_assets(&[("Photo.png", 1), ("photo.png", 2)]);
+    assert_eq!(vault.read_file("Bear/Photo.png").unwrap(), [1]);
+    assert_eq!(vault.read_file("Bear/photo 1.png").unwrap(), [2]);
+    assert!(!vault.exists("Bear/photo.png"));
+}
+
 #[test]
 fn non_backup_entries_are_ignored() {
     let ctx = ImportContext::new();

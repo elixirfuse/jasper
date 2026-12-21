@@ -13,7 +13,8 @@ use super::super::store::{
 };
 use super::{
     classify, create_new, decode, io, parse_entries, read_prefix, wait, Finished, GitStore,
-    EMPTY_TREE, MAX_CAPTURE, NETWORK_TIMEOUT, PENDING_REF, PUSH_ATTEMPTS, SCRATCH_IDS, TIMEOUT,
+    EMPTY_TREE, MAX_CAPTURE, MAX_LISTING, NETWORK_TIMEOUT, PENDING_REF, PUSH_ATTEMPTS, SCRATCH_IDS,
+    TIMEOUT,
 };
 
 impl GitStore {
@@ -157,39 +158,33 @@ impl GitStore {
             .nth(1)
             .map_or_else(|| EMPTY_TREE.to_owned(), str::to_owned);
         let diff = self.git(
-            &[
-                "diff-tree",
-                "-r",
-                "-z",
-                "--no-renames",
-                "--name-status",
-                &base,
-                commit,
-            ],
+            &["diff-tree", "-r", "-z", "--no-renames", &base, commit],
             b"",
-            MAX_CAPTURE,
+            MAX_LISTING,
         )?;
-        let tree = format!("{commit}^{{tree}}");
         let mut fields = diff.split(|b| *b == 0).filter(|field| !field.is_empty());
         let mut overlay = BTreeMap::new();
-        while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+        // `:oldmode mode oldsha sha status NUL path NUL`. The blob id is taken
+        // from here: one lookup per path is a process each, minutes for the
+        // first push of a large vault and started over at every launch. `T` is
+        // a file written where the remote had a link.
+        while let (Some(change), Some(path)) = (fields.next(), fields.next()) {
             let Some(path) = std::str::from_utf8(path)
                 .ok()
                 .filter(|path| is_allowed_key(path))
             else {
                 continue;
             };
-            match status {
-                b"D" => {
+            let change = String::from_utf8_lossy(change);
+            let change: Vec<&str> = change.split(' ').collect();
+            match change[..] {
+                [_, _, _, _, "D"] => {
                     overlay.insert(path.to_owned(), None);
                 }
-                b"A" | b"M" => match self.lookup(&tree, path)? {
-                    Some((sha, false)) => {
-                        overlay.insert(path.to_owned(), Some(sha));
-                    }
-                    _ => return Err(io("the unpushed commit holds something that is not a file")),
-                },
-                _ => {}
+                [_, "100644", _, sha, "A" | "M" | "T"] if is_sha(sha) => {
+                    overlay.insert(path.to_owned(), Some(sha.to_owned()));
+                }
+                _ => return Err(io("the unpushed commit holds something that is not a file")),
             }
         }
         let mut state = self.lock();
@@ -369,7 +364,7 @@ impl ObjectStore for GitStore {
         let head = self.current_head()?;
         let tree = self.tree(head.as_deref())?;
         let listed = if prefix.is_empty() {
-            self.git(&["ls-tree", "--long", "-z", &tree], b"", MAX_CAPTURE)?
+            self.git(&["ls-tree", "--long", "-z", &tree], b"", MAX_LISTING)?
         } else {
             // The trailing slash lists what is inside the folder rather than
             // the folder's own entry, and `:(literal)` keeps a `*` or `[` in
@@ -378,7 +373,7 @@ impl ObjectStore for GitStore {
             self.git(
                 &["ls-tree", "--long", "-z", &tree, "--", &spec],
                 b"",
-                MAX_CAPTURE,
+                MAX_LISTING,
             )?
         };
         let mut infos: BTreeMap<String, ObjectInfo> = parse_entries(&listed)

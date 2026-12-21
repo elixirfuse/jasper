@@ -803,6 +803,102 @@ const FIXTURE_CANVAS = JSON.stringify({
     if (hadTauri === undefined) delete window.__TAURI__;
   }
 
+  // "Convert to note" makes a NEW file; write_file refuses a missing one.
+  {
+    const made = {};
+    const oldApi = window.api, oldTauri = window.__TAURI__, oldToast = window.showToast;
+    window.__TAURI__ = window.__TAURI__ || {};
+    window.showToast = () => {};
+    window.api = {
+      writeFile: p => (p in made ? Promise.resolve() : Promise.reject({ code: 'NotFound' })),
+      createNote: (p, text) => { made[p] = text; return Promise.resolve({ rel_path: p }); },
+    };
+    const node = { id: 'conv', type: 'text', text: 'Idea\nbody', x: 0, y: 0, width: 10, height: 10 };
+    const cs = { model: { nodes: [node], edges: [] }, _nodeEls: new Map() };
+    const draw = window.drawCanvasScene, save = window.scheduleCanvasSave, snap = window._canvasSnapshot;
+    window.drawCanvasScene = window.scheduleCanvasSave = window._canvasSnapshot = () => {};
+    await _canvasConvertTextToFile('conv-leaf', cs, node);
+    window.drawCanvasScene = draw; window.scheduleCanvasSave = save; window._canvasSnapshot = snap;
+    assert('convert to note creates the note and points the card at it',
+      node.type === 'file' && made[node.file] === 'Idea\nbody', JSON.stringify(node));
+    window.api = oldApi; window.showToast = oldToast;
+    if (oldTauri === undefined) delete window.__TAURI__;
+  }
+
+  // ── Data loss (2026-12-21): a save never updated tab.content, so mounting
+  // the tab again showed the text it was opened with and the next edit wrote
+  // that over the file. Drives _loadCanvasTab / the registered mount.
+  {
+    const disk = { 'R.canvas': '' };
+    window.api = {
+      readFile: p => Promise.resolve(disk[p]),
+      writeFile: (p, d) => { disk[p] = d; return Promise.resolve(); },
+    };
+    window.renderTabs = () => {};
+    window.showToast = () => {};
+    const tick = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
+    const L = 'leaf-loading-test';
+    const tab = { id: 'remount-tab', type: 'canvas', path: 'R.canvas', content: null, dirty: false };
+    const leaf = { id: L, kind: 'leaf', tabs: [tab], activeTabId: 'remount-tab' };
+    window.state = { workspace: { root: leaf, activeLeafId: L } };
+    window.findNodeById = (node, id) => (node && node.id === id ? node : null);
+    window.unmountEditor = window.unmountEditor || (() => {});
+    window._teardownGraph = window._teardownGraph || (() => {});
+    const card = id => ({ id, type: 'text', text: id, x: 0, y: 0, width: 10, height: 10 });
+    const sceneEl = document.querySelector(`.workspace-leaf[data-leaf-id="${L}"] [data-role="canvas-scene"]`);
+    const ids = () => ((_canvasStateFor(L) || { model: { nodes: [] } }).model.nodes).map(n => n.id).join();
+
+    _loadCanvasTab(L, tab);
+    await tick();
+    mountCanvasScene(L, sceneEl, container, { nodes: [card('one')], edges: [] }, { tabId: tab.id });
+    scheduleCanvasSave(L);
+    flushCanvasSave(L);
+    await tick();
+    disposeCanvasLeaf(L);          // switched to a note in this pane
+    _loadCanvasTab(L, tab);        // and back
+    await tick();
+    assert('a canvas mounted again after a save shows the saved cards', ids() === 'one', 'ids=' + ids());
+
+    // A pane split re-mounts the same tab while its 500 ms save is pending.
+    _canvasStateFor(L)?.model.nodes.push(card('two'));
+    scheduleCanvasSave(L);
+    getView('canvas').mount(L, tab);
+    await tick();
+    assert('a re-mount with a save pending keeps the unsaved card', ids() === 'one,two', 'ids=' + ids());
+    flushCanvasSave(L);
+    await tick();
+    assert('the pending save then writes both cards', JSON.parse(disk['R.canvas'] || '{"nodes":[]}').nodes.length === 2, disk['R.canvas']);
+
+    // The editor's save entry point (used by a rename) must write the live
+    // model, and must hold while the file is being renamed.
+    _canvasStateFor(L)?.model.nodes.push(card('three'));
+    scheduleCanvasSave(L);
+    clearTimeout(canvasSaveTimers.get(L)); canvasSaveTimers.delete(L);
+    tab._renaming = true;
+    await saveActiveCanvasTab(tab.id, L);
+    assert('a canvas save waits while its file is being renamed', JSON.parse(disk['R.canvas']).nodes.length === 2 && tab.dirty);
+    delete tab._renaming;
+
+    // Write fails while the pane moves on: the text must survive on the tab.
+    const okWrite = window.api.writeFile;
+    window.api.writeFile = () => Promise.reject(new Error('disk full'));
+    canvasSaveTimers.set(L, setTimeout(() => {}, 9999));
+    disposeCanvasLeaf(L);
+    await tick();
+    window.api.writeFile = okWrite;
+    assert('a failed save leaves the tab dirty', tab.dirty === true);
+    await saveActiveCanvasTab(tab.id, L);
+    assert('a dirty canvas with no live scene can still be saved', JSON.parse(disk['R.canvas']).nodes.length === 3, disk['R.canvas']);
+
+    // Repaired on disk: saves must work again.
+    canvasLoadFailedTabs.add(tab.id);
+    tab.dirty = false;
+    _loadCanvasTab(L, tab);
+    await tick();
+    assert('a canvas that parses again is no longer save-blocked', !canvasLoadFailedTabs.has(tab.id));
+    disposeCanvasLeaf(L);
+  }
+
   printResults();
 })();
 </script>

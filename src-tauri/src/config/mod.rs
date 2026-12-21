@@ -36,6 +36,8 @@
 //! can still read it). Legacy global appearance values are lifted into the
 //! first-opened vault's `.jasper/appearance.json` by [`crate::vault_config`].
 
+/// Keeps a config file that did not load when defaults replace it.
+mod aside;
 /// Global date/time display preferences (format, first weekday, 24h clock).
 pub mod datetime;
 /// Pre-init software rendering flags from `jasper.json` (`disable_gpu`).
@@ -65,6 +67,7 @@ pub use registry::{
 pub use types::{FrameStyle, GlobalConfig, Settings, SettingsError, VaultEntry, WindowState};
 pub use window::{delete_window_state, load_window_state, save_window_state};
 
+pub(crate) use aside::note_load;
 #[cfg(test)]
 pub(crate) use io::persist_to;
 pub(crate) use io::{atomic_write_json, persist, read_capped_json};

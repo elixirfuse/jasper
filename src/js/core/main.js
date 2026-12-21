@@ -78,13 +78,15 @@ async function _bootFloatingWindow() {
   translateDOMTree(document.body);
 
   // Config/hotkey hot-reload keeps this window's appearance in sync with the
-  // main window. The vault-tree and workspace watchers are deliberately not
-  // registered here: there's no file tree to refresh, and the workspace
-  // watcher would overwrite this window's single-leaf state.workspace with
+  // main window. The full vault-tree and workspace watchers are deliberately
+  // not registered here: there's no file tree to refresh (open tabs follow
+  // changes through the tab-only listener), and the workspace watcher would overwrite this window's single-leaf state.workspace with
   // the vault's full layout the next time the main window saves it.
   registerConfigWatcherListener();
   registerHotkeysWatcherListener();
   registerThemesWatcherListener();
+  registerTabOnlyWatcherListener();
+  registerOwnWriteListeners();
   if (typeof registerSnippetsWatcherListener === 'function') registerSnippetsWatcherListener();
   if (typeof registerPluginDataWatcherListener === 'function') registerPluginDataWatcherListener();
   if (typeof registerSettingsChangedListener === 'function') registerSettingsChangedListener();
@@ -304,6 +306,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Register the filesystem-watcher event listeners after initial render.
   registerWatcherListener();
+  registerOwnWriteListeners();
   registerConfigWatcherListener();
   registerHotkeysWatcherListener();
   registerWorkspaceWatcherListener();

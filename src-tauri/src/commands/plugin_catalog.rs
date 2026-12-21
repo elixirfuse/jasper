@@ -3,6 +3,7 @@
 //! [`super::plugins::install_plugin_from_dir`] so synced `data.json`
 //! quarantine and the per-device SHA-256 trust gate apply unchanged.
 
+use super::helpers::{blocking, jasper_job};
 use super::plugins::{install_plugin_from_dir, sha256_hex, trusted_ids_for_open_vault};
 use crate::plugin_catalog::compat::{self, Compat};
 use crate::plugin_catalog::flags::{self, Deprecations, Removed};
@@ -213,20 +214,29 @@ pub async fn plugin_catalog_install(
         .await
         .map_err(io)?;
 
-    let result = downloaded.and_then(|(compat, main_hash)| {
-        // The user may have switched vaults during the download.
-        if state.vault_root().as_deref() != Some(root.as_path()) {
-            return Err(VaultError::NoVault);
+    let job_tmp = tmp.clone();
+    let result = match downloaded {
+        Err(e) => Err(e),
+        Ok((compat, main_hash)) => {
+            blocking(move || {
+                let trusted = trusted_ids_for_open_vault(&state);
+                jasper_job(&state, move |now| {
+                    // The user may have switched vaults during the download.
+                    if now != root.as_path() {
+                        return Err(VaultError::NoVault);
+                    }
+                    let manifest =
+                        install_plugin_from_dir(now, &job_tmp.to_string_lossy(), &trusted)?;
+                    Ok(CatalogInstall {
+                        manifest,
+                        compat,
+                        main_hash,
+                    })
+                })
+            })
+            .await
         }
-        let trusted = trusted_ids_for_open_vault(&state);
-        install_plugin_from_dir(&root, &tmp.to_string_lossy(), &trusted).map(|manifest| {
-            CatalogInstall {
-                manifest,
-                compat,
-                main_hash,
-            }
-        })
-    });
+    };
     let _ = std::fs::remove_dir_all(&tmp);
     result
 }

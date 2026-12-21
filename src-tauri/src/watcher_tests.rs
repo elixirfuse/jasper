@@ -173,3 +173,75 @@ fn stale_watcher_does_not_revive_into_new_cache() {
         before
     );
 }
+
+#[test]
+fn own_writes_are_announced_apart_from_outside_changes() {
+    let raw = vec![
+        ("modified", "Own.md".to_owned()),
+        ("modified", "Own.md".to_owned()),
+        ("modified", "Theirs.md".to_owned()),
+        ("modified", "Board.canvas".to_owned()),
+        ("modified", "pic.png".to_owned()),
+        ("modified", ".jasper/note.md".to_owned()),
+    ];
+    let now = Instant::now();
+    let written = vec![
+        ("Own.md".to_owned(), now),
+        ("Board.canvas".to_owned(), now),
+        ("pic.png".to_owned(), now),
+    ];
+    let emitted = filter_watcher_batch(&raw, &written, now);
+    assert_eq!(
+        own_text_changes(&raw, &emitted),
+        ["Own.md", "Board.canvas"],
+        "each once; outside changes, media and app files excluded"
+    );
+}
+
+#[test]
+fn renames_atomic_saves_and_folder_moves_reach_the_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::create_dir(root.join("Old")).unwrap();
+    std::fs::write(root.join("Old/in.md"), "inside").unwrap();
+    std::fs::write(root.join("a.md"), "one").unwrap();
+    std::fs::write(root.join("saved.md"), "before").unwrap();
+    let cache = RwLock::new(MetadataCache::build(&root).unwrap());
+    let indexed = || {
+        let mut v: Vec<String> = cache.read().unwrap().files.keys().cloned().collect();
+        v.sort();
+        v
+    };
+    let hash = |rel: &str| {
+        let c = cache.read().unwrap();
+        c.content_hash(rel).map(str::to_owned)
+    };
+
+    // Another program renames a note and saves one through a temp file.
+    std::fs::rename(root.join("a.md"), root.join("b.md")).unwrap();
+    let before = hash("saved.md");
+    std::fs::write(root.join("saved.md"), "after, longer").unwrap();
+    let batch = ["a.md", "b.md", "saved.md"].map(|p| ("renamed", p.to_owned()));
+    reindex_batch(&root, &cache, &batch, &live_gen());
+    assert_eq!(indexed(), ["Old/in.md", "b.md", "saved.md"]);
+    assert_ne!(hash("saved.md"), before, "still the text before the save");
+
+    // A folder move names only the folder.
+    std::fs::rename(root.join("Old"), root.join("New")).unwrap();
+    let batch = ["Old", "New"].map(|p| ("renamed", p.to_owned()));
+    reindex_batch(&root, &cache, &batch, &live_gen());
+    assert_eq!(indexed(), ["New/in.md", "b.md", "saved.md"]);
+
+    // Lost events: the whole vault is compared with the disk.
+    std::fs::remove_file(root.join("b.md")).unwrap();
+    std::fs::write(root.join("c.md"), "new").unwrap();
+    reindex_batch(&root, &cache, &[("other", String::new())], &live_gen());
+    assert_eq!(indexed(), ["New/in.md", "c.md", "saved.md"]);
+
+    // A vault that went away is not an emptied vault.
+    let away = root.with_extension("away");
+    std::fs::rename(&root, &away).unwrap();
+    reindex_batch(&root, &cache, &[("removed", String::new())], &live_gen());
+    assert_eq!(indexed().len(), 3);
+    std::fs::rename(&away, &root).unwrap();
+}

@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io::Read;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 use walkdir::WalkDir;
 
@@ -48,6 +49,7 @@ fn to_unix_ms(t: std::io::Result<std::time::SystemTime>) -> Option<i64> {
 pub struct FsVaultReader {
     root: PathBuf,
     name: String,
+    unlisted: Mutex<Vec<(String, String)>>,
 }
 
 impl FsVaultReader {
@@ -67,7 +69,29 @@ impl FsVaultReader {
         Ok(Self {
             root: canonical,
             name,
+            unlisted: Mutex::new(Vec::new()),
         })
+    }
+
+    /// What the last [`VaultReader::list_files`] had to leave out of `scope`,
+    /// as `(path, reason)`: folders it may not open, names that are not portable.
+    /// An export must report these, or a "complete" backup lacks them silently.
+    pub fn unlisted(&self, scope: &ExportScope) -> Vec<(String, String)> {
+        let folder = match scope {
+            ExportScope::Vault => "",
+            ExportScope::Folder(folder) => folder.trim_matches('/'),
+            // Named notes that are missing are an error of their own.
+            ExportScope::SingleNote(_) | ExportScope::Notes(_) => return Vec::new(),
+        };
+        let inside = |path: &str| {
+            path.strip_prefix(folder)
+                .is_some_and(|rest| folder.is_empty() || rest.is_empty() || rest.starts_with('/'))
+        };
+        let all = self.unlisted.lock().unwrap_or_else(|e| e.into_inner());
+        all.iter()
+            .filter(|(path, _)| inside(path))
+            .cloned()
+            .collect()
     }
 
     fn resolve_contained(&self, rel_path: &str) -> Result<PathBuf> {
@@ -125,6 +149,7 @@ impl VaultReader for FsVaultReader {
 
     fn list_files(&self) -> Result<Vec<VaultFileEntry>> {
         let mut entries = Vec::new();
+        let mut unlisted = Vec::new();
         let walker = WalkDir::new(&self.root)
             .follow_links(false)
             .max_open(10)
@@ -132,8 +157,14 @@ impl VaultReader for FsVaultReader {
             .filter_entry(|e| e.depth() == 0 || !is_hidden_or_config(e.file_name()));
 
         for entry in walker {
-            let Ok(entry) = entry else {
-                continue;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(err) => {
+                    let path = err.path().unwrap_or(&self.root);
+                    let rel = path.strip_prefix(&self.root).unwrap_or(path);
+                    unlisted.push((rel.to_string_lossy().into_owned(), err.to_string()));
+                    continue;
+                }
             };
             if entry.depth() == 0 {
                 continue;
@@ -149,15 +180,22 @@ impl VaultReader for FsVaultReader {
                 .map(|c| c.as_os_str().to_string_lossy().into_owned())
                 .collect::<Vec<_>>()
                 .join("/");
-            if rel_path.is_empty()
-                || rel_path
-                    .split('/')
-                    .any(|s| validate_component_name(OsStr::new(s)).is_err())
-            {
+            if rel_path.is_empty() {
                 continue;
             }
-            let Ok(meta) = entry.metadata() else {
+            let bad_name = rel_path
+                .split('/')
+                .find_map(|s| validate_component_name(OsStr::new(s)).err());
+            if let Some(err) = bad_name {
+                unlisted.push((rel_path, err.to_string()));
                 continue;
+            }
+            let meta = match entry.metadata() {
+                Ok(meta) => meta,
+                Err(err) => {
+                    unlisted.push((rel_path, err.to_string()));
+                    continue;
+                }
             };
             let is_markdown = rel_path.to_ascii_lowercase().ends_with(".md");
             entries.push(VaultFileEntry {
@@ -169,6 +207,7 @@ impl VaultReader for FsVaultReader {
             });
         }
         entries.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+        *self.unlisted.lock().unwrap_or_else(|e| e.into_inner()) = unlisted;
         Ok(entries)
     }
 
@@ -333,5 +372,40 @@ pub fn select_scope_files<'a>(
             }
             Ok(out)
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_an_export_cannot_carry_are_named() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("sub/locked")).unwrap();
+        std::fs::write(dir.path().join("ok.md"), "x").unwrap();
+        std::fs::write(dir.path().join("sub/a:b.md"), "x").unwrap();
+        let locked = dir.path().join("sub/locked");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let root_user = std::fs::read_dir(&locked).is_ok(); // CI containers
+
+        let reader = FsVaultReader::new(dir.path()).unwrap();
+        let listed = reader.list_files().unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(listed.len(), 1);
+        let names = |scope: &ExportScope| -> Vec<String> {
+            let mut v: Vec<_> = reader.unlisted(scope).into_iter().map(|(p, _)| p).collect();
+            v.sort();
+            v
+        };
+        let mut want = vec!["sub/a:b.md".to_string()];
+        if !root_user {
+            want.push("sub/locked".into());
+        }
+        assert_eq!(names(&ExportScope::Vault), want);
+        assert_eq!(names(&ExportScope::Folder("sub".into())), want);
+        assert!(names(&ExportScope::Folder("su".into())).is_empty());
+        assert!(names(&ExportScope::SingleNote("ok.md".into())).is_empty());
     }
 }

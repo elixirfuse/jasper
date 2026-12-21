@@ -44,6 +44,9 @@ pub struct ExtractReport {
 
 /// Convert a UTF-16 code-unit offset (CodeMirror 6 coordinate) into a UTF-8
 /// byte offset into `text`. Returns `None` if out of bounds or mid-surrogate.
+///
+/// The editor holds every line break as ONE unit, so the `\r` of a `\r\n` on
+/// disk counts for nothing (and an offset at the break lands before it).
 pub fn utf16_to_byte_offset(text: &str, utf16_offset: usize) -> Option<usize> {
     if utf16_offset == 0 {
         return Some(0);
@@ -52,6 +55,9 @@ pub fn utf16_to_byte_offset(text: &str, utf16_offset: usize) -> Option<usize> {
     for (byte_idx, ch) in text.char_indices() {
         if acc == utf16_offset {
             return Some(byte_idx);
+        }
+        if ch == '\r' && text[byte_idx + 1..].starts_with('\n') {
+            continue;
         }
         acc += ch.len_utf16();
         if acc > utf16_offset {
@@ -66,10 +72,10 @@ pub fn utf16_to_byte_offset(text: &str, utf16_offset: usize) -> Option<usize> {
 }
 
 fn strip_md_ext(rel: &str) -> &str {
-    if rel.len() >= 3 && rel[rel.len() - 3..].eq_ignore_ascii_case(".md") {
-        &rel[..rel.len() - 3]
-    } else {
-        rel
+    // `split_at_checked`: a byte count can fall inside a character.
+    match rel.split_at_checked(rel.len().saturating_sub(3)) {
+        Some((stem, ext)) if ext.eq_ignore_ascii_case(".md") => stem,
+        _ => rel,
     }
 }
 
@@ -236,7 +242,10 @@ fn rewrite_subpath_links(
 /// Extract a selection from `req.source` into `req.target` inside `root`.
 pub fn extract_section_at(root: &Path, req: &ExtractRequest) -> Result<ExtractReport, VaultError> {
     let is_md = |p: &str| p.to_ascii_lowercase().ends_with(".md");
-    if !is_md(&req.source) || !is_md(&req.target) || req.source == req.target {
+    if !is_md(&req.source)
+        || !is_md(&req.target)
+        || fsio::is_same_file(root, &req.source, &req.target)
+    {
         return Err(VaultError::InvalidPath(
             "source and target must be distinct .md notes".into(),
         ));
@@ -386,6 +395,47 @@ mod tests {
         assert_eq!(utf16_to_byte_offset(s, 4), None); // mid-surrogate
         assert_eq!(utf16_to_byte_offset(s, 5), Some(7));
         assert_eq!(utf16_to_byte_offset(s, 9), Some(s.len()));
+    }
+
+    fn request(source: &str, target: &str, range: (usize, usize)) -> ExtractRequest {
+        ExtractRequest {
+            source: source.into(),
+            target: target.into(),
+            create_target: false,
+            start_utf16: range.0,
+            end_utf16: range.1,
+            prepend: false,
+            replacement_mode: "none".into(),
+            template: None,
+            use_wikilinks: true,
+            date_format: "YYYY-MM-DD".into(),
+            time_format: "HH:mm".into(),
+            local_ymd_hms: None,
+        }
+    }
+
+    /// The editor counts every line break as one, whatever is on disk.
+    #[test]
+    fn extract_from_a_crlf_note_cuts_the_selected_text() {
+        let (_d, root) = tmp_vault();
+        fs::write(root.join("S.md"), "one\r\ntwo\r\nCUT\r\nend\r\n").unwrap();
+        fs::write(root.join("T.md"), "").unwrap();
+        extract_section_at(&root, &request("S.md", "T.md", (8, 11))).unwrap();
+        assert_eq!(fs::read_to_string(root.join("T.md")).unwrap(), "CUT\n");
+        assert_eq!(
+            fs::read_to_string(root.join("S.md")).unwrap(),
+            "one\r\ntwo\r\n\r\nend\r\n"
+        );
+    }
+
+    #[test]
+    fn extract_into_the_same_file_under_another_spelling_is_refused() {
+        let (_d, root) = tmp_vault();
+        fs::write(root.join("Note.md"), "one two").unwrap();
+        assert!(extract_section_at(&root, &request("Note.md", "./Note.md", (0, 3))).is_err());
+        // On a case-insensitive disk this names the same file; elsewhere it is missing.
+        assert!(extract_section_at(&root, &request("Note.md", "note.md", (0, 3))).is_err());
+        assert_eq!(fs::read_to_string(root.join("Note.md")).unwrap(), "one two");
     }
 
     #[test]

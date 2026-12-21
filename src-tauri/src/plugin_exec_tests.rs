@@ -1,4 +1,5 @@
 use super::*;
+use crate::plugin_exec_proc::wait_for_exit;
 use std::fs;
 use std::process::Stdio;
 
@@ -174,7 +175,7 @@ fn exec_session_register_stdin_finish_and_kill() {
         started_at_ms: now_ms(),
         level: ExecLevel::Program,
     };
-    let (child_arc, _killed) = sess.register(info, stdin, child);
+    let proc = sess.register(info, stdin, child).unwrap();
     assert_eq!(sess.running_list().len(), 1);
 
     sess.write_stdin("t1", b"hello\n", true).unwrap();
@@ -182,14 +183,7 @@ fn exec_session_register_stdin_finish_and_kill() {
     stdout.read_to_string(&mut out).unwrap();
     assert_eq!(out, "hello\n");
 
-    let code = child_arc
-        .lock()
-        .unwrap()
-        .as_mut()
-        .unwrap()
-        .wait()
-        .unwrap()
-        .code();
+    let code = wait_for_exit(&proc, Duration::from_secs(10)).code;
     sess.finish("t1", code);
     assert!(sess.running_list().is_empty());
     let recent = sess.recent_list();
@@ -202,21 +196,68 @@ fn exec_session_register_stdin_finish_and_kill() {
     configure_process_group(&mut sleeper_cmd);
     let sleeper = sleeper_cmd.spawn().unwrap();
     let spid = sleeper.id();
-    let (s_arc, _) = sess.register(
-        RunningProcInfo {
-            proc_id: "t2".into(),
-            plugin_id: "p2".into(),
+    let proc = sess
+        .register(
+            RunningProcInfo {
+                proc_id: "t2".into(),
+                plugin_id: "p2".into(),
+                program: "/bin/sleep".into(),
+                args_preview: "30".into(),
+                pid: spid,
+                started_at_ms: now_ms(),
+                level: ExecLevel::Program,
+            },
+            None,
+            sleeper,
+        )
+        .unwrap();
+    sess.stop_all();
+    let exit = wait_for_exit(&proc, Duration::from_secs(10));
+    assert_eq!(exit.code, None);
+    assert!(exit.signal.is_some());
+    sess.finish("t2", exit.code);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_process_is_refused_and_killed_when_the_vault_closed_or_the_cap_is_reached() {
+    let start = |sess: &ExecSession, id: usize| {
+        let mut cmd = Command::new("/bin/sleep");
+        cmd.arg("30");
+        configure_process_group(&mut cmd);
+        let child = cmd.spawn().unwrap();
+        let pid = child.id();
+        let info = RunningProcInfo {
+            proc_id: format!("p{id}"),
+            plugin_id: "p".into(),
             program: "/bin/sleep".into(),
-            args_preview: "30".into(),
-            pid: spid,
+            args_preview: String::new(),
+            pid,
             started_at_ms: now_ms(),
             level: ExecLevel::Program,
-        },
-        None,
-        sleeper,
-    );
+        };
+        (pid, sess.register(info, None, child))
+    };
+    let gone = |pid: u32| {
+        // `ps` prints a header only once the process is gone.
+        let out = Command::new("/bin/ps")
+            .args(["-p", &pid.to_string(), "-o", "pid="])
+            .output()
+            .unwrap();
+        out.stdout.trim_ascii().is_empty()
+    };
+    let sess = ExecSession::default();
+    for i in 0..MAX_RUNNING_PROCS {
+        assert!(start(&sess, i).1.is_ok());
+    }
+    let (pid, refused) = start(&sess, 99);
+    assert!(refused.is_err(), "over the cap");
+    assert!(gone(pid));
     sess.stop_all();
-    let status = s_arc.lock().unwrap().as_mut().unwrap().wait().unwrap();
-    assert!(!status.success());
-    sess.finish("t2", status.code());
+
+    let closed = ExecSession::default();
+    closed.stop_all();
+    let (pid, refused) = start(&closed, 1);
+    assert!(refused.is_err(), "started after the vault closed");
+    assert!(gone(pid));
 }

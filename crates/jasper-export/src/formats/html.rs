@@ -140,23 +140,32 @@ impl FormatExporter for HtmlFileExporter {
                     if !is_inline_image(att) {
                         continue;
                     }
-                    if let Ok(bytes) = reader.read_bytes(att) {
-                        if bytes.len() <= MAX_INLINE_IMAGE_BYTES {
-                            let ext = att.rsplit('.').next().unwrap_or("");
-                            let mime = mime_for_ext(ext);
-                            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                            let data_uri = format!("data:{mime};base64,{b64}");
-                            let needle = inline_attachment_placeholder(att);
-                            // Match both percent-encoded and raw placeholder (including #, ?, spaces, UTF-8).
-                            let encoded = percent_encode_href(&needle);
-                            frag = frag
-                                .replace(&encoded, &data_uri)
-                                .replace(&needle, &data_uri);
-                            ctx.report_attachment_success(att);
+                    let bytes = match reader.read_bytes(att) {
+                        Ok(bytes) => bytes,
+                        Err(err) => {
+                            ctx.report_failed_err(att, err);
+                            continue;
                         }
+                    };
+                    if bytes.len() > MAX_INLINE_IMAGE_BYTES {
+                        let limit = MAX_INLINE_IMAGE_BYTES >> 20;
+                        ctx.report_skipped(att, Some(format!("over {limit} MiB, not embedded")));
+                        continue;
                     }
+                    let ext = att.rsplit('.').next().unwrap_or("");
+                    let mime = mime_for_ext(ext);
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                    let data_uri = format!("data:{mime};base64,{b64}");
+                    let needle = inline_attachment_placeholder(att);
+                    // Match both percent-encoded and raw placeholder (including #, ?, spaces, UTF-8).
+                    let encoded = percent_encode_href(&needle);
+                    frag = frag
+                        .replace(&encoded, &data_uri)
+                        .replace(&needle, &data_uri);
+                    ctx.report_attachment_success(att);
                 }
             }
+
             if multi {
                 combined_body
                     .push_str(&format!("<section id=\"note-{idx}\">{frag}</section><hr/>"));

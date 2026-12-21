@@ -735,7 +735,7 @@ When `vendor/cm-editor.bundle.js` is loaded, `require()` returns the **exact liv
 - **Narrow safe `electron`** (`node_standins.js::__jasperSafeElectron`): `shell.openExternal` (http/https only via Rust `nav_policy`), `clipboard.readText`/`writeText`, inert `ipcRenderer` (copilot) or throwing (others); `remote`, `webFrame`, `app`, `dialog` are absent.
 - **First-class Jasper API (`require('jasper')` / `app.jasper`)**: async, capability-oriented surface in `src/js/plugins/jasper_api.js`:
   - `net.request(opts)` / `net.stream(opts, handlers)` (supports `AbortSignal`)
-  - `exec.run(program, args, opts)` / `exec.spawn(program, args, opts)` (argv-array only — rejects `shell: true`)
+  - `exec.run(program, args, opts)` / `exec.spawn(program, args, opts)` (argv-array only — rejects `shell: true`; `run` resolves with `signal` set and a null exit code when the process was killed or timed out)
   - `fs.pickFile(opts)` / `fs.pickDirectory(opts)` (returns opaque, revocable handles via native picker; read-only by default, explicit confirm dialog for `writable: true`)
   - `compress.gzip/gunzip/deflate/inflate` (bounded output cap)
   - `shell.openExternal(url)` (http/https only), `clipboard.readText/writeText`, `secrets`, `vault`

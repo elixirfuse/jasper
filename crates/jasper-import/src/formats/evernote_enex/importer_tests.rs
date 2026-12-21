@@ -868,3 +868,142 @@ fn a_failed_attachment_write_is_reported_and_the_note_still_imports() {
     );
     assert!(vault.0.exists("Evernote/Att/Pic.md"));
 }
+
+// ---------------------------------------------------------------------------
+// Destination planning: no note may land on another note of the same run, nor
+// on one the user edited.
+// ---------------------------------------------------------------------------
+
+fn enex_note(title: &str, updated: &str, body: &str) -> String {
+    format!(
+        "<note><title>{title}</title><created>20240101T000000Z</created>\
+         <updated>{updated}</updated>\
+         <content><![CDATA[<en-note><div>{body}</div></en-note>]]></content></note>"
+    )
+}
+
+fn case_twins() -> SourceRoot {
+    enex_from_text(
+        "nb",
+        &format!(
+            "<en-export>{}{}</en-export>",
+            enex_note("Meeting Notes", "20240101T000000Z", "first"),
+            enex_note("Meeting notes", "20240101T000000Z", "second")
+        ),
+    )
+}
+
+fn opts_with(duplicates: DuplicateHandling) -> ImportOptions {
+    ImportOptions {
+        duplicates,
+        ..Default::default()
+    }
+}
+
+/// Bodies of every note in the `nb` notebook, by path.
+fn notes_in(vault: &dyn VaultWriter) -> Vec<(String, String)> {
+    vault
+        .list_dir("Evernote/nb")
+        .into_iter()
+        .filter(|name| name.ends_with(".md"))
+        .map(|name| {
+            let bytes = vault.read_file(&format!("Evernote/nb/{name}")).unwrap();
+            let body = body_of(&String::from_utf8(bytes).unwrap());
+            (name, body.trim().to_string())
+        })
+        .collect()
+}
+
+#[test]
+fn titles_differing_only_in_case_get_their_own_files() {
+    // macOS and Windows disks fold case, so both notes shared one file and
+    // the second write replaced the first.
+    for duplicates in [
+        DuplicateHandling::CreateCopy,
+        DuplicateHandling::Skip,
+        DuplicateHandling::Update,
+    ] {
+        let root = std::env::temp_dir().join(format!(
+            "jasper-enex-case-{}-{duplicates:?}",
+            std::process::id()
+        ));
+        let vault = crate::vault::FsVaultWriter::new(&root);
+        let ctx = ImportContext::new();
+        EvernoteEnexImporter
+            .import(&ctx, &case_twins(), &opts_with(duplicates), &vault)
+            .unwrap();
+        let notes = notes_in(&vault);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            notes,
+            [
+                ("Meeting Notes.md".to_string(), "first".to_string()),
+                ("Meeting notes 1.md".to_string(), "second".to_string()),
+            ],
+            "{duplicates:?}"
+        );
+        assert_eq!(ctx.stats().skipped, 0, "{duplicates:?}");
+    }
+}
+
+#[test]
+fn skip_mode_keeps_same_titled_notes_and_stays_stable_on_reimport() {
+    // The first note of a run is not "already in the vault" for the second.
+    let source = enex_from_text(
+        "nb",
+        &format!(
+            "<en-export>{}{}</en-export>",
+            enex_note("Same", "20240101T000000Z", "first"),
+            enex_note("Same", "20240101T000000Z", "second")
+        ),
+    );
+    let vault = MemoryVaultWriter::new();
+    let opts = opts_with(DuplicateHandling::Skip);
+    EvernoteEnexImporter
+        .import(&ImportContext::new(), &source, &opts, &vault)
+        .unwrap();
+    let expected = [
+        ("Same 1.md".to_string(), "second".to_string()),
+        ("Same.md".to_string(), "first".to_string()),
+    ];
+    assert_eq!(notes_in(&vault), expected);
+
+    // Both are on disk now, so a second run adds no third copy.
+    let ctx = ImportContext::new();
+    EvernoteEnexImporter
+        .import(&ctx, &source, &opts, &vault)
+        .unwrap();
+    assert_eq!(notes_in(&vault), expected);
+    assert_eq!(ctx.stats().skipped, 2);
+}
+
+#[test]
+fn update_mode_keeps_a_note_edited_since_the_last_import() {
+    let vault = MemoryVaultWriter::new();
+    let opts = opts_with(DuplicateHandling::Update);
+    let import = |updated: &str, body: &str| {
+        let ctx = ImportContext::new();
+        let text = format!("<en-export>{}</en-export>", enex_note("N", updated, body));
+        EvernoteEnexImporter
+            .import(&ctx, &enex_from_text("nb", &text), &opts, &vault)
+            .unwrap();
+        ctx
+    };
+    import("20240101T000000Z", "v1");
+
+    // Edited in the vault after the source's last change: kept.
+    let edited = FileTimes {
+        created_ms: None,
+        modified_ms: crate::time::unix_ms_from_iso8601("2024-03-01T00:00:00Z"),
+    };
+    vault
+        .write_file("Evernote/nb/N.md", b"my edit", edited)
+        .unwrap();
+    let ctx = import("20240201T000000Z", "v2");
+    assert_eq!(vault.read_file("Evernote/nb/N.md").unwrap(), b"my edit");
+    assert_eq!(ctx.stats().skipped, 1);
+
+    // The source moved on past the edit: updated.
+    import("20240401T000000Z", "v3");
+    assert_eq!(notes_in(&vault), [("N.md".to_string(), "v3".to_string())]);
+}

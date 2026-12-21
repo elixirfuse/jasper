@@ -16,7 +16,7 @@ use super::store::{ObjectStore, StoreError};
 use super::ulid;
 
 /// Enough of an object to hold any header.
-const HEAD_BYTES: usize = MAGIC.len() + 4 + MAX_HEADER_BYTES;
+pub(super) const HEAD_BYTES: usize = MAGIC.len() + 4 + MAX_HEADER_BYTES;
 /// Rename links followed before a listing stops, in case of a loop.
 const MAX_RENAME_HOPS: usize = 16;
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;

@@ -331,6 +331,18 @@ fn import_base(
         ))?;
         base.ensure_folder(vault, &table_folder)?;
 
+        // Chosen before any record is written, because every record links to
+        // this path and the view's filter selects on that link.
+        let base_file_name = format!(
+            "{}.base",
+            crate::util::sanitize_file_name(&table.name, &table_folder)
+        );
+        let mut base_path = normalize_vault_path(&format!("{table_folder}/{base_file_name}"))?;
+        if run.table_formulas && base.duplicates() == DuplicateHandling::CreateCopy {
+            base_path = base.unique_path(vault, &table_folder, &base_file_name);
+            base.claim(&base_path);
+        }
+
         // The primary field names the record.
         let primary_field_name = table
             .fields
@@ -420,6 +432,7 @@ fn import_base(
                 table,
                 &primary_field_name,
                 &table_folder,
+                &base_path,
                 &target_path,
                 &front_matter_fields,
                 &formula_field_names,
@@ -447,10 +460,17 @@ fn import_base(
 
         // Every table gets a `.base` file (filter + columns); convertible
         // formulas become `.base` formula columns.
-        if run.table_formulas {
+        if !run.table_formulas {
+            continue;
+        }
+        // Skip mode leaves an earlier import's view alone: the user may have
+        // edited it.
+        if base.duplicates() == DuplicateHandling::Skip && vault.exists(&base_path) {
+            ctx.report_skipped(&base_path, Some("already exists".to_string()));
+        } else {
             write_base_file(
                 vault,
-                &table_folder,
+                &base_path,
                 &table.name,
                 &table.fields,
                 &formulas,
@@ -472,6 +492,7 @@ fn import_record(
     table: &TableInfo,
     primary_field_name: &str,
     table_folder: &str,
+    base_path: &str,
     target_path: &str,
     front_matter_fields: &[record_note::FrontMatterField],
     formula_field_names: &BTreeSet<String>,
@@ -530,13 +551,7 @@ fn import_record(
 
     // Link the record to its table's `.base` file (the file's filter
     // selects records by this property).
-    let base_link = format!(
-        "[[{}]]",
-        normalize_vault_path(&format!(
-            "{table_folder}/{}.base",
-            crate::util::sanitize_file_name(&table.name, table_folder)
-        ))?
-    );
+    let base_link = format!("[[{base_path}]]");
     let content = crate::markdown_output::merge_note_frontmatter(
         &built.content,
         [(LINK_PROPERTY.to_string(), Json::from(base_link))]
@@ -568,16 +583,12 @@ fn import_record(
 /// Write the table's `.base` file: filter, columns, formulas.
 fn write_base_file(
     vault: &dyn VaultWriter,
-    table_folder: &str,
+    path: &str,
     table_name: &str,
     fields: &[FieldSchema],
     formulas: &BTreeMap<String, String>,
     property_names: &BTreeMap<String, String>,
 ) -> Result<()> {
-    let path = normalize_vault_path(&format!(
-        "{table_folder}/{}.base",
-        crate::util::sanitize_file_name(table_name, table_folder)
-    ))?;
     let mut config = serde_json::Map::new();
     let mut filters = serde_json::Map::new();
     // Name the file by its full vault path, the same target each record's
@@ -630,7 +641,7 @@ fn write_base_file(
         .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
         .collect();
     vault.write_file(
-        &path,
+        path,
         format!(
             "# {safe_comment}\n\n{}",
             crate::yaml::emit_document(&document)

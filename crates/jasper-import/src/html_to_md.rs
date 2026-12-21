@@ -105,7 +105,9 @@ pub(crate) const MAX_HTML_INPUT_BYTES: usize = 16 * 1024 * 1024;
 /// Pre-parse nesting cap to prevent html5ever O(n^2) tree-builder CPU DoS.
 pub(crate) const MAX_HTML_PREPARSE_NESTING: usize = 4096;
 
-/// Linear-time over-approximation of block-element nesting depth before
+/// Whether [`html_to_markdown_with_options`] will fall back to plain text for
+/// this input: over the size cap, or nested too deeply. Callers that own a
+/// log use it to say so. This is a linear-time over-approximation of block-element nesting depth before
 /// calling html5ever (which does O(depth) scope checks on block tags).
 pub(crate) fn exceeds_html_limits(html: &str) -> bool {
     if html.len() > MAX_HTML_INPUT_BYTES {

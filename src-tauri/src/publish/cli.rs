@@ -116,7 +116,7 @@ pub fn execute_publish_op<R: Runtime>(
                 .join("\n"))
         }
         VaultOp::PublishList { total } => {
-            let manifest = load_manifest(&out_dir, &site.id);
+            let manifest = load_manifest(&out_dir, &site.id)?;
             if *total {
                 return Ok(manifest.files.len().to_string());
             }
@@ -198,7 +198,7 @@ pub fn execute_publish_op<R: Runtime>(
         }
         VaultOp::PublishOpen { file, path } => {
             let cache = cache_snapshot(state, &root);
-            let manifest = load_manifest(&out_dir, &site.id);
+            let manifest = load_manifest(&out_dir, &site.id)?;
             let suffix = if file.is_some() || path.is_some() {
                 let target = resolve_arg_path(&cache, file.as_deref(), path.as_deref())?;
                 let entry = manifest.files.get(&target).ok_or_else(|| {

@@ -6,7 +6,6 @@ use std::time::UNIX_EPOCH;
 
 use super::engine::{run_cycle, CycleReport, Outcome};
 use super::io::direct::DirectIo;
-use super::io::VaultIo;
 use super::keys::{path_key, versions_prefix};
 pub use super::mem::MemStore;
 use super::object::{split, VersionHeader};
@@ -55,17 +54,17 @@ impl Device {
 
     pub fn write_bytes(&mut self, rel: &str, bytes: &[u8]) {
         self.now += POLL;
-        self.io.write(rel, bytes, Some(self.now)).unwrap();
+        self.io.put(rel, bytes, Some(self.now)).unwrap();
     }
 
     /// Rewrite a file at the current instant, as an editor save does.
     pub fn edit(&mut self, rel: &str, text: &str) {
-        self.io.write(rel, text.as_bytes(), Some(self.now)).unwrap();
+        self.io.put(rel, text.as_bytes(), Some(self.now)).unwrap();
     }
 
     pub fn remove(&mut self, rel: &str) {
         self.now += POLL;
-        self.io.delete(rel).unwrap();
+        std::fs::remove_file(self.io.root.join(rel)).unwrap();
     }
 
     pub fn advance(&mut self, ms: u64) {

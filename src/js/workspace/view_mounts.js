@@ -60,6 +60,7 @@ registerView('canvas', {
     // serialize this tab's model into the previous file.
     const prev = typeof _canvasStateFor === 'function' ? _canvasStateFor(leafId) : null;
     if (prev && prev.tabId !== tab.id && typeof disposeCanvasLeaf === 'function') disposeCanvasLeaf(leafId);
+    else if (typeof _keepLiveCanvasText === 'function') _keepLiveCanvasText(leafId, tab);
     _loadCanvasTab(leafId, tab);
   },
   icon: TAB_ICONS.canvas,
@@ -99,6 +100,8 @@ function _loadCanvasTab(leafId, tab) {
     if (text.trim().length > 0) {
       try {
         model = parseCanvasFile(text);
+        // Repaired outside the app since it failed to load: saves are safe again.
+        canvasLoadFailedTabs.delete(tab.id);
       } catch (err) {
         canvasLoadFailedTabs.add(tab.id);
         showToast(`Canvas parse failed: ${err.message}`);

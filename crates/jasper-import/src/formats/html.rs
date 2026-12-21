@@ -28,9 +28,11 @@ mod hostile_tests;
 use crate::context::ImportContext;
 use crate::error::Result;
 use crate::formats::base::{ImporterBase, NoteWrite};
+use crate::formats::evernote_enex::{self as data_url, decode_base64};
 use crate::formats::{FormatId, FormatImporter};
 use crate::model::{SourceEntry, SourceFile, SourceFolder, SourceRoot};
 use crate::options::{DuplicateHandling, ImportOptions};
+use crate::time::FileTimes;
 use crate::util;
 use crate::vault::{base_name, normalize_vault_path, VaultWriter};
 use crate::zipio::ZipSource;
@@ -394,7 +396,6 @@ impl<'a> HtmlRun<'a> {
         // the note there records another page, so this one needs a sibling.
         let earlier = match self.duplicates {
             DuplicateHandling::CreateCopy => None,
-            _ if taken_in_batch => None,
             _ => self
                 .base
                 .previously_imported(self.vault, &desired, Some(tree_path))
@@ -406,17 +407,31 @@ impl<'a> HtmlRun<'a> {
             skip_write = self.duplicates == DuplicateHandling::Skip;
         } else {
             match self.duplicates {
-                // Skip shares a batch collision; another page's note on disk
-                // gets a sibling, as Update does.
-                DuplicateHandling::Skip if taken_in_batch => skip_write = true,
-                // Update overwrites the existing note, but a second batch page
-                // with the same destination gets its own sibling.
+                // The existing note is this page's own, but a second batch page
+                // with the same destination gets its own sibling, as does a
+                // page whose path holds another page's note.
                 DuplicateHandling::Skip | DuplicateHandling::Update => {
                     if taken_in_batch || another_on_disk {
                         let mut n = self.next_suffix.get(&desired).copied().unwrap_or(1);
-                        while planned_paths.contains(&candidate.to_lowercase())
-                            || self.vault.exists(&candidate)
-                        {
+                        loop {
+                            if !planned_paths.contains(&candidate.to_lowercase()) {
+                                if !self.vault.exists(&candidate) {
+                                    break;
+                                }
+                                // Skip takes the sibling its last run wrote for
+                                // this page, instead of adding one per run.
+                                if taken_in_batch
+                                    && self.duplicates == DuplicateHandling::Skip
+                                    && self.base.previously_imported(
+                                        self.vault,
+                                        &candidate,
+                                        Some(tree_path),
+                                    ) == Some(candidate.clone())
+                                {
+                                    skip_write = true;
+                                    break;
+                                }
+                            }
                             candidate = suffixed(n);
                             n += 1;
                         }
@@ -641,6 +656,9 @@ impl AttachmentSink<'_> {
     /// are external (this portable core does not fetch); everything else
     /// must resolve to a file in the source tree.
     fn resolve(&mut self, raw: &str, tag: &str) -> Option<String> {
+        if raw.starts_with("data:") {
+            return self.write_inline(raw);
+        }
         let (path_part, _) = split_link(raw);
         if path_part.is_empty() || is_external_link(&path_part) {
             self.ctx
@@ -699,26 +717,79 @@ impl AttachmentSink<'_> {
             }
         };
 
+        let target = self.link_to(&vault_path);
+        self.by_tree.insert(tree_path, target);
+        Some(vault_path)
+    }
+
+    /// Write an inline (`data:`) media source as an attachment. Left in the
+    /// page, its base64 counts against the converter's input limit and lands
+    /// in the note. `None` (the element stays as it was) when the URL is not
+    /// media or does not decode.
+    fn write_inline(&mut self, raw: &str) -> Option<String> {
+        let (mime, base64, payload) = data_url::parse_data_url(raw)?;
+        let ext = crate::mime::extension_for_mime(&mime);
+        let kind = mime.split('/').next().unwrap_or("").to_ascii_lowercase();
+        if ext.is_empty() || !matches!(kind.as_str(), "image" | "audio" | "video") {
+            return None;
+        }
+        let bytes = if base64 {
+            decode_base64(payload)?
+        } else {
+            data_url::percent_decode(payload)?.into_bytes()
+        };
+        let name = format!("embedded.{ext}");
+        if self.size_limit > 0 && bytes.len() as u64 > self.size_limit {
+            self.ctx
+                .report_skipped(name, Some("larger than the attachment size limit".into()));
+            return None;
+        }
+        // No times: every inline image shares one name, and matching times
+        // would let a re-import take a different image for this one.
+        let written = self.base.write_attachment(
+            self.ctx,
+            self.vault,
+            self.folder,
+            &name,
+            &bytes,
+            FileTimes::default(),
+        );
+        match written {
+            Ok(path) => {
+                let path = path?;
+                if !self.by_vault.contains_key(&path) {
+                    self.link_to(&path);
+                }
+                Some(path)
+            }
+            Err(err) => {
+                self.ctx.report_failed_err(name, err);
+                None
+            }
+        }
+    }
+
+    /// Index a written attachment for link resolution.
+    fn link_to(&mut self, vault_path: &str) -> LinkTarget {
         // Wikilink text: the file's stem when unique among this run's
         // attachments, else the vault path without its extension.
-        let stem = match base_name(&vault_path).rfind('.') {
-            Some(idx) => base_name(&vault_path)[..idx].to_string(),
-            None => base_name(&vault_path).to_string(),
+        let stem = match base_name(vault_path).rfind('.') {
+            Some(idx) => base_name(vault_path)[..idx].to_string(),
+            None => base_name(vault_path).to_string(),
         };
         *self.stems.entry(stem.clone()).or_insert(0) += 1;
         let text = if self.stems.get(&stem).copied().unwrap_or(0) == 1 {
             stem
         } else {
-            strip_extension(&vault_path)
+            strip_extension(vault_path)
         };
-        let target = LinkTarget::attachment(&vault_path, text);
-        self.by_tree.insert(tree_path, target.clone());
-        self.by_vault.insert(vault_path.clone(), target.clone());
-        let decoded = percent_decode(&vault_path);
+        let target = LinkTarget::attachment(vault_path, text);
+        self.by_vault.insert(vault_path.to_string(), target.clone());
+        let decoded = percent_decode(vault_path);
         if decoded != vault_path {
-            self.by_vault.insert(decoded, target);
+            self.by_vault.insert(decoded, target.clone());
         }
-        Some(vault_path)
+        target
     }
 }
 
@@ -741,5 +812,11 @@ fn convert_page(
         };
         convert_document(&html, options)
     };
+    if converted.plain_text {
+        sink.ctx.report_failed(
+            &page.file.fullpath,
+            Some("too large to convert; imported as plain text without formatting".into()),
+        );
+    }
     Ok(converted.markdown)
 }

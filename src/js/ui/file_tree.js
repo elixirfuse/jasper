@@ -343,6 +343,9 @@ function _openTabsUnder(rel) {
 // dirty), re-point the tabs on success, then save what was typed meanwhile.
 async function _renameWithOpenTabs(oldRel, newRel, run) {
   const open = _openTabsUnder(oldRel);
+  // Every open note, not just the renamed one: any of them may hold a link
+  // the backend is about to rewrite. note_composer.js loads later.
+  if (typeof _saveAllTextTabs === 'function') await _saveAllTextTabs();
   for (const { leaf, t } of open) {
     if (t.dirty && typeof saveActiveTab === 'function') await saveActiveTab(t.id, leaf.id);
   }
@@ -350,6 +353,7 @@ async function _renameWithOpenTabs(oldRel, newRel, run) {
   try {
     const res = await run();
     _remapOpenTabsForRename(oldRel, (res && res.new_rel) || newRel);
+    if (typeof _refreshCleanTextTabs === 'function') await _refreshCleanTextTabs();
     return res;
   } finally {
     open.forEach(({ t }) => { delete t._renaming; });
@@ -498,6 +502,7 @@ async function _abortVaultSwitch() {
 // tabs (vaultSwitching blocked them; they would otherwise fire into the new
 // vault once it is cleared). Those tabs are replaced with the new workspace.
 function _dropOldVaultSaves() {
+  if (typeof dropExternalConflicts === 'function') dropExternalConflicts();
   if (typeof editorSaveTimers !== 'undefined') { editorSaveTimers.forEach(t => clearTimeout(t)); editorSaveTimers.clear(); }
   if (typeof canvasSaveTimers !== 'undefined') { canvasSaveTimers.forEach(t => clearTimeout(t)); canvasSaveTimers.clear(); }
   _vaultSwitchPrepared = false;

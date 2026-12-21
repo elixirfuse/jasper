@@ -1,7 +1,7 @@
 //! Data-loss regressions for the OneNote `.one` importer's attachment
 //! writes.
 
-use super::semantic::content::{Element, Image, Page};
+use super::semantic::content::{Element, Image, Page, Section};
 use super::*;
 use crate::vault::MemoryVaultWriter;
 
@@ -119,6 +119,55 @@ fn a_renamed_page_updates_its_earlier_note() {
 
     import("Newer", DuplicateHandling::Skip);
     assert!(!vault.exists("Sec/Newer.md"));
+}
+
+#[test]
+fn a_skipped_parent_page_still_takes_new_subpages() {
+    // The skip path named the subpage folder `Parent.md`, which on disk is
+    // the parent note itself: creating the folder failed and the rest of the
+    // section was dropped. Needs a disk vault; the in-memory one lets a path
+    // be a file and a folder at once.
+    let root = std::env::temp_dir().join(format!("jasper-onenote-skip-{}", std::process::id()));
+    let vault = crate::vault::FsVaultWriter::new(&root);
+    let reader_options = ReaderOptions::default();
+    let limits = CabinetLimits::default();
+    let import = |pages: Vec<Page>| {
+        let ctx = ImportContext::new();
+        let opts = ImportOptions {
+            duplicates: DuplicateHandling::Skip,
+            ..Default::default()
+        };
+        let base = ImporterBase::new(FormatId::OneNoteFile, &opts)
+            .with_source_ids(crate::formats::onenote::ONENOTE_ID_PROPERTY, true);
+        let run = OneNoteRun {
+            ctx: &ctx,
+            base: &base,
+            vault: &vault,
+            duplicates: opts.duplicates,
+            reader_options: &reader_options,
+            limits: &limits,
+        };
+        let section = Section {
+            name: "Sec".to_string(),
+            pages,
+            ..Default::default()
+        };
+        run.import_section(&section, "Sec", "", &[]).is_ok()
+    };
+    let page = |title: &str, level: u32| Page {
+        level,
+        ..page_with_image(title, b"img")
+    };
+
+    let first = import(vec![page("Parent", 0)]);
+    let second = import(vec![page("Parent", 0), page("Child", 1), page("Last", 0)]);
+    let child = vault.exists("Sec/Parent/Child.md");
+    let last = vault.exists("Sec/Last.md");
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(first);
+    assert!(second, "the section import aborted");
+    assert!(child);
+    assert!(last);
 }
 
 #[test]

@@ -40,7 +40,10 @@ pub fn arg_to_path(arg: &str, cwd: Option<&Path>) -> Option<PathBuf> {
     if arg.is_empty() || arg.starts_with('-') {
         return None;
     }
-    if arg.len() >= 7 && arg[..7].eq_ignore_ascii_case("file://") {
+    if arg
+        .get(..7)
+        .is_some_and(|s| s.eq_ignore_ascii_case("file://"))
+    {
         return tauri::Url::parse(arg).ok()?.to_file_path().ok();
     }
     // Any other scheme (`https://`, `jasper://`, ...) is not a file. A Windows

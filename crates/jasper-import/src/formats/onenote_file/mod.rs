@@ -284,14 +284,14 @@ impl OneNoteRun<'_> {
     }
 
     /// Converts and writes one page; failures are reported and keep the
-    /// run going. Returns the note's file name when one exists at the
-    /// destination, so subpages nest under it.
+    /// run going. Returns the note's name (without `.md`) when one exists
+    /// at the destination, so subpages nest in a folder of that name.
     fn import_page(&self, page: &Page, target: &str) -> Option<String> {
         let title = util::sanitize_file_name(&page.title, "");
         let times = FileTimes::from_millis(page.created_utc, page.last_modified_utc);
         let file_name = self.base.note_file_name(&title, target);
         let desired = if target.is_empty() {
-            file_name.clone()
+            file_name
         } else {
             format!("{target}/{file_name}")
         };
@@ -315,7 +315,7 @@ impl OneNoteRun<'_> {
                     template_variables: None,
                 },
             ) {
-                Ok(_) => Some(file_name),
+                Ok(outcome) => Some(note_stem(&outcome)),
                 Err(err) => {
                     self.ctx.report_failed_err(&title, err);
                     None
@@ -332,13 +332,10 @@ impl OneNoteRun<'_> {
 
         match self.convert_and_write(page, target, &title, &attachments_dir, times) {
             Ok(outcome) => {
-                let note_name = base_name(outcome.path())
-                    .strip_suffix(".md")
-                    .unwrap_or(base_name(outcome.path()));
                 if outcome.written() {
                     self.ctx.report_note_success(&title);
                 }
-                Some(note_name.to_string())
+                Some(note_stem(&outcome))
             }
             Err(err) => {
                 self.ctx.report_failed_err(&title, err);
@@ -432,6 +429,12 @@ impl OneNoteRun<'_> {
             },
         )
     }
+}
+
+/// The name of the note an outcome landed on, without `.md`.
+fn note_stem(outcome: &NoteOutcome) -> String {
+    let name = base_name(outcome.path());
+    name.strip_suffix(".md").unwrap_or(name).to_string()
 }
 
 /// The note frontmatter: title, level, and the page's times.

@@ -80,7 +80,7 @@ mod engine {
     use crate::formats::base::{ImporterBase, NoteWrite};
     use crate::formats::FormatId;
     use crate::model::{SourceFile, SourceRoot};
-    use crate::options::ImportOptions;
+    use crate::options::{DuplicateHandling, ImportOptions};
     use crate::template::{merge_variables, render_template, source_variable_expression};
     use crate::time::FileTimes;
     use crate::vault::{base_name, parent_of, VaultWriter};
@@ -195,13 +195,7 @@ mod engine {
         }
 
         if !ctx.is_cancelled() && !folder.is_empty() {
-            create_base_file(
-                ctx,
-                vault,
-                &folder,
-                &headers,
-                opts.duplicates == crate::options::DuplicateHandling::Skip,
-            );
+            create_base_file(ctx, base, vault, &folder, &headers);
         }
         Ok(())
     }
@@ -272,21 +266,21 @@ mod engine {
     /// go to stderr, which a desktop host never shows).
     fn create_base_file(
         ctx: &ImportContext,
+        base: &ImporterBase,
         vault: &dyn VaultWriter,
         folder: &str,
         headers: &[String],
-        skip_existing: bool,
     ) {
-        if let Err(err) = write_base_file(vault, folder, headers, skip_existing) {
+        if let Err(err) = write_base_file(base, vault, folder, headers) {
             ctx.report_failed_err(format!("{folder}.base"), err);
         }
     }
 
     fn write_base_file(
+        base: &ImporterBase,
         vault: &dyn VaultWriter,
         folder: &str,
         headers: &[String],
-        skip_existing: bool,
     ) -> Result<()> {
         let parent = parent_of(folder).unwrap_or_default();
         let folder_name = base_name(folder);
@@ -316,13 +310,18 @@ mod engine {
             ),
         ]);
         let text = format!("{}\n", yaml::emit_document(&contents));
-        let path = if parent.is_empty() {
+        let mut path = if parent.is_empty() {
             format!("{folder_name}.base")
         } else {
             format!("{parent}/{folder_name}.base")
         };
-        if vault.exists(&path) && skip_existing {
-            return Ok(());
+        match base.duplicates() {
+            DuplicateHandling::Skip if vault.exists(&path) => return Ok(()),
+            // The user may have edited the earlier import's view.
+            DuplicateHandling::CreateCopy => {
+                path = base.unique_path(vault, &parent, &format!("{folder_name}.base"));
+            }
+            _ => {}
         }
         vault.write_file(&path, text.as_bytes(), FileTimes::default())
     }
@@ -435,6 +434,33 @@ mod tests {
         let title_index = base.find("- Title").unwrap();
         let tags_index = base.find("- Tags").unwrap();
         assert!(name_index < title_index && title_index < tags_index);
+    }
+
+    #[test]
+    fn a_copy_mode_reimport_keeps_an_edited_table_view() {
+        let bytes = std::fs::read(fixture("sample.csv")).expect("fixture readable");
+        let root = SourceRoot::new(vec![SourceEntry::File(SourceFile::from_bytes(
+            "sample.csv",
+            bytes,
+        ))]);
+        let vault = MemoryVaultWriter::new();
+        let import = || {
+            CsvImporter
+                .import(
+                    &ImportContext::new(),
+                    &root,
+                    &ImportOptions::default(),
+                    &vault,
+                )
+                .expect("import succeeds")
+        };
+        import();
+        vault
+            .write_file("CSV import.base", b"my view", Default::default())
+            .unwrap();
+        import();
+        assert_eq!(vault.read_file("CSV import.base").unwrap(), b"my view");
+        assert!(vault.exists("CSV import 1.base"));
     }
 
     #[test]

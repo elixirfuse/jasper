@@ -201,7 +201,7 @@ pub(super) fn next_free(
 }
 
 /// Split a `data:` URL into `(mime, is_base64, payload)`.
-pub(super) fn parse_data_url(value: &str) -> Option<(String, bool, &str)> {
+pub(crate) fn parse_data_url(value: &str) -> Option<(String, bool, &str)> {
     let rest = value.strip_prefix("data:")?;
     let comma = rest.find(',')?;
     let header = &rest[..comma];
@@ -221,7 +221,7 @@ pub(super) fn parse_data_url(value: &str) -> Option<(String, bool, &str)> {
 }
 
 /// Minimal percent-decoding for non-base64 data URL payloads.
-pub(super) fn percent_decode(text: &str) -> Option<String> {
+pub(crate) fn percent_decode(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0usize;

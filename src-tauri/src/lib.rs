@@ -74,6 +74,7 @@ pub mod periodic_notes;
 /// Community plugin registry fetch + validation (Settings > Browse).
 pub mod plugin_catalog;
 pub mod plugin_exec;
+pub mod plugin_exec_proc;
 pub mod plugin_fs_handles;
 pub mod plugin_net;
 pub mod plugin_tokens;

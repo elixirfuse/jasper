@@ -57,6 +57,7 @@ function _persistSettings() { persistCalls++; }
 
 // ── Stub invoke ──
 let openFolderCalls = 0;
+const trustedDirs = new Set(); // what the backend pins per device
 const COMMUNITY = [{ name: 'my-theme', dir: '/vault/.jasper/themes/my-theme' }];
 const CSS_BY_DIR = {
   '/vault/.jasper/themes/my-theme': 'body{--background-primary:#101010}',
@@ -67,7 +68,8 @@ window.__TAURI__ = {
     invoke(cmd, args) {
       return new Promise((resolve, reject) => setTimeout(() => {
         switch (cmd) {
-          case 'list_themes': resolve(COMMUNITY.slice()); break;
+          case 'list_themes': resolve(COMMUNITY.map(t => ({ ...t, trusted: trustedDirs.has(t.dir) }))); break;
+          case 'trust_theme': trustedDirs.add(args.dir); resolve(undefined); break;
           case 'read_theme_css': resolve(CSS_BY_DIR[args.dir] || ''); break;
           case 'open_themes_folder': openFolderCalls++; resolve(undefined); break;
           default: reject({ code: 'Unknown', message: 'unhandled ' + cmd });
@@ -159,6 +161,8 @@ async function runTests() {
 
   // ── 5. Remote-referencing theme.css is rejected (JS mirror guard) ──
   COMMUNITY.push({ name: 'evil-theme', dir: '/vault/.jasper/themes/evil-theme' });
+  // Trusted, so that only the remote-reference check can refuse it.
+  trustedDirs.add('/vault/.jasper/themes/evil-theme');
   state.settings.css_theme = 'evil-theme';
   await applyTheme();
   assert('remote-referencing theme is NOT injected',

@@ -25,11 +25,16 @@ pub const CORE_PLUGINS_STEM: &str = "core-plugins";
 /// non-regular file (FIFO/device), oversize, or IO error — the caller's
 /// "corrupt per-vault JSON never bricks vault open" posture.
 pub fn read_capped(path: &Path) -> Option<String> {
-    match jasper_core::vault_io::read_regular_string_capped(
+    let read = jasper_core::vault_io::read_regular_string_capped(
         path,
         MAX_ENABLE_STATE_SIZE,
         "enable state",
-    ) {
+    );
+    crate::config::note_load(
+        path,
+        matches!(read, Ok(_) | Err(crate::VaultError::NotFound)),
+    );
+    match read {
         Ok(s) => Some(s),
         Err(crate::VaultError::NotFound) => None,
         Err(e) => {

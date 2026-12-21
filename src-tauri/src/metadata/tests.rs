@@ -609,3 +609,77 @@ fn crlf_frontmatter_is_skipped_by_the_index_and_rewritten_by_tag_rename() {
     assert!(out.contains("tags: [new]\r\n"), "{out:?}");
     assert!(out.contains("Body #new"), "{out:?}");
 }
+
+#[test]
+fn a_rename_leaves_links_to_another_note_of_the_same_name_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("a")).unwrap();
+    std::fs::create_dir_all(root.join("b")).unwrap();
+    // On disk already: the pass runs after the rename of b/Note.md.
+    std::fs::write(root.join("a/Note.md"), "a").unwrap();
+    std::fs::write(root.join("b/Renamed.md"), "b").unwrap();
+    let src = "[[Note]] and [[b/Note]]";
+    std::fs::write(root.join("Links.md"), src).unwrap();
+    let report = rewrite_links(root, "b/Note.md", "b/Renamed.md").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join("Links.md")).unwrap(),
+        "[[Note]] and [[b/Renamed]]",
+        "[[Note]] resolves to a/Note.md"
+    );
+    assert_eq!(report.links_touched, 1);
+}
+
+#[test]
+fn a_rename_onto_a_name_taken_elsewhere_writes_the_path_form() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("b")).unwrap();
+    std::fs::write(root.join("Taken.md"), "other").unwrap();
+    std::fs::write(root.join("b/Taken.md"), "renamed from b/Old.md").unwrap();
+    std::fs::write(root.join("Links.md"), "[[Old|x]]").unwrap();
+    rewrite_links(root, "b/Old.md", "b/Taken.md").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join("Links.md")).unwrap(),
+        "[[b/Taken|x]]",
+        "[[Taken]] would open Taken.md"
+    );
+}
+
+#[test]
+fn a_move_does_not_rewrite_files_whose_links_stay_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("b")).unwrap();
+    std::fs::write(root.join("b/Note.md"), "moved").unwrap();
+    std::fs::write(root.join("Links.md"), "[[note]]").unwrap();
+    let report = rewrite_links(root, "Note.md", "b/Note.md").unwrap();
+    assert!(report.touched_files.is_empty(), "{report:?}");
+    assert_eq!(
+        std::fs::read_to_string(root.join("Links.md")).unwrap(),
+        "[[note]]"
+    );
+}
+
+#[test]
+fn odd_character_boundaries_do_not_panic_the_rewrite() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("Neu")).unwrap();
+    std::fs::write(root.join("Neu/x.md"), "x").unwrap();
+    // U+0130 lowercases to three bytes, U+212A (Kelvin) to one: the lowercase
+    // match and the original text disagree on byte offsets.
+    std::fs::write(
+        root.join("Links.md"),
+        "[[\u{212a}/\u{e9}]] [[\u{e9}\u{e9}]]",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("B.canvas"),
+        "{\"nodes\":[{\"type\":\"file\",\"file\":\"\u{212a}/\u{e9}.md\"}]}",
+    )
+    .unwrap();
+    rewrite_links(root, "k", "Neu").unwrap();
+    rewrite_links(root, "\u{e9}\u{e9}", "Neu").unwrap();
+    rewrite_links(root, "x.md", "\u{e9}\u{e9}").unwrap();
+}

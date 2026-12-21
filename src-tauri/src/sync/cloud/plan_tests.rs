@@ -244,7 +244,7 @@ fn a_remote_deletion_removes_an_untouched_file_but_not_an_edited_one() {
     );
     assert_eq!(
         decide("a.md", &Local::Missing, Some(&b), Some(&gone)),
-        Action::Nothing
+        Action::Agree
     );
     assert_eq!(
         decide("a.md", &changed(5), Some(&b), Some(&gone)),
@@ -271,12 +271,12 @@ fn both_changed_merges_markdown_and_falls_back_elsewhere() {
         decide("a.md", &changed(5), Some(&b), Some(&r)),
         merge_of("v1")
     );
-    // Same text on both sides: nothing to do.
+    // Same text on both sides: nothing to transfer.
     let same = Local::Changed {
         stat: stat("a.md", 5, 5),
         hash: Some(r.hash.clone()),
     };
-    assert_eq!(decide("a.md", &same, Some(&b), Some(&r)), Action::Nothing);
+    assert_eq!(decide("a.md", &same, Some(&b), Some(&r)), Action::Agree);
     // Not Markdown, or no earlier version to merge against.
     assert_eq!(
         decide("a.png", &changed(5), Some(&b), Some(&r)),
@@ -345,7 +345,7 @@ fn base_map(entries: &[(&str, &str, &str, bool)]) -> BTreeMap<String, BaseEntry>
 
 fn put(io: &DirectIo, rel: &str, text: &str, age_ms: u64) {
     let mtime = ulid::now_ms().unwrap() - age_ms;
-    io.write(rel, text.as_bytes(), Some(mtime)).unwrap();
+    io.put(rel, text.as_bytes(), Some(mtime)).unwrap();
 }
 
 /// `build` with the limits every planner test uses.
@@ -430,7 +430,7 @@ fn the_same_text_from_both_devices_needs_no_merge() {
     view.entries.insert("a.md".into(), r);
     let scan = io.scan(&SyncFilter::default()).unwrap();
     let plan = plan_for(&io, &SyncFilter::default(), &base, &view, &scan);
-    assert_eq!(item(&plan, "a.md").unwrap().action, Action::Nothing);
+    assert_eq!(item(&plan, "a.md").unwrap().action, Action::Agree);
     assert!(matches!(
         item(&plan, "a.md").unwrap().local,
         Local::Changed { hash: Some(_), .. }

@@ -349,10 +349,21 @@ class Vault extends Events {
     this.trigger('modify', this._fileForEvent(file.path));
   }
   async append(file, data, options) {
-    const existing = await this.read(file);
-    await this.modify(file, existing + data, options);
+    await this.process(file, (existing) => existing + data, options);
   }
-  async process(file, fn, options) {
+  // One read-edit-write per file at a time: two calls that overlap would both
+  // start from the same text, and the second write would drop the first.
+  process(file, fn, options) {
+    const queues = (this._processQueues ??= new Map());
+    const path = file.path;
+    const run = (queues.get(path) || Promise.resolve())
+      .then(() => this._processNow(file, fn, options));
+    const settled = run.catch(() => {}); // a failed call must not block the next
+    queues.set(path, settled);
+    settled.then(() => { if (queues.get(path) === settled) queues.delete(path); });
+    return run;
+  }
+  async _processNow(file, fn, options) {
     // Start from what the user typed, not the last autosave: the refresh after
     // modify() reloads the editor from this result. note_composer.js loads later.
     if (typeof _saveOpenTabsForPath === 'function') await _saveOpenTabsForPath(file.path);

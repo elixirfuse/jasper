@@ -305,7 +305,11 @@ pub async fn transfer_run_export(
             let reader = FsVaultReader::new(&root).map_err(|e| e.to_string())?;
             exporter_for(format)
                 .export(&ctx, &reader, &options, &dest_clone)
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string())?;
+            for (path, why) in reader.unlisted(&options.scope) {
+                ctx.report_failed(path, Some(why));
+            }
+            Ok(())
         }
     })
     .await

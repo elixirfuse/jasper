@@ -455,23 +455,24 @@ fn a_vault_closed_under_a_cycle_ends_it_without_a_trace_of_failure() {
             rel: &str,
             bytes: &[u8],
             mtime_ms: Option<u64>,
+            expected: Option<&LocalStat>,
         ) -> Result<LocalStat, String> {
             if self.gone() {
                 return Err(CLOSED.into());
             }
-            let written = self.inner.write(rel, bytes, mtime_ms);
+            let written = self.inner.write(rel, bytes, mtime_ms, expected);
             self.closed.store(true, Ordering::SeqCst);
             written
         }
-        fn delete(&self, rel: &str) -> Result<(), String> {
+        fn delete(&self, rel: &str, expected: &LocalStat) -> Result<(), String> {
             if self.gone() {
                 Err(CLOSED.into())
             } else {
-                self.inner.delete(rel)
+                self.inner.delete(rel, expected)
             }
         }
         fn restore(&self, rel: &str, bytes: &[u8]) -> Result<LocalStat, String> {
-            self.inner.write(rel, bytes, None)
+            self.inner.restore(rel, bytes)
         }
         fn preserve(&self, rel: &str, bytes: &[u8]) {
             self.inner.preserve(rel, bytes);

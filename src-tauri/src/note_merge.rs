@@ -82,6 +82,17 @@ fn top_key(line: &str) -> Option<String> {
     (!k.is_empty()).then(|| k.to_owned())
 }
 
+/// The entry an indented line goes on: the last key, across blank and comment
+/// lines, which sit inside a block text or list as well as between keys.
+fn open_value(entries: &[FmEntry]) -> Option<usize> {
+    let at = entries.iter().rposition(|e| e.key.is_some())?;
+    entries[at + 1..]
+        .iter()
+        .flat_map(|e| &e.lines)
+        .all(|l| l.trim().is_empty() || l.starts_with('#'))
+        .then_some(at)
+}
+
 fn parse_entries(lines: &[String]) -> Vec<FmEntry> {
     let mut out: Vec<FmEntry> = Vec::new();
     for l in lines {
@@ -90,8 +101,11 @@ fn parse_entries(lines: &[String]) -> Vec<FmEntry> {
                 key: Some(k),
                 lines: vec![l.clone()],
             });
-        } else if is_continuation(l) && out.last().is_some_and(|e| e.key.is_some()) {
-            out.last_mut().unwrap().lines.push(l.clone());
+        } else if let Some(at) = open_value(&out).filter(|_| is_continuation(l)) {
+            let between = out.split_off(at + 1);
+            let value = &mut out[at].lines;
+            value.extend(between.into_iter().flat_map(|e| e.lines));
+            value.push(l.clone());
         } else {
             out.push(FmEntry {
                 key: None,
@@ -123,6 +137,9 @@ fn list_items(e: &FmEntry) -> Option<(bool, Vec<String>)> {
     let mut items = Vec::new();
     for l in &e.lines[1..] {
         let t = l.trim_start();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
         let item = t.strip_prefix("- ").or_else(|| (t == "-").then_some(""))?;
         items.push(item.trim().to_owned());
     }
@@ -313,7 +330,7 @@ pub fn merge_single_note_at(
     local_ymd_hms: Option<(i64, u32, u32, u32, u32, u32)>,
 ) -> Result<MergeReport, VaultError> {
     let is_md = |p: &str| p.to_ascii_lowercase().ends_with(".md");
-    if !is_md(source) || !is_md(target) || source == target {
+    if !is_md(source) || !is_md(target) || fsio::is_same_file(root, source, target) {
         return Err(VaultError::InvalidPath(
             "source and target must be distinct .md notes".into(),
         ));
@@ -398,14 +415,14 @@ pub fn merge_notes_at(
         created: create_target,
         ..Default::default()
     };
-    let mut seen = HashSet::new();
     let mut texts: Vec<(String, String)> = Vec::new();
     for s in sources {
         let mut r = MergeSourceResult {
             source: s.clone(),
             ..Default::default()
         };
-        if !is_md(s) || s == target || !seen.insert(s.clone()) {
+        let repeated = texts.iter().any(|(t, _)| fsio::is_same_file(root, t, s));
+        if !is_md(s) || repeated || fsio::is_same_file(root, s, target) {
             r.error = Some("skipped: not a distinct .md note".into());
             report.sources.push(r);
             continue;
@@ -469,6 +486,54 @@ mod tests {
 
         let prepended = merge_single_text(tgt, src, true);
         assert!(prepended.contains("Source body\n\nTarget body\n"));
+    }
+
+    #[test]
+    fn merge_keeps_block_text_with_blank_lines() {
+        let block = "summary: |\n  one\n\n  two\n";
+        let src = format!("---\n{block}tags:\n  - a\n\n  - b\n---\nS\n");
+        let out = merge_single_text("---\ntags: [x]\n\ntitle: T\n---\nT\n", &src, false);
+        assert!(out.contains(block), "{out}");
+        assert!(out.contains("tags: [x, a, b]"), "{out}");
+        assert!(out.contains("title: T"), "{out}");
+    }
+
+    /// Merging a note into itself wrote it, then deleted it as the source.
+    #[test]
+    fn merge_refuses_the_same_file_under_another_spelling() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        fs::write(root.join("Note.md"), "only copy").unwrap();
+        fs::write(root.join("Other.md"), "other").unwrap();
+        for twin in ["./Note.md", "note.md"] {
+            let one = merge_single_note_at(
+                &root,
+                "Note.md",
+                twin,
+                false,
+                "permanent",
+                false,
+                None,
+                "",
+                "",
+                None,
+            );
+            assert!(one.is_err(), "{twin}");
+            let many = merge_notes_at(
+                &root,
+                &["Note.md".into(), "Other.md".into()],
+                twin,
+                false,
+                "permanent",
+            );
+            assert!(root.join("Note.md").is_file(), "{twin}: {many:?}");
+            fs::write(root.join("Note.md"), "only copy").unwrap();
+            fs::write(root.join("Other.md"), "other").unwrap();
+        }
+        let twice = ["Other.md".to_string(), "./Other.md".to_string()];
+        merge_notes_at(&root, &twice, "Note.md", false, "permanent").unwrap();
+        let text = fs::read_to_string(root.join("Note.md")).unwrap();
+        assert_eq!(text.matches("## Other").count(), 1, "{text}");
     }
 
     #[test]

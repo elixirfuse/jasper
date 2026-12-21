@@ -53,6 +53,8 @@ async function _handleCliOpenVault(id) { log.push('open-vault:' + id); if (id !=
 function _handleCliSearch(p) { searches.push(p.query); }
 async function reloadVaultTree() { log.push('reload'); }
 function _uniqueUntitledName() { return 'Untitled.md'; }
+let unsaved = null; // text typed in an open tab of the note
+async function _saveOpenTabsForPath(p) { if (unsaved != null) { files[p] = unsaved; unsaved = null; } }
 function _refreshOpenTabsFor(p) { log.push('refresh:' + p); }
 const periodicOpens = [];
 async function openPeriodicNote(period, date) { periodicOpens.push(period + ':' + date); }
@@ -61,11 +63,15 @@ async function _dispatchCliEvent(name, payload) {
 }
 const files = { 'Note.md': '---\ntags: x\n---\n# One\n\n## Two\nbody', 'Inbox/X.md': 'old' };
 const invocations = [];
+let pending = null;
 window.__TAURI__ = { core: { invoke: (cmd, args) => {
   invocations.push({ cmd, args });
   if (cmd === 'resolve_wikilink') return Promise.resolve(args.target === 'Note' ? 'Note.md' : null);
   if (cmd === 'read_file') return args.rel in files ? Promise.resolve(files[args.rel]) : Promise.reject({ code: 'NotFound' });
   if (cmd === 'write_file') { files[args.rel] = args.contents; return Promise.resolve(null); }
+  if (cmd === 'confirm_deep_link_write') {
+    return new Promise(answer => { pending = { textContent: args.path, answer }; });
+  }
   if (cmd === 'create_folder') return Promise.reject({ code: 'AlreadyExists' });
   if (cmd === 'create_note') {
     if (args.rel in files) return Promise.reject({ code: 'AlreadyExists' });
@@ -89,10 +95,13 @@ window.__TAURI__ = { core: { invoke: (cmd, args) => {
 <script>
 'use strict';
 const tick = () => new Promise(r => setTimeout(r, 0));
+// The question is a native dialog now (confirm_deep_link_write): `pending` is
+// the open one, answered here.
 async function clickDialog(which) {
-  for (let i = 0; i < 50 && !$('deep-link-confirm'); i++) await tick();
-  const dlg = $('deep-link-confirm');
-  if (dlg) dlg.querySelector(`[data-deep-link="${which}"]`).click();
+  for (let i = 0; i < 50 && !pending; i++) await tick();
+  const dlg = pending;
+  pending = null;
+  if (dlg) dlg.answer(which === 'ok');
   return dlg;
 }
 (async () => {
@@ -154,6 +163,16 @@ async function clickDialog(which) {
     await p;
     assert('allow appends', files['Inbox/X.md'] === 'old\nmore' && log.includes('refresh:Inbox/X.md'));
 
+    // 7b. the note changed while the question was open
+    p = handleDeepLinkAction({ action: 'new', vault_id: null, file: 'Inbox/X.md', content: 'end', mode: 'append', silent: true });
+    for (let i = 0; i < 50 && !pending; i++) await tick();
+    files['Inbox/X.md'] = 'edited meanwhile';
+    unsaved = 'edited meanwhile\nand still typing';
+    await clickDialog('ok');
+    await p;
+    assert('append works on the text as it is after the answer',
+      files['Inbox/X.md'] === 'edited meanwhile\nand still typing\nend', files['Inbox/X.md']);
+
     // 8. search
     await handleDeepLinkAction({ action: 'search', vault_id: null, query: 'tag:#x' });
     assert('search routed', searches.includes('tag:#x'));
@@ -167,7 +186,7 @@ async function clickDialog(which) {
     // 10. periodic: a missing note needs confirmation, an existing one opens directly
     files['Daily/2026-01-02.md'] = 'x';
     await handleDeepLinkAction({ action: 'periodic', vault_id: null, period: 'daily', date: '2026-01-02' });
-    assert('existing periodic note opens without a dialog', periodicOpens.includes('daily:2026-01-02') && !$('deep-link-confirm'));
+    assert('existing periodic note opens without a dialog', periodicOpens.includes('daily:2026-01-02') && !pending);
     p = handleDeepLinkAction({ action: 'periodic', vault_id: null, period: 'weekly', date: '1999-01-01' });
     const pdlg = await clickDialog('cancel');
     await p;

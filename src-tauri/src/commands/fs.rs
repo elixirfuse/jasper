@@ -1,7 +1,7 @@
 use crate::session::{Session, VaultSession};
 use serde::Serialize;
 use std::sync::Arc;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 use super::helpers::{
     cache_write_if_current, clone_root, mutate_and_record, record_write, run_mutation, with_root,
@@ -304,6 +304,7 @@ pub async fn rename_entry(
     from: String,
     to: String,
     update_links: Option<bool>,
+    window: tauri::Window,
     state: Session,
 ) -> Result<RenameResultWithLinks, VaultError> {
     crate::commands::helpers::blocking(move || {
@@ -364,6 +365,21 @@ pub async fn rename_entry(
                 outcome.refs.len()
             );
         }
+    }
+    // Pop-out windows of this vault show their own tabs of the file. (The
+    // calling window re-points its tabs itself; hearing it too is a no-op.)
+    if let Some(app_state) = window.try_state::<crate::AppState>() {
+        let owner = app_state.owner_label(window.label());
+        let payload = crate::watcher::EntryRenamedPayload {
+            from: outcome.old_rel.clone(),
+            to: outcome.new_rel.clone(),
+        };
+        let _ = crate::session::emit_to_session(
+            window.app_handle(),
+            &owner,
+            "vault://entry-renamed",
+            payload,
+        );
     }
     Ok(RenameResultWithLinks {
         old_rel: outcome.old_rel,

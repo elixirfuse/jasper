@@ -52,11 +52,13 @@ function printResults() {
 
 // ── Tauri stub: record invokes, answer merge_notes ──
 const _invokes = [];
+let _mergeHook = null;
 window.__TAURI__ = {
   core: {
     invoke(cmd, args) {
       _invokes.push({ cmd, args });
       if (cmd === 'merge_notes') {
+        if (_mergeHook) return _mergeHook(args);
         return Promise.resolve({
           target: args.target, created: args.createTarget,
           sources: args.sources.map(s => ({ source: s, merged: true, deleted: true, links_rewritten: 1 })),
@@ -110,6 +112,9 @@ function renderEditorForActiveTab() { _renders++; }
 <script src="../js/workspace/view_registry.js"></script>
 <script src="../js/workspace/view_mounts.js"></script>
 <script src="../js/ui/actions_extra.js"></script>
+<script src="../js/workspace/workspace.js"></script>
+<script src="../js/core/listeners.js"></script>
+<script src="../js/ui/note_composer.js"></script>
 <script src="../js/ui/note_merge.js"></script>
 <script>
 'use strict';
@@ -183,6 +188,53 @@ async function runTests() {
     JSON.stringify(call && call.args));
   assert('selection cleared after merge', !_treeIsSelected('Notes/A.md'));
   assert('target opened after merge', _opened.includes('Target.md'));
+  // Open tabs follow the merge: the target tab kept its pre-merge text, and
+  // the next keystroke saved that over the merged note (sources already gone).
+  {
+    const disk = { 'Target.md': 'old target', 'Notes/A.md': 'a', 'Notes/B.md': 'b' };
+    api.readFile = p => Promise.resolve(disk[p]);
+    window.renderTabs = window.renderTabs || (() => {});
+    window._afterTreeMutation = window._afterTreeMutation || (() => {});
+    window.saveActiveTab = async (id) => {
+      const t = state.workspace.root.tabs.find(x => x.id === id);
+      if (t.failSave || t._renaming) return;
+      disk[t.path] = t.content; t.dirty = false;
+    };
+    const tabs = () => [
+      { id: 'tt', type: 'md', path: 'Target.md', content: 'old target + typed', dirty: true },
+      { id: 'ta', type: 'md', path: 'Notes/A.md', content: 'a + typed', dirty: true },
+      { id: 'tb', type: 'md', path: 'Notes/B.md', content: 'b', dirty: false },
+    ];
+    const root = state.workspace.root;
+    let midMerge = null;
+    _mergeHook = async args => {
+      const t = root.tabs.find(x => x.id === 'tt');
+      await saveActiveTab('tt'); // the debounce firing mid-merge
+      disk['Target.md'] = [args.target, ...args.sources].map(p => disk[p]).join('|');
+      midMerge = disk['Target.md'];
+      return { target: args.target, created: false, sources: [
+        { source: 'Notes/A.md', merged: true, deleted: true, links_rewritten: 0 },
+        { source: 'Notes/B.md', merged: true, deleted: false, links_rewritten: 0, error: 'locked' },
+      ] };
+    };
+    window.confirm = () => true;
+    root.tabs = tabs(); root.activeTabId = 'tt';
+    await _confirmAndMerge(['Notes/A.md', 'Notes/B.md'], 'Target.md', false);
+    assert('merge includes unsaved text of open notes', midMerge === 'old target + typed|a + typed|b', midMerge);
+    const tt = root.tabs.find(t => t.id === 'tt');
+    assert('open target tab shows the merged text', tt && tt.content === midMerge && !tt.dirty, JSON.stringify(tt));
+    assert('tabs of merged-and-deleted sources close, a kept source stays',
+      !root.tabs.some(t => t.id === 'ta') && root.tabs.some(t => t.id === 'tb'), root.tabs.map(t => t.id).join());
+
+    // A source that cannot be saved: merging would drop its text for good.
+    _invokes.length = 0;
+    root.tabs = tabs(); root.tabs[1].failSave = true; root.activeTabId = 'tt';
+    await _confirmAndMerge(['Notes/A.md', 'Notes/B.md'], 'Target.md', false);
+    assert('merge does not start while an involved note cannot be saved',
+      !_invokes.some(c => c.cmd === 'merge_notes'));
+    _mergeHook = null;
+    root.tabs = []; root.activeTabId = null;
+  }
   // Declined confirm -> no invoke.
   _invokes.length = 0;
   window.confirm = async () => false; // as under Tauri
@@ -234,6 +286,7 @@ async function runTests() {
     'leaf-b': { id: 'leaf-b', activeTabId: 'b', tabs: [pinned] },
     'leaf-c': { id: 'leaf-c', activeTabId: 'c', tabs: [reading] },
   };
+  const realFind = window.findNodeById;
   window.findNodeById = (_root, id) => leaves[id] || null;
   state.workspace = { root: {} };
   const mk = () => ({ calls: [], reconfigure(c) { this.calls.push(c); } });
@@ -248,7 +301,7 @@ async function runTests() {
   reapplyDefaultEditMode();
   assert('switching back restores live preview', last('leaf-a') === 'live', 'a=' + last('leaf-a'));
   delete window.editorHandles;
-  delete window.findNodeById;
+  window.findNodeById = realFind;
 
   printResults();
 }

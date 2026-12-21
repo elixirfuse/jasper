@@ -180,7 +180,7 @@ self.onmessage = async (ev) => {
         ? window.listenThisWindow
         : window.__TAURI__?.event?.listen;
 
-      const finish = (err, code) => {
+      const finish = (err, code = null, signal = null) => {
         if (typeof unlisten === 'function') { try { unlisten(); } catch (_) {} unlisten = null; }
         if (err) { reject(err); return; }
         const dec = new TextDecoder();
@@ -191,16 +191,23 @@ self.onmessage = async (ev) => {
           for (const a of list) { out.set(a, off); off += a.length; }
           return out;
         };
-        resolve({ code, stdout: dec.decode(merge(outChunks)), stderr: dec.decode(merge(errChunks)) });
+        resolve({ code, signal, stdout: dec.decode(merge(outChunks)), stderr: dec.decode(merge(errChunks)) });
       };
 
-      Promise.resolve(listen ? listen('plugin://exec-event', (ev) => {
-        const p = ev && ev.payload;
-        if (!p || !procId || p.procId !== procId) return;
+      // Events can arrive before the spawn reply names our id: hold them.
+      let early = [];
+      const onEvent = (p) => {
+        if (p.procId !== procId) return;
         if (p.kind === 'stdout') outChunks.push(_b64ToBytes(p.dataBase64));
         else if (p.kind === 'stderr') errChunks.push(_b64ToBytes(p.dataBase64));
         else if (p.kind === 'error') finish(new Error(p.message || 'process error'));
-        else if (p.kind === 'exit') finish(null, p.code);
+        else if (p.kind === 'exit') finish(null, p.code, p.signal);
+      };
+      Promise.resolve(listen ? listen('plugin://exec-event', (ev) => {
+        const p = ev && ev.payload;
+        if (!p) return;
+        if (early) early.push(p);
+        else onEvent(p);
       }) : null)
         .then((u) => {
           unlisten = u;
@@ -217,7 +224,12 @@ self.onmessage = async (ev) => {
             },
           });
         })
-        .then((res) => { procId = res.procId; })
+        .then((res) => {
+          procId = res.procId;
+          const held = early;
+          early = null;
+          held.forEach(onEvent);
+        })
         .catch((err) => finish(err instanceof Error ? err : new Error(err?.message || String(err))));
     });
   }

@@ -23,8 +23,15 @@ const TIME_LEN: usize = 10;
 const RAND_LEN: usize = 10;
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
-/// Last id this process handed out, so ids generated in the same millisecond
-/// (or after a backwards clock step) still sort in issue order.
+/// How far ahead of this device's clock an id from the remote may be and
+/// still count. Wide, because the clock that is wrong may be this one; but
+/// an id from the far future must not drag every device's ids along, since
+/// retention and the history dates are read from them.
+const MAX_AHEAD_MS: u64 = 365 * 24 * 60 * 60 * 1000;
+
+/// Last id this process handed out or saw on a remote, so ids generated in
+/// the same millisecond (or after a backwards clock step) still sort in issue
+/// order, and a new version sorts after the one it replaces.
 static LAST: LazyLock<Mutex<(u64, [u8; RAND_LEN])>> =
     LazyLock::new(|| Mutex::new((0, [0; RAND_LEN])));
 
@@ -47,6 +54,22 @@ pub fn now() -> Result<String, UlidError> {
     }
     *last = (ms, rand);
     Ok(encode(ms, &rand))
+}
+
+/// Make the ids that follow greater than `id`, which another device wrote.
+/// Without this a device whose clock is slow keeps writing versions older
+/// than the ones it has seen, and every edit made on it loses.
+pub fn observe(id: &str) {
+    let (Some((ms, rand)), Some(clock_ms)) = (decode(id), now_ms()) else {
+        return;
+    };
+    if ms > clock_ms.saturating_add(MAX_AHEAD_MS) {
+        return;
+    }
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if (ms, rand) > *last {
+        *last = (ms, rand);
+    }
 }
 
 /// Encode `ms` and 10 random bytes in canonical form.
@@ -92,6 +115,24 @@ pub fn timestamp_ms(s: &str) -> Option<u64> {
         ms = (ms << 5) | v;
     }
     Some(ms)
+}
+
+/// The two parts of an id: the reverse of [`encode`].
+fn decode(s: &str) -> Option<(u64, [u8; RAND_LEN])> {
+    let ms = timestamp_ms(s)?;
+    let mut rand = [0u8; RAND_LEN];
+    let (mut acc, mut bits, mut at) = (0u32, 0u32, 0);
+    for b in &s.as_bytes()[TIME_LEN..] {
+        acc = (acc << 5) | ALPHABET.iter().position(|a| a == b)? as u32;
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            rand[at] = (acc >> bits) as u8;
+            at += 1;
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some((ms, rand))
 }
 
 fn increment(rand: &mut [u8; RAND_LEN]) -> bool {

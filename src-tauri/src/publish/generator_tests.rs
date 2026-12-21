@@ -118,3 +118,70 @@ fn apply_publish_changes_builds_sanitized_site_indexes_and_unpublishes() {
     assert_eq!(del_summary.deleted, 1);
     assert!(!out.join("Hidden.html").exists());
 }
+
+/// Publishing one note must not push the unpublished edits of the others.
+#[test]
+fn publishing_one_note_leaves_other_drafts_unpublished() {
+    let tmp = tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let (vault, out) = (base.join("vault"), base.join("out"));
+    std::fs::create_dir_all(&vault).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(vault.join("A.md"), "a one").unwrap();
+    std::fs::write(vault.join("B.md"), "b one").unwrap();
+    std::fs::write(vault.join("Gone.md"), "still live").unwrap();
+    let site = make_site();
+    let publish = |names: &[&str]| {
+        let cache = MetadataCache::build(&vault).unwrap();
+        let actions: Vec<_> = names
+            .iter()
+            .map(|n| ChangeAction {
+                path: (*n).into(),
+                action: "publish".into(),
+            })
+            .collect();
+        let cancel = AtomicBool::new(false);
+        apply_publish_changes(&vault, &out, &site, &cache, &actions, &cancel, |_| {}).unwrap();
+    };
+    publish(&["A.md", "B.md", "Gone.md"]);
+    std::fs::write(vault.join("A.md"), "a two").unwrap();
+    std::fs::write(vault.join("B.md"), "b PRIVATE DRAFT").unwrap();
+    std::fs::remove_file(vault.join("Gone.md")).unwrap();
+    publish(&["A.md"]);
+
+    let read = |rel: &str| std::fs::read_to_string(out.join(rel)).unwrap();
+    assert!(read("A.html").contains("a two"));
+    assert!(read("B.html").contains("b one") && !read("B.html").contains("DRAFT"));
+    let index = read("assets/search-index.json");
+    assert!(!index.contains("DRAFT"));
+    assert!(index.contains("still live"), "not unpublished yet");
+}
+
+#[test]
+fn an_unreadable_manifest_stops_a_publish_instead_of_starting_over() {
+    let tmp = tempdir().unwrap();
+    let out = tmp.path().canonicalize().unwrap();
+    let path = crate::publish::manifest::manifest_path(&out);
+    assert!(load_manifest(&out, "s").unwrap().files.is_empty());
+    std::fs::write(&path, "{ cut off").unwrap();
+    assert!(load_manifest(&out, "s").is_err());
+    std::fs::File::create(&path)
+        .unwrap()
+        .set_len(64 * 1024 * 1024)
+        .unwrap();
+    assert!(load_manifest(&out, "s").is_err());
+}
+
+#[test]
+fn a_finished_publish_frees_only_its_own_slot() {
+    let slots = std::sync::Arc::new(crate::publish::PublishSlots::default());
+    let first = slots.begin_run().unwrap();
+    assert!(slots.begin_run().is_none(), "one publish at a time");
+    slots.reset(); // the vault closed; the first run is still winding down
+    assert!(first.load(Ordering::Relaxed));
+    let second = slots.begin_run().unwrap();
+    slots.end_run(&first);
+    assert!(slots.begin_run().is_none(), "the second run still holds it");
+    slots.end_run(&second);
+    assert!(slots.begin_run().is_some());
+}

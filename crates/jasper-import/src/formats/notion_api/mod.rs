@@ -204,7 +204,7 @@ pub fn run_import(
     }
 
     // Post passes: placeholders into links now that everything is in.
-    replace_relation_placeholders(&run, &client, ctx, vault)?;
+    replace_relation_placeholders(&run, &client, ctx, vault, &base)?;
     replace_mention_placeholders(&run, ctx, vault)?;
     replace_synced_child_placeholders(&run, &client, ctx, vault, &base)?;
 
@@ -1097,6 +1097,17 @@ fn find_block_in(
     None
 }
 
+/// Save a note whose placeholders were resolved, keeping the source's times:
+/// a note stamped "now" looks edited in the vault to a later Update import,
+/// which would then never update it again.
+fn rewrite_note(vault: &dyn VaultWriter, path: &str, content: &str) -> Result<()> {
+    let times = FileTimes {
+        created_ms: vault.created_ms(path),
+        modified_ms: vault.modified_ms(path),
+    };
+    vault.write_file(path, content.as_bytes(), times)
+}
+
 /// Rewrite the relation placeholders queued during database imports into
 /// `[[path|name]]` links in the row notes' frontmatter.
 fn replace_relation_placeholders(
@@ -1104,6 +1115,7 @@ fn replace_relation_placeholders(
     client: &NotionClient,
     ctx: &ImportContext,
     vault: &dyn VaultWriter,
+    base: &ImporterBase,
 ) -> Result<()> {
     let placeholders: Vec<database::RelationPlaceholder> =
         run.relation_placeholders.borrow().clone();
@@ -1112,7 +1124,7 @@ fn replace_relation_placeholders(
     }
     ctx.status("Turning relations into links");
     if run.options.import_linked_databases {
-        import_missing_relation_targets(run, client, ctx, vault)?;
+        import_missing_relation_targets(run, client, ctx, vault, base)?;
     }
     for placeholder in placeholders {
         if ctx.should_stop() {
@@ -1140,7 +1152,7 @@ fn replace_relation_placeholders(
         let new_content =
             database::replace_relation_value(&content, &placeholder.property_key, &replacements);
         if new_content != content {
-            vault.write_file(&file_path, new_content.as_bytes(), FileTimes::default())?;
+            rewrite_note(vault, &file_path, &new_content)?;
         }
     }
     Ok(())
@@ -1153,6 +1165,7 @@ fn import_missing_relation_targets(
     client: &NotionClient,
     ctx: &ImportContext,
     vault: &dyn VaultWriter,
+    base: &ImporterBase,
 ) -> Result<()> {
     let placeholders: Vec<database::RelationPlaceholder> =
         run.relation_placeholders.borrow().clone();
@@ -1186,7 +1199,7 @@ fn import_missing_relation_targets(
             client,
             ctx,
             vault,
-            &ImporterBase::new(FormatId::NotionApi, &ImportOptions::default()),
+            base,
             &database_id,
             &run.output_root,
             false,
@@ -1237,7 +1250,7 @@ fn replace_mention_placeholders(
             }
         }
         if changed {
-            vault.write_file(&file_path, content.as_bytes(), FileTimes::default())?;
+            rewrite_note(vault, &file_path, &content)?;
         }
     }
     Ok(())
@@ -1308,7 +1321,7 @@ fn replace_synced_child_placeholders(
             }
         }
         if changed {
-            vault.write_file(&full_path, content.as_bytes(), FileTimes::default())?;
+            rewrite_note(vault, &full_path, &content)?;
         }
     }
 
@@ -1358,7 +1371,7 @@ fn replace_synced_child_placeholders(
             }
         }
         if changed {
-            vault.write_file(&full_path, content.as_bytes(), FileTimes::default())?;
+            rewrite_note(vault, &full_path, &content)?;
         }
     }
     Ok(())

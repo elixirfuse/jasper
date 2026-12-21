@@ -8,7 +8,7 @@ use super::engine::CycleReport;
 use super::io::{IoError, LocalStat, VaultIo};
 use super::keys::{path_key, shard_of};
 use super::object::{split, VersionHeader};
-use super::plan::{Action, Plan, Planned};
+use super::plan::{Action, Local, Plan, Planned};
 use super::remote::{RemoteEntry, RemoteView};
 use super::state::{BaseEntry, Origin, RemoteConfig, SyncSettings, SyncState};
 use super::store::{ObjectStore, StoreError};
@@ -31,6 +31,8 @@ pub struct Cycle<'a> {
     /// Table shards whose content changed and that must reach the remote.
     pub dirty: BTreeSet<String>,
     pub pending: Pending,
+    /// The other devices on the remote: where an earlier version may live.
+    pub others: Vec<String>,
     /// The vault was closed under this cycle: nothing more is done.
     pub closed: bool,
 }
@@ -52,6 +54,7 @@ impl<'a> Cycle<'a> {
             report: CycleReport::default(),
             dirty: BTreeSet::new(),
             pending: BTreeMap::new(),
+            others: Vec::new(),
             closed: false,
         }
     }
@@ -135,6 +138,8 @@ impl<'a> Cycle<'a> {
     /// this device changed.
     pub fn apply(&mut self, view: &RemoteView, plan: Plan) {
         self.report.retry_soon = plan.retry_soon;
+        self.others = view.devices.keys().cloned().collect();
+        self.others.retain(|id| *id != self.settings.device_id);
         // Deletions go first: on a case-insensitive file system `Note.md`
         // and `note.md` are one file, and a rename across case arrives as a
         // deletion plus a download.
@@ -147,7 +152,7 @@ impl<'a> Cycle<'a> {
                 return;
             }
             if let Some(remote) = view.entries.get(&item.path) {
-                self.delete_local(&item.path, remote);
+                self.delete_local(&item.path, remote, &item.local);
             }
         }
         for item in &plan.items {
@@ -155,12 +160,20 @@ impl<'a> Cycle<'a> {
                 self.note_once("name-clash", &item.path, with);
             }
         }
+        for item in plan.items.iter().filter(|i| i.action == Action::Agree) {
+            if self.closed {
+                return;
+            }
+            if let Some(remote) = view.entries.get(&item.path) {
+                self.agree_as_is(&item.path, remote, &item.local);
+            }
+        }
         for item in plan.items.iter().filter(|i| i.action == Action::Download) {
             if self.closed {
                 return;
             }
             if let Some(remote) = view.entries.get(&item.path) {
-                self.download(&item.path, remote);
+                self.download(&item.path, remote, &item.local);
             }
         }
         let both = |i: &&Planned| matches!(i.action, Action::Merge { .. } | Action::BothChanged);
@@ -168,7 +181,10 @@ impl<'a> Cycle<'a> {
             if self.closed {
                 return;
             }
-            let Some(remote) = view.entries.get(&item.path) else {
+            let (Some(remote), Some(scanned)) = (
+                view.entries.get(&item.path),
+                self.scanned(&item.path, &item.local),
+            ) else {
                 continue;
             };
             // The version both sides started from, when there is one.
@@ -177,7 +193,7 @@ impl<'a> Cycle<'a> {
                 _ => None,
             };
             match self.fetch(&item.path, remote) {
-                Ok((_, bytes)) => self.contend(&item.path, base, bytes, remote),
+                Ok((_, bytes)) => self.contend(&item.path, base, bytes, remote, &scanned),
                 Err(e) => self.fail(&item.path, "download-failed", e),
             }
         }
@@ -312,6 +328,7 @@ impl<'a> Cycle<'a> {
 
     /// The remote state of a path as this device now agrees to it.
     pub fn agree(&mut self, path: &str, remote: &RemoteEntry, local: Option<&LocalStat>) {
+        self.report.agreed += 1;
         self.state.base.insert(
             path.to_owned(),
             BaseEntry {
@@ -370,12 +387,50 @@ impl<'a> Cycle<'a> {
                 None
             }
             // Gone: the next cycle records the deletion.
-            Err(IoError::NotFound) => None,
+            Err(IoError::NotFound) => {
+                self.report.retry_soon = true;
+                None
+            }
             Err(IoError::Io(e)) => {
                 self.fail(path, "read-failed", e);
                 None
             }
         }
+    }
+
+    /// The file as the scan saw it: what an action was decided on, and so
+    /// what must still be there when it is carried out.
+    pub fn scanned(&self, path: &str, local: &Local) -> Option<LocalStat> {
+        match local {
+            Local::Changed { stat, .. } => Some(stat.clone()),
+            // Unchanged means the scan matched the base.
+            Local::Unchanged => self.state.base.get(path).map(|base| LocalStat {
+                rel: path.to_owned(),
+                size: base.lsize,
+                mtime_ms: base.lmtime,
+            }),
+            _ => None,
+        }
+    }
+
+    /// [`Cycle::local_bytes`], if the file is still the one the scan saw.
+    /// Compared after the read, so a save landing during it is noticed too:
+    /// otherwise older bytes would be recorded under the newer file's size
+    /// and time, and the save would count as synced.
+    pub fn scanned_bytes(&mut self, path: &str, scanned: &LocalStat) -> Option<Vec<u8>> {
+        let bytes = self.local_bytes(path)?;
+        self.still(path, scanned).then_some(bytes)
+    }
+
+    /// Whether the file is still the one the scan saw. When it is not, the
+    /// path is left to the next cycle.
+    pub fn still(&mut self, path: &str, scanned: &LocalStat) -> bool {
+        match self.io.stat(path) {
+            Ok(Some(stat)) if stat == *scanned => return true,
+            Ok(_) => self.report.retry_soon = true,
+            Err(e) => self.fail(path, "read-failed", e),
+        }
+        false
     }
 
     /// Whether the remote keeps a readable copy of the vault at real paths.
@@ -405,6 +460,11 @@ impl<'a> Cycle<'a> {
         // which ends here. What was done so far stands.
         if detail == super::io::CLOSED {
             self.closed = true;
+            return;
+        }
+        // Nor is this: the user was faster, and the next cycle looks again.
+        if detail == super::io::MOVED {
+            self.report.retry_soon = true;
             return;
         }
         self.report.failed += 1;

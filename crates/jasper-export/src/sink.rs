@@ -221,14 +221,14 @@ mod zip_sink {
             let Some(zw) = guard.take() else {
                 return Ok(());
             };
-            let file = zw
-                .finish()
-                .map_err(|e| ExportError::Io(std::io::Error::other(e.to_string())))?;
-            file.sync_all()?;
-            drop(file);
-            std::fs::rename(&self.tmp_path, &self.dest_path).inspect_err(|_| {
-                let _ = std::fs::remove_file(&self.tmp_path);
-            })?;
+            // The writer is out of the slot, so `drop` no longer cleans up.
+            zw.finish()
+                .map_err(|e| std::io::Error::other(e.to_string()))
+                .and_then(|file| file.sync_all())
+                .and_then(|()| std::fs::rename(&self.tmp_path, &self.dest_path))
+                .inspect_err(|_| {
+                    let _ = std::fs::remove_file(&self.tmp_path);
+                })?;
             Ok(())
         }
     }

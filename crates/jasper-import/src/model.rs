@@ -251,6 +251,9 @@ impl std::fmt::Debug for SourceFile {
     }
 }
 
+/// Deepest folder level [`SourceFolder::from_disk`] reads.
+pub(crate) const MAX_DISK_FOLDER_DEPTH: usize = 64;
+
 /// One folder in the source tree: an immutable snapshot of its children.
 #[derive(Clone, Debug, Default)]
 pub struct SourceFolder {
@@ -259,6 +262,9 @@ pub struct SourceFolder {
     /// Display path, including container names, for reporting.
     pub fullpath: String,
     pub children: Vec<SourceEntry>,
+    /// Past the depth [`Self::from_disk`] reads, so `children` is empty
+    /// whatever the folder holds. [`crate::formats::importer_for`] reports it.
+    pub(crate) too_deep: bool,
 }
 
 impl SourceFolder {
@@ -271,6 +277,7 @@ impl SourceFolder {
             name: name.into(),
             fullpath: fullpath.into(),
             children,
+            too_deep: false,
         }
     }
 
@@ -282,9 +289,10 @@ impl SourceFolder {
     ///
     /// Skips symlinks (both directory and file symlinks), enforces a maximum
     /// nesting depth (64) and total entry budget (500,000) to prevent stack
-    /// overflow and resource exhaustion on untrusted exports.
+    /// overflow and resource exhaustion on untrusted exports. A folder past
+    /// the depth limit is kept, empty, and marked `too_deep`.
     pub fn from_disk(path: impl Into<PathBuf>) -> Result<Self> {
-        const MAX_WALK_DEPTH: usize = 64;
+        const MAX_WALK_DEPTH: usize = MAX_DISK_FOLDER_DEPTH;
         const MAX_WALK_ENTRIES: usize = 500_000;
 
         fn walk(
@@ -313,11 +321,9 @@ impl SourceFolder {
                 if ft.is_dir() {
                     let name = item.file_name().to_string_lossy().into_owned();
                     let children = walk(&item.path(), &child_display, depth + 1, count)?;
-                    entries.push(SourceEntry::Folder(SourceFolder::new(
-                        name,
-                        child_display,
-                        children,
-                    )));
+                    let mut folder = SourceFolder::new(name, child_display, children);
+                    folder.too_deep = depth + 1 > MAX_WALK_DEPTH;
+                    entries.push(SourceEntry::Folder(folder));
                 } else if ft.is_file() {
                     let file = SourceFile::on_disk(item.path()).unwrap_or_else(|_| {
                         let path = item.path();
@@ -355,6 +361,7 @@ impl SourceFolder {
             name,
             fullpath: display,
             children,
+            too_deep: false,
         })
     }
 
@@ -495,6 +502,21 @@ impl SourceRoot {
             match entry {
                 SourceEntry::File(f) => out.push(f),
                 SourceEntry::Folder(sub) => sub.collect_files(&mut out),
+            }
+        }
+        out
+    }
+
+    /// Folders whose contents were not read (see `SourceFolder::too_deep`).
+    pub(crate) fn too_deep_folders(&self) -> Vec<&SourceFolder> {
+        let mut out = Vec::new();
+        let mut stack: Vec<&SourceEntry> = self.entries.iter().rev().collect();
+        while let Some(entry) = stack.pop() {
+            if let SourceEntry::Folder(folder) = entry {
+                if folder.too_deep {
+                    out.push(folder);
+                }
+                stack.extend(folder.children.iter().rev());
             }
         }
         out

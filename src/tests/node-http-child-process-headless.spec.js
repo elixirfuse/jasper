@@ -161,3 +161,44 @@ test('electron exposes narrow http(s)-only shell.openExternal and omits remote/a
   expect(r.hasApp).toBe(false);
   expect(r.hasDialog).toBe(false);
 });
+
+// Rust starts reading output before the spawn command's reply reaches the
+// page, and a killed or timed-out program has no exit code at all.
+test('events sent before the spawn reply are kept, and a killed program is an error', async ({ page }) => {
+  const r = await page.evaluate(async () => {
+    const listeners = {};
+    let n = 0;
+    window.listenThisWindow = async (event, cb) => {
+      (listeners[event] = listeners[event] || []).push(cb);
+      return () => {};
+    };
+    let script = [];
+    window.__TAURI__ = {
+      core: {
+        invoke: async (cmd) => {
+          if (cmd !== 'plugin_exec_spawn') return;
+          const procId = 'px-early-' + (++n);
+          for (const ev of script) {
+            for (const cb of listeners['plugin://exec-event'] || []) cb({ payload: { procId, ...ev } });
+          }
+          return { procId, pid: 1 };
+        },
+      },
+    };
+    const cp = _evalPlugin('module.exports = require("child_process");', 'cp-early', '', null);
+    const run = () => Promise.race([
+      new Promise(res => cp.execFile('/usr/bin/git', ['x'], (err, out) => res({
+        err: err && { code: err.code, signal: err.signal, killed: err.killed }, out,
+      }))),
+      new Promise(res => setTimeout(() => res('hung'), 500)),
+    ]);
+    const res = {};
+    script = [{ kind: 'stdout', dataBase64: btoa('early') }, { kind: 'exit', code: 0 }];
+    res.early = await run();
+    script = [{ kind: 'stdout', dataBase64: btoa('part') }, { kind: 'exit', signal: 'SIGTERM', timedOut: true }];
+    res.timedOut = await run();
+    return res;
+  });
+  expect(r.early).toEqual({ err: null, out: 'early' });
+  expect(r.timedOut).toEqual({ err: { code: null, signal: 'SIGTERM', killed: true }, out: 'part' });
+});

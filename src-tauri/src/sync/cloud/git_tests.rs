@@ -391,3 +391,86 @@ fn the_sync_engine_runs_over_a_git_remote() {
         .lines()
         .all(|line| line == "Jasper Sync <jasper@localhost>"));
 }
+
+#[test]
+fn a_large_first_push_that_was_interrupted_goes_out_on_the_next_start() {
+    let Some(lab) = lab() else { return };
+    // About 1.5 MB of names: more than one command may normally print.
+    let folder = format!("notes/{}", "long folder name ".repeat(8).trim_end());
+    let count = 10_000;
+    let (origin, away) = (
+        lab.dir.path().join("origin.git"),
+        lab.dir.path().join("away"),
+    );
+    {
+        let a = store(&lab, "a");
+        a.put(&format!("{folder}/0.md"), b"text").unwrap();
+        let sha = a.lock().pending.values().next().cloned().unwrap();
+        a.lock()
+            .pending
+            .extend((0..count).map(|i| (format!("{folder}/{i}.md"), sha.clone())));
+        // The connection drops: the commit is recorded, the push is not made.
+        std::fs::rename(&origin, &away).unwrap();
+        a.flush().unwrap_err();
+        std::fs::rename(&away, &origin).unwrap();
+    }
+    let a = store(&lab, "a");
+    a.refresh().unwrap();
+    assert!(a.lock().pending.is_empty(), "pushed");
+    let b = store(&lab, "b");
+    b.refresh().unwrap();
+    assert_eq!(b.list(&format!("{folder}/")).unwrap().len(), count);
+}
+
+#[test]
+fn an_interrupted_push_over_a_link_on_the_remote_is_recovered() {
+    let Some(lab) = lab() else { return };
+    // Someone committed a link at a note's path by hand.
+    let a = store(&lab, "a");
+    let target = a.write_link_commit("notes/a.md");
+    assert!(a.get("notes/a.md").unwrap().is_some(), "{target}");
+    a.put("notes/a.md", b"a real note").unwrap();
+    a.put("notes/b.md", b"another").unwrap();
+    let origin = lab.dir.path().join("origin.git");
+    let away = lab.dir.path().join("away");
+    std::fs::rename(&origin, &away).unwrap();
+    a.flush().unwrap_err();
+    std::fs::rename(&away, &origin).unwrap();
+    drop(a);
+    store(&lab, "a").refresh().unwrap();
+    let b = store(&lab, "b");
+    b.refresh().unwrap();
+    assert_eq!(text(&b, "notes/a.md").as_deref(), Some("a real note"));
+    assert_eq!(text(&b, "notes/b.md").as_deref(), Some("another"));
+}
+
+impl GitStore {
+    /// Push a commit whose only entry is a symbolic link at `path`.
+    fn write_link_commit(&self, path: &str) -> String {
+        let run = |args: &[&str], stdin: &[u8], env: &[(&str, &str)]| {
+            decode(self.git_env(args, stdin, env).unwrap())
+                .trim()
+                .to_owned()
+        };
+        let index = self.dir.join("link-index").to_string_lossy().into_owned();
+        let env = [("GIT_INDEX_FILE", index.as_str())];
+        let blob = run(&["hash-object", "-w", "--stdin"], b"b.md", &[]);
+        let feed = format!("120000 {blob}\t{path}\0");
+        run(
+            &["update-index", "-z", "--index-info"],
+            feed.as_bytes(),
+            &env,
+        );
+        let tree = run(&["write-tree"], b"", &env);
+        let who = ["-c", "user.name=T", "-c", "user.email=t@localhost"];
+        let commit = run(
+            &[&who[..], &["commit-tree", &tree, "-m", "link"]].concat(),
+            b"",
+            &[],
+        );
+        let to = format!("{commit}:refs/heads/{}", self.branch);
+        run(&["push", "--quiet", "origin", &to], b"", &[]);
+        self.refresh().unwrap();
+        commit
+    }
+}

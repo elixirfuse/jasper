@@ -26,10 +26,11 @@ use tauri_plugin_dialog::{
 use super::helpers::blocking;
 use super::plugins::base64_encode;
 use crate::plugin_exec::{
-    args_preview, build_sanitized_env, clamp_timeout, configure_process_group, kill_process_tree,
-    now_ms, resolve_cwd, resolve_program, validate_args, ExecLevel, ExecSpawnRequest,
-    RecentRunInfo, RunningProcInfo, MAX_OUTPUT_BYTES,
+    args_preview, build_sanitized_env, clamp_timeout, configure_process_group, now_ms, resolve_cwd,
+    resolve_program, validate_args, ExecLevel, ExecSpawnRequest, RecentRunInfo, RunningProcInfo,
+    MAX_OUTPUT_BYTES,
 };
+use crate::plugin_exec_proc::{join_readers, kill_trees, wait_for_exit, OUTPUT_GRACE};
 use crate::session::{emit_to_session, Session, VaultSession};
 use crate::{SettingsError, VaultError};
 
@@ -151,7 +152,7 @@ pub struct ExecSpawnResponse {
     pub pid: u32,
 }
 
-#[derive(Debug, Serialize, Clone)]
+#[derive(Debug, Serialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 struct ExecEventPayload {
     proc_id: String,
@@ -160,6 +161,10 @@ struct ExecEventPayload {
     data_base64: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     code: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    signal: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    timed_out: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     message: Option<String>,
 }
@@ -313,17 +318,16 @@ pub async fn plugin_exec_spawn(
         started_at_ms: now_ms(),
         level,
     };
-    let (child_arc, killed) = exec_session.register(info, stdin, child);
+    let sess = Arc::clone(&exec_session);
+    let proc = blocking(move || sess.register(info, stdin, child))
+        .await
+        .map_err(VaultError::Io)?;
     let total_out = Arc::new(AtomicU64::new(0));
 
     let spawn_reader = |stream: Option<Box<dyn Read + Send>>, kind: &'static str| {
         let mut reader = stream?;
         let (app_r, label, pid_s) = (app.clone(), state.label.clone(), proc_id.clone());
-        let (out_cnt, c_arc, k_flag) = (
-            Arc::clone(&total_out),
-            Arc::clone(&child_arc),
-            Arc::clone(&killed),
-        );
+        let (out_cnt, proc) = (Arc::clone(&total_out), proc.clone());
         Some(std::thread::spawn(move || {
             let mut buf = [0u8; 16 * 1024];
             while let Ok(n) = reader.read(&mut buf) {
@@ -332,7 +336,7 @@ pub async fn plugin_exec_spawn(
                 }
                 let prev = out_cnt.fetch_add(n as u64, Ordering::SeqCst);
                 if prev + n as u64 > MAX_OUTPUT_BYTES as u64 {
-                    kill_process_tree(pid, &c_arc, &k_flag);
+                    kill_trees(&[proc]);
                     let _ = emit_to_session(
                         &app_r,
                         &label,
@@ -340,9 +344,8 @@ pub async fn plugin_exec_spawn(
                         ExecEventPayload {
                             proc_id: pid_s,
                             kind: "error",
-                            data_base64: None,
-                            code: None,
                             message: Some("process output exceeded max size".into()),
+                            ..Default::default()
                         },
                     );
                     break;
@@ -355,8 +358,7 @@ pub async fn plugin_exec_spawn(
                         proc_id: pid_s.clone(),
                         kind,
                         data_base64: Some(base64_encode(&buf[..n])),
-                        code: None,
-                        message: None,
+                        ..Default::default()
                     },
                 );
             }
@@ -379,37 +381,10 @@ pub async fn plugin_exec_spawn(
         Arc::clone(&exec_session),
     );
     std::thread::spawn(move || {
-        let start = std::time::Instant::now();
-        let exit_code = loop {
-            if killed.load(Ordering::SeqCst) {
-                let code = child_arc
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .as_mut()
-                    .and_then(|c| c.wait().ok().and_then(|s| s.code()));
-                break code;
-            }
-            if start.elapsed() >= timeout {
-                kill_process_tree(pid, &child_arc, &killed);
-                break None;
-            }
-            let status = child_arc
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_mut()
-                .and_then(|c| c.try_wait().ok().flatten());
-            if let Some(st) = status {
-                break st.code();
-            }
-            std::thread::sleep(std::time::Duration::from_millis(25));
-        };
-        if let Some(t) = t_out {
-            let _ = t.join();
-        }
-        if let Some(t) = t_err {
-            let _ = t.join();
-        }
-        sess_w.finish(&proc_w, exit_code);
+        let exit = wait_for_exit(&proc, timeout);
+        let readers: Vec<_> = t_out.into_iter().chain(t_err).collect();
+        join_readers(&proc, &readers, OUTPUT_GRACE);
+        sess_w.finish(&proc_w, exit.code);
         let _ = emit_to_session(
             &app_w,
             &label_w,
@@ -417,9 +392,10 @@ pub async fn plugin_exec_spawn(
             ExecEventPayload {
                 proc_id: proc_w,
                 kind: "exit",
-                data_base64: None,
-                code: exit_code,
-                message: None,
+                code: exit.code,
+                signal: exit.signal,
+                timed_out: exit.timed_out,
+                ..Default::default()
             },
         );
     });
@@ -427,21 +403,27 @@ pub async fn plugin_exec_spawn(
     Ok(ExecSpawnResponse { proc_id, pid })
 }
 
+/// Off the main thread: a program that does not read its input leaves the
+/// pipe full, and the write then blocks until it does. The JS stream sends
+/// the next chunk only after this one settled, so order is kept.
 #[tauri::command]
-pub fn plugin_exec_write_stdin(
+pub async fn plugin_exec_write_stdin(
     state: Session,
     proc_id: String,
     data_base64: Option<String>,
     close: Option<bool>,
 ) -> Result<(), VaultError> {
-    let bytes = match data_base64 {
-        Some(s) => base64_decode(&s).map_err(VaultError::Io)?,
-        None => Vec::new(),
-    };
-    state
-        .plugin_exec()
-        .write_stdin(&proc_id, &bytes, close.unwrap_or(false))
-        .map_err(VaultError::Io)
+    blocking(move || {
+        let bytes = match data_base64 {
+            Some(s) => base64_decode(&s).map_err(VaultError::Io)?,
+            None => Vec::new(),
+        };
+        state
+            .plugin_exec()
+            .write_stdin(&proc_id, &bytes, close.unwrap_or(false))
+            .map_err(VaultError::Io)
+    })
+    .await
 }
 
 #[tauri::command]

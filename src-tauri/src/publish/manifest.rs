@@ -59,19 +59,25 @@ pub fn sources_root(output_dir: &Path) -> PathBuf {
     output_dir.join(SOURCES_DIR)
 }
 
-/// Load `<output_dir>/.jasper-publish-manifest.json`, returning empty manifest if absent.
-pub fn load_manifest(output_dir: &Path, site_id: &str) -> PublishManifest {
+/// Load `<output_dir>/.jasper-publish-manifest.json`; empty if there is none.
+/// One that exists but cannot be used is an error: taken for "nothing published
+/// yet", the next publish would save a manifest that has forgotten every other
+/// page, and those pages could never be unpublished again.
+pub fn load_manifest(output_dir: &Path, site_id: &str) -> Result<PublishManifest, VaultError> {
     let path = manifest_path(output_dir);
-    let Ok(meta) = std::fs::metadata(&path) else {
-        return PublishManifest::new(site_id);
+    let bad = |why: String| VaultError::Io(format!("{MANIFEST_FILE} is unusable: {why}"));
+    let meta = match std::fs::metadata(&path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(PublishManifest::new(site_id));
+        }
+        Err(e) => return Err(bad(e.to_string())),
     };
     if meta.len() > MAX_MANIFEST_BYTES {
-        return PublishManifest::new(site_id);
+        return Err(bad(format!("{} bytes", meta.len())));
     }
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return PublishManifest::new(site_id);
-    };
-    serde_json::from_str(&raw).unwrap_or_else(|_| PublishManifest::new(site_id))
+    let raw = std::fs::read_to_string(&path).map_err(|e| bad(e.to_string()))?;
+    serde_json::from_str(&raw).map_err(|e| bad(e.to_string()))
 }
 
 /// Atomically persist `<output_dir>/.jasper-publish-manifest.json`.

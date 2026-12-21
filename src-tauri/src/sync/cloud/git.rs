@@ -39,6 +39,9 @@ const NETWORK_TIMEOUT: Duration = Duration::from_secs(120);
 const PUSH_ATTEMPTS: usize = 3;
 /// Command output other than object content is never longer than this.
 const MAX_CAPTURE: usize = 1024 * 1024;
+/// Except a list of files, which grows with the vault: one line of 100 to 200
+/// bytes per object, and a first push holds two objects for every file.
+const MAX_LISTING: usize = 64 * 1024 * 1024;
 static SCRATCH_IDS: AtomicU64 = AtomicU64::new(0);
 
 /// What a git command may inherit from the app's environment. It needs the

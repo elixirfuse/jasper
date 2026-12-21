@@ -21,6 +21,7 @@ pub mod git;
 pub mod history;
 pub mod io;
 pub mod keys;
+pub mod lineage;
 pub mod merge;
 pub mod object;
 pub mod plan;

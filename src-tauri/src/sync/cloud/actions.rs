@@ -9,6 +9,7 @@
 use super::cycle::Cycle;
 use super::io::LocalStat;
 use super::keys::{conflict_copy_path, is_markdown, local_stamp};
+use super::lineage;
 use super::merge::{merge_text, ConflictPolicy, MergeOutcome};
 use super::object::{hash_hex, VersionHeader};
 use super::plan::Local;
@@ -24,18 +25,39 @@ fn utf8(bytes: &[u8]) -> Option<&str> {
 impl Cycle<'_> {
     // ── remote → local ────────────────────────────────────────────────
 
-    pub fn delete_local(&mut self, path: &str, remote: &RemoteEntry) {
+    /// Disk and remote already match: only the base has to learn it.
+    pub fn agree_as_is(&mut self, path: &str, remote: &RemoteEntry, local: &Local) {
+        match self.scanned(path, local) {
+            // Planning hashed the file, so its content is what the remote
+            // has only while its size and time are still the same.
+            Some(scanned) => {
+                if self.still(path, &scanned) {
+                    self.agree(path, remote, Some(&scanned));
+                }
+            }
+            // Deleted on both sides. A file that appeared since is a change
+            // against a deletion, whatever its size and time.
+            None => self.agree(path, remote, None),
+        }
+    }
+
+    pub fn delete_local(&mut self, path: &str, remote: &RemoteEntry, local: &Local) {
+        let Some(scanned) = self.scanned(path, local) else {
+            return;
+        };
         // The object is fetched, not just the table entry that names it:
         // deleting a user's file deserves proof the deletion is real.
         let (header, _) = match self.fetch(path, remote) {
             Ok(fetched) => fetched,
             Err(e) => return self.fail(path, "delete-failed", e),
         };
-        if self.outran(path, remote, &header) {
+        match self.outran(path, remote, &header) {
+            Ok(false) => {}
             // Deleted on a device that never saw this device's edit.
-            return self.resurrect(path, remote);
+            Ok(true) => return self.resurrect(path, remote, &scanned),
+            Err(e) => return self.fail(path, "delete-failed", e),
         }
-        match self.io.delete(path) {
+        match self.io.delete(path, &scanned) {
             Ok(()) => {
                 self.agree(path, remote, None);
                 self.mirror_delete(path);
@@ -46,7 +68,8 @@ impl Cycle<'_> {
         }
     }
 
-    pub fn download(&mut self, path: &str, remote: &RemoteEntry) {
+    pub fn download(&mut self, path: &str, remote: &RemoteEntry, local: &Local) {
+        let scanned = self.scanned(path, local);
         let (header, bytes) = match self.fetch(path, remote) {
             Ok(fetched) => fetched,
             Err(e) => return self.fail(path, "download-failed", e),
@@ -54,43 +77,59 @@ impl Cycle<'_> {
         if bytes.len() as u64 > self.settings.max_file_bytes() {
             return self.note("too-large", path, None);
         }
-        if self.outran(path, remote, &header) {
-            // Changed on a device that never saw this device's edit: the two
-            // are merged against what both started from, not overwritten.
-            let origin = self
-                .state
-                .base
-                .get(path)
-                .and_then(|base| base.origin.clone());
-            return self.contend(path, origin, bytes, remote);
+        // With no file here there is no edit to lose: it was deleted since,
+        // and a deletion never outranks an edit.
+        if let Some(scanned) = &scanned {
+            match self.outran(path, remote, &header) {
+                Ok(false) => {}
+                // Changed on a device that never saw this device's edit: the
+                // two are merged against what both started from, not
+                // overwritten.
+                Ok(true) => {
+                    let origin = self
+                        .state
+                        .base
+                        .get(path)
+                        .and_then(|base| base.origin.clone());
+                    return self.contend(path, origin, bytes, remote, scanned);
+                }
+                Err(e) => return self.fail(path, "download-failed", e),
+            }
         }
-        self.write_remote(path, bytes, remote);
+        self.write_remote(path, bytes, remote, scanned.as_ref());
     }
 
     /// Whether another device changed a file this device had itself just
     /// uploaded, without having seen that upload. Every upload names the
-    /// version it replaced; a version that names something else was written
-    /// by a device working from an earlier state at the same moment. A sync
-    /// server would have rejected the second upload; with none, this is the
-    /// only sign that two edits never met. A plain download here would
-    /// silently drop this device's edit from the file.
-    fn outran(&self, path: &str, remote: &RemoteEntry, header: &VersionHeader) -> bool {
-        self.state.base.get(path).is_some_and(|base| {
-            !base.deleted
-                && base.dev == self.settings.device_id
-                && remote.dev != base.dev
-                && header.prev.as_deref() != Some(base.id.as_str())
-        })
+    /// version it replaced; a version whose chain of those does not lead to
+    /// this device's was written by a device working from an earlier state
+    /// at the same moment. A sync server would have rejected the second
+    /// upload; with none, this is the only sign that two edits never met. A
+    /// plain download here would silently drop this device's edit from the
+    /// file.
+    fn outran(
+        &self,
+        path: &str,
+        remote: &RemoteEntry,
+        header: &VersionHeader,
+    ) -> Result<bool, String> {
+        let Some(base) = self.state.base.get(path) else {
+            return Ok(false);
+        };
+        if base.deleted || base.dev != self.settings.device_id || remote.dev == base.dev {
+            return Ok(false);
+        }
+        lineage::descends(self.store, &self.others, path, remote, header, &base.id)
+            .map(|saw_mine| !saw_mine)
+            .map_err(|e| e.to_string())
     }
 
     /// This device's version outlives a deletion that never saw it.
-    fn resurrect(&mut self, path: &str, gone: &RemoteEntry) {
-        let bytes = self.local_bytes(path);
-        let stat = self.io.stat(path).ok().flatten();
-        let (Some(bytes), Some(stat)) = (bytes, stat) else {
+    fn resurrect(&mut self, path: &str, gone: &RemoteEntry, scanned: &LocalStat) {
+        let Some(bytes) = self.scanned_bytes(path, scanned) else {
             return;
         };
-        match self.stage(path, &bytes, &stat, Some(gone.id.clone()), None, None) {
+        match self.stage(path, &bytes, scanned, Some(gone.id.clone()), None, None) {
             Ok(()) => {
                 self.mirror_put(path, &bytes);
                 self.report.uploaded += 1;
@@ -101,8 +140,14 @@ impl Cycle<'_> {
     }
 
     /// Write a remote version to disk with its own modification time.
-    fn write_remote(&mut self, path: &str, bytes: Vec<u8>, remote: &RemoteEntry) {
-        match self.io.write(path, &bytes, Some(remote.mtime)) {
+    fn write_remote(
+        &mut self,
+        path: &str,
+        bytes: Vec<u8>,
+        remote: &RemoteEntry,
+        scanned: Option<&LocalStat>,
+    ) {
+        match self.io.write(path, &bytes, Some(remote.mtime), scanned) {
             Ok(stat) => {
                 self.agree(path, remote, Some(&stat));
                 self.mirror_put(path, &bytes);
@@ -122,22 +167,18 @@ impl Cycle<'_> {
         base: Option<Origin>,
         remote_bytes: Vec<u8>,
         remote: &RemoteEntry,
+        local_stat: &LocalStat,
     ) {
-        let Some(local) = self.local_bytes(path) else {
+        let Some(local) = self.scanned_bytes(path, local_stat) else {
             return;
         };
         if remote_bytes.len() as u64 > self.settings.max_file_bytes() {
             return self.note("too-large", path, None);
         }
-        let local_stat = self.io.stat(path).ok().flatten();
         if local == remote_bytes {
             // Both sides wrote the same bytes.
-            if let Some(stat) = local_stat {
-                self.agree(path, remote, Some(&stat));
-            }
-            return;
+            return self.agree(path, remote, Some(local_stat));
         }
-        let Some(local_stat) = local_stat else { return };
         let base_bytes = base.as_ref().and_then(|base| self.fetch_base(path, base));
         let texts = base_bytes
             .as_deref()
@@ -145,7 +186,7 @@ impl Cycle<'_> {
         match texts {
             Some((base, local, remote_text)) => self.merge(
                 path,
-                &local_stat,
+                local_stat,
                 base,
                 local,
                 remote_text,
@@ -153,7 +194,7 @@ impl Cycle<'_> {
                 remote,
             ),
             // Not text, no version to merge against, or that version is gone.
-            None => self.newer_wins(path, &local_stat, &local, &remote_bytes, remote),
+            None => self.newer_wins(path, local_stat, &local, &remote_bytes, remote),
         }
     }
 
@@ -178,19 +219,14 @@ impl Cycle<'_> {
         // Where both sides changed the same lines the result takes the
         // remote side, so the local text is about to leave the disk.
         if conflicts > 0 {
-            match self.settings.conflict {
-                ConflictPolicy::ConflictFile => {
-                    if self.conflict_copy(path, local.as_bytes()).is_err() {
-                        self.displace(path, local.as_bytes(), local_stat, &Origin::of(remote));
-                    }
-                    return self.write_remote(path, remote_bytes.to_vec(), remote);
-                }
-                ConflictPolicy::Merge => {
-                    self.displace(path, local.as_bytes(), local_stat, &Origin::of(remote))
-                }
+            if self.settings.conflict == ConflictPolicy::ConflictFile {
+                return self.yield_to(path, local_stat, local.as_bytes(), remote_bytes, remote);
+            }
+            if let Err(e) = self.displace(path, local.as_bytes(), local_stat, remote) {
+                return self.fail(path, "upload-failed", e);
             }
         }
-        match self.io.write(path, text.as_bytes(), None) {
+        match self.io.write(path, text.as_bytes(), None, Some(local_stat)) {
             Ok(stat) => {
                 let (prev, origin) = (Some(remote.id.clone()), Some(Origin::of(remote)));
                 if let Err(e) = self.stage(path, text.as_bytes(), &stat, prev, origin, None) {
@@ -235,18 +271,37 @@ impl Cycle<'_> {
                 Err(e) => self.fail(path, "upload-failed", e),
             };
         }
+        self.yield_to(path, local_stat, local, remote_bytes, remote);
+    }
+
+    /// The remote file takes the place of the local one, whose text is saved
+    /// first: beside the file when the user asked for that, else in the
+    /// history. When neither works the file stays as it is, and the next
+    /// cycle tries again.
+    fn yield_to(
+        &mut self,
+        path: &str,
+        local_stat: &LocalStat,
+        local: &[u8],
+        remote_bytes: &[u8],
+        remote: &RemoteEntry,
+    ) {
         let wanted_copy = self.settings.conflict == ConflictPolicy::ConflictFile;
         if !(wanted_copy && self.conflict_copy(path, local).is_ok()) {
-            self.displace(path, local, local_stat, &Origin::of(remote));
+            if let Err(e) = self.displace(path, local, local_stat, remote) {
+                return self.fail(path, "upload-failed", e);
+            }
         }
-        self.write_remote(path, remote_bytes.to_vec(), remote);
+        self.write_remote(path, remote_bytes.to_vec(), remote, Some(local_stat));
     }
 
     /// Save the local text beside the file, as Obsidian does. Fails only if
-    /// the copy cannot be written or uploaded.
+    /// the copy cannot be written: once it is on disk the text is safe, and a
+    /// copy that was not uploaded goes out later like any new file. Counting
+    /// that as a failure would leave one more copy at every retry.
     fn conflict_copy(&mut self, path: &str, local: &[u8]) -> Result<(), ()> {
         let copy = conflict_copy_path(path, &self.settings.device_name, &local_stamp());
-        let written = self.io.write(&copy, local, None);
+        let written = self.io.write(&copy, local, None, None);
         let stat = match written {
             Ok(stat) => stat,
             Err(e) => {
@@ -260,13 +315,10 @@ impl Cycle<'_> {
                 self.report.uploaded += 1;
                 self.report.touched.push(copy.clone());
                 self.note("conflict-copy", path, Some(copy));
-                Ok(())
             }
-            Err(e) => {
-                self.fail(&copy, "upload-failed", e);
-                Err(())
-            }
+            Err(e) => self.fail(&copy, "upload-failed", e),
         }
+        Ok(())
     }
 
     // ── local → remote ────────────────────────────────────────────────
@@ -278,51 +330,30 @@ impl Cycle<'_> {
         prev_path: Option<&str>,
         planned: &Local,
     ) {
-        let planned = match planned {
-            Local::Changed { stat, .. } => stat.clone(),
-            // Untouched here while the remote lost the file: the copy on
-            // disk is the one to put back.
-            Local::Unchanged => {
-                let Some(base) = self.state.base.get(path) else {
-                    return;
-                };
-                LocalStat {
-                    rel: path.to_owned(),
-                    size: base.lsize,
-                    mtime_ms: base.lmtime,
-                }
-            }
-            _ => return,
-        };
-        let Some(bytes) = self.local_bytes(path) else {
+        let Some(stat) = self.scanned(path, planned) else {
             return;
         };
-        // The file may have changed since it was planned.
-        match self.io.stat(path) {
-            Ok(Some(stat)) if stat.size == planned.size && stat.mtime_ms == planned.mtime_ms => {
-                // The version this upload replaces is what a concurrent edit
-                // on another device can later be merged against.
-                let origin = self
-                    .state
-                    .base
-                    .get(path)
-                    .filter(|base| Some(base.id.as_str()) == prev && !base.deleted)
-                    .map(|base| Origin {
-                        id: base.id.clone(),
-                        dev: base.dev.clone(),
-                        hash: base.hash.clone(),
-                    });
-                let (prev, prev_path) = (prev.map(str::to_owned), prev_path.map(str::to_owned));
-                if let Err(e) = self.stage(path, &bytes, &stat, prev, origin, prev_path) {
-                    return self.fail(path, "upload-failed", e);
-                }
-                self.mirror_put(path, &bytes);
-                self.report.uploaded += 1;
-            }
-            // Changed or gone under us: the next cycle sees the new state.
-            Ok(_) => self.report.retry_soon = true,
-            Err(e) => self.fail(path, "read-failed", e),
+        let Some(bytes) = self.scanned_bytes(path, &stat) else {
+            return;
+        };
+        // The version this upload replaces is what a concurrent edit on
+        // another device can later be merged against.
+        let origin = self
+            .state
+            .base
+            .get(path)
+            .filter(|base| Some(base.id.as_str()) == prev && !base.deleted)
+            .map(|base| Origin {
+                id: base.id.clone(),
+                dev: base.dev.clone(),
+                hash: base.hash.clone(),
+            });
+        let (prev, prev_path) = (prev.map(str::to_owned), prev_path.map(str::to_owned));
+        if let Err(e) = self.stage(path, &bytes, &stat, prev, origin, prev_path) {
+            return self.fail(path, "upload-failed", e);
         }
+        self.mirror_put(path, &bytes);
+        self.report.uploaded += 1;
     }
 
     pub fn tombstone(&mut self, path: &str, prev: &str) {
@@ -387,13 +418,25 @@ impl Cycle<'_> {
         Ok(())
     }
 
-    /// The local text is about to be overwritten. Keep it as a version of
-    /// the path on the remote (in its history, but not the current version)
-    /// and, for Markdown, in File Recovery.
-    fn displace(&mut self, path: &str, local: &[u8], stat: &LocalStat, origin: &Origin) {
+    /// The local text is about to be overwritten. Keep it, for Markdown, in
+    /// File Recovery, and as a version of the path on the remote (in its
+    /// history, but not the current version). On an error the caller must
+    /// not overwrite the file: for anything but Markdown the remote copy
+    /// would have been the only one.
+    fn displace(
+        &mut self,
+        path: &str,
+        local: &[u8],
+        stat: &LocalStat,
+        remote: &RemoteEntry,
+    ) -> Result<(), String> {
+        // File Recovery holds Markdown only, like the snapshot on save.
+        if is_markdown(path) {
+            self.io.preserve(path, local);
+        }
         let header = VersionHeader {
             path: path.to_owned(),
-            prev: Some(origin.id.clone()),
+            prev: Some(remote.id.clone()),
             prev_path: None,
             ts: self.now_ms,
             mtime: stat.mtime_ms,
@@ -402,12 +445,6 @@ impl Cycle<'_> {
             device: self.settings.device_name.clone(),
             deleted: false,
         };
-        if let Err(e) = self.put_object(header, local) {
-            return self.fail(path, "upload-failed", e);
-        }
-        // File Recovery holds Markdown only, like the snapshot on save.
-        if is_markdown(path) {
-            self.io.preserve(path, local);
-        }
+        self.put_object(header, local).map(drop)
     }
 }

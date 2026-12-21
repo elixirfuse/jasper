@@ -6,6 +6,7 @@ use crate::fsio::collect_canvas_files;
 use crate::fsio::collect_md_files;
 use crate::fsio::MAX_TEXT_FILE_SIZE;
 use crate::parse::scanner::{scan, Span};
+use jasper_core::link_resolver::LinkIndex;
 
 /// Result of a [`rewrite_links`] pass.
 #[derive(Debug, Clone, PartialEq)]
@@ -64,68 +65,89 @@ pub fn rewrite_links(
     // A markdown file carries the `.md` extension; a folder does not. That tells
     // a file rename (stem + path-form) apart from a folder rename (prefix-form).
     // Maps a link's bare target to its replacement (or `None` to leave it).
-    type Matcher = Box<dyn Fn(&str) -> Option<String>>;
-    let is_md_file = has_md_ext(old_rel);
-    let matcher: Matcher = if is_md_file {
-        let old_stem = Path::new(old_rel)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_string();
-        if old_stem.is_empty() {
-            return Ok(RewriteReport {
-                links_touched: 0,
-                touched_files: Vec::new(),
-                failed_files: Vec::new(),
-            });
+    type Matcher<'a> = Box<dyn Fn(&str) -> Option<String> + 'a>;
+    let empty = RewriteReport {
+        links_touched: 0,
+        touched_files: Vec::new(),
+        failed_files: Vec::new(),
+    };
+    let old_stem = stem_of(old_rel);
+    if old_rel.is_empty() || (has_md_ext(old_rel) && old_stem.is_empty()) {
+        return Ok(empty);
+    }
+    let md_files = collect_md_files(root);
+
+    // What links meant before the rename and what they mean now. Text alone
+    // is not enough: `[[Note]]` may name another note called Note, and the new
+    // name may already be taken by one that is closer to the vault root.
+    let mut now: Vec<String> = md_files
+        .iter()
+        .chain(&collect_canvas_files(root))
+        .filter_map(|abs| abs.strip_prefix(root).ok())
+        .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+        .collect();
+    let new_prefix = format!("{new_rel}/");
+    let mut before: Vec<String> = now
+        .iter()
+        .filter(|rel| *rel != new_rel)
+        .map(|rel| match rel.strip_prefix(&new_prefix) {
+            Some(rest) => format!("{old_rel}/{rest}"),
+            None => rel.clone(),
+        })
+        .collect();
+    if has_md_ext(old_rel) {
+        before.push(old_rel.to_owned());
+        if !now.iter().any(|rel| rel == new_rel) {
+            now.push(new_rel.to_owned());
         }
-        let new_stem = Path::new(new_rel)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_string();
+    }
+    let before = LinkIndex::new(&before);
+    let now = LinkIndex::new(&now);
+    let old_rel_l = old_rel.to_lowercase();
+
+    let matcher: Matcher = if has_md_ext(old_rel) {
+        let new_stem = stem_of(new_rel);
         let old_stem_l = old_stem.to_lowercase();
         // Path-form links carry no extension: `[[Folder/Note]]` resolves to
         // `Folder/Note.md`, so compare against the rel path minus `.md`.
         let old_path_l = strip_md_ext(old_rel).to_lowercase();
-        let new_path = strip_md_ext(new_rel).to_string();
+        let new_path = strip_md_ext(new_rel);
         Box::new(move |bare| {
             let bl = bare.to_lowercase();
-            if bl == old_stem_l {
-                Some(new_stem.clone())
-            } else if bl == old_path_l {
-                Some(new_path.clone())
-            } else {
-                None
+            let by_stem = bl == old_stem_l;
+            if !by_stem && bl != old_path_l {
+                return None;
             }
+            if before.resolve(bare)?.to_lowercase() != old_rel_l {
+                return None;
+            }
+            if !by_stem {
+                return Some(new_path.to_owned());
+            }
+            if now.resolve(new_stem).as_deref() != Some(new_rel) {
+                return Some(new_path.to_owned());
+            }
+            // A move keeps the name, so the link is still right as written.
+            (new_stem != old_stem).then(|| new_stem.to_owned())
         })
     } else {
-        if old_rel.is_empty() {
-            return Ok(RewriteReport {
-                links_touched: 0,
-                touched_files: Vec::new(),
-                failed_files: Vec::new(),
-            });
-        }
         // Folder rename: rewrite path-form links under the `old_rel/` prefix.
-        let old_len = old_rel.len();
-        let prefix_l = format!("{}/", old_rel.to_lowercase());
-        let new_rel = new_rel.to_string();
+        let prefix_l = format!("{old_rel_l}/");
         Box::new(move |bare| {
-            if bare.to_lowercase().starts_with(&prefix_l) {
-                // Preserve everything from the `/` onward verbatim (the prefix
-                // is ASCII path text, so the byte offset is exact).
-                Some(format!("{}{}", new_rel, &bare[old_len..]))
-            } else {
-                None
+            let rest = strip_prefix_ci(bare, old_rel, &old_rel_l)?;
+            // An unresolved link into the folder follows it too.
+            match before.resolve(bare) {
+                Some(hit) if !hit.to_lowercase().starts_with(&prefix_l) => None,
+                _ => Some(format!("{new_rel}{rest}")),
             }
         })
     };
+    let matcher = |bare: &str| matcher(bare).filter(|new| new != bare);
 
     let mut links_touched = 0usize;
     let mut touched_files = Vec::new();
     let mut failed_files = Vec::new();
-    for abs in collect_md_files(root) {
+    for abs in md_files {
         // Stat before read — an uncapped `read_to_string` over every note in
         // the vault is an OOM vector (`.md` files in a synced folder can be
         // huge). An unreadable file is skipped by the read below anyway.
@@ -138,7 +160,7 @@ pub fn rewrite_links(
             Ok(c) => c,
             Err(_) => continue,
         };
-        let (rewritten, count) = rewrite_text_with(&content, &matcher);
+        let (rewritten, count) = rewrite_text_with(&content, matcher);
         if count == 0 {
             continue;
         }
@@ -181,16 +203,11 @@ fn rewrite_canvas_files(
     failed_files: &mut Vec<String>,
 ) {
     let old_rel_l = old_rel.to_lowercase();
-    let prefix_l = format!("{old_rel_l}/");
     let rewrite_path = |p: &str| -> Option<String> {
-        let pl = p.to_lowercase();
-        if pl == old_rel_l {
-            Some(new_rel.to_string())
-        } else if !old_rel.is_empty() && pl.starts_with(&prefix_l) {
-            Some(format!("{}{}", new_rel, &p[old_rel.len()..]))
-        } else {
-            None
+        if p.to_lowercase() == old_rel_l {
+            return Some(new_rel.to_string());
         }
+        strip_prefix_ci(p, old_rel, &old_rel_l).map(|rest| format!("{new_rel}{rest}"))
     };
 
     for abs in collect_canvas_files(root) {
@@ -344,11 +361,28 @@ fn has_md_ext(rel: &str) -> bool {
 /// `rel` with a trailing case-insensitive `.md` removed (the path-form a
 /// wikilink uses: `Folder/Note.md` → `Folder/Note`).
 fn strip_md_ext(rel: &str) -> &str {
-    if rel.len() >= 3 && rel[rel.len() - 3..].eq_ignore_ascii_case(".md") {
-        &rel[..rel.len() - 3]
-    } else {
-        rel
+    // `get`: three bytes from the end need not be a character boundary.
+    let cut = rel.len().saturating_sub(3);
+    match rel.get(cut..) {
+        Some(ext) if ext.eq_ignore_ascii_case(".md") => &rel[..cut],
+        _ => rel,
     }
+}
+
+fn stem_of(rel: &str) -> &str {
+    Path::new(rel)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+}
+
+/// The part of `path` from the `/` after folder `dir` on, ignoring case.
+/// Compares the original bytes' own prefix: lowercasing can change a string's
+/// length, so an offset found in the lowercase text can split a character.
+fn strip_prefix_ci<'a>(path: &'a str, dir: &str, dir_l: &str) -> Option<&'a str> {
+    let head = path.get(..dir.len())?;
+    let rest = &path[dir.len()..];
+    (!dir.is_empty() && rest.starts_with('/') && head.to_lowercase() == dir_l).then_some(rest)
 }
 
 /// Rewrite `[[old…]]` / `![[old…]]` → new stem in `text`, preserving

@@ -143,7 +143,11 @@ const closeTabInLeaf = (ws, leafId, tabId) => {
 };
 const _afterTreeMutation = () => {};
 const flushPendingSave = () => {};
-const saveActiveTab = async () => {};
+const saveActiveTab = async (id, leafId) => {
+  const t = findNodeById(state.workspace.root, leafId).tabs.find(x => x.id === id);
+  _mockFiles.set(t.path, t.content);
+  t.dirty = false;
+};
 const renderTabs = () => {};
 const renderFileTree = () => {};
 const setViewMode = () => {};
@@ -427,6 +431,25 @@ window.JasperTurndown = h => h.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').tri
     const ex = _apiCalls.find(c => c.fn === 'extractNoteSection');
     check('nc extract selection UTF-16 offsets', !!ex && ex.opts.startUtf16 === 3 && ex.opts.endUtf16 === 5, JSON.stringify(ex));
     check('nc extract syncs CM6 doc & clears dirty', setDocs[0] === 'Updated source after extract' && state.workspace.root.tabs[0].dirty === false);
+
+    // The user switches tabs while the extract runs: the editor now shows
+    // ANOTHER note, which must not receive the extracted note's text.
+    {
+      const other = { id: 't-o', title: 'o', type: 'md', path: 'o.md', dirty: false, content: 'Other' };
+      state.workspace.root.tabs.push(other);
+      _mockFiles.set('o.md', 'Other');
+      setDocs.length = 0;
+      const realExtract = api.extractNoteSection;
+      api.extractNoteSection = async o => { const r = await realExtract(o); state.workspace.root.activeTabId = 't-o'; return r; };
+      _nextSwitcherPick = { picked: { rel_path: 'dest2.md' }, meta: { shiftKey: false } };
+      startExtractSelection();
+      await new Promise(r => setTimeout(r, 20));
+      check('nc extract never writes into the note now shown', setDocs.length === 0 && other.content === 'Other', JSON.stringify(setDocs));
+      check('nc extract still updates the source tab', state.workspace.root.tabs[0].content === 'Updated source after extract');
+      api.extractNoteSection = realExtract;
+      state.workspace.root.tabs.pop();
+      state.workspace.root.activeTabId = 't-s2';
+    }
 
     // Heading extract when cursor on ## Part A (offset 6)
     _apiCalls.length = 0;

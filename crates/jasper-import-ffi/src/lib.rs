@@ -632,12 +632,9 @@ pub unsafe extern "C" fn jasper_import_job_is_finished(job: *mut JasperImportJob
             return false;
         }
         let state = (*job).state.lock().unwrap_or_else(|e| e.into_inner());
-        state.finished
-            || state
-                .thread
-                .as_ref()
-                .map(|t| t.is_finished())
-                .unwrap_or(true)
+        // No handle and not `finished` means another thread is inside
+        // `jasper_import_wait`: it took the handle and the job still runs.
+        state.finished || state.thread.as_ref().is_some_and(|t| t.is_finished())
     }))
     .unwrap_or(false)
 }
@@ -756,9 +753,9 @@ mod tests {
             jasper_import_run_async(config_c.as_ptr(), Some(cb), ptr::null_mut(), &mut err)
         };
         assert!(!job.is_null());
-        assert!(!unsafe { jasper_import_job_is_finished(job) } || true);
 
         let out = unsafe { CStr::from_ptr(jasper_import_wait(job)).to_str().unwrap() };
+        assert!(unsafe { jasper_import_job_is_finished(job) });
         let parsed: serde_json::Value = serde_json::from_str(out).unwrap();
         assert_eq!(parsed["ok"], serde_json::Value::Bool(true), "{out}");
         assert_eq!(parsed["stats"]["notes"], 3);
@@ -772,6 +769,66 @@ mod tests {
         }
         std::fs::remove_dir_all(&source_dir).ok();
         std::fs::remove_dir_all(&vault).ok();
+    }
+
+    #[test]
+    fn a_job_being_waited_on_is_not_finished_until_it_ends() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        // Holds the import inside its first callback, so the job is certain
+        // to be running while another thread waits on it.
+        static RELEASE: AtomicBool = AtomicBool::new(false);
+        extern "C" fn hold(_k: u32, _a: u64, _b: u64, _msg: *const c_char, _ud: *mut c_void) {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !RELEASE.load(Ordering::SeqCst) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("jasper-ffi-wait-{}", std::process::id()));
+        let source = dir.join("src");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("rows.csv"), "Title,Content\nOne,1\n").unwrap();
+        let config = serde_json::json!({
+            "format": "csv",
+            "sourcePaths": [source.join("rows.csv").to_string_lossy()],
+            "vaultPath": dir.join("vault").to_string_lossy()
+        });
+        let config_c = CString::new(config.to_string()).unwrap();
+        let job = unsafe {
+            jasper_import_run_async(
+                config_c.as_ptr(),
+                Some(hold),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        assert!(!job.is_null());
+
+        let handle = job as usize;
+        let waiter = std::thread::spawn(move || unsafe {
+            let out = jasper_import_wait(handle as *mut JasperImportJob);
+            let ok = CStr::from_ptr(out)
+                .to_str()
+                .unwrap()
+                .contains("\"ok\":true");
+            jasper_import_string_free(out);
+            ok
+        });
+        // `wait` has taken the thread handle and is blocked in the join.
+        let state = unsafe { &(*job).state };
+        while state.lock().unwrap().thread.is_some() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let finished_early = unsafe { jasper_import_job_is_finished(job) };
+        RELEASE.store(true, Ordering::SeqCst);
+        assert!(waiter.join().unwrap());
+        let finished_after = unsafe { jasper_import_job_is_finished(job) };
+        unsafe { jasper_import_job_free(job) };
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(!finished_early, "the import was still running");
+        assert!(finished_after);
     }
 
     #[test]

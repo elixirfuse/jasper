@@ -272,6 +272,7 @@ TRANSLATIONS["es"] = {
   "conflict.message": "\"${name}\" se modificó fuera de esta ventana mientras tiene cambios sin guardar aquí. El guardado está en pausa.",
   "conflict.keep_mine": "Conservar la mía",
   "conflict.load_theirs": "Cargar la otra",
+  "conflict.unwatched": "Jasper no puede detectar ahora los cambios que otras aplicaciones hagan en esta bóveda. Antes de guardar, comprueba cada nota. Vuelve a abrir la bóveda para intentarlo de nuevo.",
   "unsaved.discard_confirm": "Algunos cambios no se pudieron guardar. ¿Continuar y perderlos?",
   "bases.kanban_no_group": "Añade una propiedad groupBy a esta vista para mostrar columnas.",
   "generic.close": "Cerrar",

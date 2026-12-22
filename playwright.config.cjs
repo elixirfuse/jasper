@@ -18,7 +18,11 @@ module.exports = defineConfig({
     headless: true,
   },
   webServer: {
-    command: 'python3 -m http.server 8734 --directory src',
+    // HTTP/1.1 keeps connections open (needs Python 3.11). With the default 1.0
+    // every script of index.html (over 170) took its own connection, and a full
+    // run used up the machine's local ports: late tests then failed at random
+    // with "api is not defined".
+    command: 'python3 -m http.server 8734 --protocol HTTP/1.1 --directory src',
     url: 'http://127.0.0.1:8734/index.html',
     reuseExistingServer: true,
     timeout: 30_000,

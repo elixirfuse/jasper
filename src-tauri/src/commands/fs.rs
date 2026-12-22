@@ -35,10 +35,12 @@ pub(super) struct RenameOutcome {
 }
 
 /// Vault-wide filesystem info surfaced to the frontend: whether the open
-/// vault lives on a case-insensitive filesystem.
+/// vault lives on a case-insensitive filesystem, and whether changes made
+/// outside the app are noticed (`false` when the watcher could not start).
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct VaultFsInfo {
     pub case_insensitive: bool,
+    pub watched: bool,
 }
 
 /// Re-read the currently open vault's tree. `sort` is the file explorer's
@@ -87,6 +89,11 @@ pub async fn list_dir(rel: String, state: Session) -> Result<fsio::DirListing, V
 pub fn get_vault_fs_info(state: Session) -> VaultFsInfo {
     VaultFsInfo {
         case_insensitive: state.case_insensitive(),
+        watched: state
+            .watcher
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some(),
     }
 }
 

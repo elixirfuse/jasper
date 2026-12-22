@@ -272,6 +272,7 @@ TRANSLATIONS["vi"] = {
   "conflict.message": "\"${name}\" đã bị thay đổi bên ngoài cửa sổ này trong khi ở đây có chỉnh sửa chưa lưu. Việc lưu đang tạm dừng.",
   "conflict.keep_mine": "Giữ bản của tôi",
   "conflict.load_theirs": "Tải bản kia",
+  "conflict.unwatched": "Hiện Jasper không thể phát hiện thay đổi do ứng dụng khác thực hiện trong kho này. Mỗi ghi chú được kiểm tra trước khi lưu. Hãy mở lại kho để thử lại.",
   "unsaved.discard_confirm": "Không thể lưu một số thay đổi. Tiếp tục và mất các thay đổi đó?",
   "bases.kanban_no_group": "Thêm thuộc tính groupBy vào chế độ xem này để hiển thị các cột.",
   "generic.close": "Đóng",

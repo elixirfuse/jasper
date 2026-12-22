@@ -271,6 +271,7 @@ TRANSLATIONS["pl"] = {
   "conflict.message": "„${name}” zmieniono poza tym oknem, a tutaj są niezapisane zmiany. Zapisywanie jest wstrzymane.",
   "conflict.keep_mine": "Zachowaj moją",
   "conflict.load_theirs": "Wczytaj drugą",
+  "conflict.unwatched": "Jasper nie może teraz wykrywać zmian wprowadzanych w tym sejfie przez inne aplikacje. Przed zapisaniem sprawdza każdą notatkę. Otwórz sejf ponownie, aby spróbować jeszcze raz.",
   "unsaved.discard_confirm": "Nie udało się zapisać niektórych zmian. Kontynuować i je utracić?",
   "bases.kanban_no_group": "Dodaj właściwość groupBy do tego widoku, aby wyświetlić kolumny.",
   "generic.close": "Zamknij",

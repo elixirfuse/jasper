@@ -271,6 +271,7 @@ TRANSLATIONS["tr"] = {
   "conflict.message": "\"${name}\" bu pencerenin dışında değiştirildi, ancak burada kaydedilmemiş düzenlemeler var. Kaydetme duraklatıldı.",
   "conflict.keep_mine": "Benimkini koru",
   "conflict.load_theirs": "Diğerini yükle",
+  "conflict.unwatched": "Jasper şu anda diğer uygulamaların bu kasada yaptığı değişiklikleri algılayamıyor. Kaydetmeden önce her not denetlenir. Yeniden denemek için kasayı tekrar açın.",
   "unsaved.discard_confirm": "Bazı değişiklikler kaydedilemedi. Devam edip bunları kaybetmek istiyor musunuz?",
   "bases.kanban_no_group": "Sütunları göstermek için bu görünüme bir groupBy özelliği ekleyin.",
   "generic.close": "Kapat",

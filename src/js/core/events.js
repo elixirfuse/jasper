@@ -86,8 +86,12 @@ function bindEvents() {
     state.workspace.activeLeafId = leafId; // clicking a pane's tabs focuses that pane
     const closeBtn = e.target.closest('.tab-close');
     if (closeBtn) {
-      closeTabInLeaf(state.workspace, leafId, tab.dataset.tab);
-      _afterTreeMutation(leafId);
+      const tabId = tab.dataset.tab;
+      closeWhenSaved(leafId, t => t.id === tabId, () => {
+        closeTabInLeaf(state.workspace, leafId, tabId);
+        _afterTreeMutation(leafId);
+        requestSaveWorkspace();
+      });
     } else {
       leaf.activeTabId = tab.dataset.tab;
       renderTabs(leafId);

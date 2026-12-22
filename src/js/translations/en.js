@@ -272,6 +272,7 @@ TRANSLATIONS["en"] = {
   "conflict.message": "\"${name}\" was changed outside this window while it has unsaved edits here. Saving is paused.",
   "conflict.keep_mine": "Keep mine",
   "conflict.load_theirs": "Load theirs",
+  "conflict.unwatched": "Jasper cannot detect changes made to this vault by other apps right now. Before saving, it checks each note for them. Reopen the vault to try again.",
   "unsaved.discard_confirm": "Some changes could not be saved. Continue and lose them?",
   "bases.kanban_no_group": "Add a groupBy property to this view to show columns.",
   "generic.close": "Close",

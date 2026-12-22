@@ -272,6 +272,7 @@ TRANSLATIONS["de"] = {
   "conflict.message": "„${name}“ wurde außerhalb dieses Fensters geändert, während hier ungespeicherte Änderungen vorliegen. Das Speichern ist angehalten.",
   "conflict.keep_mine": "Meine behalten",
   "conflict.load_theirs": "Andere laden",
+  "conflict.unwatched": "Jasper kann Änderungen anderer Apps an diesem Vault gerade nicht erkennen. Vor dem Speichern wird jede Notiz darauf geprüft. Öffnen Sie den Vault erneut, um es noch einmal zu versuchen.",
   "unsaved.discard_confirm": "Einige Änderungen konnten nicht gespeichert werden. Fortfahren und sie verwerfen?",
   "bases.kanban_no_group": "Füge dieser Ansicht eine groupBy-Eigenschaft hinzu, um Spalten anzuzeigen.",
   "generic.close": "Schließen",

@@ -272,6 +272,7 @@ TRANSLATIONS["nl"] = {
   "conflict.message": "\"${name}\" is buiten dit venster gewijzigd terwijl hier niet-opgeslagen wijzigingen staan. Opslaan is gepauzeerd.",
   "conflict.keep_mine": "Mijn versie houden",
   "conflict.load_theirs": "Andere versie laden",
+  "conflict.unwatched": "Jasper kan wijzigingen die andere apps in deze kluis maken nu niet detecteren. Elke notitie wordt gecontroleerd voordat deze wordt opgeslagen. Open de kluis opnieuw om het nog eens te proberen.",
   "unsaved.discard_confirm": "Sommige wijzigingen konden niet worden opgeslagen. Doorgaan en ze kwijtraken?",
   "bases.kanban_no_group": "Voeg een groupBy-eigenschap toe aan deze weergave om kolommen te tonen.",
   "generic.close": "Sluiten",

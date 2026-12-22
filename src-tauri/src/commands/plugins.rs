@@ -33,7 +33,7 @@ use crate::{GlobalConfig, SettingsError, VaultError};
 /// Cap for single plugin code/asset reads (`main.js`, `styles.css`).
 const MAX_PLUGIN_FILE_SIZE: u64 = 10 * 1024 * 1024;
 /// Cap for plugin `data.json` persistence reads.
-const MAX_PLUGIN_DATA_SIZE: u64 = 2 * 1024 * 1024;
+const MAX_PLUGIN_DATA_SIZE: u64 = 10 * 1024 * 1024;
 const DATA_FILE: &str = "data.json";
 const DATA_BACKUP_FILE: &str = "data.json.bak";
 const MAIN_FILE: &str = "main.js";
@@ -283,15 +283,18 @@ fn read_plugin_data_at(root: &Path, dir: &str) -> Result<Option<serde_json::Valu
     if !raw_path.exists() {
         return Ok(None);
     }
-    let file_path = resolve_plugin_file(root, dir, DATA_FILE)?;
-    let raw = jasper_core::vault_io::read_regular_string_capped(
-        &file_path,
-        MAX_PLUGIN_DATA_SIZE,
-        "plugin data file",
-    )?;
-    let val: serde_json::Value =
-        serde_json::from_str(&raw).map_err(|e| VaultError::Io(e.to_string()))?;
-    Ok(Some(val))
+    let read = resolve_plugin_file(root, dir, DATA_FILE).and_then(|file_path| {
+        let raw = jasper_core::vault_io::read_regular_string_capped(
+            &file_path,
+            MAX_PLUGIN_DATA_SIZE,
+            "plugin data file",
+        )?;
+        serde_json::from_str(&raw).map_err(|e| VaultError::Io(e.to_string()))
+    });
+    // `loadData()` answers a failure with null, so the plugin starts from its
+    // defaults and saves those: the next write must keep this file aside.
+    crate::config::note_load(&raw_path, read.is_ok());
+    read.map(Some)
 }
 
 fn write_plugin_data_at(
@@ -301,6 +304,13 @@ fn write_plugin_data_at(
 ) -> Result<(), VaultError> {
     let canon_dir = resolve_plugin_dir_from_abs(root, dir)?;
     let json = serde_json::to_string_pretty(data).map_err(|e| VaultError::Io(e.to_string()))?;
+    // Never save what the next `loadData()` would refuse to read.
+    if json.len() as u64 > MAX_PLUGIN_DATA_SIZE {
+        return Err(VaultError::Io(format!(
+            "plugin data too large: {} bytes (max {MAX_PLUGIN_DATA_SIZE})",
+            json.len()
+        )));
+    }
     atomic_write_json(&canon_dir.join(DATA_FILE), &json).map_err(|e| VaultError::Io(e.to_string()))
 }
 
@@ -1499,6 +1509,37 @@ mod tests {
         let payload = serde_json::json!({ "enabled": true, "count": 3 });
         write_plugin_data_at(&root, &dir, &payload).unwrap();
         assert_eq!(read_plugin_data_at(&root, &dir).unwrap(), Some(payload));
+    }
+
+    #[test]
+    fn plugin_data_that_did_not_load_survives_the_next_save() {
+        let (_guard, root, plugin_dir) = setup_vault();
+        let dir = plugin_dir.to_string_lossy().into_owned();
+        let file = plugin_dir.join(DATA_FILE);
+        let big = format!(
+            "{{\"k\":\"{}\"}}",
+            "x".repeat(MAX_PLUGIN_DATA_SIZE as usize)
+        );
+        fs::write(&file, &big).unwrap();
+
+        assert!(read_plugin_data_at(&root, &dir).is_err());
+        write_plugin_data_at(&root, &dir, &serde_json::json!({"defaults": true})).unwrap();
+
+        let kept: Vec<_> = fs::read_dir(&plugin_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".unreadable-"))
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert!(fs::read_to_string(kept[0].path()).unwrap() == big);
+
+        // Data the next load would refuse is not written over good data.
+        let too_big = serde_json::json!({"k": "x".repeat(MAX_PLUGIN_DATA_SIZE as usize)});
+        assert!(write_plugin_data_at(&root, &dir, &too_big).is_err());
+        assert_eq!(
+            read_plugin_data_at(&root, &dir).unwrap(),
+            Some(serde_json::json!({"defaults": true}))
+        );
     }
 
     fn write_sample_plugin(dir: &Path, id: &str) {

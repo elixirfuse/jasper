@@ -296,6 +296,16 @@ pub async fn transfer_run_export(
     let active_guard = ActiveSlotGuard(&state.export.active_export, Arc::clone(&ctx));
 
     let started = Instant::now();
+    let dest = match expected_kind {
+        jasper_export::DestinationKind::Folder => {
+            let root = root.clone();
+            super::helpers::blocking(move || {
+                crate::export_bridge::folder_export_target(&root, &dest)
+            })
+            .await?
+        }
+        jasper_export::DestinationKind::File => dest,
+    };
     let dest_clone = dest.clone();
     let options = req.options;
 

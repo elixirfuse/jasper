@@ -271,6 +271,7 @@ TRANSLATIONS["it"] = {
   "conflict.message": "\"${name}\" è stato modificato fuori da questa finestra mentre qui ci sono modifiche non salvate. Il salvataggio è in pausa.",
   "conflict.keep_mine": "Mantieni la mia",
   "conflict.load_theirs": "Carica l'altra",
+  "conflict.unwatched": "Al momento Jasper non può rilevare le modifiche apportate a questo vault da altre app. Ogni nota viene controllata prima del salvataggio. Riapri il vault per riprovare.",
   "unsaved.discard_confirm": "Alcune modifiche non sono state salvate. Continuare e perderle?",
   "bases.kanban_no_group": "Aggiungi una proprietà groupBy a questa vista per mostrare le colonne.",
   "generic.close": "Chiudi",

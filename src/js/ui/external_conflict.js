@@ -4,7 +4,10 @@
    Autosave used to warn and then overwrite the other version half a second
    later. The tab's saves are held instead (`tab._conflict`, checked in
    saveActiveTab / saveActiveCanvasTab) until the user picks a version.
-   Entry points: noteExternalChange, hasHeldConflicts, dropExternalConflicts.
+   Without a file watcher nothing reports the change, so a save looks at the
+   disk itself (mayOverwriteUnwatched).
+   Entry points: noteExternalChange, hasHeldConflicts, dropExternalConflicts,
+   syncVaultWatchState, mayOverwriteUnwatched.
    ═══════════════════════════════════════════════════════ */
 
 'use strict';
@@ -46,7 +49,33 @@ async function noteExternalChange(path, tabs) {
     _saveHeldTabs(c);
     return;
   }
+  c.disk = disk;
   _showConflictNotice(c);
+}
+
+let _unwatchedNotice = null;
+
+// After a vault opens: the backend's watcher can fail to start (Linux inotify
+// limits, some network drives), and only its log said so.
+async function syncVaultWatchState() {
+  let info = null;
+  try { info = await api.getVaultFsInfo(); } catch (err) { console.warn('[watch] getVaultFsInfo failed:', err); }
+  state.vaultUnwatched = !!info && info.watched === false;
+  if (_unwatchedNotice) _unwatchedNotice.hide();
+  // Stays until clicked: it holds for as long as the vault is open.
+  _unwatchedNotice = state.vaultUnwatched ? new Notice(I18n.t('conflict.unwatched'), 0) : null;
+}
+
+// Before a save in a vault without a watcher: false when it must not go ahead,
+// because the file changed since the edits began (the question is then on
+// screen) or the tab was held, renamed or left meanwhile.
+async function mayOverwriteUnwatched(tab) {
+  let disk = null;
+  try { disk = await api.readFile(tab.path); } catch (_) { /* gone: the save fails by itself */ }
+  if (tab._conflict || tab._renaming || state.vaultSwitching) return false;
+  if (disk == null || disk === tab.content || disk === tab._diskText) return true;
+  await noteExternalChange(tab.path, [tab]);
+  return false;
 }
 
 // Resolves to false when some text could not be written.
@@ -74,6 +103,9 @@ async function _saveHeldTabs(c) {
 
 async function _keepMine(c) {
   _endConflict(c);
+  // The user chose to replace this version. Without a watcher the save below
+  // compares again, and only yet another version may stop it.
+  for (const t of c.tabs) t._diskText = c.disk;
   if (await _saveHeldTabs(c)) return;
   // A closed tab's text now lives only here: ask again rather than lose it.
   if (c.tabs.some(t => t.dirty && !_conflictLeafOf(t)) && !_extConflicts.has(c.path)) {

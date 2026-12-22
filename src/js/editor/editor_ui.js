@@ -621,6 +621,7 @@ async function saveActiveTab(tabId, leafId) {
   if (tab._conflict) return; // the user has yet to pick a version
   // A canvas's newest state is its live model, not tab.content.
   if (tab.type === 'canvas' && typeof saveActiveCanvasTab === 'function') return saveActiveCanvasTab(tab.id, leaf.id);
+  if (state.vaultUnwatched && !(await mayOverwriteUnwatched(tab))) return;
   const snapshot = tab.content; // body may keep changing while the write is in flight
   try {
     await api.writeFile(tab.path, snapshot);

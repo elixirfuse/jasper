@@ -289,9 +289,11 @@
       ? mountedTabId
       : jLeaf.activeTabId;
     if (!tabId) return true;
-    closeTabInLeaf(state.workspace, leafId, tabId);
-    if (typeof _afterTreeMutation === 'function') _afterTreeMutation(leafId);
-    if (typeof requestSaveWorkspace === 'function') requestSaveWorkspace();
+    closeWhenSaved(leafId, t => t.id === tabId, () => {
+      closeTabInLeaf(state.workspace, leafId, tabId);
+      if (typeof _afterTreeMutation === 'function') _afterTreeMutation(leafId);
+      if (typeof requestSaveWorkspace === 'function') requestSaveWorkspace();
+    });
     return true;
   };
 

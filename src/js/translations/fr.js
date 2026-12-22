@@ -272,6 +272,7 @@ TRANSLATIONS["fr"] = {
   "conflict.message": "« ${name} » a été modifié en dehors de cette fenêtre alors qu'il contient ici des modifications non enregistrées. L'enregistrement est suspendu.",
   "conflict.keep_mine": "Garder ma version",
   "conflict.load_theirs": "Charger l'autre version",
+  "conflict.unwatched": "Jasper ne peut pas détecter pour le moment les modifications apportées à ce coffre par d'autres applications. Chaque note est vérifiée avant l'enregistrement. Rouvrez le coffre pour réessayer.",
   "unsaved.discard_confirm": "Certaines modifications n'ont pas pu être enregistrées. Continuer et les perdre ?",
   "bases.kanban_no_group": "Ajoutez une propriété groupBy à cette vue pour afficher des colonnes.",
   "generic.close": "Fermer",

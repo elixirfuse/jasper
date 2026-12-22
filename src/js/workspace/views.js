@@ -159,8 +159,12 @@ function _allTabs() {
 function closeActiveTab() {
   const leaf = _activeLeaf();
   if (!leaf.tabs.length) return;
-  const closedLeafId = leaf.id;
-  closeTabInLeaf(state.workspace, closedLeafId, leaf.activeTabId);
+  const tabId = leaf.activeTabId;
+  return closeWhenSaved(leaf.id, t => t.id === tabId, () => _closeTabNow(leaf.id, tabId));
+}
+
+function _closeTabNow(closedLeafId, tabId) {
+  closeTabInLeaf(state.workspace, closedLeafId, tabId);
   // If closing the tab emptied the leaf, closeTabInLeaf/closeLeaf replaces it
   // with a fresh leaf (new id) — clean up the old leaf's orphaned CM6 instance
   // so it doesn't leak.
@@ -186,6 +190,10 @@ function closeActiveTab() {
 // as it was (no orphaned window, no phantom persisted entry re-spawned every
 // boot). No-op if leafId doesn't resolve to a real leaf (defensive — same guard
 // style as closeTabInLeaf/closeOtherTabs).
+// NOT reachable today: no menu, hotkey or command calls it, so no pop-out can
+// exist. Before wiring it up, make closing or switching the owner's vault wait
+// for its pop-outs to save: `lifecycle.rs` ends their session first and only
+// then closes them, so their last edits would have nowhere to go.
 async function popOutLeaf(leafId) {
   const leaf = findNodeById(state.workspace.root, leafId);
   if (!leaf || leaf.kind !== 'leaf') return;

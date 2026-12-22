@@ -1,12 +1,12 @@
 use std::path::Path;
 
-use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, Runtime};
 
 use crate::{
     cli, cli_server, commands,
     config::{
         self, delete_window_state, load_global, reconcile_legacy_vault_path, save_global,
-        should_show_starter, SettingsError,
+        SettingsError,
     },
     nav_policy, new_vault_id, protocol, AppState, VAULT_SCHEME,
 };
@@ -139,14 +139,13 @@ pub fn run() {
             if let Err(e) = startup_reconcile(app.handle()) {
                 eprintln!("[startup] config reconcile failed: {e:?}");
             }
-            // EH-0006: the default "main" window ships `visible: false` (see
-            // tauri.conf.json) precisely so this branch decides, once, which
-            // window the user actually sees on cold start — never both.
-            // Cold-start vault reopen shares this branch: the `else` arm shows
-            // "main", then `reopen_vaults_on_cold_start` hands it the newest
-            // open vault and spawns a window for each other one.
+            // "main" ships `visible: false` (tauri.conf.json) so it is sized
+            // before it appears. It is ALWAYS shown, also with no vault to
+            // reopen (its frontend then raises the vault manager): a hidden
+            // "main" beside another window kept the process alive with nothing
+            // on screen once that window closed.
             // Windows/Linux file-association cold start: the file arrives as
-            // argv. Show the full main window for it instead of the starter.
+            // argv.
             let argv: Vec<String> = std::env::args().collect();
             let cwd = std::env::current_dir().ok();
             let no_vault =
@@ -159,16 +158,7 @@ pub fn run() {
             let external_files =
                 crate::external_open::openable_files_from_args(&argv, cwd.as_deref());
             let deep_links = commands::deep_link::deep_links_from_args(&argv);
-            let show_starter = !no_vault
-                && external_files.is_empty()
-                && deep_links.is_empty()
-                && app
-                    .try_state::<AppState>()
-                    .map(|s| should_show_starter(&s.config.lock().unwrap()))
-                    .unwrap_or(false);
-            if show_starter {
-                spawn_starter_window(app.handle());
-            } else if let Some(main) = app.get_webview_window("main") {
+            if let Some(main) = app.get_webview_window("main") {
                 commands::startup::enlarge_window_to_screen(&main);
                 let _ = main.show();
                 if !no_vault {
@@ -380,7 +370,6 @@ pub fn run() {
             commands::get_index_status,
             commands::get_startup_snapshot,
             commands::get_startup_flags,
-            commands::promote_starter_window,
             commands::import_dropped_path,
             commands::import_formats,
             commands::import_pick_source,
@@ -448,32 +437,6 @@ pub fn run() {
                 commands::deep_link::handle_opened_urls(_app, urls);
             }
         });
-}
-
-/// Spawn the singleton Starter Window (EH-0006): a small, non-resizable
-/// vault picker/creator shown instead of the full "main" window when
-/// [`should_show_starter`] is true. Reuses the existing frontend (loads
-/// `index.html` exactly like "main") — with no vault open, `file_tree.js`'s
-/// "No vault open" placeholder already drives the pick-or-create flow via
-/// `selectVault()`; no separate picker page exists or is needed.
-///
-/// Guards against a duplicate spawn (the "starter" label already existing)
-/// even though `.setup()` only runs once per process, in case a future
-/// caller re-enters this path.
-fn spawn_starter_window(app: &AppHandle) {
-    if app.get_webview_window("starter").is_some() {
-        return;
-    }
-    let result = WebviewWindowBuilder::new(app, "starter", WebviewUrl::App("index.html".into()))
-        .title("Jasper")
-        .inner_size(1440.0, 900.0)
-        .resizable(true)
-        .center()
-        .build();
-    match result {
-        Ok(win) => commands::startup::enlarge_window_to_screen(&win),
-        Err(e) => eprintln!("[startup] failed to spawn starter window: {e:?}"),
-    }
 }
 
 fn handle_second_instance<R: Runtime>(app: &tauri::AppHandle<R>, argv: Vec<String>, cwd: String) {

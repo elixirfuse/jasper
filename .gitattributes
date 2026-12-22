@@ -1,0 +1,7 @@
+# Same bytes on every OS. With git's Windows default (core.autocrlf=true) the
+# import fixtures were checked out with CRLF and their tests failed.
+* text=auto eol=lf
+
+# Fixtures git would otherwise take for text because they hold no NUL byte.
+*.pdf binary
+*.scpt binary

@@ -121,9 +121,9 @@ mod tests;
 pub use config::{
     delete_window_state, load_global, load_settings, load_window_state, new_vault_id,
     prune_missing, prune_temporary, reconcile_legacy_vault_path, remove_vault_id, resolve_vault,
-    save_global, save_settings, save_window_state, should_show_starter, upsert_temporary_vault,
-    upsert_vault_by_path, vaults_due_for_reopen, FrameStyle, GlobalConfig, Settings, SettingsError,
-    VaultEntry, WindowState, VAULT_CONFIG_DIR,
+    save_global, save_settings, save_window_state, upsert_temporary_vault, upsert_vault_by_path,
+    vaults_due_for_reopen, FrameStyle, GlobalConfig, Settings, SettingsError, VaultEntry,
+    WindowState, VAULT_CONFIG_DIR,
 };
 pub use fsio::{
     atomic_write, atomic_write_bytes, atomic_write_bytes_with_mtime, atomic_write_with_mtime,

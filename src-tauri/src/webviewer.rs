@@ -51,7 +51,10 @@ pub fn validate_web_url(raw: &str) -> Result<Url, String> {
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(format!("unsupported URL scheme: {}", parsed.scheme()));
     }
-    if parsed.host_str().is_none_or(|h| h == "tauri.localhost") {
+    if parsed
+        .host_str()
+        .is_none_or(|h| h == "tauri.localhost" || crate::nav_policy::is_vault_media_host(h))
+    {
         return Err("internal host rejected".into());
     }
     Ok(parsed)

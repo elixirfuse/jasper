@@ -117,17 +117,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   _detectPlatform();
   if (await _bootFloatingWindow()) return;
 
-  // Overlay titlebar applies to the MAIN window only (tauri.conf.json sets
-  // titleBarStyle:Overlay for it). Floating windows return above and keep a
-  // native titlebar, and the Starter Window uses a native titlebar too —
-  // gating on winLabel !== 'starter' ensures neither gets the inset.
-  const winApi = window.__TAURI__ && window.__TAURI__.window;
-  const winLabel = winApi && typeof winApi.getCurrentWindow === 'function'
-    ? winApi.getCurrentWindow().label
-    : null;
-  if (winLabel !== 'starter') {
-    document.body.classList.add('titlebar-overlay');
-  }
+  // Overlay titlebar inset (tauri.conf.json sets titleBarStyle:Overlay).
+  // Floating windows return above and keep a native titlebar.
+  document.body.classList.add('titlebar-overlay');
 
   // ── Seed the hotkey registry (EH-0016) ─────────────────
   // Initialise state.hotkeys from DEFAULT_HOTKEYS before any keydown fires

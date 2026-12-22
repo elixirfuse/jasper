@@ -28,6 +28,7 @@ const _WV_OVERLAY_IDS = [
   'help-modal',
   'error-dialog',
   'confirm-delete-dialog',
+  'prompt-dialog',
 ];
 
 function isWebViewerEnabled() {

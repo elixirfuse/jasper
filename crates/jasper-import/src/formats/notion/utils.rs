@@ -365,11 +365,16 @@ pub fn preserve_bare_url_links(markdown_body: &str) -> String {
         // Fenced code block: copy verbatim.
         if chars[i] == '`' && chars[i..].starts_with(&['`', '`', '`']) {
             let fence_len = chars[i..].iter().take_while(|&&c| c == '`').count();
-            let fence: String = "`".repeat(fence_len);
-            if let Some(close) = markdown_body[i + fence_len..].find(&fence) {
-                let end = i + fence_len + close + fence_len;
-                out.push_str(&markdown_body[i..end.min(markdown_body.len())]);
-                i = end.min(markdown_body.len());
+            // `i` counts chars, so search `chars`: slicing `markdown_body` with
+            // it cuts at the wrong place (or panics) after any non-ASCII text.
+            let body = i + fence_len;
+            if let Some(close) = chars[body..]
+                .windows(fence_len)
+                .position(|w| w.iter().all(|&c| c == '`'))
+            {
+                let end = body + close + fence_len;
+                out.extend(&chars[i..end]);
+                i = end;
                 continue;
             }
         }
@@ -535,6 +540,15 @@ mod tests {
             preserve_bare_url_links("[https://example.com/a\\_b](https://example.com/a_b)"),
             "https://example.com/a_b"
         );
+        // A fence after non-ASCII text is copied whole (char, not byte, offsets).
+        let link = "[https://example.com](https://example.com)";
+        for lead in ["\u{1F680} plan", "\u{65E5}\u{672C}\u{8A9E}", "caf\u{E9}"] {
+            let fence = format!("```\n{link} \u{1F600}\n```");
+            assert_eq!(
+                preserve_bare_url_links(&format!("{lead}\n{fence}\n{link} fin")),
+                format!("{lead}\n{fence}\nhttps://example.com fin")
+            );
+        }
         // Schemeless targets stay wrapped.
         let www = "[www.example.com](www.example.com)";
         assert_eq!(preserve_bare_url_links(www), www);

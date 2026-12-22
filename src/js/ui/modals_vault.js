@@ -264,9 +264,6 @@ async function _vaultManagerCreateConfirm(mode) {
 
 function _vaultManagerBrowseWithout() {
   closeVaultManager(true);
-  if (typeof api.promoteStarterWindow === 'function') {
-    api.promoteStarterWindow().catch(() => {});
-  }
   if (typeof updateVaultNameLabel === 'function') updateVaultNameLabel(null);
 }
 

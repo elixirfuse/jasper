@@ -17,7 +17,7 @@
 //!
 //! **Appearance** (`accent_color`, `font_size`, `delete_mode`) is **per-vault**,
 //! stored under `<vault>/.jasper/{appearance,app}.json` — see
-//! [`crate::vault_config`]. The no-vault (starter) state uses hardcoded Rust
+//! [`crate::vault_config`]. The no-vault state uses hardcoded Rust
 //! defaults in that module. (Previously these lived globally here; the move to
 //! per-vault is card EH-0015 §2.)
 //!
@@ -61,8 +61,7 @@ pub use io::{
 };
 pub use registry::{
     new_vault_id, prune_missing, prune_temporary, reconcile_legacy_vault_path, remove_vault_id,
-    resolve_vault, should_show_starter, upsert_temporary_vault, upsert_vault_by_path,
-    vaults_due_for_reopen,
+    resolve_vault, upsert_temporary_vault, upsert_vault_by_path, vaults_due_for_reopen,
 };
 pub use types::{FrameStyle, GlobalConfig, Settings, SettingsError, VaultEntry, WindowState};
 pub use window::{delete_window_state, load_window_state, save_window_state};

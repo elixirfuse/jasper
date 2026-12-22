@@ -205,6 +205,7 @@ including windows created from script. All policy changes go there.
 | `tauri://localhost` with no path, `/` or `/index.html` (and the Windows form on `http(s)://tauri.localhost`) | Allow: the app's entry document. The bare form matters because `tauri` is not a special scheme, so its empty path does not normalise to `/` |
 | Any other path or host on the app origin | Deny. A relative link that falls through to navigation must not replace the app. The app origin is never handed to the browser |
 | `jasper-vault://`, `about:`, webview-internal schemes | Allow |
+| `http://jasper-vault.localhost` (the form vault media URLs take on Windows, `protocol::resource_prefix`) | Deny: it carries the session token, so the OS browser must not get it |
 | Loopback hosts | Allow in debug builds only (dev server); release sends them to the browser |
 | `http`, `https`, `mailto`, `tel`, `sms` | Never loaded in-app; handed to the OS browser |
 | `javascript:`, `vbscript:`, `file:`, `data:` | Deny, no escalation |
@@ -242,7 +243,7 @@ not covered by tests.
 From [`tauri.conf.json`](../src-tauri/tauri.conf.json):
 
 ```
-default-src 'self'; img-src 'self' asset: http://asset.localhost data: jasper-vault:; media-src 'self' blob: jasper-vault:; font-src 'self' data:; frame-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-eval'; worker-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'
+default-src 'self'; img-src 'self' asset: http://asset.localhost data: jasper-vault: http://jasper-vault.localhost; media-src 'self' blob: jasper-vault: http://jasper-vault.localhost; font-src 'self' data:; frame-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-eval'; worker-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'
 ```
 
 | Directive | Why it is what it is |

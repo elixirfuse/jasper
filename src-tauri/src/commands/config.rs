@@ -2,9 +2,7 @@ use crate::session::Session;
 use tauri::AppHandle;
 
 use super::helpers::{flush_hotkeys, flush_types_config, flush_vault_config, flush_workspace};
-use crate::{
-    hotkeys, sync_cli_daemon, workspace, Settings, SettingsError, VaultError, VAULT_SCHEME,
-};
+use crate::{hotkeys, sync_cli_daemon, workspace, Settings, SettingsError, VaultError};
 
 /// Return the current in-memory global config.
 #[tauri::command]
@@ -89,7 +87,7 @@ pub fn set_cli_enabled(enabled: bool, state: Session, app: AppHandle) -> Result<
 #[tauri::command]
 pub fn get_resource_prefix(state: Session) -> Result<String, VaultError> {
     let token = state.session_token().ok_or(VaultError::NoVault)?;
-    Ok(format!("{VAULT_SCHEME}://{token}/"))
+    Ok(crate::protocol::resource_prefix(&token))
 }
 
 /// Return the active vault's merged config.

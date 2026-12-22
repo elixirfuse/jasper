@@ -259,7 +259,20 @@ pub fn detect_format(source: &SourceRoot) -> Option<FormatId> {
         files.iter().filter(|f| pred(f)).count()
     };
 
-    // Marker-based detection first.
+    // Marker-based detection first. An Obsidian vault is Markdown whatever
+    // else it holds: its settings JSON and attachments must not decide.
+    let is_md = |f: &crate::model::SourceFile| matches!(f.extension.as_str(), "md" | "markdown");
+    let picked = source.folders();
+    if picked
+        .iter()
+        .any(|f| child_folder(f, ".obsidian").is_some())
+        && files.iter().any(|f| is_md(f))
+    {
+        return Some(FormatId::MarkdownFolder);
+    }
+    if picked.len() == 1 && is_logseq_graph(picked[0]) {
+        return Some(FormatId::Logseq);
+    }
     if files
         .iter()
         .any(|f| f.basename == "source" && f.extension == "json")
@@ -293,7 +306,7 @@ pub fn detect_format(source: &SourceRoot) -> Option<FormatId> {
         count(&|f| matches!(f.extension.as_str(), "html" | "htm")),
         count(&|f| f.extension == "enex"),
         count(&|f| f.extension == "csv"),
-        count(&|f| matches!(f.extension.as_str(), "md" | "markdown")),
+        count(&is_md),
         count(&|f| matches!(f.extension.as_str(), "textbundle" | "textpack")),
         count(&|f| f.extension == "note"),
         count(&|f| f.extension == "bear2bk"),
@@ -321,7 +334,7 @@ pub fn detect_format(source: &SourceRoot) -> Option<FormatId> {
     if textbundle > 0 {
         return Some(FormatId::Textbundle);
     }
-    if csvs > 0 && jsons == 0 {
+    if csvs > md && jsons == 0 {
         return Some(FormatId::Csv);
     }
     if tomboy > 0 {
@@ -338,11 +351,8 @@ pub fn detect_format(source: &SourceRoot) -> Option<FormatId> {
         }
     }
 
-    if htmls > 0 && htmls >= jsons {
+    if htmls > md && htmls >= jsons {
         return Some(FormatId::Html);
-    }
-    if jsons > 0 && md > 0 {
-        return Some(FormatId::Logseq);
     }
     if md > 0 {
         return Some(FormatId::MarkdownFolder);
@@ -351,6 +361,23 @@ pub fn detect_format(source: &SourceRoot) -> Option<FormatId> {
         return Some(FormatId::RoamJson);
     }
     None
+}
+
+fn child_folder<'a>(
+    folder: &'a crate::model::SourceFolder,
+    name: &str,
+) -> Option<&'a crate::model::SourceFolder> {
+    let mut folders = folder.folders().into_iter();
+    folders.find(|f| f.name.eq_ignore_ascii_case(name))
+}
+
+/// The layout the Logseq importer reads. It takes notes from `pages/` and
+/// `journals/` only, so guessing Logseq for other Markdown imports nothing.
+fn is_logseq_graph(root: &crate::model::SourceFolder) -> bool {
+    let has_config = child_folder(root, "logseq")
+        .is_some_and(|f| f.files().iter().any(|f| f.name == "config.edn"));
+    has_config
+        || (child_folder(root, "pages").is_some() && child_folder(root, "journals").is_some())
 }
 
 fn classify_zip_entries(entries: &[String]) -> Option<FormatId> {
@@ -452,6 +479,69 @@ mod tests {
             SourceFile::from_bytes("notes.enex", b"<en-export/>".to_vec()),
         )]);
         assert_eq!(detect_format(&root), Some(FormatId::EvernoteEnex));
+    }
+
+    /// Detection of one picked folder holding `names`.
+    fn detect_folder(names: &[&str]) -> Option<FormatId> {
+        use crate::model::{SourceEntry, SourceFolder};
+        fn folder(path: &str, names: &[&str]) -> SourceFolder {
+            let mut entries = Vec::new();
+            let mut seen = Vec::new();
+            for name in names {
+                match name.split_once('/') {
+                    None => entries.push(SourceEntry::File(SourceFile::from_bytes(
+                        format!("{path}/{name}"),
+                        b"{}".to_vec(),
+                    ))),
+                    Some((dir, _)) if !seen.contains(&dir) => {
+                        seen.push(dir);
+                        let inner = names.iter().filter_map(|n| {
+                            n.split_once('/').filter(|(d, _)| *d == dir).map(|(_, r)| r)
+                        });
+                        let inner: Vec<&str> = inner.collect();
+                        entries.push(SourceEntry::Folder(folder(
+                            &format!("{path}/{dir}"),
+                            &inner,
+                        )));
+                    }
+                    Some(_) => {}
+                }
+            }
+            SourceFolder::new(path.rsplit('/').next().unwrap(), path, entries)
+        }
+        // Folder names ABOVE the pick must not count as markers.
+        let root = folder("/home/pages/journals/Picked", names);
+        detect_format(&SourceRoot::new(vec![SourceEntry::Folder(root)]))
+    }
+
+    #[test]
+    fn markdown_with_other_files_is_a_markdown_folder() {
+        for names in [
+            &["Note.md", ".obsidian/app.json"][..],
+            // Whatever else a vault holds, `.obsidian` settles it.
+            &["a.md", ".obsidian/app.json", "x.csv", "y.html", "z.sqlite"],
+            &["a.md", "b.md", "package.json"],
+            &["a.md", "b.md", "table.csv"],
+            &["a.md", "b.md", "page.html"],
+            // One of the two folder names alone is not a Logseq graph.
+            &["pages/a.md", "data.json"],
+        ] {
+            assert_eq!(
+                detect_folder(names),
+                Some(FormatId::MarkdownFolder),
+                "{names:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn logseq_is_detected_by_its_layout() {
+        for names in [
+            &["pages/a.md", "logseq/config.edn"][..],
+            &["pages/a.md", "journals/2026_01_01.md"],
+        ] {
+            assert_eq!(detect_folder(names), Some(FormatId::Logseq), "{names:?}");
+        }
     }
 
     #[test]

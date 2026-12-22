@@ -543,10 +543,16 @@ async function flushAllDebouncedSaves() {
 // what could not be written (disk full, permissions). Every save path catches
 // its own error and only toasts, so without this a quit or vault switch
 // silently discarded the text of a failed save.
-function _confirmDiscardUnsaved() {
+// Async: Tauri's dialog plugin makes window.confirm return a Promise.
+async function _confirmDiscardUnsaved() {
   const held = typeof hasHeldConflicts === 'function' && hasHeldConflicts();
   if (!held && !_anyTabDirty(state.workspace && state.workspace.root)) return true;
-  return window.confirm(I18n.t('unsaved.discard_confirm')) === true;
+  try {
+    return (await window.confirm(I18n.t('unsaved.discard_confirm'))) === true;
+  } catch (err) {
+    console.warn('[quit] discard prompt failed, keeping the text:', err);
+    return false;
+  }
 }
 
 // Flush every pending write before the window closes, plus tear down plugins.
@@ -581,7 +587,7 @@ function registerCloseFlush() {
     event.preventDefault();
     closing = true;
     await flushAllDebouncedSaves();
-    if (!_confirmDiscardUnsaved()) { closing = false; return; } // keep the window
+    if (!(await _confirmDiscardUnsaved())) { closing = false; return; } // keep the window
     await _runQuitHandlers();
     await appWindow.destroy();
   }).catch(err => console.warn('[quit] onCloseRequested wiring failed:', err));

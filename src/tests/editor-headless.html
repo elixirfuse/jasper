@@ -533,6 +533,21 @@ async function runTests() {
     'inserted=' + JSON.stringify(pastedTokenMd)
   );
 
+  // The same on Windows, where the media URL has another shape.
+  await _handleHtmlPaste(
+    '<p><img src="http://jasper-vault.localhost/secret-token-456/assets/my%20pic.png"> <a href="http://jasper-vault.localhost/secret-token-456/Notes/Other.md">Other</a></p>',
+    fakeHtmlView,
+    fakeClipboardEvent,
+    () => {}
+  );
+  const pastedWinMd = htmlDispatches[htmlDispatches.length - 1].changes.insert;
+  assert(
+    'HTML paste handles the Windows media URL form too',
+    pastedWinMd.includes('![[assets/my pic.png]]') && pastedWinMd.includes('[[Notes/Other.md|Other]]') &&
+      !pastedWinMd.includes('secret-token-456'),
+    'inserted=' + JSON.stringify(pastedWinMd)
+  );
+
   // 1x1 transparent PNG base64
   const png1x1B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
   const htmlDispatches2 = [];

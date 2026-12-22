@@ -66,38 +66,6 @@ pub(crate) fn enlarge_window_to_screen(win: &tauri::WebviewWindow) {
     }
 }
 
-/// Promote the Starter Window into a full-size resizable workspace window when
-/// a vault is opened or the user chooses to browse without a vault.
-pub(crate) fn promote_starter_window_inner(app: &AppHandle) {
-    let Some(win) = app.get_webview_window("starter") else {
-        return;
-    };
-    if !win.is_resizable().unwrap_or(true) {
-        let _ = win.set_resizable(true);
-        enlarge_window_to_screen(&win);
-    }
-}
-
-/// [`promote_starter_window_inner`] from any thread.
-///
-/// It reads window state (`is_resizable`, the monitor), and off the main
-/// thread each of those getters blocks until the main thread answers. Vault
-/// opens run on the blocking pool, and on exit the main thread waits for the
-/// lifecycle gate, so the promote is handed to the main thread instead (where
-/// getters are answered inline) and never runs under the gate.
-pub(crate) fn promote_starter_window_on_main(app: &AppHandle) {
-    let handle = app.clone();
-    if let Err(e) = app.run_on_main_thread(move || promote_starter_window_inner(&handle)) {
-        eprintln!("[startup] starter promote not dispatched: {e:?}");
-    }
-}
-
-/// Tauri command wrapper around [`promote_starter_window_inner`].
-#[tauri::command]
-pub fn promote_starter_window(app: AppHandle) {
-    promote_starter_window_inner(&app);
-}
-
 /// Current background-index state. The frontend polls this once after
 /// `open_vault` (events emitted before its listener existed are not replayed)
 /// and otherwise follows `vault://index-progress` / `vault://index-ready`.

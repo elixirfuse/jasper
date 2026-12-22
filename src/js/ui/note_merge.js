@@ -85,14 +85,14 @@ function _treeMergeMenuItems(item) {
 }
 
 // Entry point (context menu + "merge-selected-notes" command).
-function startMergeSelectedNotes(opts) {
+async function startMergeSelectedNotes(opts) {
   const sources = _selectedNotes();
   if (!sources.length) {
     showToast(I18n.t('merge.need_selection'));
     return null;
   }
   if (opts && opts.intoNew) {
-    const name = window.prompt(I18n.t('merge.new_note_prompt'), I18n.t('merge.default_name'));
+    const name = await showPromptDialog(I18n.t('merge.new_note_prompt'), I18n.t('merge.default_name'));
     if (!name || !name.trim()) return null;
     let target = name.trim().replace(/^\/+/, '');
     if (!/\.md$/i.test(target)) target += '.md';

@@ -3,7 +3,7 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
 use super::helpers::{with_cache, with_cache_read, with_root};
-use crate::{metadata, parse, search, SearchHit, VaultError, VAULT_SCHEME};
+use crate::{metadata, parse, search, SearchHit, VaultError};
 
 /// One resolved link edge in the vault graph.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -420,7 +420,7 @@ pub async fn parse_live_preview(
         let vault_files = state.vault_root().map(|root| state.file_index.get(&root));
         let resource_prefix = state
             .session_token()
-            .map(|token| format!("{VAULT_SCHEME}://{token}/"));
+            .map(|token| crate::protocol::resource_prefix(&token));
         parse_live_preview_with_files(
             &content,
             source_rel.as_deref(),

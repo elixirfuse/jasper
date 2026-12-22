@@ -106,17 +106,38 @@ pub(crate) fn mime_for_ext(path: &str) -> &'static str {
     }
 }
 
+/// URL prefix the webview loads vault media from, for session `token`.
+///
+/// WebView2 has no custom schemes: wry serves them there as
+/// `http://<scheme>.<rest>`, and only URLs already in that form reach the
+/// handler. The host is fixed (the CSP must name it), so the token moves into
+/// the path; [`vault_uri_rel_path`] reads both forms.
+pub(crate) fn resource_prefix(token: &str) -> String {
+    prefix_for(token, cfg!(windows))
+}
+
+fn prefix_for(token: &str, http_form: bool) -> String {
+    if http_form {
+        format!("http://{VAULT_SCHEME}.localhost/{token}/")
+    } else {
+        format!("{VAULT_SCHEME}://{token}/")
+    }
+}
+
 /// Split a `jasper-vault://` request URI into the token (host) and the
 /// vault-relative path. Strips `?query` and `#fragment` and percent-decodes the
 /// path. Returns `None` if there is no path after the token.
 ///
-/// `uri` is the full request target, e.g. `jasper-vault://<token>/a/b.png?mt=1`.
+/// `uri` is the full request target, e.g. `jasper-vault://<token>/a/b.png?mt=1`,
+/// or on Windows `jasper-vault://localhost/<token>/a/b.png` (wry has undone its
+/// `http://jasper-vault.localhost` form by then, see [`resource_prefix`]).
 pub(crate) fn vault_uri_rel_path(uri: &str) -> Option<(&str, String)> {
     // Strip scheme + `://`.
     let rest = uri.strip_prefix(&format!("{VAULT_SCHEME}://"))?;
     // Cut query and fragment.
     let rest = rest.split('?').next().unwrap_or(rest);
     let rest = rest.split('#').next().unwrap_or(rest);
+    let rest = rest.strip_prefix("localhost/").unwrap_or(rest);
     // Token is everything up to the first `/`; the path is the rest (still
     // percent-encoded at this point).
     let (token, encoded_path) = rest.split_once('/')?;
@@ -367,4 +388,47 @@ pub(crate) fn handle_vault_uri<R: Runtime>(
     tauri::async_runtime::spawn_blocking(move || {
         responder.respond(build_vault_response(&uri, range.as_deref(), &token, &root));
     });
+}
+
+#[cfg(test)]
+mod resource_prefix_tests {
+    use super::*;
+
+    #[test]
+    fn both_url_forms_reach_the_handler_with_token_and_path() {
+        let plain = prefix_for("tok", false) + "a%20b/c.png?mtime=1";
+        assert_eq!(plain, "jasper-vault://tok/a%20b/c.png?mtime=1");
+        let http = prefix_for("tok", true) + "a%20b/c.png?mtime=1";
+        assert_eq!(
+            http,
+            "http://jasper-vault.localhost/tok/a%20b/c.png?mtime=1"
+        );
+        // What wry 0.58 hands the handler on Windows (`revert_uri_work_around`).
+        let reverted = http.replace("http://jasper-vault.", "jasper-vault://");
+        for uri in [plain, reverted] {
+            assert_eq!(
+                vault_uri_rel_path(&uri),
+                Some(("tok", "a b/c.png".to_string())),
+                "{uri}"
+            );
+        }
+        // No token in the Windows form: nothing to serve.
+        assert_eq!(vault_uri_rel_path("jasper-vault://localhost/c.png"), None);
+    }
+
+    #[test]
+    fn the_csp_allows_both_media_forms() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let csp = conf["app"]["security"]["csp"].as_str().unwrap();
+        for name in ["img-src", "media-src"] {
+            let directive = csp.split(';').find(|d| d.trim().starts_with(name)).unwrap();
+            for source in ["jasper-vault:", "http://jasper-vault.localhost"] {
+                assert!(
+                    directive.split_whitespace().any(|s| s == source),
+                    "{name} lacks {source}"
+                );
+            }
+        }
+    }
 }

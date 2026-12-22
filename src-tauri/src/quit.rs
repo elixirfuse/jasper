@@ -110,14 +110,8 @@ mod tests {
 
     #[test]
     fn quit_closes_top_level_windows_only() {
-        let got = quit_targets([
-            "main",
-            "floating-1",
-            "plugin-trust-abc",
-            "vault-2",
-            "starter",
-        ]);
-        assert_eq!(got, ["main", "vault-2", "starter"]);
+        let got = quit_targets(["main", "floating-1", "plugin-trust-abc", "vault-2"]);
+        assert_eq!(got, ["main", "vault-2"]);
     }
 
     #[test]

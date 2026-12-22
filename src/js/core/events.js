@@ -274,6 +274,7 @@ function bindEvents() {
         'vault-manager-modal',
         'help-modal',
         'note-composer-confirm-modal',
+        'prompt-dialog',
         'wv-clear-data-modal',
         'update-dialog',
         'context-menu',
@@ -293,6 +294,7 @@ function bindEvents() {
         $('help-modal')?.classList.add('hidden');
         if (typeof cancelNoteComposerConfirm === 'function') cancelNoteComposerConfirm();
         else $('note-composer-confirm-modal')?.classList.add('hidden');
+        if (typeof cancelPromptDialog === 'function') cancelPromptDialog();
         if (typeof closeWebViewerClearDataModal === 'function') closeWebViewerClearDataModal();
         else $('wv-clear-data-modal')?.classList.add('hidden');
         if (typeof closeUpdateDialog === 'function') closeUpdateDialog();

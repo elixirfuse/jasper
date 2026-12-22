@@ -74,14 +74,21 @@ Object.assign(api, {
 
   // Overwrite an *existing* file. `base` is whatever holds, in `_diskText`, the
   // text the edit started from (a tab): the backend refuses with `Changed` when
-  // the file holds something else by now. Read when the write is sent and moved
-  // on right after it, so a save queued behind this one compares with this one.
+  // the file holds something else by now. Taken here, together with `contents`,
+  // not when a queued write is sent: a merge moves `_diskText` on meanwhile, and
+  // the older text would then pass for the merged one. Behind another write of
+  // the same `base` it is what that one leaves (`_queuedText`).
   // Without `base` the write goes over anything.
   writeFile(rel, contents, base) {
+    const from = base && (base._queuedText ?? base._diskText);
+    if (base) base._queuedText = contents;
     return _serialWrite(rel, async () => {
-      const expected = base && typeof base._diskText === 'string' ? base._diskText : null;
-      await window.__TAURI__.core.invoke('write_file', { rel, contents, expected });
-      if (base) base._diskText = contents;
+      try {
+        await window.__TAURI__.core.invoke('write_file', { rel, contents, expected: typeof from === 'string' ? from : null });
+        if (base) base._diskText = contents;
+      } finally {
+        if (base && base._queuedText === contents) delete base._queuedText;
+      }
     }).catch(err => { throw _normaliseError(err); });
   },
 

@@ -81,6 +81,16 @@ test('a save never lands on an edit the watcher has not reported', async ({ page
   await expect.poll(() => disk(page, 'a.md')).toBe('mine one\n\ntwo\n\nthree\n');
 });
 
+test('a save queued behind another save of the same tab goes through', async ({ page }) => {
+  const got = await page.evaluate(async () => {
+    const leaf = _activeLeaf().id;
+    const saves = ['1', '2', '3'].map(key => { window.__type(leaf, 0, key); return saveActiveTab(window.__tab('a.md').id, leaf); });
+    await Promise.all(saves);
+    return [window.__writes.map(w => w[1].slice(0, 3)), window.__tab('a.md').dirty, hasHeldConflicts()];
+  });
+  expect(got).toEqual([['1on', '21o', '321'], false, false]);
+});
+
 test('an unsaved canvas is not saved over an outside edit either', async ({ page }) => {
   const got = await page.evaluate(async () => {
     const node = (text) => ({ nodes: [{ id: 'n', type: 'text', text, x: 0, y: 0, width: 250, height: 60 }], edges: [] });
@@ -113,10 +123,12 @@ test.describe('one note in two panes', () => {
       window.__type(window.__right, 'one\n\ntwo\n\nthree'.length, ' RIGHT');
       await window.__wait(1500);
       return [window.__disk['a.md'], getEditorHandle(window.__left).getDoc(), getEditorHandle(window.__right).getDoc(),
-        hasHeldConflicts(), _allTabs().some(t => t.dirty)];
+        hasHeldConflicts(), _allTabs().some(t => t.dirty), window.__writes.map(w => w[1])];
     });
     const both = 'LEFT one\n\ntwo\n\nthree RIGHT\n';
-    expect(got).toEqual([both, both, both, false, false]);
+    // The file never loses the first pane's text on the way, not even briefly:
+    // the second pane's save was already queued when the merge came.
+    expect(got).toEqual([both, both, both, false, false, ['LEFT one\n\ntwo\n\nthree\n', both]]);
   });
 
   test('edits in the same place are asked about, neither is dropped', async ({ page }) => {

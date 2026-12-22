@@ -34,7 +34,7 @@ async function _storeLayouts(layouts) {
 
 async function saveWorkspaceLayout() {
   if (!(await _workspacesEnabled())) return;
-  const name = (window.prompt(I18n.t('workspaces.name_prompt')) || '').trim();
+  const name = ((await showPromptDialog(I18n.t('workspaces.name_prompt'))) || '').trim();
   if (!name) return;
   const { root, activeLeafId, leftSidebar, rightSidebar } = serializeWorkspace(state.workspace);
   const layout = { root, activeLeafId, leftSidebar, rightSidebar };

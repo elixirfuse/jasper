@@ -62,7 +62,7 @@ async function openExternalFileFromPicker() {
   if (!path) return false; // cancelled
   const ok = await openExternalPath(path);
   if (ok && typeof closeVaultManager === 'function' && state.activeVaultId) {
-    // Picked from the vault manager (e.g. the starter window): dismiss it.
+    // Picked from the vault manager: dismiss it.
     try { closeVaultManager(true); } catch (_) { /* not open */ }
   }
   return ok;

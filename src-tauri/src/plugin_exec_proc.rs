@@ -12,6 +12,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// Time a process group gets between SIGTERM and SIGKILL.
+#[cfg(unix)]
 const TERM_GRACE: Duration = Duration::from_millis(120);
 /// How long output may stay open after the program itself has exited.
 pub const OUTPUT_GRACE: Duration = Duration::from_secs(2);

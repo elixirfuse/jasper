@@ -13,13 +13,9 @@ use crate::external_open::{
 use crate::{new_vault_id, AppState, VaultError};
 
 /// Window that receives OS-originated opens with no better target: the
-/// Starter Window when it exists (it is the only visible window then), else
-/// the focused vault window (a focused floating window counts as its owner),
+/// focused vault window (a focused floating window counts as its owner),
 /// else "main", else any open vault window.
 pub(crate) fn primary_window_label<R: tauri::Runtime>(app: &AppHandle<R>) -> String {
-    if app.get_webview_window("starter").is_some() {
-        return "starter".into();
-    }
     let windows = app.webview_windows();
     let state = app.try_state::<AppState>();
     let owner = |l: &str| match &state {

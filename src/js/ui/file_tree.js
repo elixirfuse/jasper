@@ -385,7 +385,7 @@ async function startRename(item, relPath, el) {
   const hasExt = /\.[^/]+$/.test(relPath);
   // Strip the extension for the editable prompt value (matches Obsidian UX).
   const current = hasExt ? relPath.replace(/\.[^/]+$/, '') : relPath;
-  const newName = window.prompt('New name:', current);
+  const newName = await showPromptDialog(I18n.t('menu.rename'), current);
   if (newName == null || newName.trim() === '' || newName.trim() === current) return;
 
   // Re-attach the original extension for files (folders have none).
@@ -473,7 +473,7 @@ let _vaultSwitchPrepared = false;
 async function _prepareVaultSwitch() {
   // Guarded typeof: listeners.js / main.js load after this file.
   if (typeof flushAllDebouncedSaves === 'function') await flushAllDebouncedSaves();
-  if (typeof _confirmDiscardUnsaved === 'function' && !_confirmDiscardUnsaved()) return false;
+  if (typeof _confirmDiscardUnsaved === 'function' && !(await _confirmDiscardUnsaved())) return false;
   state.vaultSwitching = true;
   // Saves started earlier (a debounce that already fired) are not awaited by
   // the flush; they must land before the backend switches vaults.

@@ -179,8 +179,6 @@ window.__TAURI__ = {
           return Promise.resolve(TREE);
         case 'inspect_vault_target':
           return Promise.resolve(mockTargetInfo);
-        case 'promote_starter_window':
-          return Promise.resolve(null);
         case 'add_vault':
           return Promise.resolve({ id: 'idAdded', path: args.path });
         case 'remove_vault': {
@@ -558,8 +556,6 @@ window.__TAURI__ = {
     _vaultManagerBrowseWithout();
     assert('browse without closes modal',
       $('vault-manager-modal').classList.contains('hidden'));
-    assert('browse without invokes promote_starter_window',
-      invokeLog.some(c => c.cmd === 'promote_starter_window'));
   } catch (e) {
     assert('scenario 8 threw: ' + (e && e.message), false);
   }

@@ -295,10 +295,12 @@ function handleAction(action, btn) {
       break;
 
     case 'new-folder-panel': {
-      const name = window.prompt(I18n.t('panel_tool.new_folder_prompt') || 'Folder name:');
-      if (!name || !name.trim()) break;
-      api.createFolder(name.trim())
-        .then(() => reloadVaultTree())
+      showPromptDialog(I18n.t('panel_tool.new_folder_prompt'))
+        .then(async name => {
+          if (!name || !name.trim()) return;
+          await api.createFolder(name.trim());
+          await reloadVaultTree();
+        })
         .catch(err => showToast(I18n.t('toast.create_folder_failed', { reason: err.message || err.code })));
       break;
     }

@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the main, starter, per-vault (vault-*), and floating single-leaf webviews (excludes wv-* child webviews)",
-  "webviews": ["main", "starter", "floating-*", "vault-*"],
+  "description": "Capability for the main, per-vault (vault-*), and floating single-leaf webviews (excludes wv-* child webviews)",
+  "webviews": ["main", "floating-*", "vault-*"],
   "permissions": [
     "core:default",
     "dialog:default",

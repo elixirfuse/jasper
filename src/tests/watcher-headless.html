@@ -458,15 +458,16 @@ async function runEventTest() {
     }) };
     const realConfirm = window.confirm;
     let asked = 0;
-    window.confirm = () => { asked++; return false; };
+    // Async, as Tauri's dialog plugin makes it.
+    window.confirm = async () => { asked++; return false; };
     registerCloseFlush();
     await closeCb({ preventDefault() {} });
     assert('quit with a failed save asks, and cancel keeps the window', asked === 1 && !destroyed, 'asked=' + asked);
-    window.confirm = () => true;
+    window.confirm = async () => true;
     await closeCb({ preventDefault() {} });
     assert('quit proceeds once losing the unsaved text is accepted', destroyed);
 
-    window.confirm = () => false;
+    window.confirm = async () => false;
     state.vaultSwitching = false;
     const switched = await _prepareVaultSwitch();
     assert('vault switch with a failed save is cancelled when the user keeps the text',
@@ -517,8 +518,8 @@ async function runEventTest() {
     closeTabInLeaf(state.workspace, leafId, 'c');
     let asked = 0;
     const realConfirm = window.confirm;
-    window.confirm = () => { asked++; return false; };
-    assert('text of a closed tab still blocks a quit', _confirmDiscardUnsaved() === false && asked === 1);
+    window.confirm = async () => { asked++; return false; };
+    assert('text of a closed tab still blocks a quit', (await _confirmDiscardUnsaved()) === false && asked === 1);
     window.confirm = realConfirm;
     await click(0);
     assert('and can still be kept', disk['x.md'] === 'mine' && !hasHeldConflicts(), disk['x.md']);

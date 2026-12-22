@@ -118,18 +118,18 @@ async function applyTagRename(fromRaw, toRaw) {
   }
 }
 
-function promptRenameTag(tag) {
-  const v = window.prompt(I18n.t('tag_rename.rename_prompt', { tag }), '#' + tag);
-  if (v == null) return Promise.resolve(null);
+async function promptRenameTag(tag) {
+  const v = await showPromptDialog(I18n.t('tag_rename.rename_prompt', { tag }), '#' + tag);
+  if (v == null) return null;
   return applyTagRename(tag, v);
 }
 
-function promptMoveTag(tag) {
-  const parent = window.prompt(I18n.t('tag_rename.move_prompt', { tag }), '');
-  if (parent == null) return Promise.resolve(null);
+async function promptMoveTag(tag) {
+  const parent = await showPromptDialog(I18n.t('tag_rename.move_prompt', { tag }), '');
+  if (parent == null) return null;
   if (_normTag(parent) && _tagIsSelfOrDescendant(tag, _normTag(parent))) {
     showToast(I18n.t('tag_rename.nest_self'));
-    return Promise.resolve(null);
+    return null;
   }
   return applyTagRename(tag, _tagMoveTarget(tag, parent));
 }

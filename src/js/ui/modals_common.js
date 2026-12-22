@@ -188,6 +188,44 @@ function confirmDeleteCancel() {
   _resolveConfirmDelete(false);
 }
 
+// ── Text prompt ───────────────────────────────────────────
+// In-app stand-in for window.prompt, which returns null without showing
+// anything in the macOS webview. Resolves to the text, or null when cancelled.
+let _promptDialogFinish = null;
+
+function cancelPromptDialog() {
+  if (_promptDialogFinish) _promptDialogFinish(null);
+}
+
+function showPromptDialog(message, defaultValue = '') {
+  cancelPromptDialog(); // a second prompt replaces the first
+  const modal = $('prompt-dialog');
+  const input = $('prompt-dialog-input');
+  $('prompt-dialog-message').textContent = message;
+  input.value = defaultValue;
+  modal.classList.remove('hidden');
+  input.focus();
+  input.select();
+
+  return new Promise(resolve => {
+    const finish = value => {
+      _promptDialogFinish = null;
+      modal.classList.add('hidden');
+      resolve(value);
+    };
+    _promptDialogFinish = finish;
+    $('prompt-dialog-ok').onclick = () => finish(input.value);
+    $('prompt-dialog-cancel').onclick = () => finish(null);
+    modal.onclick = e => { if (e.target === modal) finish(null); };
+    input.onkeydown = e => {
+      // Enter that commits an IME composition is not a submit.
+      if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      finish(input.value);
+    };
+  });
+}
+
 // ── Rename: update links? ─────────────────────────────────
 // Settings > Files and links > Automatically update internal links. On:
 // rewrite without asking. Off (the default, as in Obsidian): ask, but for a

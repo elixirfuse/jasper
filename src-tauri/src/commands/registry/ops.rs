@@ -5,7 +5,6 @@ use tauri::AppHandle;
 use super::super::helpers::{
     flush_hotkeys, flush_types_config, flush_vault_config, flush_workspace, now_ms, open_vault_root,
 };
-use super::super::startup::promote_starter_window_on_main;
 use super::helpers::{
     check_vault_nesting, inspect_vault_target_dir, lifecycle, prepare_new_vault_dir_with_mode,
     resolve_vault_target_child, teardown_current_vault,
@@ -46,7 +45,7 @@ pub async fn set_vault(
     state: Session,
     app: AppHandle,
 ) -> Result<Vec<FileNode>, VaultError> {
-    let tree = lifecycle(&app, move |app, app_state| {
+    lifecycle(&app, move |app, app_state| {
         // One vault, one window (see `open_vault`), claimed by canonical root:
         // the folder may not have a registry id yet.
         let claim_root = PathBuf::from(&path).canonicalize().ok();
@@ -80,9 +79,7 @@ pub async fn set_vault(
         crate::commands::sync::start(&state, app);
         Ok::<_, VaultError>(tree)
     })
-    .await?;
-    promote_starter_window_on_main(&app);
-    Ok(tree)
+    .await
 }
 
 /// Register a vault directory. Dedups by canonical path.
@@ -207,7 +204,7 @@ pub async fn create_vault(
     // The whole body is one lifecycle operation: the prelude reads and
     // flushes this window's current vault, which must not be torn down by
     // another command underneath it.
-    let tree = lifecycle(&app, move |app, app_state| {
+    lifecycle(&app, move |app, app_state| {
         if mode == CreateVaultMode::Overwrite {
             let target = resolve_vault_target_child(&parent, &name)?;
             if state.vault_root().is_some_and(|r| r == target) {
@@ -298,9 +295,7 @@ pub async fn create_vault(
         crate::commands::sync::start(&state, app);
         Ok::<_, VaultError>(tree)
     })
-    .await?;
-    promote_starter_window_on_main(&app);
-    Ok(tree)
+    .await
 }
 
 /// Remove a vault from the registry by id.
@@ -355,7 +350,7 @@ pub async fn open_vault(
     state: Session,
     app: AppHandle,
 ) -> Result<Vec<FileNode>, VaultError> {
-    let tree = lifecycle(&app, move |app, app_state| {
+    lifecycle(&app, move |app, app_state| {
         let (id, canon_str) = {
             let cfg = state.config.lock().unwrap();
             match config::resolve_vault(&cfg, &id_or_path) {
@@ -417,9 +412,7 @@ pub async fn open_vault(
         crate::commands::sync::start(&state, app);
         Ok(tree)
     })
-    .await?;
-    promote_starter_window_on_main(&app);
-    Ok(tree)
+    .await
 }
 
 /// Close the currently-open vault.

@@ -10,7 +10,7 @@ mod common;
 
 use jasper_lib::{
     new_vault_id, prune_missing, reconcile_legacy_vault_path, remove_vault_id, resolve_vault,
-    should_show_starter, upsert_vault_by_path, vaults_due_for_reopen, GlobalConfig,
+    upsert_vault_by_path, vaults_due_for_reopen, GlobalConfig,
 };
 
 // deterministic id generator for reproducible registry keys in tests
@@ -183,39 +183,6 @@ fn vaults_due_for_reopen_empty_when_none_open() {
     assert!(
         vaults_due_for_reopen(&cfg).is_empty(),
         "no vault is flagged open, so nothing is due for reopen"
-    );
-}
-
-#[test]
-fn should_show_starter_true_for_empty_registry() {
-    let cfg = GlobalConfig::default();
-    assert!(
-        should_show_starter(&cfg),
-        "an empty registry has no vault to reopen into"
-    );
-}
-
-#[test]
-fn should_show_starter_true_when_no_vault_open() {
-    let (_guard, root) = common::build_vault();
-    let mut cfg = GlobalConfig::default();
-    upsert_vault_by_path(&mut cfg, &root.to_string_lossy(), counter_gen());
-    // registry has an entry, but none flagged open:true
-    assert!(
-        should_show_starter(&cfg),
-        "registry non-empty but nothing open must still show the starter"
-    );
-}
-
-#[test]
-fn should_show_starter_false_when_a_vault_is_open() {
-    let (_guard, root) = common::build_vault();
-    let mut cfg = GlobalConfig::default();
-    let id = upsert_vault_by_path(&mut cfg, &root.to_string_lossy(), counter_gen());
-    cfg.vaults.get_mut(&id).unwrap().open = true;
-    assert!(
-        !should_show_starter(&cfg),
-        "an open vault means skip the starter and reopen straight into it"
     );
 }
 

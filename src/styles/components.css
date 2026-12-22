@@ -1167,7 +1167,8 @@
   margin-bottom: 14px;
   color: var(--text);
 }
-#new-note-input {
+#new-note-input,
+#prompt-dialog-input {
   width: 100%;
   margin-bottom: 16px;
   padding: 8px 10px;
@@ -1260,6 +1261,7 @@
   color: var(--text);
 }
 .confirm-dialog-message {
+  display: block; /* also used on a <label> (#prompt-dialog) */
   font-size: var(--font-size-md);
   color: var(--text);
   margin-bottom: 6px;

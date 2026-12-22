@@ -135,6 +135,13 @@ pub fn classify(url: &Url) -> NavDecision {
         return NavDecision::Allow;
     }
 
+    // Windows form of a vault media URL. It carries the session token, so it is
+    // never handed to the OS browser, which would send it to whatever listens
+    // on this machine's port 80.
+    if is_vault_media_host(host) {
+        return NavDecision::Deny;
+    }
+
     // Web/comms URLs: route to the OS browser, never load in-app.
     if EXTERNAL_SCHEMES.contains(&scheme) {
         return NavDecision::OpenExternal;
@@ -181,6 +188,12 @@ fn classify_trust_prompt(url: &Url) -> NavDecision {
     }
 }
 
+/// Host of `http://jasper-vault.localhost/<token>/...`, the form vault media
+/// URLs take on Windows (`protocol::resource_prefix`).
+pub(crate) fn is_vault_media_host(host: &str) -> bool {
+    host.trim_end_matches('.') == "jasper-vault.localhost"
+}
+
 pub fn classify_for_webview(label: &str, url: &Url) -> NavDecision {
     if label.starts_with("plugin-trust-") {
         return classify_trust_prompt(url);
@@ -200,6 +213,7 @@ pub fn classify_for_webview(label: &str, url: &Url) -> NavDecision {
         scheme,
         "jasper-vault" | "tauri" | "chrome" | "edge" | "ms-appx-web"
     ) || host == "tauri.localhost"
+        || is_vault_media_host(host)
     {
         return NavDecision::Deny;
     }
@@ -779,6 +793,14 @@ mod tests {
         assert!(can_open_external_http(&u("http://example.org/path")));
 
         assert!(!can_open_external_http(&u("https://tauri.localhost/")));
+        // Would leak the session token to a local web server.
+        for url in [
+            "http://jasper-vault.localhost/tok/pic.png",
+            "http://JASPER-VAULT.localhost./tok/pic.png",
+        ] {
+            assert!(!can_open_external_http(&u(url)), "{url}");
+            assert_eq!(classify_for_webview("wv-1", &u(url)), NavDecision::Deny);
+        }
         assert!(!can_open_external_http(&u("javascript:alert(1)")));
         assert!(!can_open_external_http(&u("file:///etc/passwd")));
         assert!(!can_open_external_http(&u("mailto:a@b.com")));

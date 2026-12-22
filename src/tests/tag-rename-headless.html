@@ -11,7 +11,7 @@
   skipPaths and reported while only clean changed tabs are refreshed.
 
   RESIDUAL (manual, macOS runtime-only): real rewrite on disk through IPC,
-  native window.prompt/confirm in WKWebView, native drag feedback.
+  native window.confirm in WKWebView, native drag feedback.
 -->
 <html lang="en">
 <head>
@@ -114,7 +114,7 @@ function reset() { invocations.length = 0; toasts.length = 0; errorDialogs.lengt
     assert('context menu has Rename and Move to', menuItems && menuItems.length === 2 && menuItems[0].label === 'Rename…' && menuItems[1].label === 'Move to…', JSON.stringify(menuItems && menuItems.map(i => i.label)));
     reset();
     let promptArgs = null;
-    window.prompt = (msg, def) => { promptArgs = [msg, def]; return '#work'; };
+    window.showPromptDialog = async (msg, def) => { promptArgs = [msg, def]; return '#work'; };
     window.confirm = () => true;
     await promptRenameTag('proj');
     const rc = renameCalls();
@@ -125,11 +125,11 @@ function reset() { invocations.length = 0; toasts.length = 0; errorDialogs.lengt
 
     // 4. Move to…
     reset();
-    window.prompt = () => 'area';
+    window.showPromptDialog = async () => 'area';
     await promptMoveTag('proj/alpha');
     assert('move to: proj/alpha under area -> area/alpha', renameCalls().length === 2 && renameCalls()[1].args.to === 'area/alpha' && renameCalls()[1].args.from === 'proj/alpha');
     reset();
-    window.prompt = () => '#proj/alpha/deeper';
+    window.showPromptDialog = async () => '#proj/alpha/deeper';
     await promptMoveTag('proj');
     assert('move into own subtree refused', renameCalls().length === 0 && toasts.length === 1);
 
@@ -156,7 +156,7 @@ function reset() { invocations.length = 0; toasts.length = 0; errorDialogs.lengt
     // 6. Dirty-tab skip reporting + clean-tab refresh
     reset();
     nextPlan = { files: ['clean.md', 'other.md'], skipped: ['dirty.md'], errors: [], truncated: false, occurrences: 2 };
-    window.prompt = () => 'renamed';
+    window.showPromptDialog = async () => 'renamed';
     let confirmMsg = '';
     window.confirm = m => { confirmMsg = m; return true; };
     await promptRenameTag('proj');
@@ -170,7 +170,7 @@ function reset() { invocations.length = 0; toasts.length = 0; errorDialogs.lengt
     await promptRenameTag('proj');
     assert('cancel: only the dry run ran', renameCalls().length === 1 && renameCalls()[0].args.dryRun === true);
     reset();
-    window.prompt = () => 'bad tag';
+    window.showPromptDialog = async () => 'bad tag';
     await promptRenameTag('proj');
     assert('invalid target: no invoke, toast shown', renameCalls().length === 0 && toasts.length === 1);
   } catch (err) {

@@ -25,8 +25,11 @@ test('view extras work in the real app shell', async ({ page }) => {
     api.setVaultConfig = async (key, value) => { saved.push([key, value]); };
     api.saveVaultConfig = async () => {};
     state.vaultConfig = {};
-    window.prompt = () => 'Writing';
-    await saveWorkspaceLayout();
+    const saving = saveWorkspaceLayout();
+    await new Promise(r => setTimeout(r, 0));
+    document.getElementById('prompt-dialog-input').value = 'Writing';
+    document.getElementById('prompt-dialog-ok').click();
+    await saving;
 
     const read = [];
     api.getResourceUrl = async path => 'data:,' + path;

@@ -215,12 +215,6 @@ const api = {
       .catch(err => { throw _normaliseError(err); });
   },
 
-  // Resize and unlock the Starter Window when browsing without a vault.
-  promoteStarterWindow() {
-    return window.__TAURI__.core.invoke('promote_starter_window')
-      .catch(err => { throw _normaliseError(err); });
-  },
-
   // Launch-time flags (`{ no_vault_mode }`).
   getStartupFlags() {
     return window.__TAURI__.core.invoke('get_startup_flags')

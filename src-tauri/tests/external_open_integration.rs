@@ -81,7 +81,8 @@ fn arg_to_path_handles_urls_flags_and_relative_paths() {
     let dir = tempfile::tempdir().unwrap();
     let f = touch(&dir.path().join("n.md"));
     let url = tauri::Url::from_file_path(&f).unwrap().to_string();
-    assert_eq!(arg_to_path(&url, None), Some(f.clone()));
+    // `f` is canonical: on Windows that adds a verbatim prefix a URL drops.
+    assert_eq!(arg_to_path(&url, None).map(|p| canon(&p)), Some(f.clone()));
     assert_eq!(arg_to_path("https://example.com/x.md", None), None);
     assert_eq!(arg_to_path("jasper://open?file=x.md", None), None);
     assert_eq!(arg_to_path("-psn_0_1234", None), None);

@@ -1,6 +1,8 @@
 use super::*;
+#[cfg(unix)]
 use crate::plugin_exec_proc::wait_for_exit;
 use std::fs;
+#[cfg(unix)]
 use std::process::Stdio;
 
 #[cfg(unix)]

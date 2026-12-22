@@ -409,7 +409,10 @@
                (not a singular global): each pane can show a different file, so
                each pane shows that file's own properties. -->
           <div class="properties-panel metadata-container hidden" data-role="properties-panel" aria-label="Note properties" data-i18n-aria-label="properties.heading"></div>
-          <div class="editor-body" contenteditable="true" data-role="editor-body">
+          <!-- NOT contenteditable: CM6 mounts its own editable element in here,
+               and an editable ancestor takes the focus and the keys from it
+               (Enter, Tab, undo and Cmd+F stop working; line breaks are lost). -->
+          <div class="editor-body" data-role="editor-body">
             <p data-i18n-text="welcome.body">Welcome to your Jasper vault. Start typing here...</p>
             <p data-i18n-text="welcome.body_app">This is the Jasper note-taking app UI.</p>
             <ul>
@@ -732,6 +735,18 @@
       <p class="confirm-dialog-message" id="error-dialog-message"></p>
       <div class="confirm-dialog-actions">
         <button class="settings-btn primary" data-action="close-error-dialog" data-i18n-text="generic.ok">OK</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Text prompt: showPromptDialog (modals_common.js) -->
+  <div class="modal-overlay hidden" id="prompt-dialog" role="dialog" aria-modal="true" aria-labelledby="prompt-dialog-message">
+    <div class="confirm-dialog">
+      <label class="confirm-dialog-message" id="prompt-dialog-message" for="prompt-dialog-input"></label>
+      <input type="text" id="prompt-dialog-input" autocomplete="off" spellcheck="false" />
+      <div class="confirm-dialog-actions">
+        <button type="button" class="settings-btn" id="prompt-dialog-cancel" data-i18n-text="generic.cancel">Cancel</button>
+        <button type="button" class="settings-btn primary" id="prompt-dialog-ok" data-i18n-text="generic.ok">OK</button>
       </div>
     </div>
   </div>

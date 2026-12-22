@@ -26,6 +26,13 @@ const _IMAGE_EXT_BY_MIME = {
 };
 const _IMAGE_EXTS = new Set([...Object.values(_IMAGE_EXT_BY_MIME), "jpeg"]);
 
+// A vault media URL up to its token: `jasper-vault://<token>/`, or on Windows
+// `http://jasper-vault.localhost/<token>/` (Rust protocol::resource_prefix).
+const _VAULT_URL = "(?:jasper-vault:\\/\\/|https?:\\/\\/jasper-vault\\.localhost\\/)";
+const _VAULT_URL_RE = new RegExp(`^${_VAULT_URL}`, "i");
+const _VAULT_URL_PATH_RE = new RegExp(`^${_VAULT_URL}[^/?#]+\\/([^?#]*)`, "i");
+const _VAULT_URL_TOKEN_RE = new RegExp(`${_VAULT_URL}[^\\s/)]+\\/`, "gi");
+
 /**
  * Extract a clean vault-relative path from an ephemeral `jasper-vault://<token>/<path>` URL,
  * stripping the CSPRNG session token and rejecting traversal/backslashes.
@@ -33,7 +40,7 @@ const _IMAGE_EXTS = new Set([...Object.values(_IMAGE_EXT_BY_MIME), "jpeg"]);
  * @returns {string|null}
  */
 function _parseJasperVaultPath(rawUrl) {
-  const m = /^jasper-vault:\/\/[^/?#]+\/([^?#]*)/i.exec(String(rawUrl || "").trim());
+  const m = _VAULT_URL_PATH_RE.exec(String(rawUrl || "").trim());
   if (!m) return null;
   let rel = m[1].replace(/^\/+/, "");
   try {
@@ -98,7 +105,7 @@ export function _sanitizePastedHtml(html) {
 
   for (const img of Array.from(doc.body.querySelectorAll("img"))) {
     const src = (img.getAttribute("src") || "").trim();
-    if (/^jasper-vault:/i.test(src)) {
+    if (_VAULT_URL_RE.test(src)) {
       const rel = _parseJasperVaultPath(src);
       if (rel) {
         const token = `${prefix}${linkPlaceholders.length}END`;
@@ -118,7 +125,7 @@ export function _sanitizePastedHtml(html) {
 
   for (const a of Array.from(doc.body.querySelectorAll("a"))) {
     const href = (a.getAttribute("href") || "").trim();
-    if (/^jasper-vault:/i.test(href)) {
+    if (_VAULT_URL_RE.test(href)) {
       const rel = _parseJasperVaultPath(href);
       const text = (a.textContent || "").trim();
       if (rel) {
@@ -247,10 +254,10 @@ export async function _handleHtmlPaste(html, view, event, onPaste) {
       md = md.split(token).join(wikilink);
     }
     // Belt-and-suspenders: strip any surviving jasper-vault://<token>/ prefix.
-    md = md.replace(/jasper-vault:\/\/[^\s/)]+\//gi, "");
+    md = md.replace(_VAULT_URL_TOKEN_RE, "");
     _insertAtSelection(view, md);
   } else if (dataImages.length === 0) {
-    const fallback = (plainText || html).replace(/jasper-vault:\/\/[^\s/)]+\//gi, "");
+    const fallback = (plainText || html).replace(_VAULT_URL_TOKEN_RE, "");
     // Bound the fallback insert: the turndown pass was skipped (oversize) so
     // the raw text/html lands in the buffer in one dispatch. Truncate to the
     // same cap that gates the turndown pass, or a multi-MB string freezes the

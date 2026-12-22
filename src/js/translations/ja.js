@@ -1373,6 +1373,7 @@ TRANSLATIONS["ja"] = {
   "sync.log.kept-local": "${path}: このデバイスのファイルを保持し、他のデバイスに送信しました",
   "sync.log.too-large": "${path}: 最大ファイルサイズを超えるため同期しませんでした",
   "sync.log.name-clash": "${path}: このデバイスの ${detail} と大文字・小文字以外は同じ名前のため、ダウンロードしませんでした",
+  "sync.log.bad-name": "${path}: 名前に制御文字が含まれているため、ダウンロードしませんでした。元のデバイスで名前を変更してください",
   "sync.log.download-failed": "${path}: ダウンロードできませんでした (${detail})",
   "sync.log.upload-failed": "${path}: アップロードできませんでした (${detail})",
   "sync.log.delete-failed": "${path}: 削除できませんでした (${detail})",

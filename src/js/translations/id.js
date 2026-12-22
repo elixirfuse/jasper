@@ -1373,6 +1373,7 @@ TRANSLATIONS["id"] = {
   "sync.log.kept-local": "${path}: berkas di perangkat ini disimpan dan dikirim ke yang lain",
   "sync.log.too-large": "${path}: lebih besar dari ukuran berkas maksimum, jadi tidak disinkronkan",
   "sync.log.name-clash": "${path}: tidak diunduh karena ${detail} di perangkat ini memiliki nama yang sama, hanya berbeda huruf besar/kecil",
+  "sync.log.bad-name": "${path}: tidak diunduh karena namanya mengandung karakter kontrol. Ganti namanya di perangkat asalnya",
   "sync.log.download-failed": "${path}: tidak dapat diunduh (${detail})",
   "sync.log.upload-failed": "${path}: tidak dapat diunggah (${detail})",
   "sync.log.delete-failed": "${path}: tidak dapat dihapus (${detail})",

@@ -1373,6 +1373,7 @@ TRANSLATIONS["de"] = {
   "sync.log.kept-local": "${path}: die Datei auf diesem Gerät wurde behalten und an die anderen gesendet",
   "sync.log.too-large": "${path}: größer als die maximale Dateigröße, daher nicht synchronisiert",
   "sync.log.name-clash": "${path}: nicht heruntergeladen, weil ${detail} auf diesem Gerät bis auf Groß-/Kleinschreibung denselben Namen hat",
+  "sync.log.bad-name": "${path}: nicht heruntergeladen, weil der Name ein Steuerzeichen enthält. Benenne die Datei auf dem Ursprungsgerät um",
   "sync.log.download-failed": "${path}: konnte nicht heruntergeladen werden (${detail})",
   "sync.log.upload-failed": "${path}: konnte nicht hochgeladen werden (${detail})",
   "sync.log.delete-failed": "${path}: konnte nicht gelöscht werden (${detail})",

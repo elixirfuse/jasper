@@ -1373,6 +1373,7 @@ TRANSLATIONS["hi"] = {
   "sync.log.kept-local": "${path}: इस डिवाइस की फ़ाइल रखी गई और बाकियों को भेज दी गई",
   "sync.log.too-large": "${path}: अधिकतम फ़ाइल आकार से बड़ी है, इसलिए सिंक नहीं हुई",
   "sync.log.name-clash": "${path}: डाउनलोड नहीं हुआ, क्योंकि इस डिवाइस पर ${detail} का नाम केवल अक्षरों के छोटे-बड़े होने में अलग है",
+  "sync.log.bad-name": "${path}: डाउनलोड नहीं हुआ, क्योंकि इसके नाम में एक नियंत्रण वर्ण है। मूल डिवाइस पर इसका नाम बदलें",
   "sync.log.download-failed": "${path}: डाउनलोड नहीं हो सकी (${detail})",
   "sync.log.upload-failed": "${path}: अपलोड नहीं हो सकी (${detail})",
   "sync.log.delete-failed": "${path}: हटाई नहीं जा सकी (${detail})",

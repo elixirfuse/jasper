@@ -185,7 +185,10 @@ function _showConflictNotice(c) {
   el.className = 'notice mod-conflict';
   el.setAttribute('role', 'alert');
   const text = document.createElement('div');
-  text.textContent = I18n.t('conflict.message', { name: c.tabs[0].title || c.path });
+  // A plugin view's tab is titled after the view ("Kanban"), not its file.
+  const tab = c.tabs[0];
+  const name = getView(tab.type)?._isPluginView ? tab.path : tab.title;
+  text.textContent = I18n.t('conflict.message', { name: name || c.path });
   const buttons = document.createElement('div');
   buttons.className = 'notice-button-container';
   for (const [key, action] of [['conflict.keep_mine', _keepMine], ['conflict.load_theirs', _loadTheirs]]) {

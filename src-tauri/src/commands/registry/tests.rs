@@ -49,6 +49,7 @@ fn create_vault_dir_rejects_invalid_names() {
         "NUL.md",
         "trailing.",
         "ads:x",
+        "bell\u{7}",
     ] {
         assert!(
             matches!(

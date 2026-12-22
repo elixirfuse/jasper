@@ -1373,6 +1373,7 @@ TRANSLATIONS["zh"] = {
   "sync.log.kept-local": "${path}：保留了本设备上的文件，并已发送给其他设备",
   "sync.log.too-large": "${path}：超过最大文件大小，因此未同步",
   "sync.log.name-clash": "${path}：未下载，因为此设备上的 ${detail} 与其名称仅大小写不同",
+  "sync.log.bad-name": "${path}：未下载，因为其名称包含控制字符。请在来源设备上重命名",
   "sync.log.download-failed": "${path}：无法下载（${detail}）",
   "sync.log.upload-failed": "${path}：无法上传（${detail}）",
   "sync.log.delete-failed": "${path}：无法删除（${detail}）",

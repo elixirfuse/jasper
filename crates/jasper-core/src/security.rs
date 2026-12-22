@@ -237,6 +237,40 @@ pub fn validate_component_name(comp: &OsStr) -> Result<(), VaultError> {
     Ok(())
 }
 
+/// [`validate_component_name`] for a name about to be given to a new file or
+/// folder. Also refuses U+0001 to U+001F, which Windows allows in no name.
+///
+/// Not part of [`validate_component_name`]: [`resolve_in_vault`] runs that one
+/// for reads, deletes and the old name of a rename too, and files with such
+/// names exist (macOS keeps a folder's custom icon in `Icon\r`). Those must
+/// stay in reach, or they could not even be renamed.
+pub fn validate_new_name(name: &OsStr) -> Result<(), VaultError> {
+    validate_component_name(name)?;
+    let s = name.to_string_lossy();
+    if s.chars().any(|c| c < ' ') {
+        // Escaped: the message is shown to the user.
+        return Err(VaultError::InvalidPath(format!(
+            "control character in name: {s:?}"
+        )));
+    }
+    Ok(())
+}
+
+/// [`validate_new_name`] for every name that creating `rel` would add: its own,
+/// and those of the folders above it that do not exist yet.
+pub fn validate_new_path(root: &Path, rel: &str) -> Result<(), VaultError> {
+    let rel = Path::new(rel);
+    for (depth, path) in rel.ancestors().enumerate() {
+        let Some(name) = path.file_name() else {
+            continue;
+        };
+        if depth == 0 || !root.join(path).exists() {
+            validate_new_name(name)?;
+        }
+    }
+    Ok(())
+}
+
 /// Create any missing parent directories for a vault-relative `rel`.
 pub fn ensure_parent_dirs(root: &Path, rel: &str) -> Result<(), VaultError> {
     let rel_path = Path::new(rel);

@@ -469,7 +469,11 @@ body.platform-mac.titlebar-overlay .ribbon { padding-top: calc(8px + var(--heade
   overflow: hidden;
 }
 
+/* `flex: 1` as on .workspace-leaf: the outermost split fills the mount instead
+   of shrinking to its tab titles. Nested ones get their share as an inline
+   flex-basis (views.js). */
 .workspace-split {
+  flex: 1;
   display: flex;
   overflow: hidden;
   min-width: 0;

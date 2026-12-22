@@ -4,7 +4,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use super::{RenameResult, VaultError, MAX_BINARY_FILE_SIZE, MAX_TEXT_FILE_SIZE};
 use jasper_core::vault_io::open_regular_file;
 
-use crate::security::{node_for, rel_of, resolve_in_vault, FileNode};
+use crate::security::{
+    node_for, rel_of, resolve_in_vault, validate_new_name, validate_new_path, FileNode,
+};
 
 /// Write temp-then-rename so a crash of the app never leaves a half-written
 /// file. NOT flushed to the disk first, so a power cut can: for passes over many
@@ -270,6 +272,7 @@ pub fn create_note_at(
     if abs.exists() {
         return Err(VaultError::AlreadyExists);
     }
+    validate_new_path(root, rel)?;
     // Atomically reserve the destination with O_EXCL so two concurrent
     // creates on the same path cannot race past exists() and overwrite one
     // another via atomic_write_with_mtime's rename.
@@ -375,6 +378,7 @@ fn create_attachment_inner(
             "refusing to write attachment into a hidden folder".into(),
         ));
     }
+    validate_new_path(root, rel)?;
     // Create the (validated, containment-checked) parent chain first so a
     // nested `attachment_subfolder_path` like `assets/images` works — otherwise
     // `resolve_in_vault` fails canonicalizing a not-yet-existing parent, and the
@@ -397,6 +401,7 @@ pub fn create_folder_at(root: &Path, rel: &str) -> Result<FileNode, VaultError> 
     if abs.exists() {
         return Err(VaultError::AlreadyExists);
     }
+    validate_new_path(root, rel)?;
     std::fs::create_dir(&abs)?; // parent must already exist
     node_for(root, &abs)
 }
@@ -428,6 +433,13 @@ pub fn rename_at(root: &Path, from: &str, to: &str) -> Result<RenameResult, Vaul
     };
     if from_abs == to_abs {
         return Ok(done);
+    }
+    // A move to another folder keeps the name, whatever it is.
+    if let Some(name) = to_abs
+        .file_name()
+        .filter(|n| from_abs.file_name() != Some(n))
+    {
+        validate_new_name(name)?;
     }
     if to_abs.symlink_metadata().is_ok() {
         // The same entry under another spelling, or a different one? A link

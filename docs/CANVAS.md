@@ -141,7 +141,7 @@ Workspace Leaf (_loadCanvasTab in view_mounts.js)
   - `parseCanvasFile` validates JSON structure and known fields (`CANVAS_NODE_TYPES = {'text', 'file', 'link', 'group'}`, side/end/backgroundStyle enums) while capturing unknown root, node, and edge properties in `_extra`.
   - `serializeCanvasModel` writes tab-indented JSON (`JSON.stringify(payload, null, '\t')`), sorting groups largest-area-first followed by cards in `_zIndex` order, omitting default optional fields (`fromEnd: 'none'`, `toEnd: 'arrow'`, `backgroundStyle: 'cover'`), and merging `_extra` keys back in.
 - **Debounced Write-Back & Flush**:
-  - Edits mark `tab.dirty = true` and schedule a `500 ms` debounced `api.writeFile(tab.path, snapshot)`.
+  - Edits mark `tab.dirty = true` and schedule a `500 ms` debounced `api.writeFile(tab.path, snapshot, tab)`, which is refused when the file changed since the edits began.
   - `flushCanvasSave(leafId)` (tab close) and `flushAllCanvasSavesNow()` (app quit / vault switch) commit any active inline text/edge/group-label edit before flushing dirty `.canvas` tabs.
   - `tab.content` always holds the newest canvas text: `saveActiveCanvasTab` sets it before the write, and `_keepLiveCanvasText` copies the live model over when a pane is rebuilt. Every mount parses `tab.content`, so stale text there would bring the old canvas back.
 - **External Changes**:

@@ -50,7 +50,7 @@ pub(crate) fn validate_vault_name(name: &str) -> Result<&str, VaultError> {
     if trimmed.contains('/') || trimmed.contains('\\') || trimmed == "." || trimmed == ".." {
         return Err(VaultError::InvalidPath("invalid vault name".into()));
     }
-    crate::security::validate_component_name(std::ffi::OsStr::new(trimmed))?;
+    crate::security::validate_new_name(std::ffi::OsStr::new(trimmed))?;
     Ok(trimmed)
 }
 

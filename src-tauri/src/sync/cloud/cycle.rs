@@ -156,8 +156,14 @@ impl<'a> Cycle<'a> {
             }
         }
         for item in &plan.items {
-            if let Action::NameClash { with } = &item.action {
-                self.note_once("name-clash", &item.path, with);
+            match &item.action {
+                Action::NameClash { with } => self.note_once("name-clash", &item.path, with),
+                // macOS keeps a folder's custom icon in `Icon\r`. Nobody can
+                // rename that one, so there is nothing to tell.
+                Action::BadName if !item.path.ends_with("Icon\r") => {
+                    self.note_once("bad-name", &item.path, "");
+                }
+                _ => {}
             }
         }
         for item in plan.items.iter().filter(|i| i.action == Action::Agree) {

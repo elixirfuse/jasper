@@ -335,10 +335,22 @@ class Vault extends Events {
   }
   cachedRead(file) { return this.read(file); }
   async modify(file, data, _options) {
-    await api.writeFile(file.path, data);
-    // Our own write is hidden from the watcher, so an open editor would keep
-    // the old text and save it back over this one.
-    if (typeof _refreshOpenTabsForPath === 'function') await _refreshOpenTabsForPath(file.path);
+    await this._modify(file, data, null);
+  }
+  // `base`: what the write may replace (see api.writeFile). When a tab saves
+  // itself through here (TextFileView) it is that tab, which needs no refresh.
+  async _modify(file, data, base) {
+    // A save of the open note between this write and the refresh would be
+    // refused as an outside edit.
+    const release = typeof _holdTabSaves === 'function' ? _holdTabSaves(file.path, base) : null;
+    try {
+      await api.writeFile(file.path, data, base || undefined);
+      // Our own write is hidden from the watcher, so an open editor would keep
+      // the old text and save it back over this one.
+      if (typeof _refreshOpenTabsForPath === 'function') await _refreshOpenTabsForPath(file.path, base);
+    } finally {
+      if (release) release();
+    }
     if (file.path.endsWith('.md') && typeof this.app.metadataCache?._indexLocal === 'function') {
       this.app.metadataCache._indexLocal(file.path, String(data ?? ''));
     }
@@ -363,14 +375,21 @@ class Vault extends Events {
     settled.then(() => { if (queues.get(path) === settled) queues.delete(path); });
     return run;
   }
-  async _processNow(file, fn, options) {
-    // Start from what the user typed, not the last autosave: the refresh after
-    // modify() reloads the editor from this result. note_composer.js loads later.
-    if (typeof _saveOpenTabsForPath === 'function') await _saveOpenTabsForPath(file.path);
-    const existing = await this.read(file);
-    const result = fn(existing);
-    await this.modify(file, result, options);
-    return result;
+  async _processNow(file, fn, _options) {
+    for (let tries = 1; ; tries++) {
+      // Start from what the user typed, not the last autosave: the refresh after
+      // the write reloads the editor from this result. note_composer.js loads later.
+      if (typeof _saveOpenTabsForPath === 'function') await _saveOpenTabsForPath(file.path);
+      const existing = await this.read(file);
+      const result = fn(existing);
+      try {
+        await this._modify(file, result, { _diskText: existing });
+        return result;
+      } catch (err) {
+        // Written by someone else since the read: edit the new text instead.
+        if (err?.code !== 'Changed' || tries >= 3) throw err;
+      }
+    }
   }
   // Programmatic delete matching Obsidian's Vault.delete(file, force) signature;
   // interactive confirmation lives in app.fileManager.promptForDeletion(file).
@@ -400,6 +419,7 @@ class Vault extends Events {
   async rename(file, newPath) {
     const oldPath = file.path;
     const normNew = _normVaultRel(newPath);
+    const held = this._fileAt(oldPath);
     // Re-point open tabs (and hold their saves meanwhile), or the next save
     // writes the old path and recreates the note. file_tree.js loads later.
     if (typeof _renameWithOpenTabs === 'function') {
@@ -407,9 +427,22 @@ class Vault extends Events {
     } else {
       await api.renameEntry(oldPath, normNew, true);
     }
+    // _renameWithOpenTabs has told us already, unless the path is not listed.
+    if (held && held.path === normNew) {
+      if (file !== held) _repath(file, normNew);
+      return;
+    }
+    this._noteRenamed(oldPath, normNew, file);
+  }
+  // The app renamed an entry (file tree, inline title, a plugin, the CLI).
+  // Plugins keep the TFile they were given: left on the old path, every later
+  // save of a board or drawing went to a file that is no longer there. `file`:
+  // the caller's own object for a path the tree does not list.
+  _noteRenamed(oldPath, normNew, file) {
     const held = this._fileAt(oldPath);
+    if (!held && !file) return;
     this._rekeyTree(oldPath, normNew);
-    if (file !== held) _repath(file, normNew);
+    if (file && file !== held) _repath(file, normNew);
     // A folder's own entry is 'old/' and its contents 'old/...': move all of
     // them, or the renamed folder's files vanish from the tree.
     if (Array.isArray(this.app._fileList)) {
@@ -422,7 +455,7 @@ class Vault extends Events {
           found = true;
         }
       }
-      if (!found) list.push(file instanceof TFolder ? normNew + '/' : normNew);
+      if (!found) list.push((held || file) instanceof TFolder ? normNew + '/' : normNew);
     }
     this.trigger('rename', held || file, oldPath);
   }

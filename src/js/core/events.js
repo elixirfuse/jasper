@@ -207,6 +207,7 @@ function bindEvents() {
   // ── Input events
   $('qs-input')?.addEventListener('input', e => renderQuickSwitcherResults(e.target.value));
   $('cp-input')?.addEventListener('input', e => renderCommandResults(e.target.value));
+  $('cp-input')?.addEventListener('keydown', e => onCommandPaletteKeydown(e));
   $('new-note-input')?.addEventListener('keydown', e => { if (e.key === 'Enter') confirmNewNote(); });
 
   // ── Search panel: debounced live search (EH-0010)

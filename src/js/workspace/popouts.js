@@ -10,9 +10,9 @@
 
    Pop-out side: requestPopoutReport, closePopoutWindow, popoutAllowsAction.
 
-   Both windows can show one note. `state.sharesVault` makes every save compare
-   the file first (mayOverwriteUnwatched), so text typed in one window is never
-   replaced by an older copy in the other.
+   Both windows can show one note. Every save compares the file first
+   (api.writeFile), so text typed in one window is never replaced by an older
+   copy in the other.
    ═══════════════════════════════════════════════════════ */
 
 'use strict';

@@ -13,11 +13,15 @@ test.beforeEach(async ({ page }) => {
     window.__asked = 0;
     window.__answer = false;
     api.readFile = async (path) => window.__disk[path];
-    api.writeFile = async (path, text) => {
+    // Refuses like the backend: `expected` is what the edit started from.
+    const writeFile = async ({ rel, contents, expected }) => {
       await new Promise(r => setTimeout(r, 20));
-      if (window.__failing.has(path)) throw { code: 'Io', message: 'disk full' };
-      window.__disk[path] = text;
+      if (window.__failing.has(rel)) throw { code: 'Io', message: 'disk full' };
+      const old = window.__disk[rel];
+      if (expected != null && old !== expected && old !== contents) throw { code: 'Changed' };
+      window.__disk[rel] = contents;
     };
+    window.__TAURI__ = { core: { invoke: async (cmd, args) => (cmd === 'write_file' ? writeFile(args) : null) } };
     window.confirm = async () => { window.__asked++; return window.__answer; };
     await openFileInEditor('a.md', 'a.md');
     await openFileInEditor('b.md', 'b.md', { newTab: true });

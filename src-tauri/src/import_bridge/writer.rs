@@ -66,6 +66,14 @@ impl BridgeWriter {
         }
         Ok(rel)
     }
+
+    /// [`check`](Self::check) for a path the import is about to create.
+    fn check_new(&self, path: &str) -> jasper_import::Result<String> {
+        let rel = self.check(path)?;
+        crate::security::validate_new_path(self.inner.root(), &rel)
+            .map_err(|e| ImportError::invalid_data(e.to_string()))?;
+        Ok(rel)
+    }
 }
 
 impl VaultWriter for BridgeWriter {
@@ -78,7 +86,7 @@ impl VaultWriter for BridgeWriter {
     }
 
     fn create_folder(&self, path: &str) -> jasper_import::Result<()> {
-        let rel = self.check(path)?;
+        let rel = self.check_new(path)?;
         if rel.is_empty() || self.inner.is_folder(&rel) {
             return Ok(());
         }
@@ -88,7 +96,7 @@ impl VaultWriter for BridgeWriter {
     }
 
     fn write_file(&self, path: &str, bytes: &[u8], times: FileTimes) -> jasper_import::Result<()> {
-        let rel = self.check(path)?;
+        let rel = self.check_new(path)?;
         let inner = Arc::clone(&self.inner);
         let p = rel.clone();
         // The worker job must be 'static, so the bytes are copied once.

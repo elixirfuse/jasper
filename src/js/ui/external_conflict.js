@@ -4,10 +4,11 @@
    Autosave used to warn and then overwrite the other version half a second
    later. The tab's saves are held instead (`tab._conflict`, checked in
    saveActiveTab / saveActiveCanvasTab) until the user picks a version.
-   Without a file watcher nothing reports the change, so a save looks at the
-   disk itself (mayOverwriteUnwatched). So does one with a pop-out window.
-   Entry points: noteExternalChange, hasHeldConflicts, dropExternalConflicts,
-   syncVaultWatchState, mayOverwriteUnwatched.
+   The watcher's news comes too late for a save already on its way (and never
+   without a watcher), so every save also says what it expects to replace
+   (`tab._diskText`, see api.writeFile) and lands here when it is refused.
+   Entry points: noteExternalChange, mergeOwnWrite, hasHeldConflicts,
+   dropExternalConflicts, syncVaultWatchState.
    ═══════════════════════════════════════════════════════ */
 
 'use strict';
@@ -66,18 +67,51 @@ async function syncVaultWatchState() {
   _unwatchedNotice = state.vaultUnwatched ? new Notice(I18n.t('conflict.unwatched'), 0) : null;
 }
 
-// Before a save in a vault without a watcher, or one that two windows show
-// (the watcher's news of the other window's save takes most of a second, and
-// a dirty tab ignores it): false when it must not go ahead,
-// because the file changed since the edits began (the question is then on
-// screen) or the tab was held, renamed or left meanwhile.
-async function mayOverwriteUnwatched(tab) {
-  let disk = null;
-  try { disk = await api.readFile(tab.path); } catch (_) { /* gone: the save fails by itself */ }
-  if (tab._conflict || tab._renaming || state.vaultSwitching) return false;
-  if (disk == null || disk === tab.content || disk === tab._diskText) return true;
-  await noteExternalChange(tab.path, [tab]);
-  return false;
+// The one stretch that differs: replacing base[from, to) with `insert` gives
+// `next`.
+function _changedSpan(base, next) {
+  const max = Math.min(base.length, next.length);
+  let from = 0;
+  while (from < max && base[from] === next[from]) from++;
+  let tail = 0;
+  while (tail < max - from && base[base.length - 1 - tail] === next[next.length - 1 - tail]) tail++;
+  return { from, to: base.length - tail, insert: next.slice(from, next.length - tail) };
+}
+
+// The change that brings `theirs` into `mine`, both edited from `base`. Null
+// when the two edits meet, where no order of them is surely the right one.
+function _changeToMerge(base, mine, theirs) {
+  if (typeof base !== 'string' || typeof mine !== 'string') return null;
+  const m = _changedSpan(base, mine);
+  const t = _changedSpan(base, theirs);
+  if (t.to < m.from) return t;
+  if (m.to >= t.from) return null;
+  const shift = mine.length - base.length;
+  return { from: t.from + shift, to: t.to + shift, insert: t.insert };
+}
+
+// The app itself wrote `disk` to the note while `tab` holds unsaved text for it
+// (the other pane saved, a plugin edited it). Not worth a question when the two
+// edits are in different places: keep both. Otherwise the user picks.
+async function mergeOwnWrite(leaf, tab, disk) {
+  if (tab._conflict || disk === tab._diskText || disk === tab.content) return;
+  const handle = leaf.activeTabId === tab.id ? getEditorHandle(leaf.id) : null;
+  const live = handle && handle._tabId === tab.id ? handle : null;
+  const change = tab.type === 'md' && (!live || live.getDoc() === tab.content)
+    ? _changeToMerge(tab._diskText, tab.content, disk) : null;
+  if (!change) { await noteExternalChange(tab.path, [tab]); return; }
+  tab._diskText = disk;
+  if (live) {
+    // Goes through the normal edit path, which schedules the save. Not the
+    // user's own edit, so Cmd+Z leaves it alone.
+    const { Transaction } = window.JasperEditor.modules['@codemirror/state'];
+    live._view().dispatch({ changes: change, annotations: Transaction.addToHistory.of(false) });
+    return;
+  }
+  tab.content = tab.content.slice(0, change.from) + change.insert + tab.content.slice(change.to);
+  tab._renderedHtml = null;
+  tab._version = (tab._version || 0) + 1;
+  await saveActiveTab(tab.id, leaf.id);
 }
 
 // Resolves to false when some text could not be written.
@@ -92,11 +126,16 @@ async function _saveHeldTabs(c) {
       continue;
     }
     try { // its tab was closed while the question was open
-      await api.writeFile(t.path, t.content);
+      await api.writeFile(t.path, t.content, t);
       t.dirty = false;
       if (typeof _refreshOpenTabsForPath === 'function') await _refreshOpenTabsForPath(t.path);
     } catch (err) {
       ok = false;
+      if (err.code === 'Changed') {
+        // Yet another version: the next question is about that one.
+        try { c.disk = await api.readFile(t.path); } catch (_) { /* gone */ }
+        continue;
+      }
       showToast(`Save failed: ${err.message || err.code}`);
     }
   }
@@ -105,8 +144,8 @@ async function _saveHeldTabs(c) {
 
 async function _keepMine(c) {
   _endConflict(c);
-  // The user chose to replace this version. Without a watcher the save below
-  // compares again, and only yet another version may stop it.
+  // The user chose to replace this version. The save below compares again, and
+  // only yet another version may stop it.
   for (const t of c.tabs) t._diskText = c.disk;
   if (await _saveHeldTabs(c)) return;
   // A closed tab's text now lives only here: ask again rather than lose it.
@@ -146,7 +185,10 @@ function _showConflictNotice(c) {
   el.className = 'notice mod-conflict';
   el.setAttribute('role', 'alert');
   const text = document.createElement('div');
-  text.textContent = I18n.t('conflict.message', { name: c.tabs[0].title || c.path });
+  // A plugin view's tab is titled after the view ("Kanban"), not its file.
+  const tab = c.tabs[0];
+  const name = getView(tab.type)?._isPluginView ? tab.path : tab.title;
+  text.textContent = I18n.t('conflict.message', { name: name || c.path });
   const buttons = document.createElement('div');
   buttons.className = 'notice-button-container';
   for (const [key, action] of [['conflict.keep_mine', _keepMine], ['conflict.load_theirs', _loadTheirs]]) {

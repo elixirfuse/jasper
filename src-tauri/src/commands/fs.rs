@@ -123,17 +123,19 @@ pub(crate) fn reindex_written(state: &VaultSession, stamp: &VaultStamp, rel: &st
     });
 }
 
-/// Write/overwrite a file.
+/// Write/overwrite a file. `expected`: what the caller believes the file holds;
+/// the write is refused with `Changed` when it holds something else.
 #[tauri::command]
 pub async fn write_file(
     rel: String,
     contents: String,
+    expected: Option<String>,
     mtime_ms: Option<u128>,
     app: AppHandle,
     state: Session,
 ) -> Result<(), VaultError> {
     crate::commands::helpers::blocking(move || {
-        write_file_sync(rel, contents, mtime_ms, &app, &state)
+        write_file_sync(rel, contents, expected, mtime_ms, &app, &state)
     })
     .await
 }
@@ -142,22 +144,23 @@ pub async fn write_file(
 pub(crate) fn write_file_sync(
     rel: String,
     contents: String,
+    expected: Option<String>,
     mtime_ms: Option<u128>,
     app: &AppHandle,
     state: &VaultSession,
 ) -> Result<(), VaultError> {
     let rel_for_op = rel.clone();
-    // File Recovery: keep the content for the (throttled) post-write snapshot.
+    // File Recovery: keep the content for the (throttled) post-write snapshots.
     let snap = rel.ends_with(".md").then(|| contents.clone());
     // Before the mutation: the steps after it must act on THIS vault.
     let stamp = VaultStamp::capture(state);
-    mutate_and_record(state, &rel, move |root| {
-        fsio::write_file_at(root, &rel_for_op, &contents, mtime_ms)
+    let replaced = mutate_and_record(state, &rel, move |root| {
+        fsio::replace_file_at(root, &rel_for_op, &contents, expected.as_deref(), mtime_ms)
     })?;
     let Some(stamp) = stamp else { return Ok(()) };
     reindex_written(state, &stamp, &rel);
     if let Some(c) = snap {
-        super::recovery::snapshot_for(app, state, &stamp, &rel, &c, false);
+        super::recovery::snapshot_save(app, state, &stamp, &rel, replaced.as_deref(), &c);
     }
     Ok(())
 }

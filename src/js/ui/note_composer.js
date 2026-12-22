@@ -121,7 +121,21 @@ function _confirmNoteComposerMerge(sourcePath, targetPath) {
   });
 }
 
-async function _refreshOpenTabsForPath(relPath) {
+// Keep the open tabs of `relPath` from saving while the app writes that file
+// itself, as a rename does. Returns the function that lets them go on.
+// `except`: the tab whose own save this write is.
+function _holdTabSaves(relPath, except) {
+  const held = _openTabsUnder(relPath).filter(({ t }) => t !== except && t.path === relPath && !t._renaming);
+  held.forEach(({ t }) => { t._renaming = true; });
+  return () => {
+    held.forEach(({ t }) => { delete t._renaming; });
+    for (const { leaf, t } of held) if (t.dirty) saveActiveTab(t.id, leaf.id);
+  };
+}
+
+// The app wrote `relPath`: show the new text in every tab of it but `except`,
+// the one it came from. Unsaved text in a tab is kept (mergeOwnWrite).
+async function _refreshOpenTabsForPath(relPath, except) {
   if (!relPath || !state.workspace || !state.workspace.root || !api || typeof api.readFile !== 'function') return;
   const leafIds = getAllLeafIds(state.workspace.root);
   const matching = [];
@@ -129,14 +143,13 @@ async function _refreshOpenTabsForPath(relPath) {
     const leaf = findNodeById(state.workspace.root, leafId);
     if (!leaf) continue;
     for (const t of leaf.tabs) {
-      // Note tabs only: a plugin view on this file (Kanban) saves through
-      // here too, and re-mounting it on its own write would reset it.
-      if (t.path === relPath && t.type === 'md') matching.push({ leaf, tab: t });
+      if (t.path !== relPath || t === except) continue;
+      if (t.type === 'md') matching.push({ leaf, tab: t });
+      else if (window._pluginTextView?.(leafId, t)) await _refreshCleanTabFromDisk(leaf, t);
     }
   }
   if (!matching.length) return;
-  // Typing that lands while the file is read back must survive: a tab whose
-  // version moved since here keeps its (dirty) buffer and saves it.
+  // A tab saved while the file is read back holds newer text than this read.
   const startVer = new Map(matching.map(({ tab }) => [tab, tab._version || 0]));
   let freshText;
   try {
@@ -145,6 +158,7 @@ async function _refreshOpenTabsForPath(relPath) {
     return;
   }
   for (const { leaf, tab } of matching) {
+    if (tab.dirty) { await mergeOwnWrite(leaf, tab, freshText); continue; }
     if ((tab._version || 0) !== startVer.get(tab)) continue;
     tab.content = freshText;
     tab._renderedHtml = null;
@@ -184,14 +198,15 @@ async function _saveOpenTabsForPath(relPath) {
 }
 
 // Every open tab of a vault text file the backend may rewrite (links in notes
-// and canvases). Not plugin views: re-mounting one would reset it.
+// and canvases), plugin text views on such a file included.
 function _openTextTabs() {
   if (!state || !state.workspace || !state.workspace.root) return [];
   return getAllLeafIds(state.workspace.root)
     .map(id => findNodeById(state.workspace.root, id))
     .filter(Boolean)
     .flatMap(leaf => (leaf.tabs || []).map(t => ({ leaf, t })))
-    .filter(({ t }) => t.path && (t.type === 'md' || t.type === 'canvas'));
+    .filter(({ leaf, t }) => t.path
+      && (t.type === 'md' || t.type === 'canvas' || !!window._pluginTextView?.(leaf.id, t)));
 }
 
 // Before the backend rewrites notes across the vault: what the user typed has

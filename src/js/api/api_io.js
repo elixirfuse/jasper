@@ -72,10 +72,24 @@ Object.assign(api, {
     return `${prefix}${encoded}${cacheBust}`;
   },
 
-  // Overwrite an *existing* file.
-  writeFile(rel, contents) {
-    return _serialWrite(rel, () => window.__TAURI__.core.invoke('write_file', { rel, contents }))
-      .catch(err => { throw _normaliseError(err); });
+  // Overwrite an *existing* file. `base` is whatever holds, in `_diskText`, the
+  // text the edit started from (a tab): the backend refuses with `Changed` when
+  // the file holds something else by now. Taken here, together with `contents`,
+  // not when a queued write is sent: a merge moves `_diskText` on meanwhile, and
+  // the older text would then pass for the merged one. Behind another write of
+  // the same `base` it is what that one leaves (`_queuedText`).
+  // Without `base` the write goes over anything.
+  writeFile(rel, contents, base) {
+    const from = base && (base._queuedText ?? base._diskText);
+    if (base) base._queuedText = contents;
+    return _serialWrite(rel, async () => {
+      try {
+        await window.__TAURI__.core.invoke('write_file', { rel, contents, expected: typeof from === 'string' ? from : null });
+        if (base) base._diskText = contents;
+      } finally {
+        if (base && base._queuedText === contents) delete base._queuedText;
+      }
+    }).catch(err => { throw _normaliseError(err); });
   },
 
   // Read a vault-relative file's raw bytes (binary twin of readFile). Returns

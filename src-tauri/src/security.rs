@@ -6,7 +6,7 @@
 
 pub use jasper_core::security::{
     ensure_app_dir_contained, ensure_parent_dirs, node_for, rel_of, resolve_dir_in_vault,
-    resolve_in_vault, validate_component_name, FileNode,
+    resolve_in_vault, validate_component_name, validate_new_name, validate_new_path, FileNode,
 };
 
 /// The folder behind an "Open ... folder" button (`.jasper/snippets`,

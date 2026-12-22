@@ -381,6 +381,8 @@ function wrapSelection(marker, targetView) {
 // delay each other's save.
 const editorSaveTimers = new Map();
 const EDITOR_SAVE_DELAY = 500;
+// The delay restarts on every key, so steady typing alone would never save.
+const EDITOR_SAVE_MAX_WAIT = 2000;
 // `leafId` identifies which pane's CM6 instance fired the change (threaded
 // through from mountEditor's onChange closure).
 function onEditorDocChange(leafId, doc) {
@@ -411,7 +413,15 @@ function onEditorDocChange(leafId, doc) {
     if (titleEl) titleEl.textContent = tab.title + ' •';
   }
   clearTimeout(editorSaveTimers.get(leafId));
-  editorSaveTimers.set(leafId, setTimeout(() => saveActiveTab(tab.id, leafId), EDITOR_SAVE_DELAY));
+  editorSaveTimers.set(leafId, setTimeout(() => saveActiveTab(tab.id, leafId), _saveDelay(tab)));
+}
+
+// Milliseconds until the next save of an edited tab (or plugin view). `_saveBy`
+// is set by the first edit after a save and cleared by the save itself.
+function _saveDelay(target) {
+  const now = Date.now();
+  if (!target._saveBy) target._saveBy = now + EDITOR_SAVE_MAX_WAIT;
+  return Math.max(0, Math.min(EDITOR_SAVE_DELAY, target._saveBy - now));
 }
 
 // Click an internal link in the editor: route through openFileInEditor.
@@ -586,18 +596,21 @@ function _scrollEditorToLine(lineNo, leafId) {
 // The same note open in another pane keeps its own copy of the text, and the
 // watcher echo of this write is suppressed, so that copy went stale: the next
 // keystroke there saved the old text over this pane's edits. Hand the saved
-// text to every other CLEAN tab of the path (a dirty one was edited in both
-// panes at once; leave it). loadDoc is not an edit: no dirty, no save.
+// text to every other tab of the path; one with unsaved text of its own gets
+// both edits, or the question. loadDoc is not an edit: no dirty, no save.
 function _syncSiblingTabs(savedTab, text) {
   if (typeof getAllLeafIds !== 'function' || !state.workspace) return;
   for (const id of getAllLeafIds(state.workspace.root)) {
     const leaf = findNodeById(state.workspace.root, id);
     for (const t of (leaf && leaf.tabs) || []) {
-      if (t === savedTab || t.path !== savedTab.path || t.dirty || t.content === text) continue;
+      if (t === savedTab || t.path !== savedTab.path) continue;
+      if (t.dirty && typeof mergeOwnWrite === 'function') mergeOwnWrite(leaf, t, text);
+      if (t.dirty || t.content === text) continue;
       t.content = text;
       t._version = (t._version || 0) + 1;
       t._renderedHtml = null;
       if (leaf.activeTabId !== t.id) continue;
+      if (window._loadIntoPluginView?.(id, t)) continue;
       const handle = editorHandles.get(id);
       if (handle && handle._tabId === t.id && typeof handle.loadDoc === 'function') handle.loadDoc(text);
       else if (!handle && typeof renderEditorForActiveTab === 'function') renderEditorForActiveTab(id);
@@ -612,6 +625,7 @@ async function saveActiveTab(tabId, leafId) {
   const leaf = leafId ? findNodeById(state.workspace.root, leafId) : _activeLeaf();
   const tab = leaf ? leaf.tabs.find(t => t.id === tabId) : null;
   if (!tab || tab.path == null || !tab.dirty) return;
+  delete tab._saveBy;
   // Mid vault switch the backend may already point at the new vault; a write
   // here would land the old vault's text there (see _prepareVaultSwitch).
   if (state.vaultSwitching) return;
@@ -621,16 +635,19 @@ async function saveActiveTab(tabId, leafId) {
   if (tab._conflict) return; // the user has yet to pick a version
   // A canvas's newest state is its live model, not tab.content.
   if (tab.type === 'canvas' && typeof saveActiveCanvasTab === 'function') return saveActiveCanvasTab(tab.id, leaf.id);
-  if ((state.vaultUnwatched || state.sharesVault) && !(await mayOverwriteUnwatched(tab))) return;
+  // A plugin's text view has the newest text, not tab.content. With the view
+  // gone (its save failed on the way out) tab.content is what is left.
+  const view = window._pluginTextView?.(leaf.id, tab);
+  if (view) { try { await view.save(); } catch (_) { /* told the user itself */ } return; }
+  if (typeof tab.content !== 'string') return;
   const snapshot = tab.content; // body may keep changing while the write is in flight
   try {
-    await api.writeFile(tab.path, snapshot);
+    await api.writeFile(tab.path, snapshot, tab);
     if (typeof refreshCanvasFileEmbeds === 'function') refreshCanvasFileEmbeds(tab.path);
     if (window.__pluginApp?.metadataCache && tab.path.endsWith('.md')) {
       window.__pluginApp.metadataCache._indexLocal?.(tab.path, snapshot);
     }
     _syncSiblingTabs(tab, snapshot);
-    tab._diskText = snapshot;
     // Only clear dirty if no newer edits arrived; otherwise a later debounce saves them.
     if (tab.content === snapshot) {
       tab._version = (tab._version || 0) + 1;
@@ -642,6 +659,8 @@ async function saveActiveTab(tabId, leafId) {
       }
     }
   } catch (err) {
+    // Someone else wrote the file since these edits began: hold and ask.
+    if (err.code === 'Changed') { await noteExternalChange(tab.path, [tab]); return; }
     // Keep dirty=true so the next debounce retries; surface the failure.
     showToast(I18n.t('toast.save_failed', { reason: err.message || err.code }));
   }

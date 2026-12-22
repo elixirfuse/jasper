@@ -99,13 +99,57 @@ class TextFileView extends EditableFileView {
   getViewData() { return this.data; }
   setViewData(data, _clear) { this.data = String(data ?? ''); }
   clear() { this.data = ''; }
+  // The pane tab showing this view's file; null in a sidebar or detached leaf.
+  // Unsaved text is tracked on it (dirty, content, _diskText), so closing,
+  // quitting, renaming and outside edits treat a board like a note. Kept once
+  // found: the last save of a view may run after its tab left the tree.
+  _hostTab() {
+    if (typeof findNodeById !== 'function' || typeof state === 'undefined' || !state?.workspace) return null;
+    const jLeaf = this._hostTabId ? findNodeById(state.workspace.root, this.leaf?._jasperLeafId) : null;
+    this._lastTab = jLeaf?.tabs.find(t => t.id === this._hostTabId) || this._lastTab;
+    return this._lastTab && this._lastTab.path === this.file?.path ? this._lastTab : null;
+  }
+  _markUnsaved(tab) {
+    tab._version = (tab._version || 0) + 1;
+    if (tab.dirty) return;
+    tab._diskText = tab.content;
+    tab.dirty = true;
+    if (typeof renderTabs === 'function') renderTabs(this.leaf?._jasperLeafId);
+  }
   async save() {
+    clearTimeout(this._saveTimer);
+    this._saveTimer = null;
+    delete this._saveBy;
     if (!this.file || !this.app?.vault) return;
-    await this.app.vault.modify(this.file, this.getViewData());
+    const text = this.getViewData();
+    const tab = this._hostTab();
+    if (tab) {
+      if (text !== tab.content) this._markUnsaved(tab); // a retry is not another edit
+      else if (!tab.dirty) return;
+      tab.content = text;
+      if (tab._conflict || tab._renaming) return; // saved when that is over, as in saveActiveTab
+    }
+    const version = tab?._version;
+    try {
+      await this.app.vault._modify(this.file, text, tab);
+    } catch (err) {
+      if (tab && err?.code === 'Changed') { await noteExternalChange(tab.path, [tab]); return; }
+      if (typeof showToast === 'function') showToast(I18n.t('toast.save_failed', { reason: err?.message || err?.code }));
+      throw err;
+    }
+    if (!tab || tab._version !== version) return; // edited meanwhile: the next save has it
+    tab.dirty = false;
+    if (typeof renderTabs === 'function') renderTabs(this.leaf?._jasperLeafId);
   }
   requestSave() {
+    const tab = this._hostTab();
+    if (tab) this._markUnsaved(tab);
     clearTimeout(this._saveTimer);
-    this._saveTimer = setTimeout(() => { this.save().catch(() => {}); }, 500);
+    this._saveTimer = setTimeout(() => {
+      this._saveTimer = null;
+      delete this._saveBy;
+      this.save().catch(() => {}); // save() has told the user
+    }, typeof _saveDelay === 'function' ? _saveDelay(this) : 500);
   }
   async onLoadFile(file) {
     this.file = file || null;
@@ -118,8 +162,12 @@ class TextFileView extends EditableFileView {
       if ((wasLoaded && !this._loaded) || this.file !== file) return;
       // Set here, as Obsidian does: subclasses (Kanban) override
       // setViewData without calling super and read this.data later.
-      this.data = text;
-      this.setViewData(text, true);
+      const tab = this._hostTab();
+      // Text an earlier view of this tab could not save: show that instead.
+      const unsaved = tab?.dirty && typeof tab.content === 'string' ? tab.content : null;
+      if (tab && unsaved == null) tab.content = text;
+      this.data = unsaved ?? text;
+      this.setViewData(this.data, true);
     }
   }
 }
@@ -184,15 +232,19 @@ class MarkdownView extends TextFileView {
     const text = String(data ?? '');
     this.data = text;
     const tab = this._jasperTab();
+    const handle = this._jasperLeafId && typeof getEditorHandle === 'function'
+      ? getEditorHandle(this._jasperLeafId)
+      : null;
+    const live = handle && typeof handle.setDoc === 'function';
+    // Before tab.content moves on: the edit remembers it as what the file holds.
+    if (live) handle.setDoc(text);
+    else if (tab && !tab.dirty && tab.content !== text) this._markUnsaved(tab);
     if (tab) {
       tab.content = text;
       tab._renderedHtml = null;
     }
-    const handle = this._jasperLeafId && typeof getEditorHandle === 'function'
-      ? getEditorHandle(this._jasperLeafId)
-      : null;
-    if (handle && typeof handle.setDoc === 'function') {
-      handle.setDoc(text);
+    if (live) {
+      // shown by setDoc
     } else if (tab?.readingView && this._jasperLeafId && typeof _showReadingView === 'function') {
       _showReadingView(tab, this._jasperLeafId);
     }
@@ -251,8 +303,7 @@ class MarkdownView extends TextFileView {
   async save() {
     const tab = this._jasperTab();
     if (tab && this._jasperLeafId && typeof saveActiveTab === 'function') {
-      tab.dirty = true;
-      await saveActiveTab(tab.id, this._jasperLeafId);
+      await saveActiveTab(tab.id, this._jasperLeafId); // does nothing without an edit
       return;
     }
     return super.save();

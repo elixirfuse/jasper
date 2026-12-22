@@ -189,6 +189,7 @@ window.__TAURI__ = {
 <script src="../js/core/events_settings.js"></script>
 <script src="../js/core/events.js"></script>
 <script src="../js/core/listeners.js"></script>
+<script src="../js/ui/external_conflict.js"></script>
 <script src="../js/ui/note_composer.js"></script>
 
 <script>
@@ -402,14 +403,16 @@ async function runTests() {
     const ptab = { id: 'pl', type: 'md', title: 'p', path: 'p.md', content: 'old', dirty: false, _version: 1 };
     state.workspace.root.tabs = [ptab]; state.workspace.root.activeTabId = 'pl';
     let finishRead;
-    api.readFile = () => new Promise(r => { finishRead = r; });
+    // Only the first read waits; the one behind the conflict question does not.
+    api.readFile = () => (finishRead ? Promise.resolve('plugin text') : new Promise(r => { finishRead = r; }));
     const refresh = _refreshOpenTabsForPath('p.md');
     await new Promise(r => setTimeout(r, 0));
-    ptab.content = 'old + typing'; ptab._version = 2; ptab.dirty = true;
+    ptab._diskText = 'old'; ptab.content = 'old + typing'; ptab._version = 2; ptab.dirty = true;
     finishRead('plugin text');
     await refresh;
     assert('plugin write read-back keeps keystrokes typed meanwhile',
-      ptab.content === 'old + typing' && ptab.dirty === true, JSON.stringify(ptab));
+      ptab.content === 'old + typing' && ptab.dirty === true && hasHeldConflicts(), ptab.content);
+    dropExternalConflicts();
 
     api.writeFile = realWrite; api.renameEntry = realRename; api.readFile = realRead;
   }

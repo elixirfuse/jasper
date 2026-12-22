@@ -578,7 +578,8 @@ const ok = await this.app.fileManager.trashFile(note);
 // Generate a wikilink to a file
 const link = this.app.fileManager.generateMarkdownLink(file, sourcePath);
 
-// Atomically mutate YAML frontmatter using parseYaml / stringifyYaml
+// Atomically mutate YAML frontmatter using parseYaml / stringifyYaml.
+// Rejects, and writes nothing, when the note's properties are not valid YAML.
 await this.app.fileManager.processFrontMatter(file, (frontmatter) => {
   frontmatter.status = 'done';
 });
@@ -630,7 +631,7 @@ const other = this.app.plugins.getPlugin('other-plugin');
 - `BaseComponent`, `ValueComponent`, `AbstractTextComponent`, `TextComponent`, `SearchComponent`, `TextAreaComponent`, `ToggleComponent`, `DropdownComponent`, `ButtonComponent`, `SliderComponent`, `ColorComponent`, `ExtraButtonComponent`, `MomentFormatComponent`, `ProgressBarComponent`
 
 ### Views & Editor
-- `View`, `ItemView`, `FileView`, `EditableFileView`, `TextFileView`, `MarkdownView` (`file`, `getViewData()`, `setViewData()`, `getMode()`, `editor`, `previewMode`) — Full view hierarchy
+- `View`, `ItemView`, `FileView`, `EditableFileView`, `TextFileView`, `MarkdownView` (`file`, `getViewData()`, `setViewData()`, `getMode()`, `editor`, `previewMode`) — Full view hierarchy. A `TextFileView` shows its unsaved state on the tab, follows renames, gets outside edits through `setViewData(text, false)`, and asks the user when both sides changed
 - `WorkspaceLeaf` — Root and sidebar leaf with `getViewState()`, `setViewState()`, `openFile()`, `detach()`, `getRoot()`, `getContainer()`
 - `Editor` — CodeMirror 6 wrapper on `MarkdownView.editor` (`getValue`, `setValue`, `getLine`, `setLine`, `lineCount`, `lastLine`, `posToOffset`, `offsetToPos`, `getCursor`, `setCursor`, `listSelections`, `setSelections`, `somethingSelected`, `getSelection`, `replaceSelection`, `getRange`, `replaceRange`, `transaction`, `wordAt`, `getScrollInfo`, `scrollTo`, `scrollIntoView`, `focus`, `blur`, `hasFocus`, `undo`, `redo`, `exec`, `coordsAtPos`, `posAtCoords`, `cm`)
 - `PopoverSuggest`, `AbstractInputSuggest`, `EditorSuggest` — Interactive editor/input autocomplete popovers

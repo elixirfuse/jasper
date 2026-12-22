@@ -352,7 +352,9 @@ async function _renameWithOpenTabs(oldRel, newRel, run) {
   open.forEach(({ t }) => { t._renaming = true; });
   try {
     const res = await run();
-    _remapOpenTabsForRename(oldRel, (res && res.new_rel) || newRel);
+    const to = (res && res.new_rel) || newRel;
+    _remapOpenTabsForRename(oldRel, to);
+    window.__pluginApp?.vault?._noteRenamed?.(oldRel, to);
     if (typeof _refreshCleanTextTabs === 'function') await _refreshCleanTextTabs();
     return res;
   } finally {

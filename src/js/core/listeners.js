@@ -97,6 +97,7 @@ function registerOwnWriteListeners() {
     if (!from || !to || from === to) return;
     const moved = _openTabsUnder(from);
     _remapOpenTabsForRename(from, to);
+    window.__pluginApp?.vault?._noteRenamed?.(from, to);
     // Text typed before the news arrived could not be saved to the old path.
     for (const { leaf, t } of moved) if (t.dirty) saveActiveTab(t.id, leaf.id);
     if (_showsPopoutChanges()) reloadVaultTree();
@@ -217,6 +218,7 @@ function _refreshCleanTabFromDisk(leaf, tab) {
     live.content = text;
     _bumpTabVersion(live);
     live._renderedHtml = null;
+    if (window._loadIntoPluginView?.(leaf.id, live)) return;
     if (leaf.activeTabId === live.id && typeof renderEditorForActiveTab === 'function') {
       renderEditorForActiveTab(leaf.id);
     }

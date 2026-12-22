@@ -22,6 +22,15 @@ test.beforeEach(async ({ page }) => {
     const answers = {
       open_floating_leaf: () => `floating-${n++}`,
       close_popouts: (a) => window.__outcome(a),
+      // Refuses like the backend: `expected` is what the edit started from.
+      write_file: async ({ rel, contents, expected }) => {
+        await new Promise(r => setTimeout(r, 20));
+        if (window.__failing.has(rel)) throw { code: 'Io', message: 'disk full' };
+        const old = window.__disk[rel];
+        if (expected != null && old !== expected && old !== contents) throw { code: 'Changed' };
+        window.__disk[rel] = contents;
+        window.__log.push(`write ${rel}`);
+      },
     };
     window.__TAURI__ = {
       core: {
@@ -40,12 +49,6 @@ test.beforeEach(async ({ page }) => {
       },
     };
     api.readFile = async (path) => window.__disk[path];
-    api.writeFile = async (path, text) => {
-      await new Promise(r => setTimeout(r, 20));
-      if (window.__failing.has(path)) throw { code: 'Io', message: 'disk full' };
-      window.__disk[path] = text;
-      window.__log.push(`write ${path}`);
-    };
     await openFileInEditor('a.md', 'a.md');
     await openFileInEditor('b.md', 'b.md', { newTab: true });
     window.__tab = (path) => _allTabs().find(t => t.path === path);

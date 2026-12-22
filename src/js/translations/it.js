@@ -1373,6 +1373,7 @@ TRANSLATIONS["it"] = {
   "sync.log.kept-local": "${path}: il file su questo dispositivo è stato tenuto e inviato agli altri",
   "sync.log.too-large": "${path}: più grande della dimensione massima, quindi non sincronizzato",
   "sync.log.name-clash": "${path}: non scaricato, perché ${detail} su questo dispositivo ha lo stesso nome a meno di maiuscole e minuscole",
+  "sync.log.bad-name": "${path}: non scaricato, perché il nome contiene un carattere di controllo. Rinominalo sul dispositivo di origine",
   "sync.log.download-failed": "${path}: impossibile scaricarlo (${detail})",
   "sync.log.upload-failed": "${path}: impossibile caricarlo (${detail})",
   "sync.log.delete-failed": "${path}: impossibile eliminarlo (${detail})",

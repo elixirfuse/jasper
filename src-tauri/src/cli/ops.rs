@@ -432,6 +432,8 @@ pub fn execute_op(root: &Path, op: &VaultOp, tpl: &TemplateCfg) -> Result<OpResu
                 }
                 text.push_str(&decode_escapes(c));
             }
+            // Before any folder is made for it.
+            crate::security::validate_new_path(root, &rel)?;
             crate::security::ensure_parent_dirs(root, &rel)?;
             fsio::create_note_at(root, &rel, &text, None)?;
             out.message = format!("created {rel}");

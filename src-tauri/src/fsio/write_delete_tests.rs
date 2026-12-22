@@ -1,7 +1,7 @@
 //! `delete_at` refusals the plugin adapter's permanent delete relies on
 //! (`adapter.remove` / `adapter.rmdir` in `src/js/obsidian/adapter.js`).
 
-use super::{delete_at, rename_at, write_file_at, VaultError};
+use super::{delete_at, rename_at, replace_file_at, write_file_at, VaultError};
 use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
@@ -195,6 +195,47 @@ fn a_refused_mtime_leaves_the_old_text() {
     assert!(write_file_at(&root, "n.md", "new", Some(u128::MAX)).is_err());
     assert_eq!(fs::read_to_string(root.join("n.md")).unwrap(), "old");
     assert!(names(&root).iter().all(|n| !n.contains("tmp")));
+}
+
+#[test]
+fn a_save_is_refused_when_the_file_changed_since_the_edit_began() {
+    let (_tmp, root) = vault();
+    let path = root.join("n.md");
+    let on_disk = || fs::read_to_string(&path).unwrap();
+    fs::write(&path, "start").unwrap();
+    let save = |text: &str, from: Option<&str>| replace_file_at(&root, "n.md", text, from, None);
+
+    assert_eq!(save("mine", Some("start")), Ok(Some("start".into())));
+    // Same length, so only the content tells them apart.
+    fs::write(&path, "them").unwrap();
+    assert_eq!(save("mine 2", Some("mine")), Err(VaultError::Changed));
+    fs::write(&path, "longer than either").unwrap();
+    assert_eq!(save("mine 2", Some("mine")), Err(VaultError::Changed));
+    assert_eq!(on_disk(), "longer than either");
+    assert!(names(&root).iter().all(|n| !n.contains("tmp")));
+
+    // Already what the save would write: nothing to lose.
+    fs::write(&path, "mine 2").unwrap();
+    assert!(save("mine 2", Some("mine")).is_ok());
+    // No expectation: write over anything, and still say what was there.
+    assert_eq!(save("plugin", None), Ok(Some("mine 2".into())));
+    fs::write(&path, [0xff, 0xfe]).unwrap();
+    assert_eq!(save("text", None), Ok(None));
+    fs::remove_file(&path).unwrap();
+    assert_eq!(save("text", Some("text")), Err(VaultError::NotFound));
+}
+
+#[test]
+fn a_note_over_the_read_cap_can_still_be_saved() {
+    let (_tmp, root) = vault();
+    let big = "x".repeat(super::MAX_TEXT_FILE_SIZE as usize + 1);
+    fs::write(root.join("big.md"), &big).unwrap();
+    assert!(replace_file_at(&root, "big.md", "small", Some(&big), None).is_ok());
+    fs::write(root.join("big.md"), &big).unwrap();
+    assert_eq!(
+        replace_file_at(&root, "big.md", "small", None, None),
+        Ok(None)
+    );
 }
 
 fn names(dir: &Path) -> Vec<String> {

@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::{RenameResult, VaultError, MAX_BINARY_FILE_SIZE};
+use super::{RenameResult, VaultError, MAX_BINARY_FILE_SIZE, MAX_TEXT_FILE_SIZE};
+use jasper_core::vault_io::open_regular_file;
+
 use crate::security::{node_for, rel_of, resolve_in_vault, FileNode};
 
 /// Write temp-then-rename so a crash of the app never leaves a half-written
@@ -9,7 +11,7 @@ use crate::security::{node_for, rel_of, resolve_in_vault, FileNode};
 /// files (link and tag rewrites, publish output), where a flush per file would
 /// take minutes. A save of one note goes through [`atomic_write_with_mtime`].
 pub fn atomic_write(target: &Path, contents: &str) -> Result<(), VaultError> {
-    write_via_tmp(target, contents.as_bytes(), None, false)
+    write_via_tmp(target, contents.as_bytes(), None, false, || Ok(()))
 }
 
 /// Atomic write that optionally restores a specific `mtime_ms`.
@@ -39,12 +41,12 @@ pub fn atomic_write_with_mtime(
     // `&str` is also `&[u8]`, but pass `contents.as_bytes()` through the closure
     // so the bytes-path helper stays the single source of truth for the
     // temp/rename/mtime sequence (no drift between the two variants).
-    write_via_tmp(target, contents.as_bytes(), mtime_ms, true)
+    write_via_tmp(target, contents.as_bytes(), mtime_ms, true, || Ok(()))
 }
 
 /// Bytes twin of [`atomic_write`]: no mtime restore, not flushed.
 pub fn atomic_write_bytes(target: &Path, contents: &[u8]) -> Result<(), VaultError> {
-    write_via_tmp(target, contents, None, false)
+    write_via_tmp(target, contents, None, false, || Ok(()))
 }
 
 /// Atomic binary write that optionally restores a specific `mtime_ms`.
@@ -58,7 +60,7 @@ pub fn atomic_write_bytes_with_mtime(
     contents: &[u8],
     mtime_ms: Option<u128>,
 ) -> Result<(), VaultError> {
-    write_via_tmp(target, contents, mtime_ms, true)
+    write_via_tmp(target, contents, mtime_ms, true, || Ok(()))
 }
 
 /// Shared temp-then-rename + optional mtime-restore body for both the string
@@ -85,11 +87,14 @@ pub(crate) fn tmp_suffix() -> String {
     format!("{nanos}-{seq}")
 }
 
+/// `before_swap` runs once the new text is safely on disk, right before it takes
+/// the old file's place; an error there leaves the old file as it was.
 fn write_via_tmp(
     target: &Path,
     contents: &[u8],
     mtime_ms: Option<u128>,
     flush: bool,
+    before_swap: impl FnOnce() -> Result<(), VaultError>,
 ) -> Result<(), VaultError> {
     let parent = target
         .parent()
@@ -116,7 +121,9 @@ fn write_via_tmp(
         .create_new(true)
         .open(&tmp)?;
     fill_tmp(f, contents, original.as_ref(), mtime, flush)
-        .and_then(|()| std::fs::rename(&tmp, target))
+        .map_err(VaultError::from)
+        .and_then(|()| before_swap())
+        .and_then(|()| Ok(std::fs::rename(&tmp, target)?))
         .inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp); // best-effort: don't litter the vault
         })?;
@@ -173,6 +180,61 @@ pub fn write_file_at(
         return Err(VaultError::NotFound); // write is save-over-existing; use create_note for new
     }
     atomic_write_with_mtime(&abs, contents, mtime_ms)
+}
+
+/// [`write_file_at`] for a save: refused with [`VaultError::Changed`] when the
+/// file holds neither `expected` (what the edit started from) nor `contents`, so
+/// an autosave cannot undo an edit the watcher has not reported yet. `None` for
+/// `expected` writes over anything.
+///
+/// Returns the text it replaced, for File Recovery; `None` when that is not
+/// text or over [`MAX_TEXT_FILE_SIZE`].
+///
+/// Looks at the file last, after the flush (milliseconds): another program
+/// takes no lock we could hold, so the gap before the swap is all that is left.
+pub fn replace_file_at(
+    root: &Path,
+    rel: &str,
+    contents: &str,
+    expected: Option<&str>,
+    mtime_ms: Option<u128>,
+) -> Result<Option<String>, VaultError> {
+    let abs = resolve_in_vault(root, rel)?;
+    if !abs.exists() {
+        return Err(VaultError::NotFound);
+    }
+    let mut replaced = None;
+    write_via_tmp(&abs, contents.as_bytes(), mtime_ms, true, || {
+        // No size cap on a comparison: it only reads a file as long as a text
+        // that is in memory already.
+        let could_match = |len: u64| {
+            [expected, Some(contents)]
+                .iter()
+                .flatten()
+                .any(|t| t.len() as u64 == len)
+        };
+        let old = open_regular_file(&abs).and_then(|(mut f, meta)| {
+            if expected.is_some() && !could_match(meta.len()) {
+                return Err(VaultError::Changed);
+            }
+            if expected.is_none() && meta.len() > MAX_TEXT_FILE_SIZE {
+                return Ok(None);
+            }
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut f, &mut bytes)?;
+            Ok(Some(bytes))
+        });
+        let old = match (old, expected) {
+            (Ok(Some(old)), Some(e)) if old != e.as_bytes() && old != contents.as_bytes() => {
+                return Err(VaultError::Changed)
+            }
+            (Err(e), Some(_)) => return Err(e),
+            (old, _) => old.unwrap_or(None),
+        };
+        replaced = old.and_then(|b| String::from_utf8(b).ok());
+        Ok(())
+    })?;
+    Ok(replaced)
 }
 
 /// Overwrite an *existing* vault-relative file with raw bytes (binary twin of
@@ -322,7 +384,7 @@ fn create_attachment_inner(
     // suffixed candidates) are equally contained, so we reserve from `abs`.
     let requested = resolve_in_vault(root, rel)?;
     let abs = reserve_unique_path(&requested)?;
-    if let Err(e) = write_via_tmp(&abs, contents, mtime_ms, flush) {
+    if let Err(e) = write_via_tmp(&abs, contents, mtime_ms, flush, || Ok(())) {
         let _ = std::fs::remove_file(&abs); // don't leave an empty reservation behind
         return Err(e);
     }

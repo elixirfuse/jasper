@@ -66,16 +66,41 @@ pub(crate) fn snapshot_for(
     content: &str,
     force: bool,
 ) {
-    if !rel.ends_with(".md") {
-        return;
-    }
-    if load_core_plugins(&stamp.root).get("file-recovery") == Some(&false) {
+    with_history(app, stamp, rel, |base| {
+        recovery::snapshot(base, rel, content, now_ms(), settings(state), force)
+    });
+}
+
+/// History of one save: the text it `replaced`, and the new `content`.
+pub(crate) fn snapshot_save(
+    app: &AppHandle,
+    state: &VaultSession,
+    stamp: &VaultStamp,
+    rel: &str,
+    replaced: Option<&str>,
+    content: &str,
+) {
+    with_history(app, stamp, rel, |base| {
+        recovery::snapshot_save(base, rel, replaced, content, now_ms(), settings(state))
+    });
+}
+
+/// Run `f` on the history folder of `stamp`'s vault, for a note while the
+/// File Recovery plugin is on. A failure is logged only.
+fn with_history(
+    app: &AppHandle,
+    stamp: &VaultStamp,
+    rel: &str,
+    f: impl FnOnce(&std::path::Path) -> std::io::Result<bool>,
+) {
+    if !rel.ends_with(".md") || load_core_plugins(&stamp.root).get("file-recovery") == Some(&false)
+    {
         return;
     }
     let Some(base) = base_dir_for(app, &stamp.id) else {
         return;
     };
-    if let Err(e) = recovery::snapshot(&base, rel, content, now_ms(), settings(state), force) {
+    if let Err(e) = f(&base) {
         eprintln!("[recovery] snapshot of {rel} failed: {e}");
     }
 }
@@ -142,7 +167,7 @@ pub async fn restore_file_snapshot(
         if let Ok(current) = with_root(&state, |root| fsio::read_file_at(root, &rel)) {
             snapshot_hook(&app, &state, &rel, &current, true);
         }
-        super::fs::write_file_sync(rel, content, None, &app, &state)
+        super::fs::write_file_sync(rel, content, None, None, &app, &state)
     })
     .await
 }

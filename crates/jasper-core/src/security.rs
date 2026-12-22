@@ -39,6 +39,9 @@ pub enum VaultError {
     NotFound,
     #[error("already exists")]
     AlreadyExists,
+    /// A save was refused: the file no longer holds what the edit started from.
+    #[error("the file changed on disk")]
+    Changed,
     #[error("io error: {0}")]
     Io(String),
     #[error("bases: {0}")]

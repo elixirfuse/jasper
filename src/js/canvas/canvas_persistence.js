@@ -132,10 +132,8 @@ async function saveActiveCanvasTab(tabId, leafId) {
   // the next edit saved that over the file.
   tab.content = snapshot;
   if (tab._conflict) return; // see external_conflict.js
-  if ((state.vaultUnwatched || state.sharesVault) && !(await mayOverwriteUnwatched(tab))) return;
   try {
-    await api.writeFile(tab.path, snapshot);
-    tab._diskText = snapshot;
+    await api.writeFile(tab.path, snapshot, tab);
     if (typeof _syncSiblingTabs === 'function') _syncSiblingTabs(tab, snapshot);
     if ((canvasState ? serializeCanvasModel(canvasState) : tab.content) === snapshot) {
       tab._version = (tab._version || 0) + 1;
@@ -143,6 +141,7 @@ async function saveActiveCanvasTab(tabId, leafId) {
       renderTabs(leaf.id);
     }
   } catch (err) {
+    if (err.code === 'Changed') { await noteExternalChange(tab.path, [tab]); return; }
     showToast(I18n.t('toast.canvas_save_failed', { reason: err.message || err.code }));
   }
 }

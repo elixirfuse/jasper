@@ -121,7 +121,7 @@ async function _deepLinkNew(p) {
       // writing the text from before it would undo every edit made meanwhile.
       if (typeof _saveOpenTabsForPath === 'function') await _saveOpenTabsForPath(base);
       const existing = await api.readFile(base);
-      await api.writeFile(base, _applyDeepLinkWrite(existing, content, mode));
+      await api.writeFile(base, _applyDeepLinkWrite(existing, content, mode), { _diskText: existing });
       if (typeof _refreshOpenTabsFor === 'function') _refreshOpenTabsFor(base);
       if (!p.silent) await _openDeepLinkTarget(base, p.subpath);
       return;

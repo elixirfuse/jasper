@@ -746,12 +746,13 @@ class App {
           const info = getFrontMatterInfo(content);
           let fm = {};
           if (info.exists && info.frontmatter) {
-            try {
-              const parsed = typeof parseYaml === 'function' ? parseYaml(info.frontmatter) : null;
-              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) fm = parsed;
-            } catch (_) {
-              fm = {};
+            // Throws on YAML it cannot read, as Obsidian does. The block is
+            // written back whole, so going on with {} erased every property.
+            const parsed = parseYaml(info.frontmatter);
+            if (parsed != null && (typeof parsed !== 'object' || Array.isArray(parsed))) {
+              throw new Error(`The properties of "${file.path}" are not a list of names and values`);
             }
+            fm = parsed || {};
           }
           fn(fm);
           const keys = Object.keys(fm);

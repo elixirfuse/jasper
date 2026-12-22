@@ -92,7 +92,10 @@
     if (view._saveTimer) {
       clearTimeout(view._saveTimer);
       view._saveTimer = null;
-      saved = Promise.resolve(view.save?.()).catch(err => console.warn('[plugins] view.save failed', err));
+      // requestSave marked the tab unsaved; clean again means the text was
+      // dropped on purpose (its file was deleted).
+      const tab = view._hostTab?.();
+      if (!tab || tab.dirty) saved = Promise.resolve(view.save?.()).catch(err => console.warn('[plugins] view.save failed', err));
     }
     try { mounted.view.onClose?.(); } catch (err) { console.warn('[plugins] view.onClose threw', err); }
     try { mounted.view.unload?.(); } catch (err) { console.warn('[plugins] view.unload threw', err); }
@@ -210,7 +213,8 @@
       if (tab.type === 'md' || !tab.path) return;
       // The plugin view may have rewritten the file, so reload before editing.
       await _unmountRootPluginView(jasperLeafId);
-      try { tab.content = await api.readFile(tab.path); } catch (err) {
+      // Still unsaved: its last save failed, and tab.content is that text.
+      try { if (!tab.dirty) tab.content = await api.readFile(tab.path); } catch (err) {
         console.warn('[plugins] could not reopen as markdown', err);
         return;
       }
@@ -299,6 +303,22 @@
 
   window._unmountPluginViewInLeaf = _unmountRootPluginView;
 
+  // The text view (Kanban and the like) a plugin shows for this tab, or null.
+  window._pluginTextView = function _pluginTextView(leafId, tab) {
+    const mounted = _mountedRootViews.get(leafId);
+    return mounted && mounted.tabId === tab.id && mounted.view instanceof TextFileView ? mounted.view : null;
+  };
+
+  // The file changed under a plugin's text view: hand it the tab's new text, as
+  // Obsidian does. Mounting it again would reset it. False without such a view.
+  window._loadIntoPluginView = function _loadIntoPluginView(leafId, tab) {
+    const view = window._pluginTextView(leafId, tab);
+    if (!view) return false;
+    view.data = tab.content;
+    try { view.setViewData(tab.content, false); } catch (err) { console.warn('[plugins] view.setViewData threw', err); }
+    return true;
+  };
+
   // Give a pane the DOM shape Obsidian plugins query: the view type on
   // `.workspace-leaf-content[data-type]` and, for a note, the source view
   // classes on the editor container (Editing Toolbar mounts its top bar into
@@ -351,6 +371,7 @@
 
         const leaf = _getOrCreateRootLeaf(leafId);
         const view = viewCreator(leaf);
+        view._hostTabId = tab.id;
         leaf._view = view;
         _mountedRootViews.set(leafId, { viewType: type, view, leaf, tabId: tab.id, creator: viewCreator });
         const displayTitle = view.getDisplayText?.() || tab.title || type;

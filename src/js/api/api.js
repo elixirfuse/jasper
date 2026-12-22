@@ -290,7 +290,7 @@ const api = {
       height: num(bounds.height, 480),
       maximized: !!bounds.maximized,
     }).then(label => {
-      // Two windows can now write one file: compare before every save, from
+      // Two windows can now write one file: follow the other's changes from
       // here on (a closed pop-out's last save may still be news to this one).
       state.sharesVault = true;
       return label;

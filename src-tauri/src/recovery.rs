@@ -169,13 +169,48 @@ pub fn snapshot(
     Ok(true)
 }
 
+/// The snapshots of one save, taken together when the interval has passed: the
+/// text it `replaced`, then the new `content`. Without the first, clearing a note
+/// Jasper had not saved before (or not since the last snapshot) left a history
+/// that held only the empty note.
+pub fn snapshot_save(
+    base: &Path,
+    rel: &str,
+    replaced: Option<&str>,
+    content: &str,
+    now_ms: u128,
+    settings: RecoverySettings,
+) -> std::io::Result<bool> {
+    let interval_ms = u128::from(settings.clamped().interval_minutes) * 60_000;
+    let age = list_snapshots(base, rel)
+        .first()
+        .map_or(u128::MAX, |s| now_ms.saturating_sub(s.ts));
+    if age < interval_ms {
+        return Ok(false);
+    }
+    let kept_old = match replaced.filter(|t| !t.trim().is_empty()) {
+        Some(old) => snapshot(base, rel, old, now_ms, settings, true)?,
+        None => false,
+    };
+    // While the user keeps typing the two are seconds apart: one is enough.
+    if kept_old && age < 2 * interval_ms {
+        return Ok(true);
+    }
+    Ok(snapshot(base, rel, content, now_ms, settings, true)? || kept_old)
+}
+
 fn prune_file(base: &Path, rel: &str, now_ms: u128, settings: RecoverySettings) {
     let keep_ms = u128::from(settings.keep_days) * 86_400_000;
     let dir = file_dir(base, rel);
+    let mut newer_is_blank = false;
     for (i, s) in list_snapshots(base, rel).into_iter().enumerate() {
-        if i >= MAX_SNAPSHOTS_PER_FILE || now_ms.saturating_sub(s.ts) > keep_ms {
+        let expired = i >= MAX_SNAPSHOTS_PER_FILE || now_ms.saturating_sub(s.ts) > keep_ms;
+        // The last copy with text in it outlives its time while everything
+        // after it is empty: that is a note someone cleared by mistake.
+        if expired && !(newer_is_blank && s.size > 0) {
             let _ = std::fs::remove_file(dir.join(format!("{}.{SNAP_EXT}", s.ts)));
         }
+        newer_is_blank = s.size == 0 && (i == 0 || newer_is_blank);
     }
 }
 
@@ -266,6 +301,45 @@ mod tests {
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].path, "new.md");
         assert!(list_snapshots(b, "old.md").is_empty());
+    }
+
+    fn texts(b: &Path) -> Vec<String> {
+        list_snapshots(b, "a.md")
+            .iter()
+            .map(|s| read_snapshot(b, "a.md", s.ts).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_save_keeps_the_text_it_replaced() {
+        let d = tempfile::tempdir().unwrap();
+        let (b, t) = (d.path(), 1_000 * DAY);
+        // A note Jasper never saved before, cleared.
+        assert!(snapshot_save(b, "a.md", Some("years of notes"), "", t, s()).unwrap());
+        assert_eq!(texts(b), ["", "years of notes"]);
+        // Typing on: throttled, then the replaced text alone.
+        assert!(!snapshot_save(b, "a.md", Some(""), "x", t + MIN, s()).unwrap());
+        assert!(snapshot_save(b, "a.md", Some("xy"), "xyz", t + 6 * MIN, s()).unwrap());
+        assert_eq!(texts(b), ["xy", "", "years of notes"]);
+        // Back a week later: what the last session ended with, and the new text.
+        assert!(snapshot_save(b, "a.md", Some("the end"), "", t + 9 * DAY, s()).unwrap());
+        assert_eq!(texts(b), ["", "the end"]);
+        // A new note replaces nothing worth keeping.
+        assert!(snapshot_save(b, "new.md", Some(""), "hello", t, s()).unwrap());
+        assert_eq!(list_snapshots(b, "new.md").len(), 1);
+    }
+
+    #[test]
+    fn the_last_copy_with_text_outlives_empty_ones() {
+        let d = tempfile::tempdir().unwrap();
+        let b = d.path();
+        snapshot(b, "a.md", "older", 1_000 * DAY, s(), true).unwrap();
+        snapshot(b, "a.md", "good", 1_000 * DAY + 1, s(), true).unwrap();
+        snapshot(b, "a.md", "", 1_010 * DAY, s(), true).unwrap();
+        assert_eq!(texts(b), ["", "good"]);
+        // Once there is text again it expires like any other.
+        snapshot(b, "a.md", "new text", 1_010 * DAY + 1, s(), true).unwrap();
+        assert_eq!(texts(b), ["new text", ""]);
     }
 
     #[test]

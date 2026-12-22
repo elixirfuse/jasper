@@ -10,7 +10,7 @@
 //!   vault. Tests call the core directly and bypass that gate.
 //! - Symlinks are skipped, never followed (`symlink_metadata` / `file_type()`
 //!   at plan time, re-checked at copy time). Dot-prefixed and Windows-hazard
-//!   names (`validate_component_name`) are skipped.
+//!   names (`validate_new_name`) are skipped.
 //! - Planning is read-only and enforces file-count, byte, and depth caps before
 //!   anything is written; entries past a cap are reported, not silently lost.
 //! - Never overwrites: the top folder and every file get a `-2`, `-3`, ... suffix
@@ -26,7 +26,7 @@ use std::time::UNIX_EPOCH;
 
 use serde::Serialize;
 
-use crate::security::{resolve_dir_in_vault, validate_component_name, FileNode};
+use crate::security::{resolve_dir_in_vault, validate_new_name, FileNode};
 use crate::{fsio, VaultError};
 
 /// Resource caps for one import.
@@ -90,7 +90,7 @@ fn name_ok(name: &OsStr) -> Result<&str, &'static str> {
     if s.starts_with('.') {
         return Err("hidden");
     }
-    validate_component_name(name).map_err(|_| "invalid_name")?;
+    validate_new_name(name).map_err(|_| "invalid_name")?;
     Ok(s)
 }
 

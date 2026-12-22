@@ -9,6 +9,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use jasper_core::security::validate_new_name;
+
 use super::io::{IoError, LocalStat, VaultIo};
 use super::keys::{is_markdown, throttle_secs, SyncFilter};
 use super::object::hash_hex;
@@ -74,6 +76,9 @@ pub enum Action {
     NameClash {
         with: String,
     },
+    /// Left alone: downloading it would make a file or folder with a name the
+    /// app gives to no new file (`security::validate_new_name`).
+    BadName,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -284,6 +289,7 @@ pub fn build(input: &PlanInput) -> Plan {
         });
     }
     follow_renames(io, base, &mut plan, max_bytes);
+    refuse_bad_names(&on_disk, &mut plan);
     guard_case_twins(&on_disk, remote, &mut plan);
     plan
 }
@@ -301,6 +307,27 @@ fn prefixes(path: &str) -> impl Iterator<Item = &str> {
     path.match_indices('/')
         .map(move |(i, _)| &path[..i])
         .chain(std::iter::once(path))
+}
+
+/// Only names that would be new here count: a file this device has already, and
+/// a new one in a folder it has, sync as before.
+fn refuse_bad_names(on_disk: &BTreeMap<&str, &LocalStat>, plan: &mut Plan) {
+    let here = |path: &str| {
+        on_disk.keys().any(|file| {
+            file.strip_prefix(path)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
+    };
+    for item in &mut plan.items {
+        if item.action == Action::Download
+            && prefixes(&item.path).any(|path| {
+                let name = path.rsplit('/').next().unwrap_or(path);
+                validate_new_name(name.as_ref()).is_err() && !here(path)
+            })
+        {
+            item.action = Action::BadName;
+        }
+    }
 }
 
 /// Turn a download or a tombstone into `NameClash` where it would create,

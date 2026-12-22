@@ -1373,6 +1373,7 @@ TRANSLATIONS["vi"] = {
   "sync.log.kept-local": "${path}: tệp trên thiết bị này được giữ và gửi tới các thiết bị khác",
   "sync.log.too-large": "${path}: lớn hơn kích thước tệp tối đa nên không được đồng bộ",
   "sync.log.name-clash": "${path}: không tải xuống vì ${detail} trên thiết bị này có cùng tên, chỉ khác chữ hoa/thường",
+  "sync.log.bad-name": "${path}: không tải xuống vì tên chứa ký tự điều khiển. Hãy đổi tên trên thiết bị gốc",
   "sync.log.download-failed": "${path}: không thể tải xuống (${detail})",
   "sync.log.upload-failed": "${path}: không thể tải lên (${detail})",
   "sync.log.delete-failed": "${path}: không thể xóa (${detail})",

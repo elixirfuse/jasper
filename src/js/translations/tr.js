@@ -1373,6 +1373,7 @@ TRANSLATIONS["tr"] = {
   "sync.log.kept-local": "${path}: bu cihazdaki dosya tutuldu ve diğerlerine gönderildi",
   "sync.log.too-large": "${path}: en büyük dosya boyutundan büyük olduğu için eşitlenmedi",
   "sync.log.name-clash": "${path}: indirilmedi, çünkü bu cihazdaki ${detail} yalnızca büyük/küçük harf farkıyla aynı ada sahip",
+  "sync.log.bad-name": "${path}: indirilmedi, çünkü adı bir denetim karakteri içeriyor. Geldiği cihazda yeniden adlandırın",
   "sync.log.download-failed": "${path}: indirilemedi (${detail})",
   "sync.log.upload-failed": "${path}: yüklenemedi (${detail})",
   "sync.log.delete-failed": "${path}: silinemedi (${detail})",

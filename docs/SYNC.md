@@ -188,6 +188,10 @@ file follows it.
   same holds for a folder (`Dir/` against `dir/`). Accents are compared after
   NFC composition. On a case-sensitive vault this holds back a local deletion
   of one twin too (logged, not propagated) until one of them is renamed.
+- **A name with a control character (U+0001 to U+001F) is not downloaded** where
+  it would be new: Windows cannot hold it, and the app gives no new file such a
+  name. It logs `bad-name` once (never for macOS's own `Icon\r`) and the remote
+  file stays. A file a device already has under such a name goes on syncing.
 
 ## 5. Version history
 

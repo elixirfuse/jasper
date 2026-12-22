@@ -29,6 +29,11 @@ import (§5), and even then it is read-only.
 
 ## 2. Per-vault config files
 
+A config file that cannot be read or parsed never blocks a vault: Jasper uses
+defaults. Before the next save replaces that file, it is renamed to
+`<name>.unreadable-<suffix>.json` in the same folder, so its content can be
+recovered by hand. The global `jasper.json` is handled the same way.
+
 ### `app.json` / `appearance.json`
 
 Obsidian merges them as `Object.assign({}, appearance, app)` (app wins) and saves

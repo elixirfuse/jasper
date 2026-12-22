@@ -143,6 +143,9 @@ Workspace Leaf (_loadCanvasTab in view_mounts.js)
 - **Debounced Write-Back & Flush**:
   - Edits mark `tab.dirty = true` and schedule a `500 ms` debounced `api.writeFile(tab.path, snapshot)`.
   - `flushCanvasSave(leafId)` (tab close) and `flushAllCanvasSavesNow()` (app quit / vault switch) commit any active inline text/edge/group-label edit before flushing dirty `.canvas` tabs.
+  - `tab.content` always holds the newest canvas text: `saveActiveCanvasTab` sets it before the write, and `_keepLiveCanvasText` copies the live model over when a pane is rebuilt. Every mount parses `tab.content`, so stale text there would bring the old canvas back.
+- **External Changes**:
+  - If the file changes on disk while the tab has unsaved edits, its saves are held (`tab._conflict`, `src/js/ui/external_conflict.js`) until the user picks a version.
 - **Load-Failed Write Guard (`canvasLoadFailedTabs`)**:
   - If `api.readFile` fails or `parseCanvasFile` throws in `view_mounts.js::_loadCanvasTab`, the tab ID is added to `canvasLoadFailedTabs` (kept out of the serialized tab object). Both `scheduleCanvasSave` and `saveActiveCanvasTab` refuse to write for any tab in that set so an unreadable or corrupt `.canvas` file is never overwritten by an empty placeholder.
 

@@ -29,7 +29,12 @@ All structured exports run inside `tokio::task::spawn_blocking` against an abstr
 - **`frontmatter_mode` (`FrontmatterMode`)**: `keep` (default) or `strip`.
 - **`include_attachments`** (`bool`, default `true`), **`flatten_folders`** (`bool`), **`title_as_h1`** (`bool`), **`attachments_folder`** (`Option<String>`), and per-format **`format_options`**.
 
-### 3. Single-Note PDF Export (`src/js/ui/export_pdf.js`)
+### 3. Files an Export Leaves Out
+The transfer log names these files with the reason:
+- **Failed**: folders that cannot be opened and names that are not portable (for example `a:b.md`), for `vault` and `folder` scopes (`FsVaultReader::unlisted`). Attachments the single-file HTML export cannot read are listed here too.
+- **Skipped**: images over 25 MiB in a single-file HTML export (`MAX_INLINE_IMAGE_BYTES`), which are not embedded.
+
+### 4. Single-Note PDF Export (`src/js/ui/export_pdf.js`)
 - `exportNoteToPdf(relPath)` renders the note via `api.renderMarkdown(targetPath)`, sanitizes with `_sanitizeHtml`, rewrites `jasper-vault://` media URLs, runs post-processors (MathJax, Mermaid/Pele, syntax highlight), waits up to `1500 ms` for images to finish loading, mounts into `#jasper-print-root` (`body.jasper-printing`), and invokes `window.print()` with `afterprint` cleanup.
 
 ---

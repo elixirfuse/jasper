@@ -119,7 +119,7 @@ Registered in `src-tauri/src/lifecycle.rs`, exported from `src-tauri/src/command
 
 ### Localization
 
-All 13 translation files under `src/js/translations/` (`en`, `es`, `zh`, `fr`, `de`, `ja`, `ko`, `pt`, `ru`, `it`, `tr`, `pl`, `hi`) define all 42 keys (`commands.open-*`, `settings.tab_periodic_notes`, `settings.core_plugins.plugin_*.periodic-notes`, `settings.periodic.*`, `panel.periodic_notes`, and `periodic.*`).
+All 16 translation files under `src/js/translations/` (`en`, `es`, `zh`, `fr`, `de`, `ja`, `ko`, `pt`, `ru`, `it`, `tr`, `pl`, `hi`, `id`, `vi`, `nl`) define all 42 keys (`commands.open-*`, `settings.tab_periodic_notes`, `settings.core_plugins.plugin_*.periodic-notes`, `settings.periodic.*`, `panel.periodic_notes`, and `periodic.*`).
 
 ---
 

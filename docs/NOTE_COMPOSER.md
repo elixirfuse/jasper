@@ -233,11 +233,13 @@ All 10 commands in [src-tauri/src/commands/webviewer.rs](../src-tauri/src/comman
 ### Non-Negotiable Invariants
 1. **UTF-16 offsets for CodeMirror 6 extractions**: `extract_section_at` expects UTF-16 code units from CM6 (`view.state.selection.main`) and converts them via `utf16_to_byte_offset`. Never slice Rust `&str` directly with CM6 positions.
 2. **Keep CM6 dirty state clean after extraction or open-tab refresh**: Calling `handle.setDoc(...)` triggers CM6 change listeners (`onEditorDocChange`). Both `_runExtractPicker` and `_refreshOpenTabsForPath` must clear `editorSaveTimers.get(leafId)` and reset `tab.dirty = false`.
-3. **Flush active edits and snapshot before mutations**: Call `_flushTabSaveIfNeeded` on the JS side before invoking `merge_notes` / `extract_note_section`, take File Recovery snapshots (`snapshot_hook`) in `merge.rs`, and call `record_write` **before** `run_mutation` to suppress duplicate file-watcher echoes.
+3. **Flush active edits and snapshot before mutations**: Run merges through `_mergeWithOpenTabs`, which saves every dirty note and canvas tab, stops if a note involved stays unsaved, holds saves while the merge runs, and refreshes open tabs afterwards. `_runExtractPicker` does the same with `_saveAllTextTabs` and `_refreshCleanTextTabs`. On the Rust side, take File Recovery snapshots (`snapshot_hook`) in `merge.rs`, and call `record_write` **before** `run_mutation` to suppress duplicate file-watcher echoes.
 4. **Resolve modal promises on Escape**: `_confirmNoteComposerMerge` registers `cancelNoteComposerConfirm` so Escape in `events.js` resolves the pending Promise to `false` and restores previous focus cleanly.
 5. **Preserve Tauri child-webview isolation**: `capabilities/default.json` must use explicit `"webviews": ["main", "starter", "floating-*"]` rather than `"windows": [...]`, and any Rust command mutating child webviews must stay `async fn` to avoid WebView2 deadlocks on Windows.
 6. **Re-bind `ResizeObserver` after leaf DOM clones**: `renderWorkspaceTree()` reclones workspace leaf DOM nodes; `_mountWebViewerLeaf` tracks `st.vp` and recreates `st.ro` whenever `[data-role="wv-viewport"]` changes.
-7. **Keep all 16 translation files in parity**: Every UI string added or changed in `src/js/translations/en.js` must be added to all 16 files under `src/js/translations/`.
+7. **Compare notes with `fsio::is_same_file`, never `==`**: `Note.md`, `./Note.md` and (on a case-insensitive disk) `note.md` are one file. Merging a note into itself would delete the only copy, so merge and extract refuse it.
+8. **CM6 counts a line break as one unit**: `utf16_to_byte_offset` skips the `\r` of a CRLF on disk, or a selection in a CRLF note cuts the wrong text.
+9. **Keep all 16 translation files in parity**: Every UI string added or changed in `src/js/translations/en.js` must be added to all 16 files under `src/js/translations/`.
 
 ### Verification Commands
 

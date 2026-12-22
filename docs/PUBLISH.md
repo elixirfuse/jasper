@@ -128,6 +128,8 @@ Notes with a YAML `permalink` field override their default output `.html` path d
 1. **Manifest & Snapshots** (`src-tauri/src/publish/manifest.rs`):
    - `<output_dir>/.jasper-publish-manifest.json` records published entries (`path`, `outputRel`, `sha256`, `size`, `mtimeMs`, `isNote`, `permalink`).
    - `<output_dir>/.jasper-publish-sources/<path>` stores raw vault source snapshots for each published item so diffs and restores work offline without re-fetching.
+   - A rebuild renders the notes you did not select from these snapshots, not from the vault, so unpublished edits never reach the site. Without a usable snapshot, the live note is used only if its SHA-256 still matches the manifest.
+   - Only a missing manifest means "nothing published yet". One that exists but cannot be read or parsed stops the scan or publish with an error, because replacing it would forget every published page.
 2. **Change Classification (`scan_changes`)**:
    - `"new"`: supported vault file not yet in the manifest (`checked: true` when `evaluate_publish_flag` resolves `Some(true)`).
    - `"changed"`: in manifest, vault SHA-256 differs from manifest SHA-256 (`checked: true` unless excluded by flag).
@@ -194,5 +196,5 @@ All 6 verbs operate against the active vault's selected site and its configured 
   - **Preview & OS folder**: `publish_start_preview`, `publish_stop_preview`, `publish_preview_status`, `publish_open_preview`, `publish_open_output_folder`
 - **Backend modules**: `src-tauri/src/publish/` (`mod.rs`, `config.rs`, `manifest.rs`, `diff.rs`, `generator.rs`, `site_assets.rs`, `preview.rs`, `cli.rs`)
 - **Frontend modules**: `src/js/api/api_publish.js`, `src/js/ui/publish.js`, `src/js/ui/publish_review.js`, `src/js/ui/publish_settings.js`, `src/js/ui/publish_progress.js`, `src/styles/publish.css`
-- **Localization**: All 121 `publish.*` keys live in `src/js/translations/*.js` across all 13 supported locales.
+- **Localization**: All 121 `publish.*` keys live in `src/js/translations/*.js` across all 16 supported locales.
 - **Tests**: `src-tauri/tests/publish_integration.rs`, Rust unit tests in `src-tauri/src/publish/*_tests.rs`, and Playwright tests in `src/tests/publish-headless.{html,spec.js}`.

@@ -4,9 +4,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use super::{RenameResult, VaultError, MAX_BINARY_FILE_SIZE};
 use crate::security::{node_for, rel_of, resolve_in_vault, FileNode};
 
-/// Write temp-then-rename so a crash never leaves a half-written file.
+/// Write temp-then-rename so a crash of the app never leaves a half-written
+/// file. NOT flushed to the disk first, so a power cut can: for passes over many
+/// files (link and tag rewrites, publish output), where a flush per file would
+/// take minutes. A save of one note goes through [`atomic_write_with_mtime`].
 pub fn atomic_write(target: &Path, contents: &str) -> Result<(), VaultError> {
-    atomic_write_with_mtime(target, contents, None)
+    write_via_tmp(target, contents.as_bytes(), None, false)
 }
 
 /// Atomic write that optionally restores a specific `mtime_ms`.
@@ -36,12 +39,12 @@ pub fn atomic_write_with_mtime(
     // `&str` is also `&[u8]`, but pass `contents.as_bytes()` through the closure
     // so the bytes-path helper stays the single source of truth for the
     // temp/rename/mtime sequence (no drift between the two variants).
-    write_via_tmp(target, contents.as_bytes(), mtime_ms)
+    write_via_tmp(target, contents.as_bytes(), mtime_ms, true)
 }
 
-/// Atomic binary write (no mtime restore). See [`atomic_write_bytes_with_mtime`].
+/// Bytes twin of [`atomic_write`]: no mtime restore, not flushed.
 pub fn atomic_write_bytes(target: &Path, contents: &[u8]) -> Result<(), VaultError> {
-    atomic_write_bytes_with_mtime(target, contents, None)
+    write_via_tmp(target, contents, None, false)
 }
 
 /// Atomic binary write that optionally restores a specific `mtime_ms`.
@@ -55,7 +58,7 @@ pub fn atomic_write_bytes_with_mtime(
     contents: &[u8],
     mtime_ms: Option<u128>,
 ) -> Result<(), VaultError> {
-    write_via_tmp(target, contents, mtime_ms)
+    write_via_tmp(target, contents, mtime_ms, true)
 }
 
 /// Shared temp-then-rename + optional mtime-restore body for both the string
@@ -82,41 +85,75 @@ pub(crate) fn tmp_suffix() -> String {
     format!("{nanos}-{seq}")
 }
 
-fn write_via_tmp(target: &Path, contents: &[u8], mtime_ms: Option<u128>) -> Result<(), VaultError> {
+fn write_via_tmp(
+    target: &Path,
+    contents: &[u8],
+    mtime_ms: Option<u128>,
+    flush: bool,
+) -> Result<(), VaultError> {
     let parent = target
         .parent()
         .ok_or_else(|| VaultError::InvalidPath("no parent".into()))?;
-    // Capture the target's original birthtime BEFORE the temp+rename swap,
-    // since that swap always produces a brand-new inode (see doc comment
-    // above). `None` for a new file (nothing to preserve) or a platform/FS
-    // that doesn't expose `created()`.
-    let original_btime = std::fs::metadata(target)
-        .ok()
-        .and_then(|m| m.created().ok());
+    // Before anything is written: an error after the rename would report a
+    // failed save of a note that had in fact been replaced.
+    let mtime = mtime_ms
+        .map(|ms| {
+            u64::try_from(ms)
+                .ok()
+                .and_then(|ms| UNIX_EPOCH.checked_add(std::time::Duration::from_millis(ms)))
+                .ok_or_else(|| VaultError::InvalidPath("mtime_ms out of range".into()))
+        })
+        .transpose()?;
+    // The swap makes a brand-new inode, so what the old file carried has to be
+    // read first. `None` for a new file, or a platform/FS without `created()`.
+    let original = std::fs::metadata(target).ok();
+    let original_btime = original.as_ref().and_then(|m| m.created().ok());
     let tmp = parent.join(format!(".jasper-tmp-{}", tmp_suffix()));
     // Open with create_new (O_EXCL) so any pre-existing file or symlink at the
     // temp path fails — a symlink placed by an attacker cannot redirect the write.
-    let mut f = std::fs::OpenOptions::new()
+    let f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&tmp)?;
-    std::io::Write::write_all(&mut f, contents)?;
-    std::fs::rename(&tmp, target).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp); // best-effort: don't litter the vault
-    })?;
+    fill_tmp(f, contents, original.as_ref(), mtime, flush)
+        .and_then(|()| std::fs::rename(&tmp, target))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp); // best-effort: don't litter the vault
+        })?;
     if let Some(btime) = original_btime {
         // Best-effort: an unsupported platform/filesystem must not fail the
         // save just because it can't restore birthtime.
         let _ = super::btime::set_birthtime(target, btime);
     }
-    if let Some(ms) = mtime_ms {
-        let ms = u64::try_from(ms)
-            .map_err(|_| VaultError::InvalidPath("mtime_ms out of range".into()))?;
-        let time = UNIX_EPOCH + std::time::Duration::from_millis(ms);
-        // Windows requires write access on the handle to set file times;
-        // a read-only `File::open` fails with "Access is denied" (os error 5).
-        let file = std::fs::OpenOptions::new().write(true).open(target)?;
-        file.set_modified(time)?;
+    Ok(())
+}
+
+/// Everything the new file needs before it takes the old one's place. Takes the
+/// handle by value: Windows refuses to rename a file that is still open.
+fn fill_tmp(
+    mut f: std::fs::File,
+    contents: &[u8],
+    original: Option<&std::fs::Metadata>,
+    mtime: Option<SystemTime>,
+    flush: bool,
+) -> std::io::Result<()> {
+    std::io::Write::write_all(&mut f, contents)?;
+    // A note the user made private (0600) must not turn world-readable on the
+    // next save. Best-effort: some network drives refuse chmod. Unix only: a
+    // read-only flag on Windows would make the rename itself fail.
+    #[cfg(unix)]
+    if let Some(meta) = original {
+        let _ = f.set_permissions(meta.permissions());
+    }
+    #[cfg(not(unix))]
+    let _ = original;
+    if let Some(time) = mtime {
+        f.set_modified(time)?;
+    }
+    if flush {
+        // Without it the rename can reach the disk before the text does, and a
+        // power cut then leaves an empty note where the old one was.
+        f.sync_all()?;
     }
     Ok(())
 }
@@ -154,7 +191,7 @@ pub fn write_file_binary_at(root: &Path, rel: &str, contents: &[u8]) -> Result<(
     if !abs.exists() {
         return Err(VaultError::NotFound);
     }
-    super::atomic_write_bytes(&abs, contents)
+    atomic_write_bytes_with_mtime(&abs, contents, None)
 }
 
 /// Create a new note (errors if the path already exists). Returns its node.
@@ -250,6 +287,27 @@ pub fn create_attachment_at(
     contents: &[u8],
     mtime_ms: Option<u128>,
 ) -> Result<FileNode, VaultError> {
+    create_attachment_inner(root, rel, contents, mtime_ms, true)
+}
+
+/// [`create_attachment_at`] without the disk flush, for copying a whole folder
+/// in: a flush takes milliseconds per file, and the source is still there.
+pub(crate) fn import_attachment_at(
+    root: &Path,
+    rel: &str,
+    contents: &[u8],
+    mtime_ms: Option<u128>,
+) -> Result<FileNode, VaultError> {
+    create_attachment_inner(root, rel, contents, mtime_ms, false)
+}
+
+fn create_attachment_inner(
+    root: &Path,
+    rel: &str,
+    contents: &[u8],
+    mtime_ms: Option<u128>,
+    flush: bool,
+) -> Result<FileNode, VaultError> {
     if rel.split('/').any(|c| c.starts_with('.')) {
         return Err(VaultError::InvalidPath(
             "refusing to write attachment into a hidden folder".into(),
@@ -264,7 +322,7 @@ pub fn create_attachment_at(
     // suffixed candidates) are equally contained, so we reserve from `abs`.
     let requested = resolve_in_vault(root, rel)?;
     let abs = reserve_unique_path(&requested)?;
-    if let Err(e) = atomic_write_bytes_with_mtime(&abs, contents, mtime_ms) {
+    if let Err(e) = write_via_tmp(&abs, contents, mtime_ms, flush) {
         let _ = std::fs::remove_file(&abs); // don't leave an empty reservation behind
         return Err(e);
     }
@@ -287,45 +345,62 @@ pub fn create_folder_at(root: &Path, rel: &str) -> Result<FileNode, VaultError> 
 /// belongs to the metadata cache; we just return old+new rel so it can later.
 ///
 /// #26: On case-insensitive filesystems (macOS APFS, Windows NTFS), a case-only
-/// rename (e.g. `foo.md` → `Foo.md`) would trip the `to_abs.exists()` check
-/// because it's the same file. We detect this by comparing canonicalized paths
-/// and proceed through a two-step rename so the casing change succeeds on every
-/// platform.
+/// rename (e.g. `foo.md` → `Foo.md`) would trip the "already exists" check
+/// because it's the same entry. That is detected and goes through a temp name,
+/// so the casing change succeeds on every platform.
+///
+/// Both ends are named by [`location_of`], not by the canonical path: that one
+/// spells an existing entry as it is on disk (so `Foo.md` came back as
+/// `foo.md` and the rename did nothing) and follows a symlink to its target.
 pub fn rename_at(root: &Path, from: &str, to: &str) -> Result<RenameResult, VaultError> {
-    let from_abs = resolve_in_vault(root, from)?;
-    if !from_abs.exists() {
+    let from_canon = resolve_in_vault(root, from)?;
+    if !from_canon.exists() {
         return Err(VaultError::NotFound);
     }
-    let to_abs = resolve_in_vault(root, to)?;
-    if to_abs.exists() {
-        // #26: Case-only rename detection — compare canonicalized paths.
-        let same_file = from_abs
-            .canonicalize()
-            .ok()
-            .zip(to_abs.canonicalize().ok())
-            .map(|(a, b)| a == b)
-            .unwrap_or(false);
-        if !same_file {
-            return Err(VaultError::AlreadyExists);
-        }
-        // Two-step rename through a temp name so the casing change succeeds.
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| VaultError::Io(e.to_string()))?
-            .as_nanos();
-        let tmp = to_abs.with_file_name(format!("jasper-rename-{nanos}.tmp"));
-        std::fs::rename(&from_abs, &tmp)?;
-        std::fs::rename(&tmp, &to_abs)?;
-        return Ok(RenameResult {
-            old_rel: rel_of(root, &from_abs)?,
-            new_rel: rel_of(root, &to_abs)?,
-        });
-    }
-    std::fs::rename(&from_abs, &to_abs)?;
-    Ok(RenameResult {
+    let from_abs = link_location(root, from)?.unwrap_or(from_canon);
+    let to_canon = resolve_in_vault(root, to)?;
+    let to_abs = location_of(root, to)?.ok_or_else(|| VaultError::InvalidPath(to.into()))?;
+    let done = RenameResult {
         old_rel: rel_of(root, &from_abs)?,
         new_rel: rel_of(root, &to_abs)?,
-    })
+    };
+    if from_abs == to_abs {
+        return Ok(done);
+    }
+    if to_abs.symlink_metadata().is_ok() {
+        // The same entry under another spelling, or a different one? A link
+        // and its target canonicalize alike too, but then the new name is
+        // itself on disk, letter for letter.
+        let same_entry = from_abs.parent() == to_abs.parent()
+            && from_abs.canonicalize().is_ok_and(|a| a == to_canon)
+            && !has_exact_name(&to_abs)?;
+        if !same_entry {
+            return Err(VaultError::AlreadyExists);
+        }
+        // Dot-prefixed, so the watcher and the file tree never see it.
+        let tmp = to_abs.with_file_name(format!(".jasper-tmp-{}", tmp_suffix()));
+        std::fs::rename(&from_abs, &tmp)?;
+        std::fs::rename(&tmp, &to_abs).inspect_err(|_| {
+            // Or the note would be gone under a hidden name.
+            let _ = std::fs::rename(&tmp, &from_abs);
+        })?;
+        return Ok(done);
+    }
+    std::fs::rename(&from_abs, &to_abs)?;
+    Ok(done)
+}
+
+/// Whether the folder of `path` lists an entry spelled exactly like it.
+fn has_exact_name(path: &Path) -> std::io::Result<bool> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Ok(false);
+    };
+    for entry in std::fs::read_dir(parent)? {
+        if entry?.file_name() == name {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Move `abs` (an entry already known to exist inside `root`) under
@@ -424,30 +499,43 @@ pub fn delete_at(root: &Path, rel: &str, mode: &str) -> Result<(), VaultError> {
     Ok(())
 }
 
-/// Where `rel` itself lives when its last component is a symlink: the
-/// canonical parent joined with the link's name. `None` when it is not a
-/// link. The location must be inside the vault: a name reached through a
-/// folder link out of the vault is refused even if its target points back in.
-/// `rel` was already validated by `resolve_in_vault` (no `..`, no absolute).
-fn link_location(root: &Path, rel: &str) -> Result<Option<PathBuf>, VaultError> {
+/// Where the entry `rel` itself lives: the canonical parent joined with the
+/// last name as given. The location must be inside the vault: a name reached
+/// through a folder link out of the vault is refused even if its target points
+/// back in. `rel` was already validated by `resolve_in_vault` (no `..`, no
+/// absolute). `None` when `rel` names no entry (the vault root).
+fn location_of(root: &Path, rel: &str) -> Result<Option<PathBuf>, VaultError> {
     let lexical: PathBuf = Path::new(rel)
         .components()
         .filter(|c| matches!(c, std::path::Component::Normal(_)))
         .collect();
-    let joined = root.join(&lexical);
-    let (Some(parent), Some(name)) = (joined.parent(), joined.file_name()) else {
+    let (Some(parent), Some(name)) = (lexical.parent(), lexical.file_name()) else {
         return Ok(None);
     };
     // A link earlier in the path is a folder the name is reached through;
-    // canonicalizing the parent resolves those. Only the last one is removed.
-    let location = parent.canonicalize()?.join(name);
+    // canonicalizing the parent resolves those, never the last one.
+    let location = root.join(parent).canonicalize()?.join(name);
     if !location.starts_with(root) {
         return Err(VaultError::OutsideVault);
     }
-    let is_link = std::fs::symlink_metadata(&location)
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(false);
-    Ok(is_link.then_some(location))
+    Ok(Some(location))
+}
+
+/// [`location_of`] when the entry is a symlink, `None` when it is not.
+fn link_location(root: &Path, rel: &str) -> Result<Option<PathBuf>, VaultError> {
+    Ok(location_of(root, rel)?.filter(|location| {
+        std::fs::symlink_metadata(location).is_ok_and(|m| m.file_type().is_symlink())
+    }))
+}
+
+/// Whether two vault paths name one file: `./a.md`, another case on a disk that
+/// ignores it, or a symlink. Comparing the strings misses all three.
+pub(crate) fn is_same_file(root: &Path, a: &str, b: &str) -> bool {
+    a == b
+        || matches!(
+            (resolve_in_vault(root, a), resolve_in_vault(root, b)),
+            (Ok(a), Ok(b)) if a == b
+        )
 }
 
 #[cfg(test)]

@@ -449,7 +449,7 @@ fn copy_dir_recursive(
 #[tauri::command]
 pub async fn uninstall_plugin(state: Session, plugin_id: String) -> Result<(), VaultError> {
     crate::commands::helpers::blocking(move || {
-        with_root(&state, |root| {
+        crate::commands::helpers::jasper_job(&state, move |root| {
             let target = resolve_plugin_dir(root, &plugin_id)?;
             if !target.exists() {
                 return Ok(()); // idempotent no-op
@@ -470,7 +470,15 @@ pub async fn uninstall_plugin(state: Session, plugin_id: String) -> Result<(), V
 /// `InvalidPath` if the manifest id isn't a safe folder name.
 /// Atomically swap `tmp` into `target` by moving any existing `target` to
 /// `backup` first and restoring `backup` if renaming `tmp` fails.
-fn swap_dir_with_backup(tmp: &Path, target: &Path, backup: &Path) -> std::io::Result<()> {
+///
+/// With `keep_own`, files that only the old folder had (caches, user files the
+/// plugin wrote itself) move into the new one before the old one is deleted.
+fn swap_dir_with_backup(
+    tmp: &Path,
+    target: &Path,
+    backup: &Path,
+    keep_own: bool,
+) -> std::io::Result<()> {
     if backup.symlink_metadata().is_ok() {
         let _ = std::fs::remove_dir_all(backup);
     }
@@ -481,7 +489,14 @@ fn swap_dir_with_backup(tmp: &Path, target: &Path, backup: &Path) -> std::io::Re
     match std::fs::rename(tmp, target) {
         Ok(()) => {
             if had_existing {
-                let _ = std::fs::remove_dir_all(backup);
+                // The new version is in place either way. A failed move leaves
+                // the old folder on disk rather than deleting what is in it.
+                match keep_own.then(|| move_missing(backup, target, true)) {
+                    Some(Err(e)) => eprintln!("plugin files left in {backup:?}: {e}"),
+                    _ => {
+                        let _ = std::fs::remove_dir_all(backup);
+                    }
+                }
             }
             Ok(())
         }
@@ -494,6 +509,31 @@ fn swap_dir_with_backup(tmp: &Path, target: &Path, backup: &Path) -> std::io::Re
     }
 }
 
+/// Move entries of `old` that `new` does not have. Files of the release itself
+/// are not the plugin's own: a stylesheet dropped by the update must go.
+fn move_missing(old: &Path, new: &Path, top: bool) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(old)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let ty = entry.file_type()?;
+        if ty.is_symlink()
+            || (top
+                && [MANIFEST_FILE, MAIN_FILE, "styles.css"]
+                    .iter()
+                    .any(|f| name == *f))
+        {
+            continue;
+        }
+        let to = new.join(&name);
+        match to.symlink_metadata() {
+            Err(_) => std::fs::rename(entry.path(), &to)?,
+            Ok(there) if there.is_dir() && ty.is_dir() => move_missing(&entry.path(), &to, false)?,
+            Ok(_) => {} // shipped by the update
+        }
+    }
+    Ok(())
+}
+
 /// State-free core of [`install_plugin`]. Copies a validated local plugin
 /// folder into `<vault>/.jasper/plugins/<manifest.id>/`.
 ///
@@ -502,7 +542,11 @@ fn swap_dir_with_backup(tmp: &Path, target: &Path, backup: &Path) -> std::io::Re
 /// bundled in `src`) is quarantined as `data.json.bak` instead of staying active
 /// as `data.json` (Obsidian 1.15.1 parity: prevents a hostile synced vault from
 /// pre-configuring a newly-installed plugin). When already trusted (update),
-/// existing `data.json` is preserved if the update bundle does not ship one.
+/// existing `data.json` is preserved if the update bundle does not ship one, and
+/// so is every other file the plugin made itself.
+///
+/// Call it as a mutation-worker job (`helpers::jasper_job`): a `saveData` that
+/// lands between the copy and the swap would be lost with the old folder.
 pub(crate) fn install_plugin_from_dir(
     root: &Path,
     folder_path: &str,
@@ -586,7 +630,7 @@ pub(crate) fn install_plugin_from_dir(
                 std::process::id(),
                 nanos
             ));
-            swap_dir_with_backup(&tmp, &target, &backup)
+            swap_dir_with_backup(&tmp, &target, &backup, already_trusted)
         })
         .map_err(|e| {
             let _ = std::fs::remove_dir_all(&tmp); // don't leak the temp dir
@@ -626,7 +670,7 @@ pub async fn install_plugin(
 ) -> Result<InstalledPlugin, VaultError> {
     crate::commands::helpers::blocking(move || {
         let trusted_ids = trusted_ids_for_open_vault(&state);
-        with_root(&state, |root| {
+        crate::commands::helpers::jasper_job(&state, move |root| {
             let manifest = install_plugin_from_dir(root, &folder_path, &trusted_ids)?;
             let bytes = read_plugin_main(root, &manifest.id)?;
             let main_hash = sha256_hex(&bytes);
@@ -1559,6 +1603,38 @@ mod tests {
         assert!(!dest.join(DATA_BACKUP_FILE).exists());
     }
 
+    /// Plugins keep caches, indexes and user files in their own folder; an
+    /// update that replaced the folder deleted them.
+    #[test]
+    fn update_keeps_files_the_plugin_made_itself() {
+        let (_guard, root, _plugin_dir) = setup_vault();
+        let dest = plugins_dir(&root).join("own-files");
+        write_sample_plugin(&dest, "own-files");
+        fs::write(dest.join("styles.css"), "old").unwrap();
+        fs::create_dir_all(dest.join("cache/deep")).unwrap();
+        fs::write(dest.join("cache/deep/index.json"), "mine").unwrap();
+        fs::write(dest.join("cache/shipped.json"), "old").unwrap();
+        fs::write(dest.join("words.txt"), "mine").unwrap();
+
+        let src = tempfile::tempdir().unwrap();
+        write_sample_plugin(src.path(), "own-files");
+        fs::create_dir_all(src.path().join("cache")).unwrap();
+        fs::write(src.path().join("cache/shipped.json"), "new").unwrap();
+
+        let trusted = BTreeSet::from(["own-files".to_string()]);
+        install_plugin_from_dir(&root, &src.path().to_string_lossy(), &trusted).unwrap();
+
+        let read = |rel: &str| fs::read_to_string(dest.join(rel)).ok();
+        assert_eq!(read("words.txt").as_deref(), Some("mine"));
+        assert_eq!(read("cache/deep/index.json").as_deref(), Some("mine"));
+        assert_eq!(read("cache/shipped.json").as_deref(), Some("new"));
+        assert_eq!(read("styles.css"), None, "a dropped stylesheet must go");
+        let hidden = fs::read_dir(plugins_dir(&root)).unwrap().flatten();
+        assert!(!hidden
+            .map(|e| e.file_name())
+            .any(|n| n.to_string_lossy().contains(".bak-")));
+    }
+
     fn trusted_cfg(root: &Path) -> GlobalConfig {
         let mut cfg = GlobalConfig::default();
         cfg.trusted_plugins
@@ -1655,7 +1731,7 @@ mod tests {
         fs::create_dir_all(&target).unwrap();
         fs::write(target.join("main.js"), "original()").unwrap();
 
-        let res = swap_dir_with_backup(&missing_tmp, &target, &backup);
+        let res = swap_dir_with_backup(&missing_tmp, &target, &backup, true);
         assert!(res.is_err());
         assert_eq!(
             fs::read_to_string(target.join("main.js")).unwrap(),

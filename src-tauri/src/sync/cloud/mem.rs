@@ -11,6 +11,9 @@ use super::store::{ensure_key, ensure_prefix, Fetched, ObjectInfo, ObjectStore, 
 /// Key → bytes and the revision number they were written at.
 type Objects = BTreeMap<String, (Vec<u8>, u64)>;
 
+/// Something a test makes happen once, in the middle of a cycle.
+pub type Hook = Box<dyn FnOnce() + Send>;
+
 #[derive(Clone, Default)]
 pub struct MemStore {
     objects: Arc<Mutex<Objects>>,
@@ -22,6 +25,9 @@ pub struct MemStore {
     pub fail_puts: Arc<AtomicBool>,
     /// Flip on to make every `get` fail with a transport error.
     pub fail_gets: Arc<AtomicBool>,
+    /// Runs when the next version object is read: after the scan, before the
+    /// cycle touches the file that version belongs to.
+    pub on_version: Arc<Mutex<Option<Hook>>>,
 }
 
 impl MemStore {
@@ -60,6 +66,12 @@ impl ObjectStore for MemStore {
             return Err(StoreError::Io("injected get failure".into()));
         }
         self.gets.fetch_add(1, Ordering::Relaxed);
+        if key.contains("/v/") {
+            let hook = self.on_version.lock().unwrap().take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
         let objects = self.objects.lock().unwrap_or_else(|e| e.into_inner());
         let tag = &self.tag;
         Ok(objects.get(key).map(|(bytes, etag)| Fetched {

@@ -10,6 +10,7 @@ const SPEC_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 fn encodes_the_spec_example_and_round_trips_its_timestamp() {
     assert_eq!(encode(SPEC_TIME, &SPEC_RAND), SPEC_ID);
     assert_eq!(timestamp_ms(SPEC_ID), Some(SPEC_TIME));
+    assert_eq!(decode(SPEC_ID), Some((SPEC_TIME, SPEC_RAND)));
 }
 
 #[test]
@@ -72,4 +73,22 @@ fn now_is_strictly_monotonic_within_a_process() {
         );
         previous = id;
     }
+}
+
+#[test]
+fn ids_follow_the_ones_seen_elsewhere_but_not_into_the_far_future() {
+    // The remote is ahead of this clock: the next id still comes after it.
+    let ahead = encode(now_ms().unwrap() + 3_600_000, &[0xff; 10]);
+    observe(&ahead);
+    assert!(now().unwrap() > ahead);
+    let year_10889 = encode((1u64 << 48) - 1, &[0; 10]);
+    let too_far = encode(now_ms().unwrap() + MAX_AHEAD_MS + 60_000, &[0; 10]);
+    for id in [year_10889.as_str(), too_far.as_str(), "not an id"] {
+        observe(id);
+        assert!(now().unwrap() < too_far, "{id}");
+    }
+    // An old id does not turn anything back.
+    let latest = now().unwrap();
+    observe(SPEC_ID);
+    assert!(now().unwrap() > latest);
 }

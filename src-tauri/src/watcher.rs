@@ -139,6 +139,11 @@ pub(crate) fn start_vault_watcher(
             let Some(kind) = jasper_kind(&ev.kind) else {
                 continue;
             };
+            // Events were lost: whatever is on disk now may be news. Linux
+            // names no path then, macOS names the folder.
+            if ev.need_rescan() && ev.paths.is_empty() {
+                raw_batch.push((kind, String::new()));
+            }
             for path in &ev.paths {
                 let rel_path = match path.strip_prefix(&*root_for_cb) {
                     Ok(rel) => rel.to_string_lossy().replace('\\', "/"),
@@ -339,6 +344,17 @@ pub(crate) fn start_vault_watcher(
         revive_external_edits(&root_for_cb, &cache, &raw_batch, &mut to_emit, &gen);
         reindex_batch(&root_for_cb, &cache, &to_emit, &gen);
 
+        // The app's own writes go out separately, for open tabs only: no tree
+        // reload and no "changed externally" warning, but a tab still holding
+        // the text from before a link rewrite, a CLI edit or a save in another
+        // window would write it back over the new one.
+        let own = own_text_changes(&raw_batch, &to_emit);
+        if !own.is_empty() {
+            if let Err(e) = emit_if_live(&gen, &app, &owner, "vault://own-changes", &own) {
+                eprintln!("[watcher] own-changes emit error: {e:?}");
+            }
+        }
+
         // ONE event per debounced batch, regardless of which reindex path
         // ran. Per-file events made the frontend re-read and re-render the
         // whole tree once per file (a 500-file checkout = 500 reloads).
@@ -440,69 +456,6 @@ fn emit_if_live<S: Serialize + Clone>(
     crate::session::emit_to_session(app, owner, event, payload)
 }
 
-/// Bring the metadata cache up to date with one echo-filtered batch. Every
-/// cache write re-checks `gen` under the write lock.
-pub(crate) fn reindex_batch(
-    root_for_cb: &std::path::Path,
-    cache: &RwLock<MetadataCache>,
-    to_emit: &[(&'static str, String)],
-    gen: &WatchGen,
-) {
-    // #9: a bulk external change (git checkout, sync client writing
-    // hundreds of files) can flood one batch. Reindexing file-by-file
-    // serializes N lock+read cycles against every backlinks/graph/bases
-    // command; above a threshold do ONE full rebuild under a single lock.
-    // ponytail: fixed threshold; make adaptive only if bulk-change latency shows up.
-    let md_count = to_emit.iter().filter(|(_, p)| p.ends_with(".md")).count();
-    if md_count > WATCHER_REBUILD_THRESHOLD {
-        // #8: catch_unwind so a parse panic on one attacker-written file
-        // can't unwind out of the debouncer callback and silently kill
-        // watching for the rest of the session.
-        let res =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match MetadataCache::build(
-                root_for_cb,
-            ) {
-                Ok(fresh) => {
-                    let mut c = cache.write().unwrap_or_else(|e| e.into_inner());
-                    if gen.live() {
-                        *c = fresh;
-                    }
-                }
-                Err(e) => eprintln!("[watcher] bulk cache rebuild failed: {e:?}"),
-            }));
-        if res.is_err() {
-            eprintln!("[watcher] panic during bulk cache rebuild; watcher stays alive");
-        }
-    } else {
-        for (kind, rel_path) in to_emit {
-            if !rel_path.ends_with(".md") && !rel_path.ends_with(".canvas") {
-                continue;
-            }
-            // #8: same catch_unwind guard — a panic in index_path/parse
-            // (deep nesting, etc. on a synced/attacker-written file) must
-            // not unwind out of this callback and kill file watching.
-            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let mut c = cache.write().unwrap_or_else(|e| e.into_inner());
-                if !gen.live() {
-                    return;
-                }
-                match *kind {
-                    "removed" => c.remove_path(rel_path),
-                    "created" | "modified" => {
-                        if let Err(e) = c.index_path(root_for_cb, rel_path) {
-                            eprintln!("[watcher] cache reindex of {rel_path} failed: {e:?}");
-                        }
-                    }
-                    _ => {}
-                }
-            }));
-            if res.is_err() {
-                eprintln!("[watcher] panic reindexing {rel_path}; watcher stays alive");
-            }
-        }
-    }
-}
-
 /// Extract `<id>` when `rel` is `.jasper/plugins/<id>/data.json` (single segment).
 pub fn plugin_data_id(rel: &str) -> Option<&str> {
     let rest = rel.strip_prefix(".jasper/plugins/")?;
@@ -564,6 +517,34 @@ fn revive_external_edits<'a>(
     }
 }
 
+/// The notes and canvases of `batch` that echo suppression kept out of
+/// `to_emit`: files the app itself wrote.
+pub(crate) fn own_text_changes(
+    batch: &[(&str, String)],
+    to_emit: &[(&str, String)],
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (_, rel) in batch {
+        if (rel.ends_with(".md") || rel.ends_with(".canvas"))
+            && !rel.split('/').any(|seg| seg.starts_with('.'))
+            && !to_emit.iter().any(|(_, p)| p == rel)
+            && !out.contains(rel)
+        {
+            out.push(rel.clone());
+        }
+    }
+    out
+}
+
+/// Payload of `vault://entry-renamed`: the app renamed or moved an entry.
+/// Every window of the vault re-points its open tabs; a tab left on the old
+/// path can no longer save.
+#[derive(Debug, Clone, Serialize)]
+pub struct EntryRenamedPayload {
+    pub from: String,
+    pub to: String,
+}
+
 /// Filter a batch of filesystem events, skipping hidden files and echo writes.
 pub fn filter_watcher_batch<'a>(
     batch: &[(&'a str, String)],
@@ -585,6 +566,10 @@ pub fn filter_watcher_batch<'a>(
         .cloned()
         .collect()
 }
+
+#[path = "watcher_reindex.rs"]
+mod reindex;
+pub(crate) use reindex::reindex_batch;
 
 #[cfg(test)]
 #[path = "watcher_tests.rs"]

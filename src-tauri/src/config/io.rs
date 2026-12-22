@@ -37,13 +37,18 @@ pub const MAX_VAULT_JSON_SIZE: u64 = 1024 * 1024; // 1 MB
 /// `read_to_string` with regular-file check (rejects FIFOs/devices) and a
 /// read-time size cap for untrusted per-vault JSON.
 pub(crate) fn read_capped_json(path: &Path) -> Result<String, SettingsError> {
-    jasper_core::vault_io::read_regular_string_capped(path, MAX_VAULT_JSON_SIZE, "vault json")
-        .map_err(|e| match e {
-            crate::VaultError::NotFound => {
-                SettingsError::Io(std::io::Error::from(std::io::ErrorKind::NotFound).to_string())
-            }
-            other => SettingsError::Io(format!("{}: {other}", path.display())),
-        })
+    let read =
+        jasper_core::vault_io::read_regular_string_capped(path, MAX_VAULT_JSON_SIZE, "vault json");
+    super::note_load(
+        path,
+        matches!(read, Ok(_) | Err(crate::VaultError::NotFound)),
+    );
+    read.map_err(|e| match e {
+        crate::VaultError::NotFound => {
+            SettingsError::Io(std::io::Error::from(std::io::ErrorKind::NotFound).to_string())
+        }
+        other => SettingsError::Io(format!("{}: {other}", path.display())),
+    })
 }
 
 /// Atomic write via temp-then-rename so a crash never leaves a half-written
@@ -75,11 +80,29 @@ pub(crate) fn atomic_write_json(path: &Path, json: &str) -> Result<(), SettingsE
         .write(true)
         .create_new(true)
         .open(&tmp)?;
-    std::io::Write::write_all(&mut f, json.as_bytes())?;
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp); // best-effort: don't litter the config dir
-    })?;
+    // See `fsio::write::fill_tmp` for the permissions and the flush.
+    #[cfg(unix)]
+    if let Ok(meta) = std::fs::metadata(path) {
+        let _ = f.set_permissions(meta.permissions());
+    }
+    std::io::Write::write_all(&mut f, json.as_bytes())
+        .and_then(|()| f.sync_all())
+        .and_then(|()| super::aside::keep_if_unreadable(path))
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp); // best-effort: don't litter the config dir
+        })?;
     Ok(())
+}
+
+/// Read `jasper.json`, noting a failure so the next save keeps the file.
+pub(super) fn read_global(path: &Path) -> Result<GlobalConfig, SettingsError> {
+    let read = std::fs::read_to_string(path)
+        .map_err(SettingsError::from)
+        // serde(default) per field handles partial / older files.
+        .and_then(|raw| Ok(serde_json::from_str::<GlobalConfig>(&raw)?));
+    super::note_load(path, read.is_ok());
+    read
 }
 
 /// Load the global config from `jasper.json`.
@@ -92,9 +115,7 @@ pub fn load_global(app: &tauri::AppHandle) -> Result<GlobalConfig, SettingsError
     let path = json_path(&dir, GLOBAL_CONFIG_STEM);
 
     if path.exists() {
-        let raw = std::fs::read_to_string(&path)?;
-        // serde(default) per field handles partial / older files.
-        let mut cfg: GlobalConfig = serde_json::from_str(&raw)?;
+        let mut cfg = read_global(&path)?;
         super::datetime::sanitize(&mut cfg);
         return Ok(cfg);
     }

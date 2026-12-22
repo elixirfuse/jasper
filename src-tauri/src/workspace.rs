@@ -23,8 +23,14 @@ pub fn load(root: &Path) -> Result<WorkspaceState, SettingsError> {
         return Ok(WorkspaceState::default_tree());
     }
     let raw = crate::config::read_capped_json(&path)?;
-    Ok(serde_json::from_str::<WorkspaceState>(&raw)
-        .unwrap_or_else(|_| WorkspaceState::default_tree()))
+    Ok(
+        serde_json::from_str::<WorkspaceState>(&raw).unwrap_or_else(|_| {
+            // Valid JSON of a shape this version does not know (a newer
+            // Jasper on another device): the next save must keep it.
+            crate::config::note_load(&path, false);
+            WorkspaceState::default_tree()
+        }),
+    )
 }
 
 /// Atomic-write the full workspace document to `.jasper/workspace.json`.

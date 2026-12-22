@@ -43,6 +43,11 @@ pub enum Local {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Nothing,
+    /// Disk and remote already hold the same thing, reached without this
+    /// device: nothing to transfer, but the base must say so. A base left at
+    /// the earlier version makes a later deletion here look like "deleted
+    /// here, edited there", which brings the file back.
+    Agree,
     /// The remote changed and the local file did not: take the remote version.
     Download,
     /// Deleted on another device and untouched here.
@@ -165,6 +170,10 @@ pub fn decide(
                 prev_path: None,
             },
             Local::Unchanged => DeleteLocal,
+            // Deleted on both sides. A base that still lists the file would
+            // take it for untouched, and delete it, when it is put back from
+            // a trash or a backup with the size and time it had.
+            Local::Missing if base.is_some_and(|b| !b.deleted) => Agree,
             _ => Nothing,
         };
     }
@@ -174,7 +183,7 @@ pub fn decide(
         Local::Unchanged | Local::Missing => Download,
         Local::Changed {
             hash: Some(hash), ..
-        } if *hash == remote.hash => Nothing,
+        } if *hash == remote.hash => Agree,
         Local::Changed { .. } if is_markdown(path) && base.is_some_and(|b| !b.deleted) => {
             let b = base.unwrap_or_else(|| unreachable!("guarded by the arm"));
             Merge {
@@ -253,7 +262,7 @@ pub fn build(input: &PlanInput) -> Plan {
                 match hash_of(io, path, max_bytes) {
                     Ok(hash) => {
                         if remote.is_some_and(|r| r.hash == hash) {
-                            action = Action::Nothing;
+                            action = Action::Agree;
                         }
                         local = Local::Changed {
                             stat,

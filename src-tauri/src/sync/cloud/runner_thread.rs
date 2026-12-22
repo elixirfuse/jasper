@@ -378,9 +378,10 @@ pub(super) fn run(ctx: Context) {
     *ctx.shared.store.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
-/// Whether a cycle changed any file, in the vault or on the remote.
+/// Whether a cycle changed any file, in the vault or on the remote, or what
+/// this device remembers of one ([`mark`] sees only the number of entries).
 fn report_touched(outcome: &Outcome) -> bool {
-    matches!(outcome, Outcome::Ran(report) if report.changes() + report.failed > 0)
+    matches!(outcome, Outcome::Ran(report) if report.changes() + report.failed + report.agreed > 0)
 }
 
 #[cfg(test)]

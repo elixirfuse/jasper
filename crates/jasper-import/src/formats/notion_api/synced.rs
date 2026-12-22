@@ -7,7 +7,8 @@
 //! post-import pass resolves (their notes may live anywhere).
 
 use serde_json::Value as Json;
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 
 use crate::time::FileTimes;
 use crate::util;
@@ -95,24 +96,20 @@ fn create_synced_block_file(
     } else {
         format!("{}/{file_name}", cc.folder)
     };
+    // Mentions are linked per file, so this note collects its own.
+    let mentions = RefCell::new(HashSet::new());
     let mut child_cc = cc.clone();
-    child_cc.file = file_path.clone();
+    child_cc.mentions = &mentions;
+    child_cc.file = file_path;
     child_cc.in_synced_block = true;
     child_cc.for_children_only = false;
     child_cc.indent = 0;
     let markdown = convert_blocks(&children, &child_cc, counters);
 
-    // Child pages/databases reached through this note resolve later.
+    // Child pages/databases reached through this note resolve later, once
+    // the write below has settled which file it landed in.
     let page_ids = richtext::extract_placeholder_ids(&markdown, "SYNCED_CHILD_PAGE");
     let db_ids = richtext::extract_placeholder_ids(&markdown, "SYNCED_CHILD_DATABASE");
-    let path_without_ext = file_path
-        .strip_suffix(".md")
-        .unwrap_or(&file_path)
-        .to_string();
-    if !page_ids.is_empty() || !db_ids.is_empty() {
-        cc.run
-            .note_synced_children(&path_without_ext, page_ids, db_ids);
-    }
 
     let mut frontmatter = serde_json::Map::new();
     frontmatter.insert("notion-id".into(), Json::from(block_id));
@@ -137,11 +134,15 @@ fn create_synced_block_file(
     if outcome.written() {
         cc.ctx.report_note_success(&title);
     }
-    Ok(outcome
+    cc.run.record_mentions(outcome.path(), &mentions.borrow());
+    let path_without_ext = outcome
         .path()
         .strip_suffix(".md")
         .unwrap_or(outcome.path())
-        .to_string())
+        .to_string();
+    cc.run
+        .note_synced_children(&path_without_ext, page_ids, db_ids);
+    Ok(path_without_ext)
 }
 
 fn block_type_of(block: &Json) -> Option<&str> {

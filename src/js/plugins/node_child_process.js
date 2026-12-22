@@ -14,6 +14,14 @@
   const DEFAULT_MAX_BUFFER = 10 * 1024 * 1024;
   const _activeProcs = new Map();
   let _execListenerReady = null;
+  // A fast program's events arrive before the reply that names its id, so
+  // while a spawn is in flight events for unknown ids are held.
+  let _spawnsPending = 0;
+  const _earlyEvents = new Map();
+
+  function _spawnSettled() {
+    if (--_spawnsPending === 0) _earlyEvents.clear();
+  }
 
   function _getBuffer() {
     return window.__jasperNodePolyfills?.Buffer || Uint8Array;
@@ -57,6 +65,10 @@
       if (!p || !p.procId) return;
       const proc = _activeProcs.get(p.procId);
       if (proc) proc._handleEvent(p);
+      else if (_spawnsPending > 0) {
+        if (!_earlyEvents.has(p.procId)) _earlyEvents.set(p.procId, []);
+        _earlyEvents.get(p.procId).push(p);
+      }
     }).catch((err) => {
       _execListenerReady = null;
       console.warn('[plugins] exec event listener failed:', err);
@@ -133,6 +145,8 @@
           if (this._closed) return;
           this._closed = true;
           this.exitCode = ev.code !== undefined ? ev.code : null;
+          this.signalCode = ev.signal || null;
+          if (ev.timedOut) this.killed = true; // as Node does for `timeout`
           _activeProcs.delete(this._procId);
           this.stdout.push(null);
           this.stderr.push(null);
@@ -144,9 +158,8 @@
         }
       }
 
-      kill(signal) {
+      kill() {
         this.killed = true;
-        this.signalCode = typeof signal === 'string' ? signal : 'SIGTERM';
         if (this._procId && window.__TAURI__?.core?.invoke) {
           window.__TAURI__.core.invoke('plugin_exec_kill', { procId: this._procId }).catch(() => {});
         } else {
@@ -187,15 +200,22 @@
 
       child._ready = (async () => {
         await _ensureExecListener();
-        const res = await window.__TAURI__.core.invoke('plugin_exec_spawn', {
-          pluginId,
-          req,
-        });
-        child._procId = res.procId;
-        child.pid = res.pid;
-        _activeProcs.set(res.procId, child);
-        child.emit('spawn');
-        if (child._pendingKill) child.kill(child.signalCode);
+        _spawnsPending++;
+        try {
+          const res = await window.__TAURI__.core.invoke('plugin_exec_spawn', {
+            pluginId,
+            req,
+          });
+          child._procId = res.procId;
+          child.pid = res.pid;
+          _activeProcs.set(res.procId, child);
+          child.emit('spawn');
+          for (const ev of _earlyEvents.get(res.procId) || []) child._handleEvent(ev);
+          _earlyEvents.delete(res.procId);
+        } finally {
+          _spawnSettled();
+        }
+        if (child._pendingKill) child.kill();
       })().catch((err) => {
         const out = err instanceof Error ? err : new Error(err?.message || String(err));
         child.emit('error', out);
@@ -247,11 +267,16 @@
       child.stdout.on('data', (c) => { if (checkCap(c.length, false)) outChunks.push(c); });
       child.stderr.on('data', (c) => { if (checkCap(c.length, true)) errChunks.push(c); });
       child.on('error', (err) => { spawnErr = err; });
-      child.on('close', (code) => {
+      child.on('close', (code, signal) => {
         if (spawnErr) finish(spawnErr);
-        else if (code !== 0 && code !== null) {
-          const e = new Error(`Command failed with exit code ${code}`);
+        // No exit code means a signal ended it: that is not success.
+        else if (code !== 0) {
+          const e = new Error(code === null
+            ? `Command was killed${signal ? ` (${signal})` : ''}`
+            : `Command failed with exit code ${code}`);
           e.code = code;
+          e.signal = signal || null;
+          e.killed = child.killed;
           finish(e);
         } else {
           finish(null);

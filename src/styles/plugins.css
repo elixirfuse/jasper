@@ -28,6 +28,7 @@
   white-space: pre-wrap;
   cursor: pointer;
 }
+.notice-container .notice.mod-conflict { cursor: default; }
 .notice-button-container { display: flex; gap: 8px; margin-top: 8px; }
 .notice-container .notice-cta { color: var(--accent); font-weight: 600; }
 

@@ -16,7 +16,8 @@ use serde::{Deserialize, Serialize};
 use super::config::{PublishSite, SiteOptions};
 use super::diff::{sha256_hex, MAX_PUBLISH_FILE_SIZE};
 use super::manifest::{
-    load_manifest, remove_snapshot, save_manifest, write_snapshot, PublishManifest, PublishedEntry,
+    load_manifest, read_snapshot, remove_snapshot, save_manifest, write_snapshot, PublishManifest,
+    PublishedEntry,
 };
 use super::site_assets::{PUBLISH_SITE_CSS, PUBLISH_SITE_JS};
 use crate::metadata::resolve_target;
@@ -68,7 +69,7 @@ pub fn apply_publish_changes(
 ) -> Result<PublishApplySummary, VaultError> {
     let vault_canon = vault_root.canonicalize()?;
     let out_canon = output_dir.canonicalize()?;
-    let mut manifest = load_manifest(&out_canon, &site.id);
+    let mut manifest = load_manifest(&out_canon, &site.id)?;
     manifest.site_id = site.id.clone();
 
     let total = actions.len();
@@ -156,7 +157,7 @@ pub fn rebuild_site(
     site: &PublishSite,
     cache: &MetadataCache,
 ) -> Result<(), VaultError> {
-    let mut manifest = load_manifest(output_dir, &site.id);
+    let mut manifest = load_manifest(output_dir, &site.id)?;
     if manifest.files.is_empty() {
         return Ok(());
     }
@@ -265,6 +266,19 @@ fn compute_output_rel(rel: &str, is_note: bool, permalink: Option<&str>) -> Stri
     format!("{stem}.html")
 }
 
+/// The text of a note as it was last published, NOT as it is in the vault: the
+/// user picks what to publish, and a rebuild must not leak the drafts of notes
+/// they left out. A site without a usable snapshot (its folder was cleaned up)
+/// falls back to the live note only while that is still the published version.
+fn published_text(vault_root: &Path, output_dir: &Path, entry: &PublishedEntry) -> Option<String> {
+    if let Ok(bytes) = read_snapshot(output_dir, &entry.path, crate::fsio::MAX_TEXT_FILE_SIZE) {
+        return String::from_utf8(bytes).ok();
+    }
+    jasper_core::vault_io::read_file_at(vault_root, &entry.path)
+        .ok()
+        .filter(|text| sha256_hex(text.as_bytes()) == entry.sha256)
+}
+
 fn rebuild_site_with_manifest(
     vault_root: &Path,
     output_dir: &Path,
@@ -352,7 +366,7 @@ fn rebuild_site_with_manifest(
 
     for path in &note_paths {
         let entry = &manifest.files[path];
-        let Ok(markdown) = jasper_core::vault_io::read_file_at(vault_root, path) else {
+        let Some(markdown) = published_text(vault_root, &out_canon, entry) else {
             continue;
         };
         let fm = extract_frontmatter(&markdown);

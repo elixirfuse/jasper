@@ -454,44 +454,41 @@ pub async fn publish_apply_changes(
     actions: Vec<ChangeAction>,
 ) -> Result<PublishApplySummary, VaultError> {
     let (root, _, site, out_dir) = resolve_site_and_dir(&state, site_id.as_deref())?;
-    let cancel = Arc::new(AtomicBool::new(false));
-    {
-        let mut slot = state
-            .publish
-            .running_cancel
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if slot.is_some() {
-            return Err(VaultError::AlreadyExists);
-        }
-        *slot = Some(Arc::clone(&cancel));
-    }
+    let cancel = state.publish.begin_run().ok_or(VaultError::AlreadyExists)?;
+    let run = RunningPublish {
+        state: state.clone(),
+        cancel,
+    };
 
     let cache_snapshot = with_cache_read(&state, |c| Ok(c.clone()))?;
-    let cancel_bg = Arc::clone(&cancel);
-    let app_bg = app.clone();
-    let res = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
+        let run = run; // freed when the work itself ends, also by a panic
         apply_publish_changes(
             &root,
             &out_dir,
             &site,
             &cache_snapshot,
             &actions,
-            &cancel_bg,
+            &run.cancel,
             |ev| {
-                let _ = app_bg.emit("publish://progress", &ev);
+                let _ = app.emit("publish://progress", &ev);
             },
         )
     })
     .await
-    .map_err(|e| VaultError::Io(e.to_string()))?;
+    .map_err(|e| VaultError::Io(e.to_string()))?
+}
 
-    *state
-        .publish
-        .running_cancel
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = None;
-    res
+/// Frees the session's publish slot on every way out.
+struct RunningPublish {
+    state: Session,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for RunningPublish {
+    fn drop(&mut self) {
+        self.state.publish.end_run(&self.cancel);
+    }
 }
 
 #[tauri::command]
@@ -619,7 +616,7 @@ pub async fn publish_open_preview(
     let (_, _, site, out_dir) = resolve_site_and_dir(&state, site_id.as_deref())?;
     let suffix = match path {
         Some(rel) if !rel.trim().is_empty() => {
-            let manifest = crate::publish::load_manifest(&out_dir, &site.id);
+            let manifest = crate::publish::load_manifest(&out_dir, &site.id)?;
             let page_rel = manifest
                 .files
                 .get(&rel)

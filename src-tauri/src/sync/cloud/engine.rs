@@ -18,6 +18,7 @@ use super::plan::{self, Action, Plan};
 use super::remote::{self, RemoteCache, RemoteView};
 use super::state::{SyncSettings, SyncState, PAUSE_EMPTY_VAULT, PAUSE_MASS_DELETION};
 use super::store::{ObjectStore, StoreError};
+use super::ulid;
 
 /// Deletions in one cycle must exceed both this number and half of the last
 /// synced set before sync stops and asks.
@@ -30,6 +31,9 @@ pub struct CycleReport {
     pub deleted: u32,
     pub merged: u32,
     pub failed: u32,
+    /// Paths whose base moved to a remote version. Counted apart because it
+    /// may be all a cycle did: no file moved, yet the state must be saved.
+    pub agreed: u32,
     /// Paths created, changed or removed on disk by this cycle.
     pub touched: Vec<String>,
     /// A file was still being written or throttled: look again shortly.
@@ -82,6 +86,11 @@ pub fn run_cycle(
             };
         }
     };
+    // Every version written below replaces one of these or comes after it, so
+    // its id has to be the greater one whatever this device's clock says.
+    if let Some(newest) = view.entries.values().map(|entry| &entry.id).max() {
+        ulid::observe(newest);
+    }
 
     let scan = match io.scan(&settings.filter) {
         Ok(scan) => scan,
@@ -209,3 +218,7 @@ mod safety_tests;
 #[cfg(test)]
 #[path = "engine_case_tests.rs"]
 mod case_tests;
+
+#[cfg(test)]
+#[path = "engine_race_tests.rs"]
+mod race_tests;

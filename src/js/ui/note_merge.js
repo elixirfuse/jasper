@@ -116,11 +116,12 @@ async function _confirmAndMerge(sources, target, createTarget) {
   const mode = (state.vaultConfig && state.vaultConfig.delete_mode) || 'system';
   let report;
   try {
-    report = await api.mergeNotes(sources, target, createTarget, mode);
+    report = await _mergeWithOpenTabs(sources, target, () => api.mergeNotes(sources, target, createTarget, mode));
   } catch (err) {
     showToast(I18n.t('merge.failed', { message: (err && (err.message || err.code)) || String(err) }));
     return null;
   }
+  if (!report) return null; // a note could not be saved; saveActiveTab said so
   const problems = (report.sources || []).filter(s => s.error);
   const merged = (report.sources || []).filter(s => s.merged).length;
   if (problems.length) {

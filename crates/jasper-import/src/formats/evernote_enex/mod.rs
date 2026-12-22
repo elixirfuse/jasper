@@ -28,7 +28,7 @@ mod xml;
 
 use crate::context::ImportContext;
 use crate::error::Result;
-use crate::formats::base::ImporterBase;
+use crate::formats::base::{ImporterBase, NoteWrite};
 use crate::formats::{FormatId, FormatImporter};
 use crate::html_to_md::{html_to_markdown_with_options, HtmlToMarkdownOptions};
 use crate::model::{SourceFile, SourceRoot};
@@ -38,7 +38,7 @@ use crate::util;
 use crate::vault::VaultWriter;
 use links::{apply_links, prepare_content, PreparedLink};
 use model::{note_from_element, EnexNote, EnexResource};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// Importer for Evernote ENEX exports.
 pub struct EvernoteEnexImporter;
@@ -101,9 +101,6 @@ struct EnexRun<'a> {
     /// Sanitized note title -> planned path (`None` = ambiguous title).
     planned: HashMap<String, Option<String>>,
     drafts: Vec<NoteDraft>,
-    /// Paths of `drafts`, so planning a note is a set lookup rather than
-    /// a scan of every earlier draft per candidate name.
-    draft_paths: HashSet<String>,
     /// Desired path -> first sibling suffix not yet known to be taken.
     /// Taken names only accumulate during a run, so the next search for
     /// the same name resumes here instead of retrying ` 1`, ` 2`... (that
@@ -111,7 +108,10 @@ struct EnexRun<'a> {
     next_suffix: HashMap<String, u32>,
 }
 
+// The HTML importer reads inline `data:` images with the same helpers.
+pub(crate) use md5::decode_base64;
 use metadata::RunSettings;
+pub(crate) use metadata::{parse_data_url, percent_decode};
 
 impl<'a> EnexRun<'a> {
     fn new(
@@ -131,7 +131,6 @@ impl<'a> EnexRun<'a> {
             settings: metadata::RunSettings::from_options(opts),
             planned: HashMap::new(),
             drafts: Vec::new(),
-            draft_paths: HashSet::new(),
             next_suffix: HashMap::new(),
         })
     }
@@ -316,7 +315,6 @@ impl<'a> EnexRun<'a> {
             body
         );
 
-        self.draft_paths.insert(planned_path.clone());
         self.drafts.push(NoteDraft {
             title,
             path: planned_path,
@@ -332,46 +330,39 @@ impl<'a> EnexRun<'a> {
     /// Reserve the destination for one note under the run's duplicate
     /// handling, returning the planned path and whether writing is
     /// skipped. The derivation mirrors what actually lands: planned paths
-    /// are written directly in the write phase.
+    /// are written directly in the write phase. The path is claimed here,
+    /// not at the write, because claims ignore case: titles differing only
+    /// in case name one file on macOS and Windows.
     fn plan_note(&mut self, title: &str, parent: &str) -> (String, bool) {
         let file_name = self.base.note_file_name(title, parent);
         let desired = metadata::join_path(parent, &file_name);
         let start = self.next_suffix.get(&desired).copied().unwrap_or(1);
-        let taken = |candidate: &str| -> bool {
-            self.draft_paths.contains(candidate) || self.base.is_taken(self.vault, candidate)
-        };
+        let claimed = |candidate: &str| -> bool { self.base.has_claimed(candidate) };
+        let taken = |candidate: &str| -> bool { self.base.is_taken(self.vault, candidate) };
 
-        let (planned, next) = match self.duplicates {
-            DuplicateHandling::Skip => {
-                if taken(&desired) {
-                    ((desired.clone(), true), None)
-                } else {
-                    ((desired.clone(), false), None)
-                }
-            }
-            DuplicateHandling::Update => {
-                // Overwrite the existing note; a second draft with the
-                // same destination gets its own sibling.
-                if self.draft_paths.contains(&desired) {
-                    let (path, next) = metadata::next_free(parent, &desired, start, &taken);
-                    ((path, false), Some(next))
-                } else {
-                    ((desired.clone(), false), None)
-                }
-            }
-            DuplicateHandling::CreateCopy => {
-                if taken(&desired) {
-                    let (path, next) = metadata::next_free(parent, &desired, start, &taken);
-                    ((path, false), Some(next))
-                } else {
-                    ((desired.clone(), false), None)
-                }
-            }
+        // An earlier note of this run always keeps its file. A file already
+        // on disk only costs a new name when copies were asked for.
+        let occupied = match self.duplicates {
+            DuplicateHandling::CreateCopy => taken(&desired),
+            DuplicateHandling::Skip | DuplicateHandling::Update => claimed(&desired),
         };
-        if let Some(next) = next {
+        let planned = if occupied {
+            // Skip looks past this run's notes only, so a re-import finds
+            // the sibling it wrote last time instead of adding another.
+            let blocked: &dyn Fn(&str) -> bool = if self.duplicates == DuplicateHandling::Skip {
+                &claimed
+            } else {
+                &taken
+            };
+            let (path, next) = metadata::next_free(parent, &desired, start, blocked);
             self.next_suffix.insert(desired, next);
-        }
-        planned
+            path
+        } else {
+            desired
+        };
+        self.base.claim(&planned);
+        let skip_write = self.duplicates == DuplicateHandling::Skip && self.vault.exists(&planned);
+        (planned, skip_write)
     }
 
     /// Write one resource (base64 payload) to the attachments folder,
@@ -552,36 +543,27 @@ impl<'a> EnexRun<'a> {
     }
 
     /// Write every drafted note at its planned path. Notes planned onto
-    /// existing content under `Skip` are reported, not written.
+    /// existing content under `Skip`, and notes edited in the vault since
+    /// the last import under `Update`, are reported, not written.
     fn write_drafts(&mut self) {
         for draft in std::mem::take(&mut self.drafts) {
-            if draft.skip_write {
-                self.ctx
-                    .report_skipped(&draft.title, Some("already in vault".into()));
-                continue;
-            }
-            let content = self.base.apply_note_template(
+            let earlier = draft.skip_write
+                || (self.duplicates == DuplicateHandling::Update && self.vault.exists(&draft.path));
+            let extra = NoteWrite {
+                times: draft.times,
+                ..Default::default()
+            };
+            match self.base.write_planned_note(
+                self.ctx,
+                self.vault,
                 &draft.title,
                 &draft.path,
+                earlier,
                 &draft.markdown,
-                None,
-                draft.times,
-            );
-            if self.duplicates == DuplicateHandling::Update {
-                if let Ok(old) = self.vault.read_file(&draft.path) {
-                    if old == content.as_bytes() {
-                        continue; // unchanged: nothing to write, nothing to report
-                    }
-                }
-            }
-            match self
-                .vault
-                .write_file(&draft.path, content.as_bytes(), draft.times)
-            {
-                Ok(()) => {
-                    self.base.claim(&draft.path);
-                    self.ctx.report_note_success(&draft.path);
-                }
+                extra,
+            ) {
+                Ok(outcome) if outcome.written() => self.ctx.report_note_success(&draft.path),
+                Ok(_) => {} // unchanged, or skipped and already reported
                 Err(err) => self.ctx.report_failed_err(&draft.path, err),
             }
         }

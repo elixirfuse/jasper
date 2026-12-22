@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use crate::context::ImportContext;
 use crate::error::{ImportError, Result};
 use crate::formats::base::ImporterBase;
+use crate::options::DuplicateHandling;
 use crate::time::FileTimes;
 use crate::util;
 use crate::vault::{normalize_vault_path, VaultWriter};
@@ -198,21 +199,41 @@ pub(crate) fn import_database_core(
         Vec::new()
     };
 
+    // Settled before the rows, which link to the view by name. A copy goes
+    // beside the earlier import's view, because the user may have edited it;
+    // the other modes only step past another database of this run.
+    let mut view_name = sanitized_title.clone();
+    let mut copies = 0u32;
+    let base_file_path = loop {
+        let path = normalize_vault_path(&format!("{database_folder}/{view_name}.base"))?;
+        let taken = match base.duplicates() {
+            DuplicateHandling::CreateCopy => base.is_taken(vault, &path),
+            DuplicateHandling::Skip | DuplicateHandling::Update => base.has_claimed(&path),
+        };
+        if !taken {
+            break path;
+        }
+        copies += 1;
+        view_name = format!("{sanitized_title} {copies}");
+    };
+    base.claim(&base_file_path);
     let base_content = generate_base_file_content(
-        &sanitized_title,
+        &view_name,
         &properties,
         run.options.formula_strategy,
         &run.options.database_property,
         &views,
         &run.options.cover_property,
     );
-    let base_file_path =
-        normalize_vault_path(&format!("{database_folder}/{sanitized_title}.base"))?;
-    vault.write_file(
-        &base_file_path,
-        base_content.as_bytes(),
-        FileTimes::default(),
-    )?;
+    if base.duplicates() == DuplicateHandling::Skip && vault.exists(&base_file_path) {
+        ctx.report_skipped(&base_file_path, Some("already exists".to_string()));
+    } else {
+        vault.write_file(
+            &base_file_path,
+            base_content.as_bytes(),
+            FileTimes::default(),
+        )?;
+    }
 
     // Register before walking rows: a row can hold this database again.
     let info = DatabaseInfo {
@@ -232,7 +253,7 @@ pub(crate) fn import_database_core(
         run.remember_database_info(&id, info.clone());
     }
 
-    let base_file_tag = format!("{}.base", sanitized_title);
+    let base_file_tag = format!("{view_name}.base");
     for page in &pages {
         if ctx.should_stop() {
             return Err(ImportError::Cancelled);

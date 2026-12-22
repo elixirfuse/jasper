@@ -81,7 +81,6 @@ struct BearRun<'a> {
     flatten_tags: bool,
     tags_as_properties: bool,
     attachment_map: HashMap<String, String>,
-    used_attachment_paths: HashSet<String>,
     written_attachment_paths: HashSet<String>,
     id_mapping: Vec<(Option<String>, IdMappingEntry)>,
 }
@@ -182,7 +181,6 @@ impl BearImporter {
             flatten_tags: run_options.flatten_tags,
             tags_as_properties: run_options.tags_as_properties,
             attachment_map: HashMap::new(),
-            used_attachment_paths: HashSet::new(),
             written_attachment_paths: HashSet::new(),
             id_mapping: Vec::new(),
         };
@@ -264,26 +262,13 @@ impl<'a> BearRun<'a> {
             return Ok(existing.clone());
         }
 
-        let folder = self.attachments_folder.clone();
-        let used = &self.used_attachment_paths;
-        let vault = self.vault;
-        let base = &self.base;
-        let name = crate::vault::base_name(&normalized).to_string();
-        let name = util::available_file_name(&name, |candidate| {
-            let full = if folder.is_empty() {
-                candidate.to_string()
-            } else {
-                format!("{folder}/{candidate}")
-            };
-            base.is_taken(vault, &full) || used.contains(&full)
-        });
-        let stripped = name.replace(':', "");
-        let output = if folder.is_empty() {
-            stripped
-        } else {
-            format!("{folder}/{stripped}")
-        };
-        self.used_attachment_paths.insert(output.clone());
+        // Strip before searching for a free name: the search must judge the
+        // name that is written. The claim ignores case, as vault disks do.
+        let name = crate::vault::base_name(&normalized).replace(':', "");
+        let output = self
+            .base
+            .unique_path(self.vault, &self.attachments_folder, &name);
+        self.base.claim(&output);
         self.attachment_map.insert(normalized, output.clone());
         Ok(output)
     }

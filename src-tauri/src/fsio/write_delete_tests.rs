@@ -1,9 +1,9 @@
 //! `delete_at` refusals the plugin adapter's permanent delete relies on
 //! (`adapter.remove` / `adapter.rmdir` in `src/js/obsidian/adapter.js`).
 
-use super::{delete_at, VaultError};
+use super::{delete_at, rename_at, write_file_at, VaultError};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 fn vault() -> (TempDir, PathBuf) {
@@ -171,4 +171,83 @@ fn delete_refuses_a_link_whose_location_is_outside_the_vault() {
         "deleted through an outside link"
     );
     assert!(fs::symlink_metadata(outside.path().join("back.md")).is_ok());
+}
+
+// ── Atomic writes and renames ───────────────────────────
+
+#[cfg(unix)]
+#[test]
+fn a_save_keeps_the_files_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_tmp, root) = vault();
+    let note = root.join("private.md");
+    fs::write(&note, "a").unwrap();
+    fs::set_permissions(&note, fs::Permissions::from_mode(0o600)).unwrap();
+    write_file_at(&root, "private.md", "b", Some(1_600_000_000_000)).unwrap();
+    assert_eq!(fs::read_to_string(&note).unwrap(), "b");
+    assert_eq!(note.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+#[test]
+fn a_refused_mtime_leaves_the_old_text() {
+    let (_tmp, root) = vault();
+    fs::write(root.join("n.md"), "old").unwrap();
+    assert!(write_file_at(&root, "n.md", "new", Some(u128::MAX)).is_err());
+    assert_eq!(fs::read_to_string(root.join("n.md")).unwrap(), "old");
+    assert!(names(&root).iter().all(|n| !n.contains("tmp")));
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn a_case_only_rename_changes_the_name_on_disk() {
+    let (_tmp, root) = vault();
+    fs::create_dir(root.join("sub")).unwrap();
+    fs::write(root.join("sub/foo.md"), "x").unwrap();
+    let res = rename_at(&root, "sub/foo.md", "sub/Foo.md").unwrap();
+    assert_eq!(names(&root.join("sub")), ["Foo.md"]);
+    assert_eq!(
+        (res.old_rel.as_str(), res.new_rel.as_str()),
+        ("sub/foo.md", "sub/Foo.md")
+    );
+    let res = rename_at(&root, "sub", "Sub").unwrap();
+    assert_eq!(res.new_rel, "Sub");
+    assert!(names(&root).contains(&"Sub".to_string()));
+    // Another note is never replaced, whatever its name's case.
+    fs::write(root.join("a.md"), "a").unwrap();
+    fs::write(root.join("B.md"), "b").unwrap();
+    assert!(matches!(
+        rename_at(&root, "a.md", "B.md"),
+        Err(VaultError::AlreadyExists)
+    ));
+    assert_eq!(fs::read_to_string(root.join("B.md")).unwrap(), "b");
+}
+
+#[cfg(unix)]
+#[test]
+fn renaming_a_link_moves_the_link_not_its_target() {
+    let (_tmp, root) = vault();
+    fs::write(root.join("real.md"), "x").unwrap();
+    std::os::unix::fs::symlink(root.join("real.md"), root.join("link.md")).unwrap();
+    let res = rename_at(&root, "link.md", "moved.md").unwrap();
+    assert_eq!(
+        (res.old_rel.as_str(), res.new_rel.as_str()),
+        ("link.md", "moved.md")
+    );
+    assert!(root.join("real.md").is_file());
+    assert!(root
+        .join("moved.md")
+        .symlink_metadata()
+        .unwrap()
+        .is_symlink());
+    // The link resolves to its target, which must not count as "same file".
+    assert!(rename_at(&root, "moved.md", "real.md").is_err());
+    assert_eq!(fs::read_to_string(root.join("real.md")).unwrap(), "x");
 }

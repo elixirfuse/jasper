@@ -311,3 +311,37 @@ fn a_note_recording_another_record_is_not_overwritten() {
     let copy = String::from_utf8(vault.read_file("Airtable/B/T/Old 1.md").unwrap()).unwrap();
     assert!(copy.starts_with("---\nairtable-id: rec1\n"), "{copy}");
 }
+
+#[test]
+fn skip_mode_keeps_an_edited_table_view() {
+    use crate::options::DuplicateHandling;
+    let vault = MemoryVaultWriter::new();
+    let opts = with_duplicates(DuplicateHandling::Skip);
+    run_import(one_record("Old"), &opts, &vault).expect("first import");
+    vault
+        .write_file("Airtable/B/T/T.base", b"my view", Default::default())
+        .unwrap();
+    run_import(one_record("Old"), &opts, &vault).expect("second import");
+    assert_eq!(vault.read_file("Airtable/B/T/T.base").unwrap(), b"my view");
+    assert!(!vault.exists("Airtable/B/T/T 1.base"));
+}
+
+#[test]
+fn copy_mode_writes_a_fresh_table_view_that_its_records_link_to() {
+    use crate::options::DuplicateHandling;
+    let vault = MemoryVaultWriter::new();
+    let opts = with_duplicates(DuplicateHandling::CreateCopy);
+    run_import(one_record("Old"), &opts, &vault).expect("first import");
+    vault
+        .write_file("Airtable/B/T/T.base", b"my view", Default::default())
+        .unwrap();
+    run_import(one_record("Old"), &opts, &vault).expect("second import");
+    assert_eq!(vault.read_file("Airtable/B/T/T.base").unwrap(), b"my view");
+
+    // The view selects records by the path they link to, so the copy's
+    // records and the copy's filter must both name the new file.
+    let view = String::from_utf8(vault.read_file("Airtable/B/T/T 1.base").unwrap()).unwrap();
+    assert!(view.contains("link(\"Airtable/B/T/T 1.base\")"), "{view}");
+    let note = String::from_utf8(vault.read_file("Airtable/B/T/Old 1.md").unwrap()).unwrap();
+    assert!(note.contains("[[Airtable/B/T/T 1.base]]"), "{note}");
+}

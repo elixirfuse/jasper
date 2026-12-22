@@ -1325,6 +1325,136 @@ fn imports_database_with_base_file_and_row_notes() {
     );
 }
 
+/// One `Movies` database with a single row.
+fn movies_router() -> Router {
+    Router::new(move |req| {
+        let path = path_of(req);
+        if path == "search" {
+            return Some(ok_json(list_page(vec![movies_search_item()], false, None)));
+        }
+        if path.starts_with("data_sources/11111111") && path.ends_with("/query") {
+            let row = movie_row("row-1", "The Long Way", 2019);
+            return Some(ok_json(list_page(vec![row], false, None)));
+        }
+        if path.starts_with("data_sources/11111111") {
+            return Some(ok_json(json!({
+                "object": "data_source",
+                "id": DS_ID,
+                "name": "Movies",
+                "parent": { "type": "database_id", "database_id": DB_ID },
+                "properties": {
+                    "Title": { "id": "title", "name": "Title", "type": "title", "title": {} }
+                }
+            })));
+        }
+        path.contains("/children")
+            .then(|| ok_json(list_page(vec![], false, None)))
+    })
+}
+
+/// Import `router` twice under `duplicates`, editing the view in between.
+fn reimport_with_edited_view(duplicates: DuplicateHandling) -> MemoryVaultWriter {
+    let vault = MemoryVaultWriter::new();
+    let mut opts = notion_options("t");
+    opts.duplicates = duplicates;
+    let router = movies_router();
+    run_import(&ImportContext::new(), &router, &opts, &vault).unwrap();
+    vault
+        .write_file(
+            "Notion/Movies/Movies.base",
+            b"my view",
+            FileTimes::default(),
+        )
+        .unwrap();
+    run_import(&ImportContext::new(), &router, &opts, &vault).unwrap();
+    vault
+}
+
+#[test]
+fn skip_mode_keeps_an_edited_database_view() {
+    let vault = reimport_with_edited_view(DuplicateHandling::Skip);
+    let view = vault.read_file("Notion/Movies/Movies.base").unwrap();
+    assert_eq!(String::from_utf8_lossy(&view), "my view");
+    assert!(!vault.exists("Notion/Movies/Movies 1.base"));
+}
+
+#[test]
+fn skip_mode_applies_to_databases_that_only_relations_point_at() {
+    const PEOPLE_DB: &str = "33333333-3333-3333-3333-333333333333";
+    const PEOPLE_DS: &str = "44444444-4444-4444-4444-444444444444";
+    let title = json!({ "id": "title", "name": "Title", "type": "title", "title": {} });
+    let router = Router::new(move |req| {
+        let path = path_of(req);
+        let list = |items: Vec<Json>| Some(ok_json(list_page(items, false, None)));
+        if path == "search" {
+            return list(vec![movies_search_item()]);
+        }
+        if path.starts_with("databases/33333333") {
+            return Some(ok_json(json!({
+                "object": "database", "id": PEOPLE_DB,
+                "title": [{ "plain_text": "People" }],
+                "data_sources": [{ "id": PEOPLE_DS }]
+            })));
+        }
+        let people = path.starts_with("data_sources/44444444");
+        if !people && !path.starts_with("data_sources/11111111") {
+            return path.contains("/children").then(|| list(vec![])).flatten();
+        }
+        if path.ends_with("/query") {
+            if people {
+                return list(vec![movie_row("person-1", "Ada", 1815)]);
+            }
+            let mut row = movie_row("row-1", "The Long Way", 2019);
+            row["properties"]["Director"] = json!({ "id": "dir", "type": "relation",
+                "relation": [{ "id": "person-1" }] });
+            return list(vec![row]);
+        }
+        let (id, owner) = if people {
+            (PEOPLE_DS, PEOPLE_DB)
+        } else {
+            (DS_ID, DB_ID)
+        };
+        let mut source = json!({
+            "object": "data_source", "id": id, "name": "Movies",
+            "parent": { "type": "database_id", "database_id": owner },
+            "properties": { "Title": title.clone() }
+        });
+        if !people {
+            source["properties"]["Director"] = json!({ "id": "dir", "name": "Director",
+                "type": "relation", "relation": { "database_id": PEOPLE_DB } });
+        }
+        Some(ok_json(source))
+    });
+    let mut opts = notion_options("t");
+    opts.duplicates = DuplicateHandling::Skip;
+    opts.format_options.insert(
+        "notion-api".into(),
+        json!({ "token": "t", "import_linked_databases": true }),
+    );
+    let vault = MemoryVaultWriter::new();
+    run_import(&ImportContext::new(), &router, &opts, &vault).unwrap();
+    let view = "Notion/People/People.base";
+    assert!(vault.exists(view), "the related database is imported");
+    vault
+        .write_file(view, b"my view", FileTimes::default())
+        .unwrap();
+    let before = vault.file_count();
+    run_import(&ImportContext::new(), &router, &opts, &vault).unwrap();
+    assert_eq!(vault.read_file(view).unwrap(), b"my view");
+    assert_eq!(vault.file_count(), before, "no second copy of the rows");
+}
+
+#[test]
+fn copy_mode_writes_a_fresh_database_view_that_its_rows_link_to() {
+    let vault = reimport_with_edited_view(DuplicateHandling::CreateCopy);
+    let read = |path: &str| String::from_utf8(vault.read_file(path).unwrap()).unwrap();
+    assert_eq!(read("Notion/Movies/Movies.base"), "my view");
+    let view = read("Notion/Movies/Movies 1.base");
+    assert!(view.contains("link(\"Movies 1.base\")"), "{view}");
+    let row = read("Notion/Movies/The Long Way 1.md");
+    assert!(row.contains("[[Movies 1.base]]"), "{row}");
+}
+
 #[test]
 fn relation_placeholders_are_rewritten_to_links_between_rows() {
     let data_source = json!({
@@ -1651,6 +1781,13 @@ fn mentions_of_other_pages_become_links() {
         .into_owned();
     assert!(note.contains("[[Notion/Mentioned page]]"), "{note}");
     assert!(!note.contains("NOTION_PAGE"), "{note}");
+    // Without the source time the rewrite stamps "now", and a later Update
+    // import takes the note for one edited in the vault.
+    assert_eq!(
+        vault.modified_ms("Notion/Mentioning page.md"),
+        vault.modified_ms("Notion/Mentioned page.md"),
+        "both pages share one source time; only the first was rewritten"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1733,6 +1870,89 @@ fn synced_blocks_write_one_shared_note_and_embed_it() {
         2,
         "original and copy embed the same note: {host}"
     );
+}
+
+#[test]
+fn a_second_synced_block_on_a_page_gets_its_placeholders_resolved() {
+    // Both notes want the name "Sync host synced block", so the second one
+    // is written under another name. The child databases have no route, so
+    // each placeholder resolves to the "no access" text.
+    let original = |id: &str| {
+        let mut b = with_children(block(id, "synced_block", json!({ "synced_from": null })));
+        b["last_edited_time"] = json!("2024-06-01T12:30:00.000Z");
+        b
+    };
+    let router = Router::new(move |req| {
+        let path = path_of(req);
+        let list = |items: Vec<Json>| Some(ok_json(list_page(items, false, None)));
+        let child = |id: &str| block(id, "child_database", json!({ "title": "Tasks" }));
+        match path {
+            "search" => list(vec![workspace_page("p1", "Sync host")]),
+            "pages/p1" => Some(ok_json(workspace_page("p1", "Sync host"))),
+            "blocks/p1/children" => list(vec![original("orig1"), original("orig2")]),
+            "blocks/orig1" => Some(ok_json(original("orig1"))),
+            "blocks/orig2" => Some(ok_json(original("orig2"))),
+            "blocks/orig1/children" => list(vec![child(DS_ID)]),
+            "blocks/orig2/children" => list(vec![child(DB_ID)]),
+            _ => None,
+        }
+    });
+    let vault = MemoryVaultWriter::new();
+    let ctx = ImportContext::new();
+    run_import(&ctx, &router, &notion_options("t"), &vault).unwrap();
+
+    let synced: Vec<_> = vault
+        .snapshot()
+        .into_iter()
+        .filter(|(path, _)| path.contains("synced block"))
+        .collect();
+    assert_eq!(synced.len(), 2);
+    for (path, bytes) in synced {
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.contains("_(no access)_"), "{path}: {text}");
+        assert_eq!(vault.modified_ms(&path), Some(1_717_245_000_000), "{path}");
+    }
+}
+
+#[test]
+fn a_mention_inside_a_synced_block_becomes_a_link() {
+    let original = with_children(block(
+        "orig",
+        "synced_block",
+        json!({ "synced_from": null }),
+    ));
+    let router = Router::new(move |req| {
+        let path = path_of(req);
+        let list = |items: Vec<Json>| Some(ok_json(list_page(items, false, None)));
+        match path {
+            "search" => list(vec![
+                workspace_page("p1", "Sync host"),
+                workspace_page("p2", "Mentioned page"),
+            ]),
+            "pages/p1" => Some(ok_json(workspace_page("p1", "Sync host"))),
+            "pages/p2" => Some(ok_json(workspace_page("p2", "Mentioned page"))),
+            "blocks/p1/children" => list(vec![original.clone()]),
+            "blocks/orig" => Some(ok_json(original.clone())),
+            "blocks/orig/children" => list(vec![block(
+                "para",
+                "paragraph",
+                json!({ "rich_text": [{
+                    "type": "mention",
+                    "mention": { "type": "page", "page": { "id": "p2" } },
+                    "plain_text": "Mentioned page"
+                }] }),
+            )]),
+            _ if path.contains("/children") => list(vec![]),
+            _ => None,
+        }
+    });
+    let vault = MemoryVaultWriter::new();
+    let ctx = ImportContext::new();
+    run_import(&ctx, &router, &notion_options("t"), &vault).unwrap();
+
+    let synced = vault.read_file("Notion/Sync host synced block.md").unwrap();
+    let synced = String::from_utf8(synced).unwrap();
+    assert!(synced.contains("[[Notion/Mentioned page]]"), "{synced}");
 }
 
 // ---------------------------------------------------------------------------

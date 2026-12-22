@@ -333,6 +333,60 @@ fn re_importing_the_same_folder_reuses_the_notes_it_planned_before_conversion() 
 }
 
 #[test]
+fn skip_mode_keeps_same_titled_pages_and_stays_stable_on_reimport() {
+    let source = || {
+        folder(
+            "Site",
+            vec![
+                page("a.html", "<title>Same</title><p>first</p>"),
+                page("b.html", "<title>Same</title><p>second</p>"),
+            ],
+        )
+    };
+    let opts = import_opts(DuplicateHandling::Skip);
+    let (_ctx, vault) = run_import(vec![source()], &opts);
+    assert!(note(&vault, "Import/Site/Same.md").contains("first"));
+    assert!(note(&vault, "Import/Site/Same 1.md").contains("second"));
+
+    // The second run finds both notes instead of adding a third.
+    let ctx = Arc::new(ImportContext::new());
+    HtmlImporter
+        .import(&ctx, &SourceRoot::new(vec![source()]), &opts, &vault)
+        .expect("second import");
+    assert_eq!(vault_paths(&vault).len(), 2);
+    assert_eq!(ctx.stats().notes, 0);
+}
+
+#[test]
+fn update_mode_keeps_links_to_a_same_titled_page() {
+    let source = || {
+        vec![
+            page(
+                "a.html",
+                "<title>Same</title><p><a href=\"b.html\">next</a></p>",
+            ),
+            page("b.html", "<title>Same</title><p>second</p>"),
+        ]
+    };
+    let mut opts = import_opts(DuplicateHandling::Update);
+    opts.format_options
+        .insert("html".into(), serde_json::json!({ "saveSourceId": true }));
+    let (_ctx, vault) = run_import(source(), &opts);
+    HtmlImporter
+        .import(
+            &ImportContext::new(),
+            &SourceRoot::new(source()),
+            &opts,
+            &vault,
+        )
+        .expect("second import");
+    // The second page is planned onto the note recording its id, so the
+    // link names a file that exists.
+    let first = note(&vault, "Import/Same.md");
+    assert!(first.contains("[[Same 1|next]]"), "{first}");
+}
+
+#[test]
 fn same_named_chosen_roots_merge_consistently_across_re_imports() {
     let roots = || {
         vec![
@@ -904,12 +958,10 @@ fn resolves_an_attachment_referred_to_twice_only_once() {
 }
 
 #[test]
-fn leaves_an_inline_data_image_alone() {
+fn leaves_a_declined_inline_data_image_alone() {
     use super::convert::{convert_document, ConvertOptions};
 
-    let mut resolve = |_src: &str, _tag: &str| -> Option<String> {
-        panic!("should not resolve a data: url");
-    };
+    let mut resolve = |_src: &str, _tag: &str| -> Option<String> { None };
     let options = ConvertOptions {
         extract_main: true,
         note_title: "",
@@ -920,7 +972,10 @@ fn leaves_an_inline_data_image_alone() {
         "<p><img src=\"data:image/png;base64,iVBORw0KGgo=\"></p>",
         options,
     );
-    assert!(converted.attachments.is_empty());
+    assert!(converted
+        .markdown
+        .contains("data:image/png;base64,iVBORw0KGgo="));
+    // Nor is it reported: nothing was lost.
     assert!(converted.skipped.is_empty());
 }
 
@@ -1134,5 +1189,54 @@ fn extraction_that_keeps_only_media_is_used_as_is() {
         !converted.markdown.contains("Menu"),
         "{}",
         converted.markdown
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Inline (`data:`) images and the converter's input limit.
+// ---------------------------------------------------------------------------
+
+fn log_reasons(ctx: &ImportContext) -> Vec<String> {
+    ctx.log().into_iter().filter_map(|e| e.reason).collect()
+}
+
+#[test]
+fn a_page_of_large_inline_images_keeps_its_formatting_and_images() {
+    // The base64 pushed the page past the converter's 16 MiB input limit, so
+    // the note silently lost its formatting and every image.
+    let payload = "QUJD".repeat(17 * 1024 * 1024 / 4);
+    let html = format!(
+        "<h2>Intro</h2><p>Some <strong>bold</strong> text</p>\
+         <p><img src=\"data:image/png;base64,{payload}\"></p>\
+         <p><img src=\"data:image/png;base64,REVG\"></p>"
+    );
+    let (ctx, vault) = run_import(
+        vec![page("Big.html", &html)],
+        &import_opts(DuplicateHandling::CreateCopy),
+    );
+    let text = note(&vault, "Import/Big.md");
+    assert!(text.len() < 1_000, "{} bytes", text.len());
+    assert!(text.contains("**bold**"), "{text}");
+    assert!(text.contains("![[embedded]]"), "{text}");
+    assert!(text.contains("![[embedded 1]]"), "{text}");
+    let first = vault.read_file("Import/Attachments/embedded.png").unwrap();
+    assert_eq!(first.len(), payload.len() / 4 * 3);
+    let second = vault.read_file("Import/Attachments/embedded 1.png");
+    assert_eq!(second.unwrap(), b"DEF");
+    assert_eq!(log_reasons(&ctx), Vec::<String>::new());
+}
+
+#[test]
+fn a_page_still_over_the_limit_is_reported() {
+    let html = format!("<p><b>x</b> {}</p>", "word ".repeat(17 * 1024 * 1024 / 5));
+    let (ctx, vault) = run_import(
+        vec![page("Huge.html", &html)],
+        &import_opts(DuplicateHandling::CreateCopy),
+    );
+    assert!(vault.exists("Import/Huge.md"));
+    let reasons = log_reasons(&ctx);
+    assert!(
+        reasons.iter().any(|r| r.contains("plain text")),
+        "{reasons:?}"
     );
 }

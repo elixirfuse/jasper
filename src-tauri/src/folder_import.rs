@@ -2,7 +2,7 @@
 //!
 //! Security model:
 //! - The SOURCE is an absolute path outside the vault, so it is only ever READ.
-//!   Every WRITE goes through `fsio::create_folder_at` / `create_attachment_at`,
+//!   Every WRITE goes through `fsio::create_folder_at` / `import_attachment_at`,
 //!   i.e. through `resolve_in_vault` containment.
 //! - The command layer only accepts a source the OS actually delivered in a
 //!   drag-drop event (`commands::folder_import::{record_dropped, take_dropped}`), so a webview
@@ -249,7 +249,7 @@ pub fn copy_file_into(
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_millis());
-    fsio::create_attachment_at(root, rel, &buf, mtime)
+    fsio::import_attachment_at(root, rel, &buf, mtime)
 }
 
 /// Import `src` (an absolute path outside the vault) into vault folder

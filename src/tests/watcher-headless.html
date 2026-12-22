@@ -174,7 +174,9 @@ const $$ = sel => document.querySelectorAll(sel);
 <script src="../js/workspace/panels_ui.js"></script>
 <script src="../js/workspace/views.js"></script>
 <script src="../js/workspace/view_mounts.js"></script>
+<script src="../js/ui/external_conflict.js"></script>
 <script src="../js/core/listeners.js"></script>
+<script src="../js/ui/note_composer.js"></script>
 <script src="../js/core/main.js"></script>
 
 <script>
@@ -270,17 +272,14 @@ async function runEventTest() {
     ]);
   };
 
-  const toastsBefore = _toasts.length;
+  api.readFile = () => Promise.resolve('their text');
   const conflictEvent = { payload: [{ kind: 'modified', rel_path: 'Conflict.md' }] };
   await _capturedEvent.cb(conflictEvent);
 
-  const toastFired = _toasts.length > toastsBefore;
+  await new Promise(r => setTimeout(r, 0));
   assert(
-    'Conflict toast fires when a dirty tab file changes externally',
-    toastFired,
-    toastFired
-      ? 'toast: ' + _toasts[_toasts.length - 1]
-      : 'no toast fired (toasts: ' + JSON.stringify(_toasts) + ')'
+    'A dirty tab whose file changed externally asks which version to keep',
+    document.querySelectorAll('.notice.mod-conflict button').length === 2
   );
 
   assert(
@@ -288,6 +287,7 @@ async function runEventTest() {
     dirtyTab.content === 'unsaved edits here' && dirtyTab.dirty === true,
     'content=' + dirtyTab.content + ' dirty=' + dirtyTab.dirty
   );
+  dropExternalConflicts();
 
   // ── Batch coalescing: N paths -> exactly ONE tree reload ──────────────
   // Two clean tabs on batch paths must each be re-read (per-path work still
@@ -474,6 +474,124 @@ async function runEventTest() {
     window.confirm = realConfirm;
     api.writeFile = realWrite;
     delete window.__TAURI__.window;
+  }
+
+  // ── Conflict hold ─────────────────────────────────────────────────────
+  {
+    dropExternalConflicts();
+    const realWrite = api.writeFile;
+    const disk = {}, writes = [];
+    api.readFile = p => (p in disk ? Promise.resolve(disk[p]) : Promise.reject({ code: 'NotFound' }));
+    api.writeFile = (p, c) => { writes.push(p + '=' + c); disk[p] = c; return Promise.resolve(); };
+    const settle = () => new Promise(r => setTimeout(r, 0));
+    const notice = () => document.querySelector('.notice.mod-conflict');
+    const click = async i => { notice().querySelectorAll('button')[i].click(); await settle(); };
+    // An open note the user typed in, then a change event with `theirs` on disk.
+    const setup = async (path, theirs) => {
+      const ws = createInitialWorkspace();
+      const tab = { id: 'c', type: 'md', title: 'c', path, content: 'base', dirty: false };
+      ws.root.tabs = [{ id: 'home', type: 'empty', title: 'n' }, tab];
+      ws.root.activeTabId = 'c';
+      state.workspace = ws;
+      onEditorDocChange(ws.root.id, 'mine');
+      clearTimeout(editorSaveTimers.get(ws.root.id));
+      editorSaveTimers.delete(ws.root.id);
+      ws.root.activeTabId = 'home';
+      disk[path] = theirs;
+      _applyWatcherBatchToTabs([{ kind: 'modified', rel_path: path }]);
+      const early = saveActiveTab('c', ws.root.id); // autosave fires at once
+      await early; await settle();
+      return { tab, leafId: ws.root.id };
+    };
+
+    let { tab, leafId } = await setup('k.md', 'theirs');
+    assert('autosave does not overwrite an outside edit', disk['k.md'] === 'theirs' && tab.dirty, disk['k.md']);
+    await click(0);
+    assert('"Keep mine" saves the tab', disk['k.md'] === 'mine' && !tab.dirty && !notice(), disk['k.md']);
+
+    ({ tab, leafId } = await setup('t.md', 'theirs'));
+    await click(1);
+    assert('"Load theirs" shows the disk version', tab.content === 'theirs' && !tab.dirty && disk['t.md'] === 'theirs' && !notice());
+
+    ({ tab, leafId } = await setup('x.md', 'theirs'));
+    closeTabInLeaf(state.workspace, leafId, 'c');
+    let asked = 0;
+    const realConfirm = window.confirm;
+    window.confirm = () => { asked++; return false; };
+    assert('text of a closed tab still blocks a quit', _confirmDiscardUnsaved() === false && asked === 1);
+    window.confirm = realConfirm;
+    await click(0);
+    assert('and can still be kept', disk['x.md'] === 'mine' && !hasHeldConflicts(), disk['x.md']);
+
+    ({ tab, leafId } = await setup('s.md', 'base'));
+    assert('a touched file with the old text is no conflict', !notice() && disk['s.md'] === 'mine' && !tab.dirty);
+
+    // Typing starts while the clean tab is still being re-read.
+    {
+      const ws = createInitialWorkspace();
+      const t = { id: 'r', type: 'md', title: 'r', path: 'r.md', content: 'base', dirty: false };
+      ws.root.tabs = [t];
+      ws.root.activeTabId = 'r';
+      state.workspace = ws;
+      disk['r.md'] = 'theirs';
+      _applyWatcherBatchToTabs([{ kind: 'modified', rel_path: 'r.md' }]);
+      onEditorDocChange(ws.root.id, 'mine');
+      clearTimeout(editorSaveTimers.get(ws.root.id));
+      editorSaveTimers.delete(ws.root.id);
+      await settle(); await settle();
+      await saveActiveTab('r', ws.root.id);
+      assert('typing during the re-read asks too', !!notice() && disk['r.md'] === 'theirs', disk['r.md']);
+      dropExternalConflicts();
+    }
+    api.writeFile = realWrite;
+  }
+
+  // ── Own writes, renames and pop-outs (2026-12-21) ─────────────────────
+  // The app hides its own writes from the listener above, so a tab kept the
+  // text from before a CLI edit / link rewrite / save in another window.
+  {
+    const on = {};
+    const realListen = window.__TAURI__.event.listen;
+    window.__TAURI__.event.listen = (name, cb) => { (on[name] = on[name] || []).push(cb); return Promise.resolve(() => {}); };
+    const settle = () => new Promise(r => setTimeout(r, 0));
+    const disk = { 'own.md': 'new', 'mine.md': 'new', 'pop.md': 'outside', 'moved.md': 'M' };
+    const saved = [];
+    const realWrite = api.writeFile;
+    api.readFile = p => (p in disk ? Promise.resolve(disk[p]) : Promise.reject({ code: 'NotFound' }));
+    api.writeFile = (p, c) => { saved.push(p + '=' + c); return Promise.resolve(); };
+    const ws = createInitialWorkspace();
+    const mk = (id, path, content, dirty) => ({ id, type: 'md', title: id, path, content, dirty: !!dirty });
+    const own = mk('own', 'own.md', 'old'), mine = mk('mine', 'mine.md', 'typing', true);
+    const ren = mk('ren', 'dir/r.md', 'typed late', true), pop = mk('pop', 'pop.md', 'old');
+    ws.root.tabs = [{ id: 'home', type: 'empty', title: 'n' }, own, mine, ren, pop];
+    ws.root.activeTabId = 'home';
+    state.workspace = ws;
+
+    registerOwnWriteListeners();
+    const toasts = _toasts.length;
+    on['vault://own-changes'][0]({ payload: ['own.md', 'mine.md'] });
+    await settle();
+    assert('a clean tab follows a write the app made elsewhere', own.content === 'new', own.content);
+    assert('a dirty tab keeps its typing, without a "changed externally" warning',
+      mine.content === 'typing' && mine.dirty && _toasts.length === toasts);
+
+    on['vault://entry-renamed'][0]({ payload: { from: 'dir', to: 'moved' } });
+    await settle();
+    assert('a tab follows a rename made outside this window', ren.path === 'moved/r.md', ren.path);
+    assert('text typed before the rename was heard is saved to the new path',
+      saved.includes('moved/r.md=typed late'), saved.join('|'));
+
+    registerTabOnlyWatcherListener();
+    on['vault://changed-batch'][0]({ payload: [{ kind: 'modified', rel_path: 'pop.md' }] });
+    await settle();
+    assert('a pop-out tab follows an outside change', pop.content === 'outside', pop.content);
+
+    // The pop-out boot really subscribes to all three.
+    const boot = _bootFloatingWindow.toString();
+    assert('_bootFloatingWindow registers both tab listeners',
+      boot.includes('registerTabOnlyWatcherListener()') && boot.includes('registerOwnWriteListeners()'));
+    api.writeFile = realWrite;
+    window.__TAURI__.event.listen = realListen;
   }
 
   printResults();

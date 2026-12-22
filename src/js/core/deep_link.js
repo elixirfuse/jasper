@@ -113,10 +113,14 @@ async function _deepLinkNew(p) {
   const base = p.file || (typeof _uniqueUntitledName === 'function' ? _uniqueUntitledName() : 'Untitled.md');
   const content = p.content || '';
   if (mode !== 'create') {
-    let existing = null;
-    try { existing = await api.readFile(base); } catch (_) { existing = null; }
-    if (existing != null) {
+    let exists = true;
+    try { await api.readFile(base); } catch (_) { exists = false; }
+    if (exists) {
       if (!(await _deepLinkConfirmWrite(base, mode))) return;
+      // Read after the answer: the question can stay open for minutes, and
+      // writing the text from before it would undo every edit made meanwhile.
+      if (typeof _saveOpenTabsForPath === 'function') await _saveOpenTabsForPath(base);
+      const existing = await api.readFile(base);
       await api.writeFile(base, _applyDeepLinkWrite(existing, content, mode));
       if (typeof _refreshOpenTabsFor === 'function') _refreshOpenTabsFor(base);
       if (!p.silent) await _openDeepLinkTarget(base, p.subpath);

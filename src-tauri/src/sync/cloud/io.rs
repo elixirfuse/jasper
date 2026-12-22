@@ -26,6 +26,11 @@ pub struct LocalStat {
 /// ends at once and records no failure, because nothing is wrong with a file.
 pub const CLOSED: &str = "the vault was closed";
 
+/// The message of a write or delete that was not made because the file is no
+/// longer the one the scan saw: the user saved, created or removed it since.
+/// Not a failure either: the next cycle decides again from what is there.
+pub const MOVED: &str = "the file changed on disk";
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum IoError {
     #[error("the file is larger than the sync size limit")]
@@ -51,19 +56,28 @@ pub trait VaultIo: Send + Sync {
     /// A file's bytes, refusing anything above `max`.
     fn read(&self, rel: &str, max: u64) -> Result<Vec<u8>, IoError>;
 
-    /// Create or replace a file. `mtime_ms` restores a version's own
-    /// modification time; `None` leaves it as now. Returns the file as it is
-    /// on disk afterwards, which is what the base records.
-    fn write(&self, rel: &str, bytes: &[u8], mtime_ms: Option<u64>) -> Result<LocalStat, String>;
+    /// Create or replace a file, but only while it is still `expected` (what
+    /// the scan saw; `None` for no file), else fail with [`MOVED`]. `mtime_ms`
+    /// restores a version's own modification time; `None` leaves it as now.
+    /// Returns the file as this write left it, which is what the base
+    /// records. An implementation must compare, write and look again with
+    /// nothing of the app's own in between: a save recorded as synced is
+    /// never uploaded.
+    fn write(
+        &self,
+        rel: &str,
+        bytes: &[u8],
+        mtime_ms: Option<u64>,
+        expected: Option<&LocalStat>,
+    ) -> Result<LocalStat, String>;
 
-    /// Remove a file the way the vault's delete mode says.
-    fn delete(&self, rel: &str) -> Result<(), String>;
+    /// Remove a file the way the vault's delete mode says, but only while it
+    /// is still `expected`, else fail with [`MOVED`]. Already gone is fine.
+    fn delete(&self, rel: &str, expected: &LocalStat) -> Result<(), String>;
 
     /// The user restored a version. Unlike a download this is one of the
     /// app's own saves, so it takes the same path a save would.
-    fn restore(&self, rel: &str, bytes: &[u8]) -> Result<LocalStat, String> {
-        self.write(rel, bytes, None)
-    }
+    fn restore(&self, rel: &str, bytes: &[u8]) -> Result<LocalStat, String>;
 
     /// Keep a copy of text that sync is about to displace, in File Recovery.
     /// Best effort: nothing is failed when it does not work.
@@ -90,6 +104,35 @@ pub(crate) fn stat_of(abs: &Path, rel: &str) -> Result<Option<LocalStat>, String
         size: meta.len(),
         mtime_ms: mtime_ms(&meta),
     }))
+}
+
+/// The file at `rel` by the rules of [`walk_folder`], to compare with what a
+/// scan saw. A link or a folder in the way is an error and not [`MOVED`]: it
+/// is there on every cycle, and the scan reports such a path as free, so
+/// writing would go through the link to a file nobody meant.
+pub(crate) fn scanned_stat(root: &Path, rel: &str) -> Result<Option<LocalStat>, String> {
+    let mut at = root.to_path_buf();
+    let mut found = None;
+    for part in rel.split('/') {
+        at.push(part);
+        let meta = match std::fs::symlink_metadata(&at) {
+            Ok(meta) => meta,
+            Err(e) if vanished(&e) => return Ok(None),
+            Err(e) => return Err(e.to_string()),
+        };
+        if meta.is_symlink() {
+            return Err("a link is in the way".into());
+        }
+        found = Some(meta);
+    }
+    match found {
+        Some(meta) if meta.is_file() => Ok(Some(LocalStat {
+            rel: rel.to_owned(),
+            size: meta.len(),
+            mtime_ms: mtime_ms(&meta),
+        })),
+        _ => Err("something that is not a file is in the way".into()),
+    }
 }
 
 /// The scan every folder-backed vault uses: hidden entries never travel, a

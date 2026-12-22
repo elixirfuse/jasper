@@ -38,7 +38,7 @@ const _mql = (typeof window !== 'undefined' && window.matchMedia)
   : null;
 let _schemeListenerBound = false;
 
-// Cache of the last scan: [{ name, dir }, ...]. Populated by _ensureCommunityList.
+// Cache of the last scan: [{ name, dir, trusted }, ...]. Populated by _ensureCommunityList.
 let _communityThemes = [];
 
 // Refresh _communityThemes from the backend scan. No-op / keeps the cache
@@ -48,7 +48,7 @@ async function _ensureCommunityList() {
   try {
     const list = await api.listThemes();
     _communityThemes = Array.isArray(list)
-      ? list.map(t => ({ name: t.name, dir: t.dir }))
+      ? list.map(t => ({ name: t.name, dir: t.dir, trusted: t.trusted === true }))
       : [];
   } catch (_) {
     // NoVault or scan error: leave the cache as-is.

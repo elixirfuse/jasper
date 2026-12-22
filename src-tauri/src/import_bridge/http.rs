@@ -66,7 +66,10 @@ fn agent(https_only: bool) -> ureq::Agent {
 /// Refuse anything but https before ureq sees it, so the error is ours and
 /// the test does not depend on ureq's wording.
 fn check_url(url: &str) -> Result<()> {
-    if url.len() >= 8 && url[..8].eq_ignore_ascii_case("https://") {
+    if url
+        .get(..8)
+        .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
+    {
         Ok(())
     } else {
         Err(ImportError::Network(

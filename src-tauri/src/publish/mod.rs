@@ -40,6 +40,32 @@ pub struct PublishSlots {
 }
 
 impl PublishSlots {
+    /// Take the "a publish is running" slot, or `None` while another holds it.
+    /// Every exit of the run must reach `end_run`, or publishing stays blocked
+    /// until the vault is reopened.
+    pub fn begin_run(&self) -> Option<Arc<AtomicBool>> {
+        let mut slot = self
+            .running_cancel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() {
+            return None;
+        }
+        Some(Arc::clone(slot.insert(Arc::new(AtomicBool::new(false)))))
+    }
+
+    /// Free the slot if `run` still holds it: `reset` may have emptied it and
+    /// a publish of the next vault taken it.
+    pub fn end_run(&self, run: &Arc<AtomicBool>) {
+        let mut slot = self
+            .running_cancel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if slot.as_ref().is_some_and(|held| Arc::ptr_eq(held, run)) {
+            *slot = None;
+        }
+    }
+
     /// Cancel any in-flight publish, drop any pending folder pick, and stop
     /// any running preview server.
     pub fn reset(&self) {

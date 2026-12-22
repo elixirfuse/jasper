@@ -93,6 +93,21 @@ fn is_continuation(line: &str) -> bool {
     !b.is_empty() && (b.starts_with([' ', '\t']) || b == "-" || b.starts_with("- "))
 }
 
+/// Where the value whose first line is `lines[key]` ends. Blank lines and
+/// comments belong to it only when it goes on after them: a block text may hold
+/// empty lines, and leaving its tail behind breaks the whole frontmatter.
+fn value_end(lines: &[&str], key: usize, close: usize) -> usize {
+    let mut end = key + 1;
+    for (i, line) in lines.iter().enumerate().take(close).skip(key + 1) {
+        if is_continuation(line) {
+            end = i + 1;
+        } else if !(bare(line).is_empty() || line.starts_with('#')) {
+            break;
+        }
+    }
+    end
+}
+
 /// Set (`Some`) or remove (`None`) top-level frontmatter `key` in `content`.
 ///
 /// - Existing key: its line plus any continuation lines (a block list or
@@ -150,10 +165,7 @@ pub fn set_frontmatter_value(
                 out.push_str(eol);
             }
             written = true;
-            i += 1;
-            while i < close && is_continuation(lines[i]) {
-                i += 1;
-            }
+            i = value_end(&lines, i, close);
             continue;
         }
         out.push_str(lines[i]);
@@ -247,6 +259,20 @@ mod tests {
         assert_eq!(
             set(src0, "status", Some("x")).unwrap(),
             "---\nstatus: x\nother: 1\n---\n"
+        );
+    }
+
+    #[test]
+    fn replaces_a_whole_value_with_blank_lines_in_it() {
+        let src = "---\nstatus: |\n  one\n\n  two\n\nother: 1\n---\n";
+        assert_eq!(
+            set(src, "status", Some("done")).unwrap(),
+            "---\nstatus: done\n\nother: 1\n---\n"
+        );
+        let list = "---\nstatus:\n  - a\n# note\n  - b\n# keep\nother: 1\n---\n";
+        assert_eq!(
+            set(list, "status", None).unwrap(),
+            "---\n# keep\nother: 1\n---\n"
         );
     }
 

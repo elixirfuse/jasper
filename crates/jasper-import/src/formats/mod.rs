@@ -179,8 +179,54 @@ pub trait FormatImporter: Send + Sync {
     ) -> Result<()>;
 }
 
+/// Logs what the source walk could not read before running the real
+/// importer. The walk happens in the host, before any [`ImportContext`]
+/// exists, and every host runs an import through [`importer_for`].
+struct ReportingImporter(Box<dyn FormatImporter>);
+
+impl FormatImporter for ReportingImporter {
+    fn id(&self) -> FormatId {
+        self.0.id()
+    }
+
+    fn extensions(&self) -> &'static [&'static str] {
+        self.0.extensions()
+    }
+
+    fn default_output_folder(&self) -> &'static str {
+        self.0.default_output_folder()
+    }
+
+    fn description(&self) -> &'static str {
+        self.0.description()
+    }
+
+    fn import(
+        &self,
+        ctx: &ImportContext,
+        source: &SourceRoot,
+        opts: &ImportOptions,
+        vault: &dyn VaultWriter,
+    ) -> Result<()> {
+        for folder in source.too_deep_folders() {
+            ctx.report_skipped(
+                &folder.fullpath,
+                Some(format!(
+                    "nested more than {} folders deep; its contents were not read",
+                    crate::model::MAX_DISK_FOLDER_DEPTH
+                )),
+            );
+        }
+        self.0.import(ctx, source, opts, vault)
+    }
+}
+
 /// Construct the importer for a format id.
 pub fn importer_for(id: FormatId) -> Box<dyn FormatImporter> {
+    Box::new(ReportingImporter(bare_importer_for(id)))
+}
+
+fn bare_importer_for(id: FormatId) -> Box<dyn FormatImporter> {
     match id {
         FormatId::AirtableApi => Box::new(airtable_api::AirtableApiImporter),
         FormatId::AppleJournal => Box::new(apple_journal::AppleJournalImporter),

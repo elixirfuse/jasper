@@ -157,7 +157,7 @@
           child.stdout.on('data', (c) => outChunks.push(c));
           child.stderr.on('data', (c) => errChunks.push(c));
           child.on('error', (err) => { spawnErr = err; });
-          child.on('close', (code) => {
+          child.on('close', (code, signal) => {
             if (spawnErr) { reject(spawnErr); return; }
             const dec = new TextDecoder();
             const Buf = _getBuffer();
@@ -165,6 +165,7 @@
             const errBuf = Buf.concat ? Buf.concat(errChunks) : new Uint8Array(0);
             resolve({
               code,
+              signal: signal || null, // `code` is null when a signal ended it
               stdout: dec.decode(outBuf),
               stderr: dec.decode(errBuf),
               stdoutBytes: outBuf,

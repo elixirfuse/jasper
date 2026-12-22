@@ -275,12 +275,13 @@ async function _canvasConvertTextToFile(leafId, state, node) {
   const firstLine = String(node.text || '').split(/\r?\n/).map(s => s.trim()).find(Boolean) || 'Untitled';
   const safeBase = firstLine.replace(/[\\/:*?"<>|#^[\]]+/g, ' ').trim().slice(0, 60) || 'Untitled';
   const relPath = _canvasUniqueMdPath(safeBase);
-  if (!window.__TAURI__ || typeof api === 'undefined' || typeof api.writeFile !== 'function') {
+  if (!window.__TAURI__ || typeof api === 'undefined' || typeof api.createNote !== 'function') {
     if (typeof showToast === 'function') showToast(_ct('canvas.convert_requires_vault', 'Convert to note requires an active vault'));
     return;
   }
   try {
-    await api.writeFile(relPath, node.text || '');
+    // Not writeFile: that one only overwrites a file that already exists.
+    await api.createNote(relPath, node.text || '');
     if (typeof _canvasSnapshot === 'function') _canvasSnapshot(state);
     node.type = 'file';
     node.file = relPath;

@@ -186,7 +186,7 @@ pub fn scan_changes(
     cache: &MetadataCache,
 ) -> Result<PublishScanResult, VaultError> {
     let vault_canon = vault_root.canonicalize()?;
-    let manifest = load_manifest(output_dir, &site.id);
+    let manifest = load_manifest(output_dir, &site.id)?;
 
     struct LocalFile {
         sha256: String,

@@ -105,6 +105,7 @@ function scheduleCanvasSave(leafId) {
   if (canvasLoadFailedTabs.has(tab.id)) return; // never overwrite an unreadable file
   tab._version = (tab._version || 0) + 1;
   if (!tab.dirty) {
+    tab._diskText = tab.content;
     tab.dirty = true;
     renderTabs(leafId);
   }
@@ -118,15 +119,24 @@ async function saveActiveCanvasTab(tabId, leafId) {
   if (!tab || tab.path == null || !tab.dirty) return;
   if (canvasLoadFailedTabs.has(tab.id)) return;
   if (state.vaultSwitching) return; // see _prepareVaultSwitch (file_tree.js)
-  const canvasState = CANVAS_STATE.get(leafId);
-  if (!canvasState) return;
-  // The leaf's state now holds ANOTHER canvas's model: writing it here would
-  // put that canvas's content into this tab's file.
-  if (canvasState.tabId && canvasState.tabId !== tab.id) return;
-  const snapshot = serializeCanvasModel(canvasState);
+  if (tab._renaming) return; // its path is about to change (see saveActiveTab)
+  // The leaf's state may hold ANOTHER canvas's model (or none): writing that
+  // would put its content into this tab's file. The tab's own text is then
+  // the newest copy, kept up to date below and in _keepLiveCanvasText.
+  const live = CANVAS_STATE.get(leafId);
+  const canvasState = live && (!live.tabId || live.tabId === tab.id) ? live : null;
+  if (!canvasState && tab.content == null) return;
+  const snapshot = canvasState ? serializeCanvasModel(canvasState) : tab.content;
+  // Before the write, not after: every mount parses tab.content, so a tab
+  // that kept the text it was opened with showed the old canvas again, and
+  // the next edit saved that over the file.
+  tab.content = snapshot;
+  if (tab._conflict) return; // see external_conflict.js
   try {
     await api.writeFile(tab.path, snapshot);
-    if (serializeCanvasModel(canvasState) === snapshot) {
+    tab._diskText = snapshot;
+    if (typeof _syncSiblingTabs === 'function') _syncSiblingTabs(tab, snapshot);
+    if ((canvasState ? serializeCanvasModel(canvasState) : tab.content) === snapshot) {
       tab._version = (tab._version || 0) + 1;
       tab.dirty = false;
       renderTabs(leaf.id);
@@ -134,6 +144,16 @@ async function saveActiveCanvasTab(tabId, leafId) {
   } catch (err) {
     showToast(I18n.t('toast.canvas_save_failed', { reason: err.message || err.code }));
   }
+}
+
+// The same tab is about to be mounted again (a pane split rebuilds every
+// leaf) while its save is still pending: carry the live model over, because
+// the mount replaces it with whatever tab.content parses to.
+function _keepLiveCanvasText(leafId, tab) {
+  const cs = CANVAS_STATE.get(leafId);
+  if (!cs || cs.tabId !== tab.id) return;
+  if (typeof _canvasCommitActiveEdit === 'function') _canvasCommitActiveEdit(cs);
+  if (tab.dirty && !canvasLoadFailedTabs.has(tab.id)) tab.content = serializeCanvasModel(cs);
 }
 
 function flushCanvasSave(leafId) {

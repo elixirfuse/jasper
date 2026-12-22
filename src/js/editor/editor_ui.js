@@ -387,6 +387,8 @@ function onEditorDocChange(leafId, doc) {
   const leaf = findNodeById(state.workspace.root, leafId);
   const tab = leaf ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
   if (tab) {
+    // What the file holds as this edit begins (see external_conflict.js).
+    if (!tab.dirty) tab._diskText = tab.content;
     tab.content = doc;
     tab._version = (tab._version || 0) + 1;
   }
@@ -616,6 +618,9 @@ async function saveActiveTab(tabId, leafId) {
   // A rename of this note is in flight: its path is about to change. Stay
   // dirty; _renameWithOpenTabs saves it to the new path afterwards.
   if (tab._renaming) return;
+  if (tab._conflict) return; // the user has yet to pick a version
+  // A canvas's newest state is its live model, not tab.content.
+  if (tab.type === 'canvas' && typeof saveActiveCanvasTab === 'function') return saveActiveCanvasTab(tab.id, leaf.id);
   const snapshot = tab.content; // body may keep changing while the write is in flight
   try {
     await api.writeFile(tab.path, snapshot);
@@ -624,6 +629,7 @@ async function saveActiveTab(tabId, leafId) {
       window.__pluginApp.metadataCache._indexLocal?.(tab.path, snapshot);
     }
     _syncSiblingTabs(tab, snapshot);
+    tab._diskText = snapshot;
     // Only clear dirty if no newer edits arrived; otherwise a later debounce saves them.
     if (tab.content === snapshot) {
       tab._version = (tab._version || 0) + 1;

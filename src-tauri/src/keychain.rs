@@ -151,6 +151,11 @@ fn write_index(path: &Path, names: &BTreeSet<String>) -> Result<(), KeychainErro
     crate::config::atomic_write_json(path, &json).map_err(|e| KeychainError::Io(e.to_string()))
 }
 
+/// Held across each read-change-write of the name index. Plugin secrets, import
+/// tokens and sync passwords are stored from different threads and windows; two
+/// at once would each write back a list without the other's name.
+static INDEX_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn list(index: &Path) -> Vec<String> {
     read_index(index).into_iter().collect()
 }
@@ -163,6 +168,7 @@ pub fn set(
 ) -> Result<(), KeychainError> {
     validate_name(name)?;
     validate_value(value)?;
+    let _index = INDEX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut names = read_index(index);
     if !names.contains(name) && names.len() >= MAX_SECRETS {
         return Err(KeychainError::TooMany(format!("limit is {MAX_SECRETS}")));
@@ -176,6 +182,7 @@ pub fn set(
 
 pub fn delete(backend: &dyn SecretBackend, index: &Path, name: &str) -> Result<(), KeychainError> {
     validate_name(name)?;
+    let _index = INDEX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     backend.delete(name)?;
     let mut names = read_index(index);
     if names.remove(name) {
@@ -207,6 +214,30 @@ mod tests {
             self.store.borrow_mut().remove(name);
             Ok(())
         }
+    }
+
+    /// Names two callers add at once (a plugin secret and an import token) must
+    /// both stay in the index, or one can never be listed or removed again.
+    #[test]
+    fn concurrent_sets_all_reach_the_index() {
+        struct Slow;
+        impl SecretBackend for Slow {
+            fn set(&self, _: &str, _: &str) -> Result<(), KeychainError> {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                Ok(())
+            }
+            fn delete(&self, _: &str) -> Result<(), KeychainError> {
+                Ok(())
+            }
+        }
+        let (_d, idx) = index();
+        std::thread::scope(|s| {
+            for i in 0..8 {
+                let idx = &idx;
+                s.spawn(move || set(&Slow, idx, &format!("k{i}"), "v").unwrap());
+            }
+        });
+        assert_eq!(list(&idx).len(), 8);
     }
 
     fn index() -> (tempfile::TempDir, std::path::PathBuf) {

@@ -33,6 +33,11 @@ fn a_cycle_counts_as_touching_when_a_file_moved() {
     };
     assert!(!report_touched(&idle));
     assert!(report_touched(&Outcome::Ran(report)));
+    // No file moved, but the base did: losing that undoes a later deletion.
+    assert!(report_touched(&Outcome::Ran(engine::CycleReport {
+        agreed: 1,
+        ..engine::CycleReport::default()
+    })));
     assert!(!report_touched(&Outcome::Paused(state::PAUSE_EMPTY_VAULT)));
     assert!(!report_touched(&Outcome::Failed {
         message: "x".into(),

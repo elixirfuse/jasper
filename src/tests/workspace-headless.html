@@ -188,6 +188,7 @@ window.__TAURI__ = {
 <script src="../js/core/events_inline_title.js"></script>
 <script src="../js/core/events_settings.js"></script>
 <script src="../js/core/events.js"></script>
+<script src="../js/core/listeners.js"></script>
 <script src="../js/ui/note_composer.js"></script>
 
 <script>
@@ -353,6 +354,32 @@ async function runTests() {
     await new Promise(r => setTimeout(r, 0));
     assert('rename saves first, re-points the tab, then saves to the new path',
       writes[0] === 'r.md=A' && tab.path === 's.md' && writes.includes('s.md=A typed during rename'), writes.join(' | '));
+
+    // Rename rewrites [[links]] in OTHER notes on disk, hidden from the
+    // watcher: their open tabs kept the old link and saved it back.
+    {
+      const disk = { 'r.md': 'R', 'l.md': '[[r]] v1', 'b.canvas': '{"nodes":[]}' };
+      writes.length = 0;
+      api.writeFile = (p, c) => { disk[p] = c; writes.push(p); return Promise.resolve(); };
+      api.readFile = p => Promise.resolve(disk[p]);
+      state.workspace = createInitialWorkspace();
+      const lk = { id: 'lk', type: 'md', title: 'l', path: 'l.md', content: '[[r]] v2', dirty: true };
+      const cv = { id: 'cv', type: 'canvas', title: 'b', path: 'b.canvas', content: '{"nodes":[]}', dirty: false };
+      const home = { id: 'hm', type: 'empty', title: 'n', dirty: false };
+      state.workspace.root.tabs = [home, lk, cv];
+      state.workspace.root.activeTabId = 'hm';
+      await _renameWithOpenTabs('r.md', 's.md', async () => {
+        disk['l.md'] = disk['l.md'].replace('[[r]]', '[[s]]');
+        disk['b.canvas'] = '{"nodes":[],"edges":[]}';
+        return { new_rel: 's.md', links_rewritten: 1 };
+      });
+      await new Promise(r => setTimeout(r, 0));
+      assert('rename saves other dirty notes first, so their links are rewritten too',
+        disk['l.md'] === '[[s]] v2', disk['l.md']);
+      assert('rename refreshes open tabs of rewritten notes and canvases',
+        lk.content === '[[s]] v2' && !lk.dirty && cv.content === '{"nodes":[],"edges":[]}', JSON.stringify([lk, cv]));
+      api.writeFile = (p, c) => { writes.push(p + '=' + c); return Promise.resolve(); };
+    }
 
     // Delete: the tab closes and its pending save never recreates the file.
     writes.length = 0;

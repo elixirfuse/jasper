@@ -19,7 +19,7 @@ function registerWatcherListener() {
     const changes = Array.isArray(event && event.payload) ? event.payload : [];
     if (changes.length === 0) return;
 
-    for (const change of changes) _applyWatcherChangeToTabs(change && change.rel_path);
+    _applyWatcherBatchToTabs(changes);
 
     // The plugin file list before this batch, to tell a 'renamed' path that
     // appeared from one that was rewritten (see _resolveRenamedChanges).
@@ -58,6 +58,54 @@ function registerWatcherListener() {
         }
       }
     }
+  });
+}
+
+function _applyWatcherBatchToTabs(changes) {
+  for (const change of changes) {
+    if (!change) continue;
+    if (change.kind === 'other') {
+      // The watcher lost events below this folder ('' = the vault). Nothing
+      // says a given note changed, so only tabs without unsaved text re-read.
+      const under = change.rel_path ? change.rel_path + '/' : '';
+      for (const { leaf, t } of _openTextTabs()) {
+        if (t.path.startsWith(under) && !t.dirty) _refreshCleanTabFromDisk(leaf, t);
+      }
+    }
+    _applyWatcherChangeToTabs(change.rel_path);
+  }
+}
+
+// What every window needs, pop-outs included: open tabs follow writes and
+// renames the app itself made (another window, the CLI, a link rewrite).
+// Without it a tab keeps the old text and the next keystroke saves it back.
+function registerOwnWriteListeners() {
+  if (!(window.__TAURI__ && window.__TAURI__.event)) return;
+  listenThisWindow('vault://own-changes', (event) => {
+    const paths = new Set(Array.isArray(event && event.payload) ? event.payload : []);
+    if (!paths.size || !state || !state.workspace) return;
+    for (const { leaf, t } of _openTextTabs()) {
+      // A dirty tab holds newer typing than the write this reports.
+      if (paths.has(t.path) && !t.dirty) _refreshCleanTabFromDisk(leaf, t);
+    }
+  });
+  listenThisWindow('vault://entry-renamed', (event) => {
+    const { from, to } = (event && event.payload) || {};
+    if (!from || !to || from === to) return;
+    const moved = _openTabsUnder(from);
+    _remapOpenTabsForRename(from, to);
+    // Text typed before the news arrived could not be saved to the old path.
+    for (const { leaf, t } of moved) if (t.dirty) saveActiveTab(t.id, leaf.id);
+  });
+}
+
+// Pop-outs have no file tree, so they skip registerWatcherListener; their tabs
+// still have to follow outside changes.
+function registerTabOnlyWatcherListener() {
+  if (!(window.__TAURI__ && window.__TAURI__.event)) return;
+  listenThisWindow('vault://changed-batch', (event) => {
+    const changes = Array.isArray(event && event.payload) ? event.payload : [];
+    _applyWatcherBatchToTabs(changes);
   });
 }
 
@@ -117,7 +165,7 @@ function registerPluginDataWatcherListener() {
   });
 }
 
-// Per-path half of a watcher change: toast for a dirty tab on the path,
+// Per-path half of a watcher change: ask about a dirty tab on the path,
 // re-read every clean tab on it.
 function _applyWatcherChangeToTabs(rel_path) {
   if (!rel_path || !state || !state.workspace) return;
@@ -125,16 +173,13 @@ function _applyWatcherChangeToTabs(rel_path) {
     .map(id => findNodeById(state.workspace.root, id))
     .flatMap(leaf => (leaf.tabs || []).map(t => ({ leaf, t })))
     .filter(({ t }) => t.path === rel_path);
-  const dirty = matching.find(({ t }) => t.dirty);
-  if (dirty) {
-    // Never clobber unsaved edits — toast and let the user resolve.
-    const label = dirty.t.title || rel_path;
-    showToast(I18n.t('toast.external_change_conflict', { name: label }));
-  }
+  // Two versions now: hold the tab's saves and let the user pick one.
+  const dirty = matching.filter(({ t }) => t.dirty).map(({ t }) => t);
+  if (dirty.length && typeof noteExternalChange === 'function') noteExternalChange(rel_path, dirty);
   // Refresh every CLEAN open tab pointing at the changed file: its cached
   // tab.content / reading-view HTML are now stale relative to disk. The md
   // view mounts straight from tab.content (no re-read), so we must re-read
-  // here rather than null it out. Dirty tabs are handled by the toast.
+  // here rather than null it out. Dirty tabs are handled above.
   for (const { leaf, t } of matching) {
     if (!t.dirty) _refreshCleanTabFromDisk(leaf, t);
   }
@@ -148,11 +193,16 @@ function _bumpTabVersion(tab) {
 // if it's the visible active tab, re-render it. Async read is re-validated on
 // resolve (the user may have edited/closed/switched/saved the tab meanwhile).
 function _refreshCleanTabFromDisk(leaf, tab) {
-  if (!tab.path) return;
+  if (!tab.path) return Promise.resolve();
   const startVer = tab._version || 0;
-  api.readFile(tab.path).then(text => {
+  return api.readFile(tab.path).then(text => {
     const live = (leaf.tabs || []).find(x => x.id === tab.id);
-    if (!live || live.dirty || live.path !== tab.path) return;
+    if (!live || live.path !== tab.path) return;
+    if (live.dirty) {
+      // Typing began during the read, on top of the old text.
+      if (typeof noteExternalChange === 'function') noteExternalChange(live.path, [live]);
+      return;
+    }
     if ((live._version || 0) !== startVer) return;
     if (live.content === text) return; // unchanged (e.g. our own echoed write)
     live.content = text;
@@ -494,7 +544,8 @@ async function flushAllDebouncedSaves() {
 // its own error and only toasts, so without this a quit or vault switch
 // silently discarded the text of a failed save.
 function _confirmDiscardUnsaved() {
-  if (!_anyTabDirty(state.workspace && state.workspace.root)) return true;
+  const held = typeof hasHeldConflicts === 'function' && hasHeldConflicts();
+  if (!held && !_anyTabDirty(state.workspace && state.workspace.root)) return true;
   return window.confirm(I18n.t('unsaved.discard_confirm')) === true;
 }
 

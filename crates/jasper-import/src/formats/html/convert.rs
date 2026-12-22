@@ -18,7 +18,9 @@
 //! them; the structural pruner never rewrites references, so no token
 //! round-trip is needed.
 
-use crate::html_to_md::{html_to_markdown_with_options, HtmlToMarkdownOptions};
+use crate::html_to_md::{
+    exceeds_html_limits, html_to_markdown_with_options, HtmlToMarkdownOptions,
+};
 use html5ever::{Attribute, LocalName, Namespace, QualName};
 use markup5ever_rcdom::{Node, NodeData, RcDom};
 use std::cell::RefCell;
@@ -129,7 +131,9 @@ pub struct ConvertOptions<'a> {
     pub title_from_tag: bool,
     /// Resolve one media source (`raw src value`, element tag name) to the
     /// vault path the attachment was written at, or `None` to leave the
-    /// element untouched. Called at most once per distinct source value.
+    /// element untouched. Called at most once per distinct source value,
+    /// except `data:` URLs: those carry their own bytes, may be megabytes
+    /// long, and are passed through each time rather than remembered.
     pub resolve_attachment: &'a mut dyn FnMut(&str, &str) -> Option<String>,
 }
 
@@ -147,6 +151,9 @@ pub struct ConvertedDocument {
     /// callers; the importer reports its own declines with reasons.
     #[allow(dead_code)]
     pub skipped: Vec<String>,
+    /// The page was still over the converter's limits after its inline
+    /// images were moved out, so `markdown` is bare text.
+    pub plain_text: bool,
 }
 
 /// Convert one page: clean the document, carry its media through the
@@ -189,6 +196,7 @@ pub fn convert_document(html: &str, opts: ConvertOptions) -> ConvertedDocument {
     }
 
     let body_html = serialize(&root);
+    let plain_text = exceeds_html_limits(&body_html);
     let raw_map: HashMap<String, String> = state
         .attachments
         .iter()
@@ -203,6 +211,7 @@ pub fn convert_document(html: &str, opts: ConvertOptions) -> ConvertedDocument {
         markdown,
         attachments: state.attachments,
         skipped: state.skipped,
+        plain_text,
     }
 }
 
@@ -482,16 +491,18 @@ fn process_media(
         match name.as_str() {
             "img" | "audio" | "video" => {
                 let src = get_attr(&child, "src").unwrap_or_default();
-                if src.is_empty() || src.starts_with("data:") {
-                    // Inline data URLs carry their own bytes; no resolver
-                    // call (mirrors the reference).
+                if src.is_empty() {
                     if is_element(&child) {
                         process_media(&child, resolve, state);
                     }
                     rebuilt.push(child);
                     continue;
                 }
-                let decision = if let Some(cached) = state.seen.get(&src) {
+                let decision = if src.starts_with("data:") {
+                    // Not kept in `state`: remembering megabytes of base64
+                    // per image would double a large page's memory.
+                    resolve(&src, &name)
+                } else if let Some(cached) = state.seen.get(&src) {
                     cached.clone()
                 } else {
                     let fresh = resolve(&src, &name);

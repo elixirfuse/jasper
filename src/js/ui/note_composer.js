@@ -183,6 +183,60 @@ async function _saveOpenTabsForPath(relPath) {
   }
 }
 
+// Every open tab of a vault text file the backend may rewrite (links in notes
+// and canvases). Not plugin views: re-mounting one would reset it.
+function _openTextTabs() {
+  if (!state || !state.workspace || !state.workspace.root) return [];
+  return getAllLeafIds(state.workspace.root)
+    .map(id => findNodeById(state.workspace.root, id))
+    .filter(Boolean)
+    .flatMap(leaf => (leaf.tabs || []).map(t => ({ leaf, t })))
+    .filter(({ t }) => t.path && (t.type === 'md' || t.type === 'canvas'));
+}
+
+// Before the backend rewrites notes across the vault: what the user typed has
+// to be on disk, or the rewrite works from old text and the buffer then
+// overwrites it.
+async function _saveAllTextTabs() {
+  for (const { leaf, t } of _openTextTabs()) {
+    if (t.dirty) await saveActiveTab(t.id, leaf.id);
+  }
+}
+
+// After it: those writes are hidden from the watcher, so an open tab would
+// keep the old text and save it back. Unchanged files are a no-op.
+function _refreshCleanTextTabs() {
+  if (typeof _refreshCleanTabFromDisk !== 'function') return Promise.resolve();
+  return Promise.all(_openTextTabs().filter(({ t }) => !t.dirty)
+    .map(({ leaf, t }) => _refreshCleanTabFromDisk(leaf, t)));
+}
+
+// Run a merge with the open tabs in step. Resolves null, without merging, when
+// a note involved cannot be saved: the merge deletes the sources, so their
+// unsaved text would be gone.
+async function _mergeWithOpenTabs(sources, target, run) {
+  await _saveAllTextTabs();
+  const involved = new Set([...sources, target]);
+  const held = _openTextTabs().filter(({ t }) => involved.has(t.path));
+  if (held.some(({ t }) => t.dirty)) return null;
+  // Hold their saves while the merge runs, as a rename does.
+  held.forEach(({ t }) => { t._renaming = true; });
+  let report = null;
+  try {
+    report = await run();
+  } finally {
+    held.forEach(({ t }) => { delete t._renaming; });
+    if (!report) {
+      for (const { leaf, t } of held) if (t.dirty) saveActiveTab(t.id, leaf.id);
+    }
+  }
+  const kept = new Set((report.sources || []).filter(s => s.deleted === false).map(s => s.source));
+  sources.filter(s => !kept.has(s)).forEach(_closeTabsForPath);
+  await _refreshOpenTabsForPath(report.target || target);
+  await _refreshCleanTextTabs();
+  return report;
+}
+
 function _closeTabsForPath(relPath) {
   if (!state.workspace || !state.workspace.root) return;
   const leafIds = getAllLeafIds(state.workspace.root);
@@ -194,13 +248,6 @@ function _closeTabsForPath(relPath) {
       closeTabInLeaf(state.workspace, leafId, tabId);
       _afterTreeMutation(leafId);
     }
-  }
-}
-
-async function _flushTabSaveIfNeeded(leafId, tab) {
-  if (typeof flushPendingSave === 'function') flushPendingSave(leafId);
-  if (tab && tab.dirty && tab.path && window.__TAURI__) {
-    await saveActiveTab(tab.id, leafId);
   }
 }
 
@@ -235,25 +282,19 @@ async function startMergeCurrentFile(sourceRelOpt) {
       const confirmed = await _confirmNoteComposerMerge(sourcePath, target);
       if (!confirmed) return;
 
-      const leaf = typeof _activeLeaf === 'function' ? _activeLeaf() : null;
-      if (leaf && activeTab && activeTab.path === sourcePath) {
-        await _flushTabSaveIfNeeded(leaf.id, activeTab);
-      }
-
       const mode = (state.vaultConfig && state.vaultConfig.delete_mode) || 'trash';
       let report;
       try {
-        report = await api.mergeNotes([sourcePath], target, createTarget, mode, {
+        report = await _mergeWithOpenTabs([sourcePath], target, () => api.mergeNotes([sourcePath], target, createTarget, mode, {
           singleMode: true,
           prepend: !!m.shiftKey,
           localNow: _localNowTuple(),
-        });
+        }));
       } catch (err) {
         showToast(I18n.t('merge.failed', { message: (err && (err.message || err.code)) || String(err) }));
         return;
       }
-      _closeTabsForPath(sourcePath);
-      await _refreshOpenTabsForPath(report.target || target);
+      if (!report) return; // a save failed and was toasted
       if (typeof reloadVaultTree === 'function') {
         try { await reloadVaultTree(); } catch (_) {}
       }
@@ -281,7 +322,7 @@ function _activeEditableMdView() {
 }
 
 function _runExtractPicker(ctx, defaultName) {
-  const { leaf, tab, handle, view } = ctx;
+  const { leaf, tab, view } = ctx;
   const sel = view.state.selection.main;
   if (!sel || sel.from >= sel.to) {
     showToast(I18n.t('note_composer.need_selection'));
@@ -309,7 +350,11 @@ function _runExtractPicker(ctx, defaultName) {
       }
       if (!target || target === tab.path) return;
 
-      await _flushTabSaveIfNeeded(leaf.id, tab);
+      if (typeof flushPendingSave === 'function') flushPendingSave(leaf.id);
+      await _saveAllTextTabs();
+      // Extract cuts from the file on disk: with either note unsaved it would
+      // cut the wrong text or drop what was typed (the save error is toasted).
+      if (_openTextTabs().some(({ t }) => t.dirty && (t.path === tab.path || t.path === target))) return;
       let report;
       try {
         report = await api.extractNoteSection({
@@ -327,18 +372,26 @@ function _runExtractPicker(ctx, defaultName) {
       }
 
       // Sync live CM6 buffer without marking dirty (backend already wrote disk).
-      handle.setDoc(report.new_source_content);
-      if (typeof editorSaveTimers !== 'undefined') {
-        clearTimeout(editorSaveTimers.get(leaf.id));
-        editorSaveTimers.delete(leaf.id);
+      // Only while the pane still shows this note: after a tab switch the
+      // handle belongs to another one.
+      if (leaf.activeTabId === tab.id) {
+        // Read again: the pane may have been rebuilt around the same tab.
+        const live = getEditorHandle(leaf.id);
+        if (live) live.setDoc(report.new_source_content);
+        if (typeof editorSaveTimers !== 'undefined') {
+          clearTimeout(editorSaveTimers.get(leaf.id));
+          editorSaveTimers.delete(leaf.id);
+        }
       }
       tab.content = report.new_source_content;
+      tab._renderedHtml = null;
       tab._version = (tab._version || 0) + 1;
       tab.dirty = false;
       renderTabs(leaf.id);
       const titleEl = _leafEl(leaf.id, 'active-file-title');
-      if (titleEl) titleEl.textContent = tab.title;
+      if (titleEl && leaf.activeTabId === tab.id) titleEl.textContent = tab.title;
       await _refreshOpenTabsForPath(report.target || target);
+      await _refreshCleanTextTabs(); // the source open in another pane
 
       if (typeof reloadVaultTree === 'function') {
         try { await reloadVaultTree(); } catch (_) {}

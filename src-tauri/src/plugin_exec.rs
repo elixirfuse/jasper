@@ -16,11 +16,12 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+
+use crate::plugin_exec_proc::{kill_trees, ProcHandle};
 
 pub const MAX_RUNNING_PROCS: usize = 8;
 pub const MAX_ARGS: usize = 256;
@@ -406,57 +407,19 @@ pub fn configure_process_group(cmd: &mut Command) {
     }
 }
 
-pub fn kill_process_tree(pid: u32, child: &Arc<Mutex<Option<Child>>>, killed: &Arc<AtomicBool>) {
-    killed.store(true, Ordering::SeqCst);
-    #[cfg(unix)]
-    {
-        if pid == 0 || pid > i32::MAX as u32 {
-            if let Some(c) = child.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-                let _ = c.kill();
-            }
-            return;
-        }
-        extern "C" {
-            fn kill(pid: i32, sig: i32) -> i32;
-        }
-        const SIGTERM: i32 = 15;
-        const SIGKILL: i32 = 9;
-        let pgid = -(pid as i32);
-        unsafe {
-            kill(pgid, SIGTERM);
-        }
-        std::thread::sleep(Duration::from_millis(120));
-        if let Some(c) = child.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-            if c.try_wait().ok().flatten().is_none() {
-                unsafe {
-                    kill(pgid, SIGKILL);
-                }
-                let _ = c.kill();
-            }
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        if let Some(c) = child.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-            let _ = c.kill();
-        }
-    }
-}
-
 struct RunningProc {
     info: RunningProcInfo,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
-    child: Arc<Mutex<Option<Child>>>,
-    killed: Arc<AtomicBool>,
+    proc: ProcHandle,
 }
-
-type ProcKillTarget = (u32, Arc<Mutex<Option<Child>>>, Arc<AtomicBool>);
 
 #[derive(Default)]
 struct ExecState {
     running: HashMap<String, RunningProc>,
     recent: VecDeque<RecentRunInfo>,
     denials: HashMap<(String, String), u32>,
+    /// Set by `stop_all`: the vault closed, nothing may start any more.
+    closed: bool,
 }
 
 /// Per-vault subprocess registry. Replaced on teardown (after `stop_all`).
@@ -488,25 +451,37 @@ impl ExecSession {
         self.state().running.len() < MAX_RUNNING_PROCS
     }
 
+    /// Track a started process. The cap and "vault closed" are checked here,
+    /// in one step with the insert: starting takes a while (a dialog, the
+    /// spawn itself), so an earlier check says nothing about now. A refused
+    /// process is killed.
     pub fn register(
         &self,
         info: RunningProcInfo,
         stdin: Option<ChildStdin>,
         child: Child,
-    ) -> (Arc<Mutex<Option<Child>>>, Arc<AtomicBool>) {
-        let child_arc = Arc::new(Mutex::new(Some(child)));
-        let killed = Arc::new(AtomicBool::new(false));
-        let proc_id = info.proc_id.clone();
-        self.state().running.insert(
-            proc_id,
-            RunningProc {
-                info,
-                stdin: Arc::new(Mutex::new(stdin)),
-                child: Arc::clone(&child_arc),
-                killed: Arc::clone(&killed),
-            },
-        );
-        (child_arc, killed)
+    ) -> Result<ProcHandle, String> {
+        let proc = ProcHandle::new(child);
+        let refused = {
+            let mut s = self.state();
+            if s.closed {
+                "the vault was closed"
+            } else if s.running.len() >= MAX_RUNNING_PROCS {
+                "too many running plugin processes"
+            } else {
+                s.running.insert(
+                    info.proc_id.clone(),
+                    RunningProc {
+                        info,
+                        stdin: Arc::new(Mutex::new(stdin)),
+                        proc: proc.clone(),
+                    },
+                );
+                return Ok(proc);
+            }
+        };
+        kill_trees(&[proc]);
+        Err(refused.to_owned())
     }
 
     pub fn write_stdin(&self, proc_id: &str, data: &[u8], close: bool) -> Result<(), String> {
@@ -552,42 +527,33 @@ impl ExecSession {
         }
     }
 
-    fn take_matching(&self, pred: impl Fn(&RunningProc) -> bool) -> Vec<ProcKillTarget> {
+    fn matching(&self, pred: impl Fn(&RunningProcInfo) -> bool) -> Vec<ProcHandle> {
         self.state()
             .running
             .values()
-            .filter(|p| pred(p))
-            .map(|p| (p.info.pid, Arc::clone(&p.child), Arc::clone(&p.killed)))
+            .filter(|p| pred(&p.info))
+            .map(|p| p.proc.clone())
             .collect()
     }
 
     pub fn kill(&self, proc_id: &str) -> bool {
-        let targets = self.take_matching(|p| p.info.proc_id == proc_id);
-        let found = !targets.is_empty();
-        for (pid, child, killed) in targets {
-            kill_process_tree(pid, &child, &killed);
-        }
-        found
+        let procs = self.matching(|p| p.proc_id == proc_id);
+        kill_trees(&procs);
+        !procs.is_empty()
     }
 
     pub fn stop_plugin(&self, plugin_id: &str) {
-        for (pid, child, killed) in self.take_matching(|p| p.info.plugin_id == plugin_id) {
-            kill_process_tree(pid, &child, &killed);
-        }
+        kill_trees(&self.matching(|p| p.plugin_id == plugin_id));
     }
 
     pub fn stop_matching(&self, plugin_id: &str, program_path: &str) {
-        for (pid, child, killed) in
-            self.take_matching(|p| p.info.plugin_id == plugin_id && p.info.program == program_path)
-        {
-            kill_process_tree(pid, &child, &killed);
-        }
+        kill_trees(&self.matching(|p| p.plugin_id == plugin_id && p.program == program_path));
     }
 
+    /// Stop everything for good; a later [`Self::register`] is refused.
     pub fn stop_all(&self) {
-        for (pid, child, killed) in self.take_matching(|_| true) {
-            kill_process_tree(pid, &child, &killed);
-        }
+        self.state().closed = true;
+        kill_trees(&self.matching(|_| true));
     }
 
     pub fn running_list(&self) -> Vec<RunningProcInfo> {

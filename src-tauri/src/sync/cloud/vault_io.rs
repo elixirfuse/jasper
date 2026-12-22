@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use tauri::AppHandle;
 
-use super::io::{stat_of, walk_folder, IoError, LocalStat, VaultIo, CLOSED};
+use super::io::{scanned_stat, stat_of, walk_folder, IoError, LocalStat, VaultIo, CLOSED, MOVED};
 use super::keys::{is_markdown, SyncFilter};
 use crate::commands::helpers::{mutate_and_record, run_mutation, submit_mutation};
 use crate::session::VaultSession;
@@ -149,18 +149,31 @@ impl VaultIo for SessionIo {
         jasper_core::vault_io::read_capped(&self.root, rel, max, "sync").map_err(read_error)
     }
 
-    fn write(&self, rel: &str, bytes: &[u8], mtime_ms: Option<u64>) -> Result<LocalStat, String> {
+    fn write(
+        &self,
+        rel: &str,
+        bytes: &[u8],
+        mtime_ms: Option<u64>,
+        expected: Option<&LocalStat>,
+    ) -> Result<LocalStat, String> {
         if !self.open() {
             return Err(CLOSED.into());
         }
         self.keep(rel);
         let (root, written, bytes) = (self.root.clone(), rel.to_owned(), bytes.to_vec());
-        let op_root = root.clone();
+        let (op_root, expected) = (root.clone(), expected.cloned());
+        // Compared and measured inside the job: the app's own saves are jobs
+        // on the same worker, so none can land between the three steps and
+        // be overwritten, or be recorded as the version written here.
         let res = submit_mutation(&self.session, move || {
+            if scanned_stat(&op_root, &written).map_err(VaultError::Io)? != expected {
+                return Ok(None);
+            }
             // A new folder arrives with its first file.
             crate::security::ensure_parent_dirs(&op_root, &written)?;
             let abs = crate::security::resolve_in_vault(&op_root, &written)?;
-            crate::fsio::atomic_write_bytes_with_mtime(&abs, &bytes, mtime_ms.map(u128::from))
+            crate::fsio::atomic_write_bytes_with_mtime(&abs, &bytes, mtime_ms.map(u128::from))?;
+            stat_of(&abs, &written).map_err(VaultError::Io)
         });
         // Precise refresh instead of a full invalidation: an overwrite of a
         // listed file keeps the list, a new file (not listed yet) drops it.
@@ -168,26 +181,39 @@ impl VaultIo for SessionIo {
         self.session
             .file_index
             .apply_batch(&root, [("modified", rel)]);
-        res.map_err(|e| e.to_string())?;
+        // `None`: not written, or removed by another program right after.
+        let stat = res.map_err(|e| e.to_string())?.ok_or(MOVED)?;
         self.own(rel);
-        self.lookup(rel)?
-            .ok_or_else(|| "vanished after write".to_owned())
+        Ok(stat)
     }
 
-    fn delete(&self, rel: &str) -> Result<(), String> {
+    fn delete(&self, rel: &str, expected: &LocalStat) -> Result<(), String> {
         if !self.open() {
             return Err(CLOSED.into());
         }
         self.keep(rel);
         let (root, rel, mode) = (self.root.clone(), rel.to_owned(), self.delete_mode.clone());
-        run_mutation(&self.session, move || {
-            match crate::fsio::delete_at(&root, &rel, &mode) {
+        let expected = expected.clone();
+        // Compared inside the job, for the same reason as in `write`.
+        let deleted = run_mutation(&self.session, move || {
+            match scanned_stat(&root, &rel).map_err(VaultError::Io)? {
                 // Already gone is the outcome that was wanted.
-                Err(VaultError::NotFound) => Ok(()),
-                other => other,
+                None => Ok(true),
+                Some(found) if found == expected => {
+                    match crate::fsio::delete_at(&root, &rel, &mode) {
+                        Err(VaultError::NotFound) => Ok(true),
+                        other => other.map(|()| true),
+                    }
+                }
+                Some(_) => Ok(false),
             }
         })
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+        if deleted {
+            Ok(())
+        } else {
+            Err(MOVED.into())
+        }
     }
 
     fn restore(&self, rel: &str, bytes: &[u8]) -> Result<LocalStat, String> {

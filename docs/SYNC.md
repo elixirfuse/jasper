@@ -115,6 +115,7 @@ on), the file on disk, and the remote's newest version.
 | Both changed, it is Markdown | Three-way merge against the base |
 | Both changed, nothing to merge against, or not Markdown | The file with the newer modification time wins. A tie goes to the remote |
 | Deleted elsewhere, edited here | The local file survives and is uploaded again |
+| Both sides already equal, or deleted on both | Nothing moves, but the base is updated to say so |
 
 Two things are deliberately better than Obsidian's:
 
@@ -170,6 +171,11 @@ file follows it.
 - **A download is one of the app's own saves.** It goes through the same
   serialized write queue as an edit. What it replaces is snapshotted into
   File Recovery first (notes only).
+- **A file saved while a cycle runs is left alone.** Every write and delete
+  first checks, in the same queued job, that the file is still the one the scan
+  saw. If not, that path waits for the next cycle.
+- **Nothing is overwritten before it is saved.** When the local copy cannot be
+  stored, the file on disk stays as it is.
 - **A vault closed or switched mid-cycle** ends the cycle. Nothing more is
   written through it, and nothing is recorded as a failure.
 - **Version history can only put files back** at paths that may sync, never

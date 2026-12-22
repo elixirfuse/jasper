@@ -26,31 +26,42 @@ function _ensureQsInstructionFooter() {
   return el;
 }
 
+// ArrowDown / ArrowUp over a non-empty result list: moves `.selected`,
+// wrapping at both ends.
+function _moveResultSelection(items, key) {
+  let idx = items.findIndex(el => el.classList.contains('selected'));
+  if (idx < 0) idx = 0;
+  else idx = (idx + (key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+  items.forEach((el, i) => {
+    const sel = i === idx;
+    el.classList.toggle('selected', sel);
+    el.setAttribute('aria-selected', String(sel));
+  });
+  items[idx].scrollIntoView?.({ block: 'nearest' });
+}
+
 function _bindQuickSwitcherKeys() {
   if (_qsBound) return;
   const input = $('qs-input');
   if (!input || typeof input.addEventListener !== 'function') return;
   _qsBound = true;
   input.addEventListener('keydown', e => {
+    // Keys that drive an IME composition (candidate list, commit) are not ours.
+    if (e.isComposing || e.keyCode === 229) return;
     const results = $('qs-results');
     if (!results) return;
     const items = Array.from(results.querySelectorAll('.qs-item:not(.qs-empty)'));
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       if (!items.length) return;
       e.preventDefault();
-      let idx = items.findIndex(el => el.classList.contains('selected'));
-      if (idx < 0) idx = 0;
-      else idx = (idx + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
-      items.forEach((el, i) => {
-        const sel = i === idx;
-        el.classList.toggle('selected', sel);
-        el.setAttribute('aria-selected', String(sel));
-      });
-      items[idx].scrollIntoView?.({ block: 'nearest' });
+      _moveResultSelection(items, e.key);
       return;
     }
     if (e.key === 'Enter') {
       e.preventDefault();
+      // Closing the switcher gives the focus back before this event reaches
+      // document, whose Enter handler would then click a focused tree row.
+      e.stopPropagation();
       const pickMode = _qsPickMode;
       const modKey = !!(e.metaKey || e.ctrlKey);
       const shiftKey = !!e.shiftKey;
@@ -277,6 +288,7 @@ function closeQuickSwitcher() {
 function renderQuickSwitcherResults(query) {
   const results = $('qs-results');
   results.setAttribute('role', 'listbox');
+  results.scrollTop = 0; // the first result is selected again, so show it
   const pickMode = _qsPickMode;
   // Quick switcher option "Show attachments" (on unless switched off).
   const notesOnly = !pickMode && state.vaultConfig?.quick_switcher_show_attachments === false;
@@ -346,6 +358,24 @@ function openCommandPalette() {
 
 function closeCommandPalette() {
   $('command-palette-modal').classList.add('hidden');
+}
+
+// Bound to #cp-input in core/events.js.
+function onCommandPaletteKeydown(e) {
+  if (e.isComposing || e.keyCode === 229) return; // IME composition
+  const results = $('cp-results');
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    const items = Array.from(results.querySelectorAll('.cp-item:not(.cp-empty):not(.cp-item-unimplemented)'));
+    if (items.length) _moveResultSelection(items, e.key);
+    return;
+  }
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    e.stopPropagation(); // same reason as in the quick switcher
+    // Only what is highlighted runs: nothing is when the top result is unavailable.
+    results.querySelector('.cp-item.selected')?.click();
+  }
 }
 
 function _commandIcon(cmdId) {
@@ -466,6 +496,8 @@ function getAvailableCommands({ includeUnimplemented = false } = {}) {
 
 function renderCommandResults(query) {
   const results = $('cp-results');
+  results.setAttribute('role', 'listbox');
+  results.scrollTop = 0; // the first result is selected again, so show it
   const commandsWithTranslatedLabels = getAvailableCommands({ includeUnimplemented: true });
 
   const filtered = query
@@ -479,6 +511,7 @@ function renderCommandResults(query) {
 
   results.innerHTML = filtered.map((c, i) => {
     const unimpl = !c.id;
+    const selected = i === 0 && !unimpl;
     const hotkeys = getCommandHotkeys(c);
     const shortcut = hotkeys.length ? _escapeHtml(hotkeys.join(' / ')) : '';
     const trailing = shortcut
@@ -487,7 +520,7 @@ function renderCommandResults(query) {
         ? `<span class="cp-item-badge">not available</span>`
         : '';
     return `
-    <div class="cp-item${i === 0 && !unimpl ? ' selected' : ''}${unimpl ? ' cp-item-unimplemented' : ''}" data-cmd-id="${c.id || ''}" data-cmd-label="${_escapeHtml(c.label)}">
+    <div class="cp-item${selected ? ' selected' : ''}${unimpl ? ' cp-item-unimplemented' : ''}" role="option" aria-selected="${selected}" data-cmd-id="${c.id || ''}" data-cmd-label="${_escapeHtml(c.label)}">
       ${_commandIcon(c.id)}
       <span>${query ? highlightFoldedHtml(c.label, query) : _escapeHtml(c.label)}</span>
       ${trailing}

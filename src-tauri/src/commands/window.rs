@@ -9,6 +9,7 @@ use std::sync::{Mutex, OnceLock};
 use serde_json::Value;
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
+use crate::popouts::MAX_PER_WINDOW;
 use crate::{AppState, VaultError};
 
 /// Monotonic counter backing floating-window labels. Only needs to be unique
@@ -62,6 +63,17 @@ pub async fn open_floating_leaf(
     // The pop-out shares the SPAWNING window's vault session (set from the
     // Rust-side caller label, before the window can issue any command).
     state.alias_window(&label, webview.label());
+    let refused = if state.session(&label).vault_root().is_none() {
+        Some("no vault is open")
+    } else if state.popouts.of_owner(&state.owner_label(&label)).len() > MAX_PER_WINDOW {
+        Some("too many pop-out windows")
+    } else {
+        None
+    };
+    if let Some(reason) = refused {
+        state.forget_window(&label);
+        return Err(reason.into());
+    }
 
     // Stash the subtree before the window is built so it's already available
     // the instant the new window's own boot sequence asks for it.

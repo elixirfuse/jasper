@@ -4,7 +4,8 @@
 //! per-vault state (identity, cache, watcher, mutation worker, active configs)
 //! lives in a [`VaultSession`] keyed by the window's label in
 //! [`AppState`]. Floating pop-out windows alias to the window that spawned
-//! them and share its session.
+//! them and share its session for as long as it shows the same vault
+//! (`popouts.rs`).
 //!
 //! Security: the session a command runs against is chosen from the calling
 //! webview's label as Tauri reports it (set in Rust when the window is built),
@@ -23,6 +24,7 @@ use std::time::Instant;
 use tauri::ipc::{CommandArg, CommandItem, InvokeError};
 use tauri::{Emitter, EventTarget, Manager, Runtime};
 
+use crate::popouts::{is_popout, Popouts};
 use crate::{
     cli_server, external_open, hotkeys, indexer, workspace, FsioWorker, GlobalConfig,
     MetadataCache, VaultIdentity, WatcherHandle,
@@ -227,8 +229,8 @@ pub struct AppState {
     pub(crate) config: Arc<Mutex<GlobalConfig>>,
     /// Owner window label -> session.
     sessions: Mutex<HashMap<String, Arc<VaultSession>>>,
-    /// Floating window label -> owner window label.
-    aliases: Mutex<HashMap<String, String>>,
+    /// Floating windows: owner, vault, and close handshake.
+    pub(crate) popouts: Popouts,
     /// Serializes every vault open, close and switch, and holds the sessions
     /// of destroyed windows until they are torn down (`lifecycle_gate`).
     pub(crate) lifecycle: crate::lifecycle_gate::LifecycleGate,
@@ -261,7 +263,7 @@ impl Default for AppState {
         Self {
             config: Arc::new(Mutex::new(GlobalConfig::default())),
             sessions: Mutex::new(HashMap::new()),
-            aliases: Mutex::new(HashMap::new()),
+            popouts: Popouts::default(),
             lifecycle: Default::default(),
             exiting: AtomicBool::new(false),
             quit_requested: Mutex::new(HashSet::new()),
@@ -298,32 +300,42 @@ impl AppState {
         self.sessions.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn aliases_guard(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
-        self.aliases.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
     /// The owner label for `label` (itself unless it is a floating alias).
     pub(crate) fn owner_label(&self, label: &str) -> String {
-        self.aliases_guard()
-            .get(label)
-            .cloned()
+        self.popouts
+            .owner(label)
             .unwrap_or_else(|| label.to_owned())
     }
 
     /// The session for window `label`, created empty (no vault) on first use.
+    /// A pop-out whose owner has moved on gets an empty one that is not kept,
+    /// so its commands answer `NoVault` instead of reaching another vault.
     pub(crate) fn session(&self, label: &str) -> Arc<VaultSession> {
-        let owner = self.owner_label(label);
+        if is_popout(label) {
+            return self
+                .popout_session(label)
+                .unwrap_or_else(|| Arc::new(VaultSession::new(label, Arc::clone(&self.config))));
+        }
         self.sessions_guard()
-            .entry(owner.clone())
-            .or_insert_with(|| Arc::new(VaultSession::new(owner, Arc::clone(&self.config))))
+            .entry(label.to_owned())
+            .or_insert_with(|| Arc::new(VaultSession::new(label, Arc::clone(&self.config))))
             .clone()
+    }
+
+    /// The owner's session, while it still holds the vault `label` came from.
+    fn popout_session(&self, label: &str) -> Option<Arc<VaultSession>> {
+        let (owner, token) = self.popouts.binding(label)?;
+        let session = self.sessions_guard().get(&owner).cloned()?;
+        (token.is_some() && session.session_token() == token).then_some(session)
     }
 
     /// The session for window `label` if one exists. Never creates one, so
     /// read-only paths (the media protocol) don't grow the map.
     pub(crate) fn existing_session(&self, label: &str) -> Option<Arc<VaultSession>> {
-        let owner = self.owner_label(label);
-        self.sessions_guard().get(&owner).cloned()
+        if is_popout(label) {
+            return self.popout_session(label);
+        }
+        self.sessions_guard().get(label).cloned()
     }
 
     /// The session that currently has vault `vault_id` open, if any.
@@ -339,12 +351,14 @@ impl AppState {
         self.sessions_guard().values().cloned().collect()
     }
 
-    /// Make floating window `floating` share `parent`'s session. A parent that
-    /// is itself an alias resolves to its owner, so chains never form.
+    /// Make floating window `floating` share `parent`'s session, bound to the
+    /// vault it shows now. A parent that is itself an alias resolves to its
+    /// owner, so chains never form.
     pub(crate) fn alias_window(&self, floating: &str, parent: &str) {
         let owner = self.owner_label(parent);
         if owner != floating {
-            self.aliases_guard().insert(floating.to_owned(), owner);
+            let token = self.session(parent).session_token();
+            self.popouts.add(floating, owner, token);
         }
     }
 
@@ -352,26 +366,23 @@ impl AppState {
     /// removed (with every alias pointing at it) and returned so the caller
     /// can tear it down.
     pub(crate) fn forget_window(&self, label: &str) -> Option<Arc<VaultSession>> {
-        if self.aliases_guard().remove(label).is_some() {
+        if is_popout(label) {
+            self.popouts.remove(label);
             return None;
         }
         let removed = self.sessions_guard().remove(label);
         if removed.is_some() {
-            self.aliases_guard().retain(|_, owner| owner != label);
+            self.popouts.drop_owner(label);
         }
         removed
     }
 
     /// Labels that should receive events for the session owned by `owner`:
-    /// the owner window plus its floating aliases.
+    /// the owner window plus the pop-outs showing the same vault.
     pub(crate) fn window_group(&self, owner: &str) -> Vec<String> {
+        let token = self.existing_session(owner).and_then(|s| s.session_token());
         let mut out = vec![owner.to_owned()];
-        out.extend(
-            self.aliases_guard()
-                .iter()
-                .filter(|(_, o)| o.as_str() == owner)
-                .map(|(l, _)| l.clone()),
-        );
+        out.extend(self.popouts.showing(owner, token.as_deref()));
         out
     }
 }
@@ -405,6 +416,17 @@ pub(crate) fn emit_to_session<R: Runtime, S: serde::Serialize + Clone>(
     app.emit_filter(event, payload, |t| target_in(t, &labels))
 }
 
+/// Emit an event to window `label` alone (it listens with `listenThisWindow`).
+pub(crate) fn emit_to_window<R: Runtime, S: serde::Serialize + Clone>(
+    app: &tauri::AppHandle<R>,
+    label: &str,
+    event: &str,
+    payload: S,
+) -> tauri::Result<()> {
+    let labels = [label.to_owned()];
+    app.emit_filter(event, payload, |t| target_in(t, &labels))
+}
+
 /// Command extractor: the calling window's [`VaultSession`]. Resolved from the
 /// webview label Tauri attaches to the IPC message, so JS cannot choose it.
 #[derive(Clone)]
@@ -424,6 +446,29 @@ impl<'de, R: Runtime> CommandArg<'de, R> for Session {
             .try_state::<AppState>()
             .ok_or_else(|| InvokeError::from("AppState not managed"))?;
         Ok(Session(state.session(webview.label())))
+    }
+}
+
+/// [`Session`] for commands only a vault's own window may call: opening,
+/// closing or switching the vault, and writing state a pop-out holds just a
+/// part of (the layout, bookmarks). From a pop-out they are refused; they
+/// would act on the owner's vault behind its back.
+#[derive(Clone)]
+pub struct OwnerSession(pub(crate) Session);
+
+impl Deref for OwnerSession {
+    type Target = Session;
+    fn deref(&self) -> &Session {
+        &self.0
+    }
+}
+
+impl<'de, R: Runtime> CommandArg<'de, R> for OwnerSession {
+    fn from_command(command: CommandItem<'de, R>) -> Result<Self, InvokeError> {
+        if is_popout(command.message.webview_ref().label()) {
+            return Err(InvokeError::from("not available in a pop-out window"));
+        }
+        Session::from_command(command).map(Self)
     }
 }
 
@@ -515,6 +560,37 @@ mod tests {
         );
         assert!(state.session_for_vault("b").is_none());
         assert_eq!(state.session_for_vault("a").unwrap().label, "main");
+    }
+
+    /// The reproduced overwrite: a pop-out of vault A saved into vault B.
+    #[test]
+    fn a_popout_never_follows_its_owner_into_another_vault() {
+        let state = AppState::default();
+        open(&state, "main", "a");
+        state.alias_window("floating-0", "main");
+        open(&state, "main", "b");
+        assert!(state.session("floating-0").vault_root().is_none());
+        assert!(state.existing_session("floating-0").is_none());
+        assert_eq!(state.window_group("main"), vec!["main"]);
+        // Still its owner's to close, and never a session of its own.
+        assert_eq!(state.popouts.of_owner("main"), vec!["floating-0"]);
+        assert_eq!(state.all_sessions().len(), 1);
+        // One opened now shows the new vault.
+        state.alias_window("floating-1", "main");
+        assert_eq!(
+            state.session("floating-1").active_vault_id().as_deref(),
+            Some("b")
+        );
+    }
+
+    #[test]
+    fn a_popout_of_a_closed_window_has_no_vault() {
+        let state = AppState::default();
+        open(&state, "vault-1", "a");
+        state.alias_window("floating-0", "vault-1");
+        state.forget_window("vault-1");
+        assert!(state.session("floating-0").vault_root().is_none());
+        assert!(state.all_sessions().is_empty());
     }
 
     #[test]

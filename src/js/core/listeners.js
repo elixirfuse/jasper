@@ -88,6 +88,9 @@ function registerOwnWriteListeners() {
       // A dirty tab holds newer typing than the write this reports.
       if (paths.has(t.path) && !t.dirty) _refreshCleanTabFromDisk(leaf, t);
     }
+    // A note a pop-out created (a followed link, a pasted image).
+    if (_showsPopoutChanges()
+        && [...paths].some(p => !/(^|\/)\./.test(p) && !VAULT.some(n => n.rel_path === p))) reloadVaultTree();
   });
   listenThisWindow('vault://entry-renamed', (event) => {
     const { from, to } = (event && event.payload) || {};
@@ -96,7 +99,13 @@ function registerOwnWriteListeners() {
     _remapOpenTabsForRename(from, to);
     // Text typed before the news arrived could not be saved to the old path.
     for (const { leaf, t } of moved) if (t.dirty) saveActiveTab(t.id, leaf.id);
+    if (_showsPopoutChanges()) reloadVaultTree();
   });
+}
+
+// The file tree follows what this window does itself; a pop-out has no tree.
+function _showsPopoutChanges() {
+  return !!state.sharesVault && !state.isFloatingWindow;
 }
 
 // Pop-outs have no file tree, so they skip registerWatcherListener; their tabs
@@ -343,7 +352,7 @@ async function _applyWorkspaceReload(doc) {
   }
   if (_anyTabDirty(state.workspace && state.workspace.root)) return false;
   // Floating windows are per-device session state, not synced layout: this
-  // window's live children (spawned at boot or via popOutLeaf) must survive a
+  // window's live children (spawned at boot or via popOutTab) must survive a
   // hot-reload of workspace.json from another device. Keep the live list;
   // never adopt the disk doc's floatingWindows (would orphan live windows and
   // clone another machine's layout onto this one).
@@ -539,14 +548,18 @@ async function flushAllDebouncedSaves() {
   }
 }
 
+function _hasUnsavedText() {
+  return (typeof hasHeldConflicts === 'function' && hasHeldConflicts())
+    || _anyTabDirty(state.workspace && state.workspace.root);
+}
+
 // After a flush: true when nothing is left unsaved, or the user agreed to drop
 // what could not be written (disk full, permissions). Every save path catches
 // its own error and only toasts, so without this a quit or vault switch
 // silently discarded the text of a failed save.
 // Async: Tauri's dialog plugin makes window.confirm return a Promise.
 async function _confirmDiscardUnsaved() {
-  const held = typeof hasHeldConflicts === 'function' && hasHeldConflicts();
-  if (!held && !_anyTabDirty(state.workspace && state.workspace.root)) return true;
+  if (!_hasUnsavedText()) return true;
   try {
     return (await window.confirm(I18n.t('unsaved.discard_confirm'))) === true;
   } catch (err) {
@@ -582,12 +595,30 @@ function registerCloseFlush() {
   }
   const appWindow = winApi.getCurrentWindow();
   let closing = false;
+  const popout = !!state.isFloatingWindow;
+  // A pop-out's owner may be waiting for it; every step is reported.
+  let phase = 'saving';
+  const say = (next) => {
+    phase = next;
+    if (popout) return api.popoutCloseReply(next).catch(err => console.warn('[popout] close reply failed:', err));
+  };
   appWindow.onCloseRequested(async (event) => {
-    if (closing) return;
+    // Always: Tauri destroys the window when a handler returns without it, so
+    // a second click while the first was still saving dropped the text.
     event.preventDefault();
+    if (closing) { say(phase); return; }
     closing = true;
+    const keep = async () => { await say('kept'); closing = false; };
+    say('saving');
+    // Pop-outs save through this window's session, so they go first.
+    if (typeof closePopouts === 'function' && !(await closePopouts())) return keep();
     await flushAllDebouncedSaves();
-    if (!(await _confirmDiscardUnsaved())) { closing = false; return; } // keep the window
+    if (_hasUnsavedText()) say('asking');
+    if (!(await _confirmDiscardUnsaved())) {
+      if (!popout && typeof reopenPopouts === 'function') reopenPopouts();
+      return keep();
+    }
+    if (popout) { say('saving'); await reportPopout(); }
     await _runQuitHandlers();
     await appWindow.destroy();
   }).catch(err => console.warn('[quit] onCloseRequested wiring failed:', err));

@@ -289,7 +289,31 @@ const api = {
       width: num(bounds.width, 640),
       height: num(bounds.height, 480),
       maximized: !!bounds.maximized,
-    }).catch(err => { throw _normaliseError(err); });
+    }).then(label => {
+      // Two windows can now write one file: compare before every save, from
+      // here on (a closed pop-out's last save may still be news to this one).
+      state.sharesVault = true;
+      return label;
+    }, err => { throw _normaliseError(err); });
+  },
+
+  // Close this window's pop-outs, each after it saved. `force`: without asking.
+  // Returns { outcome: 'closed'|'kept'|'stuck', closed: [{ label, state }] }.
+  closePopouts(force) {
+    return window.__TAURI__.core.invoke('close_popouts', { force })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // From a pop-out: what it shows now, for the owner's layout file.
+  popoutReport(tree) {
+    return window.__TAURI__.core.invoke('popout_report', { tree })
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // From a closing pop-out: 'saving' | 'asking' | 'kept'.
+  popoutCloseReply(reply) {
+    return window.__TAURI__.core.invoke('popout_close_reply', { reply })
+      .catch(err => { throw _normaliseError(err); });
   },
 
   // ── Vault windows (one vault per top-level window) ─────

@@ -3,7 +3,7 @@
 //! Outline, Outgoing links and Tags are served by existing commands
 //! (`get_file_metadata`, `get_file_tags`) plus the live editor buffer.
 
-use crate::session::Session;
+use crate::session::{OwnerSession, Session};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -42,7 +42,7 @@ pub async fn get_bookmarks(state: Session) -> Result<Vec<Value>, VaultError> {
 /// these one at a time (`_serialWrite`), so the last list sent is the one
 /// kept.
 #[tauri::command]
-pub async fn set_bookmarks(state: Session, items: Vec<Value>) -> Result<(), VaultError> {
+pub async fn set_bookmarks(state: OwnerSession, items: Vec<Value>) -> Result<(), VaultError> {
     crate::commands::helpers::blocking(move || {
         jasper_job(&state, move |root| {
             save_bookmarks(root, items).map_err(|e| VaultError::Io(e.to_string()))

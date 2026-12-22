@@ -425,6 +425,8 @@ async function _initCommunityPluginsPanel() {
     restrictedBtn.dataset.bound = '1';
     restrictedBtn.addEventListener('click', async () => {
       try {
+        // The page loads its pop-outs again: close the ones that are open.
+        if (typeof closePopouts === 'function' && !(await closePopouts())) return;
         await api.setCommunityPlugins([]);
         window.location.reload();
       } catch (err) {

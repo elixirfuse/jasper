@@ -472,8 +472,13 @@ let _vaultSwitchPrepared = false;
 // keep the unsaved edits; callers then leave the current vault open.
 async function _prepareVaultSwitch() {
   // Guarded typeof: listeners.js / main.js load after this file.
+  // Pop-outs show the old vault and save through this window: they go first.
+  if (typeof closePopouts === 'function' && !(await closePopouts())) return false;
   if (typeof flushAllDebouncedSaves === 'function') await flushAllDebouncedSaves();
-  if (typeof _confirmDiscardUnsaved === 'function' && !(await _confirmDiscardUnsaved())) return false;
+  if (typeof _confirmDiscardUnsaved === 'function' && !(await _confirmDiscardUnsaved())) {
+    if (typeof reopenPopouts === 'function') reopenPopouts();
+    return false;
+  }
   state.vaultSwitching = true;
   // Saves started earlier (a debounce that already fired) are not awaited by
   // the flush; they must land before the backend switches vaults.
@@ -493,6 +498,7 @@ async function _abortVaultSwitch() {
   state.vaultSwitching = false;
   if (!_vaultSwitchPrepared) return;
   _vaultSwitchPrepared = false;
+  if (state.vaultOpen && typeof reopenPopouts === 'function') reopenPopouts();
   if (state.vaultOpen && typeof _bootPlugins === 'function') {
     try { await _bootPlugins(); } catch (e) { console.error('[plugins] reboot failed:', e); }
   }

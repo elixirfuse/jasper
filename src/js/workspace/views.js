@@ -178,68 +178,6 @@ function _closeTabNow(closedLeafId, tabId) {
   requestSaveWorkspace();
 }
 
-// Pop `leafId`'s pane out into its own OS-level window (EH-0004, dependent on
-// EH-0001's schema + EH-0002's spawn command). Extracts the leaf's own
-// subtree (a leaf is never split, so the subtree is just the leaf node
-// itself), asks the backend to spawn a window for it, and ONLY on confirmed
-// spawn prunes the leaf out of this window's tree the same way closeLeaf does
-// (collapsing/removing empty splits, falling back to a fresh empty leaf if it
-// was the last pane) and records the new floating window in
-// state.workspace.floatingWindows so it persists across restarts. Spawn must be
-// awaited before any local teardown: a failed spawn must leave the pane exactly
-// as it was (no orphaned window, no phantom persisted entry re-spawned every
-// boot). No-op if leafId doesn't resolve to a real leaf (defensive — same guard
-// style as closeTabInLeaf/closeOtherTabs).
-// NOT reachable today: no menu, hotkey or command calls it, so no pop-out can
-// exist. Before wiring it up, make closing or switching the owner's vault wait
-// for its pop-outs to save: `lifecycle.rs` ends their session first and only
-// then closes them, so their last edits would have nowhere to go.
-async function popOutLeaf(leafId) {
-  const leaf = findNodeById(state.workspace.root, leafId);
-  if (!leaf || leaf.kind !== 'leaf') return;
-
-  // Cascade each successive pop-out's default position so repeated pop-outs
-  // don't spawn exactly on top of one another; the user can still drag/resize.
-  const n = state.workspace.floatingWindows.length;
-  const bounds = { x: 80 + n * 24, y: 80 + n * 24, width: 640, height: 480, maximized: false };
-  // Detached clone taken BEFORE closeLeaf mutates the live `leaf` — this is the
-  // subtree both the backend and the persisted floatingWindows entry get.
-  const snapshot = _serializeNode(leaf);
-
-  // The new window reads from disk, and text typed while it spawns lives only
-  // in this editor. Save before and after; a failed save keeps the pane.
-  const flush = async () => {
-    if (typeof saveActiveTab !== 'function') return true;
-    const dirty = leaf.tabs.filter(t => t.dirty && t.path && t.type !== 'canvas');
-    await Promise.all(dirty.map(t => saveActiveTab(t.id, leafId)));
-    return !dirty.some(t => t.dirty);
-  };
-  if (!(await flush())) return;
-
-  try {
-    await api.openFloatingLeaf(snapshot, bounds);
-  } catch (err) {
-    showToast(I18n.t('toast.popout_failed', { reason: err.message || err.code }));
-    return; // leaf stays put, nothing torn down, nothing persisted
-  }
-
-  if (!(await flush())) return;
-
-  // Spawn confirmed — now safe to tear down this window's live view state
-  // (mirrors closeActiveTab's cleanup so no CM6/graph handle leaks), prune the
-  // leaf, and persist the new floating window.
-  unmountEditor(leafId);
-  disposeGraphLeaf(leafId);
-  disposeCanvasLeaf(leafId);
-  if (typeof disposeWebViewerLeaf === 'function') disposeWebViewerLeaf(leafId);
-  closeLeaf(state.workspace, leafId);
-  state.workspace.floatingWindows.push(Object.assign({ tree: snapshot }, bounds));
-  _afterTreeMutation(leafId);
-  requestSaveWorkspace();
-}
-
-
-
 // ── Render editor area for a leaf's active tab ───────────
 // Defaults to the focused leaf when called with no argument (existing call
 // sites throughout the app); renderWorkspaceTree() calls this once per leaf

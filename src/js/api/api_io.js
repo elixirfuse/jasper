@@ -34,7 +34,7 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
-  // Vault-wide filesystem info: { case_insensitive }.
+  // Vault-wide filesystem info: { case_insensitive, watched }.
   getVaultFsInfo() {
     return window.__TAURI__.core.invoke('get_vault_fs_info')
       .catch(err => { throw _normaliseError(err); });

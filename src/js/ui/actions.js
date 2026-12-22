@@ -450,22 +450,22 @@ function handleAction(action, btn) {
         const activeTab = leaf ? leaf.tabs.find(t => t.id === tabId) : null;
         const r = btn.getBoundingClientRect();
         showContextMenu(r.left, r.bottom + 4, [
-          { label: I18n.t('generic.close'), action: () => {
+          { label: I18n.t('generic.close'), action: () => closeWhenSaved(leafId, t => t.id === tabId, () => {
             closeTabInLeaf(state.workspace, leafId, tabId);
             _afterTreeMutation(leafId);
             requestSaveWorkspace();
-          } },
-          { label: I18n.t('menu.close_others'), action: () => {
+          }) },
+          { label: I18n.t('menu.close_others'), action: () => closeWhenSaved(leafId, t => t.id !== tabId, () => {
             closeOtherTabs(state.workspace, leafId, tabId);
             renderTabs(leafId);
             renderEditorForActiveTab(leafId);
             requestSaveWorkspace();
-          } },
-          { label: I18n.t('menu.close_all'), action: () => {
+          }) },
+          { label: I18n.t('menu.close_all'), action: () => closeWhenSaved(leafId, () => true, () => {
             closeAllTabsInLeaf(state.workspace, leafId);
             _afterTreeMutation(leafId);
             requestSaveWorkspace();
-          } },
+          }) },
           null,
           { label: I18n.t('commands.split-right'), action: () => {
             splitLeaf(state.workspace, leafId, 'horizontal');
@@ -516,16 +516,18 @@ function handleAction(action, btn) {
 
     case 'close-pane': {
       const leafId = _activeLeaf().id;
-      closeLeaf(state.workspace, leafId);
-      // closeLeaf always structurally replaces/removes the leaf, so unmount
-      // its CM6 instance unconditionally (unmountEditor is a no-op if there
-      // was none) — otherwise it leaks in editorHandles forever.
-      unmountEditor(leafId);
-      disposeGraphLeaf(leafId); // drop any graph state for the closed pane
-      if (typeof disposeCanvasLeaf === 'function') disposeCanvasLeaf(leafId);
-      if (typeof disposeWebViewerLeaf === 'function') disposeWebViewerLeaf(leafId);
-      renderWorkspaceTree();
-      requestSaveWorkspace();
+      closeWhenSaved(leafId, () => true, () => {
+        closeLeaf(state.workspace, leafId);
+        // closeLeaf always structurally replaces/removes the leaf, so unmount
+        // its CM6 instance unconditionally (unmountEditor is a no-op if there
+        // was none) — otherwise it leaks in editorHandles forever.
+        unmountEditor(leafId);
+        disposeGraphLeaf(leafId); // drop any graph state for the closed pane
+        if (typeof disposeCanvasLeaf === 'function') disposeCanvasLeaf(leafId);
+        if (typeof disposeWebViewerLeaf === 'function') disposeWebViewerLeaf(leafId);
+        renderWorkspaceTree();
+        requestSaveWorkspace();
+      });
       break;
     }
 

@@ -44,6 +44,7 @@ The transfer log names these files with the reason:
 - **Per-window `ExportSlots` (`src-tauri/src/export_bridge.rs`)**: Each `VaultSession` owns `picked_export_dest`, `last_export_output`, and `active_export`. Closing or switching vaults calls `ExportSlots::reset()`, which cancels any running export and clears stored paths.
 - **Native-picked destination & boundary validation**:
   - Destination paths come only from the native OS file/folder dialog in `transfer_pick_export_destination` or `transfer_save_text_export` (never from arbitrary JS paths).
+  - A folder export never writes among existing files: when the picked folder is not empty, it goes into a new `<vault> export` folder inside it (`export_bridge::folder_export_target`). Exporting again makes `<vault> export 2`, it does not update the first one.
   - `validate_export_dest` rejects symlinks, paths equal to the vault root, and paths inside the active vault (preventing recursive self-export or vault corruption).
   - `transfer_run_export` re-validates that the picked destination matches the selected format's `DestinationKind` (`file` vs `folder`) and uses an `ActiveSlotGuard` so panics or early exits never leave `active_export` stuck.
   - `transfer_save_text_export` caps payloads at `MAX_TEXT_FILE_SIZE` (10 MB) and writes via `jasper_export::SingleFileSink::write`.

@@ -272,6 +272,7 @@ TRANSLATIONS["zh"] = {
   "conflict.message": "“${name}”在此窗口之外被修改，而此处仍有未保存的更改。保存已暂停。",
   "conflict.keep_mine": "保留我的版本",
   "conflict.load_theirs": "加载外部版本",
+  "conflict.unwatched": "Jasper 目前无法检测其他应用对此仓库所做的更改。保存前会检查每个笔记。请重新打开仓库以重试。",
   "unsaved.discard_confirm": "部分更改无法保存。继续并丢失这些更改？",
   "bases.kanban_no_group": "为此视图添加 groupBy 属性以显示列。",
   "generic.close": "关闭",

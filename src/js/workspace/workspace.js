@@ -197,6 +197,43 @@ function _flushLeafSaves(leafId) {
   if (typeof flushCanvasSave === 'function') flushCanvasSave(leafId);
 }
 
+// Every close the user asks for goes through here. The flush in the functions
+// below is not awaited: when that save failed, its error arrived after the tab
+// and its text were gone. `pick` says which of the leaf's tabs `close` drops.
+// With nothing unsaved it closes at once (synchronously); otherwise it saves
+// first, and asks before closing over text that could not be saved. A tab held
+// by a conflict needs no question: external_conflict.js keeps its text.
+function closeWhenSaved(leafId, pick, close) {
+  const leafNow = () => findNodeById(state.workspace.root, leafId);
+  const unsaved = () => ((leafNow() || {}).tabs || []).filter(t => t.dirty && !t._conflict && pick(t));
+  // Text still in a canvas card's editor marks its tab unsaved only now.
+  const canvas = typeof _canvasStateFor === 'function' ? _canvasStateFor(leafId) : null;
+  if (canvas && typeof _canvasCommitActiveEdit === 'function') _canvasCommitActiveEdit(canvas);
+  if (!unsaved().length) { close(); return; }
+  return _saveThenClose(leafId, unsaved, () => { if (leafNow()) close(); });
+}
+
+async function _saveThenClose(leafId, unsaved, close) {
+  const closing = unsaved();
+  if (closing.some(t => t._closing)) return; // a second click while the first one saves
+  for (const t of closing) t._closing = true;
+  try {
+    const failed = new Set();
+    // Typing may go on during a save, so look again until nothing new is left.
+    for (let tab; (tab = unsaved().find(t => !failed.has(t)));) {
+      const version = tab._version;
+      await saveActiveTab(tab.id, leafId);
+      if (tab.dirty && tab._version === version) failed.add(tab);
+    }
+    if (unsaved().length && (await window.confirm(I18n.t('unsaved.discard_confirm'))) !== true) return;
+    close();
+  } catch (err) {
+    console.warn('[close] kept the tab open:', err);
+  } finally {
+    for (const t of closing) delete t._closing;
+  }
+}
+
 function closeLeaf(workspace, leafId) {
   const path = findPath(workspace.root, leafId);
   if (!path.length) return;

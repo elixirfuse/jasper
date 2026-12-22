@@ -272,6 +272,7 @@ TRANSLATIONS["ja"] = {
   "conflict.message": "「${name}」はこのウィンドウの外で変更されましたが、ここには未保存の編集があります。保存を一時停止しています。",
   "conflict.keep_mine": "自分の版を残す",
   "conflict.load_theirs": "外部の版を読み込む",
+  "conflict.unwatched": "現在、他のアプリによるこの保管庫の変更を検出できません。保存の前に各ノートを確認します。もう一度試すには、保管庫を開き直してください。",
   "unsaved.discard_confirm": "一部の変更を保存できませんでした。続行して変更を破棄しますか？",
   "bases.kanban_no_group": "列を表示するには、このビューに groupBy プロパティを追加してください。",
   "generic.close": "閉じる",

@@ -106,9 +106,63 @@ pub fn validate_export_dest(vault_root: &Path, dest: &Path) -> Result<PathBuf, V
     Ok(resolved)
 }
 
+/// Where a folder export writes. A folder export replaces same-named files
+/// without asking, and the folder picker (unlike a save dialog) never warned
+/// about any. So a picked folder that already holds something gets a new
+/// folder inside it, `<vault> export`, `<vault> export 2`, ...
+pub fn folder_export_target(vault_root: &Path, picked: &Path) -> Result<PathBuf, VaultError> {
+    const OS_CLUTTER: [&str; 3] = [".DS_Store", "desktop.ini", "Thumbs.db"];
+    let mut entries = match std::fs::read_dir(picked) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(picked.to_owned()),
+        Err(e) => return Err(e.into()),
+    };
+    // An entry that cannot be read counts as something.
+    if entries.all(|e| e.is_ok_and(|e| OS_CLUTTER.iter().any(|c| e.file_name() == *c))) {
+        return Ok(picked.to_owned());
+    }
+    let vault = vault_root
+        .file_name()
+        .map_or_else(|| "Jasper".into(), |n| n.to_string_lossy());
+    for n in 1..1000 {
+        let name = match n {
+            1 => format!("{vault} export"),
+            _ => format!("{vault} export {n}"),
+        };
+        let dir = picked.join(name);
+        // Fails on anything already there, so the folder is ours.
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(VaultError::AlreadyExists)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_export_never_lands_among_existing_files() {
+        let vault = Path::new("/vaults/Notes");
+        let dir = tempfile::tempdir().unwrap();
+        let picked = dir.path();
+        // Empty (or holding only what Finder leaves behind): used as it is.
+        assert_eq!(folder_export_target(vault, picked).unwrap(), picked);
+        std::fs::write(picked.join(".DS_Store"), "").unwrap();
+        assert_eq!(folder_export_target(vault, picked).unwrap(), picked);
+
+        std::fs::write(picked.join("Todo.md"), "not from Jasper").unwrap();
+        for name in ["Notes export", "Notes export 2"] {
+            let target = folder_export_target(vault, picked).unwrap();
+            assert_eq!(target, picked.join(name));
+            assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
+        }
+        let missing = picked.join("new");
+        assert_eq!(folder_export_target(vault, &missing).unwrap(), missing);
+    }
 
     #[test]
     fn import_export_vault_boundary_checks() {

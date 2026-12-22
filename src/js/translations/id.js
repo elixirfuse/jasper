@@ -272,6 +272,7 @@ TRANSLATIONS["id"] = {
   "conflict.message": "\"${name}\" diubah di luar jendela ini saat ada suntingan yang belum disimpan di sini. Penyimpanan dijeda.",
   "conflict.keep_mine": "Pertahankan milik saya",
   "conflict.load_theirs": "Muat versi lain",
+  "conflict.unwatched": "Saat ini Jasper tidak dapat mendeteksi perubahan pada brankas ini dari aplikasi lain. Setiap catatan diperiksa sebelum disimpan. Buka kembali brankas untuk mencoba lagi.",
   "unsaved.discard_confirm": "Beberapa perubahan tidak dapat disimpan. Lanjutkan dan kehilangan perubahan tersebut?",
   "bases.kanban_no_group": "Tambahkan properti groupBy ke tampilan ini untuk menampilkan kolom.",
   "generic.close": "Tutup",

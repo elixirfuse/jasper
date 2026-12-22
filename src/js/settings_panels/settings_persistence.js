@@ -110,6 +110,7 @@ async function _loadAndApplyVaultConfig() {
   } catch (err) {
     console.warn('[vaultConfig] getVaultConfig failed:', err);
   }
+  if (typeof syncVaultWatchState === 'function') await syncVaultWatchState();
   // Load the per-vault hotkey registry (EH-0016) alongside the config so every
   // vault-open path picks up its keybindings. Non-fatal on failure: defaults
   // stay in place.

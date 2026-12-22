@@ -271,6 +271,7 @@ TRANSLATIONS["pt"] = {
   "conflict.message": "\"${name}\" foi alterado fora desta janela enquanto há edições não salvas aqui. O salvamento está pausado.",
   "conflict.keep_mine": "Manter a minha",
   "conflict.load_theirs": "Carregar a outra",
+  "conflict.unwatched": "No momento, o Jasper não consegue detectar alterações feitas neste cofre por outros aplicativos. Cada nota é verificada antes de ser salva. Reabra o cofre para tentar novamente.",
   "unsaved.discard_confirm": "Algumas alterações não puderam ser salvas. Continuar e perdê-las?",
   "bases.kanban_no_group": "Adicione uma propriedade groupBy a esta visualização para mostrar colunas.",
   "generic.close": "Fechar",

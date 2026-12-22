@@ -272,6 +272,7 @@ TRANSLATIONS["ko"] = {
   "conflict.message": "\"${name}\"이(가) 이 창 밖에서 변경되었으며 여기에 저장되지 않은 편집 내용이 있습니다. 저장이 일시 중지되었습니다.",
   "conflict.keep_mine": "내 버전 유지",
   "conflict.load_theirs": "외부 버전 불러오기",
+  "conflict.unwatched": "지금은 다른 앱이 이 보관소에서 변경한 내용을 감지할 수 없습니다. 저장하기 전에 각 노트를 확인합니다. 다시 시도하려면 보관소을 다시 여세요.",
   "unsaved.discard_confirm": "일부 변경 사항을 저장할 수 없습니다. 계속하고 변경 사항을 버리시겠습니까?",
   "bases.kanban_no_group": "열을 표시하려면 이 뷰에 groupBy 속성을 추가하세요.",
   "generic.close": "닫기",

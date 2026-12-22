@@ -18,9 +18,8 @@
        coalescing a burst of mutations.
     10. Dragging a real .workspace-split-handle element resizes the two
         neighboring panes proportionally and clamps at MIN_PANE_PERCENT.
-    11. popOutLeaf(leafId) (EH-0004) calls the stubbed open_floating_leaf
-        invoke once, removes that leaf from state.workspace.root, and
-        appends exactly one floatingWindows entry carrying its subtree.
+    11. popOutTab (EH-0004) opens a window for one tab, moves the tab into
+        floatingWindows, and changes nothing when the window cannot open.
     12. loadWorkspace() (EH-0004 re-spawn) calls open_floating_leaf once per
         persisted floatingWindows entry returned by get_workspace.
 
@@ -182,6 +181,7 @@ window.__TAURI__ = {
 <script src="../js/workspace/view_registry.js"></script>
 <script src="../js/workspace/panels_ui.js"></script>
 <script src="../js/workspace/views.js"></script>
+<script src="../js/workspace/popouts.js"></script>
 <script src="../js/workspace/view_mounts.js"></script>
 <script src="../js/ui/actions.js"></script>
 <script src="../js/core/events_tab_drag.js"></script>
@@ -662,57 +662,32 @@ async function runTests() {
     'sizes=' + JSON.stringify(sizesAfterExtremeDrag)
   );
 
-  // ── 11. popOutLeaf (EH-0004) extracts a leaf into floatingWindows ───────
-  state.workspace = createInitialWorkspace();
-  const w11l1 = state.workspace.root.id;
-  const w11l2 = splitLeaf(state.workspace, w11l1, 'horizontal');
-  const w11liveLeaf = findNodeById(state.workspace.root, w11l2); // live node ref
-  _invokeCalls.length = 0;
-  await popOutLeaf(w11l2);
-  assert(
-    'popOutLeaf calls the stubbed open_floating_leaf invoke exactly once',
-    _invokeCalls.filter(c => c.cmd === 'open_floating_leaf').length === 1,
-    'calls=' + JSON.stringify(_invokeCalls.map(c => c.cmd))
-  );
-  assert(
-    'popOutLeaf removes the popped leaf from the tree, collapsing back to a bare leaf',
-    state.workspace.root.kind === 'leaf' && state.workspace.root.id === w11l1,
-    'root=' + JSON.stringify({ kind: state.workspace.root.kind, id: state.workspace.root.id })
-  );
-  assert(
-    "popOutLeaf appends exactly one floatingWindows entry carrying the popped leaf's subtree",
-    state.workspace.floatingWindows.length === 1 &&
-      state.workspace.floatingWindows[0].tree.id === w11l2,
-    'floatingWindows=' + JSON.stringify(state.workspace.floatingWindows)
-  );
-  assert(
-    'popOutLeaf stores a serialized clone, not the live leaf reference',
-    state.workspace.floatingWindows[0].tree !== w11liveLeaf,
-    'entry.tree===liveLeaf? ' + (state.workspace.floatingWindows[0].tree === w11liveLeaf)
-  );
-
-  // ── 11b. popOutLeaf rolls back cleanly when the spawn is rejected ────────
-  state.workspace = createInitialWorkspace();
-  const w11bRoot = state.workspace.root.id;
-  const w11bPop = splitLeaf(state.workspace, w11bRoot, 'horizontal');
-  _invokeCalls.length = 0;
-  _disposeGraphCalls = 0;
+  // ── 11. popOutTab (EH-0004) moves one tab into floatingWindows ──────────
+  // (The save-first and close-first rules are in popouts.spec.js.)
+  const note = id => ({ id, title: id, type: 'md', path: id + '.md', dirty: false, content: id });
+  const w11leaf = createLeaf([note('stay'), note('go')], 'go');
+  state.workspace = { root: w11leaf, activeLeafId: w11leaf.id, leftSidebar: {}, rightSidebar: {}, floatingWindows: [] };
   _failFloatingOnce = true;
-  await popOutLeaf(w11bPop);
+  await popOutTab(w11leaf.id, 'go');
   assert(
-    'popOutLeaf leaves the popped leaf in the tree when the spawn fails',
-    !!findNodeById(state.workspace.root, w11bPop),
-    'still present=' + !!findNodeById(state.workspace.root, w11bPop)
+    'popOutTab changes nothing when the window cannot be opened',
+    w11leaf.tabs.length === 2 && state.workspace.floatingWindows.length === 0,
+    'tabs=' + w11leaf.tabs.length + ' floating=' + state.workspace.floatingWindows.length
+  );
+  _invokeCalls.length = 0;
+  await popOutTab(w11leaf.id, 'go');
+  assert(
+    'popOutTab opens one window and removes only that tab',
+    _invokeCalls.filter(c => c.cmd === 'open_floating_leaf').length === 1
+      && w11leaf.tabs.map(t => t.id).join() === 'stay',
+    'tabs=' + JSON.stringify(w11leaf.tabs.map(t => t.id))
   );
   assert(
-    'popOutLeaf persists no floatingWindows entry when the spawn fails',
-    state.workspace.floatingWindows.length === 0,
-    'floatingWindows=' + JSON.stringify(state.workspace.floatingWindows)
-  );
-  assert(
-    'popOutLeaf does not tear down graph state when the spawn fails',
-    _disposeGraphCalls === 0,
-    'disposeGraphLeaf calls=' + _disposeGraphCalls
+    'popOutTab stores the tab in floatingWindows, and the stored form has no runtime label',
+    state.workspace.floatingWindows.length === 1
+      && serializeWorkspace(state.workspace).floatingWindows[0].tree.tabs[0].path === 'go.md'
+      && !('label' in serializeWorkspace(state.workspace).floatingWindows[0]),
+    JSON.stringify(serializeWorkspace(state.workspace).floatingWindows)
   );
 
   // ── 11c. openFloatingLeaf forwards a persisted 0 dimension verbatim ──────

@@ -110,8 +110,11 @@ async function confirmInstallUpdate() {
   syncUpdateSettingsUi();
 
   try {
+    // Installing restarts the app, which asks no window to save.
+    if (typeof closePopouts === 'function' && !(await closePopouts())) throw { message: I18n.t('toast.popout_unsaved') };
     await api.installUpdate();
   } catch (err) {
+    if (typeof reopenPopouts === 'function') reopenPopouts();
     _updateInstalling = false;
     if (laterBtn) laterBtn.disabled = false;
     if (installBtn) {

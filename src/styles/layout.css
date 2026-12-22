@@ -781,6 +781,10 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
 /* Settings > Interface toggles (same _applyLayoutFlags). The ribbon rule
    needs !important to beat collapse/resize inline styles. */
 :root[data-ribbon="off"] .ribbon { display: none !important; }
+/* A pop-out shows one note: no navigation, and no controls that belong to the
+   vault's own window (popouts.js). */
+.is-popout-window :is(.ribbon, .header-left, .header-right, .left-panel, .right-panel,
+  .tab-new, .tab-split, .vault-name, #backlink-count, .status-right > button) { display: none !important; }
 :root[data-inline-title="off"] .inline-title { display: none; }
 :root[data-tab-header="off"] .tab-actions { display: none; }
 /* Editor body hidden during reading view. */

@@ -132,7 +132,7 @@ async function saveActiveCanvasTab(tabId, leafId) {
   // the next edit saved that over the file.
   tab.content = snapshot;
   if (tab._conflict) return; // see external_conflict.js
-  if (state.vaultUnwatched && !(await mayOverwriteUnwatched(tab))) return;
+  if ((state.vaultUnwatched || state.sharesVault) && !(await mayOverwriteUnwatched(tab))) return;
   try {
     await api.writeFile(tab.path, snapshot);
     tab._diskText = snapshot;

@@ -39,7 +39,7 @@ async function loadWorkspace() {
     _applyDefaultFileMode(state.workspace);
     setLeftPanel(!state.workspace.leftSidebar.collapsed, { silent: true });
     setRightPanel(!state.workspace.rightSidebar.collapsed, { silent: true });
-    _respawnFloatingWindows();
+    if (typeof _respawnFloatingWindows === 'function') _respawnFloatingWindows();
     if (typeof mountSidebarViews === 'function') mountSidebarViews();
     if (typeof loadBookmarks === 'function') loadBookmarks();
     // Vault switch: re-apply the new vault's CSS snippets.
@@ -75,27 +75,13 @@ function _firstLeaf(node) {
   return null;
 }
 
-// Re-spawn every floating window persisted from the last session (EH-0004).
-// Each entry IS the bounds shape popOutLeaf recorded (x/y/width/height/
-// maximized) plus its leaf `tree`, so it can be handed straight back to
-// api.openFloatingLeaf unchanged. Only reached from the main window's boot
-// path (_bootFloatingWindow never calls loadWorkspace), so a floating window
-// never re-spawns its own siblings. Per-window failure is non-fatal and
-// doesn't block the rest — one dead window shouldn't strand the others.
-function _respawnFloatingWindows() {
-  (state.workspace.floatingWindows || []).forEach(fw => {
-    api.openFloatingLeaf(fw.tree, fw).catch(err => {
-      console.warn('[workspace] re-spawn floating window failed:', err);
-    });
-  });
-}
-
 // Debounced flush to .jasper/workspace.json.
-// No-op in a floating window (EH-0002): state.workspace there holds only the
-// single handed-off leaf, and saving it would overwrite the vault's real
-// multi-pane layout with that one leaf.
+// A floating window never writes it (EH-0002): state.workspace there holds only
+// the single handed-off leaf, and saving it would overwrite the vault's real
+// multi-pane layout with that one leaf. It tells its owner instead.
 function requestSaveWorkspace() {
-  if (!window.__TAURI__ || state.isFloatingWindow) return;
+  if (!window.__TAURI__) return;
+  if (state.isFloatingWindow) { requestPopoutReport(); return; }
   clearTimeout(_workspaceSaveTimer);
   _workspaceSaveTimer = setTimeout(_flushWorkspaceToBackend, WORKSPACE_SAVE_DEBOUNCE_MS);
 }

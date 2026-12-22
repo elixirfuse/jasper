@@ -46,6 +46,8 @@ pub mod plugin_trust;
 pub mod plugin_worker;
 /// Tauri command handlers for the plugin system (discovery/listing).
 pub mod plugins;
+/// Closing pop-outs safely and keeping the owner's layout in step.
+pub mod popout;
 /// Tauri command handlers for Jasper Publish.
 pub mod publish;
 /// Tauri command handlers for File Recovery snapshots/history.
@@ -104,6 +106,7 @@ pub use plugin_permissions::*;
 pub use plugin_trust::*;
 pub use plugin_worker::*;
 pub use plugins::*;
+pub use popout::*;
 pub use publish::*;
 pub use recovery::*;
 pub use registry::*;

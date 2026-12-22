@@ -24,6 +24,8 @@ async function _bootFloatingWindow() {
   if (!label || !label.startsWith('floating-')) return false;
 
   state.isFloatingWindow = true;
+  state.sharesVault = true;
+  document.body.classList.add('is-popout-window');
 
   // Hotkeys still need seeding for in-pane commands (save, toggle-bold, ...).
   await initHotkeys();
@@ -91,6 +93,14 @@ async function _bootFloatingWindow() {
   if (typeof registerPluginDataWatcherListener === 'function') registerPluginDataWatcherListener();
   if (typeof registerSettingsChangedListener === 'function') registerSettingsChangedListener();
   registerCloseFlush();
+
+  // Not shown anywhere: links to a name that two files share need the full path.
+  try {
+    VAULT = (await api.readVaultTree()).map(n => toVaultNode(n, null));
+  } catch (err) {
+    console.warn('[floating] readVaultTree failed:', err);
+  }
+  if (typeof syncVaultWatchState === 'function') syncVaultWatchState();
 
   return true;
 }
@@ -311,6 +321,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (typeof registerExternalOpenListener === 'function') registerExternalOpenListener();
   if (typeof syncCorePluginUi === 'function') syncCorePluginUi();
   else if (typeof syncPublishPluginUi === 'function') syncPublishPluginUi();
+  if (typeof registerPopoutListeners === 'function') registerPopoutListeners();
   registerCloseFlush();
   await _replayPendingCliEvents();
   if (typeof maybeAutoCheckForUpdate === 'function') maybeAutoCheckForUpdate();

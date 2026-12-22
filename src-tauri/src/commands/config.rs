@@ -1,4 +1,4 @@
-use crate::session::Session;
+use crate::session::{OwnerSession, Session};
 use tauri::AppHandle;
 
 use super::helpers::{flush_hotkeys, flush_types_config, flush_vault_config, flush_workspace};
@@ -183,7 +183,7 @@ pub fn get_workspace(state: Session) -> Result<serde_json::Value, VaultError> {
 
 /// Replace the active in-memory workspace tree.
 #[tauri::command]
-pub fn set_workspace(tree: serde_json::Value, state: Session) -> Result<(), VaultError> {
+pub fn set_workspace(tree: serde_json::Value, state: OwnerSession) -> Result<(), VaultError> {
     if state.vault_root().is_none() {
         return Err(VaultError::NoVault);
     }
@@ -193,7 +193,7 @@ pub fn set_workspace(tree: serde_json::Value, state: Session) -> Result<(), Vaul
 
 /// Flush the active workspace tree.
 #[tauri::command]
-pub async fn save_workspace(state: Session, app: tauri::AppHandle) -> Result<(), VaultError> {
+pub async fn save_workspace(state: OwnerSession, app: tauri::AppHandle) -> Result<(), VaultError> {
     crate::commands::helpers::blocking(move || {
         flush_workspace(&state)?;
         // Keep the per-device startup snapshot's layout current (best-effort).

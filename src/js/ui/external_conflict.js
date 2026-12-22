@@ -5,7 +5,7 @@
    later. The tab's saves are held instead (`tab._conflict`, checked in
    saveActiveTab / saveActiveCanvasTab) until the user picks a version.
    Without a file watcher nothing reports the change, so a save looks at the
-   disk itself (mayOverwriteUnwatched).
+   disk itself (mayOverwriteUnwatched). So does one with a pop-out window.
    Entry points: noteExternalChange, hasHeldConflicts, dropExternalConflicts,
    syncVaultWatchState, mayOverwriteUnwatched.
    ═══════════════════════════════════════════════════════ */
@@ -66,7 +66,9 @@ async function syncVaultWatchState() {
   _unwatchedNotice = state.vaultUnwatched ? new Notice(I18n.t('conflict.unwatched'), 0) : null;
 }
 
-// Before a save in a vault without a watcher: false when it must not go ahead,
+// Before a save in a vault without a watcher, or one that two windows show
+// (the watcher's news of the other window's save takes most of a second, and
+// a dirty tab ignores it): false when it must not go ahead,
 // because the file changed since the edits began (the question is then on
 // screen) or the tab was held, renamed or left meanwhile.
 async function mayOverwriteUnwatched(tab) {

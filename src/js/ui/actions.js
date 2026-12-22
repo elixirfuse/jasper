@@ -7,6 +7,7 @@
 
 // ── Central action handler ──────────────────────────────
 function handleAction(action, btn) {
+  if (state.isFloatingWindow && !popoutAllowsAction(action)) return;
   switch (action) {
 
     // ── Vault manager (list/open/create/remove vaults)
@@ -449,7 +450,7 @@ function handleAction(action, btn) {
         const tabId = leaf ? leaf.activeTabId : null;
         const activeTab = leaf ? leaf.tabs.find(t => t.id === tabId) : null;
         const r = btn.getBoundingClientRect();
-        showContextMenu(r.left, r.bottom + 4, [
+        const tabItems = [
           { label: I18n.t('generic.close'), action: () => closeWhenSaved(leafId, t => t.id === tabId, () => {
             closeTabInLeaf(state.workspace, leafId, tabId);
             _afterTreeMutation(leafId);
@@ -466,6 +467,11 @@ function handleAction(action, btn) {
             _afterTreeMutation(leafId);
             requestSaveWorkspace();
           }) },
+        ];
+        // The rest needs what only the main window has.
+        if (state.isFloatingWindow) { showContextMenu(r.left, r.bottom + 4, tabItems); break; }
+        showContextMenu(r.left, r.bottom + 4, [
+          ...tabItems,
           null,
           { label: I18n.t('commands.split-right'), action: () => {
             splitLeaf(state.workspace, leafId, 'horizontal');
@@ -478,7 +484,9 @@ function handleAction(action, btn) {
             requestSaveWorkspace();
           } },
           null,
-          { label: I18n.t('menu.move_new_window'), action: () => showToast(I18n.t('toast.floating_unsupported')) },
+          ...(typeof canPopOut === 'function' && canPopOut(activeTab) ? [
+            { label: I18n.t('menu.move_new_window'), action: () => popOutTab(leafId, tabId) },
+          ] : []),
           {
             label: activeTab && activeTab.pinned ? I18n.t('menu.unpin') : I18n.t('menu.pin'),
             action: () => { togglePinTab(state.workspace, leafId, tabId); requestSaveWorkspace(); },

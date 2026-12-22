@@ -1,4 +1,4 @@
-use crate::session::Session;
+use crate::session::{OwnerSession, Session};
 use std::path::PathBuf;
 use tauri::AppHandle;
 
@@ -42,7 +42,7 @@ fn fresh_identity(root: PathBuf, id: String, case_insensitive: bool) -> VaultIde
 #[tauri::command]
 pub async fn set_vault(
     path: String,
-    state: Session,
+    state: OwnerSession,
     app: AppHandle,
 ) -> Result<Vec<FileNode>, VaultError> {
     lifecycle(&app, move |app, app_state| {
@@ -175,7 +175,7 @@ pub async fn create_vault(
     copy_from: Option<String>,
     copy: Option<vault_copy::CopyCategories>,
     mode: Option<CreateVaultMode>,
-    state: Session,
+    state: OwnerSession,
     app: AppHandle,
 ) -> Result<Vec<FileNode>, VaultError> {
     let mode = mode.unwrap_or_default();
@@ -347,7 +347,7 @@ pub fn list_vaults(state: Session) -> Vec<VaultRegistryView> {
 #[tauri::command]
 pub async fn open_vault(
     id_or_path: String,
-    state: Session,
+    state: OwnerSession,
     app: AppHandle,
 ) -> Result<Vec<FileNode>, VaultError> {
     lifecycle(&app, move |app, app_state| {
@@ -422,7 +422,7 @@ pub async fn open_vault(
 /// (state is NOT cleared) — the user can resolve the issue (e.g. free disk
 /// space) and retry instead of silently losing their workspace layout.
 #[tauri::command]
-pub async fn close_vault(state: Session, app: AppHandle) -> Result<(), SettingsError> {
+pub async fn close_vault(state: OwnerSession, app: AppHandle) -> Result<(), SettingsError> {
     lifecycle(&app, move |app, _| {
         if state.active_vault_id().is_none() {
             return Ok(()); // no vault open — nothing to do

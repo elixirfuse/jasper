@@ -162,6 +162,11 @@ const state = {
   // (workspace_persistence.js) so a floating window never clobbers
   // workspace.json with its single-leaf view of the world.
   isFloatingWindow: false,
+  // Another window shows (or showed) this vault too, so a save must compare
+  // the file first (popouts.js). Set in a pop-out and in the window it left.
+  sharesVault: false,
+  // The pop-outs of this window are being closed: do not open another.
+  popoutsClosing: false,
   // File tree UI state: sort mode ('alpha' | 'alpha-desc') and auto-reveal toggle.
   treeSortMode: 'alpha',
   autoReveal: false,

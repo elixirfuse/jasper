@@ -27,8 +27,8 @@ use crate::AppState;
 #[cfg(target_os = "macos")]
 pub(crate) const QUIT_MENU_ID: &str = "jasper-quit";
 
-/// Windows Quit asks to close: every top-level window. A floating pop-out is
-/// closed by its owner's `Destroyed` handler, after the owner has flushed.
+/// Windows Quit asks to close: every top-level window. Each closes its own
+/// pop-outs first and waits for them to save (`commands::close_popouts`).
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn quit_targets<'a>(labels: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     labels

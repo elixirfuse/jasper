@@ -80,6 +80,7 @@ pub mod plugin_net;
 pub mod plugin_tokens;
 /// Plugin discovery and manifest validation (EH-0003).
 pub mod plugins;
+mod popouts;
 mod protocol;
 /// Jasper Publish: local static site generator, diff/filter engine, and preview server.
 pub mod publish;

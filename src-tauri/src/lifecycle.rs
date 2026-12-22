@@ -85,10 +85,21 @@ pub fn run() {
                 if let Some(state) = app.try_state::<AppState>() {
                     state.external_open.lock().unwrap().forget(label);
                     let quit_requested = state.take_quit_requested(label);
-                    let group = state.window_group(label);
+                    // A pop-out the user closed leaves its owner's layout.
+                    if let Some(gone) = state.popouts.remove(label).filter(|p| !p.by_owner) {
+                        let _ = crate::session::emit_to_window(
+                            app,
+                            &gone.owner,
+                            "popout://closed",
+                            label,
+                        );
+                    }
+                    let popouts = state.popouts.of_owner(label);
                     if let Some(session) = state.forget_window(label) {
-                        // Pop-outs of this vault have nothing to show any more.
-                        for l in group.iter().filter(|l| *l != label) {
+                        // Backstop. The window closes its pop-outs before it
+                        // goes (`close_popouts`); one that is still here has no
+                        // vault left and asks about its unsaved text.
+                        for l in &popouts {
                             if let Some(w) = app.get_webview_window(l) {
                                 let _ = w.close();
                             }
@@ -246,6 +257,9 @@ pub fn run() {
             commands::set_cli_enabled,
             commands::open_floating_leaf,
             commands::take_floating_subtree,
+            commands::close_popouts,
+            commands::popout_close_reply,
+            commands::popout_report,
             commands::list_plugins,
             commands::get_core_plugins,
             commands::get_all_properties,

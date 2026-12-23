@@ -168,7 +168,7 @@ fn frontmatter_is_not_rendered() {
 
 #[test]
 fn frontmatter_is_not_rendered_for_publish() {
-    let page = super::render_for_publish(FRONTMATTER_NOTE, true, |_| None, |_| None);
+    let page = super::render_for_publish(FRONTMATTER_NOTE, true, |_| None, |_| None, |_| None);
     assert_frontmatter_hidden(&page.html);
     assert!(
         !page.plain_excerpt.contains("status"),
@@ -327,7 +327,7 @@ fn text_after_an_embed_line_is_still_markdown() {
         ("![[Note.md#Part]]\n**bold**", "<strong>bold</strong>"),
         ("![[pic.png|200]]\n**bold**", "<strong>bold</strong>"),
     ] {
-        let page = super::render_for_publish(md, true, resolve, resolve);
+        let page = super::render_for_publish(md, true, resolve, resolve, |_| None);
         for html in [render(md, resolve), page.html] {
             assert!(html.contains(want), "{md:?}: {html}");
             assert!(
@@ -386,6 +386,40 @@ fn a_same_note_heading_link_is_not_shown_as_missing() {
     for md in ["[[Missing#X]]", "[[#]]"] {
         assert!(render(md, |_| None).contains("wikilink-unresolved"), "{md}");
     }
-    let page = super::render_for_publish("[[#Local]]", true, |_| None, |_| None);
+    let page = super::render_for_publish("[[#Local]]", true, |_| None, |_| None, |_| None);
     assert!(page.html.contains("wikilink-unresolved"), "{}", page.html);
+}
+
+#[test]
+fn publish_uses_finished_hrefs_and_links_embedded_pages() {
+    let md = "[[N#A b]] ![[N]] ![[doc.pdf]] ![[p.png]] [m](x.md) %% #hid [[Secret]] %% #seen";
+    let page = super::render_for_publish(
+        md,
+        true,
+        |_| Some("C%23/N.html#user-content-h-a-b".into()),
+        |t| {
+            Some(match t {
+                "N" => "C%23/N.html".into(),
+                other => other.into(),
+            })
+        },
+        |dest| Some(format!("up/{dest}#h")),
+    );
+    for part in [
+        "href=\"C%23/N.html#user-content-h-a-b\"",
+        "<a class=\"wikilink\" href=\"C%23/N.html\"",
+        "<a class=\"wikilink\" href=\"doc.pdf\"",
+        "<img src=\"p.png\"",
+        "href=\"up/x.md#h\"",
+    ] {
+        assert!(page.html.contains(part), "{part} missing in {}", page.html);
+    }
+    assert_eq!(page.wikilinks, ["N#A b", "N", "doc.pdf", "p.png"]);
+    assert_eq!(page.tags, ["seen"], "comments are not on the page");
+}
+
+#[test]
+fn app_links_keep_their_subpath_below_a_folder_with_a_hash() {
+    let html = super::render("[[Note#Top]]", |_| Some("C#/Note.md".into()));
+    assert!(html.contains("href=\"C#/Note.md#Top\""), "{html}");
 }

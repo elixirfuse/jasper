@@ -197,3 +197,31 @@ fn compare_published_file_returns_text_diff_and_image_data_urls() {
         _ => panic!("expected image diff"),
     }
 }
+
+#[test]
+fn publish_values_that_mean_no_are_not_published() {
+    let flag = |value: &str| {
+        let fm = extract_frontmatter(&format!("---\npublish: {value}\n---\nx")).unwrap();
+        evaluate_publish_flag("N.md", Some(&fm), &["N.md".to_owned()], &[]).unwrap()
+    };
+    for no in [
+        "false",
+        "False # not ready",
+        "false\t# c",
+        "\"false\"",
+        "\"false\" # c",
+        "'no' # c",
+        "off",
+        "0",
+        "n",
+        "null",
+        "~",
+        "",
+        "# todo",
+    ] {
+        assert!(!flag(no), "publish: {no}");
+    }
+    for yes in ["true", "yes # go", "\"true\" # c", "on", "1", "a#b"] {
+        assert!(flag(yes), "publish: {yes}");
+    }
+}

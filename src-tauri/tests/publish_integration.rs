@@ -106,8 +106,7 @@ fn publish_end_to_end_pipeline() {
             action: "publish".into(),
         },
     ];
-    let summary =
-        apply_publish_changes(&vault, &out, &site, &cache, &actions, &cancel, |_| {}).unwrap();
+    let summary = apply_publish_changes(&vault, &out, &site, &actions, &cancel, |_| {}).unwrap();
     assert_eq!(summary.published, 4);
     assert!(out.join("index.html").is_file());
     assert!(out.join("Notes/Welcome.html").is_file());
@@ -148,7 +147,6 @@ fn publish_end_to_end_pipeline() {
         &vault,
         &out,
         &site,
-        &cache,
         &[ChangeAction {
             path: "Secret.md".into(),
             action: "delete".into(),
@@ -167,14 +165,12 @@ async fn preview_server_serves_built_site_and_blocks_traversal() {
     let out_tmp = tempfile::tempdir().unwrap();
     let out = out_tmp.path().canonicalize().unwrap();
     let site = make_site(vec![], vec![]);
-    let cache = MetadataCache::build(&vault).unwrap();
     let cancel = AtomicBool::new(false);
 
     apply_publish_changes(
         &vault,
         &out,
         &site,
-        &cache,
         &[ChangeAction {
             path: "Notes/Welcome.md".into(),
             action: "publish".into(),

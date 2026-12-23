@@ -17,6 +17,11 @@ pub struct RenderedPublishPage {
     pub html: String,
     pub headings: Vec<PublishHeading>,
     pub plain_excerpt: String,
+    /// Raw targets of the `[[links]]` and `![[embeds]]` on the page, and its
+    /// inline tags. Read from the text that is rendered, so nothing hidden in
+    /// a `%%comment%%` reaches the public search index or link graph.
+    pub wikilinks: Vec<String>,
+    pub tags: Vec<String>,
 }
 
 /// Render `markdown` to sanitized HTML with resolved wikilinks.
@@ -157,15 +162,21 @@ pub fn render(markdown: &str, resolve_wikilink: impl Fn(&str) -> Option<String>)
 /// - Converting soft line breaks to `<br>` when `strict_line_breaks == false`.
 /// - Emitting deterministic `id` attributes on `h1`..`h6` for the TOC outline.
 /// - Extracting a plain-text excerpt for search indexing & hover previews.
+///
+/// Unlike [`render`]'s, these resolvers return a finished href: relative to the
+/// page, percent-encoded, with its `#anchor`. `resolve_md_dest` gets the
+/// destination of each Markdown link and image as written; `None` keeps it.
 pub fn render_for_publish(
     markdown: &str,
     strict_line_breaks: bool,
     resolve_wikilink: impl Fn(&str) -> Option<String>,
     resolve_embed: impl Fn(&str) -> Option<String>,
+    resolve_md_dest: impl Fn(&str) -> Option<String>,
 ) -> RenderedPublishPage {
     let body = crate::parse::extract::skip_frontmatter(markdown);
     let stripped = strip_comments(body);
-    let preprocessed = preprocess_links_split(&stripped, &resolve_wikilink, &resolve_embed);
+    let (preprocessed, wikilinks, tags) =
+        preprocess_links_for_publish(&stripped, &resolve_wikilink, &resolve_embed);
 
     let opts = Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TABLES
@@ -174,11 +185,15 @@ pub fn render_for_publish(
         | Options::ENABLE_FOOTNOTES;
     let parser = Parser::new_ext(&preprocessed, opts);
     let mut events = super::inline::transform(parser);
-    if !strict_line_breaks {
-        for ev in &mut events {
-            if matches!(ev, Event::SoftBreak) {
-                *ev = Event::HardBreak;
+    for ev in &mut events {
+        match ev {
+            Event::SoftBreak if !strict_line_breaks => *ev = Event::HardBreak,
+            Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => {
+                if let Some(href) = resolve_md_dest(dest_url) {
+                    *dest_url = CowStr::from(href);
+                }
             }
+            _ => {}
         }
     }
 
@@ -221,6 +236,8 @@ pub fn render_for_publish(
         html: clean_html,
         headings,
         plain_excerpt,
+        wikilinks,
+        tags,
     }
 }
 
@@ -357,39 +374,61 @@ fn annotate_headings_and_excerpt<'a>(
     (out, headings, clean_excerpt)
 }
 
-fn preprocess_links_split(
+/// [`preprocess_links`] for a published page. Also returns the link targets and
+/// tags of the same scan.
+fn preprocess_links_for_publish(
     s: &str,
     resolve_wikilink: &impl Fn(&str) -> Option<String>,
     resolve_embed: &impl Fn(&str) -> Option<String>,
-) -> String {
+) -> (String, Vec<String>, Vec<String>) {
     use crate::parse::scanner::{scan, Span};
     let mut out = String::with_capacity(s.len() + 64);
+    let (mut wikilinks, mut tags) = (Vec::new(), Vec::new());
     scan(s, |span| match span {
         Span::Text(t) => out.push_str(t),
-        Span::Tag { .. } => {}
+        Span::Tag { name, .. } => tags.push(name.to_owned()),
         Span::Link(link) => {
-            if link.is_embed {
-                emit_link(
-                    link.inner,
-                    true,
-                    &s[link.range],
-                    resolve_embed,
-                    false,
-                    &mut out,
-                );
-            } else {
-                emit_link(
-                    link.inner,
-                    false,
-                    &s[link.range],
-                    resolve_wikilink,
-                    false,
-                    &mut out,
-                );
+            let target = split_alias(link.inner).0.trim();
+            if !target.is_empty() {
+                wikilinks.push(target.to_owned());
             }
+            let resolve = |target: &str| {
+                if link.is_embed {
+                    resolve_embed(target)
+                } else {
+                    resolve_wikilink(target)
+                }
+            };
+            emit_link(
+                link.inner,
+                link.is_embed,
+                &s[link.range.clone()],
+                Hrefs::Finished,
+                &resolve,
+                &mut out,
+            );
         }
     });
-    out
+    (out, wikilinks, tags)
+}
+
+/// What the resolver passed to [`emit_link`] returns.
+#[derive(Clone, Copy, PartialEq)]
+enum Hrefs {
+    /// A raw vault path; the target's `#subpath` is appended for the frontend.
+    VaultPaths,
+    /// A complete URL of the published site, anchor included.
+    Finished,
+}
+
+/// Does this published URL lead to a page or a PDF? Those cannot be shown by an
+/// `<img>`, so an embed of one becomes a link.
+fn is_page_url(href: &str) -> bool {
+    let path = href.split('#').next().unwrap_or(href);
+    path.is_empty()
+        || path.rsplit_once('.').is_some_and(|(_, ext)| {
+            ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("pdf")
+        })
 }
 
 /// Rewrite `![[embed]]` and `[[wikilink]]` syntax to HTML, skipping fenced and
@@ -426,8 +465,8 @@ fn preprocess_links(s: &str, resolve: &impl Fn(&str) -> Option<String>) -> Strin
             link.inner,
             link.is_embed,
             &s[link.range],
+            Hrefs::VaultPaths,
             resolve,
-            true,
             &mut out,
         ),
     });
@@ -441,14 +480,14 @@ fn preprocess_links(s: &str, resolve: &impl Fn(&str) -> Option<String>) -> Strin
 /// html-escaped, so a space or paren in a path — or a `]`/`(` in a crafted
 /// alias — can neither break the markup nor inject an attacker-chosen
 /// destination. Unresolved targets keep their styled `embed-unresolved` /
-/// `wikilink-unresolved` placeholders. `same_note_links`: a click on
-/// `[[#Heading]]` is handled (the app), so it is not shown as unresolved.
+/// `wikilink-unresolved` placeholders. In the app a click on `[[#Heading]]` is
+/// handled, so there it is not shown as unresolved.
 fn emit_link(
     inner: &str,
     is_embed: bool,
     raw: &str,
+    hrefs: Hrefs,
     resolve: &impl Fn(&str) -> Option<String>,
-    same_note_links: bool,
     out: &mut String,
 ) {
     // `[[Target|Alias]]`, or `[[Target\|Alias]]` in a table.
@@ -488,7 +527,13 @@ fn emit_link(
     }
     match resolve(target) {
         Some(href) => {
-            if is_embed {
+            if is_embed && hrefs == Hrefs::Finished && is_page_url(&href) {
+                out.push_str(&format!(
+                    "<a class=\"wikilink\" href=\"{}\">{}</a>",
+                    html_escape(&href),
+                    html_escape(alias)
+                ));
+            } else if is_embed {
                 // A note embed keeps its `#subpath` so the frontend can
                 // transclude just that part.
                 let part = match target.find('#') {
@@ -519,7 +564,10 @@ fn emit_link(
                 ));
             } else {
                 // Keep `#heading` / `#^block` so a click can scroll to it.
-                let subpath = target.find('#').map_or("", |i| &target[i..]);
+                let subpath = match target.find('#') {
+                    Some(i) if hrefs == Hrefs::VaultPaths => &target[i..],
+                    _ => "",
+                };
                 out.push_str(&format!(
                     "<a href=\"{}{}\">{}</a>",
                     html_escape(&href),
@@ -542,11 +590,12 @@ fn emit_link(
                 // app opens it in the note it stands in. On a published page
                 // `href="#"` would only jump to the top, so there it stays
                 // marked as a link that leads nowhere.
-                let class = if same_note_links && target.len() > 1 && target.starts_with('#') {
-                    ""
-                } else {
-                    " class=\"wikilink-unresolved\""
-                };
+                let class =
+                    if hrefs == Hrefs::VaultPaths && target.len() > 1 && target.starts_with('#') {
+                        ""
+                    } else {
+                        " class=\"wikilink-unresolved\""
+                    };
                 out.push_str(&format!(
                     "<a href=\"#\" data-wikilink=\"{}\"{class}>{}</a>",
                     html_escape(target),

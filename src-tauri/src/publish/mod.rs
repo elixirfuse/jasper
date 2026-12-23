@@ -9,10 +9,11 @@ pub mod manifest;
 pub mod preview;
 pub mod site_assets;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::VaultError;
 pub use config::{
     load_publish_config, normalize_folder_filter, publish_config_path, save_publish_config,
     update_publish_config, validate_base_url, validate_output_dir, validate_slug, PublishConfig,
@@ -37,9 +38,49 @@ pub struct PublishSlots {
     /// Held for each load-edit-save of `publish.json`
     /// (`config::update_publish_config`).
     pub config_lock: Mutex<()>,
+    /// Held for each load, rebuild and save of an output folder ([`Self::build`]).
+    pub build_lock: Mutex<()>,
+}
+
+/// The "a publish is running" slot, freed on every way out of the run.
+pub struct PublishRun<'a> {
+    slots: &'a PublishSlots,
+    pub cancel: Arc<AtomicBool>,
+}
+
+impl Drop for PublishRun<'_> {
+    fn drop(&mut self) {
+        self.slots.end_run(&self.cancel);
+    }
 }
 
 impl PublishSlots {
+    /// [`Self::begin_run`] with the matching `end_run` on drop.
+    pub fn start_run(&self) -> Option<PublishRun<'_>> {
+        let cancel = self.begin_run()?;
+        Some(PublishRun {
+            slots: self,
+            cancel,
+        })
+    }
+
+    /// Run `f`, which loads and saves the output folder's manifest, with no
+    /// other build in between: the later save dropped the pages the other one
+    /// had just published, and those could never be unpublished. Waits for a
+    /// running build, so never call it with the config or cache lock held. `f`
+    /// gets the site as saved NOW, so a build that waited uses the new options.
+    pub fn build<T>(
+        &self,
+        vault_root: &Path,
+        site_id: &str,
+        f: impl FnOnce(&PublishSite) -> Result<T, VaultError>,
+    ) -> Result<T, VaultError> {
+        let _guard = self.build_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let cfg = load_publish_config(vault_root);
+        let site = cfg.sites.iter().find(|s| s.id == site_id);
+        f(site.ok_or(VaultError::NotFound)?)
+    }
+
     /// Take the "a publish is running" slot, or `None` while another holds it.
     /// Every exit of the run must reach `end_run`, or publishing stays blocked
     /// until the vault is reopened.

@@ -137,7 +137,8 @@ Object.assign(api, {
   listenPublishProgress(cb) {
     const ev = window.__TAURI__ && window.__TAURI__.event;
     if (!ev || typeof ev.listen !== 'function') return Promise.resolve(() => {});
-    return ev.listen('publish://progress', event => {
+    // This window only: another window can be publishing its own vault.
+    return listenThisWindow('publish://progress', event => {
       if (typeof cb === 'function') cb(event && event.payload);
     });
   },

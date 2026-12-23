@@ -1,12 +1,11 @@
 //! Tauri command handlers for Jasper Publish.
 
-use crate::session::{Session, VaultSession};
+use crate::session::{emit_to_session, Session, VaultSession};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -14,7 +13,7 @@ use super::fs::reindex_written;
 use super::helpers::{clone_root, jasper_job, record_write, run_mutation, with_cache_read};
 use crate::publish::diff::{CompareResult, PublishScanResult, MAX_PUBLISH_FILE_SIZE};
 use crate::publish::generator::{
-    apply_publish_changes, rebuild_site, ChangeAction, PublishApplySummary,
+    apply_publish_changes, encode_url_path, rebuild_site, ChangeAction, PublishApplySummary,
 };
 use crate::publish::manifest::read_snapshot;
 use crate::publish::{
@@ -390,20 +389,20 @@ pub async fn publish_save_options(
         let vault_id = state.active_vault_id().ok_or(VaultError::NoVault)?;
         options.sanitize();
         let edited_id = site_id.clone();
-        let updated_site = edit_publish_config(&state, move |_, cfg| {
+        edit_publish_config(&state, move |_, cfg| {
             let site = cfg
                 .sites
                 .iter_mut()
                 .find(|s| s.id == edited_id)
                 .ok_or(VaultError::NotFound)?;
             site.options = options;
-            Ok(site.clone())
+            Ok(())
         })?;
 
         if let Some(out_dir) = output_dir_for_site(&state, &vault_id, &site_id) {
             if let Ok(canon_out) = validate_output_dir(&root, &out_dir) {
-                let _ = with_cache_read(&state, |cache| {
-                    rebuild_site(&root, &canon_out, &updated_site, cache)
+                let _ = state.publish.build(&root, &site_id, |site| {
+                    rebuild_site(&root, &canon_out, site)
                 });
             }
         }
@@ -453,42 +452,16 @@ pub async fn publish_apply_changes(
     site_id: Option<String>,
     actions: Vec<ChangeAction>,
 ) -> Result<PublishApplySummary, VaultError> {
-    let (root, _, site, out_dir) = resolve_site_and_dir(&state, site_id.as_deref())?;
-    let cancel = state.publish.begin_run().ok_or(VaultError::AlreadyExists)?;
-    let run = RunningPublish {
-        state: state.clone(),
-        cancel,
-    };
-
-    let cache_snapshot = with_cache_read(&state, |c| Ok(c.clone()))?;
-    tokio::task::spawn_blocking(move || {
-        let run = run; // freed when the work itself ends, also by a panic
-        apply_publish_changes(
-            &root,
-            &out_dir,
-            &site,
-            &cache_snapshot,
-            &actions,
-            &run.cancel,
-            |ev| {
-                let _ = app.emit("publish://progress", &ev);
-            },
-        )
+    crate::commands::helpers::blocking(move || {
+        let (root, _, site, out_dir) = resolve_site_and_dir(&state, site_id.as_deref())?;
+        let run = state.publish.start_run().ok_or(VaultError::AlreadyExists)?;
+        state.publish.build(&root, &site.id, |site| {
+            apply_publish_changes(&root, &out_dir, site, &actions, &run.cancel, |ev| {
+                let _ = emit_to_session(&app, &state.label, "publish://progress", &ev);
+            })
+        })
     })
     .await
-    .map_err(|e| VaultError::Io(e.to_string()))?
-}
-
-/// Frees the session's publish slot on every way out.
-struct RunningPublish {
-    state: Session,
-    cancel: Arc<AtomicBool>,
-}
-
-impl Drop for RunningPublish {
-    fn drop(&mut self) {
-        self.state.publish.end_run(&self.cancel);
-    }
 }
 
 #[tauri::command]
@@ -628,7 +601,7 @@ pub async fn publish_open_preview(
                         rel
                     }
                 });
-            format!("/{}", page_rel.trim_start_matches('/'))
+            format!("/{}", encode_url_path(page_rel.trim_start_matches('/')))
         }
         _ => String::new(),
     };

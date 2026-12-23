@@ -3,15 +3,16 @@
 
 use crate::session::VaultSession;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
 
+use jasper_core::link_resolver::strip_link_suffix;
 use tauri::{AppHandle, Runtime};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::cli::ops::VaultOp;
+use crate::publish::generator::encode_url_path;
 use crate::publish::{
     apply_publish_changes, load_manifest, load_publish_config, scan_changes, start_preview,
-    validate_output_dir, ChangeAction, PublishSite,
+    validate_output_dir, ChangeAction, PublishRun, PublishSite,
 };
 use crate::{MetadataCache, VaultError};
 
@@ -49,6 +50,11 @@ fn cache_snapshot(state: &VaultSession, root: &std::path::Path) -> MetadataCache
     }
     drop(guard);
     MetadataCache::build(root).unwrap_or_default()
+}
+
+fn start_cli_run(state: &VaultSession) -> Result<PublishRun<'_>, VaultError> {
+    let run = state.publish.start_run();
+    run.ok_or_else(|| VaultError::InvalidPath("A publish is already running.".into()))
 }
 
 pub fn execute_publish_op<R: Runtime>(
@@ -130,71 +136,62 @@ pub fn execute_publish_op<R: Runtime>(
             changed,
         } => {
             let cache = cache_snapshot(state, &root);
-            let cancel = AtomicBool::new(false);
-            if *changed {
-                let scan = scan_changes(&root, &out_dir, &site, &cache)?;
-                let actions: Vec<ChangeAction> = scan
-                    .items
-                    .into_iter()
-                    .filter(|i| i.status == "new" || i.status == "changed")
-                    .map(|i| ChangeAction {
-                        path: i.path,
-                        action: "publish".into(),
-                    })
-                    .collect();
-                if actions.is_empty() {
-                    return Ok("No changes to publish.".to_owned());
+            let run = start_cli_run(state)?;
+            state.publish.build(&root, &site.id, |site| {
+                if *changed {
+                    let scan = scan_changes(&root, &out_dir, site, &cache)?;
+                    let actions: Vec<ChangeAction> = scan
+                        .items
+                        .into_iter()
+                        .filter(|i| i.status == "new" || i.status == "changed")
+                        .map(|i| ChangeAction {
+                            path: i.path,
+                            action: "publish".into(),
+                        })
+                        .collect();
+                    if actions.is_empty() {
+                        return Ok("No changes to publish.".to_owned());
+                    }
+                    let summary = apply_publish_changes(
+                        &root,
+                        &out_dir,
+                        site,
+                        &actions,
+                        &run.cancel,
+                        |_| {},
+                    )?;
+                    return Ok(format!(
+                        "Published {} file(s), {} failed.",
+                        summary.published,
+                        summary.failed.len()
+                    ));
                 }
-                let summary = apply_publish_changes(
-                    &root,
-                    &out_dir,
-                    &site,
-                    &cache,
-                    &actions,
-                    &cancel,
-                    |_| {},
-                )?;
-                return Ok(format!(
-                    "Published {} file(s), {} failed.",
-                    summary.published,
-                    summary.failed.len()
-                ));
-            }
-            let target = resolve_arg_path(&cache, file.as_deref(), path.as_deref())?;
-            let summary = apply_publish_changes(
-                &root,
-                &out_dir,
-                &site,
-                &cache,
-                &[ChangeAction {
+                let target = resolve_arg_path(&cache, file.as_deref(), path.as_deref())?;
+                let actions = [ChangeAction {
                     path: target.clone(),
                     action: "publish".into(),
-                }],
-                &cancel,
-                |_| {},
-            )?;
-            if !summary.failed.is_empty() {
-                return Err(VaultError::Io(format!("Failed to publish: {target}")));
-            }
-            Ok(format!("Published: {target}"))
+                }];
+                let summary =
+                    apply_publish_changes(&root, &out_dir, site, &actions, &run.cancel, |_| {})?;
+                if !summary.failed.is_empty() {
+                    return Err(VaultError::Io(format!("Failed to publish: {target}")));
+                }
+                Ok(format!("Published: {target}"))
+            })
         }
         VaultOp::PublishRemove { file, path } => {
-            let cache = cache_snapshot(state, &root);
-            let target = resolve_arg_path(&cache, file.as_deref(), path.as_deref())?;
-            let cancel = AtomicBool::new(false);
-            apply_publish_changes(
-                &root,
-                &out_dir,
-                &site,
-                &cache,
-                &[ChangeAction {
+            let run = start_cli_run(state)?;
+            state.publish.build(&root, &site.id, |site| {
+                let manifest = load_manifest(&out_dir, &site.id)?;
+                let published: Vec<&str> = manifest.files.keys().map(String::as_str).collect();
+                let target = published_target(&published, file.as_deref(), path.as_deref())?;
+                let actions = [ChangeAction {
                     path: target.clone(),
                     action: "delete".into(),
-                }],
-                &cancel,
-                |_| {},
-            )?;
-            Ok(format!("Unpublished: {target}"))
+                }];
+                apply_publish_changes(&root, &out_dir, site, &actions, &run.cancel, |_| {})?;
+                Ok(format!("Unpublished: {target}"))
+            })
         }
         VaultOp::PublishOpen { file, path } => {
             let cache = cache_snapshot(state, &root);
@@ -204,7 +201,10 @@ pub fn execute_publish_op<R: Runtime>(
                 let entry = manifest.files.get(&target).ok_or_else(|| {
                     VaultError::InvalidPath(format!("File is not published: {target}"))
                 })?;
-                format!("/{}", entry.output_rel.trim_start_matches('/'))
+                format!(
+                    "/{}",
+                    encode_url_path(entry.output_rel.trim_start_matches('/'))
+                )
             } else {
                 String::new()
             };
@@ -261,4 +261,62 @@ fn resolve_arg_path(
         return Ok(name.trim().to_owned());
     }
     Err(VaultError::InvalidPath("needs file= or path=".into()))
+}
+
+/// The published file that `file=` or `path=` names. Looked up in the manifest,
+/// not the vault: a note deleted from the vault can still be online, and a name
+/// that is not published must not be reported as unpublished.
+fn published_target(
+    published: &[&str],
+    file: Option<&str>,
+    path: Option<&str>,
+) -> Result<String, VaultError> {
+    let named = |s: &&str| !s.trim().is_empty();
+    let (name, found) = if let Some(p) = path.filter(named) {
+        let p = p.trim().replace('\\', "/");
+        let found = published.contains(&p.as_str()).then(|| p.clone());
+        (p, found)
+    } else if let Some(f) = file.filter(named) {
+        let f = f.trim();
+        // `resolve_target` cuts a name at `#`, `^` and `|`: `C# notes` would
+        // take `C.md` offline. Such a name has to match as it is.
+        let found = if strip_link_suffix(f) == f {
+            crate::metadata::resolve_target(f, published)
+        } else {
+            let is_named = |p: &&&str| {
+                let base = p.rsplit('/').next().unwrap_or(p);
+                [**p, base]
+                    .iter()
+                    .any(|n| *n == f || n.strip_suffix(".md") == Some(f))
+            };
+            published.iter().find(is_named).map(|p| (*p).to_owned())
+        };
+        (f.to_owned(), found)
+    } else {
+        return Err(VaultError::InvalidPath("needs file= or path=".into()));
+    };
+    found.ok_or_else(|| VaultError::InvalidPath(format!("File is not published: {name}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::published_target;
+
+    #[test]
+    fn publish_remove_takes_only_what_is_published() {
+        let published = ["Notes/Old.md", "pics/a.png"];
+        let find = |file, path| published_target(&published, file, path);
+        // Works without the vault, so also for a note deleted from it.
+        assert_eq!(find(Some("Old"), None).unwrap(), "Notes/Old.md");
+        assert_eq!(find(Some("a.png"), None).unwrap(), "pics/a.png");
+        assert_eq!(find(None, Some("Notes\\Old.md")).unwrap(), "Notes/Old.md");
+        for (file, path) in [(Some("Odl"), None), (None, Some("Old.md")), (None, None)] {
+            assert!(find(file, path).is_err(), "{file:?} {path:?}");
+        }
+        // Never the note whose name is the part before a `#`.
+        let published = ["C.md", "Notes/D# minor.md"];
+        assert!(published_target(&published, Some("C# notes"), None).is_err());
+        let sharp = published_target(&published, Some("D# minor"), None);
+        assert_eq!(sharp.unwrap(), "Notes/D# minor.md");
+    }
 }

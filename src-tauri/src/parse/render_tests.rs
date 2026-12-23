@@ -306,3 +306,86 @@ fn note_embed_without_alias_uses_the_breadcrumb_as_alt() {
     assert!(html.contains("alt=\"Note &gt; Section A\""), "{html}");
     assert!(html.contains("src=\"Note.md#Section A\""), "{html}");
 }
+
+#[test]
+fn text_after_an_embed_line_is_still_markdown() {
+    // A line that is one complete tag starts an HTML block, and everything up
+    // to the next blank line came out as raw Markdown.
+    let resolve = |t: &str| Some(t.to_string());
+    for (md, want) in [
+        (
+            "![[pic.png]]\n**bold** *it*",
+            "<strong>bold</strong> <em>it</em>",
+        ),
+        (
+            "![[pic.png]]\n![[b.png]]\n**bold**",
+            "<strong>bold</strong>",
+        ),
+        ("![[pic.png]]\n# Head", "Head</h1>"),
+        ("![[pic.png]]\n- a", "<li>a</li>"),
+        ("- ![[pic.png]]\n  **bold**", "<strong>bold</strong>"),
+        ("![[Note.md#Part]]\n**bold**", "<strong>bold</strong>"),
+        ("![[pic.png|200]]\n**bold**", "<strong>bold</strong>"),
+    ] {
+        let page = super::render_for_publish(md, true, resolve, resolve);
+        for html in [render(md, resolve), page.html] {
+            assert!(html.contains(want), "{md:?}: {html}");
+            assert!(
+                html.contains("<img src=") && !html.contains("</img>"),
+                "{html}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_escaped_pipe_in_a_table_link_is_the_separator() {
+    let html = render(
+        "| a | b |\n| - | - |\n| [[Note\\|Al]] | ![[pic.png\\|100]] ![[pic.png\\|cap\\|50]] |\n",
+        |t| match t {
+            "Note" => Some("x/Note.md".into()),
+            "pic.png" => Some("pic.png".into()),
+            _ => None,
+        },
+    );
+    assert!(html.contains("<td><a href=\"x/Note.md\""), "{html}");
+    assert!(html.contains(">Al</a></td>"), "{html}");
+    assert!(html.contains("width=\"100\""), "{html}");
+    assert!(html.contains("alt=\"cap\" width=\"50\""), "{html}");
+}
+
+#[test]
+fn links_inside_code_are_shown_as_written() {
+    for md in [
+        "- step\n\n  ```bash\n  if [[ -f x ]]; then echo #hi; fi\n  ```",
+        "> [!note]\n> ```\n> [[ -f x ]] #hi\n> ```",
+        "````\n```\n[[ -f x ]] #hi\n```\n````",
+        "use `` [[ -f x ]] #hi `` ok",
+    ] {
+        let html = render(md, |_| None);
+        assert!(html.contains("[[ -f x ]]"), "{md:?}: {html}");
+        assert!(!html.contains("wikilink"), "{md:?}: {html}");
+    }
+    let stray = render("5` then [[Note]]", |_| Some("Note.md".into()));
+    assert!(stray.contains("href=\"Note.md\""), "{stray}");
+    // The comment stripper follows the same rules.
+    assert_eq!(
+        super::strip_comments("- ```\n  %%x%%\n  ```\n%%gone%%a"),
+        "- ```\n  %%x%%\n  ```\na"
+    );
+    // Never closed: shown as code to the end, so it is kept whole.
+    let open = "%%gone%%\n```mermaid\n%%{init: {}}%%\ngraph TD";
+    assert_eq!(super::strip_comments(open), open.replace("%%gone%%", ""));
+}
+
+#[test]
+fn a_same_note_heading_link_is_not_shown_as_missing() {
+    let html = render("[[#Local]]", |_| None);
+    assert!(html.contains("data-wikilink=\"#Local\""), "{html}");
+    assert!(!html.contains("wikilink-unresolved"), "{html}");
+    for md in ["[[Missing#X]]", "[[#]]"] {
+        assert!(render(md, |_| None).contains("wikilink-unresolved"), "{md}");
+    }
+    let page = super::render_for_publish("[[#Local]]", true, |_| None, |_| None);
+    assert!(page.html.contains("wikilink-unresolved"), "{}", page.html);
+}

@@ -62,7 +62,7 @@ function assert(label, cond, detail) {
 // What render.rs emits (see parse/tasks_tags_tests.rs and inline_tests.rs).
 const HTML = `
 <p>a <a href="#tag" class="tag" rel="noopener noreferrer">#tag</a> plus <a href="#nested/tag" class="tag" rel="noopener noreferrer">#nested/tag</a>
-and <a href="#x" class="tag">#bad" tag</a></p>
+and <a href="#x" class="tag">#bad" tag</a> <a href="#h" class="tag">#हिन्दी</a></p>
 <ul>
 <li class="task-list-item" data-task=""><input class="task-list-item-checkbox" data-task="" disabled="" type="checkbox">
 Open task</li>
@@ -171,6 +171,9 @@ const iconClass = type => {
   tags[2].click();
   assert('malformed tag text runs no search', searchCalls.length === 1, JSON.stringify(searchCalls));
   assert('malformed tag is not a note link either', linkCalls.length === 0, JSON.stringify(linkCalls));
+
+  tags[3].click();
+  assert('a tag with combining marks runs a search', searchCalls[1] === 'tag:#हिन्दी', JSON.stringify(searchCalls));
 
   // 5. Links
   const internal = rv.querySelector('a[href="Linked%20Note.md"]');

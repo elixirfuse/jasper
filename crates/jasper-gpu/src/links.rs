@@ -5,6 +5,7 @@
 //! resolver the Tauri backend uses, so both frontends open the same file.
 
 use jasper_core::link_resolver::{resolve_target, strip_link_suffix};
+use jasper_core::scanner::split_alias;
 use jasper_core::unicode_fold::to_nfc;
 
 use crate::markdown::{BlockKind, DocumentIr, InlineSpan};
@@ -116,8 +117,7 @@ fn classify(rel: String, heading: Option<String>) -> LinkTarget {
 }
 
 fn heading_fragment(raw: &str) -> Option<String> {
-    let before_alias = raw.split('|').next().unwrap_or(raw);
-    let (_, frag) = before_alias.split_once('#')?;
+    let (_, frag) = split_alias(raw).0.split_once('#')?;
     let frag = frag.trim();
     (!frag.is_empty()).then(|| frag.to_string())
 }

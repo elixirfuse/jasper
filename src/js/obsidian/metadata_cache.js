@@ -247,7 +247,8 @@ class MetadataCache extends Events {
       for (const m of strippedInline.matchAll(/(!)?\[\[([^\]]+)\]\]/g)) {
         const inner = m[2];
         const pipe = inner.indexOf('|');
-        const link = (pipe === -1 ? inner : inner.slice(0, pipe)).trim();
+        // In a table the pipe is written `\|`.
+        const link = (pipe === -1 ? inner : inner.slice(0, pipe).replace(/\\$/, '')).trim();
         const displayText = (pipe === -1 ? inner : inner.slice(pipe + 1)).trim();
         if (!link) continue;
         const col = m.index || 0;
@@ -260,7 +261,7 @@ class MetadataCache extends Events {
         if (m[1]) embeds.push(entry);
         else links.push(entry);
       }
-      for (const m of strippedInline.matchAll(/(?:^|[\s(])(#([a-zA-Z_\p{L}][a-zA-Z0-9_/\-\p{L}]*))/gu)) {
+      for (const m of strippedInline.matchAll(/(?:^|[\s(])(#([a-zA-Z_\p{L}][a-zA-Z0-9_/\-\p{L}\p{M}\u200c\u200d]*))/gu)) {
         const col = (m.index || 0) + m[0].indexOf('#');
         tags.push({
           tag: m[1],
@@ -317,7 +318,7 @@ class MetadataCache extends Events {
     if (typeof linkpath !== 'string') return null;
     let raw = linkpath.trim();
     const pipe = raw.indexOf('|');
-    if (pipe !== -1) raw = raw.slice(0, pipe).trim();
+    if (pipe !== -1) raw = raw.slice(0, pipe).replace(/\\$/, '').trim();
     const hash = raw.indexOf('#');
     if (hash !== -1) raw = raw.slice(0, hash).trim();
     const caret = raw.indexOf('^');

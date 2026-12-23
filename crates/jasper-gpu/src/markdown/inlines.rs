@@ -1,4 +1,4 @@
-use jasper_core::scanner::{is_tag_boundary, tag_name_len};
+use jasper_core::scanner::{can_open_tag, split_alias, tag_name_len};
 
 use crate::security::{sanitize_identifier_text, sanitize_prose_text, LinkDisposition, LinkPolicy};
 
@@ -178,8 +178,7 @@ pub fn parse_inlines(input: &str) -> Vec<InlineSpan> {
             }
         }
 
-        if rem.starts_with('#') && is_tag_boundary(pos.checked_sub(1).map(|p| input.as_bytes()[p]))
-        {
+        if rem.starts_with('#') && can_open_tag(input, pos) {
             if let Some(tag_len) = tag_name_len(&rem[1..]) {
                 flush_text(&mut text_buf, &mut spans);
                 spans.push(InlineSpan::Tag(sanitize_identifier_text(
@@ -207,13 +206,11 @@ fn is_escapable(ch: char) -> bool {
 }
 
 fn split_wikilink_inner(inner: &str) -> (String, Option<String>) {
-    match inner.split_once('|') {
-        Some((t, a)) => (
-            sanitize_identifier_text(t.trim()),
-            Some(sanitize_prose_text(a.trim())),
-        ),
-        None => (sanitize_identifier_text(inner.trim()), None),
-    }
+    let (target, alias) = split_alias(inner);
+    (
+        sanitize_identifier_text(target.trim()),
+        alias.map(|a| sanitize_prose_text(a.trim())),
+    )
 }
 
 fn parse_highlight_inner(inner: &str) -> (Option<String>, &str) {

@@ -2,7 +2,7 @@
 
 use crate::options::{FrontmatterMode, WikilinkMode};
 use crate::reader::VaultFileEntry;
-use jasper_core::scanner::{scan, Span};
+use jasper_core::scanner::{scan, split_alias, Span};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Parsed note metadata extracted from YAML frontmatter and inline tags.
@@ -305,10 +305,8 @@ pub fn rewrite_note_markdown(
         rewritten_body.push_str(&body[last..link.range.start]);
         last = link.range.end;
 
-        let (target_and_heading, alias) = match link.inner.split_once('|') {
-            Some((t, a)) => (t.trim(), Some(a.trim())),
-            None => (link.inner.trim(), None),
-        };
+        let (target_and_heading, alias) = split_alias(link.inner);
+        let (target_and_heading, alias) = (target_and_heading.trim(), alias.map(str::trim));
         let (target, heading) = if index.resolve(target_and_heading, source_note_rel).is_some() {
             (target_and_heading, None)
         } else {
@@ -687,6 +685,32 @@ mod tests {
         assert!(html.contains("href=\"mailto:hi@example.com\""));
         assert!(html.contains("href=\"#sec\""));
         assert!(html.contains("src=\"__jasper_inline/pic.png\""));
+    }
+
+    #[test]
+    fn an_aliased_link_in_a_table_is_resolved() {
+        let entry = |rel: &str| VaultFileEntry {
+            rel_path: rel.into(),
+            is_markdown: true,
+            size: 10,
+            modified_ms: None,
+            created_ms: None,
+        };
+        let out = rewrite_note_markdown(
+            "| a |\n| - |\n| [[Beta\\|Al]] |\n",
+            "A.md",
+            "A.md",
+            &VaultIndex::from_entries(&[entry("A.md"), entry("Beta.md")]),
+            WikilinkMode::StandardMarkdown,
+            FrontmatterMode::Keep,
+            None,
+            &mut |rel, _| rel.to_string(),
+        );
+        assert!(
+            out.markdown.contains("| [Al](Beta.md) |"),
+            "{}",
+            out.markdown
+        );
     }
 
     #[test]

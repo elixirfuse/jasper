@@ -306,4 +306,17 @@ test.describe('Live Preview parity with Obsidian', () => {
     });
     expect(line).toBe('End');
   });
+
+  // The parser that bridges the time until the Rust one answers keeps its rules.
+  test('tags and aliased links are read as the scanner reads them', async ({ page }) => {
+    await mount(page);
+    await page.evaluate(() => {
+      const v = window.__ed._view();
+      const insert = 'x\n\nA #हिन्दी “#quoted” é#no [s](#setup) &#39; end [[Here\\|shown]]\n';
+      v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert }, selection: { anchor: 0 } });
+    });
+    await expect(page.locator('.cm-line', { hasText: 'shown' })).toHaveCount(1);
+    expect(await page.locator('.cm-lp-tag').allTextContents()).toEqual(['#हिन्दी', '#quoted']);
+    expect(await page.locator('.cm-lp-wikilink').allTextContents()).toEqual(['shown']);
+  });
 });

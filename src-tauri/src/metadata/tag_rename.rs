@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use super::tag_rename_fm::rewrite_frontmatter_tags;
 use crate::fsio::{atomic_write, collect_md_files, MAX_TEXT_FILE_SIZE};
-use crate::parse::scanner::{scan, Span};
+use crate::parse::scanner::{scan, tag_name_len, Span};
 use crate::parse::skip_frontmatter;
 use crate::VaultError;
 
@@ -70,22 +70,19 @@ pub struct TagRenameReport {
 }
 
 /// Validate a tag name (leading `#` optional) and return it without the `#`.
-/// Mirrors the scanner's tag grammar: letters/digits/`-`/`_`/`/`, at least
-/// one non-digit, and (for nesting) no empty `/` segment.
+/// The scanner's own tag grammar, plus (for nesting) no empty `/` segment.
 pub fn validate_tag_name(raw: &str) -> Result<String, String> {
     let t = raw.trim();
     let t = t.strip_prefix('#').unwrap_or(t);
     if t.is_empty() {
         return Err("tag is empty".into());
     }
-    if let Some(c) = t
-        .chars()
-        .find(|c| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '/')))
-    {
-        return Err(format!("tag contains an invalid character: {c:?}"));
-    }
-    if !t.chars().any(|c| c.is_alphabetic() || c == '-' || c == '_') {
+    if t.chars().all(|c| c.is_numeric() || c == '/') {
         return Err("tag cannot be purely numeric".into());
+    }
+    let valid = tag_name_len(t).unwrap_or(0);
+    if let Some(c) = t[valid..].chars().next() {
+        return Err(format!("tag contains an invalid character: {c:?}"));
     }
     if t.split('/').any(str::is_empty) {
         return Err("tag has an empty nested segment".into());

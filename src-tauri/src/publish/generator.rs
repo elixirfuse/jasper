@@ -869,7 +869,7 @@ fn note_display_title(rel: &str) -> String {
 }
 
 fn split_target_fragment(raw: &str) -> (&str, Option<&str>) {
-    let raw = raw.split('|').next().unwrap_or(raw).trim();
+    let raw = crate::parse::scanner::split_alias(raw).0.trim();
     match raw.split_once('#') {
         Some((base, frag)) if !frag.trim().is_empty() => (base.trim(), Some(frag.trim())),
         _ => (raw.split('#').next().unwrap_or(raw).trim(), None),

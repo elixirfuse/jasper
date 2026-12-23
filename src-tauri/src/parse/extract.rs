@@ -1,4 +1,4 @@
-use crate::parse::scanner::{scan, Span};
+use crate::parse::scanner::{scan, split_alias, Span};
 use crate::parse::DocMeta;
 
 /// Extract `[[wikilinks]]` and `#tags` from `markdown`.
@@ -22,7 +22,7 @@ pub fn extract(markdown: &str) -> DocMeta {
         Span::Link(link) => {
             // Strip alias (after the first `|`); keep any #heading/^block suffix
             // as part of the raw target, matching prior behaviour.
-            let target = link.inner.split('|').next().unwrap_or(link.inner).trim();
+            let target = split_alias(link.inner).0.trim();
             if !target.is_empty() {
                 wikilinks.push(target.to_owned());
             }

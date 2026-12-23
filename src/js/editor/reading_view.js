@@ -180,11 +180,12 @@ function _scrollReadingSubpath(tab, leafId) {
   const rv = _leafEl(leafId, 'editor-content')?.querySelector('.reading-view-body');
   if (!subpath || !rv || tab._renderedHtml == null) return;
   const block = subpath.startsWith('^');
-  const want = block ? subpath.toLowerCase() : subpath.split('#').pop().trim().toLowerCase();
+  const want = block ? subpath.toLowerCase() : _headingLinkKey(subpath.split('#').pop());
   const found = Array.from(rv.querySelectorAll(block ? 'p, li, blockquote' : 'h1, h2, h3, h4, h5, h6'))
     .find(el => {
-      const text = el.textContent.trim().toLowerCase();
-      return block ? text.endsWith(want) : text === want;
+      return block
+        ? el.textContent.trim().toLowerCase().endsWith(want)
+        : _headingLinkKey(el.textContent) === want;
     });
   if (!found) return;
   delete tab._pendingSubpath;
@@ -211,7 +212,7 @@ document.addEventListener('click', e => {
 // the scanner's tag charset (jasper-core scanner.rs `tag_name_len`), never
 // from `href` or a data-* value, so a note's raw `<a class="tag">` can at
 // most start a search.
-const _READING_TAG_TEXT = /^#[\p{Alphabetic}\p{N}_\/-]+$/u;
+const _READING_TAG_TEXT = /^#[\p{Alphabetic}\p{N}\p{M}\u200c\u200d_\/-]+$/u;
 document.addEventListener('click', e => {
   const a = e.target && e.target.closest && e.target.closest('.reading-view-body a.tag');
   if (!a) return;

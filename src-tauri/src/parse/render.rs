@@ -1,6 +1,8 @@
 use pulldown_cmark::{CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use std::collections::HashMap;
 
+use crate::parse::scanner::split_alias;
+
 /// Heading metadata extracted while rendering a Markdown note for Publish.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublishHeading {
@@ -367,13 +369,21 @@ fn preprocess_links_split(
         Span::Tag { .. } => {}
         Span::Link(link) => {
             if link.is_embed {
-                emit_link(link.inner, true, &s[link.range], resolve_embed, &mut out);
+                emit_link(
+                    link.inner,
+                    true,
+                    &s[link.range],
+                    resolve_embed,
+                    false,
+                    &mut out,
+                );
             } else {
                 emit_link(
                     link.inner,
                     false,
                     &s[link.range],
                     resolve_wikilink,
+                    false,
                     &mut out,
                 );
             }
@@ -412,7 +422,14 @@ fn preprocess_links(s: &str, resolve: &impl Fn(&str) -> Option<String>) -> Strin
         // `#tag` bytes are also delivered inside the surrounding `Text`, so the
         // non-consuming Tag annotation is ignored here — tags render verbatim.
         Span::Tag { .. } => {}
-        Span::Link(link) => emit_link(link.inner, link.is_embed, &s[link.range], resolve, &mut out),
+        Span::Link(link) => emit_link(
+            link.inner,
+            link.is_embed,
+            &s[link.range],
+            resolve,
+            true,
+            &mut out,
+        ),
     });
     out
 }
@@ -424,19 +441,18 @@ fn preprocess_links(s: &str, resolve: &impl Fn(&str) -> Option<String>) -> Strin
 /// html-escaped, so a space or paren in a path — or a `]`/`(` in a crafted
 /// alias — can neither break the markup nor inject an attacker-chosen
 /// destination. Unresolved targets keep their styled `embed-unresolved` /
-/// `wikilink-unresolved` placeholders.
+/// `wikilink-unresolved` placeholders. `same_note_links`: a click on
+/// `[[#Heading]]` is handled (the app), so it is not shown as unresolved.
 fn emit_link(
     inner: &str,
     is_embed: bool,
     raw: &str,
     resolve: &impl Fn(&str) -> Option<String>,
+    same_note_links: bool,
     out: &mut String,
 ) {
-    // Split alias (after the first `|`); `[[Target|Alias]]`.
-    let (target, alias) = match inner.find('|') {
-        Some(pipe) => (&inner[..pipe], Some(&inner[pipe + 1..])),
-        None => (inner, None),
-    };
+    // `[[Target|Alias]]`, or `[[Target\|Alias]]` in a table.
+    let (target, alias) = split_alias(inner);
     let mut target = target.trim();
     // `![[img.png#invert]]` / `![[img.png#invert|300]]`: a dark-mode display
     // hint, not part of the file name. Only honored on image targets so a note
@@ -490,8 +506,12 @@ fn emit_link(
                     ));
                     return;
                 }
+                // The stray `</img>` is dropped by ammonia. It is there because
+                // a line that is one complete tag and nothing else starts a
+                // CommonMark HTML block, and everything up to the next blank
+                // line would then be shown as raw Markdown.
                 out.push_str(&format!(
-                    "<img src=\"{}{}\" alt=\"{}\"{}>",
+                    "<img src=\"{}{}\" alt=\"{}\"{}></img>",
                     html_escape(&href),
                     html_escape(part),
                     html_escape(alias),
@@ -518,8 +538,17 @@ fn emit_link(
                     html_escape(alias)
                 ));
             } else {
+                // `[[#Heading]]` names no file, so there is none to miss: the
+                // app opens it in the note it stands in. On a published page
+                // `href="#"` would only jump to the top, so there it stays
+                // marked as a link that leads nowhere.
+                let class = if same_note_links && target.len() > 1 && target.starts_with('#') {
+                    ""
+                } else {
+                    " class=\"wikilink-unresolved\""
+                };
                 out.push_str(&format!(
-                    "<a href=\"#\" data-wikilink=\"{}\" class=\"wikilink-unresolved\">{}</a>",
+                    "<a href=\"#\" data-wikilink=\"{}\"{class}>{}</a>",
                     html_escape(target),
                     html_escape(alias)
                 ));
@@ -607,9 +636,8 @@ fn strip_comments(s: &str) -> String {
     // `%%` inside code must NOT abort stripping real `%%comment%%` in prose.
     let mut out = String::with_capacity(s.len());
     let mut in_comment = false;
-    let mut code_ranges: Vec<(usize, usize)> = Vec::new();
-    code_regions(s, &mut code_ranges);
-    // `code_regions` emits sorted, non-overlapping ranges and markers come in
+    let code_ranges = crate::parse::scanner::code_ranges(s);
+    // `code_ranges` are sorted and do not overlap, and markers come in
     // increasing order, so one forward cursor answers "in code?". Scanning
     // every range per marker was O(markers x spans).
     let mut next_range = 0;
@@ -617,10 +645,10 @@ fn strip_comments(s: &str) -> String {
     let mut from = 0;
     while let Some(p) = find_comment_marker(s, from) {
         from = p + 2;
-        while next_range < code_ranges.len() && code_ranges[next_range].1 <= p {
+        while next_range < code_ranges.len() && code_ranges[next_range].end <= p {
             next_range += 1;
         }
-        if code_ranges.get(next_range).is_some_and(|&(a, _)| a <= p) {
+        if code_ranges.get(next_range).is_some_and(|r| r.start <= p) {
             continue;
         }
         if !in_comment {
@@ -635,44 +663,6 @@ fn strip_comments(s: &str) -> String {
     }
     out.push_str(&s[pos..]);
     out
-}
-
-/// Byte ranges of fenced blocks and inline code spans in `s`.
-fn code_regions(s: &str, out: &mut Vec<(usize, usize)>) {
-    let b = s.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        let ls = i == 0 || b[i - 1] == b'\n';
-        if ls && (s[i..].starts_with("```") || s[i..].starts_with("~~~")) {
-            let fc = &s[i..i + 3];
-            let mut j = i;
-            let mut end = s.len();
-            while j < s.len() {
-                let nl = s[j..].find('\n').map(|n| j + n + 1).unwrap_or(s.len());
-                if j > i && s[j..nl].starts_with(fc) {
-                    end = nl;
-                    break;
-                }
-                j = nl;
-            }
-            out.push((i, end));
-            i = end;
-        } else if b[i] == b'`' {
-            let end = s[i + 1..]
-                .find(['`', '\n'])
-                .filter(|&n| b[i + 1 + n] == b'`')
-                .map(|n| i + 2 + n);
-            match end {
-                Some(e) => {
-                    out.push((i, e));
-                    i = e;
-                }
-                None => i += 1,
-            }
-        } else {
-            i += 1;
-        }
-    }
 }
 
 /// Turn Obsidian-style `|200` / `|200x100` alt-text size hints on `<img>` into
@@ -705,7 +695,8 @@ fn size_img_tag(tag: &str) -> String {
     };
     let alt = &tag[vs..vs + len];
     let (text, size) = match alt.rsplit_once('|') {
-        Some((t, s)) => (t, s),
+        // In a table the separator is written `\|`.
+        Some((t, s)) => (t.strip_suffix('\\').unwrap_or(t), s),
         None => ("", alt),
     };
     let (w, h) = match size.split_once('x') {

@@ -160,28 +160,31 @@ fn fence_close_index_respects_char_and_min_length() {
 
 /// Wikilinks/embeds and tags the shared `jasper_core::scanner` (used by the
 /// Tauri indexer) finds must match what the GPU inline parser renders.
-/// Known, deliberately excluded divergences: an unmatched backtick (core
-/// treats the rest of the line as code), `\[[escaped]]` (GPU honors the
+/// Known, deliberately excluded divergences: code spans of two or more
+/// backticks (the GPU pairs single ones), `\[[escaped]]` (GPU honors the
 /// escape), and links/tags nested inside `**`/`*`/`~~`/`==` (GPU flattens
 /// emphasis to plain text).
 #[test]
 fn inline_parser_matches_core_scanner_on_links_and_tags() {
-    use jasper_core::scanner::{scan, Span};
+    use jasper_core::scanner::{scan, split_alias, Span};
 
     let corpus = [
         "See [[Target|Alias]] and ![[img.png]] #real #nested/tag",
         "a:#colon b#mid →#arrow é#accent #123 #1a #-dash #under_score",
         "`[[in code]] #code` then [[After]] #after",
+        "5` then [[After]] #after",
         "[[Folder/Note#Heading|Shown]] ![[Embed#^block]] #x/y/z",
         "[md](https://example.com) [[One]][[Two]] #a#b",
         "#start text #ünïcode #日本語 end#no",
+        "[Setup](#setup) and [[Note\\|alias]] #real",
+        "\u{3000}#タグ 。#文 日本#x #हिन्दी",
     ];
     for line in corpus {
         let (mut core_links, mut core_tags) = (Vec::new(), Vec::new());
         scan(line, |span| match span {
             Span::Link(l) => {
-                let target = l.inner.split_once('|').map_or(l.inner, |(t, _)| t);
-                core_links.push((l.is_embed, target.trim().to_string()));
+                let target = split_alias(l.inner).0.trim();
+                core_links.push((l.is_embed, target.to_string()));
             }
             Span::Tag { name, .. } => core_tags.push(format!("#{name}")),
             Span::Text(_) => {}

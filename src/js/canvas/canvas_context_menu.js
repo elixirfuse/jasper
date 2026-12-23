@@ -14,7 +14,7 @@ function _canvasDismissDropMenu() {
 function _canvasExtractWikiTargets(mdText) {
   const found = [];
   const seen = new Set();
-  const re = /\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]/g;
+  const re = /\[\[([^\]|#]+?)(?:#[^\]|]+?)?(?:\\?\|[^\]]+)?\]\]/g; // `\|` in a table
   let m;
   while ((m = re.exec(mdText || '')) !== null) {
     const name = m[1].trim();

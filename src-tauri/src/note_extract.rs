@@ -210,7 +210,7 @@ fn rewrite_subpath_links(
     text: &str,
     mut decide: impl FnMut(&str, &str) -> Option<String>,
 ) -> (String, usize) {
-    use crate::parse::scanner::{scan, Span};
+    use crate::parse::scanner::{scan, split_alias, Span};
     let mut out = String::with_capacity(text.len());
     let mut count = 0usize;
 
@@ -218,10 +218,9 @@ fn rewrite_subpath_links(
         Span::Text(t) => out.push_str(t),
         Span::Tag { .. } => {}
         Span::Link(link) => {
-            let (target, alias) = match link.inner.find('|') {
-                Some(pipe) => (&link.inner[..pipe], &link.inner[pipe..]),
-                None => (link.inner, ""),
-            };
+            // `alias` keeps its separator (`|` or, in a table, `\|`).
+            let target = split_alias(link.inner).0;
+            let alias = &link.inner[target.len()..];
             let (bare, sub) = split_target_subpath(target);
             if let Some(new_bare) = decide(bare, sub) {
                 let opener = if link.is_embed { "![[" } else { "[[" };

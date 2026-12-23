@@ -334,7 +334,7 @@ pub async fn get_file_metadata(
                         link: l.link.clone(),
                         display: l.display.clone(),
                         line_no: l.line,
-                        resolved: metadata::resolve_target(&l.link, &vault_files),
+                        resolved: resolve_from(&rel, &l.link, &vault_files),
                     })
                     .collect(),
                 tags: md.tags.clone(),
@@ -353,6 +353,16 @@ pub async fn get_file_metadata(
         })
     })
     .await
+}
+
+/// The file a link in the note `rel` opens. `[[#Heading]]` is a link to `rel`
+/// itself: the resolver knows no source note (and must not, or every such link
+/// became a backlink), so without this it was listed as unresolved.
+fn resolve_from(rel: &str, link: &str, vault_files: &[String]) -> Option<String> {
+    if link.len() > 1 && link.starts_with('#') {
+        return Some(rel.to_owned());
+    }
+    metadata::resolve_target(link, vault_files)
 }
 
 const LIVE_PREVIEW_MAX_BYTES: usize = 10 * 1024 * 1024;
@@ -471,6 +481,19 @@ mod live_preview_cmd_tests {
             Some(&Some("Assets/pic.png".to_string()))
         );
         assert_eq!(resp.resource_prefix.as_deref(), Some("jasper-vault://tok/"));
+    }
+
+    #[test]
+    fn a_same_note_heading_link_resolves_to_its_own_note() {
+        let files = vec!["Notes/Target.md".to_string()];
+        let own = Some("a/Note.md".to_string());
+        assert_eq!(resolve_from("a/Note.md", "#Local", &files), own);
+        assert_eq!(resolve_from("a/Note.md", "#", &files), None);
+        assert_eq!(resolve_from("a/Note.md", "Missing#Local", &files), None);
+        assert_eq!(
+            resolve_from("a/Note.md", "Target#X", &files).as_deref(),
+            Some("Notes/Target.md")
+        );
     }
 
     #[test]

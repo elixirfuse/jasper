@@ -4,7 +4,8 @@
 //! backlinks, and the native GPU shell all resolve a link to the same file.
 
 use std::collections::HashMap;
-use std::path::Path;
+
+use crate::scanner::split_alias;
 
 /// Resolve a raw `[[wikilink]]` / `![[embed]]` target to a vault-relative path.
 ///
@@ -12,13 +13,16 @@ use std::path::Path;
 /// insensitively) against `file_paths` in Obsidian's precedence order:
 ///   1. exact rel-path (`[[Notes/Welcome]]`),
 ///   2. basename WITH extension (`![[Pasted-1.png]]` → `attachments/Pasted-1.png`),
-///   3. stem without extension (`[[Welcome]]` → `Notes/Welcome.md`).
+///   3. stem without extension (`[[Welcome]]` → `Notes/Welcome.md`): a note
+///      before a canvas before any other file, whatever their depth, because a
+///      link without an extension means the note (`[[Invoice]]` must not open
+///      `Invoice.pdf`, and backlinks only ever count the note).
 ///
 /// Tier 2 is what lets a pasted image embed resolve to an attachment: callers
 /// that pass the whole vault file set (render/click) get media + canvas
 /// resolution; callers that pass only `.md` paths (the link graph) get notes.
 ///
-/// Duplicate matches within a tier are broken deterministically by fewest path
+/// Further duplicates within a tier are broken deterministically by fewest path
 /// components (closest to root), then lexicographically — matching Obsidian and
 /// avoiding the HashMap-iteration order-dependence a first-match had.
 pub fn resolve_target<S: AsRef<str>>(raw_target: &str, file_paths: &[S]) -> Option<String> {
@@ -53,26 +57,19 @@ pub fn resolve_target<S: AsRef<str>>(raw_target: &str, file_paths: &[S]) -> Opti
         return Some(hit);
     }
     // 3. Stem (extension stripped) — resolves note/canvas wikilinks.
-    if let Some(hit) = pick_closest_to_root(file_paths, |rel| {
-        Path::new(rel)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .map(|s| norm(s) == target_lower)
-            .unwrap_or(false)
+    if let Some(hit) = pick_note_first(file_paths, |rel| {
+        norm(basename(without_ext(rel))) == target_lower
     }) {
         return Some(hit);
     }
     // 4. Partial path (`[[Deep/Spec]]` -> `Projects/Deep/Spec.md`): a trailing
-    // run of whole path components, with or without the extension.
+    // run of whole path components, with the extension or else without it.
     if !target_lower.contains('/') {
         return None;
     }
     let suffix = format!("/{target_lower}");
-    pick_closest_to_root(file_paths, |rel| {
-        let n = norm(rel);
-        let no_ext = n.rsplit_once('.').map_or(n.as_str(), |(stem, _)| stem);
-        n.ends_with(&suffix) || no_ext.ends_with(&suffix)
-    })
+    pick_closest_to_root(file_paths, |rel| norm(rel).ends_with(&suffix))
+        .or_else(|| pick_note_first(file_paths, |rel| norm(without_ext(rel)).ends_with(&suffix)))
 }
 
 /// [`resolve_target`] over a fixed path set, with every path normalized once.
@@ -103,9 +100,10 @@ impl<'a> LinkIndex<'a> {
             exact.entry(n.clone()).or_insert(i);
             normed.push(n);
             by_basename.entry(norm(basename(rel))).or_default().push(i);
-            if let Some(stem) = Path::new(rel).file_stem().and_then(|s| s.to_str()) {
-                by_stem.entry(norm(stem)).or_default().push(i);
-            }
+            by_stem
+                .entry(norm(basename(without_ext(rel))))
+                .or_default()
+                .push(i);
         }
         Self {
             paths,
@@ -126,74 +124,101 @@ impl<'a> LinkIndex<'a> {
                 return Some(self.paths[i].to_owned());
             }
         }
-        for bucket in [&self.by_basename, &self.by_stem] {
-            if let Some(ids) = bucket.get(&target_lower) {
-                let hits: Vec<&str> = ids.iter().map(|&i| self.paths[i]).collect();
-                if let Some(hit) = pick_closest_to_root(&hits, |_| true) {
-                    return Some(hit);
-                }
-            }
-        }
-        if !target_lower.contains('/') {
-            return None;
+        let bucket = |ids: Option<&Vec<usize>>| -> Vec<&str> {
+            ids.map_or_else(Vec::new, |ids| ids.iter().map(|&i| self.paths[i]).collect())
+        };
+        let hit = pick_closest_to_root(&bucket(self.by_basename.get(&target_lower)), |_| true)
+            .or_else(|| pick_note_first(&bucket(self.by_stem.get(&target_lower)), |_| true));
+        if hit.is_some() || !target_lower.contains('/') {
+            return hit;
         }
         // Tier 4 stays a scan, but over pre-normalized paths, and only for an
         // unresolved path-form link.
         let suffix = format!("/{target_lower}");
-        let hits: Vec<&str> = self
-            .normed
-            .iter()
-            .enumerate()
-            .filter(|(_, n)| {
-                let no_ext = n.rsplit_once('.').map_or(n.as_str(), |(stem, _)| stem);
-                n.ends_with(&suffix) || no_ext.ends_with(&suffix)
-            })
-            .map(|(i, _)| self.paths[i])
-            .collect();
-        pick_closest_to_root(&hits, |_| true)
+        let ending = |full: bool| -> Vec<&str> {
+            let of = |n: &'_ String| -> bool {
+                (if full { n } else { without_ext(n) }).ends_with(&suffix)
+            };
+            let hits = self.normed.iter().enumerate().filter(|(_, n)| of(n));
+            hits.map(|(i, _)| self.paths[i]).collect()
+        };
+        pick_closest_to_root(&ending(true), |_| true)
+            .or_else(|| pick_note_first(&ending(false), |_| true))
     }
 }
 
 /// Case-fold + NFC-compose so an NFD filename (macOS HFS+/synced vaults)
 /// matches an NFC-typed link, and vice versa (Obsidian 1.13.7).
-fn norm(s: &str) -> String {
+pub fn norm(s: &str) -> String {
     crate::unicode_fold::to_nfc(&s.to_lowercase())
 }
 
 /// Final path component of a forward-slashed vault-relative path.
-fn basename(rel: &str) -> &str {
+pub fn basename(rel: &str) -> &str {
     rel.rsplit('/').next().unwrap_or(rel)
 }
 
+/// `rel` without the extension of its last component.
+pub fn without_ext(rel: &str) -> &str {
+    let name = rel.len() - basename(rel).len();
+    match rel[name..].rfind('.') {
+        Some(dot) if dot > 0 => &rel[..name + dot],
+        _ => rel,
+    }
+}
+
+/// Note, then canvas, then everything else.
+fn kind_rank(rel: &str) -> u8 {
+    let lower = rel.to_ascii_lowercase();
+    match () {
+        () if lower.ends_with(".md") => 0,
+        () if lower.ends_with(".canvas") => 1,
+        () => 2,
+    }
+}
+
+fn depth(rel: &str) -> usize {
+    rel.bytes().filter(|&b| b == b'/').count()
+}
+
 /// Among candidates matching `pred`, pick the one closest to the vault root
-/// (fewest `/`-separated components), breaking ties lexicographically.
+/// (fewest `/`-separated components), then by kind, then lexicographically.
 fn pick_closest_to_root<S: AsRef<str>, F: Fn(&str) -> bool>(
     file_paths: &[S],
     pred: F,
 ) -> Option<String> {
+    pick(file_paths, pred, |rel| (depth(rel), kind_rank(rel)))
+}
+
+/// [`pick_closest_to_root`] for a target without an extension: the kind
+/// decides before the depth.
+fn pick_note_first<S: AsRef<str>, F: Fn(&str) -> bool>(
+    file_paths: &[S],
+    pred: F,
+) -> Option<String> {
+    pick(file_paths, pred, |rel| {
+        (usize::from(kind_rank(rel)), depth(rel))
+    })
+}
+
+fn pick<S: AsRef<str>, K: Ord>(
+    file_paths: &[S],
+    pred: impl Fn(&str) -> bool,
+    key: impl Fn(&str) -> K,
+) -> Option<String> {
     file_paths
         .iter()
-        .filter_map(|p| {
-            let s = p.as_ref();
-            pred(s).then_some(s)
-        })
-        .min_by(|a, b| {
-            let depth = |s: &str| s.bytes().filter(|&b| b == b'/').count();
-            // Notes beat canvases of the same stem (`[[Foo]]` -> Foo.md).
-            let not_md = |s: &str| !s.to_ascii_lowercase().ends_with(".md");
-            depth(a)
-                .cmp(&depth(b))
-                .then_with(|| not_md(a).cmp(&not_md(b)))
-                .then_with(|| a.cmp(b))
-        })
-        .map(|s| s.to_owned())
+        .map(AsRef::as_ref)
+        .filter(|rel| pred(rel))
+        .min_by(|a, b| key(a).cmp(&key(b)).then_with(|| a.cmp(b)))
+        .map(str::to_owned)
 }
 
 /// Strip `#heading`, `^block`, and `|alias` suffixes from a wikilink target.
 pub fn strip_link_suffix(raw: &str) -> &str {
     let raw = raw.trim();
-    // Alias: [[Target|Alias]].
-    let raw = raw.split('|').next().unwrap_or(raw).trim();
+    // Alias: [[Target|Alias]], or [[Target\|Alias]] in a table.
+    let raw = split_alias(raw).0.trim();
     // Heading/block: [[Target#heading]] or [[Target^block]].
     let raw = raw.split_once('#').map(|(t, _)| t).unwrap_or(raw).trim();
     let raw = raw.split_once('^').map(|(t, _)| t).unwrap_or(raw).trim();
@@ -222,6 +247,12 @@ mod tests {
             "x/Notes.md",
             "y/z/Notes.md",
             "v1.2/release.notes.md",
+            "Invoice.pdf",
+            "Notes/2024/Invoice.md",
+            "q/Trip/Plan.png",
+            "q/r/Trip/Plan.canvas",
+            "q/r/s/Trip/Plan.md",
+            "u/v1.2/readme",
         ];
         let targets = [
             "Home",
@@ -248,6 +279,12 @@ mod tests {
             "Home#Heading",
             "Home|alias",
             "Home^block",
+            "Home\\|alias",
+            "Invoice",
+            "Invoice.pdf",
+            "Trip/Plan",
+            "Trip/Plan.png",
+            "u/v1",
             "",
         ];
         let index = LinkIndex::new(&files);
@@ -287,5 +324,41 @@ mod tests {
             Some("a/b.png")
         );
         assert_eq!(resolve_target("Nope/Home", &files), None);
+    }
+
+    #[test]
+    fn a_link_without_an_extension_means_the_note() {
+        let files = [
+            "Invoice.pdf",
+            "Board.png",
+            "Notes/2024/Invoice.md",
+            "Deep/Board.canvas",
+            "x/Trip/Plan.pdf",
+            "x/y/z/Trip/Plan.md",
+        ];
+        for (target, want) in [
+            ("Invoice", "Notes/2024/Invoice.md"),
+            ("Invoice.pdf", "Invoice.pdf"),
+            ("Board", "Deep/Board.canvas"),
+            ("Trip/Plan", "x/y/z/Trip/Plan.md"),
+            ("Trip/Plan.pdf", "x/Trip/Plan.pdf"),
+        ] {
+            assert_eq!(resolve_target(target, &files).as_deref(), Some(want));
+            assert_eq!(
+                LinkIndex::new(&files).resolve(target).as_deref(),
+                Some(want)
+            );
+        }
+    }
+
+    #[test]
+    fn an_escaped_pipe_is_not_part_of_the_target() {
+        // The only way to write an aliased link in a table.
+        assert_eq!(strip_link_suffix("Note\\|alias"), "Note");
+        assert_eq!(strip_link_suffix("Note#Top\\|alias"), "Note");
+        assert_eq!(
+            resolve_target("Note\\|a", &["x/Note.md"]).as_deref(),
+            Some("x/Note.md")
+        );
     }
 }

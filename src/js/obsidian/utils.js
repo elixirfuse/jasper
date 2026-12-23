@@ -140,6 +140,15 @@ function stripHeadingForLink(heading) {
     .trim();
 }
 
+// The form in which a heading and a link to it are compared: without a block
+// id, without what a link cannot hold, any case. Same rule as `link_key` in
+// src-tauri/src/parse/subpath.rs, so an embed, a click, a preview and a deep
+// link all find the same heading.
+function _headingLinkKey(heading) {
+  return stripHeadingForLink(String(heading ?? '').replace(/(^|\s)\^[A-Za-z0-9-]+\s*$/, ''))
+    .toLowerCase();
+}
+
 function resolveSubpath(cache, subpath) {
   if (!cache || !subpath) return null;
   const clean = String(subpath).replace(/^#/, '');

@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use crate::scanner::{is_tag_boundary, tag_name_len};
+use crate::scanner::{can_open_tag, find_closing_backticks, split_alias, tag_name_len};
 
 use super::{LpInline, Utf16Mapper, MAX_INLINE_STEPS};
 
@@ -62,23 +62,6 @@ fn parse_wh(s: &str) -> Option<(u32, Option<u32>)> {
     } else {
         None
     }
-}
-
-fn find_closing_backticks(s: &str, from: usize, len: usize) -> Option<(usize, usize)> {
-    let b = s.as_bytes();
-    let mut i = from;
-    while i < b.len() && b[i] != b'\n' {
-        if b[i] == b'`' {
-            let run = b[i..].iter().take_while(|&&c| c == b'`').count();
-            if run == len {
-                return Some((i, i + run));
-            }
-            i += run;
-            continue;
-        }
-        i += 1;
-    }
-    None
 }
 
 fn find_closing_inline_math(s: &str, from: usize) -> Option<usize> {
@@ -274,10 +257,8 @@ fn parse_segment(
                 let inner = &src[inner_start..inner_end];
                 if !inner.contains('\n') && !inner.contains('[') {
                     let close_end = inner_end + 2;
-                    let (raw_target, raw_alias) = match inner.split_once('|') {
-                        Some((t, a)) => (t.trim(), Some(a)),
-                        None => (inner.trim(), None),
-                    };
+                    let (before_alias, raw_alias) = split_alias(inner);
+                    let raw_target = before_alias.trim();
                     let (target_clean, invert) =
                         if let Some(stripped) = raw_target.strip_suffix("#invert") {
                             (stripped, true)
@@ -286,14 +267,13 @@ fn parse_segment(
                         };
                     let (display, d_from_b, d_to_b, width, height) = if let Some(alias) = raw_alias
                     {
-                        let pipe_off = inner.find('|').unwrap();
-                        let alias_start_b = inner_start + pipe_off + 1;
+                        let alias_start_b = inner_end - alias.len();
                         let (lbl, w, h) = parse_dim_suffix(alias);
                         if lbl.is_empty() && w.is_some() {
                             (
                                 target_clean.to_string(),
                                 inner_start,
-                                inner_start + pipe_off,
+                                inner_start + before_alias.len(),
                                 w,
                                 h,
                             )
@@ -508,18 +488,15 @@ fn parse_segment(
         }
 
         // 11. Hashtag `#tag`
-        if b == b'#' {
-            let prev = i.checked_sub(1).map(|p| bytes[p]);
-            if is_tag_boundary(prev) {
-                if let Some(len) = tag_name_len(&src[i + 1..seg_end]) {
-                    out.push(LpInline::Tag {
-                        from: mapper.map(i),
-                        to: mapper.map(i + 1 + len),
-                        name: src[i + 1..i + 1 + len].to_string(),
-                    });
-                    i += 1 + len;
-                    continue;
-                }
+        if b == b'#' && can_open_tag(src, i) {
+            if let Some(len) = tag_name_len(&src[i + 1..seg_end]) {
+                out.push(LpInline::Tag {
+                    from: mapper.map(i),
+                    to: mapper.map(i + 1 + len),
+                    name: src[i + 1..i + 1 + len].to_string(),
+                });
+                i += 1 + len;
+                continue;
             }
         }
 

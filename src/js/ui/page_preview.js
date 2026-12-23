@@ -51,7 +51,7 @@ function _previewTargetFromAnchor(a) {
 // Pure: '[[Note#Heading|alias]]' body -> { target: 'Note', subpath: 'Heading' }.
 function _splitPreviewTarget(raw) {
   if (typeof raw !== 'string') return null;
-  let s = raw.split('|')[0].trim();
+  let s = raw.split(/\\?\|/)[0].trim(); // `\|` is how a table writes the pipe
   let subpath = '';
   const hash = s.indexOf('#');
   if (hash >= 0) { subpath = s.slice(hash + 1).trim(); s = s.slice(0, hash).trim(); }
@@ -141,9 +141,10 @@ async function openPagePreview(anchor, link) {
 }
 
 function _scrollPreviewToHeading(body, subpath) {
-  const want = subpath.toLowerCase();
+  const want = _headingLinkKey(subpath.split('#').pop());
+  if (!want) return; // `^block`: names no heading
   for (const h of body.querySelectorAll('h1,h2,h3,h4,h5,h6')) {
-    if (h.textContent.trim().toLowerCase() === want) { body.scrollTop = h.offsetTop - 8; return; }
+    if (_headingLinkKey(h.textContent) === want) { body.scrollTop = h.offsetTop - 8; return; }
   }
 }
 

@@ -128,6 +128,9 @@
   eq('4c off + backlinks: prompt with distinct source count',
     [await _shouldUpdateLinksOnRename('Linked.md', false), asked[0]],
     [true, 'dialog.update_links_prompt {"name":"Linked.md","count":2}']);
+  eq('4e attachment: the index cannot tell, so ask',
+    [await _shouldUpdateLinksOnRename('a/photo.png', false), asked[1]],
+    [true, 'dialog.update_links_prompt {"name":"photo.png","count":"?"}']);
   window.confirm = () => false;
   eq('4d folder rename asks and honors no', await _shouldUpdateLinksOnRename('Dir', true), false);
 

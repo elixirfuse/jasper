@@ -31,8 +31,8 @@ function _isDeepLinkHref(href) {
 // or undefined. Exposed for headless tests.
 function _deepLinkHeadingLine(text, subpath) {
   if (!subpath || typeof _parseOutline !== 'function') return undefined;
-  const want = String(subpath).trim().toLowerCase();
-  const hit = _parseOutline(text || '').find(h => h.text.trim().toLowerCase() === want);
+  const want = _headingLinkKey(subpath);
+  const hit = _parseOutline(text || '').find(h => _headingLinkKey(h.text) === want);
   return hit ? hit.line : undefined;
 }
 

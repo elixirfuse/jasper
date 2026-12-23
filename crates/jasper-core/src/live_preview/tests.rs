@@ -179,3 +179,29 @@ fn adjacent_delimiters_do_not_cross_match() {
         LpInline::Emphasis { from, to, .. } if utf16_slice(s, *from, *to) == "*nested*"
     )));
 }
+
+#[test]
+fn an_escaped_pipe_in_a_table_link_is_the_separator() {
+    let src = "| a |\n| - |\n| [[Note\\|Al]] ![[p.png\\|100]] |\n";
+    let links: Vec<_> = parse_document(src)
+        .inlines
+        .into_iter()
+        .filter_map(|i| match i {
+            LpInline::Wikilink {
+                target,
+                display_from,
+                display_to,
+                width,
+                ..
+            } => Some((target, utf16_slice(src, display_from, display_to), width)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        links,
+        [
+            ("Note".to_string(), "Al".to_string(), None),
+            ("p.png".to_string(), "p.png".to_string(), Some(100)),
+        ]
+    );
+}

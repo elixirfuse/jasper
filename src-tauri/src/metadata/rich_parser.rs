@@ -4,7 +4,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 
-use crate::parse::scanner::{scan, Span};
+use crate::parse::scanner::{scan, split_alias, Span};
 
 use super::cache::types::{
     BlockCache, HeadingCache, ListItemCache, PosLoc, PosSpan, RichLinkCache, SectionCache, TagCache,
@@ -288,10 +288,8 @@ pub(crate) fn extract_rich(content: &str) -> RichMetadata {
     let mut rich_tags = Vec::new();
     scan(body, |span| match span {
         Span::Link(link) => {
-            let (target, display) = match link.inner.find('|') {
-                Some(pipe) => (link.inner[..pipe].trim(), link.inner[pipe + 1..].trim()),
-                None => (link.inner.trim(), link.inner.trim()),
-            };
+            let (target, alias) = split_alias(link.inner);
+            let (target, display) = (target.trim(), alias.unwrap_or(target).trim());
             if target.is_empty() {
                 return;
             }

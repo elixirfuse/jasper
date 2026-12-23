@@ -492,9 +492,9 @@ function _subpathLine(text, subpath) {
     });
     return i === -1 ? null : i + 1;
   }
-  const want = subpath.split('#').pop().trim().toLowerCase();
+  const want = _headingLinkKey(subpath.split('#').pop());
   const hit = typeof _parseOutline === 'function'
-    ? _parseOutline(text || '').find(h => h.text.trim().toLowerCase() === want)
+    ? _parseOutline(text || '').find(h => _headingLinkKey(h.text) === want)
     : null;
   return hit ? hit.line : null;
 }

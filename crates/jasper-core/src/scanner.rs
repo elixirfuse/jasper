@@ -2,6 +2,13 @@
 
 use std::ops::Range;
 
+#[path = "scanner_code.rs"]
+mod code;
+
+pub use code::code_ranges;
+pub(crate) use code::find_closing_backticks;
+use code::{fenced_blocks, CodeSpans};
+
 /// A `[[target]]` or `![[target]]` occurrence found outside code.
 pub struct LinkSpan<'a> {
     /// `true` for `![[embed]]`, `false` for a bare `[[wikilink]]`.
@@ -51,33 +58,98 @@ fn count_nl(s: &str) -> usize {
     s.bytes().filter(|&b| b == b'\n').count()
 }
 
-/// Does a line after the opener line at `open` start with a run of >= 3
-/// `fence_char`? Used to reject unclosed fences.
-pub fn has_closing_fence(bytes: &[u8], open: usize, fence_char: u8) -> bool {
-    let mut i = open;
-    while i < bytes.len() && bytes[i] != b'\n' {
-        i += 1;
+/// Split a wikilink body into target and alias at the first `|`. Inside a
+/// table Obsidian writes that separator as `\|`, so one trailing `\` belongs to
+/// the separator, not to the target. The target is a prefix of `inner`:
+/// `&inner[target.len()..]` is the untouched rest, separator included.
+pub fn split_alias(inner: &str) -> (&str, Option<&str>) {
+    match inner.split_once('|') {
+        Some((target, alias)) => (target.strip_suffix('\\').unwrap_or(target), Some(alias)),
+        None => (inner, None),
     }
-    while i < bytes.len() {
-        i += 1;
-        if i + 2 < bytes.len()
-            && bytes[i] == fence_char
-            && bytes[i + 1] == fence_char
-            && bytes[i + 2] == fence_char
-        {
-            return true;
-        }
-        while i < bytes.len() && bytes[i] != b'\n' {
-            i += 1;
-        }
-    }
-    false
 }
 
-/// Can a `#` preceded by byte `prev` (`None` = start of text) open a tag?
-/// Shared with `jasper-gpu`'s inline parser so both frontends tag identically.
-pub fn is_tag_boundary(prev: Option<u8>) -> bool {
-    prev.is_none_or(|p| !(p.is_ascii_alphanumeric() || p >= 0x80))
+/// Marks that belong to the letter before them but are not alphabetic
+/// themselves (virama, nukta, tone marks, points, decomposed accents). `std`
+/// has no test for them. Ranges also cover the letters between two marks.
+const MARKS: [(char, char); 47] = [
+    ('\u{300}', '\u{36f}'),
+    ('\u{483}', '\u{487}'),
+    ('\u{591}', '\u{5bd}'),
+    ('\u{5bf}', '\u{5bf}'),
+    ('\u{5c1}', '\u{5c2}'),
+    ('\u{5c4}', '\u{5c5}'),
+    ('\u{5c7}', '\u{5c7}'),
+    ('\u{610}', '\u{61a}'),
+    ('\u{64b}', '\u{65f}'),
+    ('\u{670}', '\u{670}'),
+    ('\u{6d6}', '\u{6dc}'),
+    ('\u{6df}', '\u{6e8}'),
+    ('\u{6ea}', '\u{6ed}'),
+    ('\u{711}', '\u{7f3}'),
+    ('\u{7fd}', '\u{7fd}'),
+    ('\u{816}', '\u{82d}'),
+    ('\u{859}', '\u{85b}'),
+    ('\u{897}', '\u{8e1}'),
+    ('\u{8e3}', '\u{963}'),
+    ('\u{981}', '\u{9e3}'),
+    ('\u{9fe}', '\u{a75}'),
+    ('\u{a81}', '\u{ae3}'),
+    ('\u{afa}', '\u{b63}'),
+    ('\u{b82}', '\u{bd7}'),
+    ('\u{c00}', '\u{c63}'),
+    ('\u{c81}', '\u{c83}'),
+    ('\u{cbc}', '\u{d4d}'),
+    ('\u{d57}', '\u{d63}'),
+    ('\u{d81}', '\u{df3}'),
+    ('\u{e31}', '\u{e3a}'),
+    ('\u{e47}', '\u{e4e}'),
+    ('\u{eb1}', '\u{ece}'),
+    ('\u{f18}', '\u{f19}'),
+    ('\u{f35}', '\u{f35}'),
+    ('\u{f37}', '\u{f37}'),
+    ('\u{f39}', '\u{f39}'),
+    ('\u{f3e}', '\u{f84}'),
+    ('\u{f86}', '\u{fbc}'),
+    ('\u{fc6}', '\u{fc6}'),
+    ('\u{102b}', '\u{103e}'),
+    ('\u{1056}', '\u{109d}'),
+    ('\u{17b4}', '\u{17d3}'),
+    ('\u{17dd}', '\u{17dd}'),
+    ('\u{1ab0}', '\u{1aeb}'),
+    ('\u{1dc0}', '\u{1dff}'),
+    ('\u{3099}', '\u{309a}'),
+    ('\u{fe20}', '\u{fe2f}'),
+];
+
+fn is_mark(c: char) -> bool {
+    MARKS
+        .binary_search_by(|&(from, to)| match () {
+            () if to < c => std::cmp::Ordering::Less,
+            () if from > c => std::cmp::Ordering::Greater,
+            () => std::cmp::Ordering::Equal,
+        })
+        .is_ok()
+}
+
+/// Can the `#` at byte `hash` open a tag? Not inside a word (`a#b`), not as
+/// the start of a link destination (`[x](#heading)`), an HTML entity
+/// (`&#x27;`) or a quoted attribute value (`href="#top"`).
+///
+/// Every consumer that shows or indexes tags asks here (this scanner, reading
+/// view, live preview, `jasper-gpu`), so they all see the same tags.
+pub fn can_open_tag(s: &str, hash: usize) -> bool {
+    let before = &s[..hash];
+    if before
+        .chars()
+        .next_back()
+        .is_some_and(|c| c.is_alphanumeric() || is_mark(c))
+    {
+        return false;
+    }
+    !["](", "](<", "&", "=\"", "='"]
+        .iter()
+        .any(|p| before.ends_with(p))
 }
 
 /// Byte length of the tag name at the start of `after_hash` (the text after
@@ -85,15 +157,23 @@ pub fn is_tag_boundary(prev: Option<u8>) -> bool {
 pub fn tag_name_len(after_hash: &str) -> Option<usize> {
     let mut consumed = 0usize;
     let mut has_non_digit = false;
-    for c in after_hash.chars() {
-        if c.is_alphanumeric() || c == '-' || c == '_' || c == '/' {
-            if c.is_alphabetic() || c == '-' || c == '_' {
-                has_non_digit = true;
-            }
-            consumed += c.len_utf8();
-        } else {
+    let mut chars = after_hash.chars().peekable();
+    while let Some(c) = chars.next() {
+        let joins = |c: char| c.is_alphanumeric() || is_mark(c);
+        let ok = joins(c) && (consumed > 0 || c.is_alphanumeric())
+            || matches!(c, '-' | '_' | '/')
+            // Zero-width (non-)joiner: Persian and Indic words use it between
+            // two letters, so it never starts or ends a name.
+            || matches!(c, '\u{200c}' | '\u{200d}')
+                && consumed > 0
+                && chars.peek().is_some_and(|&next| joins(next));
+        if !ok {
             break;
         }
+        if c.is_alphabetic() || c == '-' || c == '_' {
+            has_non_digit = true;
+        }
+        consumed += c.len_utf8();
     }
     (consumed > 0 && has_non_digit).then_some(consumed)
 }
@@ -105,67 +185,24 @@ pub fn scan<F: FnMut(Span)>(s: &str, mut f: F) {
     let mut i = 0usize;
     let mut line = 1usize;
     let mut text_start = 0usize;
-    let mut in_inline_code = false;
-    let mut in_fenced = false;
-    let mut fence_char = 0u8;
     let mut closer = CloseFinder::default();
+    let mut fences = fenced_blocks(s, false).into_iter().peekable();
+    let mut spans = CodeSpans::default();
 
     while i < len {
+        // `<=`: a link that spans lines can end inside a fence.
+        if let Some(fence) = fences.next_if(|r| r.start <= i) {
+            if fence.end > i {
+                line += count_nl(&s[i..fence.end]);
+                i = fence.end;
+            }
+            continue;
+        }
         let b = bytes[i];
 
-        if in_fenced {
-            let mut j = i;
-            while j < len && bytes[j] != b'\n' {
-                j += 1;
-            }
-            let is_close = j - i >= 3
-                && bytes[i] == fence_char
-                && bytes[i + 1] == fence_char
-                && bytes[i + 2] == fence_char;
-            if j < len {
-                j += 1;
-                line += 1;
-            }
-            if is_close {
-                in_fenced = false;
-            }
-            i = j;
-            continue;
-        }
-
-        let at_line_start = i == 0 || bytes[i - 1] == b'\n';
-        if at_line_start
-            && !in_inline_code
-            && i + 2 < len
-            && ((b == b'`' && bytes[i + 1] == b'`' && bytes[i + 2] == b'`')
-                || (b == b'~' && bytes[i + 1] == b'~' && bytes[i + 2] == b'~'))
-            && has_closing_fence(bytes, i, b)
-        {
-            fence_char = b;
-            in_fenced = true;
-            let mut j = i + 3;
-            while j < len && bytes[j] != b'\n' {
-                j += 1;
-            }
-            if j < len {
-                j += 1;
-                line += 1;
-            }
-            i = j;
-            continue;
-        }
-
         if b == b'`' {
-            in_inline_code = !in_inline_code;
-            i += 1;
-            continue;
-        }
-        if in_inline_code {
-            if b == b'\n' {
-                in_inline_code = false;
-                line += 1;
-            }
-            i += 1;
+            // A code span is skipped whole; an unmatched run is plain text.
+            i = spans.close(s, i).unwrap_or_else(|end| end);
             continue;
         }
 
@@ -220,7 +257,7 @@ pub fn scan<F: FnMut(Span)>(s: &str, mut f: F) {
         }
 
         if b == b'#' {
-            if is_tag_boundary(i.checked_sub(1).map(|p| bytes[p])) {
+            if can_open_tag(s, i) {
                 let rest = &s[i + 1..];
                 if let Some(consumed) = tag_name_len(rest) {
                     f(Span::Tag {
@@ -242,76 +279,5 @@ pub fn scan<F: FnMut(Span)>(s: &str, mut f: F) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn collect(s: &str) -> (Vec<String>, Vec<String>) {
-        let (mut links, mut tags) = (Vec::new(), Vec::new());
-        scan(s, |span| match span {
-            Span::Link(l) => links.push(l.inner.to_string()),
-            Span::Tag { name, .. } => tags.push(name.to_string()),
-            Span::Text(_) => {}
-        });
-        (links, tags)
-    }
-
-    #[test]
-    fn fences_skip_links_and_unclosed_fence_is_plain_text() {
-        assert_eq!(
-            collect("```\n[[a]] #x\n```\n[[b]] #t"),
-            (vec!["b".to_string()], vec!["t".to_string()])
-        );
-        assert_eq!(collect("```\n[[a]] never closed").0, vec!["a".to_string()]);
-        assert_eq!(
-            collect("~~~\n[[a]]\n```\n[[b]]\n~~~\n[[c]]").0,
-            vec!["c".to_string()]
-        );
-    }
-
-    /// Guards the O(N) property: `has_closing_fence` only fails when no later
-    /// fence line exists (at most once per fence char), and a success is
-    /// followed by skipping to that closer, so per-opener scans never compound.
-    #[test]
-    fn fence_heavy_documents_scan_in_linear_time() {
-        let docs = [
-            "```a\n".repeat(40_000),
-            "```\n~~~\n".repeat(40_000),
-            "a`\n```\n".repeat(40_000),
-            format!("{}~~~\n", "```\nx\n".repeat(40_000)),
-        ];
-        for doc in &docs {
-            let started = std::time::Instant::now();
-            let _ = collect(doc);
-            let elapsed = started.elapsed();
-            assert!(elapsed.as_millis() < 500, "took {elapsed:?}");
-        }
-    }
-
-    #[test]
-    fn finds_links_after_unclosed_openers() {
-        assert_eq!(collect("[[a]] [[ [[b]] ![[c]]").0, vec!["a", " [[b", "c"]);
-        assert_eq!(collect("[[ ]] [[x").0, vec![" "]);
-        assert!(collect("[[[[[[").0.is_empty());
-    }
-
-    /// Each unclosed `[[` used to search to the end of the text again.
-    /// Compare a small and a 4x input: linear time stays near 4x, quadratic
-    /// time is near 16x. Best of five runs to keep timer noise out.
-    #[test]
-    fn unclosed_openers_scan_in_linear_time() {
-        fn best(n: usize) -> std::time::Duration {
-            let text = "[[".repeat(n);
-            (0..5)
-                .map(|_| {
-                    let t = std::time::Instant::now();
-                    assert!(collect(&text).0.is_empty());
-                    t.elapsed()
-                })
-                .min()
-                .unwrap()
-        }
-        let small = best(16_000).as_nanos().max(1);
-        let large = best(64_000).as_nanos();
-        assert!(large / small < 10, "small {small} ns, large {large} ns");
-    }
-}
+#[path = "scanner_tests.rs"]
+mod tests;

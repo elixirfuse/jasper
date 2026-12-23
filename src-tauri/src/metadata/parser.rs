@@ -1,6 +1,6 @@
 use crate::parse::extract as extract_meta;
 use crate::parse::extract_frontmatter;
-use crate::parse::scanner::{scan, Span};
+use crate::parse::scanner::{scan, split_alias, Span};
 
 use super::rich_parser::extract_rich;
 use super::{FileMetadata, LinkRef};
@@ -21,10 +21,8 @@ pub fn parse_one(content: &str) -> FileMetadata {
     let mut links = Vec::new();
     scan(body, |span| {
         if let Span::Link(link) = span {
-            let (target, display) = match link.inner.find('|') {
-                Some(pipe) => (link.inner[..pipe].trim(), link.inner[pipe + 1..].trim()),
-                None => (link.inner.trim(), link.inner.trim()),
-            };
+            let (target, alias) = split_alias(link.inner);
+            let (target, display) = (target.trim(), alias.unwrap_or(target).trim());
             if !target.is_empty() {
                 links.push(LinkRef {
                     link: target.to_owned(),

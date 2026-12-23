@@ -89,6 +89,7 @@ window.__TAURI__ = { core: { invoke: (cmd, args) => {
 <script src="../js/translations/translations.js"></script>
 <script src="../js/core/l10n.js"></script>
 <script src="../js/api/api_io.js"></script>
+<script src="../js/obsidian/utils.js"></script>
 <script src="../js/ui/sidebar_views_content.js"></script>
 <script src="../js/core/external_open.js"></script>
 <script src="../js/core/deep_link.js"></script>
@@ -114,6 +115,11 @@ async function clickDialog(which) {
     assert('overwrite replaces', _applyDeepLinkWrite('a', 'b', 'overwrite') === 'b');
     assert('suffix collision name', _deepLinkSuffixed('A/X.md', 2) === 'A/X 2.md' && _deepLinkSuffixed('X.md', 0) === 'X.md');
     assert('heading -> line (skips frontmatter)', _deepLinkHeadingLine(files['Note.md'], 'two') === 6, String(_deepLinkHeadingLine(files['Note.md'], 'two')));
+
+    // Obsidian writes a heading link without the characters it cannot hold.
+    const heads = '## Step 1: Do\n## T ^id\n## B ##';
+    assert('heading -> line ignores link-breaking characters', _deepLinkHeadingLine(heads, 'Step 1 Do') === 1 && _deepLinkHeadingLine(heads, 'Step 1: Do') === 1);
+    assert('heading -> line ignores the block id', _deepLinkHeadingLine(heads, 'T') === 2);
 
     // 2. open with heading
     await handleDeepLinkAction({ action: 'open', vault_id: null, file: 'Note', subpath: 'Two' });

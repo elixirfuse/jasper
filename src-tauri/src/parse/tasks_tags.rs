@@ -7,7 +7,7 @@
 //! Same contract as `inline.rs`: user text stays in escaping `Text` events,
 //! only fixed markup (plus one escaped status character) is emitted as HTML.
 
-use super::scanner::{is_tag_boundary, tag_name_len};
+use super::scanner::{can_open_tag, tag_name_len};
 use pulldown_cmark::{CowStr, Event, Tag, TagEnd};
 
 // ── Tasks ───────────────────────────────────────────────────────────────
@@ -147,7 +147,7 @@ fn split_tags<'a>(t: &str, out: &mut Vec<Event<'a>>) {
     let mut plain_start = 0usize;
     let mut i = 0usize;
     while i < bytes.len() {
-        if bytes[i] != b'#' || !is_tag_boundary(i.checked_sub(1).map(|p| bytes[p])) {
+        if bytes[i] != b'#' || !can_open_tag(t, i) {
             i += 1;
             continue;
         }

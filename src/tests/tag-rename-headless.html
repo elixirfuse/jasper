@@ -103,7 +103,7 @@ function reset() { invocations.length = 0; toasts.length = 0; errorDialogs.lengt
     assert('drop onto self/descendant refused', _tagDropTarget('a', 'a') === null && _tagDropTarget('a', 'A/b') === null);
     assert('drop onto current parent is a no-op', _tagDropTarget('a/b', 'a') === null);
     assert('drop computes nest target', _tagDropTarget('a/b', 'x') === 'x/b' && _tagDropTarget('ab', 'a') === 'a/ab');
-    assert('client validation', _isValidTagName('a/b-c_1') && _isValidTagName('日本') && !_isValidTagName('123') && !_isValidTagName('a b') && !_isValidTagName('a//b') && !_isValidTagName(''));
+    assert('client validation', _isValidTagName('a/b-c_1') && _isValidTagName('日本') && _isValidTagName('हिन्दी') && !_isValidTagName('123') && !_isValidTagName('a b') && !_isValidTagName('a//b') && !_isValidTagName(''));
 
     // 2. Real Tags view render emits draggable rows
     await _renderTags(document.querySelector('#panel-tags [data-role="sidebar-body"]'), { isCurrent: () => true });

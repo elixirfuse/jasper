@@ -1,6 +1,6 @@
 //! Bring the metadata cache up to date with one batch of outside changes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::RwLock;
 
@@ -52,6 +52,53 @@ fn affected_paths(
         out.extend(c.files.keys().filter(|k| k.starts_with(&prefix)).cloned());
     }
     out
+}
+
+/// Whether every folder and the file of `rel` are on disk under these names,
+/// letter for letter. A folder that cannot be listed counts as a yes.
+fn is_spelled_like_disk(root: &Path, rel: &str) -> bool {
+    root.join(rel)
+        .ancestors()
+        .take_while(|p| *p != root)
+        .all(|p| crate::fsio::has_exact_name(p).unwrap_or(true))
+}
+
+/// Drop the old spelling after a case-only rename. On a disk that ignores case
+/// it still opens the file, so it does not look gone. Only entries that differ
+/// from another one by case alone cost a look at the disk.
+fn drop_old_spellings(
+    root: &Path,
+    cache: &RwLock<MetadataCache>,
+    paths: &BTreeSet<String>,
+    gen: &WatchGen,
+) {
+    let mut twins: HashMap<String, Vec<String>> =
+        paths.iter().map(|p| (p.to_lowercase(), vec![])).collect();
+    for key in cache.read().unwrap_or_else(|e| e.into_inner()).files.keys() {
+        if let Some(keys) = twins.get_mut(&key.to_lowercase()) {
+            keys.push(key.clone());
+        }
+    }
+    let mut old = Vec::new();
+    for keys in twins.into_values().filter(|keys| keys.len() > 1) {
+        let (real, stale): (Vec<_>, Vec<_>) = keys
+            .into_iter()
+            .partition(|rel| is_spelled_like_disk(root, rel));
+        // None matching says nothing about which of them is right.
+        if !real.is_empty() {
+            old.extend(stale);
+        }
+    }
+    if old.is_empty() {
+        return;
+    }
+    let mut c = cache.write().unwrap_or_else(|e| e.into_inner());
+    if gen.live() {
+        for rel in &old {
+            c.remove_path_no_recompute(rel);
+        }
+        c.recompute_links();
+    }
 }
 
 /// Bring the metadata cache up to date with one echo-filtered batch. Every
@@ -118,4 +165,5 @@ pub(crate) fn reindex_batch(
             eprintln!("[watcher] panic reindexing {rel}; watcher stays alive");
         }
     }
+    drop_old_spellings(root, cache, &paths, gen);
 }

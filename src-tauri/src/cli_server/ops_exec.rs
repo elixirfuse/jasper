@@ -187,7 +187,7 @@ fn execute(state: &VaultSession, op: VaultOp, first_day: u32) -> Result<Done, Va
             cache
                 .write()
                 .unwrap_or_else(|e| e.into_inner())
-                .rename_path(old, new);
+                .rename_on_disk(&root, old, new);
         }
         for rel in res.refs.iter().chain(res.written.iter()) {
             if res.refs.contains(rel) {

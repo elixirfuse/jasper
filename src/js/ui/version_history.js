@@ -352,6 +352,8 @@ async function _restoreSelected() {
     else await api.syncRestore(path, { path: version.raw.path, dev: version.raw.dev, id: version.raw.id });
     showToast(I18n.t('history.restored'));
     _refreshOpenTabsFor(path);
+    // Our own write is no watcher event, and the note may have been deleted.
+    if (typeof reloadVaultTree === 'function') reloadVaultTree();
   } catch (err) {
     showToast(_versionErrorText(err));
   }

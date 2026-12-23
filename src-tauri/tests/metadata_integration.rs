@@ -170,6 +170,43 @@ fn rename_path_rekeys_the_cache_entry() {
     );
 }
 
+/// A rename can turn a file into a note or a note into something else: the
+/// first stayed out of the index, the second stayed in it.
+#[test]
+fn a_rename_to_another_extension_reindexes_the_file() {
+    let (_guard, root) = build_linked_vault();
+    std::fs::write(root.join("a.txt"), "#fresh and [[Ideas]]").unwrap();
+    let mut cache = MetadataCache::build(&root).unwrap();
+    let rename = |cache: &mut MetadataCache, from: &str, to: &str| {
+        std::fs::rename(root.join(from), root.join(to)).unwrap();
+        cache.rename_on_disk(&root, from, to);
+    };
+    let from_a = |cache: &MetadataCache| {
+        let hits = cache.backlinks("Ideas.md");
+        hits.into_iter().any(|h| h.source_path.starts_with("a."))
+    };
+
+    rename(&mut cache, "a.txt", "a.md");
+    let hash = cache.content_hash("a.md").expect("indexed").to_owned();
+    assert_eq!(cache.meta[&hash].tags, ["fresh"]);
+    assert!(from_a(&cache));
+
+    rename(&mut cache, "a.md", "a.txt");
+    assert!(!cache.files.contains_key("a.txt") && !cache.files.contains_key("a.md"));
+    assert!(!from_a(&cache));
+
+    // Same size and time, but read as another type.
+    std::fs::write(root.join("b.canvas"), "[[Ideas]]").unwrap();
+    cache.index_path(&root, "b.canvas").unwrap();
+    rename(&mut cache, "b.canvas", "a.md");
+    assert!(from_a(&cache));
+
+    // A dot in a folder name is no extension.
+    rename(&mut cache, "Notes", "Notes.v2");
+    assert!(cache.files.contains_key("Notes.v2/Welcome.md"));
+    assert!(!cache.files.contains_key("Notes/Welcome.md"));
+}
+
 #[test]
 fn graph_edges_flattens_resolved_links() {
     let (_guard, root) = build_linked_vault();

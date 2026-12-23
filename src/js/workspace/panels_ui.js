@@ -32,7 +32,8 @@ function setLeftPanel(open, opts) {
   // state survives a restart. `opts.silent` skips the save trigger — used
   // when applying a just-loaded state, not a fresh user change.
   if (state.workspace) {
-    state.workspace.leftSidebar = { collapsed: !open };
+    // Keep the rest: `views` is where the user put each sidebar view.
+    state.workspace.leftSidebar = Object.assign({}, state.workspace.leftSidebar, { collapsed: !open });
     if (!opts.silent) requestSaveWorkspace();
   }
   if (!opts.silent) {
@@ -63,7 +64,7 @@ function setRightPanel(open, opts) {
     rightPanel.setAttribute('aria-hidden', (!open).toString());
   }
   if (state.workspace) {
-    state.workspace.rightSidebar = { collapsed: !open };
+    state.workspace.rightSidebar = Object.assign({}, state.workspace.rightSidebar, { collapsed: !open });
     if (!opts.silent) requestSaveWorkspace();
   }
   if (!opts.silent) {

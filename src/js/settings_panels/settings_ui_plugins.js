@@ -157,7 +157,7 @@ const _uninstallingPluginIds = new Set();
 
 async function _reconcileCommunityPlugins() {
   if (typeof _shutdownPlugins === 'function') await _shutdownPlugins();
-  if (typeof _bootPlugins === 'function') await _bootPlugins(state.settings?.vault_path || '');
+  if (typeof _bootPlugins === 'function') await _bootPlugins();
 }
 
 function _refreshCommunityOptionsButtons(listEl) {
@@ -427,9 +427,18 @@ async function _initCommunityPluginsPanel() {
       try {
         // The page loads its pop-outs again: close the ones that are open.
         if (typeof closePopouts === 'function' && !(await closePopouts())) return;
+        // A reload asks no one to save (listeners.js does that on close).
+        if (typeof flushAllDebouncedSaves === 'function') await flushAllDebouncedSaves();
+        if (typeof _confirmDiscardUnsaved === 'function' && !(await _confirmDiscardUnsaved())) {
+          if (typeof reopenPopouts === 'function') reopenPopouts();
+          return;
+        }
         await api.setCommunityPlugins([]);
+        if (typeof _runQuitHandlers === 'function') await _runQuitHandlers();
+        if (typeof api.waitForPendingWrites === 'function') await api.waitForPendingWrites();
         window.location.reload();
       } catch (err) {
+        if (typeof reopenPopouts === 'function') reopenPopouts();
         console.error('[settings] restricted mode failed', err);
       }
     });

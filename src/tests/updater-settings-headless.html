@@ -62,6 +62,8 @@ const state = {
 
 let checkCalls = [];
 let installCalls = 0;
+let downloadCalls = 0;
+let downloadFails = false;
 let setSettingsCalls = [];
 let nextCheckHandler = async () => null;
 let nextInstallHandler = async () => undefined;
@@ -77,6 +79,9 @@ window.__TAURI__ = {
         case 'check_for_update':
           checkCalls.push(args || {});
           return nextCheckHandler(args || {});
+        case 'download_update':
+          downloadCalls++;
+          return downloadFails ? Promise.reject('offline') : Promise.resolve();
         case 'install_update':
           installCalls++;
           return nextInstallHandler();
@@ -277,7 +282,13 @@ async function run() {
   installCalls = 0;
   nextInstallHandler = async () => undefined;
   await confirmInstallUpdate();
-  assert('confirmInstallUpdate calls install_update', installCalls === 1);
+  assert('confirmInstallUpdate downloads, then installs', installCalls === 1 && downloadCalls === 1);
+
+  _updateInstalling = false; // the app would have restarted
+  downloadFails = true;
+  await confirmInstallUpdate();
+  assert('a failed download installs nothing and gives the button back',
+    installCalls === 1 && !$('update-dialog-install').disabled && toasts.some(t => t.includes('offline')), toasts.join('|'));
 
   setSettingsCalls = [];
   const autoUp = $('setting-auto-update');

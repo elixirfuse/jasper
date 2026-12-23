@@ -2,19 +2,21 @@
 //!
 //! Thin wrapper over `tauri-plugin-updater`'s check/download/install flow.
 //! Signature verification is NOT reimplemented here: `Update::download`
-//! (called internally by `download_and_install`) always minisign-verifies
-//! the downloaded bytes against `plugins.updater.pubkey`
-//! (`tauri.conf.json`) before `install()` ever runs, and returns `Err`
-//! instead of the bytes on a mismatch — the plugin makes it structurally
-//! impossible to install an unverified or tampered package through this
-//! path. See `tauri_plugin_updater::updater::Update::download`.
+//! minisign-verifies the downloaded bytes against `plugins.updater.pubkey`
+//! (`tauri.conf.json`) and returns `Err` instead of the bytes on a mismatch,
+//! and `Update::install` verifies them again. The bytes never leave this
+//! module, so the page cannot offer others.
+//!
+//! Download and install are two commands because installing ends the app (on
+//! Windows inside `install()` itself) and the windows save in between: text
+//! typed during the download would be lost otherwise (`core/updater.js`).
 //!
 //! ## Window gating (2026-07-09 hardening pass)
 //!
-//! Both `check_for_update` and `install_update` reject any window whose
-//! label starts with `floating-` — those windows are user-created pop-outs
-//! that shouldn't control the app's update lifecycle. `install_update`
-//! additionally requires the `main` window. The frontend only calls it from
+//! Every command here rejects any window whose label starts with `floating-`
+//! — those windows are user-created pop-outs that shouldn't control the app's
+//! update lifecycle. `download_update` and `install_update` additionally
+//! require the `main` window. The frontend only calls it from
 //! the update dialog, but that is NOT an enforced user gesture: plugins share
 //! the main webview's IPC and can invoke `check_for_update` then
 //! `install_update` directly. What bounds that is minisign verification
@@ -27,8 +29,14 @@ use std::sync::{Mutex, OnceLock};
 use tauri::{AppHandle, WebviewWindow};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
-/// The most recently checked-for update per window, awaiting a follow-up
-/// `install_update` call. Process-lifetime storage (mirrors
+/// An update found by a check, and its verified package once downloaded.
+struct Pending {
+    update: Update,
+    package: Option<Vec<u8>>,
+}
+
+/// The most recently checked-for update per window, awaiting the follow-up
+/// `download_update` and `install_update` calls. Process-lifetime storage (mirrors
 /// `commands::window::floating_subtrees`'s pattern) rather than a field on
 /// `AppState`: it is transient boot/session data, never persisted vault
 /// state. Keyed by the calling window's label because Jasper is multi-window
@@ -36,8 +44,8 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 /// check/install collide (one window installs the update another just
 /// checked, or gets "no pending update" when the other consumed the slot).
 /// Per-label entries isolate each window's check->install handshake.
-fn pending_update() -> &'static Mutex<HashMap<String, Update>> {
-    static SLOT: OnceLock<Mutex<HashMap<String, Update>>> = OnceLock::new();
+fn pending_update() -> &'static Mutex<HashMap<String, Pending>> {
+    static SLOT: OnceLock<Mutex<HashMap<String, Pending>>> = OnceLock::new();
     SLOT.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -66,7 +74,7 @@ pub struct UpdateInfo {
 
 /// Reject updater commands from windows that shouldn't control the
 /// app's update lifecycle. `floating-*` windows are user-created pop-outs;
-/// `install_update` additionally gates on `main` only.
+/// `download_update` and `install_update` additionally gate on `main` only.
 fn guard_updater_window(window: &WebviewWindow, install: bool) -> Result<(), String> {
     let label = window.label();
     if label.starts_with("floating-") || label.starts_with("plugin-trust-") {
@@ -74,11 +82,11 @@ fn guard_updater_window(window: &WebviewWindow, install: bool) -> Result<(), Str
             "updater commands are not available from secondary windows (got '{label}')"
         ));
     }
-    // install_update requires the main window: a user must confirm the
-    // install through the main UI, not from a secondary view.
+    // Installing requires the main window: a user must confirm it through
+    // the main UI, not from a secondary view.
     if install && label != "main" {
         return Err(format!(
-            "install_update can only be called from the main window (got '{label}')"
+            "an update can only be installed from the main window (got '{label}')"
         ));
     }
     Ok(())
@@ -106,7 +114,7 @@ pub(crate) fn updater_key_is_placeholder(pubkey: Option<&str>) -> bool {
 /// Returns `None` when already up to date (or when `auto_check` is true and
 /// `update_disabled` is enabled in global config). On `Some`, stashes the `Update`
 /// handle under the calling window's label for a subsequent
-/// [`install_update`] call from that same window — checking again before
+/// [`download_update`] call from that same window — checking again before
 /// installing simply replaces that window's stashed handle. `None` clears
 /// any stale handle the window previously stashed.
 #[tauri::command]
@@ -156,7 +164,13 @@ pub async fn check_for_update(
     let mut slot = pending_update().lock().unwrap_or_else(|e| e.into_inner());
     match update {
         Some(u) => {
-            slot.insert(window.label().to_string(), u);
+            slot.insert(
+                window.label().to_string(),
+                Pending {
+                    update: u,
+                    package: None,
+                },
+            );
         }
         None => {
             slot.remove(window.label());
@@ -165,14 +179,40 @@ pub async fn check_for_update(
     Ok(info)
 }
 
-/// Download and install the update previously found by [`check_for_update`]
-/// in the calling window. `Err("no pending update")` if that window found
-/// none (or it was already consumed by a prior `install_update` call from
-/// the same window) — a check/install pair from a different window does not
-/// satisfy this one. Every other error variant — network failure, non-2xx
-/// response, or a signature that doesn't verify against the embedded pubkey
-/// — also comes back as `Err` and never installs anything (see module doc
-/// comment).
+/// Download the update previously found by [`check_for_update`] in the calling
+/// window and keep the verified package for [`install_update`]. `Err("no
+/// pending update")` if that window found none: a check from a different window
+/// does not satisfy this one. Every other error (network failure, non-2xx
+/// response, a signature that doesn't verify against the embedded pubkey)
+/// keeps nothing. A package that is already here is not fetched again.
+#[tauri::command]
+pub async fn download_update(window: WebviewWindow) -> Result<(), String> {
+    guard_updater_window(&window, true)?;
+
+    let update = {
+        let slot = pending_update().lock().unwrap_or_else(|e| e.into_inner());
+        let pending = slot.get(window.label()).ok_or("no pending update")?;
+        if pending.package.is_some() {
+            return Ok(());
+        }
+        pending.update.clone()
+    };
+    let package = update
+        .download(|_chunk_len, _content_len| {}, || {})
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let mut slot = pending_update().lock().unwrap_or_else(|e| e.into_inner());
+    // A check made meanwhile may have found another release.
+    match slot.get_mut(window.label()) {
+        Some(p) if p.update.signature == update.signature => p.package = Some(package),
+        _ => return Err("the update changed while it was downloaded".into()),
+    }
+    Ok(())
+}
+
+/// Install the package [`download_update`] fetched and restart. The app ends
+/// here without asking any window to save: the caller has done that.
 ///
 /// This command can only be called from the `main` window — floating windows
 /// and other contexts are rejected before the pending-update lookup, so
@@ -181,16 +221,13 @@ pub async fn check_for_update(
 pub async fn install_update(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
     guard_updater_window(&window, true)?;
 
-    let update = pending_update()
+    let pending = pending_update()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(window.label())
-        .ok_or_else(|| "no pending update".to_string())?;
-
-    update
-        .download_and_install(|_chunk_len, _content_len| {}, || {})
-        .await
-        .map_err(|e| e.to_string())?;
+        .ok_or("no pending update")?;
+    let package = pending.package.ok_or("the update is not downloaded")?;
+    pending.update.install(package).map_err(|e| e.to_string())?;
 
     app.restart();
 }

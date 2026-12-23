@@ -45,19 +45,16 @@ async function applyWorkspaceLayout(name) {
   const layout = _savedLayouts()[name];
   if (!layout) return;
   // Every pane is about to be replaced, so save first and keep the current
-  // layout if any note could not be written.
+  // layout if anything could not be written (a failed save, or a tab held by
+  // an outside edit). The canvas flush also commits a card still being typed in.
+  if (typeof flushAllCanvasSavesNow === 'function') await flushAllCanvasSavesNow();
   for (const leafId of getAllLeafIds(state.workspace.root)) {
     const leaf = findNodeById(state.workspace.root, leafId);
-    const dirty = leaf.tabs.filter(t => t.dirty && t.path && t.type !== 'canvas');
+    const dirty = leaf.tabs.filter(t => t.dirty && t.path);
     await Promise.all(dirty.map(t => saveActiveTab(t.id, leafId)));
     if (dirty.some(t => t.dirty)) return;
   }
-  for (const leafId of getAllLeafIds(state.workspace.root)) {
-    unmountEditor(leafId);
-    disposeGraphLeaf(leafId);
-    disposeCanvasLeaf(leafId);
-    if (typeof disposeWebViewerLeaf === 'function') disposeWebViewerLeaf(leafId);
-  }
+  _disposeAllLeafViews();
   const floatingWindows = state.workspace.floatingWindows;
   state.workspace = deserializeWorkspace(layout);
   state.workspace.floatingWindows = floatingWindows;

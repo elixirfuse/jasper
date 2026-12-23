@@ -253,7 +253,11 @@ registerView('md', {
     const inlineTitleEl = _leafEl(leafId, 'inline-title');
     const isFocused = leafId === state.workspace.activeLeafId;
     let displayTitle = tab.title;
-    if (tab.title === 'New tab') {
+    // Only the built-in tabs: a real Welcome.md shown under a translated name
+    // was renamed to it by a click into its title and out again.
+    if (tab.path != null) {
+      // its own name
+    } else if (tab.title === 'New tab') {
       displayTitle = I18n.t('tabs.new_tab');
     } else if (tab.title === 'Welcome') {
       displayTitle = I18n.t('tabs.welcome');
@@ -267,8 +271,9 @@ registerView('md', {
       // Vault-backed tab: mount the CM6 editor with the tab's markdown.
       // Pathless tabs (e.g. Welcome) keep their seeded HTML untouched.
       if (tab.path != null && tab.content === null) {
-        // Drop the previous tab's editor without flushing: its pending save is
-        // keyed by its own tab, and this one has nothing to show yet.
+        // Save the previous tab's edit first: the save timer belongs to the
+        // pane, so typing in this tab would replace it.
+        flushPendingSave(leafId);
         editorHandles.get(leafId)?.destroy();
         editorHandles.delete(leafId);
         _loadMarkdownTab(leafId, tab);

@@ -59,15 +59,13 @@ Object.assign(api, {
 
   // ── jasper-vault:// resource URL builder (§3 frontend URL translation) ──
   // Build a fully-qualified `jasper-vault://<token>/<relPath>?mtime=<mtime>`
-  // URL for a vault-relative media path.
+  // URL for a vault-relative media path. The path is a file name as it is on
+  // disk: a '%' in it is part of the name (the handler decodes once). Markdown
+  // links are decoded by their caller (_rewriteMediaSrcs).
   async getResourceUrl(relPath, mtime) {
     const prefix = await this.getResourcePrefix();
     if (!prefix) return relPath;
-    const encoded = relPath.split('/').map(seg => {
-      let decoded = seg;
-      try { decoded = decodeURIComponent(seg); } catch (_e) { }
-      return encodeURIComponent(decoded);
-    }).join('/');
+    const encoded = relPath.split('/').map(encodeURIComponent).join('/');
     const cacheBust = (typeof mtime === 'number' && mtime > 0) ? `?mtime=${mtime}` : '';
     return `${prefix}${encoded}${cacheBust}`;
   },

@@ -108,7 +108,7 @@ window.__obsidianModule = {
     constructor() {
       this.metadataCache = { _loadSnapshot() { _log.push('snapshot-loaded'); } };
     }
-    _syncFromJasper() {}
+    _syncFromJasper(name, files, token, root) { this.vaultName = name; this._vaultRoot = root; }
   },
 };
 let _enabled = [];
@@ -146,6 +146,14 @@ async function runTests() {
   _enabled = [];
   await _bootPlugins('/vaults/v1');
   assert('plugins gone: index-ready refresh is off again', window.__pluginApp._metadataSnapshotWanted === false);
+
+  // ── 4. Reloading the plugins (a toggle, an install) keeps the vault's path ──
+  state.activeVaultPath = '/vaults/v1';
+  state.settings.vault_path = '/old/migrated';
+  await _bootPlugins();
+  assert('no hint: the open vault names and roots the plugin app',
+    window.__pluginApp._vaultRoot === '/vaults/v1' && window.__pluginApp.vaultName === 'v1',
+    `root=${window.__pluginApp._vaultRoot} name=${window.__pluginApp.vaultName}`);
 
   printResults();
 }

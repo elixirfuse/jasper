@@ -184,8 +184,8 @@ function renderFileTree() {
             null,
           ] : []),
         ]),
-        { label: I18n.t('menu.copy_path') },
-        { label: I18n.t('menu.copy_relative_path') },
+        ...(state.activeVaultPath ? [{ label: I18n.t('menu.copy_path'), action: () => _copyText(_absoluteVaultPath(relPath)) }] : []),
+        { label: I18n.t('menu.copy_relative_path'), action: () => _copyText(relPath) },
         null,
         {
           label: I18n.t('menu.rename'),
@@ -198,8 +198,6 @@ function renderFileTree() {
             .then(ok => { if (ok) { _closeTabsForDeletedPath(relPath); reloadVaultTree(); } })
             .catch(err => showToast(I18n.t('toast.delete_failed', { reason: err.message || err.code }))),
         },
-        null,
-        { label: I18n.t('menu.reveal_finder') },
       ];
       if (window.__pluginApp?.workspace && typeof Menu === 'function') {
         const pluginMenu = new Menu();
@@ -216,6 +214,26 @@ function renderFileTree() {
 
     tree.appendChild(el);
   });
+}
+
+// `rel` below the open vault's folder, written the way the OS writes paths.
+function _absoluteVaultPath(rel) {
+  // Windows: the registry holds the canonical `\\?\C:\...` or `\\?\UNC\host\...`.
+  const root = state.activeVaultPath
+    .replace(/^\\\\\?\\UNC\\/i, '\\\\')
+    .replace(/^\\\\\?\\(?=[a-z]:)/i, '')
+    .replace(/[\\/]+$/, '');
+  // Elsewhere a backslash can be part of a folder's name.
+  return /^([a-z]:|\\\\)/i.test(root) ? `${root}\\${rel.replace(/\//g, '\\')}` : `${root}/${rel}`;
+}
+
+async function _copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast(I18n.t('file_recovery.copied'));
+  } catch (err) {
+    showToast(String((err && err.message) || err));
+  }
 }
 
 // ── File-tree filter ─────────────────────────────────────
@@ -309,10 +327,21 @@ function _remapOpenTabsForRename(oldRel, newRel) {
     .filter(Boolean)
     .forEach(leaf => {
       let changed = false;
+      let recentred = false;
       for (const t of leaf.tabs || []) {
+        // A local graph has no path, only the note it is drawn around.
+        if (t.type === 'graph' && t.center && (t.center === oldRel || t.center.startsWith(prefix))) {
+          t.center = newRel + t.center.slice(oldRel.length);
+          t.title = `${I18n.t('view.local_graph_title')}: ${displayName(t.center)}`;
+          changed = true;
+          if (t.id === leaf.activeTabId) recentred = true;
+        }
         if (typeof t.path !== 'string') continue;
         if (t.path === oldRel) {
-          if (t.title === oldBase) t.title = newBase;
+          if (t.title === oldBase) {
+            t.title = newBase;
+            if (t.id === leaf.activeTabId) _showRenamedTitle(leaf.id, t, oldBase);
+          }
           t.path = newRel;
           changed = true;
         } else if (t.path.startsWith(prefix)) {
@@ -321,7 +350,19 @@ function _remapOpenTabsForRename(oldRel, newRel) {
         }
       }
       if (changed && typeof renderTabs === 'function') renderTabs(leaf.id);
+      if (changed && typeof requestSaveWorkspace === 'function') requestSaveWorkspace();
+      if (recentred && typeof renderEditorForActiveTab === 'function') renderEditorForActiveTab(leaf.id);
     });
+}
+
+// The names above the note. An inline title left on the old name renames the
+// note back as soon as it loses focus; one the user is editing is left alone.
+function _showRenamedTitle(leafId, tab, oldTitle) {
+  if (typeof _leafEl !== 'function') return;
+  const titleEl = _leafEl(leafId, 'active-file-title');
+  if (titleEl) titleEl.textContent = tab.title + (tab.dirty ? ' •' : '');
+  const inlineTitleEl = _leafEl(leafId, 'inline-title');
+  if (inlineTitleEl && inlineTitleEl.textContent === oldTitle) inlineTitleEl.textContent = tab.title;
 }
 
 // Open tabs showing `rel` or anything under it (a folder): [{ leaf, t }].
@@ -384,18 +425,16 @@ function _closeTabsForDeletedPath(rel) {
 // and toast how many links were updated.
 async function startRename(item, relPath, el) {
   const isFolder = item.type === 'folder';
-  const hasExt = /\.[^/]+$/.test(relPath);
+  // Only the last dot, and only of a file: `v1.2` is a whole folder name.
+  const ext = isFolder ? '' : (relPath.match(/\.[^/.]+$/) || [''])[0];
   // Strip the extension for the editable prompt value (matches Obsidian UX).
-  const current = hasExt ? relPath.replace(/\.[^/]+$/, '') : relPath;
+  const current = relPath.slice(0, relPath.length - ext.length);
   const newName = await showPromptDialog(I18n.t('menu.rename'), current);
   if (newName == null || newName.trim() === '' || newName.trim() === current) return;
 
   // Re-attach the original extension for files (folders have none).
   let newRel = newName.trim();
-  if (!isFolder && hasExt) {
-    const ext = relPath.match(/\.[^/]+$/)[0];
-    if (!newRel.toLowerCase().endsWith(ext.toLowerCase())) newRel += ext;
-  }
+  if (!newRel.toLowerCase().endsWith(ext.toLowerCase())) newRel += ext;
 
   if (!window.__TAURI__) return; // headless: no backend
   try {
@@ -536,14 +575,18 @@ async function _applyOpenedVault(nodes, meta) {
   if ((!vaultId || !vaultPath) && window.__TAURI__ && typeof api !== 'undefined' && typeof api.listVaults === 'function') {
     try {
       const vaults = await api.listVaults();
-      const active = (vaults || []).find(v => v && v.open);
+      // Not `open`: that is also true for the vaults of the other windows.
+      const active = (vaults || []).find(v => v && v.here);
       if (active) {
         if (!vaultId) vaultId = active.id;
         if (!vaultPath) vaultPath = active.path;
       }
     } catch (_) {}
   }
-  if (typeof state !== 'undefined' && vaultId) state.activeVaultId = vaultId;
+  if (typeof state !== 'undefined') {
+    if (vaultId) state.activeVaultId = vaultId;
+    state.activeVaultPath = vaultPath;
+  }
   updateVaultNameLabel(vaultPath);
   VAULT = nodes.map(n => toVaultNode(n, null));
   // Load the per-vault config (EH-0015 §2) so appearance/delete-mode controls

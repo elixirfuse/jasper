@@ -146,6 +146,9 @@ const state = {
   // as the key for the per-device plugin trust store (api.isPluginTrusted /
   // api.trustPlugin) so consent is scoped per vault, not global.
   activeVaultId: null,
+  // Absolute path of that vault (from the registry), set wherever activeVaultId
+  // is. The plugins' vault name and root come from it.
+  activeVaultPath: '',
   // True once a vault has been opened (even if it contains 0 visible files),
   // distinguishing an empty vault from "no vault open".
   vaultOpen: false,

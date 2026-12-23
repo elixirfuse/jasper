@@ -252,8 +252,10 @@ async function _rewriteMediaSrcs(container) {
     // both to be forgiving of how the backend/pulldown-cmark emitted it.
     const raw = el.getAttribute('src') || el.getAttribute('href');
     if (!raw || !_isVaultRelativePath(raw)) continue;
+    const path = _mediaSrcToPath(raw);
+    if (!_isVaultRelativePath(path)) continue; // `..%2F` is one once decoded
     try {
-      const url = await api.getResourceUrl(raw);
+      const url = await api.getResourceUrl(path);
       if (el.hasAttribute('src')) el.setAttribute('src', url);
       else el.setAttribute('href', url);
     } catch (_e) {
@@ -262,6 +264,17 @@ async function _rewriteMediaSrcs(container) {
       // to a broken-image icon, not a crash.
     }
   }
+}
+
+// The file a media `src` names. `![](my%20pic.png)` arrives percent-encoded and
+// `![[my%20pic.png]]` as the bare name, both as the same <img src>, so a file
+// that really has that name wins.
+function _mediaSrcToPath(src) {
+  if (!src.includes('%')) return src;
+  if (typeof VAULT !== 'undefined' && VAULT.some(n => n.rel_path === src)) return src;
+  return src.split('/').map(seg => {
+    try { return decodeURIComponent(seg); } catch (_e) { return seg; }
+  }).join('/');
 }
 
 // Decide whether `path` is a vault-relative path safe to rewrite to a

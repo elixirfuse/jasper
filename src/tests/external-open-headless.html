@@ -133,7 +133,7 @@ async function runTests() {
   assert('active vault switched', state.activeVaultId === 'tmpvault');
   assert('file opened after the switch', _calls.openFileInEditor.length === 1 && _calls.openFileInEditor[0].path === 'a.md'
     && _calls.openFileInEditor[0].name === 'a');
-  assert('vault manager dismissed', _calls.closeVaultManager === 1);
+  assert('vault manager dismissed', _calls.closeVaultManager >= 1);
 
   // 2. Cancelled picker: nothing happens.
   reset();

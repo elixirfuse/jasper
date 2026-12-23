@@ -58,12 +58,6 @@ const state = {
 };
 let saves = 0;
 function requestSaveWorkspace() { saves++; }
-function setLeftPanel(open) { $('left-panel').classList.toggle('collapsed', !open); }
-function setRightPanel(open) { $('right-panel').classList.toggle('collapsed', !open); }
-function switchRightPanelView(id) {
-  $$('.right-panel-tab').forEach(t => t.classList.toggle('active', t.dataset.rightPanel === id));
-  $$('#right-panel .panel-view').forEach(v => v.classList.toggle('active', v.id === 'panel-' + id));
-}
 function _activeLeaf() { return state.workspace.root; }
 function _activeTab() { const l = _activeLeaf(); return l.tabs.find(t => t.id === l.activeTabId); }
 function getAllLeafIds() { return ['leaf-1']; }
@@ -84,6 +78,7 @@ window.__TAURI__ = { core: { invoke: (cmd, args) => { invocations.push({ cmd, ar
 <script src="../js/core/l10n.js"></script>
 <script src="../js/api/api_io.js"></script>
 <script src="../js/workspace/workspace.js"></script>
+<script src="../js/workspace/panels_ui.js"></script>
 <script src="../js/ui/sidebar_views.js"></script>
 <script src="../js/ui/sidebar_views_content.js"></script>
 <script>
@@ -127,6 +122,9 @@ window.__TAURI__ = { core: { invoke: (cmd, args) => { invocations.push({ cmd, ar
     moveSidebarView('outline', 'left');
     assert('move relocates panel + tab', !!document.querySelector('#left-panel #panel-outline') && !!document.querySelector('.header-left [data-panel="outline"]') && !document.querySelector('.right-panel-tabs [data-sidebar-view-tab="outline"]'));
     assert('move persists placement', state.workspace.leftSidebar.views.includes('outline') && !state.workspace.rightSidebar.views.includes('outline') && saves > 0);
+    setLeftPanel(false); setLeftPanel(true); setRightPanel(false); setRightPanel(true);
+    const wire = serializeWorkspace(state.workspace);
+    assert('placement survives collapsing and opening the sidebars', !!wire.leftSidebar.views?.includes('outline') && !!wire.rightSidebar.views && !wire.leftSidebar.collapsed, JSON.stringify([wire.leftSidebar, wire.rightSidebar]));
 
     // 8. Pin
     toggleSidebarViewPin('outline');

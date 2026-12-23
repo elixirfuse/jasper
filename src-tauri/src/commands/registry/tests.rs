@@ -2,8 +2,8 @@ use super::helpers::{
     check_vault_nesting, inspect_vault_target_dir, is_inside_dir, prepare_new_vault_dir,
     prepare_new_vault_dir_with_mode, prepare_new_vault_dir_with_remover,
 };
-use super::types::CreateVaultMode;
-use crate::VaultError;
+use super::types::{registry_view, CreateVaultMode};
+use crate::{VaultEntry, VaultError};
 use std::path::Path;
 use tempfile::tempdir;
 
@@ -249,4 +249,27 @@ fn prepare_new_vault_overwrite_replaces_dir_and_rejects_file_or_symlink() {
         );
         assert!(matches!(sym_err, Err(VaultError::InvalidPath(_))));
     }
+}
+
+// Every vault some window shows is `open`; only this window's own is `here`.
+#[test]
+fn registry_view_marks_the_vault_of_the_calling_window() {
+    let entry = |path: &str| VaultEntry {
+        path: path.into(),
+        ts: 0,
+        open: true,
+        temporary: false,
+    };
+    let vaults = [("aaaa", "/v/other"), ("cccc", "/v/mine")]
+        .map(|(id, path)| (id.to_string(), entry(path)))
+        .into();
+    let here = |active| -> Vec<String> {
+        registry_view(&vaults, active)
+            .into_iter()
+            .filter(|v| v.open && v.here)
+            .map(|v| v.id)
+            .collect()
+    };
+    assert_eq!(here(Some("cccc")), ["cccc"]);
+    assert!(here(None).is_empty());
 }

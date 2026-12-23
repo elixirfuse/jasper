@@ -476,6 +476,19 @@ async function runTests() {
     'tab=' + JSON.stringify(restored.root.tabs[0])
   );
 
+  // Restored ids are taken, also those of tabs whose kind has a dash.
+  const taken = ['tab-900', 'tab-base-901', 'tab-canvas-902', 'tab-graph-903', 'tab-wv-904'];
+  deserializeWorkspace({
+    root: { kind: 'leaf', id: 'leaf-900', activeTabId: 'tab-900', tabs: taken.map(id => ({ id, title: id, type: 'md', path: id + '.md' })) },
+    activeLeafId: 'leaf-900',
+  });
+  const nextIds = taken.map(id => _nextWorkspaceId(id.replace(/-\d+$/, '')));
+  assert(
+    'new tab ids come after every restored one',
+    nextIds.join() === 'tab-901,tab-base-902,tab-canvas-903,tab-graph-904,tab-wv-905',
+    nextIds.join()
+  );
+
   // A split tree round-trips its shape too.
   const ws7b = createInitialWorkspace();
   splitLeaf(ws7b, ws7b.root.id, 'vertical');

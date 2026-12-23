@@ -96,6 +96,78 @@ function openPendingUpdateDialog() {
   }
 }
 
+// ── Saving before the restart ────────────────────────────
+// Installing ends the app without asking any window to save, so every vault
+// window goes through what closing it would do (registerCloseFlush).
+
+// This window and its pop-outs. After false (the user kept text that cannot be
+// saved) or an error the pop-outs are open again; after true the caller opens
+// them if nothing restarts. Opening them twice would show each one twice.
+async function _savedForRestart() {
+  if (typeof closePopouts === 'function' && !(await closePopouts())) throw { message: I18n.t('toast.popout_unsaved') };
+  if (typeof flushAllDebouncedSaves === 'function') await flushAllDebouncedSaves();
+  if (typeof _confirmDiscardUnsaved !== 'function' || (await _confirmDiscardUnsaved())) return true;
+  if (typeof reopenPopouts === 'function') reopenPopouts();
+  return false;
+}
+
+// How long another window may stay silent before it counts as hung.
+const RESTART_REPLY_MS = 5000;
+
+// 'saved', 'kept', or 'stuck' (no answer).
+async function _askWindowToSave(label) {
+  const events = window.__TAURI__.event;
+  let stop = [];
+  try {
+    return await new Promise((resolve, reject) => {
+      const silent = setTimeout(() => resolve('stuck'), RESTART_REPLY_MS);
+      Promise.all([
+        events.listen('app://restart-reply', ({ payload }) => {
+          if (!payload || payload.label !== label) return;
+          clearTimeout(silent); // from here on it saves, or its user is being asked
+          if (payload.phase !== 'saving') resolve(payload.phase);
+        }),
+        // Its user closed it instead, which saves as well.
+        events.listen('tauri://destroyed', () => resolve('saved'), { target: { kind: 'WebviewWindow', label } }),
+      ]).then(offs => { stop = offs; return events.emitTo(label, 'app://save-for-restart'); }).catch(reject);
+    });
+  } finally {
+    stop.forEach(off => off());
+  }
+}
+
+// One window at a time, so at most one question is on screen.
+async function _otherWindowsSaved() {
+  const all = window.__TAURI__?.window?.getAllWindows;
+  if (typeof all !== 'function') return true;
+  for (const { label } of await all()) {
+    if (!label.startsWith('vault-')) continue;
+    const answer = await _askWindowToSave(label);
+    if (answer === 'stuck' ? !(await _askToDropPopouts()) : answer !== 'saved') return false;
+  }
+  return true;
+}
+
+// The other side, in every vault window.
+function registerRestartListeners() {
+  const t = window.__TAURI__;
+  if (!t || !t.event || !t.window) return;
+  const say = phase => t.event.emitTo('main', 'app://restart-reply', { label: t.window.getCurrentWindow().label, phase })
+    .catch(err => console.warn('[updater] restart reply failed:', err));
+  let saved = false;
+  listenThisWindow('app://save-for-restart', async () => {
+    say('saving');
+    saved = false;
+    try { saved = await _savedForRestart(); } catch (err) { console.warn('[updater] saving for the restart failed:', err); }
+    say(saved ? 'saved' : 'kept');
+  });
+  // No restart after all: the pop-outs closed for it come back.
+  listenThisWindow('app://restart-cancelled', () => {
+    if (saved) reopenPopouts();
+    saved = false;
+  });
+}
+
 async function confirmInstallUpdate() {
   if (_updateInstalling) return;
   _updateInstalling = true;
@@ -109,12 +181,10 @@ async function confirmInstallUpdate() {
   }
   syncUpdateSettingsUi();
 
-  try {
-    // Installing restarts the app, which asks no window to save.
-    if (typeof closePopouts === 'function' && !(await closePopouts())) throw { message: I18n.t('toast.popout_unsaved') };
-    await api.installUpdate();
-  } catch (err) {
-    if (typeof reopenPopouts === 'function') reopenPopouts();
+  let saved = false;
+  const stopInstalling = () => {
+    if (saved && typeof reopenPopouts === 'function') reopenPopouts();
+    window.__TAURI__?.event?.emit?.('app://restart-cancelled');
     _updateInstalling = false;
     if (laterBtn) laterBtn.disabled = false;
     if (installBtn) {
@@ -122,6 +192,18 @@ async function confirmInstallUpdate() {
       installBtn.textContent = I18n.t('updater.install_btn');
     }
     syncUpdateSettingsUi();
+  };
+
+  try {
+    // The slow part first: what is typed meanwhile is saved below. This window
+    // goes last, it is the one the user is in.
+    await api.downloadUpdate();
+    // The user keeps text that could not be saved: no install, nothing failed.
+    saved = (await _otherWindowsSaved()) && (await _savedForRestart());
+    if (!saved) return stopInstalling();
+    await api.installUpdate();
+  } catch (err) {
+    stopInstalling();
     const message = (err && (err.message || err.code)) || String(err);
     if (typeof showToast === 'function') {
       showToast(I18n.t('updater.install_failed', { message }));

@@ -21,7 +21,7 @@ async function _commitInlineTitleRename(el) {
   if (cancelled || !typed || typed === tab.title) { el.textContent = tab.title; return; }
 
   const oldRel = tab.path;
-  const ext = (oldRel.match(/\.[^/]+$/) || ['.md'])[0];
+  const ext = (oldRel.match(/\.[^/.]+$/) || ['.md'])[0];
   let base = typed;
   if (base.toLowerCase().endsWith(ext.toLowerCase())) base = base.slice(0, -ext.length);
   const slash = oldRel.lastIndexOf('/');
@@ -33,6 +33,11 @@ async function _commitInlineTitleRename(el) {
     tab.title = base; tab.path = newRel; el.textContent = base; renderTabs(leafId);
     return;
   }
+  // The pane may show another note by the time the rename is done, and `el` is
+  // that note's title then: a name left in it would rename that note too.
+  const showTitle = (text) => {
+    if (leaf.activeTabId === tab.id && el.isConnected) el.textContent = text;
+  };
   try {
     const updateLinks = typeof _shouldUpdateLinksOnRename === 'function'
       ? await _shouldUpdateLinksOnRename(oldRel, false) : true;
@@ -42,7 +47,7 @@ async function _commitInlineTitleRename(el) {
       () => api.renameEntry(oldRel, newRel, updateLinks));
     tab.title = base;
     tab.path = (res && res.new_rel) || newRel;
-    el.textContent = base;
+    showTitle(base);
     if (res && res.link_rewrite_error) {
       showToast(I18n.t('toast.rename_link_error', { reason: res.link_rewrite_error }));
     } else if (res && res.links_rewritten > 0) {
@@ -57,7 +62,7 @@ async function _commitInlineTitleRename(el) {
     requestSaveWorkspace();
   } catch (err) {
     showToast(I18n.t('toast.rename_failed', { reason: err.message || err.code }));
-    el.textContent = tab.title; // revert
+    showTitle(tab.title); // revert
   }
 }
 

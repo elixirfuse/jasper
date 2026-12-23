@@ -51,7 +51,7 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        // Self-updater (EH-0010): the plugin's `check()`/`download_and_install()`
+        // Self-updater (EH-0010): the plugin's `check()`/`download()`/`install()`
         // always minisign-verify against `plugins.updater.pubkey`
         // (tauri.conf.json) before install — see commands/updater.rs.
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -337,6 +337,7 @@ pub fn run() {
             commands::check_for_update,
             commands::get_autostart,
             commands::set_autostart,
+            commands::download_update,
             commands::install_update,
             commands::sync_capabilities,
             #[cfg(feature = "sync")]

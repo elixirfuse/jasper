@@ -241,7 +241,8 @@ const api = {
       .catch(err => { throw _normaliseError(err); });
   },
 
-  // List all registered vaults: [{ id, path, ts, open }].
+  // List all registered vaults: [{ id, path, ts, open, temporary, here }].
+  // `open`: some window shows it. `here`: this one does.
   listVaults() {
     return window.__TAURI__.core.invoke('list_vaults')
       .catch(err => { throw _normaliseError(err); });

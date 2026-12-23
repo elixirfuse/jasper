@@ -33,7 +33,7 @@ function _claimRestoredIds(root) {
     (node.children || []).forEach(walk);
   })(root);
   for (const { id } of nodes) {
-    const m = /^([a-z]+)-(\d+)$/.exec(id);
+    const m = /^([a-z]+(?:-[a-z]+)*)-(\d+)$/.exec(id);
     if (m) _idCounters[m[1]] = Math.max(_idCounters[m[1]] || 0, Number(m[2]));
   }
   const seen = new Set();

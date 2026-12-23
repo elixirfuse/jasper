@@ -77,6 +77,9 @@ function _canvasSwapStack(state, fromKey, toKey) {
   }
   state.editingNodeId = null;
   state.editingEdgeId = null;
+  // The selection toolbar's buttons hold the replaced objects: rebuild it.
+  state._lastMenuKey = '';
+  if (state.model.nodes.length) _canvasRevealScene(state.leafId, state);
   drawCanvasScene(state);
   if (typeof _updateCanvasControlsUI === 'function') _updateCanvasControlsUI(state);
 }

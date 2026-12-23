@@ -24,6 +24,7 @@
 
 use crate::mime::extension_for_mime;
 use markup5ever_rcdom::{Node, NodeData, RcDom};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// Recursion guard. HTML deeper than this degrades to flattened text (images
@@ -32,9 +33,6 @@ use std::rc::Rc;
 /// wrappers deep, so 64 flattened ordinary documents; 256 still fits a
 /// 2 MiB worker stack in a debug build (pinned by the hostile tests).
 const MAX_DEPTH: usize = 256;
-
-/// Two spaces per list nesting level (the task-continuation step).
-const LIST_INDENT_STEP: &str = "  ";
 
 // ===========================================================================
 // 1. Options + entry points
@@ -93,8 +91,11 @@ pub fn html_to_markdown(html: &str) -> String {
 /// Convert an HTML document fragment to markdown with options.
 pub fn html_to_markdown_with_options(html: &str, opts: &HtmlToMarkdownOptions) -> String {
     let dom = parse_html(&expand_self_closing_tags(html));
-    let converter = Converter { opts };
     let root = body_of(&dom);
+    let converter = Converter {
+        opts,
+        block_content: index_block_content(&root),
+    };
     let mut out = converter.render_blocks(&root, 1);
     let markdown = postprocess(std::mem::take(&mut out));
     restore_intra_word_escaped_underscores(&markdown)
@@ -522,8 +523,92 @@ fn is_block_tag(name: &str) -> bool {
     )
 }
 
+/// Elements that never carry note content; dropped wherever they appear.
+/// `noscript` parses as raw text, so rendering it printed its markup.
+fn is_dropped_tag(name: &str) -> bool {
+    matches!(
+        name,
+        "script" | "style" | "template" | "head" | "title" | "meta" | "link" | "noscript"
+    )
+}
+
+/// Whether an element ends the line it sits in. Unlike [`is_block_tag`]
+/// (Turndown's list) this leaves out what a browser lays out inline.
+fn breaks_line(name: &str) -> bool {
+    is_block_tag(name) && !matches!(name, "audio" | "canvas" | "output" | "noscript")
+}
+
+/// Block elements whose Markdown form cannot sit inside emphasis markers.
+fn is_structural_block(node: &Node, name: &str) -> bool {
+    match name {
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "ul" | "ol" | "li" | "table" | "pre"
+        | "blockquote" | "hr" | "en-crypt" => true,
+        "div" => attr(node, "style").is_some_and(|style| {
+            style.contains("-en-codeblock:true") || style.contains("--en-task-group:true")
+        }),
+        _ => false,
+    }
+}
+
+/// Paragraphs, divs and inline elements below `root` that contain block elements,
+/// mapped to whether one of those is structural. Built in one pass: looking
+/// for blocks below every element while rendering would rescan each subtree
+/// once per level. An ancestor already marked ends the walk up, so each
+/// element is marked at most twice.
+fn index_block_content(root: &Rc<Node>) -> HashMap<*const Node, bool> {
+    struct Open {
+        node: Rc<Node>,
+        next_child: usize,
+        /// 0 unmarked, 1 holds a block, 2 holds a structural one.
+        mark: u8,
+    }
+    let mut found = HashMap::new();
+    let mut path = vec![Open {
+        node: root.clone(),
+        next_child: 0,
+        mark: 0,
+    }];
+    while let Some(top) = path.last_mut() {
+        let child = top.node.children.borrow().get(top.next_child).cloned();
+        top.next_child += 1;
+        let Some(child) = child else {
+            if let Some(done) = path.pop() {
+                let name = element_name(&done.node).unwrap_or_default();
+                if done.mark > 0 && (matches!(name.as_str(), "p" | "div") || !is_block_tag(&name)) {
+                    found.insert(Rc::as_ptr(&done.node), done.mark == 2);
+                }
+            }
+            continue;
+        };
+        let Some(name) = element_name(&child) else {
+            continue;
+        };
+        if breaks_line(&name) {
+            let mark = if is_structural_block(&child, &name) {
+                2
+            } else {
+                1
+            };
+            for open in path.iter_mut().rev() {
+                if open.mark >= mark {
+                    break;
+                }
+                open.mark = mark;
+            }
+        }
+        path.push(Open {
+            node: child,
+            next_child: 0,
+            mark: 0,
+        });
+    }
+    found
+}
+
 struct Converter<'a> {
     opts: &'a HtmlToMarkdownOptions,
+    /// See [`index_block_content`].
+    block_content: HashMap<*const Node, bool>,
 }
 
 impl<'a> Converter<'a> {
@@ -549,14 +634,50 @@ struct InlineBuf {
     buf: String,
     pending_space: bool,
     at_line_start: bool,
+    /// A space or block boundary came before any content. Nothing is
+    /// emitted for it here, but an element wrapped in markers passes it on.
+    leading: Edge,
+    /// The content must stay on one line (headings, link text): block
+    /// boundaries become spaces.
+    one_line: bool,
+    /// Emphasis already open around this content (`BOLD`...). Repeating it
+    /// adds nothing, and a second `==` pair would print as literal `====`.
+    active: u8,
+}
+
+/// What separates a run of inline content from its neighbor.
+#[derive(Default)]
+struct Edge {
+    space: bool,
+    /// Hard breaks (`<br>`).
+    breaks: usize,
+    /// The edge of a block element: a new line, unless already at one.
+    boundary: bool,
+}
+
+/// An element's inline content with the whitespace at its edges split off:
+/// `**Name: **John` is not emphasis, so that whitespace goes outside the
+/// markers.
+struct InlineRun {
+    leading: Edge,
+    text: String,
+    trailing: Edge,
 }
 
 impl InlineBuf {
     fn new() -> Self {
         Self {
-            buf: String::new(),
-            pending_space: false,
             at_line_start: true,
+            ..Self::default()
+        }
+    }
+
+    /// An empty buffer for content that will be placed into this one.
+    fn nested(&self) -> Self {
+        Self {
+            one_line: self.one_line,
+            active: self.active,
+            ..Self::new()
         }
     }
 
@@ -564,8 +685,77 @@ impl InlineBuf {
         self.buf.is_empty()
     }
 
+    /// Whether this holds a checkbox and no text yet. Brackets in text are
+    /// escaped, so only a real checkbox matches.
+    fn is_task_box(&self) -> bool {
+        matches!(self.buf.trim(), "[ ]" | "[x]" | "- [ ]" | "- [x]")
+    }
+
     fn finish(self) -> String {
         self.buf
+    }
+
+    fn into_run(self) -> InlineRun {
+        let text = self.buf.trim();
+        // Edge whitespace in `buf` holds the hard breaks; a collapsed space
+        // is only recorded in the flags.
+        let start = self.buf.len() - self.buf.trim_start().len();
+        let (before, after) = if text.is_empty() {
+            (self.buf.as_str(), "")
+        } else {
+            (&self.buf[..start], &self.buf[start + text.len()..])
+        };
+        let breaks = |edge: &str| edge.matches('\n').count();
+        let mut leading = self.leading;
+        leading.breaks = breaks(before);
+        let trailing = Edge {
+            space: self.pending_space || !after.is_empty(),
+            breaks: breaks(after),
+            boundary: false,
+        };
+        InlineRun {
+            leading,
+            text: text.to_string(),
+            trailing,
+        }
+    }
+
+    /// Place a run between `open` and `close`, its edge whitespace outside.
+    fn push_run(&mut self, open: &str, run: &InlineRun, close: &str) {
+        self.push_edge(&run.leading);
+        if !(run.text.is_empty() && open.is_empty()) {
+            self.push_raw(open);
+            self.buf.push_str(&run.text);
+            self.at_line_start = false;
+            self.push_raw(close);
+        }
+        self.push_edge(&run.trailing);
+    }
+
+    fn push_edge(&mut self, edge: &Edge) {
+        if edge.boundary {
+            self.block_boundary();
+        }
+        for _ in 0..edge.breaks {
+            self.push_hard_break();
+        }
+        if edge.space && edge.breaks == 0 {
+            self.pending_space = true;
+        }
+    }
+
+    /// The edge of a block element met in inline context: its content goes
+    /// on a line of its own.
+    fn block_boundary(&mut self) {
+        if self.one_line {
+            self.pending_space = true;
+        } else if self.buf.is_empty() {
+            self.leading.boundary = true;
+        } else if !self.at_line_start {
+            // A space before the break would only pad it.
+            self.pending_space = false;
+            self.push_hard_break();
+        }
     }
 
     /// Emit one collapsed text node: whitespace runs become a single space
@@ -612,8 +802,12 @@ impl InlineBuf {
 
     /// Flush a deferred interword space, if one can legally appear here.
     fn flush_space(&mut self) {
-        if self.pending_space && !self.buf.is_empty() && !self.at_line_start {
-            self.buf.push(' ');
+        if self.pending_space {
+            if self.buf.is_empty() {
+                self.leading.space = true;
+            } else if !self.at_line_start && !self.buf.ends_with(' ') {
+                self.buf.push(' ');
+            }
         }
         self.pending_space = false;
     }
@@ -719,21 +913,74 @@ impl<'a> Converter<'a> {
         let mut out = String::new();
         let mut para = InlineBuf::new();
         for child in children_of(parent) {
-            let name = element_name(&child);
-            match name.as_deref() {
-                Some(n) if is_block_tag(n) => {
-                    self.flush_paragraph(&mut para, &mut out);
-                    self.walk_block(&child, depth, &mut out);
-                }
-                _ => self.walk_inline(&child, depth + 1, false, &mut para),
-            }
+            self.walk_flow(&child, depth, false, &mut para, &mut out);
         }
         self.flush_paragraph(&mut para, &mut out);
         out
     }
 
+    /// One child in block mode: a block ends the current paragraph,
+    /// inline content joins it, and an inline element around blocks is
+    /// looked through so those blocks keep their form.
+    fn walk_flow(
+        &self,
+        node: &Rc<Node>,
+        depth: usize,
+        in_li: bool,
+        para: &mut InlineBuf,
+        out: &mut String,
+    ) {
+        match element_name(node).as_deref() {
+            Some(n) if is_dropped_tag(n) => {}
+            // The text of a checkbox is often in a block beside it. On a
+            // line of its own it would leave the box with no task.
+            Some(n) if para.is_task_box() && self.is_plain_text_block(n, node) => {
+                let mut text = String::new();
+                self.walk_block(node, depth, &mut text);
+                let text = text.trim();
+                if !text.is_empty() {
+                    let task = std::mem::replace(para, InlineBuf::new()).finish();
+                    push_block(out, &format!("{} {text}", task.trim_end()));
+                }
+            }
+            Some(n) if is_block_tag(n) => {
+                self.flush_paragraph(para, out);
+                self.walk_block(node, depth, out);
+            }
+            Some(n) if depth <= MAX_DEPTH && self.is_block_wrapper(n, node) => {
+                for child in children_of(node) {
+                    self.walk_flow(&child, depth + 1, in_li, para, out);
+                }
+            }
+            _ => self.walk_inline(node, depth + 1, in_li, para),
+        }
+    }
+
+    /// A `<p>` or `<div>` with nothing in it that needs lines of its own.
+    fn is_plain_text_block(&self, name: &str, node: &Rc<Node>) -> bool {
+        matches!(name, "p" | "div")
+            && !is_structural_block(node, name)
+            && self.block_content.get(&Rc::as_ptr(node)) != Some(&true)
+    }
+
+    /// Whether an inline element holds blocks that should be rendered as
+    /// blocks. A link stays inline to keep its target, and emphasis does as
+    /// long as its content fits between markers.
+    fn is_block_wrapper(&self, name: &str, node: &Rc<Node>) -> bool {
+        let Some(&structural) = self.block_content.get(&Rc::as_ptr(node)) else {
+            return false;
+        };
+        match name {
+            "code" | "en-todo" | "en-media" => false,
+            "a" => !has_link_target(&attr(node, "href").unwrap_or_default()),
+            "strong" | "b" | "em" | "i" | "s" | "strike" | "del" | "mark" => structural,
+            "span" => structural || span_emphasis(node) == 0,
+            _ => true,
+        }
+    }
+
     fn flush_paragraph(&self, para: &mut InlineBuf, out: &mut String) {
-        let text = std::mem::take(para).finish();
+        let text = std::mem::replace(para, InlineBuf::new()).finish();
         push_block(out, &text);
     }
 
@@ -745,10 +992,14 @@ impl<'a> Converter<'a> {
         }
         let name = element_name(node).unwrap_or_default();
         match name.as_str() {
-            // Non-content wrappers: dropped entirely.
-            "style" | "script" | "template" | "meta" | "link" | "title" | "head" => {}
+            n if is_dropped_tag(n) => {}
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => self.render_heading(node, depth, out),
             "hr" => push_block(out, "---"),
+            // Without a doctype the parser leaves a `<table>` in the `<p>`.
+            "p" if self.block_content.contains_key(&Rc::as_ptr(node)) => {
+                let inner = self.render_blocks(node, depth + 1);
+                push_block(out, &inner);
+            }
             "p" => {
                 let content = self.render_inline_children(node, depth + 1, false);
                 push_block(out, &content);
@@ -769,6 +1020,12 @@ impl<'a> Converter<'a> {
                 push_block(out, &item);
             }
             "table" => {
+                for child in element_children_of(node) {
+                    if element_name(&child).as_deref() == Some("caption") {
+                        let caption = self.render_blocks(&child, depth + 1);
+                        push_block(out, &caption);
+                    }
+                }
                 let table = self.render_table(node, depth);
                 push_block(out, &table);
             }
@@ -806,7 +1063,7 @@ impl<'a> Converter<'a> {
     fn render_heading(&self, node: &Rc<Node>, depth: usize, out: &mut String) {
         let name = element_name(node).unwrap_or_default();
         let level: usize = name[1..].parse().unwrap_or(1);
-        let content = self.render_inline_children(node, depth + 1, false);
+        let content = self.render_inline_children(node, depth + 1, true);
         if content.is_empty() {
             return;
         }
@@ -842,13 +1099,14 @@ impl<'a> Converter<'a> {
 
     /// Inline content of an element, collapsed and trimmed (the inline
     /// whitespace model guarantees no edge spaces survive).
-    fn render_inline_children(&self, node: &Rc<Node>, depth: usize, in_li: bool) -> String {
+    fn render_inline_children(&self, node: &Rc<Node>, depth: usize, one_line: bool) -> String {
         if depth > MAX_DEPTH {
             return self.deep_text(node);
         }
         let mut buf = InlineBuf::new();
+        buf.one_line = one_line;
         for child in children_of(node) {
-            self.walk_inline(&child, depth, in_li, &mut buf);
+            self.walk_inline(&child, depth, false, &mut buf);
         }
         buf.finish().trim().to_string()
     }
@@ -926,9 +1184,11 @@ impl<'a> Converter<'a> {
         buf: &mut InlineBuf,
     ) {
         match name {
-            "strong" | "b" => self.wrap_inline(node, depth, in_li, buf, "**"),
-            "em" | "i" => self.wrap_inline(node, depth, in_li, buf, "_"),
-            "s" | "strike" | "del" => self.wrap_inline(node, depth, in_li, buf, "~~"),
+            n if is_dropped_tag(n) => {}
+            "strong" | "b" => self.wrap_inline(node, depth, in_li, buf, BOLD),
+            "em" | "i" => self.wrap_inline(node, depth, in_li, buf, ITALIC),
+            "s" | "strike" | "del" => self.wrap_inline(node, depth, in_li, buf, STRIKE),
+            "mark" => self.wrap_inline(node, depth, in_li, buf, HIGHLIGHT),
             "span" => self.span_inline(node, depth, in_li, buf),
             "code" => {
                 let code = collapse_ws(&raw_tree_text(node, 0));
@@ -965,139 +1225,128 @@ impl<'a> Converter<'a> {
             "en-media" => buf.push_raw(&self.render_en_media(node)),
             "br" => buf.push_hard_break(),
             // Transparent inline containers.
-            "u" | "ins" | "sub" | "sup" | "mark" | "q" | "cite" | "small" | "big" | "abbr"
-            | "time" | "var" | "samp" | "kbd" | "wbr" | "bdi" | "bdo" | "data" | "font"
-            | "label" | "button" | "textarea" | "select" | "option" | "picture" | "source" => {
+            "u" | "ins" | "sub" | "sup" | "q" | "cite" | "small" | "big" | "abbr" | "time"
+            | "var" | "samp" | "kbd" | "wbr" | "bdi" | "bdo" | "data" | "font" | "label"
+            | "button" | "textarea" | "select" | "option" | "picture" | "source" => {
                 for child in children_of(node) {
                     self.walk_inline(&child, depth + 1, in_li, buf);
                 }
             }
             _ => {
-                // Unknown tags behave like the reference's default rule.
-                let tag_is_block = is_block_tag(name);
-                if tag_is_block {
-                    // Block element reached from inline context (malformed
-                    // markup): degrade to its text so the paragraph survives.
-                    buf.push_text(&raw_tree_text(node, 0));
-                } else {
-                    for child in children_of(node) {
-                        self.walk_inline(&child, depth + 1, in_li, buf);
-                    }
+                // A block reached from inline context (inside a link, a
+                // heading or emphasis) keeps its inline content, set apart
+                // from what surrounds it. Unknown tags are transparent.
+                let own_line = breaks_line(name);
+                if own_line {
+                    buf.block_boundary();
+                }
+                for child in children_of(node) {
+                    self.walk_inline(&child, depth + 1, in_li, buf);
+                }
+                if own_line {
+                    buf.block_boundary();
                 }
             }
         }
     }
 
     /// Wrap children in an emphasis-style marker pair. Children render into
-    /// their own buffer, so flanking whitespace collapses against the
-    /// surrounding words and the markers stay glued (`a <em> b</em>` →
-    /// `a _b_`), exactly like the reference's flanking-whitespace pass.
+    /// their own buffer and whitespace at its edges moves outside the
+    /// markers (`a<em> b</em>` → `a _b_`), exactly like the reference's
+    /// flanking-whitespace pass.
     fn wrap_inline(
         &self,
         node: &Rc<Node>,
         depth: usize,
         in_li: bool,
         buf: &mut InlineBuf,
-        marker: &str,
+        style: u8,
     ) {
         if depth > MAX_DEPTH {
             self.deep_inline(node, buf);
             return;
         }
-        let mut sub = InlineBuf::new();
+        let style = style & !buf.active;
+        if style == 0 {
+            for child in children_of(node) {
+                self.walk_inline(&child, depth + 1, in_li, buf);
+            }
+            return;
+        }
+        let mut sub = buf.nested();
+        sub.active |= style;
         for child in children_of(node) {
             self.walk_inline(&child, depth + 1, in_li, &mut sub);
         }
-        let inner = sub.finish();
-        let inner = inner.trim();
-        if inner.is_empty() {
-            return;
+        let mut run = sub.into_run();
+        let (open, close) = emphasis_markers(style);
+        if run.text.contains("\n\n") {
+            // Markers do not reach across a blank line: one pair per
+            // paragraph.
+            run.text = run
+                .text
+                .split("\n\n")
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .map(|part| format!("{open}{part}{close}"))
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            buf.push_run("", &run, "");
+        } else if run.text.is_empty() {
+            buf.push_run("", &run, "");
+        } else {
+            buf.push_run(open, &run, close);
         }
-        buf.push_raw(marker);
-        buf.buf.push_str(inner);
-        buf.at_line_start = false;
-        buf.push_raw(marker);
     }
 
     /// Evernote's span rule: style-driven bold/italic/highlight, otherwise
     /// transparent.
     fn span_inline(&self, node: &Rc<Node>, depth: usize, in_li: bool, buf: &mut InlineBuf) {
-        if depth > MAX_DEPTH {
-            self.deep_inline(node, buf);
-            return;
-        }
-        let style = attr(node, "style").unwrap_or_default();
-        let mut sub = InlineBuf::new();
-        for child in children_of(node) {
-            self.walk_inline(&child, depth + 1, in_li, &mut sub);
-        }
-        let inner = sub.finish();
-        let inner = inner.trim();
-        if inner.is_empty() {
-            return;
-        }
-        let has_bold = style.contains("bold");
-        let has_italic = style.contains("italic");
-        if has_bold && has_italic {
-            buf.push_raw("_**");
-            buf.buf.push_str(inner);
-            buf.at_line_start = false;
-            buf.push_raw("**_");
-        } else if has_bold {
-            buf.push_raw("**");
-            buf.buf.push_str(inner);
-            buf.at_line_start = false;
-            buf.push_raw("**");
-        } else if has_italic {
-            buf.push_raw("_");
-            buf.buf.push_str(inner);
-            buf.at_line_start = false;
-            buf.push_raw("_");
-        } else if style.contains("-evernote-highlight:true;") || style.contains("--en-highlight") {
-            buf.push_raw("==");
-            buf.buf.push_str(inner);
-            buf.at_line_start = false;
-            buf.push_raw("==");
-        } else {
-            buf.buf.push_str(inner);
-            buf.at_line_start = false;
-        }
+        self.wrap_inline(node, depth, in_li, buf, span_emphasis(node));
     }
 
     fn link_inline(&self, node: &Rc<Node>, depth: usize, in_li: bool, buf: &mut InlineBuf) {
-        if depth > MAX_DEPTH {
-            self.deep_inline(node, buf);
-            return;
-        }
-        let content = self.render_inline_children(node, depth + 1, in_li);
         let href = attr(node, "href").unwrap_or_default();
-        if href.is_empty() {
-            buf.buf.push_str(&content);
-            buf.at_line_start = false;
+        if !has_link_target(&href) {
+            for child in children_of(node) {
+                self.walk_inline(&child, depth + 1, in_li, buf);
+            }
             return;
         }
-        // Evernote-internal schemes must not become markdown links; the
-        // evernote importer re-links these notes itself.
-        if href.starts_with("evernote:") || href.starts_with("-evernote-webclip:") {
-            buf.buf.push_str(&content);
-            buf.at_line_start = false;
-            return;
+        let mut sub = buf.nested();
+        sub.one_line = true;
+        for child in children_of(node) {
+            self.walk_inline(&child, depth + 1, in_li, &mut sub);
+        }
+        let mut run = sub.into_run();
+        if run.text.contains('\n') {
+            // A blank line ends the link, and importers that repair targets
+            // read one line at a time.
+            let lines = run.text.split('\n').map(str::trim);
+            run.text = lines
+                .filter(|l| !l.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
         }
         let href = self.rewrite_url(&href);
         // Bare links whose text is the URL collapse to an autolink — but
         // only for scheme'd URIs, since `<embeds.html>` is not an autolink
         // and would render as literal brackets.
-        if content.trim() == href && has_uri_scheme(&href) {
-            buf.push_raw(&format!("<{}>", escape_link_destination(&href)));
+        if run.text == href && has_uri_scheme(&href) {
+            let run = InlineRun {
+                text: escape_link_destination(&href),
+                ..run
+            };
+            buf.push_run("<", &run, ">");
             return;
         }
-        let mut out = format!("[{content}]({}", escape_link_destination(&href));
+        let mut close = format!("]({}", escape_link_destination(&href));
         let title = clean_attr(node, "title");
         if !title.is_empty() {
-            out.push_str(&format!(" \"{}\"", title.replace('"', "\\\"")));
+            close.push_str(&format!(" \"{}\"", title.replace('"', "\\\"")));
         }
-        out.push(')');
-        buf.push_raw(&out);
+        close.push(')');
+        buf.push_run("[", &run, &close);
     }
 
     fn image_inline(&self, node: &Rc<Node>, buf: &mut InlineBuf) {
@@ -1115,6 +1364,46 @@ impl<'a> Converter<'a> {
         out.push(')');
         buf.push_raw(&out);
     }
+}
+
+// Emphasis kinds, as bits of `InlineBuf::active`.
+const BOLD: u8 = 1;
+const ITALIC: u8 = 2;
+const STRIKE: u8 = 4;
+const HIGHLIGHT: u8 = 8;
+
+fn emphasis_markers(style: u8) -> (&'static str, &'static str) {
+    const BOLD_ITALIC: u8 = BOLD | ITALIC;
+    match style {
+        BOLD => ("**", "**"),
+        ITALIC => ("_", "_"),
+        BOLD_ITALIC => ("_**", "**_"),
+        STRIKE => ("~~", "~~"),
+        HIGHLIGHT => ("==", "=="),
+        _ => ("", ""),
+    }
+}
+
+/// The emphasis an Evernote-style `<span style>` stands for (0: none).
+fn span_emphasis(node: &Node) -> u8 {
+    let style = attr(node, "style").unwrap_or_default();
+    match (style.contains("bold"), style.contains("italic")) {
+        (true, true) => BOLD | ITALIC,
+        (true, false) => BOLD,
+        (false, true) => ITALIC,
+        (false, false)
+            if style.contains("-evernote-highlight:true;") || style.contains("--en-highlight") =>
+        {
+            HIGHLIGHT
+        }
+        (false, false) => 0,
+    }
+}
+
+/// Whether an `<a href>` becomes a link. Evernote-internal schemes must
+/// not: the evernote importer re-links those notes itself.
+fn has_link_target(href: &str) -> bool {
+    !href.is_empty() && !href.starts_with("evernote:") && !href.starts_with("-evernote-webclip:")
 }
 
 /// Whether a URL carries a scheme (`https:`, `mailto:`, …). Scheme-less
@@ -1201,9 +1490,9 @@ fn inline_code_delimited(content: &str) -> String {
 // ===========================================================================
 
 impl<'a> Converter<'a> {
-    /// Render a `ul`/`ol`. Nesting adds one two-space indent step per level
-    /// (each item's continuation lines, and each nested list's markers,
-    /// accumulate exactly the steps of their ancestor items).
+    /// Render a `ul`/`ol`. Each nesting level is indented by the width of
+    /// its parent item's marker, two columns under `- `, three under `1. `;
+    /// with less, CommonMark ends the item.
     fn render_list(&self, list: &Rc<Node>, depth: usize) -> String {
         if depth > MAX_DEPTH {
             return self.deep_text(list);
@@ -1216,6 +1505,8 @@ impl<'a> Converter<'a> {
         let mut lines: Vec<String> = Vec::new();
         let mut loose = InlineBuf::new();
         let mut counter = start;
+        // Marker width of the item `lines` ends with.
+        let mut last_item_width = None;
         for child in children_of(list) {
             match element_name(&child).as_deref() {
                 Some("li") => {
@@ -1237,15 +1528,16 @@ impl<'a> Converter<'a> {
                         None
                     };
                     lines.push(self.render_list_item(&child, number, depth + 1));
+                    last_item_width = Some(list_marker(number).len());
                 }
                 Some("ul" | "ol") => {
                     // Malformed markup: a sibling list directly under a list.
                     // Nest it under the previous item like the reference's
                     // sublist fixup.
                     let rendered = self.render_list(&child, depth + 1);
-                    match lines.last_mut() {
-                        Some(last) => {
-                            let nested_indent = LIST_INDENT_STEP.repeat(depth);
+                    match lines.last_mut().zip(last_item_width) {
+                        Some((last, width)) => {
+                            let nested_indent = " ".repeat(width);
                             for line in rendered.split('\n') {
                                 last.push('\n');
                                 if !line.is_empty() {
@@ -1285,14 +1577,11 @@ impl<'a> Converter<'a> {
         } else {
             ""
         };
-        let marker = match number {
-            Some(n) => format!("{n}. {checkbox}"),
-            None => format!("- {checkbox}"),
-        };
-        // One indent step per ancestor item; nesting accumulates through the
-        // parent items' own passes, so a depth-N item's continuation lands at
-        // 2*N spaces and its marker at 2*(N-1).
-        let indent = LIST_INDENT_STEP;
+        let bullet = list_marker(number);
+        // Nesting accumulates through the parent items' own passes. The
+        // checkbox is part of the item's text, not of its marker.
+        let indent = " ".repeat(bullet.len());
+        let marker = format!("{bullet}{checkbox}");
 
         let mut content = String::new();
         let mut para = InlineBuf::new();
@@ -1316,11 +1605,7 @@ impl<'a> Converter<'a> {
                     }
                     content.push_str(&rendered);
                 }
-                Some(n) if is_block_tag(n) => {
-                    self.flush_paragraph(&mut para, &mut content);
-                    self.walk_block(child, depth + 1, &mut content);
-                }
-                _ => self.walk_inline(child, depth + 1, true, &mut para),
+                _ => self.walk_flow(child, depth + 1, true, &mut para, &mut content),
             }
         }
         self.flush_paragraph(&mut para, &mut content);
@@ -1337,12 +1622,19 @@ impl<'a> Converter<'a> {
             } else {
                 item.push('\n');
                 if !line.is_empty() {
-                    item.push_str(indent);
+                    item.push_str(&indent);
                     item.push_str(line);
                 }
             }
         }
         item
+    }
+}
+
+fn list_marker(number: Option<u64>) -> String {
+    match number {
+        Some(n) => format!("{n}. "),
+        None => "- ".to_string(),
     }
 }
 
@@ -1359,6 +1651,7 @@ impl<'a> Converter<'a> {
         let mut seen_tbody = false;
         for child in element_children_of(table) {
             match element_name(&child).as_deref() {
+                // The caption goes above the table (see `walk_block`).
                 Some("colgroup") | Some("caption") => {}
                 Some("thead") => {
                     for tr in element_children_of(&child) {
@@ -1553,6 +1846,8 @@ impl<'a> Converter<'a> {
             Visit(Rc<Node>),
             /// Close a link opened with `[`; holds the escaped destination.
             CloseLink(String),
+            /// The end of a block element: keep its words apart from the next.
+            EndBlock,
         }
         let mut stack = vec![Step::Visit(node.clone())];
         while let Some(step) = stack.pop() {
@@ -1560,6 +1855,10 @@ impl<'a> Converter<'a> {
                 Step::Visit(current) => current,
                 Step::CloseLink(destination) => {
                     buf.push_raw(&format!("]({destination})"));
+                    continue;
+                }
+                Step::EndBlock => {
+                    buf.pending_space = true;
                     continue;
                 }
             };
@@ -1581,16 +1880,16 @@ impl<'a> Converter<'a> {
                         }
                         "a" => {
                             let href = attr(&current, "href").unwrap_or_default();
-                            // Same exclusions as `link_inline`: Evernote
-                            // schemes are re-linked by the importer.
-                            if !href.is_empty()
-                                && !href.starts_with("evernote:")
-                                && !href.starts_with("-evernote-webclip:")
-                            {
+                            if has_link_target(&href) {
                                 buf.push_raw("[");
                                 let destination = escape_link_destination(&self.rewrite_url(&href));
                                 stack.push(Step::CloseLink(destination));
                             }
+                        }
+                        n if is_dropped_tag(n) => continue,
+                        n if breaks_line(n) => {
+                            buf.pending_space = true;
+                            stack.push(Step::EndBlock);
                         }
                         _ => {}
                     }
@@ -1866,6 +2165,14 @@ mod tests {
         let md = html_to_markdown("<style>p{}</style><script>x()</script><p>kept</p>");
         assert!(!md.contains("script"));
         assert!(md.contains("kept"));
+
+        // In the body they are met as inline content.
+        let md = html_to_markdown(
+            "<p>Hi</p><style>p{color:red}</style><script>var a=1;</script>\
+             <noscript><img src=x.png></noscript>\
+             <p>a <span><script>b()</script></span>c</p>",
+        );
+        assert_eq!(md, "Hi\n\na c");
     }
 
     #[test]
@@ -2004,6 +2311,173 @@ mod tests {
 
         let md = html_to_markdown("<p>foo <b>bar</b> baz</p>");
         assert_eq!(md, "foo **bar** baz");
+
+        // Elements that add no markup keep the spaces around them.
+        for (html, expected) in [
+            ("Hello <span>world</span>! ok", "Hello world! ok"),
+            (
+                "Call <span style=\"color:red\">Bob</span> now",
+                "Call Bob now",
+            ),
+            ("a <span>b</span>c", "a bc"),
+            ("<span>Hello </span><span>world</span>", "Hello world"),
+            ("see <a href=\"evernote:///x\">Note</a> and", "see Note and"),
+            ("see <a>x</a> and", "see x and"),
+            ("see <a href=\"\">empty</a>", "see empty"),
+        ] {
+            assert_eq!(html_to_markdown(&format!("<p>{html}</p>")), expected);
+        }
+    }
+
+    #[test]
+    fn whitespace_at_the_edge_of_an_element_moves_outside_its_markers() {
+        for (html, expected) in [
+            ("<b>Name: </b>John", "**Name:** John"),
+            ("John<i> x</i>", "John _x_"),
+            ("x<i> b </i>y", "x _b_ y"),
+            ("a<s> b </s>c", "a ~~b~~ c"),
+            ("x<span style=\"font-weight:bold\"> b </span>y", "x **b** y"),
+            ("<a href=\"u\">c </a>d", "[c](u) d"),
+            ("a <a href=\"u\"> b </a>c", "a [b](u) c"),
+            (
+                "a<a href=\"https://x.test\"> https://x.test </a>c",
+                "a <https://x.test> c",
+            ),
+            // Nested elements hand the space on.
+            ("a<b><i> b </i></b>c", "a **_b_** c"),
+            ("a<b> </b>b", "a b"),
+            ("<b>Heading<br></b>text", "**Heading**  \ntext"),
+            ("text<b><br>Heading</b>", "text  \n**Heading**"),
+        ] {
+            assert_eq!(html_to_markdown(&format!("<p>{html}</p>")), expected);
+        }
+    }
+
+    #[test]
+    fn a_task_whose_text_is_in_a_span_stays_a_task() {
+        for html in [
+            "<ul><li><input type=\"checkbox\"><span>milk</span></li></ul>",
+            "<ul><li><input type=\"checkbox\"><span> milk</span></li></ul>",
+            "<ul><li><en-todo/> <span>milk</span></li></ul>",
+        ] {
+            assert_eq!(html_to_markdown(html), "- [ ] milk", "{html}");
+        }
+    }
+
+    #[test]
+    fn a_task_whose_text_is_in_a_block_stays_a_task() {
+        for (item, expected) in [
+            (
+                "<label><input type=\"checkbox\"><div>milk</div></label>",
+                "- [ ] milk",
+            ),
+            (
+                "<span><input type=\"checkbox\" checked> <p>milk</p></span>",
+                "- [x] milk",
+            ),
+            (
+                "<input type=\"checkbox\"><div></div><div>milk</div><div>eggs</div>",
+                "- [ ] milk\n\n  eggs",
+            ),
+            // A list is not the text of the box.
+            (
+                "<input type=\"checkbox\"><div><ul><li>a</li></ul></div>",
+                "- [ ]\n\n  - a",
+            ),
+        ] {
+            let html = format!("<ul><li>{item}</li></ul>");
+            assert_eq!(html_to_markdown(&html), expected, "{html}");
+        }
+    }
+
+    #[test]
+    fn a_link_with_line_breaks_in_it_stays_on_one_line() {
+        for (html, expected) in [
+            (
+                "<a href=\"b.html\"><img src=\"t.png\"><br>Caption</a>",
+                "[![](t.png) Caption](b.html)",
+            ),
+            ("<a href=\"u\">a<br><br>b</a>", "[a b](u)"),
+            ("<a href=\"u\">a<br></a>b", "[a](u)  \nb"),
+        ] {
+            assert_eq!(html_to_markdown(html), expected, "{html}");
+        }
+    }
+
+    #[test]
+    fn mark_becomes_a_highlight() {
+        let md = html_to_markdown("<h2><mark>A Highlighted Heading</mark></h2>");
+        assert_eq!(md, "## ==A Highlighted Heading==");
+        // An inner highlight must not double the markers.
+        let md = html_to_markdown(
+            "<p><mark>a <span style=\"--en-highlight:yellow\">b</span></mark></p>",
+        );
+        assert_eq!(md, "==a b==");
+    }
+
+    // ---- blocks inside inline elements ---------------------------------------
+
+    #[test]
+    fn blocks_inside_inline_elements_keep_images_links_and_breaks() {
+        for (html, expected) in [
+            (
+                "<a href=\"http://x.com\"><div><img src=\"i.png\"></div></a>",
+                "[![](i.png)](http://x.com)",
+            ),
+            (
+                "<a href=\"u\"><h3>Title</h3><p>text <img src=\"i.png\"></p></a>",
+                "[Title text ![](i.png)](u)",
+            ),
+            (
+                "<span><div>Line1 <a href=\"u\">l</a><img src=\"i.png\"></div>\
+                 <div>Line2</div></span>",
+                "Line1 [l](u)![](i.png)\n\nLine2",
+            ),
+            ("<b><p>one</p><p>two</p></b>", "**one  \ntwo**"),
+            // Emphasis cannot reach across a blank line.
+            (
+                "<b><div>one</div><div><br></div><div>two</div></b>",
+                "**one**\n\n**two**",
+            ),
+            ("<b><h1>T</h1><ul><li>x</li></ul></b>", "# T\n\n- x"),
+            (
+                "<my-app><h1>T</h1><p>one <img src=\"i.png\"></p><ul><li>x</li></ul></my-app>",
+                "# T\n\none ![](i.png)\n\n- x",
+            ),
+            // Text around the block joins the paragraphs next to it.
+            ("a <font>b<div>c</div>d</font> e", "a b\n\nc\n\nd e"),
+            (
+                "<ul><li><span><div>a</div><div>b</div></span></li></ul>",
+                "- a\n\n  b",
+            ),
+            ("<h2>a<div>b</div></h2>", "## a b"),
+        ] {
+            assert_eq!(html_to_markdown(html), expected, "{html}");
+        }
+    }
+
+    #[test]
+    fn a_table_left_inside_a_paragraph_is_still_a_table() {
+        // No doctype: quirks mode keeps the table in the open `<p>`.
+        let md = html_to_markdown(
+            "<p>intro<table><tr><th>h</th></tr><tr><td><a href=\"u\">bee</a></td></tr></table>",
+        );
+        assert_eq!(md, "intro\n\n| h |\n| --- |\n| [bee](u) |");
+    }
+
+    #[test]
+    fn table_captions_are_kept_above_the_table() {
+        let md =
+            html_to_markdown("<table><caption>Cap <b>one</b></caption><tr><th>a</th></tr></table>");
+        assert_eq!(md, "Cap **one**\n\n| a |\n| --- |");
+        let md = html_to_markdown("<table><caption>Only</caption></table>");
+        assert_eq!(md, "Only");
+        // Inside a cell everything stays on the row's line.
+        let md = html_to_markdown(
+            "<table><tr><th><table><caption>C</caption><tr><td>1</td></tr></table></th></tr></table>",
+        );
+        assert_eq!(md.lines().count(), 2, "{md}");
+        assert!(md.contains("C<br>"), "{md}");
     }
 
     #[test]
@@ -2063,6 +2537,32 @@ mod tests {
             "<ul><li>one<ul><li>deep<ul><li>deeper</li></ul></li></ul></li><li>two</li></ul>",
         );
         assert_eq!(md, "- one\n  - deep\n    - deeper\n- two");
+    }
+
+    #[test]
+    fn content_of_a_numbered_item_is_indented_by_its_marker() {
+        let md = html_to_markdown("<ol><li>one<ul><li>nested</li></ul></li></ol>");
+        assert_eq!(md, "1. one\n   - nested");
+        let md =
+            html_to_markdown("<ol><li>a<ol><li>b</li></ol></li><li><p>c</p><p>d</p></li></ol>");
+        assert_eq!(md, "1. a\n   1. b\n2. c\n\n   d");
+        let md = html_to_markdown("<ol start=\"10\"><li>a<p>b</p><ul><li>c</li></ul></li></ol>");
+        assert_eq!(md, "10. a\n\n    b\n    - c");
+        // The checkbox is item text, not marker.
+        let md =
+            html_to_markdown("<ul><li style=\"--en-checked:true;\">a<ul><li>b</li></ul></li></ul>");
+        assert_eq!(md, "- [x] a\n  - b");
+    }
+
+    #[test]
+    fn a_list_directly_in_a_list_nests_under_the_previous_item() {
+        // Word, Google Docs and Evernote write nested lists this way.
+        let md = html_to_markdown(
+            "<div><div><ul><li>a</li><ul><li>b</li><ul><li>c</li></ul></ul><li>d</li></ul></div></div>",
+        );
+        assert_eq!(md, "- a\n  - b\n    - c\n- d");
+        let md = html_to_markdown("<ol><li>a</li><ol><li>b</li></ol></ol>");
+        assert_eq!(md, "1. a\n   1. b");
     }
 
     #[test]

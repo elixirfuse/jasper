@@ -455,7 +455,9 @@ function parseSegmentInlines(src, segStart, segEnd, out) {
         const inner = src.slice(i + pre, closeIdx);
         if (!inner.includes("\n") && !inner.includes("[")) {
           const pipe = inner.indexOf("|");
-          const rawTarget = (pipe === -1 ? inner : inner.slice(0, pipe)).trim();
+          // In a table the separator is written `\|`.
+          const beforeAlias = pipe === -1 ? inner : inner.slice(0, pipe).replace(/\\$/, "");
+          const rawTarget = beforeAlias.trim();
           const invert = rawTarget.endsWith("#invert");
           const targetClean = invert ? rawTarget.slice(0, -7) : rawTarget;
           const headingOnly = targetClean.startsWith("#");
@@ -470,7 +472,7 @@ function parseSegmentInlines(src, segStart, segEnd, out) {
             width = dim.width;
             height = dim.height;
             if (!dim.label && width !== null) {
-              dTo = i + pre + pipe;
+              dTo = i + pre + beforeAlias.length;
             } else {
               display = alias;
               dFrom = i + pre + pipe + 1;
@@ -603,9 +605,11 @@ function parseSegmentInlines(src, segStart, segEnd, out) {
     }
 
     if (ch === "#") {
-      const prev = i > 0 ? src[i - 1] : "";
-      if (!prev || (!/[a-zA-Z0-9]/.test(prev) && prev.charCodeAt(0) < 0x80)) {
-        const m = src.slice(i + 1, segEnd).match(/^[\p{L}\p{N}_\-/]+/u);
+      // Same rule as `can_open_tag` in jasper-core's scanner.rs.
+      const before = src.slice(Math.max(0, i - 3), i);
+      if (!/[\p{Alphabetic}\p{N}\p{M}]$/u.test(before) && !/(?:\]\(<?|&|=["'])$/.test(before)) {
+        const m = src.slice(i + 1, segEnd)
+          .match(/^(?!\p{M})(?:[\p{Alphabetic}\p{N}\p{M}_\-/]|[\u200c\u200d](?=[\p{L}\p{M}\p{N}]))+/u);
         if (m && /[^\d/]/.test(m[0])) {
           out.push({ kind: "tag", from: i, to: i + 1 + m[0].length, name: m[0] });
           i += 1 + m[0].length;

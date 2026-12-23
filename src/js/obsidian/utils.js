@@ -51,7 +51,18 @@ function parseYaml(yaml) {
 
 function stringifyYaml(obj) {
   if (window.JasperYaml && typeof window.JasperYaml.dump === 'function') {
-    return window.JasperYaml.dump(obj, { lineWidth: -1, noRefs: true });
+    // The schema parseYaml reads with, so only text it would read back as
+    // something else gets quotes. With the default one every date and time
+    // property was rewritten as '2026-12-31' on any frontmatter save.
+    const schema = window.JasperYaml.CORE_SCHEMA;
+    return window.JasperYaml.dump(obj, {
+      lineWidth: -1,
+      noRefs: true,
+      noCompatMode: true,
+      ...(schema ? { schema } : {}),
+      // That schema has no type for a Date.
+      replacer: (_key, value) => (value instanceof Date ? value.toISOString() : value),
+    });
   }
   if (!obj || typeof obj !== 'object') return '';
   return Object.entries(obj)
@@ -138,6 +149,15 @@ function stripHeadingForLink(heading) {
     .replace(/([:#|^\\\r\n]|%%|\[\[|\]\])/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+// The form in which a heading and a link to it are compared: without a block
+// id, without what a link cannot hold, any case. Same rule as `link_key` in
+// src-tauri/src/parse/subpath.rs, so an embed, a click, a preview and a deep
+// link all find the same heading.
+function _headingLinkKey(heading) {
+  return stripHeadingForLink(String(heading ?? '').replace(/(^|\s)\^[A-Za-z0-9-]+\s*$/, ''))
+    .toLowerCase();
 }
 
 function resolveSubpath(cache, subpath) {

@@ -391,14 +391,15 @@ async function _handleCliOpenVault(vaultId) {
     if (state.bookmarks && typeof state.bookmarks.clear === 'function') state.bookmarks.clear();
     state.activeVaultId = vaultId;
     state.vaultOpen = true;
-    if (typeof updateVaultNameLabel === 'function' && typeof api.listVaults === 'function') {
-      api.listVaults()
-        .then(vs => {
-          const hit = (vs || []).find(v => v && v.id === vaultId);
-          if (hit) updateVaultNameLabel(hit.path);
-        })
-        .catch(() => {});
+    // Before _bootPlugins below, which reads it.
+    state.activeVaultPath = '';
+    if (typeof api.listVaults === 'function') {
+      try {
+        const hit = ((await api.listVaults()) || []).find(v => v && v.id === vaultId);
+        if (hit) state.activeVaultPath = hit.path;
+      } catch (err) { console.warn('[cli] listVaults failed:', err); }
     }
+    if (state.activeVaultPath && typeof updateVaultNameLabel === 'function') updateVaultNameLabel(state.activeVaultPath);
     VAULT = nodes.map(n => toVaultNode(n, null));
     try {
       await _loadAndApplyVaultConfig();
@@ -413,6 +414,8 @@ async function _handleCliOpenVault(vaultId) {
     try { await _bootPlugins(); } catch (e) { console.warn('[cli] boot plugins failed:', e); }
     renderFileTree();
     renderTabs();
+    // Shown when the app started without a vault, and then not dismissable.
+    if (typeof closeVaultManager === 'function') closeVaultManager(true);
   } catch (err) {
     showToast(I18n.t('toast.cli_open_vault_failed', { reason: err.message || err.code || err }));
   }
@@ -502,6 +505,10 @@ async function _dispatchCliEvent(name, payload) {
   const handler = _CLI_HANDLERS[name];
   if (!handler) return;
   if (_cliVaultSwitchInFlight) await _cliVaultSwitchInFlight;
+  // The switch failed or the user kept unsaved text: the old vault may well
+  // have a note of the same name. (A deep link switches by itself.)
+  if (name !== 'cli://deep-link' && payload && payload.vault_id
+      && state.activeVaultId && payload.vault_id !== state.activeVaultId) return;
   handler(payload);
 }
 

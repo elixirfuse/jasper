@@ -15,7 +15,7 @@
 //! are not downloaded by this portable core and are reported as skipped.
 
 mod convert;
-mod links;
+pub(crate) mod links;
 
 #[cfg(test)]
 #[path = "html/importer_tests.rs"]
@@ -554,9 +554,10 @@ impl<'a> HtmlRun<'a> {
                 size_limit: self.size_limit_bytes,
                 files_by_path: &files_by_path,
                 page_dir: page.dir.clone(),
+                page_root: root_tree_path(&page.tree_path),
                 by_tree: &mut attachments.by_tree,
                 by_vault: &mut attachments.by_vault,
-                stems: &mut attachments.stems,
+                names: &mut attachments.names,
             };
             let converted = convert_page(&page, self.extract_main, &mut sink);
             let converted = match converted {
@@ -618,21 +619,13 @@ fn short_note_name(note_path: &str) -> String {
     base_name(base).to_string()
 }
 
-/// A vault path (or any path) with its final extension stripped.
-fn strip_extension(path: &str) -> String {
-    let file = base_name(path);
-    match file.rfind('.') {
-        Some(idx) if idx > 0 => format!("{}{}", &path[..path.len() - file.len()], &file[..idx]),
-        _ => path.to_string(),
-    }
-}
-
 /// Written attachments, indexed for link resolution and wikilink naming.
 #[derive(Default)]
 struct AttachmentIndex {
     by_tree: HashMap<String, LinkTarget>,
     by_vault: HashMap<String, LinkTarget>,
-    stems: HashMap<String, usize>,
+    /// Lowercased file name -> the vault path that is linked by it.
+    names: HashMap<String, String>,
 }
 
 /// Per-page attachment resolution state (everything the media pass needs
@@ -645,9 +638,11 @@ struct AttachmentSink<'a> {
     size_limit: u64,
     files_by_path: &'a HashMap<&'a str, &'a TreeFile>,
     page_dir: String,
+    /// Site root for `/`-anchored sources: the page's first tree component.
+    page_root: &'a str,
     by_tree: &'a mut HashMap<String, LinkTarget>,
     by_vault: &'a mut HashMap<String, LinkTarget>,
-    stems: &'a mut HashMap<String, usize>,
+    names: &'a mut HashMap<String, String>,
 }
 
 impl AttachmentSink<'_> {
@@ -665,11 +660,25 @@ impl AttachmentSink<'_> {
                 .report_skipped(raw, Some("external media is not downloaded".into()));
             return None;
         }
-        let tree_path = resolve_tree_path(&self.page_dir, &path_part);
+        let candidates = if path_part.starts_with('/') {
+            vec![
+                resolve_tree_path(self.page_root, &path_part),
+                resolve_tree_path("", &path_part),
+            ]
+        } else {
+            vec![resolve_tree_path(&self.page_dir, &path_part)]
+        };
+        let found = candidates
+            .into_iter()
+            .find_map(|path| Some((*self.files_by_path.get(path.as_str())?, path)));
+        let Some((entry, tree_path)) = found else {
+            self.ctx
+                .report_skipped(raw, Some("not among the picked files".into()));
+            return None;
+        };
         if let Some(existing) = self.by_tree.get(&tree_path) {
             return Some(existing.full.clone());
         }
-        let entry = *self.files_by_path.get(tree_path.as_str())?;
         let bytes = match entry.file.read_bytes() {
             Ok(bytes) => bytes,
             Err(err) => {
@@ -771,17 +780,19 @@ impl AttachmentSink<'_> {
 
     /// Index a written attachment for link resolution.
     fn link_to(&mut self, vault_path: &str) -> LinkTarget {
-        // Wikilink text: the file's stem when unique among this run's
-        // attachments, else the vault path without its extension.
-        let stem = match base_name(vault_path).rfind('.') {
-            Some(idx) => base_name(vault_path)[..idx].to_string(),
-            None => base_name(vault_path).to_string(),
-        };
-        *self.stems.entry(stem.clone()).or_insert(0) += 1;
-        let text = if self.stems.get(&stem).copied().unwrap_or(0) == 1 {
-            stem
+        // Wikilink text: the file's name when no other attachment of this
+        // run has it, else the vault path. Always with the extension:
+        // `![[diagram]]` is the note `diagram.md`, often the very page the
+        // image is on.
+        let name = base_name(vault_path);
+        let owner = self
+            .names
+            .entry(name.to_lowercase())
+            .or_insert_with(|| vault_path.to_string());
+        let text = if owner == vault_path {
+            name.to_string()
         } else {
-            strip_extension(vault_path)
+            vault_path.to_string()
         };
         let target = LinkTarget::attachment(vault_path, text);
         self.by_vault.insert(vault_path.to_string(), target.clone());

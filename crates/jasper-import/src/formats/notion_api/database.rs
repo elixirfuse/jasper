@@ -254,20 +254,28 @@ pub(crate) fn import_database_core(
     }
 
     let base_file_tag = format!("{view_name}.base");
-    for page in &pages {
+    for page in &mut pages {
         if ctx.should_stop() {
             return Err(ImportError::Cancelled);
         }
+        complete_relations(client, ctx, page);
         let page_id = model::string_of(page, "id");
         let params = super::FetchParams {
             page_id: &page_id,
             parent_path: &database_folder,
             database_tag: Some(&base_file_tag),
             custom_file_name: None,
-            page: Some(page),
+            page: Some(&*page),
             blocks: None,
         };
-        super::fetch_and_import_page(run, client, ctx, vault, base, &params)?;
+        if let Err(error) = super::fetch_and_import_page(run, client, ctx, vault, base, &params) {
+            if error.is_cancelled() {
+                return Err(error);
+            }
+            // One unreadable row must not cost the rows after it.
+            ctx.report_failed(model::page_title(page), Some(error.to_string()));
+            run.page_finished(ctx);
+        }
     }
 
     // Relations collected after the rows, so link targets that landed in
@@ -283,6 +291,39 @@ pub(crate) fn import_database_core(
         data_source_id,
         properties,
     })
+}
+
+/// Fill in the relations of a page that Notion cut short. What came with
+/// the page stays when the rest cannot be read.
+pub(crate) fn complete_relations(client: &NotionClient, ctx: &ImportContext, page: &mut Json) {
+    let page_id = model::string_of(page, "id");
+    if !super::is_safe_notion_id(&page_id) {
+        return;
+    }
+    let title = model::page_title(page);
+    let Some(props) = page.get_mut("properties").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for (key, prop) in props {
+        let cut_short = model::string_of(prop, "type") == "relation"
+            && prop.get("has_more").and_then(Value::as_bool) == Some(true);
+        if !cut_short {
+            continue;
+        }
+        match client.relation_ids(ctx, &page_id, &model::string_of(prop, "id")) {
+            Ok(ids) => {
+                prop["relation"] = ids
+                    .iter()
+                    .map(|id| serde_json::json!({ "id": id }))
+                    .collect();
+            }
+            Err(error) if error.is_cancelled() => return,
+            Err(error) => ctx.report_failed(
+                format!("Relation {key} of {title}"),
+                Some(format!("only its first entries were imported: {error}")),
+            ),
+        }
+    }
 }
 
 fn known_result(info: &DatabaseInfo) -> DatabaseImportResult {
@@ -768,16 +809,17 @@ pub(crate) fn replace_relation_value(
     };
     let frontmatter = rest[..end].strip_suffix('\r').unwrap_or(&rest[..end]);
 
+    // The key as the note spells it: quoted when YAML needs it to be.
+    let key_start = format!("{}:", yaml::emit_key(property_key));
     let mut in_property = false;
     let mut changed = false;
     let rewritten: Vec<String> = frontmatter
         .split('\n')
         .map(|line| {
-            if let Some(colon) = line.find(':') {
-                let key_part = &line[..colon];
-                if !key_part.starts_with(' ') && !key_part.starts_with('-') {
-                    in_property = key_part == property_key;
-                }
+            if line.contains(':') && !line.starts_with(' ') && !line.starts_with('-') {
+                in_property = line
+                    .strip_prefix(&key_start)
+                    .is_some_and(|rest| rest.trim_end().is_empty() || rest.starts_with(' '));
             }
             if !in_property || line.contains("[[") {
                 return line.to_string();

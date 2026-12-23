@@ -136,9 +136,11 @@ function _removeInjectedThemeCss() {
 
 // Inject a community theme's theme.css. Returns true on success. On any error
 // (read failure, remote-reference rejection) toasts and falls back to no CSS.
-async function _injectThemeCss(dir, name) {
+// Touches nothing once `current()` is false: another theme was picked meanwhile.
+async function _injectThemeCss(dir, name, current) {
   try {
     const css = await api.readThemeCss(dir);
+    if (!current()) return false;
     if (_containsRemoteRef(css)) {
       _removeInjectedThemeCss();
       if (typeof showToast === 'function') {
@@ -155,6 +157,7 @@ async function _injectThemeCss(dir, name) {
     el.textContent = css;
     return true;
   } catch (_) {
+    if (!current()) return false;
     _removeInjectedThemeCss();
     if (typeof showToast === 'function') {
       showToast(I18n.t('settings.appearance.theme_load_error', { name }));
@@ -258,7 +261,11 @@ function _notifyThemeChanged() {
 // data-theme attribute; a community theme keeps data-theme="jasper" (neutral
 // token baseline), adds .theme-community (activates the Obsidian compat alias
 // layer), and injects its CSS. Unknown/absent → the jasper default.
+let _themeSeq = 0;
+let _themePick = 0; // choices made in the settings
 async function applyTheme() {
+  const seq = ++_themeSeq;
+  const current = () => seq === _themeSeq;
   const t = (typeof state !== 'undefined' && state.settings && state.settings.css_theme) || 'jasper';
   const root = document.documentElement;
 
@@ -288,11 +295,13 @@ async function applyTheme() {
   };
   if (!_THEME_NAME_RE.test(t)) { fallBackToDefault(); return; }
   await _ensureCommunityList();
+  if (!current()) return;
   const found = _communityThemes.find(x => x.name === t);
   if (!found || !found.trusted) { fallBackToDefault(); return; }
 
   root.dataset.theme = 'jasper'; // neutral token baseline under community CSS
-  const ok = await _injectThemeCss(found.dir, t);
+  const ok = await _injectThemeCss(found.dir, t, current);
+  if (!current()) return;
   setCommunity(ok);
   _notifyThemeChanged();
 }
@@ -353,6 +362,7 @@ async function _initThemesControl() {
   select.value = known ? current : 'jasper';
 
   select.onchange = async () => {
+    const pick = ++_themePick;
     const v = select.value;
     if (!state.settings) state.settings = {};
     if (!BUILTIN_THEMES.includes(v)) {
@@ -365,6 +375,7 @@ async function _initThemesControl() {
           if (typeof showToast === 'function') showToast(String(e.message || e));
           return;
         }
+        if (pick !== _themePick) return; // another theme was picked meanwhile
       }
     }
     state.settings.css_theme = v;

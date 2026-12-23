@@ -1,4 +1,4 @@
-use super::in_cloud_folder;
+use super::{in_cloud_folder, is_listed};
 use std::path::Path;
 
 #[test]
@@ -20,4 +20,29 @@ fn a_vault_in_a_folder_another_program_syncs_is_recognised() {
     assert!(!in_("/Users/me/DropboxNotes"));
     assert!(!in_("/Users/me/Library/CloudStorage/Notes"));
     assert!(!in_cloud_folder(Path::new("")));
+}
+
+#[test]
+fn a_file_is_listed_under_its_exact_name_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("Notes/sub.md")).unwrap();
+    std::fs::write(root.join("Notes/A.md"), "x").unwrap();
+    let listed = |rel: &str| is_listed(root, rel).unwrap();
+    assert!(listed("Notes/A.md"));
+    // On a disk that ignores case these two open the same file.
+    assert!(!listed("Notes/a.md"));
+    assert!(!listed("notes/A.md"));
+    // Gone, a folder, and below a file.
+    assert!(!listed("Notes/b.md"));
+    assert!(!listed("Gone/A.md"));
+    assert!(!listed("Notes/sub.md"));
+    assert!(!listed("Notes/A.md/b.md"));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.join("Notes/A.md"), root.join("Notes/link.md")).unwrap();
+        std::os::unix::fs::symlink(root.join("Notes"), root.join("Linked")).unwrap();
+        assert!(!listed("Notes/link.md"));
+        assert!(!listed("Linked/A.md"));
+    }
 }

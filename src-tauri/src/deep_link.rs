@@ -160,8 +160,15 @@ fn new_note_rel(raw: &str) -> Option<String> {
     match base.rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() && ext.eq_ignore_ascii_case("md") => Some(rel),
         // A dot inside a name like "v1.2 notes" is not an extension we
-        // recognize as a file type, so append .md rather than refuse.
-        Some((_, ext)) if ext.chars().all(|c| c.is_ascii_alphanumeric()) && ext.len() <= 8 => None,
+        // recognize as a file type, so append .md rather than refuse. The same
+        // for digits alone ("23.12.2026", "Release v1.2"): no file type is that.
+        Some((_, ext))
+            if ext.chars().all(|c| c.is_ascii_alphanumeric())
+                && ext.len() <= 8
+                && (ext.is_empty() || !ext.chars().all(|c| c.is_ascii_digit())) =>
+        {
+            None
+        }
         _ => Some(format!("{rel}.md")),
     }
 }
@@ -462,6 +469,18 @@ mod tests {
                 assert!(!silent);
             }
             o => panic!("{o:?}"),
+        }
+        for (name, want) in [
+            ("23.12.2026", "23.12.2026.md"),
+            ("Release%20v1.2", "Release v1.2.md"),
+        ] {
+            match p(&format!("jasper://new?name={name}")) {
+                DeepLink::New { file, .. } => assert_eq!(file.as_deref(), Some(want)),
+                o => panic!("{o:?}"),
+            }
+        }
+        for bad in ["Note.", "x.js", "x.mp3", "x.7z"] {
+            assert!(parse(&format!("jasper://new?name={bad}"), false).is_err());
         }
         assert!(matches!(
             p("jasper://new"),

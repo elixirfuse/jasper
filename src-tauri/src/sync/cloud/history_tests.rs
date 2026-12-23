@@ -411,3 +411,40 @@ fn listings_reject_what_may_not_sync() {
     let empty = list(&store, &devs, NOTE, None, 10).unwrap();
     assert!(empty.versions.is_empty() && empty.next.is_none());
 }
+
+/// The text that lost a conflict is stored after the version that won, and
+/// is not what the file held when it was deleted.
+#[test]
+fn a_deleted_file_comes_back_as_it_was_and_not_as_the_losing_side() {
+    const IMAGE: &str = "i/a.png";
+    let (store, mut a, mut b) = (MemStore::new(), Device::new("Laptop"), Device::new("Phone"));
+    a.seed(&mut b, &store, "notes/keep.md", "keep");
+    a.seed(&mut b, &store, IMAGE, "original");
+    b.advance(1_000);
+    b.write(IMAGE, "old loser");
+    a.advance(60_000);
+    a.write(IMAGE, "winner");
+    a.sync(&store);
+    b.sync(&store);
+    assert_eq!(b.text(IMAGE), "winner");
+    a.remove(IMAGE);
+    a.sync(&store);
+
+    let mut page = list(&store, &devices(&store), IMAGE, None, 20).unwrap();
+    assert_eq!(
+        contents(&store, &page),
+        ["<deleted>", "old loser", "winner", "original"]
+    );
+    let winner = page.versions[2].id.clone();
+    let chosen = |page: &HistoryPage| before_deletion(&page.versions).map(|v| v.id.clone());
+    assert_eq!(chosen(&page), Some(winner.clone()));
+    // That version is gone, or the deletion does not name one: the newest there is.
+    let newest = page.versions[1].id.clone();
+    page.versions[0].prev = None;
+    assert_eq!(chosen(&page), Some(newest.clone()));
+    page.versions[0].prev = Some(winner);
+    page.versions.remove(2);
+    assert_eq!(chosen(&page), Some(newest));
+    page.versions.truncate(1);
+    assert_eq!(chosen(&page), None);
+}

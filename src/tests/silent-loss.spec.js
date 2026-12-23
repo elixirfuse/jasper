@@ -300,3 +300,39 @@ test.describe('plugins', () => {
     await expect.poll(() => disk(page, 'board.brd')).toBe('theirs +mine');
   });
 });
+
+test('typing in a tab that was still loading does not cancel the save of the one before', async ({ page }) => {
+  const got = await page.evaluate(async () => {
+    const leaf = _activeLeaf();
+    leaf.tabs.push({ id: 'restored', title: 'b', type: 'md', path: 'b.md', dirty: false, content: null });
+    window.__type(leaf.id, 0, 'typed ');
+    leaf.activeTabId = 'restored';
+    renderEditorForActiveTab(leaf.id);
+    for (let i = 0; i < 50 && getEditorHandle(leaf.id)?.getDoc() !== 'B'; i++) await window.__wait(5);
+    window.__type(leaf.id, 0, 'x');
+    await window.__wait(900);
+    return [window.__disk['a.md'].slice(0, 9), window.__disk['b.md'], window.__tab('a.md').dirty];
+  });
+  expect(got).toEqual(['typed one', 'xB', false]);
+});
+
+test('loading a saved layout keeps a canvas that could not be saved', async ({ page }) => {
+  const got = await page.evaluate(async () => {
+    const node = (text) => ({ nodes: [{ id: 'n', type: 'text', text, x: 0, y: 0, width: 250, height: 60 }], edges: [] });
+    window.__disk['c.canvas'] = JSON.stringify(node('v1'));
+    await openFileInEditor('c.canvas', 'c.canvas', { newTab: true });
+    await window.__wait(100);
+    const leaf = _activeLeaf().id;
+    window.__failing.add('c.canvas');
+    _canvasStateFor(leaf).model.nodes[0].text = 'mine';
+    scheduleCanvasSave(leaf);
+    state.vaultConfig = { saved_workspaces: { one: {
+      root: { kind: 'leaf', id: 'l1', activeTabId: 't1', tabs: [{ id: 't1', title: 'b', type: 'md', path: 'b.md' }] }, activeLeafId: 'l1' } } };
+    await applyWorkspaceLayout('one');
+    const kept = [!!window.__tab('c.canvas')?.dirty, !!window.__tab('b.md')];
+    window.__failing.clear();
+    await applyWorkspaceLayout('one');
+    return [...kept, !!window.__tab('c.canvas'), !!window.__tab('b.md'), window.__disk['c.canvas'].includes('mine')];
+  });
+  expect(got).toEqual([true, false, false, true, true]);
+});

@@ -34,7 +34,9 @@ pub type VaultArg = Option<String>;
 
 /// Tokenize a CLI argv into structured tokens, handling quoted values. Splits
 /// on whitespace outside double quotes; quotes are stripped from the value.
-/// `key=value` tokens keep both halves; bare tokens stay whole. Pure.
+/// `key=value` tokens keep both halves; bare tokens stay whole. Outer
+/// whitespace goes, except after `content=`: that is text to be written as
+/// given (`append ... content=$'line\n' raw`). Pure.
 fn tokenize(argv: &[String]) -> Vec<String> {
     let mut out = Vec::with_capacity(argv.len());
     for raw in argv {
@@ -42,20 +44,26 @@ fn tokenize(argv: &[String]) -> Vec<String> {
         if s.is_empty() {
             continue;
         }
+        let text = raw.trim_start();
+        let s = if text.starts_with("content=") {
+            text
+        } else {
+            s
+        };
         out.push(strip_quotes(s));
     }
     out
 }
 
 /// Strip a single layer of surrounding double quotes (handles `search="a b"` →
-/// `search=a b`). Single quotes are left intact (Obsidian uses double quotes).
-fn strip_quotes(s: &str) -> String {
-    if let Some(rest) = s.strip_prefix('"') {
-        if let Some(inner) = rest.strip_suffix('"') {
-            return inner.to_owned();
-        }
-    }
-    s.to_owned()
+/// `search=a b`). Single quotes are left intact (Obsidian uses double quotes),
+/// and so are quotes that are part of the text: `"Hello" she said "bye"`.
+pub(super) fn strip_quotes(s: &str) -> String {
+    s.strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .filter(|inner| !inner.contains('"'))
+        .unwrap_or(s)
+        .to_owned()
 }
 
 /// Parse a `key=value` token, returning `(key, value)` or `None` for a bare
@@ -269,6 +277,31 @@ mod tests {
     fn split_line_collapses_whitespace() {
         let toks = split_line("  toggle-bold   ");
         assert_eq!(toks, vec!["toggle-bold"]);
+    }
+
+    #[test]
+    fn strip_quotes_takes_one_outer_pair_only() {
+        for (raw, want) in [
+            ("\"hi there\"", "hi there"),
+            ("\"\"", ""),
+            ("\"", "\""),
+            ("\"Hello\" she said \"bye\"", "\"Hello\" she said \"bye\""),
+            ("say \"hi\"", "say \"hi\""),
+        ] {
+            assert_eq!(strip_quotes(raw), want);
+        }
+    }
+
+    #[test]
+    fn tokenize_trims_all_but_content() {
+        let toks = tokenize(&[
+            " append ".into(),
+            "path=a.md ".into(),
+            "content= one\n  ".into(),
+            "\n".into(),
+            "raw\n".into(),
+        ]);
+        assert_eq!(toks, ["append", "path=a.md", "content= one\n  ", "raw"]);
     }
 
     #[test]

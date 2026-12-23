@@ -234,17 +234,27 @@ async function _importStart() {
   ];
   let result = null;
   let failure = null;
+  const vaultId = typeof state !== 'undefined' ? state.activeVaultId : null;
   try { result = await api.importRun(format, options); } catch (err) { failure = err; }
-  if (runId !== _imp.runId) return; // modal closed meanwhile
+  const s = (result && result.stats) || {};
+  const wrote = (s.notes || 0) + (s.attachments || 0) > 0;
+  if (runId !== _imp.runId) {
+    // Closed meanwhile, which cancels the run. What was written until then is
+    // on disk, and nothing else would show it (see below).
+    if ((wrote || failure) && (typeof state === 'undefined' || state.activeVaultId === vaultId)) await _importReloadTree();
+    return;
+  }
   _imp.running = false;
   _importDetach();
   _importRenderResult(result, failure);
-  // Our own writes are echo-suppressed for the watcher, so the tree would
-  // not show the imported files until something else refreshed it.
-  const s = (result && result.stats) || {};
-  if ((s.notes || 0) + (s.attachments || 0) > 0 && typeof reloadVaultTree === 'function') {
-    try { await reloadVaultTree(); } catch (_) { /* the result is already shown */ }
-  }
+  if (wrote) await _importReloadTree();
+}
+
+// Our own writes are echo-suppressed for the watcher, so the tree would not
+// show the imported files until something else refreshed it.
+async function _importReloadTree() {
+  if (typeof reloadVaultTree !== 'function') return;
+  try { await reloadVaultTree(); } catch (_) { /* best effort; the files are on disk */ }
 }
 
 function _importCancel() {

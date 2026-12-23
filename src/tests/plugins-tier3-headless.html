@@ -17,13 +17,16 @@ function assert(label, cond, detail) {
   results.push({ pass, label, detail: detail || '' });
 }
 
+// Text, or a Uint8Array for what was written as bytes.
 const memFiles = new Map([
   ['Notes/Alpha.md', 'Hello Tier 3'],
 ]);
 window.api = {
   readFile: async (rel) => {
     if (!memFiles.has(rel)) throw new Error('ENOENT: ' + rel);
-    return memFiles.get(rel);
+    const v = memFiles.get(rel);
+    // Like the backend: text that is not UTF-8 is an error.
+    return typeof v === 'string' ? v : new TextDecoder('utf-8', { fatal: true }).decode(v);
   },
   writeFile: async (rel, data) => { memFiles.set(rel, String(data)); },
   // The vault adapter (obsidian/adapter.js) decides existence from this.
@@ -37,15 +40,16 @@ window.api = {
     throw { code: 'NotFound', message: 'not found' };
   },
   readFileBinary: async (rel) => {
-    const str = await window.api.readFile(rel);
-    return new TextEncoder().encode(str);
+    if (!memFiles.has(rel)) throw new Error('ENOENT: ' + rel);
+    const v = memFiles.get(rel);
+    return typeof v === 'string' ? new TextEncoder().encode(v) : v.slice();
   },
   writeFileBinary: async (rel, bytes) => {
-    memFiles.set(rel, new TextDecoder().decode(bytes));
+    memFiles.set(rel, bytes.slice());
   },
   createNote: async (rel, data) => { memFiles.set(rel, String(data)); },
   createAttachment: async (rel, bytes) => {
-    memFiles.set(rel, new TextDecoder().decode(bytes));
+    memFiles.set(rel, bytes.slice());
   },
   createFolder: async (_rel) => {},
   // fsio::list_dir_at: names one level below `rel`.
@@ -64,7 +68,9 @@ window.api = {
       .concat([...folders].map(name => ({ name, kind: 'folder', size: 0, mtime_ms: 0 })));
     return { entries, truncated: false };
   },
-  deleteEntry: async (rel) => { memFiles.delete(rel); },
+  deleteEntry: async (rel) => {
+    for (const k of [...memFiles.keys()]) if (k === rel || k.startsWith(rel + '/')) memFiles.delete(k);
+  },
   renameEntry: async (oldRel, newRel) => {
     const val = memFiles.get(oldRel);
     memFiles.delete(oldRel);
@@ -167,6 +173,83 @@ window.api = {
     assert('process is frozen with NODE_ENV=production', mod.procFrozen && mod.nodeEnv === 'production' && mod.envMutated === false);
   }
 
+  // ── 1b. Node behaviour bundled libraries count on ──────────────────────
+  {
+    const { Buffer, util, url, path, events: EventEmitter } = window.__jasperNodePolyfills;
+    const eq = (label, got, want) => assert(label, JSON.stringify(got) === JSON.stringify(want),
+      `got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
+    const hex = (...args) => Buffer.from(...args).toString('hex');
+
+    eq('Buffer.from latin1 / binary / ascii keep one byte per character',
+      [hex('\xff\x00a', 'latin1'), hex('\xff', 'binary'), hex('ab', 'ascii')], ['ff0061', 'ff', '6162']);
+    eq('Buffer utf16le both ways', [hex('a\u20ac', 'utf16le'), Buffer.from('6100ac20', 'hex').toString('ucs2')], ['6100ac20', 'a\u20ac']);
+    eq('Buffer.toString base64url', Buffer.from([0xfb, 0xff, 0x01]).toString('base64url') + '|' + Buffer.from([0xfb]).toString('base64url'), '-_8B|-w');
+    eq('Buffer.from base64 takes the url alphabet and no padding',
+      [hex('_-8', 'base64'), hex('_-8=', 'base64url'), hex('aGk', 'base64'), hex('aG\nk=', 'base64')], ['ffef', 'ffef', '6869', '6869']);
+    const hello = Buffer.from('hello hello');
+    eq('Buffer.indexOf text, bytes and numbers', [
+      hello.indexOf('llo'), hello.indexOf('llo', 3), hello.indexOf('llo', -3), hello.indexOf(Buffer.from('o h')),
+      hello.indexOf('hellp'), hello.indexOf(0x6f), hello.indexOf('6c6f', 'hex'), hello.indexOf('hello hello!'),
+    ], [2, 8, 8, 4, -1, 4, 3, -1]);
+    eq('Buffer.includes', [hello.includes('ell'), hello.includes('xyz'), hello.includes(0x68)], [true, false, true]);
+    eq('Buffer alloc and fill repeat the pattern', [
+      Buffer.alloc(5, 'ab').toString(), Buffer.alloc(3, 'ff00', 'hex').toString('hex'), Buffer.alloc(2, 7).toString('hex'),
+      Buffer.alloc(4).fill('xy', 1).toString('latin1'), Buffer.alloc(3).fill(1, 1, 2).toString('hex'),
+    ], ['ababa', 'ff00ff', '0707', '\0xyx', '000100']);
+
+    eq('util.promisify resolves the first value only', await util.promisify((cb) => cb(null, 'out', ''))(), 'out');
+    const custom = Object.assign(() => {}, { [util.promisify.custom]: async () => 'custom' });
+    eq('util.promisify.custom wins', [await util.promisify(custom)(), util.promisify.custom === Symbol.for('nodejs.util.promisify.custom')], ['custom', true]);
+
+    function Old() { EventEmitter.call(this); }
+    util.inherits(Old, EventEmitter);
+    function Lazy() {} // never calls the constructor
+    util.inherits(Lazy, EventEmitter);
+    class Modern extends EventEmitter { constructor() { super(); this.own = 1; } }
+    const heard = [];
+    for (const C of [Old, Lazy, Modern]) {
+      const a = new C();
+      const b = new C();
+      a.on('x', (v) => heard.push(C.name + v));
+      a.emit('x', 1);
+      b.emit('x', 2); // its own listeners, not a's
+      assert(`${C.name} is an EventEmitter`, a instanceof EventEmitter);
+    }
+    eq('util.inherits, bare inherits and class subclasses emit', heard, ['Old1', 'Lazy1', 'Modern1']);
+    const twice = new EventEmitter();
+    const order = [];
+    const fn = () => order.push('fn');
+    twice.on('x', fn).on('x', () => order.push('mid')).on('x', fn);
+    twice.off('x', fn);
+    twice.emit('x');
+    eq('off removes one registration, the latest', order, ['fn', 'mid']);
+
+    const parsed = url.parse('https://u:p%40@a.example:81/b/c?d=1&e=x%20y#h', true);
+    eq('url.parse path, auth and parsed query', [parsed.path, parsed.auth, parsed.query.d, parsed.query.e, url.parse('https://a/?d=1').query],
+      ['/b/c?d=1&e=x%20y', 'u:p@', '1', 'x y', 'd=1']);
+    eq('url.format builds from parts', [
+      url.format({ protocol: 'https', host: 'a.example', pathname: '/x' }),
+      url.format({ protocol: 'http:', hostname: 'h', port: 8080, pathname: 'p', query: { q: '1' }, hash: 'z' }),
+      url.format({ pathname: '/only', search: 'a=1' }),
+      url.format(url.parse('https://u:p@a.example/b?c=1#d')),
+      url.format(new URL('https://a.example/')),
+      url.format(url.parse('mailto:a@b.example')),
+    ], ['https://a.example/x', 'http://h:8080/p?q=1#z', '/only?a=1', 'https://u:p@a.example/b?c=1#d', 'https://a.example/', 'mailto:a@b.example']);
+    eq('file URLs round-trip', [
+      url.fileURLToPath('file:///a/b%20c.md'), url.fileURLToPath('file:///C:/v/x.md'),
+      url.pathToFileURL('/a/50% #1?.md').href, url.fileURLToPath(url.pathToFileURL('/a/50% #1?.md')),
+      url.pathToFileURL('C:\\v\\x.md').href,
+    ], ['/a/b c.md', 'C:/v/x.md', 'file:///a/50%25%20%231%3F.md', '/a/50% #1?.md', 'file:///C:/v/x.md']);
+    eq('path knows a Windows drive', [
+      path.isAbsolute('C:\\v'), path.isAbsolute('C:/v'), path.isAbsolute('c.md'), path.resolve('C:\\v', 'x.md'),
+      path.resolve('/a', 'D:/b', '../..', 'c'), path.normalize('C:\\v\\..\\..\\x'), path.dirname('C:/x'), path.parse('C:\\v\\x.md').root,
+    ], [true, true, false, 'C:/v/x.md', 'D:/c', 'C:/x', 'C:/', 'C:/']);
+    eq('path on Unix is unchanged', [
+      path.resolve('/a/b', '../c', './d'), path.resolve('a'), path.normalize('/a//b/../c/'), path.normalize('../a'), path.normalize('/'),
+      path.dirname('/a/b/'), path.dirname('/a'), path.dirname('/'), path.dirname('a'), path.dirname('a/b'), path.parse('/a/b.c').root,
+    ], ['/a/c/d', '/a', '/a/c/', '../a', '/', '/a', '/', '/', '.', 'a', '/']);
+  }
+
   // ── 2. Strictly vault-scoped fs / fs/promises & blocked OS modules ──────
   {
     const mod = _evalPlugin(`
@@ -185,6 +268,51 @@ window.api = {
     await mod.fsp.appendFile('Notes/Beta.md', '!');
     assert('fs/promises.writeFile + appendFile persist inside vault',
       (await mod.fsp.readFile('Notes/Beta.md', 'utf8')) === 'Written via fsp!');
+
+    // Options, binary data and removal, as in Node.
+    {
+      const { fs, fsp } = mod;
+      const { Buffer } = window.__jasperNodePolyfills;
+      const code = (p) => p.then(() => 'ok', (e) => e.code);
+      const bytes = async (p) => [...await fsp.readFile(p)];
+      await fsp.writeFile('.j/log', 'one');
+      await fsp.writeFile('.j/log', ' two', { flag: 'a' });
+      await new Promise((res, rej) => fs.writeFile('.j/log', ' three', { flag: 'a', encoding: 'utf8' }, (e) => (e ? rej(e) : res())));
+      assert("fs.writeFile flag 'a' appends", (await fsp.readFile('.j/log', 'utf8')) === 'one two three');
+      const kept = await code(fsp.writeFile('.j/log', 'gone', { flag: 'wx' }));
+      const racing = await Promise.all([1, 2].map((n) => code(fsp.writeFile('.j/lock', String(n), { flag: 'wx' }))));
+      assert("fs.writeFile flag 'wx' creates once and never replaces",
+        kept === 'EEXIST' && racing.join() === 'ok,EEXIST' && memFiles.get('.j/log') === 'one two three', kept + ' ' + racing);
+      assert('fs.writeFile refuses a flag it cannot honour',
+        (await code(fsp.writeFile('.j/log', 'x', { flag: 'r+' }))) === 'ERR_INVALID_ARG_VALUE' && memFiles.get('.j/log') === 'one two three');
+
+      await fsp.writeFile('.j/img', '/9j/', 'base64');
+      await new Promise((res, rej) => fs.writeFile('.j/img2', '\xff\x00', 'latin1', (e) => (e ? rej(e) : res())));
+      assert('fs.writeFile decodes the encoding it is given',
+        (await bytes('.j/img')).join() === '255,216,255' && (await bytes('.j/img2')).join() === '255,0');
+      assert('fs.readFile encodes a binary file',
+        (await fsp.readFile('.j/img', 'base64')) === '/9j/' && (await fsp.readFile('.j/img', { encoding: 'hex' })) === 'ffd8ff');
+      await fsp.writeFile('.j/view', new Uint16Array([0x4142, 0x4344]).subarray(1));
+      assert('fs.writeFile stores the bytes a view covers', (await bytes('.j/view')).join() === '68,67');
+
+      await Promise.all([fsp.appendFile('.j/img', new Uint8Array([65, 66])), fsp.appendFile('.j/img', Buffer.from([254]))]);
+      await fsp.appendFile('.j/new', new Uint8Array([1, 255]));
+      assert('fs.appendFile keeps raw bytes, overlapping calls included',
+        (await bytes('.j/img')).join() === '255,216,255,65,66,254' && (await bytes('.j/new')).join() === '1,255');
+
+      await fsp.writeFile('.j/cache/a', 'x');
+      const plain = await code(fsp.rm('.j/cache'));
+      const root = await code(fsp.rm('/vault', { recursive: true, force: true }));
+      const outside = await code(fsp.rm('/etc', { recursive: true, force: true }));
+      assert('fs.rm refuses a folder without recursive, the vault root and outside paths',
+        plain === 'ERR_FS_EISDIR' && root === 'EPERM' && outside === 'EACCES' && memFiles.has('.j/cache/a'), [plain, root, outside].join());
+      await fsp.rm('.j/cache', { recursive: true, force: true });
+      await new Promise((res, rej) => fs.rm('.j/log', { force: true }, (e) => (e ? rej(e) : res())));
+      const gone = [await code(fsp.rm('.j/cache')), await code(fsp.rm('.j/cache', { recursive: true, force: true }))];
+      const cbGone = await new Promise((res) => fs.rm('.j/cache', { force: true }, (e) => res(e ? e.code : 'ok')));
+      assert('fs.rm removes a tree, and only force forgives a missing path',
+        !memFiles.has('.j/cache/a') && !memFiles.has('.j/log') && gone.join() === 'ENOENT,ok' && cbGone === 'ok', gone.join() + cbGone);
+    }
 
     const st = await mod.fsp.stat('/vault/Notes/Alpha.md');
     const entries = await mod.fsp.readdir('Notes');

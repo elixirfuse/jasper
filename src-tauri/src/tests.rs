@@ -1321,6 +1321,10 @@ fn search_is_accent_and_translit_insensitive() {
     assert_eq!(crate::search::search_vault(dir.path(), &q).len(), 1);
     let q = crate::search::parse_query("strasse");
     assert_eq!(crate::search::search_vault(dir.path(), &q).len(), 1);
+    // Letters with two marks.
+    std::fs::write(dir.path().join("b.md"), "Phở Việt Nam tiệm\n").unwrap();
+    let q = crate::search::parse_query("pho Viet tiem");
+    assert_eq!(crate::search::search_vault(dir.path(), &q).len(), 1);
 }
 
 #[test]
@@ -1328,6 +1332,11 @@ fn resolver_matches_nfd_filename_with_nfc_link() {
     let files = ["caf\u{65}\u{301}.md"];
     assert_eq!(
         crate::metadata::resolve_target("caf\u{e9}", &files),
+        Some(files[0].to_string())
+    );
+    let files = ["Vie\u{323}\u{302}t.md"];
+    assert_eq!(
+        crate::metadata::resolve_target("Việt", &files),
         Some(files[0].to_string())
     );
 }

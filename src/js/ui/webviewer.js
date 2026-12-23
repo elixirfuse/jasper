@@ -14,22 +14,10 @@ let _wvEventsBound = false;
 let _wvOcclusionObserver = null;
 let _wvOccluded = false;
 
-const _WV_OVERLAY_IDS = [
-  'settings-modal',
-  'quick-switcher-modal',
-  'command-palette-modal',
-  'context-menu',
-  'publish-modal-overlay',
-  'vault-manager-modal',
-  'file-recovery-modal',
-  'new-note-modal',
-  'note-composer-confirm-modal',
-  'wv-clear-data-modal',
-  'help-modal',
-  'error-dialog',
-  'confirm-delete-dialog',
-  'prompt-dialog',
-];
+// The page is a native view above the DOM, so anything that opens over the
+// panes hides it. Matched by class, not id: many dialogs are built at runtime.
+const _WV_OVERLAYS = '.modal-overlay, .transfer-overlay, .publish-overlay, .modal-container, '
+  + '.slides-overlay, .image-lightbox, .context-menu, .plugin-menu';
 
 function isWebViewerEnabled() {
   return !!(state.corePluginStates && state.corePluginStates['web-viewer']);
@@ -53,10 +41,20 @@ function resolveWebViewerInput(raw) {
 }
 
 function _wvAnyOverlayVisible() {
-  return _WV_OVERLAY_IDS.some(id => {
-    const el = document.getElementById(id);
-    return el && !el.classList.contains('hidden') && el.style.display !== 'none';
-  });
+  // Never inside a pane or preview: rendered notes keep `class` and can name one.
+  return Array.from(document.querySelectorAll(_WV_OVERLAYS))
+    .some(el => !el.classList.contains('hidden') && el.style.display !== 'none'
+      && !el.closest('.workspace-leaf, .page-preview'));
+}
+
+// Webview labels are app-wide while leaf ids restart in every window: without
+// the window's label two windows shared one webview. webviewer.rs
+// (validate_label) allows 56 characters of [A-Za-z0-9_-].
+function _webViewerLabel(leafId) {
+  let win = '';
+  try { win = window.__TAURI__.window.getCurrentWindow().label; } catch (_) { /* no Tauri runtime */ }
+  const safe = s => String(s).replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `wv-${safe(win || 'main')}-${safe(leafId)}`.slice(0, 56);
 }
 
 function _syncWebViewerOcclusion() {
@@ -108,7 +106,8 @@ function _ensureWebViewerObservers() {
         if (st.label === p.label) {
           st.url = p.url || st.url;
           _updateWebViewerTabState(leafId, st.url, st.title, st.mode);
-          if (typeof addWebViewerHistoryItem === 'function') addWebViewerHistoryItem(st.url, st.title);
+          // st.title is still the previous page's; title-changed adds the real one.
+          if (typeof addWebViewerHistoryItem === 'function') addWebViewerHistoryItem(st.url, '');
           break;
         }
       }
@@ -121,7 +120,7 @@ function _ensureWebViewerObservers() {
           if (st.mode === 'reader') break;
           st.title = p.title || st.url || I18n.t('webviewer.new_tab');
           _updateWebViewerTabState(leafId, st.url, st.title, st.mode);
-          if (typeof addWebViewerHistoryItem === 'function' && st.url) addWebViewerHistoryItem(st.url, st.title);
+          if (typeof addWebViewerHistoryItem === 'function' && st.url) addWebViewerHistoryItem(st.url, p.title || '');
           break;
         }
       }
@@ -196,7 +195,7 @@ function _mountWebViewerLeaf(leafId, tab) {
   if (typeof disposeCanvasLeaf === 'function') disposeCanvasLeaf(leafId);
   viewEl?.classList.remove('hidden');
 
-  const label = 'wv-' + String(leafId).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
+  const label = _webViewerLabel(leafId);
   let st = _wvStates.get(leafId);
   if (!st) {
     st = { label, url: tab.url || 'about:blank', title: tab.title || I18n.t('webviewer.new_tab'), mode: tab.webMode || 'blank', zoom: 1.0, ro: null, vp: null, raf: 0 };
@@ -309,7 +308,7 @@ function navigateWebViewerLeaf(leafId, url) {
   _applyWebViewerModeDom(leafId, st.mode);
   _updateWebViewerTabState(leafId, st.url, st.url === 'about:blank' ? I18n.t('webviewer.new_tab') : st.url, st.mode);
   if (st.mode === 'webview') {
-    if (typeof addWebViewerHistoryItem === 'function') addWebViewerHistoryItem(st.url, st.title);
+    if (typeof addWebViewerHistoryItem === 'function') addWebViewerHistoryItem(st.url, '');
     _scheduleWebViewerBounds(leafId);
   } else if (window.__TAURI__) {
     api.webviewerSetVisible(st.label, false).catch(() => {});
@@ -327,9 +326,16 @@ async function _enterWebViewerReaderMode(leafId, st) {
   _updateWebViewerTabState(leafId, st.url, st.title, 'reader');
   if (window.__TAURI__) api.webviewerSetVisible(st.label, false).catch(() => {});
   if (readerEl) readerEl.innerHTML = `<p class="empty-state">${_escapeHtml(I18n.t('webviewer.loading_reader'))}</p>`;
+  // `st` belongs to the pane, not the tab. While the page loads the pane can
+  // show another web tab, which must not get this answer.
+  const activeTabId = () => findNodeById(state.workspace.root, leafId)?.activeTabId;
+  const tabId = activeTabId();
+  const url = st.url;
+  const isStale = () => st.mode !== 'reader' || st.url !== url
+    || _wvStates.get(leafId) !== st || activeTabId() !== tabId;
   try {
-    const page = await api.webviewerFetchReader(st.url);
-    if (st.mode !== 'reader') return;
+    const page = await api.webviewerFetchReader(url);
+    if (isStale()) return;
     st.title = page.title || st.title;
     _updateWebViewerTabState(leafId, page.url || st.url, st.title, 'reader');
     if (readerEl) {
@@ -339,6 +345,7 @@ async function _enterWebViewerReaderMode(leafId, st) {
       readerEl.innerHTML = `<h1>${_escapeHtml(st.title)}</h1>` + clean;
     }
   } catch (err) {
+    if (isStale()) return;
     if (readerEl) readerEl.innerHTML = `<p class="empty-state">${_escapeHtml(I18n.t('webviewer.reader_failed'))}</p>`;
   }
 }
@@ -395,6 +402,12 @@ async function saveActiveWebViewerToVault(leafIdOpt) {
       candidate = `${prefix}${baseTitle} ${n++}.md`;
     }
     const content = `---\nsource: "${String(page.url || st.url).replace(/"/g, '\\"')}"\n---\n\n# ${baseTitle}\n\n${mdBody}\n`;
+    // create_note needs the parent folder, and create_folder makes one level.
+    const parts = folder.split('/').filter(Boolean);
+    for (let i = 1; i <= parts.length; i++) {
+      try { await api.createFolder(parts.slice(0, i).join('/')); }
+      catch (e) { if (!e || e.code !== 'AlreadyExists') throw e; }
+    }
     await api.createNote(candidate, content);
     if (typeof reloadVaultTree === 'function') await reloadVaultTree();
     openFileInEditor(displayName(candidate), candidate, null, { newTab: true });

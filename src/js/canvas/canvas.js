@@ -64,8 +64,11 @@ function _canvasStateFor(leafId) {
   return CANVAS_STATE.get(leafId) || null;
 }
 
+// The counter keeps ids made in the same millisecond apart (a duplicate of
+// hundreds of cards): the parser drops a second node with an id it has seen.
+let _canvasIdSeq = 0;
 function _canvasMakeId(prefix) {
-  return prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  return prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 6) + '_' + (_canvasIdSeq++).toString(36);
 }
 
 function _rebuildCanvasIndexes(state) {
@@ -117,8 +120,10 @@ function requestCanvasFrame(state, opts) {
       _syncCanvasViewport(state);
       if (typeof _canvasSaveViewport === 'function') _canvasSaveViewport(state);
     }
-    if (nodesDirty || (vpDirty && (state.model.nodes || []).length > 40)) _syncCanvasNodes(state, { isRaf: true });
-    if (edgesDirty || (vpDirty && (state.model.edges || []).length > 40)) _syncCanvasEdges(state, vpDirty ? null : edgeSubset);
+    // Cards and edges are both culled by the number of cards, so both follow a pan.
+    const culls = (state.model.nodes || []).length > _CULL_NODE_THRESHOLD;
+    if (nodesDirty || (vpDirty && culls)) _syncCanvasNodes(state, { isRaf: true });
+    if (edgesDirty || (vpDirty && culls)) _syncCanvasEdges(state, vpDirty ? null : edgeSubset);
     if (typeof _syncCanvasInteractionLayer === 'function') _syncCanvasInteractionLayer(state);
     if (menuDirty && typeof _syncCanvasSelectionMenu === 'function') _syncCanvasSelectionMenu(state.leafId, state);
   });
@@ -237,7 +242,10 @@ function _canvasRevealScene(leafId, state) {
   const container = _leafEl(leafId, 'view-canvas');
   emptyEl?.classList.add('hidden');
   sceneEl?.classList.remove('hidden');
-  if (!state.wrapperEl && sceneEl) mountCanvasScene(leafId, sceneEl, container, state.model);
+  // A rebuilt workspace has a new scene element, and an empty board is not
+  // mounted by _loadCanvasTab: the state then still points at the old one.
+  // tabId and filePath stay as they are in the state.
+  if (sceneEl && state.wrapperEl !== sceneEl) mountCanvasScene(leafId, sceneEl, container, state.model);
 }
 
 function _canvasAddNode(leafId, createNode) {

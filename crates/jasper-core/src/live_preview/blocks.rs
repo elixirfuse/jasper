@@ -366,6 +366,9 @@ pub(super) fn parse_blocks(src: &str, mapper: &Utf16Mapper) -> BlockParseOutput 
     let mut excluded_bytes = Vec::new();
     let mut frontmatter = None;
     let mut i = 0usize;
+    // Shortest "```" / "~~~" run found to have no closer below. No later fence
+    // that long has one either, so each unclosed fence need not search again.
+    let mut unclosed = [usize::MAX; 2];
 
     // Frontmatter on line 0 (`---` ... `---` or `...`).
     if !lines.is_empty() && lines[0].text.trim_end() == "---" {
@@ -390,11 +393,13 @@ pub(super) fn parse_blocks(src: &str, mapper: &Utf16Mapper) -> BlockParseOutput 
 
         // 1. Fenced code block
         if let Some((f_char, f_len, lang)) = parse_fence_open(text) {
+            let shortest = &mut unclosed[usize::from(f_char == b'~')];
             let mut close_idx = None;
-            for (j, fl) in lines.iter().enumerate().skip(i + 1) {
-                if is_fence_close(fl.text, f_char, f_len) {
-                    close_idx = Some(j);
-                    break;
+            if f_len < *shortest {
+                close_idx =
+                    (i + 1..lines.len()).find(|&j| is_fence_close(lines[j].text, f_char, f_len));
+                if close_idx.is_none() {
+                    *shortest = f_len;
                 }
             }
             if let Some(c_idx) = close_idx {

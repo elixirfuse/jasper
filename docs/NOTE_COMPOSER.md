@@ -59,7 +59,7 @@ When `note_composer_template` points to a vault-relative `.md` file, `substitute
 - `{{date:FORMAT}}` / `{{date}}` — formatted using `local_now` (`[year, month, day, hour, minute, second]`) and per-vault `template_date_format` fallback (`YYYY-MM-DD`)
 - `{{time:FORMAT}}` / `{{time}}` — formatted using `local_now` and per-vault `template_time_format` fallback (`HH:mm`)
 
-Token replacement (`format_tokens`) supports `YYYY`, `YY`, `MM`, `DD`, `HH`, `mm`, `ss` iterated by Unicode scalar (`Vec<char>`) so multi-byte formats (such as CJK date separators) never panic.
+Token replacement (`periodic_notes::format_template_datetime`, the same tokens and `[literal]` escapes as in other templates, see [PERIODIC_NOTES.md](PERIODIC_NOTES.md)) iterates by Unicode scalar (`Vec<char>`) so multi-byte formats (such as CJK date separators) never panic.
 
 #### Subpath Link Retargeting on Extraction (`extract_section_at`)
 When extracting a selection from `Source.md` to `Target.md`, Jasper computes three link-retargeting passes outside fenced code blocks:
@@ -87,7 +87,7 @@ Target link strings respect the active `use_wikilinks` vault setting (`[[target_
 
 #### Web Viewer (`web-viewer`, default OFF)
 - Implemented across [src-tauri/src/webviewer.rs](../src-tauri/src/webviewer.rs), [src-tauri/src/commands/webviewer.rs](../src-tauri/src/commands/webviewer.rs), [src-tauri/src/nav_policy.rs](../src-tauri/src/nav_policy.rs), [src/js/ui/webviewer.js](../src/js/ui/webviewer.js), and [src/js/ui/webviewer_history.js](../src/js/ui/webviewer_history.js).
-- Mounts Tauri v2 native child webviews (`wv-<leafId>`) via `Window::add_child` inside `async fn` commands so DOM overlays cleanly trigger an occlusion guard (`MutationObserver` toggling `webviewer_set_visible`) and workspace leaf cloning re-attaches `ResizeObserver` bounds tracking.
+- Mounts Tauri v2 native child webviews (`wv-<window label>-<leafId>`: labels are app-wide, leaf ids are not) via `Window::add_child` inside `async fn` commands so DOM overlays cleanly trigger an occlusion guard (`MutationObserver` toggling `webviewer_set_visible`) and workspace leaf cloning re-attaches `ResizeObserver` bounds tracking.
 - Isolates untrusted web content via `capabilities/default.json` (`"webviews": ["main", "floating-*"]`, granting `wv-*` zero Tauri IPC access) and `classify_for_webview` (blocking `file:`, `javascript:`, `vbscript:`, `data:`, and app-internal origins inside `wv-*`).
 - Provides **Reader Mode** (`ureq` 15s timeout / 5 MiB cap + `ammonia` sanitization + `DOMPurify`), **Save to Vault** (`JasperTurndown` conversion with `source:` YAML frontmatter written to `webviewer_markdown_folder`), a persistent **Web History** sidebar view (`webviewer-history`, capped at 1,000 items in `localStorage`), and external `http(s)` link routing from both Live Preview and Reading View (`editor_ui.js`, `webviewer.js`).
 
@@ -130,7 +130,7 @@ Target link strings respect the active `use_wikilinks` vault setting (`[[target_
 | [src-tauri/src/note_merge.rs](../src-tauri/src/note_merge.rs) | `merge_single_text`, `merge_single_note_at`, `apply_composer_template_file`, `join_bodies_auto`, and multi-select `merge_notes_at` + unit tests |
 | [src-tauri/src/note_extract.rs](../src-tauri/src/note_extract.rs) | `ExtractRequest`, `ExtractReport`, `utf16_to_byte_offset`, `extract_section_at` (subpath link rewriting across slice/source/vault) + unit tests |
 | [src-tauri/src/commands/merge.rs](../src-tauri/src/commands/merge.rs) | Tauri commands `merge_notes` (single & multi-note) and `extract_note_section` with File Recovery pre-images & cache updates |
-| [src-tauri/src/commands/templates/engine.rs](../src-tauri/src/commands/templates/engine.rs) | `substitute_composer_template`, `format_tokens` + unit tests |
+| [src-tauri/src/commands/templates/engine.rs](../src-tauri/src/commands/templates/engine.rs) | `substitute_composer_template` + unit tests |
 | [src-tauri/src/metadata/rewriter.rs](../src-tauri/src/metadata/rewriter.rs) & [mod.rs](../src-tauri/src/metadata/mod.rs) | Generic `rewrite_links_matcher` supporting `(bare, subpath)` vault-wide link retargeting |
 | [src-tauri/src/vault_config.rs](../src-tauri/src/vault_config.rs) | Defaults, range/path validation, and unit tests for the 8 core plugin vault config keys |
 | [src-tauri/src/obsidian_import.rs](../src-tauri/src/obsidian_import.rs) | Imports `note-composer.json`, `zk-prefixer.json`, `webviewer.json` and maps Obsidian plugin/command IDs |

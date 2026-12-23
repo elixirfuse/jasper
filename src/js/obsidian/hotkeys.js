@@ -8,11 +8,16 @@
 // ── Keymap / keyboard utilities ───────────────────────────────────────
 
 const Keymap = {
+  // Where a click or key press should open something, for getLeaf(): a
+  // PaneType, or false for the current pane.
   isModEvent(evt) {
-    return (evt.metaKey || evt.ctrlKey);
+    if (!evt) return false;
+    const mod = evt.metaKey || evt.ctrlKey;
+    if (mod && evt.altKey) return evt.shiftKey ? 'window' : 'split';
+    return mod || evt.button === 1 ? 'tab' : false;
   },
   isModifier(evt, mod) {
-    if (mod === 'Mod') return this.isModEvent(evt);
+    if (mod === 'Mod') return !!(evt.metaKey || evt.ctrlKey);
     if (mod === 'Ctrl') return evt.ctrlKey;
     if (mod === 'Meta') return evt.metaKey;
     if (mod === 'Alt') return evt.altKey;

@@ -150,4 +150,11 @@ mod tests {
         // A path-like term is not a regex.
         assert_eq!(parse_query("/usr/bin").terms, ["/usr/bin"]);
     }
+
+    #[test]
+    fn a_slash_term_with_unsupported_syntax_is_searched_as_typed() {
+        let q = parse_query("/(A|b)/");
+        assert!(q.regexes.is_empty());
+        assert_eq!(q.terms, ["/(a|b)/"]);
+    }
 }

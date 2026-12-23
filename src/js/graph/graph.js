@@ -608,9 +608,10 @@ function disposeGraphLeaf(leafId) {
 async function playGraphTimelapse(leafId) {
   const st = _graphStateFor(leafId);
   if (!st || !window.__TAURI__) return;
-  clearInterval(st.timelapse);
   const times = await api.getFileTimes().catch(() => null);
   if (!times) return;
+  // After the await: two quick clicks both wait above, and each starts a replay.
+  clearInterval(st.timelapse);
   const order = st.nodes.map(n => n.path)
     .sort((a, b) => (times[a] || 0) - (times[b] || 0));
   const step = Math.max(1, Math.ceil(order.length / 100));
@@ -621,13 +622,14 @@ async function playGraphTimelapse(leafId) {
     shown += step;
     const done = shown >= order.length || !st.canvas?.isConnected;
     if (done) {
-      clearInterval(st.timelapse);
+      clearInterval(timer);
+      if (st.timelapse === timer) st.timelapse = null;
       st.revealed = null;
     }
     _applyGraphFilter(st);
     st.alpha = Math.max(st.alpha, 0.3);
     _kickGraph(st);
   };
-  st.timelapse = setInterval(tick, 100);
+  const timer = st.timelapse = setInterval(tick, 100);
   tick();
 }

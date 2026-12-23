@@ -184,7 +184,7 @@ pub fn parse_op(toks: &[String]) -> Option<VaultOp> {
         toks[1..].iter().find_map(|t| {
             t.split_once('=')
                 .filter(|(key, _)| *key == k)
-                .map(|(_, v)| unquote(v))
+                .map(|(_, v)| super::args::strip_quotes(v))
         })
     };
     let flag = |k: &str| toks[1..].iter().any(|t| t == k);
@@ -287,13 +287,6 @@ pub fn parse_op(toks: &[String]) -> Option<VaultOp> {
     Some(built.unwrap_or_else(|missing| {
         VaultOp::Usage(format!("error: {verb} needs {missing}=\n{CLI_HELP}"))
     }))
-}
-
-fn unquote(v: &str) -> String {
-    v.strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .unwrap_or(v)
-        .to_owned()
 }
 
 /// Template settings from the vault config (folder, date fmt, time fmt).

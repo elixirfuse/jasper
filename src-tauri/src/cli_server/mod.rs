@@ -108,10 +108,9 @@ fn register_cli_for_platform(exe: &std::path::Path) -> Result<String, String> {
 #[cfg(unix)]
 fn install_symlink(exe: &std::path::Path, target: &std::path::Path) -> Result<(), String> {
     use std::os::unix::fs::symlink;
-    if target.exists() {
-        let meta = target
-            .symlink_metadata()
-            .map_err(|e| format!("stat {target:?}: {e}"))?;
+    // Not `exists()`: that follows the link, and a link left behind by a moved
+    // or deleted app points at nothing.
+    if let Ok(meta) = target.symlink_metadata() {
         if !meta.is_symlink() {
             return Err(format!(
                 "{target:?} already exists and is not a symlink — refusing to replace it.\n\
@@ -137,10 +136,7 @@ fn install_symlink(exe: &std::path::Path, target: &std::path::Path) -> Result<()
                 return Err(format!("read_link {target:?}: {e}"));
             }
         }
-    }
-    // Remove the existing symlink (or stale file we already validated).
-    if target.exists() {
-        let _ = std::fs::remove_file(target);
+        std::fs::remove_file(target).map_err(|e| format!("remove {target:?}: {e}"))?;
     }
     symlink(exe, target).map_err(|e| format!("symlink {target:?}: {e}"))?;
     Ok(())
@@ -154,8 +150,8 @@ fn install_symlink(exe: &std::path::Path, target: &std::path::Path) -> Result<()
 /// replays them through the same handlers used for the live event listeners.
 ///
 /// Also drains OS-originated "open external file" events queued for THIS
-/// window (only the primary window receives them; draining marks it ready for
-/// live delivery). They use the same `cli://open-vault`/`cli://open-file`
+/// window (or, for the primary one, for a window that is gone; draining marks it
+/// ready for live delivery). They use the same `cli://open-vault`/`cli://open-file`
 /// shape, so the frontend replays them through the same handlers.
 #[tauri::command]
 pub fn take_pending_cli_events(

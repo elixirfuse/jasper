@@ -172,6 +172,10 @@ fn every_nesting_shape_at_the_depth_limit_fits_a_small_stack() {
         ("<div><span>", "</span></div>"),
         ("<h1><a href=\"x\">", "</a></h1>"),
         ("<pre><code>", "</code></pre>"),
+        ("<x-a><div>", "</div></x-a>"),
+        ("<ul><li><font><div>", "</div></font></li></ul>"),
+        ("<a href=\"x\"><div>", "</div></a>"),
+        ("<mark><p>", "</p></mark>"),
     ] {
         let html = format!("{}deep{}", open.repeat(depth), close.repeat(depth));
         let md = on_small_stack(move || html_to_markdown(&html));
@@ -213,4 +217,31 @@ fn heading_continues_the_render_depth() {
     );
     let md = on_small_stack(move || html_to_markdown(&html));
     assert!(md.contains("deepheading"));
+}
+
+#[test]
+fn blocks_below_many_inline_wrappers_stay_separate() {
+    let html = format!(
+        "{}{}{}",
+        "<x-a>".repeat(200),
+        "<p>word</p>".repeat(20_000),
+        "</x-a>".repeat(200)
+    );
+    let md = on_small_stack(move || html_to_markdown(&html));
+    assert_eq!(md.split("\n\n").filter(|p| *p == "word").count(), 20_000);
+}
+
+#[test]
+fn nested_emphasis_around_many_paragraphs_does_not_amplify() {
+    // Each paragraph gets its own markers; one pair per nesting level
+    // would multiply the output by the nesting depth.
+    let html = format!(
+        "{}{}{}",
+        "<b><i>".repeat(100),
+        "x<br><br>".repeat(5_000),
+        "</i></b>".repeat(100)
+    );
+    let md = html_to_markdown(&html);
+    assert_eq!(md.matches('x').count(), 5_000);
+    assert!(md.len() < html.len() * 4, "{} bytes", md.len());
 }

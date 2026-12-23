@@ -90,7 +90,7 @@ impl FormatExporter for JsonExporter {
                 opts.wikilink_mode,
                 FrontmatterMode::Strip,
                 None,
-                &mut |vault_rel, _| vault_rel.to_string(),
+                &mut |vault_rel, _| Some(vault_rel.to_string()),
             );
             notes.push(ExportedJsonNote {
                 path: entry.rel_path.clone(),

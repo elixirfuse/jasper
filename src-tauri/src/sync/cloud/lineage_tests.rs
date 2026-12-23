@@ -110,3 +110,39 @@ fn a_long_chain_is_given_up_on_and_a_dead_remote_is_an_error() {
     );
     assert!(asked.is_err());
 }
+
+/// A wrote `mine` on top of its version 7 while B went from 8 to 10, and none
+/// of A's can be told to be in B's chain, whose version 8 is `eight`.
+fn split(eight: Option<Option<String>>) -> Option<String> {
+    let store = MemStore::new();
+    let put = |dev: &str, n: u64, prev: Option<String>, hash: &[u8]| {
+        let mut header = header(prev);
+        header.hash = hash_hex(hash);
+        let key = version_key(dev, &path_key(PATH), &id(n));
+        store.put(&key, &encode(&header, hash)).unwrap();
+    };
+    put(A, 7, None, b"7");
+    put(A, 9, Some(id(7)), b"9");
+    if let Some(prev) = eight {
+        put(B, 8, prev, b"8");
+    }
+    let mine = Origin {
+        id: id(9),
+        dev: A.into(),
+        hash: hash_hex(b"9"),
+    };
+    let devices = [A.to_owned(), B.to_owned()];
+    let header = header(Some(id(8)));
+    common(&store, &devices, PATH, &entry(id(10), B), &header, &mine)
+        .unwrap()
+        .map(|origin| origin.id)
+}
+
+#[test]
+fn a_version_known_to_be_unseen_is_never_merged_against() {
+    assert_eq!(split(Some(Some(id(7)))), Some(id(7)));
+    // B's file began with version 8: the two share nothing.
+    assert_eq!(split(Some(None)), None);
+    // Version 8 is gone. Whether B had 7 cannot be told, but it had no 9.
+    assert_eq!(split(None), Some(id(7)));
+}

@@ -153,7 +153,9 @@ fn parse_asset_link(
 
 fn is_url(path: &str) -> bool {
     let trimmed = path.trim().to_lowercase();
-    trimmed.starts_with("https:") || trimmed.starts_with("data:") || trimmed.starts_with("blob:")
+    ["http:", "https:", "data:", "blob:"]
+        .iter()
+        .any(|scheme| trimmed.starts_with(scheme))
 }
 
 fn basename(path: &str) -> String {
@@ -339,5 +341,18 @@ mod tests {
         let (content, assets) = convert("`![x](../assets/a.png)`");
         assert_eq!(content, "`![x](../assets/a.png)`");
         assert!(assets.is_empty());
+    }
+
+    #[test]
+    fn web_links_with_an_assets_path_are_not_graph_files() {
+        for link in [
+            "![logo](http://example.com/assets/logo.png)",
+            "![logo](HTTP://example.com/assets/logo.png)",
+            "![logo](https://example.com/assets/logo.png)",
+        ] {
+            let result = convert_asset_links(link, Some(&|_: &AssetRef| Some("x.png".into())));
+            assert_eq!(result.content, link);
+            assert!(result.assets.is_empty(), "{link}");
+        }
     }
 }

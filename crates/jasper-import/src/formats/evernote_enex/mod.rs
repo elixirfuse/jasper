@@ -417,34 +417,16 @@ impl<'a> EnexRun<'a> {
         bytes: &[u8],
         times: FileTimes,
     ) -> Option<String> {
-        let clean = util::sanitize_file_name(name, folder);
-        let desired = metadata::join_path(folder, &clean);
+        let clean = util::sanitize_attachment_name(name, folder);
         match self.duplicates {
             DuplicateHandling::CreateCopy => {
                 let free = self.base.unique_path(self.vault, folder, &clean);
                 let final_name = crate::vault::base_name(&free).to_string();
                 self.write_attachment_reported(folder, &final_name, bytes, times)
             }
-            DuplicateHandling::Skip => {
-                if self.vault.exists(&desired) {
-                    // Reuse an identical file; a different one gets a
-                    // sibling (the reference's verdicts).
-                    if self
-                        .vault
-                        .read_file(&desired)
-                        .map(|old| old == bytes)
-                        .unwrap_or(false)
-                    {
-                        return Some(desired);
-                    }
-                    let free = self.base.unique_path(self.vault, folder, &clean);
-                    let final_name = crate::vault::base_name(&free).to_string();
-                    self.write_attachment_reported(folder, &final_name, bytes, times)
-                } else {
-                    self.write_attachment_reported(folder, &clean, bytes, times)
-                }
-            }
-            DuplicateHandling::Update => {
+            // The generic writer looks through `name 1`, `name 2`, ... too,
+            // so a re-import finds every copy the first one wrote.
+            DuplicateHandling::Skip | DuplicateHandling::Update => {
                 self.write_attachment_reported(folder, &clean, bytes, times)
             }
         }

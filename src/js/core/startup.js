@@ -218,6 +218,7 @@ async function bootOpenVault(target) {
     throw err;
   }
   state.activeVaultId = target.id;
+  state.activeVaultPath = target.path;
   state.vaultOpen = true;
   if (typeof updateVaultNameLabel === 'function') updateVaultNameLabel(target.path);
   reconcileVaultTree(nodes);

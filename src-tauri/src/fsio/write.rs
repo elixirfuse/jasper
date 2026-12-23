@@ -5,7 +5,8 @@ use super::{RenameResult, VaultError, MAX_BINARY_FILE_SIZE, MAX_TEXT_FILE_SIZE};
 use jasper_core::vault_io::open_regular_file;
 
 use crate::security::{
-    node_for, rel_of, resolve_in_vault, validate_new_name, validate_new_path, FileNode,
+    ensure_parent_dirs, node_for, rel_of, resolve_in_vault, validate_new_name, validate_new_path,
+    FileNode,
 };
 
 /// Write temp-then-rename so a crash of the app never leaves a half-written
@@ -294,6 +295,22 @@ pub fn create_note_at(
     node_for(root, &abs)
 }
 
+/// Put a note back from its history: over the file if it is there, else as a
+/// new one, with any folder that is gone too. Not for a save, which must not
+/// bring back a note that was deleted meanwhile. Returns the text it replaced,
+/// like [`replace_file_at`].
+pub fn restore_note_at(
+    root: &Path,
+    rel: &str,
+    contents: &str,
+) -> Result<Option<String>, VaultError> {
+    ensure_parent_dirs(root, rel)?;
+    if resolve_in_vault(root, rel)?.exists() {
+        return replace_file_at(root, rel, contents, None, None);
+    }
+    create_note_at(root, rel, contents, None).map(|_| None)
+}
+
 /// Atomically claim a collision-free path near `desired`: try `desired`, then
 /// `stem-2.ext`, `stem-3.ext`, … using `create_new` (O_EXCL) so two concurrent
 /// writers can never claim the same name (closes the check-then-write TOCTOU).
@@ -465,7 +482,7 @@ pub fn rename_at(root: &Path, from: &str, to: &str) -> Result<RenameResult, Vaul
 }
 
 /// Whether the folder of `path` lists an entry spelled exactly like it.
-fn has_exact_name(path: &Path) -> std::io::Result<bool> {
+pub(crate) fn has_exact_name(path: &Path) -> std::io::Result<bool> {
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Ok(false);
     };

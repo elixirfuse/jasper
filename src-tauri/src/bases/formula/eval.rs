@@ -121,9 +121,35 @@ pub fn eval_formula(text: &str, ctx: &FormulaContext) -> Result<Value, BaseParse
     eval_expr(&expr, ctx)
 }
 
+/// Most significant digits an f64 carries unchanged. Longer digit runs are
+/// ids, not quantities, and would come back altered.
+const MAX_PLAIN_DIGITS: usize = 15;
+
+/// `text` as a number if it is written as a plain decimal (`5`, `-2`,
+/// `10.50`). Stricter than `parse::<f64>()`, which also takes `inf`, `nan`,
+/// `1e5` and `+1555...`, and turns `007` into 7: those stay text, because
+/// showing the value again would change what the note says.
+fn plain_number(text: &str) -> Option<f64> {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    let (int, frac) = digits.split_once('.').unwrap_or((digits, "0"));
+    let all_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !all_digits(int) || !all_digits(frac) || (int.len() > 1 && int.starts_with('0')) {
+        return None;
+    }
+    if digits.bytes().filter(u8::is_ascii_digit).count() > MAX_PLAIN_DIGITS {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// Frontmatter is stored as text; give numbers and booleans back their type,
+/// or `rating > 5` compares `"10"` with `"5"` and `if(done, ...)` takes the
+/// text `"false"` for true.
 fn frontmatter_value(ctx: &FormulaContext, field: &str) -> Value {
-    match ctx.frontmatter.get(field) {
-        Some(v) => Value::Str(v.clone()),
+    match ctx.frontmatter.get(field).map(String::as_str) {
+        Some("true") => Value::Bool(true),
+        Some("false") => Value::Bool(false),
+        Some(v) => plain_number(v).map_or_else(|| Value::Str(v.to_string()), Value::Number),
         None => Value::Null,
     }
 }
@@ -201,7 +227,9 @@ fn call_method(base: &Value, method: &str, args: &[Value]) -> Result<Value, Base
         (Value::List(items), "isEmpty") => Ok(Value::Bool(items.is_empty())),
         (Value::List(items), "contains") => {
             let needle = args.first().cloned().unwrap_or(Value::Null);
-            Ok(Value::Bool(items.contains(&needle)))
+            Ok(Value::Bool(items.iter().any(|i| {
+                *i == needle || (is_typed_text_pair(i, &needle) && loose_eq(i, &needle))
+            })))
         }
         (Value::Number(n), "round") => {
             let raw = if args.is_empty() {
@@ -227,6 +255,13 @@ fn call_method(base: &Value, method: &str, args: &[Value]) -> Result<Value, Base
             Ok(Value::Str(format!("{n:.digits$}")))
         }
         (Value::Null, "isEmpty") => Ok(Value::Bool(true)),
+        (Value::Number(_) | Value::Bool(_), "isEmpty") => Ok(Value::Bool(false)),
+        // A frontmatter `zip: 90210` is a number here, but its author may
+        // well treat it as text.
+        (
+            Value::Number(_) | Value::Bool(_),
+            "contains" | "startsWith" | "endsWith" | "lower" | "upper",
+        ) => call_method(&Value::Str(base.display_string()), method, args),
         _ => Err(BaseParseError::Formula(format!(
             "unsupported method '{method}' for this value type"
         ))),
@@ -303,6 +338,16 @@ fn index_value(base: &Value, idx: &Value) -> Result<Value, BaseParseError> {
     }
 }
 
+/// A number or boolean on one side and text on the other: `rating` (10 in the
+/// frontmatter) against a quoted `"10"`.
+fn is_typed_text_pair(a: &Value, b: &Value) -> bool {
+    matches!(
+        (a, b),
+        (Value::Number(_) | Value::Bool(_), Value::Str(_))
+            | (Value::Str(_), Value::Number(_) | Value::Bool(_))
+    )
+}
+
 /// Loose equality: exact match first, else fall back to comparing display
 /// strings (so `1 == "1"` and `true == "true"` behave like the deep-dive
 /// card's `gW.looseEquals` cross-type fallback, without pulling in the full
@@ -315,6 +360,10 @@ fn loose_eq(a: &Value, b: &Value) -> bool {
     // numbers/bools/dates/lists keep exact semantics.
     match (a, b) {
         (Value::Str(x), Value::Str(y)) => fold_marks(x) == fold_marks(y),
+        // `version: 1.10` is the number 1.1 but must still equal "1.10".
+        (Value::Number(n), Value::Str(s)) | (Value::Str(s), Value::Number(n)) => {
+            plain_number(s) == Some(*n)
+        }
         _ => false,
     }
 }

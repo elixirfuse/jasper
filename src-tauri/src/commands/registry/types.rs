@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::VaultEntry;
@@ -41,18 +43,26 @@ pub struct VaultRegistryView {
     /// Temporary "open file from outside the vault" entry (see
     /// [`VaultEntry::temporary`]); lets the vault manager label it.
     pub temporary: bool,
+    /// Open in the calling window. `open` also covers the other windows.
+    pub here: bool,
 }
 
-impl From<(&String, &VaultEntry)> for VaultRegistryView {
-    fn from((id, e): (&String, &VaultEntry)) -> Self {
-        VaultRegistryView {
+/// The whole registry as the window showing `active_id` sees it.
+pub(crate) fn registry_view(
+    vaults: &BTreeMap<String, VaultEntry>,
+    active_id: Option<&str>,
+) -> Vec<VaultRegistryView> {
+    vaults
+        .iter()
+        .map(|(id, e)| VaultRegistryView {
             id: id.clone(),
             path: e.path.clone(),
             ts: e.ts,
             open: e.open,
             temporary: e.temporary,
-        }
-    }
+            here: active_id == Some(id.as_str()),
+        })
+        .collect()
 }
 
 /// Result of [`add_vault`]: the (possibly dedup-resolved) id and its path.

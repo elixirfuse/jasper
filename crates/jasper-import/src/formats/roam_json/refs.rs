@@ -9,6 +9,7 @@
 //! shortest-match semantics as the source expressions.
 
 use crate::scan::{ForwardFind, SearchMemo};
+use std::collections::HashMap;
 
 /// A word character, as `\w` spells it (ASCII letters, digits, underscore).
 fn is_word(c: char) -> bool {
@@ -24,10 +25,47 @@ pub(crate) fn looks_like_block_id(text: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
+/// End of the `[A-Za-z0-9_-]+` run at `start` when `))` closes it: a Roam
+/// id, whatever its length (a daily page's is ten characters).
+fn block_id_end(input: &str, start: usize) -> Option<usize> {
+    let run = input.as_bytes()[start..]
+        .iter()
+        .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        .count();
+    (run > 0 && input[start + run..].starts_with("))")).then_some(start + run)
+}
+
+/// Every balanced `open`..`close` pair that stands on one line, as opener
+/// position to closer position. One pass, so nesting stays linear.
+fn matching_pairs(input: &str, open: &str, close: &str) -> HashMap<usize, usize> {
+    let mut pairs = HashMap::new();
+    let mut openers: Vec<usize> = Vec::new();
+    let bytes = input.as_bytes();
+    let mut at = 0usize;
+    while at < bytes.len() {
+        if bytes[at..].starts_with(open.as_bytes()) {
+            openers.push(at);
+            at += open.len();
+        } else if bytes[at..].starts_with(close.as_bytes()) {
+            if let Some(opener) = openers.pop() {
+                pairs.insert(opener, at);
+            }
+            at += close.len();
+        } else {
+            if bytes[at] == b'\n' {
+                openers.clear();
+            }
+            at += 1;
+        }
+    }
+    pairs
+}
+
 /// The ids of every `((uid))` shape in `input`, in order
 /// (`extractBlockReferenceUIDs`). The reference expression is
 /// `\(\(\b(.*?)\b\)\)`: the content must begin and end on a word
-/// character, and the match is the shortest one that does.
+/// character, and the match is the shortest one that does. Content made
+/// only of id characters also matches with a hyphen at its edges.
 pub(crate) fn extract_block_reference_uids(input: &str) -> Vec<String> {
     let mut uids = Vec::new();
     scan_block_refs(input, |_, uid| {
@@ -63,8 +101,8 @@ pub(crate) fn scan_block_refs(
         // character (the `(` before it never is).
         let wordy_start = start < bytes.len() && input[start..].chars().next().is_some_and(is_word);
         // Shortest content ending on a word character and followed by `))`.
-        let mut matched = None;
-        if wordy_start {
+        let mut matched = block_id_end(input, start);
+        if matched.is_none() && wordy_start {
             matched = closer.find(start + 1, bytes.len(), |from| {
                 let mut probe = from;
                 while probe < bytes.len() {
@@ -418,17 +456,24 @@ pub(crate) fn scan_bare_tags(
     out
 }
 
+/// Longest title with brackets in it that is looked up: every opener of a
+/// deep nest looks up its own, and hashing them unbounded was quadratic.
+const MAX_NESTED_TITLE_BYTES: usize = 4096;
+
 /// Rewrite every `[[name]]` through `visit(whole, component_guard, name)`.
 /// `component_guard` is true when `{{` sits immediately before the
 /// brackets (a component argument, not a page reference) — the whole match
 /// is then left alone and the scan resumes after it. Names cannot span a
-/// newline (the source `.*?` cannot).
+/// newline (the source `.*?` cannot). A name ends at the first `]]`, unless
+/// `is_page` knows the balanced one (`[[[[Claim]] - text]]`).
 pub(crate) fn scan_wikilinks(
     input: &str,
+    is_page: impl Fn(&str) -> bool,
     mut visit: impl FnMut(&str, bool, &str) -> Option<String>,
 ) -> String {
     let mut out = String::with_capacity(input.len());
     let bytes = input.as_bytes();
+    let balanced = matching_pairs(input, "[[", "]]");
     // Shared closer and newline searches: per-opener searches of the rest
     // of the block were quadratic over many unclosed `[[`.
     let mut closer = ForwardFind::new("]]");
@@ -470,6 +515,15 @@ pub(crate) fn scan_wikilinks(
             at += 1;
             continue;
         }
+        let close = balanced
+            .get(&at)
+            .copied()
+            .filter(|full| {
+                *full > close
+                    && full - at <= MAX_NESTED_TITLE_BYTES
+                    && is_page(&input[at + 2..*full])
+            })
+            .unwrap_or(close);
         let name = &input[at + 2..close];
         let whole = &input[at..close + 2];
         match visit(whole, false, name) {
@@ -749,26 +803,29 @@ fn find_word_left(from: usize, to: usize, word: &str, input: &str) -> Option<usi
 /// rest of its line, which was quadratic on a long line of them.
 struct YoutubeScan {
     newline: ForwardFind<'static>,
+    open: ForwardFind<'static>,
+    close: ForwardFind<'static>,
     video: SearchMemo,
     http: SearchMemo,
     youtu: SearchMemo,
-    close: SearchMemo,
 }
 
 impl YoutubeScan {
     fn new() -> Self {
         Self {
             newline: ForwardFind::new("\n"),
+            open: ForwardFind::new("{{"),
+            close: ForwardFind::new("}}"),
             video: SearchMemo::new(),
             http: SearchMemo::new(),
             youtu: SearchMemo::new(),
-            close: SearchMemo::new(),
         }
     }
 }
 
 /// `(match end, url)` of `{{.*?\bvideo\b.*?(\bhttp.*?\byoutu.*?)}}`,
-/// everything on one line.
+/// everything on one line and inside one component: past a `}}` or another
+/// `{{` it would take in whatever stands before the player.
 fn youtube_at<'a>(input: &'a str, at: usize, scan: &mut YoutubeScan) -> Option<(usize, &'a str)> {
     let line_end = scan.newline.find(input, at).unwrap_or(input.len());
     let video = scan.video.find(at, line_end, |from| {
@@ -781,14 +838,16 @@ fn youtube_at<'a>(input: &'a str, at: usize, scan: &mut YoutubeScan) -> Option<(
     let youtu = scan.youtu.find(http, line_end, |from| {
         find_word_left(from, line_end, "youtu", input)
     })?;
-    let close = scan.close.find(youtu + "youtu".len(), line_end, |from| {
-        input[from..line_end].find("}}").map(|p| from + p)
-    })?;
+    let close = scan.close.find(input, at + 2).filter(|c| *c < line_end)?;
+    if youtu > close || scan.open.find(input, at + 2).is_some_and(|o| o < youtu) {
+        return None;
+    }
     Some((close + 2, &input[http..close]))
 }
 
 /// Rewrite `![](https://twitter.com/...)`-style status links: a tweet URL
-/// becomes an embed of itself.
+/// becomes an embed of itself. One that is already a link's target
+/// (`](url)`, `<url>`) stays.
 pub(crate) fn replace_tweets(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut at = 0usize;
@@ -800,7 +859,8 @@ pub(crate) fn replace_tweets(input: &str) -> String {
             at += step;
             continue;
         }
-        match tweet_at(input, at) {
+        let is_target = input[..at].ends_with("](") || input[..at].ends_with('<');
+        match tweet_at(input, at).filter(|_| !is_target) {
             Some(end) => {
                 out.push_str("![](");
                 out.push_str(&input[at..end]);
@@ -868,13 +928,85 @@ fn tweet_at(input: &str, at: usize) -> Option<usize> {
 
 /// `__text__` becomes `*text*` and `^^text^^` becomes `==text==`
 /// (reference emphasis and highlight spells the destination rewrites).
-/// The inner text is the shortest run on one line.
+/// The inner text is the shortest run on one line. Marks inside a link, a
+/// block reference or a URL are part of its name.
 pub(crate) fn convert_emphasis(input: &str) -> String {
     let bolded = convert_pair(input, "__", "*");
     convert_pair(&bolded, "^^", "==")
 }
 
+/// The `(start, end)` ranges of links, link targets, block references and
+/// bare URLs, in order and without overlap.
+fn link_spans(input: &str, marker: &str) -> Vec<(usize, usize)> {
+    let brackets = matching_pairs(input, "[[", "]]");
+    let parens = matching_pairs(input, "(", ")");
+    let bytes = input.as_bytes();
+    let mut spans = Vec::new();
+    let mut at = 0usize;
+    while at < bytes.len() {
+        let rest = &bytes[at..];
+        let end = if rest.starts_with(b"[[") {
+            brackets.get(&at).map(|close| close + 2)
+        } else if rest.starts_with(b"](") {
+            parens.get(&(at + 1)).map(|close| close + 1)
+        } else if rest.starts_with(b"((") {
+            block_id_end(input, at + 2).map(|close| close + 2)
+        } else if rest.starts_with(b"https://") || rest.starts_with(b"http://") {
+            Some(url_end(input, at, marker))
+        } else {
+            None
+        };
+        match end {
+            Some(end) => {
+                spans.push((at, end));
+                at = end;
+            }
+            None => at += 1,
+        }
+    }
+    spans
+}
+
+/// End of the bare URL at `at`: up to whitespace, a delimiter, or a `)` it
+/// did not open.
+fn url_end(input: &str, at: usize, marker: &str) -> usize {
+    let mut depth = 0usize;
+    let len = input[at..]
+        .find(|c: char| match c {
+            '(' => {
+                depth += 1;
+                false
+            }
+            ')' if depth == 0 => true,
+            ')' => {
+                depth -= 1;
+                false
+            }
+            _ => c.is_whitespace() || matches!(c, '<' | '>' | '"' | '[' | ']' | '{' | '}'),
+        })
+        .unwrap_or(input.len() - at);
+    // `__https://e.com/x__`: a mark at the end without a partner in the URL
+    // closes the emphasis around it.
+    let url = input[at..at + len].trim_end_matches(['.', ',', ';', ':', '!', '?']);
+    if url.ends_with(marker) && url.matches(marker).count() % 2 == 1 {
+        return at + url.len() - marker.len();
+    }
+    at + len
+}
+
 fn convert_pair(input: &str, marker: &str, replacement: &str) -> String {
+    if !input.contains(marker) {
+        return input.to_string();
+    }
+    let spans = link_spans(input, marker);
+    // The position after the link that covers `pos`, or after one character.
+    let next = |pos: usize| {
+        let index = spans.partition_point(|(_, end)| *end <= pos);
+        match spans.get(index) {
+            Some((start, end)) if *start <= pos => *end,
+            _ => pos + input[pos..].chars().next().map_or(1, |c| c.len_utf8()),
+        }
+    };
     let mut out = String::with_capacity(input.len());
     let bytes = input.as_bytes();
     // One shared newline search: finding the line end per marker was
@@ -883,9 +1015,9 @@ fn convert_pair(input: &str, marker: &str, replacement: &str) -> String {
     let mut at = 0usize;
     while at + marker.len() <= bytes.len() {
         if !input[at..].starts_with(marker) {
-            let step = input[at..].chars().next().map_or(1, |c| c.len_utf8());
-            out.push_str(&input[at..at + step]);
-            at += step;
+            let end = next(at);
+            out.push_str(&input[at..end]);
+            at = end;
             continue;
         }
         // `(.+?)` — at least one character, no newline.
@@ -895,14 +1027,13 @@ fn convert_pair(input: &str, marker: &str, replacement: &str) -> String {
         let mut close = None;
         // Skip the one required inner character by its UTF-8 width: a
         // fixed `+ 1` landed inside `😀` in `__😀__` and the slice panicked.
-        let inner = at + marker.len();
-        let mut probe = inner + input[inner..].chars().next().map_or(1, |c| c.len_utf8());
+        let mut probe = next(at + marker.len());
         while probe + marker.len() <= line_end {
             if input[probe..].starts_with(marker) {
                 close = Some(probe);
                 break;
             }
-            probe += input[probe..].chars().next().map_or(1, |c| c.len_utf8());
+            probe = next(probe);
         }
         match close {
             Some(close) => {
@@ -1063,13 +1194,15 @@ mod tests {
             extract_block_reference_uids("((abc-def_123))"),
             vec!["abc-def_123"]
         );
-        // `\b` requires a word character on the inside edge of the parens.
+        // Roam ids may begin or end with a hyphen, and one that does must
+        // not run on into the next reference.
         assert_eq!(
-            extract_block_reference_uids("((-abc))"),
-            Vec::<String>::new()
+            extract_block_reference_uids("((-Xy12345a)) and ((abcdefgh-)) then ((P68pRja7i))"),
+            vec!["-Xy12345a", "abcdefgh-", "P68pRja7i"]
         );
+        // Other content needs a word character on both inside edges.
         assert_eq!(
-            extract_block_reference_uids("((abc-))"),
+            extract_block_reference_uids("((- an aside)) ((an aside -))"),
             Vec::<String>::new()
         );
         assert_eq!(extract_block_reference_uids("((a))"), vec!["a"]);
@@ -1196,10 +1329,14 @@ mod tests {
     #[test]
     fn wikilinks_pass_component_guards() {
         let seen = std::cell::RefCell::new(Vec::new());
-        let out = scan_wikilinks("a [[x]] {{[[y]]}} [[z/w]]", |_, guard, name| {
-            seen.borrow_mut().push((guard, name.to_string()));
-            Some(format!("[[<{name}>]]"))
-        });
+        let out = scan_wikilinks(
+            "a [[x]] {{[[y]]}} [[z/w]]",
+            |_| false,
+            |_, guard, name| {
+                seen.borrow_mut().push((guard, name.to_string()));
+                Some(format!("[[<{name}>]]"))
+            },
+        );
         // The component head `{{[[y]]}}` is one match the scanner leaves
         // alone; it never reaches the rewrite.
         assert_eq!(out, "a [[<x>]] {{[[y]]}} [[<z/w>]]");
@@ -1208,7 +1345,11 @@ mod tests {
             vec![(false, "x".into()), (false, "z/w".into())]
         );
         // A name cannot cross a newline; a later link still converts.
-        let out = scan_wikilinks("[[a\nb]] [[c]]", |_, _, name| Some(format!("[[{name}!]]")));
+        let out = scan_wikilinks(
+            "[[a\nb]] [[c]]",
+            |_| false,
+            |_, _, name| Some(format!("[[{name}!]]")),
+        );
         assert_eq!(out, "[[a\nb]] [[c!]]");
     }
 
@@ -1339,5 +1480,57 @@ mod tests {
         assert!(is_media_file_url("https://e.com/clip.webm?token=x"));
         assert!(!is_media_file_url("https://e.com/clip.mp4a"));
         assert!(!is_media_file_url("https://e.com/page"));
+    }
+
+    #[test]
+    fn emphasis_marks_in_links_and_urls_stay() {
+        for text in [
+            "https://docs.python.org/3/reference/datamodel.html#object.__init__",
+            "[[__init__]] and [[a ^^b^^ c]]",
+            "[docs](https://e.com/a__b__c) [file](a__b__c.md)",
+            "((ab__cdefg)) and ((xy__zabcd))",
+            "https://e.com/a__b and https://e.com/c__d",
+        ] {
+            assert_eq!(convert_emphasis(text), text);
+        }
+        // Emphasis around and beside a link still converts.
+        assert_eq!(
+            convert_emphasis("__see [[__init__]] now__ and __[[A]]__"),
+            "*see [[__init__]] now* and *[[A]]*"
+        );
+        assert_eq!(
+            convert_emphasis("__https://e.com/x__ ^^https://e.com/x^^."),
+            "*https://e.com/x* ==https://e.com/x==."
+        );
+        assert_eq!(
+            convert_emphasis("[__label__](https://e.com/x__y)__z__"),
+            "[*label*](https://e.com/x__y)*z*"
+        );
+    }
+
+    #[test]
+    fn tweet_urls_that_are_a_link_target_stay() {
+        for text in [
+            "[t](https://twitter.com/a/status/12)",
+            "<https://twitter.com/a/status/12>",
+        ] {
+            assert_eq!(replace_tweets(text), text);
+        }
+    }
+
+    #[test]
+    fn a_video_player_does_not_swallow_what_stands_before_it() {
+        assert_eq!(
+            replace_youtube_players("{{embed: ((abc))}} {{video: https://youtu.be/x}}"),
+            "{{embed: ((abc))}} ![](https://youtu.be/x)"
+        );
+        assert_eq!(
+            replace_youtube_players("{{embed: [[B]]}} and {{[[video]]: https://youtu.be/z}} tail"),
+            "{{embed: [[B]]}} and ![](https://youtu.be/z) tail"
+        );
+        assert_eq!(
+            replace_youtube_players("{{video: https://vimeo.com/1}} {{video: https://youtu.be/x}}"),
+            "{{video: https://vimeo.com/1}} ![](https://youtu.be/x)"
+        );
     }
 }

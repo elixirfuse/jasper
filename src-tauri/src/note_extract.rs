@@ -9,7 +9,9 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::metadata::rewrite_links_matcher;
-use crate::note_merge::{apply_composer_template_file, merge_single_text};
+use crate::note_merge::{
+    apply_composer_template_file, merge_body_text, merge_single_text, target_text, write_target,
+};
 use crate::{fsio, VaultError};
 
 /// Input payload for extracting a selection from `source` into `target`.
@@ -210,7 +212,7 @@ fn rewrite_subpath_links(
     text: &str,
     mut decide: impl FnMut(&str, &str) -> Option<String>,
 ) -> (String, usize) {
-    use crate::parse::scanner::{scan, Span};
+    use crate::parse::scanner::{scan, split_alias, Span};
     let mut out = String::with_capacity(text.len());
     let mut count = 0usize;
 
@@ -218,10 +220,9 @@ fn rewrite_subpath_links(
         Span::Text(t) => out.push_str(t),
         Span::Tag { .. } => {}
         Span::Link(link) => {
-            let (target, alias) = match link.inner.find('|') {
-                Some(pipe) => (&link.inner[..pipe], &link.inner[pipe..]),
-                None => (link.inner, ""),
-            };
+            // `alias` keeps its separator (`|` or, in a table, `\|`).
+            let target = split_alias(link.inner).0;
+            let alias = &link.inner[target.len()..];
             let (bare, sub) = split_target_subpath(target);
             if let Some(new_bare) = decide(bare, sub) {
                 let opener = if link.is_embed { "![[" } else { "[[" };
@@ -308,14 +309,19 @@ pub fn extract_section_at(root: &Path, req: &ExtractRequest) -> Result<ExtractRe
         req.local_ymd_hms,
     )?;
 
-    let base_target = if req.create_target {
-        fsio::create_note_at(root, &req.target, "", None)?;
-        String::new()
+    let base_target = target_text(root, &req.target, req.create_target)?;
+    // Only the top of a note, or a template around the selection, can bring
+    // frontmatter. Further down a `---` line is a rule.
+    let cut = dest_slice.trim();
+    let is_body =
+        !before.trim().is_empty() && cut.contains('\n') && incoming.trim_start().starts_with(cut);
+    let merge = if is_body {
+        merge_body_text
     } else {
-        fsio::read_file_at(root, &req.target)?
+        merge_single_text
     };
-    let merged_target = merge_single_text(&base_target, &incoming, req.prepend);
-    fsio::write_file_at(root, &req.target, &merged_target, None)?;
+    let merged_target = merge(&base_target, &incoming, req.prepend);
+    write_target(root, &req.target, &merged_target, req.create_target)?;
 
     let replacement = match req.replacement_mode.as_str() {
         "none" => String::new(),
@@ -436,6 +442,63 @@ mod tests {
         // On a case-insensitive disk this names the same file; elsewhere it is missing.
         assert!(extract_section_at(&root, &request("Note.md", "note.md", (0, 3))).is_err());
         assert_eq!(fs::read_to_string(root.join("Note.md")).unwrap(), "one two");
+    }
+
+    /// A selection further down the note that starts at a `---` rule is text.
+    /// It was read as frontmatter, dropped, and cut from the source.
+    #[test]
+    fn extract_between_two_rules_keeps_the_text() {
+        let (_d, root) = tmp_vault();
+        fs::write(root.join("Tpl.md"), "---\nfrom: x\n---\n{{content}}").unwrap();
+        fs::write(root.join("Foot.md"), "{{content}}\n\n---\nEnd: 1").unwrap();
+        for cut in [
+            "---\nMeeting with Ann went well.\n\n---\n\nNext section",
+            "---\nTodo: buy milk\n\n---\n\nNext section",
+            "---\nTodo: buy milk",
+        ] {
+            let range = (7, 7 + cut.len());
+            let tagged = "---\ntags: [a]\n---\nT\n";
+            for (target, template, want) in [
+                (None, None, format!("{cut}\n")),
+                (Some(tagged), None, format!("{tagged}\n{cut}\n")),
+                (None, Some("Tpl"), format!("---\nfrom: x\n---\n{cut}\n")),
+                (None, Some("Foot"), format!("{cut}\n\n---\nEnd: 1\n")),
+            ] {
+                fs::write(root.join("S.md"), format!("Intro\n\n{cut}\n")).unwrap();
+                let _ = fs::remove_file(root.join("T.md"));
+                if let Some(t) = target {
+                    fs::write(root.join("T.md"), t).unwrap();
+                }
+                let mut req = request("S.md", "T.md", range);
+                req.create_target = target.is_none();
+                req.template = template.map(str::to_owned);
+                extract_section_at(&root, &req).unwrap();
+                let got = fs::read_to_string(root.join("T.md")).unwrap();
+                assert_eq!(got, want, "{cut:?} {template:?}");
+            }
+        }
+
+        // From the top of the note it is that note's frontmatter.
+        let top = "---\ntags: [b]\n---\nBody\n";
+        fs::write(root.join("S.md"), top).unwrap();
+        fs::write(root.join("T.md"), "---\ntags: [a]\n---\nT\n").unwrap();
+        extract_section_at(&root, &request("S.md", "T.md", (0, top.len()))).unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("T.md")).unwrap(),
+            "---\ntags: [a, b]\n---\nT\n\nBody\n"
+        );
+    }
+
+    #[test]
+    fn extract_that_would_outgrow_the_read_cap_writes_nothing() {
+        let (_d, root) = tmp_vault();
+        let big = "x".repeat(6 * 1024 * 1024);
+        fs::write(root.join("S.md"), &big).unwrap();
+        fs::write(root.join("T.md"), &big).unwrap();
+        assert!(extract_section_at(&root, &request("S.md", "T.md", (0, big.len()))).is_err());
+        for f in ["S.md", "T.md"] {
+            assert_eq!(fs::read(root.join(f)).unwrap().len(), big.len(), "{f}");
+        }
     }
 
     #[test]

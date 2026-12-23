@@ -207,6 +207,13 @@ function _openCanvasColorSubmenu(state, menuEl, targets) {
   menuEl.appendChild(sub);
 }
 
+// Puts the selection toolbar back in place of a prompt that is done. Not on
+// every redraw: a prompt that refused its input stays open for a correction.
+function _canvasClosePrompt(state) {
+  state._lastMenuKey = '';
+  drawCanvasScene(state);
+}
+
 function _openCanvasInlinePrompt(state, placeholder, initialValue, onCommit) {
   const host = state.menuContainerEl;
   if (!host) return;
@@ -222,7 +229,7 @@ function _openCanvasInlinePrompt(state, placeholder, initialValue, onCommit) {
   inp.addEventListener('pointerdown', e => e.stopPropagation());
   inp.addEventListener('keydown', e => {
     e.stopPropagation();
-    if (e.key === 'Escape') { e.preventDefault(); drawCanvasScene(state); }
+    if (e.key === 'Escape') { e.preventDefault(); _canvasClosePrompt(state); }
   });
   form.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -342,7 +349,7 @@ function _syncCanvasSelectionMenu(leafId, state) {
           if (typeof _canvasSnapshot === 'function') _canvasSnapshot(state);
           n.url = safe;
           if (typeof scheduleCanvasSave === 'function') scheduleCanvasSave(leafId);
-          drawCanvasScene(state);
+          _canvasClosePrompt(state);
         });
       }));
     } else if (n.type === 'group') {
@@ -351,7 +358,7 @@ function _syncCanvasSelectionMenu(leafId, state) {
           if (typeof _canvasSnapshot === 'function') _canvasSnapshot(state);
           n.label = val.trim();
           if (typeof scheduleCanvasSave === 'function') scheduleCanvasSave(leafId);
-          drawCanvasScene(state);
+          _canvasClosePrompt(state);
         });
       }));
       menu.appendChild(_makeCanvasBtn('image', _ct('canvas.set_background', 'Set background image'), () => {

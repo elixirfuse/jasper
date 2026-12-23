@@ -312,6 +312,7 @@ const $$ = sel => document.querySelectorAll(sel);
      headless-test-only stub of the real vendor bundle (see that file's doc
      comment), NOT the real ~450KB src/vendor/pdfjs.min.mjs. -->
 <script src="../js/postprocessors/pdf.js"></script>
+<script src="../js/obsidian/utils.js"></script>
 <script src="../js/editor/reading_view.js"></script>
 <script src="../js/ui/properties.js"></script>
 <script src="../js/ui/word_count.js"></script>
@@ -1019,6 +1020,22 @@ async function runTests() {
     'calls=' + window.__pdfStub.getDocumentCalls + ' lastUrl=' + window.__pdfStub.lastUrl,
   );
 
+  // Each getDocument starts a web worker that keeps the parsed file; only
+  // destroy() ends it.
+  assert(
+    'the pdf document is destroyed once its page is drawn',
+    window.__pdfStub.destroyCalls === 1,
+    'destroyCalls=' + window.__pdfStub.destroyCalls,
+  );
+  window.__pdfStub.failRender = true;
+  const failedPdf = await window._renderPdfPreview('Notes/sample.pdf');
+  window.__pdfStub.failRender = false;
+  assert(
+    'the pdf document is destroyed when its page cannot be drawn',
+    failedPdf === null && window.__pdfStub.destroyCalls === 2,
+    'canvas=' + failedPdf + ' destroyCalls=' + window.__pdfStub.destroyCalls,
+  );
+
   toggleReadingView(); // leave the PDF tab in a clean state
 
   // ── 9b. Lazy-load gate: a tab with no PDF embed never calls getDocument ──
@@ -1215,6 +1232,27 @@ async function runTests() {
   assert('reading-view clicks open vault links only', clicked.join() === 'N/My Note.md#H', clicked.join());
   window.onEditorLinkClick = realClick;
   host.remove();
+
+  // ── 10b. A '%' in a media path ─────────────────────────────────────────
+  // Markdown links arrive percent-encoded, wikilink embeds as the bare name.
+  const mediaUrls = async (...srcs) => {
+    const box = document.createElement('div');
+    srcs.forEach(src => { const img = document.createElement('img'); img.setAttribute('src', src); box.appendChild(img); });
+    await _rewriteMediaSrcs(box);
+    return [...box.children].map(img => img.getAttribute('src').replace(/^jasper-vault:\/\/[^/]+\//, '')).join('|');
+  };
+  const savedVault = VAULT;
+  VAULT = [];
+  const decoded = await mediaUrls('assets/my%20pic.png', '100%.png', 'a b.png');
+  VAULT = [{ type: 'file', name: 'my%20pic.png', rel_path: 'assets/my%20pic.png', depth: 1 }];
+  const literal = await mediaUrls('assets/my%20pic.png');
+  VAULT = savedVault;
+  assert('an encoded media link names the decoded file', decoded === 'assets/my%20pic.png|100%25.png|a%20b.png', decoded);
+  assert('a file with that very name is asked for by it', literal === 'assets/my%2520pic.png', literal);
+  const climbing = await mediaUrls('a%2F..%2F..%2Fb.png', '%2e%2e/b.png');
+  assert('a path that climbs once decoded is not requested', climbing === 'a%2F..%2F..%2Fb.png|%2e%2e/b.png', climbing);
+  const canvasUrl = await api.getResourceUrl('my%20image.png');
+  assert('getResourceUrl takes a path as the name on disk', canvasUrl.endsWith('/my%2520image.png'), canvasUrl);
 
   // ── 11. Note transclusion ──────────────────────────────────────────────
   const realRender = api.renderMarkdown;

@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Manager};
 
-use super::helpers::{with_root, VaultStamp};
+use super::helpers::{mutate_and_record, with_root, VaultStamp};
 use crate::plugins::load_core_plugins;
 use crate::recovery::{self, RecoverySettings, SnapshotFileInfo, SnapshotInfo};
 use crate::{fsio, VaultError};
@@ -152,7 +152,8 @@ pub fn read_file_snapshot(
 }
 
 /// Restore a snapshot over the live file. The current content is force-
-/// snapshotted first, so a restore is itself undoable from the history.
+/// snapshotted first, so a restore is itself undoable from the history. A note
+/// that was deleted is created again.
 #[tauri::command]
 pub async fn restore_file_snapshot(
     app: AppHandle,
@@ -161,13 +162,24 @@ pub async fn restore_file_snapshot(
     ts: u64,
 ) -> Result<(), VaultError> {
     crate::commands::helpers::blocking(move || {
-        let base = base_dir(&app, &state).ok_or(VaultError::NoVault)?;
+        let stamp = VaultStamp::capture(&state).ok_or(VaultError::NoVault)?;
+        let base = base_dir_for(&app, &stamp.id).ok_or(VaultError::NoVault)?;
         let content = recovery::read_snapshot(&base, &rel, u128::from(ts))
             .map_err(|e| VaultError::Io(e.to_string()))?;
         if let Ok(current) = with_root(&state, |root| fsio::read_file_at(root, &rel)) {
             snapshot_hook(&app, &state, &rel, &current, true);
         }
-        super::fs::write_file_sync(rel, content, None, None, &app, &state)
+        let (vault, path, text) = (stamp.root.clone(), rel.clone(), content.clone());
+        let replaced = mutate_and_record(&state, &rel, move |root| {
+            // The window has switched vaults: do not create the note in this one.
+            if root != vault {
+                return Err(VaultError::NoVault);
+            }
+            fsio::restore_note_at(root, &path, &text)
+        })?;
+        super::fs::reindex_written(&state, &stamp, &rel);
+        snapshot_save(&app, &state, &stamp, &rel, replaced.as_deref(), &content);
+        Ok(())
     })
     .await
 }

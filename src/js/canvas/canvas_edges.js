@@ -113,6 +113,15 @@ function _syncEdgeLabel(state, entry, edge, midpoint) {
   }
 }
 
+// A cubic stays inside the hull of its control points, so their box covers the
+// whole line, also where both end cards are off screen.
+function _canvasEdgeBounds(bez) {
+  const pts = [bez.anchor1, bez.anchor2, bez.p1, bez.p2, bez.c1, bez.c2];
+  const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+  const x = Math.min(...xs), y = Math.min(...ys);
+  return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
+}
+
 function _syncCanvasEdges(state, subsetEdges) {
   if (!state.edgeLinesSvg || !state.edgeEndsSvg) return;
   const nodes = (state.model && state.model.nodes) || [];
@@ -144,7 +153,9 @@ function _syncCanvasEdges(state, subsetEdges) {
 
     let entry = state._edgeEls.get(e.id);
     const isSel = state._selectedEdgeId === e.id;
-    if (vpBox && !isSel && e !== state._draftEdge && !_boxIntersectsBBox(vpBox, from) && !_boxIntersectsBBox(vpBox, to)) {
+    const bez = _canvasEdgeBezier(from, to, e);
+    if (vpBox && !isSel && e !== state._draftEdge && !_boxIntersectsBBox(vpBox, from) && !_boxIntersectsBBox(vpBox, to)
+      && !_boxIntersectsBBox(vpBox, _canvasEdgeBounds(bez))) {
       if (entry) {
         if (entry.lineG.parentNode) entry.lineG.remove();
         if (entry.endG.parentNode) entry.endG.remove();
@@ -161,7 +172,6 @@ function _syncCanvasEdges(state, subsetEdges) {
     if (!entry.endG.parentNode) state.edgeEndsSvg.appendChild(entry.endG);
     if (entry.labelEl && !entry.labelEl.parentNode) state.edgeLabelsEl.appendChild(entry.labelEl);
 
-    const bez = _canvasEdgeBezier(from, to, e);
     entry.interactPath.setAttribute('d', bez.d);
     entry.displayPath.setAttribute('d', bez.d);
     _applyCanvasColorClasses(entry.lineG, e.color);
@@ -255,7 +265,7 @@ function _canvasFinishEdgeDrag(leafId, state, drag, didDrag, ev, redraw) {
     if (snap && snap.node && snap.node !== drag.fromNode) {
       if (typeof _canvasPushSnapshot === 'function' && drag.pre) _canvasPushSnapshot(state, drag.pre);
       state.model.edges.push({
-        id: 'e' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+        id: _canvasMakeId('e'),
         fromNode: drag.fromNode.id, fromSide: drag.fromSide, fromEnd: 'none',
         toNode: snap.node.id, toSide: snap.side, toEnd: 'arrow', color: null, label: null,
       });

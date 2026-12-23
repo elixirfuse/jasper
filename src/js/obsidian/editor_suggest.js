@@ -13,6 +13,9 @@ class PopoverSuggest {
     this.isOpen = false;
     this._items = [];
     this._selectedIdx = 0;
+    // Moves on with every query and every close, so suggestions that arrive
+    // late do not open a popover the user has left.
+    this._querySeq = 0;
     this.suggestEl = document.createElement('div');
     this.suggestEl.className = 'suggestion-container plugin-editor-suggest hidden';
     this.suggestionsEl = document.createElement('div');
@@ -32,6 +35,7 @@ class PopoverSuggest {
     }
   }
   close() {
+    this._querySeq++;
     if (this.isOpen) {
       this.isOpen = false;
       this.suggestEl.classList.add('hidden');
@@ -69,6 +73,9 @@ class PopoverSuggest {
     rows.forEach((r, i) => r.classList.toggle('is-selected', i === this._selectedIdx));
   }
   _handleKey(e) {
+    // Enter and the arrows belong to the input method while it composes
+    // (WebKit reports the ending Enter only as keyCode 229).
+    if (e.isComposing || e.keyCode === 229) return false;
     if (!this.isOpen || !this._items.length) return false;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
@@ -110,10 +117,30 @@ class AbstractInputSuggest extends PopoverSuggest {
       inputEl.addEventListener('blur', () => { setTimeout(() => this.close(), 120); });
     }
   }
+  // The input may be a contenteditable element instead of a text field.
+  getValue() {
+    const el = this.inputEl;
+    return (el && 'value' in el ? el.value : el?.textContent) || '';
+  }
+  setValue(value) {
+    const el = this.inputEl;
+    const text = String(value ?? '');
+    if (el && 'value' in el) el.value = text;
+    else if (el) el.textContent = text;
+  }
+  onSelect(callback) {
+    this._selectCb = callback;
+    return this;
+  }
+  selectSuggestion(value, evt) {
+    this._selectCb?.(value, evt);
+    this.close();
+  }
   async _refresh() {
-    const query = this.inputEl?.value || '';
-    const res = this.getSuggestions(query);
+    const seq = ++this._querySeq;
+    const res = this.getSuggestions(this.getValue());
     const items = res && typeof res.then === 'function' ? await res : res;
+    if (seq !== this._querySeq) return;
     if (!items || !items.length) { this.close(); return; }
     this._renderItems(items);
     const rect = this.inputEl?.getBoundingClientRect?.();
@@ -127,7 +154,6 @@ class EditorSuggest extends PopoverSuggest {
     this.context = null;
     this.instructionsEl = document.createElement('div');
     this.instructionsEl.className = 'prompt-instructions';
-    this._querySeq = 0;
   }
   setInstructions(instructions) {
     this.instructionsEl.innerHTML = '';

@@ -131,12 +131,25 @@ fn can_convert(airtable_formula: &str) -> bool {
     true
 }
 
-/// Convert an Airtable formula to Bases formula syntax. `field_name_by_id`
-/// resolves the field ids Airtable formulas reference internally to field
-/// names. Returns `None` when the formula cannot be converted.
+/// Convert an Airtable formula to Bases formula syntax, every reference a
+/// note property. `field_name_by_id` resolves the field ids Airtable
+/// formulas reference internally to property names. Returns `None` when the
+/// formula cannot be converted.
 pub fn convert_airtable_formula(
     airtable_formula: &str,
     field_name_by_id: &BTreeMap<String, String>,
+) -> Option<String> {
+    convert_with_references(airtable_formula, &|reference| {
+        let name = field_name_by_id.get(reference).map(String::as_str);
+        format!("note[\"{}\"]", name.unwrap_or(reference))
+    })
+}
+
+/// [`convert_airtable_formula`] with the Bases expression each
+/// `{reference}` becomes supplied by the caller.
+pub(crate) fn convert_with_references(
+    airtable_formula: &str,
+    expression_for: &dyn Fn(&str) -> String,
 ) -> Option<String> {
     if airtable_formula.len() > MAX_FORMULA_LEN {
         return None;
@@ -148,7 +161,7 @@ pub fn convert_airtable_formula(
     }
 
     // Step 1: field references {Field Id or Name} -> note["Field Name"].
-    let mut result = replace_field_references(&result, field_name_by_id)?;
+    let mut result = replace_field_references(&result, expression_for)?;
     if result.len() > MAX_EXPANDED_FORMULA_LEN {
         return None;
     }
@@ -227,7 +240,41 @@ pub fn convert_airtable_formula(
         }
     }
 
-    Some(result)
+    // A call nothing above could write (`CEILING` with a significance, a
+    // wrong argument count) is still Airtable syntax: the file would show an
+    // error on every row while the computed value was dropped.
+    let code = blank_strings(&result);
+    let converted = function_calls_strict(&code)
+        .iter()
+        .all(|&(_, start, open)| BASES_GLOBALS.contains(&code[start..open].trim_end()));
+    converted.then_some(result)
+}
+
+/// The global functions [`mapping_of`] writes.
+const BASES_GLOBALS: [&str; 6] = ["if", "now", "today", "max", "min", "number"];
+
+/// `source` with the inside of string literals blanked, byte offsets kept.
+fn blank_strings(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut quote = None;
+    let mut prev = ' ';
+    for ch in source.chars() {
+        match quote {
+            Some(open) if ch == open && prev != '\\' => {
+                quote = None;
+                out.push(ch);
+            }
+            Some(_) => out.extend(std::iter::repeat_n(' ', ch.len_utf8())),
+            None => {
+                if ch == '"' || ch == '\'' {
+                    quote = Some(ch);
+                }
+                out.push(ch);
+            }
+        }
+        prev = ch;
+    }
+    out
 }
 
 /// Apply the generic global/property/method shapes for a mapping.
@@ -286,18 +333,11 @@ fn handle_special_case(name: &str, args_str: &str) -> Option<String> {
         "NOT" if args.len() == 1 => Some(format!("!({}).isTruthy()", args[0])),
 
         "CEILING" if args.len() == 1 => Some(format!("({}).ceil()", args[0])),
-        "CEILING" if args.len() == 2 => {
-            Some("\"!UNSUPPORTED:CEILING with significance\"".to_string())
-        }
         "FLOOR" if args.len() == 1 => Some(format!("({}).floor()", args[0])),
-        "FLOOR" if args.len() == 2 => Some("\"!UNSUPPORTED:FLOOR with significance\"".to_string()),
 
         "DATESTR" if args.len() == 1 => Some(format!("({}).format(\"YYYY-MM-DD\")", args[0])),
         "CREATED_TIME" if args.is_empty() => Some("file.ctime".to_string()),
         "LAST_MODIFIED_TIME" if args.is_empty() => Some("file.mtime".to_string()),
-        "LAST_MODIFIED_TIME" if !args.is_empty() => {
-            Some("\"!UNSUPPORTED:LAST_MODIFIED_TIME with field\"".to_string())
-        }
 
         "SUM" if !args.is_empty() => Some(format!("[{}].flat().sum()", args.join(", "))),
         "AVERAGE" if !args.is_empty() => Some(format!("[{}].flat().mean()", args.join(", "))),
@@ -487,11 +527,25 @@ fn map_outside_strings(source: &str, replace: impl Fn(char, usize, &str) -> Stri
     result
 }
 
-/// Replace `{Field Id or Name}` references with `note["Field Name"]`,
-/// resolving ids through `field_name_by_id` when it has the id.
+/// The `{Field Id or Name}` references of a formula.
+pub(crate) fn field_references(formula: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = formula;
+    while let Some(open) = rest.find('{') {
+        let Some(close) = rest[open..].find('}') else {
+            break;
+        };
+        out.push(&rest[open + 1..open + close]);
+        rest = &rest[open + close + 1..];
+    }
+    out
+}
+
+/// Replace `{Field Id or Name}` references with the expression
+/// `expression_for` gives (such as `note["Field Name"]`).
 fn replace_field_references(
     formula: &str,
-    field_name_by_id: &BTreeMap<String, String>,
+    expression_for: &dyn Fn(&str) -> String,
 ) -> Option<String> {
     let mut out = String::with_capacity(formula.len());
     let mut rest = formula;
@@ -501,17 +555,11 @@ fn replace_field_references(
         };
         let close = open + close_rel;
         out.push_str(&rest[..open]);
-        let reference = &rest[open + 1..close];
-        let name = field_name_by_id
-            .get(reference)
-            .map(String::as_str)
-            .unwrap_or(reference);
-        if out.len().saturating_add(name.len()).saturating_add(8) > MAX_EXPANDED_FORMULA_LEN {
+        let expression = expression_for(&rest[open + 1..close]);
+        if out.len().saturating_add(expression.len()) > MAX_EXPANDED_FORMULA_LEN {
             return None;
         }
-        out.push_str("note[\"");
-        out.push_str(name);
-        out.push_str("\"]");
+        out.push_str(&expression);
         rest = &rest[close + 1..];
     }
     if out.len().saturating_add(rest.len()) > MAX_EXPANDED_FORMULA_LEN {
@@ -757,11 +805,9 @@ mod tests {
             convert("CEILING({N})").as_deref(),
             Some("(note[\"N\"]).ceil()")
         );
-        // Significance has no equivalent; the reference emits its
-        // unsupported marker string and the formula stays unconverted.
         assert_eq!(
-            convert("CEILING({N}, 2)").as_deref(),
-            Some("\"!UNSUPPORTED:CEILING with significance\"")
+            convert("FLOOR({N})").as_deref(),
+            Some("(note[\"N\"]).floor()")
         );
     }
 
@@ -863,6 +909,12 @@ mod tests {
             "FIND(\"x\", {A})",
             "RECORD_ID()",
             "TOTALLY_MADE_UP({A})",
+            // Known functions in a shape Bases has no equivalent for.
+            "CEILING({N}, 2)",
+            "FLOOR({N}, 2)",
+            "IF({Done}, CEILING({N}, 2), 0)",
+            "LAST_MODIFIED_TIME({A})",
+            "SUBSTITUTE({A}, \"x\", \"y\", 1)",
         ] {
             assert_eq!(convert(formula), None, "{formula} should not convert");
         }
@@ -882,6 +934,14 @@ mod tests {
                 "{formula} left braces: {converted}"
             );
         }
+    }
+
+    #[test]
+    fn function_names_inside_strings_are_not_calls_left_over() {
+        assert_eq!(
+            convert("{Name} & \" LEFT (\u{e9})\"").as_deref(),
+            Some("note[\"Name\"] + \" LEFT (\u{e9})\"")
+        );
     }
 
     #[test]

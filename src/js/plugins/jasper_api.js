@@ -97,23 +97,44 @@
       stream(opts, handlers = {}) {
         const httpMod = window.__jasperNodeHttpFor?.(pluginId, 'https:');
         if (!httpMod) throw new Error('jasper.net.stream is unavailable');
-        const reqOpts = typeof opts === 'string' ? opts : { ...opts };
-        const req = httpMod.request(reqOpts, (res) => {
+        // The caller stopped it: the error Node raises then is no news to them.
+        let stopped = false;
+        const onError = (err) => {
+          if (!stopped && typeof handlers.onError === 'function') handlers.onError(err);
+        };
+        const onResponse = (res) => {
           if (typeof handlers.onHeaders === 'function') handlers.onHeaders(res.statusCode, res.headers);
           res.on('data', (chunk) => { if (typeof handlers.onChunk === 'function') handlers.onChunk(chunk); });
           res.on('end', () => { if (typeof handlers.onEnd === 'function') handlers.onEnd(); });
-          res.on('error', (err) => { if (typeof handlers.onError === 'function') handlers.onError(err); });
+          res.on('error', onError);
+        };
+        // Same options as request(): `url`, not Node's hostname/path pieces.
+        let req;
+        if (opts && typeof opts === 'object' && opts.url) {
+          const headers = { ...(opts.headers || {}) };
+          if (opts.contentType && !Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')) {
+            headers['Content-Type'] = opts.contentType;
+          }
+          req = httpMod.request(opts.url, { method: opts.method, headers, timeout: opts.timeout }, onResponse);
+        } else {
+          req = httpMod.request(typeof opts === 'string' ? opts : { ...opts }, onResponse);
+        }
+        req.on('error', onError);
+        // Node only reports a timeout; here nobody else can act on it.
+        req.on('timeout', () => {
+          req.destroy(Object.assign(new Error('request timed out'), { code: 'ETIMEDOUT' }));
         });
-        req.on('error', (err) => { if (typeof handlers.onError === 'function') handlers.onError(err); });
+        const abort = () => { stopped = true; req.abort(); };
         if (opts && opts.signal) {
-          if (opts.signal.aborted) req.abort();
-          else opts.signal.addEventListener('abort', () => req.abort(), { once: true });
+          if (opts.signal.aborted) abort();
+          else opts.signal.addEventListener('abort', abort, { once: true });
         }
         if (opts && opts.body !== undefined && opts.body !== null) {
-          req.write(opts.body);
+          const raw = typeof opts.body === 'string' || opts.body instanceof ArrayBuffer || ArrayBuffer.isView(opts.body);
+          req.write(raw ? opts.body : JSON.stringify(opts.body));
         }
         req.end();
-        return { abort: () => req.abort() };
+        return { abort };
       },
     });
 
@@ -228,7 +249,7 @@
     const secrets = Object.freeze({
       get: (id) => app?.secretStorage?.getSecret?.(id) ?? null,
       set: (id, value) => app?.secretStorage?.setSecret?.(id, value),
-      delete: (id) => app?.secretStorage?.setSecret?.(id, ''),
+      delete: (id) => app?.secretStorage?.deleteSecret?.(id),
       list: () => app?.secretStorage?.listSecrets?.() ?? [],
     });
 

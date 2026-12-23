@@ -184,6 +184,9 @@ pub struct MediaRef {
     pub hosted: bool,
     pub url: String,
     pub name: Option<String>,
+    /// `name` is a page title: right for the file's stem, but whatever
+    /// follows its last dot is not an extension ("Main Node.js").
+    pub name_is_title: bool,
     pub created_ms: Option<i64>,
     pub modified_ms: Option<i64>,
 }
@@ -198,6 +201,7 @@ impl MediaRef {
             hosted: true,
             url: url.to_string(),
             name: (!name.is_empty()).then_some(name),
+            name_is_title: false,
             created_ms: block.and_then(|b| iso_ms_of(b, "created_time")),
             modified_ms: block.and_then(|b| iso_ms_of(b, "last_edited_time")),
         })
@@ -212,6 +216,7 @@ impl MediaRef {
             hosted: false,
             url: url.to_string(),
             name: (!name.is_empty()).then_some(name),
+            name_is_title: false,
             created_ms: block.and_then(|b| iso_ms_of(b, "created_time")),
             modified_ms: block.and_then(|b| iso_ms_of(b, "last_edited_time")),
         })
@@ -253,20 +258,20 @@ pub fn iso_ms_of(value: &Json, key: &str) -> Option<i64> {
 }
 
 /// Notion ISO-8601 date to the note format: date-only strings pass
-/// through; datetimes render as `YYYY-MM-DDTHH:MM:SS` from the instant
-/// (UTC, in the absence of a host timezone in a portable core). Failures
-/// keep the original string.
+/// through; datetimes render as `YYYY-MM-DDTHH:MM:SS`, the clock time
+/// written in the string. That is the time Notion shows: converting it to
+/// UTC by its offset could move it to another day. Failures keep the
+/// original string.
 pub fn date_to_note_string(date: &str) -> String {
     let trimmed = date.trim();
     if trimmed.len() == 10 && trimmed.as_bytes().get(4) == Some(&b'-') {
         return trimmed.to_string();
     }
-    match time::unix_ms_from_iso8601(trimmed) {
-        Some(ms) => {
-            let full = time::iso8601_from_unix_ms(ms);
-            // "2024-06-01T09:00:00.000Z" -> "2024-06-01T09:00:00"
-            full.get(..19).unwrap_or(&full).to_string()
-        }
+    let clock = time::unix_ms_from_iso8601(trimmed)
+        .and_then(|_| Some((trimmed.get(..10)?, trimmed.get(11..19)?)));
+    match clock {
+        // "2024-06-01T09:00:00.000-04:00" -> "2024-06-01T09:00:00"
+        Some((day, time)) => format!("{}T{time}", day.replace('/', "-")),
         None => trimmed.to_string(),
     }
 }

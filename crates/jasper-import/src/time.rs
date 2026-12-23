@@ -150,7 +150,7 @@ pub fn unix_ms_from_iso8601(s: &str) -> Option<i64> {
             rest = &rest[1 + digits.len()..];
             // Pad/truncate to milliseconds.
             let scaled = match digits.len() {
-                0..=2 => format!("{digits}00").parse::<i64>().ok()?,
+                0..=2 => format!("{digits:0<3}").parse::<i64>().ok()?,
                 3 => digits.parse::<i64>().ok()?,
                 _ => digits[..3].parse::<i64>().ok()?,
             };
@@ -387,5 +387,18 @@ mod tests {
             unix_ms_from_iso8601("2024-01-31T00:00:00.123456Z"),
             Some(base + 123)
         );
+        for (fraction, ms) in [
+            ("1", 100),
+            ("12", 120),
+            ("05", 50),
+            ("123", 123),
+            ("1234", 123),
+        ] {
+            assert_eq!(
+                unix_ms_from_iso8601(&format!("2024-01-31T00:00:00.{fraction}Z")),
+                Some(base + ms),
+                ".{fraction}"
+            );
+        }
     }
 }

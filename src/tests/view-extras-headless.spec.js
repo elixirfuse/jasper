@@ -89,3 +89,59 @@ test('view extras work in the real app shell', async ({ page }) => {
   expect(result.imported).toBe(true);
   expect(errors).toEqual([]);
 });
+
+test('footnotes and slides read notes with CRLF line endings', async ({ page }) => {
+  await page.goto('/index.html');
+  const result = await page.evaluate(() => ({
+    notes: _parseFootnotes('x[^1]\r\n```\r\n[^no]: code\r\n```\r\n[^1]: text\r\n'),
+    slides: _splitSlides('---\r\ntitle: x\r\n---\r\none\r\n---\r\ntwo'),
+  }));
+  expect(result.notes).toEqual([{ id: '1', text: 'text', line: 5 }]);
+  expect(result.slides).toEqual(['one', 'two']);
+});
+
+test('table actions keep a cell without a closing pipe and escaped pipes', async ({ page }) => {
+  await page.goto('/index.html');
+  await page.waitForFunction(() => window.JasperEditor);
+  const run = (doc, at, action) => page.evaluate(({ doc, at, action }) => {
+    const host = document.body.appendChild(document.createElement('div'));
+    const handle = JasperEditor.create(host, { initialDoc: doc, onChange: () => {} });
+    const view = handle._view();
+    view.dispatch({ selection: { anchor: doc.indexOf(at) } });
+    const real = window.getEditorHandle;
+    window.getEditorHandle = () => handle;
+    try { _handleTableAction(action); } finally { window.getEditorHandle = real; }
+    const out = view.state.doc.toString().split('\n').map(l => l.replace(/ +/g, ' ').replace(/-+/g, '-'));
+    handle.destroy();
+    host.remove();
+    return out;
+  }, { doc, at, action });
+
+  const open = '| h1 | h2\n| --- | ---\n| b | 2\n| a | 1';
+  expect(await run(open, 'b', 'format-table')).toEqual(['| h1 | h2 |', '| - | - |', '| b | 2 |', '| a | 1 |']);
+  expect(await run(open, 'b', 'sort-asc')).toEqual(['| h1 | h2 |', '| - | - |', '| a | 1 |', '| b | 2 |']);
+  expect(await run(open, '2\n| a', 'align-right')).toEqual(['| h1 | h2', '| - | -: |', '| b | 2', '| a | 1']);
+
+  const link = '| h1 | h2 | h3 |\n| --- | --- | --- |\n| [[n\\|al]] | b | c |\n| x | a | d |';
+  expect(await run(link, 'al]]', 'format-table')).toEqual(['| h1 | h2 | h3 |', '| - | - | - |', '| [[n\\|al]] | b | c |', '| x | a | d |']);
+  expect(await run(link, 'b |', 'sort-asc')).toEqual(['| h1 | h2 | h3 |', '| - | - | - |', '| x | a | d |', '| [[n\\|al]] | b | c |']);
+  expect(await run(link, 'al]]', 'add-col-after')).toEqual(['| h1 | | h2 | h3 |', '| - | - | - | - |', '| [[n\\|al]] | | b | c |', '| x | | a | d |']);
+  expect(await run(link, 'b |', 'delete-col')).toEqual(['| h1 | h3 |', '| - | - |', '| [[n\\|al]] | c |', '| x | d |']);
+});
+
+test.describe('evening west of UTC', () => {
+  test.use({ timezoneId: 'America/New_York' });
+  test('new bases and canvases are named after the local date', async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2026-03-10T00:30:00Z')); // 9 March, 20:30 there
+    await page.goto('/index.html');
+    const created = await page.evaluate(async () => {
+      const names = [];
+      api.createNote = async rel => { names.push(rel); return { rel_path: rel }; };
+      window.startRename = () => {};
+      handleAction('create-base');
+      handleAction('create-canvas');
+      return names;
+    });
+    expect(created).toEqual(['Base 2026-03-09.base', 'Canvas 2026-03-09.canvas']);
+  });
+});

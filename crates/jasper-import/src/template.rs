@@ -688,11 +688,31 @@ pub fn default_note_template(headers: &[&str], sanitize_key: impl Fn(&str) -> St
 }
 
 /// Keep only the characters safe for a template-generated frontmatter key:
-/// word characters, whitespace, and hyphens.
+/// word characters of any script, whitespace, and hyphens.
 pub fn sanitize_yaml_key(key: &str) -> String {
     key.chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || c.is_whitespace() || *c == '-')
+        .filter(|c| {
+            c.is_alphanumeric()
+                || matches!(c, '_' | '-')
+                || c.is_whitespace()
+                || is_combining_mark(*c)
+        })
         .collect()
+}
+
+/// Marks that belong to the letter before them but do not count as
+/// alphabetic: accents, vowel signs, viramas and nuktas, and the joiners
+/// written between letters. Dropping one changes the word. The South and
+/// Southeast Asian ranges are whole blocks, whose only other characters are
+/// letters, digits and signs without a meaning in YAML.
+fn is_combining_mark(c: char) -> bool {
+    matches!(c,
+        '\u{0300}'..='\u{036F}' | '\u{0483}'..='\u{0487}' | '\u{0591}'..='\u{05C7}'
+        | '\u{0610}'..='\u{061A}' | '\u{064B}'..='\u{065F}' | '\u{06D6}'..='\u{06ED}'
+        | '\u{0900}'..='\u{109F}' | '\u{1700}'..='\u{17FF}' | '\u{1AB0}'..='\u{1AFF}'
+        | '\u{1DC0}'..='\u{1DFF}' | '\u{200C}' | '\u{200D}' | '\u{20D0}'..='\u{20F0}'
+        | '\u{302A}'..='\u{302F}' | '\u{3099}' | '\u{309A}' | '\u{FE20}'..='\u{FE2F}'
+    )
 }
 
 /// Apply a template string to a row of plain values, replacing
@@ -768,19 +788,26 @@ fn convert_to_yaml_scalar(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_default()
 }
 
-/// Whether `Number(value)` would succeed, including hex and exponent forms.
-fn is_numeric_literal(value: &str) -> bool {
+/// Whether a value is a number, and not a code made of digits that a
+/// number would lose part of: a postal code's leading zero, a phone
+/// number's `+`, a hex id, an id too long for a double. A trailing zero
+/// (`10.00`) is kept by the bare text and does not make it a code.
+pub(crate) fn is_numeric_literal(value: &str) -> bool {
+    /// The largest integer up to which a double holds every one.
+    const MAX_EXACT_INTEGER: u64 = 1 << 53;
     let trimmed = value.trim();
-    if trimmed.is_empty() {
+    let digits = trimmed.strip_prefix('-').unwrap_or(trimmed);
+    // Rust's parser also takes `inf` and `nan`, and a leading `+`.
+    if !digits.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
         return false;
     }
-    if let Some(hex) = trimmed
-        .strip_prefix("0x")
-        .or_else(|| trimmed.strip_prefix("0X"))
-    {
-        return !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit());
+    if digits.len() > 1 && digits.starts_with('0') && digits.as_bytes()[1].is_ascii_digit() {
+        return false;
     }
-    trimmed.parse::<f64>().is_ok()
+    if digits.bytes().all(|b| b.is_ascii_digit()) {
+        return digits.parse().is_ok_and(|n: u64| n <= MAX_EXACT_INTEGER);
+    }
+    trimmed.parse::<f64>().is_ok_and(f64::is_finite)
 }
 
 /// Generate YAML frontmatter from row data using property mappings: a
@@ -965,6 +992,18 @@ mod tests {
         assert_eq!(sanitize_yaml_key("Notes/Extra"), "NotesExtra");
         assert_eq!(sanitize_yaml_key("Project: status"), "Project status");
         assert_eq!(sanitize_yaml_key("ALIASES"), "ALIASES");
+        // Letters of every script stay, with the marks that belong to them.
+        for key in [
+            "Größe",
+            "Имя",
+            "名前",
+            "हिन्दी",
+            "e\u{301}te\u{301}",
+            "می\u{200c}شود",
+        ] {
+            assert_eq!(sanitize_yaml_key(key), key);
+        }
+        assert_eq!(sanitize_yaml_key("Price (€) ⭐"), "Price  ");
     }
 
     #[test]
@@ -1048,6 +1087,38 @@ mod tests {
             "---\ndone: true\nblank: \ncount: 42\n---"
         );
         assert_eq!(generate_frontmatter(&data, &BTreeMap::new(), &values), "");
+    }
+
+    #[test]
+    fn codes_made_of_digits_are_not_numbers() {
+        for number in [
+            "0",
+            "-0",
+            "42",
+            "-7",
+            "0.5",
+            ".5",
+            "10.00",
+            "1e5",
+            "9007199254740992",
+        ] {
+            assert_eq!(convert_to_yaml_scalar(number), number);
+        }
+        for code in [
+            "01234",
+            "-01",
+            "00.5",
+            "+15551234567",
+            "0x1F",
+            "inf",
+            "nan",
+            "-Infinity",
+            "1e999",
+            "9007199254740993",
+            "123456789012345678901234567890",
+        ] {
+            assert_eq!(convert_to_yaml_scalar(code), format!("\"{code}\""));
+        }
     }
 
     #[test]

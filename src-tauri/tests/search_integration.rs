@@ -303,3 +303,59 @@ fn relevance_prefers_adjacent_terms_and_frequency() {
     let order = file_order(&search_vault(root, &parse_query("red apple")));
     assert_eq!(order, vec!["c.md", "b.md", "a.md"]);
 }
+
+/// The files `query` finds in a vault holding `notes`, sorted.
+fn found(notes: &[(&str, &str)], query: &str) -> Vec<String> {
+    let dir = tempfile::TempDir::new().unwrap();
+    for (name, text) in notes {
+        std::fs::write(dir.path().join(name), text).unwrap();
+    }
+    let mut files = file_order(&search_vault(dir.path(), &parse_query(query)));
+    files.sort();
+    files
+}
+
+#[test]
+fn property_keys_match_whatever_their_case() {
+    let notes = [
+        ("a.md", "---\nStatus: done\n---\n"),
+        ("b.md", "---\nstatus: open\n---\n"),
+        ("c.md", "---\nÉtat: fini\n---\n"),
+    ];
+    assert_eq!(found(&notes, "[Status]"), ["a.md", "b.md"]);
+    assert_eq!(found(&notes, "[status]"), ["a.md", "b.md"]);
+    assert_eq!(found(&notes, "[Status:done]"), ["a.md"]);
+    assert_eq!(found(&notes, "[État]"), ["c.md"]);
+}
+
+#[test]
+fn tag_and_property_filters_combine_with_the_rest_of_the_query() {
+    let notes = [
+        ("a.md", "---\nstatus: done\n---\n#work\nthe budget\n"),
+        ("b.md", "---\nstatus: done\n---\n#work\nother\n"),
+        ("budget.md", "---\nstatus: done\n---\n#work\n"),
+    ];
+    assert_eq!(found(&notes, "tag:#work budget"), ["a.md", "budget.md"]);
+    assert_eq!(found(&notes, "[status:done] budget"), ["a.md", "budget.md"]);
+    assert_eq!(found(&notes, "tag:#work /bud.et/"), ["a.md"]);
+    assert_eq!(found(&notes, "tag:#work line:5"), ["a.md", "b.md"]);
+    assert!(found(&notes, "tag:#work line:999").is_empty());
+    assert!(found(&notes, "tag:#work section:None").is_empty());
+    assert_eq!(found(&notes, "tag:#work").len(), 3);
+}
+
+#[test]
+fn tag_filter_finds_frontmatter_and_nested_tags() {
+    let notes = [
+        ("list.md", "---\ntags: [home, work]\n---\n#workshop\n"),
+        ("block.md", "---\nTags:\n  - Work/deep\n---\n"),
+        ("text.md", "---\ntag: work\n---\n"),
+        ("nested.md", "#work/x here\n"),
+        ("workshop.md", "---\ntags: [workshop]\n---\n#workshop\n"),
+    ];
+    assert_eq!(
+        found(&notes, "tag:#work"),
+        ["block.md", "list.md", "nested.md", "text.md"]
+    );
+    assert_eq!(found(&notes, "tag:work/x"), ["nested.md"]);
+}

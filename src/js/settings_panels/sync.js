@@ -85,8 +85,9 @@ SETTINGS_PANELS.sync = `
     </div>`;
 
 // `config` is the SyncConfig as last read (null: not connected), `status`
-// the sync thread's last report.
-const _syncPanel = { config: null, status: null, busy: false };
+// the sync thread's last report. Option saves run one after another (`saving`),
+// so the last one sent is the one kept; `saveSeq` numbers them.
+const _syncPanel = { config: null, status: null, busy: false, saveSeq: 0, saving: Promise.resolve() };
 
 const _SYNC_TYPES = ['image', 'audio', 'video', 'pdf', 'other'];
 
@@ -474,20 +475,28 @@ function _renderSyncPreview(box, preview) {
 
 // ── Options ──────────────────────────────────────────────
 
-function _reflectSyncOptions(config) {
+const _SYNC_TYPED_FIELDS = ['sync-device-name', 'sync-excluded', 'sync-max-mb', 'sync-history-days', 'sync-poll-secs'];
+
+// `keepTyped`: a typed field that no longer holds what was last shown or sent
+// (`_settled`) is being typed in, and keeps it.
+function _reflectSyncOptions(config, keepTyped) {
   const filter = config.filter || {};
   const types = filter.types || {};
-  document.getElementById('sync-device-name').value = config.device_name || '';
+  const show = (id, value) => {
+    const el = document.getElementById(id);
+    if (keepTyped && el.value !== el._settled) return;
+    el.value = value;
+    el._settled = el.value;
+  };
+  show('sync-device-name', config.device_name || '');
   document.getElementById('sync-conflict').value = config.conflict === 'conflict-file' ? 'conflict-file' : 'merge';
-  document.getElementById('sync-excluded').value = Array.isArray(filter.excluded_folders)
-    ? filter.excluded_folders.join('\n')
-    : '';
+  show('sync-excluded', Array.isArray(filter.excluded_folders) ? filter.excluded_folders.join('\n') : '');
   _SYNC_TYPES.forEach(type => {
     document.getElementById('sync-type-' + type).checked = !!types[type];
   });
-  document.getElementById('sync-max-mb').value = config.max_file_mb;
-  document.getElementById('sync-history-days').value = config.history_days;
-  document.getElementById('sync-poll-secs').value = config.poll_secs;
+  show('sync-max-mb', config.max_file_mb);
+  show('sync-history-days', config.history_days);
+  show('sync-poll-secs', config.poll_secs);
 }
 
 // Saved as each control changes, like the rest of the settings.
@@ -498,19 +507,34 @@ async function _saveSyncOptions() {
   const folders = value('sync-excluded').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
   const types = {};
   _SYNC_TYPES.forEach(type => { types[type] = document.getElementById('sync-type-' + type).checked; });
+  const next = {
+    remote: config.remote,
+    device_name: value('sync-device-name'),
+    conflict: value('sync-conflict'),
+    filter: { excluded_folders: folders, types },
+    max_file_mb: Number(value('sync-max-mb')) || 0,
+    history_days: Number(value('sync-history-days')) || 0,
+    poll_secs: Number(value('sync-poll-secs')) || 0,
+    has_password: config.has_password,
+  };
+  _SYNC_TYPED_FIELDS.forEach(id => { document.getElementById(id)._settled = value(id); });
+  const seq = ++_syncPanel.saveSeq;
+  const vaultId = state.activeVaultId;
+  const save = _syncPanel.saving.then(() => {
+    // Queued behind a slow save while the window switched vaults.
+    if (state.activeVaultId !== vaultId) return null;
+    return api.syncSetConfig(next);
+  });
+  _syncPanel.saving = save.catch(() => {});
   try {
-    _syncPanel.config = await api.syncSetConfig({
-      remote: config.remote,
-      device_name: value('sync-device-name'),
-      conflict: value('sync-conflict'),
-      filter: { excluded_folders: folders, types },
-      max_file_mb: Number(value('sync-max-mb')) || 0,
-      history_days: Number(value('sync-history-days')) || 0,
-      poll_secs: Number(value('sync-poll-secs')) || 0,
-      has_password: config.has_password,
-    });
-    // The backend's clamps win, so a field never shows an unsaved value.
-    _reflectSyncOptions(_syncPanel.config);
+    const saved = await save;
+    if (!saved || state.activeVaultId !== vaultId) return;
+    _syncPanel.config = saved;
+    // The backend's clamps win, so a field never shows an unsaved value. A
+    // later save still on its way reflects its own answer.
+    // The panel may be closed by now, or open again with what was read before
+    // this save.
+    if (seq === _syncPanel.saveSeq && document.getElementById('sync-options')) _reflectSyncOptions(saved, true);
   } catch (err) {
     showToast(syncErrorMessage(err));
   }

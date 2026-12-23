@@ -27,6 +27,50 @@ pub fn resolve_property_value(
     frontmatter.get(key).cloned()
 }
 
+/// How a property value sorts: missing or empty first, then numbers by value,
+/// then text without regard to case. A number is never compared with text by
+/// content ("numeric if both parse, else text" gives `2 < 10 < 1a < 2`, which
+/// makes `sort_by` panic).
+#[derive(Debug, Clone, PartialEq)]
+pub enum SortKey {
+    Empty,
+    Number(f64),
+    /// Lowercased, then as written, so values differing only in case keep a
+    /// fixed order.
+    Text(String, String),
+}
+
+impl SortKey {
+    /// Builds the key for a resolved property value (`None` = no such property).
+    pub fn new(value: Option<&str>) -> Self {
+        let text = value.unwrap_or_default().trim();
+        if text.is_empty() {
+            return Self::Empty;
+        }
+        match text.parse::<f64>() {
+            Ok(n) if n.is_finite() => Self::Number(n),
+            _ => Self::Text(text.to_lowercase(), text.to_string()),
+        }
+    }
+
+    fn rank(&self) -> u8 {
+        match self {
+            Self::Empty => 0,
+            Self::Number(_) => 1,
+            Self::Text(..) => 2,
+        }
+    }
+
+    /// Total order over all keys.
+    pub fn compare(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Number(a), Self::Number(b)) => a.total_cmp(b),
+            (Self::Text(a, a_raw), Self::Text(b, b_raw)) => a.cmp(b).then_with(|| a_raw.cmp(b_raw)),
+            _ => self.rank().cmp(&other.rank()),
+        }
+    }
+}
+
 /// Compute a `file.*` pseudo-field from a vault-relative path. Paths are
 /// `/`-relative; a stray `\\` (e.g. from a Windows-authored value) is folded
 /// to `/` so the basename/folder split is stable cross-platform.

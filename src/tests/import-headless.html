@@ -322,6 +322,7 @@ async function pickAndStart(dup) {
     await tick();
     await pickAndStart();
     assert('listeners attached mid-run', listenerCount() === 2);
+    const reloadsBeforeClose = treeReloads;
     const cancelsBefore = calls('import_cancel').length;
     q('[data-role="close"]').click();
     await tick();
@@ -331,6 +332,16 @@ async function pickAndStart(dup) {
     runDeferred.resolve({ stats: { notes: 9, attachments: 0, skipped: 0, failed: 0, cancelled: true }, log: [], logTruncated: 0, error: null });
     await tick();
     assert('late result ignored after close', !visible(modal) && !/9 notes/.test(q('[data-role="summary"]').textContent));
+    assert('notes written before the close reach the tree', treeReloads === reloadsBeforeClose + 1, String(treeReloads - reloadsBeforeClose));
+    // The window switched vaults meanwhile: that tree is loaded already.
+    handleAction('import-notes');
+    await tick();
+    await pickAndStart();
+    q('[data-role="close"]').click();
+    state.activeVaultId = 'another-vault';
+    runDeferred.resolve({ stats: { notes: 9, attachments: 0, skipped: 0, failed: 0, cancelled: true }, log: [], logTruncated: 0, error: null });
+    await tick();
+    assert('no reload for a vault the window has left', treeReloads === reloadsBeforeClose + 1);
 
     // 8. Vault manager button and no-vault guard.
     state.vaultOpen = false;

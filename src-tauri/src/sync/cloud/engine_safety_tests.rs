@@ -300,7 +300,48 @@ fn a_file_above_the_size_limit_is_skipped_not_failed() {
     b.settings.max_file_mb = 1;
     b.write_bytes("i/huge.png", &big);
     idle(b.sync(&store));
+    idle(b.sync(&store));
     assert!(!a.exists("i/huge.png"));
+    let told = |device: &Device, path: &str| {
+        let lines = device.state.log.iter();
+        lines
+            .filter(|e| e.code == "too-large" && e.path.as_deref() == Some(path))
+            .count()
+    };
+    assert_eq!(told(&b, "i/huge.png"), 1, "said once, not every cycle");
+}
+
+#[test]
+fn files_above_this_devices_limit_are_not_fetched_again_on_every_poll() {
+    let (store, mut a, mut b) = pair();
+    b.settings.max_file_mb = 1;
+    a.seed(&mut b, &store, "i/three.png", "small on both\n");
+    let big = vec![7u8; 2 * 1024 * 1024];
+    for path in ["i/one.png", "i/two.png", "i/three.png"] {
+        a.write_bytes(path, &big);
+    }
+    a.sync(&store);
+    // One of them was changed here as well.
+    b.advance(1_000);
+    b.write("i/three.png", "edited here\n");
+    let before = store.whole_versions();
+    for _ in 0..4 {
+        idle(b.sync(&store));
+    }
+    assert_eq!(store.whole_versions(), before, "read in full");
+    let told: Vec<_> = b
+        .state
+        .log
+        .iter()
+        .filter(|e| e.code == "too-large")
+        .collect();
+    assert_eq!(told.len(), 3, "{told:?}");
+    assert_eq!(b.text("i/three.png"), "edited here\n");
+    // The limit goes up: they arrive.
+    b.settings.max_file_mb = 3;
+    b.settings.filter.types.other = false;
+    ran(b.sync(&store));
+    assert!(b.exists("i/one.png") && b.exists("i/two.png"));
 }
 
 #[test]
@@ -443,6 +484,13 @@ fn a_vault_closed_under_a_cycle_ends_it_without_a_trace_of_failure() {
                 self.inner.stat(rel)
             }
         }
+        fn listed(&self, rel: &str) -> Result<bool, String> {
+            if self.gone() {
+                Err(CLOSED.into())
+            } else {
+                self.inner.listed(rel)
+            }
+        }
         fn read(&self, rel: &str, max: u64) -> Result<Vec<u8>, IoError> {
             if self.gone() {
                 Err(IoError::Io(CLOSED.into()))
@@ -528,4 +576,59 @@ fn a_vault_closed_under_a_cycle_ends_it_without_a_trace_of_failure() {
     // The vault is back, or it was never really gone: the rest arrives.
     assert_eq!(ran(b.sync(&store)).downloaded, 2);
     idle(b.sync(&store));
+}
+
+/// Git is told to stop in the middle of a transfer, before a cycle or after it.
+#[test]
+fn a_transfer_cut_off_by_stopping_is_not_a_failure_in_the_log() {
+    use crate::sync::cloud::io::CLOSED;
+    use crate::sync::cloud::store::{Fetched, ObjectInfo};
+
+    struct Stopped {
+        inner: MemStore,
+        before: bool,
+        why: &'static str,
+    }
+
+    impl ObjectStore for Stopped {
+        fn get(&self, key: &str) -> Result<Option<Fetched>, StoreError> {
+            self.inner.get(key)
+        }
+        fn put(&self, key: &str, bytes: &[u8]) -> Result<(), StoreError> {
+            self.inner.put(key, bytes)
+        }
+        fn delete(&self, key: &str) -> Result<(), StoreError> {
+            self.inner.delete(key)
+        }
+        fn list(&self, prefix: &str) -> Result<Vec<ObjectInfo>, StoreError> {
+            self.inner.list(prefix)
+        }
+        fn refresh(&self) -> Result<(), StoreError> {
+            match self.before {
+                true => Err(StoreError::Io(self.why.into())),
+                false => Ok(()),
+            }
+        }
+        fn flush(&self) -> Result<(), StoreError> {
+            Err(StoreError::Io(self.why.into()))
+        }
+    }
+
+    for (before, code) in [(true, "error"), (false, "publish-failed")] {
+        for (why, logged) in [(CLOSED, false), ("no route to host", true)] {
+            let store = Stopped {
+                inner: MemStore::new(),
+                before,
+                why,
+            };
+            let mut a = Device::new("Laptop");
+            a.write(NOTE, "a\n");
+            assert!(matches!(a.sync(&store), Outcome::Failed { .. }));
+            assert_eq!(
+                a.codes().contains(&code.to_owned()),
+                logged,
+                "{code}: {why}"
+            );
+        }
+    }
 }

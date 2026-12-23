@@ -204,7 +204,6 @@ struct MapContext<'a> {
 }
 
 const MAX_TEXT_BYTES: usize = 128 << 20;
-const MAX_INK_POINTS: usize = 500_000;
 const MAX_TABLE_CELLS: usize = 100_000;
 const MAX_RECOGNITION_BYTES: usize = 16 << 20;
 
@@ -246,11 +245,11 @@ impl MapBudget {
         true
     }
 
-    fn admit_ink_points(&self, points: usize) -> bool {
+    fn admit_ink_points(&self, points: usize, options: &ReaderOptions) -> bool {
         let Some(total) = self.ink_points.get().checked_add(points) else {
             return false;
         };
-        if total > MAX_INK_POINTS {
+        if total > options.max_ink_points {
             return false;
         }
         self.ink_points.set(total);
@@ -779,6 +778,7 @@ fn build_ink(context: &MapContext<'_>, container: &RevisionStoreObject) -> OrRes
     let mut ink = Ink {
         strokes: Vec::new(),
         recognized_text: None,
+        truncated: false,
     };
     let mut words: Vec<String> = Vec::new();
 
@@ -801,7 +801,11 @@ fn build_ink(context: &MapContext<'_>, container: &RevisionStoreObject) -> OrRes
             continue;
         };
 
-        if !context.budget.admit_ink_points(stroke.points.len()) {
+        if !context
+            .budget
+            .admit_ink_points(stroke.points.len(), context.options)
+        {
+            ink.truncated = true;
             break;
         }
         stroke.recognized_text = context
@@ -814,7 +818,7 @@ fn build_ink(context: &MapContext<'_>, container: &RevisionStoreObject) -> OrRes
         ink.strokes.push(stroke);
     }
 
-    if ink.strokes.is_empty() {
+    if ink.strokes.is_empty() && !ink.truncated {
         return Ok(None);
     }
     if !words.is_empty() {

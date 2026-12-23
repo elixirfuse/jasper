@@ -12,7 +12,7 @@ Unlike Obsidian Publish's hosted cloud service, Jasper Publish is a **local Stat
 | Hosting model | Managed Obsidian cloud service (`publish.obsidian.md`) | Local static output folder + built-in `127.0.0.1` loopback preview server |
 | Site profile config | Per-vault settings + remote site state | `<vault>/.jasper/publish.json` (vault-syncable) |
 | Target destination | Hosted URL slug | Per-device `publish_targets[vaultId][siteId]` in global `jasper.json` |
-| Max file size | 50 MB | 50 MB (`MAX_PUBLISH_FILE_SIZE`) |
+| Max file size | 50 MB | 50 MB (`MAX_PUBLISH_FILE_SIZE`), notes 10 MB (`MAX_TEXT_FILE_SIZE`) |
 | Special asset files | `publish.css`, `publish.js`, `favicon.ico`, `obsidian.css` | Same 4 filenames (`SPECIAL_PUBLISH_FILES`) |
 | Inclusion precedence | `publish` frontmatter > excluded folders > included folders | Identical precedence |
 | Review & diffing | New, Changed, Deleted / Unchanged-to-unpublish trees | `"new"`, `"changed"`, `"deleted"`, `"to-delete"` tri-state trees + text filter |
@@ -101,7 +101,7 @@ Global app config stores `publish_targets: BTreeMap<vaultId, BTreeMap<siteId, St
 
 Any dot-prefixed file or folder segment (`.jasper/`, `.obsidian/`, `.trash/`, `.git/`) is excluded. Supported files under 50 MB (`MAX_PUBLISH_FILE_SIZE`):
 
-- **Notes**: `*.md`
+- **Notes**: `*.md`, UTF-8, up to 10 MB (`MAX_TEXT_FILE_SIZE`). Publishing any other note is reported as failed, and a version already online stays.
 - **Documents**: `*.pdf`
 - **Images**: `png`, `jpg`, `jpeg`, `gif`, `webp`, `svg`, `bmp`, `avif`, `ico`
 - **Audio**: `mp3`, `wav`, `ogg`, `m4a`, `flac`, `webm`
@@ -113,15 +113,16 @@ Any dot-prefixed file or folder segment (`.jasper/`, `.obsidian/`, `.trash/`, `.
 For each supported file during `scan_changes`:
 
 1. **Frontmatter `publish` key** (case-insensitive, markdown notes only):
-   - `false` / `no` → explicitly excluded (`Some(false)`)
-   - `true` / `yes` (or non-empty truthy value) → explicitly included (`Some(true)`)
+   - `false` / `no` / `off` / `n` / `0` / `null` / `~` / empty → explicitly excluded (`Some(false)`)
+   - `true` / `yes` (or any other non-empty value) → explicitly included (`Some(true)`)
+   - A YAML comment after the value (`false # not ready`) is ignored
 2. **`excludedFolders`**: folder match → excluded (`Some(false)`)
 3. **`includedFolders`**: folder match → included (`Some(true)`)
 4. **Otherwise**: neutral (`None`, unchecked unless already published)
 
 ### Frontmatter `permalink`
 
-Notes with a YAML `permalink` field override their default output `.html` path during generation (leading/trailing slashes stripped, `.html` appended if absent, and invalid or traversal segments ignored).
+Notes with a YAML `permalink` field override their default output `.html` path during generation (leading/trailing slashes stripped, `.html` appended if absent, and invalid or traversal segments ignored). Republishing a note whose `permalink` changed deletes the page under the old name.
 
 ## 5. Review, diff, compare & restore workflow
 
@@ -143,7 +144,8 @@ Notes with a YAML `permalink` field override their default output `.html` path d
    - **Binary fallback**: byte sizes and SHA-256 hashes.
    - **Use Published Version**: copies the `.jasper-publish-sources/` snapshot back into the vault atomically via `atomic_write_bytes` (with watcher echo suppression and metadata reindexing).
 5. **Progress & Cancel** (`src/js/ui/publish_progress.js`):
-   - `publish_apply_changes` accepts an `AtomicBool` cancel token (`publish_cancel`) and emits `publish://progress` events (`uploading`, `published`, `deleted`, `failed`, `cancelled`, `complete`).
+   - `publish_apply_changes` accepts an `AtomicBool` cancel token (`publish_cancel`) and emits `publish://progress` events (`uploading`, `published`, `deleted`, `failed`, `cancelled`, `complete`) to the window that publishes only.
+   - Every load, rebuild and save of an output folder (publish, saved site options, CLI add/remove) runs inside `PublishSlots::build`, one at a time. A second publish is refused while one runs; saving options waits for it.
 
 ## 6. Generated static site & preview server
 
@@ -151,7 +153,7 @@ Notes with a YAML `permalink` field override their default output `.html` path d
 
 ```text
 <output_dir>/
-├── index.html                  # Designated indexFile, existing index.md, or auto-generated index
+├── index.html                  # Designated indexFile, else a root index.md / Index.md, else an auto-generated index
 ├── <note>.html                 # Sanitized note pages (or custom permalink path)
 ├── <attachment>                # Copied PDFs, images, audio, video, special CSS/JS/favicon
 ├── assets/
@@ -160,12 +162,16 @@ Notes with a YAML `permalink` field override their default output `.html` path d
 │   ├── site-data.json          # Navigation tree, per-page graph links, and backlinks
 │   └── search-index.json       # Titles, paths, headings, and plain-text excerpts
 ├── robots.txt                  # Crawl directive controlled by SiteOptions.noindex
-├── sitemap.xml                 # Canonical URLs using SiteOptions baseUrl when set
+├── sitemap.xml                 # Page URLs; only with a base URL and without noindex, else removed
 ├── .jasper-publish-manifest.json
 └── .jasper-publish-sources/    # Raw source snapshots (blocked by preview server)
 ```
 
 Rendered HTML goes through `render_for_publish` (`src-tauri/src/parse/render.rs`), which generates slugged heading IDs for TOC anchors, resolves note/asset wikilinks and embeds into relative site links, extracts plain-text excerpts, and sanitizes HTML via `ammonia`. When `obsidian.css`, `publish.css`, `publish.js`, or `favicon.ico` are published, they are injected automatically into generated `<head>` / `<body>` templates.
+
+- **Links**: `[[Note#Heading]]` and Markdown links to published notes (`[text](Note.md#Heading)`) lead to the page and the heading's id. An embedded note or PDF becomes a link. URLs in HTML and `sitemap.xml` are percent-encoded; `site-data.json`, `search-index.json` and `data-*` keys hold raw paths.
+- **Comments**: text in `%%comments%%` is left out of the page, the search index, the graph and backlinks.
+- **Uploading**: leave out `.jasper-publish-sources/` and `.jasper-publish-manifest.json`. The first holds the raw notes, with their frontmatter and `%%comments%%`. Only the local preview server blocks them; a web host serves them like any other file.
 
 ### Embedded preview server (`src-tauri/src/publish/preview.rs`)
 
@@ -185,7 +191,7 @@ All 6 verbs operate against the active vault's selected site and its configured 
 | `publish:status` | `new`, `changed`, `deleted`, `total` | Lists `<status>\t<path>` diffs (excluding `to-delete` unless filtered), or total count |
 | `publish:list` | `total` | Lists all published vault paths sorted from manifest, or total count |
 | `publish:add` | `file=<name>` \| `path=<p>` \| `changed` | Publishes a single note/file or all `new` + `changed` files and rebuilds the site |
-| `publish:remove` | `file=<name>` \| `path=<p>` | Unpublishes the file from manifest/output/snapshots and rebuilds the site |
+| `publish:remove` | `file=<name>` \| `path=<p>` | Unpublishes the file from manifest/output/snapshots and rebuilds the site; an error if it is not published (looked up in the manifest, so a note deleted from the vault works) |
 | `publish:open` | `[file=<name> \| path=<p>]` | Starts preview server if stopped and opens site root or target page in the default browser |
 
 ## 8. Developer architecture & IPC map
@@ -197,4 +203,4 @@ All 6 verbs operate against the active vault's selected site and its configured 
 - **Backend modules**: `src-tauri/src/publish/` (`mod.rs`, `config.rs`, `manifest.rs`, `diff.rs`, `generator.rs`, `site_assets.rs`, `preview.rs`, `cli.rs`)
 - **Frontend modules**: `src/js/api/api_publish.js`, `src/js/ui/publish.js`, `src/js/ui/publish_review.js`, `src/js/ui/publish_settings.js`, `src/js/ui/publish_progress.js`, `src/styles/publish.css`
 - **Localization**: All 121 `publish.*` keys live in `src/js/translations/*.js` across all 16 supported locales.
-- **Tests**: `src-tauri/tests/publish_integration.rs`, Rust unit tests in `src-tauri/src/publish/*_tests.rs`, and Playwright tests in `src/tests/publish-headless.{html,spec.js}`.
+- **Tests**: `src-tauri/tests/publish_integration.rs`, Rust unit tests in `src-tauri/src/publish/*_tests.rs`, and Playwright tests in `src/tests/publish-headless.{html,spec.js}` and `src/tests/publish-site-script.spec.js` (runs the published site's script).

@@ -103,6 +103,7 @@ function displayName(path) {
   return base.replace(/\.(md|canvas)$/i, '');
 }
 const state = {
+  activeVaultId: 'v1',
   activePanel: 'file-explorer',
   leftPanelOpen: false,
   tabs: [],
@@ -144,18 +145,23 @@ const $$ = sel => document.querySelectorAll(sel);
 // an event into the handler the listener registered.
 const _listeners = {};
 const _apiCalls = { openVault: [] };
+let _openVaultFails = false;
+let _managerClosed = 0;
+function closeVaultManager(force) { if (force) _managerClosed++; }
 window.__TAURI__ = {
   core: {
     invoke(cmd, args) {
       // Startup cmds main.js fires on DOMContentLoaded — return benign empties
       // so its async boot doesn't throw. open_vault is asserted explicitly below.
       switch (cmd) {
-        case 'list_vaults': return Promise.resolve([]);
+        case 'list_vaults': return Promise.resolve([
+          { id: 'v1', path: '/v/One', open: true }, { id: 'target-vault-id', path: '/v/Target', open: true }]);
         case 'read_vault_tree': return Promise.resolve([]);
         case 'get_settings': return Promise.resolve({ cli: false, vault_path: '' });
         case 'get_vault_config': return Promise.reject({ code: 'NoVault' });
         case 'open_vault':
           _apiCalls.openVault.push(args && args.idOrPath);
+          if (_openVaultFails) return Promise.reject({ code: 'NotFound', message: 'gone' });
           return Promise.resolve([{ kind: 'file', name: 'root.md', rel_path: 'root.md', depth: 0 }]);
         default: return Promise.resolve(null);
       }
@@ -262,7 +268,15 @@ async function runTests() {
   _apiCalls.openVault.length = 0;
   _calls.renderFileTree = 0;
   _calls.renderTabs = 0;
+  const bootedWith = [];
+  window._bootPlugins = async () => { bootedWith.push(state.activeVaultPath); };
   await _listeners['cli://open-vault']({ payload: 'target-vault-id' });
+  assert(
+    "cli://open-vault knows the vault's path before the plugins load",
+    bootedWith.length === 1 && bootedWith[0] === '/v/Target',
+    'bootedWith=' + JSON.stringify(bootedWith)
+  );
+  assert("cli://open-vault takes the vault manager away", _managerClosed === 1, 'closed=' + _managerClosed);
   assert(
     "cli://open-vault calls api.openVault with the id",
     _apiCalls.openVault.length === 1 && _apiCalls.openVault[0] === 'target-vault-id',
@@ -277,6 +291,31 @@ async function runTests() {
     "cli://open-vault re-renders the tree + tabs",
     _calls.renderFileTree >= 1 && _calls.renderTabs >= 1,
     'renderFileTree=' + _calls.renderFileTree + ' renderTabs=' + _calls.renderTabs
+  );
+
+  // ── 6. What follows an open-vault is meant for that vault ──────────
+  _calls.openFileInEditor.length = 0;
+  _calls.handleAction.length = 0;
+  _openVaultFails = true;
+  _managerClosed = 0;
+  const later = (vault_id) => [
+    _listeners['cli://open-vault']({ payload: vault_id }),
+    _listeners['cli://open-file']({ payload: { vault_id, rel_path: 'Todo.md' } }),
+    _listeners['cli://command']({ payload: { vault_id, id: 'create-new-note' } }),
+  ];
+  await Promise.all(later('v1'));
+  assert(
+    'a vault that did not open: its file and command do not reach the old vault',
+    state.activeVaultId === 'target-vault-id' && _calls.openFileInEditor.length === 0 && _calls.handleAction.length === 0,
+    JSON.stringify([state.activeVaultId, _calls.openFileInEditor, _calls.handleAction])
+  );
+  assert('a vault that did not open leaves the vault manager up', _managerClosed === 0);
+  _openVaultFails = false;
+  await Promise.all(later('v1'));
+  assert(
+    'a vault that opened gets them',
+    state.activeVaultId === 'v1' && _calls.openFileInEditor.length === 1 && _calls.handleAction.length === 1,
+    JSON.stringify([state.activeVaultId, _calls.openFileInEditor, _calls.handleAction])
   );
 
   printResults();

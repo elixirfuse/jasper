@@ -168,3 +168,46 @@ fn composed_and_decomposed_accents_are_one_name() {
     );
     assert_eq!(action(&p, nfd), clash(nfc));
 }
+
+#[test]
+fn a_new_name_waits_while_its_case_twin_is_held() {
+    let now = ulid::now_ms().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let io = DirectIo::new(tmp.path(), "Notes");
+    let base = |synced_ms| {
+        let held = BaseEntry {
+            synced_ms,
+            ..synced(ID1)
+        };
+        BTreeMap::from([("note.md".to_owned(), held)])
+    };
+    let mut view = RemoteView::default();
+    view.entries.insert("note.md".into(), live(ID1, false));
+    // `Note.md` was a name here once: a rename back must wait as well.
+    for gone in [false, true] {
+        if gone {
+            view.entries.insert("Note.md".into(), live(ID3, true));
+        }
+        let plan = |base: &BTreeMap<String, BaseEntry>, forced| {
+            build(&PlanInput {
+                io: &io,
+                filter: &SyncFilter::default(),
+                base,
+                remote: &view,
+                scan: &[on_disk("Note.md")],
+                max_bytes: 1 << 20,
+                now_ms: now,
+                forced,
+            })
+        };
+        io.put("Note.md", b"edited", Some(1)).unwrap();
+        let p = plan(&base(now - 6_000), false);
+        assert_eq!(action(&p, "Note.md"), Action::Nothing);
+        assert!(p.retry_soon);
+        // Not held any more, or not held at all: both go out together.
+        for p in [plan(&base(now - 12_000), false), plan(&base(now), true)] {
+            assert!(matches!(action(&p, "Note.md"), Action::Upload { .. }));
+            assert!(matches!(action(&p, "note.md"), Action::Tombstone { .. }));
+        }
+    }
+}

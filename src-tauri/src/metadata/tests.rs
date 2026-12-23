@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
+use super::parser::parse_one;
 use super::rewriter::rewrite_text;
 use super::*;
 
@@ -682,4 +683,119 @@ fn odd_character_boundaries_do_not_panic_the_rewrite() {
     rewrite_links(root, "k", "Neu").unwrap();
     rewrite_links(root, "\u{e9}\u{e9}", "Neu").unwrap();
     rewrite_links(root, "x.md", "\u{e9}\u{e9}").unwrap();
+}
+
+/// A vault as it is on disk right after the rename, and one note of links.
+fn renamed_vault(files: &[&str], links: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for rel in files {
+        let abs = dir.path().join(rel);
+        std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+        std::fs::write(abs, "x").unwrap();
+    }
+    std::fs::write(dir.path().join("Links.md"), links).unwrap();
+    dir
+}
+
+fn links_after(files: &[&str], links: &str, old: &str, new: &str) -> String {
+    let dir = renamed_vault(files, links);
+    rewrite_links(dir.path(), old, new).unwrap();
+    std::fs::read_to_string(dir.path().join("Links.md")).unwrap()
+}
+
+#[test]
+fn a_rename_updates_every_form_that_opened_the_note() {
+    assert_eq!(
+        links_after(
+            &["P/Deep/New.md"],
+            "[[Spec.md]] [[Deep/Spec]] [[deep/spec.md#H|x]] [[P/Deep/Spec]] [[spec]]",
+            "P/Deep/Spec.md",
+            "P/Deep/New.md",
+        ),
+        "[[New.md]] [[P/Deep/New]] [[P/Deep/New.md#H|x]] [[P/Deep/New]] [[New]]"
+    );
+    // Typed composed, on disk decomposed (a file that came from macOS).
+    assert_eq!(
+        links_after(&["Bar.md"], "[[Caf\u{e9}]]", "Cafe\u{301}.md", "Bar.md"),
+        "[[Bar]]"
+    );
+    // A partial path that names another folder is another note.
+    assert_eq!(
+        links_after(&["New.md"], "[[Other/Spec]]", "Spec.md", "New.md"),
+        "[[Other/Spec]]"
+    );
+    // A move back to the root: the short form is enough again.
+    assert_eq!(
+        links_after(&["Note.md"], "[[a/Note]]", "a/Note.md", "Note.md"),
+        "[[Note]]"
+    );
+}
+
+#[test]
+fn a_rename_keeps_the_escaped_pipe_of_a_table_link() {
+    let (out, n) = rewrite_text("| [[Old\\|a]] | [[Old#H\\|b]] |", "Old", "New");
+    assert_eq!(out, "| [[New\\|a]] | [[New#H\\|b]] |");
+    assert_eq!(n, 2);
+    let meta = parse_one("| [[Old\\|a]] |");
+    assert_eq!(
+        (meta.links[0].link.as_str(), meta.links[0].display.as_str()),
+        ("Old", "a")
+    );
+    assert_eq!(meta.rich_links[0].link, "Old");
+}
+
+#[test]
+fn a_folder_rename_updates_only_links_that_would_break() {
+    assert_eq!(
+        links_after(
+            &["P/Shallow/Spec.md", "P/Shallow/pic.png"],
+            "[[Spec]] [[Deep/Spec]] [[P/Deep/Spec]] ![[Deep/pic.png|9]] [[P/Deep/Gone]] [[Deep]]",
+            "P/Deep",
+            "P/Shallow",
+        ),
+        "[[Spec]] [[P/Shallow/Spec]] [[P/Shallow/Spec]] ![[P/Shallow/pic.png|9]] \
+         [[P/Shallow/Gone]] [[Deep]]"
+    );
+    // The other Spec wins the short name now: the link keeps its note.
+    assert_eq!(
+        links_after(&["b/Spec.md", "z/Spec.md"], "[[Spec]]", "a", "z"),
+        "[[z/Spec]]"
+    );
+}
+
+#[test]
+fn renaming_an_attachment_or_canvas_updates_links_in_notes() {
+    assert_eq!(
+        links_after(
+            &["a/image.png", "b/other.png"],
+            "![[photo.png|300]] ![[a/photo.png]] [[other.png]] [[photo.pngx]]",
+            "a/photo.png",
+            "a/image.png",
+        ),
+        "![[image.png|300]] ![[a/image.png]] [[other.png]] [[photo.pngx]]"
+    );
+    assert_eq!(
+        links_after(
+            &["a/pic.png", "pic.png"],
+            "![[photo.png]]",
+            "a/photo.png",
+            "a/pic.png"
+        ),
+        "![[a/pic.png]]",
+        "the name is taken by a file closer to the root"
+    );
+    assert_eq!(
+        links_after(
+            &["x/B2.canvas"],
+            "[[Board.canvas]] [[Board]] [[x/Board]]",
+            "x/Board.canvas",
+            "x/B2.canvas",
+        ),
+        "[[B2.canvas]] [[B2]] [[x/Board]]",
+        "a root-relative path without `.canvas` never opened the canvas"
+    );
+    // A plain move leaves valid links, and files, alone.
+    let dir = renamed_vault(&["b/photo.png"], "![[photo.png]]");
+    let report = rewrite_links(dir.path(), "photo.png", "b/photo.png").unwrap();
+    assert!(report.touched_files.is_empty(), "{report:?}");
 }

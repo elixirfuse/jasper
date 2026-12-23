@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use super::{BaseQueryGroup, BaseQueryRow};
-use crate::bases::{resolve_property_value, GroupBy};
+use crate::bases::{resolve_property_value, GroupBy, SortKey};
 
 // ── Group & Summarise ───────────────────────────────────────
 
@@ -19,7 +19,10 @@ pub(super) fn group_and_summarise(
     let mut groups: Vec<BaseQueryGroup> = Vec::new();
     let mut seen: HashMap<String, usize> = HashMap::new(); // key -> index
     for row in rows {
-        let value = resolve_property_value(&gb.property, &row.path, &row.frontmatter);
+        // A formula always yields a value; one that failed or had nothing to
+        // work on yields "", which is no value to group by.
+        let value = resolve_property_value(&gb.property, &row.path, &row.frontmatter)
+            .filter(|v| !(v.is_empty() && gb.property.trim().starts_with("formula.")));
         let missing = value.is_none();
         let key = value.unwrap_or_else(|| "(none)".to_string());
         // Case-insensitive grouping is the Obsidian default.
@@ -44,8 +47,9 @@ pub(super) fn group_and_summarise(
     }
     // Sort groups by key (ASC by default, per Obsidian).
     let desc = gb.direction.to_uppercase() == "DESC";
+    let sort_key = |g: &BaseQueryGroup| SortKey::new((!g.missing).then_some(g.key.as_str()));
     groups.sort_by(|a, b| {
-        let ord = a.key.cmp(&b.key);
+        let ord = sort_key(a).compare(&sort_key(b));
         if desc {
             ord.reverse()
         } else {
@@ -85,6 +89,12 @@ fn compute_summaries(
     }
 }
 
+/// Split `fnName(prop)` into its two trimmed parts.
+pub(super) fn summary_call(expr: &str) -> Option<(&str, &str)> {
+    let (name, prop) = expr.trim().strip_suffix(')')?.split_once('(')?;
+    Some((name.trim(), prop.trim()))
+}
+
 /// Evaluate a summary expression against a group's rows. Supported forms:
 /// `count()` (number of rows), `sum(col)` (numeric sum of a property),
 /// `avg(col)` (average), `min(col)` / `max(col)` (extremes). Unsupported
@@ -99,37 +109,32 @@ fn eval_summary_expr(
     if expr.eq_ignore_ascii_case("count()") {
         return rows.len().to_string();
     }
-    // Parse `fnName(col)` — extract function name and column argument.
-    if let Some(rest) = expr.strip_suffix(')') {
-        if let Some((fn_name, col)) = rest.split_once('(') {
-            let col = col.trim();
-            let mut nums: Vec<f64> = Vec::new();
-            for row in rows {
-                let val =
-                    resolve_property_value(col, &row.path, &row.frontmatter).unwrap_or_default();
-                if let Ok(n) = val.parse::<f64>() {
-                    nums.push(n);
-                }
+    if let Some((fn_name, col)) = summary_call(expr) {
+        let mut nums: Vec<f64> = Vec::new();
+        for row in rows {
+            let val = resolve_property_value(col, &row.path, &row.frontmatter).unwrap_or_default();
+            if let Ok(n) = val.parse::<f64>() {
+                nums.push(n);
             }
-            if nums.is_empty() {
-                return "0".to_string();
+        }
+        if nums.is_empty() {
+            return "0".to_string();
+        }
+        match fn_name.to_lowercase().as_str() {
+            "sum" => return nums.iter().sum::<f64>().to_string(),
+            "avg" => {
+                let avg = nums.iter().sum::<f64>() / nums.len() as f64;
+                return format!("{:.2}", avg);
             }
-            match fn_name.trim().to_lowercase().as_str() {
-                "sum" => return nums.iter().sum::<f64>().to_string(),
-                "avg" => {
-                    let avg = nums.iter().sum::<f64>() / nums.len() as f64;
-                    return format!("{:.2}", avg);
-                }
-                "min" => {
-                    let min = nums.iter().fold(f64::INFINITY, |a, &b| a.min(b));
-                    return min.to_string();
-                }
-                "max" => {
-                    let max = nums.iter().fold(f64::NEG_INFINITY, |a, &b| a.max(b));
-                    return max.to_string();
-                }
-                _ => {}
+            "min" => {
+                let min = nums.iter().fold(f64::INFINITY, |a, &b| a.min(b));
+                return min.to_string();
             }
+            "max" => {
+                let max = nums.iter().fold(f64::NEG_INFINITY, |a, &b| a.max(b));
+                return max.to_string();
+            }
+            _ => {}
         }
     }
     // Fallback: return the raw expression for diagnostics.

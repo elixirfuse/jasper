@@ -28,6 +28,10 @@ pub struct MemStore {
     /// Runs when the next version object is read: after the scan, before the
     /// cycle touches the file that version belongs to.
     pub on_version: Arc<Mutex<Option<Hook>>>,
+    /// Makes the n-th read of a whole version object from now fail, once.
+    pub fail_version: Arc<AtomicU64>,
+    /// Whole version objects read. A look at a header is not one.
+    whole_versions: Arc<AtomicU64>,
 }
 
 impl MemStore {
@@ -47,6 +51,10 @@ impl MemStore {
     /// nothing changed downloaded nothing.
     pub fn gets(&self) -> u64 {
         self.gets.load(Ordering::Relaxed)
+    }
+
+    pub fn whole_versions(&self) -> u64 {
+        self.whole_versions.load(Ordering::Relaxed)
     }
 
     pub fn keys(&self) -> Vec<String> {
@@ -71,6 +79,14 @@ impl ObjectStore for MemStore {
             if let Some(hook) = hook {
                 hook();
             }
+            self.whole_versions.fetch_add(1, Ordering::Relaxed);
+            let left = self.fail_version.load(Ordering::Relaxed);
+            if left > 0 {
+                self.fail_version.store(left - 1, Ordering::Relaxed);
+                if left == 1 {
+                    return Err(StoreError::Io("injected get failure".into()));
+                }
+            }
         }
         let objects = self.objects.lock().unwrap_or_else(|e| e.into_inner());
         let tag = &self.tag;
@@ -78,6 +94,18 @@ impl ObjectStore for MemStore {
             bytes: bytes.clone(),
             etag: Some(format!("{tag}{etag}")),
         }))
+    }
+
+    fn get_head(&self, key: &str, len: usize) -> Result<Option<Vec<u8>>, StoreError> {
+        ensure_key(key)?;
+        if self.fail_gets.load(Ordering::Relaxed) {
+            return Err(StoreError::Io("injected get failure".into()));
+        }
+        self.gets.fetch_add(1, Ordering::Relaxed);
+        let objects = self.objects.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(objects
+            .get(key)
+            .map(|(bytes, _)| bytes.iter().copied().take(len).collect()))
     }
 
     fn put(&self, key: &str, bytes: &[u8]) -> Result<(), StoreError> {

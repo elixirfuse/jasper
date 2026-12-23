@@ -95,6 +95,13 @@ pub fn dispatch_request(
             }
             DispatchOutcome::Op(op.clone())
         }
+        // Default-deny, and decided before the vault is: a mistyped command must
+        // not switch the window to another vault. The JS handler
+        // (_handleCliCommand, listeners.js) checks its own copy of the list.
+        CliRequest::Command { id, .. } if !CLI_ALLOWED_COMMANDS.contains(&id.as_str()) => {
+            eprintln!("[cli] blocked non-allowlisted command id: {id}");
+            DispatchOutcome::Message(format!("error: unknown or not allowed command: {id}"))
+        }
         CliRequest::OpenFile { .. } | CliRequest::Search { .. } | CliRequest::Command { .. } => {
             let Some((vault_id, _entry)) = resolve_target_vault(cfg, request, cwd, active_id)
             else {
@@ -128,21 +135,12 @@ pub fn dispatch_request(
                     events
                 }
                 CliRequest::Command { id, .. } => {
-                    // Defense-in-depth: the JS handler (_handleCliCommand,
-                    // listeners.js) is the authoritative allowlist, but reject
-                    // non-allowlisted ids here too so a blocked command never
-                    // even reaches the webview. Keep this list in sync with the
-                    // JS _CLI_ALLOWED_COMMANDS set.
-                    if CLI_ALLOWED_COMMANDS.contains(&id.as_str()) {
-                        let p = serde_json::json!({
-                            "vault_id": vault_id,
-                            "id": id,
-                        })
-                        .to_string();
-                        events.push(("cli://command", p));
-                    } else {
-                        eprintln!("[cli] blocked non-allowlisted command id: {id}");
-                    }
+                    let p = serde_json::json!({
+                        "vault_id": vault_id,
+                        "id": id,
+                    })
+                    .to_string();
+                    events.push(("cli://command", p));
                     events
                 }
                 // Unreachable: matched by the guard above.
@@ -252,23 +250,21 @@ mod tests {
     }
 
     #[test]
-    fn dispatch_command_non_allowlisted_id_is_dropped() {
-        let cfg = cfg_with_vaults(&["/v/a"]);
+    fn dispatch_command_non_allowlisted_id_is_refused() {
+        let cfg = cfg_with_vaults(&["/v/a", "/v/b"]);
         let id = cfg.vaults.keys().next().unwrap().clone();
-        // A destructive/unknown id must NOT produce a cli://command event.
+        let other = cfg.vaults.keys().nth(1).unwrap().clone();
+        // A destructive/unknown id must NOT produce a cli://command event, nor
+        // switch the window to the vault named beside it.
         let req = CliRequest::Command {
             vault: Some(id.clone()),
             id: "delete-file".into(),
         };
-        let out = dispatch_request(&cfg, &req, "", Some(&id));
-        match out {
-            DispatchOutcome::Events(ev) => {
-                assert!(
-                    !ev.iter().any(|(name, _)| *name == "cli://command"),
-                    "non-allowlisted command id must be dropped"
-                );
+        for active in [Some(id.as_str()), Some(other.as_str()), None] {
+            match dispatch_request(&cfg, &req, "", active) {
+                DispatchOutcome::Message(m) => assert!(m.contains("delete-file"), "{m}"),
+                o => panic!("expected Message, got {o:?}"),
             }
-            _ => panic!("expected Events"),
         }
     }
 

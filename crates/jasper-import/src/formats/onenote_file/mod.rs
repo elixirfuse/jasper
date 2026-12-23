@@ -401,9 +401,8 @@ impl OneNoteRun<'_> {
                 })
             };
         let resolve_internal_link = |page_title: &str| util::sanitize_file_name(page_title, "");
-        let mut on_skipped = |name: &str| {
-            self.ctx
-                .report_skipped(name, Some("the attachment has no data".to_string()));
+        let mut on_skipped = |name: &str, reason: &str| {
+            self.ctx.report_skipped(name, Some(reason.to_string()));
         };
 
         let mut options = convert::ConvertOptions {

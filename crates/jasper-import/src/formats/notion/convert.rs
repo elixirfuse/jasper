@@ -11,12 +11,14 @@
 //! Three constructs the reference injects as raw text the converter would
 //! otherwise escape (callout markers, bookmark callouts, LaTeX equations)
 //! travel through placeholder tokens here and are substituted into the
-//! final markdown afterwards; the visible output matches the reference.
+//! final markdown afterwards; the visible output matches the reference,
+//! apart from the deviations listed in the crate's `AGENTS.md`.
 
 use crate::formats::notion::dates::{notion_date_values, NotionDateParser, NotionDateValue};
 use crate::formats::notion::dom as dom_help;
 use crate::formats::notion::dom::Handle;
 use crate::formats::notion::info::{get_path_for_file, NotionResolverInfo, PathEntry};
+use crate::formats::notion::passes::{expand_tokens, new_token, outside_code};
 use crate::formats::notion::utils::{
     decode_uri, escape_hashtags, fix_double_backslash, get_notion_id, preserve_bare_url_links,
     strip_notion_id, strip_parent_directories,
@@ -25,14 +27,6 @@ use crate::html_to_md::{html_to_markdown, html_to_markdown_with_options, HtmlToM
 use markup5ever_rcdom::NodeData;
 use serde_json::Value;
 use std::rc::Rc;
-
-/// Placeholder token: alphanumeric, so every conversion pass leaves it
-/// untouched.
-fn new_token(tokens: &mut Vec<(String, String)>, replacement: String) -> String {
-    let token = format!("QQNFNMARK{}Q", tokens.len());
-    tokens.push((token.clone(), replacement));
-    token
-}
 
 /// Why one page conversion failed.
 #[derive(Debug, Clone, PartialEq)]
@@ -64,8 +58,11 @@ impl ConvertError {
 pub type NotionWarning<'a> = dyn FnMut(&str, &str) + 'a;
 
 /// Convert one exported page to markdown (frontmatter included).
+/// `page_path` is the page's own path in the export: its links are relative
+/// to it.
 pub fn convert_html_to_markdown(
     info: &NotionResolverInfo,
+    page_path: &str,
     text: &str,
     year: Option<i32>,
     on_warning: &mut NotionWarning,
@@ -81,15 +78,15 @@ pub fn convert_html_to_markdown(
     })
     .ok_or(ConvertError::NoPageBody)?;
 
-    let mut tokens: Vec<(String, String)> = Vec::new();
+    let mut tokens: Vec<String> = Vec::new();
 
-    let notion_links = get_notion_links(info, &body, false);
+    let notion_links = get_notion_links(info, page_path, &body, false);
     convert_links_to_wikilinks(info, notion_links, true);
 
     // Insertion order is kept (the reference recordings rely on it).
     let mut front_matter: Vec<(String, Value)> = Vec::new();
     if let Some(raw_properties) = find_properties_table(&dom.document) {
-        let property_links = get_notion_links(info, &raw_properties, true);
+        let property_links = get_notion_links(info, page_path, &raw_properties, true);
         convert_links_to_wikilinks(info, property_links, false);
         // YAML only takes raw URLs.
         convert_html_links_to_urls(&raw_properties);
@@ -155,20 +152,19 @@ pub fn convert_html_to_markdown(
         &HtmlToMarkdownOptions::default(),
     );
 
+    // Code and the placeholder constructs (equations above all) are not
+    // prose: unescaping `\\[` or escaping `#` there changes what they say.
+    markdown_body = outside_code(&markdown_body, |prose| {
+        fix_double_backslash(&escape_hashtags(&unescape_markdown_brackets(prose)))
+    });
+
     // Substitute the placeholder constructs with their markdown.
-    for (token, replacement) in &tokens {
-        if markdown_body.contains(token.as_str()) {
-            markdown_body = markdown_body.replace(token.as_str(), replacement);
-        }
-    }
+    markdown_body = expand_tokens(&markdown_body, &tokens);
 
     if info.single_line_breaks {
         markdown_body = collapse_blank_lines_outside_quotes(&markdown_body);
     }
 
-    markdown_body = unescape_markdown_brackets(&markdown_body);
-    markdown_body = escape_hashtags(&markdown_body);
-    markdown_body = fix_double_backslash(&markdown_body);
     markdown_body = preserve_bare_url_links(&markdown_body);
 
     // The page description sits above the body; the reference prepends it.
@@ -348,9 +344,17 @@ fn parse_property(
             }
         }
         "list" => {
-            let items: Vec<Value> = dom_help::element_children_of(body_cell)
+            // Links were replaced by text nodes above, so an `<a>` directly
+            // in the cell is no longer an element.
+            let items: Vec<Value> = dom_help::children_of(body_cell)
                 .iter()
-                .map(dom_help::text_content)
+                .map(|child| match &child.data {
+                    NodeData::Text { contents } => contents
+                        .borrow()
+                        .trim_matches(|c: char| c == ',' || c.is_whitespace())
+                        .to_string(),
+                    _ => dom_help::text_content(child),
+                })
                 .filter(|text| !text.is_empty())
                 .map(Value::String)
                 .collect();
@@ -360,15 +364,24 @@ fn parse_property(
             Value::Array(items)
         }
         _ => {
+            replace_line_breaks(body_cell, "\n");
             let text = dom_help::text_content(body_cell);
+            let text = text.trim_end_matches('\n');
             if text.is_empty() {
                 return None;
             }
-            Value::String(text)
+            Value::String(text.to_string())
         }
     };
 
     Some(ParsedProperty { title, content })
+}
+
+/// Put `text` where the `<br>`s below `root` are.
+fn replace_line_breaks(root: &Handle, text: &str) {
+    for br in elements_of(root, "br") {
+        br.replace_with(vec![dom_help::text_node(text)]);
+    }
 }
 
 /// `Number(text)` semantics for the values Notion writes: blank reads as
@@ -439,9 +452,14 @@ impl NotionLink {
     }
 }
 
-fn get_notion_links(info: &NotionResolverInfo, root: &Handle, in_table: bool) -> Vec<NotionLink> {
+fn get_notion_links(
+    info: &NotionResolverInfo,
+    page_path: &str,
+    root: &Handle,
+    in_table: bool,
+) -> Vec<NotionLink> {
     let mut links = Vec::new();
-    collect_notion_links(info, root, in_table, &mut links);
+    collect_notion_links(info, page_path, root, in_table, &mut links);
     links
 }
 
@@ -449,6 +467,7 @@ fn get_notion_links(info: &NotionResolverInfo, root: &Handle, in_table: bool) ->
 /// (relation links inside tables escape their pipe).
 fn collect_notion_links(
     info: &NotionResolverInfo,
+    page_path: &str,
     node: &Handle,
     in_table: bool,
     links: &mut Vec<NotionLink>,
@@ -463,7 +482,7 @@ fn collect_notion_links(
             let href = dom_help::get_attr(&child, "href").unwrap_or_default();
             let decoded = strip_parent_directories(&decode_uri(&href));
             let id = get_notion_id(&decoded);
-            let attachment = info.attachment_containing(&decoded);
+            let attachment = info.attachment_for_link(page_path, &href);
 
             if let (Some(id), true) = (&id, decoded.ends_with(".html")) {
                 links.push(NotionLink::Relation {
@@ -491,7 +510,7 @@ fn collect_notion_links(
             }
             continue;
         }
-        collect_notion_links(info, &child, child_in_table, links);
+        collect_notion_links(info, page_path, &child, child_in_table, links);
     }
 }
 
@@ -515,17 +534,22 @@ fn convert_links_to_wikilinks(info: &NotionResolverInfo, links: Vec<NotionLink>,
                 }
                 Some(page) => {
                     if page.full_link_path_needed {
-                        let parent_path = get_path_for_file(
-                            info,
-                            PathEntry {
-                                path: &page.path,
-                                parent_ids: &page.parent_ids,
-                            },
-                        );
+                        // An earlier import's note may have been moved, so
+                        // its own path counts, not the export's.
+                        let entry = PathEntry {
+                            path: &page.path,
+                            parent_ids: &page.parent_ids,
+                        };
+                        let planned = format!("{}{}", get_path_for_file(info, entry), page.title);
+                        let target = match page.earlier_path.as_deref() {
+                            Some(path) if !path.ends_with(&format!("/{planned}.md")) => {
+                                path.strip_suffix(".md").unwrap_or(path).to_string()
+                            }
+                            _ => planned,
+                        };
                         format!(
-                            "[[{}{}{}|{}]]",
-                            parent_path,
-                            page.title,
+                            "[[{}{}|{}]]",
+                            target,
                             if *in_table { "\\" } else { "" },
                             page.title
                         )
@@ -743,9 +767,18 @@ fn split_brs_in_formatting(body: &Handle, tag_name: &str) {
     }
 }
 
+/// A placeholder that stands as a paragraph of its own. As bare text it
+/// joined the line before it (`- item$$..$$`).
+fn block_token(tokens: &mut Vec<String>, replacement: String) -> Handle {
+    let paragraph = dom_help::element("p");
+    let token = new_token(tokens, replacement);
+    dom_help::append_child(&paragraph, dom_help::text_node(&token));
+    paragraph
+}
+
 /// Notion bookmarks are a box of images and description; simplified into
 /// an `info` callout.
-fn fix_notion_bookmarks(body: &Handle, tokens: &mut Vec<(String, String)>) {
+fn fix_notion_bookmarks(body: &Handle, tokens: &mut Vec<String>) {
     let bookmarks = dom_help::collect_located(body, &|n| {
         let classes = dom_help::class_list(n);
         dom_help::element_name(n).as_deref() == Some("a")
@@ -773,16 +806,12 @@ fn fix_notion_bookmarks(body: &Handle, tokens: &mut Vec<(String, String)>) {
             .map(|n| dom_help::text_content(&n))
             .unwrap_or_default(),
         );
-        let mut callout_block = format!("> [!info] {title}\n> {description}\n> [{link}]({link})\n");
-        if located
-            .next_element_sibling()
-            .is_some_and(|s| is_callout(&s))
-        {
-            // Separate consecutive callouts with spaces.
-            callout_block.push('\n');
-        }
-        let token = new_token(tokens, callout_block);
-        located.replace_with(vec![dom_help::text_node(&token)]);
+        // The trailing newline keeps the callout apart from what follows
+        // when `singleLineBreaks` removes blank lines.
+        let callout_block = escape_hashtags(&format!(
+            "> [!info] {title}\n> {description}\n> [{link}]({link})\n"
+        ));
+        located.replace_with(vec![block_token(tokens, callout_block)]);
     }
 }
 
@@ -802,19 +831,16 @@ fn strip_to_sentence(paragraph: &str) -> String {
     out
 }
 
-fn is_callout(element: &Handle) -> bool {
-    let class = dom_help::get_attr(element, "class").unwrap_or_default();
-    class.contains("callout") || class.contains("bookmark")
-}
-
 /// Callout figures become blockquotes with an `[!important]` title line.
-fn fix_notion_callouts(body: &Handle, tokens: &mut Vec<(String, String)>) {
+fn fix_notion_callouts(body: &Handle, tokens: &mut Vec<String>) {
     let callouts = dom_help::collect_located(body, &|n| {
         let classes = dom_help::class_list(n);
         dom_help::element_name(n).as_deref() == Some("figure")
             && classes.iter().any(|c| c == "callout")
     });
-    for located in callouts {
+    // Innermost first: replacing an outer callout moves its content out of
+    // the tree the inner ones were found in, and their text was lost.
+    for located in callouts.into_iter().rev() {
         let callout = &located.node;
         // Can have 1-2 children; the last element child holds the content.
         let Some(content) = dom_help::element_children_of(callout).into_iter().last() else {
@@ -831,7 +857,7 @@ fn fix_notion_callouts(body: &Handle, tokens: &mut Vec<(String, String)>) {
 
 /// Give the blockquote its callout title line. The `[!important] ` prefix
 /// travels through a token so the markdown converter cannot escape it.
-fn quote_to_callout(quote_block: &Handle, tokens: &mut Vec<(String, String)>) {
+fn quote_to_callout(quote_block: &Handle, tokens: &mut Vec<String>) {
     let token = new_token(tokens, "[!important] ".to_string());
     let title_par = dom_help::element("p");
     dom_help::append_child(&title_par, dom_help::text_node(&token));
@@ -913,7 +939,7 @@ fn flatten_brs(node: &Handle) -> Handle {
 }
 
 /// Style tags go; equations become `$..$` / `$$..$$` via tokens.
-fn fix_equations(body: &Handle, tokens: &mut Vec<(String, String)>) {
+fn fix_equations(body: &Handle, tokens: &mut Vec<String>) {
     for located in elements_of(body, "style") {
         located.remove();
     }
@@ -932,8 +958,8 @@ fn fix_equations(body: &Handle, tokens: &mut Vec<(String, String)>) {
         let math = format_math(&dom_help::text_content(&annotation), false);
         // The reference injects `$$..$$` text whose newlines later become
         // hard breaks.
-        let token = new_token(tokens, format!("$${}$$", math.replace('\n', "  \n")));
-        located.replace_with(vec![dom_help::text_node(&token)]);
+        let math = format!("$${}$$", math.replace('\n', "  \n"));
+        located.replace_with(vec![block_token(tokens, math)]);
     }
     for located in dom_help::collect_located(body, &|n| {
         let classes = dom_help::class_list(n);
@@ -1068,7 +1094,12 @@ fn fix_toggle_headings(body: &Handle) {
         for (size, heading) in SIZES {
             if style.contains(size) {
                 let el = dom_help::element(heading);
-                dom_help::set_text_content(&el, &dom_help::text_content(&located.node));
+                // The nodes move, not their text: links and code stay. A
+                // heading is one line.
+                replace_line_breaks(&located.node, " ");
+                for child in dom_help::take_children(&located.node) {
+                    dom_help::append_child(&el, child);
+                }
                 located.replace_with(vec![el]);
                 break;
             }
@@ -1390,7 +1421,7 @@ mod tests {
 
     fn convert_with(info: NotionResolverInfo, html: &str) -> String {
         let mut warnings: Vec<String> = Vec::new();
-        convert_html_to_markdown(&info, html, None, &mut |message, _key| {
+        convert_html_to_markdown(&info, "", html, None, &mut |message, _key| {
             warnings.push(message.to_string())
         })
         .map_err(|e| format!("{e}"))
@@ -1448,7 +1479,7 @@ mod tests {
             "",
         );
         let mut warnings: Vec<String> = Vec::new();
-        let markdown = convert_html_to_markdown(&info(), &html, None, &mut |m, _k| {
+        let markdown = convert_html_to_markdown(&info(), "", &html, None, &mut |m, _k| {
             warnings.push(m.to_string())
         })
         .unwrap();
@@ -1482,7 +1513,7 @@ mod tests {
             "",
         );
         let mut warnings: Vec<String> = Vec::new();
-        let markdown = convert_html_to_markdown(&info(), &html, None, &mut |m, _k| {
+        let markdown = convert_html_to_markdown(&info(), "", &html, None, &mut |m, _k| {
             warnings.push(m.to_string())
         })
         .unwrap();
@@ -1573,6 +1604,7 @@ mod tests {
     fn page_body_required() {
         let err = convert_html_to_markdown(
             &info(),
+            "",
             "<html><body><article id=\"x\"></article></body></html>",
             None,
             &mut |_, _| {},
@@ -1796,3 +1828,7 @@ mod tests {
         assert!(markdown.contains("Ada"), "{markdown}");
     }
 }
+
+#[cfg(test)]
+#[path = "convert_regression_tests.rs"]
+mod regression_tests;

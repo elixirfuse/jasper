@@ -273,7 +273,7 @@ fn queue_holds_events_until_target_window_drains() {
         "not ready: queued"
     );
     assert!(
-        q.drain_for("floating-1", "main").is_empty(),
+        q.drain_for("floating-1", "main", |_| true).is_empty(),
         "other windows get nothing"
     );
     assert_eq!(
@@ -281,7 +281,11 @@ fn queue_holds_events_until_target_window_drains() {
         Some(ev.clone()),
         "a drained non-target window is still live for direct delivery"
     );
-    assert_eq!(q.drain_for("main", "main"), ev, "target drains the queue");
+    assert_eq!(
+        q.drain_for("main", "main", |_| true),
+        ev,
+        "target drains the queue"
+    );
     assert_eq!(
         q.deliver_or_queue("main", ev.clone()),
         Some(ev.clone()),
@@ -293,4 +297,20 @@ fn queue_holds_events_until_target_window_drains() {
         None,
         "destroyed window queues again"
     );
+}
+
+#[test]
+fn queued_events_wait_for_the_window_they_are_for() {
+    let mut q = ExternalOpenQueue::default();
+    let ev = |p: &str| vec![("cli://deep-link", p.to_string())];
+    // Two vaults reopen at launch; `vault-1` boots after `main`.
+    q.deliver_or_queue("main", ev("a"));
+    q.deliver_or_queue("vault-1", ev("b"));
+    q.deliver_or_queue("vault-2", ev("c"));
+    let exists = |l: &str| l != "vault-2";
+    // `vault-2` was closed before it came up: the primary window gets its event.
+    let got = q.drain_for("main", "main", exists);
+    assert_eq!(got, [ev("a"), ev("c")].concat());
+    assert_eq!(q.drain_for("vault-1", "main", exists), ev("b"));
+    assert!(q.drain_for("main", "main", exists).is_empty());
 }

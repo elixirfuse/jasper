@@ -116,6 +116,84 @@ fn parse_entries(lines: &[String]) -> Vec<FmEntry> {
     out
 }
 
+/// [`split_frontmatter`] of a note that is merged INTO another. A block with
+/// lines that are neither keys, comments nor blank is text between two `---`
+/// rules: it stays in the body, the merge would drop it. With no key at all a
+/// `#` line is a heading, not a comment.
+fn split_source(text: &str) -> (Vec<FmEntry>, String) {
+    if let (Some(fm), body) = split_frontmatter(text) {
+        let entries = parse_entries(&fm);
+        let has_keys = entries.iter().any(|e| e.key.is_some());
+        let is_text = |l: &String| !(l.trim().is_empty() || has_keys && l.starts_with('#'));
+        if !entries
+            .iter()
+            .any(|e| e.key.is_none() && e.lines.iter().any(is_text))
+        {
+            return (entries, body);
+        }
+    }
+    (Vec::new(), text.to_owned())
+}
+
+/// The items between the brackets of a flow list. A comma inside quotes or a
+/// nested `[]` / `{}` separates nothing. `None` when `inner` is not the whole
+/// inside of one list: a quote or bracket left open, or a comment.
+fn split_flow(inner: &str) -> Option<Vec<String>> {
+    let mut items = vec![String::new()];
+    let mut open: Vec<char> = Vec::new();
+    // A quote opens a string only where a value begins (`don't` has none).
+    let mut at_start = true;
+    let mut prev = ' ';
+    let mut chars = inner.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == ',' && open.is_empty() {
+            items.push(String::new());
+            (at_start, prev) = (true, c);
+            continue;
+        }
+        let item = items.last_mut()?;
+        item.push(c);
+        match c {
+            '"' | '\'' if at_start => loop {
+                let q = chars.next()?;
+                item.push(q);
+                if q == '\\' && c == '"' {
+                    item.push(chars.next()?);
+                } else if q == c {
+                    // `''` is an escaped quote.
+                    match chars.next_if(|n| c == '\'' && *n == c) {
+                        Some(n) => item.push(n),
+                        None => break,
+                    }
+                }
+            },
+            '[' => open.push(']'),
+            '{' => open.push('}'),
+            ']' | '}' if open.pop() != Some(c) => return None,
+            '#' if prev.is_whitespace() => return None,
+            _ => {}
+        }
+        at_start = match c {
+            '[' | '{' | ',' => true,
+            ':' => chars.peek().is_some_and(|n| n.is_whitespace()),
+            _ => at_start && c.is_whitespace(),
+        };
+        prev = c;
+    }
+    open.is_empty().then(|| {
+        items
+            .iter()
+            .map(|i| i.trim().to_owned())
+            .filter(|i| !i.is_empty())
+            .collect()
+    })
+}
+
+/// Whether an item of a block list means the same between `[` and `]`.
+fn fits_flow(item: &str) -> bool {
+    !item.starts_with("- ") && split_flow(item).is_some_and(|i| i == [item])
+}
+
 /// The list items of an entry, if its value is a list (flow `[a, b]` or a
 /// block `- a` sequence). `None` for scalars/maps.
 fn list_items(e: &FmEntry) -> Option<(bool, Vec<String>)> {
@@ -123,22 +201,22 @@ fn list_items(e: &FmEntry) -> Option<(bool, Vec<String>)> {
     let (_, v) = first.split_once(':')?;
     let v = v.trim();
     if v.starts_with('[') && v.ends_with(']') {
-        let inner = &v[1..v.len() - 1];
-        let items = inner
-            .split(',')
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .collect();
-        return Some((true, items));
+        return Some((true, split_flow(&v[1..v.len() - 1])?));
     }
     if !v.is_empty() || e.lines.len() < 2 {
         return None;
     }
     let mut items = Vec::new();
+    let mut indent = None;
     for l in &e.lines[1..] {
         let t = l.trim_start();
         if t.is_empty() || t.starts_with('#') {
             continue;
+        }
+        // Deeper lines belong to a list inside the list.
+        let depth = l.len() - t.len();
+        if *indent.get_or_insert(depth) != depth {
+            return None;
         }
         let item = t.strip_prefix("- ").or_else(|| (t == "-").then_some(""))?;
         items.push(item.trim().to_owned());
@@ -170,11 +248,13 @@ fn merge_entries(target: &mut Vec<FmEntry>, source: &[FmEntry]) {
                     let seen: HashSet<String> = t_items.iter().cloned().collect();
                     let before = t_items.len();
                     for i in s_items {
-                        if !seen.contains(&i) && !t_items.contains(&i) {
+                        // An empty `-` adds nothing, and `[a, , b]` is no YAML.
+                        if !i.is_empty() && !seen.contains(&i) && !t_items.contains(&i) {
                             t_items.push(i);
                         }
                     }
                     if t_items.len() != before {
+                        let flow = flow && t_items.iter().all(|i| fits_flow(i));
                         te.lines = render_list(&te.lines[0], flow, &t_items);
                     }
                 }
@@ -191,20 +271,30 @@ fn heading_for(rel: &str) -> String {
         .unwrap_or_else(|| rel.to_owned())
 }
 
+/// Without blank lines around it. The first line keeps its indentation, which
+/// may make it code.
+fn trim_blank_lines(text: &str) -> &str {
+    let text = text.trim_end();
+    let blank = &text[..text.len() - text.trim_start().len()];
+    &text[blank.rfind('\n').map_or(0, |i| i + 1)..]
+}
+
 /// Pure text merge: `target` text plus `(source_rel, source_text)` pairs.
 pub fn merge_text(target: &str, sources: &[(String, String)]) -> String {
     let (t_fm, t_body) = split_frontmatter(target);
     let mut entries = t_fm.as_deref().map(parse_entries).unwrap_or_default();
     let mut body = t_body.trim_end().to_owned();
     for (rel, text) in sources {
-        let (s_fm, s_body) = split_frontmatter(text);
-        if let Some(fm) = s_fm {
-            merge_entries(&mut entries, &parse_entries(&fm));
-        }
+        let (s_entries, s_body) = split_source(text);
+        merge_entries(&mut entries, &s_entries);
         if !body.is_empty() {
             body.push_str("\n\n");
         }
-        body.push_str(&format!("## {}\n\n{}", heading_for(rel), s_body.trim()));
+        body.push_str(&format!(
+            "## {}\n\n{}",
+            heading_for(rel),
+            trim_blank_lines(&s_body)
+        ));
     }
     body.push('\n');
     if entries.is_empty() {
@@ -248,12 +338,20 @@ pub(crate) fn join_bodies_auto(first: &str, second: &str) -> String {
 /// - Bodies are concatenated without auto-inserted `## <source>` headings.
 /// - When `prepend` is true, `incoming`'s body is placed before `target`'s body.
 pub fn merge_single_text(target: &str, incoming: &str, prepend: bool) -> String {
+    let (s_entries, s_body) = split_source(incoming);
+    merge_parts(target, &s_entries, &s_body, prepend)
+}
+
+/// [`merge_single_text`] for text cut from the middle of a note: a `---` it
+/// starts with is a rule, never the start of frontmatter.
+pub(crate) fn merge_body_text(target: &str, body: &str, prepend: bool) -> String {
+    merge_parts(target, &[], body, prepend)
+}
+
+fn merge_parts(target: &str, s_entries: &[FmEntry], s_body: &str, prepend: bool) -> String {
     let (t_fm, t_body) = split_frontmatter(target);
-    let (s_fm, s_body) = split_frontmatter(incoming);
     let mut entries = t_fm.as_deref().map(parse_entries).unwrap_or_default();
-    if let Some(fm) = s_fm {
-        merge_entries(&mut entries, &parse_entries(&fm));
-    }
+    merge_entries(&mut entries, s_entries);
     let (first, second) = if prepend {
         (s_body.trim_matches('\n'), t_body.trim_matches('\n'))
     } else {
@@ -276,6 +374,35 @@ pub fn merge_single_text(target: &str, incoming: &str, prepend: bool) -> String 
     out.push_str("---\n");
     out.push_str(&body);
     out
+}
+
+/// The target's text before a merge; a target still to be created has none.
+pub(crate) fn target_text(root: &Path, target: &str, create: bool) -> Result<String, VaultError> {
+    if create {
+        return Ok(String::new());
+    }
+    fsio::read_file_at(root, target)
+}
+
+/// Write the merged target, or refuse with nothing written: over the read cap
+/// the app could not open the note again, and the sources would be gone.
+pub(crate) fn write_target(
+    root: &Path,
+    target: &str,
+    merged: &str,
+    create: bool,
+) -> Result<(), VaultError> {
+    if merged.len() as u64 > fsio::MAX_TEXT_FILE_SIZE {
+        return Err(VaultError::InvalidPath(format!(
+            "merged note too large: {} bytes (max {})",
+            merged.len(),
+            fsio::MAX_TEXT_FILE_SIZE
+        )));
+    }
+    if create {
+        return fsio::create_note_at(root, target, merged, None).map(|_| ());
+    }
+    fsio::write_file_at(root, target, merged, None)
 }
 
 /// Optional Note Composer template application.
@@ -351,14 +478,9 @@ pub fn merge_single_note_at(
         time_format,
         local_ymd_hms,
     )?;
-    let base = if create_target {
-        fsio::create_note_at(root, target, "", None)?;
-        String::new()
-    } else {
-        fsio::read_file_at(root, target)?
-    };
+    let base = target_text(root, target, create_target)?;
     let merged = merge_single_text(&base, &incoming, prepend);
-    fsio::write_file_at(root, target, &merged, None)?;
+    write_target(root, target, &merged, create_target)?;
 
     let mut src_res = MergeSourceResult {
         source: source.to_owned(),
@@ -439,14 +561,9 @@ pub fn merge_notes_at(
     if texts.is_empty() {
         return Err(VaultError::InvalidPath("no readable notes to merge".into()));
     }
-    let base = if create_target {
-        fsio::create_note_at(root, target, "", None)?;
-        String::new()
-    } else {
-        fsio::read_file_at(root, target)?
-    };
+    let base = target_text(root, target, create_target)?;
     let merged = merge_text(&base, &texts);
-    fsio::write_file_at(root, target, &merged, None)?;
+    write_target(root, target, &merged, create_target)?;
 
     // Target holds every merged source now; deleting/retargeting is best-effort.
     for r in report.sources.iter_mut().filter(|r| r.merged) {

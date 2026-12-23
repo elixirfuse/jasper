@@ -4,6 +4,7 @@
 //! offset so emoji and CJK characters align identically with JavaScript strings.
 
 mod blocks;
+mod finder;
 mod inlines;
 
 #[cfg(test)]

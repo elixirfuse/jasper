@@ -68,7 +68,9 @@ class Workspace extends Events {
       addSuggest(s) { if (s) this.suggests.push(s); },
       removeSuggest(s) {
         const idx = this.suggests.indexOf(s);
-        if (idx !== -1) this.suggests.splice(idx, 1);
+        if (idx === -1) return;
+        this.suggests.splice(idx, 1);
+        s.close?.(); // an unloaded plugin must not leave its popover up
       },
     };
     this.hoverLinkSources = [];
@@ -185,9 +187,9 @@ class Workspace extends Events {
       window._detachLeavesOfType(viewType);
     }
   }
-  async openLinkText(linktext, sourcePath, newLeaf, _openViewState) {
+  async openLinkText(linktext, sourcePath, newLeaf, openViewState) {
     if (typeof window._openLinkText === 'function') {
-      return await window._openLinkText(linktext, sourcePath, newLeaf);
+      return await window._openLinkText(linktext, sourcePath, newLeaf, openViewState);
     }
   }
   iterateRootLeaves(callback) {
@@ -757,12 +759,12 @@ class App {
           fn(fm);
           const keys = Object.keys(fm);
           if (keys.length === 0) {
-            return info.exists ? content.slice(info.contentStart?.offset ?? info.to) : content;
+            return info.exists ? content.slice(info.contentStart) : content;
           }
           let yamlText = typeof stringifyYaml === 'function' ? stringifyYaml(fm) : '';
           if (yamlText && !yamlText.endsWith('\n')) yamlText += '\n';
           if (info.exists) {
-            const body = content.slice(info.contentStart?.offset ?? info.to);
+            const body = content.slice(info.contentStart);
             return `---\n${yamlText}---\n${body}`;
           }
           return `---\n${yamlText}---\n${content}`;

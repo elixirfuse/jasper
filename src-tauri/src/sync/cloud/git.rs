@@ -21,13 +21,14 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use super::io::CLOSED;
 use super::store::StoreError;
 
 /// The tree with no entries: what an empty remote branch holds.
@@ -35,7 +36,14 @@ pub const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 /// A commit written but not pushed, so a crash cannot lose it.
 const PENDING_REF: &str = "refs/jasper/pending";
 const TIMEOUT: Duration = Duration::from_secs(60);
-const NETWORK_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long a push or a fetch may go without any progress. It is also all the
+/// time one gets once sync was told to stop, so whoever waits for the sync
+/// thread knows how long that can take.
+const NETWORK_STALL: Duration = Duration::from_secs(120);
+/// And how long it may take while it does make progress: the first push of a
+/// large vault over a slow line takes far longer than two minutes, and one
+/// that is cut off starts again from nothing.
+const NETWORK_TOTAL: Duration = Duration::from_secs(60 * 60);
 const PUSH_ATTEMPTS: usize = 3;
 /// Command output other than object content is never longer than this.
 const MAX_CAPTURE: usize = 1024 * 1024;
@@ -46,7 +54,8 @@ static SCRATCH_IDS: AtomicU64 = AtomicU64::new(0);
 
 /// What a git command may inherit from the app's environment. It needs the
 /// user's own configuration (home, proxies, certificate bundle, ssh agent)
-/// and nothing that could point git at a different repository or index.
+/// and nothing that could point git at a different repository or index. Not
+/// the user's language either: what git prints is read here.
 const INHERIT_ENV: &[&str] = &[
     "PATH",
     "HOME",
@@ -63,8 +72,6 @@ const INHERIT_ENV: &[&str] = &[
     "SSH_AUTH_SOCK",
     "DEVELOPER_DIR",
     "XDG_CONFIG_HOME",
-    "LANG",
-    "LC_ALL",
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "ALL_PROXY",
@@ -98,12 +105,26 @@ struct GitState {
     pending: BTreeMap<String, Option<String>>,
 }
 
+/// What a transfer that was given up on is reported as.
+const TOO_SLOW: &str = "git did not finish in time";
+
+/// How long a transfer may take. A field so that tests need not wait.
+struct Patience {
+    stall: Duration,
+    total: Duration,
+}
+
 pub struct GitStore {
     dir: PathBuf,
     branch: String,
     remote_ref: String,
     device: String,
     state: Mutex<GitState>,
+    patience: Patience,
+    /// A fetch went quiet for too long, so the next ones show more.
+    slow_fetch: AtomicBool,
+    /// Set when the sync thread that owns this store is told to stop.
+    stop: Option<Arc<AtomicBool>>,
 }
 
 /// A command that finished, successfully or not.
@@ -142,6 +163,12 @@ impl GitStore {
                 recovered: None,
                 pending: BTreeMap::new(),
             }),
+            patience: Patience {
+                stall: NETWORK_STALL,
+                total: NETWORK_TOTAL,
+            },
+            slow_fetch: AtomicBool::new(false),
+            stop: None,
         };
         if !dir.join("HEAD").exists() {
             store.git(&["init", "--quiet", "--bare", "."], b"", 0)?;
@@ -158,6 +185,14 @@ impl GitStore {
         }
         store.reload_head()?;
         Ok(store)
+    }
+
+    /// End a long transfer when `stop` is set. One that just began may still
+    /// finish, so the last edits before a vault is closed get out; what was
+    /// not pushed is pushed on the next start.
+    pub fn until(mut self, stop: Arc<AtomicBool>) -> Self {
+        self.stop = Some(stop);
+        self
     }
 
     /// The repository's state. The guard is held for one statement: a lock
@@ -183,7 +218,7 @@ impl GitStore {
     /// reason. Output longer than `cap` is refused, never truncated into
     /// something that looks whole.
     fn git(&self, args: &[&str], stdin: &[u8], cap: usize) -> Result<Vec<u8>, StoreError> {
-        let finished = self.execute(args, stdin, cap, TIMEOUT, &[])?;
+        let finished = self.execute(args, stdin, cap, &[])?;
         if !finished.ok {
             return Err(classify(&finished.stderr));
         }
@@ -201,7 +236,7 @@ impl GitStore {
         stdin: &[u8],
         env: &[(&str, &str)],
     ) -> Result<Vec<u8>, StoreError> {
-        let finished = self.execute(args, stdin, MAX_CAPTURE, TIMEOUT, env)?;
+        let finished = self.execute(args, stdin, MAX_CAPTURE, env)?;
         if !finished.ok {
             return Err(classify(&finished.stderr));
         }
@@ -221,6 +256,7 @@ impl GitStore {
         }
         // A missing credential must fail, not wait for a prompt.
         command.env("GIT_TERMINAL_PROMPT", "0");
+        command.env("LC_ALL", "C");
         command
     }
 
@@ -230,8 +266,32 @@ impl GitStore {
         args: &[&str],
         stdin: &[u8],
         cap: usize,
-        timeout: Duration,
         env: &[(&str, &str)],
+    ) -> Result<Finished, StoreError> {
+        self.run(args, stdin, cap, env, |child, _| wait(child, TIMEOUT))
+    }
+
+    /// [`Self::execute`] for the two commands that use the network. They must
+    /// be told to print their progress, which is what shows they are alive;
+    /// it is taken out of the messages again.
+    fn transfer(&self, args: &[&str], cap: usize) -> Result<Finished, StoreError> {
+        let mut finished = self.run(args, b"", cap, &[], |child, errors| {
+            let stop = self.stop.as_deref();
+            wait_for_transfer(child, &self.patience, errors, stop)
+        })?;
+        finished.stderr = without_progress(&finished.stderr);
+        Ok(finished)
+    }
+
+    /// Run a command, with `wait` to say when it has taken too long: it gets
+    /// the process and the file its messages go to.
+    fn run(
+        &self,
+        args: &[&str],
+        stdin: &[u8],
+        cap: usize,
+        env: &[(&str, &str)],
+        wait: impl FnOnce(&mut Child, &Path) -> Result<bool, StoreError>,
     ) -> Result<Finished, StoreError> {
         let (scratch, id) = self.scratch();
         std::fs::create_dir_all(&scratch).map_err(io)?;
@@ -249,6 +309,10 @@ impl GitStore {
         for (key, value) in env {
             command.env(key, value);
         }
+        // Its own group, so that ending it ends the ssh or https helper too:
+        // left alone, that one goes on uploading beside the next attempt.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
         let mut child = command
             .args(args)
             .stdin(input)
@@ -256,7 +320,7 @@ impl GitStore {
             .stderr(Stdio::from(error_file))
             .spawn()
             .map_err(|e| io(format!("could not start git: {e}")))?;
-        let result = wait(&mut child, timeout);
+        let result = wait(&mut child, &errors);
         let finished = match result {
             Err(error) => {
                 for path in [&input_path, &output, &errors] {
@@ -271,7 +335,7 @@ impl GitStore {
                     ok,
                     overflow,
                     stdout: stdout[..cap.min(stdout.len())].to_vec(),
-                    stderr: decode(read_prefix(&errors, MAX_CAPTURE)),
+                    stderr: decode(read_tail(&errors, MAX_CAPTURE)),
                 }
             }
         };
@@ -370,6 +434,95 @@ fn wait(child: &mut Child, timeout: Duration) -> Result<bool, StoreError> {
             Err(e) => return Err(io(e)),
         }
     }
+}
+
+/// Wait for a push or a fetch for as long as its messages keep coming. Returns
+/// whether it exited successfully.
+fn wait_for_transfer(
+    child: &mut Child,
+    patience: &Patience,
+    messages: &Path,
+    stop: Option<&AtomicBool>,
+) -> Result<bool, StoreError> {
+    let started = Instant::now();
+    let (mut printed, mut moved) = (0, started);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status.success()),
+            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+            Err(e) => return Err(io(e)),
+        }
+        let size = std::fs::metadata(messages).map_or(0, |meta| meta.len());
+        if size != printed {
+            (printed, moved) = (size, Instant::now());
+        }
+        let stopped = stop.is_some_and(|stop| stop.load(Ordering::SeqCst))
+            && started.elapsed() >= patience.stall;
+        if stopped || moved.elapsed() >= patience.stall || started.elapsed() >= patience.total {
+            kill_group(child);
+            return Err(io(if stopped { CLOSED } else { TOO_SLOW }));
+        }
+    }
+}
+
+/// End a command and everything it started.
+fn kill_group(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn kill(pid: i32, signal: i32) -> i32;
+        }
+        const SIGKILL: i32 = 9;
+        if let Some(pid) = i32::try_from(child.id()).ok().filter(|pid| *pid > 1) {
+            // SAFETY: a plain system call. The child leads a group of its own
+            // and has not been waited for, so its id is not anyone else's.
+            unsafe { kill(-pid, SIGKILL) };
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// What git printed, without the counting: `Writing objects:  40% (403/1000)`
+/// says nothing about an error, and [`classify`] would take the number for
+/// one. Also cuts out the summaries git prints between them.
+fn without_progress(stderr: &str) -> String {
+    let kept: Vec<&str> = stderr
+        .split(['\r', '\n'])
+        .filter(|line| !line.trim().is_empty() && !is_progress(line))
+        .collect();
+    kept.join("\n")
+}
+
+fn is_progress(line: &str) -> bool {
+    let line = line.strip_prefix("remote:").unwrap_or(line).trim();
+    if line.starts_with("Delta compression using")
+        || (line.starts_with("Total ") && line.contains("(delta "))
+    {
+        return true;
+    }
+    // `Two words: number`, then nothing, `% (done/all)` or `, done.`.
+    let Some((title, rest)) = line.split_once(": ") else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    let after = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+    title.contains(' ')
+        && !title.ends_with("error")
+        && title.chars().all(|c| c.is_ascii_alphabetic() || c == ' ')
+        && after.len() < rest.len()
+        && (after.is_empty() || after.starts_with(['%', ',']))
+}
+
+/// The last `cap` bytes of a file: a command that fails says why at the end.
+fn read_tail(path: &Path, cap: usize) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    if let Ok(mut file) = std::fs::File::open(path) {
+        let size = file.metadata().map_or(0, |meta| meta.len());
+        let _ = file.seek(SeekFrom::Start(size.saturating_sub(cap as u64)));
+        let _ = file.take(cap as u64).read_to_end(&mut bytes);
+    }
+    bytes
 }
 
 /// At most the first `cap + 1` bytes of a file, so a caller can tell

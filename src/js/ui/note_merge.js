@@ -35,6 +35,19 @@ function clearTreeSelection() {
   _treeRefreshSelection();
 }
 
+// A vault switch: a path of the old vault may name another note in the new one.
+function resetTreeSelection() {
+  _treeSelectAnchor = null;
+  clearTreeSelection();
+}
+
+// Forget files that were deleted or renamed since they were clicked.
+function _pruneTreeSelection() {
+  const files = new Set(VAULT.filter(n => n.type === 'file').map(n => n.rel_path));
+  for (const p of [..._treeSelection]) if (!files.has(p)) _treeSelection.delete(p);
+  if (_treeSelectAnchor && !files.has(_treeSelectAnchor)) _treeSelectAnchor = null;
+}
+
 // Called first by file_tree.js's file click handler. Returns true when the
 // click was a selection gesture (the caller must then NOT open the file).
 function _treeSelectClick(e, item) {
@@ -45,12 +58,16 @@ function _treeSelectClick(e, item) {
     return false;
   }
   if (item.type === 'folder') return false;
+  _pruneTreeSelection();
   // First modifier-click: the file the user was on joins the selection.
   if (!_treeSelection.size && _treeSelectAnchor && _treeSelectAnchor !== item.rel_path) {
     _treeSelection.add(_treeSelectAnchor);
   }
   if (e.shiftKey && _treeSelectAnchor) {
-    const files = VAULT.filter(n => n.type === 'file').map(n => n.rel_path);
+    // Rows on screen, not VAULT: that also holds the notes in closed folders
+    // and those hidden by the filter, and a merge deletes what is selected.
+    const files = Array.from(document.querySelectorAll('#file-tree .file-item'))
+      .filter(el => el.dataset.kind === 'file').map(el => el.dataset.relPath);
     const a = files.indexOf(_treeSelectAnchor);
     const b = files.indexOf(item.rel_path);
     if (a >= 0 && b >= 0) {
@@ -69,6 +86,7 @@ function _treeSelectClick(e, item) {
 }
 
 function _selectedNotes() {
+  _pruneTreeSelection();
   return Array.from(_treeSelection).filter(p => /\.md$/i.test(p));
 }
 

@@ -13,17 +13,48 @@ pub fn slice_subpath(markdown: &str, subpath: &str) -> String {
 fn heading(line: &str) -> Option<(usize, &str)> {
     let level = line.bytes().take_while(|&b| b == b'#').count();
     let rest = &line[level..];
-    ((1..=6).contains(&level) && rest.starts_with([' ', '\t'])).then(|| (level, rest.trim()))
+    ((1..=6).contains(&level) && rest.starts_with([' ', '\t']))
+        .then(|| (level, heading_text(rest.trim())))
+}
+
+/// Heading text without its closing `#`s (`## B ##`) and block id (`## T ^id`).
+fn heading_text(text: &str) -> &str {
+    let mut text = text;
+    let open = text.trim_end_matches('#');
+    if open.is_empty() || open.ends_with([' ', '\t']) {
+        text = open.trim_end();
+    }
+    match text.rsplit_once('^') {
+        Some((before, id))
+            if (before.is_empty() || before.ends_with([' ', '\t']))
+                && !id.is_empty()
+                && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') =>
+        {
+            before.trim_end()
+        }
+        _ => text,
+    }
+}
+
+/// How a heading is compared with a link to it: Obsidian leaves out the
+/// characters that would break the link (`## Step 1: Do` is written
+/// `[[Note#Step 1 Do]]`). Same rule as `stripHeadingForLink`
+/// (src/js/obsidian/utils.js).
+fn link_key(heading: &str) -> String {
+    let mut s = heading.to_lowercase();
+    for gone in ["%%", "[[", "]]", ":", "#", "|", "^", "\\"] {
+        s = s.replace(gone, " ");
+    }
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn section(lines: &[&str], subpath: &str) -> String {
     // `#A#B` names heading B; only the last part is matched.
-    let want = subpath
-        .rsplit('#')
-        .next()
-        .unwrap_or(subpath)
-        .trim()
-        .to_lowercase();
+    let last = subpath.rsplit('#').next().unwrap_or(subpath);
+    let want = link_key(heading_text(last.trim()));
+    if want.is_empty() {
+        return String::new();
+    }
     let mut fenced = false;
     let mut start: Option<(usize, usize)> = None;
     for (i, line) in lines.iter().enumerate() {
@@ -36,7 +67,7 @@ fn section(lines: &[&str], subpath: &str) -> String {
         };
         match start {
             Some((from, top)) if level <= top => return lines[from..i].join("\n"),
-            None if text.to_lowercase() == want => start = Some((i, level)),
+            None if link_key(text) == want => start = Some((i, level)),
             _ => {}
         }
     }
@@ -98,5 +129,15 @@ mod tests {
         assert_eq!(slice_subpath(MD, "^li"), "- two");
         assert_eq!(slice_subpath(MD, "^tbl"), "| x |\n| - |");
         assert_eq!(slice_subpath(MD, "nope"), "");
+        // Obsidian writes a link without the characters it cannot hold.
+        let md = "## Step 1: Do\na\n## B ##\nb\n## T ^id\nc\n## See [[N|x]]\nd\n## C#\ne";
+        assert_eq!(slice_subpath(md, "Step 1 Do"), "## Step 1: Do\na");
+        assert_eq!(slice_subpath(md, "step 1: do"), "## Step 1: Do\na");
+        assert_eq!(slice_subpath(md, "B"), "## B ##\nb");
+        assert_eq!(slice_subpath(md, "T"), "## T ^id\nc");
+        assert_eq!(slice_subpath(md, "T ^id"), "## T ^id\nc");
+        assert_eq!(slice_subpath("## :\na", "A#^id"), "");
+        assert_eq!(slice_subpath(md, "See N x"), "## See [[N|x]]\nd");
+        assert_eq!(slice_subpath(md, "C"), "## C#\ne");
     }
 }

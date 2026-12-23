@@ -65,6 +65,7 @@ const button = (root, text) => [...root.querySelectorAll('button')].find(b => b.
 const submit = form => form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
 const noInputHas = value => [...document.querySelectorAll('input')].every(i => i.value !== value);
 
+const state = { activeVaultId: 'v1' };
 const HOSTILE = '<img src=x onerror=window.__xss=1>';
 const base = () => ({ phase: 'idle', pause_reason: null, last_sync_ms: Date.now() - 5 * 60000, last_error: null,
   device_name: 'Laptop', device_id: 'me', devices: [], log: [], deleted: [] });
@@ -240,6 +241,39 @@ const base = () => ({ phase: 'idle', pause_reason: null, last_sync_ms: Date.now(
     assert('a change saves every option', saved.device_name === 'Desk' && saved.conflict === 'conflict-file' && saved.filter.excluded_folders.join('|') === 'Private|Drafts' && saved.filter.types.image === false && saved.filter.types.video === false && saved.filter.types.pdf === true);
     assert('the remote is sent back unchanged', JSON.stringify(saved.remote) === JSON.stringify(gitRemote));
     assert("the backend's clamp is reflected", opt('sync-poll-secs').value === '5');
+
+    // Saves that overlap: one after another, and no field is taken back.
+    const change = id => opt(id).dispatchEvent(new Event('change', { bubbles: true }));
+    const replies = [];
+    behaviour.sync_set_config = (args) => new Promise(done => replies.push(() => done({ ...args.config, poll_secs: 5 })));
+    const sentBefore = count('sync_set_config');
+    opt('sync-type-pdf').checked = false; change('sync-type-pdf'); await tick();
+    opt('sync-excluded').focus();
+    opt('sync-excluded').value = 'Priv';
+    replies.shift()(); await tick();
+    assert('text typed during a save stays', opt('sync-excluded').value === 'Priv', opt('sync-excluded').value);
+    change('sync-excluded'); await tick();
+    opt('sync-device-name').value = 'Desk 2'; change('sync-device-name'); await tick();
+    assert('a save waits for the one before it', count('sync_set_config') === sentBefore + 2, String(count('sync_set_config') - sentBefore));
+    opt('sync-poll-secs').value = '0';
+    replies.shift()(); await tick();
+    assert('the earlier answer is not shown over the later choice', opt('sync-device-name').value === 'Desk 2' && opt('sync-poll-secs').value === '0');
+    opt('sync-poll-secs').value = '5';
+    replies.shift()(); await tick();
+    const lastSent = last('sync_set_config').args.config;
+    assert('the last one sent holds every change', count('sync_set_config') === sentBefore + 3 && lastSent.device_name === 'Desk 2' && lastSent.filter.excluded_folders.join() === 'Priv' && lastSent.filter.types.pdf === false);
+    opt('sync-type-pdf').checked = true;
+
+    // The panel is opened again while a save is under way: it reads the settings
+    // from before that save, and must not keep showing (and later send) those.
+    const readBefore = behaviour.sync_config;
+    behaviour.sync_config = () => Promise.resolve({ ...lastSent });
+    opt('sync-excluded').value = 'Private\nNew'; change('sync-excluded'); await tick();
+    await render();
+    assert('the reopened panel shows what was read', opt('sync-excluded').value === 'Priv', opt('sync-excluded').value);
+    replies.shift()(); await tick();
+    assert('the answer to the save then reaches the reopened panel', opt('sync-excluded').value === 'Private\nNew', opt('sync-excluded').value);
+    behaviour.sync_config = readBefore;
 
     behaviour.sync_pause = () => Promise.resolve({ ...base(), phase: 'paused', pause_reason: 'user' });
     button(content.querySelector('#sync-state'), I18n.t('sync.pause')).click(); await tick();

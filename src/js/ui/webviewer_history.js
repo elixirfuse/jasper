@@ -29,7 +29,7 @@ function addWebViewerHistoryItem(url, title) {
   if (!url || url === 'about:blank') return getWebViewerHistory();
   const list = getWebViewerHistory();
   if (list.length > 0 && list[0].url === url) {
-    if (title && !list[0].title) {
+    if (title && list[0].title !== title) {
       list[0].title = title;
       _saveWebViewerHistory(list);
       _refreshWebViewerHistorySidebar();

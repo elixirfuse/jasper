@@ -9,7 +9,7 @@ use super::query::ParsedQuery;
 // search; search imports them for its own use.
 use super::rank::score_file;
 use crate::fsio::collect_md_files;
-use crate::parse::extract_frontmatter;
+use crate::parse::{extract_frontmatter, frontmatter_tags};
 use crate::unicode_fold::fold;
 
 /// A single search result hit.
@@ -128,16 +128,15 @@ fn scan_file(abs_path: &Path, rel_path: &str, query: &ParsedQuery) -> Vec<Search
     if !query.properties.is_empty() {
         let fm = extract_frontmatter(&content);
         for pred in &query.properties {
-            let matched = match fm.as_ref() {
-                Some(fm_map) => match fm_map.get(&pred.key) {
-                    Some(val) => match &pred.value {
+            // The query's key is lowercased. A note may hold both `Status` and
+            // `status`; either one may match.
+            let matched = fm.iter().flatten().any(|(key, val)| {
+                key.to_lowercase() == pred.key
+                    && match &pred.value {
                         None => true, // key exists
                         Some(expected) => fold(val) == fold(expected),
-                    },
-                    None => false,
-                },
-                None => false,
-            };
+                    }
+            });
             if matched {
                 hits.push(SearchHit {
                     rel_path: rel_path.to_owned(),
@@ -156,17 +155,24 @@ fn scan_file(abs_path: &Path, rel_path: &str, query: &ParsedQuery) -> Vec<Search
 
     // ── Tag matching ─────────────────────────────────────────────────
     if let Some(ref tag_filter) = query.tag {
-        let meta = crate::parse::extract(&content);
-        let tag_lower = fold(tag_filter);
-        if !meta.tags.iter().any(|t| fold(t) == tag_lower) {
+        let wanted = fold(tag_filter);
+        // `work` also finds the nested `work/x`, not `workshop`.
+        let is_match = |tag: &String| {
+            fold(tag)
+                .strip_prefix(&wanted)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        };
+        let in_body = crate::parse::extract(&content).tags.iter().any(is_match);
+        if !in_body && !frontmatter_tags(&content).iter().any(is_match) {
             return vec![];
         }
-        // Find the line that has the tag for the snippet.
-        let tag_with_hash = format!("#{}", tag_filter);
+        // Find the line that has the tag for the snippet. A tag that is only
+        // in the frontmatter is on no line and gives a file-level hit.
         if let Some((ln, line_text)) = content
             .lines()
             .enumerate()
-            .find(|(_, l)| fold(l).contains(&fold(&tag_with_hash)))
+            .filter(|_| in_body)
+            .find(|(_, l)| crate::parse::extract(l).tags.iter().any(is_match))
         {
             hits.push(SearchHit {
                 rel_path: rel_path.to_owned(),
@@ -316,6 +322,19 @@ fn scan_file(abs_path: &Path, rel_path: &str, query: &ParsedQuery) -> Vec<Search
                 mtime: 0,
             });
         }
+    }
+
+    // Operators combine: a tag or property hit does not stand in for the words,
+    // regex, line or section the query also asks for.
+    if (has_text || query.line.is_some() || query.section.is_some())
+        && !hits.iter().any(|h| {
+            matches!(
+                h.matched_operator.as_str(),
+                "content" | "line" | "section" | "file"
+            )
+        })
+    {
+        return vec![];
     }
 
     if !hits.is_empty() {

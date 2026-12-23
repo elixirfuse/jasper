@@ -16,7 +16,6 @@ use crate::AppState;
 #[cfg(unix)]
 pub async fn daemon_main<R: Runtime>(
     app: AppHandle<R>,
-    emitter: Arc<AppEmitter<R>>,
     shutdown: tokio::sync::oneshot::Receiver<()>,
 ) {
     use tokio::net::UnixListener;
@@ -75,10 +74,9 @@ pub async fn daemon_main<R: Runtime>(
                     Ok((stream, _peer)) => {
                         let permit = semaphore.clone().acquire_owned().await;
                         let app = app.clone();
-                        let emitter = Arc::clone(&emitter);
                         tokio::spawn(async move {
                             let _permit = permit; // hold until handler returns
-                            handle_connection(stream, app, emitter).await;
+                            handle_connection(stream, app).await;
                         });
                     }
                     Err(e) => {
@@ -102,7 +100,6 @@ pub async fn daemon_main<R: Runtime>(
 #[cfg(windows)]
 pub async fn daemon_main<R: Runtime>(
     app: AppHandle<R>,
-    emitter: Arc<AppEmitter<R>>,
     mut shutdown: tokio::sync::oneshot::Receiver<()>,
 ) {
     use tokio::net::windows::named_pipe::ServerOptions;
@@ -146,10 +143,9 @@ pub async fn daemon_main<R: Runtime>(
                 }
                 let permit = semaphore.clone().acquire_owned().await;
                 let app = app.clone();
-                let emitter = Arc::clone(&emitter);
                 tokio::spawn(async move {
                     let _permit = permit;
-                    handle_connection(server, app, emitter).await;
+                    handle_connection(server, app).await;
                 });
             }
             _ = &mut shutdown => {
@@ -160,10 +156,26 @@ pub async fn daemon_main<R: Runtime>(
     }
 }
 
+/// What a client reads when the command line interface is off.
+pub const CLI_OFF: &str =
+    "Command line interface is not enabled. Turn it on in Settings > General > Advanced.";
+
+/// The settings as they are now, or `None` when the command line interface is
+/// off (or the config lock is poisoned: refuse, never panic the handler).
+pub fn session_config(config: &std::sync::Mutex<GlobalConfig>) -> Option<GlobalConfig> {
+    config.lock().ok().filter(|c| c.cli).map(|c| c.clone())
+}
+
+/// [`session_config`] of the running app. No guard outlives the call, so it can
+/// be used between awaits.
+pub fn live_config<R: Runtime>(app: &AppHandle<R>) -> Option<GlobalConfig> {
+    session_config(&app.try_state::<AppState>()?.config)
+}
+
 /// Handle one connection: read the header (5s timeout), dispatch, write the
 /// result line, close. Used for both Unix and Windows streams (generic over
 /// `AsyncRead + AsyncWrite`).
-pub async fn handle_connection<S, R>(mut stream: S, app: AppHandle<R>, emitter: Arc<AppEmitter<R>>)
+pub async fn handle_connection<S, R>(mut stream: S, app: AppHandle<R>)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     R: Runtime,
@@ -190,19 +202,10 @@ where
         };
 
     // Gate: refuse when the global `cli` flag is off (card EH-0006 @1850).
-    let cli_enabled = match app.try_state::<AppState>() {
-        Some(s) => match s.config.lock() {
-            Ok(g) => g.cli,
-            Err(_) => false,
-        },
-        None => false,
-    };
-    if !cli_enabled {
-        let _ = stream
-            .write_all(b"Command line interface is not enabled. Turn it on in Settings > General > Advanced.\n")
-            .await;
+    let Some(cfg) = live_config(&app) else {
+        let _ = stream.write_all(format!("{CLI_OFF}\n").as_bytes()).await;
         return;
-    }
+    };
 
     let request = parse_cli_args(&header.argv, header.tty);
 
@@ -211,77 +214,36 @@ where
     // `DispatchOutcome` — hand it off to the TUI loop instead of the
     // one-shot dispatch below.
     if matches!(request, CliRequest::Interactive) {
-        // Scoped so the `State` borrow of `app` ends before `app` moves into
-        // `run_interactive_session` below.
-        let maybe_cfg = match app.try_state::<AppState>() {
-            Some(state) => state.config.lock().ok().map(|g| g.clone()),
-            None => {
-                let _ = stream.write_all(b"error: app state unavailable\n").await;
-                return;
-            }
-        };
-        let Some(cfg) = maybe_cfg else {
-            let _ = stream.write_all(b"error: config unavailable\n").await;
-            return;
-        };
-        run_interactive_session(stream, app, emitter, cfg, header.cwd, trailing).await;
+        run_interactive_session(stream, app, header.cwd, trailing).await;
         return;
     }
 
-    // Resolve + dispatch against the live vault registry.
-    let outcome = {
-        let state = app.try_state::<AppState>();
-        let Some(state) = state else {
-            let _ = stream.write_all(b"error: app state unavailable\n").await;
-            return;
-        };
-        // #44: Handle poisoned mutexes (std Mutex on tokio runtime — a panicked
-        // main-thread handler could poison these). Return an error to the caller
-        // rather than panicking the connection handler. Guards are dropped before
-        // any await so the future stays Send.
-        let maybe_cfg = state.config.lock().ok().map(|g| g.clone());
-        if maybe_cfg.is_none() {
-            let _ = stream.write_all(b"error: config unavailable\n").await;
-            return;
-        }
-        let cfg = maybe_cfg.unwrap();
-        // "The active vault" is the primary (focused, else main) window's.
-        // `None` just means no vault is open there, which `dispatch_request`
-        // handles.
-        let active_id = crate::commands::external_open::primary_vault_id(&app);
-        cli::dispatch_request(&cfg, &request, &header.cwd, active_id.as_deref())
-    };
+    // "The active vault" is the primary (focused, else main) window's. `None`
+    // just means no vault is open there, which `dispatch_request` handles.
+    let active_id = crate::commands::external_open::primary_vault_id(&app);
+    let outcome = cli::dispatch_request(&cfg, &request, &header.cwd, active_id.as_deref());
 
-    let reply = format!("{}\n", outcome_to_reply(&app, emitter.as_ref(), outcome));
+    let reply = format!("{}\n", outcome_to_reply(&app, outcome));
     let _ = stream.write_all(reply.as_bytes()).await;
     let _ = stream.flush().await;
 }
 
 /// Turn a [`DispatchOutcome`] into the human-readable reply line, emitting
-/// events and best-effort-focusing the main window as a side effect of
+/// events and best-effort-focusing the window they went to as a side effect of
 /// `Events`. Shared by the one-shot dispatch path above and the interactive
 /// TUI loop's per-submitted-line dispatch below, so the two can't drift.
-pub fn outcome_to_reply<R: Runtime>(
-    app: &AppHandle<R>,
-    emitter: &AppEmitter<R>,
-    outcome: DispatchOutcome,
-) -> String {
+pub fn outcome_to_reply<R: Runtime>(app: &AppHandle<R>, outcome: DispatchOutcome) -> String {
     match outcome {
         DispatchOutcome::Events(events) => {
+            let emitter = AppEmitter::for_batch(app.clone(), &events);
             for (name, payload) in &events {
-                CliEmitter::emit(emitter, name, payload);
+                CliEmitter::emit(&emitter, name, payload);
             }
             // Best-effort: focus the window the events went to.
             #[cfg(desktop)]
-            {
-                let target = match events.first() {
-                    Some((n, p)) => crate::commands::external_open::target_for_event(app, n, p),
-                    None => crate::commands::external_open::primary_window_label(app),
-                };
-                if let Some(win) = app.get_webview_window(&target) {
-                    let _ = win.unminimize();
-                    let _ = win.set_focus();
-                }
+            if let Some(win) = app.get_webview_window(&emitter.target) {
+                let _ = win.unminimize();
+                let _ = win.set_focus();
             }
             format!("ok: {} event(s) dispatched", events.len())
         }

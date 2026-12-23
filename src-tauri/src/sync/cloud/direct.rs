@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use std::time::{Duration, UNIX_EPOCH};
 
 use crate::sync::cloud::io::{
-    scanned_stat, stat_of, walk_folder, IoError, LocalStat, VaultIo, MOVED,
+    is_listed, scanned_stat, stat_of, walk_folder, IoError, LocalStat, VaultIo, MOVED,
 };
 use crate::sync::cloud::keys::SyncFilter;
 use crate::sync::cloud::mem::Hook;
@@ -86,6 +86,10 @@ impl VaultIo for DirectIo {
 
     fn stat(&self, rel: &str) -> Result<Option<LocalStat>, String> {
         stat_of(&self.resolve(rel), rel)
+    }
+
+    fn listed(&self, rel: &str) -> Result<bool, String> {
+        is_listed(&self.root, rel)
     }
 
     fn read(&self, rel: &str, max: u64) -> Result<Vec<u8>, IoError> {

@@ -14,16 +14,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use super::config::{PublishSite, SiteOptions};
-use super::diff::{sha256_hex, MAX_PUBLISH_FILE_SIZE};
+use super::diff::{is_supported_publish_file, sha256_hex, MAX_PUBLISH_FILE_SIZE};
 use super::manifest::{
     load_manifest, read_snapshot, remove_snapshot, save_manifest, write_snapshot, PublishManifest,
     PublishedEntry,
 };
 use super::site_assets::{PUBLISH_SITE_CSS, PUBLISH_SITE_JS};
-use crate::metadata::resolve_target;
-use crate::parse::{extract, extract_frontmatter, render_for_publish, PublishHeading};
+use crate::fsio::MAX_TEXT_FILE_SIZE;
+use crate::parse::{extract_frontmatter, render_for_publish, PublishHeading};
 use crate::security::{ensure_parent_dirs, resolve_in_vault};
-use crate::{atomic_write, atomic_write_bytes, MetadataCache, VaultError};
+use crate::{atomic_write, atomic_write_bytes, VaultError};
+use jasper_core::link_resolver::{strip_link_suffix, LinkIndex};
+use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 
 #[cfg(test)]
 #[path = "generator_tests.rs"]
@@ -57,12 +59,12 @@ pub struct PublishApplySummary {
     pub cancelled: bool,
 }
 
-/// Apply incremental publish/delete actions and rebuild the static site.
+/// Apply incremental publish/delete actions and rebuild the static site. Run it
+/// inside `PublishSlots::build`: the manifest is loaded, edited and saved.
 pub fn apply_publish_changes(
     vault_root: &Path,
     output_dir: &Path,
     site: &PublishSite,
-    cache: &MetadataCache,
     actions: &[ChangeAction],
     cancel: &AtomicBool,
     mut on_progress: impl FnMut(PublishProgressEvent),
@@ -131,7 +133,7 @@ pub fn apply_publish_changes(
     }
 
     if published > 0 || deleted > 0 || !manifest.files.is_empty() {
-        rebuild_site_with_manifest(&vault_canon, &out_canon, site, cache, &mut manifest)?;
+        rebuild_site_with_manifest(&vault_canon, &out_canon, site, &mut manifest)?;
     }
 
     on_progress(PublishProgressEvent {
@@ -151,17 +153,17 @@ pub fn apply_publish_changes(
 }
 
 /// Regenerate HTML pages, indexes, and assets for all currently published files.
+/// Like [`apply_publish_changes`], for use inside `PublishSlots::build`.
 pub fn rebuild_site(
     vault_root: &Path,
     output_dir: &Path,
     site: &PublishSite,
-    cache: &MetadataCache,
 ) -> Result<(), VaultError> {
     let mut manifest = load_manifest(output_dir, &site.id)?;
     if manifest.files.is_empty() {
         return Ok(());
     }
-    rebuild_site_with_manifest(vault_root, output_dir, site, cache, &mut manifest)
+    rebuild_site_with_manifest(vault_root, output_dir, site, &mut manifest)
 }
 
 fn publish_single(
@@ -178,7 +180,16 @@ fn publish_single(
     if meta.len() > MAX_PUBLISH_FILE_SIZE {
         return Err(VaultError::InvalidPath("file exceeds 50 MB limit".into()));
     }
+    let is_note = rel.to_ascii_lowercase().ends_with(".md");
+    // A rebuild skips a note it cannot read as text, so refuse it here: it
+    // would be listed as published and have no page.
+    if is_note && meta.len() > MAX_TEXT_FILE_SIZE {
+        return Err(VaultError::InvalidPath("note exceeds 10 MB limit".into()));
+    }
     let bytes = std::fs::read(&abs)?;
+    if is_note && std::str::from_utf8(&bytes).is_err() {
+        return Err(VaultError::InvalidPath("note is not UTF-8 text".into()));
+    }
     let sha256 = sha256_hex(&bytes);
     let mtime_ms = meta
         .modified()
@@ -186,7 +197,6 @@ fn publish_single(
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .and_then(|d| u64::try_from(d.as_millis()).ok())
         .unwrap_or(0);
-    let is_note = rel.to_ascii_lowercase().ends_with(".md");
     let permalink = if is_note {
         std::str::from_utf8(&bytes)
             .ok()
@@ -201,7 +211,14 @@ fn publish_single(
     };
 
     write_snapshot(output_dir, rel, &bytes)?;
-    let output_rel = compute_output_rel(rel, is_note, permalink.as_deref());
+    // A note already published keeps its old page name here. The rebuild that
+    // follows gives it the new one and removes the page left behind.
+    let output_rel = manifest
+        .files
+        .get(rel)
+        .filter(|_| is_note)
+        .map(|prev| prev.output_rel.clone())
+        .unwrap_or_else(|| compute_output_rel(rel, is_note, permalink.as_deref()));
     if !is_note {
         let out_canon = output_dir.canonicalize()?;
         ensure_parent_dirs(&out_canon, &output_rel)?;
@@ -266,12 +283,53 @@ fn compute_output_rel(rel: &str, is_note: bool, permalink: Option<&str>) -> Stri
     format!("{stem}.html")
 }
 
+/// Give every entry the page name it has now, and delete the page of a note that
+/// moved (its `permalink` changed): nothing else would ever take it offline.
+/// Safe because the rebuild that calls this writes every note page again.
+fn update_output_names(out_canon: &Path, home_note: &str, manifest: &mut PublishManifest) {
+    let mut names: Vec<String> = manifest
+        .files
+        .values()
+        .map(|e| compute_output_rel(&e.path, e.is_note, e.permalink.as_deref()))
+        .collect();
+    // Web hosts serve exactly `index.html`, and a case-insensitive disk cannot
+    // hold it next to `Index.html`. Without a home note, the page of a root
+    // `Index.md` is the front page under that one name.
+    let home = manifest.files.keys().position(|p| p == home_note);
+    if !names.iter().any(|n| n == "index.html") {
+        let index_page = names
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case("index.html"));
+        if let Some(i) = index_page.filter(|&i| home.is_none_or(|h| h == i)) {
+            names[i] = "index.html".into();
+        }
+    }
+    let mut left_behind = Vec::new();
+    for (entry, name) in manifest.files.values_mut().zip(names) {
+        if entry.output_rel != name {
+            left_behind.push(std::mem::replace(&mut entry.output_rel, name));
+        }
+    }
+    for old in left_behind {
+        // Attachments are not written again, so never delete one.
+        let is_attachment = manifest
+            .files
+            .values()
+            .any(|e| !e.is_note && e.output_rel.to_lowercase() == old.to_lowercase());
+        if !is_attachment {
+            if let Ok(target) = resolve_in_vault(out_canon, &old) {
+                let _ = std::fs::remove_file(target);
+            }
+        }
+    }
+}
+
 /// The text of a note as it was last published, NOT as it is in the vault: the
 /// user picks what to publish, and a rebuild must not leak the drafts of notes
 /// they left out. A site without a usable snapshot (its folder was cleaned up)
 /// falls back to the live note only while that is still the published version.
 fn published_text(vault_root: &Path, output_dir: &Path, entry: &PublishedEntry) -> Option<String> {
-    if let Ok(bytes) = read_snapshot(output_dir, &entry.path, crate::fsio::MAX_TEXT_FILE_SIZE) {
+    if let Ok(bytes) = read_snapshot(output_dir, &entry.path, MAX_TEXT_FILE_SIZE) {
         return String::from_utf8(bytes).ok();
     }
     jasper_core::vault_io::read_file_at(vault_root, &entry.path)
@@ -283,7 +341,6 @@ fn rebuild_site_with_manifest(
     vault_root: &Path,
     output_dir: &Path,
     site: &PublishSite,
-    _cache: &MetadataCache,
     manifest: &mut PublishManifest,
 ) -> Result<(), VaultError> {
     let out_canon = output_dir.canonicalize()?;
@@ -295,13 +352,17 @@ fn rebuild_site_with_manifest(
         .map(|(p, _)| p.clone())
         .collect();
 
-    // Recompute output paths (avoid collisions with reserved assets/)
-    let mut url_map: HashMap<String, String> = HashMap::new();
-    for entry in manifest.files.values_mut() {
-        entry.output_rel =
-            compute_output_rel(&entry.path, entry.is_note, entry.permalink.as_deref());
-        url_map.insert(entry.path.clone(), entry.output_rel.clone());
-    }
+    // One index per rebuild: `resolve_target` normalizes every path per link.
+    let note_index = LinkIndex::new(&note_paths);
+    let all_index = LinkIndex::new(&all_paths);
+
+    let home_note = site.options.index_file.as_str();
+    update_output_names(&out_canon, home_note, manifest);
+    let url_map: HashMap<String, String> = manifest
+        .files
+        .values()
+        .map(|e| (e.path.clone(), e.output_rel.clone()))
+        .collect();
 
     let has_publish_css = manifest.files.contains_key("publish.css");
     let has_obsidian_css = manifest.files.contains_key("obsidian.css");
@@ -363,6 +424,8 @@ fn rebuild_site_with_manifest(
     let mut edges: Vec<GraphEdgeJson> = Vec::new();
     let mut seen_edges: HashSet<(String, String)> = HashSet::new();
     let mut rendered_pages: Vec<(String, String, String, String, Vec<PublishHeading>)> = Vec::new();
+    // Body of the home note as seen from the site root, if its page is not there.
+    let mut home_body: Option<String> = None;
 
     for path in &note_paths {
         let entry = &manifest.files[path];
@@ -376,8 +439,75 @@ fn rebuild_site_with_manifest(
             .filter(|t| !t.trim().is_empty())
             .unwrap_or_else(|| note_display_title(path));
 
-        let doc_meta = extract(&markdown);
-        let mut tags = doc_meta.tags;
+        // The href of a published file as seen from the page `from_rel`.
+        let href_to = |from_rel: &str, target: &str, frag: Option<&str>| {
+            let mut href = encode_url_path(&relative_url(from_rel, url_map.get(target)?));
+            if manifest.files[target].is_note {
+                href.push_str(&frag.and_then(heading_anchor).unwrap_or_default());
+            }
+            Some(href)
+        };
+        let render_from = |from_rel: &str| {
+            render_for_publish(
+                &markdown,
+                site.options.strict_line_breaks,
+                |raw_target| {
+                    let (base, frag) = split_target_fragment(raw_target);
+                    if base.is_empty() {
+                        return heading_anchor(frag?);
+                    }
+                    let target = note_index
+                        .resolve(base)
+                        .or_else(|| all_index.resolve(base))?;
+                    href_to(from_rel, &target, frag)
+                },
+                |raw_target| {
+                    let (base, frag) = split_target_fragment(raw_target);
+                    if base.is_empty() {
+                        return heading_anchor(frag?);
+                    }
+                    href_to(from_rel, &all_index.resolve(base)?, frag)
+                },
+                |dest| {
+                    let (base, frag) = match dest.split_once('#') {
+                        Some((base, frag)) => (base, Some(frag)),
+                        None => (dest, None),
+                    };
+                    let frag = match frag {
+                        Some(f) => Some(percent_decode_str(f).decode_utf8().ok()?),
+                        None => None,
+                    };
+                    if base.is_empty() {
+                        // An anchor written for the published page stays.
+                        return frag
+                            .filter(|f| !f.starts_with("user-content-"))
+                            .and_then(|f| heading_anchor(&f));
+                    }
+                    // A web link (`https:`), whatever path follows.
+                    if base.contains(':') {
+                        return None;
+                    }
+                    let base = percent_decode_str(base).decode_utf8().ok()?;
+                    let target = join_note_folder(path, &base)
+                        .filter(|joined| url_map.contains_key(joined))
+                        .or_else(|| {
+                            let name = base.strip_prefix("./").unwrap_or(&base);
+                            // `resolve` cuts a name at `#`, `^` and `|`, so
+                            // `C# notes.md` would lead to `C.md`.
+                            (is_supported_publish_file(name) && strip_link_suffix(name) == name)
+                                .then(|| all_index.resolve(name))
+                                .flatten()
+                        })?;
+                    href_to(from_rel, &target, frag.as_deref())
+                },
+            )
+        };
+        let rendered = render_from(&entry.output_rel);
+        if path == home_note && entry.output_rel.contains('/') {
+            home_body = Some(render_from("index.html").html);
+        }
+
+        let mut tags = rendered.tags;
         if let Some(ref f) = fm {
             if let Some(t) = f.get("tags") {
                 for tag in t.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
@@ -386,32 +516,9 @@ fn rebuild_site_with_manifest(
             }
         }
 
-        let from_rel = &entry.output_rel;
-        let rendered = render_for_publish(
-            &markdown,
-            site.options.strict_line_breaks,
-            |raw_target| {
-                let (base, frag) = split_target_fragment(raw_target);
-                let resolved = resolve_target(base, &note_paths)?;
-                let target_rel = url_map.get(&resolved)?;
-                let mut href = relative_url(from_rel, target_rel);
-                if let Some(anchor) = frag {
-                    href.push('#');
-                    href.push_str(&format!("user-content-h-{}", slugify_anchor(anchor)));
-                }
-                Some(href)
-            },
-            |raw_target| {
-                let (base, _) = split_target_fragment(raw_target);
-                let resolved = resolve_target(base, &all_paths)?;
-                let target_rel = url_map.get(&resolved)?;
-                Some(relative_url(from_rel, target_rel))
-            },
-        );
-
-        for raw_link in &doc_meta.wikilinks {
+        for raw_link in &rendered.wikilinks {
             let (base, _) = split_target_fragment(raw_link);
-            if let Some(target_path) = resolve_target(base, &note_paths) {
+            if let Some(target_path) = note_index.resolve(base) {
                 if target_path != *path {
                     if let Some(target_url) = url_map.get(&target_path) {
                         if seen_edges.insert((entry.output_rel.clone(), target_url.clone())) {
@@ -489,23 +596,16 @@ fn rebuild_site_with_manifest(
         atomic_write(&dest, &html)?;
     }
 
-    // Generate root index.html (homepage or auto-index)
-    let index_html = if !site.options.index_file.is_empty() {
-        if let Some((_, _, title, body_html, headings)) = rendered_pages
-            .iter()
-            .find(|(p, _, _, _, _)| p == &site.options.index_file)
-        {
-            build_html_page(&render_ctx, "index.html", title, body_html, headings)
-        } else {
-            build_auto_index(&render_ctx, &rendered_pages)
-        }
-    } else if !url_map.values().any(|u| u == "index.html") {
-        build_auto_index(&render_ctx, &rendered_pages)
-    } else {
-        String::new()
-    };
-    if !index_html.is_empty() {
-        atomic_write(&out_canon.join("index.html"), &index_html)?;
+    // Generate root index.html: the home note, else a page of that name (written
+    // above, never to be replaced by the list), else a list of all pages.
+    let home = rendered_pages.iter().find(|(p, ..)| p == home_note);
+    if let Some((_, _, title, body_html, headings)) = home {
+        let body_html = home_body.as_ref().unwrap_or(body_html);
+        let html = build_html_page(&render_ctx, "index.html", title, body_html, headings);
+        atomic_write(&out_canon.join("index.html"), &html)?;
+    } else if !rendered_pages.iter().any(|(_, u, ..)| u == "index.html") {
+        let html = build_auto_index(&render_ctx, &rendered_pages);
+        atomic_write(&out_canon.join("index.html"), &html)?;
     }
 
     // Write static assets & indexes
@@ -617,7 +717,7 @@ fn build_html_page(
         .map(|l| {
             format!(
                 "<img src=\"{}\" alt=\"\">",
-                html_escape(&format!("{base_root}{l}"))
+                html_escape(&format!("{base_root}{}", encode_url_path(l)))
             )
         })
         .unwrap_or_default();
@@ -718,7 +818,7 @@ fn build_auto_index(
     for (_, output_rel, title, _, _) in pages {
         items.push_str(&format!(
             "<li><a href=\"{}\">{}</a></li>",
-            html_escape(output_rel),
+            encode_url_path(output_rel),
             html_escape(title)
         ));
     }
@@ -853,11 +953,16 @@ fn write_robots_and_sitemap(
             sitemap.push_str(&format!(
                 "  <url><loc>{}/{}</loc></url>\n",
                 html_escape(&site.base_url),
-                html_escape(output_rel)
+                encode_url_path(output_rel)
             ));
         }
         sitemap.push_str("</urlset>\n");
         atomic_write(&out_canon.join("sitemap.xml"), &sitemap)?;
+    } else {
+        match std::fs::remove_file(out_canon.join("sitemap.xml")) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
     }
     atomic_write(&out_canon.join("robots.txt"), &robots)?;
     Ok(())
@@ -869,11 +974,52 @@ fn note_display_title(rel: &str) -> String {
 }
 
 fn split_target_fragment(raw: &str) -> (&str, Option<&str>) {
-    let raw = raw.split('|').next().unwrap_or(raw).trim();
+    let raw = crate::parse::scanner::split_alias(raw).0.trim();
     match raw.split_once('#') {
         Some((base, frag)) if !frag.trim().is_empty() => (base.trim(), Some(frag.trim())),
         _ => (raw.split('#').next().unwrap_or(raw).trim(), None),
     }
+}
+
+/// `#id` of a heading on a published page, from a link's `Heading` or
+/// `Heading#Subheading`. `None` for a `^block`, which has no id there.
+fn heading_anchor(frag: &str) -> Option<String> {
+    let last = frag.rsplit('#').map(str::trim).find(|p| !p.is_empty())?;
+    if last.starts_with('^') {
+        return None;
+    }
+    Some(format!("#user-content-h-{}", slugify_anchor(last)))
+}
+
+/// `dest`, a path written relative to the note `note_rel`, as a vault path.
+fn join_note_folder(note_rel: &str, dest: &str) -> Option<String> {
+    if dest.starts_with('/') {
+        return None;
+    }
+    let mut parts: Vec<&str> = note_rel.split('/').collect();
+    parts.pop();
+    for seg in dest.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            _ => parts.push(seg),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// Percent-encode a `/`-separated site path for an `href` or a URL. Only for
+/// what a browser parses: the JSON files and `data-*` keys hold raw paths.
+pub(crate) fn encode_url_path(rel: &str) -> String {
+    const ESCAPE: &AsciiSet = &NON_ALPHANUMERIC
+        .remove(b'/')
+        .remove(b'-')
+        .remove(b'_')
+        .remove(b'.')
+        .remove(b'~');
+    utf8_percent_encode(rel, ESCAPE).to_string()
 }
 
 fn slugify_anchor(text: &str) -> String {

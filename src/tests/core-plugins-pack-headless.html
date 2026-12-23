@@ -5,7 +5,7 @@
 <title>Core plugins pack — headless</title>
 </head>
 <body>
-<div id="settings-modal" class="hidden"></div>
+<div id="settings-modal" class="modal-overlay hidden"></div>
 <div id="settings-host"></div>
 <div id="workspace-root"></div>
 
@@ -27,8 +27,11 @@ const displayName = p => String(p || '').split('/').pop().replace(/\.md$/i, '');
 
 window.__TAURI__ = {
   core: { invoke: async () => null },
-  event: { listen: async () => () => {} },
+  event: { listen: async (name, cb) => { _wvListeners[name] = cb; return () => {}; } },
+  window: { getCurrentWindow: () => ({ label: _windowLabel }) },
 };
+const _wvListeners = {};
+let _windowLabel = 'vault-2';
 
 const toasts = [];
 const showToast = msg => { toasts.push(String(msg)); };
@@ -157,7 +160,8 @@ const unmountEditor = () => {};
 const _teardownGraph = () => {};
 const disposeCanvasLeaf = () => {};
 const showContextMenu = () => {};
-const reloadVaultTree = async () => {};
+let treeReloads = 0;
+const reloadVaultTree = async () => { treeReloads++; };
 
 const _editorHandles = new Map();
 const getEditorHandle = leafId => _editorHandles.get(leafId) || null;
@@ -206,6 +210,10 @@ const api = {
     _apiCalls.push({ fn: 'createNote', rel, content });
     _mockFiles.set(rel, content);
     return { type: 'file', name: rel.split('/').pop(), rel_path: rel };
+  },
+  createFolder: async rel => {
+    _apiCalls.push({ fn: 'createFolder', rel });
+    if (rel === 'Clippings') throw { code: 'AlreadyExists', message: 'exists' };
   },
   mergeNotes: async (sources, target, createTarget, deleteMode, extra) => {
     _apiCalls.push({ fn: 'mergeNotes', sources, target, createTarget, deleteMode, extra });
@@ -493,7 +501,10 @@ window.JasperTurndown = h => h.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').tri
     _apiCalls.length = 0;
     state.vaultConfig.unique_note_template = 'Tpl';
     state.vaultConfig.unique_note_format = 'YYYYMMDD';
+    const reloadsBefore = treeReloads;
     const created = await createUniqueNote();
+    check('un note in a folder reloads the tree instead of appending', treeReloads === reloadsBefore + 1
+      && VAULT[VAULT.length - 1].name === 'Tpl.md', JSON.stringify(VAULT));
     const cn = _apiCalls.find(c => c.fn === 'createNote');
     check('un createNote uses folder + expanded template', !!created && !!cn && cn.rel.startsWith('ZK/') && cn.content.includes('Created 2026'), JSON.stringify(cn));
 
@@ -526,6 +537,12 @@ window.JasperTurndown = h => h.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').tri
     let hist = getWebViewerHistory();
     check('wv history dedupes consecutive URL & updates empty title', hist.length === 1 && hist[0].title === 'Example Title', JSON.stringify(hist));
 
+    addWebViewerHistoryItem('https://example.com', '');
+    check('wv history keeps the title when none is given', getWebViewerHistory()[0].title === 'Example Title');
+    addWebViewerHistoryItem('https://example.com', 'Renamed');
+    hist = getWebViewerHistory();
+    check('wv history takes a newer title for the same page', hist.length === 1 && hist[0].title === 'Renamed', JSON.stringify(hist));
+
     const firstId = hist[0].id;
     addWebViewerHistoryItem('https://second.test', 'Second');
     hist = removeWebViewerHistoryItem(firstId);
@@ -553,6 +570,58 @@ window.JasperTurndown = h => h.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').tri
     state.workspace.root.tabs = [];
     const tab = openUrlInWebViewer('example.org', { newTab: true });
     check('wv openUrlInWebViewer creates tab', !!tab && tab.url === 'https://example.org' && tab.webMode === 'webview');
+
+    // Labels are app-wide, leaf ids are per window.
+    check('wv label carries the window label', _wvStates.get('leaf-1').label === 'wv-vault-2-leaf-1', _wvStates.get('leaf-1').label);
+    _windowLabel = 'floating-12';
+    const longLabel = _webViewerLabel('leaf ' + 'x'.repeat(80));
+    check('wv label stays within the backend limits', /^wv-floating-12-leaf_x+$/.test(longLabel) && longLabel.length === 56, longLabel);
+    _windowLabel = 'vault-2';
+
+    // History titles: each page its own, not the previous page's.
+    {
+      const label = _wvStates.get('leaf-1').label;
+      const go = (url, title) => {
+        _wvListeners['webviewer://navigated']({ payload: { label, url } });
+        if (title) _wvListeners['webviewer://title-changed']({ payload: { label, title } });
+      };
+      clearWebViewerHistory();
+      go('https://a.example/', 'Page A');
+      go('https://b.example/');
+      check('wv history: an untitled page does not take the last title', getWebViewerHistory()[0].title === '', JSON.stringify(getWebViewerHistory()));
+      go('https://b.example/', 'Page B');
+      navigateWebViewerLeaf('leaf-1', 'https://c.example/');
+      check('wv history: titles match their pages',
+        getWebViewerHistory().map(h => `${h.url}=${h.title}`).join() === 'https://c.example/=,https://b.example/=Page B,https://a.example/=Page A',
+        JSON.stringify(getWebViewerHistory()));
+      clearWebViewerHistory();
+      navigateWebViewerLeaf('leaf-1', 'https://example.org');
+      clearWebViewerHistory();
+    }
+
+    // Dialogs built at runtime cover the page too, whatever their id.
+    for (const cls of ['modal-overlay', 'transfer-overlay', 'publish-overlay', 'modal-container plugin-modal',
+      'slides-overlay', 'image-lightbox', 'context-menu', 'menu plugin-menu']) {
+      const el = document.createElement('div');
+      el.className = cls;
+      document.body.appendChild(el);
+      await new Promise(r => setTimeout(r, 0));
+      const during = _wvOccluded;
+      el.remove();
+      await new Promise(r => setTimeout(r, 0));
+      check(`wv .${cls} hides the native webview`, during && !_wvOccluded, `${during}/${_wvOccluded}`);
+    }
+    // Rendered notes keep `class`, so one in another pane can name an overlay class.
+    {
+      const planted = document.createElement('div');
+      planted.className = 'modal-overlay';
+      document.querySelector('.workspace-leaf').appendChild(planted);
+      await new Promise(r => setTimeout(r, 0));
+      check('wv a note borrowing an overlay class does not hide the page', !_wvOccluded);
+      planted.remove();
+      await new Promise(r => setTimeout(r, 0));
+    }
+    _apiCalls.length = 0;
 
     // Trigger overlay occlusion
     $('settings-modal').classList.remove('hidden');
@@ -585,6 +654,51 @@ window.JasperTurndown = h => h.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').tri
     check('wv saveActiveWebViewerToVault writes source frontmatter & body',
       savedContent.includes('source: "https://example.org"') && savedContent.includes('Body paragraph'),
       savedContent);
+
+    state.vaultConfig.webviewer_markdown_folder = 'Clippings/Web';
+    _apiCalls.length = 0;
+    await saveActiveWebViewerToVault('leaf-1');
+    check('wv save creates each missing folder level first',
+      _apiCalls.filter(c => /^create/.test(c.fn)).map(c => c.fn + ' ' + c.rel).join() ===
+        'createFolder Clippings,createFolder Clippings/Web,createNote Clippings/Web/Page Title.md', JSON.stringify(_apiCalls));
+
+    // A slow reader answer belongs to the tab that asked for it.
+    {
+      const realFetch = api.webviewerFetchReader;
+      const pending = {};
+      api.webviewerFetchReader = url => new Promise((resolve, reject) => { pending[url] = { resolve, reject }; });
+      const page = name => ({ url: `https://${name}.example/final`, title: name, html: `<p>${name}</p>` });
+      const settle = () => new Promise(r => setTimeout(r, 5));
+      const leaf = state.workspace.root;
+      const show = t => { leaf.activeTabId = t.id; registeredViews.webviewer.mount('leaf-1', t); };
+      const a = { id: 'rd-a', type: 'webviewer', title: 'A', url: 'https://a.example', webMode: 'reader' };
+      const b = { id: 'rd-b', type: 'webviewer', title: 'B', url: 'https://b.example', webMode: 'reader' };
+      const before = leaf.tabs.slice(), activeBefore = leaf.activeTabId;
+      leaf.tabs.push(a, b);
+      const reader = () => _leafEl('leaf-1', 'wv-reader').textContent;
+      show(a);
+      show(b);
+      pending['https://b.example']?.resolve(page('b'));
+      await settle();
+      pending['https://a.example']?.resolve(page('a'));
+      await settle();
+      check('wv late reader page does not land in the other tab', reader().includes('b') && !reader().includes('a')
+        && b.url === 'https://b.example/final' && b.title === 'b' && a.url === 'https://a.example', JSON.stringify([reader(), a, b]));
+      show(a);
+      show(b);
+      pending['https://b.example/final']?.resolve(page('b'));
+      await settle();
+      pending['https://a.example']?.reject(new Error('timeout'));
+      await settle();
+      check('wv late reader failure does not land in the other tab', reader() === 'bb', reader());
+      show(a);
+      pending['https://a.example']?.resolve(page('a'));
+      await settle();
+      check('wv reader still loads for the shown tab', reader() === 'aa' && a.title === 'a', reader());
+      api.webviewerFetchReader = realFetch;
+      leaf.tabs = before; leaf.activeTabId = activeBefore;
+      registeredViews.webviewer.mount('leaf-1', tab);
+    }
 
     // Reader toggle aria-pressed state + sidebar history keyboard Enter
     const readerBtn = _leafEl('leaf-1', 'wv-reader-btn');

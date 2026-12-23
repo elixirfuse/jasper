@@ -48,6 +48,59 @@ window._createVaultFsShim = function _createVaultFsShim(app) {
     return clean;
   }
 
+  function _fsError(code, text, p) {
+    const err = new Error(`${code}: ${text}: ${p}`);
+    err.code = code;
+    return err;
+  }
+
+  function _isUtf8(enc) {
+    return /^utf-?8$/i.test(enc);
+  }
+
+  // Exactly the bytes `data` covers, as an ArrayBuffer (what the adapter's
+  // binary calls take), or null when it is text to store as UTF-8.
+  function _toArrayBuffer(data, enc) {
+    let view = null;
+    if (data instanceof ArrayBuffer) return data;
+    if (ArrayBuffer.isView(data)) view = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    else if (enc && !_isUtf8(enc)) view = window.__jasperNodePolyfills.Buffer.from(String(data ?? ''), enc);
+    if (!view) return null;
+    return view.byteLength === view.buffer.byteLength ? view.buffer : new Uint8Array(view).buffer;
+  }
+
+  // Node's string flags that make sense for a whole-file write.
+  const _WRITE_FLAGS = new Map([
+    ['w', {}], ['w+', {}],
+    ['a', { append: true }], ['a+', { append: true }], ['as', { append: true }], ['as+', { append: true }],
+    ['wx', { exclusive: true }], ['xw', { exclusive: true }], ['wx+', { exclusive: true }], ['xw+', { exclusive: true }],
+    ['ax', { exclusive: true }], ['xa', { exclusive: true }], ['ax+', { exclusive: true }], ['xa+', { exclusive: true }],
+  ]);
+
+  async function _writeFile(p, data, opts, defaultFlag) {
+    const rel = _resolveVaultRel(p);
+    const enc = typeof opts === 'string' ? opts : opts?.encoding;
+    const flag = opts?.flag ?? defaultFlag;
+    const mode = _WRITE_FLAGS.get(flag);
+    if (!mode) throw _fsError('ERR_INVALID_ARG_VALUE', `flag '${flag}' is not supported in Jasper`, p);
+    const adapter = app.vault.adapter;
+    const bytes = _toArrayBuffer(data, enc);
+    const text = bytes ? null : String(data ?? '');
+    if (mode.append) {
+      await (bytes ? adapter.appendBinary(rel, bytes) : adapter.append(rel, text));
+    } else if (mode.exclusive) {
+      // The check and the write are one step in the adapter's order, so of two
+      // callers that want to create the file (a lock) only one does.
+      const norm = _normVaultRel(rel);
+      await adapter._inOrder(norm, async () => {
+        if (await adapter.exists(norm)) throw _fsError('EEXIST', 'file already exists', p);
+        await (bytes ? adapter._writeBinary(norm, bytes) : adapter._write(norm, text));
+      });
+    } else {
+      await (bytes ? adapter.writeBinary(rel, bytes) : adapter.write(rel, text));
+    }
+  }
+
   // The vault adapter; `_isHiddenRel` is its global (obsidian/adapter.js
   // loads before this file).
   function _adapter() {
@@ -79,23 +132,12 @@ window._createVaultFsShim = function _createVaultFsShim(app) {
     async readFile(p, opts) {
       const rel = _resolveVaultRel(p);
       const enc = typeof opts === 'string' ? opts : opts?.encoding;
-      if (enc) return await app.vault.adapter.read(rel);
-      const buf = await app.vault.adapter.readBinary(rel);
-      const Buf = window.__jasperNodePolyfills?.Buffer || Uint8Array;
-      return Buf.from ? Buf.from(buf) : new Uint8Array(buf);
+      if (enc && _isUtf8(enc)) return await app.vault.adapter.read(rel);
+      const buf = window.__jasperNodePolyfills.Buffer.from(await app.vault.adapter.readBinary(rel));
+      return enc && enc !== 'buffer' ? buf.toString(enc) : buf;
     },
-    async writeFile(p, data) {
-      const rel = _resolveVaultRel(p);
-      if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
-        await app.vault.adapter.writeBinary(rel, data);
-      } else {
-        await app.vault.adapter.write(rel, String(data ?? ''));
-      }
-    },
-    async appendFile(p, data) {
-      const rel = _resolveVaultRel(p);
-      await app.vault.adapter.append(rel, String(data ?? ''));
-    },
+    async writeFile(p, data, opts) { await _writeFile(p, data, opts, 'w'); },
+    async appendFile(p, data, opts) { await _writeFile(p, data, opts, 'a'); },
     async stat(p) {
       const rel = _resolveVaultRel(p);
       const st = await app.vault.adapter.stat(rel);
@@ -128,9 +170,20 @@ window._createVaultFsShim = function _createVaultFsShim(app) {
       const rel = _resolveVaultRel(p);
       await app.vault.adapter.remove(rel);
     },
-    async rm(p, _opts) {
+    async rm(p, opts) {
       const rel = _resolveVaultRel(p);
-      await app.vault.adapter.remove(rel);
+      const st = await app.vault.adapter.stat(rel);
+      if (!st) {
+        if (opts?.force) return;
+        throw _enoent(p);
+      }
+      if (st.type !== 'folder') {
+        await app.vault.adapter.remove(rel);
+      } else if (opts?.recursive) {
+        await app.vault.adapter.rmdir(rel, true);
+      } else {
+        throw _fsError('ERR_FS_EISDIR', 'path is a directory', p);
+      }
     },
     async rmdir(p, opts) {
       const rel = _resolveVaultRel(p);
@@ -162,11 +215,13 @@ window._createVaultFsShim = function _createVaultFsShim(app) {
     },
     writeFile(p, data, optsOrCb, cb) {
       const callback = typeof optsOrCb === 'function' ? optsOrCb : cb;
-      _cb(promises.writeFile(p, data), callback);
+      const opts = typeof optsOrCb === 'function' ? undefined : optsOrCb;
+      _cb(promises.writeFile(p, data, opts), callback);
     },
     appendFile(p, data, optsOrCb, cb) {
       const callback = typeof optsOrCb === 'function' ? optsOrCb : cb;
-      _cb(promises.appendFile(p, data), callback);
+      const opts = typeof optsOrCb === 'function' ? undefined : optsOrCb;
+      _cb(promises.appendFile(p, data, opts), callback);
     },
     stat(p, cb) { _cb(promises.stat(p), cb); },
     lstat(p, cb) { _cb(promises.lstat(p), cb); },
@@ -182,11 +237,13 @@ window._createVaultFsShim = function _createVaultFsShim(app) {
     unlink(p, cb) { _cb(promises.unlink(p), cb); },
     rm(p, optsOrCb, cb) {
       const callback = typeof optsOrCb === 'function' ? optsOrCb : cb;
-      _cb(promises.rm(p), callback);
+      const opts = typeof optsOrCb === 'function' ? undefined : optsOrCb;
+      _cb(promises.rm(p, opts), callback);
     },
     rmdir(p, optsOrCb, cb) {
       const callback = typeof optsOrCb === 'function' ? optsOrCb : cb;
-      _cb(promises.rmdir(p), callback);
+      const opts = typeof optsOrCb === 'function' ? undefined : optsOrCb;
+      _cb(promises.rmdir(p, opts), callback);
     },
     rename(o, n, cb) { _cb(promises.rename(o, n), cb); },
     copyFile(s, d, cb) { _cb(promises.copyFile(s, d), cb); },

@@ -206,11 +206,20 @@ impl SyncTypes {
     }
 }
 
+/// The key two paths share on a case-insensitive file system. macOS also
+/// treats `é` and `e` + U+0301 as one name, so both are composed first
+/// (Latin range, `jasper_core::unicode_fold::to_nfc`).
+pub fn case_key(path: &str) -> String {
+    jasper_core::unicode_fold::to_nfc(path).to_lowercase()
+}
+
 /// True for Markdown notes, the only file type the engine merges line by line.
 pub fn is_markdown(rel: &str) -> bool {
     rel.rsplit('/')
         .next()
-        .is_some_and(|name| name.len() > 3 && name[name.len() - 3..].eq_ignore_ascii_case(".md"))
+        // Bytes, not text: the third one from the end can be inside a character.
+        .map(str::as_bytes)
+        .is_some_and(|name| name.len() > 3 && name[name.len() - 3..].eq_ignore_ascii_case(b".md"))
 }
 
 /// What the user chose to sync. Stored per device, never in the vault.
@@ -229,12 +238,20 @@ impl SyncFilter {
 
     /// Folder comparison is case-insensitive: the same vault can sit on a
     /// case-insensitive file system, where `Templates/` and `templates/` are
-    /// one folder.
+    /// one folder. The user types the name, so its accents may be encoded
+    /// differently than on disk too.
     pub fn excludes(&self, rel: &str) -> bool {
-        let lower = rel.to_ascii_lowercase();
+        // Asked for every path of every cycle, and most vaults exclude nothing.
+        if self.excluded_folders.is_empty() {
+            return false;
+        }
+        let rel = case_key(rel);
         self.excluded_folders.iter().any(|folder| {
-            let folder = folder.trim_matches('/').to_ascii_lowercase();
-            !folder.is_empty() && (lower == folder || lower.starts_with(&format!("{folder}/")))
+            let folder = case_key(folder.trim_matches('/'));
+            !folder.is_empty()
+                && rel
+                    .strip_prefix(&folder)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
         })
     }
 

@@ -50,15 +50,15 @@ Per-vault periodic note settings are stored as 16 flat `snake_case` keys in `<va
   - `find_adjacent_existing(root, all_cfg, period_opt, current_rel, forward, first_day)` resolves the closest strictly earlier or later existing periodic note. When `period_opt` is `None` (`"auto"`), it checks enabled cadences in `Period::all()` order to identify the active note's period.
 - **`format.rs`**:
   - `tokenize_format` parses `[literal]` bracket escapes and matches tokens longest-first on `Vec<char>` (never byte-indexing, so multi-byte UTF-8 formats like `YYYY年M月D日` never panic).
-  - Supported tokens: `YYYY`, `YY`, `GGGG`, `GG`, `gggg`, `gg`, `MMMM`, `MMM`, `MM`, `M`, `DD`, `D`, `WW`, `W`, `ww`, `w`, `dddd`, `ddd`, `Q`, `HH`, `mm`, `ss`.
-  - `resolve_rel_path(cfg, period, date, first_day)` formats the stem, prefixes `cfg.folder`, appends `.md`, validates every path segment with `validate_vault_rel_path`, and returns `(rel_path, title)`.
-  - `parse_periodic_date(rel_path, cfg, period, first_day)` strips `cfg.folder` and `.md`, runs bounded recursive token matching (`match_parts` over `<= 64` format chars), reconstructs the `CivilDate`, and verifies an exact round-trip (`format_date(candidate, fmt, first_day) == stem`) so impossible dates (e.g. `2025-W53`) and non-periodic notes never match.
+  - Supported tokens: `YYYY`, `YY`, `GGGG`, `GG`, `gggg`, `gg`, `MMMM`, `MMM`, `MM`, `M`, `DD`, `D`, `WW`, `W`, `ww`, `w`, `dddd`, `ddd`, `Q`, `HH`, `mm`, `ss`. Template text (`{{date:...}}`, `{{time:...}}`) also has `Do`, `hh`, `h`, `H`, `A` and `a`; file names do not, so a format like `Journal YYYY-MM-DD` keeps its letters.
+  - `resolve_rel_path(cfg, period, date, first_day)` formats the stem (`period_stem`: a week has one name on all its days, taken from its first day when the format holds a month or a day), prefixes `cfg.folder`, appends `.md`, validates every path segment with `validate_vault_rel_path`, and returns `(rel_path, title)`.
+  - `parse_periodic_date(rel_path, cfg, period, first_day)` strips `cfg.folder` and `.md`, runs recursive token matching (`match_parts` over `<= 64` format chars, at most `MAX_MATCH_STEPS` calls), reconstructs the `CivilDate`, and verifies an exact round-trip (`period_stem(candidate, ...) == stem`) so impossible dates (e.g. `2025-W53`) and non-periodic notes never match.
 
 ### Frontend (`src/js/ui/date_fmt.js`)
 
 - `dtIsoWeek(date)` and `dtLocaleWeek(date, firstDay)` mirror Rust's week algorithms using `Date.UTC` day arithmetic to avoid local DST hour-shift drift.
 - `dtQuarter(date)` returns `1..=4`.
-- `dtFormat(date, fmt, locale, firstDayOpt)` extends `_DT_TOKEN_RE` with `GGGG`, `GG`, `gggg`, `gg`, `WW`, `W`, `ww`, `w`, and `Q` alongside existing date/time tokens and `[...]` literal escapes.
+- `dtFormat(date, fmt, locale, firstDayOpt)` extends `_DT_TOKEN_RE` with `GGGG`, `GG`, `gggg`, `gg`, `WW`, `W`, `ww`, `w`, and `Q` alongside existing date/time tokens and `[...]` literal escapes. It knows the template tokens too, so file names go through `formatPeriodicPreview` (`src/js/ui/periodic_notes.js`), which mirrors the file-name tokens and `period_stem`.
 
 ---
 

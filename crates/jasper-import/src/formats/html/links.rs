@@ -18,12 +18,11 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LinkTarget {
     /// The wikilink target to write: a note's name without `.md` (`About`)
-    /// or an attachment's name without its extension (`cover`), falling
-    /// back to the full path form when the short form is ambiguous in the
-    /// vault. Decided by the importer when it builds the finalize context.
+    /// or an attachment's file name (`cover.png`), falling back to the full
+    /// path form when the short form is ambiguous in the vault. Decided by
+    /// the importer when it builds the finalize context.
     pub short: String,
-    /// The vault path the target landed at (notes keep `.md`). Plain links
-    /// to attachments use this path's basename, which keeps the extension.
+    /// The vault path the target landed at (notes keep `.md`).
     pub full: String,
     /// For notes: `fragment id -> heading text`, so `#sec` becomes
     /// `#Section Two`. Empty for attachments.
@@ -226,6 +225,8 @@ fn rewrite_line(line: &str, cx: &LinkContext, out: &mut String) {
     let mut i = 0usize;
     // Inline code spans: the run length that opened the current span.
     let mut code_run: Option<usize> = None;
+    // The converter writes every table row with a leading pipe.
+    let in_table = line.trim_start().starts_with('|');
     while i < bytes.len() {
         if bytes[i] == b'`' {
             let start = i;
@@ -247,10 +248,22 @@ fn rewrite_line(line: &str, cx: &LinkContext, out: &mut String) {
         }
         // An image embed when a `!` immediately precedes the bracket.
         let is_image = out.ends_with('!');
+        if !is_image {
+            if let Some((replacement, after)) = rewrite_linked_images(line, i, cx, &mut scan) {
+                out.push_str(&replacement);
+                i = after;
+                continue;
+            }
+        }
         match parse_link_with(line, i, &mut scan) {
             Some((content, dest, after)) => {
                 match resolve_destination(cx, dest, content, is_image) {
-                    Some(replacement) => {
+                    Some(mut replacement) => {
+                        if in_table {
+                            if let Some(link) = table_cell_link(cx, dest, &replacement) {
+                                replacement = link;
+                            }
+                        }
                         // The `!` of an embed was already copied; the
                         // replacement carries its own.
                         if is_image {
@@ -265,6 +278,95 @@ fn rewrite_line(line: &str, cx: &LinkContext, out: &mut String) {
             None => copy_char(line, &mut i, out),
         }
     }
+}
+
+/// Rewrite a link whose text holds images (`[![alt](img)](target)`, every
+/// thumbnail), returning the replacement and the index after it. `None`
+/// when the bracket at `at` is followed by no image.
+fn rewrite_linked_images(
+    line: &str,
+    at: usize,
+    cx: &LinkContext,
+    scan: &mut LinkScan,
+) -> Option<(String, usize)> {
+    let bytes = line.as_bytes();
+    let mut text = String::new();
+    let mut images = 0usize;
+    let mut copied = at + 1;
+    let mut i = at + 1;
+    // Stops at the first bracket that is not an image's, so each byte is
+    // read for one opener only.
+    let closed = loop {
+        match bytes.get(i) {
+            Some(b'\\') => i += 2,
+            Some(b'!') if bytes.get(i + 1) == Some(&b'[') => {
+                let (alt, dest, after) = parse_link_with(line, i + 1, scan)?;
+                images += 1;
+                if let Some(embed) = resolve_destination(cx, dest, alt, true) {
+                    text.push_str(&line[copied..i]);
+                    text.push_str(&embed);
+                    copied = after;
+                }
+                i = after;
+            }
+            Some(b']') => break true,
+            Some(b'[') | None => break false,
+            Some(_) => i += 1,
+        }
+    };
+    if images == 0 {
+        return None;
+    }
+    let destination = closed
+        .then(|| {
+            *scan
+                .dests
+                .entry(i)
+                .or_insert_with(|| parse_destination(line, i))
+        })
+        .flatten();
+    let Some((start, end, after)) = destination else {
+        // A bracket that opens no link: the images are handled as the scan
+        // of the line reaches them.
+        return Some(("[".to_string(), at + 1));
+    };
+    text.push_str(&line[copied..i]);
+    // A wikilink cannot show an embed as its text, so the link stays a
+    // Markdown one and only its target is repaired.
+    Some(match landed_path(cx, &line[start..end]) {
+        Some(path) => (format!("[{text}](<{path}>)"), after),
+        None => (format!("[{text}{}", &line[i..after]), after),
+    })
+}
+
+/// The vault path a destination landed at, as the inside of a `<...>`
+/// destination.
+fn landed_path(cx: &LinkContext, raw_dest: &str) -> Option<String> {
+    let (path_part, fragment) = split_link(&strip_link_destination(raw_dest));
+    if is_external_link(&path_part) {
+        return None;
+    }
+    let (path, headings) = if path_part.is_empty() {
+        ("", cx.headings)
+    } else {
+        let target = cx.attachments_by_vault.get(&path_part).or_else(|| {
+            let hit = resolve_source_path(cx, &path_part, true)?;
+            cx.pages
+                .get(&hit)
+                .or_else(|| cx.attachments_by_tree.get(&hit))
+        })?;
+        (target.full.as_str(), &target.headings)
+    };
+    let mut out = path.to_string();
+    if let Some(fragment) = fragment.filter(|f| !f.is_empty()) {
+        out.push('#');
+        out.push_str(headings.get(&fragment).unwrap_or(&fragment));
+    }
+    if out.is_empty() || out.contains(['<', '>', '\n']) {
+        return None;
+    }
+    // Readers percent-decode a Markdown destination.
+    Some(out.replace('%', "%25"))
 }
 
 fn copy_char(line: &str, i: &mut usize, out: &mut String) {
@@ -307,16 +409,6 @@ fn resolve_destination(
             Some(trimmed.to_string())
         }
     };
-    // Embeds (`![[...]]`) and bare text use the extension-less form; plain
-    // links to attachments keep the file name's extension.
-    let attachment_text = |target: &LinkTarget, embed: bool| -> String {
-        if embed {
-            target.short.clone()
-        } else {
-            crate::vault::base_name(&target.full).to_string()
-        }
-    };
-
     // A bare fragment is a same-page heading anchor.
     if path_part.is_empty() {
         let fragment = fragment.as_deref()?;
@@ -333,7 +425,7 @@ fn resolve_destination(
     // the converter's URL rewriter and land here with their vault path).
     if let Some(target) = cx.attachments_by_vault.get(&path_part) {
         let embed = is_image || content.trim().is_empty();
-        let target_text = attachment_text(target, embed);
+        let target_text = target.short.clone();
         let alias = alias(&target_text);
         return Some(write(target_text, alias, embed));
     }
@@ -354,11 +446,43 @@ fn resolve_destination(
     }
     if let Some(target) = cx.attachments_by_tree.get(&hit) {
         let embed = is_image || content.trim().is_empty();
-        let target_text = attachment_text(target, embed);
+        let target_text = target.short.clone();
         let alias = alias(&target_text);
         return Some(write(target_text, alias, embed));
     }
     None
+}
+
+/// The Markdown form of a wikilink with an alias, for a table cell: the
+/// wikilink's pipe would end the cell. `None` when `wikilink` has no alias.
+fn table_cell_link(cx: &LinkContext, raw_dest: &str, wikilink: &str) -> Option<String> {
+    let (target, alias) = wikilink
+        .strip_prefix("[[")?
+        .strip_suffix("]]")?
+        .split_once('|')?;
+    let heading = target.find('#').map_or("", |at| &target[at..]);
+    let (path_part, _) = split_link(&strip_link_destination(raw_dest));
+    let path = if path_part.is_empty() {
+        // A heading of the same page.
+        ""
+    } else if let Some(attachment) = cx.attachments_by_vault.get(&path_part) {
+        &attachment.full
+    } else {
+        let hit = resolve_source_path(cx, &path_part, true)?;
+        let target = cx
+            .pages
+            .get(&hit)
+            .or_else(|| cx.attachments_by_tree.get(&hit))?;
+        &target.full
+    };
+    // Readers percent-decode a Markdown destination, and a `<` or `>` in a
+    // heading would end it.
+    let dest = format!("{path}{heading}")
+        .replace('%', "%25")
+        .replace('<', "%3C")
+        .replace('>', "%3E")
+        .replace('|', "%7C");
+    Some(format!("[{alias}](<{dest}>)"))
 }
 
 /// Unwrap a `<...>` destination and remove the converter's backslash
@@ -512,12 +636,12 @@ mod tests {
         let mut by_tree = HashMap::new();
         by_tree.insert(
             "Site/cover.png".to_string(),
-            attachment_target("Import/Attachments/cover.png", "cover"),
+            attachment_target("Import/Attachments/cover.png", "cover.png"),
         );
         let mut by_vault = HashMap::new();
         by_vault.insert(
             "Import/Attachments/cover.png".to_string(),
-            attachment_target("Import/Attachments/cover.png", "cover"),
+            attachment_target("Import/Attachments/cover.png", "cover.png"),
         );
         let mut headings = HashMap::new();
         headings.insert("sec".to_string(), "Section Two".to_string());
@@ -635,13 +759,48 @@ mod tests {
         let cx = cx("Site", "Site", &headings, &pages, &by_tree, &by_vault);
         assert_eq!(
             finalize_links("![cover art](<Import/Attachments/cover.png>)", &cx),
-            "![[cover]]"
+            "![[cover.png]]"
         );
-        // A plain link to the same attachment keeps its extension.
         assert_eq!(
             finalize_links("[get](<Import/Attachments/cover.png>)", &cx),
             "[[cover.png|get]]"
         );
+    }
+
+    #[test]
+    fn finalize_keeps_links_around_images() {
+        let (pages, by_tree, by_vault, headings) = sample_maps();
+        let cx = cx("Site", "Site", &headings, &pages, &by_tree, &by_vault);
+        let image = "![a](Import/Attachments/cover.png)";
+        for (link, expected) in [
+            (
+                format!("[{image}](B.html)"),
+                "[![[cover.png]]](<Import/Site/B.md>)",
+            ),
+            (
+                format!("x [{image}](B.html#sec) [B](B.html)"),
+                "x [![[cover.png]]](<Import/Site/B.md#Section Two>) [[B]]",
+            ),
+            (
+                format!("[{image}](https://x.com \"t\")"),
+                "[![[cover.png]]](https://x.com \"t\")",
+            ),
+            (
+                format!("[one {image} two {image}](cover.png)"),
+                "[one ![[cover.png]] two ![[cover.png]]](<Import/Attachments/cover.png>)",
+            ),
+            // The image is remote, the link is not.
+            (
+                "[![](https://x.com/i.png)](B.html)".to_string(),
+                "[![](https://x.com/i.png)](<Import/Site/B.md>)",
+            ),
+            (format!("[{image}](404.html)"), "[![[cover.png]]](404.html)"),
+            // Not a link after all: the image is still an embed.
+            (format!("[{image}] (B.html)"), "[![[cover.png]]] (B.html)"),
+            (format!("[{image}"), "[![[cover.png]]"),
+        ] {
+            assert_eq!(finalize_links(&link, &cx), expected, "{link}");
+        }
     }
 
     #[test]

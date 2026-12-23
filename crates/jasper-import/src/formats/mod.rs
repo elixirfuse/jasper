@@ -273,6 +273,9 @@ pub fn detect_format(source: &SourceRoot) -> Option<FormatId> {
     if picked.len() == 1 && is_logseq_graph(picked[0]) {
         return Some(FormatId::Logseq);
     }
+    if picked.iter().any(|f| is_textbundle_folder(f)) {
+        return Some(FormatId::Textbundle);
+    }
     if files
         .iter()
         .any(|f| f.basename == "source" && f.extension == "json")
@@ -284,6 +287,9 @@ pub fn detect_format(source: &SourceRoot) -> Option<FormatId> {
         f.name.eq_ignore_ascii_case("keep.json")
             || (f.extension == "json" && f.basename.starts_with("keep."))
     }) {
+        return Some(FormatId::KeepJson);
+    }
+    if !files.iter().any(|f| is_md(f)) && holds_keep_notes(&files) {
         return Some(FormatId::KeepJson);
     }
     if files
@@ -378,6 +384,52 @@ fn is_logseq_graph(root: &crate::model::SourceFolder) -> bool {
         .is_some_and(|f| f.files().iter().any(|f| f.name == "config.edn"));
     has_config
         || (child_folder(root, "pages").is_some() && child_folder(root, "journals").is_some())
+}
+
+/// An unpacked bundle: `Name.textbundle`, or its two required files.
+fn is_textbundle_folder(folder: &crate::model::SourceFolder) -> bool {
+    if folder.name.to_ascii_lowercase().ends_with(".textbundle") {
+        return true;
+    }
+    let holds = |names: &[&str]| {
+        folder.children.iter().any(|entry| {
+            entry
+                .as_file()
+                .is_some_and(|f| names.contains(&f.name.as_str()))
+        })
+    };
+    holds(&["info.json"]) && holds(&["text.md", "text.markdown"])
+}
+
+/// Whether an unpacked Takeout `Keep` folder was picked. It holds one
+/// `.json` and one `.html` per note and no marker file, so a few of the
+/// `.json` files are read.
+fn holds_keep_notes(files: &[&crate::model::SourceFile]) -> bool {
+    const MAX_PROBES: usize = 8;
+    files
+        .iter()
+        .filter(|f| f.extension == "json")
+        .take(MAX_PROBES)
+        .filter_map(|f| read_probe(f))
+        .filter_map(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .any(|note| note.get("userEditedTimestampUsec").is_some())
+}
+
+/// A small file's bytes; `None` for anything too large to be read just to
+/// guess a format.
+fn read_probe(file: &crate::model::SourceFile) -> Option<Vec<u8>> {
+    use std::io::Read;
+    const MAX_PROBE_BYTES: u64 = 256 * 1024;
+    let bytes = match file.open_seekable() {
+        Some(reader) => {
+            let mut bytes = Vec::new();
+            let mut limited = reader.ok()?.take(MAX_PROBE_BYTES + 1);
+            limited.read_to_end(&mut bytes).ok()?;
+            bytes
+        }
+        None => file.read_bytes().ok()?,
+    };
+    (bytes.len() as u64 <= MAX_PROBE_BYTES).then_some(bytes)
 }
 
 fn classify_zip_entries(entries: &[String]) -> Option<FormatId> {
@@ -483,15 +535,20 @@ mod tests {
 
     /// Detection of one picked folder holding `names`.
     fn detect_folder(names: &[&str]) -> Option<FormatId> {
+        detect_folder_with("Picked", names, "{}")
+    }
+
+    /// Detection of one picked folder; every file holds `content`.
+    fn detect_folder_with(picked: &str, names: &[&str], content: &str) -> Option<FormatId> {
         use crate::model::{SourceEntry, SourceFolder};
-        fn folder(path: &str, names: &[&str]) -> SourceFolder {
+        fn folder(path: &str, names: &[&str], content: &str) -> SourceFolder {
             let mut entries = Vec::new();
             let mut seen = Vec::new();
             for name in names {
                 match name.split_once('/') {
                     None => entries.push(SourceEntry::File(SourceFile::from_bytes(
                         format!("{path}/{name}"),
-                        b"{}".to_vec(),
+                        content.as_bytes().to_vec(),
                     ))),
                     Some((dir, _)) if !seen.contains(&dir) => {
                         seen.push(dir);
@@ -502,6 +559,7 @@ mod tests {
                         entries.push(SourceEntry::Folder(folder(
                             &format!("{path}/{dir}"),
                             &inner,
+                            content,
                         )));
                     }
                     Some(_) => {}
@@ -510,7 +568,7 @@ mod tests {
             SourceFolder::new(path.rsplit('/').next().unwrap(), path, entries)
         }
         // Folder names ABOVE the pick must not count as markers.
-        let root = folder("/home/pages/journals/Picked", names);
+        let root = folder(&format!("/home/pages/journals/{picked}"), names, content);
         detect_format(&SourceRoot::new(vec![SourceEntry::Folder(root)]))
     }
 
@@ -532,6 +590,43 @@ mod tests {
                 "{names:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_unpacked_keep_folder_is_detected_by_its_notes() {
+        let note = r#"{"title":"n","userEditedTimestampUsec":1690864927360000}"#;
+        for names in [&["n.json", "n.html"][..], &["n.json"]] {
+            assert_eq!(
+                detect_folder_with("Keep", names, note),
+                Some(FormatId::KeepJson),
+                "{names:?}"
+            );
+        }
+        // Other JSON is still not taken for Keep.
+        assert_eq!(detect_folder(&["graph.json"]), Some(FormatId::RoamJson));
+        assert_eq!(
+            detect_folder(&["a.html", "b.html", "data.json"]),
+            Some(FormatId::Html)
+        );
+    }
+
+    #[test]
+    fn a_picked_textbundle_folder_is_detected() {
+        for (picked, names) in [
+            ("Foo.textbundle", &["info.json", "text.md"][..]),
+            ("Foo.textbundle", &["text.txt"]),
+            ("Foo", &["info.json", "text.markdown", "assets/a.png"]),
+        ] {
+            assert_eq!(
+                detect_folder_with(picked, names, "{}"),
+                Some(FormatId::Textbundle),
+                "{picked} {names:?}"
+            );
+        }
+        assert_eq!(
+            detect_folder(&["text.md", "sub/info.json"]),
+            Some(FormatId::MarkdownFolder)
+        );
     }
 
     #[test]

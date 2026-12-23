@@ -366,6 +366,10 @@ fn log_dedupes_truncates_and_stays_bounded() {
             .map(|c| c.count()),
         Some(300)
     );
+    // Compared as it is kept: a long error repeats like a short one.
+    let lines = state.log.len();
+    state.log(6, "error", None, Some("x".repeat(1_000)));
+    assert_eq!(state.log.len(), lines);
 
     for i in 0..(MAX_LOG_ENTRIES + 25) {
         state.log(i as u64, "synced", None, Some(format!("entry {i}")));
@@ -442,4 +446,18 @@ fn the_wire_shape_the_settings_panel_sends() {
         serde_json::to_string(&ConflictPolicy::ConflictFile).unwrap(),
         r#""conflict-file""#
     );
+}
+
+#[test]
+fn a_count_adds_to_the_line_before_it_and_never_replaces_it() {
+    let mut state = SyncState::default();
+    state.log_count(1, "uploaded", 5);
+    state.log_count(2, "uploaded", 1);
+    assert_eq!(state.log.len(), 1);
+    let last = state.log.back().unwrap();
+    assert_eq!((last.count, last.ts), (Some(6), 2));
+    state.log_count(3, "downloaded", 2);
+    state.log_count(4, "uploaded", 3);
+    let counts: Vec<_> = state.log.iter().map(|e| e.count).collect();
+    assert_eq!(counts, [Some(6), Some(2), Some(3)]);
 }

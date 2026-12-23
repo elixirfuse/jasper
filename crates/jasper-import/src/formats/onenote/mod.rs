@@ -996,7 +996,7 @@ impl Run<'_> {
             .client
             .download_attachment(self.ctx, content_location, name)
             .map_err(|error| error.to_string())?;
-        let clean = util::sanitize_file_name(name, folder);
+        let clean = util::sanitize_attachment_name(name, folder);
         let desired = join_sanitized(folder, &clean);
         match self
             .base

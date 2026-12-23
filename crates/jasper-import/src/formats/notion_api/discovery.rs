@@ -21,6 +21,9 @@ pub struct NotionItem {
     pub is_database: bool,
     /// Parent page/data-source id, or `None` for workspace-level items.
     pub parent_id: Option<String>,
+    /// Its parent is one of the dropped items (a page inside a column, say),
+    /// which imports with the page that holds it.
+    pub parent_dropped: bool,
 }
 
 /// Filter the raw search results down to importable items.
@@ -86,7 +89,17 @@ pub fn collect_items(raw: &[Json]) -> Vec<NotionItem> {
             title: model::item_title(item, default_title),
             is_database: is_data_source,
             parent_id,
+            parent_dropped: false,
         });
+    }
+
+    let found: HashSet<String> = raw.iter().map(|i| model::string_of(i, "id")).collect();
+    let kept: HashSet<String> = items.iter().map(|i| i.id.clone()).collect();
+    for item in &mut items {
+        item.parent_dropped = item
+            .parent_id
+            .as_ref()
+            .is_some_and(|parent| found.contains(parent) && !kept.contains(parent));
     }
     items
 }
@@ -124,7 +137,9 @@ fn extract_parent_id(parent: &Json) -> Option<String> {
 ///
 /// An item is top-level when its parent is the workspace, or when its
 /// parent was not among the results (orphan). Sorted by title for stable
-/// runs.
+/// runs, with the children of dropped items last: by then the page that
+/// holds the dropped parent has usually imported them in their place, and
+/// only the ones nothing led to are left for the root.
 pub fn top_level_items(items: &[NotionItem]) -> Vec<&NotionItem> {
     let known: HashSet<&str> = items.iter().map(|i| i.id.as_str()).collect();
     let mut roots: Vec<&NotionItem> = items
@@ -134,7 +149,7 @@ pub fn top_level_items(items: &[NotionItem]) -> Vec<&NotionItem> {
             Some(parent) => !known.contains(parent.as_str()),
         })
         .collect();
-    roots.sort_by_key(|a| a.title.to_lowercase());
+    roots.sort_by_key(|a| (a.parent_dropped, a.title.to_lowercase()));
     roots
 }
 

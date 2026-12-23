@@ -599,7 +599,8 @@ fn split_flow(text: &str) -> Option<Vec<String>> {
 }
 
 /// Whether a plain scalar is wikilink-shaped (`[[text]]`, no brackets or
-/// quotes inside) and therefore safe to leave unquoted.
+/// quotes inside). Notes written by hand or by older imports hold these
+/// unquoted; other YAML readers see a nested list, so the emitter quotes.
 fn is_wikilink_plain(s: &str) -> bool {
     s.starts_with("[[")
         && s.ends_with("]]")
@@ -768,11 +769,6 @@ fn emit_scalar_str_of(value: &Yaml) -> String {
 }
 
 fn emit_scalar_str(s: &str) -> String {
-    if is_wikilink_plain(s) && !s.contains(": ") && !s.contains(" #") {
-        // Wikilink text round-trips unquoted on purpose, unless it holds a
-        // mapping or comment marker (`[[n|Re: x]]` re-parsed as a map).
-        return s.to_string();
-    }
     if s.contains('\n') {
         return quote_double(s);
     }
@@ -783,7 +779,7 @@ fn emit_scalar_str(s: &str) -> String {
     }
 }
 
-fn emit_key(k: &str) -> String {
+pub(crate) fn emit_key(k: &str) -> String {
     if needs_quoting(k) || k.contains('\n') {
         quote_double(k)
     } else {
@@ -859,7 +855,7 @@ fn needs_quoting(s: &str) -> bool {
     }
     // Strings that would re-parse as another type stay quoted.
     if s.parse::<i64>().is_ok()
-        || (s.parse::<f64>().is_ok() && !s.chars().all(|c| c.is_ascii_digit()))
+        || s.parse::<f64>().is_ok()
         || matches!(
             s,
             "true"
@@ -1106,9 +1102,10 @@ mod tests {
         assert!(doc.contains("url: http://example.com\n"));
         assert!(doc.contains("date: 2024-01-01\n"));
         assert!(doc.contains("empty: \"\"\n"));
-        // Wikilink text stays unquoted (last sorted entry: no trailing
-        // newline after emit_document's trim).
-        assert!(doc.contains("wiki: [[Some Note]]"));
+        // Unquoted, other YAML readers take a wikilink for a nested list
+        // (last sorted entry: no trailing newline after emit_document's
+        // trim).
+        assert!(doc.contains("wiki: \"[[Some Note]]\""));
     }
 
     #[test]
@@ -1152,6 +1149,9 @@ mod tests {
         );
         m.insert("summary".into(), json!("has: colon and #hash"));
         m.insert("body_ref".into(), json!("[[Other Note]]"));
+        m.insert("city".into(), json!("[[Paris, France]]"));
+        m.insert("links".into(), json!(["[[A]]", "[[n|Re: x]]"]));
+        m.insert("long_id".into(), json!("12345678901234567890123"));
         let back = rt_emit(&m);
         assert_eq!(back, m);
     }

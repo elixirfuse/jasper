@@ -339,6 +339,35 @@ fn resource_attributes_pick_file_name_and_source() {
 }
 
 #[test]
+fn a_long_resource_name_keeps_its_extension() {
+    let resource = |data: &str| {
+        format!(
+            "<resource><data encoding=\"base64\">{data}</data><mime>application/pdf</mime>\
+             <resource-attributes><file-name>{}.pdf</file-name></resource-attributes></resource>",
+            "\u{6587}".repeat(81)
+        )
+    };
+    let enex = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><en-export><note><title>n</title>\
+         <content><![CDATA[<en-note>body</en-note>]]></content>{}{}</note></en-export>",
+        resource("b25l"),
+        resource("dHdv")
+    );
+    let (_, vault) = run(&enex_from_text("long.enex", &enex), &default_opts());
+    let stem = format!("Evernote/long.enex/attachments/{}", "\u{6587}".repeat(78));
+    assert!(
+        vault.exists(&format!("{stem}.pdf")),
+        "{:?}",
+        vault.snapshot()
+    );
+    assert!(
+        vault.exists(&format!("{stem} 1.pdf")),
+        "{:?}",
+        vault.snapshot()
+    );
+}
+
+#[test]
 fn a_resource_without_data_is_reported_and_skipped() {
     let text = r#"<?xml version="1.0"?>
     <en-export>
@@ -1006,4 +1035,31 @@ fn update_mode_keeps_a_note_edited_since_the_last_import() {
     // The source moved on past the edit: updated.
     import("20240401T000000Z", "v3");
     assert_eq!(notes_in(&vault), [("N.md".to_string(), "v3".to_string())]);
+}
+
+#[test]
+fn a_second_import_reuses_every_same_named_attachment() {
+    // Two different files called `image.png`: only the first was compared,
+    // so each re-import wrote the second one again.
+    let resource = |data: &str| {
+        format!(
+            r#"<resource><data encoding="base64">{data}</data><mime>image/png</mime>
+            <resource-attributes><file-name>image.png</file-name></resource-attributes></resource>"#
+        )
+    };
+    let note = enex_note("N", "20240101T000000Z", "body").replace(
+        "</note>",
+        &format!("{}{}</note>", resource("aGVsbG8="), resource("d29ybGQ=")),
+    );
+    let source = enex_from_text("nb", &format!("<en-export>{note}</en-export>"));
+    let opts = opts_with(DuplicateHandling::Skip);
+    let vault = MemoryVaultWriter::new();
+    for _ in 0..3 {
+        EvernoteEnexImporter
+            .import(&ImportContext::new(), &source, &opts, &vault)
+            .unwrap();
+        let mut names = vault.list_dir("Evernote/nb/attachments");
+        names.sort();
+        assert_eq!(names, ["image 1.png", "image.png"]);
+    }
 }

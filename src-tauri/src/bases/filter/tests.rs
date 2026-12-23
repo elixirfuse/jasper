@@ -175,3 +175,94 @@ fn text_operators_are_accent_insensitive_but_case_sensitive() {
     let name = parse_filter_expr("file.name.contains(\"Resume\")").unwrap();
     assert!(eval_filter_expr(&name, "jobs/Résumé.md", &fm(&[])).unwrap());
 }
+
+/// Evaluate one filter line the way `query_base` does.
+fn leaf(raw: &str, pairs: &[(&str, &str)]) -> bool {
+    eval_filter_node(&FilterNode::Leaf(raw.to_string()), "n.md", &fm(pairs))
+        .unwrap_or_else(|e| panic!("{raw}: {e}"))
+}
+
+fn leaf_err(raw: &str) -> bool {
+    matches!(
+        compile_filter_node(&FilterNode::Leaf(raw.to_string())),
+        Err(BaseParseError::Filter(_))
+    )
+}
+
+#[test]
+fn a_leading_bang_negates() {
+    let note = [("tags", "x, y"), ("status", "a")];
+    assert!(leaf("!tags.contains(\"zzz\")", &note));
+    assert!(!leaf("!tags.contains(\"x\")", &note));
+    assert!(!leaf("!due.isEmpty()", &note));
+    assert!(leaf("!status.isEmpty()", &note));
+    assert!(leaf("!!due.isEmpty()", &note));
+    assert!(leaf("!(status == \"b\")", &note));
+    assert!(leaf("! ( (status == \"b\") )", &note));
+    // `!=` is not a negation of what follows.
+    assert!(leaf("status != \"b\"", &note));
+    assert!(!leaf("status != \"a\"", &note));
+}
+
+#[test]
+fn and_or_combine_inside_one_line() {
+    let note = [("status", "a"), ("priority", "5"), ("tags", "x, y")];
+    assert!(leaf("status == \"a\" && priority > 3", &note));
+    assert!(!leaf("status == \"a\" && priority > 7", &note));
+    assert!(leaf("status == \"a\" || status == \"b\"", &note));
+    assert!(leaf("status == \"b\" || status == \"a\"", &note));
+    assert!(!leaf("status == \"b\" || status == \"c\"", &note));
+    assert!(leaf("tags.contains(\"x\") && tags.contains(\"y\")", &note));
+    // `&&` binds tighter than `||`; parentheses override it.
+    let both = "status == \"a\" || status == \"b\" && priority > 7";
+    assert!(leaf(both, &note));
+    let grouped = "(status == \"a\" || status == \"b\") && priority > 7";
+    assert!(!leaf(grouped, &note));
+    assert!(leaf(
+        "!(status == \"b\" || priority > 7) && !due.contains(\"x\")",
+        &note
+    ));
+}
+
+#[test]
+fn quoted_operators_stay_text() {
+    assert!(leaf("title == \"a && b\"", &[("title", "a && b")]));
+    assert!(leaf(
+        "title.contains(\"(a || !b\")",
+        &[("title", "x (a || !b")]
+    ));
+    // The operator is the first one in the text, not the first one tried.
+    assert!(leaf("size < 3", &[("size", "2")]));
+    assert!(leaf("range == a>=b", &[("range", "a>=b")]));
+}
+
+#[test]
+fn a_half_written_combination_is_an_error() {
+    for raw in [
+        "status == \"a\" &&",
+        "|| status == \"a\"",
+        "!",
+        "()",
+        "(status == \"a\" && priority > 3",
+    ] {
+        assert!(leaf_err(raw), "{raw}");
+    }
+    assert!(parse_filter_expr("a == 1 && b == 2").is_err());
+}
+
+#[test]
+fn filtering_on_a_formula_is_an_error_not_a_wrong_match() {
+    assert!(leaf_err("formula.score > 3"));
+    assert!(leaf_err("!formula.score.isEmpty()"));
+    // Only the property counts.
+    assert!(leaf("status == \"formula.x\"", &[("status", "formula.x")]));
+}
+
+#[test]
+fn long_chains_and_deep_nesting_do_not_overflow() {
+    let chain = vec!["status == \"b\""; 50_000].join(" || ");
+    assert!(!leaf(&chain, &[("status", "a")]));
+    assert!(leaf_err(&format!("{}x.isEmpty()", "!".repeat(100_000))));
+    let deep = format!("{}x.isEmpty(){}", "(".repeat(5_000), ")".repeat(5_000));
+    assert!(leaf_err(&deep));
+}

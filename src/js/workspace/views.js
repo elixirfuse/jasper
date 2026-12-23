@@ -379,9 +379,20 @@ function _showTabOverflowMenu(leafId, anchorEl) {
 // existing-tab dedup below is scoped to whichever single leaf this call
 // targets — never a workspace-wide search — so the same file can be open in
 // two panes at once, which is the entire point of "open to the right".
+// `opts.leafId` opens in that pane instead of the focused one and focuses it,
+// unless `opts.active` is false (plugins: WorkspaceLeaf.openFile). There an
+// empty tab the pane shows is filled, not left behind.
+// Returns a promise that settles once a note's text is loaded, or could not be
+// (the user has been told). Other file types load in their own views.
 function openFileInEditor(name, path, lineNo, opts) {
   opts = opts || {};
-  let leaf = _activeLeaf();
+  const target = opts.leafId ? findNodeById(state.workspace.root, opts.leafId) : null;
+  let leaf = target || _activeLeaf();
+  if (target && opts.active !== false) state.workspace.activeLeafId = target.id;
+  const blankAt = target ? leaf.tabs.findIndex(t => t.id === leaf.activeTabId && t.type === 'empty') : -1;
+  const goToLine = () => {
+    if (lineNo > 0) _scrollEditorToLine(lineNo, leaf.id, opts.active === false);
+  };
   if (opts.splitDirection) {
     const newLeafId = splitLeaf(state.workspace, leaf.id, opts.splitDirection);
     leaf = findNodeById(state.workspace.root, newLeafId);
@@ -402,20 +413,21 @@ function openFileInEditor(name, path, lineNo, opts) {
   // positive against a same-named note); 'canvas'/'base' tabs match by path
   // like 'md' tabs do, so reopening the same file reuses its tab instead of
   // piling up duplicates.
-  const existingTab = opts.newTab ? null : leaf.tabs.find(t =>
+  const existingTab = opts.newTab || blankAt !== -1 ? null : leaf.tabs.find(t =>
     t.type !== 'graph' &&
     (path ? t.path === path : t.title === name));
   if (existingTab) {
     leaf.activeTabId = existingTab.id;
     renderTabs(leaf.id);
     renderEditorForActiveTab(leaf.id);
-    if (lineNo && lineNo > 0) _scrollEditorToLine(lineNo, leaf.id);
+    goToLine();
     updateBacklinkCount();
     renderBacklinksPanel();
     if (typeof refreshSidebarViews === 'function') refreshSidebarViews();
     renderPropertiesPanel(leaf.id);
     requestSaveWorkspace();
-    return;
+    // Still being read (a restored tab, or a second open): scroll after that.
+    return existingTab._loading ? existingTab._loading.then(goToLine) : Promise.resolve();
   }
 
   const id = _nextWorkspaceId('tab');
@@ -433,7 +445,8 @@ function openFileInEditor(name, path, lineNo, opts) {
     if (cfg.default_view_mode === 'reading') tab.readingView = true;
     else if (cfg.default_view_mode === 'source') tab.sourceMode = true;
   }
-  leaf.tabs.push(tab);
+  if (blankAt !== -1) leaf.tabs.splice(blankAt, 1, tab);
+  else leaf.tabs.push(tab);
   // Settings > Editor > Always focus new tabs: off means an explicit
   // "open in new tab" lands in the background. Plain opens and splits always
   // focus (there is no other tab to stay on in a fresh split).
@@ -443,52 +456,50 @@ function openFileInEditor(name, path, lineNo, opts) {
     renderTabs(leaf.id);
     requestSaveWorkspace();
     if (path && !isCanvas && !isBase && !isMedia) {
-      api.readFile(path).then(text => {
+      return api.readFile(path).then(text => {
         tab.content = text;
         tab._version = (tab._version || 0) + 1;
       })
         .catch(err => showToast(I18n.t('toast.open_failed', { reason: err.message || err.code })));
     }
-    return;
+    return Promise.resolve();
   }
   leaf.activeTabId = id;
   renderTabs(leaf.id);
-  // The read below is this tab's load, so the md mount must not start another.
-  if (tab.type === 'md' && path) tab._loading = true;
+  // This read is the tab's load, so the md mount must not start another.
+  let loaded = Promise.resolve();
+  if (tab.type === 'md' && path) {
+    loaded = tab._loading = api.readFile(path)
+      .then(text => {
+        tab._loading = null;
+        tab.content = text;
+        tab._version = (tab._version || 0) + 1;
+        // A plugin may have switched this tab to its own view while the read
+        // was in flight; re-rendering would mount that view twice.
+        if (leaf.activeTabId === tab.id && tab.type === 'md') {
+          renderEditorForActiveTab(leaf.id);
+          goToLine();
+          return window._offerNoteToPlugins?.(leaf.id, path);
+        }
+      })
+      .catch(err => {
+        tab._loading = null;
+        showToast(I18n.t('toast.open_failed', { reason: err.message || err.code }));
+      });
+  }
   renderEditorForActiveTab(leaf.id);
   requestSaveWorkspace();
 
-  // Load real contents for vault-backed tabs. Canvas tabs load + parse their
-  // own content inside registerView('canvas').mount (_loadCanvasTab), fired
-  // by renderEditorForActiveTab above — reading it again here would race a
-  // second api.readFile against that one for no reason. Base tabs likewise
-  // query their own rows inside registerView('base').mount (_loadBaseTab),
-  // which calls query_base directly rather than reading raw file text.
+  // Canvas tabs load and parse their own content inside
+  // registerView('canvas').mount (_loadCanvasTab), fired by
+  // renderEditorForActiveTab above: reading it here too would race that read.
+  // Base tabs likewise query their rows in their mount (_loadBaseTab).
   if (path) {
-    if (!isCanvas && !isBase && !isMedia) {
-      api.readFile(path)
-        .then(text => {
-          tab._loading = false;
-          tab.content = text;
-          tab._version = (tab._version || 0) + 1;
-          // A plugin may have switched this tab to its own view while the read
-          // was in flight; re-rendering would mount that view twice.
-          if (leaf.activeTabId === tab.id && tab.type === 'md') {
-            renderEditorForActiveTab(leaf.id);
-            if (lineNo && lineNo > 0) _scrollEditorToLine(lineNo, leaf.id);
-            window._offerNoteToPlugins?.(leaf.id, path);
-          }
-        })
-        .catch(err => {
-          tab._loading = false;
-          showToast(I18n.t('toast.open_failed', { reason: err.message || err.code }));
-        });
-    }
-
     // Refresh the backlink count + backlinks list for the newly-active file (EH-0019).
     updateBacklinkCount();
     renderBacklinksPanel();
     if (typeof refreshSidebarViews === 'function') refreshSidebarViews();
     renderPropertiesPanel(leaf.id);
   }
+  return loaded;
 }

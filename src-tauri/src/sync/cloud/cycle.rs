@@ -10,7 +10,7 @@ use super::keys::{path_key, shard_of};
 use super::object::{split, VersionHeader};
 use super::plan::{Action, Local, Plan, Planned};
 use super::remote::{RemoteEntry, RemoteView};
-use super::state::{BaseEntry, Origin, RemoteConfig, SyncSettings, SyncState};
+use super::state::{log_detail, BaseEntry, Origin, RemoteConfig, SyncSettings, SyncState};
 use super::store::{ObjectStore, StoreError};
 use super::tables::{self, DeviceIndex, Table, TableEntry};
 use super::ulid;
@@ -156,6 +156,9 @@ impl<'a> Cycle<'a> {
             }
         }
         for item in &plan.items {
+            if matches!(item.local, Local::TooLarge { .. }) {
+                self.note_once("too-large", &item.path, "");
+            }
             match &item.action {
                 Action::NameClash { with } => self.note_once("name-clash", &item.path, with),
                 // macOS keeps a folder's custom icon in `Icon\r`. Nobody can
@@ -198,10 +201,7 @@ impl<'a> Cycle<'a> {
                 Action::Merge { base } => Some(base.clone()),
                 _ => None,
             };
-            match self.fetch(&item.path, remote) {
-                Ok((_, bytes)) => self.contend(&item.path, base, bytes, remote, &scanned),
-                Err(e) => self.fail(&item.path, "download-failed", e),
-            }
+            self.both_changed(&item.path, base, remote, &scanned);
         }
         // Local changes go out one table shard at a time.
         let mut by_shard: BTreeMap<String, Vec<&Planned>> = BTreeMap::new();
@@ -227,7 +227,7 @@ impl<'a> Cycle<'a> {
                         prev_path.as_deref(),
                         &item.local,
                     ),
-                    Action::Tombstone { prev } => self.tombstone(&item.path, prev),
+                    Action::Tombstone { prev } => self.tombstone_if_gone(&item.path, prev),
                     _ => {}
                 }
             }
@@ -373,15 +373,21 @@ impl<'a> Cycle<'a> {
     }
 
     /// The content of the version two sides of a conflict both started from.
-    pub fn fetch_base(&mut self, path: &str, base: &Origin) -> Option<Vec<u8>> {
-        let entry = RemoteEntry {
-            id: base.id.clone(),
-            hash: base.hash.clone(),
-            mtime: 0,
-            deleted: false,
-            dev: base.dev.clone(),
+    /// `None` when there is none to be had, now or later: it was cleaned up,
+    /// it is damaged, or it is above every limit. An error is one that may
+    /// not be there next time.
+    pub fn fetch_base(&self, path: &str, base: &Origin) -> Result<Option<Vec<u8>>, String> {
+        let key = super::keys::version_key(&base.dev, &path_key(path), &base.id);
+        let fetched = match self.store.get(&key) {
+            Ok(fetched) => fetched,
+            Err(StoreError::TooLarge | StoreError::InvalidKey(_)) => None,
+            Err(e) => return Err(e.to_string()),
         };
-        self.fetch(path, &entry).ok().map(|(_, bytes)| bytes)
+        Ok(fetched.and_then(|fetched| {
+            let (header, content) = split(&fetched.bytes).ok()?;
+            let right = header.path == path && !header.deleted && header.hash == base.hash;
+            right.then(|| content.to_vec())
+        }))
     }
 
     /// The local file, or `None` (with a log line) when it cannot be used.
@@ -389,7 +395,7 @@ impl<'a> Cycle<'a> {
         match self.io.read(path, self.settings.max_file_bytes()) {
             Ok(bytes) => Some(bytes),
             Err(IoError::TooLarge) => {
-                self.note("too-large", path, None);
+                self.note_once("too-large", path, "");
                 None
             }
             // Gone: the next cycle records the deletion.
@@ -439,6 +445,17 @@ impl<'a> Cycle<'a> {
         false
     }
 
+    /// Publish a deletion, unless the file is there again. A move that was
+    /// undone, or an editor that saves by deleting and creating, brings it
+    /// back while a long cycle runs, and the deletion would travel.
+    fn tombstone_if_gone(&mut self, path: &str, prev: &str) {
+        match self.io.listed(path) {
+            Ok(true) => self.report.retry_soon = true,
+            Ok(false) => self.tombstone(path, prev),
+            Err(e) => self.fail(path, "read-failed", e),
+        }
+    }
+
     /// Whether the remote keeps a readable copy of the vault at real paths.
     pub fn mirror(&self) -> bool {
         matches!(self.settings.remote, RemoteConfig::Git { mirror: true, .. })
@@ -483,9 +500,10 @@ impl<'a> Cycle<'a> {
 
     /// A note that would repeat every cycle until the user acts: logged once
     /// while it is still in the log.
-    fn note_once(&mut self, code: &str, path: &str, detail: &str) {
+    pub fn note_once(&mut self, code: &str, path: &str, detail: &str) {
+        let detail = &log_detail(detail);
         let seen = self.state.log.iter().any(|e| {
-            e.code == code && e.path.as_deref() == Some(path) && e.detail.as_deref() == Some(detail)
+            e.code == code && e.path.as_deref() == Some(path) && e.detail.as_ref() == Some(detail)
         });
         if !seen {
             self.note(code, path, Some(detail.to_owned()));

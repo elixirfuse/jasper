@@ -177,6 +177,102 @@ fn decode_keys_maps_tab_and_shift_tab() {
 }
 
 #[test]
+fn decode_keys_takes_a_whole_escape_sequence() {
+    for (seq, want) in [
+        ("\x1b[3~", Key::Delete),
+        ("\x1b[H", Key::CtrlA),
+        ("\x1b[1~", Key::CtrlA),
+        ("\x1b[7~", Key::CtrlA),
+        ("\x1bOH", Key::CtrlA),
+        ("\x1b[F", Key::CtrlE),
+        ("\x1b[4~", Key::CtrlE),
+        ("\x1b[8~", Key::CtrlE),
+        ("\x1bOF", Key::CtrlE),
+        ("\x1b[D", Key::Left),
+        ("\x1b[C", Key::Right),
+        ("\x1b[A", Key::Unknown),
+        ("\x1b[5~", Key::Unknown),
+        ("\x1b[1;5D", Key::Unknown),
+        ("\x1b[200~", Key::Unknown),
+        ("\x1bOP", Key::Unknown),
+    ] {
+        let line = format!("a{seq}b");
+        let got = decode_keys(line.as_bytes());
+        assert_eq!(got, vec![Key::Char('a'), want, Key::Char('b')], "{seq:?}");
+    }
+    // Cut short at the end of the chunk, or broken off by another key.
+    assert_eq!(decode_keys(b"\x1b[1;5"), vec![Key::Unknown]);
+    assert_eq!(decode_keys(b"\x1b[1\x03"), vec![Key::Unknown, Key::CtrlC]);
+}
+
+#[test]
+fn a_character_split_between_two_reads_is_kept() {
+    let text = "a\u{e9}\u{65e5}\u{1f600}b"; // 1-, 2-, 3- and 4-byte characters
+    let whole = decode_keys(text.as_bytes());
+    for cut in 0..=text.len() {
+        let mut carry = Vec::new();
+        let mut keys = decode_keys(&whole_chars(&mut carry, &text.as_bytes()[..cut]));
+        assert!(carry.len() < 4);
+        keys.extend(decode_keys(&whole_chars(
+            &mut carry,
+            &text.as_bytes()[cut..],
+        )));
+        assert_eq!(keys, whole, "cut at {cut}");
+        assert!(carry.is_empty());
+    }
+    // One byte at a time, and bytes no character starts with are not held.
+    let mut carry = Vec::new();
+    let keys: Vec<Key> = text
+        .bytes()
+        .flat_map(|b| decode_keys(&whole_chars(&mut carry, &[b])))
+        .collect();
+    assert_eq!(keys, whole);
+    for bad in [&b"a\xff"[..], b"a\xa9", b"\xc3\x28", b"\xe6\x97\xa5\xa5"] {
+        assert_eq!(whole_chars(&mut carry, bad), bad);
+        assert!(carry.is_empty());
+    }
+}
+
+/// Type `line`, press Tab `tabs` times, return the line.
+fn completed(line: &str, files: &[&str], tabs: usize) -> String {
+    let src = CandidateSources {
+        commands: vec!["toggle-bold".into()],
+        files: files.iter().map(|f| f.to_string()).collect(),
+        vaults: Vec::new(),
+    };
+    let mut session = TuiSession::new();
+    for c in line.chars() {
+        session.apply(Key::Char(c));
+    }
+    for _ in 0..tabs {
+        session.cycle_completion(&src, true);
+    }
+    assert_eq!(session.buffer().cursor(), session.buffer().len());
+    session.buffer().as_str()
+}
+
+#[test]
+fn tab_completes_the_value_after_a_key_and_quotes_names_with_spaces() {
+    let files = ["Notes/My note.md", "Notes/B.md"];
+    let first = "file=\"Notes/My note.md\"";
+    assert_eq!(completed("file=No", &files, 1), first);
+    assert_eq!(completed("file=No", &files, 2), "file=Notes/B.md");
+    assert_eq!(completed("file=No", &files, 3), first);
+    // An opening quote already typed, also with a space behind it.
+    assert_eq!(completed("file=\"No", &files, 1), first);
+    assert_eq!(completed("file=\"Notes/My n", &files, 1), first);
+    assert_eq!(
+        completed("vault=x file=No", &files, 1),
+        format!("vault=x {first}")
+    );
+    // The completed line is one token again when it is run.
+    assert_eq!(crate::cli::split_line(first).len(), 1);
+    // Without a key it completes the bare word, as before.
+    assert_eq!(completed("tog", &files, 1), "toggle-bold");
+    assert_eq!(completed("Notes/B", &files, 1), "Notes/B.md");
+}
+
+#[test]
 fn tab_cycles_forward_through_matching_candidates_and_wraps() {
     let src = sources(&["toggle-bold", "toggle-italic", "close-tab"]);
     let mut session = TuiSession::new();

@@ -3,6 +3,7 @@
 //! section under a heading. Pure.
 
 use super::ops::decode_escapes;
+use crate::metadata::{fence_opener, is_fence_closer};
 use crate::VaultError;
 
 /// Is `line` a markdown ATX heading? Returns `(level, title)`.
@@ -14,6 +15,36 @@ fn heading_of(line: &str) -> Option<(usize, &str)> {
     }
     let rest = &t[level..];
     (rest.is_empty() || rest.starts_with([' ', '\t'])).then(|| (level, rest.trim()))
+}
+
+/// The text behind a list marker (`- `, `1. `), if `text` starts with one.
+fn after_list_marker(text: &str) -> Option<&str> {
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    match digits {
+        0 => text.strip_prefix(['-', '*', '+']),
+        1..=9 => text[digits..].strip_prefix(['.', ')']),
+        _ => None,
+    }?
+    .strip_prefix(' ')
+}
+
+/// The code fence `line` opens: its character, its length and the column of the
+/// list item it is in (0 outside a list). A fence right behind a list marker
+/// counts too, or its closing line would be taken for an opening one.
+fn open_fence(line: &str) -> Option<(u8, usize, usize)> {
+    let mut rest = line;
+    loop {
+        let text = rest.trim_start_matches(' ');
+        if rest.len() - text.len() > 3 {
+            return None;
+        }
+        if let Some((ch, len)) = fence_opener(text) {
+            let in_list = rest.len() < line.len();
+            let col = if in_list { line.len() - text.len() } else { 0 };
+            return Some((ch, len, col));
+        }
+        rest = after_list_marker(text)?;
+    }
 }
 
 /// Byte offset just past a leading frontmatter block (0 if none).
@@ -54,14 +85,30 @@ pub fn insert_text(
         None if prepend => frontmatter_end(text),
         None => text.len(),
         Some(h) => {
-            let mut off = 0;
+            // A `# comment` in the properties or in a code block is no heading.
+            let mut off = frontmatter_end(text);
+            let mut fence: Option<(u8, usize, usize)> = None;
             let mut found: Option<(usize, usize)> = None; // (level, offset after heading line)
             let mut end = text.len();
             let mut last_content_end = None;
-            for line in text.split_inclusive('\n') {
+            for line in text[off..].split_inclusive('\n') {
                 let start = off;
                 off += line.len();
-                match (found, heading_of(line)) {
+                let code = line.trim_start_matches(' ');
+                let indent = line.len() - code.len();
+                let heading = match fence {
+                    Some((ch, len, col)) if indent <= col + 3 && is_fence_closer(code, ch, len) => {
+                        fence = None;
+                        None
+                    }
+                    // A list item, and the code in it, ends at a line further out.
+                    Some((_, _, col)) if indent >= col || code.trim().is_empty() => None,
+                    _ => {
+                        fence = open_fence(line);
+                        heading_of(line)
+                    }
+                };
+                match (found, heading) {
                     (None, Some((lvl, title))) if title == h.trim() => found = Some((lvl, off)),
                     (Some((lvl, _)), Some((l2, _))) if l2 <= lvl => {
                         end = start;

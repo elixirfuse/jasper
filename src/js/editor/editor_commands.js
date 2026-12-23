@@ -130,24 +130,34 @@ function _setHeadingLevel(view, level) {
   view.focus();
 }
 
+// What to put around a block inserted at `sel` so that it starts and ends on
+// its own line. `apart`: the block also needs a blank line above it, or the
+// line above joins it (`---` below text is a heading, a table row a paragraph).
+// `open`: text right below would continue the block (table row, quote).
+function _blockPads(st, sel, { apart = false, open = false } = {}) {
+  const line = st.doc.lineAt(sel.from);
+  const end = st.doc.lineAt(sel.to);
+  const before = st.sliceDoc(line.from, sel.from);
+  const after = st.sliceDoc(sel.to, end.to);
+  let prefix = '';
+  if (before.trim()) prefix = apart ? '\n\n' : '\n';
+  else if (apart && (before || (line.number > 1 && st.doc.line(line.number - 1).text.trim()))) prefix = '\n';
+  let suffix = '';
+  if (after.trim()) suffix = open ? '\n\n' : '\n';
+  else if (open && end.number < st.doc.lines && st.doc.line(end.number + 1).text.trim()) suffix = '\n';
+  return { prefix, suffix };
+}
+
 function _insertCallout(view) {
   const { state: st } = view;
   const sel = st.selection.main;
-  if (!sel.empty) {
-    const raw = st.sliceDoc(sel.from, sel.to);
-    const body = raw.split('\n').map(l => '> ' + l).join('\n');
-    const insert = `> [!note]\n${body}`;
-    view.dispatch({
-      changes: { from: sel.from, to: sel.to, insert },
-      selection: { anchor: sel.from + insert.length },
-    });
-  } else {
-    const insert = '> [!note]\n> ';
-    view.dispatch({
-      changes: { from: sel.from, to: sel.to, insert },
-      selection: { anchor: sel.from + insert.length },
-    });
-  }
+  const { prefix, suffix } = _blockPads(st, sel, { open: true });
+  const body = st.sliceDoc(sel.from, sel.to).split('\n').map(l => '> ' + l).join('\n');
+  const insert = `${prefix}> [!note]\n${body}`;
+  view.dispatch({
+    changes: { from: sel.from, to: sel.to, insert: insert + suffix },
+    selection: { anchor: sel.from + insert.length },
+  });
   view.focus();
 }
 
@@ -155,8 +165,9 @@ function _insertCodeBlock(view) {
   const { state: st } = view;
   const sel = st.selection.main;
   const body = st.sliceDoc(sel.from, sel.to);
-  const insert = '```\n' + body + '\n```';
-  const caret = sel.from + 4 + body.length;
+  const { prefix, suffix } = _blockPads(st, sel);
+  const insert = prefix + '```\n' + body + '\n```' + suffix;
+  const caret = sel.from + prefix.length + 4 + body.length;
   view.dispatch({
     changes: { from: sel.from, to: sel.to, insert },
     selection: { anchor: caret },
@@ -168,10 +179,12 @@ function _insertTable(view) {
   const { state: st } = view;
   const sel = st.selection.main;
   const ES = _editorSelectionFactory(st);
-  const insert = '| Column 1 | Column 2 |\n| --- | --- |\n|  |  |';
+  const { prefix, suffix } = _blockPads(st, sel, { apart: true, open: true });
+  const insert = prefix + '| Column 1 | Column 2 |\n| --- | --- |\n|  |  |' + suffix;
+  const start = sel.from + prefix.length;
   view.dispatch({
     changes: { from: sel.from, to: sel.to, insert },
-    selection: ES.single(sel.from + 2, sel.from + 10),
+    selection: ES.single(start + 2, start + 10),
   });
   view.focus();
 }
@@ -179,8 +192,7 @@ function _insertTable(view) {
 function _insertHorizontalRule(view) {
   const { state: st } = view;
   const sel = st.selection.main;
-  const line = st.doc.lineAt(sel.from);
-  const prefix = sel.from > line.from ? '\n' : '';
+  const { prefix } = _blockPads(st, sel, { apart: true });
   const insert = `${prefix}---\n`;
   view.dispatch({
     changes: { from: sel.from, to: sel.to, insert },
@@ -193,10 +205,11 @@ function _insertMathBlock(view) {
   const { state: st } = view;
   const sel = st.selection.main;
   const body = st.sliceDoc(sel.from, sel.to);
-  const insert = '$$\n' + body + '\n$$';
+  const { prefix, suffix } = _blockPads(st, sel);
+  const insert = prefix + '$$\n' + body + '\n$$' + suffix;
   view.dispatch({
     changes: { from: sel.from, to: sel.to, insert },
-    selection: { anchor: sel.from + 3 + body.length },
+    selection: { anchor: sel.from + prefix.length + 3 + body.length },
   });
   view.focus();
 }

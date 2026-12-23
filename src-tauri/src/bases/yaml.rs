@@ -85,7 +85,7 @@ pub fn parse_scalar_or_nested(
     depth: usize,
 ) -> Result<Yaml, BaseParseError> {
     if !inline.is_empty() {
-        return Ok(Yaml::Scalar(unquote(inline)));
+        return Ok(Yaml::Scalar(unquote_scalar(inline)));
     }
     if *pos < lines.len() && lines[*pos].indent > parent_indent {
         let child_indent = lines[*pos].indent;
@@ -158,7 +158,7 @@ pub fn parse_seq(
             }
             items.push(Yaml::Map(map_entries));
         } else {
-            items.push(Yaml::Scalar(unquote(rest)));
+            items.push(Yaml::Scalar(unquote_scalar(rest)));
             *pos += 1;
         }
     }
@@ -172,8 +172,12 @@ pub fn parse_seq(
 pub fn split_key_value(text: &str) -> Option<(&str, &str)> {
     let bytes = text.as_bytes();
     let mut in_quote: Option<u8> = None;
+    let mut escaped = false;
     for (i, &c) in bytes.iter().enumerate() {
         match in_quote {
+            // An escaped `\"` does not end a double-quoted region.
+            Some(_) if escaped => escaped = false,
+            Some(b'"') if c == b'\\' => escaped = true,
             Some(q) => {
                 if c == q {
                     in_quote = None;
@@ -205,6 +209,39 @@ pub fn unquote(s: &str) -> String {
         }
     }
     t.to_string()
+}
+
+/// Text of a YAML scalar: [`unquote`] plus the escapes its quote style
+/// defines. An escape not listed here stays as written (`"\d+"` is not valid
+/// YAML, but its meaning is clear). [`unquote`] itself leaves escapes alone,
+/// because filter literals inside a scalar have their own rules.
+fn unquote_scalar(s: &str) -> String {
+    let t = s.trim();
+    let inner = unquote(t);
+    if inner.len() == t.len() {
+        return inner;
+    }
+    if t.starts_with('\'') {
+        return inner.replace("''", "'");
+    }
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some(n @ ('"' | '\\' | '/')) => out.push(n),
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            other => {
+                out.push('\\');
+                out.extend(other);
+            }
+        }
+    }
+    out
 }
 
 /// Parse a `.base` file's raw YAML text into a [`Yaml`] tree.

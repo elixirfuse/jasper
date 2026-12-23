@@ -27,11 +27,11 @@ mod hostile_tests;
 
 use crate::context::ImportContext;
 use crate::error::Result;
-use crate::formats::base::{ImporterBase, NoteWrite};
+use crate::formats::base::{AttachmentVerdict, ImporterBase, NoteWrite};
 use crate::formats::{FormatId, FormatImporter};
 use crate::markdown_output::{format_markdown, markdown_output_for};
 use crate::model::{SourceEntry, SourceFile, SourceRoot};
-use crate::options::ImportOptions;
+use crate::options::{DuplicateHandling, ImportOptions};
 use crate::scan::ForwardFind;
 use crate::time::FileTimes;
 use crate::util;
@@ -579,7 +579,9 @@ impl LogseqImporter {
         };
         let filename_format = note.filename_format;
         let yaml = properties_yaml(&note.local.page.properties, &mut |value| {
-            links::rewrite_planned_page_links(value, link_plans, filename_format)
+            // The body's date links were converted in `convert_local`.
+            let value = journals::convert_journal_date_links(value);
+            links::rewrite_planned_page_links(&value, link_plans, filename_format)
         });
         if is_body_empty(&yaml, &body) {
             ctx.report_skipped(&note.path, Some("the page is empty".to_string()));
@@ -673,7 +675,19 @@ struct PlannedAsset {
     file: SourceFile,
     folder: String,
     name: String,
-    reuse: bool,
+    path: String,
+    write: AssetWrite,
+}
+
+/// What the write pass does at a planned attachment path.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AssetWrite {
+    /// The path is free.
+    Create,
+    /// It holds an earlier import of this asset, older than the source.
+    Update,
+    /// It holds what the links should show.
+    Keep,
 }
 
 impl FormatImporter for LogseqImporter {
@@ -732,7 +746,6 @@ impl FormatImporter for LogseqImporter {
         // Claims for this run's planned writes. The write pass lands on
         // exactly these paths, so links generated against them agree.
         let mut note_claims: HashSet<String> = HashSet::new();
-        let mut asset_claims: HashSet<String> = HashSet::new();
         let mut notes: Vec<SourceNote> = Vec::new();
         for entry in entries {
             if ctx.should_stop() {
@@ -764,7 +777,7 @@ impl FormatImporter for LogseqImporter {
                 format!("{}/{file_name}", desired.parent)
             };
             let earlier = match opts.duplicates {
-                crate::options::DuplicateHandling::CreateCopy => None,
+                DuplicateHandling::CreateCopy => None,
                 _ => base
                     .previously_imported(vault, &desired_path, Some(&desired.source_id))
                     .filter(|path| !note_claims.contains(path)),
@@ -804,7 +817,6 @@ impl FormatImporter for LogseqImporter {
             vault,
             ctx,
             opts,
-            &mut asset_claims,
             &note_claim_snapshot,
         );
         note_claims.clear();
@@ -904,17 +916,29 @@ impl FormatImporter for LogseqImporter {
             if ctx.should_stop() {
                 return Ok(());
             }
-            if !asset.reuse {
+            if asset.write != AssetWrite::Keep {
                 match asset.file.read_bytes() {
                     Ok(bytes) => {
-                        if let Err(err) = base.write_attachment(
-                            ctx,
-                            vault,
-                            &asset.folder,
-                            &asset.name,
-                            &bytes,
-                            asset.file.times(),
-                        ) {
+                        let times = asset.file.times();
+                        // Exactly the path the notes link to. A file that
+                        // appeared there since is not replaced.
+                        let written =
+                            if asset.write == AssetWrite::Create && vault.exists(&asset.path) {
+                                base.write_attachment(
+                                    ctx,
+                                    vault,
+                                    &asset.folder,
+                                    &asset.name,
+                                    &bytes,
+                                    times,
+                                )
+                                .map(|_| ())
+                            } else {
+                                vault
+                                    .write_file(&asset.path, &bytes, times)
+                                    .map(|_| ctx.report_attachment_success(&asset.path))
+                            };
+                        if let Err(err) = written {
                             ctx.report_failed_err(&asset.file.name, err);
                         }
                     }
@@ -941,7 +965,6 @@ impl LogseqImporter {
         vault: &dyn VaultWriter,
         ctx: &ImportContext,
         opts: &ImportOptions,
-        asset_claims: &mut HashSet<String>,
         note_claims: &HashSet<String>,
     ) -> Vec<PlannedAsset> {
         let mut planned: Vec<PlannedAsset> = Vec::new();
@@ -1009,18 +1032,20 @@ impl LogseqImporter {
                     &name,
                     &data,
                     data_hash,
+                    source.file.times(),
+                    opts.duplicates,
                     note_claims,
-                    asset_claims,
                     &planned_hashes,
                 );
                 by_source.insert(source_key, placed.path.clone());
-                asset_claims.insert(placed.path.clone());
+                base.claim(&placed.path);
                 planned_hashes.insert(placed.path.clone(), data_hash);
                 planned.push(PlannedAsset {
                     file: source.file.clone(),
                     folder: attachments_folder.clone(),
                     name,
-                    reuse: placed.reuse,
+                    path: placed.path.clone(),
+                    write: placed.write,
                 });
                 note.asset_targets
                     .insert(reference.source_path.clone(), Some(placed.path));
@@ -1030,8 +1055,10 @@ impl LogseqImporter {
         planned
     }
 
-    /// Where an attachment lands: a free name, the existing copy for
-    /// identical bytes, or the next `name 1` sibling otherwise.
+    /// Where an attachment lands, walking `name`, `name 1`, `name 2`...:
+    /// the first path that is free, already holds it, or holds its earlier
+    /// import. The write pass follows this decision instead of making its
+    /// own, or the links and the files disagree.
     #[allow(clippy::too_many_arguments)]
     fn place_attachment(
         base: &ImporterBase,
@@ -1040,71 +1067,60 @@ impl LogseqImporter {
         name: &str,
         data: &[u8],
         data_hash: (usize, [u8; 32]),
+        times: FileTimes,
+        duplicates: DuplicateHandling,
         note_claims: &HashSet<String>,
-        asset_claims: &HashSet<String>,
         planned_hashes: &HashMap<String, (usize, [u8; 32])>,
     ) -> PlacedAttachment {
-        let clean = util::sanitize_file_name(name, folder);
-        let desired = if folder.is_empty() {
-            clean.clone()
-        } else {
-            format!("{folder}/{clean}")
+        let clean = util::sanitize_attachment_name(name, folder);
+        let at = |candidate: &str| -> String {
+            if folder.is_empty() {
+                candidate.to_string()
+            } else {
+                format!("{folder}/{candidate}")
+            }
         };
-        let blocked = |candidate: &str| -> bool {
-            note_claims.contains(candidate)
-                || asset_claims.contains(candidate)
-                || base.is_taken(vault, candidate)
-        };
-        if !blocked(&desired) {
-            return PlacedAttachment {
-                path: desired,
-                reuse: false,
-            };
-        }
-        // Same-name bytes are reused instead of duplicated — on disk or
-        // among this run's own planned copies (the write pass runs
-        // through `write_attachment`, which reuses identical bytes).
-        let same_on_disk = vault
-            .file_size(&desired)
-            .is_none_or(|sz| sz == data.len() as u64)
-            && vault
-                .read_file(&desired)
-                .map(|old| old == data)
-                .unwrap_or(false);
-        let same_planned = planned_hashes
-            .get(&desired)
-            .is_some_and(|old| *old == data_hash);
-        if same_on_disk || same_planned {
-            return PlacedAttachment {
-                path: desired,
-                reuse: true,
-            };
-        }
         let (stem, ext) = match clean.rfind('.') {
             Some(idx) if idx > 0 => (&clean[..idx], &clean[idx..]),
             _ => (clean.as_str(), ""),
         };
-        for n in 1..100_000u32 {
-            let candidate = if folder.is_empty() {
-                format!("{stem} {n}{ext}")
+        for n in 0..100_000u32 {
+            let path = if n == 0 {
+                at(&clean)
             } else {
-                format!("{folder}/{stem} {n}{ext}")
+                at(&format!("{stem} {n}{ext}"))
             };
-            if !blocked(&candidate) {
+            // Same bytes under the same name are one file.
+            if planned_hashes.get(&path) == Some(&data_hash) {
                 return PlacedAttachment {
-                    path: candidate,
-                    reuse: false,
+                    path,
+                    write: AssetWrite::Keep,
                 };
             }
+            if note_claims.contains(&path) || base.has_claimed(&path) {
+                continue;
+            }
+            let write = if vault.exists(&path) {
+                match base.attachment_verdict(vault, &path, data, times) {
+                    AttachmentVerdict::Another => continue,
+                    AttachmentVerdict::Stale if duplicates == DuplicateHandling::Update => {
+                        AssetWrite::Update
+                    }
+                    AttachmentVerdict::Same | AttachmentVerdict::Stale => AssetWrite::Keep,
+                }
+            } else {
+                AssetWrite::Create
+            };
+            return PlacedAttachment { path, write };
         }
         PlacedAttachment {
-            path: desired,
-            reuse: false,
+            path: at(&clean),
+            write: AssetWrite::Create,
         }
     }
 }
 
 struct PlacedAttachment {
     path: String,
-    reuse: bool,
+    write: AssetWrite,
 }

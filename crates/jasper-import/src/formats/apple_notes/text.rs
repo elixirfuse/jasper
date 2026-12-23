@@ -158,22 +158,16 @@ pub(crate) fn first_line(note_text: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Longest title taken from a note's first line, in characters.
+const TITLE_LIMIT: usize = 200;
+
 /// Apple truncates the stored title, so prefer the note's first text line.
 /// List syntax stays in the body but not in the file name, and a URL-only
 /// first line is kept in the body so the working URL is not lost from the
 /// title decision (it is re-added in the body by the converter).
 pub(crate) fn note_title(note_text: &str, stored: &str) -> String {
-    const TITLE_LIMIT: usize = 200;
-    let line = first_line(note_text);
-    if line.is_empty() {
+    let Some(title) = uncut_title(note_text) else {
         return stored.to_string();
-    }
-    let stripped = strip_leading_list_marker(&line);
-    let title = stripped.trim_start();
-    let title = if title.is_empty() {
-        line.as_str()
-    } else {
-        title
     };
     if title.chars().count() > TITLE_LIMIT {
         let mut cut: String = title.chars().take(TITLE_LIMIT).collect();
@@ -182,8 +176,23 @@ pub(crate) fn note_title(note_text: &str, stored: &str) -> String {
         }
         cut
     } else {
-        title.to_string()
+        title
     }
+}
+
+/// Whether [`note_title`] holds only the start of the note's first line.
+pub(crate) fn title_is_cut(note_text: &str) -> bool {
+    uncut_title(note_text).is_some_and(|title| title.chars().count() > TITLE_LIMIT)
+}
+
+/// The first line as a title, at its full length.
+fn uncut_title(note_text: &str) -> Option<String> {
+    let line = first_line(note_text);
+    if line.is_empty() {
+        return None;
+    }
+    let title = strip_leading_list_marker(&line).trim_start().to_string();
+    Some(if title.is_empty() { line } else { title })
 }
 
 /// JS `/^(?:[-+*]|\d+[.)])\s+/`.

@@ -775,6 +775,7 @@ fn deep_link_rewrite_targets_imported_names() {
     let mapping = vec![(
         Some("NOTE-1".to_string()),
         IdMappingEntry {
+            title: "My Note".to_string(),
             filename: "My Note.md".to_string(),
             path: "Bear/My Note.md".to_string(),
             times: FileTimes::default(),
@@ -787,6 +788,15 @@ fn deep_link_rewrite_targets_imported_names() {
     assert_eq!(
         updated,
         "See [other](My%20Note.md) and [x](bear://x-callback-url/open-note?id=NOTE-404)."
+    );
+
+    // Parameters after the id belong to the link that is replaced.
+    let content = "[o](bear://x-callback-url/open-note?id=NOTE-1&show_window=no) \
+                   <bear://x-callback-url/open-note?id=NOTE-1&a=b> \
+                   [x](bear://x-callback-url/open-note?id=NOTE-404&a=b)";
+    assert_eq!(
+        replace_open_note_links(content, &mapping),
+        "[o](My%20Note.md) <My%20Note.md> [x](bear://x-callback-url/open-note?id=NOTE-404&a=b)"
     );
 }
 
@@ -833,3 +843,6 @@ fn property_placement_writes_tags_frontmatter_through_the_importer() {
 
 #[path = "wal_tests.rs"]
 mod wal_tests;
+
+#[path = "links_tests.rs"]
+mod links_tests;

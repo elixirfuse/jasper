@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use jasper_core::security::validate_new_name;
 
 use super::io::{IoError, LocalStat, VaultIo};
-use super::keys::{is_markdown, throttle_secs, SyncFilter};
+use super::keys::{case_key, is_markdown, throttle_secs, SyncFilter};
 use super::object::hash_hex;
 use super::remote::{RemoteEntry, RemoteView};
 use super::state::{BaseEntry, Origin};
@@ -103,9 +103,12 @@ pub fn classify(
     forced: bool,
 ) -> Local {
     // Synced a moment ago and changed again: hold it until the throttle ends.
+    // A time in the future is from before the clock was set back, not recent.
     let throttled = |size: u64| {
         !forced
-            && base.is_some_and(|b| now_ms.saturating_sub(b.synced_ms) < throttle_secs(size) * 1000)
+            && base.is_some_and(|b| {
+                b.synced_ms <= now_ms && now_ms - b.synced_ms < throttle_secs(size) * 1000
+            })
     };
     let Some(stat) = stat else {
         return match base {
@@ -288,17 +291,11 @@ pub fn build(input: &PlanInput) -> Plan {
             action,
         });
     }
+    hold_renames(input, &on_disk, &mut plan);
     follow_renames(io, base, &mut plan, max_bytes);
     refuse_bad_names(&on_disk, &mut plan);
     guard_case_twins(&on_disk, remote, &mut plan);
     plan
-}
-
-/// The key two paths share on a case-insensitive file system. macOS also
-/// treats `é` and `e` + U+0301 as one name, so both are composed first
-/// (Latin range, `jasper_core::unicode_fold::to_nfc`).
-fn case_key(path: &str) -> String {
-    jasper_core::unicode_fold::to_nfc(path).to_lowercase()
 }
 
 /// Every folder prefix of `path`, then `path` itself: `Dir/x.md` collides
@@ -368,6 +365,47 @@ fn guard_case_twins(on_disk: &BTreeMap<&str, &LocalStat>, remote: &RemoteView, p
                 }
             }
             _ => {}
+        }
+    }
+}
+
+/// A file that is gone right after it was synced is held for a moment, and a
+/// file that looks like its new name waits with it. Going out alone it would
+/// have no link to the old name, and after a rename that changes only letter
+/// case the old name could never be deleted any more: by then it has a live
+/// twin ([`guard_case_twins`]).
+fn hold_renames(input: &PlanInput, on_disk: &BTreeMap<&str, &LocalStat>, plan: &mut Plan) {
+    let mut names = BTreeSet::new();
+    let mut hashes = BTreeSet::new();
+    let empty = hash_hex(b"");
+    for item in &plan.items {
+        // `Held` is also said of a file that is there.
+        if item.local != Local::Held || on_disk.contains_key(item.path.as_str()) {
+            continue;
+        }
+        names.insert(case_key(&item.path));
+        if let Some(base) = input.base.get(&item.path).filter(|b| b.hash != empty) {
+            hashes.insert(base.hash.as_str());
+        }
+    }
+    if names.is_empty() {
+        return;
+    }
+    for item in &mut plan.items {
+        let Action::Upload { prev, .. } = &item.action else {
+            continue;
+        };
+        // An edit of a file synced under this very name is not a rename.
+        if input.base.get(&item.path).is_some_and(|b| !b.deleted) {
+            continue;
+        }
+        let waits = names.contains(&case_key(&item.path))
+            || (prev.is_none()
+                && hash_of(input.io, &item.path, input.max_bytes)
+                    .is_ok_and(|hash| hashes.contains(hash.as_str())));
+        if waits {
+            item.action = Action::Nothing;
+            plan.retry_soon = true;
         }
     }
 }

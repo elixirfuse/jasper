@@ -7,7 +7,7 @@
 //! readability engine with per-site extractors). Here extraction is
 //! structural — noise elements (`nav`, `header`, `footer`, `aside`,
 //! `script`, `style`, `template`, `noscript`, `form`) are dropped, a
-//! `<main>`/`<article>` root is preferred when present, and headings are
+//! `<main>` root, or a page's only `<article>`, is preferred, and headings are
 //! standardized (a heading duplicating the page title is dropped, the
 //! remaining `h1`s demote to `h2` so the note title stays the only H1) —
 //! which reproduces the reference recordings on the fixture pages without
@@ -52,7 +52,11 @@ pub fn inspect_document(html: &str) -> DocumentMeta {
     let mut first_heading = String::new();
     let mut headings = HashMap::new();
     let mut heading_nodes = Vec::new();
-    collect_outer_headings(&dom.document, &mut heading_nodes);
+    collect_outermost(
+        &dom.document,
+        &["h1", "h2", "h3", "h4", "h5", "h6"],
+        &mut heading_nodes,
+    );
     for node in heading_nodes {
         let text = normalized_text(&node);
         if first_heading.is_empty() && !text.is_empty() && matches_any(&node, &["h1"]) {
@@ -80,13 +84,15 @@ pub fn inspect_document(html: &str) -> DocumentMeta {
     }
 }
 
-fn collect_outer_headings(node: &Handle, out: &mut Vec<Handle>) {
-    if matches_any(node, &["h1", "h2", "h3", "h4", "h5", "h6"]) {
+/// Elements with one of the given names, in document order, not looking
+/// inside one that matched.
+fn collect_outermost(node: &Handle, names: &[&str], out: &mut Vec<Handle>) {
+    if matches_any(node, names) {
         out.push(node.clone());
         return;
     }
     for child in children_of(node) {
-        collect_outer_headings(&child, out);
+        collect_outermost(&child, names, out);
     }
 }
 
@@ -169,7 +175,7 @@ pub fn convert_document(html: &str, opts: ConvertOptions) -> ConvertedDocument {
     if opts.extract_main {
         remove_noise(&root);
         root = find_first(&root, &["main"])
-            .or_else(|| find_first(&root, &["article"]))
+            .or_else(|| single_article(&root))
             .unwrap_or(root);
         drop_duplicate_title_heading(&root, opts.note_title, opts.title_from_tag);
         demote_h1_headings(&root);
@@ -388,6 +394,17 @@ fn is_usable_extraction(root: &Handle) -> bool {
         .is_some()
 }
 
+/// The page's article when it has exactly one (articles inside it aside). A
+/// page of several, a blog archive or a chat export, is all content.
+fn single_article(root: &Handle) -> Option<Handle> {
+    let mut articles = Vec::new();
+    collect_outermost(root, &["article"], &mut articles);
+    match articles.as_slice() {
+        [only] => Some(only.clone()),
+        _ => None,
+    }
+}
+
 /// Drop the site-chrome elements from the whole subtree.
 fn remove_noise(node: &Handle) {
     let kept: Vec<Handle> = children_of(node)
@@ -490,30 +507,11 @@ fn process_media(
         let name = element_name(&child).unwrap_or_default();
         match name.as_str() {
             "img" | "audio" | "video" => {
-                let src = get_attr(&child, "src").unwrap_or_default();
-                if src.is_empty() {
-                    if is_element(&child) {
-                        process_media(&child, resolve, state);
-                    }
-                    rebuilt.push(child);
-                    continue;
-                }
-                let decision = if src.starts_with("data:") {
-                    // Not kept in `state`: remembering megabytes of base64
-                    // per image would double a large page's memory.
-                    resolve(&src, &name)
-                } else if let Some(cached) = state.seen.get(&src) {
-                    cached.clone()
-                } else {
-                    let fresh = resolve(&src, &name);
-                    state.seen.insert(src.clone(), fresh.clone());
-                    if let Some(path) = fresh.as_ref() {
-                        state.attachments.push((src.clone(), path.clone()));
-                    } else {
-                        state.skipped.push(src.clone());
-                    }
-                    fresh
-                };
+                // The first source that resolves, as a browser takes the
+                // first it can play.
+                let decision = media_sources(&child, &name)
+                    .iter()
+                    .find_map(|src| resolve_source(src, &name, resolve, state));
                 match decision {
                     Some(path) => {
                         if name == "img" {
@@ -541,6 +539,49 @@ fn process_media(
         }
     }
     *node.children.borrow_mut() = rebuilt;
+}
+
+/// Where a media element says its file is: its own `src`, else the
+/// `<source>` elements of an `<audio>` or `<video>`.
+fn media_sources(node: &Handle, name: &str) -> Vec<String> {
+    let own = get_attr(node, "src").unwrap_or_default();
+    if !own.is_empty() {
+        return vec![own];
+    }
+    if name == "img" {
+        return Vec::new();
+    }
+    let mut sources = Vec::new();
+    collect_outermost(node, &["source"], &mut sources);
+    sources
+        .iter()
+        .filter_map(|source| get_attr(source, "src"))
+        .filter(|src| !src.is_empty())
+        .collect()
+}
+
+/// Ask the resolver for one source, once per distinct value.
+fn resolve_source(
+    src: &str,
+    name: &str,
+    resolve: &mut dyn FnMut(&str, &str) -> Option<String>,
+    state: &mut MediaState,
+) -> Option<String> {
+    if src.starts_with("data:") {
+        // Not kept in `state`: remembering megabytes of base64 per image
+        // would double a large page's memory.
+        return resolve(src, name);
+    }
+    if let Some(cached) = state.seen.get(src) {
+        return cached.clone();
+    }
+    let fresh = resolve(src, name);
+    state.seen.insert(src.to_string(), fresh.clone());
+    match &fresh {
+        Some(path) => state.attachments.push((src.to_string(), path.clone())),
+        None => state.skipped.push(src.to_string()),
+    }
+    fresh
 }
 
 /// An HTML-namespaced attribute from local name and value.

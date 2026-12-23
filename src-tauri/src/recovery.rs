@@ -202,16 +202,30 @@ pub fn snapshot_save(
 fn prune_file(base: &Path, rel: &str, now_ms: u128, settings: RecoverySettings) {
     let keep_ms = u128::from(settings.keep_days) * 86_400_000;
     let dir = file_dir(base, rel);
-    let mut newer_is_blank = false;
-    for (i, s) in list_snapshots(base, rel).into_iter().enumerate() {
+    let snaps = list_snapshots(base, rel);
+    // Read lazily: only the blank run at the top and the first copy with text
+    // after it are ever looked at.
+    let first_text = snaps.iter().position(|s| !is_blank(&dir, s));
+    for (i, s) in snaps.iter().enumerate() {
         let expired = i >= MAX_SNAPSHOTS_PER_FILE || now_ms.saturating_sub(s.ts) > keep_ms;
         // The last copy with text in it outlives its time while everything
-        // after it is empty: that is a note someone cleared by mistake.
-        if expired && !(newer_is_blank && s.size > 0) {
+        // after it is empty: that is a note someone cleared by mistake. The
+        // newest empty copy stays with it, because it is the only sign of
+        // that on the next pass.
+        let cleared_by_mistake = first_text.is_some_and(|t| t > 0 && (i == t || i == 0));
+        if expired && !cleared_by_mistake {
             let _ = std::fs::remove_file(dir.join(format!("{}.{SNAP_EXT}", s.ts)));
         }
-        newer_is_blank = s.size == 0 && (i == 0 || newer_is_blank);
     }
+}
+
+/// Nothing but whitespace, as `snapshot_save` sees it. A copy that cannot be
+/// read counts as text, so it is never the reason to drop another one.
+fn is_blank(dir: &Path, s: &SnapshotInfo) -> bool {
+    s.size == 0
+        || (s.size <= 1024
+            && std::fs::read_to_string(dir.join(format!("{}.{SNAP_EXT}", s.ts)))
+                .is_ok_and(|t| t.trim().is_empty()))
 }
 
 /// Every file with at least one snapshot, newest activity first. Also prunes
@@ -340,6 +354,23 @@ mod tests {
         // Once there is text again it expires like any other.
         snapshot(b, "a.md", "new text", 1_010 * DAY + 1, s(), true).unwrap();
         assert_eq!(texts(b), ["new text", ""]);
+    }
+
+    #[test]
+    fn a_cleared_note_keeps_its_text_through_repeated_listings() {
+        for cleared in ["", "\n", " \n\n"] {
+            let d = tempfile::tempdir().unwrap();
+            let b = d.path();
+            snapshot(b, "a.md", "years of notes", 1_000 * DAY, s(), true).unwrap();
+            snapshot(b, "a.md", cleared, 1_000 * DAY + 1, s(), true).unwrap();
+            for _ in 0..3 {
+                list_files(b, 1_010 * DAY, s());
+                assert_eq!(texts(b), [cleared, "years of notes"]);
+            }
+            // Text again: the old copy expires like any other.
+            snapshot(b, "a.md", "new", 1_010 * DAY, s(), true).unwrap();
+            assert_eq!(texts(b), ["new"]);
+        }
     }
 
     #[test]

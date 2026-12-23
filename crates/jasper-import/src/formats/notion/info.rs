@@ -12,7 +12,9 @@ use crate::error::{ImportError, Result};
 use crate::formats::notion::dates::export_year;
 use crate::formats::notion::dates::{notion_date_value, NotionDateParser, NotionDateValue};
 use crate::formats::notion::dom as dom_help;
-use crate::formats::notion::utils::{get_notion_id, parse_parent_ids};
+use crate::formats::notion::utils::{
+    decode_uri, decode_uri_component, get_notion_id, parse_parent_ids, strip_parent_directories,
+};
 use crate::util;
 use markup5ever_rcdom::Handle;
 use std::collections::HashMap;
@@ -27,6 +29,9 @@ pub struct NotionFileInfo {
     pub title: String,
     /// Bare wikilinks need a path when the title collides anywhere.
     pub full_link_path_needed: bool,
+    /// The vault path of the note an earlier import wrote for this page,
+    /// when this run updates or skips it.
+    pub earlier_path: Option<String>,
     /// The `created_time` / `last_edited_time` property readings.
     created: Option<NotionDateValue>,
     modified: Option<NotionDateValue>,
@@ -67,6 +72,9 @@ pub struct NotionResolverInfo {
     page_index: HashMap<String, usize>,
     attachments: Vec<(String, NotionAttachmentInfo)>,
     attachment_index: HashMap<String, usize>,
+    /// Attachments by their decoded file name, for links that do not spell
+    /// out the whole path.
+    attachments_by_name: HashMap<String, Vec<usize>>,
     /// The configured attachment location (`""` vault root, `/` same
     /// folder as the note, `./sub` note-relative, else a vault path).
     pub attachment_path: String,
@@ -116,18 +124,51 @@ impl NotionResolverInfo {
         Some(&mut self.attachments[idx].1)
     }
 
+    pub fn attachments_mut(&mut self) -> impl Iterator<Item = &mut NotionAttachmentInfo> {
+        self.attachments.iter_mut().map(|(_, info)| info)
+    }
+
     pub fn attachments(&self) -> impl Iterator<Item = &NotionAttachmentInfo> {
         self.attachments.iter().map(|(_, info)| info)
     }
 
-    /// Any attachment whose source path contains `needle` (the reference's
-    /// `Object.keys(info.pathsToAttachmentInfo).find(filename =>
-    /// filename.includes(needle))`).
-    pub fn attachment_containing(&self, needle: &str) -> Option<&NotionAttachmentInfo> {
-        self.attachments
+    /// The attachment a link on the page at `page_path` points to: the file
+    /// at that path seen from the page, else one the page's own folder
+    /// holds, else any whose path ends in the link's. The reference takes
+    /// the first path that contains the link's text, which gave every page
+    /// with an `image.png` the first page's image.
+    pub fn attachment_for_link(
+        &self,
+        page_path: &str,
+        href: &str,
+    ) -> Option<&NotionAttachmentInfo> {
+        let once = decode_uri(href);
+        let folder = page_path.rfind('/').map_or("", |at| &page_path[..at]);
+        if let Some(found) = self.attachment(&resolve_relative(folder, &once)) {
+            return Some(found);
+        }
+        let target = decode_fully(&once);
+        let name = target.rsplit('/').next().filter(|name| !name.is_empty())?;
+        let named: Vec<(String, usize)> = self
+            .attachments_by_name
+            .get(name)?
             .iter()
-            .find(|(path, _)| path.contains(needle))
-            .map(|(_, info)| info)
+            .map(|&i| (decode_fully(&self.attachments[i].0), i))
+            .collect();
+        let beside = resolve_relative(&decode_fully(folder), &target);
+        let own_folder = decode_fully(page_path.strip_suffix(".html").unwrap_or(page_path));
+        let inside = resolve_relative(&own_folder, &target);
+        let ending = strip_parent_directories(&target);
+        let ends_in = |path: &str| {
+            path.strip_suffix(ending.as_str())
+                .is_some_and(|before| before.is_empty() || before.ends_with('/'))
+        };
+        named
+            .iter()
+            .find(|(path, _)| *path == beside)
+            .or_else(|| named.iter().find(|(path, _)| *path == inside))
+            .or_else(|| named.iter().find(|(path, _)| ends_in(path)))
+            .map(|&(_, i)| &self.attachments[i].1)
     }
 
     pub fn counts(&self) -> (usize, usize) {
@@ -148,6 +189,35 @@ impl NotionResolverInfo {
                 .and_then(|v| self.date_parser.timestamp(v, info.year));
         }
     }
+}
+
+/// `target` seen from `folder`, with its `.` and `..` steps applied.
+fn resolve_relative(folder: &str, target: &str) -> String {
+    let mut parts: Vec<&str> = folder.split('/').filter(|part| !part.is_empty()).collect();
+    for part in target.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    parts.join("/")
+}
+
+/// Undo percent-encoding however often it was applied: Notion writes some
+/// file names encoded and then encodes them again in links.
+fn decode_fully(value: &str) -> String {
+    let mut decoded = value.to_string();
+    for _ in 0..3 {
+        let next = decode_uri_component(&decoded);
+        if next == decoded {
+            break;
+        }
+        decoded = next;
+    }
+    decoded
 }
 
 /// Record one export entry into the index. HTML entries must carry a page
@@ -192,7 +262,10 @@ pub fn parse_file_info(info: &mut NotionResolverInfo, entry: &NotionExportEntry)
             .replace('#', "")
             .trim()
             .to_string();
-        let title = strip_to_200(&util::sanitize_file_name(&cleaned, ""));
+        // Sanitized again after shortening: the note's file name loses the
+        // final dots of `...`, and links to the title must match it.
+        let title =
+            util::sanitize_file_name(&strip_to_200(&util::sanitize_file_name(&cleaned, "")), "");
 
         info.pages.push((
             id.clone(),
@@ -201,6 +274,7 @@ pub fn parse_file_info(info: &mut NotionResolverInfo, entry: &NotionExportEntry)
                 parent_ids: parse_parent_ids(&entry.filepath),
                 title,
                 full_link_path_needed: false,
+                earlier_path: None,
                 created,
                 modified,
                 year: entry.year,
@@ -214,7 +288,7 @@ pub fn parse_file_info(info: &mut NotionResolverInfo, entry: &NotionExportEntry)
         // (Some unicode names are destroyed by Notion itself and cannot be
         // recovered.)
         let decoded = crate::formats::notion::utils::decode_uri_component(&entry.name);
-        let name_with_extension = util::sanitize_file_name(&decoded, "");
+        let name_with_extension = util::sanitize_attachment_name(&decoded, "");
         info.attachments.push((
             entry.filepath.clone(),
             NotionAttachmentInfo {
@@ -225,8 +299,14 @@ pub fn parse_file_info(info: &mut NotionResolverInfo, entry: &NotionExportEntry)
                 full_link_path_needed: false,
             },
         ));
-        info.attachment_index
-            .insert(entry.filepath.clone(), info.attachments.len() - 1);
+        let index = info.attachments.len() - 1;
+        info.attachment_index.insert(entry.filepath.clone(), index);
+        let decoded_path = decode_fully(&entry.filepath);
+        let name = decoded_path.rsplit('/').next().unwrap_or_default();
+        info.attachments_by_name
+            .entry(name.to_string())
+            .or_default()
+            .push(index);
     }
     Ok(())
 }
@@ -425,6 +505,13 @@ mod tests {
 
         let attachment = info.attachment("Export/image%20one.png").unwrap();
         assert_eq!(attachment.name_with_extension, "image one.png");
+
+        // A name over the vault's limit is cut before its extension.
+        let long = format!("{}.pdf", "\u{6587}".repeat(81));
+        let path = format!("Export/{long}");
+        parse_file_info(&mut info, &entry(&path, &long, "pdf", None)).unwrap();
+        let attachment = info.attachment(&path).unwrap();
+        assert!(attachment.name_with_extension.ends_with("\u{6587}.pdf"));
     }
 
     #[test]

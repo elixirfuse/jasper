@@ -8,7 +8,7 @@
 
 (function () {
   const _rootLeaves = new Map();       // jasperLeafId -> WorkspaceLeaf
-  const _sidebarLeaves = new Map();    // viewType -> { leaf, side, tabEl, panelEl }
+  const _sidebarLeaves = new Map();    // viewType -> { leaf, leaves, side, tabEl, panelEl, mounted }
   const _mountedRootViews = new Map(); // jasperLeafId -> { viewType, view, leaf }
 
   let _lastActiveLeafId = null;
@@ -81,6 +81,25 @@
     return Promise.resolve(finish());
   }
 
+  // Run a view's closing hooks in Obsidian's order: onUnloadFile, onClose,
+  // unload. At once, unless a save is still running for a view that has its own
+  // onUnloadFile, or that hook is async: then it returns a promise.
+  function _closeView(view, saved) {
+    const close = () => {
+      try { view.onClose?.(); } catch (err) { console.warn('[plugins] view.onClose threw', err); }
+      try { view.unload?.(); } catch (err) { console.warn('[plugins] view.unload threw', err); }
+    };
+    const warn = err => console.warn('[plugins] view.onUnloadFile failed', err);
+    const hooked = view._openedFile && view.onUnloadFile !== FileView.prototype.onUnloadFile;
+    if (!hooked) { close(); return saved || null; }
+    if (saved) return saved.then(() => view._unloadFile()).catch(warn).then(close);
+    let pending = null;
+    try { pending = view._unloadFile(); } catch (err) { warn(err); }
+    if (typeof pending?.then === 'function') return pending.then(null, warn).then(close);
+    close();
+    return null;
+  }
+
   function _unmountRootPluginView(jasperLeafId) {
     const mounted = _mountedRootViews.get(jasperLeafId);
     if (!mounted) return;
@@ -89,40 +108,68 @@
     // the timer would otherwise write 500ms later.
     const view = mounted.view;
     let saved = null;
+    const tab = view._hostTab?.();
     if (view._saveTimer) {
       clearTimeout(view._saveTimer);
       view._saveTimer = null;
       // requestSave marked the tab unsaved; clean again means the text was
       // dropped on purpose (its file was deleted).
-      const tab = view._hostTab?.();
       if (!tab || tab.dirty) saved = Promise.resolve(view.save?.()).catch(err => console.warn('[plugins] view.save failed', err));
+      else view._textDropped = true;
     }
-    try { mounted.view.onClose?.(); } catch (err) { console.warn('[plugins] view.onClose threw', err); }
-    try { mounted.view.unload?.(); } catch (err) { console.warn('[plugins] view.unload threw', err); }
+    // The tab was closed over text the user chose to lose. Dropped text must not
+    // be written after all by onUnloadFile, which usually saves.
+    if (!saved && tab?.dirty && !findNodeById(state.workspace.root, jasperLeafId)?.tabs.includes(tab)) view._textDropped = true;
+    const closed = _closeView(view, saved);
     if (mounted.leaf) mounted.leaf._view = null;
-    return saved;
+    return closed;
   }
 
-  function _mountSidebarPluginView(leaf, viewState) {
+  // Several leaves can stand for one sidebar view: a plugin asks for a new one
+  // each time it runs its "open view" command.
+  function _sidebarEntryOf(leaf) {
+    for (const [type, entry] of _sidebarLeaves.entries()) {
+      if (entry.leaves.has(leaf)) return [type, entry];
+    }
+    return null;
+  }
+
+  function _closeSidebarView(type, entry) {
+    _sidebarLeaves.delete(type);
+    const view = entry.leaf._view;
+    // As above: a pending save must not run after onClose.
+    const saved = view?._saveTimer ? Promise.resolve(view.save()).catch(err => console.warn('[plugins] view.save failed', err)) : null;
+    const closed = view ? _closeView(view, saved) : null;
+    for (const l of entry.leaves) l._view = null;
+    entry.tabEl?.remove();
+    entry.panelEl?.remove();
+    _app()?.workspace?.trigger?.('layout-change');
+    return closed;
+  }
+
+  async function _mountSidebarPluginView(leaf, viewState) {
     const type = viewState.type;
     const creator = _app()?.viewRegistry?.getViewCreator?.(type)
       || (typeof viewRegistry !== 'undefined' ? viewRegistry.get(type)?._creator : null);
-    if (typeof creator !== 'function') return Promise.resolve();
+    if (typeof creator !== 'function') return;
+
+    // Already open: hand that view the state, as Obsidian does. A second view
+    // in its place left the first one's timers and listeners running.
+    const own = _sidebarEntryOf(leaf);
+    if (own && own[0] !== type) await _closeSidebarView(...own);
+    const existing = _sidebarLeaves.get(type); // after the wait: another call may have opened it
+    if (existing) {
+      existing.leaves.add(leaf);
+      leaf._view = existing.leaf._view;
+      if (viewState.active) window._setActiveLeaf(existing.leaf);
+      await existing.mounted?.catch(() => {}); // the call that opened it reports that
+      if (Object.keys(viewState.state || {}).length) await leaf._view?.setState?.(viewState.state, { history: false });
+      return;
+    }
 
     const side = leaf._side === 'left' ? 'left' : 'right';
     const view = creator(leaf);
     leaf._view = view;
-
-    const existing = _sidebarLeaves.get(type);
-    if (existing && existing.panelEl) {
-      existing.leaf = leaf;
-      return _mountItemViewIntoHost(
-        existing.panelEl.querySelector('[data-role="sidebar-body"]') || existing.panelEl,
-        view,
-        leaf,
-        viewState
-      );
-    }
 
     const panelId = 'panel-plugin-' + type;
     const title = view.getDisplayText?.() || type;
@@ -176,13 +223,14 @@
       }
     }
 
-    _sidebarLeaves.set(type, { leaf, side, tabEl, panelEl });
-    const mounted = _mountItemViewIntoHost(bodyEl, view, leaf, viewState);
+    const entry = { leaf, leaves: new Set([leaf]), side, tabEl, panelEl, mounted: null };
+    _sidebarLeaves.set(type, entry);
+    entry.mounted = _mountItemViewIntoHost(bodyEl, view, leaf, viewState);
     _app()?.workspace?.trigger?.('layout-change');
-    return mounted;
+    await entry.mounted;
   }
 
-  window._applyPluginViewState = async function _applyPluginViewState(leaf, viewState, _eState) {
+  window._applyPluginViewState = async function _applyPluginViewState(leaf, viewState, eState) {
     if (!leaf || !viewState?.type) return;
     if (leaf._side === 'left' || leaf._side === 'right') {
       await _mountSidebarPluginView(leaf, viewState);
@@ -200,7 +248,7 @@
     // active tab in place. A file other than the active one opens normally first.
     let tab = jLeaf.tabs.find(t => t.id === jLeaf.activeTabId);
     if (file && tab?.path !== file) {
-      await leaf.openFile(file);
+      await leaf.openFile(file, { active: !!viewState.active, eState });
       tab = jLeaf.tabs.find(t => t.id === jLeaf.activeTabId);
       if (jType === 'md') return;
     }
@@ -252,7 +300,7 @@
     const jLeaf = state?.workspace ? findNodeById(state.workspace.root, leafId) : null;
     const tab = jLeaf?.tabs.find(t => t.id === jLeaf.activeTabId);
     if (!_app() || tab?.type !== 'md' || tab.path !== path) return;
-    _getOrCreateRootLeaf(leafId)?.setViewState({ type: 'markdown', state: { file: path } })
+    return _getOrCreateRootLeaf(leafId)?.setViewState({ type: 'markdown', state: { file: path } })
       ?.catch?.(err => console.warn('[plugins] view switch failed', err));
   };
 
@@ -262,18 +310,10 @@
   // when it handled the view's teardown (WorkspaceLeaf.detach skips its own).
   window._detachPluginLeaf = function _detachPluginLeaf(leaf) {
     if (!leaf) return false;
-    for (const [type, entry] of _sidebarLeaves.entries()) {
-      if (entry.leaf === leaf) {
-        const view = leaf._view;
-        try { view?.onClose?.(); } catch (err) { console.warn('[plugins] view.onClose threw', err); }
-        try { view?.unload?.(); } catch (err) { console.warn('[plugins] view.unload threw', err); }
-        leaf._view = null;
-        entry.tabEl?.remove();
-        entry.panelEl?.remove();
-        _sidebarLeaves.delete(type);
-        _app()?.workspace?.trigger?.('layout-change');
-        return true;
-      }
+    const side = _sidebarEntryOf(leaf);
+    if (side) {
+      _closeSidebarView(...side);
+      return true;
     }
     const leafId = leaf._jasperLeafId;
     if (!leafId) return false;
@@ -419,7 +459,7 @@
     const a = app || _app();
     const tab = typeof _activeTab === 'function' ? _activeTab() : null;
     if (!tab || !tab.path || !a?.vault) return null;
-    return new TFile(a.vault, tab.path);
+    return _heldFile(a.vault, tab.path);
   };
 
   window._getActiveViewOfType = function (type) {
@@ -458,7 +498,9 @@
       if (typeof renderWorkspaceTree === 'function') renderWorkspaceTree();
       return _getOrCreateRootLeaf(newId);
     }
-    if (newLeaf === true || newLeaf === 'tab') {
+    // 'window' too: plugins cannot open a Jasper pop-out, and the current pane
+    // (the fallback below) would lose the note it shows.
+    if (newLeaf === true || newLeaf === 'tab' || newLeaf === 'window') {
       const id = typeof _nextWorkspaceId === 'function' ? _nextWorkspaceId('tab') : ('tab-' + Date.now());
       active.tabs.push({ id, title: 'New tab', type: 'empty' });
       active.activeTabId = id;
@@ -516,13 +558,42 @@
     }
   };
 
-  window._openLinkText = async function (linktext, sourcePath, newLeaf) {
-    const a = _app();
-    const dest = a?.metadataCache?.getFirstLinkpathDest?.(linktext, sourcePath || '');
-    const leaf = window._getLeaf(newLeaf);
-    if (dest && leaf) {
-      await leaf.openFile(dest);
+  // A link to a note that does not exist creates it, as Obsidian does.
+  async function _createLinkedNote(app, linkpath, sourcePath) {
+    // An image or canvas made out of nothing would be a broken file.
+    if (_isUriLike(linkpath) || _attachmentKind(linkpath) !== null || /\.(canvas|base)$/i.test(linkpath)) return null;
+    let path = _normVaultRel(linkpath);
+    if (!path) return null;
+    if (!/\.md$/i.test(path)) path += '.md';
+    // A name the link resolver reads differently ("cube^3") may be there already.
+    const there = app.vault.getFileByPath(path);
+    if (there) return there;
+    const slash = path.lastIndexOf('/');
+    if (slash === -1) {
+      const parent = app.fileManager.getNewFileParent(sourcePath, path)?.path || '';
+      if (parent && parent !== '/') path = `${parent}/${path}`;
+    } else if (!app.vault.getFolderByPath(path.slice(0, slash))) {
+      await app.vault.createFolder(path.slice(0, slash));
     }
+    return app.vault.create(path, '');
+  }
+
+  // The file first, the pane after: a link that leads nowhere must not leave an
+  // empty tab behind.
+  window._openLinkText = async function (linktext, sourcePath, newLeaf, openViewState) {
+    const a = _app();
+    if (!a) return;
+    const link = parseLinktext(String(linktext ?? '').split('|')[0].trim());
+    const from = sourcePath || '';
+    let dest;
+    if (link.path) {
+      dest = a.metadataCache.getFirstLinkpathDest(link.path, from) || await _createLinkedNote(a, link.path, from);
+    } else if (link.subpath) { // [[#Heading]]: the note the link is in
+      dest = (from && a.vault.getFileByPath(from)) || window._getActiveFile(a);
+    }
+    if (!dest) return;
+    const eState = { ...(link.subpath ? { subpath: link.subpath } : {}), ...(openViewState?.eState || {}) };
+    await window._getLeaf(newLeaf)?.openFile(dest, { ...openViewState, eState });
   };
 
   // Emit `active-leaf-change` and `file-open` when the focused leaf or active
@@ -553,7 +624,7 @@
     }
     if (force || filePath !== _lastActiveFilePath) {
       _lastActiveFilePath = filePath;
-      const file = filePath && _app()?.vault ? new TFile(_app().vault, filePath) : null;
+      const file = filePath && _app()?.vault ? _heldFile(_app().vault, filePath) : null;
       ws.trigger('file-open', file);
     }
   };

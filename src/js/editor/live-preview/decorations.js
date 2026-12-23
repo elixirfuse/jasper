@@ -10,6 +10,7 @@ import {
   livePreviewConfigFacet,
   livePreviewDocField,
   overlapsSelection,
+  pointerReleasedEffect,
   refreshPluginBlocksEffect,
   setFocusEffect,
   setRustLivePreviewEffect,
@@ -537,7 +538,8 @@ export const livePreviewInlinePlugin = ViewPlugin.fromClass(
       }
       const docChanged = u.docChanged || u.startState.field(livePreviewDocField, false) !== u.state.field(livePreviewDocField, false);
       const focusChanged = u.focusChanged || u.startState.field(editorFocusField, false) !== u.state.field(editorFocusField, false);
-      if (docChanged || u.viewportChanged || u.selectionSet || focusChanged) {
+      const released = u.transactions.some((tr) => tr.effects.some((e) => e.is(pointerReleasedEffect)));
+      if (docChanged || u.viewportChanged || u.selectionSet || focusChanged || released) {
         const built = buildInlineDecorations(u.view);
         this.decorations = built.decorations;
         this.atomicRanges = built.atomicRanges;

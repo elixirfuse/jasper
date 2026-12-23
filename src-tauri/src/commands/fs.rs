@@ -363,7 +363,7 @@ pub async fn rename_entry(
             cache
                 .write()
                 .unwrap_or_else(|e| e.into_inner())
-                .rename_path(&outcome.old_rel, &outcome.new_rel);
+                .rename_on_disk(&reindex_root, &outcome.old_rel, &outcome.new_rel);
             for rel in &outcome.refs {
                 record_write(&state, rel);
                 let mut c = cache.write().unwrap_or_else(|e| e.into_inner());

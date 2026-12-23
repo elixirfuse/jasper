@@ -122,9 +122,16 @@ pub struct SyncState {
     pub approved: Option<Approval>,
 }
 
+/// A detail as the log keeps it. Whoever looks for a line that is there
+/// already has to compare this, not the whole text.
+pub fn log_detail(detail: &str) -> String {
+    detail.chars().take(MAX_LOG_TEXT).collect()
+}
+
 impl SyncState {
     pub fn log(&mut self, now_ms: u64, code: &str, path: Option<&str>, detail: Option<String>) {
         let error = code.ends_with("-failed") || code == "error";
+        let detail = detail.map(|d| log_detail(&d));
         let same = |last: &LogEntry| {
             last.code == code
                 && last.path.as_deref() == path
@@ -142,7 +149,7 @@ impl SyncState {
             ts: now_ms,
             code: code.to_owned(),
             path: path.map(str::to_owned),
-            detail: detail.map(|d| d.chars().take(MAX_LOG_TEXT).collect()),
+            detail,
             count: None,
             error,
         });
@@ -151,11 +158,22 @@ impl SyncState {
         }
     }
 
-    /// One line for a number of files that all had the same outcome.
+    /// One line for a number of files that all had the same outcome. Cycles
+    /// in a row that did the same add up in one line: an hour of editing one
+    /// note would otherwise push everything else out of the log.
     pub fn log_count(&mut self, now_ms: u64, code: &str, count: usize) {
+        let count = u32::try_from(count).unwrap_or(u32::MAX);
+        let same =
+            |last: &LogEntry| last.code == code && last.path.is_none() && last.detail.is_none();
+        let before = self
+            .log
+            .back()
+            .filter(|last| same(last))
+            .and_then(|last| last.count)
+            .unwrap_or(0);
         self.log(now_ms, code, None, None);
         if let Some(last) = self.log.back_mut() {
-            last.count = Some(u32::try_from(count).unwrap_or(u32::MAX));
+            last.count = Some(before.saturating_add(count));
         }
     }
 

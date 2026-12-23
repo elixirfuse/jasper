@@ -25,7 +25,7 @@ pub mod session;
 
 pub use buffer::LineBuffer;
 pub use history::{history_search, HistoryMatch};
-pub use key::{decode_keys, Key};
+pub use key::{decode_keys, whole_chars, Key};
 pub use session::{SessionEvent, TuiSession};
 
 #[cfg(test)]

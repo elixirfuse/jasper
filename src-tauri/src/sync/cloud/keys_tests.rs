@@ -182,6 +182,19 @@ fn filter_toggles_and_excluded_folders() {
     assert!(f.allows("Daily Notes/a.md"));
     assert!(f.allows("Templates.md"));
     assert_eq!(f.excluded_folders.len(), 2);
+
+    // Any alphabet, and an accent typed as one character or found on disk as
+    // a letter and a mark.
+    let f = SyncFilter {
+        excluded_folders: SyncFilter::normalize_folders([
+            "архив".to_string(),
+            "\u{c9}t\u{e9}".to_string(),
+        ]),
+        ..SyncFilter::default()
+    };
+    assert!(!f.allows("Архив/a.md"));
+    assert!(!f.allows("E\u{301}te\u{301}/a.md"));
+    assert!(f.allows("Архивы/a.md"));
 }
 
 #[test]
@@ -192,6 +205,11 @@ fn markdown_detection_is_case_insensitive_and_name_scoped() {
     assert!(!is_markdown("a.md/x.png"));
     assert!(!is_markdown("md"));
     assert!(!is_markdown("mdx"));
+    // The third byte from the end can be inside a character.
+    assert!(!is_markdown("заметка"));
+    assert!(!is_markdown("a\u{1f600}"));
+    assert!(is_markdown("заметка.md"));
+    assert!(is_markdown("x.MD"));
     // Only the file name's own suffix counts.
     assert!(!is_markdown("notes.md/attached.txt"));
 }

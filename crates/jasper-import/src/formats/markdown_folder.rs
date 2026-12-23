@@ -22,6 +22,9 @@ mod hostile_tests;
 #[cfg(test)]
 #[path = "markdown_folder/importer_tests.rs"]
 mod importer_tests;
+#[cfg(test)]
+#[path = "markdown_folder/link_tests.rs"]
+mod link_tests;
 mod links;
 
 use crate::context::ImportContext;
@@ -321,7 +324,8 @@ impl MarkdownFolderImporter {
         let target = if reuse_existing && run.vault.is_folder(&desired) {
             desired
         } else {
-            run.base.unique_path(run.vault, parent_out, &sanitized)
+            run.base
+                .unique_folder_path(run.vault, parent_out, &sanitized)
         };
         run.vault.create_folder(&target)?;
         run.base.claim(&target);
@@ -453,7 +457,8 @@ fn import_note(run: &mut FolderRun, item: &PlannedItem) -> Result<()> {
 fn import_attachment(run: &mut FolderRun, item: &PlannedItem) -> Result<()> {
     let bytes = item.file.read_bytes()?;
     let times = item.file.times();
-    let clean = crate::util::sanitize_file_name(&item.file.name, &item.parent_out);
+    // The name `write_attachment` gives it, or a re-import adds a copy.
+    let clean = crate::util::sanitize_attachment_name(&item.file.name, &item.parent_out);
 
     if let Some(existing) = run.find_reusable_attachment(&item.parent_out, &clean, &bytes) {
         let reason = if run.duplicates == DuplicateHandling::Skip {
@@ -489,6 +494,10 @@ fn finalize_links(run: &mut FolderRun) {
     if run.markdown_files.is_empty() || !(run.settings.standardize || run.links_need_repair) {
         return;
     }
+
+    let ctx = run.ctx;
+    run.index
+        .count_vault_files(run.vault, &|| ctx.should_stop());
 
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (source_rel, output_path, times) in &run.markdown_files {

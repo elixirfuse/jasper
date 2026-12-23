@@ -52,7 +52,7 @@ mod engine {
     use crate::context::ExportContext;
     use crate::error::{ExportError, Result};
     use crate::formats::markdown_shared::note_title_from_path;
-    use crate::markdown::parse_note;
+    use crate::markdown::{frontmatter_title, parse_note};
     use crate::options::ExportOptions;
     use crate::reader::{select_scope_files, VaultReader};
     use crate::sink::SingleFileSink;
@@ -72,6 +72,24 @@ mod engine {
                 .collect::<Vec<_>>()
                 .join(", "),
             serde_json::Value::Object(_) => val.to_string(),
+        }
+    }
+
+    /// Mark a cell a spreadsheet would run as a formula with a leading `'`, as
+    /// `_neutralizeFormula` does for Bases. Marks already there count too, so the
+    /// CSV importer (`unmark_formula`) can take exactly one off again.
+    fn neutralize_formula(cell: String) -> String {
+        let text = cell.trim_start_matches('\'');
+        let number = text.strip_prefix(['+', '-']).is_some_and(|n| {
+            let (int, frac) = n.split_once('.').unwrap_or((n, "0"));
+            [int, frac]
+                .iter()
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        });
+        if text.starts_with(['=', '+', '-', '@', '\t', '\r']) && !number {
+            format!("'{cell}")
+        } else {
+            cell
         }
     }
 
@@ -120,7 +138,8 @@ mod engine {
                 }
             }
             rows.push(RowData {
-                title: note_title_from_path(&entry.rel_path),
+                title: frontmatter_title(&parsed.properties)
+                    .unwrap_or_else(|| note_title_from_path(&entry.rel_path)),
                 path: entry.rel_path.clone(),
                 tags: parsed.tags.join(", "),
                 props: parsed.properties,
@@ -136,7 +155,7 @@ mod engine {
         if include_content {
             header.push("Content".to_string());
         }
-        wtr.write_record(&header)
+        wtr.write_record(header.into_iter().map(neutralize_formula))
             .map_err(|e| ExportError::Io(std::io::Error::other(e.to_string())))?;
 
         for row in rows {
@@ -148,7 +167,7 @@ mod engine {
             if include_content {
                 rec.push(row.content);
             }
-            wtr.write_record(&rec)
+            wtr.write_record(rec.into_iter().map(neutralize_formula))
                 .map_err(|e| ExportError::Io(std::io::Error::other(e.to_string())))?;
         }
         let bytes = wtr

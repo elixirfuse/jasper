@@ -1,9 +1,14 @@
-//! Markdown frontmatter, wikilink rewriting, HTML rendering, ENML, and MD5 helpers.
+//! Markdown frontmatter, link rewriting, HTML document, and MD5 helpers.
 
+use crate::html_render::is_image_path;
+use crate::md_links::inline_links;
 use crate::options::{FrontmatterMode, WikilinkMode};
 use crate::reader::VaultFileEntry;
-use jasper_core::scanner::{scan, Span};
-use std::collections::{BTreeMap, BTreeSet};
+use jasper_core::link_resolver::LinkIndex;
+use jasper_core::scanner::{scan, split_alias, Span};
+use jasper_core::unicode_fold::to_nfc;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
 
 /// Parsed note metadata extracted from YAML frontmatter and inline tags.
 #[derive(Debug, Clone, Default)]
@@ -128,6 +133,17 @@ fn parse_scalar(s: &str) -> serde_json::Value {
     serde_json::Value::String(u.to_string())
 }
 
+/// The frontmatter `title` as text, also when it reads as a number or boolean.
+pub fn frontmatter_title(properties: &BTreeMap<String, serde_json::Value>) -> Option<String> {
+    let title = match properties.get("title")? {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Number(n) => n.to_string(),
+        serde_json::Value::Bool(b) => b.to_string(),
+        _ => return None,
+    };
+    (!title.trim().is_empty()).then_some(title)
+}
+
 /// Extract frontmatter properties + deduplicated tags (frontmatter + inline).
 pub fn parse_note(raw: &str) -> ParsedNote<'_> {
     let (fm_raw, body) = split_frontmatter(raw);
@@ -172,56 +188,118 @@ pub fn parse_note(raw: &str) -> ParsedNote<'_> {
     }
 }
 
-/// Lookup index of vault files for resolving wikilinks and embeds.
-pub struct VaultIndex {
-    files: Vec<String>,
-    lower_map: BTreeMap<String, String>,
+/// Lookup index of vault files. Wikilinks resolve through the app's own
+/// [`LinkIndex`], so an exported link leads to the note the app opens.
+pub struct VaultIndex<'a> {
+    links: LinkIndex<'a>,
+    by_path: HashMap<String, &'a str>,
+    /// Paths and names holding `#` or `^`, which [`LinkIndex`] reads as the
+    /// start of a heading or block. The file closest to the root wins.
+    marked: HashMap<String, &'a str>,
 }
 
-impl VaultIndex {
-    pub fn from_entries(entries: &[VaultFileEntry]) -> Self {
-        let mut files = Vec::with_capacity(entries.len());
-        let mut lower_map = BTreeMap::new();
+/// The folding [`LinkIndex`] compares with.
+fn fold(s: &str) -> String {
+    to_nfc(&s.to_lowercase())
+}
+
+fn without_md(folded: &str) -> &str {
+    folded.strip_suffix(".md").unwrap_or(folded)
+}
+
+impl<'a> VaultIndex<'a> {
+    pub fn from_entries(entries: &'a [VaultFileEntry]) -> Self {
+        let mut by_path = HashMap::with_capacity(entries.len());
+        let mut marked_paths = Vec::new();
         for e in entries {
-            files.push(e.rel_path.clone());
-            lower_map.insert(e.rel_path.to_ascii_lowercase(), e.rel_path.clone());
+            let path = e.rel_path.as_str();
+            by_path.entry(fold(path)).or_insert(path);
+            if path.contains(['#', '^']) {
+                marked_paths.push(path);
+            }
         }
-        Self { files, lower_map }
+        marked_paths.sort_by_key(|p| (p.matches('/').count(), *p));
+        let mut marked = HashMap::new();
+        for path in &marked_paths {
+            let folded = fold(path);
+            marked
+                .entry(without_md(&folded).to_string())
+                .or_insert(*path);
+            marked.entry(folded).or_insert(*path);
+        }
+        for path in &marked_paths {
+            let name = fold(path.rsplit('/').next().unwrap_or(path));
+            marked.entry(without_md(&name).to_string()).or_insert(*path);
+            marked.entry(name).or_insert(*path);
+        }
+        Self {
+            links: LinkIndex::new(entries),
+            by_path,
+            marked,
+        }
+    }
+
+    /// A file whose own name holds the `#` or `^` in `text`.
+    fn resolve_marked(&self, text: &str) -> Option<String> {
+        if self.marked.is_empty() || !text.contains(['#', '^']) {
+            return None;
+        }
+        let key = fold(text.trim().trim_start_matches('/'));
+        self.marked.get(&key).map(|p| p.to_string())
     }
 
     /// Resolve a wikilink or embed target (without `#heading` or `|alias`).
     pub fn resolve(&self, target: &str, from_note: &str) -> Option<String> {
-        let clean = target.trim().trim_start_matches('/');
+        let clean = target.trim();
+        if clean.starts_with("./") || clean.starts_with("../") {
+            return self.resolve_in_folder(clean, from_note);
+        }
+        let clean = clean.trim_start_matches('/');
         if clean.is_empty() {
             return None;
         }
-        let lower = clean.to_ascii_lowercase();
-        let mut candidates = vec![lower.clone()];
-        if !lower.ends_with(".md") {
-            candidates.push(format!("{lower}.md"));
-        }
-        if let Some(dir) = from_note.rsplit_once('/').map(|(d, _)| d) {
-            let dir_l = dir.to_ascii_lowercase();
-            candidates.insert(0, format!("{dir_l}/{lower}.md"));
-            candidates.insert(0, format!("{dir_l}/{lower}"));
-        }
-        for c in &candidates {
-            if let Some(hit) = self.lower_map.get(c) {
-                return Some(hit.clone());
-            }
-        }
-        // Fallback: match by basename or stem (shortest path wins).
-        let mut best: Option<&String> = None;
-        for f in &self.files {
-            let fl = f.to_ascii_lowercase();
-            let base = fl.rsplit('/').next().unwrap_or(&fl);
-            let stem = base.strip_suffix(".md").unwrap_or(base);
-            if (base == lower || stem == lower) && best.is_none_or(|b| f.len() < b.len()) {
-                best = Some(f);
-            }
-        }
-        best.cloned()
+        self.resolve_marked(clean)
+            .or_else(|| self.links.resolve(clean))
     }
+
+    /// Resolve the path of a Markdown link: relative to the note's folder, then
+    /// like a wikilink, for the root-relative and shortest-path forms.
+    pub fn resolve_path(&self, path: &str, from_note: &str) -> Option<String> {
+        self.resolve_in_folder(path, from_note)
+            .or_else(|| self.resolve(path, from_note))
+    }
+
+    fn resolve_in_folder(&self, path: &str, from_note: &str) -> Option<String> {
+        let joined = fold(&join_relative(parent_dir(from_note), path)?);
+        self.by_path
+            .get(&joined)
+            .or_else(|| self.by_path.get(&format!("{joined}.md")))
+            .map(|p| p.to_string())
+    }
+}
+
+fn parent_dir(path: &str) -> &str {
+    path.rsplit_once('/').map(|(d, _)| d).unwrap_or("")
+}
+
+/// Join `path` onto `dir`, resolving `.` and `..`. A leading `/` starts at the
+/// vault root. `None` when it leaves the vault.
+fn join_relative(dir: &str, path: &str) -> Option<String> {
+    let mut parts: Vec<&str> = if path.starts_with('/') {
+        Vec::new()
+    } else {
+        dir.split('/').filter(|s| !s.is_empty()).collect()
+    };
+    for seg in path.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            other => parts.push(other),
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
 }
 
 /// Result of converting a vault note for export.
@@ -268,8 +346,63 @@ pub fn percent_encode_href(path: &str) -> String {
     out
 }
 
-/// Convert `raw` note text according to `wikilink_mode`, `frontmatter_mode`,
-/// and a closure mapping resolved vault paths to exported relative paths.
+/// Decode `%XX`. Invalid escapes stay as they are, and so does the whole input
+/// when the result is not UTF-8.
+pub fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |at: usize| {
+            bytes
+                .get(at)
+                .and_then(|b| (*b as char).to_digit(16))
+                .map(|d| d as u8)
+        };
+        if let (b'%', Some(hi), Some(lo)) = (bytes[i], hex(i + 1), hex(i + 2)) {
+            out.push(hi * 16 + lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_string())
+}
+
+/// The `#fragment` of a heading: written into links here, and as the heading's
+/// id by the HTML renderer.
+pub fn heading_slug(heading: &str) -> String {
+    heading.trim().to_ascii_lowercase().replace(' ', "-")
+}
+
+fn is_note_path(path: &str) -> bool {
+    path.to_ascii_lowercase().ends_with(".md")
+}
+
+/// Split the target of a Markdown link into its decoded path and raw fragment.
+/// `None` for anything but a path in the vault: URLs, `//host`, `#heading`.
+fn local_target(url: &str) -> Option<(String, Option<&str>)> {
+    let (path, fragment) = match url.split_once('#') {
+        Some((p, f)) => (p, Some(f)),
+        None => (url, None),
+    };
+    let scheme_end = path.find([':', '/', '?']);
+    if path.trim().is_empty()
+        || path.starts_with("//")
+        || scheme_end.is_some_and(|i| path.as_bytes()[i] == b':')
+    {
+        return None;
+    }
+    Some((percent_decode(path), fragment))
+}
+
+/// Convert `raw` note text according to `wikilink_mode` and `frontmatter_mode`.
+///
+/// `map_target_out` gets a resolved vault path and whether it is an attachment,
+/// and returns the path in the export, or `None` when the export does not hold
+/// the file: the link then becomes plain text. Inline Markdown links to vault
+/// files are pointed at the same place; every other target stays as written.
 #[allow(clippy::too_many_arguments)]
 pub fn rewrite_note_markdown(
     raw: &str,
@@ -279,13 +412,13 @@ pub fn rewrite_note_markdown(
     wikilink_mode: WikilinkMode,
     frontmatter_mode: FrontmatterMode,
     title_as_h1: Option<&str>,
-    map_target_out: &mut dyn FnMut(&str, bool) -> String,
+    map_target_out: &mut dyn FnMut(&str, bool) -> Option<String>,
 ) -> RewrittenMarkdown {
     let (fm_raw, body) = split_frontmatter(raw);
     let mut attachments = BTreeSet::new();
     let mut outgoing_links = BTreeSet::new();
 
-    let note_dir = note_out_rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+    let note_dir = parent_dir(note_out_rel);
 
     let mut rewritten_body = String::with_capacity(body.len() + 64);
     if let Some(title) = title_as_h1 {
@@ -297,19 +430,18 @@ pub fn rewrite_note_markdown(
         }
     }
 
-    let mut last = 0usize;
+    // Replacements never overlap, so they can be applied in source order.
+    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+    let mut wikilinks: Vec<Range<usize>> = Vec::new();
     scan(body, |span| {
         let Span::Link(link) = span else {
             return;
         };
-        rewritten_body.push_str(&body[last..link.range.start]);
-        last = link.range.end;
+        wikilinks.push(link.range.clone());
 
-        let (target_and_heading, alias) = match link.inner.split_once('|') {
-            Some((t, a)) => (t.trim(), Some(a.trim())),
-            None => (link.inner.trim(), None),
-        };
-        let (target, heading) = if index.resolve(target_and_heading, source_note_rel).is_some() {
+        let (target_and_heading, alias) = split_alias(link.inner);
+        let (target_and_heading, alias) = (target_and_heading.trim(), alias.map(str::trim));
+        let (target, heading) = if index.resolve_marked(target_and_heading).is_some() {
             (target_and_heading, None)
         } else {
             match target_and_heading.split_once('#') {
@@ -317,11 +449,10 @@ pub fn rewrite_note_markdown(
                 None => (target_and_heading, None),
             }
         };
+        let heading = heading.filter(|h| !h.is_empty());
 
         let resolved = index.resolve(target, source_note_rel);
-        let is_attachment = resolved
-            .as_ref()
-            .is_some_and(|r| !r.to_ascii_lowercase().ends_with(".md"));
+        let is_attachment = resolved.as_ref().is_some_and(|r| !is_note_path(r));
         if let Some(ref res_path) = resolved {
             if is_attachment {
                 attachments.insert(res_path.clone());
@@ -331,7 +462,6 @@ pub fn rewrite_note_markdown(
         }
 
         if wikilink_mode == WikilinkMode::KeepWikilinks {
-            rewritten_body.push_str(&body[link.range.clone()]);
             return;
         }
 
@@ -344,60 +474,115 @@ pub fn rewrite_note_markdown(
             }
         });
 
-        if link.is_embed && is_attachment {
-            if let Some(res_path) = resolved {
-                let target_out = map_target_out(&res_path, true);
-                let rel = relative_posix_path(note_dir, &target_out);
-                let alt = alias.unwrap_or("");
-                rewritten_body.push_str(&format!("![{alt}]({})", percent_encode_href(&rel)));
-                return;
-            }
-        }
-
-        if wikilink_mode == WikilinkMode::PlainText {
-            rewritten_body.push_str(display);
+        let shows_file = link.is_embed && is_attachment;
+        if wikilink_mode == WikilinkMode::PlainText && !shows_file {
+            edits.push((link.range, display.to_string()));
             return;
         }
 
-        let (dest_path, dest_fragment) = if let Some(res_path) = resolved {
-            let target_out = map_target_out(&res_path, is_attachment);
-            let rel = relative_posix_path(note_dir, &target_out);
-            (
-                rel,
-                heading
-                    .filter(|h| !h.is_empty())
-                    .map(|h| h.to_ascii_lowercase().replace(' ', "-")),
-            )
-        } else if !target.is_empty() {
-            let fallback = if target.ends_with(".md") {
-                target.to_string()
-            } else {
-                format!("{target}.md")
+        // Only a picture can stand behind `!`: `![Note](Note.md)` is a broken one.
+        let mut prefix = "";
+        let dest_path = if let Some(res_path) = resolved {
+            let Some(target_out) = map_target_out(&res_path, is_attachment) else {
+                edits.push((link.range, display.to_string()));
+                return;
             };
-            (
-                fallback,
-                heading
-                    .filter(|h| !h.is_empty())
-                    .map(|h| h.to_ascii_lowercase().replace(' ', "-")),
-            )
-        } else if let Some(h) = heading.filter(|h| !h.is_empty()) {
-            (
-                String::new(),
-                Some(h.to_ascii_lowercase().replace(' ', "-")),
-            )
+            let rel = relative_posix_path(note_dir, &target_out);
+            if shows_file {
+                let alt = alias.unwrap_or("");
+                edits.push((
+                    link.range,
+                    format!("![{alt}]({})", percent_encode_href(&rel)),
+                ));
+                return;
+            }
+            rel
+        } else if target.is_empty() || target.ends_with(".md") {
+            target.to_string()
+        } else if link.is_embed && is_image_path(target) {
+            prefix = "!";
+            target.to_string()
         } else {
-            (String::new(), None)
+            format!("{target}.md")
         };
 
         let mut encoded_href = percent_encode_href(&dest_path);
-        if let Some(slug) = dest_fragment {
+        if let Some(h) = heading {
             encoded_href.push('#');
-            encoded_href.push_str(&percent_encode_href(&slug));
+            encoded_href.push_str(&percent_encode_href(&heading_slug(h)));
+        }
+        edits.push((link.range, format!("{prefix}[{display}]({encoded_href})")));
+    });
+
+    for link in inline_links(body) {
+        // `[[..]]` belongs to the scanner; around a Markdown link it is not one.
+        let first = wikilinks.partition_point(|w| w.end <= link.range.start);
+        let clash = wikilinks[first..]
+            .iter()
+            .take_while(|w| w.start < link.range.end)
+            .any(|w| w.start < link.text.start || w.end > link.text.end);
+        if clash {
+            continue;
+        }
+        let Some((path, fragment)) = local_target(&link.url) else {
+            continue;
+        };
+        let Some(res_path) = index.resolve_path(&path, source_note_rel) else {
+            continue;
+        };
+        let is_attachment = !is_note_path(&res_path);
+        if is_attachment {
+            attachments.insert(res_path.clone());
+        } else {
+            outgoing_links.insert(res_path.clone());
+        }
+        // The kept mode moves no attachment, so links of an unmoved note hold.
+        if wikilink_mode == WikilinkMode::KeepWikilinks && note_out_rel == source_note_rel {
+            continue;
         }
 
-        let prefix = if link.is_embed { "!" } else { "" };
-        rewritten_body.push_str(&format!("{prefix}[{display}]({encoded_href})"));
-    });
+        let name = res_path.rsplit('/').next().unwrap_or(&res_path);
+        // Shown when the link would be left without any text.
+        let label = if link.text.is_empty() {
+            name.strip_suffix(".md").unwrap_or(name)
+        } else {
+            ""
+        };
+        let Some(target_out) = map_target_out(&res_path, is_attachment) else {
+            edits.push((link.range.start..link.text.start, String::new()));
+            edits.push((link.text.end..link.range.end, label.to_string()));
+            continue;
+        };
+        if link.is_image && !is_attachment {
+            edits.push((link.range.start..link.text.start, format!("[{label}")));
+        }
+        if join_relative(note_dir, &path).as_deref() == Some(target_out.as_str()) {
+            continue;
+        }
+        let mut href = percent_encode_href(&relative_posix_path(note_dir, &target_out));
+        if let Some(fragment) = fragment.filter(|f| !f.is_empty()) {
+            href.push('#');
+            if is_attachment && !fragment.contains([' ', '(', ')', '<', '>', '\\']) {
+                href.push_str(fragment); // `doc.pdf#page=2`
+            } else {
+                href.push_str(&percent_encode_href(&heading_slug(&percent_decode(
+                    fragment,
+                ))));
+            }
+        }
+        edits.push((link.dest, href));
+    }
+
+    edits.sort_by_key(|(range, _)| (range.start, range.end));
+    let mut last = 0usize;
+    for (range, text) in edits {
+        if range.start < last {
+            continue; // Not expected; slicing backwards would end the whole export.
+        }
+        rewritten_body.push_str(&body[last..range.start]);
+        rewritten_body.push_str(&text);
+        last = range.end;
+    }
     rewritten_body.push_str(&body[last..]);
 
     let markdown = match frontmatter_mode {
@@ -426,82 +611,6 @@ pub fn escape_xml(input: &str) -> String {
         }
     }
     out
-}
-
-/// Neutralize dangerous URL schemes (`javascript:`, `vbscript:`, `data:`, etc.)
-/// while keeping safe protocols (`http`, `https`, `mailto`, `tel`) and relative/fragment URLs.
-fn sanitize_html_url(url: &str, is_image: bool) -> Option<&'static str> {
-    let trimmed: String = url
-        .chars()
-        .filter(|c| !c.is_ascii_control())
-        .collect::<String>();
-    let trimmed = trimmed.trim();
-    let delim = trimmed.find([':', '/', '?', '#']);
-    let has_scheme = matches!(delim.map(|i| trimmed.as_bytes()[i]), Some(b':'));
-    if !has_scheme {
-        return None;
-    }
-    let scheme = &trimmed[..delim.unwrap()];
-    if scheme.eq_ignore_ascii_case("http")
-        || scheme.eq_ignore_ascii_case("https")
-        || scheme.eq_ignore_ascii_case("mailto")
-        || scheme.eq_ignore_ascii_case("tel")
-    {
-        return None;
-    }
-    Some(if is_image { "" } else { "#" })
-}
-
-/// Render Markdown body to HTML fragment, escaping raw HTML blocks/inline HTML
-/// and neutralizing dangerous URL schemes so untrusted vault content cannot
-/// inject scripts into exported `.html` files.
-pub fn render_markdown_to_html_fragment(markdown_body: &str) -> String {
-    use pulldown_cmark::{Event, Options, Parser, Tag};
-    let opts = Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TABLES
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_FOOTNOTES;
-    let parser = Parser::new_ext(markdown_body, opts).map(|event| match event {
-        Event::Html(html) | Event::InlineHtml(html) => Event::Text(html),
-        Event::Start(Tag::Link {
-            link_type,
-            dest_url,
-            title,
-            id,
-        }) => {
-            let safe_url = match sanitize_html_url(dest_url.as_ref(), false) {
-                Some(replacement) => replacement.into(),
-                None => dest_url,
-            };
-            Event::Start(Tag::Link {
-                link_type,
-                dest_url: safe_url,
-                title,
-                id,
-            })
-        }
-        Event::Start(Tag::Image {
-            link_type,
-            dest_url,
-            title,
-            id,
-        }) => {
-            let safe_url = match sanitize_html_url(dest_url.as_ref(), true) {
-                Some(replacement) => replacement.into(),
-                None => dest_url,
-            };
-            Event::Start(Tag::Image {
-                link_type,
-                dest_url: safe_url,
-                title,
-                id,
-            })
-        }
-        other => other,
-    });
-    let mut html_out = String::with_capacity(markdown_body.len() + 64);
-    pulldown_cmark::html::push_html(&mut html_out, parser);
-    html_out
 }
 
 /// Wrap an HTML fragment in a self-contained HTML5 document with clean styling.
@@ -670,23 +779,30 @@ mod tests {
     use crate::reader::VaultFileEntry;
 
     #[test]
-    fn html_renderer_neutralizes_dangerous_url_schemes() {
-        let md = "[xss](javascript:alert(1)) \
-                  [vb](VbScRiPt:msgbox(1)) \
-                  [data](data:text/html,<script>alert(1)</script>) \
-                  ![img](javascript:alert(2)) \
-                  [ok](https://example.com) \
-                  [mail](mailto:hi@example.com) \
-                  [anchor](#sec) \
-                  ![local](__jasper_inline/pic.png)";
-        let html = render_markdown_to_html_fragment(md);
-        assert!(!html.to_ascii_lowercase().contains("javascript:"));
-        assert!(!html.to_ascii_lowercase().contains("vbscript:"));
-        assert!(!html.to_ascii_lowercase().contains("data:text/html"));
-        assert!(html.contains("href=\"https://example.com\""));
-        assert!(html.contains("href=\"mailto:hi@example.com\""));
-        assert!(html.contains("href=\"#sec\""));
-        assert!(html.contains("src=\"__jasper_inline/pic.png\""));
+    fn an_aliased_link_in_a_table_is_resolved() {
+        let entry = |rel: &str| VaultFileEntry {
+            rel_path: rel.into(),
+            is_markdown: true,
+            size: 10,
+            modified_ms: None,
+            created_ms: None,
+        };
+        let files = [entry("A.md"), entry("Beta.md")];
+        let out = rewrite_note_markdown(
+            "| a |\n| - |\n| [[Beta\\|Al]] |\n",
+            "A.md",
+            "A.md",
+            &VaultIndex::from_entries(&files),
+            WikilinkMode::StandardMarkdown,
+            FrontmatterMode::Keep,
+            None,
+            &mut |rel, _| Some(rel.to_string()),
+        );
+        assert!(
+            out.markdown.contains("| [Al](Beta.md) |"),
+            "{}",
+            out.markdown
+        );
     }
 
     #[test]
@@ -716,11 +832,172 @@ mod tests {
             WikilinkMode::StandardMarkdown,
             FrontmatterMode::Keep,
             None,
-            &mut |rel, _| rel.to_string(),
+            &mut |rel, _| Some(rel.to_string()),
         );
         assert!(rewritten
             .markdown
             .contains("[My Note](My%20Note.md#sub-heading)"));
         assert!(rewritten.markdown.contains("[Local Sec](#local-sec)"));
+    }
+    fn entries(paths: &[&str]) -> Vec<VaultFileEntry> {
+        paths
+            .iter()
+            .map(|p| VaultFileEntry {
+                rel_path: p.to_string(),
+                is_markdown: p.ends_with(".md"),
+                size: 1,
+                modified_ms: None,
+                created_ms: None,
+            })
+            .collect()
+    }
+
+    fn rewrite(files: &[&str], note: &str, md: &str) -> String {
+        let entries = entries(files);
+        rewrite_note_markdown(
+            md,
+            note,
+            note,
+            &VaultIndex::from_entries(&entries),
+            WikilinkMode::StandardMarkdown,
+            FrontmatterMode::Keep,
+            None,
+            &mut |rel, _| Some(rel.replace("images/", "assets/")),
+        )
+        .markdown
+    }
+
+    #[test]
+    fn wikilinks_resolve_to_the_note_the_app_opens() {
+        let files = [
+            "A/Index.md",
+            "A/Note.md",
+            "Note.md",
+            "Very long folder/Deep.md",
+            "a/b/Deep.md",
+            "Cafe\u{301}.md",
+            "C#/C# tips.md",
+        ];
+        let entries = entries(&files);
+        let index = VaultIndex::from_entries(&entries);
+        let hit = |t: &str| index.resolve(t, "A/Index.md");
+        assert_eq!(hit("Note").as_deref(), Some("Note.md"));
+        assert_eq!(hit("./Note").as_deref(), Some("A/Note.md"));
+        assert_eq!(hit("../Note").as_deref(), Some("Note.md"));
+        assert_eq!(hit("Deep").as_deref(), Some("Very long folder/Deep.md"));
+        assert_eq!(hit("caf\u{e9}").as_deref(), Some("Cafe\u{301}.md"));
+        assert_eq!(hit("C# tips").as_deref(), Some("C#/C# tips.md"));
+        assert_eq!(hit("Nope"), None);
+        for t in ["Note", "Deep", "A/Note", "b/Deep", "Nope", "caf\u{e9}"] {
+            assert_eq!(
+                hit(t),
+                jasper_core::link_resolver::resolve_target(t, &files),
+                "{t}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_missing_picture_keeps_the_image_mark() {
+        let files = ["A.md", "Beta.md", "images/p.png"];
+        let out = rewrite(
+            &files,
+            "A.md",
+            "![[Beta]] ![[Gone]] ![[gone.png]] ![[p.png]]",
+        );
+        assert_eq!(
+            out,
+            "[Beta](Beta.md) [Gone](Gone.md) ![gone.png](gone.png) ![](assets/p.png)"
+        );
+        assert_eq!(rewrite(&files, "A.md", "![](Beta.md)"), "[Beta](Beta.md)");
+    }
+
+    #[test]
+    fn an_escaped_pipe_in_a_table_is_not_part_of_the_name() {
+        let entries = entries(&["A.md", "Beta.md", "p.png"]);
+        let run = |mode| {
+            rewrite_note_markdown(
+                "|a|b|\n|-|-|\n|[[Beta\\|B]]|![[p.png\\|100]]|\n",
+                "A.md",
+                "A.md",
+                &VaultIndex::from_entries(&entries),
+                mode,
+                FrontmatterMode::Keep,
+                None,
+                &mut |rel, _| Some(rel.to_string()),
+            )
+        };
+        let out = run(WikilinkMode::StandardMarkdown);
+        assert!(
+            out.markdown.ends_with("|[B](Beta.md)|![100](p.png)|\n"),
+            "{}",
+            out.markdown
+        );
+        assert_eq!(run(WikilinkMode::KeepWikilinks).attachments, ["p.png"]);
+    }
+
+    #[test]
+    fn markdown_links_follow_the_exported_file() {
+        let files = [
+            "N/A.md",
+            "N/Other.md",
+            "N/images/a b(1).png",
+            "images/p.png",
+        ];
+        let cases = [
+            ("![x](<images/a b(1).png>)", "![x](assets/a%20b%281%29.png)"),
+            (
+                "![x](images/a%20b\\(1\\).png \"T (t)\")",
+                "![x](assets/a%20b%281%29.png \"T (t)\")",
+            ),
+            ("![r](images/p.png)", "![r](../assets/p.png)"),
+            (
+                "[![i](images/p.png)](https://e.org)",
+                "[![i](../assets/p.png)](https://e.org)",
+            ),
+            (
+                "[see [[Other]]](images/p.png)",
+                "[see [Other](Other.md)](../assets/p.png)",
+            ),
+            // The target did not move: not a byte changes.
+            ("[o](./Other.md#Sub%20H)", "[o](./Other.md#Sub%20H)"),
+            // Not ours to touch.
+            ("`![r](images/p.png)`", "`![r](images/p.png)`"),
+            (
+                "```\n![r](images/p.png)\n```",
+                "```\n![r](images/p.png)\n```",
+            ),
+            ("![r](images/none.png)", "![r](images/none.png)"),
+            (
+                "![r](https://e.org/images/p.png)",
+                "![r](https://e.org/images/p.png)",
+            ),
+            ("![r](//e.org/images/p.png)", "![r](//e.org/images/p.png)"),
+            (
+                "![r][d]\n\n[d]: images/p.png",
+                "![r][d]\n\n[d]: images/p.png",
+            ),
+            ("[[Other]](images/p.png)", "[Other](Other.md)(images/p.png)"),
+        ];
+        for (md, want) in cases {
+            assert_eq!(rewrite(&files, "N/A.md", md), want, "{md}");
+        }
+    }
+
+    #[test]
+    fn a_link_to_a_file_outside_the_export_becomes_text() {
+        let entries = entries(&["A.md", "Beta.md"]);
+        let out = rewrite_note_markdown(
+            "[[Beta|B]] [see *it*](Beta.md \"t\") [](Beta.md) ![](Beta.md)",
+            "A.md",
+            "A.md",
+            &VaultIndex::from_entries(&entries),
+            WikilinkMode::StandardMarkdown,
+            FrontmatterMode::Keep,
+            None,
+            &mut |_, _| None,
+        );
+        assert_eq!(out.markdown, "B see *it* Beta Beta");
+        assert_eq!(out.outgoing_links, ["Beta.md"]);
     }
 }

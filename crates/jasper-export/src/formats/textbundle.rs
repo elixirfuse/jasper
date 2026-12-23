@@ -100,15 +100,15 @@ fn write_single_bundle(
         h1,
         &mut |vault_rel, is_attachment| {
             if !is_attachment || !opts.include_attachments {
-                return vault_rel.to_string();
+                return Some(vault_rel.to_string());
             }
             if let Some(existing) = asset_names.get(vault_rel) {
-                return format!("assets/{existing}");
+                return Some(format!("assets/{existing}"));
             }
             let name = unique_asset_name(vault_rel, &mut used_assets);
             asset_names.insert(vault_rel.to_string(), name.clone());
             planned_attachments.push((vault_rel.to_string(), name.clone()));
-            format!("assets/{name}")
+            Some(format!("assets/{name}"))
         },
     );
 

@@ -2,6 +2,7 @@
 //! mentions become resolved links (port of `block-ids.ts`).
 
 use super::codescope::code_mask;
+use super::properties::is_dropped_block_property_line;
 use crate::markdown_output::markdown_fence_lines;
 use crate::scan::ForwardFind;
 use std::collections::{HashMap, HashSet};
@@ -300,10 +301,22 @@ pub(crate) fn attach_block_ids(content: &str) -> (String, Vec<DefinedId>) {
             }
             continue;
         }
-        if is_block_start(line) || line.chars().next().is_some_and(|c| !c.is_whitespace()) {
+        let dropped = is_dropped_block_property_line(line);
+        // A block without a bullet (`## Title`) has its properties at the
+        // margin too; those belong to it and start nothing.
+        let block_start = is_block_start(line)
+            || (!dropped && line.chars().next().is_some_and(|c| !c.is_whitespace()));
+        if block_start {
             block_start_index = out.len() as isize;
         }
-        if !line.trim().is_empty() {
+        if dropped {
+            // The line is removed later and an anchor on it would go too,
+            // so the block's last kept line stays the target. A block that
+            // starts with one has no line to anchor yet.
+            if block_start {
+                last_content_index = -1;
+            }
+        } else if !line.trim().is_empty() {
             last_content_index = out.len() as isize;
         }
         out.push(line.to_string());
@@ -921,5 +934,46 @@ mod tests {
         let text = link_text(&long);
         assert!(text.ends_with('\u{2026}'));
         assert!(text.chars().count() <= MAX_LINK_TEXT + 1);
+    }
+
+    #[test]
+    fn dropped_properties_before_the_id_do_not_take_the_anchor() {
+        let content = "- parent\n  collapsed:: true\n  id:: 65a00000-0000-4000-8000-000000000000";
+        let (out, ids) = attach_block_ids(content);
+        assert_eq!(out, "- parent ^65a000\n  collapsed:: true");
+        assert_eq!(ids[0].text, "parent");
+        // A property that stays in the note is still the block's last line.
+        let content = "- parent\n  custom:: x\n  id:: 65a00000-0000-4000-8000-000000000000";
+        let (out, _) = attach_block_ids(content);
+        assert_eq!(out, "- parent\n  custom:: x ^65a000");
+        // Inside a fence a `key:: value` line is code, so the anchor
+        // still goes after the fence.
+        let content = "- ```\n  collapsed:: true\n  ```\n  collapsed:: true\n  id:: 65a00000-0000-4000-8000-000000000000";
+        let (out, _) = attach_block_ids(content);
+        assert!(
+            out.ends_with("  ```\n  collapsed:: true\n  ^65a000"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn dropped_properties_of_a_block_without_a_bullet_keep_its_anchor() {
+        let content = "Some text\ncollapsed:: true\nid:: 65a00000-0000-4000-8000-000000000000";
+        let (out, ids) = attach_block_ids(content);
+        assert_eq!(out, "Some text ^65a000\ncollapsed:: true");
+        assert_eq!(ids[0].text, "Some text");
+        let content = "## Title\ncollapsed:: true\nid:: 65a00000-0000-4000-8000-000000000000";
+        let (out, ids) = attach_block_ids(content);
+        assert_eq!(out, "## Title\ncollapsed:: true\n^65a000");
+        assert_eq!(ids[0].text, "Title");
+    }
+
+    #[test]
+    fn a_block_of_dropped_properties_does_not_give_its_id_to_the_block_before() {
+        let content =
+            "- before\n- collapsed:: true\n  id:: 65a00000-0000-4000-8000-000000000000\n- after";
+        let (out, ids) = attach_block_ids(content);
+        assert!(!out.contains('^'), "{out}");
+        assert!(ids.is_empty());
     }
 }

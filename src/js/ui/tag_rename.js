@@ -31,7 +31,7 @@ function _normTag(s) { return String(s == null ? '' : s).trim().replace(/^#/, ''
 // Client-side mirror of the backend `validate_tag_name` (backend is
 // authoritative): letters/digits/-/_/ only, one non-digit, no empty segment.
 function _isValidTagName(t) {
-  return !!t && /^[\p{L}\p{N}_\-/]+$/u.test(t) && /[\p{L}_-]/u.test(t)
+  return !!t && /^[\p{L}\p{N}\p{M}\u200c\u200d_\-/]+$/u.test(t) && /[\p{L}_-]/u.test(t)
     && !t.split('/').some(seg => !seg);
 }
 

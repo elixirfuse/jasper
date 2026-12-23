@@ -15,7 +15,8 @@ mod tasks_tags;
 pub use extract::extract;
 /// Frontmatter key/value parser and frontmatter skipper (shared by search, metadata, render).
 pub(crate) use extract::{
-    extract_frontmatter, frontmatter_key_kinds, frontmatter_key_order, skip_frontmatter,
+    extract_frontmatter, frontmatter_key_kinds, frontmatter_key_order, frontmatter_tags,
+    skip_frontmatter,
 };
 pub use render::{render, render_for_publish, PublishHeading, RenderedPublishPage};
 pub use subpath::slice_subpath;

@@ -5,6 +5,7 @@
 //! resolver the Tauri backend uses, so both frontends open the same file.
 
 use jasper_core::link_resolver::{resolve_target, strip_link_suffix};
+use jasper_core::scanner::split_alias;
 use jasper_core::unicode_fold::to_nfc;
 
 use crate::markdown::{BlockKind, DocumentIr, InlineSpan};
@@ -49,16 +50,16 @@ pub fn resolve_relative_link<S: AsRef<str>>(
     current_rel: &str,
     files: &[S],
 ) -> LinkTarget {
-    let decoded = percent_decode(url.trim());
-    let (path_part, fragment) = match decoded.split_once('#') {
-        Some((p, f)) => (p, Some(f.trim().to_string()).filter(|f| !f.is_empty())),
-        None => (decoded.as_str(), None),
-    };
+    // Split before decoding: an encoded `#` is part of the file name.
+    let url = url.trim();
+    let (path_part, fragment) = url.split_once('#').unwrap_or((url, ""));
+    let fragment = Some(percent_decode(fragment).trim().to_string()).filter(|f| !f.is_empty());
+    let path_part = percent_decode(path_part);
     let path_part = path_part.trim();
     if path_part.is_empty() {
         return match fragment {
             Some(h) => LinkTarget::CurrentHeading(h),
-            None => LinkTarget::NotFound(decoded.clone()),
+            None => LinkTarget::NotFound(percent_decode(url)),
         };
     }
 
@@ -70,7 +71,13 @@ pub fn resolve_relative_link<S: AsRef<str>>(
             }
         }
     }
-    match resolve_target(path_part, files) {
+    // The shared resolver takes a wikilink, so it cuts a name at these.
+    let hit = if path_part.contains(['#', '^', '|']) {
+        find_by_path_end(path_part, files)
+    } else {
+        resolve_target(path_part, files)
+    };
+    match hit {
         Some(rel) => classify(rel, fragment),
         None => LinkTarget::NotFound(path_part.to_string()),
     }
@@ -116,8 +123,7 @@ fn classify(rel: String, heading: Option<String>) -> LinkTarget {
 }
 
 fn heading_fragment(raw: &str) -> Option<String> {
-    let before_alias = raw.split('|').next().unwrap_or(raw);
-    let (_, frag) = before_alias.split_once('#')?;
+    let (_, frag) = split_alias(raw).0.split_once('#')?;
     let frag = frag.trim();
     (!frag.is_empty()).then(|| frag.to_string())
 }
@@ -143,6 +149,26 @@ fn find_exact<S: AsRef<str>>(candidate: &str, files: &[S]) -> Option<String> {
         .iter()
         .map(AsRef::as_ref)
         .find(|f| norm(f) == want)
+        .map(str::to_string)
+}
+
+/// The file closest to the vault root whose path ends in `path` (whole
+/// components, with or without `.md`).
+fn find_by_path_end<S: AsRef<str>>(path: &str, files: &[S]) -> Option<String> {
+    [path.to_string(), format!("{path}.md")]
+        .iter()
+        .find_map(|name| {
+            let want = norm(name);
+            let suffix = format!("/{want}");
+            files
+                .iter()
+                .map(AsRef::as_ref)
+                .filter(|f| {
+                    let f = norm(f);
+                    f == want || f.ends_with(&suffix)
+                })
+                .min_by_key(|f| (f.matches('/').count(), *f))
+        })
         .map(str::to_string)
 }
 

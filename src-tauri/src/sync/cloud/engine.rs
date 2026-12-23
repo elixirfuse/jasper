@@ -94,15 +94,6 @@ pub fn run_cycle(
 
     let scan = match io.scan(&settings.filter) {
         Ok(scan) => scan,
-        // The vault was closed, or sync stopped, before the cycle looked at
-        // it. Like a vault that goes away later (`Cycle::fail`), that is not
-        // a failure to keep in the log.
-        Err(message) if message == super::io::CLOSED => {
-            return Outcome::Failed {
-                message,
-                transient: true,
-            };
-        }
         Err(message) => return failed(state, now_ms, &StoreError::Io(message)),
     };
     let planned = {
@@ -144,19 +135,25 @@ pub fn run_cycle(
     drop(cycle);
     // A backend that batches its writes (git) makes the cycle visible here.
     if let Err(e) = store.flush() {
-        state.log(now_ms, "publish-failed", None, Some(e.to_string()));
-        return Outcome::Failed {
-            message: e.to_string(),
-            transient: e.is_transient(),
-        };
+        return failed_as("publish-failed", state, now_ms, &e);
     }
     Outcome::Ran(report)
 }
 
 fn failed(state: &mut SyncState, now_ms: u64, error: &StoreError) -> Outcome {
-    state.log(now_ms, "error", None, Some(error.to_string()));
+    failed_as("error", state, now_ms, error)
+}
+
+fn failed_as(code: &str, state: &mut SyncState, now_ms: u64, error: &StoreError) -> Outcome {
+    let message = error.to_string();
+    // The vault was closed, or sync stopped, before the cycle looked at it or
+    // while git was busy. Like a vault that goes away later (`Cycle::fail`),
+    // that is not a failure to keep in the log.
+    if message != super::io::CLOSED {
+        state.log(now_ms, code, None, Some(message.clone()));
+    }
     Outcome::Failed {
-        message: error.to_string(),
+        message,
         transient: error.is_transient(),
     }
 }

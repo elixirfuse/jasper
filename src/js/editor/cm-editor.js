@@ -40,7 +40,7 @@ import {
 import { findExtension } from "./find-panel.js";
 import { highlightCompletion } from "./highlight-complete.js";
 import { livePreviewExtension } from "./live-preview/index.js";
-import { refreshPluginBlocksEffect } from "./live-preview/state.js";
+import { decodeHref, refreshPluginBlocksEffect } from "./live-preview/state.js";
 import { slashSuggestExtension } from "./slash-suggest-ext.js";
 import { listHangIndent } from "./list-hang-indent.js";
 import { hoverFoldGutter } from "./fold-hover.js";
@@ -364,7 +364,10 @@ function prefsExtensions(rawPrefs) {
 }
 
 // Base extensions shared by both edit modes.
-function baseExtensions({ onChange, onPaste, slashSuggest }) {
+function baseExtensions({ onChange, onPaste, slashSuggest, getActivePath }) {
+  // Which note the view shows. One view serves every tab of its pane, so a
+  // paste reads this during the event and compares before it inserts.
+  const notePath = () => (typeof getActivePath === "function" ? getActivePath() : null);
   return [
     slashSuggestExtension(slashSuggest),
     historyCompartment.of(history()),
@@ -442,7 +445,7 @@ function baseExtensions({ onChange, onPaste, slashSuggest }) {
         // html/plain-text path still runs instead of the paste vanishing.
         let handledImage = false;
         for (const imgItem of imgItems) {
-          if (_handleImagePaste(imgItem, view, event, onPaste)) handledImage = true;
+          if (_handleImagePaste(imgItem, view, event, onPaste, notePath())) handledImage = true;
         }
         if (handledImage) return true;
         // paste_html_to_markdown off: let the default plain-text paste run.
@@ -450,7 +453,7 @@ function baseExtensions({ onChange, onPaste, slashSuggest }) {
           const html = cd.getData("text/html");
           if (html && html.trim()) {
             // Async: preventDefault already ran; insert lands when conversion resolves.
-            _handleHtmlPaste(html, view, event, onPaste);
+            _handleHtmlPaste(html, view, event, onPaste, notePath);
             return true;
           }
         }
@@ -479,7 +482,7 @@ function baseExtensions({ onChange, onPaste, slashSuggest }) {
         // files are consumed (preventDefault above) but not inserted.
         for (const file of Array.from(dt.files)) {
           if (file.type && file.type.startsWith("image/")) {
-            _handleImageDrop(file, view, onPaste);
+            _handleImageDrop(file, view, onPaste, notePath());
           }
         }
         return true;
@@ -497,6 +500,16 @@ function bodyStart(text) {
   const m = FRONTMATTER_RE.exec(text || "");
   return m ? m[0].length : 0;
 }
+
+// CM6 stores every line break as one LF, so an offset counted in the raw text
+// of a CRLF file is too large, past the end in a short note.
+function toLf(text) {
+  return String(text || "").replace(/\r\n?/g, "\n");
+}
+
+// Schemes the click handler passes to onExternalLinkClick. Everything else
+// stays with onLinkClick, which opens http(s) and vault notes and nothing more.
+const EXTERNAL_SCHEME_RE = /^(?:mailto|tel|jasper|obsidian):/i;
 
 /**
  * Create a CodeMirror 6 editor mounted into `parentEl`.
@@ -544,11 +557,12 @@ function create(parentEl, opts) {
   // Clear any previous editor content (e.g. re-mounting a tab).
   parentEl.innerHTML = "";
 
+  const doc = toLf(initialDoc);
   const state = EditorState.create({
-    doc: initialDoc,
-    selection: { anchor: bodyStart(initialDoc) },
+    doc,
+    selection: { anchor: bodyStart(doc) },
     extensions: [
-      ...baseExtensions({ onChange, onPaste, slashSuggest }),
+      ...baseExtensions({ onChange, onPaste, slashSuggest, getActivePath }),
       editorInfoField,
       editorViewField,
       editorEditorField,
@@ -570,11 +584,19 @@ function create(parentEl, opts) {
   const onHostClick = (e) => {
     const a = e.target.closest("a");
     if (!a) return;
-    const href = a.getAttribute("data-wikilink") || a.getAttribute("href");
-    if (href && href !== "#") {
-      e.preventDefault();
-      onLinkClick(href);
+    const wiki = a.getAttribute("data-wikilink");
+    let href = wiki || a.getAttribute("href");
+    if (!href || href === "#") return;
+    e.preventDefault();
+    if (!wiki) {
+      const bare = href.replace(/[\u0000-\u0020]/g, "");
+      if (EXTERNAL_SCHEME_RE.test(bare) && typeof onExternalLinkClick === "function") {
+        onExternalLinkClick(href);
+        return;
+      }
+      if (!/^[a-z][a-z0-9+.-]*:/i.test(bare)) href = decodeHref(href);
     }
+    onLinkClick(href);
   };
   if (typeof onLinkClick === "function") {
     parentEl.addEventListener("click", onHostClick);
@@ -600,9 +622,10 @@ function create(parentEl, opts) {
      * a switch turned the new note into the old one and saved it.
      */
     loadDoc(text) {
+      const doc = toLf(text);
       view.dispatch({
-        changes: { from: 0, to: view.state.doc.length, insert: text || "" },
-        selection: { anchor: bodyStart(text) },
+        changes: { from: 0, to: view.state.doc.length, insert: doc },
+        selection: { anchor: bodyStart(doc) },
         annotations: [docLoad.of(true), Transaction.addToHistory.of(false)],
         effects: historyCompartment.reconfigure([]),
       });

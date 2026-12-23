@@ -97,6 +97,8 @@ pub struct InkStroke {
 pub struct Ink {
     pub strokes: Vec<InkStroke>,
     pub recognized_text: Option<String>,
+    /// Strokes were left out because the section reached its ink limit.
+    pub truncated: bool,
 }
 
 /// Any element a page body can hold.

@@ -16,6 +16,8 @@ pub struct ReaderOptions {
     pub max_property_set_depth: u32,
     pub max_page_graph_nodes: usize,
     pub max_ink_path_values: u64,
+    /// Handwriting points kept per section (16 bytes each while mapped).
+    pub max_ink_points: usize,
     pub max_asset_bytes: u64,
     pub max_total_asset_bytes: u64,
     pub strict_header_validation: bool,
@@ -34,6 +36,7 @@ impl Default for ReaderOptions {
             max_property_set_depth: 128,
             max_page_graph_nodes: 100_000,
             max_ink_path_values: 1_000_000,
+            max_ink_points: 5_000_000,
             max_asset_bytes: 64 * 1024 * 1024,
             max_total_asset_bytes: 256 * 1024 * 1024,
             strict_header_validation: true,

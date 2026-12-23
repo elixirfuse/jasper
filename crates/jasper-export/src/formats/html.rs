@@ -4,15 +4,16 @@ use crate::context::ExportContext;
 use crate::error::{ExportError, Result};
 use crate::formats::markdown_shared::note_title_from_path;
 use crate::formats::{DestinationKind, ExportFormatId, FormatExporter};
+use crate::html_render::{is_image_path, render_note_html, HtmlDialect, TargetOut};
 use crate::markdown::{
-    escape_xml, percent_encode_href, relative_posix_path, render_markdown_to_html_fragment,
-    rewrite_note_markdown, wrap_html_document, VaultIndex,
+    escape_xml, percent_decode, percent_encode_href, relative_posix_path, rewrite_note_markdown,
+    wrap_html_document, VaultIndex,
 };
 use crate::options::{ExportOptions, FrontmatterMode, WikilinkMode};
 use crate::reader::{select_scope_files, VaultReader};
 use crate::sink::{ExportSink, FsExportSink, SingleFileSink};
 use base64::Engine as _;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 const MAX_INLINE_IMAGE_BYTES: usize = 25 * 1024 * 1024;
@@ -29,20 +30,54 @@ fn mime_for_ext(ext: &str) -> &'static str {
         "svg" => "image/svg+xml",
         "bmp" => "image/bmp",
         "ico" => "image/x-icon",
+        "avif" => "image/avif",
+        "tif" | "tiff" => "image/tiff",
         _ => "application/octet-stream",
     }
 }
 
-fn is_inline_image(path: &str) -> bool {
-    let ext = path.rsplit('.').next().unwrap_or("");
-    matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp"
-    )
-}
+const INLINE_PLACEHOLDER: &str = "__jasper_inline/";
+/// Followed by the note's number and an optional `#heading-slug`.
+const NOTE_PLACEHOLDER: &str = "__jasper_note/";
 
-fn inline_attachment_placeholder(vault_rel: &str) -> String {
-    format!("__jasper_inline/{vault_rel}")
+/// Point the links between the notes of one page at their sections. This runs
+/// when every note is rendered, because a link can lead to a later one. A link
+/// to a missing heading goes to its note, and one to a note that could not be
+/// rendered keeps only its text.
+fn link_sections(html: &str, anchors: &HashSet<String>, multi: bool) -> String {
+    // Note text cannot contain this: the renderer escapes `<`.
+    let open = format!("<a href=\"{NOTE_PLACEHOLDER}");
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = rest.find(&open) {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at + open.len()..];
+        let Some(quote) = tail.find('"') else {
+            rest = &rest[at..];
+            break;
+        };
+        let (note, slug) = tail[..quote]
+            .split_once('#')
+            .unwrap_or((&tail[..quote], ""));
+        let section = format!("note-{note}");
+        let slug = percent_decode(slug);
+        let heading = if multi {
+            format!("{section}-{slug}")
+        } else {
+            slug
+        };
+        if let Some(id) = [heading, section].iter().find(|id| anchors.contains(*id)) {
+            out.push_str(&format!("<a href=\"#{}", percent_encode_href(id)));
+            rest = &tail[quote..];
+        } else {
+            let text = tail.find('>').map_or("", |end| &tail[end + 1..]);
+            let end = text.find("</a>").unwrap_or(text.len());
+            out.push_str(&text[..end]);
+            rest = text[end..].strip_prefix("</a>").unwrap_or("");
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 impl FormatExporter for HtmlFileExporter {
@@ -82,6 +117,12 @@ impl FormatExporter for HtmlFileExporter {
 
         let mut combined_body = String::new();
         let multi = notes.len() > 1;
+        let note_numbers: HashMap<&str, usize> = notes
+            .iter()
+            .enumerate()
+            .map(|(idx, entry)| (entry.rel_path.as_str(), idx))
+            .collect();
+        let mut anchors: HashSet<String> = HashSet::new();
         if multi {
             combined_body.push_str("<nav class=\"jasper-toc\"><h2>Notes</h2><ul>");
             for (idx, entry) in notes.iter().enumerate() {
@@ -127,17 +168,17 @@ impl FormatExporter for HtmlFileExporter {
                 h1,
                 &mut |vault_rel, is_attachment| {
                     if is_attachment {
-                        inline_attachment_placeholder(vault_rel)
-                    } else {
-                        vault_rel.to_string()
+                        return Some(format!("{INLINE_PLACEHOLDER}{vault_rel}"));
                     }
+                    let number = note_numbers.get(vault_rel)?;
+                    Some(format!("{NOTE_PLACEHOLDER}{number}"))
                 },
             );
 
-            let mut frag = render_markdown_to_html_fragment(&rewritten.markdown);
+            let mut embedded: HashMap<&str, String> = HashMap::new();
             if opts.include_attachments {
                 for att in &rewritten.attachments {
-                    if !is_inline_image(att) {
+                    if !is_image_path(att) {
                         continue;
                     }
                     let bytes = match reader.read_bytes(att) {
@@ -156,19 +197,34 @@ impl FormatExporter for HtmlFileExporter {
                     let mime = mime_for_ext(ext);
                     let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
                     let data_uri = format!("data:{mime};base64,{b64}");
-                    let needle = inline_attachment_placeholder(att);
-                    // Match both percent-encoded and raw placeholder (including #, ?, spaces, UTF-8).
-                    let encoded = percent_encode_href(&needle);
-                    frag = frag
-                        .replace(&encoded, &data_uri)
-                        .replace(&needle, &data_uri);
+                    embedded.insert(att, data_uri);
                     ctx.report_attachment_success(att);
                 }
             }
 
+            let section = format!("note-{idx}");
+            let rendered = render_note_html(
+                &rewritten.markdown,
+                HtmlDialect::Html {
+                    section: multi.then_some(section.as_str()),
+                },
+                &mut |url, _| {
+                    let decoded = percent_decode(&url);
+                    match decoded.strip_prefix(INLINE_PLACEHOLDER) {
+                        // What is not embedded has no place to link to.
+                        Some(att) => match embedded.get(att) {
+                            Some(data_uri) => TargetOut::Url(data_uri.clone()),
+                            None => TargetOut::Text,
+                        },
+                        None => TargetOut::Url(url),
+                    }
+                },
+            );
+            anchors.extend(rendered.anchors);
+            let frag = rendered.html;
             if multi {
-                combined_body
-                    .push_str(&format!("<section id=\"note-{idx}\">{frag}</section><hr/>"));
+                combined_body.push_str(&format!("<section id=\"{section}\">{frag}</section><hr/>"));
+                anchors.insert(section);
             } else {
                 combined_body.push_str(&frag);
             }
@@ -181,6 +237,7 @@ impl FormatExporter for HtmlFileExporter {
         } else {
             reader.vault_name().to_string()
         };
+        let combined_body = link_sections(&combined_body, &anchors, multi);
         let doc = wrap_html_document(&doc_title, &combined_body, None);
         SingleFileSink::write(dest_path, doc.as_bytes())
     }
@@ -320,12 +377,13 @@ impl FormatExporter for HtmlFolderExporter {
                 h1,
                 &mut |vault_rel, is_attachment| {
                     if is_attachment {
-                        alloc_asset_out(vault_rel, &mut asset_out_map, &mut used_asset_paths)
+                        Some(alloc_asset_out(
+                            vault_rel,
+                            &mut asset_out_map,
+                            &mut used_asset_paths,
+                        ))
                     } else {
-                        note_out_map
-                            .get(vault_rel)
-                            .cloned()
-                            .unwrap_or_else(|| vault_rel.to_string())
+                        note_out_map.get(vault_rel).cloned()
                     }
                 },
             );
@@ -349,7 +407,12 @@ impl FormatExporter for HtmlFolderExporter {
                 }
             }
 
-            let frag = render_markdown_to_html_fragment(&rewritten.markdown);
+            let frag = render_note_html(
+                &rewritten.markdown,
+                HtmlDialect::Html { section: None },
+                &mut |url, _| TargetOut::Url(url),
+            )
+            .html;
             let note_dir = out_rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
             let back = relative_posix_path(note_dir, index_filename);
             let doc = wrap_html_document(&title, &frag, Some(&back));

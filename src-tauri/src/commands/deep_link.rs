@@ -7,6 +7,8 @@
 //! cold-start link waits for the frontend to drain it. In-app clicks on
 //! `jasper://` / `obsidian://` links call [`handle_deep_link`], which returns
 //! the events for the calling window to dispatch itself.
+//! Either way a link to a vault open in another window goes to that window: a
+//! vault is open in one window only, so no other one can switch to it.
 //!
 //! Every link becomes ONE `cli://deep-link` event whose payload names the
 //! target vault id (or null = the vault active when it is handled). The
@@ -24,7 +26,9 @@ use crate::deep_link::{is_jasper_uri, parse, DeepLink};
 use crate::external_open::{arg_to_path, validate_openable_file, OpenEvent};
 use crate::{AppState, VaultError};
 
-use super::external_open::{deliver_to_primary, handle_os_open};
+use super::external_open::{
+    deliver_to_primary, delivery_target, handle_os_open, vault_named_by, window_for_vault,
+};
 
 pub(crate) const DEEP_LINK_EVENT: &str = "cli://deep-link";
 
@@ -77,9 +81,14 @@ fn path_of(link: &DeepLink) -> Option<&str> {
 }
 
 /// In-app click on a `jasper://` or `obsidian://` link. Returns the events
-/// for the calling window to dispatch (same shape as `open_external_file`).
+/// for the calling window to dispatch (same shape as `open_external_file`), or
+/// none when another window has the vault and got them instead.
 #[tauri::command]
-pub fn handle_deep_link(url: String, state: Session) -> Result<Vec<(String, String)>, VaultError> {
+pub fn handle_deep_link(
+    url: String,
+    state: Session,
+    app: AppHandle,
+) -> Result<Vec<(String, String)>, VaultError> {
     let link = parse(&url, true).map_err(VaultError::InvalidPath)?;
     if path_of(&link).is_some() {
         return Err(VaultError::InvalidPath(
@@ -88,7 +97,32 @@ pub fn handle_deep_link(url: String, state: Session) -> Result<Vec<(String, Stri
     }
     let cfg = state.config.lock().unwrap().clone();
     let (name, payload) = link_event(&cfg, &link).map_err(VaultError::InvalidPath)?;
+    if let (Some(app_state), Some(id)) =
+        (app.try_state::<AppState>(), vault_named_by(name, &payload))
+    {
+        let holder = window_for_vault(&app, &app_state, &id);
+        if holder.is_some_and(|label| label != state.label) {
+            deliver_to_primary(&app, &app_state, vec![(name, payload)], &[]);
+            return Ok(Vec::new());
+        }
+    }
     Ok(vec![(name.to_string(), payload)])
+}
+
+/// Split a batch by the window each link goes to, keeping the order.
+fn group_by_target(
+    events: Vec<OpenEvent>,
+    target_of: impl Fn(&OpenEvent) -> String,
+) -> Vec<Vec<OpenEvent>> {
+    let mut groups: Vec<(String, Vec<OpenEvent>)> = Vec::new();
+    for event in events {
+        let target = target_of(&event);
+        match groups.iter_mut().find(|(t, _)| *t == target) {
+            Some((_, group)) => group.push(event),
+            None => groups.push((target, vec![event])),
+        }
+    }
+    groups.into_iter().map(|(_, group)| group).collect()
 }
 
 /// Show a native OS confirmation dialog for a `jasper://` deep-link write so
@@ -159,7 +193,16 @@ pub(crate) fn handle_os_deep_links(app: &AppHandle, urls: &[String]) -> bool {
             Err(e) => errors.push(e),
         }
     }
-    deliver_to_primary(app, &state, events, &errors);
+    // Nothing left to say (only `path=` links, already delivered): asking for
+    // the primary window now could cover the one that opened the file.
+    if !errors.is_empty() {
+        deliver_to_primary(app, &state, Vec::new(), &errors);
+    }
+    for group in group_by_target(events, |ev| {
+        delivery_target(app, &state, std::slice::from_ref(ev))
+    }) {
+        deliver_to_primary(app, &state, group, &[]);
+    }
     true
 }
 
@@ -226,6 +269,41 @@ mod tests {
         assert!(j["vault_id"].is_null());
         assert_eq!(j["mode"], "append");
         assert_eq!(j["file"], "X.md");
+    }
+
+    #[test]
+    fn an_event_names_the_vault_it_is_for() {
+        let named = |link: &str| {
+            let (name, p) = link_event(&cfg(), &parse(link, false).unwrap()).unwrap();
+            vault_named_by(name, &p)
+        };
+        for link in [
+            "jasper://open?vault=abc123&file=A",
+            "jasper://new?vault=abc123&name=X",
+            "jasper://search?vault=abc123&query=x",
+            "jasper://daily?vault=abc123",
+        ] {
+            assert_eq!(named(link).as_deref(), Some("abc123"), "{link}");
+        }
+        assert_eq!(named("jasper://open?file=A"), None);
+        assert_eq!(
+            vault_named_by("cli://open-vault", "\"abc123\"").as_deref(),
+            Some("abc123")
+        );
+        // Follows an open-vault in its batch; it does not choose the window.
+        let open_file = r#"{"vault_id":"abc123","rel_path":"A.md"}"#;
+        assert_eq!(vault_named_by("cli://open-file", open_file), None);
+        assert_eq!(vault_named_by(DEEP_LINK_EVENT, "not json"), None);
+    }
+
+    #[test]
+    fn links_to_several_vaults_are_grouped_by_window_in_order() {
+        let ev = |id: &str| (DEEP_LINK_EVENT, format!(r#"{{"vault_id":"{id}"}}"#));
+        let groups = group_by_target(vec![ev("a"), ev("b"), ev("a2")], |(n, p)| {
+            vault_named_by(n, p).unwrap()[..1].to_owned()
+        });
+        assert_eq!(groups, vec![vec![ev("a"), ev("a2")], vec![ev("b")]]);
+        assert!(group_by_target(Vec::new(), |_| String::new()).is_empty());
     }
 
     #[test]

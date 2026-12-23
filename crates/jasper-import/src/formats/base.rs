@@ -106,7 +106,7 @@ pub struct ImporterBase {
 /// What an occupied attachment path holds, compared with the attachment
 /// about to be written (the reference's `AttachmentVerdict`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AttachmentVerdict {
+pub(crate) enum AttachmentVerdict {
     /// These exact bytes: share the file.
     Same,
     /// This attachment as an earlier import wrote it, older than the source.
@@ -279,6 +279,26 @@ impl ImporterBase {
     /// A free path for `name` under `parent`, appending ` 2`, ` 3`...
     /// style suffixes (before the extension) until untaken.
     pub fn unique_path(&self, vault: &dyn VaultWriter, parent: &str, name: &str) -> String {
+        let (stem, ext) = match name.rfind('.') {
+            Some(idx) if idx > 0 => (&name[..idx], &name[idx..]),
+            _ => (name, ""),
+        };
+        self.unique_path_for(vault, parent, stem, ext)
+    }
+
+    /// [`unique_path`](Self::unique_path) for a folder: what follows a dot
+    /// in its name is no extension, so the suffix goes last.
+    pub fn unique_folder_path(&self, vault: &dyn VaultWriter, parent: &str, name: &str) -> String {
+        self.unique_path_for(vault, parent, name, "")
+    }
+
+    fn unique_path_for(
+        &self,
+        vault: &dyn VaultWriter,
+        parent: &str,
+        stem: &str,
+        ext: &str,
+    ) -> String {
         let at = |candidate: &str| -> String {
             if parent.is_empty() {
                 candidate.to_string()
@@ -287,15 +307,11 @@ impl ImporterBase {
             }
         };
 
-        let candidate = at(name);
+        let candidate = at(&format!("{stem}{ext}"));
         if !self.is_taken(vault, &candidate) {
             return candidate;
         }
 
-        let (stem, ext) = match name.rfind('.') {
-            Some(idx) if idx > 0 => (&name[..idx], &name[idx..]),
-            _ => (name, ""),
-        };
         let start = self
             .next_suffix
             .lock()
@@ -546,7 +562,7 @@ impl ImporterBase {
         bytes: &[u8],
         times: FileTimes,
     ) -> Result<Option<String>> {
-        let clean = util::sanitize_file_name(name, folder);
+        let clean = util::sanitize_attachment_name(name, folder);
         let at = |candidate: &str| -> String {
             if folder.is_empty() {
                 candidate.to_string()
@@ -619,7 +635,7 @@ impl ImporterBase {
     }
 
     /// Judge a file already at an attachment's path.
-    fn attachment_verdict(
+    pub(crate) fn attachment_verdict(
         &self,
         vault: &dyn VaultWriter,
         path: &str,
@@ -811,6 +827,34 @@ mod tests {
             .unwrap();
         assert_ne!(first, different);
         assert_eq!(vault.file_count(), files + 1);
+    }
+
+    #[test]
+    fn long_attachment_names_keep_their_extension() {
+        // 81 CJK characters plus `.pdf` is 247 bytes: legal on disk, over
+        // the vault's name budget.
+        let base = make_base(DuplicateHandling::CreateCopy);
+        let vault = MemoryVaultWriter::new();
+        let ctx = ImportContext::new();
+        let name = format!("{}.pdf", "\u{6587}".repeat(81));
+        let write = |bytes: &[u8]| {
+            base.write_attachment(&ctx, &vault, "Media", &name, bytes, FileTimes::default())
+                .unwrap()
+                .unwrap()
+        };
+        let first = write(b"one");
+        assert_eq!(first, format!("Media/{}.pdf", "\u{6587}".repeat(78)));
+        // A different file of that name gets a sibling, not a cut name.
+        let second = write(b"two");
+        assert_eq!(second, format!("Media/{} 1.pdf", "\u{6587}".repeat(78)));
+
+        // What follows a dot is not always an extension.
+        let sentence = format!("One. {}", "word ".repeat(60));
+        let path = base
+            .write_attachment(&ctx, &vault, "", &sentence, b"x", FileTimes::default())
+            .unwrap()
+            .unwrap();
+        assert!(path.starts_with("One. word") && path.len() <= 240, "{path}");
     }
 
     #[test]

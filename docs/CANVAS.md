@@ -131,7 +131,7 @@ Workspace Leaf (_loadCanvasTab in view_mounts.js)
 
 ### Undo/Redo & HD PNG Export (`canvas_undo.js`, `canvas_export.js`)
 - **Undo/Redo**: Deep-clones `{ nodes, edges, _extra }` snapshots up to `MAX_UNDO_DEPTH = 50`, preserving selection and `_extra` forward-compat metadata across undo/redo.
-- **PNG Export (`exportCanvasPng`)**: Renders groups, Bezier edges, arrowheads, edge labels, card backgrounds, loaded `img.canvas-media-img` images, and wrapped text onto a 2× offscreen `<canvas>` using the active theme's CSS tokens (`--canvas-bg`, `--canvas-card-bg`, `--canvas-card-border`, `--canvas-group-fill`, `--canvas-group-stroke`, `--canvas-edge`, `--text`, `--font-ui`).
+- **PNG Export (`exportCanvasPng`)**: Renders groups, Bezier edges, arrowheads, edge labels, card backgrounds, image cards (decoded from the file's bytes, since the cross-origin `<img>` would taint the canvas; an image that cannot be decoded shows its file name), and wrapped text onto a 2× offscreen `<canvas>` using the active theme's CSS tokens (`--canvas-bg`, `--canvas-card-bg`, `--canvas-card-border`, `--canvas-group-fill`, `--canvas-group-stroke`, `--canvas-edge`, `--text`, `--font-ui`).
 
 ---
 

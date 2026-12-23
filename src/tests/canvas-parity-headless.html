@@ -111,7 +111,7 @@ window.showContextMenu = (_x, _y, items) => {
 <script>
 'use strict';
 
-(() => {
+(async () => {
   localStorage.clear();
   const stage = document.getElementById('stage');
   const scene = document.getElementById('scene');
@@ -336,6 +336,171 @@ window.showContextMenu = (_x, _y, items) => {
   assert('15. per-canvas viewport persistence restores camera & Shift+1 triggers fit', restoredVp && typeof pCs._animRaf === 'number');
 
   disposeCanvasLeaf('leaf-persist');
+
+  // ── Bug hunt 2026-12-23. Each check gets its own board on leaf-1.
+  window.state.workspace.root.id = 'leaf-1';
+  const tab = window.state.workspace.root.tabs[0];
+  const fresh = (nodes, edges) => {
+    window.hideContextMenu();
+    disposeCanvasLeaf('leaf-1');
+    mountCanvasScene('leaf-1', scene, stage, { nodes, edges: edges || [] }, { filePath: 'Fix.canvas' });
+    const s = _canvasStateFor('leaf-1');
+    Object.assign(s.view, { offsetX: 0, offsetY: 0, scale: 1 });
+    drawCanvasScene(s);
+    tab.dirty = false;
+    return s;
+  };
+  const card = (id, x, y, more) => ({ id, type: 'text', x, y, width: 100, height: 60, text: id, color: null, ...more });
+  const menuBtn = (title) => scene.querySelector(`.canvas-menu button[title="${title}"]`);
+  const ctxItem = (label) => window.__lastCtxItems.find(i => i && i.label === label);
+  const check = async (label, fn) => {
+    try { const r = await fn(); assert(label, r === true, r === true ? '' : JSON.stringify(r)); } catch (e) { assert(label, false, String(e)); }
+  };
+
+  const paste = (text) => {
+    const data = new DataTransfer();
+    data.setData('text/plain', text);
+    window.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  };
+  await check('16. pasted text and links win over the last copied card', () => {
+    const s = fresh([card('a', 0, 0)]);
+    s._selection = new Set(s.model.nodes);
+    _canvasCopySelection(s);
+    const payload = JSON.stringify(_canvasBuildClipboardPayload(s));
+    paste('https://example.com/page');
+    paste('some words');
+    paste(payload);
+    const added = s.model.nodes.slice(1).map(n => `${n.type}:${n.url || n.text}`).join(' | ');
+    return added === 'link:https://example.com/page | text:some words | text:a' || added;
+  });
+
+  await check('17. the selection toolbar works on the live card after an undo', () => {
+    const s = fresh([card('a', 200, 200)]);
+    s._selection = new Set(s.model.nodes);
+    drawCanvasScene(s);
+    const pick = (n) => { menuBtn('Color').click(); scene.querySelector(`.canvas-submenu .mod-canvas-color-${n}`).click(); };
+    pick(1);
+    _canvasUndo('leaf-1');
+    if (!scene.querySelector('.canvas-submenu')) menuBtn('Color').click();
+    scene.querySelector('.canvas-submenu .mod-canvas-color-4').click();
+    return s.model.nodes[0].color === '4' || s.model.nodes[0].color;
+  });
+  await check('18. the edge toolbar works on the live edge after an undo', () => {
+    const s = fresh([card('a', 0, 200), card('b', 400, 200)], [{ id: 'e', fromNode: 'a', toNode: 'b', fromEnd: 'none', toEnd: 'arrow' }]);
+    s._selectedEdgeId = 'e';
+    drawCanvasScene(s);
+    menuBtn('Toggle start arrow').click();
+    _canvasUndo('leaf-1');
+    menuBtn('Toggle start arrow').click();
+    return s.model.edges[0].fromEnd === 'arrow' || s.model.edges[0].fromEnd;
+  });
+
+  await check('19. bring to front / send to back are saved and can be undone', () => {
+    const s = fresh([card('a', 0, 0), card('b', 20, 20)]);
+    const order = () => JSON.parse(serializeCanvasModel(s)).nodes.map(n => n.id).join('');
+    const open = (id) => _openCanvasContextMenu('leaf-1', s, { clientX: 5, clientY: 5 }, s.model.nodes.find(n => n.id === id), null);
+    const got = [];
+    open('a'); ctxItem('Bring to front').action();
+    got.push(tab.dirty, order());
+    _canvasUndo('leaf-1');
+    got.push(order());
+    tab.dirty = false;
+    open('b'); ctxItem('Send to back').action();
+    got.push(tab.dirty, order());
+    return got.join() === 'true,ba,ab,true,ba' || got;
+  });
+
+  await check('20. an inline prompt gives way to the toolbar on submit and Escape, not on a refused value', () => {
+    const s = fresh([
+      { id: 'g', type: 'group', x: 100, y: 100, width: 200, height: 100, label: 'Old' },
+      { id: 'l', type: 'link', x: 100, y: 300, width: 200, height: 100, url: 'https://a.example/' },
+      { id: 'f', type: 'file', x: 400, y: 300, width: 200, height: 100, file: 'Notes/Note.md' },
+    ]);
+    const form = () => scene.querySelector('.canvas-inline-prompt');
+    const open = (id, title) => { s._selection = new Set([s.model.nodes.find(n => n.id === id)]); drawCanvasScene(s); menuBtn(title).click(); };
+    const submit = (v) => { form().querySelector('input').value = v; form().dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); };
+    const escape = () => form().querySelector('input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    const closed = () => !form() && !!menuBtn('Duplicate');
+    const got = [];
+    open('g', 'Edit label'); submit('New'); got.push(closed() && s.model.nodes[0].label === 'New');
+    if (form()) scene.querySelector('.canvas-menu-container').textContent = '';
+    open('g', 'Edit label'); escape(); got.push(closed());
+    open('l', 'Edit URL'); submit('not a url'); drawCanvasScene(s); got.push(!!form());
+    submit('https://b.example/'); got.push(closed() && s.model.nodes[1].url === 'https://b.example/');
+    open('f', 'Edit subpath'); escape(); got.push(closed());
+    if (form()) scene.querySelector('.canvas-menu-container').textContent = '';
+    open('f', 'Edit subpath'); submit('#Part'); got.push(closed() && s.model.nodes[2].subpath === '#Part');
+    return got.every(Boolean) || got;
+  });
+
+  await check('21. the edge-drop menu offers the notes the source note links to', async () => {
+    window.__TAURI__ = {};
+    const s = fresh([{ id: 'f', type: 'file', x: 0, y: 0, width: 200, height: 100, file: 'Notes/Src.md' }]);
+    const menu = document.getElementById('context-menu');
+    const openWith = async (text) => {
+      window.api.readFile = () => Promise.resolve(text);
+      _openCanvasEdgeDropMenu('leaf-1', s, { fromNode: s.model.nodes[0], fromSide: 'right' }, 500, 400);
+      const base = menu.childElementCount;
+      await new Promise(r => setTimeout(r, 0));
+      return Array.from(menu.children).slice(base).map(el => el.tagName + ':' + el.textContent).join();
+    };
+    const got = [await openWith('see [[Note]], [[Notes/Note.md]] and [[Missing]]'), await openWith('only [[Missing]]')];
+    // A menu opened while the note is still being read is not this one's.
+    window.api.readFile = () => Promise.resolve('see [[Note]]');
+    _openCanvasEdgeDropMenu('leaf-1', s, { fromNode: s.model.nodes[0], fromSide: 'right' }, 500, 400);
+    window.showContextMenu(5, 5, [{ label: 'Other', action() {} }]);
+    await new Promise(r => setTimeout(r, 0));
+    got.push(menu.textContent);
+    delete window.api.readFile;
+    delete window.__TAURI__;
+    return got.join('|') === 'DIV:,BUTTON:Note||Other' || got;
+  });
+
+  await check('22. swapping an image card to a note drops the image proportions', () => {
+    const s = fresh([{ id: 'f', type: 'file', x: 0, y: 0, width: 200, height: 100, file: 'Assets/bg.png' }]);
+    s.model.nodes[0]._aspectRatio = 1;
+    window.openQuickSwitcher = (o) => o.onPick(window.VAULT[0]);
+    _canvasSwapNodeFile('leaf-1', s, s.model.nodes[0]);
+    delete window.openQuickSwitcher;
+    const n = s.model.nodes[0];
+    return (n.file === 'Notes/Note.md' && n._aspectRatio === 0) || n;
+  });
+
+  await check('23. PNG export draws an image card whose <img> is from another origin', async () => {
+    const red = document.createElement('canvas');
+    red.width = red.height = 8;
+    red.getContext('2d').fillStyle = '#ff0000';
+    red.getContext('2d').fillRect(0, 0, 8, 8);
+    const png = await new Promise(r => red.toBlob(r, 'image/png'));
+    const s = fresh([
+      { id: 'i', type: 'file', x: 0, y: 0, width: 100, height: 100, file: 'Assets/bg.png' },
+      { id: 'broken', type: 'file', x: 200, y: 0, width: 100, height: 100, file: 'Assets/gone.png' },
+    ]);
+    const img = new Image();
+    img.className = 'canvas-media-img';
+    img.src = `http://localhost:${location.port}/tests/fixtures/canvas-red.png`;
+    await new Promise((res, rej) => { img.onload = res; img.onerror = () => rej(new Error('fixture image')); });
+    s._nodeEls.get('i').querySelector('.canvas-node-content').appendChild(img);
+    window.api.readFileBinary = async (p) => {
+      if (p !== 'Assets/bg.png') throw new Error('gone');
+      return new Uint8Array(await png.arrayBuffer());
+    };
+    let href = null;
+    const click = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () { href = this.href; };
+    try { await exportCanvasPng('leaf-1', 'x.png'); } finally { HTMLAnchorElement.prototype.click = click; }
+    const out = new Image();
+    out.src = href;
+    await out.decode();
+    const c = document.createElement('canvas');
+    c.width = out.width; c.height = out.height;
+    c.getContext('2d').drawImage(out, 0, 0);
+    // Card center (50, 50), 40 px padding, scale 2.
+    const px = Array.from(c.getContext('2d').getImageData(180, 180, 1, 1).data).join();
+    return px === '255,0,0,255' || px;
+  });
+
+  disposeCanvasLeaf('leaf-1');
   printResults();
 })();
 </script>

@@ -78,7 +78,7 @@ async function _installFromCatalog(entry, update) {
       }
     }
     if (typeof _shutdownPlugins === 'function') await _shutdownPlugins();
-    if (typeof _bootPlugins === 'function') await _bootPlugins(state.settings?.vault_path || '');
+    if (typeof _bootPlugins === 'function') await _bootPlugins();
     showToast(update
       ? I18n.t('settings.community_plugins.updated_toast', { name: entry.name, version: manifest.version || update.latest })
       : I18n.t('settings.community_plugins.installed_toast', { name: manifest.name || entry.name }));

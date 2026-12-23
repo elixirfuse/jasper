@@ -134,6 +134,7 @@ function _setVaultConfigKey(k, v) {
 }
 async function reloadVaultTree() { invokeLog.push({ cmd: 'reloadVaultTree', args: {} }); }
 
+let periodicGate = null; // while an array: holds list_periodic_notes answers
 window.__TAURI__ = {
   core: {
     invoke(cmd, args) {
@@ -159,6 +160,7 @@ window.__TAURI__ = {
         case 'navigate_periodic_note':
           return Promise.resolve(navStubResult);
         case 'list_periodic_notes':
+          if (periodicGate) return new Promise(r => { periodicGate.push(() => r([])); });
           return Promise.resolve(existingListByPeriod[args.period] || []);
         default:
           return Promise.resolve(null);
@@ -274,6 +276,25 @@ const tick = (ms = 25) => new Promise(r => setTimeout(r, ms));
   const named = formatPeriodicPreview('monthly', 'MMMM MMM dddd ddd', sep1);
   assert('periodic preview uses English names under a German UI',
     named === 'September Sep Tuesday Tue', named);
+  // The preview and the calendar marks must equal the names Rust writes
+  // (periodic_notes/tests.rs holds the same cases).
+  const plain = formatPeriodicPreview('daily', 'Journal YYYY-MM-DD HH', new Date(2026, 11, 23, 14, 47));
+  assert('file names keep letters that are only template tokens',
+    plain === 'Journal 2026-12-23 00', plain);
+  const weekNames = (fmt, y, m, d) => [...new Set([0, 1, 2, 3, 4, 5, 6]
+    .map(i => formatPeriodicPreview('weekly', fmt, new Date(y, m, d + i))))].join(',');
+  for (const [first, fmt, start, want] of [
+    ['sunday', 'GGGG/MM/[W]WW', [2026, 10, 30], '2026/11/W49'],
+    ['monday', 'GGGG/MM/[W]WW', [2026, 10, 30], '2026/11/W49'],
+    ['saturday', 'YYYY-[W]WW', [2024, 11, 30], '2025-W01'],
+    ['sunday', 'gggg/MM/[W]ww', [2026, 10, 29], '2026/11/W49'],
+    ['sunday', 'YYYY-[W]ww', [2026, 11, 27], '2027-W01'],
+    ['sunday', 'gggg-[W]WW', [2026, 11, 28], '2026-W53'],
+  ]) {
+    state.settings.first_day_of_week = first;
+    const got = weekNames(fmt, ...start);
+    assert(`a week has one name on all its days (${fmt}, ${first})`, got === want, got);
+  }
   state.settings.locale = 'en-US';
   state.settings.first_day_of_week = 'auto';
   invokeLog.length = 0;
@@ -367,6 +388,24 @@ const tick = (ms = 25) => new Promise(r => setTimeout(r, ms));
   await tick();
   assert('clicking Q2 in sidebar opens 2026-Q2',
     opened.some(o => o.rel === 'Journal/Quarterly/2026-Q2.md'), JSON.stringify(opened));
+
+  // Two quick month changes whose answers arrive in the wrong order.
+  await tick();
+  periodicGate = [];
+  const next = () => sbBody.querySelector('[data-periodic-cal="next"]').click();
+  next();                                  // January 2027
+  const january = periodicGate.splice(0);
+  next();                                  // February 2027
+  const february = periodicGate.splice(0);
+  february.forEach(f => f());
+  await tick();
+  january.forEach(f => f());
+  await tick();
+  periodicGate = null;
+  const calMonth = sbBody.querySelector('.periodic-cal-month').dataset.periodicDate;
+  const firstInside = sbBody.querySelector('.periodic-day-btn:not(.is-outside)').dataset.periodicDate;
+  assert('calendar shows one month after fast clicks', january.length === 4 && february.length === 4
+    && calMonth === '2027-02-01' && firstInside === '2027-02-01', `${calMonth} / ${firstInside}`);
 
   finish();
 })();

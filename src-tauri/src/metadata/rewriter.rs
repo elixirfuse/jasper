@@ -5,8 +5,9 @@ use crate::fsio::atomic_write;
 use crate::fsio::collect_canvas_files;
 use crate::fsio::collect_md_files;
 use crate::fsio::MAX_TEXT_FILE_SIZE;
-use crate::parse::scanner::{scan, Span};
-use jasper_core::link_resolver::LinkIndex;
+use crate::parse::scanner::{scan, split_alias, Span};
+use jasper_core::link_resolver::{basename, norm, without_ext, LinkIndex};
+use jasper_core::vault_io::collect_all_files;
 
 /// Result of a [`rewrite_links`] pass.
 #[derive(Debug, Clone, PartialEq)]
@@ -42,16 +43,18 @@ pub enum RewriteError {
 /// Rewrite `[[…]]`-style wikilinks across the vault after a rename, matching
 /// Obsidian's behaviour (#6b):
 ///
-/// - **File rename** (`Folder/Note.md` → `Folder/Renamed.md`): rewrite both the
-///   stem-form link `[[Note]]` → `[[Renamed]]` AND the path-form link
-///   `[[Folder/Note]]` → `[[Folder/Renamed]]` (with aliases / `#heading` /
-///   `^block` / `![[embed]]` preserved).
-/// - **Folder rename** (`Folder` → `Archive`): rewrite the folder prefix of
-///   path-form links, `[[Folder/Note]]` → `[[Archive/Note]]`, without touching a
-///   stem-form `[[Folder]]` that happens to name a *note*.
+/// - **File rename** (`Folder/Note.md` → `Folder/Renamed.md`, attachments and
+///   canvases too): every link that opened the file keeps opening it, in the
+///   form it was written in: `[[Note]]` → `[[Renamed]]`, `[[Note.md]]` →
+///   `[[Renamed.md]]`, `[[Folder/Note]]` → `[[Folder/Renamed]]` (with aliases /
+///   `#heading` / `^block` / `![[embed]]` preserved).
+/// - **Folder rename** (`Folder` → `Archive`): `[[Folder/Note]]` →
+///   `[[Archive/Note]]`, without touching a stem-form `[[Folder]]` that happens
+///   to name a *note*, or a link that still opens the moved file.
 ///
-/// Skips code spans/fences via the shared scanner. Matching is
-/// case-insensitive, matching [`resolve_target`](super::resolver::resolve_target).
+/// Whether a link means the renamed file is asked of the resolver every other
+/// part of the app uses, never read off the link's text.
+/// Skips code spans/fences via the shared scanner.
 ///
 /// Notes over [`MAX_TEXT_FILE_SIZE`] are skipped whole and their links left
 /// as written: the file is never read, let alone rewritten. This matches the
@@ -62,8 +65,6 @@ pub fn rewrite_links(
     old_rel: &str,
     new_rel: &str,
 ) -> Result<RewriteReport, RewriteError> {
-    // A markdown file carries the `.md` extension; a folder does not. That tells
-    // a file rename (stem + path-form) apart from a folder rename (prefix-form).
     // Maps a link's bare target to its replacement (or `None` to leave it).
     type Matcher<'a> = Box<dyn Fn(&str) -> Option<String> + 'a>;
     let empty = RewriteReport {
@@ -71,21 +72,37 @@ pub fn rewrite_links(
         touched_files: Vec::new(),
         failed_files: Vec::new(),
     };
-    let old_stem = stem_of(old_rel);
-    if old_rel.is_empty() || (has_md_ext(old_rel) && old_stem.is_empty()) {
+    let is_note = has_md_ext(old_rel);
+    if old_rel.is_empty() || (is_note && stem_of(old_rel).is_empty()) {
         return Ok(empty);
     }
     let md_files = collect_md_files(root);
+    // The rename is already on disk, which tells an attachment from a folder.
+    let is_file = is_note || root.join(new_rel).is_file();
 
     // What links meant before the rename and what they mean now. Text alone
     // is not enough: `[[Note]]` may name another note called Note, and the new
     // name may already be taken by one that is closer to the vault root.
-    let mut now: Vec<String> = md_files
-        .iter()
-        .chain(&collect_canvas_files(root))
-        .filter_map(|abs| abs.strip_prefix(root).ok())
-        .map(|rel| rel.to_string_lossy().replace('\\', "/"))
-        .collect();
+    // Notes and canvases are enough to tell for a note, as they win over other
+    // files; an attachment, or a folder that may hold some, needs every file.
+    let mut now: Vec<String> = if is_note {
+        md_files
+            .iter()
+            .chain(&collect_canvas_files(root))
+            .filter_map(|abs| abs.strip_prefix(root).ok())
+            .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+            .collect()
+    } else {
+        // A caller that has not moved the folder yet gets the same answer.
+        let old_prefix = format!("{old_rel}/");
+        collect_all_files(root)
+            .into_iter()
+            .map(|rel| match rel.strip_prefix(&old_prefix) {
+                Some(rest) => format!("{new_rel}/{rest}"),
+                None => rel,
+            })
+            .collect()
+    };
     let new_prefix = format!("{new_rel}/");
     let mut before: Vec<String> = now
         .iter()
@@ -95,7 +112,7 @@ pub fn rewrite_links(
             None => rel.clone(),
         })
         .collect();
-    if has_md_ext(old_rel) {
+    if is_file {
         before.push(old_rel.to_owned());
         if !now.iter().any(|rel| rel == new_rel) {
             now.push(new_rel.to_owned());
@@ -105,41 +122,41 @@ pub fn rewrite_links(
     let now = LinkIndex::new(&now);
     let old_rel_l = old_rel.to_lowercase();
 
-    let matcher: Matcher = if has_md_ext(old_rel) {
-        let new_stem = stem_of(new_rel);
-        let old_stem_l = old_stem.to_lowercase();
-        // Path-form links carry no extension: `[[Folder/Note]]` resolves to
-        // `Folder/Note.md`, so compare against the rel path minus `.md`.
-        let old_path_l = strip_md_ext(old_rel).to_lowercase();
-        let new_path = strip_md_ext(new_rel);
+    let matcher: Matcher = if is_file {
+        let old_name = norm(basename(old_rel));
+        let old_stem = norm(stem_of(old_rel));
+        let same_stem = stem_of(old_rel) == stem_of(new_rel);
         Box::new(move |bare| {
-            let bl = bare.to_lowercase();
-            let by_stem = bl == old_stem_l;
-            if !by_stem && bl != old_path_l {
+            // Every form that can name the file ends in its name or its stem.
+            // Looked up first: the resolver scans all paths for a link that
+            // resolves to nothing.
+            let name = norm(basename(bare));
+            if name != old_name && name != old_stem {
                 return None;
             }
             if before.resolve(bare)?.to_lowercase() != old_rel_l {
                 return None;
             }
-            if !by_stem {
-                return Some(new_path.to_owned());
+            // A move keeps the name, so the link may be right as written.
+            if same_stem && now.resolve(bare).as_deref() == Some(new_rel) {
+                return None;
             }
-            if now.resolve(new_stem).as_deref() != Some(new_rel) {
-                return Some(new_path.to_owned());
-            }
-            // A move keeps the name, so the link is still right as written.
-            (new_stem != old_stem).then(|| new_stem.to_owned())
+            Some(link_to(&now, new_rel, name == old_name, bare.contains('/')))
         })
     } else {
-        // Folder rename: rewrite path-form links under the `old_rel/` prefix.
-        let prefix_l = format!("{old_rel_l}/");
+        // Folder rename: links to any file under the `old_rel/` prefix.
         Box::new(move |bare| {
-            let rest = strip_prefix_ci(bare, old_rel, &old_rel_l)?;
-            // An unresolved link into the folder follows it too.
-            match before.resolve(bare) {
-                Some(hit) if !hit.to_lowercase().starts_with(&prefix_l) => None,
-                _ => Some(format!("{new_rel}{rest}")),
+            let Some(hit) = before.resolve(bare) else {
+                // An unresolved link into the folder follows it too.
+                return strip_prefix_ci(bare, old_rel, &old_rel_l)
+                    .map(|rest| format!("{new_rel}{rest}"));
+            };
+            let moved = format!("{new_rel}{}", strip_prefix_ci(&hit, old_rel, &old_rel_l)?);
+            if now.resolve(bare).as_deref() == Some(&moved) {
+                return None;
             }
+            let with_ext = norm(basename(bare)) == norm(basename(&hit));
+            Some(link_to(&now, &moved, with_ext, true))
         })
     };
     let matcher = |bare: &str| matcher(bare).filter(|new| new != bare);
@@ -191,6 +208,18 @@ pub fn rewrite_links(
         touched_files,
         failed_files,
     })
+}
+
+/// How a link to `rel` is written: with or without its extension, by name or by
+/// path. A form that would open another file (or none) gives way to a longer one.
+fn link_to(now: &LinkIndex, rel: &str, with_ext: bool, by_path: bool) -> String {
+    let short = if with_ext { rel } else { without_ext(rel) };
+    [(!by_path).then(|| basename(short)), Some(short)]
+        .into_iter()
+        .flatten()
+        .find(|form| now.resolve(form).as_deref() == Some(rel))
+        .unwrap_or(rel)
+        .to_owned()
 }
 
 fn rewrite_canvas_files(
@@ -313,10 +342,8 @@ pub(crate) fn rewrite_links_matcher(
             Span::Text(t) => out.push_str(t),
             Span::Tag { .. } => {}
             Span::Link(link) => {
-                let (target, rest) = match link.inner.find('|') {
-                    Some(pipe) => (&link.inner[..pipe], &link.inner[pipe..]),
-                    None => (link.inner, ""),
-                };
+                let target = split_alias(link.inner).0;
+                let rest = &link.inner[target.len()..];
                 let bare = strip_link_suffix(target);
                 let sub = suffix_after_bare(target, bare);
                 if let Some(new_bare) = decide(bare, sub) {
@@ -356,17 +383,6 @@ fn has_md_ext(rel: &str) -> bool {
         .and_then(|e| e.to_str())
         .map(|e| e.eq_ignore_ascii_case("md"))
         .unwrap_or(false)
-}
-
-/// `rel` with a trailing case-insensitive `.md` removed (the path-form a
-/// wikilink uses: `Folder/Note.md` → `Folder/Note`).
-fn strip_md_ext(rel: &str) -> &str {
-    // `get`: three bytes from the end need not be a character boundary.
-    let cut = rel.len().saturating_sub(3);
-    match rel.get(cut..) {
-        Some(ext) if ext.eq_ignore_ascii_case(".md") => &rel[..cut],
-        _ => rel,
-    }
 }
 
 fn stem_of(rel: &str) -> &str {
@@ -424,11 +440,9 @@ pub(crate) fn rewrite_text_with(
         // Tags overlap Text and are already emitted through it — ignore.
         Span::Tag { .. } => {}
         Span::Link(link) => {
-            // Split alias (`|…`); keep `rest` (with its leading `|`) verbatim.
-            let (target, rest) = match link.inner.find('|') {
-                Some(pipe) => (&link.inner[..pipe], &link.inner[pipe..]),
-                None => (link.inner, ""),
-            };
+            // Keep `rest` (the alias with its `|`, or `\|` in a table) verbatim.
+            let target = split_alias(link.inner).0;
+            let rest = &link.inner[target.len()..];
             let bare = strip_link_suffix(target);
             if let Some(new_bare) = replace(bare) {
                 let opener = if link.is_embed { "![[" } else { "[[" };

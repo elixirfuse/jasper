@@ -9,7 +9,9 @@
 pub mod context;
 pub mod error;
 pub mod formats;
+pub mod html_render;
 pub mod markdown;
+mod md_links;
 pub mod options;
 pub mod reader;
 pub mod sink;

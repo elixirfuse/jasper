@@ -480,3 +480,27 @@ fn a_restart_between_cycles_changes_nothing() {
     assert_eq!(ran(b.sync(&store)).downloaded, 1);
     assert_eq!(b.text(NOTE), "changed\n");
 }
+
+#[test]
+fn a_rename_right_after_a_sync_keeps_its_history_too() {
+    let (store, mut a, mut b) = pair();
+    a.seed(&mut b, &store, "notes/keep.md", "keep\n");
+    a.write("Untitled.md", "same text\n");
+    a.advance(FLUX_WINDOW_MS);
+    a.sync_now(&store, false);
+    let at = |name: &str| a.io.root.join(name);
+    std::fs::rename(at("Untitled.md"), at("Plan.md")).unwrap();
+    // An unrelated new note does not wait.
+    a.edit("notes/other.md", "other\n");
+    a.advance(6_000);
+    let report = ran(a.sync_now(&store, false));
+    assert_eq!(
+        (report.uploaded, report.deleted, report.retry_soon),
+        (1, 0, true)
+    );
+    a.advance(6_000);
+    let report = ran(a.sync_now(&store, false));
+    assert_eq!((report.uploaded, report.deleted), (1, 1));
+    let history = versions(&store, &a.settings.device_id, "Plan.md");
+    assert_eq!(history[0].1.prev_path.as_deref(), Some("Untitled.md"));
+}

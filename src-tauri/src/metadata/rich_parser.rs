@@ -4,7 +4,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 
-use crate::parse::scanner::{scan, Span};
+use crate::parse::scanner::{scan, split_alias, Span};
 
 use super::cache::types::{
     BlockCache, HeadingCache, ListItemCache, PosLoc, PosSpan, RichLinkCache, SectionCache, TagCache,
@@ -138,7 +138,7 @@ fn parse_frontmatter_span(idx: &LineIndex<'_>) -> Option<(String, PosSpan, usize
     None
 }
 
-fn fence_opener(trimmed_start: &str) -> Option<(u8, usize)> {
+pub(crate) fn fence_opener(trimmed_start: &str) -> Option<(u8, usize)> {
     let b = trimmed_start.as_bytes();
     let ch = *b.first()?;
     if ch != b'`' && ch != b'~' {
@@ -154,7 +154,7 @@ fn fence_opener(trimmed_start: &str) -> Option<(u8, usize)> {
     Some((ch, len))
 }
 
-fn is_fence_closer(trimmed_start: &str, ch: u8, min_len: usize) -> bool {
+pub(crate) fn is_fence_closer(trimmed_start: &str, ch: u8, min_len: usize) -> bool {
     let b = trimmed_start.as_bytes();
     let len = b.iter().take_while(|&&c| c == ch).count();
     len >= min_len && trimmed_start[len..].trim().is_empty()
@@ -288,10 +288,8 @@ pub(crate) fn extract_rich(content: &str) -> RichMetadata {
     let mut rich_tags = Vec::new();
     scan(body, |span| match span {
         Span::Link(link) => {
-            let (target, display) = match link.inner.find('|') {
-                Some(pipe) => (link.inner[..pipe].trim(), link.inner[pipe + 1..].trim()),
-                None => (link.inner.trim(), link.inner.trim()),
-            };
+            let (target, alias) = split_alias(link.inner);
+            let (target, display) = (target.trim(), alias.unwrap_or(target).trim());
             if target.is_empty() {
                 return;
             }

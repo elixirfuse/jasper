@@ -112,19 +112,14 @@ pub fn sync_restore(
     restore(app, state, &rel, bytes)
 }
 
-/// Bring back a deleted file: the last version before its deletion.
+/// Bring back a deleted file as it was just before its deletion.
 #[tauri::command(async)]
 pub fn sync_restore_deleted(app: AppHandle, state: Session, rel: String) -> Result<(), SyncError> {
     let rel = may_sync(&rel)?;
     let store = store(&state)?;
     let devices = devices(&state, store.as_ref())?;
     let page = history::list(&*store, &devices, &rel, None, 20)?;
-    // The deletion is the newest version; the one before it is the file.
-    let version = page
-        .versions
-        .iter()
-        .find(|version| !version.deleted)
-        .ok_or(SyncError::Missing)?;
+    let version = history::before_deletion(&page.versions).ok_or(SyncError::Missing)?;
     let version = VersionRef {
         path: version.path.clone(),
         id: version.id.clone(),

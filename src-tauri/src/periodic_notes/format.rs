@@ -1,5 +1,7 @@
 //! Moment-style token formatting, validation, and round-trip parsing for Periodic Notes.
 
+use std::cell::Cell;
+
 use jasper_core::security::validate_vault_rel_path;
 
 use super::{CivilDate, Period, PeriodConfig};
@@ -33,10 +35,21 @@ const DAYS_FULL: [&str; 7] = [
 ];
 const DAYS_SHORT: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
+/// Tokens of a note's file name. Adding one renames the notes of every format
+/// that has its letters as plain text (`Journal YYYY-MM-DD` holds an `a`), so
+/// new ones go into `TEMPLATE_TOKENS`. `src/js/ui/periodic_notes.js` mirrors
+/// this list.
 const TOKENS: &[&str] = &[
     "YYYY", "GGGG", "gggg", "MMMM", "dddd", "MMM", "ddd", "YY", "GG", "gg", "MM", "DD", "WW", "ww",
     "HH", "mm", "ss", "M", "D", "W", "w", "Q",
 ];
+
+/// More tokens that only template text (`{{date:...}}`, `{{time:...}}`) has.
+const TEMPLATE_TOKENS: &[&str] = &["Do", "hh", "h", "H", "A", "a"];
+
+/// `match_parts` calls allowed for one file name. Real formats need a few
+/// dozen; a synced format like `WDWD...` would otherwise backtrack for hours.
+const MAX_MATCH_STEPS: u32 = 10_000;
 
 #[derive(Debug, Clone)]
 enum FmtPart {
@@ -75,7 +88,7 @@ pub fn is_valid_periodic_format(fmt: &str) -> bool {
         .any(|c| matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|'))
 }
 
-fn tokenize_format(fmt: &str) -> Vec<FmtPart> {
+fn tokenize_format(fmt: &str, extra: &[&'static str]) -> Vec<FmtPart> {
     let chars: Vec<char> = fmt.chars().collect();
     let mut parts = Vec::new();
     let mut i = 0;
@@ -89,7 +102,12 @@ fn tokenize_format(fmt: &str) -> Vec<FmtPart> {
             }
         }
         let rest: String = chars[i..].iter().collect();
-        if let Some(&tok) = TOKENS.iter().find(|&&t| rest.starts_with(t)) {
+        if let Some(&tok) = TOKENS
+            .iter()
+            .chain(extra)
+            .filter(|&&t| rest.starts_with(t))
+            .max_by_key(|t| t.len())
+        {
             parts.push(FmtPart::Token(tok));
             i += tok.chars().count();
         } else {
@@ -105,16 +123,44 @@ fn tokenize_format(fmt: &str) -> Vec<FmtPart> {
     parts
 }
 
-/// Format a date+time using Moment-style tokens. UTF-8 safe (`Vec<char>`).
-pub fn format_datetime(date: CivilDate, hms: (u32, u32, u32), fmt: &str, first_day: u32) -> String {
+/// Format a date+time for template text: the file-name tokens plus 12-hour
+/// time, `H` and `Do`.
+pub fn format_template_datetime(
+    date: CivilDate,
+    hms: (u32, u32, u32),
+    fmt: &str,
+    first_day: u32,
+) -> String {
+    format_parts(&tokenize_format(fmt, TEMPLATE_TOKENS), date, hms, first_day)
+}
+
+fn ordinal(n: u32) -> String {
+    let suffix = match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
+}
+
+/// Fill in Moment-style tokens. UTF-8 safe (`Vec<char>`).
+fn format_parts(
+    parts: &[FmtPart],
+    date: CivilDate,
+    hms: (u32, u32, u32),
+    first_day: u32,
+) -> String {
     let (iso_y, iso_w) = date.iso_week_date();
     let (loc_y, loc_w) = date.locale_week_date(first_day);
     let (hour, min, sec) = hms;
-    let mut out = String::with_capacity(fmt.len() + 8);
-    for part in tokenize_format(fmt) {
+    let hour12 = if hour % 12 == 0 { 12 } else { hour % 12 };
+    let mut out = String::new();
+    for part in parts {
         match part {
-            FmtPart::Literal(s) => out.push_str(&s),
-            FmtPart::Token(tok) => match tok {
+            FmtPart::Literal(s) => out.push_str(s),
+            FmtPart::Token(tok) => match *tok {
                 "YYYY" => out.push_str(&format!("{:04}", date.year)),
                 "YY" => out.push_str(&format!("{:02}", date.year.rem_euclid(100))),
                 "GGGG" => out.push_str(&format!("{:04}", iso_y)),
@@ -137,6 +183,12 @@ pub fn format_datetime(date: CivilDate, hms: (u32, u32, u32), fmt: &str, first_d
                 "HH" => out.push_str(&format!("{:02}", hour)),
                 "mm" => out.push_str(&format!("{:02}", min)),
                 "ss" => out.push_str(&format!("{:02}", sec)),
+                "Do" => out.push_str(&ordinal(date.day)),
+                "hh" => out.push_str(&format!("{:02}", hour12)),
+                "h" => out.push_str(&hour12.to_string()),
+                "H" => out.push_str(&hour.to_string()),
+                "A" => out.push_str(if hour < 12 { "AM" } else { "PM" }),
+                "a" => out.push_str(if hour < 12 { "am" } else { "pm" }),
                 _ => out.push_str(tok),
             },
         }
@@ -144,8 +196,39 @@ pub fn format_datetime(date: CivilDate, hms: (u32, u32, u32), fmt: &str, first_d
     out
 }
 
+/// Format `date` with the file-name tokens.
 pub fn format_date(date: CivilDate, fmt: &str, first_day: u32) -> String {
-    format_datetime(date, (0, 0, 0), fmt, first_day)
+    format_parts(&tokenize_format(fmt, &[]), date, (0, 0, 0), first_day)
+}
+
+/// The name (without folder and `.md`) of the note for the period around
+/// `date`. A week has one name whichever of its days is asked for, also when
+/// the format holds a month, a day or a year that changes within the week:
+/// month and day are those of the week's first day, as in Obsidian. A format
+/// with a year but neither (`YYYY-[W]WW`) uses the day that decides which year
+/// the week counts to, or the first week of a year would take the name of the
+/// first week of the year before.
+fn period_stem(date: CivilDate, fmt: &str, period: Period, first_day: u32) -> String {
+    if period != Period::Weekly {
+        return format_date(date, fmt, first_day);
+    }
+    let parts = tokenize_format(fmt, &[]);
+    let has = |initials: &[char]| {
+        parts
+            .iter()
+            .any(|p| matches!(p, FmtPart::Token(t) if t.starts_with(initials)))
+    };
+    // ISO weeks start on Monday whatever the user's week does.
+    let first_day = if has(&['G', 'W']) { 1 } else { first_day };
+    let start = date.period_start(Period::Weekly, first_day);
+    let day = if has(&['M', 'D', 'd']) {
+        start
+    } else if first_day == 1 {
+        start.add_days(3)
+    } else {
+        start.add_days(6)
+    };
+    format_parts(&parts, day, (0, 0, 0), first_day)
 }
 
 /// Compute `(rel_path, title)` for a periodic note on `date`.
@@ -160,7 +243,7 @@ pub fn resolve_rel_path(
     } else {
         period.default_format()
     };
-    let stem = format_date(date, fmt, first_day).trim().to_owned();
+    let stem = period_stem(date, fmt, period, first_day).trim().to_owned();
     if stem.is_empty() || stem.starts_with('/') || stem.ends_with('/') {
         return Err(VaultError::InvalidPath(
             "invalid formatted periodic note path".into(),
@@ -211,7 +294,12 @@ fn match_parts(
     chars: &[char],
     ci: usize,
     fields: ParsedFields,
+    steps: &Cell<u32>,
 ) -> Option<ParsedFields> {
+    steps.set(steps.get() + 1);
+    if steps.get() > MAX_MATCH_STEPS {
+        return None;
+    }
     if pi == parts.len() {
         return (ci == chars.len()).then_some(fields);
     }
@@ -219,7 +307,7 @@ fn match_parts(
         FmtPart::Literal(lit) => {
             let lchars: Vec<char> = lit.chars().collect();
             if ci + lchars.len() <= chars.len() && chars[ci..ci + lchars.len()] == lchars[..] {
-                match_parts(parts, pi + 1, chars, ci + lchars.len(), fields)
+                match_parts(parts, pi + 1, chars, ci + lchars.len(), fields, steps)
             } else {
                 None
             }
@@ -229,7 +317,7 @@ fn match_parts(
                 for (next_ci, val) in match_digits(chars, ci, min_w, max_w) {
                     let mut next = fields;
                     apply(&mut next, val);
-                    if let Some(done) = match_parts(parts, pi + 1, chars, next_ci, next) {
+                    if let Some(done) = match_parts(parts, pi + 1, chars, next_ci, next, steps) {
                         return Some(done);
                     }
                 }
@@ -262,9 +350,14 @@ fn match_parts(
                         if rest.starts_with(name) {
                             let mut next = fields;
                             next.month = Some(idx as u32 + 1);
-                            if let Some(done) =
-                                match_parts(parts, pi + 1, chars, ci + name.chars().count(), next)
-                            {
+                            if let Some(done) = match_parts(
+                                parts,
+                                pi + 1,
+                                chars,
+                                ci + name.chars().count(),
+                                next,
+                                steps,
+                            ) {
                                 return Some(done);
                             }
                         }
@@ -280,9 +373,14 @@ fn match_parts(
                     let rest: String = chars[ci..].iter().collect();
                     for name in list {
                         if rest.starts_with(name) {
-                            if let Some(done) =
-                                match_parts(parts, pi + 1, chars, ci + name.chars().count(), fields)
-                            {
+                            if let Some(done) = match_parts(
+                                parts,
+                                pi + 1,
+                                chars,
+                                ci + name.chars().count(),
+                                fields,
+                                steps,
+                            ) {
                                 return Some(done);
                             }
                         }
@@ -336,9 +434,9 @@ pub fn parse_periodic_date(
     } else {
         period.default_format()
     };
-    let parts = tokenize_format(fmt);
+    let parts = tokenize_format(fmt, &[]);
     let chars: Vec<char> = stem.chars().collect();
-    let f = match_parts(&parts, 0, &chars, 0, ParsedFields::default())?;
+    let f = match_parts(&parts, 0, &chars, 0, ParsedFields::default(), &Cell::new(0))?;
     let year = f.year.or_else(|| f.yy.map(|y| 2000 + y));
     let candidate = match period {
         Period::Daily => CivilDate::new(year?, f.month?, f.day?),
@@ -366,5 +464,5 @@ pub fn parse_periodic_date(
                 .flatten()
         }
     }?;
-    (format_date(candidate, fmt, first_day) == stem).then_some(candidate)
+    (period_stem(candidate, fmt, period, first_day) == stem).then_some(candidate)
 }

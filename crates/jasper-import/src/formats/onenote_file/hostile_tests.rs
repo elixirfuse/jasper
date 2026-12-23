@@ -293,9 +293,194 @@ fn one_image_referenced_many_times_is_materialized_within_the_asset_budget() {
     assert_eq!(materialized, 4 * PAYLOAD, "copies stop at the budget");
 }
 
+fn data(raw_id: u32, bytes: Vec<u8>) -> PropertyValue {
+    PropertyValue {
+        raw_id,
+        data: Some(bytes),
+        ..Default::default()
+    }
+}
+
+/// A `GUID` in its on-disk byte order.
+fn guid_bytes(guid: &str) -> Vec<u8> {
+    let hex: String = guid.chars().filter(|c| *c != '-').collect();
+    let raw: Vec<u8> = (0..16)
+        .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+        .collect();
+    [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15]
+        .iter()
+        .map(|&i| raw[i])
+        .collect()
+}
+
+#[test]
+fn ink_past_the_section_limit_is_reported_and_the_page_still_maps() {
+    use super::semantic::ink::ink_dimension_id;
+    const POINTS: usize = 4;
+    let mut store = fixture_store();
+    let revision = reparent_page(&mut store, vec![object_id("ink"), object_id("late-ink")]);
+    let mut dimensions = Vec::new();
+    for id in [ink_dimension_id::X, ink_dimension_id::Y] {
+        dimensions.extend(guid_bytes(id));
+        dimensions.extend([0u8; 16]);
+    }
+    // A count (doubled, as every value is), then one delta per coordinate.
+    let mut path = vec![(POINTS * 2 * 2) as u8];
+    path.extend([2u8; POINTS * 2]);
+    for name in ["ink", "late-ink"] {
+        store.graph.objects.push(object(
+            name,
+            jcid::INK_CONTAINER,
+            &revision,
+            vec![references(property::INK_DATA, vec![object_id("ink-data")])],
+        ));
+    }
+    store.graph.objects.extend([
+        object(
+            "ink-data",
+            jcid::INK_DATA_NODE,
+            &revision,
+            vec![references(
+                property::INK_STROKES,
+                vec![object_id("stroke"); 5],
+            )],
+        ),
+        object(
+            "stroke",
+            jcid::INK_STROKE_NODE,
+            &revision,
+            vec![
+                references(
+                    property::INK_STROKE_PROPERTIES,
+                    vec![object_id("stroke-style")],
+                ),
+                data(property::INK_PATH, path),
+            ],
+        ),
+        object(
+            "stroke-style",
+            jcid::STROKE_PROPERTIES_NODE,
+            &revision,
+            vec![data(property::INK_DIMENSIONS, dimensions)],
+        ),
+    ]);
+
+    let map = |max_ink_points: usize| {
+        let options = ReaderOptions {
+            max_ink_points,
+            ..ReaderOptions::default()
+        };
+        let section = map_section(&store, &options).expect("section maps");
+        let page = section
+            .pages
+            .into_iter()
+            .find(|page| {
+                page.direct_content
+                    .iter()
+                    .any(|element| matches!(element, Element::Ink(_)))
+            })
+            .expect("the page keeps its ink");
+        let strokes: Vec<usize> = page
+            .direct_content
+            .iter()
+            .filter_map(|element| match element {
+                Element::Ink(ink) => Some(ink.strokes.len()),
+                _ => None,
+            })
+            .collect();
+        let mut reports = Vec::new();
+        let mut on_skipped =
+            |name: &str, reason: &str| reports.push((name.to_string(), reason.to_string()));
+        let mut options = ConvertOptions {
+            save_attachment: &mut |_bytes, _name| {
+                Some(super::convert::ResolvedAttachment {
+                    path: "ink.svg".to_string(),
+                    name: "ink.svg".to_string(),
+                })
+            },
+            resolve_internal_link: None,
+            on_skipped: Some(&mut on_skipped),
+            note_name: Some("Lecture".to_string()),
+            is_cancelled: None,
+        };
+        convert_page(&page, &mut options);
+        (strokes, reports)
+    };
+
+    let (strokes, reports) = map(10 * POINTS);
+    assert_eq!(strokes, vec![5, 5]);
+    assert!(reports.is_empty(), "{reports:?}");
+
+    // Room for three strokes: the first drawing is cut off, the second gets
+    // nothing, and the page says so once.
+    let (strokes, reports) = map(3 * POINTS);
+    assert_eq!(strokes, vec![3, 0]);
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert_eq!(reports[0].0, "Lecture - Ink.svg");
+    assert!(reports[0].1.contains("handwriting"), "{reports:?}");
+}
+
 // ---------------------------------------------------------------------------
 // Object graph
 // ---------------------------------------------------------------------------
+
+#[test]
+fn an_attachment_over_the_size_limits_is_left_out_not_the_section() {
+    // Two framed file-data objects of 100 bytes each.
+    const PAYLOAD: usize = 100;
+    let mut file = Vec::new();
+    let mut nodes = Vec::new();
+    for index in 1..=2u8 {
+        let offset = file.len();
+        file.extend(guid_bytes("bde316e7-2665-4511-a4c4-8d4d0b7a9eac"));
+        file.extend((PAYLOAD as u64).to_le_bytes());
+        file.extend([0u8; 12]);
+        file.extend([index; PAYLOAD]);
+        file.extend(guid_bytes("71fba722-0f79-4a0b-bb13-899256426b24"));
+        let reference = FileNodeChunkReference {
+            offset: offset as u64,
+            length: (file.len() - offset) as u64,
+            is_nil: false,
+            encoded_length: 12,
+        };
+        let start = file.len();
+        file.extend([0u8; 12]); // the encoded reference
+        file.extend([index; 16]); // the reference id
+        nodes.push(FileNode {
+            id: file_node_id::FILE_DATA_STORE_OBJECT_REFERENCE,
+            size: (file.len() - start + 4) as u32,
+            stp_format: 0,
+            cb_format: 0,
+            base_type: FileNodeBaseType::DataReference,
+            file_offset: start as u64,
+            chunk_reference: Some(reference),
+            data: start..file.len(),
+            referenced_list: None,
+        });
+    }
+    let lists = vec![FileNodeList {
+        id: 0x10,
+        offset: 0,
+        nodes,
+    }];
+    let kept = |max_asset_bytes: u64, max_total_asset_bytes: u64| -> Vec<u8> {
+        let options = ReaderOptions {
+            max_asset_bytes,
+            max_total_asset_bytes,
+            ..ReaderOptions::default()
+        };
+        read_object_graph(&file, &lists[0], &lists, file.len() as u64, &options)
+            .expect("the graph reads without the attachment")
+            .file_data_objects
+            .iter()
+            .map(|object| object.payload[0])
+            .collect()
+    };
+    let size = PAYLOAD as u64;
+    assert_eq!(kept(size, 2 * size), vec![1, 2]);
+    assert!(kept(size - 1, 2 * size).is_empty());
+    assert_eq!(kept(size, size), vec![1], "the earlier payload is kept");
+}
 
 /// A file whose one property-set chunk is declared as the object data of
 /// `declarations` separate objects.

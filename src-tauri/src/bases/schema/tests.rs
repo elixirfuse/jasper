@@ -1,5 +1,6 @@
 use super::parser::{parse_base, parse_filter_node};
 use super::types::FilterNode;
+use crate::bases::filter::eval_filter_node;
 use crate::bases::yaml::{parse_yaml, Yaml};
 use crate::bases::BaseParseError;
 
@@ -168,4 +169,44 @@ fn keeps_group_order_and_unknown_view_keys() {
     let v = &schema.views[0];
     assert_eq!(v.group_order, vec!["Done".to_string(), "Todo".to_string()]);
     assert!(v.extra.iter().any(|(k, _)| k == "hiddenGroups"));
+}
+
+#[test]
+fn quoted_scalars_resolve_their_escapes() {
+    let schema = parse_base(concat!(
+        "filters:\n",
+        "  and:\n",
+        r#"    - "status == \"a: b\"""#,
+        "\n",
+        r#"    - 'title == "it''s"'"#,
+        "\n",
+        "formulas:\n",
+        r#"  label: "if(done, \"yes\", 'no')""#,
+        "\n",
+        r#"  path: "a\\b\/c\td\qe""#,
+        "\n",
+    ))
+    .unwrap();
+    let filters = schema.filters.unwrap();
+    let note = |status: &str| {
+        [("status", status), ("title", "it's")]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    };
+    assert!(eval_filter_node(&filters, "n.md", &note("a: b")).unwrap());
+    assert!(!eval_filter_node(&filters, "n.md", &note("other")).unwrap());
+    assert_eq!(schema.formulas["label"], "if(done, \"yes\", 'no')");
+    // An escape this reader does not know stays as written.
+    assert_eq!(schema.formulas["path"], "a\\b/c\td\\qe");
+}
+
+/// Not valid YAML, but it has always been read by stripping the outer pair.
+#[test]
+fn unescaped_inner_quotes_are_still_accepted() {
+    let schema = parse_base("filters: \"status == \"active\"\"\n").unwrap();
+    assert_eq!(
+        schema.filters,
+        Some(FilterNode::Leaf("status == \"active\"".to_string()))
+    );
 }

@@ -227,18 +227,18 @@ fn rewrite_wikilinks_with_aliases(segment: &str, alias_map: &HashMap<String, Str
                     Some(pipe) => (inner[..pipe].trim(), &inner[pipe + 1..]),
                     None => (inner.trim(), inner),
                 };
-                if !target.contains('#') {
-                    if let Some(canonical) = alias_map.get(&target.to_lowercase()) {
-                        if canonical.to_lowercase() != target.to_lowercase() {
-                            out.push_str(bang);
-                            out.push_str("[[");
-                            out.push_str(canonical);
-                            out.push('|');
-                            out.push_str(display);
-                            out.push_str("]]");
-                            i = start + 2 + close + 2;
-                            continue;
-                        }
+                // Only a whole name matches, so `[[Page#heading]]` stays while
+                // a page titled `Issue #12` is found.
+                if let Some(canonical) = alias_map.get(&target.to_lowercase()) {
+                    if canonical.to_lowercase() != target.to_lowercase() {
+                        out.push_str(bang);
+                        out.push_str("[[");
+                        out.push_str(canonical);
+                        out.push('|');
+                        out.push_str(display);
+                        out.push_str("]]");
+                        i = start + 2 + close + 2;
+                        continue;
                     }
                 }
             }
@@ -299,24 +299,26 @@ fn rewrite_wikilinks_to_plans(
                 .filter(|close| *close <= MAX_LINK_INNER_BYTES)
             {
                 let inner = &segment[start + 2..start + 2 + close];
-                if let Some((target, suffix, display)) = parse_planned_inner(inner) {
+                let found = planned_hash_name(inner, pages, filename_format).or_else(|| {
+                    let (target, suffix, display) = parse_planned_inner(inner)?;
                     let source_key =
                         namespace_to_path(target.trim(), filename_format).to_lowercase();
-                    if let Some(planned) = pages.get(&source_key) {
-                        let bang_text = &segment[i..start];
-                        out.push_str(bang_text);
-                        out.push_str("[[");
-                        out.push_str(&planned.target);
-                        out.push_str(suffix);
-                        let display = display.or_else(|| planned.display.clone());
-                        if let Some(display) = display {
-                            out.push('|');
-                            out.push_str(&display);
-                        }
-                        out.push_str("]]");
-                        i = start + 2 + close + 2;
-                        continue;
+                    Some((pages.get(&source_key)?, suffix, display))
+                });
+                if let Some((planned, suffix, display)) = found {
+                    let bang_text = &segment[i..start];
+                    out.push_str(bang_text);
+                    out.push_str("[[");
+                    out.push_str(&planned.target);
+                    out.push_str(suffix);
+                    let display = display.or_else(|| planned.display.clone());
+                    if let Some(display) = display {
+                        out.push('|');
+                        out.push_str(&display);
                     }
+                    out.push_str("]]");
+                    i = start + 2 + close + 2;
+                    continue;
                 }
             }
         }
@@ -329,6 +331,24 @@ fn rewrite_wikilinks_to_plans(
         i += ch_len;
     }
     out
+}
+
+/// A page whose own name holds the `#` (`[[Issue #12]]`), which
+/// `parse_planned_inner` would read as a heading of page `Issue`.
+fn planned_hash_name<'p, 'a>(
+    inner: &'a str,
+    pages: &'p HashMap<String, PlannedPageLink>,
+    filename_format: FilenameFormat,
+) -> Option<(&'p PlannedPageLink, &'a str, Option<String>)> {
+    let (name, display) = match inner.split_once('|') {
+        Some((name, display)) => (name, Some(display)),
+        None => (inner, None),
+    };
+    if !name.contains('#') || display.is_some_and(|d| d.is_empty() || d.contains(']')) {
+        return None;
+    }
+    let planned = pages.get(&namespace_to_path(name.trim(), filename_format).to_lowercase())?;
+    Some((planned, "", display.map(str::to_string)))
 }
 
 /// `(target, #suffix, |display)` of a wikilink inner (`[^\]|#]+` target).
@@ -412,6 +432,16 @@ mod tests {
             rewrite_alias_references("[[Page#^abc]]", &index),
             "[[Page#^abc]]"
         );
+        assert_eq!(
+            rewrite_alias_references("[[MP#top]] [[MP#^abc|x]]", &index),
+            "[[MP#top]] [[MP#^abc|x]]"
+        );
+        // A `title::` or alias may hold a `#` itself.
+        let map = HashMap::from([("issue #12".to_string(), "Logseq/i12".to_string())]);
+        assert_eq!(
+            rewrite_alias_references("[[Issue #12]]", &LinkIndex { alias_map: &map }),
+            "[[Logseq/i12|Issue #12]]"
+        );
     }
 
     #[test]
@@ -439,6 +469,35 @@ mod tests {
         assert_eq!(
             out,
             "see [[Logseq/Main Page]], [[Logseq/Main Page#top]], [[Logseq/Journals/2024-06-15|15 Jun 2024]], ![[Logseq/Main Page]], [[other]]"
+        );
+    }
+
+    #[test]
+    fn planned_links_to_names_with_a_hash_rewrite() {
+        let mut pages = HashMap::new();
+        for (name, target) in [("issue #12", "Logseq/Issue 12"), ("c#", "Logseq/C")] {
+            pages.insert(
+                name.to_string(),
+                PlannedPageLink {
+                    target: target.to_string(),
+                    display: Some(if name == "c#" { "C#" } else { "Issue #12" }.to_string()),
+                },
+            );
+        }
+        pages.insert(
+            "issue".to_string(),
+            PlannedPageLink {
+                target: "Logseq/Issue".to_string(),
+                display: None,
+            },
+        );
+        assert_eq!(
+            rewrite_planned_page_links(
+                "[[Issue #12]] [[Issue #12|bug]] [[C#]] [[Issue#^abc|x]] [[Issue#top]]",
+                &pages,
+                FilenameFormat::TripleLowbar,
+            ),
+            "[[Logseq/Issue 12|Issue #12]] [[Logseq/Issue 12|bug]] [[Logseq/C|C#]] [[Logseq/Issue#^abc|x]] [[Logseq/Issue#top]]"
         );
     }
 }

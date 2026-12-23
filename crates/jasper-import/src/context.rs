@@ -98,6 +98,7 @@ pub struct ImportContext {
     progress_current: AtomicU64,
     progress_total: AtomicU64,
     log: Mutex<Vec<ImportLogEntry>>,
+    log_truncated: AtomicBool,
     status: Mutex<String>,
     hooks: Mutex<Option<Arc<dyn ImportHooks>>>,
 }
@@ -235,15 +236,31 @@ impl ImportContext {
         self.log.lock().unwrap().clone()
     }
 
+    /// Whether the log had to drop entries. The counters in [`Self::stats`]
+    /// still include them.
+    pub fn log_truncated(&self) -> bool {
+        self.log_truncated.load(Ordering::Relaxed)
+    }
+
     fn log_entry(&self, entry: ImportLogEntry) {
         const MAX_LOG_ENTRIES: usize = 10_000;
+        /// Dropped together, so a full log is not searched for every entry.
+        const DROPPED_AT_ONCE: usize = MAX_LOG_ENTRIES / 10;
         if let Some(hooks) = self.current_hooks() {
             hooks.on_log(&entry);
         }
         let mut log = self.log.lock().unwrap();
         if log.len() >= MAX_LOG_ENTRIES {
-            let drain = log.len() - MAX_LOG_ENTRIES + 1;
-            log.drain(..drain);
+            self.log_truncated.store(true, Ordering::Relaxed);
+            // The oldest messages go first: what a user has to look into is
+            // the failed and skipped items, not the many that went well.
+            let mut to_drop = DROPPED_AT_ONCE;
+            log.retain(|entry| {
+                let drop = to_drop > 0 && entry.outcome == LogOutcome::Message;
+                to_drop -= usize::from(drop);
+                !drop
+            });
+            log.drain(..to_drop);
         }
         log.push(entry);
     }
@@ -358,6 +375,39 @@ mod tests {
         fn on_status(&self, _message: &str) {
             panic!("host hook failed");
         }
+    }
+
+    #[test]
+    fn a_full_log_drops_messages_before_failures() {
+        let ctx = ImportContext::new();
+        ctx.report_failed("first.md", None);
+        assert!(!ctx.log_truncated());
+        for i in 0..25_000 {
+            ctx.report_note_success(format!("{i}.md"));
+        }
+        let log = ctx.log();
+        assert!(ctx.log_truncated());
+        assert!(log.len() <= 10_000, "{}", log.len());
+        assert_eq!(log[0].name, "first.md");
+        assert_eq!(log.last().unwrap().name, "24999.md");
+        // Also when fewer messages are left than have to go.
+        let ctx = ImportContext::new();
+        for i in 0..9_500 {
+            ctx.report_failed(format!("{i}.md"), None);
+        }
+        for i in 0..501 {
+            ctx.report_note_success(format!("{i}.md"));
+        }
+        let failed = |entry: &&ImportLogEntry| entry.outcome == LogOutcome::Failed;
+        assert_eq!(ctx.log().iter().filter(failed).count(), 9_000);
+        assert_eq!(ctx.log().len(), 9_001);
+        // Failures alone cannot grow it either; the newest stay.
+        for i in 0..25_000 {
+            ctx.report_failed(format!("{i}.md"), None);
+        }
+        let log = ctx.log();
+        assert!(log.len() <= 10_000, "{}", log.len());
+        assert_eq!(log.last().unwrap().outcome, LogOutcome::Failed);
     }
 
     #[test]

@@ -23,6 +23,13 @@ pub struct VaultFileEntry {
     pub modified_ms: Option<i64>,
 }
 
+/// By path, so a listing can be indexed for link resolution as it is.
+impl AsRef<str> for VaultFileEntry {
+    fn as_ref(&self) -> &str {
+        &self.rel_path
+    }
+}
+
 /// Abstract read-only view over a Jasper vault.
 pub trait VaultReader: Send + Sync {
     fn vault_name(&self) -> &str;

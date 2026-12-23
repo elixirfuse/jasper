@@ -15,12 +15,19 @@ use crate::util;
 /// Converts half-inch ink units to CSS pixels at 96 DPI.
 const PIXELS_PER_INK_UNIT: f64 = 48.0;
 
+/// The reader also leaves out the bytes of an attachment over its size limit.
+const NO_DATA_REASON: &str = "the attachment has no data or is too large to import";
+const INK_LIMIT_REASON: &str = "some handwriting was left out: the section holds too much of it";
+
 /// One attachment the conversion saved.
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedAttachment {
     pub path: String,
     pub name: String,
 }
+
+/// Takes the name of what was left out and the reason.
+pub(crate) type OnSkipped<'a> = dyn FnMut(&str, &str) + 'a;
 
 /// What a conversion needs from the importer.
 pub(crate) struct ConvertOptions<'a> {
@@ -30,8 +37,9 @@ pub(crate) struct ConvertOptions<'a> {
     /// Turns an internal OneNote page title into the note name written by
     /// the importer.
     pub resolve_internal_link: Option<&'a dyn Fn(&str) -> String>,
-    /// Called when an asset has no bytes (or none saved).
-    pub on_skipped: Option<&'a mut dyn FnMut(&str)>,
+    /// Called when an asset has no bytes (or none saved), or when
+    /// handwriting was left out.
+    pub on_skipped: Option<&'a mut OnSkipped<'a>>,
     /// What the note is called, for attachments named after it.
     pub note_name: Option<String>,
     /// Polls cancellation between elements.
@@ -182,6 +190,23 @@ fn encode_uri(text: &str) -> String {
             }
         }
     }
+    out
+}
+
+/// [`encode_uri`] for a stored URL, which is already encoded where it needs
+/// to be: a `%XX` escape is kept, or the link would open another address.
+fn encode_external_url(url: &str) -> String {
+    let mut out = String::with_capacity(url.len());
+    let mut rest = url;
+    while let Some(at) = rest.find('%') {
+        out.push_str(&encode_uri(&rest[..at]));
+        let is_escape = rest.as_bytes()[at + 1..]
+            .get(..2)
+            .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit));
+        out.push_str(if is_escape { "%" } else { "%25" });
+        rest = &rest[at + 1..];
+    }
+    out.push_str(&encode_uri(rest));
     out
 }
 
@@ -367,13 +392,13 @@ fn render_run(run: &TextRun, options: &mut ConvertOptions<'_>) -> String {
         if let Some(url) = &run.hyperlink_url {
             let page_title = internal_page_title(url);
             let target = match page_title {
-                Some(title) => match options.resolve_internal_link {
+                Some(title) => encode_uri(&match options.resolve_internal_link {
                     Some(resolve) => resolve(&title),
                     None => title,
-                },
-                None => url.clone(),
+                }),
+                None => encode_external_url(url),
             };
-            core = format!("[{core}]({})", encode_uri(&target));
+            core = format!("[{core}]({target})");
         }
     }
 
@@ -386,7 +411,8 @@ fn render_runs(runs: &[TextRun], options: &mut ConvertOptions<'_>) -> String {
         .map(|run| render_run(run, options))
         .collect::<Vec<_>>()
         .join("");
-    // `replace(/\r\n?/g, '\n')` then trim.
+    // `replace(/\r\n?/g, '\n')` then trim. OneNote stores a Shift+Enter
+    // line break as a vertical tab.
     let mut normalized = String::with_capacity(joined.len());
     let mut chars = joined.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -394,6 +420,8 @@ fn render_runs(runs: &[TextRun], options: &mut ConvertOptions<'_>) -> String {
             if chars.peek() == Some(&'\n') {
                 chars.next();
             }
+            normalized.push('\n');
+        } else if ch == '\u{b}' {
             normalized.push('\n');
         } else {
             normalized.push(ch);
@@ -555,6 +583,7 @@ struct PageWriter<'a, 'b> {
     blocks: Vec<Block>,
     ink_strokes: Vec<SvgStroke>,
     recognized_text: Vec<String>,
+    ink_truncated: bool,
     attachments: Vec<ResolvedAttachment>,
 }
 
@@ -566,6 +595,7 @@ impl<'a, 'b> PageWriter<'a, 'b> {
             blocks: Vec::new(),
             ink_strokes: Vec::new(),
             recognized_text: Vec::new(),
+            ink_truncated: false,
             attachments: Vec::new(),
         }
     }
@@ -750,6 +780,7 @@ impl<'a, 'b> PageWriter<'a, 'b> {
     }
 
     fn collect_ink(&mut self, ink: &Ink) {
+        self.ink_truncated |= ink.truncated;
         for stroke in &ink.strokes {
             self.ink_strokes.push(SvgStroke {
                 points: stroke
@@ -772,12 +803,17 @@ impl<'a, 'b> PageWriter<'a, 'b> {
     }
 
     fn write_collected_ink(&mut self) {
+        let name = format!("{} - Ink.svg", self.page_title);
+        if self.ink_truncated {
+            if let Some(on_skipped) = self.options.on_skipped.as_mut() {
+                on_skipped(&name, INK_LIMIT_REASON);
+            }
+        }
         let Some(svg) = strokes_to_svg(&self.ink_strokes) else {
             return;
         };
 
         let recognized_text = self.recognized_text.join(" ");
-        let name = format!("{} - Ink.svg", self.page_title);
         self.write_asset(Some(svg.as_bytes()), &name, "", true);
 
         if !recognized_text.is_empty() {
@@ -812,7 +848,7 @@ impl<'a, 'b> PageWriter<'a, 'b> {
         let has_bytes = data.is_some_and(|data| !data.is_empty());
         if !has_bytes {
             if let Some(on_skipped) = self.options.on_skipped.as_mut() {
-                on_skipped(name);
+                on_skipped(name, NO_DATA_REASON);
             }
             return None;
         }
@@ -821,7 +857,7 @@ impl<'a, 'b> PageWriter<'a, 'b> {
         let attachment = (self.options.save_attachment)(data, name);
         let Some(attachment) = attachment else {
             if let Some(on_skipped) = self.options.on_skipped.as_mut() {
-                on_skipped(name);
+                on_skipped(name, NO_DATA_REASON);
             }
             return None;
         };

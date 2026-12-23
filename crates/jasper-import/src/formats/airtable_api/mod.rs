@@ -220,13 +220,35 @@ fn import_base(
     };
     let output_root = base_root.as_str();
 
-    // Field id -> field name across the base (lookups can cross tables).
-    let mut field_name_by_id = BTreeMap::new();
+    // Properties the importer writes itself; fields must not share them.
+    let mut reserved = vec![LINK_PROPERTY, record_note::RECORD_ID_PROPERTY];
+    if run.views {
+        reserved.push(VIEW_PROPERTY);
+    }
+    // Field id -> property name across the base (lookups can cross tables).
+    let mut property_name_by_id = BTreeMap::new();
+    // Fields a lookup cannot read from the linked note: the primary field is
+    // the file name, and a computed one may live in that table's `.base`.
+    let mut not_in_notes: BTreeSet<String> = BTreeSet::new();
     for table in &table_infos {
+        let (names, _) =
+            record_note::default_property_config(table.fields.iter().cloned(), &reserved);
         for field in &table.fields {
-            field_name_by_id.insert(field.id.clone(), field.name.clone());
+            if let Some(name) = names.get(&field.name) {
+                property_name_by_id.insert(field.id.clone(), name.clone());
+            }
+            let computed = matches!(
+                field.kind.as_str(),
+                "formula" | "count" | "multipleLookupValues" | "rollup"
+            );
+            if computed || field.id == table.primary_field_id {
+                not_in_notes.insert(field.id.clone());
+            }
         }
     }
+
+    // Tables whose records could not be read, by id.
+    let mut unread: BTreeSet<String> = BTreeSet::new();
 
     // Fetch every table's records up front so linked records resolve to
     // planned paths across tables regardless of schema order.
@@ -244,7 +266,19 @@ fn import_base(
                 fields: table.fields.iter().map(|f| f.name.clone()).collect(),
                 max_records: None,
             },
-        )?;
+        );
+        // One unreadable table must not cost the others; links to its
+        // records become the "Unknown record" text.
+        let records = match records {
+            Ok(records) => records,
+            Err(error) if error.is_cancelled() => return Err(error),
+            Err(error) => {
+                ctx.report_failed_err(format!("Table: {base_name} / {}", table.name), error);
+                not_in_notes.extend(table.fields.iter().map(|field| field.id.clone()));
+                unread.insert(table.id.clone());
+                continue;
+            }
+        };
         let records: Vec<Record> = records.iter().filter_map(Record::from_json).collect();
         records_by_table.insert(table.id.clone(), records);
     }
@@ -320,9 +354,10 @@ fn import_base(
         if ctx.should_stop() {
             return Err(ImportError::Cancelled);
         }
-        if table.fields.is_empty() {
+        // No entry: no fields, or its records could not be read (reported).
+        let Some(records) = records_by_table.get(&table.id).cloned() else {
             continue;
-        }
+        };
         ctx.status(format!("Importing table {}", table.name));
 
         let table_folder = normalize_vault_path(&format!(
@@ -353,20 +388,32 @@ fn import_base(
 
         // Formulas that convert become `.base` columns; their static
         // values stay out of the notes.
-        let property_name_for_field = |name: &str| record_note::sanitize_property_name(name);
         let formulas = if run.table_formulas {
             table_formulas::compute_table_formulas(table_formulas::TableFormulaOptions {
                 fields: &table.fields,
                 primary_field_id: &table.primary_field_id,
-                field_name_by_id: &field_name_by_id,
-                property_name_for_field: &property_name_for_field,
+                property_name_by_id: &property_name_by_id,
+                not_in_notes: &not_in_notes,
             })
         } else {
             BTreeMap::new()
         };
         let formula_field_names = table_formulas::formula_field_names(&formulas);
 
-        let records = records_by_table.get(&table.id).cloned().unwrap_or_default();
+        // `Update` must not replace what an earlier import wrote with the
+        // gaps of this one: a link to an unread table would turn into
+        // "Unknown record", a failed view would drop out of the note.
+        let update = base.duplicates() == DuplicateHandling::Update;
+        let broken_links: Vec<&str> = table
+            .fields
+            .iter()
+            .filter(|field| {
+                let linked = field.option_str("linkedTableId");
+                linked.is_some_and(|id| unread.contains(id))
+            })
+            .map(|field| field.name.as_str())
+            .collect();
+        let mut views_complete = true;
 
         // Optional view membership: a probe per view (id-only query).
         let view_names: Vec<(String, HashSet<String>)> = if run.views && !records.is_empty() {
@@ -384,7 +431,17 @@ fn import_base(
                         fields: vec![],
                         max_records: None,
                     },
-                )?;
+                );
+                let ids = match ids {
+                    Ok(ids) => ids,
+                    Err(error) if error.is_cancelled() => return Err(error),
+                    Err(error) => {
+                        let name = format!("View: {} / {}", table.name, view.name);
+                        ctx.report_failed_err(name, error);
+                        views_complete = false;
+                        continue;
+                    }
+                };
                 let ids: HashSet<String> = ids
                     .iter()
                     .filter_map(|r| str_field(r, "id").into())
@@ -398,13 +455,13 @@ fn import_base(
         };
 
         let (property_names, property_values) =
-            record_note::default_property_config(table.fields.iter().cloned());
+            record_note::default_property_config(table.fields.iter().cloned(), &reserved);
         let front_matter_fields = record_note::front_matter_fields_for_table(
             &table.fields,
             &primary_field_name,
             &property_names,
             &property_values,
-            "Views",
+            if run.views { VIEW_PROPERTY } else { "" },
         );
 
         let record_ids: BTreeSet<&String> = records.iter().map(|r| &r.id).collect();
@@ -423,6 +480,16 @@ fn import_base(
             let Some(target_path) = planned.get(&record.id).cloned() else {
                 continue;
             };
+            let incomplete =
+                !views_complete || broken_links.iter().any(|f| record.fields.contains_key(*f));
+            if update && incomplete && earlier.contains(&record.id) {
+                ctx.report_skipped(
+                    crate::vault::base_name(&target_path),
+                    Some("not updated: some of its data could not be read".to_string()),
+                );
+                ctx.report_progress(index as u64 + 1, records.len() as u64);
+                continue;
+            }
             let result = import_record(
                 run,
                 client,
@@ -467,12 +534,19 @@ fn import_base(
         // edited it.
         if base.duplicates() == DuplicateHandling::Skip && vault.exists(&base_path) {
             ctx.report_skipped(&base_path, Some("already exists".to_string()));
+        } else if update && !broken_links.is_empty() && vault.exists(&base_path) {
+            // Its lookups go with the notes that were left as they are.
+            ctx.report_skipped(
+                &base_path,
+                Some("not updated: a linked table could not be read".to_string()),
+            );
         } else {
             write_base_file(
                 vault,
                 &base_path,
                 &table.name,
                 &table.fields,
+                &primary_field_name,
                 &formulas,
                 &property_names,
             )?;
@@ -538,7 +612,7 @@ fn import_record(
             fields: &table.fields,
             primary_field_name,
             view_references,
-            view_property_name: "Views",
+            view_property_name: VIEW_PROPERTY,
             formula_field_names,
             front_matter_fields,
             record_id: run.record_id,
@@ -586,6 +660,7 @@ fn write_base_file(
     path: &str,
     table_name: &str,
     fields: &[FieldSchema],
+    primary_field_name: &str,
     formulas: &BTreeMap<String, String>,
     property_names: &BTreeMap<String, String>,
 ) -> Result<()> {
@@ -604,10 +679,11 @@ fn write_base_file(
     );
     config.insert("filters".into(), Json::Object(filters));
 
-    let primary_field = fields.first().map(|f| f.name.clone()).unwrap_or_default();
     let mut order_columns = vec![Json::from("file.name")];
     for field in fields {
-        if field.name == primary_field {
+        // `file.name` shows the primary field, a `formula.` column (below)
+        // the converted ones.
+        if field.name == primary_field_name || formulas.contains_key(&field.name) {
             continue;
         }
         if let Some(name) = property_names.get(&field.name) {
@@ -655,3 +731,6 @@ fn write_base_file(
 /// The frontmatter property each record carries linking it to its table's
 /// `.base` file.
 const LINK_PROPERTY: &str = "base";
+
+/// The frontmatter property listing the views a record is in (`views`).
+const VIEW_PROPERTY: &str = "Views";

@@ -519,3 +519,65 @@ fn doubling_lists_hit_the_value_size_cap() {
         Err(BaseParseError::Formula(_))
     ));
 }
+
+#[test]
+fn frontmatter_numbers_and_booleans_are_typed() {
+    let long_id = "12345678901234567890";
+    let fm: HashMap<String, String> = [
+        ("rating", "10"),
+        ("price", "5"),
+        ("tax", "3"),
+        ("cost", "10.50"),
+        ("delta", "-2"),
+        ("zero", "0"),
+        ("done", "false"),
+        ("month", "007"),
+        ("id", long_id),
+        ("exp", "1e5"),
+        ("inf", "inf"),
+        ("phone", "+15551234567"),
+        ("version", "1.10"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let formulas = HashMap::new();
+    let ctx = FormulaContext::new(&fm, &formulas);
+    let show = |text: &str| {
+        eval_formula(text, &ctx)
+            .unwrap_or_else(|e| panic!("{text}: {e}"))
+            .display_string()
+    };
+    for (text, want) in [
+        ("rating > 5", "true"),
+        ("cost > 9", "true"),
+        ("price + tax", "8"),
+        ("price + 1", "6"),
+        ("price + delta", "3"),
+        ("if(done, \"yes\", \"no\")", "no"),
+        ("if(zero, \"yes\", \"no\")", "no"),
+        ("price.toFixed(2)", "5.00"),
+        ("price.round()", "5"),
+        // Text methods keep working on values that are now numbers/booleans.
+        ("rating.isEmpty()", "false"),
+        ("done.isEmpty()", "false"),
+        ("rating.contains(\"1\")", "true"),
+        ("rating.startsWith(\"1\")", "true"),
+        ("rating.endsWith(\"1\")", "false"),
+        ("done.upper()", "FALSE"),
+        // Comparing with a quoted number still works, whatever its spelling.
+        ("rating == \"10\"", "true"),
+        ("version == \"1.10\"", "true"),
+        ("done == \"false\"", "true"),
+        ("list(\"9\", \"10\").contains(rating)", "true"),
+        ("list(9, 10).contains(rating)", "true"),
+        // Digits that are not a quantity stay the text they were.
+        ("month", "007"),
+        ("id", long_id),
+        ("exp", "1e5"),
+        ("inf", "inf"),
+        ("phone", "+15551234567"),
+    ] {
+        assert_eq!(show(text), want, "{text}");
+    }
+}

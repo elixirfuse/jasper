@@ -57,6 +57,7 @@ function _persistSettings() { persistCalls++; }
 
 // ── Stub invoke ──
 let openFolderCalls = 0;
+const delays = {}; // extra ms per command
 const trustedDirs = new Set(); // what the backend pins per device
 const COMMUNITY = [{ name: 'my-theme', dir: '/vault/.jasper/themes/my-theme' }];
 const CSS_BY_DIR = {
@@ -65,7 +66,8 @@ const CSS_BY_DIR = {
 };
 window.__TAURI__ = {
   core: {
-    invoke(cmd, args) {
+    async invoke(cmd, args) {
+      if (delays[cmd]) await new Promise(r => setTimeout(r, delays[cmd]));
       return new Promise((resolve, reject) => setTimeout(() => {
         switch (cmd) {
           case 'list_themes': resolve(COMMUNITY.map(t => ({ ...t, trusted: trustedDirs.has(t.dir) }))); break;
@@ -158,6 +160,28 @@ async function runTests() {
   assert('explicit community --mermaid-background overrides :where(body.theme-community)',
     getComputedStyle(document.body).getPropertyValue('--mermaid-background').trim() === '#223344',
     'mermaid=' + getComputedStyle(document.body).getPropertyValue('--mermaid-background'));
+
+  // ── 4b. A built-in theme picked while a community theme still loads wins ──
+  for (const cmd of ['read_theme_css', 'list_themes']) {
+    delays[cmd] = 40;
+    state.settings.css_theme = 'my-theme';
+    const slow = applyTheme();
+    state.settings.css_theme = 'slate';
+    await applyTheme();
+    await slow;
+    assert(`slate stays after an overtaken community theme (${cmd})`,
+      root.dataset.theme === 'slate' && !document.body.classList.contains('theme-community') && !document.getElementById('jasper-theme-css'),
+      `data-theme=${root.dataset.theme} body=${document.body.className}`);
+    delete delays[cmd];
+  }
+  delays.trust_theme = 40;
+  sel.value = 'my-theme';
+  const slowPick = sel.onchange();
+  sel.value = 'slate';
+  await sel.onchange();
+  await slowPick;
+  assert('a slow trust call does not bring the abandoned theme back', state.settings.css_theme === 'slate', state.settings.css_theme);
+  delete delays.trust_theme;
 
   // ── 5. Remote-referencing theme.css is rejected (JS mirror guard) ──
   COMMUNITY.push({ name: 'evil-theme', dir: '/vault/.jasper/themes/evil-theme' });

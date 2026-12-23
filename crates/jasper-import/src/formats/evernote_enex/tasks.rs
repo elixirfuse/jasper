@@ -10,6 +10,46 @@
 use super::model::EnexTask;
 use std::collections::{HashMap, HashSet};
 
+/// Zones at UTC+12 or later (some only in summer), where a local day ends
+/// within the same UTC date. A list, because the crate carries no time zone database.
+const FAR_EAST_ZONES: &[&str] = &[
+    "Antarctica/McMurdo",
+    "Asia/Anadyr",
+    "Asia/Kamchatka",
+    "NZ",
+    "NZ-CHAT",
+    "Pacific/Apia",
+    "Pacific/Auckland",
+    "Pacific/Chatham",
+    "Pacific/Enderbury",
+    "Pacific/Fakaofo",
+    "Pacific/Fiji",
+    "Pacific/Funafuti",
+    "Pacific/Kanton",
+    "Pacific/Kiritimati",
+    "Pacific/Kwajalein",
+    "Pacific/Majuro",
+    "Pacific/Nauru",
+    "Pacific/Norfolk",
+    "Pacific/Tarawa",
+    "Pacific/Tongatapu",
+    "Pacific/Wake",
+    "Pacific/Wallis",
+];
+
+/// The due date as the author picked it. An all-day task is due at 23:59:59
+/// of the local day, stored in UTC, which west of UTC is already the next
+/// date. Twelve hours earlier is the right UTC date for every zone from
+/// UTC-12 to UTC+11; a zone past that which the list above lacks (or an
+/// export without the zone) would read one day early.
+fn due_date(task: &EnexTask) -> Option<String> {
+    let mut ms = task.due_ms?;
+    if task.due_all_day && !FAR_EAST_ZONES.contains(&task.time_zone.trim()) {
+        ms = ms.saturating_sub(12 * 60 * 60 * 1000);
+    }
+    Some(crate::time::date_from_unix_ms(ms))
+}
+
 /// One task line: checkbox, optional tag, title, due and reminder date
 /// markers, and a priority icon.
 pub fn task_line(task: &EnexTask, task_tag: &str) -> String {
@@ -23,8 +63,8 @@ pub fn task_line(task: &EnexTask, task_tag: &str) -> String {
         line.push(' ');
         line.push_str(&task.title);
     }
-    if let Some(ms) = task.due_ms {
-        line.push_str(&format!(" 📅 {}", crate::time::date_from_unix_ms(ms)));
+    if let Some(date) = due_date(task) {
+        line.push_str(&format!(" 📅 {date}"));
     }
     if let Some(ms) = task.reminder_ms {
         line.push_str(&format!(" ⏳ {}", crate::time::date_from_unix_ms(ms)));
@@ -232,6 +272,37 @@ mod tests {
 
         // A configured task tag sits right after the checkbox.
         assert_eq!(task_line(&open, "#todo"), "- [ ] #todo Check paper 🔽");
+    }
+
+    #[test]
+    fn an_all_day_task_is_due_on_the_authors_date() {
+        let due = |stamp: &str, all_day: bool, zone: &str| {
+            let task = EnexTask {
+                due_ms: crate::time::unix_ms_from_iso8601(stamp),
+                due_all_day: all_day,
+                time_zone: zone.to_string(),
+                ..task("t", "M", "g")
+            };
+            task_line(&task, "")
+        };
+        // End of 10 March in New York, Berlin (summer) and UTC.
+        for stamp in [
+            "2024-03-11T03:59:59Z",
+            "2024-03-10T21:59:59Z",
+            "2024-03-10T23:59:59Z",
+        ] {
+            assert_eq!(due(stamp, true, ""), "- [ ] t 📅 2024-03-10 🔽", "{stamp}");
+        }
+        // The same moment is the end of that very day in Auckland.
+        assert_eq!(
+            due("2024-03-10T10:59:59Z", true, "Pacific/Auckland"),
+            "- [ ] t 📅 2024-03-10 🔽"
+        );
+        // A task with a time keeps the date it was stored under.
+        assert_eq!(
+            due("2024-03-11T03:59:59Z", false, ""),
+            "- [ ] t 📅 2024-03-11 🔽"
+        );
     }
 
     #[test]

@@ -58,13 +58,59 @@ fn resolve_program_rejects_invalid_and_vault_binaries() {
         let err = resolve_program(&planted.to_string_lossy(), &root, false).unwrap_err();
         assert!(err.contains("inside the vault"), "{err}");
 
-        let (canon, level) = resolve_program("/bin/echo", &root, false).unwrap();
-        assert_eq!(level, ExecLevel::Program);
-        assert!(canon.is_file());
+        let echo = resolve_program("/bin/echo", &root, false).unwrap();
+        assert_eq!(echo.level, ExecLevel::Program);
+        assert!(echo.canon.is_file());
 
-        let (_sh, sh_level) = resolve_program("/bin/echo", &root, true).unwrap();
-        assert_eq!(sh_level, ExecLevel::ShellOrInterpreter);
+        let sh = resolve_program("/bin/echo", &root, true).unwrap();
+        assert_eq!(sh.level, ExecLevel::ShellOrInterpreter);
     }
+}
+
+/// rustup, busybox and TeX Live pick the tool by argv[0], so a program found
+/// through a link is started under the link's name.
+#[cfg(unix)]
+#[test]
+fn a_linked_program_is_started_under_the_name_of_its_link() {
+    use std::os::unix::fs::symlink;
+    let vault = tempfile::tempdir().unwrap();
+    let root = vault.path().canonicalize().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let bin = bin.path().canonicalize().unwrap();
+    let argv0 = |program: &ResolvedProgram| {
+        // `sh -c` without further arguments prints its own argv[0] for $0.
+        let out = program_command(program)
+            .args(["-c", "echo $0"])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+
+    let applet = bin.join("applet");
+    symlink("/bin/sh", &applet).unwrap();
+    let found = resolve_program(&applet.to_string_lossy(), &root, false).unwrap();
+    assert_eq!(found.canon, Path::new("/bin/sh").canonicalize().unwrap());
+    assert_eq!(argv0(&found), applet.to_string_lossy());
+
+    // A link named like a shell acts as one, whatever its target is called.
+    let shell = bin.join("bash");
+    symlink("/bin/echo", &shell).unwrap();
+    let found = resolve_program(&shell.to_string_lossy(), &root, false).unwrap();
+    assert_eq!(found.level, ExecLevel::ShellOrInterpreter);
+    // A grant for the same file under a harmless name does not cover it.
+    let tool = bin.join("tool");
+    symlink("/bin/echo", &tool).unwrap();
+    let plain = resolve_program(&tool.to_string_lossy(), &root, false).unwrap();
+    assert_eq!(plain.level, ExecLevel::Program);
+    assert_eq!(plain.grant_key(), plain.canon.to_string_lossy());
+    assert_ne!(found.grant_key(), plain.grant_key());
+
+    // The vault does not get to choose the name.
+    let planted = root.join("applet");
+    symlink("/bin/sh", &planted).unwrap();
+    let found = resolve_program(&planted.to_string_lossy(), &root, false).unwrap();
+    assert_eq!(found.link, None);
+    assert_eq!(argv0(&found), found.canon.to_string_lossy());
 }
 
 #[test]

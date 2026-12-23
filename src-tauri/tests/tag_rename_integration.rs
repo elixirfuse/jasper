@@ -182,3 +182,83 @@ fn invalid_target_rejected_before_any_write() {
     assert_eq!(validate_tag_name("#a/b-c_d1").unwrap(), "a/b-c_d1");
     assert_eq!(validate_tag_name("2024y").unwrap(), "2024y");
 }
+
+#[test]
+fn a_wide_space_before_a_tag_does_not_stop_the_rename() {
+    // The no-break space and the CJK full-width space are more than one byte.
+    let d = vault(&[("a.md", "\u{a0}[#other] \u{3000}**#x** #from\n")]);
+    apply(d.path(), "from", "to");
+    assert_eq!(
+        read(d.path(), "a.md"),
+        "\u{a0}[#other] \u{3000}**#x** #to\n"
+    );
+}
+
+#[test]
+fn anchor_links_untouched() {
+    let d = vault(&[(
+        "a.md",
+        "- [Setup](#setup)\n- <a href=\"#setup\">x</a>\n\n#setup (#setup)\n",
+    )]);
+    let r = apply(d.path(), "setup", "install");
+    assert_eq!(r.occurrences, 2);
+    assert_eq!(
+        read(d.path(), "a.md"),
+        "- [Setup](#setup)\n- <a href=\"#setup\">x</a>\n\n#install (#install)\n"
+    );
+}
+
+#[test]
+fn a_tag_with_combining_marks_is_renamed_whole() {
+    let d = vault(&[("a.md", "#हिन्दी #हिन\n")]);
+    apply(d.path(), "हिन", "x");
+    assert_eq!(read(d.path(), "a.md"), "#हिन्दी #x\n");
+    apply(d.path(), "हिन्दी", "ที่นี่");
+    assert_eq!(read(d.path(), "a.md"), "#ที่นี่ #x\n");
+    assert!(
+        validate_tag_name("\u{94d}a").is_err(),
+        "a mark cannot start"
+    );
+}
+
+#[test]
+fn tags_in_indented_code_are_not_renamed() {
+    let src = "- x\n  ```sh\n  echo #from\n  ```\n#from\n";
+    let d = vault(&[("a.md", src)]);
+    apply(d.path(), "from", "to");
+    assert_eq!(read(d.path(), "a.md"), src.replace("\n#from", "\n#to"));
+}
+
+#[test]
+fn frontmatter_comments_and_lists_over_several_lines_keep_their_shape() {
+    for (src, want) in [
+        ("tags: [x, a, y] # c", "tags: [x, z, y] # c"),
+        ("tags: [x, a,\n  y]", "tags: [x, z,\n  y]"),
+        (
+            "tags: [\n  a, # why a, b]\n  \"#a/b\",\n  y\n] # end",
+            "tags: [\n  z, # why a, b]\n  \"#z/b\",\n  y\n] # end",
+        ),
+        (
+            "tags: # a c\n  - a # a c\n  - y",
+            "tags: # a c\n  - z # a c\n  - y",
+        ),
+        ("tags: a, y # a", "tags: z, y # a"),
+        ("tags: a #a", "tags: z #a"),
+        ("tags: #a #y", "tags: #z #y"),
+        ("tags: #a\n  - a", "tags: #a\n  - z"),
+        ("tags: \"a y\" # a", "tags: \"z y\" # a"),
+        ("tags: ['a', \"b, a\", a#a]", "tags: ['z', \"b, a\", a#a]"),
+        // Not a list of names: left alone.
+        ("tags: [x, a", "tags: [x, a"),
+        ("tags: [[a], a]", "tags: [[a], a]"),
+        ("tags: [a] a", "tags: [a] a"),
+        ("tags: [x,\n  b]", "tags: [x,\n  b]"),
+    ] {
+        let d = vault(&[("a.md", &format!("---\n{src}\ntitle: a\n---\nbody #a\n"))]);
+        apply(d.path(), "a", "z");
+        assert_eq!(
+            read(d.path(), "a.md"),
+            format!("---\n{want}\ntitle: a\n---\nbody #z\n")
+        );
+    }
+}

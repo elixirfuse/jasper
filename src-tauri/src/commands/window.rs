@@ -180,7 +180,7 @@ pub(crate) fn set_boot_vault(label: &str, id: &str) {
 }
 
 /// A window spawned for vault `id` that has not taken its handoff yet.
-fn pending_boot_window(id: &str) -> Option<String> {
+pub(crate) fn pending_boot_window(id: &str) -> Option<String> {
     boot_vaults()
         .lock()
         .unwrap_or_else(|e| e.into_inner())

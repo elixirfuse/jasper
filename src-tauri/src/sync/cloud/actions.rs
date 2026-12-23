@@ -7,16 +7,18 @@
 //! version on the remote and, for Markdown, a File Recovery snapshot.
 
 use super::cycle::Cycle;
+use super::history::HEAD_BYTES;
 use super::io::LocalStat;
-use super::keys::{conflict_copy_path, is_markdown, local_stamp};
+use super::keys::{conflict_copy_path, is_markdown, local_stamp, path_key, version_key};
 use super::lineage;
 use super::merge::{merge_text, ConflictPolicy, MergeOutcome};
-use super::object::{hash_hex, VersionHeader};
+use super::object::{hash_hex, read_header, VersionHeader};
 use super::plan::Local;
 pub use super::plan::FLUX_WINDOW_MS;
 use super::remote::RemoteEntry;
 use super::state::Origin;
 use super::tables::TableEntry;
+use crate::fsio::MAX_BINARY_FILE_SIZE;
 
 fn utf8(bytes: &[u8]) -> Option<&str> {
     std::str::from_utf8(bytes).ok()
@@ -70,29 +72,22 @@ impl Cycle<'_> {
 
     pub fn download(&mut self, path: &str, remote: &RemoteEntry, local: &Local) {
         let scanned = self.scanned(path, local);
-        let (header, bytes) = match self.fetch(path, remote) {
-            Ok(fetched) => fetched,
-            Err(e) => return self.fail(path, "download-failed", e),
+        let Some((header, bytes)) = self.fetch_within_limit(path, remote) else {
+            return;
         };
-        if bytes.len() as u64 > self.settings.max_file_bytes() {
-            return self.note("too-large", path, None);
-        }
         // With no file here there is no edit to lose: it was deleted since,
         // and a deletion never outranks an edit.
         if let Some(scanned) = &scanned {
-            match self.outran(path, remote, &header) {
-                Ok(false) => {}
+            let outran = self.outran(path, remote, &header);
+            match outran.and_then(|yes| {
+                yes.then(|| self.split_at(path, remote, &header))
+                    .transpose()
+            }) {
+                Ok(None) => {}
                 // Changed on a device that never saw this device's edit: the
                 // two are merged against what both started from, not
                 // overwritten.
-                Ok(true) => {
-                    let origin = self
-                        .state
-                        .base
-                        .get(path)
-                        .and_then(|base| base.origin.clone());
-                    return self.contend(path, origin, bytes, remote, scanned);
-                }
+                Ok(Some(origin)) => return self.contend(path, origin, bytes, remote, scanned),
                 Err(e) => return self.fail(path, "download-failed", e),
             }
         }
@@ -122,6 +117,94 @@ impl Cycle<'_> {
         lineage::descends(self.store, &self.others, path, remote, header, &base.id)
             .map(|saw_mine| !saw_mine)
             .map_err(|e| e.to_string())
+    }
+
+    /// What this device's upload and a version that [outran](Self::outran) it
+    /// both started from. `None` when the upload was the first of its file, or
+    /// when the two files were made apart.
+    fn split_at(
+        &self,
+        path: &str,
+        remote: &RemoteEntry,
+        header: &VersionHeader,
+    ) -> Result<Option<Origin>, String> {
+        let base = self.state.base.get(path);
+        let Some(mine) = base.and_then(|base| base.origin.as_ref()) else {
+            return Ok(None);
+        };
+        let mut devices = self.others.clone();
+        devices.push(self.settings.device_id.clone());
+        lineage::common(self.store, &devices, path, remote, header, mine).map_err(|e| e.to_string())
+    }
+
+    /// Both devices changed the file since `base`, the version this device
+    /// last agreed on (`None` when there is nothing to merge against).
+    pub fn both_changed(
+        &mut self,
+        path: &str,
+        base: Option<Origin>,
+        remote: &RemoteEntry,
+        scanned: &LocalStat,
+    ) {
+        let Some((header, bytes)) = self.fetch_within_limit(path, remote) else {
+            return;
+        };
+        // That version can be an upload the other device never saw. Merging
+        // against it would take this device's earlier edit for text the other
+        // one removed.
+        let base = match base {
+            None => Ok(None),
+            // Unless its text is just what the other device has.
+            Some(base) if base.hash == remote.hash => Ok(Some(base)),
+            Some(base) => match self.outran(path, remote, &header) {
+                Ok(false) => Ok(Some(base)),
+                Ok(true) => self.split_at(path, remote, &header),
+                Err(e) => Err(e),
+            },
+        };
+        match base {
+            Ok(base) => self.contend(path, base, bytes, remote, scanned),
+            Err(e) => self.fail(path, "download-failed", e),
+        }
+    }
+
+    /// A remote version that is about to come here, or `None` (with a log
+    /// line) when it cannot be had or is larger than this device takes.
+    fn fetch_within_limit(
+        &mut self,
+        path: &str,
+        remote: &RemoteEntry,
+    ) -> Option<(VersionHeader, Vec<u8>)> {
+        let max = self.settings.max_file_bytes();
+        // Such a file is met again on every poll, so its size is read first.
+        // Not at the highest limit: nothing can be above that one, and it
+        // would be one more round trip for every file of a first sync.
+        if max < MAX_BINARY_FILE_SIZE {
+            let key = version_key(&remote.dev, &path_key(path), &remote.id);
+            let header = match self.store.get_head(&key, HEAD_BYTES) {
+                Ok(head) => head.and_then(|head| read_header(&head).ok()),
+                Err(e) => {
+                    self.fail(path, "download-failed", e.to_string());
+                    return None;
+                }
+            };
+            if header.is_some_and(|header| header.size > max) {
+                self.note_once("too-large", path, "");
+                return None;
+            }
+        }
+        match self.fetch(path, remote) {
+            // Measured again: the header was only the remote's word.
+            Ok((_, bytes)) if bytes.len() as u64 > max => {
+                self.note_once("too-large", path, "");
+                None
+            }
+            Ok(fetched) => Some(fetched),
+            Err(e) => {
+                self.fail(path, "download-failed", e);
+                None
+            }
+        }
     }
 
     /// This device's version outlives a deletion that never saw it.
@@ -161,7 +244,7 @@ impl Cycle<'_> {
     /// Both devices changed the path, with the remote content already in
     /// hand. Markdown with a version both started from merges against it;
     /// anything else is settled by modification time.
-    pub fn contend(
+    fn contend(
         &mut self,
         path: &str,
         base: Option<Origin>,
@@ -172,14 +255,16 @@ impl Cycle<'_> {
         let Some(local) = self.scanned_bytes(path, local_stat) else {
             return;
         };
-        if remote_bytes.len() as u64 > self.settings.max_file_bytes() {
-            return self.note("too-large", path, None);
-        }
         if local == remote_bytes {
             // Both sides wrote the same bytes.
             return self.agree(path, remote, Some(local_stat));
         }
-        let base_bytes = base.as_ref().and_then(|base| self.fetch_base(path, base));
+        let base_bytes = match base.map(|base| self.fetch_base(path, &base)).transpose() {
+            Ok(bytes) => bytes.flatten(),
+            // It may be there next time. Without it one of the two edits
+            // would be taken out of the file.
+            Err(e) => return self.fail(path, "download-failed", e),
+        };
         let texts = base_bytes
             .as_deref()
             .and_then(|b| Some((utf8(b)?, utf8(&local)?, utf8(&remote_bytes)?)));

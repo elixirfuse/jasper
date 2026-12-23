@@ -300,7 +300,7 @@ mod memory;
 use address::{check_basics, is_loopback, parse_url};
 pub(crate) use address::{is_valid_branch_name, validate_git_address};
 pub use files::{config_path, load_config, load_state, save_config, save_state, state_path};
-pub use memory::{Approval, BaseEntry, LogEntry, Origin, SyncState};
+pub use memory::{log_detail, Approval, BaseEntry, LogEntry, Origin, SyncState};
 
 #[cfg(test)]
 #[path = "state_tests.rs"]

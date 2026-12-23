@@ -1,6 +1,6 @@
 /* ═══════════════════════════════════════════════════════
    JASPER UI — plugins/node_events.js
-   Pure-JS Node `events` polyfill for plugins: the EventEmitter class plus
+   Pure-JS Node `events` polyfill for plugins: the EventEmitter constructor plus
    Node's module-level statics (once, on, setMaxListeners, ...). Zero IPC.
    Exposed as window.__jasperNodeEvents; node_polyfills.js (loaded after
    this file) maps require('events') to it.
@@ -9,29 +9,41 @@
 'use strict';
 
 (function () {
-  // `require('events')` returns this class itself, so Node's module-level
+  // `require('events')` returns this constructor itself, so Node's module-level
   // functions are statics on it (Claudian patches `events.setMaxListeners`
   // at eval and failed while it was missing).
   let _defaultMaxListeners = 10;
 
-  class EventEmitter {
-    constructor() {
-      this._events = Object.create(null);
-      this._maxListeners = undefined;
+  // A plain function, not a class: older libraries call it on their own object
+  // (`EventEmitter.call(this)` + util.inherits), which a class refuses.
+  // ES subclasses work the same either way.
+  function EventEmitter() {
+    _listenersOf(this);
+    if (!Object.prototype.hasOwnProperty.call(this, '_maxListeners')) this._maxListeners = undefined;
+  }
+  // The emitter's own listener table, made on first use: an object can get
+  // these methods without the constructor ever running (inherits without the
+  // call, Object.assign), and must not share a table through its prototype.
+  function _listenersOf(emitter) {
+    if (!Object.prototype.hasOwnProperty.call(emitter, '_events') || !emitter._events) {
+      emitter._events = Object.create(null);
     }
-    setMaxListeners(n) { this._maxListeners = n; return this; }
-    getMaxListeners() { return this._maxListeners === undefined ? _defaultMaxListeners : this._maxListeners; }
+    return emitter._events;
+  }
+  Object.assign(EventEmitter.prototype, {
+    setMaxListeners(n) { this._maxListeners = n; return this; },
+    getMaxListeners() { return this._maxListeners === undefined ? _defaultMaxListeners : this._maxListeners; },
     on(ev, fn) {
       if (typeof fn !== 'function') return this;
-      (this._events[ev] ||= []).push(fn);
+      (_listenersOf(this)[ev] ||= []).push(fn);
       return this;
-    }
-    addListener(ev, fn) { return this.on(ev, fn); }
+    },
+    addListener(ev, fn) { return this.on(ev, fn); },
     prependListener(ev, fn) {
       if (typeof fn !== 'function') return this;
-      (this._events[ev] ||= []).unshift(fn);
+      (_listenersOf(this)[ev] ||= []).unshift(fn);
       return this;
-    }
+    },
     once(ev, fn) {
       if (typeof fn !== 'function') return this;
       const wrap = (...args) => {
@@ -40,29 +52,37 @@
       };
       wrap._listener = fn;
       return this.on(ev, wrap);
-    }
+    },
+    // Removes one registration, the latest, like Node: a listener added twice
+    // needs two calls.
     off(ev, fn) {
-      const list = this._events[ev];
+      const events = _listenersOf(this);
+      const list = events[ev];
       if (!list) return this;
-      this._events[ev] = list.filter(f => f !== fn && f._listener !== fn);
+      for (let i = list.length - 1; i >= 0; i--) {
+        if (list[i] === fn || list[i]._listener === fn) {
+          events[ev] = [...list.slice(0, i), ...list.slice(i + 1)];
+          break;
+        }
+      }
       return this;
-    }
-    removeListener(ev, fn) { return this.off(ev, fn); }
+    },
+    removeListener(ev, fn) { return this.off(ev, fn); },
     removeAllListeners(ev) {
       if (ev === undefined) this._events = Object.create(null);
-      else delete this._events[ev];
+      else delete _listenersOf(this)[ev];
       return this;
-    }
+    },
     emit(ev, ...args) {
-      const list = this._events[ev];
+      const list = _listenersOf(this)[ev];
       if (!list || !list.length) return false;
       for (const fn of list.slice()) fn.apply(this, args);
       return true;
-    }
-    listeners(ev) { return (this._events[ev] || []).slice(); }
-    listenerCount(ev) { return (this._events[ev] || []).length; }
-    eventNames() { return Object.keys(this._events); }
-  }
+    },
+    listeners(ev) { return (_listenersOf(this)[ev] || []).slice(); },
+    listenerCount(ev) { return (_listenersOf(this)[ev] || []).length; },
+    eventNames() { return Object.keys(_listenersOf(this)); },
+  });
   EventEmitter.EventEmitter = EventEmitter;
 
   const _isEmitter = t => t instanceof EventEmitter;

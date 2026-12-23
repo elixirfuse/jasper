@@ -77,8 +77,10 @@ function printResults() {
 // ── Stubs for globals file_tree.js / events_inline_title.js reach for but
 // this fixture doesn't need wired ──────────────────────────────────────────
 let _showContextMenuCalls = 0;
-function showContextMenu() { _showContextMenuCalls++; }
-function showToast() {}
+let _menu = [];
+function showContextMenu(x, y, items) { _showContextMenuCalls++; _menu = items; }
+const _toasts = [];
+function showToast(m) { _toasts.push(m); }
 function reloadVaultTree() {}
 function openFileInEditor() {}
 
@@ -109,6 +111,8 @@ const state = {
   },
 };
 
+function toVaultNode(n) { return { type: n.kind, name: n.name, rel_path: n.rel_path, depth: n.depth }; }
+function displayName(p) { return p.slice(p.lastIndexOf('/') + 1).replace(/\.(md|canvas)$/i, ''); }
 const $  = id => document.getElementById(id);
 const $$ = sel => document.querySelectorAll(sel);
 </script>
@@ -308,6 +312,110 @@ async function runTests() {
     );
     VAULT = savedVault;
     renderFileTree();
+  }
+
+  // ── A local graph follows the note it is drawn around ──
+  {
+    const graphTab = { id: 'g1', type: 'graph', center: 'Notes/A.md', title: 'x' };
+    const otherGraph = { id: 'g2', type: 'graph', center: 'Keep.md', title: 'Keep graph' };
+    state.workspace = {
+      root: { id: 'graph-leaf', kind: 'leaf', tabs: [graphTab, otherGraph], activeTabId: 'g1' }, activeLeafId: 'graph-leaf',
+    };
+    const drawn = [];
+    let saves = 0;
+    window.renderTabs = () => {};
+    window.renderEditorForActiveTab = id => drawn.push(id);
+    window.requestSaveWorkspace = () => { saves++; };
+    _remapOpenTabsForRename('Notes/A.md', 'Notes/B.md');
+    assert('file rename re-centres and renames its local graph',
+      graphTab.center === 'Notes/B.md' && graphTab.title === `${I18n.t('view.local_graph_title')}: B`, JSON.stringify(graphTab));
+    assert('the visible graph is drawn again and the layout saved', drawn.join() === 'graph-leaf' && saves === 1, `${drawn} ${saves}`);
+    _remapOpenTabsForRename('Notes', 'Dir');
+    assert('folder rename re-centres it too', graphTab.center === 'Dir/B.md' && otherGraph.title === 'Keep graph', JSON.stringify(graphTab));
+    delete window.renderEditorForActiveTab;
+    delete window.requestSaveWorkspace;
+  }
+
+  // ── Every menu entry does something ──
+  {
+    const copied = [];
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async t => { copied.push(t); } } });
+    VAULT = [
+      { type: 'folder', name: 'Dir', rel_path: 'Dir', depth: 0, open: true },
+      { type: 'file', name: 'a.md', rel_path: 'Dir/a.md', depth: 1 },
+    ];
+    renderFileTree();
+    const open = rel => {
+      document.querySelector(`.file-item[data-rel-path="${rel}"]`)
+        .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
+      return _menu.filter(Boolean);
+    };
+    const click = (rel, key) => open(rel).find(i => i.label === I18n.t(key)).action();
+    for (const path of ['', '/v/Notes']) {
+      state.activeVaultPath = path;
+      for (const rel of ['Dir', 'Dir/a.md']) {
+        const dead = open(rel).filter(i => typeof i.action !== 'function').map(i => i.label);
+        assert(`no dead menu entry on ${rel} (vault path "${path}")`, dead.length === 0, dead.join());
+      }
+    }
+    await click('Dir/a.md', 'menu.copy_relative_path');
+    await click('Dir/a.md', 'menu.copy_path');
+    state.activeVaultPath = '\\\\?\\C:\\Notes';
+    await click('Dir/a.md', 'menu.copy_path');
+    assert('both copy entries copy', copied.join('|') === 'Dir/a.md|/v/Notes/Dir/a.md|C:\\Notes\\Dir\\a.md', copied.join('|'));
+    copied.length = 0;
+    for (const root of ['\\\\?\\UNC\\nas\\share', '/v/odd\\name']) {
+      state.activeVaultPath = root;
+      await click('Dir/a.md', 'menu.copy_path');
+    }
+    assert('a network share, and a backslash in a folder name', copied.join('|') === '\\\\nas\\share\\Dir\\a.md|/v/odd\\name/Dir/a.md', copied.join('|'));
+    navigator.clipboard.writeText = async () => { throw new Error('denied'); };
+    await click('Dir/a.md', 'menu.copy_relative_path');
+    assert('a refused copy is said', _toasts[_toasts.length - 1] === 'denied', _toasts.join('|'));
+  }
+
+  // ── Rename: only the last extension of a file is held back ──
+  {
+    const renamed = [];
+    const asked = [];
+    let answer = '';
+    state.workspace = { root: { id: 'l', kind: 'leaf', tabs: [], activeTabId: null }, activeLeafId: 'l' };
+    window.showPromptDialog = async (_, current) => { asked.push(current); return answer; };
+    window._shouldUpdateLinksOnRename = async () => true;
+    window.updateBacklinkCount = window.renderPropertiesPanel = () => {};
+    window.api = {
+      renameEntry: async (from, to) => { renamed.push([from, to]); return { links_rewritten: 0 }; },
+      readVaultTree: async () => [],
+    };
+    window.__TAURI__ = {};
+    const rename = async (type, rel, to) => { answer = to; await startRename({ type }, rel, null); };
+    await rename('file', '2024.01.15 meeting.md', 'Team meeting');
+    await rename('folder', 'v1.2', 'v1.3');
+    await rename('folder', 'v1.2', 'v1');
+    await rename('file', 'a.b/README', 'a.b/Notes');
+    assert('the prompt shows the whole name', asked.join('|') === '2024.01.15 meeting|v1.2|v1.2|a.b/README', asked.join('|'));
+    assert('the new name is taken as typed', JSON.stringify(renamed) === JSON.stringify([
+      ['2024.01.15 meeting.md', 'Team meeting.md'], ['v1.2', 'v1.3'], ['v1.2', 'v1'], ['a.b/README', 'a.b/Notes']]), JSON.stringify(renamed));
+  }
+
+  // ── A created or picked vault: this window's entry, not another window's ──
+  {
+    const booted = [];
+    window._shutdownPlugins = window._loadAndApplyVaultConfig = async () => {};
+    window._bootPlugins = async path => { booted.push(path); };
+    window.api = {
+      listVaults: async () => [
+        { id: 'aaaa', path: '/v/Notes', open: true, here: false },
+        { id: 'cccc', path: '/v/Created', open: true, here: true },
+      ],
+    };
+    const label = document.createElement('span');
+    label.id = 'vault-name-label';
+    document.body.appendChild(label);
+    await _applyOpenedVault([{ kind: 'file', name: 'x.md', rel_path: 'x.md', depth: 0 }]);
+    assert('the opened vault gets its own id, path and label',
+      state.activeVaultId === 'cccc' && state.activeVaultPath === '/v/Created' && label.textContent === 'Created' && booted.join() === '/v/Created',
+      JSON.stringify([state.activeVaultId, state.activeVaultPath, label.textContent, booted]));
   }
 
   printResults();

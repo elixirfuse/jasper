@@ -15,7 +15,7 @@ function toggleZenMode() {
 function _parseFootnotes(text) {
   const out = [];
   let fence = null;
-  String(text).split('\n').forEach((line, i) => {
+  String(text).split(/\r?\n/).forEach((line, i) => {
     const f = /^(```|~~~)/.exec(line);
     if (f) fence = fence ? (f[1] === fence ? null : fence) : f[1];
     const m = !fence && /^\[\^([^\]]+)\]:\s*(.*)$/.exec(line);
@@ -41,7 +41,7 @@ registerSidebarView({ id: 'footnotes', titleKey: 'panel.footnotes', icon: _SV_IC
 // ── Slides (core plugin `slides`) ──
 // Slides are separated by a line holding only `---`, as in Obsidian.
 function _splitSlides(markdown) {
-  const lines = String(markdown).split('\n');
+  const lines = String(markdown).split(/\r?\n/);
   let i = 0;
   if (lines[0] === '---') {
     const end = lines.indexOf('---', 1);

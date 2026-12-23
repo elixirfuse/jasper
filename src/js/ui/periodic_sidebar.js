@@ -11,6 +11,7 @@
   const ICON_CALENDAR = '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><rect x="7" y="14" width="3" height="3" rx="0.5"/></svg>';
   const _now = new Date();
   const _calState = { year: _now.getFullYear(), month: _now.getMonth() }; // month 0..11
+  let _renderSeq = 0;
 
   function _existingSet(period, cfg) {
     if (typeof api === 'undefined' || typeof api.listPeriodicNotes !== 'function') {
@@ -41,7 +42,11 @@
     const prefs = typeof dtPrefs === 'function' ? dtPrefs() : { locale: 'en', firstDay: 1 };
     const today = new Date();
     const todayIso = dtToIso(today, false);
-    const viewDate = new Date(_calState.year, _calState.month, 1);
+    // _calState can move on during the awaits below: use one copy throughout,
+    // and let only the newest render write.
+    const { year, month } = _calState;
+    const seq = ++_renderSeq;
+    const viewDate = new Date(year, month, 1);
 
     const cfgs = {
       daily: getPeriodicConfig('daily'),
@@ -56,6 +61,7 @@
       _existingSet('quarterly', cfgs.quarterly),
     ]);
     if (ctx && typeof ctx.isCurrent === 'function' && !ctx.isCurrent()) return;
+    if (seq !== _renderSeq) return;
 
     const sets = { daily: dailySet, weekly: weeklySet, monthly: monthlySet, quarterly: quarterlySet };
     const quickDefs = [
@@ -77,8 +83,8 @@
     }).join('');
 
     const qEnabled = typeof isPeriodicEnabled === 'function' ? isPeriodicEnabled('quarterly') : true;
-    const activeQuarter = Math.floor(_calState.month / 3);
-    const quartersHtml = _quarterDates(_calState.year).map((qd, idx) => {
+    const activeQuarter = Math.floor(month / 3);
+    const quartersHtml = _quarterDates(year).map((qd, idx) => {
       const qIso = dtToIso(qd, false);
       const label = formatPeriodicPreview('quarterly', cfgs.quarterly.format, qd);
       const hasNote = quarterlySet.has(label);
@@ -105,7 +111,7 @@
     }
 
     const lead = (viewDate.getDay() - prefs.firstDay + 7) % 7;
-    const gridStart = new Date(_calState.year, _calState.month, 1 - lead);
+    const gridStart = new Date(year, month, 1 - lead);
     const weekEnabled = typeof isPeriodicEnabled === 'function' ? isPeriodicEnabled('weekly') : true;
     const dayEnabled = typeof isPeriodicEnabled === 'function' ? isPeriodicEnabled('daily') : true;
     const useLocaleW = _usesLocaleWeek(cfgs.weekly.format);
@@ -126,7 +132,7 @@
         const d = new Date(rowStart.getFullYear(), rowStart.getMonth(), rowStart.getDate() + c);
         const iso = dtToIso(d, false);
         const cls = ['periodic-day-btn'];
-        if (d.getMonth() !== _calState.month) cls.push('is-outside');
+        if (d.getMonth() !== month) cls.push('is-outside');
         if (iso === todayIso) cls.push('is-today');
         if (dailySet.has(formatPeriodicPreview('daily', cfgs.daily.format, d))) cls.push('has-note');
         cells.push(

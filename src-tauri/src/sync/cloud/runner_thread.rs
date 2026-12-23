@@ -71,7 +71,8 @@ fn open_store(ctx: &Context, settings: &SyncSettings) -> Result<Arc<dyn ObjectSt
                 },
                 &settings.device_id,
             )
-            .map_err(|e| e.to_string())?,
+            .map_err(|e| e.to_string())?
+            .until(Arc::clone(&ctx.stop)),
         ),
         RemoteConfig::WebDav { url, username, .. } => {
             let password = (ctx.secret)()?.unwrap_or_default();

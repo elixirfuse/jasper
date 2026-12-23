@@ -348,6 +348,14 @@ fn many_openers_import_in_linear_time() {
         ("#[[", ""),
         ("[[.", ""),
         ("[[a|", ""),
+        // Nested titles, emphasis protection and the player scan.
+        ("[[x[[a]] ", ""),
+        ("__[[", ""),
+        ("](", ""),
+        ("](", ")"),
+        ("__https://e.com/a__", ""),
+        ("{{video: https://", ""),
+        ("((-", ""),
     ] {
         let body = opener.repeat(20_000) + closer;
         let started = std::time::Instant::now();
@@ -358,6 +366,19 @@ fn many_openers_import_in_linear_time() {
             started.elapsed()
         );
     }
+}
+
+#[test]
+fn deeply_nested_bracket_titles_import_in_linear_time() {
+    let n = 20_000;
+    let body = "[[x[[a]] ".repeat(n) + &"]]".repeat(n);
+    let started = std::time::Instant::now();
+    import_block(&body);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "took {:?}",
+        started.elapsed()
+    );
 }
 
 #[test]

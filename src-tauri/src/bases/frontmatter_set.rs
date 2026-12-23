@@ -7,8 +7,8 @@
 //! YAML model would reorder keys, drop comments, and reformat values the user
 //! wrote by hand. Fence detection mirrors
 //! [`crate::parse::extract_frontmatter`] (leading whitespace skipped, a line
-//! that is exactly `---` opens and closes) so a key written here is a key the
-//! metadata cache reads back.
+//! that is exactly `---` opens, `---` or `...` closes) so a key written here is
+//! a key the metadata cache reads back.
 
 /// Characters that may not START a plain (unquoted) key: YAML indicators
 /// that would change the line's meaning (list item, comment, flow
@@ -69,6 +69,11 @@ fn bare(line: &str) -> &str {
     line.trim_end_matches('\n').trim_end_matches('\r')
 }
 
+/// A line that closes the frontmatter.
+fn is_close(line: &str) -> bool {
+    matches!(bare(line), "---" | "...")
+}
+
 /// The key a top-level `key: value` line defines, if it is one (unindented,
 /// not a list item/comment). Quoted keys are unquoted for comparison.
 fn line_key(line: &str) -> Option<&str> {
@@ -96,7 +101,7 @@ fn is_continuation(line: &str) -> bool {
 /// Where the value whose first line is `lines[key]` ends. Blank lines and
 /// comments belong to it only when it goes on after them: a block text may hold
 /// empty lines, and leaving its tail behind breaks the whole frontmatter.
-fn value_end(lines: &[&str], key: usize, close: usize) -> usize {
+pub(crate) fn value_end(lines: &[&str], key: usize, close: usize) -> usize {
     let mut end = key + 1;
     for (i, line) in lines.iter().enumerate().take(close).skip(key + 1) {
         if is_continuation(line) {
@@ -128,11 +133,22 @@ pub fn set_frontmatter_value(
         Some(v) => Some(format!("{key}: {}", format_scalar(v)?)),
         None => None,
     };
-    let eol = if content.contains("\r\n") {
+    put_lines(content, key, new_line)
+}
+
+/// The line ending `content` uses.
+fn eol_of(content: &str) -> &'static str {
+    if content.contains("\r\n") {
         "\r\n"
     } else {
         "\n"
-    };
+    }
+}
+
+/// [`set_frontmatter_value`] with the finished text of the key: one or more
+/// lines, already checked, without the last line ending.
+fn put_lines(content: &str, key: &str, new_line: Option<String>) -> Result<String, String> {
+    let eol = eol_of(content);
 
     let lead = content.len() - content.trim_start().len();
     let (prefix, body) = content.split_at(lead);
@@ -149,7 +165,7 @@ pub fn set_frontmatter_value(
         .iter()
         .enumerate()
         .skip(1)
-        .find(|(_, l)| bare(l) == "---")
+        .find(|(_, l)| is_close(l))
         .map(|(i, _)| i)
         .ok_or_else(|| "frontmatter has no closing '---' fence".to_string())?;
 
@@ -195,7 +211,7 @@ fn frontmatter_keys(content: &str) -> Result<Vec<String>, String> {
     let close = lines
         .iter()
         .skip(1)
-        .position(|l| bare(l) == "---")
+        .position(|l| is_close(l))
         .ok_or_else(|| "frontmatter has no closing '---' fence".to_string())?
         + 1;
     Ok(lines[1..close]
@@ -205,26 +221,109 @@ fn frontmatter_keys(content: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// Add each `(key, value)` whose key is not already a top-level frontmatter
-/// key (case-insensitive, like Obsidian properties). Existing keys are never
-/// overwritten: template values are defaults. Entries with an invalid key or
-/// value (YAML indicators, control characters) are skipped rather than
-/// written, since template frontmatter is synced, untrusted input. Returns
-/// `None` when nothing was added. Replaces the ad-hoc YAML quoting that
-/// `src/js/ui/templates.js` used to do.
+/// Is `value` a complete quoted text or flow collection (a comment may follow),
+/// so that it can stand after `key: ` as it is? A half-typed one (`"`,
+/// `[draft] title`, `[a, "b]`, `[#a, #b]`) would break the YAML of the whole
+/// note.
+fn is_closed_value(value: &str) -> bool {
+    if !value.starts_with(['"', '\'', '[', '{']) {
+        return false;
+    }
+    // Brackets still to come, and the quote we are in.
+    let mut open: Vec<char> = Vec::new();
+    let mut quote: Option<char> = None;
+    // Does an item start here, and does the text before end in a space?
+    let (mut at_start, mut after_space) = (true, false);
+    let mut chars = value.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if let Some(q) = quote {
+            if q == '"' && c == '\\' {
+                chars.next();
+            } else if c == q {
+                if q == '\'' && chars.next_if(|n| n.1 == '\'').is_some() {
+                    continue;
+                }
+                quote = None;
+            }
+        } else {
+            match c {
+                '[' => open.push(']'),
+                '{' => open.push('}'),
+                ']' | '}' if open.pop() != Some(c) => return false,
+                '"' | '\'' if at_start => quote = Some(c),
+                '#' if after_space => return false,
+                '#' | '&' | '*' | '!' | '|' | '>' | '%' | '@' | '`' if at_start => return false,
+                _ => {}
+            }
+            after_space = c.is_whitespace();
+            at_start = matches!(c, '[' | '{' | ',' | ':') || (at_start && after_space);
+        }
+        if quote.is_none() && open.is_empty() {
+            let rest = &value[i + c.len_utf8()..];
+            return rest.is_empty()
+                || (rest.starts_with([' ', '\t']) && rest.trim_start().starts_with('#'));
+        }
+    }
+    false
+}
+
+/// Check one template entry (a key's line and the lines that continue its
+/// value) and return its key and the text to write. Entries come back from the
+/// page and start in a synced template, so an entry must hold one key only.
+fn checked_entry(raw: &str, eol: &str) -> Result<(String, String), String> {
+    let lines: Vec<&str> = raw.lines().collect();
+    let first = lines.first().copied().unwrap_or("");
+    let key = line_key(first).ok_or("template entry has no key")?;
+    validate_key(key)?;
+    if value_end(&lines, 0, lines.len()) != lines.len() {
+        return Err(format!("template entry '{key}' holds more than one key"));
+    }
+    if lines
+        .iter()
+        .any(|l| l.chars().any(|c| c.is_control() && c != '\t'))
+    {
+        return Err(format!("template entry '{key}' has a control character"));
+    }
+    let (name, value) = first.split_once(':').unwrap_or((first, ""));
+    let (name, value) = (name.trim(), value.trim());
+    let mut text = if value.is_empty() {
+        format!("{name}:")
+    } else if lines.len() > 1 || is_closed_value(value) {
+        format!("{name}: {value}")
+    } else {
+        format!("{name}: {}", format_scalar(value)?)
+    };
+    for line in &lines[1..] {
+        text.push_str(eol);
+        text.push_str(line);
+    }
+    Ok((key.to_string(), text))
+}
+
+/// Add each template entry whose key is not already a top-level frontmatter
+/// key (case-insensitive, like Obsidian properties). An entry is the YAML of
+/// one key as the template has it, so lists and nested maps arrive whole.
+/// Existing keys are never overwritten: template values are defaults. Entries
+/// that fail [`checked_entry`] are skipped rather than written, since template
+/// frontmatter is synced, untrusted input. Returns `None` when nothing was
+/// added.
 pub fn add_missing_frontmatter_keys(
     content: &str,
-    entries: &[(String, String)],
+    entries: &[String],
 ) -> Result<Option<String>, String> {
     let mut present = frontmatter_keys(content)?;
+    let eol = eol_of(content);
     let mut out = content.to_string();
     let mut changed = false;
-    for (key, value) in entries {
+    for raw in entries {
+        let Ok((key, text)) = checked_entry(raw, eol) else {
+            continue;
+        };
         let lower = key.to_lowercase();
         if present.contains(&lower) {
             continue;
         }
-        if let Ok(next) = set_frontmatter_value(&out, key, Some(value)) {
+        if let Ok(next) = put_lines(&out, &key, Some(text)) {
             out = next;
             present.push(lower);
             changed = true;
@@ -340,22 +439,99 @@ mod tests {
         assert_eq!(fm.get("status").map(String::as_str), Some("In progress"));
     }
 
-    fn e(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
-        pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
+    #[test]
+    fn dots_close_the_block_so_a_set_stays_out_of_the_body() {
+        let src = "---\ntitle: x\n...\nBody: text\n---\nq\n";
+        assert_eq!(
+            set(src, "k", Some("v")).unwrap(),
+            "---\ntitle: x\nk: v\n...\nBody: text\n---\nq\n"
+        );
+        assert_eq!(set(src, "Body", None).unwrap(), src);
+        let add = super::add_missing_frontmatter_keys;
+        assert_eq!(
+            add(src, &e(&["body: new"])).unwrap().unwrap(),
+            "---\ntitle: x\nbody: new\n...\nBody: text\n---\nq\n"
+        );
+    }
+
+    fn e(entries: &[&str]) -> Vec<String> {
+        entries.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn add_missing_keys_keeps_lists_maps_and_block_text() {
+        use super::add_missing_frontmatter_keys as add;
+        let entries = e(&[
+            "tags:\n  - meeting\n  - 'a b'",
+            "people: [a, b]",
+            "cover:\n  title: z\n\n  by: q",
+            "note: \"a: \\\"b\\\"\"",
+            "empty:",
+        ]);
+        let want = "tags:\n  - meeting\n  - 'a b'\npeople: [a, b]\ncover:\n  title: z\n\n  \
+                    by: q\nnote: \"a: \\\"b\\\"\"\nempty:\n";
+        assert_eq!(
+            add("---\na: 1\n---\nx", &entries).unwrap().unwrap(),
+            format!("---\na: 1\n{want}---\nx")
+        );
+        assert_eq!(
+            add("---\r\na: 1\r\n---\r\nx", &entries).unwrap().unwrap(),
+            format!("---\na: 1\n{want}---\nx").replace('\n', "\r\n")
+        );
+    }
+
+    /// A value goes in as written only when it cannot break the note's YAML;
+    /// otherwise it becomes a quoted text.
+    #[test]
+    fn add_missing_keys_quotes_values_that_do_not_close() {
+        use super::add_missing_frontmatter_keys as add;
+        for (value, as_written) in [
+            ("[a, b] # pick one", true),
+            ("[\"a]\", 'it''s', don't]", true),
+            ("[[Note]]", true),
+            ("{a: [1, 2], b: \"}\"}", true),
+            ("\"a \\\" b\" # why", true),
+            ("[a, \"b]", false),
+            ("[a}", false),
+            ("[#a, #b]", false),
+            ("[a, *b]", false),
+            ("[a] b", false),
+            ("'it's'", false),
+            ("-", false),
+        ] {
+            let out = add("x", &e(&[&format!("k: {value}")])).unwrap().unwrap();
+            let kept = out == format!("---\nk: {value}\n---\nx");
+            assert_eq!(kept, as_written, "{value} gave {out}");
+        }
+    }
+
+    #[test]
+    fn add_missing_keys_refuses_entries_that_reach_past_their_key() {
+        use super::add_missing_frontmatter_keys as add;
+        for bad in [
+            "",
+            "no key",
+            "  a: indented",
+            "a:\n  - x\nb: 2",
+            "a:\n---",
+            "a: 1\n---\n# body",
+            "a:\n...",
+            "a:\n  - x\u{7}",
+            "a: |\n  x\ry: 1",
+        ] {
+            assert_eq!(add("body", &e(&[bad])).unwrap(), None, "{bad:?}");
+        }
     }
 
     #[test]
     fn add_missing_keys_is_additive_and_case_insensitive() {
         use super::add_missing_frontmatter_keys as add;
         let src = "---\nTitle: Mine\n---\nbody\n";
-        let out = add(src, &e(&[("title", "T"), ("status", "todo")]))
+        let out = add(src, &e(&["title: T", "status: todo"]))
             .unwrap()
             .unwrap();
         assert_eq!(out, "---\nTitle: Mine\nstatus: todo\n---\nbody\n");
-        assert_eq!(add(&out, &e(&[("STATUS", "x")])).unwrap(), None);
+        assert_eq!(add(&out, &e(&["STATUS: x"])).unwrap(), None);
     }
 
     #[test]
@@ -364,15 +540,20 @@ mod tests {
         let out = add(
             "body\n",
             &e(&[
-                ("a\nb", "x"),
-                ("ok", "v\ninjected: 1"),
-                ("note", "a: b"),
-                ("note", "dup"),
+                "a\nb: x",
+                "ok: v\ninjected: 1",
+                "note: a: b",
+                "note: dup",
+                "half: \"",
+                "title: [draft] x",
             ]),
         )
         .unwrap()
         .unwrap();
-        assert_eq!(out, "---\nnote: 'a: b'\n---\nbody\n");
+        assert_eq!(
+            out,
+            "---\nnote: 'a: b'\nhalf: '\"'\ntitle: '[draft] x'\n---\nbody\n"
+        );
         let fm = extract_frontmatter(&out).unwrap();
         assert_eq!(fm.get("note").map(String::as_str), Some("a: b"));
         assert!(!out.contains("injected"));
@@ -381,11 +562,11 @@ mod tests {
     #[test]
     fn add_missing_keys_crlf_and_unterminated() {
         use super::add_missing_frontmatter_keys as add;
-        let out = add("---\r\na: 1\r\n---\r\nx", &e(&[("b", "2")]))
+        let out = add("---\r\na: 1\r\n---\r\nx", &e(&["b: 2"]))
             .unwrap()
             .unwrap();
         assert_eq!(out, "---\r\na: 1\r\nb: 2\r\n---\r\nx");
-        assert!(add("---\na: 1\nbody", &e(&[("b", "2")])).is_err());
+        assert!(add("---\na: 1\nbody", &e(&["b: 2"])).is_err());
         assert_eq!(add("x", &[]).unwrap(), None);
     }
 }

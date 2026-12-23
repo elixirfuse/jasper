@@ -1,4 +1,3 @@
-use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Runtime};
 
@@ -13,22 +12,35 @@ pub mod interactive;
 /// window is dropped (prevents stale/abandoned connections from locking a slot).
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Emit events to the frontend via a real `AppHandle`. The daemon holds an
-/// `Arc<AppEmitter<R>>` so the tokio task can emit without borrowing the handle.
+/// The one window a request's events go to: a `cli://open-vault` decides (so
+/// the `open-file` that follows it lands in the same window), else the first
+/// event. `resolve` maps an event to a window label.
+pub(crate) fn batch_target(
+    events: &[(&'static str, String)],
+    resolve: impl Fn(&str, &str) -> String,
+) -> String {
+    let (name, payload) = events
+        .iter()
+        .find(|(name, _)| *name == "cli://open-vault")
+        .or(events.first())
+        .map_or(("", ""), |(name, payload)| (*name, payload.as_str()));
+    resolve(name, payload)
+}
+
+/// Emits the events of ONE request to the window that request is for. Made per
+/// request: which window that is changes with every open, close and focus.
 pub struct AppEmitter<R: Runtime> {
     app: AppHandle<R>,
-    /// Window chosen by the last `cli://open-vault`, so the `open-file` that
-    /// follows it lands in the same window.
-    target: std::sync::Mutex<Option<String>>,
+    pub(crate) target: String,
 }
 
 impl<R: Runtime> AppEmitter<R> {
-    /// Creates a new `AppEmitter` wrapping the given Tauri `AppHandle`.
-    pub fn new(app: AppHandle<R>) -> Self {
-        Self {
-            app,
-            target: std::sync::Mutex::new(None),
-        }
+    /// An emitter for `events`, with the window for them chosen now.
+    pub fn for_batch(app: AppHandle<R>, events: &[(&'static str, String)]) -> Self {
+        let target = batch_target(events, |name, payload| {
+            crate::commands::external_open::target_for_event(&app, name, payload)
+        });
+        Self { app, target }
     }
 }
 
@@ -39,16 +51,7 @@ impl<R: Runtime> CliEmitter for AppEmitter<R> {
         let value: serde_json::Value =
             serde_json::from_str(payload).unwrap_or(serde_json::Value::String(payload.to_owned()));
         // One window acts on a CLI event, not all of them (per-window vaults).
-        let target = {
-            let mut sticky = self.target.lock().unwrap_or_else(|e| e.into_inner());
-            if name == "cli://open-vault" || sticky.is_none() {
-                *sticky = Some(crate::commands::external_open::target_for_event(
-                    &self.app, name, payload,
-                ));
-            }
-            sticky.clone().unwrap_or_default()
-        };
-        if let Err(e) = crate::session::emit_to_session(&self.app, &target, name, value) {
+        if let Err(e) = crate::session::emit_to_session(&self.app, &self.target, name, value) {
             eprintln!("[cli] emit {name} failed: {e:?}");
         }
     }
@@ -66,7 +69,6 @@ impl CliDaemon {
     /// socket can't be bound (e.g. the path is unwritable). Non-fatal: the
     /// caller logs and continues without a daemon.
     pub fn spawn<R: Runtime>(app: AppHandle<R>) -> Result<Self, String> {
-        let emitter = Arc::new(AppEmitter::new(app.clone()));
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
 
         let join = std::thread::Builder::new()
@@ -82,7 +84,7 @@ impl CliDaemon {
                         return;
                     }
                 };
-                runtime.block_on(connection::daemon_main(app, emitter, shutdown_rx));
+                runtime.block_on(connection::daemon_main(app, shutdown_rx));
             })
             .map_err(|e| format!("spawn cli daemon thread: {e}"))?;
 

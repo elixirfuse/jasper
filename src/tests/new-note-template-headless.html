@@ -11,6 +11,7 @@
     4. No template configured: no expand_template call, blank note.
     5. Settings picker lists template-folder files + None, keeps a stale saved
        value, and a change persists via new_note_template.
+    6. insert-template opens the picker over an open note.
 -->
 <html lang="en">
 <head>
@@ -109,6 +110,7 @@ const calls = cmd => invokeLog.filter(c => c.cmd === cmd);
 <script src="../js/ui/modals_common.js"></script>
 <script src="../js/ui/templates.js"></script>
 <script src="../js/ui/modals_note.js"></script>
+<script src="../js/ui/date_fmt.js"></script>
 <script src="../js/ui/actions.js"></script>
 <script src="../js/core/events_settings.js"></script>
 
@@ -186,6 +188,16 @@ const calls = cmd => invokeLog.filter(c => c.cmd === cmd);
       persisted.some(p => p.key === 'new_note_template' && p.value === 'Templates/Note.md'),
       JSON.stringify(persisted));
   } catch (e) { assert('scenario 5 threw: ' + e.message, false); }
+
+  // 6. Insert template on an open note opens the picker.
+  try {
+    reset();
+    window._activeLeaf = () => ({ id: 'leaf-1', activeTabId: 't1', tabs: [{ id: 't1', type: 'md', path: 'a.md' }] });
+    handleAction('insert-template');
+    await tick();
+    const items = Array.from(document.querySelectorAll('.template-picker-overlay .template-item')).map(b => b.textContent);
+    assert('insert-template lists the templates', items.join() === 'Note', items.join() || $('toast').textContent);
+  } catch (e) { assert('scenario 6 threw: ' + e.message, false); }
 
   finish();
 })();

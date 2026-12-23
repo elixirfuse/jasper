@@ -42,35 +42,53 @@ pub(crate) fn primary_window_label<R: tauri::Runtime>(app: &AppHandle<R>) -> Str
         .unwrap_or_else(|| "main".into())
 }
 
-/// Where an event should go: for `cli://open-vault` naming a vault already
-/// open in some window, that window (so a file in vault B never lands in vault
-/// A's window); otherwise the primary window.
+/// The vault an event asks for, if it names one: `cli://open-vault` carries
+/// the id itself, `cli://deep-link` a `vault_id` (null = the active vault).
+pub(crate) fn vault_named_by(name: &str, payload: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(payload).ok()?;
+    let id = match name {
+        "cli://open-vault" => &value,
+        super::deep_link::DEEP_LINK_EVENT => value.get("vault_id")?,
+        _ => return None,
+    };
+    id.as_str().map(str::to_owned)
+}
+
+/// Where an event should go: when it names a vault already open in some
+/// window, that window (so a file in vault B never lands in vault A's window);
+/// otherwise the primary window.
 pub(crate) fn target_for_event<R: tauri::Runtime>(
     app: &AppHandle<R>,
     name: &str,
     payload: &str,
 ) -> String {
-    if name == "cli://open-vault" {
-        if let (Some(state), Ok(id)) = (
-            app.try_state::<AppState>(),
-            serde_json::from_str::<String>(payload),
-        ) {
-            if let Some(s) = state.session_for_vault(&id) {
-                if app.get_webview_window(&s.label).is_some() {
-                    return s.label.clone();
-                }
+    if let (Some(state), Some(id)) = (app.try_state::<AppState>(), vault_named_by(name, payload)) {
+        if let Some(s) = state.session_for_vault(&id) {
+            if app.get_webview_window(&s.label).is_some() {
+                return s.label.clone();
             }
         }
     }
     primary_window_label(app)
 }
 
-/// Target for a batch: the first `cli://open-vault` decides, else primary.
-fn delivery_target(app: &AppHandle, events: &[OpenEvent]) -> String {
+/// The live window that shows vault `id`, or was just made to open it (a cold
+/// start reopens several). Such a window may not listen yet: only for events
+/// that go through the queue.
+pub(crate) fn window_for_vault(app: &AppHandle, state: &AppState, id: &str) -> Option<String> {
+    let label = match state.session_for_vault(id) {
+        Some(s) => s.label.clone(),
+        None => super::window::pending_boot_window(id)?,
+    };
+    app.get_webview_window(&label).is_some().then_some(label)
+}
+
+/// Target for a batch: the first event naming a vault decides, else primary.
+pub(crate) fn delivery_target(app: &AppHandle, state: &AppState, events: &[OpenEvent]) -> String {
     events
         .iter()
-        .find(|(n, _)| *n == "cli://open-vault")
-        .map(|(n, p)| target_for_event(app, n, p))
+        .find_map(|(n, p)| vault_named_by(n, p))
+        .and_then(|id| window_for_vault(app, state, &id))
         .unwrap_or_else(|| primary_window_label(app))
 }
 
@@ -162,7 +180,8 @@ pub(crate) fn handle_os_open(app: &AppHandle, files: Vec<PathBuf>) {
     deliver_to_primary(app, &state, out.events, &out.errors);
 }
 
-/// Show + focus the primary window, then emit `events` now if its frontend is
+/// Show + focus the target window (the one that has the vault the events name,
+/// else the primary one), then emit `events` now if its frontend is
 /// up, else queue them for its boot-time drain. `errors` are logged and sent
 /// as `app://open-external-failed` (toasted by the target window). Shared by
 /// OS file opens and `jasper://` deep links (commands/deep_link.rs).
@@ -175,7 +194,7 @@ pub(crate) fn deliver_to_primary(
     for e in errors {
         eprintln!("[external-open] {e}");
     }
-    let target = delivery_target(app, &events);
+    let target = delivery_target(app, state, &events);
     if let Some(win) = app.get_webview_window(&target) {
         let _ = win.show();
         let _ = win.unminimize();
@@ -223,19 +242,20 @@ pub(crate) fn handle_opened_urls(app: &AppHandle, urls: &[tauri::Url]) {
     handle_os_open(app, files);
 }
 
-/// Drain queued OS opens for `label` (only the current primary window gets
-/// them, and is marked ready for live delivery from then on).
+/// Drain the OS opens queued for `label`, which is marked ready for live
+/// delivery from then on. The primary window also gets those of closed windows.
 pub(crate) fn drain_external_for(
     app: &AppHandle,
     state: &AppState,
     label: &str,
 ) -> Vec<(String, String)> {
-    let target = primary_window_label(app);
+    let primary = primary_window_label(app);
+    let windows = app.webview_windows();
     stringify(
         state
             .external_open
             .lock()
             .unwrap()
-            .drain_for(label, &target),
+            .drain_for(label, &primary, |l| windows.contains_key(l)),
     )
 }

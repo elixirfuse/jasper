@@ -12,8 +12,8 @@ mod common;
 
 use jasper_lib::{
     create_attachment_at, create_folder_at, create_note_at, delete_at, read_file_at,
-    read_file_binary_at, read_tree, rename_at, stat_at, write_file_at, write_file_binary_at,
-    VaultError,
+    read_file_binary_at, read_tree, rename_at, restore_note_at, stat_at, write_file_at,
+    write_file_binary_at, VaultError,
 };
 
 // ── create + read round-trip ──────────────────────────────
@@ -26,6 +26,38 @@ fn create_note_and_read_back() {
     assert_eq!(node.kind, "file");
     let contents = read_file_at(&root, "inbox.md").unwrap();
     assert_eq!(contents, "hello world");
+}
+
+// ── restore from File Recovery ────────────────────────────
+
+/// Restoring a deleted note answered NotFound: it only wrote over a file.
+#[test]
+fn restore_brings_back_a_deleted_note_and_its_folder() {
+    let (_guard, root) = common::build_vault();
+    create_note_at(&root, "n.md", "now", None).unwrap();
+    let replaced = restore_note_at(&root, "n.md", "then").unwrap();
+    assert_eq!(replaced.as_deref(), Some("now"));
+    assert_eq!(read_file_at(&root, "n.md").unwrap(), "then");
+
+    for rel in ["n.md", "gone/deep/n.md"] {
+        let _ = delete_at(&root, rel, "permanent");
+        assert_eq!(restore_note_at(&root, rel, "back").unwrap(), None);
+        assert_eq!(read_file_at(&root, rel).unwrap(), "back");
+    }
+    assert!(restore_note_at(&root, "../out.md", "x").is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_refuses_a_folder_that_leads_out_of_the_vault() {
+    let (_guard, root) = common::build_vault();
+    let outside = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.join("ext")).unwrap();
+    for rel in ["ext/n.md", "ext/new/n.md"] {
+        let res = restore_note_at(&root, rel, "x");
+        assert!(matches!(res, Err(VaultError::OutsideVault)), "{res:?}");
+    }
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
 }
 
 // ── write (overwrite existing) ────────────────────────────

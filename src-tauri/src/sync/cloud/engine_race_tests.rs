@@ -349,3 +349,156 @@ fn an_edit_made_on_a_slow_clock_still_becomes_the_newest_version() {
     ran(b.sync(&store));
     assert_eq!(b.text(NOTE), "edited after that\n");
 }
+
+const FIVE: &str = "one\ntwo\nthree\nfour\nfive\n";
+
+/// Both devices upload an edit at the same moment, the laptop last. The
+/// phone then goes on typing before it has seen the laptop's version.
+#[test]
+fn an_edit_after_an_upload_that_was_never_seen_still_merges_with_both() {
+    let (store, mut a, mut b) = pair();
+    a.seed(&mut b, &store, NOTE, FIVE);
+    b.advance(1_000);
+    b.write(NOTE, "one\ntwo\nthree\nfour\nFIVE by B\n");
+    a.write(NOTE, "ONE by A\ntwo\nthree\nfour\nfive\n");
+    let side = Forked::new(&store);
+    b.sync(&store);
+    a.sync(&side.side);
+    side.merge(&store);
+    b.write(NOTE, "one\ntwo\nthree by B\nfour\nFIVE by B\n");
+    ran(b.sync(&store));
+    let all = "ONE by A\ntwo\nthree by B\nfour\nFIVE by B\n";
+    assert_eq!(b.text(NOTE), all);
+    ran(a.sync(&store));
+    assert_eq!(a.text(NOTE), all);
+}
+
+/// The same, with the second edit uploaded too: what both devices started
+/// from is then two versions back, not one.
+#[test]
+fn two_uploads_that_were_never_seen_both_survive_a_later_version() {
+    for typing in [false, true] {
+        let (store, mut a, mut b) = pair();
+        a.seed(&mut b, &store, NOTE, FIVE);
+        b.advance(1_000);
+        a.write(NOTE, "ONE by A\ntwo\nthree\nfour\nfive\n");
+        let side = Forked::new(&store);
+        b.write(NOTE, "one\ntwo\nthree\nfour\nFIVE by B\n");
+        b.sync(&store);
+        b.write(NOTE, "one\ntwo\nthree by B\nfour\nFIVE by B\n");
+        b.sync(&store);
+        a.sync(&side.side);
+        side.merge(&store);
+        let mut all = "ONE by A\ntwo\nthree by B\nfour\nFIVE by B\n".to_owned();
+        if typing {
+            b.write(NOTE, "one\ntwo\nthree by B\nfour\nFIVE by B\nsix\n");
+            all.push_str("six\n");
+        }
+        ran(b.sync(&store));
+        assert_eq!(b.text(NOTE), all);
+        ran(a.sync(&store));
+        assert_eq!(a.text(NOTE), all);
+    }
+}
+
+#[test]
+fn a_merge_base_that_could_not_be_read_once_is_read_again_later() {
+    let (store, mut a, mut b) = pair();
+    a.seed(&mut b, &store, NOTE, "one\ntwo\nthree\n");
+    a.write(NOTE, "ONE\ntwo\nthree\n");
+    a.sync(&store);
+    b.advance(1_000);
+    b.write(NOTE, "one\ntwo\nTHREE\n");
+    // The first version read is the laptop's, the second the common one.
+    store.fail_version.store(2, Ordering::Relaxed);
+    let report = ran(b.sync(&store));
+    assert_eq!((report.failed, report.changes()), (1, 0), "{:?}", b.codes());
+    assert_eq!(b.text(NOTE), "one\ntwo\nTHREE\n");
+    assert_eq!(ran(b.sync(&store)).merged, 1);
+    assert_eq!(b.text(NOTE), "ONE\ntwo\nTHREE\n");
+}
+
+/// Moved away and put back, or saved by an editor that deletes and creates:
+/// missing when the vault was looked at, there when its turn comes.
+#[test]
+fn a_deletion_is_not_published_when_the_file_came_back_meanwhile() {
+    let (store, mut a, mut b) = pair();
+    a.seed(&mut b, &store, NOTE, "original\n");
+    b.write("notes/new.md", "gives the cycle something to read\n");
+    b.sync(&store);
+    a.remove(NOTE);
+    *store.on_version.lock().unwrap() = Some(save(&a, NOTE, "saved meanwhile\n"));
+    let report = ran(a.sync(&store));
+    assert_eq!((report.deleted, report.failed), (0, 0));
+    assert!(report.retry_soon);
+    assert!(!snapshot(&store).entries[NOTE].deleted);
+    ran(b.sync(&store));
+    assert!(b.exists(NOTE));
+}
+
+/// What stands there now is nothing a scan lists, so the file is gone.
+#[test]
+fn a_file_replaced_by_a_folder_or_a_link_is_a_deletion() {
+    let replaced: [fn(&std::path::Path, &std::path::Path); 3] = [
+        |at, _| std::fs::create_dir(at).unwrap(),
+        |at, _| {
+            let folder = at.parent().unwrap();
+            std::fs::remove_dir(folder).unwrap();
+            std::fs::write(folder, "now a file").unwrap();
+        },
+        #[cfg(unix)]
+        |at, keep| std::os::unix::fs::symlink(keep, at).unwrap(),
+        #[cfg(not(unix))]
+        |_, _| {},
+    ];
+    for replace in replaced {
+        let (store, mut a, mut b) = pair();
+        a.seed(&mut b, &store, "n/a.md", "original\n");
+        a.remove("n/a.md");
+        replace(&a.io.root.join("n/a.md"), &a.io.root.join(KEEP));
+        let report = ran(a.sync(&store));
+        assert_eq!((report.deleted, report.failed), (1, 0), "{:?}", a.state.log);
+        assert!(!report.retry_soon);
+    }
+}
+
+/// Two daily notes made apart, and the phone edits its own twice before it
+/// sees the other one. They share no version, so merging against the phone's
+/// first upload would take its first edit for text the laptop removed.
+#[test]
+fn notes_created_apart_are_not_merged_as_if_they_shared_a_version() {
+    let (store, mut a, mut b) = pair();
+    let side = Forked::new(&store);
+    b.write(NOTE, "# Day\n\n## Tasks\n- call Bob\n\n## Notes\n");
+    b.sync(&store);
+    let mine = "# Monday\n\n## Tasks\n- call Bob\n\n## Notes\n";
+    b.write(NOTE, mine);
+    b.sync(&store);
+    a.write(NOTE, "# Day\n\n## Tasks\n\n## Notes\n- an idea\n");
+    a.sync(&side.side);
+    side.merge(&store);
+    ran(b.sync(&store));
+    // The newer file, whole; the other one stays in the history.
+    assert_eq!(b.text(NOTE), mine);
+    ran(a.sync(&store));
+    assert_eq!(a.text(NOTE), mine);
+}
+
+/// The same template on both devices: the version never seen holds the very
+/// text the other device uploaded, so an edit of it has lost nothing.
+#[test]
+fn an_edit_of_a_note_both_devices_created_alike_stays_in_the_file() {
+    let (store, mut a, mut b) = pair();
+    let side = Forked::new(&store);
+    b.write(NOTE, "# Day\n");
+    b.sync(&store);
+    a.advance(10 * 60_000);
+    a.write(NOTE, "# Day\n");
+    a.sync(&side.side);
+    side.merge(&store);
+    b.write(NOTE, "# Day\n- call Bob\n");
+    ran(b.sync(&store));
+    assert_eq!(b.text(NOTE), "# Day\n- call Bob\n");
+    ran(a.sync(&store));
+    assert_eq!(a.text(NOTE), "# Day\n- call Bob\n");
+}

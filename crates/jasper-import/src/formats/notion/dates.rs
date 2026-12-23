@@ -144,6 +144,7 @@ const MONTH_NAMES: &[(&str, u32, u8)] = &[
     ("février", 2, DAY_FIRST), ("févr", 2, DAY_FIRST),
     ("mars", 3, DAY_FIRST),
     ("avril", 4, DAY_FIRST), ("avr", 4, DAY_FIRST),
+    ("mai", 5, DAY_FIRST),
     ("juin", 6, DAY_FIRST),
     ("juillet", 7, DAY_FIRST), ("juil", 7, DAY_FIRST),
     ("août", 8, DAY_FIRST),
@@ -151,17 +152,22 @@ const MONTH_NAMES: &[(&str, u32, u8)] = &[
     ("octobre", 10, DAY_FIRST),
     ("novembre", 11, DAY_FIRST),
     ("décembre", 12, DAY_FIRST), ("déc", 12, DAY_FIRST),
-    // de
+    // de (juni/juli also nl, da, nb and sv; mai also nb and pt)
     ("januar", 1, DAY_FIRST),
     ("februar", 2, DAY_FIRST),
     ("märz", 3, DAY_FIRST), ("mär", 3, DAY_FIRST),
+    ("juni", 6, DAY_FIRST),
+    ("juli", 7, DAY_FIRST),
     ("oktober", 10, DAY_FIRST), ("okt", 10, DAY_FIRST),
     ("dezember", 12, DAY_FIRST), ("dez", 12, DAY_FIRST),
     // es
     ("enero", 1, DAY_FIRST), ("ene", 1, DAY_FIRST),
     ("febrero", 2, DAY_FIRST),
     ("marzo", 3, DAY_FIRST),
-    ("abril", 4, DAY_FIRST),
+    ("abril", 4, DAY_FIRST), ("abr", 4, DAY_FIRST),
+    ("mayo", 5, DAY_FIRST),
+    ("junio", 6, DAY_FIRST),
+    ("julio", 7, DAY_FIRST),
     ("agosto", 8, DAY_FIRST), ("ago", 8, DAY_FIRST),
     ("septiembre", 9, DAY_FIRST),
     ("octubre", 10, DAY_FIRST),
@@ -189,15 +195,19 @@ const MONTH_NAMES: &[(&str, u32, u8)] = &[
     ("ottobre", 10, DAY_FIRST), ("ott", 10, DAY_FIRST),
     ("novembre", 11, DAY_FIRST),
     ("dicembre", 12, DAY_FIRST),
-    // nl
+    // nl (januari/februari also sv)
+    ("januari", 1, DAY_FIRST),
+    ("februari", 2, DAY_FIRST),
     ("maart", 3, DAY_FIRST), ("mrt", 3, DAY_FIRST),
     ("mei", 5, DAY_FIRST),
     ("augustus", 8, DAY_FIRST),
     // da / nb / sv (shared forms)
     ("januar", 1, DAY_FIRST),
     ("februar", 2, DAY_FIRST),
+    ("marts", 3, DAY_FIRST),
     ("maj", 5, DAY_FIRST),
     ("augusti", 8, DAY_FIRST),
+    ("desember", 12, DAY_FIRST), ("des", 12, DAY_FIRST),
     // fi (format forms)
     ("tammikuuta", 1, DAY_FIRST), ("tammik", 1, DAY_FIRST),
     ("helmikuuta", 2, DAY_FIRST), ("helmik", 2, DAY_FIRST),
@@ -214,32 +224,38 @@ const MONTH_NAMES: &[(&str, u32, u8)] = &[
     // pl (genitive/format forms)
     ("stycznia", 1, DAY_FIRST), ("sty", 1, DAY_FIRST),
     ("lutego", 2, DAY_FIRST), ("lut", 2, DAY_FIRST),
+    ("marca", 3, DAY_FIRST),
     ("kwietnia", 4, DAY_FIRST), ("kwi", 4, DAY_FIRST),
+    ("maja", 5, DAY_FIRST),
+    ("czerwca", 6, DAY_FIRST), ("cze", 6, DAY_FIRST),
+    ("lipca", 7, DAY_FIRST), ("lip", 7, DAY_FIRST),
     ("sierpnia", 8, DAY_FIRST), ("sie", 8, DAY_FIRST),
     ("września", 9, DAY_FIRST), ("wrz", 9, DAY_FIRST),
     ("października", 10, DAY_FIRST), ("paź", 10, DAY_FIRST),
     ("listopada", 11, DAY_FIRST), ("lis", 11, DAY_FIRST),
     ("grudnia", 12, DAY_FIRST), ("gru", 12, DAY_FIRST),
-    // ru (genitive forms; shared short forms for Feb/Mar/Oct/Nov/Dec)
-    ("января", 1, DAY_FIRST),
-    ("февраля", 2, DAY_FIRST),
-    ("апреля", 4, DAY_FIRST),
+    // ru (genitive forms and the short ones)
+    ("января", 1, DAY_FIRST), ("янв", 1, DAY_FIRST),
+    ("февраля", 2, DAY_FIRST), ("февр", 2, DAY_FIRST), ("фев", 2, DAY_FIRST),
+    ("марта", 3, DAY_FIRST), ("мар", 3, DAY_FIRST),
+    ("апреля", 4, DAY_FIRST), ("апр", 4, DAY_FIRST),
     ("мая", 5, DAY_FIRST),
     ("июня", 6, DAY_FIRST), ("июн", 6, DAY_FIRST),
     ("июля", 7, DAY_FIRST), ("июл", 7, DAY_FIRST),
     ("августа", 8, DAY_FIRST), ("авг", 8, DAY_FIRST),
-    ("сентября", 9, DAY_FIRST), ("сент", 9, DAY_FIRST),
-    ("октября", 10, DAY_FIRST),
-    ("ноября", 11, DAY_FIRST),
-    ("декабря", 12, DAY_FIRST),
+    ("сентября", 9, DAY_FIRST), ("сент", 9, DAY_FIRST), ("сен", 9, DAY_FIRST),
+    ("октября", 10, DAY_FIRST), ("окт", 10, DAY_FIRST),
+    ("ноября", 11, DAY_FIRST), ("нояб", 11, DAY_FIRST), ("ноя", 11, DAY_FIRST),
+    ("декабря", 12, DAY_FIRST), ("дек", 12, DAY_FIRST),
     // tr
     ("ocak", 1, DAY_FIRST), ("oca", 1, DAY_FIRST),
     ("şubat", 2, DAY_FIRST), ("şub", 2, DAY_FIRST),
+    ("mart", 3, DAY_FIRST),
     ("nisan", 4, DAY_FIRST), ("nis", 4, DAY_FIRST),
     ("mayıs", 5, DAY_FIRST),
     ("haziran", 6, DAY_FIRST), ("haz", 6, DAY_FIRST),
     ("temmuz", 7, DAY_FIRST), ("tem", 7, DAY_FIRST),
-    ("ağustos", 8, DAY_FIRST), ("ağ", 8, DAY_FIRST),
+    ("ağustos", 8, DAY_FIRST), ("ağu", 8, DAY_FIRST), ("ağ", 8, DAY_FIRST),
     ("eylül", 9, DAY_FIRST), ("eyl", 9, DAY_FIRST),
     ("ekim", 10, DAY_FIRST), ("eki", 10, DAY_FIRST),
     ("kasım", 11, DAY_FIRST), ("kas", 11, DAY_FIRST),
@@ -319,7 +335,7 @@ pub fn normalize(text: &str) -> (String, Option<i64>) {
     }
 }
 
-/// Split a trailing ` 10:34`, ` 10:34:56`, or ` 10:34 AM` off a date
+/// Split a trailing ` 10:34`, ` 10:34:56`, ` 10:34 AM` or ` 下午2:30` off a date
 /// (separator is one or more spaces or `T`). Returns `(date_text, time)`
 /// with the time normalized to a 24-hour clock; commas go from the date,
 /// matching the reference.
@@ -379,8 +395,31 @@ fn split_time(text: &str) -> (String, Option<(u32, u32, u32)>) {
     if h_start == 0 || !rest.is_char_boundary(h_start) {
         return (date_part(text), None);
     }
-    match rest[..h_start].chars().next_back() {
+    // Chinese, Japanese and Korean write the half of the day before the
+    // hour: `下午2:30`, `오후 2:30`.
+    let mut before = &rest[..h_start];
+    let mut separated = false;
+    if am_pm == 0 {
+        const HALVES: [(&str, i32); 6] = [
+            ("上午", -1),
+            ("午前", -1),
+            ("오전", -1),
+            ("下午", 1),
+            ("午後", 1),
+            ("오후", 1),
+        ];
+        for (word, sign) in HALVES {
+            if let Some(date) = before.trim_end().strip_suffix(word) {
+                before = date;
+                am_pm = sign;
+                separated = true;
+                break;
+            }
+        }
+    }
+    match before.chars().next_back() {
         Some(' ') | Some('T') | Some('t') => {}
+        Some(_) if separated => {}
         _ => return (date_part(text), None),
     }
     let hour = if am_pm != 0 {
@@ -400,7 +439,7 @@ fn split_time(text: &str) -> (String, Option<(u32, u32, u32)>) {
     if seconds > 59 {
         return (date_part(text), None);
     }
-    let mut date = rest[..h_start].to_string();
+    let mut date = before.to_string();
     while matches!(date.chars().next_back(), Some(' ') | Some('T') | Some('t')) {
         date.pop();
     }
@@ -965,6 +1004,79 @@ mod tests {
         NotionDateParser::new()
             .parse(&value(text), None)
             .map(|c| c.format())
+    }
+
+    #[test]
+    fn every_locale_month_name_is_read() {
+        for (text, month, day) in [
+            ("11 mai 2024", 5, 11),
+            ("3 mayo 2024", 5, 3),
+            ("3 de junio de 2024", 6, 3),
+            ("3 de julio de 2024", 7, 3),
+            ("3 abr 2024", 4, 3),
+            ("3. Juni 2024", 6, 3),
+            ("3. Juli 2024", 7, 3),
+            ("3 januari 2024", 1, 3),
+            ("3 februari 2024", 2, 3),
+            ("3 marca 2024", 3, 3),
+            ("3 maja 2024", 5, 3),
+            ("3 czerwca 2024", 6, 3),
+            ("3 cze 2024", 6, 3),
+            ("3 lipca 2024", 7, 3),
+            ("3 lip 2024", 7, 3),
+            ("3 января 2024", 1, 3),
+            ("3 янв. 2024", 1, 3),
+            ("3 февр. 2024", 2, 3),
+            ("3 марта 2024", 3, 3),
+            ("3 апр. 2024", 4, 3),
+            ("3 окт. 2024", 10, 3),
+            ("3 нояб. 2024", 11, 3),
+            ("3 дек. 2024", 12, 3),
+            ("5 mart 2024", 3, 5),
+            ("5 marts 2024", 3, 5),
+            ("3 desember 2024", 12, 3),
+            ("3 des. 2024", 12, 3),
+            ("3 Ağu 2024", 8, 3),
+        ] {
+            let value = NotionDateValue {
+                text: format!("@{text}"),
+                ..Default::default()
+            };
+            let read = NotionDateParser::new().parse(&value, None);
+            let read = read.map(|clock| (clock.year, clock.month, clock.day));
+            assert_eq!(read, Some((2024, month, day)), "{text}");
+        }
+    }
+
+    #[test]
+    fn half_day_words_before_the_time_are_read() {
+        for (text, expected) in [
+            ("2024年3月5日 下午2:30", "2024-03-05T14:30"),
+            ("2024年3月5日 上午9:05", "2024-03-05T09:05"),
+            ("2024年3月5日下午2:30", "2024-03-05T14:30"),
+            ("2024年3月5日 下午 12:15", "2024-03-05T12:15"),
+            ("2024年3月5日 上午12:15", "2024-03-05T00:15"),
+            ("2024年3月5日 午後2:30", "2024-03-05T14:30"),
+            ("2024년 3월 5일 오후 2:30", "2024-03-05T14:30"),
+            ("2024년 3월 5일 오전 2:30", "2024-03-05T02:30"),
+        ] {
+            let value = NotionDateValue {
+                text: text.to_string(),
+                ..Default::default()
+            };
+            let read = NotionDateParser::new().parse(&value, None);
+            assert_eq!(
+                read.map(|c| c.format()).as_deref(),
+                Some(expected),
+                "{text}"
+            );
+        }
+        // No such hour on a 12-hour clock.
+        let value = NotionDateValue {
+            text: "2024年3月5日 下午14:30".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(NotionDateParser::new().parse(&value, None), None);
     }
 
     #[test]

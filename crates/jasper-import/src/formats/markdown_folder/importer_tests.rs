@@ -249,6 +249,32 @@ fn importing_the_same_tree_again_skips_and_reuses() {
 }
 
 #[test]
+fn a_long_attachment_name_is_recognized_on_reimport() {
+    let source = || {
+        SourceRoot::new(vec![SourceEntry::Folder(SourceFolder::new(
+            "Notes",
+            "Notes",
+            vec![memory_note(
+                &format!("Notes/{}.pdf", "\u{6587}".repeat(81)),
+                "%PDF",
+            )],
+        ))])
+    };
+    let opts = ImportOptions {
+        duplicates: DuplicateHandling::Skip,
+        ..Default::default()
+    };
+    let (_, vault) = run_import(source(), &opts);
+    let stored = format!("Markdown/Notes/{}.pdf", "\u{6587}".repeat(78));
+    assert!(vault.exists(&stored), "{:?}", vault.snapshot());
+
+    let second = run_into(&vault, source(), &opts);
+    assert_eq!(second.stats().attachments, 0);
+    assert_eq!(second.stats().skipped, 1);
+    assert_eq!(vault.file_count(), 1);
+}
+
+#[test]
 fn a_same_named_attachment_with_other_bytes_is_left_alone_under_skip() {
     let vault = MemoryVaultWriter::new();
     vault

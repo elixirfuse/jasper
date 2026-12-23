@@ -16,7 +16,8 @@ use crate::fsio;
 
 pub use clock::now_local_date_hms;
 pub use format::{
-    format_date, format_datetime, is_valid_periodic_format, parse_periodic_date, resolve_rel_path,
+    format_date, format_template_datetime, is_valid_periodic_format, parse_periodic_date,
+    resolve_rel_path,
 };
 
 /// Supported periodic note cadences.

@@ -100,7 +100,17 @@ async function _requestUrlAs(pluginId, opts) {
 }
 
 function requestUrl(opts) {
-  return _requestUrlAs(null, opts);
+  return _withResponseParts(_requestUrlAs(null, opts));
+}
+
+// Obsidian's requestUrl promise also carries `json`, `text` and `arrayBuffer`
+// promises: `await requestUrl(url).json`. Getters, so a part nobody asked for
+// is not an unhandled rejection when the request fails.
+function _withResponseParts(promise) {
+  for (const part of ['json', 'text', 'arrayBuffer']) {
+    Object.defineProperty(promise, part, { get: () => promise.then(res => res[part]), configurable: true });
+  }
+  return promise;
 }
 
 function _base64ToArrayBuffer(b64) {
@@ -187,33 +197,32 @@ class MarkdownPreviewRenderer {
   }
 }
 
+// Offsets into `contents`, as Obsidian's FrontMatterInfo: from/to hold the YAML
+// text between the two `---` lines, contentStart is where the note's body
+// begins. Plugins slice with these numbers. All 0 when there is no block.
 function getFrontMatterInfo(contents) {
-  if (!contents) return { exists: false, frontmatterPosition: null,
-    contentStart: { line: 0, col: 0, offset: 0, loc: { line: 0, col: 0, offset: 0 } },
-    from: 0, to: 0, frontmatter: '' };
-  const lines = contents.split('\n');
-  if (lines[0]?.trim() !== '---') return { exists: false, frontmatterPosition: null,
-    contentStart: { line: 0, col: 0, offset: 0, loc: { line: 0, col: 0, offset: 0 } },
-    from: 0, to: 0, frontmatter: '' };
-  let endLine = -1;
-  let offset = lines[0].length + 1;
-  for (let i = 1; i < lines.length; i++) {
-    if (lines[i].trim() === '---') { endLine = i; break; }
-    offset += lines[i].length + 1;
+  const none = { exists: false, frontmatter: '', from: 0, to: 0, contentStart: 0 };
+  const text = typeof contents === 'string' ? contents : '';
+  // A byte order mark may come first; missing that block would add a second one.
+  const open = /^\uFEFF?---[ \t]*\r?\n/.exec(text);
+  if (!open) return none;
+  const from = open[0].length;
+  for (let at = from; ;) {
+    const nl = text.indexOf('\n', at);
+    const lineEnd = nl === -1 ? text.length : nl;
+    // Only at the start of a line: an indented `---` is text inside a value.
+    if (/^---\s*$/.test(text.slice(at, lineEnd))) {
+      return {
+        exists: true,
+        frontmatter: text.slice(from, at),
+        from,
+        to: at,
+        contentStart: nl === -1 ? text.length : nl + 1,
+      };
+    }
+    if (nl === -1) return none;
+    at = nl + 1;
   }
-  if (endLine === -1) return { exists: false, frontmatterPosition: null,
-    contentStart: { line: 0, col: 0, offset: 0, loc: { line: 0, col: 0, offset: 0 } },
-    from: 0, to: 0, frontmatter: '' };
-  const toEnd = offset + lines[endLine].length + 1;
-  const totalOffset = contents.split('\n').slice(0, endLine + 1).join('\n').length;
-  const contentOffset = totalOffset + 1;
-  return {
-    exists: true,
-    frontmatterPosition: { start: { line: 1, col: 0, offset: 4 }, end: { line: endLine + 1, col: 0, offset: toEnd - 1 } },
-    contentStart: { line: endLine + 2, col: 0, offset: contentOffset, loc: { line: endLine + 2, col: 0, offset: contentOffset } },
-    from: 0, to: totalOffset,
-    frontmatter: contents.slice(4, totalOffset).replace(/---\s*$/, '').trim(),
-  };
 }
 
 function parseFrontMatterEntries(contents) {
@@ -312,8 +321,10 @@ function prepareSimpleSearch(query) {
   };
 }
 
+// In place, best first. Obsidian's results are { match: { score } }.
 function sortSearchResults(results) {
-  return results.sort((a, b) => (b.score || 0) - (a.score || 0));
+  const score = r => r?.match?.score ?? r?.score ?? 0;
+  return results.sort((a, b) => score(b) - score(a));
 }
 
 // ── Lazy library loaders (Obsidian 1.15 Mermaid/Pele + PixiJS) ─────────

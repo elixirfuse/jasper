@@ -224,6 +224,7 @@ function _teardownCancelledLoad(id, instance) {
   if (_loadedPlugins.get(id) === instance) _loadedPlugins.delete(id);
   instance._loaded = true;
   try { instance.unload(); } catch (err) { console.error(`[plugins] ${id}: unload after cancelled load threw`, err); }
+  window.__jasperNodeHttpAbortPlugin?.(id);
 }
 
 async function _loadOnePluginInner(id, dir, app, gen) {
@@ -319,6 +320,7 @@ async function _loadOnePluginInner(id, dir, app, gen) {
       // Roll back injected CSS and partial registrations so failed plugins don't leak.
       _loadedPlugins.delete(id);
       try { instance.unload(); } catch (_) {}
+      window.__jasperNodeHttpAbortPlugin?.(id);
       if (!cancelled()) _recordLoadError(id, 'onload', err, pluginName);
     }
   } catch (err) {
@@ -339,6 +341,7 @@ async function _unloadOnePlugin(id) {
   } catch (err) {
     console.error(`[plugins] ${id}: onunload() threw`, err);
   }
+  window.__jasperNodeHttpAbortPlugin?.(id);
   if (window.__TAURI__?.core?.invoke) {
     window.__TAURI__.core.invoke('plugin_exec_stop_plugin', { pluginId: id }).catch(() => {});
   }

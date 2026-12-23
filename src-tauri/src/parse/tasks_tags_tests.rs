@@ -101,7 +101,13 @@ fn tags_in_headings_and_callout_titles_render() {
 
 #[test]
 fn publish_renders_tags_and_keeps_their_text_in_the_excerpt() {
-    let page = render_for_publish("## Topic #tag\n\nBody #x here.", true, |_| None, |_| None);
+    let page = render_for_publish(
+        "## Topic #tag\n\nBody #x here.",
+        true,
+        |_| None,
+        |_| None,
+        |_| None,
+    );
     assert!(page.html.contains("class=\"tag\""), "{}", page.html);
     assert!(page.plain_excerpt.contains("#x"), "{}", page.plain_excerpt);
 }

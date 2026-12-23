@@ -381,7 +381,18 @@ pub const PUBLISH_SITE_JS: &str = r#"/* Jasper Publish — Self-contained Static
 
   function resolveUrl(relFromRoot) {
     if (!relFromRoot) return baseRoot + 'index.html';
-    return baseRoot + relFromRoot;
+    return baseRoot + String(relFromRoot).split('/').map(encodeURIComponent).join('/');
+  }
+
+  // The key of a link's page in site-data.json ('' for a link off this site).
+  function siteRelOf(href) {
+    try {
+      var root = new URL(baseRoot || './', window.location.href).pathname;
+      var path = new URL(href, window.location.href).pathname;
+      return path.indexOf(root) === 0 ? decodeURIComponent(path.slice(root.length)) : '';
+    } catch (_) {
+      return '';
+    }
   }
 
   function applyTheme(theme) {
@@ -628,10 +639,7 @@ pub const PUBLISH_SITE_JS: &str = r#"/* Jasper Publish — Self-contained Static
       if (/^https?:/i.test(href) || href.startsWith('#')) return;
       loadSiteData().then(function (data) {
         if (!data || !data.pages) return;
-        var resolved = new URL(a.href, window.location.href).pathname.replace(/^\/+/, '');
-        var page = data.pages[a.getAttribute('data-jp-url')] || Object.values(data.pages).find(function (p) {
-          return resolved.endsWith(p.url);
-        });
+        var page = data.pages[a.getAttribute('data-jp-url') || siteRelOf(a.href)];
         if (!page) return;
         pop.innerHTML = '<div class="jp-hover-title">' + esc(page.title) + '</div>' +
           '<div class="jp-hover-excerpt">' + esc(page.excerpt || '') + '</div>';

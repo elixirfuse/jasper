@@ -7,6 +7,8 @@
 //! for hand-rolled parsers over untrusted input.
 
 use crate::error::{ImportError, Result};
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// Wire types from the protobuf encoding spec.
 pub const WIRE_VARINT: u8 = 0;
@@ -17,14 +19,26 @@ pub const WIRE_FIXED32: u8 = 5;
 /// Max recursion depth when descending into length-delimited submessages.
 pub const MAX_NESTING_DEPTH: usize = 64;
 
-/// Max total bytes consumed per message, guarding against corrupt blobs.
+/// Max decode steps (fields and values) per message, guarding against
+/// corrupt blobs. A long string is one step however many bytes it holds.
 pub const MAX_STEPS: usize = 1_000_000;
+
+/// Max steps for a message and every submessage under it. Without a total,
+/// many small submessages each spend a fresh [`MAX_STEPS`], and decoded
+/// structures are far larger than the two or three bytes that encode them.
+pub const MAX_TREE_STEPS: usize = 8 * MAX_STEPS;
+
+/// Max bytes in one submessage: the most a decompressed Apple Notes blob can
+/// hold (`MAX_OUTPUT` in `apple_notes/gzip.rs`).
+pub const MAX_SUBMESSAGE_BYTES: usize = 64 * 1024 * 1024;
 
 /// A cursor over a protobuf-encoded byte slice.
 pub struct PbReader<'a> {
     buf: &'a [u8],
     pos: usize,
     steps: usize,
+    /// Steps spent by the whole message tree this reader belongs to.
+    tree_steps: Rc<Cell<usize>>,
 }
 
 /// One decoded field header.
@@ -40,6 +54,7 @@ impl<'a> PbReader<'a> {
             buf,
             pos: 0,
             steps: 0,
+            tree_steps: Rc::default(),
         }
     }
 
@@ -55,7 +70,9 @@ impl<'a> PbReader<'a> {
 
     fn step(&mut self) -> Result<()> {
         self.steps += 1;
-        if self.steps > MAX_STEPS {
+        let tree_steps = self.tree_steps.get() + 1;
+        self.tree_steps.set(tree_steps);
+        if self.steps > MAX_STEPS || tree_steps > MAX_TREE_STEPS {
             return Err(ImportError::invalid_data(
                 "protobuf decode exceeded step budget",
             ));
@@ -172,10 +189,13 @@ impl<'a> PbReader<'a> {
     /// Borrow a sub-reader over a length-delimited payload (nested message).
     pub fn sub(&mut self) -> Result<PbReader<'a>> {
         let bytes = self.bytes()?;
-        if bytes.len() > MAX_STEPS {
+        if bytes.len() > MAX_SUBMESSAGE_BYTES {
             return Err(ImportError::invalid_data("protobuf submessage too large"));
         }
-        Ok(PbReader::new(bytes))
+        Ok(PbReader {
+            tree_steps: Rc::clone(&self.tree_steps),
+            ..PbReader::new(bytes)
+        })
     }
 }
 
@@ -331,6 +351,41 @@ mod tests {
         // into a valid-looking number.
         let buf = encode_varint(1u64 << 35);
         assert!(PbReader::new(&buf).next_field().is_err());
+    }
+
+    #[test]
+    fn a_submessage_is_limited_by_steps_not_by_its_byte_length() {
+        // One long string field: few steps, more bytes than the step budget.
+        let mut inner = field_key(2, WIRE_LEN);
+        inner.extend(encode_varint(MAX_STEPS as u64 + 1));
+        inner.resize(inner.len() + MAX_STEPS + 1, b'x');
+        let mut buf = encode_varint(inner.len() as u64);
+        buf.extend_from_slice(&inner);
+        let mut r = PbReader::new(&buf);
+        let mut sub = r.sub().unwrap();
+        sub.next_field().unwrap();
+        assert_eq!(sub.bytes().unwrap().len(), MAX_STEPS + 1);
+    }
+
+    #[test]
+    fn nested_submessages_share_one_step_budget() {
+        // Each child stays under its own budget; together they must not
+        // decode into an unbounded number of fields.
+        let child: Vec<u8> = [field_key(1, WIRE_VARINT), vec![0]]
+            .concat()
+            .repeat(MAX_STEPS / 4);
+        let mut message = encode_varint(child.len() as u64);
+        message.extend_from_slice(&child);
+        let buf = message.repeat(MAX_TREE_STEPS / MAX_STEPS * 2);
+        let mut r = PbReader::new(&buf);
+        let mut failed = false;
+        while !r.at_end() && !failed {
+            let mut sub = r.sub().unwrap();
+            while !sub.at_end() && !failed {
+                failed = sub.next_field().and_then(|h| sub.skip(h.wire)).is_err();
+            }
+        }
+        assert!(failed, "the shared budget never tripped");
     }
 
     #[test]

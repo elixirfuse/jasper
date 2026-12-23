@@ -222,7 +222,7 @@ mod run {
     use crate::options::{DuplicateHandling, ImportOptions};
     use crate::vault::VaultWriter;
 
-    use super::note::{uti, NoteContext, NoteConverter};
+    use super::note::{note_name, uti, NoteContext, NoteConverter};
     use super::proto::decode_document;
     use super::text;
     use super::{
@@ -233,7 +233,6 @@ mod run {
     use crate::model::SourceFile;
     use crate::time::FileTimes;
     use crate::util;
-    use crate::vault::parent_of;
     use std::collections::{HashMap, HashSet};
     use std::sync::Arc;
 
@@ -382,6 +381,17 @@ mod run {
         run.import_folders()?;
         run.import_notes()?;
         Ok(())
+    }
+
+    /// Whether `existing` is `name`, or `name` with the number `unique_path`
+    /// adds to a taken one.
+    fn is_name_of(existing: &str, name: &str) -> bool {
+        existing.strip_prefix(name).is_some_and(|rest| {
+            rest.is_empty()
+                || rest.strip_prefix(' ').is_some_and(|number| {
+                    !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+                })
+        })
     }
 
     impl<'a> Run<'a> {
@@ -543,7 +553,7 @@ mod run {
 
             let document = decode_document(&row.data)
                 .map_err(|e| ImportError::invalid_data(format!("note body: {e}")))?;
-            let converter = NoteConverter::new(document);
+            let mut converter = NoteConverter::new(document);
 
             let source_title = text::note_title(converter.note_text(), &stored_title);
             let times = FileTimes::from_millis(
@@ -571,6 +581,15 @@ mod run {
             // Plan the destination path before converting: notes may
             // reference other notes, and references resolve to paths.
             let file_name = self.base.note_file_name(&title, &note_folder);
+            // The first line is left out of the body because the note's name
+            // carries it. A name that lost part of it (length limits, a title
+            // template) would drop that text from the vault.
+            if title != source_title
+                || text::title_is_cut(converter.note_text())
+                || util::file_name_is_cut(&title, &note_folder)
+            {
+                converter.keep_first_line();
+            }
             let desired = if note_folder.is_empty() {
                 file_name.clone()
             } else {
@@ -589,6 +608,14 @@ mod run {
                     .filter(|path| !self.planned_paths.contains(&path.to_lowercase())),
             };
             let on_disk = earlier.is_some();
+            // An earlier import keeps its name when the note's first line has
+            // changed since, so that name does not hold the new line.
+            if earlier
+                .as_deref()
+                .is_some_and(|path| !is_name_of(note_name(path), note_name(&file_name)))
+            {
+                converter.keep_first_line();
+            }
             let target_path = match earlier {
                 Some(path) => path,
                 None if claimed_in_run || self.vault.exists(&desired) => {
@@ -771,7 +798,11 @@ mod run {
                     return Ok(None);
                 };
                 let mut source_path = format!("FallbackPDFs/{}", row.identifier);
-                if let Some(gen) = row.fallback_generation.as_ref().filter(|g| !g.is_empty()) {
+                if let Some(gen) = row
+                    .fallback_pdf_generation
+                    .as_ref()
+                    .filter(|g| !g.is_empty())
+                {
                     source_path.push_str(&format!("/{gen}"));
                 }
                 source_path.push_str("/FallbackPDF.pdf");
@@ -952,7 +983,7 @@ mod run {
                 Ok(None) => Some(format!(
                     "{}/{}",
                     self.attachments_folder,
-                    util::sanitize_file_name(&attachment_name, &self.attachments_folder)
+                    util::sanitize_attachment_name(&attachment_name, &self.attachments_folder)
                 )),
                 Err(err) => {
                     if has_fallback {
@@ -969,11 +1000,7 @@ mod run {
         /// A human label for an attachment failure: which note it hangs off.
         fn describe_attachment(&self, out_name: &str, note_pk: Option<i64>) -> String {
             if let Some(path) = note_pk.and_then(|pk| self.resolved_notes.get(&pk)) {
-                let note_name = parent_of(path)
-                    .map(|p| &path[p.len() + 1..])
-                    .unwrap_or(path);
-                let note_name = note_name.strip_suffix(".md").unwrap_or(note_name);
-                return format!("{out_name} in {note_name}");
+                return format!("{out_name} in {}", note_name(path));
             }
             if let Some(pk) = note_pk {
                 if let Some(title) = self.db.title_by_pk(pk) {
@@ -1010,6 +1037,11 @@ mod run {
             has_fallback: bool,
         ) -> Option<String> {
             Run::resolve_attachment_row(self, id, uti_kind, has_fallback)
+        }
+
+        fn report_undecodable(&mut self, kind: &str, note_path: &str, err: ImportError) {
+            self.ctx
+                .report_failed_err(format!("{kind} in {}", note_name(note_path)), err);
         }
 
         fn resolve_note(&mut self, pk: i64) -> Option<String> {

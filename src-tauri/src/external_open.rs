@@ -288,7 +288,8 @@ pub fn route_files(
 #[derive(Debug, Default)]
 pub struct ExternalOpenQueue {
     ready: HashSet<String>,
-    pending: Vec<OpenEvent>,
+    /// Each with the window it is for.
+    pending: Vec<(String, OpenEvent)>,
 }
 
 impl ExternalOpenQueue {
@@ -302,21 +303,28 @@ impl ExternalOpenQueue {
         if self.ready.contains(target) {
             Some(events)
         } else {
-            self.pending.extend(events);
+            self.pending
+                .extend(events.into_iter().map(|ev| (target.to_owned(), ev)));
             None
         }
     }
 
     /// Drain for the window `label`, whose frontend just came up: it is marked
     /// ready for live delivery (any vault window can be a delivery target once
-    /// several are open), but only the current `target` window gets the
-    /// queued events; any other window gets nothing.
-    pub fn drain_for(&mut self, label: &str, target: &str) -> Vec<OpenEvent> {
+    /// several are open) and gets the events queued for it. Events for a window
+    /// that does not `exist` (any more) go to the `primary` one.
+    pub fn drain_for(
+        &mut self,
+        label: &str,
+        primary: &str,
+        exists: impl Fn(&str) -> bool,
+    ) -> Vec<OpenEvent> {
         self.ready.insert(label.to_owned());
-        if label != target {
-            return Vec::new();
-        }
-        std::mem::take(&mut self.pending)
+        let (mine, rest) = std::mem::take(&mut self.pending)
+            .into_iter()
+            .partition(|(to, _)| to == label || (label == primary && !exists(to)));
+        self.pending = rest;
+        mine.into_iter().map(|(_, ev)| ev).collect()
     }
 
     /// A destroyed window is no longer a live delivery target.

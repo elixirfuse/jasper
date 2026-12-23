@@ -373,6 +373,42 @@ fn throttling_and_429_retries_use_injected_time() {
 }
 
 #[test]
+fn server_and_connection_failures_are_retried_a_few_times() {
+    let run = |failures: u32, status: Option<u16>| {
+        let calls = Arc::new(Mutex::new(0u32));
+        let counter = Arc::clone(&calls);
+        let transport = crate::http::MockTransport::new(move |_| {
+            let mut count = counter.lock().unwrap();
+            *count += 1;
+            match status {
+                _ if *count > failures => Ok(ok_json(json!({ "records": [] }))),
+                Some(status) => Ok(HttpResponse {
+                    status,
+                    headers: Vec::new(),
+                    body: Vec::new(),
+                }),
+                None => Err(crate::error::ImportError::Network("reset".into())),
+            }
+        });
+        let client =
+            AirtableClient::with_time(&transport, "tok", Arc::new(|| 0.0), Arc::new(|s| s));
+        let ctx = ImportContext::new();
+        let ok = client
+            .select_records(&ctx, "appX", "tblX", &RecordsQuery::default())
+            .is_ok();
+        let calls = *calls.lock().unwrap();
+        (ok, calls)
+    };
+    let retries = client::MAX_TRANSIENT_RETRIES;
+    for status in [Some(503), Some(408), None] {
+        assert_eq!(run(retries, status), (true, retries + 1), "{status:?}");
+        assert_eq!(run(u32::MAX, status), (false, retries + 1), "{status:?}");
+    }
+    // An answer that will not change is not asked for again.
+    assert_eq!(run(u32::MAX, Some(404)), (false, 1));
+}
+
+#[test]
 fn empty_token_list_reachable_bases_reports_a_message() {
     let router = Router::new(|_| Some(ok_json(json!({ "bases": [] }))));
     let vault = MemoryVaultWriter::new();

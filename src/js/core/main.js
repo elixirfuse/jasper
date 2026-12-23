@@ -125,6 +125,11 @@ function _detectPlatform() {
 
 document.addEventListener('DOMContentLoaded', async () => {
   _detectPlatform();
+  // The Vim setting (EH-0010), before anything mounts an editor: opening the
+  // vault below restores its notes, and a pop-out returns right here.
+  try {
+    if (localStorage.getItem('jasper.vim') === '1') state.vimMode = true;
+  } catch (_) { /* localStorage may be unavailable in some contexts */ }
   if (await _bootFloatingWindow()) return;
 
   // Overlay titlebar inset (tauri.conf.json sets titleBarStyle:Overlay).
@@ -183,7 +188,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       const label = winApi && typeof winApi.getCurrentWindow === 'function' ? winApi.getCurrentWindow().label : '';
       const target = bootId
         ? ((vaults || []).find(v => v && v.id === bootId) || null)
-        : (label && label.startsWith('vault-') ? null : pickBootVault(vaults));
+        // The page was reloaded (restricted mode): the session still has a vault.
+        : (vaults || []).find(v => v && v.here)
+          || (label && label.startsWith('vault-') ? null : pickBootVault(vaults));
       if (target && typeof bootOpenVault === 'function') {
         // Snapshot pre-paint -> open_vault -> real tree + config + workspace.
         // The metadata index keeps building in the background (status bar).
@@ -192,6 +199,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       } else if (target) {
         const nodes = await api.openVault(target.id);
         state.activeVaultId = target.id;
+        state.activeVaultPath = target.path;
         state.vaultOpen = true;
         if (typeof updateVaultNameLabel === 'function') updateVaultNameLabel(target.path);
         VAULT = nodes.map(n => toVaultNode(n, null));
@@ -199,8 +207,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         // so the first paint of an auto-opened vault uses its accent/font.
         await _loadAndApplyVaultConfig();
         // Load enabled plugins after the vault is fully open and config is loaded.
-        // Pass target.path so the plugin App gets the real vault name — settings
-        // (state.settings.vault_path) aren't fetched until later in init.
         await _bootPlugins(target.path);
       }
     } catch (err) {
@@ -279,15 +285,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     openVaultManager({ dismissable: false });
   }
 
-  // ── Restore Vim keymap setting (EH-0010) ───────────────
-  // Read the persisted toggle before any editor mounts so the first edit tab
-  // starts in the right mode.
-  try {
-    if (localStorage.getItem('jasper.vim') === '1') {
-      state.vimMode = true;
-    }
-  } catch (_) { /* localStorage may be unavailable in some contexts */ }
-
   // ── Warm the resource-prefix cache (§3 frontend URL translation) ────
   // Pre-fetch the jasper-vault:// session token so the first reading-view
   // render doesn't pay a round-trip when rewriting media embed srcs. Failure
@@ -322,6 +319,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (typeof syncCorePluginUi === 'function') syncCorePluginUi();
   else if (typeof syncPublishPluginUi === 'function') syncPublishPluginUi();
   if (typeof registerPopoutListeners === 'function') registerPopoutListeners();
+  if (typeof registerRestartListeners === 'function') registerRestartListeners();
   registerCloseFlush();
   await _replayPendingCliEvents();
   if (typeof maybeAutoCheckForUpdate === 'function') maybeAutoCheckForUpdate();
@@ -341,9 +339,9 @@ function _vaultPluginFileList() {
   return VAULT.map(n => (n.type === 'folder' ? n.rel_path + '/' : n.rel_path));
 }
 
-// `vaultPathHint` lets the cold-start auto-open path pass the vault path
-// directly: at that point state.settings hasn't been fetched yet (it's loaded
-// later in init), so state.settings?.vault_path would yield an empty vault name.
+// Without `vaultPathHint` (a plugin was switched on or off, an aborted vault
+// switch) the plugins get the open vault's path from state.activeVaultPath.
+// Never settings.vault_path: that is a migrated profile's old vault.
 async function _bootPlugins(vaultPathHint) {
   if (typeof window._loadPlugins !== 'function') return; // loader not loaded
 
@@ -356,7 +354,7 @@ async function _bootPlugins(vaultPathHint) {
   app._metadataSnapshotWanted = false;
 
   // Sync App state from Jasper's current context.
-  const vaultRoot = vaultPathHint || state.settings?.vault_path || '';
+  const vaultRoot = vaultPathHint || state.activeVaultPath || '';
   const vaultName = vaultRoot.split(/[\\/]/).filter(Boolean).pop() || '';
   const fileList = _vaultPluginFileList();
   try {

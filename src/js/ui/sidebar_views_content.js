@@ -26,7 +26,7 @@ function _svEmpty(key) {
 function _parseOutline(text) {
   const out = [];
   if (typeof text !== 'string' || !text) return out;
-  const lines = text.split('\n');
+  const lines = text.split(/\r?\n/);
   let i = 0;
   if (/^---\s*$/.test(lines[0] || '')) {
     for (i = 1; i < lines.length; i++) {
@@ -155,17 +155,48 @@ function _syncBookmarkSet() {
   walk(state.bookmarkItems);
 }
 
-// Toggle a top-level file bookmark. Returns true if now bookmarked.
-function toggleBookmarkForPath(path) {
-  const items = Array.isArray(state.bookmarkItems) ? state.bookmarkItems : [];
-  const idx = items.findIndex(it => it.type === 'file' && it.path === path);
-  if (idx >= 0) items.splice(idx, 1);
-  else items.push({ type: 'file', ctime: Date.now(), path });
-  state.bookmarkItems = items;
+function _saveBookmarkItems() {
   _syncBookmarkSet();
-  if (window.__TAURI__) api.setBookmarks(items).catch(err => showToast(String(err && err.message || err)));
+  if (window.__TAURI__) api.setBookmarks(state.bookmarkItems).catch(err => showToast(String(err && err.message || err)));
   refreshSidebarViews('bookmarks');
-  return idx < 0;
+}
+
+// Toggle a file bookmark. Removing takes it out of groups too (a group left
+// empty stays); adding puts it at the top level. Returns true if now bookmarked.
+function toggleBookmarkForPath(path) {
+  if (!Array.isArray(state.bookmarkItems)) state.bookmarkItems = [];
+  let removed = false;
+  const drop = (items) => {
+    for (let i = items.length - 1; i >= 0; i--) {
+      const it = items[i];
+      if (it.type === 'file' && it.path === path) { items.splice(i, 1); removed = true; }
+      else if (it.type === 'group' && Array.isArray(it.items)) drop(it.items);
+    }
+  };
+  drop(state.bookmarkItems);
+  if (!removed) state.bookmarkItems.push({ type: 'file', ctime: Date.now(), path });
+  _saveBookmarkItems();
+  return !removed;
+}
+
+// A file or folder was renamed: bookmarks of any type that name it, or
+// something under it, follow. Saves only on a match: a pop-out window holds no
+// bookmarks and would write an empty list over the vault's file.
+function remapBookmarksForRename(oldRel, newRel) {
+  const prefix = oldRel + '/';
+  let changed = false;
+  const walk = (items) => {
+    for (const it of Array.isArray(items) ? items : []) {
+      if (!it) continue;
+      if (typeof it.path === 'string' && (it.path === oldRel || it.path.startsWith(prefix))) {
+        it.path = newRel + it.path.slice(oldRel.length);
+        changed = true;
+      }
+      if (it.type === 'group') walk(it.items);
+    }
+  };
+  walk(state.bookmarkItems);
+  if (changed) _saveBookmarkItems();
 }
 
 function _bookmarkRowsHtml(items, depth) {

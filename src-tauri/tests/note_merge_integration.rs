@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use jasper_lib::note_merge::{merge_notes_at, merge_text};
+use jasper_lib::note_merge::{merge_notes_at, merge_single_note_at, merge_single_text, merge_text};
 
 fn vault() -> (tempfile::TempDir, PathBuf) {
     let d = tempfile::TempDir::new().unwrap();
@@ -131,4 +131,123 @@ fn bad_inputs_rejected_and_partial_reported() {
         .unwrap();
     assert!(!selfm.merged && !selfm.deleted);
     assert!(root.join("Target.md").exists());
+}
+
+/// Prose between two `---` rules is not frontmatter: it was dropped, and the
+/// source note then deleted.
+#[test]
+fn a_source_that_opens_with_a_rule_keeps_its_text() {
+    let src = "---\nMeeting with Ann went well.\nCall her on Friday\n\n---\n\nNext section\n";
+    for target in ["", "---\ntags: [a]\n---\nT\n"] {
+        for out in [
+            merge_text(target, &[("S.md".into(), src.into())]),
+            merge_single_text(target, src, false),
+        ] {
+            assert!(out.contains(src.trim()), "{out}");
+        }
+    }
+    // Nothing but a heading between the rules.
+    let out = merge_text("T\n", &[("S.md".into(), "---\n# Ann\n\n---\nS\n".into())]);
+    assert_eq!(out, "T\n\n## S\n\n---\n# Ann\n\n---\nS\n");
+    // Comments and blank lines belong to a real block.
+    let real = "---\n# note\n\nauthor: Ada\n---\nS\n";
+    let out = merge_text("T\n", &[("S.md".into(), real.into())]);
+    assert_eq!(out, "---\nauthor: Ada\n---\nT\n\n## S\n\nS\n");
+}
+
+#[test]
+fn list_union_keeps_each_item_whole() {
+    let merge = |target: &str, source: &str| {
+        let note = |fm: &str| format!("---\n{fm}\n---\nx\n");
+        let out = merge_single_text(&note(target), &note(source), false);
+        out["---\n".len()..out.find("\n---\nx").unwrap()].to_owned()
+    };
+    for (target, source, want) in [
+        (
+            r#"a: ["Smith, John"]"#,
+            r#"a: ["Smith, Jane", 'It''s, ok']"#,
+            r#"a: ["Smith, John", "Smith, Jane", 'It''s, ok']"#,
+        ),
+        (
+            "a:\n  - X",
+            r#"a: ["Smith, \"J\", Jane", Y]"#,
+            "a:\n  - X\n  - \"Smith, \\\"J\\\", Jane\"\n  - Y",
+        ),
+        // Not one item, or not a list, inside brackets.
+        (
+            "a: [X]",
+            "a:\n  - Smith, Jane",
+            "a:\n  - X\n  - Smith, Jane",
+        ),
+        ("a: [X]", "a:\n  - foo # note", "a:\n  - X\n  - foo # note"),
+        ("a: [X]", "a:\n  - b]", "a:\n  - X\n  - b]"),
+        ("a: [X]", "a:\n  - \"q, r\"", "a: [X, \"q, r\"]"),
+        (
+            "a: [[1, 2], {k: 3, l: 4}]",
+            "a: [[5, 6]]",
+            "a: [[1, 2], {k: 3, l: 4}, [5, 6]]",
+        ),
+        ("a: [X]", "a:\n  -\n  - Y", "a: [X, Y]"),
+        // An apostrophe inside a word opens no quote.
+        (
+            "a: [don't, can't]",
+            "a: [won't]",
+            "a: [don't, can't, won't]",
+        ),
+        // Brackets that do not balance: the target's value stays.
+        (r#"a: ["x]"#, "a: [y]", r#"a: ["x]"#),
+        ("a: [b] # see [c]", "a: [y]", "a: [b] # see [c]"),
+        ("a: [X]", "a:\n  - - b\n    - c", "a: [X]"),
+    ] {
+        assert_eq!(merge(target, source), want, "{target} + {source}");
+    }
+}
+
+#[test]
+fn merge_keeps_the_first_lines_indentation() {
+    for lead in ["", "\n  \n", "---\nk: v\n---\n\n"] {
+        let src = format!("{lead}    code1\n    code2\n");
+        let out = merge_text("T", &[("S.md".into(), src)]);
+        assert!(
+            out.ends_with("T\n\n## S\n\n    code1\n    code2\n"),
+            "{out:?}"
+        );
+    }
+}
+
+/// A note over the read cap cannot be opened again, so nothing is merged.
+#[test]
+fn a_merge_too_large_to_read_back_is_refused_before_any_write() {
+    let (_d, root) = vault();
+    let big = "x".repeat(6 * 1024 * 1024);
+    fs::write(root.join("A.md"), &big).unwrap();
+    fs::write(root.join("B.md"), &big).unwrap();
+    let target = fs::read_to_string(root.join("Target.md")).unwrap();
+    let sources = ["A.md".to_string(), "B.md".to_string()];
+    for (to, create) in [("Target.md", false), ("New.md", true)] {
+        let res = merge_notes_at(&root, &sources, to, create, "permanent");
+        assert!(res.is_err(), "{res:?}");
+    }
+    let single = |to: &str, create| {
+        merge_single_note_at(
+            &root,
+            "A.md",
+            to,
+            create,
+            "permanent",
+            false,
+            None,
+            "",
+            "",
+            None,
+        )
+    };
+    assert!(single("B.md", false).is_err());
+    assert_eq!(fs::read(root.join("A.md")).unwrap().len(), big.len());
+    assert_eq!(fs::read(root.join("B.md")).unwrap().len(), big.len());
+    assert_eq!(fs::read_to_string(root.join("Target.md")).unwrap(), target);
+    assert!(!root.join("New.md").exists());
+    // A source that fits still merges, into a new note too.
+    single("New.md", true).unwrap();
+    assert_eq!(fs::read(root.join("New.md")).unwrap().len(), big.len() + 1);
 }

@@ -635,11 +635,10 @@ impl<'a> GraphReader<'a> {
                 .checked_add(length)
                 .is_none_or(|total| total > self.options.max_total_asset_bytes)
         {
-            return Err(OneNoteError::at(
-                "ONENOTE_ASSET_LIMIT",
-                "An embedded OneNote asset exceeds the configured materialization limits.",
-                node.file_offset,
-            ));
+            // Only this attachment is left out. An error here would lose
+            // every page of the section; without a payload the attachment is
+            // reported as skipped where the page refers to it.
+            return Ok(());
         }
 
         let footer = self.referenced_range(

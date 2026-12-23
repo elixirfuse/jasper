@@ -123,6 +123,7 @@ pub(crate) struct AttachmentRow {
     pub size_width: Option<i64>,
     pub size_height: Option<i64>,
     pub fallback_generation: Option<String>,
+    pub fallback_pdf_generation: Option<String>,
     pub has_drawing: bool,
 }
 
@@ -557,9 +558,18 @@ impl NotesDb {
             creation_date: row.get::<_, Option<f64>>(3).map_err(db_err)?,
             modification_date: row.get::<_, Option<f64>>(4).map_err(db_err)?,
             note: row.get::<_, Option<i64>>(5).map_err(db_err)?,
-            size_height: row.get::<_, Option<i64>>(7).map_err(db_err)?,
-            size_width: row.get::<_, Option<i64>>(8).map_err(db_err)?,
+            // Core Data declares both FLOAT, and a REAL value does not read
+            // as i64. Whole numbers are what the preview file name uses.
+            size_height: row
+                .get::<_, Option<f64>>(7)
+                .map_err(db_err)?
+                .map(|v| v as i64),
+            size_width: row
+                .get::<_, Option<f64>>(8)
+                .map_err(db_err)?
+                .map(|v| v as i64),
             fallback_generation: row.get::<_, Option<String>>(1).map_err(db_err)?,
+            fallback_pdf_generation: row.get::<_, Option<String>>(2).map_err(db_err)?,
             has_drawing: row.get::<_, Option<i64>>(9).map_err(db_err)?.unwrap_or(0) != 0,
         }))
     }
@@ -596,6 +606,7 @@ impl NotesDb {
             size_width: None,
             size_height: None,
             fallback_generation: None,
+            fallback_pdf_generation: None,
             has_drawing: false,
         }))
     }

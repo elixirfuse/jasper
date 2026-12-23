@@ -30,6 +30,7 @@ function finish() {
 }
 const state = {};
 function _escapeHtml(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+let treeReloads = 0; function reloadVaultTree() { treeReloads++; }
 let toasts = []; function showToast(m) { toasts.push(m); }
 const invocations = [];
 window.__TAURI__ = { core: { invoke: (cmd, args) => {
@@ -78,6 +79,7 @@ const tick = () => new Promise(r => setTimeout(r, 20));
     restore.click(); await tick();
     const call = invocations.find(i => i.cmd === 'restore_file_snapshot');
     assert('second click restores selected ts', call && call.args.rel === 'Notes/<b>a.md' && call.args.ts === 1000);
+    assert('a restored note shows in the tree again', treeReloads === 1);
 
     modal.querySelector('[data-recovery="back"]').click(); await tick();
     assert('back returns to file list', modal.querySelectorAll('[data-recovery-path]').length === 1);

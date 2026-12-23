@@ -14,11 +14,16 @@ fn is_combining(c: char) -> bool {
     ('\u{300}'..='\u{36f}').contains(&c)
 }
 
-fn decompose(c: char) -> Option<(char, char)> {
-    if (c as u32) < 0xC0 {
-        return None;
+/// `c` without any of its marks. The table holds one level per entry, so a
+/// letter with two marks (`ệ` -> `ẹ` -> `e`) takes two steps.
+fn plain_base(mut c: char) -> char {
+    while (c as u32) >= 0xC0 {
+        match DECOMP.binary_search_by_key(&c, |e| e.0) {
+            Ok(i) => c = DECOMP[i].1,
+            Err(_) => break,
+        }
     }
-    DECOMP.iter().find(|e| e.0 == c).map(|e| (e.1, e.2))
+    c
 }
 
 fn translit(c: char) -> Option<&'static str> {
@@ -48,7 +53,7 @@ pub fn fold(s: &str) -> String {
             continue;
         }
         for lc in c.to_lowercase() {
-            let base = decompose(lc).map_or(lc, |(b, _)| b);
+            let base = plain_base(lc);
             match translit(base) {
                 Some(t) => out.push_str(t),
                 None => out.push(base),
@@ -72,7 +77,7 @@ pub fn fold_marks(s: &str) -> String {
         if is_combining(c) {
             continue;
         }
-        let base = decompose(c).map_or(c, |(b, _)| b);
+        let base = plain_base(c);
         let mut lower = base.to_lowercase();
         let single_lower = match (lower.next(), lower.next()) {
             (Some(l), None) => Some(l),
@@ -120,6 +125,20 @@ mod tests {
         assert_eq!(fold("Straße"), "strasse");
         assert_eq!(fold("Ærø đ ð ħ ı œ þ"), "aero d d h i oe th");
         assert_eq!(fold("cafe\u{301}"), "cafe");
+    }
+
+    #[test]
+    fn letters_with_two_marks_fold_and_compose() {
+        assert_eq!(fold("Phở Việt Nam tiệm"), "pho viet nam tiem");
+        assert_eq!(fold("ǖ Ǻ ṩ"), "u a s");
+        assert_eq!(fold_marks("Phở Việt Ấ"), "Pho Viet A");
+        assert_eq!(to_nfc("e\u{323}\u{302}"), "ệ");
+        assert_eq!(to_nfc("Vie\u{323}\u{302}t"), "Việt");
+    }
+
+    #[test]
+    fn decomposition_table_is_sorted_for_the_binary_search() {
+        assert!(DECOMP.windows(2).all(|w| w[0].0 < w[1].0));
     }
 
     #[test]

@@ -83,8 +83,14 @@ Object.assign(api, {
     }).catch(err => { throw _normaliseError(err); });
   },
 
-  // Download, verify, and install the pending update stashed by checkForUpdate
-  // in the main window, then restart Jasper.
+  // Download and verify the update found by checkForUpdate (main window only).
+  downloadUpdate() {
+    return window.__TAURI__.core.invoke('download_update')
+      .catch(err => { throw _normaliseError(err); });
+  },
+
+  // Install the downloaded update and restart Jasper. Asks no window to save:
+  // confirmInstallUpdate does that first.
   installUpdate() {
     return window.__TAURI__.core.invoke('install_update')
       .catch(err => { throw _normaliseError(err); });

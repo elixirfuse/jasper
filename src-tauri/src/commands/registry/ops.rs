@@ -10,7 +10,9 @@ use super::helpers::{
     resolve_vault_target_child, teardown_current_vault,
 };
 use super::switch::{switch_to, Claim, SwitchError};
-use super::types::{AddVaultResult, CreateVaultMode, VaultRegistryView, VaultTargetInfo};
+use super::types::{
+    registry_view, AddVaultResult, CreateVaultMode, VaultRegistryView, VaultTargetInfo,
+};
 use crate::{
     config, delete_window_state, fsio, new_vault_id, vault_copy, FileNode, SettingsError,
     VaultError, VaultIdentity,
@@ -326,14 +328,8 @@ pub async fn remove_vault(
 /// List all registered vaults.
 #[tauri::command]
 pub fn list_vaults(state: Session) -> Vec<VaultRegistryView> {
-    state
-        .config
-        .lock()
-        .unwrap()
-        .vaults
-        .iter()
-        .map(VaultRegistryView::from)
-        .collect()
+    let active_id = state.active_vault_id();
+    registry_view(&state.config.lock().unwrap().vaults, active_id.as_deref())
 }
 
 /// Open a vault by id (preferred) or path.

@@ -245,3 +245,39 @@ fn renames_atomic_saves_and_folder_moves_reach_the_index() {
     assert_eq!(indexed().len(), 3);
     std::fs::rename(&away, &root).unwrap();
 }
+
+/// On a disk that ignores case the old spelling still stats after `foo.md` is
+/// renamed to `Foo.md`, so it stayed in the index as a second note.
+#[test]
+fn a_case_only_rename_leaves_one_entry_in_the_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::create_dir(root.join("Old")).unwrap();
+    std::fs::write(root.join("Old/in.md"), "#inside").unwrap();
+    std::fs::write(root.join("foo.md"), "#one").unwrap();
+    let cache = RwLock::new(MetadataCache::build(&root).unwrap());
+    let run = |paths: &[&str]| {
+        let batch: Vec<_> = paths.iter().map(|p| ("renamed", (*p).to_owned())).collect();
+        reindex_batch(&root, &cache, &batch, &live_gen());
+        let mut v: Vec<String> = cache.read().unwrap().files.keys().cloned().collect();
+        v.sort();
+        v
+    };
+    if !root.join("FOO.md").exists() {
+        // Case matters here: both spellings are notes of their own.
+        std::fs::write(root.join("Foo.md"), "#two").unwrap();
+        assert_eq!(
+            run(&["foo.md", "Foo.md"]),
+            ["Foo.md", "Old/in.md", "foo.md"]
+        );
+        return;
+    }
+
+    std::fs::rename(root.join("foo.md"), root.join("Foo.md")).unwrap();
+    assert_eq!(run(&["foo.md", "Foo.md"]), ["Foo.md", "Old/in.md"]);
+    // macOS can report the destination alone.
+    std::fs::rename(root.join("Foo.md"), root.join("fOO.md")).unwrap();
+    assert_eq!(run(&["fOO.md"]), ["Old/in.md", "fOO.md"]);
+    std::fs::rename(root.join("Old"), root.join("old")).unwrap();
+    assert_eq!(run(&["Old", "old"]), ["fOO.md", "old/in.md"]);
+}

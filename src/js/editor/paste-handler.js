@@ -231,10 +231,13 @@ async function _htmlToMarkdown(cleanHtml) {
  * @param {EditorView} view - The CodeMirror editor view.
  * @param {ClipboardEvent} event - The paste event.
  * @param {Function} [onPaste] - Image callback, used to save pasted `data:` images as attachments.
+ * @param {() => (string|null)} [getNotePath] - Path of the note the view shows now.
  * @returns {Promise<void>}
  */
-export async function _handleHtmlPaste(html, view, event, onPaste) {
+export async function _handleHtmlPaste(html, view, event, onPaste, getNotePath) {
   event.preventDefault();
+  const pathNow = () => (typeof getNotePath === "function" ? getNotePath() : null);
+  const notePath = pathNow();
   // Read the plain-text flavor now: clipboardData is only valid during the event.
   const plainText = (event.clipboardData && event.clipboardData.getData("text/plain")) || "";
   let md = "";
@@ -248,6 +251,11 @@ export async function _handleHtmlPaste(html, view, event, onPaste) {
     linkPlaceholders = sanitized.linkPlaceholders;
     const cleanHtml = sanitized.html;
     if (cleanHtml.trim()) md = await _htmlToMarkdown(cleanHtml);
+  }
+  // A tab switch meanwhile left this view closed or showing another note.
+  if (pathNow() !== notePath || (view.dom && !view.dom.isConnected)) {
+    if (typeof showToast === "function") showToast(I18n.t("toast.paste_note_left"));
+    return;
   }
   if (md) {
     for (const { token, wikilink } of linkPlaceholders) {
@@ -288,7 +296,7 @@ export async function _handleHtmlPaste(html, view, event, onPaste) {
         stamp + (i ? `-${i + 1}` : "")
       );
       try {
-        onPaste({ kind: "image", filename, bytes: img.bytes, view });
+        onPaste({ kind: "image", filename, bytes: img.bytes, view, notePath });
       } catch (e) {
         try { console.error("pasted data-image handler threw", e); } catch (_) {}
       }
@@ -303,9 +311,12 @@ export async function _handleHtmlPaste(html, view, event, onPaste) {
  */
 export function _insertAtSelection(view, text) {
   const sel = view.state.selection.main;
+  // CM6 stores LF: counted with CRLF, the caret could land past the end, and
+  // the throw lost the paste.
+  const insert = String(text || "").replace(/\r\n?/g, "\n");
   view.dispatch({
-    changes: { from: sel.from, to: sel.to, insert: text || "" },
-    selection: { anchor: sel.from + (text ? text.length : 0) },
+    changes: { from: sel.from, to: sel.to, insert },
+    selection: { anchor: sel.from + insert.length },
   });
 }
 
@@ -373,14 +384,15 @@ export function _formatPasteDate(d) {
  * @param {string} filename
  * @param {EditorView} view
  * @param {Function} onPaste
+ * @param {string|null} notePath - The note the event happened in; the read is async.
  */
-function _readBlobAndEmit(blob, filename, view, onPaste) {
+function _readBlobAndEmit(blob, filename, view, onPaste, notePath) {
   blob
     .arrayBuffer()
     .then((buf) => {
       const bytes = new Uint8Array(buf);
       try {
-        onPaste({ kind: "image", filename, bytes, view });
+        onPaste({ kind: "image", filename, bytes, view, notePath });
       } catch (e) {
         try { console.error("attachment paste/drop handler threw", e); } catch (_) {}
       }
@@ -397,9 +409,10 @@ function _readBlobAndEmit(blob, filename, view, onPaste) {
  * @param {EditorView} view - The CodeMirror editor view.
  * @param {ClipboardEvent} event - The paste event.
  * @param {Function} onPaste - The callback handling the pasted image.
+ * @param {string|null} notePath - The note being pasted into.
  * @returns {boolean} True if the paste was handled, false otherwise.
  */
-export function _handleImagePaste(imgItem, view, event, onPaste) {
+export function _handleImagePaste(imgItem, view, event, onPaste, notePath) {
   if (typeof onPaste !== "function") return false;
   const blob = imgItem.getAsFile();
   if (!blob) return false;
@@ -407,7 +420,7 @@ export function _handleImagePaste(imgItem, view, event, onPaste) {
   const mimeExt = _mimeToExt(imgItem.type);
   const dateStamp = _formatPasteDate(new Date());
   const filename = _expandAttachmentFilename(_attachmentFormat(), mimeExt, dateStamp);
-  _readBlobAndEmit(blob, filename, view, onPaste);
+  _readBlobAndEmit(blob, filename, view, onPaste, notePath);
   return true;
 }
 
@@ -416,11 +429,12 @@ export function _handleImagePaste(imgItem, view, event, onPaste) {
  * @param {File} file - The dropped file object.
  * @param {EditorView} view - The CodeMirror editor view.
  * @param {Function} onPaste - The callback handling the dropped image.
+ * @param {string|null} notePath - The note being dropped into.
  */
-export function _handleImageDrop(file, view, onPaste) {
+export function _handleImageDrop(file, view, onPaste, notePath) {
   if (typeof onPaste !== "function") return;
   const mimeExt = _mimeToExt(file.type);
   const dateStamp = _formatPasteDate(new Date());
   const filename = _resolveDropFilename(file.name, mimeExt, dateStamp);
-  _readBlobAndEmit(file, filename, view, onPaste);
+  _readBlobAndEmit(file, filename, view, onPaste, notePath);
 }

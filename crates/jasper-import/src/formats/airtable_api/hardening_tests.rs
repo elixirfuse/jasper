@@ -138,8 +138,8 @@ fn huge_field_and_rollup_value_expansions_are_rejected() {
     let formulas = table_formulas::compute_table_formulas(table_formulas::TableFormulaOptions {
         fields: &[rollup_field],
         primary_field_id: "fldPrimary",
-        field_name_by_id: &names,
-        property_name_for_field: &|name| name.to_string(),
+        property_name_by_id: &names,
+        not_in_notes: &Default::default(),
     });
     assert!(
         !formulas.contains_key("Roll"),

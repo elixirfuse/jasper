@@ -261,6 +261,30 @@ impl MetadataCache {
     /// folder rename left every child keyed under the old path until the next
     /// full-vault reopen.
     pub fn rename_path(&mut self, from: &str, to: &str) {
+        self.rekey(from, to);
+        self.recompute_links();
+    }
+
+    /// [`rename_path`](Self::rename_path) for a rename that has landed on disk.
+    /// A file with a new extension may have become a note, or stopped being one.
+    pub fn rename_on_disk(&mut self, root: &Path, from: &str, to: &str) {
+        self.rekey(from, to);
+        let ext = |rel: &str| Path::new(rel).extension().map(|e| e.to_ascii_lowercase());
+        let new_ext = ext(to);
+        if new_ext != ext(from) && root.join(to).is_file() {
+            // Dropped first: with its size and time unchanged, the entry would
+            // pass for up to date with what was parsed as the old type.
+            self.files.remove(to);
+            if new_ext.is_some_and(|e| e == "md" || e == "canvas") {
+                if let Err(e) = self.index_path_no_recompute(root, to) {
+                    eprintln!("[metadata] index of renamed {to} failed: {e:?}");
+                }
+            }
+        }
+        self.recompute_links();
+    }
+
+    fn rekey(&mut self, from: &str, to: &str) {
         // Exact file rename.
         if let Some(meta) = self.files.remove(from) {
             self.files.insert(to.to_owned(), meta);
@@ -279,7 +303,6 @@ impl MetadataCache {
                 self.files.insert(new_key, meta);
             }
         }
-        self.recompute_links();
     }
 
     /// Recompute the resolved/unresolved link maps from the parsed metadata.

@@ -145,17 +145,22 @@ impl LineBuffer {
     }
 
     /// Tab-completion boundary (EH-0010): the index where the token
-    /// immediately before the cursor begins, using whitespace as the
-    /// separator. Unlike [`Self::word_back_boundary`] this does NOT skip
+    /// immediately before the cursor begins, using whitespace outside double
+    /// quotes as the separator, like `cli::split_line` does when the line is
+    /// run. Unlike [`Self::word_back_boundary`] this does NOT skip
     /// trailing whitespace first — completing right after a space should
     /// offer candidates for a fresh (empty) token, not reach back into the
     /// previous word.
     pub fn word_start_before_cursor(&self) -> usize {
-        let mut i = self.cursor;
-        while i > 0 && !self.chars[i - 1].is_whitespace() {
-            i -= 1;
+        let (mut start, mut in_quotes) = (0, false);
+        for (i, c) in self.chars[..self.cursor].iter().enumerate() {
+            if *c == '"' {
+                in_quotes = !in_quotes;
+            } else if c.is_whitespace() && !in_quotes {
+                start = i + 1;
+            }
         }
-        i
+        start
     }
 
     /// The substring between two char indices (`start..end`).

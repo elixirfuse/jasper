@@ -67,7 +67,7 @@ async function _showReadingView(tab, leafId) {
   const editorBody = _leafEl(leafId, 'editor-body');
   if (editorBody) editorBody.classList.add('hidden');
   // Reading view renders HTML, not an editable editor — tear down CM6.
-  unmountEditor(leafId);
+  const saved = unmountEditor(leafId);
 
   const editorContent = _leafEl(leafId, 'editor-content');
   let rv = editorContent ? editorContent.querySelector('.reading-view-body') : null;
@@ -110,8 +110,17 @@ async function _showReadingView(tab, leafId) {
 
   rv.innerHTML = '<p class="reading-view-loading">Rendering…</p>';
   try {
-    const html = await api.renderMarkdown(tab.path);
-    tab._renderedHtml = html;
+    // render_markdown reads the file, so the save unmountEditor just started
+    // has to land first.
+    await saved;
+    if (!current()) return;
+    // Still unsaved (that save failed or is held, or an earlier one is on its
+    // way): render the tab's own text. Not cached, it is not the file's.
+    const unsaved = tab.dirty && typeof tab.content === 'string';
+    const html = unsaved
+      ? await api.renderMarkdownFragment(tab.content)
+      : await api.renderMarkdown(tab.path);
+    if (!unsaved) tab._renderedHtml = html;
     // Only inject if this tab is still that leaf's active reading tab.
     const leaf = findNodeById(state.workspace.root, leafId);
     const activeTab = leaf ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
@@ -178,13 +187,15 @@ async function _transcludeNotes(container) {
 function _scrollReadingSubpath(tab, leafId) {
   const subpath = tab._pendingSubpath;
   const rv = _leafEl(leafId, 'editor-content')?.querySelector('.reading-view-body');
-  if (!subpath || !rv || tab._renderedHtml == null) return;
+  // Unsaved text is rendered without being cached (see _showReadingView).
+  if (!subpath || !rv || (tab._renderedHtml == null && !tab.dirty)) return;
   const block = subpath.startsWith('^');
-  const want = block ? subpath.toLowerCase() : subpath.split('#').pop().trim().toLowerCase();
+  const want = block ? subpath.toLowerCase() : _headingLinkKey(subpath.split('#').pop());
   const found = Array.from(rv.querySelectorAll(block ? 'p, li, blockquote' : 'h1, h2, h3, h4, h5, h6'))
     .find(el => {
-      const text = el.textContent.trim().toLowerCase();
-      return block ? text.endsWith(want) : text === want;
+      return block
+        ? el.textContent.trim().toLowerCase().endsWith(want)
+        : _headingLinkKey(el.textContent) === want;
     });
   if (!found) return;
   delete tab._pendingSubpath;
@@ -211,7 +222,7 @@ document.addEventListener('click', e => {
 // the scanner's tag charset (jasper-core scanner.rs `tag_name_len`), never
 // from `href` or a data-* value, so a note's raw `<a class="tag">` can at
 // most start a search.
-const _READING_TAG_TEXT = /^#[\p{Alphabetic}\p{N}_\/-]+$/u;
+const _READING_TAG_TEXT = /^#[\p{Alphabetic}\p{N}\p{M}\u200c\u200d_\/-]+$/u;
 document.addEventListener('click', e => {
   const a = e.target && e.target.closest && e.target.closest('.reading-view-body a.tag');
   if (!a) return;
@@ -251,8 +262,10 @@ async function _rewriteMediaSrcs(container) {
     // both to be forgiving of how the backend/pulldown-cmark emitted it.
     const raw = el.getAttribute('src') || el.getAttribute('href');
     if (!raw || !_isVaultRelativePath(raw)) continue;
+    const path = _mediaSrcToPath(raw);
+    if (!_isVaultRelativePath(path)) continue; // `..%2F` is one once decoded
     try {
-      const url = await api.getResourceUrl(raw);
+      const url = await api.getResourceUrl(path);
       if (el.hasAttribute('src')) el.setAttribute('src', url);
       else el.setAttribute('href', url);
     } catch (_e) {
@@ -261,6 +274,17 @@ async function _rewriteMediaSrcs(container) {
       // to a broken-image icon, not a crash.
     }
   }
+}
+
+// The file a media `src` names. `![](my%20pic.png)` arrives percent-encoded and
+// `![[my%20pic.png]]` as the bare name, both as the same <img src>, so a file
+// that really has that name wins.
+function _mediaSrcToPath(src) {
+  if (!src.includes('%')) return src;
+  if (typeof VAULT !== 'undefined' && VAULT.some(n => n.rel_path === src)) return src;
+  return src.split('/').map(seg => {
+    try { return decodeURIComponent(seg); } catch (_e) { return seg; }
+  }).join('/');
 }
 
 // Decide whether `path` is a vault-relative path safe to rewrite to a

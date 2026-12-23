@@ -9,6 +9,9 @@
 // Debounce delay (ms) before firing the backend search.
 const SEARCH_DEBOUNCE_MS = 200;
 let _searchTimer = null;
+// Bumped by every new query. Answers can arrive out of order, and one that is
+// no longer the newest must not replace the panel.
+let _searchSeq = 0;
 
 // Result sort (Obsidian parity). 'relevance' keeps the backend order, which
 // is already ranked by search/rank.rs; the others regroup by file.
@@ -83,6 +86,8 @@ function renderSearchResults(hitsOrMsg, query) {
   }
 
   container.className = 'search-results-list';
+  // translateDOMTree would write the old "Type to search" over the hits.
+  container.removeAttribute('data-i18n-text');
   container.innerHTML = '';
   hits.forEach(hit => {
     const el = document.createElement('div');
@@ -116,6 +121,7 @@ function _bindSearchInput() {
 
   input.addEventListener('input', () => {
     clearTimeout(_searchTimer);
+    _searchSeq++; // before the empty check: clearing the box counts too
     const q = input.value.trim();
     if (!q) {
       _lastSearch = null;
@@ -145,6 +151,7 @@ function _bindSearchInput() {
 
 // Fire the backend search and render results or an error message.
 async function _runSearch(query) {
+  const seq = ++_searchSeq;
   // Guard: outside Tauri runtime the api wrapper will throw.
   if (!window.__TAURI__) {
     renderSearchResults('Search requires the Tauri runtime.');
@@ -152,9 +159,11 @@ async function _runSearch(query) {
   }
   try {
     const hits = await api.searchVault(query);
+    if (seq !== _searchSeq) return;
     _lastSearch = { hits, query };
     renderSearchResults(hits, query);
   } catch (err) {
+    if (seq !== _searchSeq) return;
     renderSearchResults('Search failed: ' + (err.message || err.code || String(err)));
   }
 }

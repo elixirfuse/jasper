@@ -2,8 +2,8 @@
 // rejected by minisign signature verification before it could ever reach
 // `Update::install`.
 //
-// `tauri_plugin_updater::updater::Update::download` (called internally by
-// `download_and_install`, which `commands/updater.rs::install_update` calls)
+// `tauri_plugin_updater::updater::Update::download` (called by
+// `commands/updater.rs::download_update`; `Update::install` verifies once more)
 // runs a private `verify_signature(data, signature, pub_key)` helper that:
 //   1. base64-decodes `pub_key` to a UTF-8 string (the minisign public-key
 //      file's plain-text contents — this is the format stored in

@@ -631,9 +631,9 @@ const other = this.app.plugins.getPlugin('other-plugin');
 - `BaseComponent`, `ValueComponent`, `AbstractTextComponent`, `TextComponent`, `SearchComponent`, `TextAreaComponent`, `ToggleComponent`, `DropdownComponent`, `ButtonComponent`, `SliderComponent`, `ColorComponent`, `ExtraButtonComponent`, `MomentFormatComponent`, `ProgressBarComponent`
 
 ### Views & Editor
-- `View`, `ItemView`, `FileView`, `EditableFileView`, `TextFileView`, `MarkdownView` (`file`, `getViewData()`, `setViewData()`, `getMode()`, `editor`, `previewMode`) — Full view hierarchy. A `TextFileView` shows its unsaved state on the tab, follows renames, gets outside edits through `setViewData(text, false)`, and asks the user when both sides changed
-- `WorkspaceLeaf` — Root and sidebar leaf with `getViewState()`, `setViewState()`, `openFile()`, `detach()`, `getRoot()`, `getContainer()`
-- `Editor` — CodeMirror 6 wrapper on `MarkdownView.editor` (`getValue`, `setValue`, `getLine`, `setLine`, `lineCount`, `lastLine`, `posToOffset`, `offsetToPos`, `getCursor`, `setCursor`, `listSelections`, `setSelections`, `somethingSelected`, `getSelection`, `replaceSelection`, `getRange`, `replaceRange`, `transaction`, `wordAt`, `getScrollInfo`, `scrollTo`, `scrollIntoView`, `focus`, `blur`, `hasFocus`, `undo`, `redo`, `exec`, `coordsAtPos`, `posAtCoords`, `cm`)
+- `View`, `ItemView`, `FileView`, `EditableFileView`, `TextFileView`, `MarkdownView` (`file`, `getViewData()`, `setViewData()`, `getMode()`, `editor`, `previewMode`) — Full view hierarchy. A `TextFileView` shows its unsaved state on the tab, follows renames, gets outside edits through `setViewData(text, false)`, and asks the user when both sides changed. `onUnloadFile()` runs before the next file loads and before `onClose()`
+- `WorkspaceLeaf` — Root and sidebar leaf with `getViewState()`, `setViewState()`, `openFile()` (settles when a note's text is loaded; `eState.line` and `eState.subpath` are honored), `detach()`, `getRoot()`, `getContainer()`
+- `Editor` — CodeMirror 6 wrapper on `MarkdownView.editor` (`getValue`, `setValue`, `getLine`, `setLine`, `lineCount`, `lastLine`, `posToOffset`, `offsetToPos`, `getCursor`, `setCursor`, `listSelections`, `setSelections`, `somethingSelected`, `getSelection`, `replaceSelection`, `getRange`, `replaceRange`, `transaction`, `wordAt`, `getScrollInfo`, `scrollTo`, `scrollIntoView`, `focus`, `blur`, `hasFocus`, `undo`, `redo`, `exec` (all but the fold commands), `processLines`, `getDoc`, `coordsAtPos`, `posAtCoords`, `cm`)
 - `PopoverSuggest`, `AbstractInputSuggest`, `EditorSuggest` — Interactive editor/input autocomplete popovers
 - `editorInfoField`, `editorViewField`, `editorEditorField`, `editorLivePreviewField`, `livePreviewState` — Obsidian CM6 `StateField`s synced on editor mount and tab switch
 
@@ -641,13 +641,13 @@ const other = this.app.plugins.getPlugin('other-plugin');
 - `Modal` — Base modal with `modalEl`, `titleEl`, `contentEl`, `scope`, `setTitle()`, `setContent()`, `open()`, `close()`, `onOpen()`, `onClose()`
 - `ConfirmationModal` & `ConfirmationButton` — Confirmation prompt with `.addClass()`, `.addCheckbox()`, `.addButton()`, `.addCancelButton()`
 - `FuzzySuggestModal` & `SuggestModal` — Interactive fuzzy/filtered pickers with keyboard navigation & click selection
-- `Menu` & `MenuItem` — Interactive context menu builder (`addItem`, `addSeparator`, `showAtPosition`, `showAtMouseEvent`, `hide`)
+- `Menu` & `MenuItem` — Interactive context menu builder (`addItem`, `addSeparator`, `showAtPosition`, `showAtMouseEvent`, `hide`, `close`; checked items show a check mark)
 
 ### Markdown & YAML
 - `MarkdownRenderer` — Static `render(app, md, el, sourcePath, comp)` and `renderMarkdown(...)`
 - `MarkdownPreviewRenderer` — `createCodeBlockPostProcessor()` helper
 - `MarkdownRenderChild` — Lifecycle child component bound to a `containerEl` (`extends Component`)
-- `getFrontMatterInfo(contents)` — Detect frontmatter boundaries in raw markdown
+- `getFrontMatterInfo(contents)` — `{ exists, frontmatter, from, to, contentStart }`; the last three are offsets into `contents`, as in Obsidian
 - `parseYaml(yaml)` / `stringifyYaml(obj)` — Vendored `js-yaml` with prototype-pollution key stripping (`__proto__`, `constructor`)
 - `parseFrontMatterEntries`, `parseFrontMatterEntry`, `parseFrontMatterStringArray`, `parseFrontMatterAliases`, `parseFrontMatterTags`, `getAllTags` — Frontmatter & tag helpers
 - `parseLinktext`, `getLinkpath`, `stripHeading`, `stripHeadingForLink`, `resolveSubpath` — Link path utilities
@@ -660,7 +660,7 @@ const other = this.app.plugins.getPlugin('other-plugin');
 - `sortSearchResults(results)` → sorted array by score descending
 
 ### Keyboard
-- `Keymap` — Utilities: `isModEvent()`, `isModifier()`, `interpret()`, `getModifiers()`, `isEventInsideInput()`
+- `Keymap` — Utilities: `isModEvent()` (the pane to open: `'tab'`, `'split'`, `'window'` or `false`), `isModifier()`, `interpret()`, `getModifiers()`, `isEventInsideInput()`
 - `Scope` — Keyboard scope with `keys`, `register()` (returns eventRef) / `unregister()`
 
 ### Types
@@ -677,7 +677,7 @@ Obsidian's DOM prototype helpers and globals are installed when a plugin loads (
 - `Notice` — Toast notification (`noticeEl`, `messageEl`, `setMessage()`, `hide()`)
 - `debounce(fn, timeout, resetTimer)`: runs after the wait with the latest arguments, never on the first call. `resetTimer` restarts the wait on each call; otherwise the first call sets the deadline. The result has `cancel()` and `run()` (run a pending call now).
 - `normalizePath(path)` — Normalize file paths (`''` → `'/'`, NFC normalization)
-- `requestUrl(opts)` / `request(opts)` — Rust-proxied HTTP (string or `ArrayBuffer` body, `contentType`, `throw`)
+- `requestUrl(opts)` / `request(opts)` — Rust-proxied HTTP (string or `ArrayBuffer` body, `contentType`, `throw`); `json`, `text` and `arrayBuffer` can be awaited on the returned promise
 - `arrayBufferToBase64`, `base64ToArrayBuffer`, `arrayBufferToHex`, `hexToArrayBuffer`, `getBlobArrayBuffer`
 - `loadMermaid()` — Lazy-loads Pele (`vendor/pele.min.js`) and resolves a Pele-backed `window.mermaid` compatibility API (`initialize`, `render`, `parse`, `mermaidAPI`) with DOMPurify SVG sanitization
 - `loadMathJax()`, `loadPdfJs()`, `loadPrism()`, `loadPixi()`
@@ -835,11 +835,13 @@ Refreshed after the `plugin_safety_compatibility` merge — most of the 2026-12-
 |---|---|
 | `App` | `lastEvent`, `renderContext` (`isDarkMode()`, `keymap` and `secretStorage` landed; `keymap` tracks the scope stack but does not dispatch keys; `secretStorage` is vault-scoped in the OS keychain, see SECURITY.md) |
 | `Vault` | — (`adapter` and `getAllFolders` landed) |
-| `Workspace` methods | `ensureSideLeaf`, `getGroupLeaves`, `getLayout`, `changeLayout`, `duplicateLeaf`, `createLeafBySplit`, `splitActiveLeaf`, `moveLeafToPopout`, `openPopoutLeaf`, `handleLinkContextMenu` (`getLeafById`, `getLastOpenFiles` landed; `getLastOpenFiles` lists the paths of all open tabs, active leaf and active tab first. Obsidian orders by recency and includes closed files, which jasper does not track) |
+| `Workspace` methods | `ensureSideLeaf`, `getGroupLeaves`, `getLayout`, `changeLayout`, `duplicateLeaf`, `createLeafBySplit`, `splitActiveLeaf`, `moveLeafToPopout`, `openPopoutLeaf`, `handleLinkContextMenu` (`getLeafById`, `getLastOpenFiles` landed; `getLastOpenFiles` lists the paths of all open tabs, active leaf and active tab first. Obsidian orders by recency and includes closed files, which jasper does not track). `getLeaf('window')` opens a tab: plugins cannot open a pop-out |
 | `Workspace` events | Emitted today: `file-open`, `active-leaf-change`, `layout-change`, `editor-change`, `editor-menu`, `file-menu`, plus `resize` (window resize, sidebar drag or toggle, split drag), `css-change` (every theme or scheme apply, community themes included) and `quit` (from the awaited window-close flush, with the documented `Tasks` argument; queued tasks are awaited for at most 2 s). Not emitted: `property-menu`, `editor-drop`, `editor-paste`, `files-menu`, `quick-preview`, `url-menu`, `window-open`, `window-close`. `css-change` does not fire for an accent change or for a plugin's own `styles.css` loading |
 | `MetadataCache` | — (events `changed`/`deleted`/`resolve`/`resolved` all landed) |
 | `FileManager` | — (`getAvailablePathForAttachment`, `getNewFileParent` landed; both resolve through `vault.getConfig`, see the config note below) |
 | `Menu` | — (`forEvent`, `hide`, `onHide`, `setNoIcon`, `setUseNativeMenu` landed. `forEvent` matches Obsidian: it calls `preventDefault()` and returns one `Menu` per event. `onHide` fires once however the menu closes, including the host context menu dismissing itself. `setUseNativeMenu` is accepted but jasper always renders DOM menus, and `setNoIcon` only matters on the fallback menu: the host context menu shows no icons) |
+| `Editor` | `exec('toggleFold' \| 'foldAll' \| 'unfoldAll')` |
+| `ColorComponent` | `getValueHsl`, `setValueRgb`, `setValueHsl` (`getValueRgb` landed) |
 | `Modal` | — (`setCloseCallback`, `app`, `containerEl` landed. As in Obsidian, the close callback runs AFTER `onClose()`, not instead of it) |
 
 ### Parity positives (verified matches)

@@ -2,6 +2,7 @@
 
 import { WidgetType } from "@codemirror/view";
 import { HIGHLIGHT_COLORS } from "../highlight-complete.js";
+import { livePreviewDocField } from "./state.js";
 
 const COLOR_TO_EMOJI = Object.fromEntries(HIGHLIGHT_COLORS.map((c) => [c.key, c.emoji]));
 
@@ -211,8 +212,7 @@ export class MathWidget extends WidgetType {
     el.textContent = this.isBlock ? `\\[${this.tex}\\]` : `\\(${this.tex}\\)`;
     el.addEventListener("click", (e) => {
       if (e.target.closest(".cm-lp-edit-btn")) return;
-      view.dispatch({ selection: { anchor: this.from } });
-      view.focus();
+      focusWidgetSource(view, el, this.from);
     });
     if (this.isBlock) {
       el.appendChild(makeEditButton(view, this.from));
@@ -236,6 +236,8 @@ async function renderMathAsync(el) {
     if (!el.isConnected) return;
     if (globalThis.MathJax?.typesetPromise) {
       await globalThis.MathJax.typesetPromise([el]);
+      // Every edit of the block makes a new widget; MathJax would keep them all.
+      globalThis.MathJax.typesetClear?.([el]);
       if (typeof globalThis._neutralizeMathJaxOutput === "function") {
         globalThis._neutralizeMathJaxOutput(el);
       }
@@ -243,6 +245,25 @@ async function renderMathAsync(el) {
   } catch (_) {}
 }
 
+/**
+ * Put the caret at the source of the widget drawn as `dom`. The position is
+ * looked up now: a widget whose eq() leaves out its position keeps its DOM, and
+ * the `fallback` it was built with, while the text above it changes.
+ */
+export function focusWidgetSource(view, dom, fallback) {
+  let pos = fallback;
+  try { pos = view.posAtDOM(dom); } catch (_) { /* no longer drawn */ }
+  // An open math block shows its preview below the source: go to the start.
+  const blocks = view.state.field(livePreviewDocField, false)?.doc.blocks || [];
+  if (!blocks.some((b) => b.from === pos)) {
+    const above = blocks.find((b) => b.kind === "math_block" && b.to === pos);
+    if (above) pos = above.from;
+  }
+  view.dispatch({ selection: { anchor: Math.max(0, Math.min(pos, view.state.doc.length)) } });
+  view.focus();
+}
+
+// The button must be a direct child of its widget's root element.
 export function makeEditButton(view, focusPos) {
   const btn = document.createElement("button");
   btn.type = "button";
@@ -253,8 +274,7 @@ export function makeEditButton(view, focusPos) {
   btn.addEventListener("click", (e) => {
     e.preventDefault();
     e.stopPropagation();
-    view.dispatch({ selection: { anchor: focusPos } });
-    view.focus();
+    focusWidgetSource(view, btn.parentElement || btn, focusPos);
   });
   return btn;
 }

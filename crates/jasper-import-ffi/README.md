@@ -64,7 +64,9 @@ native stack bridged over FFI). Tests run against a canned
 }
 ```
 
-and return `{"ok": bool, "error": ..., "durationMs": n, "stats": {...}}`.
+and return `{"ok": bool, "error": ..., "durationMs": n, "stats": {...},
+"log": [{"outcome", "name", "reason", "code"}, ...], "logTruncated": bool}`. A
+long log drops its oldest messages before any failed or skipped item.
 `jasper_import_run_async` runs on a worker thread with an optional progress
 callback `(kind, a, b, message, user_data)` (0 = status, 1 = progress,
 2 = log-entry JSON) and supports `jasper_import_cancel` /

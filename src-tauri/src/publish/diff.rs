@@ -115,7 +115,7 @@ pub fn is_text_compare_ext(ext: &str) -> bool {
 }
 
 /// Evaluate Obsidian Publish precedence:
-/// 1. Frontmatter `publish` (`true`/`yes` -> `Some(true)`, `false`/`no` -> `Some(false)`).
+/// 1. Frontmatter `publish` (see [`is_publish_value`]).
 /// 2. `excluded_folders` -> `Some(false)`.
 /// 3. `included_folders` -> `Some(true)`.
 /// 4. Otherwise `None`.
@@ -129,15 +129,9 @@ pub fn evaluate_publish_flag(
         let val = fm
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("publish"))
-            .map(|(_, v)| v.trim().to_ascii_lowercase());
-        if let Some(v) = val {
-            if v == "false" || v == "no" {
-                return Some(false);
-            }
-            if v == "true" || v == "yes" {
-                return Some(true);
-            }
-            return Some(!v.is_empty());
+            .map(|(_, v)| is_publish_value(v));
+        if val.is_some() {
+            return val;
         }
     }
     for folder in excluded_folders {
@@ -151,6 +145,23 @@ pub fn evaluate_publish_flag(
         }
     }
     None
+}
+
+/// A `publish:` value as `extract_frontmatter` returns it, which keeps a YAML
+/// comment and, before one, the closing quote (`"false" # c` -> `false" # c`).
+/// Empty and the YAML words for no mean "do not publish"; all else publishes.
+fn is_publish_value(raw: &str) -> bool {
+    let comment = raw
+        .char_indices()
+        .find(|&(i, c)| c == '#' && (i == 0 || raw[..i].ends_with(char::is_whitespace)));
+    let value = comment.map_or(raw, |(i, _)| &raw[..i]);
+    let value = value
+        .trim_matches(|c: char| c.is_whitespace() || c == '"' || c == '\'')
+        .to_ascii_lowercase();
+    !matches!(
+        value.as_str(),
+        "" | "false" | "no" | "off" | "0" | "n" | "null" | "~"
+    )
 }
 
 fn path_in_folder(rel: &str, folder: &str) -> bool {

@@ -25,6 +25,7 @@ function showToast(msg, durationMs = 2500) {
 // RAW (unescaped) text. Escaping at the sink means a menu can gain a
 // vault-derived label (a file or tag name) without every caller having to
 // remember `_escapeHtml`.
+// `items[].checked` marks an entry that is on (plugin menus: MenuItem.setChecked).
 // opts.onHide (optional) is called once when THIS menu goes away: dismissed,
 // an item picked, or replaced by another showContextMenu call. The plugin Menu
 // shim uses it for Menu.onHide.
@@ -91,7 +92,14 @@ function showContextMenu(x, y, items, opts) {
       el.className = 'context-menu-item' + (item.danger ? ' danger' : '') + (item.disabled ? ' disabled' : '');
       const label = _escapeHtml(item.label);
       const shortcut = item.shortcut ? _escapeHtml(item.shortcut) : '';
-      el.innerHTML = `<span>${label}</span>${shortcut ? `<span class="context-menu-shortcut">${shortcut}</span>` : ''}`;
+      const check = item.checked
+        ? '<svg class="context-menu-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>'
+        : '';
+      el.innerHTML = `<span>${label}</span>${shortcut ? `<span class="context-menu-shortcut">${shortcut}</span>` : ''}${check}`;
+      if (item.checked) {
+        el.setAttribute('role', 'menuitemcheckbox');
+        el.setAttribute('aria-checked', 'true');
+      }
       if (item.disabled) {
         el.disabled = true;
         el.setAttribute('aria-disabled', 'true');
@@ -230,17 +238,21 @@ function showPromptDialog(message, defaultValue = '') {
 // Settings > Files and links > Automatically update internal links. On:
 // rewrite without asking. Off (the default, as in Obsidian): ask, but for a
 // file only when something actually links to it. Folder renames always ask
-// (backlinks are per file). A failed backlink lookup asks rather than guessing.
+// (backlinks are per file), and so do attachments: the backlink index holds
+// notes and canvases only, so its 0 says nothing about an image. A failed
+// backlink lookup asks rather than guessing.
 async function _shouldUpdateLinksOnRename(rel, isFolder) {
   const cfg = (typeof state !== 'undefined' && state.vaultConfig) || {};
   if (cfg.auto_update_links === true) return true;
   const name = rel.split('/').pop();
   if (isFolder) return window.confirm(I18n.t('dialog.update_links_prompt_folder', { name }));
   let count = null;
-  try {
-    const hits = await api.getBacklinks(rel, false);
-    count = new Set((hits || []).map(h => h.source_path)).size;
-  } catch (_) { /* unknown: ask */ }
+  if (/\.(md|canvas)$/i.test(rel)) {
+    try {
+      const hits = await api.getBacklinks(rel, false);
+      count = new Set((hits || []).map(h => h.source_path)).size;
+    } catch (_) { /* unknown: ask */ }
+  }
   if (count === 0) return false;
   return window.confirm(I18n.t('dialog.update_links_prompt', { name, count: count == null ? '?' : count }));
 }
@@ -260,10 +272,9 @@ function setupTooltips() {
   function _restoreTitle() {
     if (!_activeEl) return;
     const saved = _activeEl.getAttribute('data-tooltip-title');
-    if (saved) {
-      _activeEl.setAttribute('title', saved);
-      _activeEl.removeAttribute('data-tooltip-title');
-    }
+    // A title set while hovering is newer than the saved one: keep it.
+    if (saved && !_activeEl.hasAttribute('title')) _activeEl.setAttribute('title', saved);
+    _activeEl.removeAttribute('data-tooltip-title');
     _activeEl = null;
   }
 

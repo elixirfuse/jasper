@@ -205,14 +205,16 @@ fn needs_quoting(value: &str) -> bool {
         return false;
     }
     let first = value.chars().next().unwrap();
-    if "#[{>|*&!@`".contains(first) {
+    if "#[]{},>|*&!@`%".contains(first) {
         return true;
     }
     if first == '"' || first == '\'' {
         return true;
     }
     let mut chars = value.chars();
-    if chars.next() == Some('-') && matches!(chars.next(), None | Some(' ') | Some('\t')) {
+    if matches!(chars.next(), Some('-' | '?'))
+        && matches!(chars.next(), None | Some(' ') | Some('\t'))
+    {
         return true;
     }
     if value.ends_with(':') || value.contains(": ") {
@@ -481,15 +483,17 @@ pub(crate) fn extract_page_properties(content: &str, opts: ExtractOptions<'_>) -
     }
 }
 
+/// Whether [`remove_leftover_block_properties`] removes this line.
+pub(crate) fn is_dropped_block_property_line(line: &str) -> bool {
+    parse_block_property_line(line).is_some_and(is_always_dropped_block_prop)
+}
+
 /// Drop block properties that have no destination-vault meaning.
 pub(crate) fn remove_leftover_block_properties(content: &str) -> String {
     outside_markdown_fences(content, &mut |segment| {
         segment
             .split('\n')
-            .filter(|line| match parse_block_property_line(line) {
-                Some(key) => !is_always_dropped_block_prop(key),
-                None => true,
-            })
+            .filter(|line| !is_dropped_block_property_line(line))
             .collect::<Vec<_>>()
             .join("\n")
     })
@@ -630,5 +634,13 @@ mod tests {
         // Out of range levels drop the line but keep the bullet.
         let out = convert_heading_property("- Title\n  heading:: 9\n- plain");
         assert_eq!(out, "- Title\n- plain");
+    }
+
+    #[test]
+    fn values_that_start_with_a_yaml_indicator_are_quoted() {
+        let props = extract("discount:: %50\nodd:: ,x\nmood:: ? unsure\n\n- b");
+        assert!(props.yaml.contains("discount: \"%50\""), "{}", props.yaml);
+        assert!(props.yaml.contains("odd: \",x\""), "{}", props.yaml);
+        assert!(props.yaml.contains("mood: \"? unsure\""), "{}", props.yaml);
     }
 }

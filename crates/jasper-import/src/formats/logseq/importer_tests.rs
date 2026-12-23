@@ -656,3 +656,154 @@ fn hostile_attachments_subfolder_is_sanitized() {
         "{pngs:?}"
     );
 }
+
+#[test]
+fn a_folded_block_keeps_the_anchor_its_references_use() {
+    let source = SourceRoot::new(vec![SourceEntry::Folder(SourceFolder::new(
+        "Folded",
+        "Folded",
+        vec![
+            file_in(
+                "pages",
+                "Ids.md",
+                b"- parent\n  collapsed:: true\n  id:: 65a00000-0000-4000-8000-000000000000\n\t- child",
+            ),
+            file_in(
+                "pages",
+                "Ref.md",
+                b"- ((65a00000-0000-4000-8000-000000000000))",
+            ),
+        ],
+    ))]);
+    let opts = logseq_options(serde_json::json!({"useDailyNotes": false}));
+    let (_ctx, vault) = run(&source, &opts);
+    assert!(read_note(&vault, "Logseq/Ids.md").contains("- parent ^65a000\n"));
+    assert!(read_note(&vault, "Logseq/Ref.md").contains("[[Logseq/Ids#^65a000|parent]]"));
+}
+
+/// An asset file with fixed times, so a re-import can recognize it.
+fn asset_in(folder: &str, name: &str, bytes: &[u8], modified_ms: i64) -> SourceEntry {
+    let file =
+        crate::model::SourceFile::from_bytes(name, bytes.to_vec()).override_times(FileTimes {
+            modified_ms: Some(modified_ms),
+            created_ms: Some(1_600_000_000_000 + folder.len() as i64),
+        });
+    SourceEntry::Folder(SourceFolder::new(
+        folder,
+        folder,
+        vec![SourceEntry::File(file)],
+    ))
+}
+
+fn vault_pngs(vault: &MemoryVaultWriter) -> Vec<String> {
+    let mut pngs: Vec<String> = vault
+        .snapshot()
+        .into_iter()
+        .map(|(path, _)| path)
+        .filter(|path| path.ends_with(".png"))
+        .collect();
+    pngs.sort();
+    pngs
+}
+
+#[test]
+fn importing_again_keeps_links_to_same_named_assets() {
+    let graph = |text: &str, second: &[u8], modified: i64| {
+        SourceRoot::new(vec![SourceEntry::Folder(SourceFolder::new(
+            "Same names",
+            "Same names",
+            vec![
+                file_in(
+                    "pages",
+                    "M.md",
+                    format!(
+                        "- ![](../assets/a/image.png)\n- ![](../assets/bb/image.png)\n- {text}"
+                    )
+                    .as_bytes(),
+                ),
+                asset_in("assets/a", "image.png", &[1u8], 1_700_000_000_000),
+                asset_in("assets/bb", "image.png", second, modified),
+            ],
+        ))])
+    };
+    let mut opts = logseq_options(serde_json::json!({"useDailyNotes": false}));
+    opts.duplicates = crate::options::DuplicateHandling::Update;
+    let vault = MemoryVaultWriter::new();
+    let import = |source: &SourceRoot| {
+        LogseqImporter
+            .import(&ImportContext::new(), source, &opts, &vault)
+            .expect("import should not fail fatally");
+    };
+
+    import(&graph("first", &[2u8], 1_700_000_000_000));
+    import(&graph("second", &[2u8], 1_700_000_000_000));
+    let note = read_note(&vault, "Logseq/M.md");
+    assert!(note.contains("- second"));
+    assert!(note.contains("![[image.png]]"), "{note}");
+    assert!(note.contains("![[image 1.png]]"), "{note}");
+    assert_eq!(vault_pngs(&vault), vec!["image 1.png", "image.png"]);
+
+    // An asset edited in the graph since: its file is brought up to date
+    // where it is, and the link still points at it.
+    import(&graph("third", &[3u8, 3], 1_700_000_100_000));
+    let note = read_note(&vault, "Logseq/M.md");
+    assert!(note.contains("- third"));
+    assert!(note.contains("![[image.png]]"), "{note}");
+    assert!(note.contains("![[image 1.png]]"), "{note}");
+    assert_eq!(vault_pngs(&vault), vec!["image 1.png", "image.png"]);
+    assert_eq!(vault.read_file("image.png").unwrap(), vec![1u8]);
+    assert_eq!(vault.read_file("image 1.png").unwrap(), vec![3u8, 3]);
+}
+
+#[test]
+fn links_to_pages_with_a_hash_in_the_name_resolve() {
+    let source = SourceRoot::new(vec![SourceEntry::Folder(SourceFolder::new(
+        "Hash",
+        "Hash",
+        vec![
+            file_in("pages", "Issue %2312.md", b"- the bug"),
+            file_in(
+                "pages",
+                "Ref.md",
+                b"about:: [[Issue #12]]\n\n- see [[Issue #12]]",
+            ),
+        ],
+    ))]);
+    let opts = logseq_options(serde_json::json!({"useDailyNotes": false}));
+    let (_ctx, vault) = run(&source, &opts);
+    assert!(vault.exists("Logseq/Issue 12.md"));
+    let note = read_note(&vault, "Logseq/Ref.md");
+    assert!(
+        note.contains("- see [[Logseq/Issue 12|Issue #12]]"),
+        "{note}"
+    );
+    assert!(
+        note.contains("about: \"[[Logseq/Issue 12|Issue #12]]\""),
+        "{note}"
+    );
+}
+
+#[test]
+fn journal_links_in_page_properties_convert_like_the_body() {
+    let source = SourceRoot::new(vec![SourceEntry::Folder(SourceFolder::new(
+        "Due",
+        "Due",
+        vec![
+            file_in("journals", "2024_01_15.md", b"- day"),
+            file_in(
+                "pages",
+                "Task.md",
+                b"due:: [[Jan 15th, 2024]]\ndays:: [[Jan 15th, 2024]], [[Task]]\n\n- on [[Jan 15th, 2024]]",
+            ),
+        ],
+    ))]);
+    let opts = logseq_options(serde_json::json!({}));
+    let (_ctx, vault) = run(&source, &opts);
+    let note = read_note(&vault, "Logseq/Task.md");
+    assert!(note.contains("- on [[Journals/2024-01-15]]"), "{note}");
+    assert!(note.contains("due: \"[[Journals/2024-01-15]]\""), "{note}");
+    assert!(
+        note.contains("days:\n  - \"[[Journals/2024-01-15]]\"\n"),
+        "{note}"
+    );
+}

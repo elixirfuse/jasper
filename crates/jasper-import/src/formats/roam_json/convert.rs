@@ -9,11 +9,11 @@
 //! daily-note names, media components); and the rendered tree is written
 //! either as an outline or flattened into prose.
 
-use super::codescope::{outside_markdown_code, with_fences_on_their_own_lines};
+use super::codescope::{code_segments, outside_markdown_code, with_fences_on_their_own_lines};
 use super::dates::{convert_date_string, sanitize_file_name_keep_path};
 use super::json::{block_children, block_heading, block_string, block_uid, page_children};
 use super::outline::{as_outline, de_outline, OutlineNode};
-use super::queries::convert_roam_queries;
+use super::queries::convert_roam_queries_beside;
 use super::refs::{
     convert_emphasis, is_media_file_url, looks_like_block_id, remove_roam_specific_markup,
     remove_style_references, replace_tweets, replace_youtube_players, scan_aliased_refs,
@@ -148,10 +148,20 @@ impl<'a> RoamPageConverter<'a> {
         // with the reference signature.
         let _ = attachments_folder;
         // Normalize fences before protecting code from semantic rewrites.
-        let mut block_text = with_fences_on_their_own_lines(block_text);
-        block_text = outside_markdown_code(&block_text, &mut |segment| {
-            self.scrub_outside_code(graph_folder, segment)
-        });
+        let segments = code_segments(&with_fences_on_their_own_lines(block_text));
+        let mut block_text = String::new();
+        for (index, segment) in segments.iter().enumerate() {
+            if segment.code {
+                block_text.push_str(&segment.text);
+                continue;
+            }
+            // Prose runs up to inline code, or to a fence on the next line.
+            let beside = (
+                !block_text.is_empty() && !block_text.ends_with('\n'),
+                index + 1 < segments.len(),
+            );
+            block_text.push_str(&self.scrub_outside_code(graph_folder, &segment.text, beside));
+        }
 
         // Whatever the player handling did not take — a component nobody
         // reads, or one pointing somewhere this engine cannot fetch —
@@ -164,14 +174,19 @@ impl<'a> RoamPageConverter<'a> {
         })
     }
 
-    fn scrub_outside_code(&self, graph_folder: &str, block_text: &str) -> String {
+    fn scrub_outside_code(
+        &self,
+        graph_folder: &str,
+        block_text: &str,
+        beside: (bool, bool),
+    ) -> String {
         // A component names itself in brackets, which is not a page
         // reference: left as one it was rewritten like any other link.
         let mut text = strip_component_brackets(block_text);
         text = remove_roam_specific_markup(&text);
 
         // A horizontal-rule hiccup is the one Roam hiccup worth keeping.
-        if text.starts_with(":hiccup ") && text.contains(":hr") {
+        if text.starts_with(":hiccup ") && has_rule_tag(&text) {
             return "---".to_string();
         }
 
@@ -199,7 +214,12 @@ impl<'a> RoamPageConverter<'a> {
         // straight after `{{` names a component, not a page, so it is
         // passed over.
         let dnp_format = &self.opts.dnp_format;
-        text = scan_wikilinks(&text, |whole, guard, name| {
+        let is_page = |title: &str| {
+            self.resolve_page_name
+                .as_ref()
+                .is_some_and(|f| f(title).is_some())
+        };
+        text = scan_wikilinks(&text, is_page, |whole, guard, name| {
             let _ = whole;
             if guard {
                 None
@@ -214,13 +234,17 @@ impl<'a> RoamPageConverter<'a> {
 
         // A page named with a slash makes a folder here, so its link is
         // written out in full.
-        text = scan_wikilinks(&text, |whole, guard, name| {
-            let _ = whole;
-            if guard || !name.contains('/') {
-                return None;
-            }
-            Some(format!("[[{graph_folder}/{name}|{name}]]"))
-        });
+        text = scan_wikilinks(
+            &text,
+            |_| false,
+            |whole, guard, name| {
+                let _ = whole;
+                if guard || !name.contains('/') {
+                    return None;
+                }
+                Some(format!("[[{graph_folder}/{name}|{name}]]"))
+            },
+        );
 
         // A markdown link around a wikilink becomes the alias spelling.
         text = scan_aliased_wikilinks(&text, |_, alias, target| {
@@ -228,7 +252,7 @@ impl<'a> RoamPageConverter<'a> {
         });
 
         // Queries must use the final page names.
-        text = convert_roam_queries(&text, self.opts.drop_queries);
+        text = convert_roam_queries_beside(&text, self.opts.drop_queries, beside);
 
         text = replace_todo_done(&text);
         text = replace_youtube_players(&text);
@@ -463,11 +487,11 @@ impl<'a> RoamPageConverter<'a> {
         };
 
         let mut entries: Vec<(String, Yaml)> = leading_props.to_vec();
-        for (name, value) in &attributes {
-            entries.push((name.clone(), Yaml::Str(value.clone())));
+        for (name, value) in merge_attributes(attributes, leading_props) {
             if self.seen_attributes.insert(name.clone()) {
                 self.attribute_names.push(name.clone());
             }
+            entries.push((name, value));
         }
 
         serialize_front_matter(&entries) + &markdown
@@ -545,6 +569,50 @@ impl<'a> RoamPageConverter<'a> {
     }
 }
 
+/// One property per attribute name, in first-seen order: a YAML mapping
+/// with a repeated key is unreadable as a whole. Rows that repeat a name
+/// become a list, and a name `leading` already uses gets a number.
+fn merge_attributes(
+    attributes: Vec<(String, String)>,
+    leading: &[(String, Yaml)],
+) -> Vec<(String, Yaml)> {
+    let mut merged: Vec<(String, Vec<Yaml>)> = Vec::new();
+    let mut positions: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (name, value) in attributes {
+        let at = *positions.entry(name.clone()).or_insert(merged.len());
+        if at == merged.len() {
+            merged.push((name, Vec::new()));
+        }
+        merged[at].1.push(Yaml::Str(value));
+    }
+    merged
+        .into_iter()
+        .map(|(mut name, mut values)| {
+            if leading.iter().any(|(key, _)| *key == name) {
+                let free = (1u32..)
+                    .map(|n| format!("{name} {n}"))
+                    .find(|candidate| !positions.contains_key(candidate));
+                name = free.unwrap_or(name);
+            }
+            let value = if values.len() == 1 {
+                values.remove(0)
+            } else {
+                Yaml::List(values)
+            };
+            (name, value)
+        })
+        .collect()
+}
+
+/// Whether a hiccup string holds a `:hr` tag (`:href` and `:hr-x` are other
+/// words).
+fn has_rule_tag(hiccup: &str) -> bool {
+    hiccup.match_indices(":hr").any(|(at, tag)| {
+        !hiccup[at + tag.len()..]
+            .starts_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '-'))
+    })
+}
+
 /// `{{[[TODO]]}}`/`{{TODO}}` become unchecked boxes; DONE a checked one.
 fn replace_todo_done(text: &str) -> String {
     text.replace("{{TODO}}", "[ ]")
@@ -614,8 +682,9 @@ fn without_whole_bold(text: &str) -> String {
 }
 
 /// The value of an attribute row: `name:: value` with both halves usable
-/// (`attributeValue`). The name cannot hold brackets, braces, colons, or a
-/// newline and runs to the first `::`, capped at eighty characters; the
+/// (`attributeValue`). The name cannot hold brackets, braces, colons,
+/// backticks (that `::` is inside inline code), or a newline and runs
+/// to the first `::`, capped at eighty characters; the
 /// value is the rest of the line, trimmed.
 pub(crate) fn attribute_value(block_string: &str) -> Option<&str> {
     if block_string.contains('\n') {
@@ -628,7 +697,7 @@ pub(crate) fn attribute_value(block_string: &str) -> Option<&str> {
     }
     if name
         .chars()
-        .any(|c| matches!(c, '\n' | '[' | ']' | '{' | '}' | ':'))
+        .any(|c| matches!(c, '\n' | '[' | ']' | '{' | '}' | ':' | '`'))
     {
         return None;
     }
@@ -913,6 +982,43 @@ mod tests {
         assert_eq!(
             converter.roam_markup_scrubber("", "", ":hiccup [:hr]"),
             "---"
+        );
+        assert_eq!(
+            converter.roam_markup_scrubber("", "", ":hiccup [:hr.wide {:id 1}]"),
+            "---"
+        );
+        for text in [
+            ":hiccup [:a {:href \"https://example.com\"} \"My link\"]",
+            ":hiccup [:hr-like \"text\"]",
+        ] {
+            assert_eq!(converter.roam_markup_scrubber("", "", text), text);
+        }
+    }
+
+    #[test]
+    fn a_query_after_text_or_code_starts_its_own_line_in_the_item() {
+        let page = page_of(json!([
+            { "string": "Parent", "children": [
+                { "string": "Open `now`: {{query: {and: [[A]]}}} soon" },
+                { "string": "`now` {{query: {and: [[A]]}}}`x`" },
+            ]},
+        ]));
+        assert_eq!(
+            convert_page(&page),
+            [
+                "- Parent",
+                "    - Open `now`:",
+                "      ```query",
+                "      block:([[A]])",
+                "      ```",
+                "      soon",
+                "    - `now`",
+                "      ```query",
+                "      block:([[A]])",
+                "      ```",
+                "      `x`",
+            ]
+            .join("\n")
         );
     }
 
@@ -1572,6 +1678,11 @@ mod tests {
         assert_eq!(attribute_value(&ok), Some("v"));
         // A newline anywhere means no.
         assert_eq!(attribute_value("a:: b\nc"), None);
+        // `::` inside inline code separates nothing; code in the value does
+        // not matter.
+        assert_eq!(attribute_value("Use `Foo::bar` always"), None);
+        assert_eq!(attribute_value("`std::fs` is useful"), None);
+        assert_eq!(attribute_value("Type:: `std::fs`"), Some("`std::fs`"));
     }
 
     #[test]
@@ -1644,5 +1755,91 @@ mod tests {
             converter.roam_markup_scrubber("g", "g", "{{[[embed]]: [[A Page]]}}"),
             "![[A Page 1]]"
         );
+    }
+
+    #[test]
+    fn repeated_and_reserved_attributes_do_not_repeat_a_key() {
+        let page = json!({
+            "title": "P", "uid": "p",
+            "children": [
+                { "string": "Author:: Ann" },
+                { "string": "created:: long ago" },
+                { "string": "Status:: read" },
+                { "string": "Author:: Bob" },
+                { "string": "created 1:: taken" },
+            ],
+        });
+        let opts = outline_opts();
+        let is_ref = |_: &str| false;
+        let mut converter = RoamPageConverter::new(&opts, None, Box::new(is_ref), None);
+        let leading = [("created".to_string(), Yaml::Str("2020-09-13".to_string()))];
+        assert_eq!(
+            converter.json_to_markdown("graph", "graph/A", &page, &leading),
+            [
+                "---",
+                "created: 2020-09-13",
+                "Author:",
+                "  - Ann",
+                "  - Bob",
+                "created 2: long ago",
+                "Status: read",
+                "created 1: taken",
+                "---",
+                "",
+            ]
+            .join("\n")
+        );
+        assert_eq!(
+            converter.attribute_names,
+            vec!["Author", "created 2", "Status", "created 1"]
+        );
+    }
+
+    #[test]
+    fn a_table_under_a_task_is_not_lost() {
+        let table = json!({ "string": "{{[[table]]}}", "children": [
+            { "string": "One", "children": [{ "string": "Two" }] },
+        ]});
+        assert_eq!(
+            flattened(json!([
+                { "string": "{{[[TODO]]}} fill in", "children": [table] },
+                { "string": "{{[[TODO]]}} next" },
+            ])),
+            "- [ ] fill in\n\n  | One | Two |\n  | --- | --- |\n\n- [ ] next"
+        );
+    }
+
+    #[test]
+    fn a_link_to_a_title_with_brackets_names_the_whole_page() {
+        let named = |title: &str| {
+            (title == "[[Claim]] - the sky is blue")
+                .then(|| "Claim - the sky is blue 1".to_string())
+        };
+        let is_ref = |_: &str| false;
+        let opts = opts();
+        let converter =
+            RoamPageConverter::new(&opts, None, Box::new(is_ref), Some(Box::new(named)));
+        for (source, expected) in [
+            (
+                "see [[[[Claim]] - the sky is blue]] end",
+                "see [[Claim - the sky is blue 1]] end",
+            ),
+            (
+                "#[[[[Claim]] - the sky is blue]]",
+                "[[Claim - the sky is blue 1]]",
+            ),
+            (
+                "[x]([[[[Claim]] - the sky is blue]])",
+                "[[Claim - the sky is blue 1|x]]",
+            ),
+            (
+                "{{[[embed]]: [[[[Claim]] - the sky is blue]]}}",
+                "![[Claim - the sky is blue 1]]",
+            ),
+            // Not a page: the inner link is all there is.
+            ("[[[[Claim]] - nobody]]", "[[Claim]] - nobody]]"),
+        ] {
+            assert_eq!(converter.roam_markup_scrubber("g", "g", source), expected);
+        }
     }
 }

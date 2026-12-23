@@ -106,7 +106,7 @@ pub struct ImporterBase {
 /// What an occupied attachment path holds, compared with the attachment
 /// about to be written (the reference's `AttachmentVerdict`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AttachmentVerdict {
+pub(crate) enum AttachmentVerdict {
     /// These exact bytes: share the file.
     Same,
     /// This attachment as an earlier import wrote it, older than the source.
@@ -635,7 +635,7 @@ impl ImporterBase {
     }
 
     /// Judge a file already at an attachment's path.
-    fn attachment_verdict(
+    pub(crate) fn attachment_verdict(
         &self,
         vault: &dyn VaultWriter,
         path: &str,

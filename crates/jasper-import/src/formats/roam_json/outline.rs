@@ -7,8 +7,8 @@
 //! lists and a parent's text stands on its own.
 
 /// A block of the converted tree. `None` text omits the block while
-/// retaining its children; `verbatim` content (a converted table) must
-/// remain at the left margin.
+/// retaining its children; `verbatim` content (a converted table) stands
+/// at the left margin, or under its list item in flattened prose.
 #[derive(Debug, Clone)]
 pub(crate) struct OutlineNode {
     pub text: Option<String>,
@@ -169,6 +169,20 @@ fn as_list(blocks: &[OutlineNode], depth: usize) -> Vec<String> {
     let mut lines = Vec::new();
 
     for block in blocks {
+        if let Some(verbatim) = &block.verbatim {
+            // A table under an item: aligned with that item's text, between
+            // blank lines, or it does not read as a table.
+            let under = " ".repeat((depth * 4).saturating_sub(2));
+            lines.push(String::new());
+            lines.extend(
+                verbatim
+                    .split('\n')
+                    .filter(|line| !line.is_empty())
+                    .map(|line| format!("{under}{line}")),
+            );
+            lines.push(String::new());
+            continue;
+        }
         let continuation = format!("{indent}  ");
         let mut written = text_of(block, &continuation);
         let first = if written.is_empty() {
@@ -427,5 +441,44 @@ mod tests {
         let mut empty = OutlineNode::text(None);
         empty.children = vec![block("kept")];
         assert_eq!(as_outline(&[empty], "").join("\n"), "    - kept");
+    }
+
+    #[test]
+    fn a_table_under_a_list_item_keeps_its_rows() {
+        let mut table = OutlineNode::text(Some(String::new()));
+        table.verbatim = Some("\n| A | B |\n| --- | --- |\n| 1 | 2 |\n".to_string());
+        let mut first = block("[ ] fill in");
+        first.children = vec![table.clone(), block("after")];
+        assert_eq!(
+            de_outline(&[first, block("[ ] other")]),
+            [
+                "- [ ] fill in",
+                "",
+                "  | A | B |",
+                "  | --- | --- |",
+                "  | 1 | 2 |",
+                "",
+                "    - after",
+                "- [ ] other",
+            ]
+            .join("\n")
+        );
+        // Deeper down it stands under the item it belongs to.
+        let mut child = block("child");
+        child.children = vec![table];
+        let mut task = block("[ ] top");
+        task.children = vec![child];
+        assert_eq!(
+            de_outline(&[task]),
+            [
+                "- [ ] top",
+                "    - child",
+                "",
+                "      | A | B |",
+                "      | --- | --- |",
+                "      | 1 | 2 |",
+            ]
+            .join("\n")
+        );
     }
 }

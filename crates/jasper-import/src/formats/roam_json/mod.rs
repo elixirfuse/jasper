@@ -241,9 +241,13 @@ impl<'a> RoamGraphConverter<'a> {
             if self.note_names.contains_key(title) {
                 continue;
             }
-            let wanted = self.note_name_for(title);
+            let mut wanted = self.note_name_for(title);
             if wanted.is_empty() {
-                continue;
+                if title.trim().is_empty() {
+                    continue;
+                }
+                // `Con` or `???`: a title no file can have still names a page.
+                wanted = "Untitled".to_string();
             }
             let free = util::available_file_name(&wanted, |candidate| {
                 taken.contains(&candidate.to_lowercase())
@@ -890,6 +894,54 @@ mod tests {
         assert_eq!(
             graph.failures,
             vec![("noTitle".to_string(), EMPTY_TITLE_REASON.to_string())]
+        );
+    }
+
+    #[test]
+    fn titles_no_file_can_have_still_import() {
+        let pages = vec![
+            json!({ "title": "Con", "uid": "p1", "children": [{ "string": "about con" }] }),
+            json!({ "title": "???", "uid": "p2", "children": [{ "string": "why" }] }),
+            json!({ "title": "  ", "uid": "p3", "children": [{ "string": "x" }] }),
+            json!({ "title": "Ref", "uid": "p4", "children": [
+                { "string": "[[Con]] and [[???]]" },
+            ]}),
+        ];
+        let opts = RoamOptions::defaults();
+        let graph = RoamGraphConverter::new(&opts, "g").convert(&pages);
+        let written = page_map(&graph);
+        let body = |path: &str| strip_importer_front_matter(&written[path]);
+        assert_eq!(body("g/Untitled.md"), "about con");
+        assert_eq!(body("g/Untitled 1.md"), "why");
+        assert_eq!(body("g/Ref.md"), "[[Untitled]] and [[Untitled 1]]");
+        // A page without a title still has none.
+        assert_eq!(
+            graph.failures,
+            vec![("p3".to_string(), EMPTY_TITLE_REASON.to_string())]
+        );
+    }
+
+    #[test]
+    fn references_to_ids_with_an_edge_hyphen_reach_their_anchor() {
+        let pages = vec![
+            json!({ "title": "A", "uid": "p1", "children": [
+                { "string": "one", "uid": "-Xy12345a" },
+                { "string": "two", "uid": "abcdefgh-" },
+            ]}),
+            json!({ "title": "B", "uid": "p2", "children": [
+                { "string": "((-Xy12345a)) {{embed: ((abcdefgh-))}} [x](((abcdefgh-)))" },
+            ]}),
+        ];
+        let opts = RoamOptions::defaults();
+        let graph = RoamGraphConverter::new(&opts, "g").convert(&pages);
+        let written = page_map(&graph);
+        assert_eq!(
+            strip_importer_front_matter(&written["g/A.md"]),
+            "one ^-Xy12345a\n\ntwo ^abcdefgh-"
+        );
+        assert_eq!(
+            strip_importer_front_matter(&written["g/B.md"]),
+            "![[A#^-Xy12345a]] ![[A#^abcdefgh-]] [[A#^abcdefgh-|x]]"
         );
     }
 

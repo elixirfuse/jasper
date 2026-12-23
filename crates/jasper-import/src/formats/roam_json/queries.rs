@@ -65,11 +65,22 @@ fn matching_brace(text: &str, from: usize) -> Option<usize> {
 
 /// Convert every query in the text (`convertRoamQueries`). Inline code
 /// spans are left alone.
+#[cfg(test)]
 pub(crate) fn convert_roam_queries(block_text: &str, drop: bool) -> String {
-    outside_code_spans(block_text, |segment| rewrite_queries(segment, drop))
+    convert_roam_queries_beside(block_text, drop, (false, false))
 }
 
-fn rewrite_queries(text: &str, drop: bool) -> String {
+/// [`convert_roam_queries`] for a slice of a block: `beside` says whether
+/// inline code stands before and after it on the same line.
+pub(crate) fn convert_roam_queries_beside(
+    block_text: &str,
+    drop: bool,
+    beside: (bool, bool),
+) -> String {
+    outside_code_spans(block_text, |segment| rewrite_queries(segment, drop, beside))
+}
+
+fn rewrite_queries(text: &str, drop: bool, beside: (bool, bool)) -> String {
     let mut result = String::new();
     let mut rest = text;
 
@@ -100,9 +111,30 @@ fn rewrite_queries(text: &str, drop: bool) -> String {
         };
         if let Some(search) = search {
             result.push_str(&rest[..opens_at]);
+            // A fence only opens at the start of a line and only closes
+            // alone on one.
+            let line = result.trim_end_matches([' ', '\t']).len();
+            let after_text = match result[..line].chars().next_back() {
+                Some(c) => c != '\n',
+                None => beside.0,
+            };
+            if after_text {
+                result.truncate(line);
+                result.push('\n');
+            }
             result.push_str("```query\n");
             result.push_str(&search);
             result.push_str("\n```");
+            let tail = rest[closes_at + 1..].trim_start_matches([' ', '\t']);
+            let before_text = match tail.chars().next() {
+                Some(c) => c != '\n',
+                None => beside.1,
+            };
+            if before_text {
+                result.push('\n');
+                rest = tail;
+                continue;
+            }
         } else if drop {
             result.push_str(&rest[..opens_at]);
         } else {
@@ -312,7 +344,7 @@ mod tests {
     fn two_queries_in_one_block_both_convert() {
         assert_eq!(
             convert_roam_queries("{{query: {and: [[A]]}}} and {{query: {and: [[B]]}}}", false),
-            "```query\nblock:([[A]])\n``` and ```query\nblock:([[B]])\n```"
+            "```query\nblock:([[A]])\n```\nand\n```query\nblock:([[B]])\n```"
         );
     }
 
@@ -343,5 +375,20 @@ mod tests {
             convert_roam_queries("{{[[query]] : {and: [[A]]}}}", false),
             "```query\nblock:([[A]])\n```"
         );
+    }
+
+    #[test]
+    fn a_query_beside_text_gets_its_fence_on_its_own_lines() {
+        assert_eq!(
+            convert_roam_queries("Open: {{query: {and: [[A]]}}} soon", false),
+            "Open:\n```query\nblock:([[A]])\n```\nsoon"
+        );
+        assert_eq!(
+            convert_roam_queries("Open:\n{{query: {and: [[A]]}}}\nsoon", false),
+            "Open:\n```query\nblock:([[A]])\n```\nsoon"
+        );
+        // A query left as Roam wrote it stays in its line.
+        let kept = "Open: {{query: {between: [[a]] [[b]]}}} soon";
+        assert_eq!(convert_roam_queries(kept, false), kept);
     }
 }

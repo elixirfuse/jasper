@@ -3,6 +3,7 @@
 //! (port of `blocks.ts`).
 
 use super::codescope::outside_markdown_code;
+use super::properties::parse_property_line;
 use crate::markdown_output::{fence_for, markdown_fence_lines, outside_markdown_fences};
 use crate::scan::ForwardFind;
 
@@ -66,9 +67,11 @@ fn convert_numbered_list_segment(content: &str) -> String {
         let indent_len = indent.len();
         counters.retain(|(level, _)| *level <= indent_len);
 
-        let numbered = lines
-            .get(index + 1)
-            .and_then(|next| order_prop_indent(next))
+        // The marker may stand behind the block's other properties.
+        let numbered = lines[index + 1..]
+            .iter()
+            .take_while(|next| parse_property_line(next.trim_start_matches([' ', '\t'])).is_some())
+            .find_map(|next| order_prop_indent(next))
             .is_some_and(|prop_indent| prop_indent > indent_len);
 
         if numbered {
@@ -171,7 +174,10 @@ fn parse_begin_line(line: &str) -> Option<(&str, String, String, bool)> {
 fn is_end_line(line: &str) -> bool {
     let rest = line.trim_start_matches([' ', '\t']);
     let rest = rest.strip_prefix("- ").unwrap_or(rest);
-    let after_hash = rest.strip_prefix("#+").unwrap_or(rest);
+    // Without the `#+`, a code line such as `end_time = 5` closed its block.
+    let Some(after_hash) = rest.strip_prefix("#+") else {
+        return false;
+    };
     let lower = after_hash.to_lowercase();
     lower.starts_with("end_")
         && lower["end_".len()..]
@@ -942,6 +948,29 @@ mod tests {
         assert_eq!(
             fix_code_blocks_in_lists(content),
             "- code:\n  - ```js\n    x\n    ```"
+        );
+    }
+
+    #[test]
+    fn a_code_line_starting_with_end_does_not_close_a_block() {
+        let out = convert_org_blocks(
+            "#+BEGIN_SRC python\nstart_time = 1\nend_time = 5\nprint(end_time)\n#+end_src",
+            &ConvertOrgBlocksOptions {
+                drop_queries: false,
+            },
+        );
+        assert_eq!(
+            out,
+            "```python\nstart_time = 1\nend_time = 5\nprint(end_time)\n```"
+        );
+    }
+
+    #[test]
+    fn numbered_marker_is_found_behind_other_properties() {
+        let content = "- one\n  id:: 65a00000-0000\n  logseq.order-list-type:: number\n- two\n  logseq.order-list-type:: number\n- plain\n  text\n  logseq.order-list-type:: number";
+        assert_eq!(
+            convert_numbered_lists(content),
+            "1. one\n  id:: 65a00000-0000\n2. two\n- plain\n  text"
         );
     }
 }

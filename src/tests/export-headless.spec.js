@@ -2,6 +2,8 @@
 // state resets, and 16-language localization parity.
 
 const { test, expect } = require('@playwright/test');
+const fs = require('fs');
+const path = require('path');
 
 test.describe('export & pdf — headless', () => {
   test('export formats, scopes, progress, PDF, context menus, and 16-language parity', async ({ page }) => {
@@ -20,5 +22,17 @@ test.describe('export & pdf — headless', () => {
 
     expect(failures).toBe(0);
     expect(result).toBe('PASS');
+  });
+
+  // On macOS Tauri replaces window.print with `plugin:webview|print`, which
+  // core:default leaves out: without this line PDF export is refused.
+  test('the app windows may print, web pages in wv-* views may not', () => {
+    const dir = path.join(__dirname, '../../src-tauri/capabilities');
+    const grants = fs.readdirSync(dir)
+      .map(f => JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')))
+      .filter(c => c.permissions.includes('core:webview:allow-print'));
+    expect(grants.map(c => c.identifier)).toEqual(['default']);
+    expect(grants[0].webviews).toEqual(['main', 'floating-*', 'vault-*']);
+    expect(grants[0].remote).toBeUndefined();
   });
 });

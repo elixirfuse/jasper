@@ -45,7 +45,7 @@ Not in the log: images written in reference style (`![alt][id]`), which are not 
 - CSV cells that a spreadsheet would run as a formula get a leading `'`; the CSV importer takes it off again. `Title` is the frontmatter `title` when there is one, else the file name.
 
 ### 5. Single-Note PDF Export (`src/js/ui/export_pdf.js`)
-- `exportNoteToPdf(relPath)` renders the note via `api.renderMarkdown(targetPath)`, sanitizes with `_sanitizeHtml`, rewrites `jasper-vault://` media URLs, runs post-processors (MathJax, Mermaid/Pele, syntax highlight), waits up to `1500 ms` for images to finish loading, mounts into `#jasper-print-root` (`body.jasper-printing`), and awaits `window.print()` (on macOS an IPC call that can be refused, which is reported in a toast). The print root is emptied on `afterprint` or by the next export, never on a timer: the print sheet does not block the page.
+- `exportNoteToPdf(relPath)` renders the note via `api.renderMarkdown(targetPath)`, sanitizes with `_sanitizeHtml`, rewrites `jasper-vault://` media URLs, runs post-processors (MathJax, Mermaid/Pele, syntax highlight), waits up to `1500 ms` for images to finish loading, mounts into `#jasper-print-root` (`body.jasper-printing`), and awaits `window.print()` (on macOS an IPC call that needs `core:webview:allow-print`; a refusal is reported in a toast). The print root is emptied on `afterprint` or by the next export, never on a timer: the print sheet does not block the page.
 
 ---
 

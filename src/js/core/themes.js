@@ -59,28 +59,14 @@ async function _ensureCommunityList() {
 // JS mirror of the Rust remote-reference guard (jasper-ui css.rs
 // contains_remote_reference). Belt-and-suspenders: the backend already rejects
 // such files, but re-check before injecting in case CSS reaches this path
-// another way. Same rules: comments stripped and escapes decoded first, then
-// every url() target and every image-set() string is judged as the URL
-// parser would read it.
+// another way. Same rules: @import and url(http…) in any spelling, then
+// anything the plugin CSS pass (css_guard.js) would replace.
 function _containsRemoteRef(css) {
-  const l = _decodeCssForScan(String(css)).toLowerCase();
-  if (l.includes('@import')) return true;
-  for (let from = 0, at; (at = l.indexOf('url(', from)) !== -1;) {
-    const end = _cssFindClose(l, at + 4);
-    if (end === -1) return true; // unterminated: err safe, as Rust does
-    if (_cssTargetIsRemote(_cssUnquote(l.slice(at + 4, end - 1)))) return true;
-    from = end;
-  }
-  for (let from = 0, at; (at = l.indexOf('image-set(', from)) !== -1;) {
-    const start = at + 'image-set('.length;
-    const end = _cssFindClose(l, start);
-    const inner = l.slice(start, end === -1 ? l.length : end - 1);
-    for (const m of inner.matchAll(/"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'/g)) {
-      if (_cssTargetIsRemote(m[1] !== undefined ? m[1] : m[2])) return true;
-    }
-    from = end === -1 ? l.length : end;
-  }
-  return false;
+  const text = String(css);
+  const l = _decodeCssForScan(text).toLowerCase();
+  return l.includes('@import')
+    || /url\(\s*['"]?\s*(?:https?:|\/\/)/.test(l)
+    || _neutralizeCss(text, ['data', 'jasper-vault', 'asset']) !== text;
 }
 
 function _decodeCssForScan(css) {
@@ -90,42 +76,6 @@ function _decodeCssForScan(css) {
     const cp = parseInt(hex, 16);
     return cp > 0x10FFFF ? '' : String.fromCodePoint(cp);
   });
-}
-
-// Index just past the `)` closing the function whose argument starts at
-// `start`, honouring quotes and nested parens; -1 if unterminated.
-function _cssFindClose(s, start) {
-  let depth = 0, quote = null;
-  for (let k = start; k < s.length; k++) {
-    const c = s[k];
-    if (quote) {
-      if (c === '\\') k++;
-      else if (c === quote) quote = null;
-    } else if (c === '"' || c === "'") quote = c;
-    else if (c === '(') depth++;
-    else if (c === ')') { if (depth === 0) return k + 1; depth--; }
-  }
-  return -1;
-}
-
-function _cssUnquote(arg) {
-  const a = arg.trim();
-  return a.length >= 2 && (a[0] === '"' || a[0] === "'") && a[a.length - 1] === a[0] ? a.slice(1, -1) : a;
-}
-
-// As the URL parser reads it: C0 controls and spaces trimmed, tab/CR/LF
-// dropped, `\` as `/`. Remote: `//host`, http(s), or any scheme other than
-// data:, jasper-vault: and asset:.
-function _cssTargetIsRemote(raw) {
-  const t = String(raw)
-    .replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, '')
-    .replace(/[\t\n\r]/g, '')
-    .replace(/\\/g, '/')
-    .toLowerCase();
-  if (!t) return false;
-  if (t.startsWith('//')) return true;
-  const m = /^([a-z][a-z0-9+.-]*):/.exec(t);
-  return !!m && !['data', 'jasper-vault', 'asset'].includes(m[1]);
 }
 
 // Remove the injected community-theme <style>, if present.

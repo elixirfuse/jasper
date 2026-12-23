@@ -871,6 +871,8 @@
          foldText()/foldTextWithMap()/highlightFoldedHtml() (the
          ONE folding helper; do not copy it). The CM6 bundle reads its
          foldSearchPattern() global at find time, never at load.
+       - core/css_guard.js before plugins/plugins.js and core/themes.js: both call
+         its _neutralizeCss() (the ONE untrusted-CSS pass; do not copy it).
        - view_registry.js before views.js: views.js calls registerView()/
          getView() (EH-0003 dynamic view-type dispatch) both at load time
          (registering the built-in markdown/empty/graph/canvas views) and at
@@ -927,6 +929,7 @@
   <script src="js/settings_panels/hotkeys.js"></script>
   <script src="js/settings_panels/keychain.js"></script>
   <script src="js/settings_panels/sync.js"></script>
+  <script src="js/core/css_guard.js"></script>
   <script src="js/plugins/plugins.js"></script>
   <script src="js/obsidian/events.js"></script>
   <script src="js/obsidian/files.js"></script>

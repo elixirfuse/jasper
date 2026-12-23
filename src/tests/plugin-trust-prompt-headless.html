@@ -154,6 +154,34 @@
     assert('code-changed CTA reads Trust New Version',
       doc.getElementById('tp-trust').textContent === 'Trust New Version');
 
+    // 3b. Same code, other permissions in the manifest
+    win.__jasperTrustPrompt.render({
+      token: 'tok-3b',
+      plugin_name: 'My Plugin',
+      plugin_id: 'my-plugin',
+      plugin_version: '1.1.0',
+      plugin_author: 'Ann',
+      code_hash_short: 'aaaaaaaaaaaa',
+      prev_hash_short: 'aaaaaaaaaaaa',
+      changed: true,
+      code_changed: false,
+      permissions_changed: true,
+      risk_level: 'high',
+      permissions: [{
+        id: 'permissions_changed', icon: 'refresh-cw', severity: 'high',
+        title: 'Declared permissions changed', summary: 'S.',
+        details: ['runs in: isolated worker', 'exec: bash'], more_count: 0, note: null,
+      }],
+      theme_mode: 'dark',
+      css_theme: 'jasper',
+      accent_color: null,
+    });
+    assert('permission-only change does not claim that the code changed',
+      !doc.getElementById('tp-changed-banner').hidden
+        && doc.getElementById('tp-changed-heading').textContent === "This plugin's permissions changed"
+        && !doc.getElementById('tp-changed-detail').textContent.includes('→')
+        && doc.getElementById('tp-trust').textContent === 'Approve Permissions');
+
     // 4. XSS / injection safety
     const xssPayload = '<img src=x onerror="window.__xss=1">';
     win.__jasperTrustPrompt.render({

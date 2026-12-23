@@ -297,8 +297,8 @@ Object.assign(api, {
       .catch(err => { throw _normaliseError(err); });
   },
 
-  // 'trusted' | 'untrusted' | 'changed' ('changed' = trusted, but main.js no
-  // longer matches its pinned SHA-256, e.g. a sync pulled an update).
+  // 'trusted' | 'untrusted' | 'changed' ('changed' = trusted, but main.js or the
+  // declared permissions no longer match the pin, e.g. a sync pulled an update).
   pluginTrustStatus(vaultId, pluginId) {
     return window.__TAURI__.core.invoke('plugin_trust_status', { vaultId, pluginId })
       .catch(err => { throw _normaliseError(err); });

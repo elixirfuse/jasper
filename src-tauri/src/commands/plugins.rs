@@ -22,6 +22,7 @@ use tauri::AppHandle;
 use ureq::unversioned::transport::DefaultConnector;
 
 use super::helpers::{jasper_job, with_root};
+use super::plugin_pin::PluginPin;
 use crate::config::atomic_write_json;
 use crate::plugin_net::{Gate, GateResolver};
 use crate::plugins::{
@@ -701,7 +702,8 @@ pub async fn install_plugin(
 // per-device trust recorded in `jasper.json`'s `trusted_plugins` AND a
 // matching TOFU SHA-256 digest of `main.js` in `trusted_plugin_hashes`.
 // That ensures a synced vault cannot silently swap `main.js` under an
-// already-trusted plugin id.
+// already-trusted plugin id. The runtime and permissions its manifest declares
+// are pinned with it (`plugin_pin.rs`).
 
 /// Read `<vault>/.jasper/plugins/<plugin_id>/main.js` once, size-capped.
 pub(crate) fn read_plugin_main(root: &Path, plugin_id: &str) -> Result<Vec<u8>, VaultError> {
@@ -733,54 +735,48 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     hex
 }
 
-/// Compute lowercase hex SHA-256 of `<vault>/.jasper/plugins/<plugin_id>/main.js`.
-fn hash_plugin_main(root: &Path, plugin_id: &str) -> Result<String, VaultError> {
-    read_plugin_main(root, plugin_id).map(|b| sha256_hex(&b))
+/// Read and validate `<vault>/.jasper/plugins/<plugin_id>/manifest.json`. The
+/// folder is what gets trusted, so a manifest naming another id is refused.
+pub(super) fn read_plugin_manifest(
+    root: &Path,
+    plugin_id: &str,
+) -> Result<PluginManifest, VaultError> {
+    let dir = resolve_plugin_dir(root, plugin_id)?;
+    let path = resolve_plugin_file(root, &dir.to_string_lossy(), MANIFEST_FILE)?;
+    let manifest = load_manifest(&path).map_err(|e| VaultError::Io(e.to_string()))?;
+    if manifest.id != plugin_id {
+        return Err(VaultError::InvalidPath(
+            "plugin manifest id does not match its folder".into(),
+        ));
+    }
+    Ok(manifest)
 }
 
 /// Per-device trust state of a community plugin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginTrustStatus {
-    /// Id trusted and `main.js` matches the pinned digest.
+    /// Id trusted, and `main.js` and the declared permissions match the pin.
     Trusted,
     /// Never trusted on this device (or legacy unhashed entry).
     Untrusted,
-    /// Trusted, but `main.js` changed (or vanished) since trust was recorded,
+    /// Trusted, but `main.js` or the permissions in `manifest.json` changed
+    /// (or a file vanished) since trust was recorded,
     /// e.g. a sync client pulled an update. Needs review + re-trust.
     Changed,
 }
 
-/// Pinned digest for `plugin_id`, or `None` when the id is not trusted (or the
-/// entry is a legacy unhashed one, which fails closed).
-pub(super) fn pinned_hash<'a>(
-    cfg: &'a GlobalConfig,
-    vault_id: &str,
-    plugin_id: &str,
-) -> Option<&'a String> {
-    let is_id_trusted = cfg
-        .trusted_plugins
-        .get(vault_id)
-        .is_some_and(|set| set.contains(plugin_id));
-    if !is_id_trusted {
-        return None;
-    }
-    cfg.trusted_plugin_hashes
-        .get(vault_id)
-        .and_then(|map| map.get(plugin_id))
-}
-
-/// Pure trust classifier against a live `main.js` digest (`None` = unreadable).
+/// Pure trust classifier against the live plugin (`None` = unreadable).
 fn classify_trust(
     cfg: &GlobalConfig,
     vault_id: &str,
     plugin_id: &str,
-    live: Option<&str>,
+    live: Option<&PluginPin>,
 ) -> PluginTrustStatus {
-    match (pinned_hash(cfg, vault_id, plugin_id), live) {
-        (None, _) => PluginTrustStatus::Untrusted,
-        (Some(pinned), Some(live)) if pinned == live => PluginTrustStatus::Trusted,
-        (Some(_), _) => PluginTrustStatus::Changed,
+    match PluginPin::stored(cfg, vault_id, plugin_id) {
+        None => PluginTrustStatus::Untrusted,
+        Some(pinned) if live == Some(&pinned) => PluginTrustStatus::Trusted,
+        Some(_) => PluginTrustStatus::Changed,
     }
 }
 
@@ -794,11 +790,11 @@ fn plugin_trust_status_at(
     let Some(root) = vault_root else {
         return PluginTrustStatus::Untrusted;
     };
-    if pinned_hash(cfg, vault_id, plugin_id).is_none() {
+    if PluginPin::stored(cfg, vault_id, plugin_id).is_none() {
         return PluginTrustStatus::Untrusted; // skip the read for the common case
     }
-    let live = hash_plugin_main(root, plugin_id).ok();
-    classify_trust(cfg, vault_id, plugin_id, live.as_deref())
+    let live = PluginPin::live(root, plugin_id).ok();
+    classify_trust(cfg, vault_id, plugin_id, live.as_ref())
 }
 
 /// Pure trust predicate: requires both id membership and matching `main.js` SHA-256.
@@ -823,7 +819,7 @@ pub(super) fn active_vault_for(state: &VaultSession, vault_id: &str) -> Option<P
 }
 
 /// Whether `plugin_id` is per-device trusted for `vault_id` and matches its
-/// pinned `main.js` SHA-256 digest. Default-deny. `vault_id` must be the open vault.
+/// pin. Default-deny. `vault_id` must be the open vault.
 #[tauri::command]
 pub async fn is_plugin_trusted(state: Session, vault_id: String, plugin_id: String) -> bool {
     crate::commands::helpers::blocking(move || {
@@ -846,7 +842,7 @@ fn trust_status_of(state: &VaultSession, vault_id: &str, plugin_id: &str) -> Plu
 }
 
 /// Like [`is_plugin_trusted`] but distinguishes "never trusted" from
-/// "trusted, but main.js changed since", so the UI can ask for a re-review.
+/// "trusted, but changed since", so the UI can ask for a re-review.
 #[tauri::command]
 pub async fn plugin_trust_status(
     state: Session,
@@ -856,48 +852,58 @@ pub async fn plugin_trust_status(
     crate::commands::helpers::blocking(move || trust_status_of(&state, &vault_id, &plugin_id)).await
 }
 
+/// A trusted plugin as the loader runs it. The manifest comes along because it
+/// picks the runtime: the page must not decide that from a second, unverified
+/// read.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TrustedPlugin {
+    pub code: String,
+    pub manifest: PluginManifest,
+}
+
 /// Verify-then-return in ONE read: the bytes hashed are the bytes evaluated.
-/// Checking trust with [`is_plugin_trusted`] and then reading `main.js`
-/// separately leaves a window where a sync client can swap the file.
-fn read_trusted_main_at(
+/// Checking trust with [`is_plugin_trusted`] and then reading the files
+/// separately leaves a window where a sync client can swap them.
+fn read_trusted_plugin_at(
     cfg: &GlobalConfig,
     root: &Path,
     vault_id: &str,
     plugin_id: &str,
-) -> Result<String, VaultError> {
-    if pinned_hash(cfg, vault_id, plugin_id).is_none() {
+) -> Result<TrustedPlugin, VaultError> {
+    if PluginPin::stored(cfg, vault_id, plugin_id).is_none() {
         return Err(VaultError::InvalidPath(format!(
             "plugin {plugin_id} is not trusted on this device"
         )));
     }
     let bytes = read_plugin_main(root, plugin_id)?;
-    let live = sha256_hex(&bytes);
+    let manifest = read_plugin_manifest(root, plugin_id)?;
+    let live = PluginPin::of(&bytes, &manifest);
     if classify_trust(cfg, vault_id, plugin_id, Some(&live)) != PluginTrustStatus::Trusted {
         return Err(VaultError::InvalidPath(format!(
-            "plugin {plugin_id} main.js changed since it was trusted"
+            "plugin {plugin_id} changed since it was trusted"
         )));
     }
-    String::from_utf8(bytes).map_err(|_| VaultError::Io("plugin main.js is not UTF-8".into()))
+    let code = String::from_utf8(bytes)
+        .map_err(|_| VaultError::Io("plugin main.js is not UTF-8".into()))?;
+    Ok(TrustedPlugin { code, manifest })
 }
 
-/// Return the source of a trusted plugin's `main.js` for the loader to
-/// evaluate, verified against its pinned SHA-256 in the same read.
+/// Return a trusted plugin's `main.js` and manifest for the loader to run,
+/// verified against the pin in the same read.
 #[tauri::command]
 pub async fn read_trusted_plugin_main(
     state: Session,
     plugin_id: String,
-) -> Result<String, VaultError> {
+) -> Result<TrustedPlugin, VaultError> {
     crate::commands::helpers::blocking(move || {
-        let (Some(vault_id), Some(root)) = (state.active_vault_id(), state.vault_root()) else {
-            return Err(VaultError::NoVault);
-        };
+        let (vault_root, vault_id) = state.root_and_id().ok_or(VaultError::NoVault)?;
         // Snapshot config so the lock isn't held across file IO.
         let cfg = state
             .config
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        read_trusted_main_at(&cfg, &root, &vault_id, &plugin_id)
+        read_trusted_plugin_at(&cfg, &vault_root, &vault_id, &plugin_id)
     })
     .await
 }
@@ -920,7 +926,7 @@ fn collect_plugin_statuses_at(
     for p in scan_plugins(root) {
         let m = p.manifest;
         let bytes = read_plugin_main(root, &m.id).ok();
-        let main_hash = bytes.as_deref().map(sha256_hex);
+        let live = bytes.as_deref().map(|b| PluginPin::of(b, &m));
         let compat = bytes
             .as_deref()
             .map(|b| crate::plugin_catalog::compat::scan(b, m.is_desktop_only))
@@ -929,14 +935,14 @@ fn collect_plugin_statuses_at(
                 unsupported_modules: Vec::new(),
             });
         let trust_status = match vault_id {
-            Some(vid) => classify_trust(cfg, vid, &m.id, main_hash.as_deref()),
+            Some(vid) => classify_trust(cfg, vid, &m.id, live.as_ref()),
             None => PluginTrustStatus::Untrusted,
         };
         out.insert(
             m.id,
             PluginStatusInfo {
                 trust_status,
-                main_hash,
+                main_hash: live.map(|pin| pin.main_hash),
                 compat,
             },
         );
@@ -963,7 +969,7 @@ pub async fn list_plugin_statuses(
     .await
 }
 
-/// Revoke per-device trust and pinned hash for `plugin_id` under `vault_id`.
+/// Revoke per-device trust and the pin for `plugin_id` under `vault_id`.
 #[tauri::command]
 pub fn revoke_plugin_trust(
     app: AppHandle,
@@ -973,12 +979,7 @@ pub fn revoke_plugin_trust(
 ) -> Result<(), SettingsError> {
     {
         let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(set) = cfg.trusted_plugins.get_mut(&vault_id) {
-            set.remove(&plugin_id);
-        }
-        if let Some(map) = cfg.trusted_plugin_hashes.get_mut(&vault_id) {
-            map.remove(&plugin_id);
-        }
+        PluginPin::forget(&mut cfg, &vault_id, &plugin_id);
         if let Some(saved) = cfg.plugin_permissions.get_mut(&vault_id) {
             saved.connect.remove(&plugin_id);
             saved.exec.remove(&plugin_id);
@@ -1236,6 +1237,11 @@ mod tests {
         let plugin_dir = plugins_dir(&root).join("my-plugin");
         fs::create_dir_all(&plugin_dir).unwrap();
         fs::write(plugin_dir.join("main.js"), "console.log('hi');").unwrap();
+        fs::write(
+            plugin_dir.join(MANIFEST_FILE),
+            r#"{"id":"my-plugin","name":"My Plugin"}"#,
+        )
+        .unwrap();
         (vault, root, plugin_dir)
     }
 
@@ -1401,7 +1407,7 @@ mod tests {
     #[test]
     fn verify_plugin_trust_pins_main_js_sha256() {
         let (_guard, root, plugin_dir) = setup_vault();
-        let hash = hash_plugin_main(&root, "my-plugin").unwrap();
+        let hash = PluginPin::live(&root, "my-plugin").unwrap().main_hash;
         let mut cfg = GlobalConfig::default();
         cfg.trusted_plugins
             .entry("v1".into())
@@ -1678,18 +1684,58 @@ mod tests {
 
     fn trusted_cfg(root: &Path) -> GlobalConfig {
         let mut cfg = GlobalConfig::default();
-        cfg.trusted_plugins
-            .entry("v1".into())
-            .or_default()
-            .insert("my-plugin".into());
-        cfg.trusted_plugin_hashes
-            .entry("v1".into())
-            .or_default()
-            .insert(
-                "my-plugin".into(),
-                hash_plugin_main(root, "my-plugin").unwrap(),
-            );
+        PluginPin::live(root, "my-plugin")
+            .unwrap()
+            .store(&mut cfg, "v1", "my-plugin");
         cfg
+    }
+
+    const WORKER: &str = r#"{"id":"my-plugin","name":"W","jasper":{"runtime":"worker","permissions":{"net":["a.test"]}}}"#;
+
+    #[test]
+    fn a_manifest_that_changes_permissions_or_runtime_is_no_longer_trusted() {
+        let (_guard, root, plugin_dir) = setup_vault();
+        let write = |text: &str| fs::write(plugin_dir.join(MANIFEST_FILE), text).unwrap();
+        let status =
+            |cfg: &GlobalConfig| plugin_trust_status_at(cfg, Some(&root), "v1", "my-plugin");
+        write(WORKER);
+        let cfg = trusted_cfg(&root);
+        assert_eq!(status(&cfg), PluginTrustStatus::Trusted);
+        let loaded = read_trusted_plugin_at(&cfg, &root, "v1", "my-plugin").unwrap();
+        // As plugin_loader.js reads it.
+        let sent = serde_json::to_value(&loaded).unwrap();
+        assert_eq!(sent["code"], "console.log('hi');");
+        assert_eq!(sent["manifest"]["jasper"]["runtime"], "worker");
+
+        for changed in [
+            &WORKER.replace("a.test", "b.test"),
+            &WORKER.replace(r#""net":["a.test"]"#, r#""net":["a.test"],"exec":["bash"]"#),
+            &WORKER.replace(r#""runtime":"worker","#, ""),
+            r#"{"id":"my-plugin","name":"W"}"#,
+            r#"{"id":"other","name":"W"}"#,
+            "not json",
+        ] {
+            write(changed);
+            assert_eq!(status(&cfg), PluginTrustStatus::Changed, "{changed}");
+            assert!(read_trusted_plugin_at(&cfg, &root, "v1", "my-plugin").is_err());
+        }
+
+        // Fields that grant nothing change with every release.
+        write(&WORKER.replace(r#""name":"W""#, r#""name":"W2","version":"2.0.0""#));
+        assert_eq!(status(&cfg), PluginTrustStatus::Trusted);
+    }
+
+    #[test]
+    fn a_pin_without_permissions_asks_again_only_when_some_are_declared() {
+        let (_guard, root, plugin_dir) = setup_vault();
+        let mut cfg = trusted_cfg(&root);
+        // As written by a version that did not record permissions.
+        cfg.trusted_plugin_permissions.clear();
+        let status =
+            |cfg: &GlobalConfig| plugin_trust_status_at(cfg, Some(&root), "v1", "my-plugin");
+        assert_eq!(status(&cfg), PluginTrustStatus::Trusted);
+        fs::write(plugin_dir.join(MANIFEST_FILE), WORKER).unwrap();
+        assert_eq!(status(&cfg), PluginTrustStatus::Changed);
     }
 
     #[test]
@@ -1697,7 +1743,9 @@ mod tests {
         let (_guard, root, _plugin_dir) = setup_vault();
         let cfg = trusted_cfg(&root);
         assert_eq!(
-            read_trusted_main_at(&cfg, &root, "v1", "my-plugin").unwrap(),
+            read_trusted_plugin_at(&cfg, &root, "v1", "my-plugin")
+                .unwrap()
+                .code,
             "console.log('hi');"
         );
     }
@@ -1707,10 +1755,12 @@ mod tests {
         let (_guard, root, plugin_dir) = setup_vault();
         let cfg = trusted_cfg(&root);
         // Pinned under v1 only.
-        assert!(read_trusted_main_at(&cfg, &root, "v2", "my-plugin").is_err());
-        assert!(read_trusted_main_at(&GlobalConfig::default(), &root, "v1", "my-plugin").is_err());
+        assert!(read_trusted_plugin_at(&cfg, &root, "v2", "my-plugin").is_err());
+        assert!(
+            read_trusted_plugin_at(&GlobalConfig::default(), &root, "v1", "my-plugin").is_err()
+        );
         fs::write(plugin_dir.join("main.js"), "steal()").unwrap();
-        assert!(read_trusted_main_at(&cfg, &root, "v1", "my-plugin").is_err());
+        assert!(read_trusted_plugin_at(&cfg, &root, "v1", "my-plugin").is_err());
     }
 
     #[test]

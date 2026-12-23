@@ -20,10 +20,10 @@ not code you can use yet.
 ## 1. In short
 
 - A plugin runs only after you approve it, on this device, for this vault, for
-  that exact version of its code.
+  that exact version of its code and the permissions its manifest declares.
 - Clean Obsidian-only or permission-free worker plugins trust quietly on first
   enable. Plugins with unusual, elevated, or declared permissions (and trusted
-  plugins whose `main.js` changed) open an isolated Rust-owned review window
+  plugins whose `main.js` or declared permissions changed) open an isolated Rust-owned review window
   with an icon-driven breakdown of what was found. A plugin can ask for it but
   cannot click it or change its wording.
 - A plugin's `requestUrl` calls are listed in Settings and can be blocked. One
@@ -66,13 +66,13 @@ Settings toggle / Install / Re-trust          (or a plugin calling the command)
 trust_plugin                                  commands/plugin_trust.rs
    1. is vaultId the vault open in this window?
    2. read main.js, hash it, compare with expectedHash
-   3. already trusted with this hash?  -> true, no dialog
-   4. read manifest.json; its id must equal the folder name
+   3. read manifest.json; its id must equal the folder name
+   4. already trusted with this code and these permissions?  -> true, no dialog
    5. scan permissions (plugin_catalog/permissions.rs + compat.rs + manifest.jasper)
-   6. clean & first trust -> pin directly; elevated/declared permissions or code
-      changed -> open isolated plugin-trust-* window (trust-prompt.html, CSPRNG token)
-   7. after the answer: same vault? same main.js?
-   8. pin the hash in jasper.json
+   6. clean & first trust -> pin directly; elevated/declared permissions, or code
+      or declared permissions changed -> open isolated plugin-trust-* window (trust-prompt.html, CSPRNG token)
+   7. after the answer: same vault? same main.js? same declared permissions?
+   8. pin both in jasper.json (commands/plugin_pin.rs)
    v
 true (trusted) or false (you declined)
 ```
@@ -88,16 +88,18 @@ and APIs (flagging unencrypted `http://`/`ws://` and raw IP addresses, plus
 `manifest.jasper.permissions.net`), desktop internals/Electron, dynamic code
 (`eval()`/`vm`), direct filesystem/OS modules and `jasper.fs` picker scopes,
 vault secrets (`app.secretStorage`/`jasper.secrets`), other unsupported modules,
-`isDesktopOnly`, the `runtime: worker` info card, code changes, and kept
-connection and program permissions when code changes.
+`isDesktopOnly`, the `runtime: worker` info card, code changes, changes to the
+declared permissions or runtime, and kept connection and program permissions
+when anything changed.
 
 The plugin is enabled only if the answer is exactly `true`. Declining a fresh
 install removes its files. Declining an update keeps the new files, untrusted,
 so the plugin stays off.
 
-Later, at every start, `read_trusted_plugin_main` reads `main.js` once, checks
-it against the pinned hash, and returns those same bytes to the loader
-(`plugin_loader.js`). A changed file does not run until you approve it again.
+Later, at every start, `read_trusted_plugin_main` reads `main.js` and the
+manifest once, checks both against the pin, and returns exactly those to the
+loader (`plugin_loader.js`), which picks the worker or the app page from that
+manifest. A changed plugin does not run until you approve it again.
 
 ### Why each step is there
 
@@ -107,13 +109,17 @@ it against the pinned hash, and returns those same bytes to the loader
 | Elevated-only gating (tradeoff) | Clean Obsidian-only and permission-free worker plugins trust quietly to reduce prompt fatigue. Because static analysis cannot catch runtime-built calls, an already-enabled plugin could still silently trust another clean-looking plugin via IPC — see Section 6 |
 | Text built in Rust, names flattened to one short line | A plugin could reword the question, or fake extra lines through its own name |
 | `expectedHash` required | Trust would apply to whatever is on disk at that moment, not to what was reviewed |
-| Re-check after the dialog | A sync client could swap `main.js`, or the window could switch vaults, while the dialog is open |
+| Declared permissions pinned with the code | `manifest.json` syncs too. With unchanged code it could widen a worker's permissions, or drop `runtime: worker` and run in the app page with full access |
+| Re-check after the dialog | A sync client could swap `main.js` or `manifest.json`, or the window could switch vaults, while the dialog is open |
 | One dialog at a time | A plugin could stack prompts until someone clicks yes |
 
 ### Where it is stored
 
-`jasper.json` in the app's config folder, under `trusted_plugins` and
-`trusted_plugin_hashes`, keyed by vault id and plugin id. It is **never** stored
+`jasper.json` in the app's config folder, under `trusted_plugins`,
+`trusted_plugin_hashes` and `trusted_plugin_permissions` (a digest; no entry
+means the manifest declared nothing), keyed by vault id and plugin id. Trust
+given before permissions were recorded is asked about once more, and only for
+plugins that declare some. It is **never** stored
 in the vault's `.jasper/` folder: that folder syncs, so another device could
 approve its own plugin. `.jasper/community-plugins.json` holds only the on/off
 list, and being on that list is not enough to run.

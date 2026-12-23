@@ -36,7 +36,7 @@ const TRUSTED_MAIN = `
 window.__TAURI__ = { core: { invoke: async (cmd, args) => {
   invoked.push({ cmd, args });
   if (cmd === 'read_trusted_plugin_main') {
-    if (args && args.pluginId === 'trusted-x') return TRUSTED_MAIN;
+    if (args && args.pluginId === 'trusted-x') return { code: TRUSTED_MAIN, manifest: { id: 'trusted-x', name: 'Trusted X', version: '1.0.0' } };
     throw { code: 'NotTrusted', message: 'plugin is not trusted' };
   }
   return null;

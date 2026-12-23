@@ -17,9 +17,10 @@
      trusted is skipped with a notice pointing to Settings → Community
      Plugins to review and trust it. This closes the synced-vault RCE
      path where a writable synced folder could plant + enable a plugin.
-   - main.js is fetched via read_trusted_plugin_main, which re-verifies the
-     pinned SHA-256 against the exact bytes it returns, so a sync client
-     swapping main.js between the trust check and eval cannot win the race.
+   - main.js and the manifest are fetched via read_trusted_plugin_main, which
+     re-verifies the pin (code hash, runtime and declared permissions) against
+     exactly what it returns, so a sync client swapping either file between the
+     trust check and eval cannot win the race.
    - Plugin network access (requestUrl) is governed by CSP connect-src
      in tauri.conf.json — see obsidian.js's requestUrl doc comment.
    - The eval context inherits the webview origin (tauri://localhost)
@@ -233,23 +234,16 @@ async function _loadOnePluginInner(id, dir, app, gen) {
   let stage = 'eval';
   let pluginName = '';
   try {
-    // 1. Read main.js, verified against its pinned hash in the same read.
-    const code = await _readTrustedPluginMain(id);
+    // 1. Read main.js and the manifest, both verified against the pin in the
+    //    same read. The manifest decides below whether the code runs isolated,
+    //    so it must never come from read_plugin_file, which checks nothing.
+    const trusted = await _readTrustedPlugin(id);
     if (cancelled()) return;
-    if (!code) {
-      console.warn(`[plugins] ${id}: main.js missing, unreadable, or not trusted; skipping`);
+    const { code, manifest } = trusted || {};
+    if (!code || !manifest) {
+      console.warn(`[plugins] ${id}: missing, unreadable, changed, or not trusted; skipping`);
       return;
     }
-
-    // 2. Read manifest.json for metadata.
-    let manifest;
-    try {
-      const raw = await _readPluginFile(dir, 'manifest.json');
-      manifest = raw ? JSON.parse(raw) : null;
-    } catch (_) {
-      manifest = null;
-    }
-    if (cancelled()) return;
     if (typeof manifest?.name === 'string') pluginName = manifest.name;
 
     // minAppVersion targets Obsidian's version; Jasper emulates apiVersion.
@@ -270,7 +264,7 @@ async function _loadOnePluginInner(id, dir, app, gen) {
     await app?.secretStorage?._ensureLoaded?.();
     if (cancelled()) return;
 
-    // 3. Isolated Web Worker runtime for Jasper-native plugins declaring
+    // 2. Isolated Web Worker runtime for Jasper-native plugins declaring
     //    `manifest.jasper.runtime === "worker"`. No window, document, or __TAURI__.
     if (manifest?.jasper?.runtime === 'worker' && typeof window.__jasperLaunchWorkerPlugin === 'function') {
       stage = 'onload';
@@ -585,14 +579,14 @@ async function _readPluginFile(dir, filename) {
   }
 }
 
-// Reads a trusted plugin's main.js through the verify-in-one-read command.
-// Returns null when untrusted, changed since trust, or outside Tauri.
-async function _readTrustedPluginMain(id) {
+// Reads a trusted plugin's { code, manifest } through the verify-in-one-read
+// command. Returns null when untrusted, changed since trust, or outside Tauri.
+async function _readTrustedPlugin(id) {
   if (!window.__TAURI__?.core?.invoke) return null;
   try {
     return await window.__TAURI__.core.invoke('read_trusted_plugin_main', { pluginId: id });
   } catch (err) {
-    console.warn(`[plugins] ${id}: verified main.js read refused:`, err);
+    console.warn(`[plugins] ${id}: verified read refused:`, err);
     return null;
   }
 }

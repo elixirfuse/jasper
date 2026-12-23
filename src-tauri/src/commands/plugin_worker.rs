@@ -1,9 +1,39 @@
 //! Capability token commands for isolated Worker-runtime Jasper plugins.
 
-use crate::commands::plugins::pinned_hash;
-use crate::plugins::{load_manifest, plugins_dir, MANIFEST_FILE};
+use std::path::Path;
+
+use super::plugin_pin::{is_worker, permissions_digest, PluginPin};
+use super::plugins::read_plugin_manifest;
+use crate::plugins::JasperManifestPermissions;
 use crate::session::{Session, VaultSession};
-use crate::VaultError;
+use crate::{GlobalConfig, VaultError};
+
+/// The permissions a worker plugin's token may carry: what its manifest
+/// declares, and only while that is what the user approved.
+fn approved_worker_permissions(
+    cfg: &GlobalConfig,
+    root: &Path,
+    vault_id: &str,
+    plugin_id: &str,
+) -> Result<JasperManifestPermissions, VaultError> {
+    let Some(pinned) = PluginPin::stored(cfg, vault_id, plugin_id) else {
+        return Err(VaultError::InvalidPath(
+            "worker token requires a trusted plugin".into(),
+        ));
+    };
+    let manifest = read_plugin_manifest(root, plugin_id)?;
+    if permissions_digest(&manifest) != pinned.permissions {
+        return Err(VaultError::InvalidPath(
+            "plugin permissions changed since it was trusted".into(),
+        ));
+    }
+    if !is_worker(&manifest) {
+        return Err(VaultError::InvalidPath(
+            "plugin manifest runtime must be \"worker\"".into(),
+        ));
+    }
+    Ok(manifest.jasper.unwrap_or_default().permissions)
+}
 
 /// Mint a session-scoped capability token for a trusted plugin whose manifest
 /// declares `"jasper": { "runtime": "worker" }`. Fails closed otherwise.
@@ -14,35 +44,14 @@ pub async fn plugin_mint_worker_token(
 ) -> Result<String, VaultError> {
     super::helpers::blocking(move || {
         let (vault_root, vault_id) = state.root_and_id().ok_or(VaultError::NoVault)?;
-        let is_trusted = {
-            let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
-            pinned_hash(&cfg, &vault_id, &plugin_id).is_some()
-        };
-        if !is_trusted {
-            return Err(VaultError::InvalidPath(
-                "worker token requires a trusted plugin".into(),
-            ));
-        }
-        let manifest_path = plugins_dir(&vault_root)
-            .join(&plugin_id)
-            .join(MANIFEST_FILE);
-        let manifest = load_manifest(&manifest_path).map_err(|e| VaultError::Io(e.to_string()))?;
-        if manifest.id != plugin_id {
-            return Err(VaultError::InvalidPath(
-                "plugin manifest id does not match folder".into(),
-            ));
-        }
-        let Some(meta) = manifest.jasper else {
-            return Err(VaultError::InvalidPath(
-                "plugin manifest does not declare jasper runtime".into(),
-            ));
-        };
-        if meta.runtime != "worker" {
-            return Err(VaultError::InvalidPath(
-                "plugin manifest runtime must be \"worker\"".into(),
-            ));
-        }
-        Ok(state.plugin_tokens().mint(&plugin_id, meta.permissions))
+        // Snapshot config so the lock isn't held across file IO.
+        let cfg = state
+            .config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let permissions = approved_worker_permissions(&cfg, &vault_root, &vault_id, &plugin_id)?;
+        Ok(state.plugin_tokens().mint(&plugin_id, permissions))
     })
     .await
 }
@@ -67,4 +76,41 @@ pub(super) fn resolve_worker_token(
         .get(tok)
         .map(Some)
         .ok_or_else(|| VaultError::InvalidPath("invalid or revoked worker capability token".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plugins::{plugins_dir, MANIFEST_FILE};
+
+    #[test]
+    fn a_worker_token_carries_only_the_approved_permissions() {
+        let vault = tempfile::tempdir().unwrap();
+        let root = vault.path().canonicalize().unwrap();
+        let dir = plugins_dir(&root).join("w");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("main.js"), "1").unwrap();
+        let text =
+            r#"{"id":"w","name":"W","jasper":{"runtime":"worker","permissions":{"exec":["git"]}}}"#;
+        let write = |text: &str| std::fs::write(dir.join(MANIFEST_FILE), text).unwrap();
+        write(text);
+
+        let mut cfg = GlobalConfig::default();
+        assert!(approved_worker_permissions(&cfg, &root, "v1", "w").is_err());
+        PluginPin::live(&root, "w")
+            .unwrap()
+            .store(&mut cfg, "v1", "w");
+        let granted = approved_worker_permissions(&cfg, &root, "v1", "w").unwrap();
+        assert_eq!(granted.exec, ["git"]);
+
+        write(&text.replace("git", "bash"));
+        assert!(approved_worker_permissions(&cfg, &root, "v1", "w").is_err());
+
+        // Trusted, but not a worker: no token.
+        write(r#"{"id":"w","name":"W"}"#);
+        PluginPin::live(&root, "w")
+            .unwrap()
+            .store(&mut cfg, "v1", "w");
+        assert!(approved_worker_permissions(&cfg, &root, "v1", "w").is_err());
+    }
 }

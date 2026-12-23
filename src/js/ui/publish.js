@@ -17,6 +17,8 @@ const _pubState = {
   pendingActions: [],
   compareTarget: null,
   filterQuery: '',
+  collapsed: new Map(), // review: section or section/folder -> collapsed by the user
+  optionsDraft: null,   // { siteId, options }: unsaved options form while the nav screen is up
 };
 
 function isPublishEnabled() {
@@ -113,6 +115,7 @@ function closePublishModal() {
   const overlay = $('publish-modal-overlay');
   if (overlay) overlay.classList.add('hidden');
   _pubState.open = false;
+  _pubState.optionsDraft = null;
   _pubShowError('');
 }
 

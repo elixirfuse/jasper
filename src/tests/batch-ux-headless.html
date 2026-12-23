@@ -245,6 +245,43 @@ async function runTests() {
   window.confirm = origConfirm;
   clearTreeSelection();
 
+  // 3b. Only rows on screen can join a range, and gone files leave the selection.
+  {
+    const savedVault = VAULT;
+    const click = (p, mods) => row(p).dispatchEvent(new MouseEvent('click', Object.assign({ bubbles: true }, mods)));
+    const file = (p, depth) => ({ type: 'file', name: p.split('/').pop(), rel_path: p, depth });
+    VAULT = [
+      file('First.md', 0),
+      { type: 'folder', name: 'Closed', rel_path: 'Closed', depth: 0, open: false },
+      file('Closed/Hidden.md', 1),
+      file('Last.md', 0),
+    ];
+    renderFileTree();
+    click('First.md');
+    click('Last.md', { shiftKey: true });
+    assert('Shift-click skips notes in a closed folder', _selectedNotes().join() === 'First.md,Last.md', _selectedNotes().join());
+
+    click('First.md');
+    VAULT = VAULT.filter(n => n.rel_path !== 'First.md');
+    renderFileTree();
+    click('Last.md', { metaKey: true });
+    assert('a deleted anchor does not join the selection', _treeSelection.size === 1 && _treeIsSelected('Last.md'),
+      [..._treeSelection].join());
+    VAULT = [file('Other.md', 0)];
+    assert('a selected file that is gone is not merged', _selectedNotes().length === 0);
+
+    renderFileTree();
+    click('Other.md');
+    _dropOldVaultSaves(); // the vault switched; the new one has the same path
+    VAULT = [file('Other.md', 0), file('Last.md', 0)];
+    renderFileTree();
+    click('Last.md', { metaKey: true });
+    assert('a vault switch forgets the anchor', !_treeIsSelected('Other.md'), [..._treeSelection].join());
+    clearTreeSelection();
+    VAULT = savedVault;
+    renderFileTree();
+  }
+
   // ── 4. RTL toggle
   const rtl = document.getElementById('setting-rtl-interface');
   rtl.checked = true; rtl.dispatchEvent(new Event('change', { bubbles: true }));

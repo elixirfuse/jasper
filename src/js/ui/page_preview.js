@@ -20,10 +20,13 @@ const PAGE_PREVIEW_SHOW_DELAY_MS = 300;
 const PAGE_PREVIEW_HIDE_DELAY_MS = 300;
 const PAGE_PREVIEW_MAX_DEPTH = 3;
 
-// Open popovers, outermost first: { el, anchor, target }.
+// Open popovers, outermost first: { el, anchor, target, fromEditor }.
+// fromEditor is noted at open time: CM6 replaces the line that is the anchor.
 const _previewStack = [];
-let _previewShowTimer = null;
-let _previewHideTimer = null;
+// Timer ids, 0 when none is pending.
+let _previewShowTimer = 0;
+let _previewShowFromEditor = false;
+let _previewHideTimer = 0;
 let _previewSeq = 0;
 
 function _pagePreviewEnabled() {
@@ -68,18 +71,20 @@ async function _resolvePreviewPath(target) {
 function _cancelPreviewTimers() {
   clearTimeout(_previewShowTimer);
   clearTimeout(_previewHideTimer);
+  _previewShowTimer = _previewHideTimer = 0;
 }
 
 function _schedulePreview(anchor, link) {
   if (!_pagePreviewEnabled() || !link) return;
   _cancelPreviewTimers();
-  _previewShowTimer = setTimeout(() => openPagePreview(anchor, link), PAGE_PREVIEW_SHOW_DELAY_MS);
+  _previewShowFromEditor = _inEditorText(anchor);
+  _previewShowTimer = setTimeout(() => { _previewShowTimer = 0; openPagePreview(anchor, link); }, PAGE_PREVIEW_SHOW_DELAY_MS);
 }
 
 function _scheduleHidePreviews() {
-  clearTimeout(_previewShowTimer);
-  clearTimeout(_previewHideTimer);
+  _cancelPreviewTimers();
   _previewHideTimer = setTimeout(() => {
+    _previewHideTimer = 0;
     // Keep every popover that still has the pointer over it (or over its
     // anchor); close the ones above it.
     let keep = -1;
@@ -88,6 +93,8 @@ function _scheduleHidePreviews() {
       if (p.el.matches(':hover') || (p.anchor && p.anchor.isConnected && p.anchor.matches(':hover'))) { keep = i; break; }
     }
     closePagePreviews(keep + 1);
+    // Closed: the same editor link may open again.
+    if (!_previewStack.length) _lastEditorLinkKey = null;
   }, PAGE_PREVIEW_HIDE_DELAY_MS);
 }
 
@@ -118,7 +125,7 @@ async function openPagePreview(anchor, link) {
   body.className = 'page-preview-body reading-view-body';
   el.appendChild(body);
   document.body.appendChild(el);
-  _previewStack.push({ el, anchor, target: link.target });
+  _previewStack.push({ el, anchor, target: link.target, fromEditor: _inEditorText(anchor) });
   _positionPreview(el, anchor);
 
   if (!path) {
@@ -172,6 +179,21 @@ function _editorLinkAt(e) {
 
 let _lastEditorLinkKey = null;
 
+function _inEditorText(el) {
+  return !!(el && el.closest && el.closest('.cm-content'));
+}
+
+// The pointer is on no editor link: hide a preview the editor opened, or stop
+// one it is about to open. Called on every such mousemove, because a hide that
+// fires while the pointer is still on the anchor (the whole text line) keeps
+// the preview, and nothing else would look again once it has left the line.
+function _hideEditorPreview() {
+  if (_previewHideTimer) return;
+  // A pending show for another link replaces the open preview by itself.
+  if (_previewShowTimer ? _previewShowFromEditor
+    : _previewStack.length && _previewStack[0].fromEditor) _scheduleHidePreviews();
+}
+
 function setupPagePreview() {
   document.addEventListener('mouseover', e => {
     const a = e.target.closest && e.target.closest('.reading-view-body a, .page-preview a');
@@ -186,14 +208,16 @@ function setupPagePreview() {
   // the popover; re-scheduling is skipped while the pointer stays on the
   // same link so the delay isn't reset by every mousemove.
   document.addEventListener('mousemove', e => {
-    if (!e.target.closest || !e.target.closest('.cm-content')) return;
-    if (!(e.metaKey || e.ctrlKey)) { _lastEditorLinkKey = null; return; }
-    const link = _editorLinkAt(e);
+    if (!_inEditorText(e.target)) {
+      // A popover minds its own pointer (mouseout above).
+      if (!(e.target.closest && e.target.closest('.page-preview'))) _hideEditorPreview();
+      return;
+    }
+    const link = (e.metaKey || e.ctrlKey) ? _editorLinkAt(e) : null;
     const key = link ? link.target + '#' + link.subpath : null;
-    if (key === _lastEditorLinkKey) return;
+    if (link && key !== _lastEditorLinkKey) _schedulePreview(e.target.closest('.cm-line') || e.target, link);
+    else if (!link) _hideEditorPreview();
     _lastEditorLinkKey = key;
-    if (link) _schedulePreview(e.target.closest('.cm-line') || e.target, link);
-    else _scheduleHidePreviews();
   });
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && _previewStack.length) closePagePreviews(0);

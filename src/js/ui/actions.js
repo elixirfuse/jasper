@@ -117,7 +117,7 @@ function handleAction(action, btn) {
       break;
 
     case 'create-base': {
-      const date = new Date().toISOString().slice(0,10);
+      const date = dtToIso(new Date(), false);
       const name = `Base ${date}`;
       const fileName = name + '.base';
       const defaultContent = 'views:\n  - name: "Table"\n    type: table\n    order:\n      - file.name\n';
@@ -176,7 +176,7 @@ function handleAction(action, btn) {
     }
 
     case 'create-canvas': {
-      const date = new Date().toISOString().slice(0,10);
+      const date = dtToIso(new Date(), false);
       const name = `Canvas ${date}`;
       const fileName = name + '.canvas';
       // Create the .canvas file on disk (backend accepts non-.md), then open a
@@ -254,7 +254,7 @@ function handleAction(action, btn) {
         openPeriodicNote('daily');
         break;
       }
-      const today = new Date().toISOString().slice(0,10);
+      const today = dtToIso(new Date(), false);
       const noteName = `Daily Note ${today}.md`;
       const displayName = `Daily Note ${today}`;
       // EH-0011 bite 1: only focus the inline title for rename when the note

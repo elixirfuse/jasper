@@ -142,8 +142,14 @@ async function createUniqueNote(opts) {
   const relPath = `${folderPrefix}${stem}.md`;
   try {
     const node = await api.createNote(relPath, content);
-    VAULT.push({ type: 'file', name: `${stem}.md`, depth: folderPrefix ? folderPrefix.split('/').length - 1 : 0, rel_path: node.rel_path });
-    if (typeof renderFileTree === 'function') renderFileTree();
+    if (folderPrefix) {
+      // VAULT is depth-first: a nested node at the end shows under the wrong
+      // folder. Awaited, because the next name is checked against VAULT.
+      await reloadVaultTree();
+    } else {
+      VAULT.push({ type: 'file', name: `${stem}.md`, depth: 0, rel_path: node.rel_path });
+      if (typeof renderFileTree === 'function') renderFileTree();
+    }
     await openFileInEditor(stem, node.rel_path, null, { newTab: !!(opts && opts.newTab) });
     const tab = typeof _activeTab === 'function' ? _activeTab() : null;
     if (tab && tab.readingView && typeof setViewMode === 'function') setViewMode('editing');

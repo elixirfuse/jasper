@@ -272,10 +272,9 @@ function setupTooltips() {
   function _restoreTitle() {
     if (!_activeEl) return;
     const saved = _activeEl.getAttribute('data-tooltip-title');
-    if (saved) {
-      _activeEl.setAttribute('title', saved);
-      _activeEl.removeAttribute('data-tooltip-title');
-    }
+    // A title set while hovering is newer than the saved one: keep it.
+    if (saved && !_activeEl.hasAttribute('title')) _activeEl.setAttribute('title', saved);
+    _activeEl.removeAttribute('data-tooltip-title');
     _activeEl = null;
   }
 

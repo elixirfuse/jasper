@@ -130,7 +130,9 @@ function _renderPublishOptionsSection() {
   const body = $('publish-modal-body');
   const site = _pubActiveSite();
   if (!body || !site) return;
-  const draft = JSON.parse(JSON.stringify(site.options || {}));
+  const kept = _pubState.optionsDraft && _pubState.optionsDraft.siteId === site.id
+    ? _pubState.optionsDraft.options : null;
+  const draft = JSON.parse(JSON.stringify(kept || site.options || {}));
 
   const toggleRow = (key, label, desc) => `
     <div class="publish-field-row">
@@ -194,15 +196,27 @@ function _renderPublishOptionsSection() {
     </div>
   `;
 
-  $('pub-opt-back')?.addEventListener('click', () => showPublishSection('review'));
-  $('pub-btn-nav-custom')?.addEventListener('click', () => showPublishSection('nav'));
-  $('pub-opt-save')?.addEventListener('click', async () => {
+  const readForm = () => {
     body.querySelectorAll('input[data-opt]').forEach(el => { draft[el.dataset.opt] = !!el.checked; });
     body.querySelectorAll('input[data-opt-str]').forEach(el => { draft[el.dataset.optStr] = el.value.trim(); });
     const themeSel = $('pub-opt-theme');
     if (themeSel) draft.defaultTheme = themeSel.value;
+  };
+
+  $('pub-opt-back')?.addEventListener('click', () => {
+    _pubState.optionsDraft = null;
+    showPublishSection('review');
+  });
+  $('pub-btn-nav-custom')?.addEventListener('click', () => {
+    readForm();
+    _pubState.optionsDraft = { siteId: site.id, options: draft }; // Back and Save there return here
+    showPublishSection('nav');
+  });
+  $('pub-opt-save')?.addEventListener('click', async () => {
+    readForm();
     try {
       _pubState.config = await api.publishSaveOptions(site.id, draft);
+      _pubState.optionsDraft = null;
       showToast(I18n.t('publish.options_saved'));
       await showPublishSection('review');
     } catch (e) { _pubShowError(e.message || String(e)); }
@@ -364,6 +378,12 @@ async function _renderPublishNavSection() {
     opts.navigationHiddenItems = Array.from(hidden);
     try {
       _pubState.config = await api.publishSaveOptions(site.id, opts);
+      // Or saving the options form next would put the old navigation back.
+      if (_pubState.optionsDraft && _pubState.optionsDraft.siteId === site.id) {
+        Object.assign(_pubState.optionsDraft.options, {
+          navigationOrder: opts.navigationOrder, navigationHiddenItems: opts.navigationHiddenItems,
+        });
+      }
       await showPublishSection('options');
     } catch (e) { _pubShowError(e.message || String(e)); }
   });

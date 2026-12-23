@@ -134,6 +134,7 @@ function _setVaultConfigKey(k, v) {
 }
 async function reloadVaultTree() { invokeLog.push({ cmd: 'reloadVaultTree', args: {} }); }
 
+let periodicGate = null; // while an array: holds list_periodic_notes answers
 window.__TAURI__ = {
   core: {
     invoke(cmd, args) {
@@ -159,6 +160,7 @@ window.__TAURI__ = {
         case 'navigate_periodic_note':
           return Promise.resolve(navStubResult);
         case 'list_periodic_notes':
+          if (periodicGate) return new Promise(r => { periodicGate.push(() => r([])); });
           return Promise.resolve(existingListByPeriod[args.period] || []);
         default:
           return Promise.resolve(null);
@@ -386,6 +388,24 @@ const tick = (ms = 25) => new Promise(r => setTimeout(r, ms));
   await tick();
   assert('clicking Q2 in sidebar opens 2026-Q2',
     opened.some(o => o.rel === 'Journal/Quarterly/2026-Q2.md'), JSON.stringify(opened));
+
+  // Two quick month changes whose answers arrive in the wrong order.
+  await tick();
+  periodicGate = [];
+  const next = () => sbBody.querySelector('[data-periodic-cal="next"]').click();
+  next();                                  // January 2027
+  const january = periodicGate.splice(0);
+  next();                                  // February 2027
+  const february = periodicGate.splice(0);
+  february.forEach(f => f());
+  await tick();
+  january.forEach(f => f());
+  await tick();
+  periodicGate = null;
+  const calMonth = sbBody.querySelector('.periodic-cal-month').dataset.periodicDate;
+  const firstInside = sbBody.querySelector('.periodic-day-btn:not(.is-outside)').dataset.periodicDate;
+  assert('calendar shows one month after fast clicks', january.length === 4 && february.length === 4
+    && calMonth === '2027-02-01' && firstInside === '2027-02-01', `${calMonth} / ${firstInside}`);
 
   finish();
 })();

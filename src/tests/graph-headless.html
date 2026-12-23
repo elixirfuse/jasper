@@ -1014,6 +1014,26 @@ function dispatchAt(type, clientX, clientY, opts) {
     );
   }
 
+  // ── Timelapse: two quick clicks leave no interval behind ──
+  {
+    const realTimes = api.getFileTimes, realSet = window.setInterval, realClear = window.clearInterval;
+    const timers = new Map();
+    let id = 0, release;
+    const held = new Promise(r => { release = r; });
+    api.getFileTimes = () => held;
+    window.setInterval = fn => { timers.set(++id, fn); return id; };
+    window.clearInterval = i => { timers.delete(i); };
+    leafState.canvas = canvas; // torn down above; the replay stops without one
+    const both = [playGraphTimelapse('leaf-test'), playGraphTimelapse('leaf-test')];
+    release({});
+    await Promise.all(both);
+    for (let i = 0; i < 200; i++) for (const fn of [...timers.values()]) fn();
+    assert('timelapse clicked twice stops both replays', id > 0 && timers.size === 0 && leafState.revealed === null,
+      `started=${id} left=${timers.size}`);
+    window.setInterval = realSet; window.clearInterval = realClear; api.getFileTimes = realTimes;
+    _teardownGraph('leaf-test');
+  }
+
   // ── Local graph neighbourhood ──
   const ring = [{ source: 'a', target: 'b' }, { source: 'c', target: 'b' }, { source: 'c', target: 'd' }];
   const near = (d) => [..._neighbourhood(ring, 'a', d)].sort().join();

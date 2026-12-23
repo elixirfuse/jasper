@@ -217,6 +217,26 @@ function toggleSidebarViewPin(id) {
   refreshSidebarViews(id);
 }
 
+// A vault switch: the pinned paths belong to the old vault.
+function clearSidebarViewPins() {
+  const ids = [...sidebarViewPins.keys()];
+  sidebarViewPins.clear();
+  ids.forEach(_syncPinUi);
+}
+
+// A file or folder was renamed: pins on it, or under it, follow.
+function remapSidebarViewPins(oldRel, newRel) {
+  let changed = false;
+  for (const [id, path] of sidebarViewPins) {
+    if (path !== oldRel && !path.startsWith(oldRel + '/')) continue;
+    sidebarViewPins.set(id, newRel + path.slice(oldRel.length));
+    _syncPinUi(id);
+    changed = true;
+  }
+  // Rows carry the path they open. Debounced, so the open tabs are re-pointed first.
+  if (changed) scheduleSidebarViewsRefresh();
+}
+
 function _syncPinUi(id) {
   const panel = document.getElementById('panel-' + id);
   if (!panel) return;

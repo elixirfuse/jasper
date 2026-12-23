@@ -55,7 +55,6 @@ async function _renderPublishProgressSection(actions) {
       stopBtn.classList.remove('mod-danger');
       stopBtn.classList.add('mod-cta');
     }
-    $('pub-progress-done-bar')?.classList.remove('hidden');
   };
 
   stopBtn?.addEventListener('click', () => {
@@ -98,7 +97,12 @@ async function _renderPublishProgressSection(actions) {
   });
 
   try {
-    await api.publishApplyChanges(site.id, list);
+    const res = await api.publishApplyChanges(site.id, list);
+    // A stop and files that failed also end without an error (and with a
+    // 'complete' event). The rows say which; "complete" would be wrong.
+    if (res && !res.cancelled && !(res.failed || []).length) {
+      $('pub-progress-done-bar')?.classList.remove('hidden');
+    }
   } catch (err) {
     _pubShowError((err && err.message) || String(err));
   } finally {

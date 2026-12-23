@@ -6,6 +6,23 @@
 
 'use strict';
 
+// Cells of one table row, untrimmed. The pipe after the last cell is optional,
+// and `\|` (as in `[[note\|alias]]`) belongs to its cell: the same rule the
+// renderer uses (pulldown-cmark).
+function _splitTableRow(line) {
+  const row = line.trim();
+  const cells = [];
+  let start = row[0] === '|' ? 1 : 0;
+  for (let i = start; i < row.length; i++) {
+    if (row[i] === '|' && row[i - 1] !== '\\') {
+      cells.push(row.slice(start, i));
+      start = i + 1;
+    }
+  }
+  if (start < row.length) cells.push(row.slice(start));
+  return cells;
+}
+
 // ── Table detection ─────────────────────────────────────
 // Returns { from, to, headerRow, rows } for the table at the cursor,
 // or null if no table is found. Each row is an array of cell strings.
@@ -44,9 +61,7 @@ function _findTableAtCursor(view) {
   for (let i = startLine; i <= endLine; i++) {
     const trimmed = lines[i].trim();
     if (!trimmed.startsWith('|')) return null;
-    // Split by |, ignore first empty and last empty from leading/trailing |
-    const cells = trimmed.split('|').slice(1, -1).map(c => c.trim());
-    rows.push(cells);
+    rows.push(_splitTableRow(trimmed).map(c => c.trim()));
   }
 
   // Check for separator row (second row with dashes)
@@ -198,8 +213,7 @@ function _addColumn(view, position) {
 
   let result = '';
   for (let i = table.startLine; i <= table.endLine; i++) {
-    const trimmed = lines[i].trim();
-    const cells = trimmed.split('|').slice(1, -1);
+    const cells = _splitTableRow(lines[i]);
     const insertIdx = position === 'before' ? colIdx : colIdx + 1;
 
     if (i === table.startLine + 1) {
@@ -241,8 +255,7 @@ function _deleteColumn(view) {
 
   let result = '';
   for (let i = table.startLine; i <= table.endLine; i++) {
-    const trimmed = lines[i].trim();
-    const cells = trimmed.split('|').slice(1, -1);
+    const cells = _splitTableRow(lines[i]);
     if (colIdx >= 0 && colIdx < cells.length) cells.splice(colIdx, 1);
     result += '| ' + cells.map(c => c.trim()).join(' | ') + ' |';
     if (i < table.endLine) result += '\n';
@@ -283,7 +296,7 @@ function _setAlignment(view, alignment) {
   for (let i = 0; i < sepLine; i++) sepFrom += lines[i].length + 1;
   let sepTo = sepFrom + lines[sepLine].length;
 
-  const sepCells = lines[sepLine].trim().split('|').slice(1, -1);
+  const sepCells = _splitTableRow(lines[sepLine]);
   if (colIdx >= 0 && colIdx < sepCells.length) {
     const w = sepCells[colIdx].replace(/^:/, '').replace(/:$/, '').length;
     let dashes = '-'.repeat(Math.max(3, w));
@@ -384,6 +397,7 @@ function _cursorColumn(lineText, colPos) {
   let col = 0;
   let inCell = false;
   for (let i = lead; i < Math.min(colPos, lineText.length); i++) {
+    if (lineText[i - 1] === '\\') continue; // `\|` is text, not a cell border
     if (lineText[i] === '|' && !inCell) {
       inCell = true;
     } else if (lineText[i] === '|' && inCell) {

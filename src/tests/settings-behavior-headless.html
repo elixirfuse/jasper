@@ -118,6 +118,27 @@
     ['createNote', 'Inbox/Daily/Untitled.md'], ['open', 'Inbox/Daily/Untitled.md'],
   ]);
 
+  // 3b. A failed create must not offer the open note's title for renaming.
+  {
+    const title = document.createElement('div');
+    title.contentEditable = 'true';
+    title.textContent = 'Open note';
+    document.body.appendChild(title);
+    window._leafEl = () => title;
+    state.vaultConfig = {};
+    const realCreate = api.createNote;
+    api.createNote = async () => { throw { code: 'Io', message: 'read-only' }; };
+    await createUntitledNote();
+    await new Promise(r => setTimeout(r, 90));
+    eq('3b failed new note leaves the title alone', document.activeElement === title, false);
+    api.createNote = realCreate;
+    await createUntitledNote();
+    await new Promise(r => setTimeout(r, 90));
+    eq('3c a created note gets its title focused', document.activeElement === title, true);
+    title.remove();
+    delete window._leafEl;
+  }
+
   // 4. rename link prompt
   const asked = [];
   window.confirm = (msg) => { asked.push(msg); return true; };

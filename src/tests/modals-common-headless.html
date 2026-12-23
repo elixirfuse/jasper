@@ -159,6 +159,16 @@ async function runTests() {
     `title=${rightEl.getAttribute('title')}`
   );
 
+  // The state behind the button changed while it was hovered.
+  await hoverAndWait(rightEl, 10);
+  rightEl.title = 'Newer text';
+  mouseOut(rightEl);
+  assert(
+    'a title set while hovering is kept on mouseout',
+    rightEl.title === 'Newer text' && !rightEl.hasAttribute('data-tooltip-title'),
+    `title=${rightEl.title}`
+  );
+
   // ── 2. Trigger near the LEFT edge (e.g. left-rail icon) ─────────────
   const leftEl = document.createElement('button');
   leftEl.textContent = 'L';

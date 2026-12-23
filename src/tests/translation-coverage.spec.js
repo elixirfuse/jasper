@@ -121,6 +121,17 @@ test('all static i18n keys in index.html and js/ exist in en.js and every locale
   }
 });
 
+test('placeholders use the ${name} form I18n.t fills in', () => {
+  // `{name}` reaches the user as is. `{{date}}` is literal template help.
+  const bad = [];
+  for (const locale of ['en', ...locales]) {
+    for (const [key, value] of Object.entries(load(locale))) {
+      if (/(?<![${])\{[a-zA-Z_]+\}(?!\})/.test(value)) bad.push(`${locale}: ${key}`);
+    }
+  }
+  expect(bad).toEqual([]);
+});
+
 test('icon-only buttons in index.html have title and aria-label', () => {
   const html = fs.readFileSync(path.resolve(__dirname, '..', 'index.html'), 'utf8');
   const btnRe = /<button\b([^>]*)>([\s\S]*?)<\/button>/g;

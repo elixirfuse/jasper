@@ -78,6 +78,7 @@ window.__TAURI__ = { core: { invoke: (cmd, args) => { invocations.push({ cmd, ar
 <script src="../js/core/l10n.js"></script>
 <script src="../js/api/api_io.js"></script>
 <script src="../js/workspace/workspace.js"></script>
+<script src="../js/ui/file_tree.js"></script>
 <script src="../js/workspace/panels_ui.js"></script>
 <script src="../js/ui/sidebar_views.js"></script>
 <script src="../js/ui/sidebar_views_content.js"></script>
@@ -91,6 +92,9 @@ window.__TAURI__ = { core: { invoke: (cmd, args) => { invocations.push({ cmd, ar
     assert('outline skips frontmatter and fences', o.length === 2, JSON.stringify(o));
     assert('outline levels/lines', o[0].level === 1 && o[0].line === 5 && o[1].level === 3 && o[1].text === 'Three' && o[1].line === 9, JSON.stringify(o));
     assert('unterminated frontmatter is not skipped', _parseOutline('---\n# H').length === 1);
+
+    const crlf = _parseOutline('---\r\ntitle: x\r\n---\r\n# One\r\n```\r\n# fenced\r\n```\r\n## Two\r\n');
+    assert('outline reads CRLF notes', crlf.map(h => h.text + '@' + h.line).join() === 'One@4,Two@8', JSON.stringify(crlf));
 
     // 2. Tag aggregation
     const tags = _aggregateTags([{ path: 'a', tags: ['Work', 'work', 'x'] }, { path: 'b', tags: ['WORK'] }]);
@@ -135,6 +139,17 @@ window.__TAURI__ = { core: { invoke: (cmd, args) => { invocations.push({ cmd, ar
     toggleSidebarViewPin('outline');
     assert('unpin follows active file', _sidebarViewContext('outline').path === 'other.md');
 
+    // Pins follow a rename and end with the vault.
+    const pinPath = () => sidebarViewPins.get('outline');
+    toggleSidebarViewPin('outline');
+    _remapOpenTabsForRename('other.md', 'Dir/new.md');
+    assert('pin follows a file rename', pinPath() === 'Dir/new.md', pinPath());
+    _remapOpenTabsForRename('Dir', 'Moved');
+    assert('pin follows a folder rename', pinPath() === 'Moved/new.md', pinPath());
+    _dropOldVaultSaves();
+    assert('vault switch clears pins and their label', sidebarViewPins.size === 0
+      && document.querySelector('#panel-outline [data-role="pinned-label"]').classList.contains('hidden'));
+
     // 9. Bookmarks persistence + escaping
     state.bookmarkItems = [];
     assert('toggle adds bookmark', toggleBookmarkForPath('a.md') === true && state.bookmarks.has('a.md'));
@@ -145,6 +160,37 @@ window.__TAURI__ = { core: { invoke: (cmd, args) => { invocations.push({ cmd, ar
     assert('set_bookmarks invoked with items', setCall && setCall.args.items.length === 1 && setCall.args.items[0].path === 'a.md');
     assert('toggle removes bookmark', toggleBookmarkForPath('a.md') === false && !state.bookmarks.has('a.md'));
     await api.waitForPendingWrites();
+
+    // A bookmark inside a group is the same bookmark: the toggle removes it.
+    const group = { type: 'group', title: 'G', items: [{ type: 'file', path: 'a.md' }, { type: 'group', items: [{ type: 'file', path: 'a.md' }] }] };
+    state.bookmarkItems = [group];
+    assert('toggle removes a grouped bookmark', toggleBookmarkForPath('a.md') === false
+      && JSON.stringify(state.bookmarkItems) === '[{"type":"group","title":"G","items":[{"type":"group","items":[]}]}]'
+      && !state.bookmarks.has('a.md'), JSON.stringify(state.bookmarkItems));
+    await api.waitForPendingWrites();
+
+    // Bookmarks follow a rename, in groups too, and save only on a match.
+    state.bookmarkItems = [
+      { type: 'file', path: 'Dir/a.md' },
+      { type: 'group', items: [{ type: 'heading', path: 'Dir/a.md', subpath: '#H' }, { type: 'file', path: 'Dir2/b.md' }] },
+      { type: 'folder', path: 'Dir' },
+    ];
+    const paths = () => { const [f, g, d] = state.bookmarkItems; return [f.path, g.items[0].path, g.items[1].path, d.path].join(); };
+    const saves9 = () => invocations.filter(i => i.cmd === 'set_bookmarks').length;
+    const before9 = saves9();
+    _remapOpenTabsForRename('Dir/a.md', 'Dir/c.md');
+    assert('file rename moves its bookmarks', paths() === 'Dir/c.md,Dir/c.md,Dir2/b.md,Dir', paths());
+    _remapOpenTabsForRename('Dir', 'New');
+    assert('folder rename moves what is under it', paths() === 'New/c.md,New/c.md,Dir2/b.md,New', paths());
+    assert('the known-path set follows', state.bookmarks.has('New/c.md') && !state.bookmarks.has('Dir/a.md'));
+    await api.waitForPendingWrites();
+    assert('each rename saved once', saves9() === before9 + 2, String(saves9() - before9));
+    _remapOpenTabsForRename('Unrelated.md', 'X.md');
+    state.bookmarkItems = undefined; // a pop-out window
+    _remapOpenTabsForRename('New', 'Y');
+    await api.waitForPendingWrites();
+    assert('nothing is saved without a match', saves9() === before9 + 2);
+
     const html = _bookmarkRowsHtml([{ type: 'file', path: 'x.md', title: '<img src=x onerror=alert(1)>' }, { type: 'group', title: 'G', items: [{ type: 'search', query: '"q' }] }], 0);
     assert('bookmark titles escaped', !html.includes('<img') && html.includes('&lt;img') && html.includes('data-search="&quot;q"'), html);
 

@@ -95,18 +95,18 @@ async function exportNoteToPdf(relPath) {
   document.body.classList.add('jasper-printing');
 
   try {
-    window.print();
+    // Tauri replaces window.print with an IPC call on macOS: a refusal is a
+    // rejected promise, which only an await turns into the error below.
+    await window.print();
   } catch (err) {
     _cleanupPrintRoot();
     showToast(`${I18n.t('pdf.print_failed')}: ${(err && err.message) || err}`);
     return false;
   }
 
-  // Fallback cleanup for headless / mocked print() calls that don't fire afterprint.
-  setTimeout(() => {
-    if (document.body.classList.contains('jasper-printing')) {
-      _cleanupPrintRoot();
-    }
-  }, 1500);
+  // No cleanup on a timer: the print sheet does not block the page, so that
+  // emptied the document while the sheet was still open. `afterprint` cleans up,
+  // or else the next export does. Until then the class and the root only have
+  // an effect in print media.
   return true;
 }

@@ -71,7 +71,8 @@ let transferProgressCb = null;
 const calls = [];
 let printCalls = 0;
 let importHandoffCount = 0;
-window.print = () => { printCalls++; };
+let printReply = () => {}; // returns a promise under Tauri on macOS
+window.print = () => { printCalls++; return printReply(); };
 function openImportModal() { importHandoffCount++; }
 
 window.__TAURI__ = {
@@ -206,6 +207,20 @@ window.__TAURI__ = {
     assert('window.print called once', printCalls === 1);
     window.dispatchEvent(new Event('afterprint'));
     assert('print class cleaned up after afterprint', !document.body.classList.contains('jasper-printing'));
+
+    // Tauri's macOS window.print is an IPC call: a refusal is a rejected promise.
+    printReply = () => Promise.reject(new Error('webview.print not allowed'));
+    assert('a refused print is reported as a failure', (await exportNoteToPdf('Notes/Hello.md')) === false);
+    assert('a refused print shows a toast', $('toast').textContent.includes('not allowed'), $('toast').textContent);
+    assert('a refused print leaves no print root behind',
+      !document.body.classList.contains('jasper-printing') && !$('jasper-print-root').innerHTML);
+    // It resolves while the sheet is still open, so the content has to stay.
+    printReply = () => Promise.resolve();
+    assert('a resolved print succeeds', (await exportNoteToPdf('Notes/Hello.md')) === true);
+    await new Promise(r => setTimeout(r, 1800));
+    assert('the print root stays until afterprint', !!$('jasper-print-root').querySelector('.jasper-print-article'));
+    window.dispatchEvent(new Event('afterprint'));
+    printReply = () => {};
 
     // 5. File-tree context menu items for md file & folder.
     renderFileTree();

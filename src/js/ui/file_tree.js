@@ -318,6 +318,10 @@ document.addEventListener('keydown', e => {
 // new path. Titles follow only when they still match the old basename, so a
 // user-set tab title is kept.
 function _remapOpenTabsForRename(oldRel, newRel) {
+  // Every rename route ends here, so what else holds paths follows too.
+  // Both load after this file, and pop-outs and fixtures may lack them.
+  if (typeof remapBookmarksForRename === 'function') remapBookmarksForRename(oldRel, newRel);
+  if (typeof remapSidebarViewPins === 'function') remapSidebarViewPins(oldRel, newRel);
   if (!state || !state.workspace || typeof getAllLeafIds !== 'function') return;
   const prefix = oldRel + '/';
   const oldBase = oldRel.split('/').pop().replace(/\.[^/.]+$/, '');
@@ -550,6 +554,9 @@ async function _abortVaultSwitch() {
 // vault once it is cleared). Those tabs are replaced with the new workspace.
 function _dropOldVaultSaves() {
   if (typeof dropExternalConflicts === 'function') dropExternalConflicts();
+  // Paths of the old vault, which may name other notes in the new one.
+  if (typeof clearSidebarViewPins === 'function') clearSidebarViewPins();
+  if (typeof resetTreeSelection === 'function') resetTreeSelection();
   if (typeof editorSaveTimers !== 'undefined') { editorSaveTimers.forEach(t => clearTimeout(t)); editorSaveTimers.clear(); }
   if (typeof canvasSaveTimers !== 'undefined') { canvasSaveTimers.forEach(t => clearTimeout(t)); canvasSaveTimers.clear(); }
   _vaultSwitchPrepared = false;

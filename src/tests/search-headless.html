@@ -422,6 +422,48 @@ window.__TAURI__ = {
     `hits: ${JSON.stringify(hits)}`
   );
 
+  // ─────────────────────────────────────────────────────────
+  // Answers that arrive late or out of order, and a language change.
+  // ─────────────────────────────────────────────────────────
+  {
+    const pending = {};
+    const realSearch = api.searchVault;
+    api.searchVault = q => new Promise((resolve, reject) => { pending[q] = { resolve, reject }; });
+    const hit = name => [{ rel_path: name + '.md', line_no: 1, snippet: name }];
+    const shown = () => [...container.querySelectorAll('.search-result-item')].map(e => e.dataset.path).join();
+    const flush = () => new Promise(r => setTimeout(r, 0));
+
+    _runSearch('a');
+    _runSearch('ab');
+    pending.ab.resolve(hit('new'));
+    await flush();
+    pending.a.resolve(hit('old'));
+    await flush();
+    assert('a slow older answer does not replace the newer one', shown() === 'new.md', shown());
+    _runSearch('a');
+    _runSearch('ab');
+    pending.ab.resolve(hit('new'));
+    await flush();
+    pending.a.reject({ message: 'late failure' });
+    await flush();
+    assert('nor does a late failure', shown() === 'new.md', container.textContent);
+
+    _bindSearchInput();
+    _runSearch('a');
+    $('panel-search-input').value = '';
+    $('panel-search-input').dispatchEvent(new Event('input'));
+    pending.a.resolve(hit('old'));
+    await flush();
+    assert('clearing the box drops the search in flight', container.textContent === 'Type to search', container.textContent);
+    api.searchVault = realSearch;
+
+    assert('the hint is a translated element', container.hasAttribute('data-i18n-text'));
+    renderSearchResults(MOCK_HITS);
+    translateDOMTree(document.body);
+    assert('a language change keeps the hits', container.querySelectorAll('.search-result-item').length === MOCK_HITS.length,
+      container.textContent);
+  }
+
   printResults();
 })();
 </script>

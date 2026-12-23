@@ -15,6 +15,7 @@ async function _renderPublishReviewSection() {
     return;
   }
 
+  _pubState.collapsed.clear();
   try {
     _pubState.scan = await api.publishScanChanges(site.id);
     _pubState.diffItems = (_pubState.scan && _pubState.scan.items) || [];
@@ -132,9 +133,19 @@ function _renderAllDiffSections() {
   host.appendChild(_buildDiffSectionCard('new', I18n.t('publish.section_new'), fresh, hasChanged));
 }
 
+// Every tick rebuilds the lists, so what the user opened or closed is kept
+// outside the DOM. `id` is a section key, or section key + '/' + folder path.
+function _pubCollapsed(id, byDefault) {
+  return _pubState.collapsed.has(id) ? _pubState.collapsed.get(id) : byDefault;
+}
+
+function _pubToggleCollapsed(id, el) {
+  _pubState.collapsed.set(id, el.classList.toggle('is-collapsed'));
+}
+
 function _buildDiffSectionCard(key, title, items, startCollapsed) {
   const card = document.createElement('div');
-  card.className = 'publish-section-card' + (startCollapsed ? ' is-collapsed' : '');
+  card.className = 'publish-section-card' + (_pubCollapsed(key, startCollapsed) ? ' is-collapsed' : '');
   card.dataset.section = key;
 
   const q = (_pubState.filterQuery || '').trim().toLowerCase();
@@ -152,7 +163,7 @@ function _buildDiffSectionCard(key, title, items, startCollapsed) {
     <button type="button" class="publish-link-btn" data-act="all">${_escapeHtml(I18n.t('publish.select_all'))}</button>
     <button type="button" class="publish-link-btn" data-act="none">${_escapeHtml(I18n.t('publish.deselect_all'))}</button>
   `;
-  hdr.querySelector('.publish-section-toggle').addEventListener('click', () => card.classList.toggle('is-collapsed'));
+  hdr.querySelector('.publish-section-toggle').addEventListener('click', () => _pubToggleCollapsed(key, card));
   hdr.querySelector('[data-act="all"]').addEventListener('click', () => {
     items.forEach(i => { i.checked = true; });
     _renderAllDiffSections();
@@ -165,7 +176,7 @@ function _buildDiffSectionCard(key, title, items, startCollapsed) {
   const list = document.createElement('div');
   list.className = 'publish-section-list';
   const tree = _buildFolderTree(visibleItems);
-  _appendTreeNodes(list, tree, items);
+  _appendTreeNodes(list, tree, items, key);
   card.appendChild(hdr);
   card.appendChild(list);
   return card;
@@ -191,10 +202,11 @@ function _collectFolderFiles(node, out) {
   for (const sub of node.folders.values()) _collectFolderFiles(sub, out);
 }
 
-function _appendTreeNodes(parentEl, node, sectionItems) {
+function _appendTreeNodes(parentEl, node, sectionItems, parentId) {
   const folderNames = Array.from(node.folders.keys()).sort((a, b) => a.localeCompare(b));
   for (const name of folderNames) {
     const sub = node.folders.get(name);
+    const folderId = `${parentId}/${name}`;
     const subFiles = [];
     _collectFolderFiles(sub, subFiles);
     const checkedCount = subFiles.filter(f => f.checked).length;
@@ -211,7 +223,7 @@ function _appendTreeNodes(parentEl, node, sectionItems) {
     });
 
     const kids = document.createElement('div');
-    kids.className = 'publish-tree-children';
+    kids.className = 'publish-tree-children' + (_pubCollapsed(folderId, false) ? ' is-collapsed' : '');
     const caret = document.createElement('span');
     caret.className = 'publish-caret';
     caret.innerHTML = '&#9662;';
@@ -219,13 +231,13 @@ function _appendTreeNodes(parentEl, node, sectionItems) {
     label.className = 'publish-tree-name';
     label.textContent = name;
     label.style.cursor = 'pointer';
-    label.addEventListener('click', () => kids.classList.toggle('is-collapsed'));
+    label.addEventListener('click', () => _pubToggleCollapsed(folderId, kids));
 
     row.appendChild(cb);
     row.appendChild(caret);
     row.appendChild(label);
     parentEl.appendChild(row);
-    _appendTreeNodes(kids, sub, sectionItems);
+    _appendTreeNodes(kids, sub, sectionItems, folderId);
     parentEl.appendChild(kids);
   }
 

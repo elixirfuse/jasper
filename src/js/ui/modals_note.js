@@ -75,9 +75,10 @@ async function createUntitledNote() {
   const name = _uniqueUntitledName(folder);
   const title = name.replace(/\.md$/, '');
   const seed = await _blankNoteContent(title);
-  await createAndOpenNote(folder ? `${folder}/${name}` : name, title, seed.content);
+  const created = await createAndOpenNote(folder ? `${folder}/${name}` : name, title, seed.content);
   if (seed.warning) showToast(seed.warning);
-  _focusInlineTitleForRename(_activeLeaf().id);
+  // Not created: the title on screen is another note's, and typing would rename it.
+  if (created) _focusInlineTitleForRename(_activeLeaf().id);
 }
 
 // Seed content for a user-initiated BLANK note: the configured default

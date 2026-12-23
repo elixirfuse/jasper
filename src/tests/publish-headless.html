@@ -59,6 +59,7 @@ const state = {
   corePluginStates: { publish: false },
 };
 let progressCb = null;
+let applyReply = null; // overrides the publish_apply_changes answer
 let mockConfig = {
   activeSiteId: null,
   sites: [],
@@ -113,6 +114,7 @@ window.__TAURI__ = {
             }
             progressCb({ payload: { path: '', status: 'complete', completed: args.actions.length, total: args.actions.length } });
           }
+          if (applyReply) return applyReply();
           return { published: args.actions.length, deleted: 0, failed: [], cancelled: false };
         }
         default: return null;
@@ -181,6 +183,21 @@ window.__TAURI__ = {
     $('pub-filter-input').dispatchEvent(new Event('input'));
     assert('filter narrows visible rows', document.querySelectorAll('.publish-tree-file').length >= 1);
 
+    // Ticking a box rebuilds the lists; what the user opened stays open.
+    $('pub-filter-input').value = '';
+    $('pub-filter-input').dispatchEvent(new Event('input'));
+    const card = key => document.querySelector(`.publish-section-card[data-section="${key}"]`);
+    const kids = () => card('changed').querySelector('.publish-tree-children');
+    assert('New starts collapsed next to changed files', card('new').classList.contains('is-collapsed'));
+    card('new').querySelector('.publish-section-toggle').click();
+    card('changed').querySelector('.publish-tree-folder .publish-tree-name').click();
+    assert('folder collapsed by click', kids().classList.contains('is-collapsed'));
+    card('new').querySelector('.publish-tree-file input').click();
+    assert('an opened section survives a tick', !card('new').classList.contains('is-collapsed'));
+    assert('a collapsed folder survives a tick', kids().classList.contains('is-collapsed'));
+    await showPublishSection('review');
+    assert('a fresh review starts from the defaults', card('new').classList.contains('is-collapsed'));
+
     await showPublishSection('compare', 'Public/Guide.md');
     assert('compare renders diff lines', document.querySelectorAll('.publish-diff-line').length === 3);
     $('pub-cmp-restore').click();
@@ -198,6 +215,36 @@ window.__TAURI__ = {
     await new Promise(r => setTimeout(r, 20));
     assert('saving nav customizer invokes publish_save_options', calls.some(c => c.cmd === 'publish_save_options'));
 
+    // Unsaved edits survive the trip to the nav screen, and so does the new nav order.
+    const nameField = () => document.querySelector('[data-opt-str="siteName"]');
+    const lastSaved = () => calls.filter(c => c.cmd === 'publish_save_options').pop().args.options;
+    nameField().value = 'Edited';
+    document.querySelector('[data-opt="noindex"]').checked = true;
+    $('pub-btn-nav-custom').click();
+    await new Promise(r => setTimeout(r, 20));
+    document.querySelector('.publish-nav-item [data-toggle-hide]').click();
+    const hiddenPath = document.querySelector('.publish-nav-item').dataset.path;
+    $('pub-nav-save').click();
+    await new Promise(r => setTimeout(r, 20));
+    assert('nav save does not store the unsaved form', lastSaved().siteName !== 'Edited');
+    assert('form keeps its edits after the nav screen', nameField().value === 'Edited'
+      && document.querySelector('[data-opt="noindex"]').checked, nameField().value);
+    $('pub-opt-save').click();
+    await new Promise(r => setTimeout(r, 30));
+    assert('options save carries both changes', lastSaved().siteName === 'Edited' && lastSaved().noindex === true
+      && lastSaved().navigationHiddenItems.join() === hiddenPath, JSON.stringify(lastSaved()));
+    await showPublishSection('options');
+    nameField().value = 'Dropped';
+    $('pub-btn-nav-custom').click();
+    await new Promise(r => setTimeout(r, 20));
+    $('pub-nav-back').click();
+    await new Promise(r => setTimeout(r, 20));
+    assert('nav Back returns to the edited form', nameField().value === 'Dropped');
+    $('pub-opt-back').click();
+    await new Promise(r => setTimeout(r, 20));
+    await showPublishSection('options');
+    assert('Back to review drops the edits', nameField().value === 'Edited', nameField().value);
+
     await showPublishSection('filters');
     $('pub-inc-input').value = 'Public';
     $('pub-inc-add').click();
@@ -211,6 +258,20 @@ window.__TAURI__ = {
     assert('progress is heard from this window only', !globalListens.includes('publish://progress'));
     assert('progress rows follow the events', $('pub-progress-list').textContent.includes(I18n.t('publish.status_published')));
     assert('progress completes and shows done bar', !$('pub-progress-done-bar').classList.contains('hidden'));
+    const publishWith = async reply => {
+      applyReply = reply;
+      await showPublishSection('review');
+      $('pub-btn-publish').click();
+      await new Promise(r => setTimeout(r, 40));
+      applyReply = null;
+      return $('pub-progress-done-bar').classList.contains('hidden') && !$('pub-prog-stop').classList.contains('mod-danger');
+    };
+    assert('a stopped publish is not "complete"',
+      await publishWith(() => ({ published: 0, deleted: 0, failed: [], cancelled: true })));
+    assert('a publish with failed files is not "complete"',
+      await publishWith(() => ({ published: 0, deleted: 0, failed: ['Public/Guide.md'], cancelled: false })));
+    assert('a publish that throws is not "complete"', await publishWith(() => { throw { code: 'Io', message: 'network down' }; }));
+    assert('and shows the error', $('publish-error-banner').textContent.includes('network down'));
   } catch (err) {
     assert('unexpected error', false, err && err.stack || String(err));
   } finally {

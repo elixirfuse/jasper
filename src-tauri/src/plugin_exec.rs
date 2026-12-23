@@ -284,12 +284,54 @@ fn find_candidate(program: &str) -> Option<PathBuf> {
     None
 }
 
+/// What a plugin's program name stands for on this machine.
+#[derive(Debug, Clone)]
+pub struct ResolvedProgram {
+    /// The file that is run, checked against the vault and granted.
+    pub canon: PathBuf,
+    pub level: ExecLevel,
+    /// The link it was found under (`~/.cargo/bin/cargo`, a link to `rustup`).
+    /// Multi-call programs choose their tool by this name.
+    pub link: Option<PathBuf>,
+}
+
+impl ResolvedProgram {
+    /// What a grant or a refusal is saved under: the canonical path. When only
+    /// the link's name makes it a shell or interpreter, that name is part of
+    /// it: allowing `volta-shim (started as yarn)` must not allow `node`, a
+    /// link to the same file, without the full-access question.
+    pub fn grant_key(&self) -> String {
+        let canon = self.canon.to_string_lossy();
+        let raised = self.level == ExecLevel::ShellOrInterpreter
+            && classify_program(&self.canon, false) == ExecLevel::Program;
+        match self.link.as_deref().and_then(Path::file_name) {
+            Some(name) if raised => format!("{canon} (started as {})", name.to_string_lossy()),
+            _ => canon.into_owned(),
+        }
+    }
+}
+
+/// The link `found` names, or `None` when it is the file itself. A link inside
+/// the vault gives no name: some interpreters load files from beside it.
+#[cfg(unix)]
+fn link_path(found: &Path, canon: &Path, canon_vault: &Path) -> Option<PathBuf> {
+    let link = std::fs::canonicalize(found.parent()?)
+        .ok()?
+        .join(found.file_name()?);
+    (link != canon && !link.starts_with(canon_vault)).then_some(link)
+}
+
+#[cfg(not(unix))]
+fn link_path(_found: &Path, _canon: &Path, _canon_vault: &Path) -> Option<PathBuf> {
+    None // no argv[0] of its own on Windows
+}
+
 /// Resolve `program` to a canonical executable strictly OUTSIDE `vault_root`.
 pub fn resolve_program(
     program: &str,
     vault_root: &Path,
     shell_flag: bool,
-) -> Result<(PathBuf, ExecLevel), String> {
+) -> Result<ResolvedProgram, String> {
     if program.is_empty() || program.contains('\0') || program.chars().any(|c| c.is_control()) {
         return Err("invalid program name".to_owned());
     }
@@ -316,8 +358,29 @@ pub fn resolve_program(
     if canon.starts_with(&canon_vault) {
         return Err("refusing to run an executable located inside the vault".to_owned());
     }
-    let level = classify_program(&canon, shell_flag);
-    Ok((canon, level))
+    let link = link_path(&found, &canon, &canon_vault);
+    // It acts as the link's name says, so that name can only raise the level.
+    let is_shell = |p: &Path| classify_program(p, shell_flag) == ExecLevel::ShellOrInterpreter;
+    let level = if is_shell(&canon) || link.as_deref().is_some_and(is_shell) {
+        ExecLevel::ShellOrInterpreter
+    } else {
+        ExecLevel::Program
+    };
+    Ok(ResolvedProgram { canon, level, link })
+}
+
+/// The command for a resolved program. It runs the canonical file that was
+/// checked, never the link (which could be swapped after the check), but under
+/// the link's name.
+pub fn program_command(program: &ResolvedProgram) -> Command {
+    let mut cmd = Command::new(&program.canon);
+    #[cfg(unix)]
+    if let Some(link) = &program.link {
+        use std::os::unix::process::CommandExt;
+        cmd.arg0(link);
+    }
+    configure_process_group(&mut cmd);
+    cmd
 }
 
 /// Resolve working directory strictly inside `vault_root`.

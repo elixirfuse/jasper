@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -26,7 +26,7 @@ use tauri_plugin_dialog::{
 use super::helpers::blocking;
 use super::plugins::base64_encode;
 use crate::plugin_exec::{
-    args_preview, build_sanitized_env, clamp_timeout, configure_process_group, now_ms, resolve_cwd,
+    args_preview, build_sanitized_env, clamp_timeout, now_ms, program_command, resolve_cwd,
     resolve_program, validate_args, ExecLevel, ExecSpawnRequest, RecentRunInfo, RunningProcInfo,
     MAX_OUTPUT_BYTES,
 };
@@ -106,6 +106,7 @@ fn known_plugin_label(state: &VaultSession, vault_id: &str, claimed: Option<&str
 pub(crate) fn exec_dialog_message(
     plugin: &str,
     canon_path: &Path,
+    link: Option<&Path>,
     args: &[String],
     cwd: &Path,
     level: ExecLevel,
@@ -114,7 +115,14 @@ pub(crate) fn exec_dialog_message(
         p if p.is_empty() => "unknown".to_owned(),
         p => p,
     };
-    let prog_disp = single_line_display(&canon_path.to_string_lossy());
+    let mut prog_disp = single_line_display(&canon_path.to_string_lossy());
+    // `cargo` is a link to `rustup`: name the one that was asked for too.
+    if let Some(name) = link.and_then(Path::file_name) {
+        if Some(name) != canon_path.file_name() {
+            let name = single_line_display(&name.to_string_lossy());
+            prog_disp.push_str(&format!(" (started as {name})"));
+        }
+    }
     let cwd_disp = single_line_display(&cwd.to_string_lossy());
     let preview = args_preview(args);
     let args_line = if preview.is_empty() {
@@ -190,21 +198,21 @@ pub async fn plugin_exec_spawn(
     validate_args(&req.args).map_err(VaultError::Io)?;
     let (req_prog, req_shell, req_cwd) = (req.program.clone(), req.shell, req.cwd.clone());
     let vr_check = vault_root.clone();
-    let (canon_prog, level, cwd) = blocking(move || {
-        let (canon_prog, level) =
-            resolve_program(&req_prog, &vr_check, req_shell).map_err(VaultError::Io)?;
+    let (program, cwd) = blocking(move || {
+        let program = resolve_program(&req_prog, &vr_check, req_shell).map_err(VaultError::Io)?;
         let cwd = resolve_cwd(&vr_check, req_cwd.as_deref()).map_err(VaultError::Io)?;
-        Ok::<_, VaultError>((canon_prog, level, cwd))
+        Ok::<_, VaultError>((program, cwd))
     })
     .await?;
     if let Some(w) = &worker {
-        if req.shell || !w.allows_exec(&canon_prog) {
+        if req.shell || !w.allows_exec(&program.canon) {
             return Err(VaultError::InvalidPath(
                 "program is outside this worker plugin's declared exec permissions".into(),
             ));
         }
     }
-    let canon_str = canon_prog.to_string_lossy().into_owned();
+    let level = program.level;
+    let canon_str = program.grant_key();
     let plugin = match &worker {
         Some(w) => w.plugin_id.clone(),
         None => known_plugin_label(&state, &vault_id, plugin_id.as_deref()),
@@ -231,7 +239,14 @@ pub async fn plugin_exec_spawn(
             ));
         }
         if !is_exec_granted(&state, &vault_id, &plugin, &canon_str) {
-            let msg = exec_dialog_message(&plugin, &canon_prog, &req.args, &cwd, level);
+            let msg = exec_dialog_message(
+                &plugin,
+                &program.canon,
+                program.link.as_deref(),
+                &req.args,
+                &cwd,
+                level,
+            );
             let title = match level {
                 ExecLevel::Program => "Allow running this program?",
                 ExecLevel::ShellOrInterpreter => "Allow full computer access?",
@@ -279,14 +294,9 @@ pub async fn plugin_exec_spawn(
 
     let env = build_sanitized_env(req.env.as_ref());
     let timeout = clamp_timeout(req.timeout_ms);
-    let (spawn_prog, spawn_args, spawn_cwd, spawn_str) = (
-        canon_prog.clone(),
-        req.args.clone(),
-        cwd.clone(),
-        canon_str.clone(),
-    );
+    let (spawn_args, spawn_cwd, spawn_str) = (req.args.clone(), cwd.clone(), canon_str.clone());
     let mut child = blocking(move || {
-        let mut cmd = Command::new(&spawn_prog);
+        let mut cmd = program_command(&program);
         cmd.args(&spawn_args)
             .current_dir(&spawn_cwd)
             .env_clear()
@@ -294,7 +304,6 @@ pub async fn plugin_exec_spawn(
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        configure_process_group(&mut cmd);
         cmd.spawn()
             .map_err(|e| VaultError::Io(format!("failed to start {spawn_str}: {e}")))
     })
@@ -498,6 +507,7 @@ mod tests {
         let l3 = exec_dialog_message(
             "git\nID: fake",
             Path::new("/usr/bin/git"),
+            None,
             &["status".into()],
             Path::new("/vault"),
             ExecLevel::Program,
@@ -508,11 +518,29 @@ mod tests {
         let l4 = exec_dialog_message(
             "templater",
             Path::new("/bin/sh"),
+            None,
             &["-c".into(), "echo hi".into()],
             Path::new("/vault"),
             ExecLevel::ShellOrInterpreter,
         );
         assert!(l4.contains("FULL access to your computer"), "{l4}");
+    }
+
+    #[test]
+    fn exec_dialog_names_the_link_a_program_is_started_under() {
+        let msg = |link: &str| {
+            exec_dialog_message(
+                "p",
+                Path::new("/home/u/.cargo/bin/rustup"),
+                Some(Path::new(link)),
+                &[],
+                Path::new("/vault"),
+                ExecLevel::Program,
+            )
+        };
+        let cargo = msg("/home/u/.cargo/bin/cargo");
+        assert!(cargo.contains("bin/rustup (started as cargo)\n"), "{cargo}");
+        assert!(!msg("/usr/local/bin/rustup").contains("started as"));
     }
 
     #[test]

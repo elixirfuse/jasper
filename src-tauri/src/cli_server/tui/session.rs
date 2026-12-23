@@ -108,7 +108,9 @@ impl TuiSession {
     /// Handle Tab (`forward = true`) / Shift+Tab (`forward = false`):
     /// cycle through completion candidates compiled from `sources` (see
     /// [`crate::cli_server::completions::compile`]) for the token
-    /// immediately before the cursor.
+    /// immediately before the cursor, or for its value when it is `key=value`.
+    /// A candidate with whitespace goes in quoted, or it would run as two
+    /// tokens.
     ///
     /// Repeated presses without any other edit in between cycle through the
     /// same candidate list (wrapping); any other key application clears the
@@ -125,9 +127,14 @@ impl TuiSession {
             .is_some_and(|c| c.end == self.buffer.cursor());
 
         if !continuing {
-            let start = self.buffer.word_start_before_cursor();
-            let prefix = self.buffer.slice(start, self.buffer.cursor());
-            let candidates = crate::cli_server::completions::compile(sources, &prefix);
+            let mut start = self.buffer.word_start_before_cursor();
+            let mut typed = self.buffer.slice(start, self.buffer.cursor());
+            if let Some((key, value)) = typed.split_once('=') {
+                start += key.chars().count() + 1;
+                typed = value.to_owned();
+            }
+            let prefix = typed.strip_prefix('"').unwrap_or(&typed);
+            let candidates = crate::cli_server::completions::compile(sources, prefix);
             if candidates.is_empty() {
                 self.completion = None;
                 return SessionEvent::Ignored;
@@ -155,7 +162,10 @@ impl TuiSession {
             .completion
             .as_ref()
             .expect("completion state set above");
-        let candidate = state.candidates[state.index].clone();
+        let mut candidate = state.candidates[state.index].clone();
+        if candidate.contains(char::is_whitespace) {
+            candidate = format!("\"{candidate}\"");
+        }
         self.buffer
             .replace_range(state.start, state.end, &candidate);
         if let Some(state) = self.completion.as_mut() {

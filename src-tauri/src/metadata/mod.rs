@@ -27,6 +27,7 @@ pub use cache::{BacklinkHit, FileMeta, FileMetadata, LinkRef, MetadataCache};
 pub use resolver::resolve_target;
 pub(crate) use rewriter::rewrite_links_matcher;
 pub use rewriter::{rewrite_links, RewriteError, RewriteReport};
+pub(crate) use rich_parser::{fence_opener, is_fence_closer};
 pub use tag_rename::{
     rename_tag_in_vault, validate_tag_name, TagRenameFileError, TagRenameOptions, TagRenameReport,
     MAX_TAG_RENAME_FILES,

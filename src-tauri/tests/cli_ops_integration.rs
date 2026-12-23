@@ -197,6 +197,54 @@ fn raw_disables_newline_handling() {
 }
 
 #[test]
+fn a_comment_in_code_or_properties_is_no_heading() {
+    let append = |doc: &str, heading: &str| insert_text(doc, "- two", Some(heading), false, false);
+    for (open, close) in [("```bash", "```"), ("~~~", "~~~~"), ("  ```", "  ```")] {
+        let doc = format!("# Tasks\n\n{open}\n# install deps\n{close}\n\n- one\n\n# Next\n");
+        let want = doc.replace("- one\n", "- one\n- two\n");
+        assert_eq!(append(&doc, "Tasks").unwrap(), want);
+        // Only inside the code block: there is no such heading.
+        assert!(append(&doc, "install deps").is_err());
+    }
+    // A shorter run, or one with text after it, does not close the block.
+    let doc = "# Tasks\n````\n```\n# a\n```` x\n# b\n````\n# Next\n";
+    assert_eq!(
+        append(doc, "Tasks").unwrap(),
+        "# Tasks\n````\n```\n# a\n```` x\n# b\n````\n- two\n# Next\n"
+    );
+    // A block that starts right behind a list marker ends where it is closed,
+    // or with its list item.
+    for doc in [
+        "- ```bash\n  npm i\n  ```\n\n# Tasks\n- one\n\n# Next\n",
+        "1. ```\n   npm i\n   ```\n# Tasks\n- one\n\n# Next\n",
+        "- ```\n  never closed\n\n# Tasks\n- one\n\n# Next\n",
+        "# Tasks\n- ```\n  x\n  ```\n- one\n\n# Next\n",
+    ] {
+        let want = doc.replace("- one\n", "- one\n- two\n");
+        assert_eq!(append(doc, "Tasks").unwrap(), want);
+    }
+    let doc = "---\n# Tasks\nkey: v\n---\nintro\n# Tasks\n- one\n";
+    assert_eq!(append(doc, "Tasks").unwrap(), format!("{doc}- two\n"));
+}
+
+#[test]
+fn content_is_written_as_given() {
+    let (_d, root) = vault();
+    fs::write(root.join("Log.md"), "").unwrap();
+    for _ in 0..2 {
+        run(&root, &["append", "path=Log.md", "content=line\n", "raw"]).unwrap();
+    }
+    let log = || fs::read_to_string(root.join("Log.md")).unwrap();
+    assert_eq!(log(), "line\nline\n");
+
+    let said = "content=\"Hello\" she said \"bye\"";
+    run(&root, &["append", "path=Log.md", said]).unwrap();
+    assert!(log().ends_with("\n\"Hello\" she said \"bye\"\n"));
+    run(&root, &["append", "path=Log.md", "content=\"hi there\""]).unwrap();
+    assert!(log().ends_with("\nhi there\n"));
+}
+
+#[test]
 fn rename_and_move_rewrite_links() {
     let (_d, root) = vault();
     let r = run(&root, &["rename", "path=Notes/Todo.md", "name=Tasks"]).unwrap();

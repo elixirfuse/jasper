@@ -12,6 +12,7 @@
 //! - Handles are session-only (cleared on vault close/switch or plugin revoke).
 
 use std::collections::HashMap;
+use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
@@ -193,6 +194,36 @@ pub fn resolve_in_handle(
             Ok(canon)
         }
     }
+}
+
+/// Write `bytes` over a picked file (or a new one) through a temp file beside
+/// it, keeping the permissions the file had.
+pub fn replace_picked_file(target: &Path, bytes: &[u8]) -> Result<(), VaultError> {
+    let io = |e: std::io::Error| VaultError::Io(e.to_string());
+    let parent = target.parent().ok_or(VaultError::OutsideVault)?;
+    let tmp = parent.join(format!(".jasper-plugin-{}", crate::fsio::tmp_suffix()));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(io)?;
+    // Before the text goes in, so a private file is never readable by others,
+    // not even as a temp file. Best effort: some network drives refuse chmod.
+    // Unix only: a read-only flag on Windows would make the rename fail.
+    #[cfg(unix)]
+    if let Ok(meta) = std::fs::metadata(target) {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = meta.permissions().mode() & 0o777;
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(mode));
+    }
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file); // Windows does not rename an open file
+    written
+        .and_then(|()| std::fs::rename(&tmp, target))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
+        .map_err(io)
 }
 
 /// Per-vault capability handle store. Cleared on teardown.

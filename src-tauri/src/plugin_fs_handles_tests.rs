@@ -131,3 +131,31 @@ fn resolve_in_handle_enforces_containment_and_hazards() {
         assert!(resolve_in_handle(&dir_entry, Some("escape"), true).is_err());
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_write_keeps_the_permissions_of_the_picked_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    for want in [0o600, 0o755] {
+        let file = dir.path().join(format!("f{want:o}"));
+        fs::write(&file, "old").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(want)).unwrap();
+        replace_picked_file(&file, b"new").unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "new");
+        assert_eq!(mode(&file), want);
+    }
+    let fresh = dir.path().join("fresh");
+    replace_picked_file(&fresh, b"hi").unwrap();
+    assert_eq!(fs::read_to_string(&fresh).unwrap(), "hi");
+    // A folder in the way fails the rename; the temp file goes with it.
+    let folder = dir.path().join("folder");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("x"), "x").unwrap();
+    assert!(replace_picked_file(&folder, b"hi").is_err());
+    let names = fs::read_dir(dir.path()).unwrap().flatten();
+    assert!(!names
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .any(|n| n.starts_with(".jasper-plugin-")));
+}

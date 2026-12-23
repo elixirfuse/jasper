@@ -138,7 +138,7 @@ fn parse_frontmatter_span(idx: &LineIndex<'_>) -> Option<(String, PosSpan, usize
     None
 }
 
-fn fence_opener(trimmed_start: &str) -> Option<(u8, usize)> {
+pub(crate) fn fence_opener(trimmed_start: &str) -> Option<(u8, usize)> {
     let b = trimmed_start.as_bytes();
     let ch = *b.first()?;
     if ch != b'`' && ch != b'~' {
@@ -154,7 +154,7 @@ fn fence_opener(trimmed_start: &str) -> Option<(u8, usize)> {
     Some((ch, len))
 }
 
-fn is_fence_closer(trimmed_start: &str, ch: u8, min_len: usize) -> bool {
+pub(crate) fn is_fence_closer(trimmed_start: &str, ch: u8, min_len: usize) -> bool {
     let b = trimmed_start.as_bytes();
     let len = b.iter().take_while(|&&c| c == ch).count();
     len >= min_len && trimmed_start[len..].trim().is_empty()

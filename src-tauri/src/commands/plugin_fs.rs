@@ -2,7 +2,6 @@
 //! (`jasper.fs.pickFile`, `jasper.fs.pickDirectory`). Rules live in
 //! [`crate::plugin_fs_handles`].
 
-use std::io::Write;
 use std::path::PathBuf;
 
 use jasper_core::security::single_line_display;
@@ -14,7 +13,8 @@ use super::helpers::blocking;
 use super::plugin_exec::base64_decode;
 use super::plugins::base64_encode;
 use crate::plugin_fs_handles::{
-    resolve_in_handle, FsHandleDescriptor, HandleKind, MAX_HANDLE_IO_BYTES, MAX_HANDLE_LIST_ENTRIES,
+    replace_picked_file, resolve_in_handle, FsHandleDescriptor, HandleKind, MAX_HANDLE_IO_BYTES,
+    MAX_HANDLE_LIST_ENTRIES,
 };
 use crate::session::{Session, VaultSession};
 use crate::VaultError;
@@ -265,23 +265,7 @@ pub async fn plugin_fs_handle_write(
             )));
         }
         let target = resolve_in_handle(&entry, rel_path.as_deref(), true)?;
-        let parent = target.parent().ok_or(VaultError::OutsideVault)?;
-        let tmp = parent.join(format!(".jasper-plugin-{}", crate::fsio::tmp_suffix()));
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-            .map_err(|e| VaultError::Io(e.to_string()))?;
-        if let Err(e) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(VaultError::Io(e.to_string()));
-        }
-        drop(file);
-        std::fs::rename(&tmp, &target)
-            .inspect_err(|_| {
-                let _ = std::fs::remove_file(&tmp);
-            })
-            .map_err(|e| VaultError::Io(e.to_string()))
+        replace_picked_file(&target, &bytes)
     })
     .await
 }

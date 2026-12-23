@@ -481,15 +481,16 @@ fn handle_second_instance<R: Runtime>(app: &tauri::AppHandle<R>, argv: Vec<Strin
     let outcome = cli::dispatch_request(&cfg, &request, &cwd, active_id.as_deref());
     match outcome {
         cli::DispatchOutcome::Events(events) => {
-            let emitter = AppEmitter::new(app.clone());
+            let emitter = AppEmitter::for_batch(app.clone(), &events);
             for (name, payload) in &events {
                 cli::CliEmitter::emit(&emitter, name, payload);
             }
         }
         // No stdout/stderr channel back to the launching process for a
-        // second-instance re-launch (unlike the socket daemon's reply line) —
-        // nothing else to surface.
-        cli::DispatchOutcome::Message(_) => {}
+        // second-instance re-launch (unlike the socket daemon's reply line), so
+        // a refusal only reaches the app log. A plain relaunch is no request.
+        cli::DispatchOutcome::Message(_) if request == cli::CliRequest::None => {}
+        cli::DispatchOutcome::Message(m) => eprintln!("[cli] {m}"),
         // A relaunch `jasper append ...` still applies; there is no reply
         // channel, so the result only goes to stderr.
         cli::DispatchOutcome::Op(op) => {

@@ -96,3 +96,68 @@ async fn read_header_rejects_overlarge() {
     let r = read_header(&mut cursor).await;
     assert!(matches!(r, Err(FramingError::HeaderTooLarge)));
 }
+
+#[test]
+fn each_request_chooses_its_window_afresh() {
+    use super::daemon::batch_target;
+    // Vault B is in window `w2`; everything else goes to the focused window.
+    let resolve = |name: &str, payload: &str| match (name, payload) {
+        ("cli://open-vault", "\"b\"") => "w2".to_owned(),
+        _ => "main".to_owned(),
+    };
+    let open_file = ("cli://open-file", "{}".to_owned());
+    let to_b = [("cli://open-vault", "\"b\"".to_owned()), open_file.clone()];
+    assert_eq!(batch_target(&to_b, resolve), "w2");
+    assert_eq!(batch_target(&[open_file], resolve), "main");
+    assert_eq!(batch_target(&[], resolve), "main");
+}
+
+#[test]
+fn a_session_reads_the_settings_as_they_are_now() {
+    use super::daemon::connection::session_config;
+    use crate::config::{GlobalConfig, VaultEntry};
+    let config = std::sync::Mutex::new(GlobalConfig {
+        cli: true,
+        ..Default::default()
+    });
+    assert!(session_config(&config).unwrap().vaults.is_empty());
+    let added = VaultEntry {
+        path: "/v/new".into(),
+        ts: 0,
+        open: false,
+        temporary: false,
+    };
+    config.lock().unwrap().vaults.insert("new".into(), added);
+    assert!(session_config(&config).unwrap().vaults.contains_key("new"));
+    config.lock().unwrap().cli = false;
+    assert!(session_config(&config).is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn install_symlink_replaces_only_a_jasper_link() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("jasper-app");
+    std::fs::write(&exe, "bin").unwrap();
+    let target = dir.path().join("jasper");
+
+    // Left behind by an app that was moved or deleted.
+    symlink("/gone/Jasper.app/Contents/MacOS/jasper", &target).unwrap();
+    install_symlink(&exe, &target).unwrap();
+    assert_eq!(std::fs::read_link(&target).unwrap(), exe);
+    // A live one is replaced too.
+    install_symlink(&exe, &target).unwrap();
+
+    std::fs::remove_file(&target).unwrap();
+    symlink("/gone/bin/other-tool", &target).unwrap();
+    let err = install_symlink(&exe, &target).unwrap_err();
+    assert!(err.contains("not a Jasper binary"), "{err}");
+    assert!(target.symlink_metadata().unwrap().is_symlink());
+
+    std::fs::remove_file(&target).unwrap();
+    std::fs::write(&target, "mine").unwrap();
+    let err = install_symlink(&exe, &target).unwrap_err();
+    assert!(err.contains("not a symlink"), "{err}");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine");
+}

@@ -605,9 +605,13 @@ async function handleEditorPaste(leafId, payload) {
 // off-screen lines, so the old text-node walk found nothing for long docs;
 // route through the CM handle's scrollToLine instead (search-result / backlink
 // jump-to-line). No-op when no editor is mounted (reading/graph view).
-function _scrollEditorToLine(lineNo, leafId) {
+// scrollToLine focuses that editor; `keepFocus` gives the focus back.
+function _scrollEditorToLine(lineNo, leafId, keepFocus) {
   const handle = editorHandles.get(leafId);
-  if (handle && handle.scrollToLine) handle.scrollToLine(lineNo);
+  if (!handle || !handle.scrollToLine) return;
+  const focused = document.activeElement;
+  handle.scrollToLine(lineNo);
+  if (keepFocus && document.activeElement !== focused) focused?.focus?.();
 }
 
 // The same note open in another pane keeps its own copy of the text, and the

@@ -177,6 +177,24 @@ window._reconfigurePluginEditorExtensions = (exts) => {
   ed.transaction({ changes: [{ from: { line: 4, ch: 0 }, to: { line: 4, ch: 5 }, insert: 'Hi' }] });
   assert('editor.transaction applies CM change specs with Pos', ed.getLine(4) === 'Hi Jasper');
 
+  {
+    // Selections in a transaction name positions in the text it makes.
+    const before = ed.getValue();
+    const at = (line, ch) => ({ line, ch });
+    const cursor = () => JSON.stringify(ed.listSelections().map(s => [s.anchor.line, s.anchor.ch, s.head.line, s.head.ch]));
+    ed.setValue('ab');
+    ed.transaction({ changes: [{ from: at(0, 2), text: '\nnew line' }], selection: { from: at(1, 8) } });
+    assert('transaction selection counts text it inserts', cursor() === '[[1,8,1,8]]', cursor());
+    ed.setValue('one two');
+    ed.transaction({ changes: [{ from: at(0, 0), text: '# ' }], selection: { from: at(0, 0) }, selections: [{ from: at(0, 2), to: at(0, 5) }] });
+    assert('transaction selections takes {from, to} and wins over selection', ed.getSelection() === 'one', cursor());
+    ed.setValue('x y');
+    ed.setSelection(at(0, 2), at(0, 3));
+    ed.transaction({ replaceSelection: 'long', changes: [{ from: at(0, 0), text: '>> ' }] });
+    assert('transaction joins replaceSelection with changes', ed.getValue() === '>> x long' && cursor() === '[[0,9,0,9]]', ed.getValue() + cursor());
+    ed.setValue(before);
+  }
+
   // editorCallback / editorCheckCallback
   let ranCb = false;
   app.commands.addCommand({
@@ -218,6 +236,51 @@ window._reconfigurePluginEditorExtensions = (exts) => {
   document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   assert('EditorSuggest Enter inserts chosen suggestion & closes',
     ed.getValue() === 'Ping @alice ' && suggest.isOpen === false);
+
+  {
+    // An answer that comes after the popover was closed, or after the plugin
+    // was unloaded, must not open it.
+    let answer;
+    suggest.getSuggestions = () => new Promise(r => { answer = r; });
+    const ask = async () => {
+      ed.setValue('Ping @al');
+      ed.setCursor({ line: 0, ch: 8 });
+      const pending = suggest.trigger(ed, mdView.file, false);
+      return async () => { answer(['alice']); await pending; return suggest.isOpen; };
+    };
+    let finish = await ask();
+    suggest.close();
+    assert('EditorSuggest stays closed when suggestions arrive after close()', (await finish()) === false);
+    finish = await ask();
+    assert('EditorSuggest opens when they arrive in time', (await finish()) === true);
+    app.workspace.editorSuggest.removeSuggest(suggest);
+    assert('removing a suggest closes its popover', suggest.isOpen === false && !suggest.suggestEl.isConnected);
+    finish = await ask();
+    app.workspace.editorSuggest.addSuggest(suggest);
+    app.workspace.editorSuggest.removeSuggest(suggest);
+    assert('a removed suggest does not open later', (await finish()) === false);
+    app.workspace.editorSuggest.addSuggest(suggest);
+  }
+  {
+    const at = (line, ch) => ({ line, ch });
+    assert('editor.getDoc returns the editor', ed.getDoc() === ed);
+    ed.setValue('a\n\nb\nc');
+    ed.setSelection(at(0, 0), at(2, 1));
+    const readLines = [];
+    ed.processLines((n, text) => { readLines.push(n); return text.toUpperCase(); },
+      (n, text, value) => ({ from: at(n, 0), to: at(n, text.length), text: '- ' + value }));
+    assert('editor.processLines edits the selected lines in one go', ed.getValue() === '- A\n\n- B\nc' && readLines.join() === '0,2', ed.getValue());
+    ed.undo();
+    assert('editor.processLines is one undo step', ed.getValue() === 'a\n\nb\nc', ed.getValue());
+    ed.setCursor(at(1, 0));
+    ed.processLines(() => null, (n, _t, value) => ({ from: at(n, 0), text: String(value) }));
+    assert('editor.processLines acts on a lone blank line', ed.getValue() === 'a\nnull\nb\nc', ed.getValue());
+    ed.exec('goDown');
+    ed.exec('swapLineUp');
+    ed.exec('goUp');
+    ed.exec('deleteLine');
+    assert('editor.exec moves the cursor and lines', ed.getValue() === 'b\nnull\nc', ed.getValue());
+  }
 
   p.unload();
   assert('Plugin unload removes CM6 extension from live editor',

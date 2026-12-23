@@ -77,12 +77,32 @@ class FileView extends ItemView {
   async onLoadFile(file) { this.file = file || null; }
   async onUnloadFile(_file) {}
   async onRename(file) { this.file = file || this.file; }
+  // onUnloadFile is due once for every file loaded, before the next file and
+  // before onClose. Subclasses replace onLoadFile/onUnloadFile, often without
+  // super, so the pairing is kept here.
+  async _loadFile(file) {
+    if (this._openedFile && this._openedFile !== file) {
+      const wasLoaded = this._loaded;
+      if (this._saveTimer) await this.save(); // a failed save keeps the old file and its text
+      await this._unloadFile();
+      if (wasLoaded && !this._loaded) return; // closed meanwhile
+    }
+    this.file = file || null;
+    this._openedFile = this.file;
+    await this.onLoadFile(file);
+  }
+  // Null when there is nothing to wait for.
+  _unloadFile() {
+    const file = this._openedFile;
+    this._openedFile = null;
+    return file && this.onUnloadFile !== FileView.prototype.onUnloadFile ? this.onUnloadFile(file) : null;
+  }
   getDisplayText() { return this.file ? this.file.basename : 'No file'; }
   getState() { return { file: this.file?.path || null }; }
   async setState(state, result) {
     if (state && typeof state.file === 'string' && this.app?.vault) {
       const f = this.app.vault.getAbstractFileByPath(state.file);
-      if (f instanceof TFile) await this.onLoadFile(f);
+      if (f instanceof TFile) await this._loadFile(f);
     }
     return super.setState(state, result);
   }
@@ -120,7 +140,7 @@ class TextFileView extends EditableFileView {
     clearTimeout(this._saveTimer);
     this._saveTimer = null;
     delete this._saveBy;
-    if (!this.file || !this.app?.vault) return;
+    if (!this.file || !this.app?.vault || this._textDropped) return;
     const text = this.getViewData();
     const tab = this._hostTab();
     if (tab) {
@@ -208,7 +228,7 @@ class MarkdownView extends TextFileView {
   get file() {
     const tab = this._jasperTab();
     if (tab?.path && this.app?.vault) {
-      return new TFile(this.app.vault, tab.path);
+      return _heldFile(this.app.vault, tab.path);
     }
     return this._file || null;
   }
@@ -340,7 +360,7 @@ class WorkspaceLeaf {
         const v = new View(this);
         v.getViewType = () => tab.type;
         v.getDisplayText = () => tab.title || tab.type;
-        v.file = tab.path && this.app?.vault ? new TFile(this.app.vault, tab.path) : null;
+        v.file = tab.path && this.app?.vault ? _heldFile(this.app.vault, tab.path) : null;
         return v;
       }
     }
@@ -391,12 +411,31 @@ class WorkspaceLeaf {
       await this._openFileDetached(file, path, openState);
       return;
     }
-    if (typeof openFileInEditor === 'function') {
-      const name = path.split('/').pop().replace(/\.md$/i, '');
-      openFileInEditor(name, path, openState?.eState?.line || null);
-    } else if (this._view instanceof FileView) {
-      await this._view.onLoadFile(file instanceof TFile ? file : new TFile(this.app?.vault, path));
+    // A sidebar leaf that shows a file view gets the file itself.
+    if (this._side && this._view instanceof FileView) {
+      await this._view._loadFile(file instanceof TFile ? file : _heldFile(this.app?.vault, path));
+      return;
     }
+    if (typeof openFileInEditor !== 'function') return;
+    const eState = openState?.eState || {};
+    const name = path.split('/').pop().replace(/\.md$/i, '');
+    // eState.line counts from 0, the editor's lines from 1.
+    await openFileInEditor(name, path, Number.isInteger(eState.line) ? eState.line + 1 : null,
+      { leafId: this._jasperLeafId, active: openState?.active });
+    if (eState.subpath) this._goToSubpath(path, String(eState.subpath).replace(/^#/, ''), openState.active === false);
+  }
+  // As a click on a [[Note#Heading]] link does (editor_ui.js openWikilink).
+  _goToSubpath(path, subpath, keepFocus) {
+    const jLeaf = this._jasperLeafId ? findNodeById(state.workspace.root, this._jasperLeafId) : null;
+    const tab = jLeaf?.tabs.find(t => t.id === jLeaf.activeTabId);
+    if (tab?.path !== path || tab.type !== 'md') return;
+    if (tab.readingView) {
+      tab._pendingSubpath = subpath;
+      _scrollReadingSubpath(tab, jLeaf.id);
+      return;
+    }
+    const line = _subpathLine(tab.content, subpath);
+    if (line) _scrollEditorToLine(line, jLeaf.id, keepFocus);
   }
   // Load into this leaf, as Obsidian does for any leaf. Handing a detached
   // leaf's file to openFileInEditor replaced the note in the user's pane.
@@ -405,7 +444,7 @@ class WorkspaceLeaf {
     const f = file instanceof TFile ? file
       : (vault?.getAbstractFileByPath?.(path) || (typeof _heldFile === 'function' ? _heldFile(vault, path) : new TFile(vault, path)));
     if (this._view instanceof FileView) {
-      await this._view.onLoadFile(f);
+      await this._view._loadFile(f);
       return;
     }
     const ext = String(f.extension || '').toLowerCase();
@@ -601,7 +640,7 @@ class CanvasFileNode {
       }
     }
     const info = typeof getFrontMatterInfo === 'function' ? getFrontMatterInfo(text) : null;
-    return info?.exists && Number.isInteger(info.contentStart?.offset) ? text.slice(info.contentStart.offset) : text;
+    return info?.exists ? text.slice(info.contentStart) : text;
   }
   detach() {
     this._renderGen++;

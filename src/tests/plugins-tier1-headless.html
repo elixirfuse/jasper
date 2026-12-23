@@ -291,6 +291,21 @@ window.__TAURI__ = { event: { listen: () => Promise.resolve(() => {}) }, window:
     assert('processFrontMatter removes frontmatter when emptied', files.get('Beta.md').startsWith('# H2'));
     assert('MetadataCache triggers changed on file modify', changedFiles.includes('Beta.md'));
 
+    // A save must not requote what it did not change, and must quote text that
+    // would come back as another type.
+    {
+      const plain = 'due: 2026-12-31\nat: 2026-12-31T10:00:00\ntime: 10:30\nok: yes\nlist:\n  - 2026-01-01\n';
+      assert('stringifyYaml keeps dates, times and yes unquoted', stringifyYaml(parseYaml(plain)) === plain, stringifyYaml(parseYaml(plain)));
+      const tricky = { a: '012', b: 'true', c: 'null', d: '0x1f', e: '1e3', f: '~', g: '', h: '12', i: 12, j: true, k: null };
+      assert('stringifyYaml round-trips text that looks like another type',
+        JSON.stringify(parseYaml(stringifyYaml(tricky))) === JSON.stringify(tricky), stringifyYaml(tricky));
+      assert('stringifyYaml writes a Date as ISO text',
+        stringifyYaml({ d: new Date(Date.UTC(2026, 0, 2)) }) === 'd: 2026-01-02T00:00:00.000Z\n');
+      files.set('Beta.md', '---\ndue: 2026-12-31\n---\n# H2\n');
+      await app.fileManager.processFrontMatter(new TFile(app.vault, 'Beta.md'), (fm) => { fm.done = false; });
+      assert('processFrontMatter leaves a date alone', files.get('Beta.md') === '---\ndue: 2026-12-31\ndone: false\n---\n# H2\n', files.get('Beta.md'));
+    }
+
     // promptForDeletion respects cancel & delete
     window.confirm = () => false;
     const cancelled = await app.fileManager.promptForDeletion(new TFile(app.vault, 'Beta.md'));

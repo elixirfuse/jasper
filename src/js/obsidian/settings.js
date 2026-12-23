@@ -373,6 +373,10 @@ class ColorComponent {
   }
   getValue() { return this.inputEl.value; }
   setValue(v) { this.inputEl.value = v; return this; }
+  getValueRgb() {
+    const [r, g, b] = [1, 3, 5].map(i => parseInt(this.getValue().slice(i, i + 2), 16));
+    return { r, g, b };
+  }
   setDisabled(disabled) { this.disabled = !!disabled; this.inputEl.disabled = this.disabled; return this; }
   onChange(cb) {
     this.inputEl.addEventListener('input', () => cb(this.getValue()));

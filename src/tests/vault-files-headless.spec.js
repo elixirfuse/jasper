@@ -287,3 +287,235 @@ test('adapter changes to one path run in call order (append, write, mkdir)', asy
   });
   expect(r).toEqual({ failed: [], text: '1234', bad: 'EISDIR', top: true, queues: 0 });
 });
+
+// Dataview, Tasks and Omnisearch key their index by TFile.path and read the
+// cache right after 'rename'.
+test('a rename moves cached metadata and links, for a file and for a folder', async ({ page }) => {
+  await freshApp(page, [...LIST, 'Projects/subway.md']);
+  const r = await page.evaluate(async () => {
+    const app = window.__pluginApp;
+    const v = app.vault;
+    const mc = app.metadataCache;
+    const dto = (link) => ({ headings: [{ heading: 'H', level: 1 }], links: link ? [{ link, original: `[[${link}]]` }] : [] });
+    mc._loadSnapshot({
+      files: { 'Top.md': dto('Alpha'), 'Projects/Alpha.md': dto('Beta'), 'Projects/sub/Beta.md': dto('Nope'), 'Projects/subway.md': dto() },
+      fileStats: { 'Projects/Alpha.md': { ctime: 1, mtime: 2, size: 3 }, 'Projects/sub/Beta.md': { ctime: 4, mtime: 5, size: 6 } },
+      resolvedLinks: { 'Top.md': { 'Projects/Alpha.md': 1 }, 'Projects/Alpha.md': { 'Projects/sub/Beta.md': 2 } },
+      unresolvedLinks: { 'Projects/sub/Beta.md': { Nope: 1 } },
+    });
+    // The backend rewrote the links; its cache has the new text of Top.md.
+    const asked = [];
+    api.getFileCachedMetadata = async rel => {
+      asked.push(rel);
+      return rel === 'Top.md' ? { cache: dto('Gamma'), resolved: { 'Projects/Gamma.md': 1 }, unresolved: {} } : { cache: null };
+    };
+    const seen = [];
+    v.on('rename', (f, old) => seen.push([f.path, old, !!mc.getFileCache(f), mc.getCache(old), f.stat.size]));
+    const alpha = v.getAbstractFileByPath('Projects/Alpha.md');
+    await v.rename(alpha, 'Projects/Gamma.md');
+    v._noteRenamed('Projects/Alpha.md', 'Projects/Gamma.md'); // the event for the same rename
+    await new Promise(res => setTimeout(res, 20));
+    const afterFile = {
+      asked: [...asked],
+      top: mc.getCache('Top.md').links[0].link,
+      backlinks: [...mc.getBacklinksForFile(alpha).data.keys()],
+      resolved: JSON.parse(JSON.stringify(mc.resolvedLinks)),
+      stat: mc._fileStats.has('Projects/Alpha.md') || !mc._fileStats.has('Projects/Gamma.md'),
+    };
+    await v.rename(v.getAbstractFileByPath('Projects/sub'), 'Archive');
+    await new Promise(res => setTimeout(res, 20));
+    return {
+      afterFile, seen,
+      beta: [!!mc.getCache('Archive/Beta.md'), mc.getCache('Projects/sub/Beta.md'), mc._fileStats.get('Archive/Beta.md')?.size],
+      sibling: !!mc.getCache('Projects/subway.md'),
+      resolved: JSON.parse(JSON.stringify(mc.resolvedLinks)),
+      unresolved: JSON.parse(JSON.stringify(mc.unresolvedLinks)),
+    };
+  });
+  expect(r.afterFile).toEqual({
+    asked: ['Top.md'],
+    top: 'Gamma',
+    backlinks: ['Top.md'],
+    resolved: { 'Top.md': { 'Projects/Gamma.md': 1 }, 'Projects/Gamma.md': { 'Projects/sub/Beta.md': 2 } },
+    stat: false,
+  });
+  expect(r.seen).toEqual([
+    ['Projects/Gamma.md', 'Projects/Alpha.md', true, null, 3],
+    ['Archive', 'Projects/sub', false, null, 0],
+  ]);
+  expect(r.beta).toEqual([true, null, 6]);
+  expect(r.sibling).toBe(true);
+  expect(r.resolved['Projects/Gamma.md']).toEqual({ 'Archive/Beta.md': 2 });
+  expect(r.unresolved).toEqual({ 'Archive/Beta.md': { Nope: 1 } });
+});
+
+test('deleting a folder drops the cached metadata of every note in it', async ({ page }) => {
+  await freshApp(page, [...LIST, 'Projects/subway.md']);
+  const r = await page.evaluate(async () => {
+    const app = window.__pluginApp;
+    const mc = app.metadataCache;
+    const paths = ['Top.md', 'Projects/Alpha.md', 'Projects/sub/Beta.md', 'Projects/subway.md'];
+    mc._loadSnapshot({
+      files: Object.fromEntries(paths.map(p => [p, { headings: [] }])),
+      resolvedLinks: { 'Top.md': { 'Projects/sub/Beta.md': 1, 'Projects/Alpha.md': 1 } },
+    });
+    const beta = app.vault.getAbstractFileByPath('Projects/sub/Beta.md');
+    const dropped = [];
+    mc.on('deleted', f => dropped.push(f === beta ? 'held Beta' : f.path));
+    await app.vault.delete(app.vault.getAbstractFileByPath('Projects/sub'), true);
+    return { left: mc.getCachedFiles().sort(), dropped, links: { ...mc.resolvedLinks['Top.md'] } };
+  });
+  expect(r).toEqual({
+    left: ['Projects/Alpha.md', 'Projects/subway.md', 'Top.md'],
+    dropped: ['held Beta'],
+    links: { 'Projects/Alpha.md': 1 },
+  });
+});
+
+// Cases and answers from link_resolver.rs, which the app's own links follow.
+test('getFirstLinkpathDest finds partial paths, and forgets them on a rename', async ({ page }) => {
+  await freshApp(page, ['Home.md', 'Projects/', 'Projects/Deep/', 'Projects/Deep/Spec.md', 'Archive/Old/Deep/Spec.md',
+    'x/art/Plan.canvas', 'x/art/Plan.md', 'v/notes/release.notes.md', 'z/notes/Release.md', 'a/notes/Release.md']);
+  const r = await page.evaluate(async () => {
+    const app = window.__pluginApp;
+    const mc = app.metadataCache;
+    const to = (link, src = '') => mc.getFirstLinkpathDest(link, src)?.path ?? null;
+    const out = {
+      links: ['Deep/Spec', 'deep/spec.md', 'Deep/Spec#H|x', 'eep/Spec', 'Nope/Home', 'Projects/Deep/Spec', 'art/Plan', 'art/Plan.canvas',
+        'notes/release.notes', 'notes/Release', 'Spec'].map(l => to(l)),
+    };
+    mc._indexLocal('Home.md', 'See [[Deep/Spec]] and [[eep/Spec]]');
+    out.resolved = { ...mc.resolvedLinks['Home.md'] };
+    out.unresolved = { ...mc.unresolvedLinks['Home.md'] };
+    await app.vault.rename(app.vault.getAbstractFileByPath('Projects/Deep'), 'Projects/Flat');
+    out.renamed = [to('Deep/Spec'), to('Flat/Spec')];
+    app._fileList.push('New/Page.md');
+    out.added = to('New/Page');
+    return out;
+  });
+  expect(r).toEqual({
+    links: ['Projects/Deep/Spec.md', 'Projects/Deep/Spec.md', 'Projects/Deep/Spec.md', null, null, 'Projects/Deep/Spec.md',
+      'x/art/Plan.md', 'x/art/Plan.canvas', 'v/notes/release.notes.md', 'a/notes/Release.md', 'Projects/Deep/Spec.md'],
+    resolved: { 'Projects/Deep/Spec.md': 1 },
+    unresolved: { 'eep/Spec': 1 },
+    renamed: ['Archive/Old/Deep/Spec.md', 'Projects/Flat/Spec.md'],
+    added: 'New/Page.md',
+  });
+});
+
+// The backend's read_file refuses bytes that are not UTF-8.
+const BINARY_DISK = () => {
+  const disk = window.__disk;
+  const asBytes = v => (typeof v === 'string' ? new TextEncoder().encode(v) : v);
+  api.readFile = async rel => {
+    if (!disk.has(rel)) throw { code: 'NotFound', message: 'not found' };
+    const v = disk.get(rel);
+    return typeof v === 'string' ? v : new TextDecoder('utf-8', { fatal: true }).decode(v);
+  };
+  api.readFileBinary = async rel => {
+    if (!disk.has(rel)) throw { code: 'NotFound', message: 'not found' };
+    return asBytes(disk.get(rel)).slice();
+  };
+  api.createAttachment = async (rel, bytes) => { disk.set(rel, bytes); return { rel_path: rel }; };
+  api.writeFileBinary = async (rel, bytes) => { disk.set(rel, bytes); };
+  window.__png = new Uint8Array([0x89, 0x50, 0xff, 0x00, 0xfe]);
+  disk.set('Projects/pic.png', window.__png);
+};
+
+test('copy works on images and folders, and never replaces through vault.copy', async ({ page }) => {
+  await freshApp(page, [...LIST, 'Projects/pic.png']);
+  await page.evaluate(BINARY_DISK);
+  const r = await page.evaluate(async () => {
+    const v = window.__pluginApp.vault;
+    const disk = window.__disk;
+    const at = p => (disk.get(p) instanceof Uint8Array ? [...disk.get(p)] : disk.get(p));
+    const code = p => p.then(f => f?.path || 'ok', e => String(e.message || e.code || e));
+    const pic = v.getAbstractFileByPath('Projects/pic.png');
+    const out = {};
+    out.vault = [await code(v.copy(pic, 'copy.png')), at('copy.png')];
+    out.adapter = [await code(v.adapter.copy('Projects/pic.png', 'two.png')), at('two.png')];
+    out.note = [await code(v.copy(v.getAbstractFileByPath('Top.md'), 'Top 2.md')), at('Top 2.md'), !!v.getFileByPath('Top 2.md')];
+    out.existing = [await code(v.copy(pic, 'Top.md')), at('Top.md')];
+    out.folder = [await code(v.copy(v.getAbstractFileByPath('Projects'), 'Again')), at('Again/pic.png'), at('Again/sub/Beta.md')];
+    out.inside = await code(v.copy(v.getAbstractFileByPath('Projects'), 'Projects/sub/Again'));
+    // Node's copyFile replaces the target.
+    await v.adapter.copy('Top.md', 'Projects/Alpha.md');
+    out.over = at('Projects/Alpha.md');
+    return out;
+  });
+  const png = [0x89, 0x50, 0xff, 0x00, 0xfe];
+  expect(r).toEqual({
+    vault: ['copy.png', png],
+    adapter: ['ok', png],
+    note: ['Top 2.md', 'text', true],
+    existing: ['File already exists: Top.md', 'text'],
+    folder: ['Again', png, 'text'],
+    inside: 'Cannot copy a folder into itself.',
+    over: 'text',
+  });
+});
+
+test('adapter.process, appendBinary, trashLocal and trashSystem', async ({ page }) => {
+  await freshApp(page, [...LIST, 'Projects/pic.png']);
+  await page.evaluate(BINARY_DISK);
+  const r = await page.evaluate(async () => {
+    const v = window.__pluginApp.vault;
+    const a = v.adapter;
+    const code = p => p.then(x => x, e => e.code);
+    const deleted = [];
+    v.on('delete', f => deleted.push(f.path));
+    await a.mkdir('.env');
+    await a.write('.env/n.txt', '0');
+    const results = await Promise.all([1, 2, 3].map(n => a.process('.env/n.txt', t => t + n)));
+    const visible = await a.process('Top.md', t => t + '!');
+    await a.appendBinary('Projects/pic.png', new Uint8Array([7]).buffer);
+    window.__calls.length = 0;
+    const out = {
+      results, visible, top: window.__disk.get('Top.md'), pic: [...window.__disk.get('Projects/pic.png')],
+      missing: await code(a.process('Nope.md', t => t)),
+      local: await a.trashLocal('Top.md'),
+      system: await a.trashSystem('Projects/sub'),
+      gone: await a.trashSystem('Top.md'),
+      goneLocal: await code(a.trashLocal('Top.md')),
+    };
+    out.calls = window.__calls.filter(c => c[0] === 'deleteEntry').map(c => c.slice(1));
+    out.deleted = deleted;
+    return out;
+  });
+  expect(r).toEqual({
+    results: ['01', '012', '0123'], visible: 'text!', top: 'text!', pic: [0x89, 0x50, 0xff, 0x00, 0xfe, 7],
+    missing: 'ENOENT', local: undefined, system: true, gone: false, goneLocal: 'ENOENT',
+    calls: [['Top.md', 'trash'], ['Projects/sub', 'system']],
+    deleted: ['Top.md', 'Projects/sub'],
+  });
+});
+
+test('adapter.getFilePath and vault.getResourcePath are URLs a browser can load', async ({ page }) => {
+  await freshApp(page, []);
+  const r = await page.evaluate(() => {
+    const app = window.__pluginApp;
+    const { TFile } = window.__obsidianModule;
+    const a = app.vault.adapter;
+    const file = new TFile(app.vault, 'My #1/50% a?.png');
+    app._resourceToken = 'jasper-vault://tok/';
+    const out = {
+      res: app.vault.getResourcePath(file),
+      adapterRes: a.getResourcePath('My #1/50% a?.png'),
+      posix: a.getFilePath('My #1/a b.png'),
+      tfile: a.getFilePath(file),
+    };
+    app._vaultRoot = 'C:\\Notes dir';
+    out.windows = a.getFilePath('a b.png');
+    app._vaultRoot = '\\\\srv\\share';
+    out.unc = a.getFilePath('a.png');
+    return out;
+  });
+  expect(r).toEqual({
+    res: 'jasper-vault://tok/My%20%231/50%25%20a%3F.png',
+    adapterRes: 'jasper-vault://tok/My%20%231/50%25%20a%3F.png',
+    posix: 'file:///vault/My%20%231/a%20b.png',
+    tfile: 'file:///vault/My%20%231/50%25%20a%3F.png',
+    windows: 'file:///C:/Notes%20dir/a%20b.png',
+    unc: 'file://srv/share/a.png',
+  });
+});

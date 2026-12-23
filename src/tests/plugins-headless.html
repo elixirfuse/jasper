@@ -447,6 +447,27 @@ async function runTests() {
       'getFrontMatterInfo returns exists=false for empty string',
       getFrontMatterInfo('').exists === false
     );
+    // Plugins slice with these: contentStart, from and to are offsets.
+    const info = (t) => { const i = getFrontMatterInfo(t); return [t.slice(i.contentStart), t.slice(i.from, i.to), i.exists]; };
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const cases = {
+      plain: ['---\ntitle: Test\n---\n\nContent', ['\nContent', 'title: Test\n', true]],
+      crlf: ['---\r\na: 1\r\n---\r\nBody', ['Body', 'a: 1\r\n', true]],
+      noBody: ['---\na: 1\n---', ['', 'a: 1\n', true]],
+      byteOrderMark: ['\uFEFF---\na: 1\n---\nBody', ['Body', 'a: 1\n', true]],
+      emptyBlock: ['---\n---\nBody', ['Body', '', true]],
+      absent: ['# Hello', ['# Hello', '', false]],
+      unclosed: ['---\na: 1\n', ['---\na: 1\n', '', false]],
+      indentedFence: ['---\na: |\n  ---\n  x\n---\nBody', ['Body', 'a: |\n  ---\n  x\n', true]],
+      notFirstLine: ['\n---\na: 1\n---\n', ['\n---\na: 1\n---\n', '', false]],
+    };
+    for (const [name, [text, want]] of Object.entries(cases)) {
+      assert('getFrontMatterInfo offsets: ' + name, same(info(text), want), JSON.stringify(info(text)));
+    }
+    const src = '---\na: 1\n---\nBody';
+    const fi = getFrontMatterInfo(src);
+    assert('a rewrite with from/to keeps both fences',
+      src.slice(0, fi.from) + 'b: 2\n' + src.slice(fi.to) === '---\nb: 2\n---\nBody');
   }
 
   // ── 14. prepareFuzzySearch finds matches ───────────────────────────
@@ -457,6 +478,10 @@ async function runTests() {
 
     const noMatch = search('nothing here');
     assert('prepareFuzzySearch returns null for no match', noMatch === null);
+
+    const hits = [{ n: 'low', match: { score: 1 } }, { n: 'top', match: { score: 9 } }, { n: 'neg', match: { score: -2 } }];
+    sortSearchResults(hits);
+    assert('sortSearchResults orders by match.score, in place', hits.map(h => h.n).join() === 'top,low,neg', JSON.stringify(hits));
   }
 
   // ── 15. Metadata cache stubs exist on App ──────────────────────────
@@ -673,6 +698,22 @@ async function runTests() {
         threw404 = e;
       }
       assert('requestUrl throws on 404 by default', threw404 && threw404.status === 404);
+
+      // The promise carries its parts, and the ones nobody reads must not
+      // become unhandled rejections when the request fails.
+      const unhandled = [];
+      const onUnhandled = e => { unhandled.push(String(e.reason)); e.preventDefault(); };
+      window.addEventListener('unhandledrejection', onUnhandled);
+      const own = window.__obsidianModuleFor('some-plugin').requestUrl;
+      assert('requestUrl promise has json, text and arrayBuffer',
+        (await requestUrl('https://example.test/ok').json)?.ok === true
+          && (await own('https://example.test/ok').text) === '{"ok":true}'
+          && (await own('https://example.test/ok').arrayBuffer) instanceof ArrayBuffer);
+      const failed = await own('https://example.test/404').json.then(() => null, e => e.status);
+      await requestUrl('https://example.test/404').catch(() => {});
+      await new Promise(r => setTimeout(r, 20));
+      window.removeEventListener('unhandledrejection', onUnhandled);
+      assert('a failed request rejects only what was asked for', failed === 404 && unhandled.length === 0, unhandled.join());
 
       const noThrow = await requestUrl({ url: 'https://example.test/404', throw: false });
       assert('requestUrl({ throw: false }) returns 404 response', noThrow.status === 404);

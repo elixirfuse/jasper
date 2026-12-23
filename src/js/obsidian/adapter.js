@@ -168,7 +168,16 @@ class FileSystemAdapter {
   }
   getName() { return 'jasper-fs'; }
   getBasePath() { return this.app._vaultRoot || ''; }
-  getFilePath(file) { return file?.path || ''; }
+  // The file:// URL of a vault path (a TFile is accepted too).
+  getFilePath(path) {
+    let full = this.getFullPath(typeof path === 'string' ? path : path?.path);
+    // Windows roots: C:\Notes and \\server\share.
+    if (/^([a-z]:|\\\\)/i.test(full)) full = full.replace(/\\/g, '/');
+    const url = full.split('/')
+      .map((seg, i) => (i === 0 && /^[a-z]:$/i.test(seg) ? seg : encodeURIComponent(seg))).join('/');
+    if (url.startsWith('//')) return 'file:' + url;
+    return 'file://' + (url.startsWith('/') ? url : '/' + url);
+  }
   getFullPath(path) {
     const norm = _normVaultRel(path);
     const base = this.getBasePath().replace(/\/+$/, '');
@@ -259,6 +268,31 @@ class FileSystemAdapter {
       return this._write(norm, cur + data);
     });
   }
+  async appendBinary(path, data) {
+    const norm = _normVaultRel(path);
+    return this._inOrder(norm, async () => {
+      if (!(await this.exists(norm))) return this._writeBinary(norm, data);
+      const cur = new Uint8Array(await this.readBinary(norm));
+      const add = new Uint8Array(data);
+      const both = new Uint8Array(cur.length + add.length);
+      both.set(cur);
+      both.set(add, cur.length);
+      return this._writeBinary(norm, both.buffer);
+    });
+  }
+  // Read, edit, write, with no other adapter change to this path in between.
+  // Resolves the text written.
+  async process(path, fn, _options) {
+    const norm = _normVaultRel(path);
+    return this._inOrder(norm, async () => {
+      // vault.process also looks after a note that is open with unsaved text.
+      const vault = this.app.vault;
+      if (!_isHiddenRel(norm)) return this._wrap('open', norm, () => vault.process(vault._fileForEvent(norm), fn));
+      const text = fn(await this.read(norm));
+      await this._write(norm, text);
+      return text;
+    });
+  }
   // Recursive, like Obsidian's (Node mkdir with { recursive: true }): Iconize
   // creates `.obsidian/icons` in a vault that has no `.obsidian`. Each level
   // is created by the backend's create_folder, so every one is checked
@@ -312,6 +346,22 @@ class FileSystemAdapter {
     this._remember(norm, null);
     this._afterRemove(norm, true);
   }
+  // To the vault's .trash folder / the system trash, through the same backend
+  // delete as the two above. trashSystem answers false when it could not, and
+  // plugins then call trashLocal.
+  async trashLocal(path) { await this._trash(_normVaultRel(path), 'trash'); }
+  async trashSystem(path) {
+    try { await this._trash(_normVaultRel(path), 'system'); return true; } catch (_) { return false; }
+  }
+  async _trash(norm, mode) {
+    const full = this.getFullPath(norm);
+    if (!norm) throw _nodeError('EPERM', null, 'unlink', full);
+    const st = await this._diskStat(norm, 'unlink');
+    if (!st) throw _nodeError('ENOENT', null, 'unlink', full);
+    await this._wrap('unlink', norm, () => api.deleteEntry(norm, mode));
+    this._remember(norm, null);
+    this._afterRemove(norm, st.type === 'folder');
+  }
   // Visible paths: drop them from the tree and fire 'delete' like vault.delete.
   _afterRemove(norm, isFolder) {
     if (_isHiddenRel(norm)) return;
@@ -328,9 +378,16 @@ class FileSystemAdapter {
     this._seen.delete(to);
     this._forgetUnder(to);
   }
+  // Overwrites, which fs.copyFile (vault_fs_shim.js) relies on. Text goes the
+  // text way, which refreshes an open tab and may create a dot-path; the
+  // backend refuses to read anything else as text, so that is copied as bytes.
   async copy(oldPath, newPath) {
-    const data = await this.read(oldPath);
-    await this.write(newPath, data);
+    let text;
+    try { text = await this.read(oldPath); } catch (_) {
+      await this.writeBinary(newPath, await this.readBinary(oldPath));
+      return;
+    }
+    await this.write(newPath, text);
   }
   async stat(path) {
     return this._diskStat(_normVaultRel(path));

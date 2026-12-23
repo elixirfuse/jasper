@@ -47,6 +47,7 @@ class Editor {
     return Text && typeof data === 'string' ? Text.of(data.split('\n')) : null;
   }
 
+  getDoc() { return this; }
   refresh() { this.cm?.requestMeasure?.(); }
   getValue() { return this._doc()?.toString() ?? ''; }
   setValue(text) {
@@ -154,36 +155,60 @@ class Editor {
     });
   }
 
+  // `changes` name positions in the document as it is; `selection` and
+  // `selections` name positions in the document the changes make.
   transaction(tx, origin) {
     if (!this.cm || !tx) return;
-    const doc = this._doc();
+    const state = this.cm.state;
+    const doc = state.doc;
     const spec = { scrollIntoView: true };
-    const changes = [];
+    const edits = (Array.isArray(tx.changes) ? tx.changes : []).map(c => {
+      const f = _posToOffsetDoc(doc, c.from);
+      return { from: f, to: c.to ? _posToOffsetDoc(doc, c.to) : f, insert: String(c.text ?? c.insert ?? '') };
+    });
+    let changes = state.changes(edits);
     if (typeof tx.replaceSelection === 'string') {
-      const rep = this.cm.state.replaceSelection(tx.replaceSelection);
-      changes.push(rep.changes);
-      spec.selection = rep.selection;
+      const rep = state.replaceSelection(tx.replaceSelection);
+      const repChanges = state.changes(rep.changes);
+      const rest = changes.map(repChanges);
+      changes = repChanges.compose(rest);
+      if (rep.selection) spec.selection = rep.selection.map(rest);
       if (rep.effects) spec.effects = rep.effects;
     }
-    if (Array.isArray(tx.changes)) {
-      for (const c of tx.changes) {
-        const f = _posToOffsetDoc(doc, c.from);
-        const t = c.to ? _posToOffsetDoc(doc, c.to) : f;
-        changes.push({ from: f, to: t, insert: String(c.text ?? c.insert ?? '') });
-      }
-    }
-    if (changes.length) spec.changes = changes;
-    const ES = window.JasperEditor?.EditorSelection || this.cm.state.selection.constructor;
-    if (Array.isArray(tx.selections) && ES?.create && ES?.range) {
-      spec.selection = ES.create(tx.selections.map(s =>
-        ES.range(_posToOffsetDoc(doc, s.anchor), _posToOffsetDoc(doc, s.head || s.anchor))));
+    if (!changes.empty) spec.changes = changes;
+    const newDoc = changes.apply(doc);
+    // Obsidian's shape is {from, to?}; {anchor, head} was read here before.
+    const toRange = (r) => {
+      const anchor = _posToOffsetDoc(newDoc, r.from || r.anchor);
+      const end = r.to || r.head;
+      return { anchor, head: end ? _posToOffsetDoc(newDoc, end) : anchor };
+    };
+    const ES = window.JasperEditor?.EditorSelection || state.selection.constructor;
+    if (Array.isArray(tx.selections) && tx.selections.length && ES?.create && ES?.range) {
+      spec.selection = ES.create(tx.selections.map(toRange).map(r => ES.range(r.anchor, r.head)));
     } else if (tx.selection) {
-      const a = _posToOffsetDoc(doc, tx.selection.from);
-      const h = tx.selection.to ? _posToOffsetDoc(doc, tx.selection.to) : a;
-      spec.selection = { anchor: a, head: h };
+      spec.selection = toRange(tx.selection);
     }
     if (origin !== undefined) spec.userEvent = origin;
     this.cm.dispatch(spec);
+  }
+
+  // Every line the selections touch: all are read, then the changes `write`
+  // returns are made as one edit. `ignoreEmpty` (on unless false) skips blank
+  // lines, but not a lone one: it is what the user is on.
+  processLines(read, write, ignoreEmpty = true) {
+    const doc = this._doc();
+    if (!doc || !this.cm) return;
+    const lines = new Set();
+    for (const r of this.cm.state.selection.ranges) {
+      for (let n = doc.lineAt(r.from).number; n <= doc.lineAt(r.to).number; n++) lines.add(n - 1);
+    }
+    const seen = [...lines]
+      .map(line => ({ line, text: this.getLine(line) }))
+      .filter(l => !ignoreEmpty || lines.size === 1 || l.text.trim())
+      .map(l => ({ ...l, value: read(l.line, l.text) }));
+    const changes = seen.map(l => write(l.line, l.text, l.value)).filter(Boolean);
+    if (changes.length) this.transaction({ changes });
   }
 
   wordAt(pos) {
@@ -244,6 +269,15 @@ class Editor {
     const map = {
       goStart: cmds?.cursorDocStart,
       goEnd: cmds?.cursorDocEnd,
+      goUp: cmds?.cursorLineUp,
+      goDown: cmds?.cursorLineDown,
+      goLeft: cmds?.cursorCharLeft,
+      goRight: cmds?.cursorCharRight,
+      goWordLeft: cmds?.cursorGroupLeft,
+      goWordRight: cmds?.cursorGroupRight,
+      swapLineUp: cmds?.moveLineUp,
+      swapLineDown: cmds?.moveLineDown,
+      deleteLine: cmds?.deleteLine,
       newlineAndIndent: cmds?.insertNewlineAndIndent,
       indentMore: cmds?.indentMore,
       indentLess: cmds?.indentLess,

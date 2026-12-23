@@ -51,7 +51,18 @@ function parseYaml(yaml) {
 
 function stringifyYaml(obj) {
   if (window.JasperYaml && typeof window.JasperYaml.dump === 'function') {
-    return window.JasperYaml.dump(obj, { lineWidth: -1, noRefs: true });
+    // The schema parseYaml reads with, so only text it would read back as
+    // something else gets quotes. With the default one every date and time
+    // property was rewritten as '2026-12-31' on any frontmatter save.
+    const schema = window.JasperYaml.CORE_SCHEMA;
+    return window.JasperYaml.dump(obj, {
+      lineWidth: -1,
+      noRefs: true,
+      noCompatMode: true,
+      ...(schema ? { schema } : {}),
+      // That schema has no type for a Date.
+      replacer: (_key, value) => (value instanceof Date ? value.toISOString() : value),
+    });
   }
   if (!obj || typeof obj !== 'object') return '';
   return Object.entries(obj)

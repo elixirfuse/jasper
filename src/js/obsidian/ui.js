@@ -257,10 +257,7 @@ class SuggestModal extends Modal {
   _renderList() {
     this.resultContainerEl.innerHTML = '';
     if (!this._suggestions.length) {
-      const empty = document.createElement('div');
-      empty.className = 'suggestion-empty';
-      empty.textContent = this.emptyStateText;
-      this.resultContainerEl.appendChild(empty);
+      this.onNoSuggestion();
       return;
     }
     this._suggestions.forEach((item, idx) => {
@@ -272,6 +269,13 @@ class SuggestModal extends Modal {
       this.resultContainerEl.appendChild(row);
     });
   }
+  onNoSuggestion() {
+    this.resultContainerEl.innerHTML = '';
+    const empty = document.createElement('div');
+    empty.className = 'suggestion-empty';
+    empty.textContent = this.emptyStateText;
+    this.resultContainerEl.appendChild(empty);
+  }
   _setSelected(idx) {
     if (!this._suggestions.length) return;
     this._selectedIdx = Math.max(0, Math.min(idx, this._suggestions.length - 1));
@@ -280,6 +284,7 @@ class SuggestModal extends Modal {
     rows[this._selectedIdx]?.scrollIntoView?.({ block: 'nearest' });
   }
   _handleKeydown(e) {
+    if (e.isComposing || e.keyCode === 229) return; // as in PopoverSuggest._handleKey
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       if (this._suggestions.length) this._setSelected((this._selectedIdx + 1) % this._suggestions.length);
@@ -287,12 +292,13 @@ class SuggestModal extends Modal {
       e.preventDefault();
       if (this._suggestions.length) this._setSelected((this._selectedIdx - 1 + this._suggestions.length) % this._suggestions.length);
     } else if (e.key === 'Enter') {
-      const chosen = this._suggestions[this._selectedIdx];
-      if (chosen !== undefined) {
-        e.preventDefault();
-        this.selectSuggestion(chosen, e);
-      }
+      if (this._suggestions[this._selectedIdx] !== undefined) e.preventDefault();
+      this.selectActiveSuggestion(e);
     }
+  }
+  selectActiveSuggestion(evt) {
+    const chosen = this._suggestions[this._selectedIdx];
+    if (chosen !== undefined) this.selectSuggestion(chosen, evt);
   }
   selectSuggestion(value, evt) {
     this.close();
@@ -357,6 +363,10 @@ class MenuItem {
   setIsLabel(isLabel) { this.isLabel = !!isLabel; return this; }
   setWarning(isWarning) { this.isWarning = !!isWarning; return this; }
   onClick(callback) { this._onClick = callback; return this; }
+  // setTitle also takes a DocumentFragment. Text only: both menus show labels.
+  _titleText() {
+    return this.title instanceof Node ? this.title.textContent : String(this.title ?? '');
+  }
   // Obsidian takes no argument and returns the submenu to fill. With a
   // callback the item is returned, for chaining.
   setSubmenu(cb) {
@@ -401,7 +411,8 @@ class Menu {
     return this._flatItems().map(item => {
       if (item.isSeparator) return null;
       return {
-        label: String(item.title ?? ''),
+        label: item._titleText(),
+        checked: !!item.checked,
         disabled: !!(item.disabled || item.isLabel),
         danger: !!item.isWarning,
         action: () => {
@@ -450,7 +461,7 @@ class Menu {
       }
       const titleSpan = document.createElement('span');
       titleSpan.className = 'menu-item-title';
-      titleSpan.textContent = String(item.title ?? '');
+      titleSpan.textContent = item._titleText();
       el.appendChild(titleSpan);
       if (!item.disabled && !item.isLabel) {
         el.addEventListener('click', (evt) => {
@@ -512,6 +523,7 @@ class Menu {
     this._fireHide();
     return this;
   }
+  close() { this.hide(); }
   // onHide fires once per shown menu, whichever side closed it: Menu.hide(),
   // or the host context menu dismissing itself. Redundant calls are no-ops.
   _fireHide() {

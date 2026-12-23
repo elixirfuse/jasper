@@ -230,19 +230,18 @@ registerView('empty', {
 // failed read leaves content null, so no editor mounts and nothing can save.
 function _loadMarkdownTab(leafId, tab) {
   if (tab._loading) return;
-  tab._loading = true;
-  api.readFile(tab.path)
+  tab._loading = api.readFile(tab.path)
     .then(text => {
       if (tab.content == null) tab.content = text;
-      tab._loading = false;
+      tab._loading = null;
       const leaf = findNodeById(state.workspace.root, leafId);
       if (leaf?.activeTabId === tab.id && tab.type === 'md') {
         renderEditorForActiveTab(leafId);
-        window._offerNoteToPlugins?.(leafId, tab.path);
+        return window._offerNoteToPlugins?.(leafId, tab.path);
       }
     })
     .catch(err => {
-      tab._loading = false;
+      tab._loading = null;
       showToast(I18n.t('toast.open_failed', { reason: err.message || err.code }));
     });
 }

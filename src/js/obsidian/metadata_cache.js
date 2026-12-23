@@ -149,6 +149,51 @@ class MetadataCache extends Events {
     this.trigger('resolved');
   }
 
+  // A file or folder moved: everything kept under the old path moves with it,
+  // before plugins hear 'rename' (they key by TFile.path and read the cache
+  // right then). The backend rewrote the links in other notes and the watcher
+  // hides that write, so those notes are read again from its cache. Renaming
+  // twice (the call and the event for it) finds nothing the second time.
+  _renamePath(from, to) {
+    if (!from || !to || from === to) return;
+    this._links = null;
+    const prefix = from + '/';
+    const next = p => (p === from || p.startsWith(prefix) ? to + p.slice(from.length) : null);
+    for (const map of [this._caches, this._fileStats]) {
+      for (const [p, value] of [...map]) {
+        if (next(p) === null) continue;
+        map.delete(p);
+        map.set(next(p), value);
+      }
+    }
+    const rekey = (obj) => {
+      let moved = false;
+      for (const p of Object.keys(obj)) {
+        if (next(p) === null) continue;
+        const value = obj[p];
+        delete obj[p];
+        obj[next(p)] = value;
+        moved = true;
+      }
+      return moved;
+    };
+    rekey(this.resolvedLinks);
+    rekey(this.unresolvedLinks);
+    const linking = Object.keys(this.resolvedLinks).filter(src => rekey(this.resolvedLinks[src] || {}));
+    this._refetch(linking);
+  }
+
+  async _refetch(paths) {
+    if (typeof api === 'undefined' || typeof api?.getFileCachedMetadata !== 'function') return;
+    for (const path of paths) {
+      try {
+        const dto = await api.getFileCachedMetadata(path);
+        // Nothing for this path (deleted meanwhile, not indexed) is not news.
+        if (dto?.cache) this._updateFileFromDto(path, dto);
+      } catch (_) { /* the entry we have stays */ }
+    }
+  }
+
   // Lightweight JS fallback parser for headless tests / immediate post-save
   // updates before Rust watcher settles.
   _indexLocal(path, content) {
@@ -179,8 +224,9 @@ class MetadataCache extends Events {
           cache.frontmatter = parsed;
         }
       } catch (_) {}
-      const endLine = fmInfo.contentStart?.line ? Math.max(0, fmInfo.contentStart.line - 2) : 0;
-      const fmPos = _span(0, 0, 0, endLine, (lines[endLine] || '').length, fmInfo.to || 0);
+      // The span ends with the closing `---` line, which starts at `to`.
+      const endLine = lineOffsets.indexOf(fmInfo.to);
+      const fmPos = _span(0, 0, 0, endLine, lines[endLine].length, lineOffsets[endLine] + lines[endLine].length);
       cache.frontmatterPosition = fmPos;
       sections.push({ type: 'yaml', position: fmPos });
       startLine = Math.min(lines.length, endLine + 1);
@@ -326,38 +372,59 @@ class MetadataCache extends Events {
     if (!raw || _isUriLike(raw)) return null;
 
     const clean = raw.replace(/^\/+/, '');
-    const files = (this.app._fileList || []).filter(p => !p.endsWith('/'));
-    if (!files.length) return null;
-
+    const index = this._linkIndex();
     const lower = clean.toLowerCase();
-    const lowerMd = lower.endsWith('.md') ? lower : lower + '.md';
-
-    // 1. Exact path match
-    for (const p of files) {
-      const pl = p.toLowerCase();
-      if (pl === lower || pl === lowerMd) return _heldFile(this.app.vault, p);
+    const first = (key) => index.exact.get(key) ?? index.exact.get(key + '.md');
+    // 1. Exact path match, 2. relative to the source's folder
+    let hit = first(lower);
+    if (hit === undefined && sourcePath && sourcePath.includes('/')) {
+      hit = first(sourcePath.slice(0, sourcePath.lastIndexOf('/') + 1).toLowerCase() + lower);
     }
-
-    // 2. Relative to sourcePath folder
-    if (sourcePath && sourcePath.includes('/')) {
-      const dir = sourcePath.slice(0, sourcePath.lastIndexOf('/') + 1).toLowerCase();
-      for (const p of files) {
-        const pl = p.toLowerCase();
-        if (pl === dir + lower || pl === dir + lowerMd) return _heldFile(this.app.vault, p);
-      }
-    }
-
     // 3. Basename / stem match (shortest path wins)
-    const candidates = files.filter(p => {
-      const base = p.split('/').pop().toLowerCase();
-      const stem = base.endsWith('.md') ? base.slice(0, -3) : base;
-      return base === lower || stem === lower;
-    });
-    if (candidates.length) {
-      candidates.sort((a, b) => a.length - b.length || a.localeCompare(b));
-      return _heldFile(this.app.vault, candidates[0]);
+    if (hit === undefined) {
+      hit = (index.byName.get(lower) || []).slice().sort((a, b) => a.length - b.length || a.localeCompare(b))[0];
     }
-    return null;
+    // 4. Partial path ([[Deep/Spec]] -> Projects/Deep/Spec.md): whole trailing
+    // components, as link_resolver.rs, which the app's own links go through.
+    if (hit === undefined && lower.includes('/')) hit = this._partialPathMatch(index, '/' + lower);
+    return hit === undefined ? null : _heldFile(this.app.vault, hit);
+  }
+
+  _partialPathMatch(index, suffix) {
+    const depth = p => p.split('/').length;
+    const notMd = p => (/\.md$/i.test(p) ? 0 : 1);
+    let best;
+    index.lower.forEach((pl, i) => {
+      const dot = pl.lastIndexOf('.');
+      if (!pl.endsWith(suffix) && !(dot !== -1 && pl.slice(0, dot).endsWith(suffix))) return;
+      const p = index.files[i];
+      // Fewest folders, then notes before other files, then by name.
+      const order = best === undefined ? -1 : (depth(p) - depth(best) || notMd(p) - notMd(best) || (p < best ? -1 : 1));
+      if (order < 0) best = p;
+    });
+    return best;
+  }
+
+  // The file list prepared for lookups, kept until the list changes: replaced,
+  // grown, or renamed in place (_renamePath drops it). A scan per link made
+  // indexing one note cost links x files.
+  _linkIndex() {
+    const list = this.app._fileList || [];
+    const kept = this._links;
+    if (kept && kept.list === list && kept.len === list.length) return kept;
+    const files = list.filter(p => !p.endsWith('/'));
+    const lower = files.map(p => p.toLowerCase());
+    const exact = new Map();
+    const byName = new Map();
+    const add = (name, p) => { byName.get(name)?.push(p) ?? byName.set(name, [p]); };
+    files.forEach((p, i) => {
+      if (!exact.has(lower[i])) exact.set(lower[i], p);
+      const base = lower[i].slice(lower[i].lastIndexOf('/') + 1);
+      add(base, p);
+      if (base.endsWith('.md')) add(base.slice(0, -3), p);
+    });
+    this._links = { list, len: list.length, files, lower, exact, byName };
+    return this._links;
   }
 
   fileToLinktext(file, sourcePath = '', omitMdExtension = true) {

@@ -25,6 +25,7 @@ function showToast(msg, durationMs = 2500) {
 // RAW (unescaped) text. Escaping at the sink means a menu can gain a
 // vault-derived label (a file or tag name) without every caller having to
 // remember `_escapeHtml`.
+// `items[].checked` marks an entry that is on (plugin menus: MenuItem.setChecked).
 // opts.onHide (optional) is called once when THIS menu goes away: dismissed,
 // an item picked, or replaced by another showContextMenu call. The plugin Menu
 // shim uses it for Menu.onHide.
@@ -91,7 +92,14 @@ function showContextMenu(x, y, items, opts) {
       el.className = 'context-menu-item' + (item.danger ? ' danger' : '') + (item.disabled ? ' disabled' : '');
       const label = _escapeHtml(item.label);
       const shortcut = item.shortcut ? _escapeHtml(item.shortcut) : '';
-      el.innerHTML = `<span>${label}</span>${shortcut ? `<span class="context-menu-shortcut">${shortcut}</span>` : ''}`;
+      const check = item.checked
+        ? '<svg class="context-menu-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>'
+        : '';
+      el.innerHTML = `<span>${label}</span>${shortcut ? `<span class="context-menu-shortcut">${shortcut}</span>` : ''}${check}`;
+      if (item.checked) {
+        el.setAttribute('role', 'menuitemcheckbox');
+        el.setAttribute('aria-checked', 'true');
+      }
       if (item.disabled) {
         el.disabled = true;
         el.setAttribute('aria-disabled', 'true');

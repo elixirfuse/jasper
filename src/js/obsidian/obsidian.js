@@ -184,7 +184,7 @@ window.__obsidianModule = obsidian;
 window.__obsidianModuleFor = (pluginId) => Object.defineProperties({}, {
   ...Object.getOwnPropertyDescriptors(window.__obsidianModule),
   requestUrl: {
-    value: (opts) => _requestUrlAs(pluginId, opts),
+    value: (opts) => _withResponseParts(_requestUrlAs(pluginId, opts)),
     enumerable: true, configurable: true, writable: true,
   },
   request: {

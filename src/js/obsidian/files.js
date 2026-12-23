@@ -403,13 +403,17 @@ class Vault extends Events {
     const path = _normVaultRel(file.path);
     if (typeof _closeTabsForDeletedPath === 'function') _closeTabsForDeletedPath(path);
     const held = this._fileAt(path);
+    const files = held instanceof TFolder
+      ? [...this._tree().byPath.values()].filter(f => f instanceof TFile && f.path.startsWith(path + '/')).map(f => f.path)
+      : [path];
     if (Array.isArray(this.app._fileList)) {
       this.app._fileList = this.app._fileList.filter(p => {
         const n = _normVaultRel(p);
         return n !== path && !n.startsWith(path + '/');
       });
     }
-    this.app.metadataCache?._removeFile?.(path);
+    // A folder is not in the metadata cache; the files in it are.
+    for (const p of files) this.app.metadataCache?._removeFile?.(p);
     this.trigger('delete', held || file);
   }
   async trash(file, system) {
@@ -457,16 +461,27 @@ class Vault extends Events {
       }
       if (!found) list.push((held || file) instanceof TFolder ? normNew + '/' : normNew);
     }
+    this.app.metadataCache?._renamePath?.(oldPath, normNew);
     this.trigger('rename', held || file, oldPath);
   }
+  // `file`: a file or a folder with everything in it. Never over an existing
+  // entry (the backend would store a binary under another name instead).
   async copy(file, newPath) {
-    const data = await this.read(file);
-    const target = newPath ? _normVaultRel(newPath) : file.path.replace(/(\.\w+)$/, ' (copy)$1');
-    return await this.create(target, data);
+    const target = newPath ? _normVaultRel(newPath) : file.path.replace(/(\.\w+)?$/, ' (copy)$1');
+    if (await this.adapter.exists(target)) throw new Error(`File already exists: ${target}`);
+    if (file instanceof TFolder) {
+      if (target.startsWith(file.path + '/')) throw new Error('Cannot copy a folder into itself.');
+      const folder = await this.createFolder(target);
+      for (const child of [...file.children]) await this.copy(child, `${target}/${child.name}`);
+      return folder;
+    }
+    if (/\.md$/i.test(file.path)) return this.create(target, await this.read(file));
+    return this.createBinary(target, await this.readBinary(file));
   }
   getResourcePath(file) {
     const prefix = this.app._resourceToken || '';
-    const path = (file?.path || '').replace(/^\/+/, '');
+    // A bare '#' or '?' in a file name would end the path of the URL.
+    const path = (file?.path || '').replace(/^\/+/, '').split('/').map(encodeURIComponent).join('/');
     if (prefix.includes('://')) {
       return (prefix.endsWith('/') ? prefix : prefix + '/') + path;
     }

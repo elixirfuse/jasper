@@ -2,14 +2,14 @@
 //!
 //! Clean Obsidian-only plugins are trusted without interrupting the user.
 //! Plugins with unusual, elevated, or potentially unsafe permissions — and
-//! already-trusted plugins whose `main.js` changed — open an isolated
-//! Rust-owned dialog window (`plugin-trust-*` loading static
+//! already-trusted plugins whose `main.js` or declared permissions changed — open
+//! an isolated Rust-owned dialog window (`plugin-trust-*` loading static
 //! `trust-prompt.html`). Plugins share the main window's IPC, so the prompt
 //! lives in its own restricted webview with data and wording built in Rust and
 //! authenticated by a per-prompt CSPRNG token (`docs/PLUGIN_PERMISSIONS.md`).
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{mpsc, Mutex};
 use std::time::Duration;
 
@@ -17,12 +17,13 @@ use jasper_core::security::single_line_display;
 use serde::Serialize;
 use tauri::{AppHandle, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder};
 
-use super::plugins::{active_vault_for, pinned_hash, read_plugin_main, sha256_hex};
+use super::plugin_pin::{is_worker, PluginPin};
+use super::plugins::{active_vault_for, read_plugin_main, read_plugin_manifest};
 use crate::plugin_catalog::compat;
 use crate::plugin_catalog::permissions::{self, PermissionItem, RiskLevel};
-use crate::plugins::{load_manifest, plugins_dir, PluginManifest, MANIFEST_FILE};
+use crate::plugins::PluginManifest;
 use crate::session::Session;
-use crate::{GlobalConfig, SettingsError};
+use crate::{GlobalConfig, SettingsError, VaultError};
 
 /// Window label prefix for isolated plugin trust prompt windows.
 #[allow(dead_code)]
@@ -49,7 +50,10 @@ pub struct TrustPromptPayload {
     pub plugin_author: String,
     pub code_hash_short: String,
     pub prev_hash_short: Option<String>,
+    /// Trusted before, and `code_changed` or `permissions_changed` since.
     pub changed: bool,
+    pub code_changed: bool,
+    pub permissions_changed: bool,
     pub risk_level: RiskLevel,
     pub permissions: Vec<PermissionItem>,
     pub theme_mode: String,
@@ -142,21 +146,59 @@ fn theme_context(
     }
 }
 
+/// The pin is a digest, so the card can name the new permissions but not the
+/// old ones. The wording also has to hold for a pin from before permissions
+/// were recorded, where nothing may have changed.
+fn permissions_changed_item(manifest: &PluginManifest) -> PermissionItem {
+    let mut details = vec![if is_worker(manifest) {
+        "runs in: isolated worker".to_owned()
+    } else {
+        "runs in: main app page, not isolated".to_owned()
+    }];
+    let declared = manifest.jasper.clone().unwrap_or_default().permissions;
+    for (kind, list) in [
+        ("net", declared.net),
+        ("exec", declared.exec),
+        ("fs", declared.fs),
+    ] {
+        details.extend(
+            list.iter()
+                .map(|entry| permissions::sanitize_detail(&format!("{kind}: {entry}"))),
+        );
+    }
+    let more_count = details.len().saturating_sub(12);
+    details.truncate(12);
+    PermissionItem {
+        id: "permissions_changed".to_owned(),
+        icon: "refresh-cw".to_owned(),
+        severity: RiskLevel::High,
+        title: "Declared permissions changed".to_owned(),
+        summary: "What this plugin declares in its manifest is not what was approved on this \
+                  device. If you trust it, it gets the following:"
+            .to_owned(),
+        details,
+        more_count,
+        note: None,
+    }
+}
+
 fn build_prompt_payload(
     manifest: &PluginManifest,
-    hash: &str,
-    prev_hash: Option<&str>,
+    live: &PluginPin,
+    pinned: Option<&PluginPin>,
     mut items: Vec<PermissionItem>,
     connect: &[String],
     exec_grants: &[String],
     theme: ThemeContext,
 ) -> TrustPromptPayload {
-    let changed = prev_hash.is_some();
-    let prev_short = prev_hash.map(short_hash);
-    let curr_short = short_hash(hash);
+    let changed = pinned.is_some();
+    let code_changed = pinned.is_some_and(|p| p.main_hash != live.main_hash);
+    let permissions_changed = pinned.is_some_and(|p| p.permissions != live.permissions);
+    let prev_short = pinned.map(|p| short_hash(&p.main_hash));
+    let curr_short = short_hash(&live.main_hash);
 
     let has_elevated = items.iter().any(|i| i.severity != RiskLevel::Low);
-    if changed && !has_elevated {
+    if code_changed && !has_elevated {
         let mut details = Vec::new();
         if let Some(prev) = &prev_short {
             details.push(format!("Previous: {prev}…"));
@@ -175,6 +217,11 @@ fn build_prompt_payload(
             more_count: 0,
             note: None,
         });
+    }
+
+    if permissions_changed {
+        // First: it is the reason for the question (the sort below is stable).
+        items.insert(0, permissions_changed_item(manifest));
     }
 
     if changed && !exec_grants.is_empty() {
@@ -243,6 +290,8 @@ fn build_prompt_payload(
         code_hash_short: curr_short,
         prev_hash_short: prev_short,
         changed,
+        code_changed,
+        permissions_changed,
         risk_level,
         permissions: items,
         theme_mode: theme.theme_mode,
@@ -331,14 +380,13 @@ fn trust_with(
     let open_root = || {
         vault().ok_or_else(|| SettingsError::Io("vault id does not match the open vault".into()))
     };
-    let read = |root: &Path| {
-        read_plugin_main(root, plugin_id).map_err(|e| SettingsError::Io(e.to_string()))
-    };
+    let io = |e: VaultError| SettingsError::Io(e.to_string());
 
     let root = open_root()?;
-    let main = read(&root)?;
-    let hash = sha256_hex(&main);
-    verify_expected_hash(&hash, expected_hash)?;
+    let main = read_plugin_main(&root, plugin_id).map_err(io)?;
+    let manifest = read_plugin_manifest(&root, plugin_id).map_err(io)?;
+    let live = PluginPin::of(&main, &manifest);
+    verify_expected_hash(&live.main_hash, expected_hash)?;
 
     let (pinned, connect, exec_grants) = {
         let cfg = config.lock().unwrap_or_else(|e| e.into_inner());
@@ -355,24 +403,16 @@ fn trust_with(
             .map(|keys| keys.iter().cloned().collect())
             .unwrap_or_default();
         (
-            pinned_hash(&cfg, vault_id, plugin_id).cloned(),
+            PluginPin::stored(&cfg, vault_id, plugin_id),
             connect,
             exec_grants,
         )
     };
     // Switching a trusted plugin off and on again grants nothing new.
-    if pinned.as_deref() == Some(hash.as_str()) {
+    if pinned.as_ref() == Some(&live) {
         return Ok(true);
     }
 
-    let manifest = load_manifest(&plugins_dir(&root).join(plugin_id).join(MANIFEST_FILE))
-        .map_err(|e| SettingsError::Io(e.to_string()))?;
-    // The folder is what gets trusted, so the dialog must not name another id.
-    if manifest.id != plugin_id {
-        return Err(SettingsError::Io(
-            "plugin manifest id does not match its folder".into(),
-        ));
-    }
     let compat = compat::scan(&main, manifest.is_desktop_only);
     let report = permissions::analyze(&manifest, &main, &compat);
     let changed = pinned.is_some();
@@ -380,8 +420,8 @@ fn trust_with(
     if changed || report.requires_prompt {
         let payload = build_prompt_payload(
             &manifest,
-            &hash,
-            pinned.as_deref(),
+            &live,
+            pinned.as_ref(),
             report.items,
             &connect,
             &exec_grants,
@@ -394,18 +434,13 @@ fn trust_with(
         if open_root()? != root {
             return Err(SettingsError::Io("the vault was switched".into()));
         }
-        verify_expected_hash(&sha256_hex(&read(&root)?), Some(&hash))?;
+        if PluginPin::live(&root, plugin_id).map_err(io)? != live {
+            return Err(SettingsError::Io("plugin changed since review".into()));
+        }
     }
 
     let mut cfg = config.lock().unwrap_or_else(|e| e.into_inner());
-    cfg.trusted_plugins
-        .entry(vault_id.to_owned())
-        .or_default()
-        .insert(plugin_id.to_owned());
-    cfg.trusted_plugin_hashes
-        .entry(vault_id.to_owned())
-        .or_default()
-        .insert(plugin_id.to_owned(), hash);
+    live.store(&mut cfg, vault_id, plugin_id);
     Ok(true)
 }
 

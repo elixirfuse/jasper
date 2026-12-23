@@ -385,7 +385,10 @@ content first gains code execution. That is why the controls above matter.
   - `plugin_tokens.rs` / `worker_host.js` run `manifest.jasper.runtime === "worker"`
     plugins inside a `blob:` Web Worker with no `window`, `document`, or
     `__TAURI__`. The host-side capability token is validated in Rust and
-    enforces `manifest.jasper.permissions` as a hard default-deny ceiling.
+    enforces `manifest.jasper.permissions` as a hard default-deny ceiling. The
+    runtime and those permissions are pinned with the code
+    (`commands/plugin_pin.rs`), so an edited `manifest.json` cannot raise the
+    ceiling or leave the worker without a new approval.
   - `node_standins.js::__jasperSafeElectron` exposes only `http(s)`-validated
     `shell.openExternal` (via `webviewer_open_external` / `nav_policy`) and Web
     Clipboard; `remote`, `webFrame`, `app`, and `dialog` are absent.

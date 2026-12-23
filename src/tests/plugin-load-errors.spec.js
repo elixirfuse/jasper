@@ -89,10 +89,9 @@ test('a plugin that fails to load says why in Settings and in a notice', async (
       'works': "module.exports = class extends require('obsidian').Plugin { onload() {} };",
     };
     window.__TAURI__ = { core: { invoke: async (cmd, args) => {
-      if (cmd === 'read_trusted_plugin_main') return bundles[args.pluginId] ?? null;
-      if (cmd === 'read_plugin_file' && args.filename === 'manifest.json') {
-        const id = args.dir.split('/').pop();
-        return JSON.stringify({ id, name: 'Name of ' + id, version: '1.0.0' });
+      if (cmd === 'read_trusted_plugin_main') {
+        const id = args.pluginId;
+        return { code: bundles[id], manifest: { id, name: 'Name of ' + id, version: '1.0.0' } };
       }
       return null;
     } } };
@@ -157,9 +156,11 @@ test('plugins see a vault-relative manifest.dir; Jasper reads files from the rea
     window.__TAURI__ = { core: { invoke: async (cmd, args) => {
       calls.push([cmd, args?.dir ?? args?.pluginId]);
       if (cmd === 'read_trusted_plugin_main') {
-        return "module.exports = class extends require('obsidian').Plugin { async onload() { window.__seenDir = this.manifest.dir; await this.loadData(); await this.saveData({ a: 1 }); } };";
+        return {
+          code: "module.exports = class extends require('obsidian').Plugin { async onload() { window.__seenDir = this.manifest.dir; await this.loadData(); await this.saveData({ a: 1 }); } };",
+          manifest: { id: 'dir-probe', name: 'Dir probe', dir: '' },
+        };
       }
-      if (cmd === 'read_plugin_file' && args.filename === 'manifest.json') return JSON.stringify({ id: 'dir-probe', name: 'Dir probe' });
       return null;
     } } };
     const app = window.__pluginApp = new window.__obsidianModule.App();
@@ -172,7 +173,7 @@ test('plugins see a vault-relative manifest.dir; Jasper reads files from the rea
   expect(r.seen).toBe('.jasper/plugins/dir-probe');
   const abs = '/abs/vault/.jasper/plugins/dir-probe';
   expect(r.calls).toEqual(expect.arrayContaining([
-    ['read_plugin_file', abs], // manifest.json, then styles.css from loadCSS
+    ['read_plugin_file', abs], // styles.css from loadCSS
     ['read_plugin_data', abs],
     ['write_plugin_data', abs],
   ]));
@@ -199,10 +200,9 @@ test('window.require is the plugin\'s own require, only while main.js is evaluat
       'sentinel': 'window.__capSentinel = window.require === require;\n' + plugin,
     };
     window.__TAURI__ = { core: { invoke: async (cmd, args) => {
-      if (cmd === 'read_trusted_plugin_main') return bundles[args.pluginId] ?? null;
-      if (cmd === 'read_plugin_file' && args.filename === 'manifest.json') {
-        const id = args.dir.split('/').pop();
-        return JSON.stringify({ id, name: id, version: '1.0.0' });
+      if (cmd === 'read_trusted_plugin_main') {
+        const id = args.pluginId;
+        return { code: bundles[id], manifest: { id, name: id, version: '1.0.0' } };
       }
       return null;
     } } };

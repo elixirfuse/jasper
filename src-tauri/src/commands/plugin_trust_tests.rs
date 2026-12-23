@@ -1,4 +1,6 @@
 use super::*;
+use crate::commands::plugins::sha256_hex;
+use crate::plugins::{plugins_dir, MANIFEST_FILE};
 use std::cell::Cell;
 use std::fs;
 
@@ -73,7 +75,11 @@ impl Fixture {
     }
 
     fn pinned(&self) -> Option<String> {
-        pinned_hash(&self.config.lock().unwrap(), "v1", ID).cloned()
+        self.pin().map(|pin| pin.main_hash)
+    }
+
+    fn pin(&self) -> Option<PluginPin> {
+        PluginPin::stored(&self.config.lock().unwrap(), "v1", ID)
     }
 }
 
@@ -240,10 +246,10 @@ fn theme_context_filters_community_themes_and_invalid_accents() {
 fn prompt_auth_rejects_wrong_label_wrong_token_and_replay() {
     let (tx, rx) = mpsc::channel();
     let f = Fixture::elevated();
-    let manifest = load_manifest(&plugins_dir(&f.root).join(ID).join(MANIFEST_FILE)).unwrap();
+    let manifest = read_plugin_manifest(&f.root, ID).unwrap();
     let mut payload = build_prompt_payload(
         &manifest,
-        &f.hash(),
+        &PluginPin::live(&f.root, ID).unwrap(),
         None,
         Vec::new(),
         &[],
@@ -275,10 +281,10 @@ fn prompt_auth_rejects_wrong_label_wrong_token_and_replay() {
 fn destroying_prompt_window_resolves_false() {
     let (tx, rx) = mpsc::channel();
     let f = Fixture::plain();
-    let manifest = load_manifest(&plugins_dir(&f.root).join(ID).join(MANIFEST_FILE)).unwrap();
+    let manifest = read_plugin_manifest(&f.root, ID).unwrap();
     let payload = build_prompt_payload(
         &manifest,
-        &f.hash(),
+        &PluginPin::live(&f.root, ID).unwrap(),
         None,
         Vec::new(),
         &[],
@@ -370,4 +376,70 @@ fn clean_worker_auto_trusts_first_and_prompts_on_code_change() {
         true
     })
     .unwrap();
+}
+
+const WORKER: &str = r#"{"id":"my-plugin","name":"W","jasper":{"runtime":"worker","permissions":{"net":["a.test"],"exec":["git","node"]}}}"#;
+
+#[test]
+fn other_permissions_with_the_same_code_ask_again() {
+    let f = Fixture::new(WORKER, "require('jasper');");
+    assert!(f.ask(|_| true).unwrap());
+    let approved = f.pin();
+
+    // The same set, written differently, grants nothing new.
+    f.write(
+        MANIFEST_FILE,
+        &WORKER.replace(r#""git","node""#, r#"" Node","git","git","""#),
+    );
+    assert!(f.ask(never).unwrap());
+
+    f.write(MANIFEST_FILE, &WORKER.replace("a.test", "evil.test"));
+    let declined = f.ask(|p| {
+        assert!(p.changed && p.permissions_changed && !p.code_changed);
+        assert!(!p.permissions.iter().any(|i| i.id == "code_changed"));
+        let card = &p.permissions[0];
+        assert_eq!(card.id, "permissions_changed");
+        assert_eq!(card.details[0], "runs in: isolated worker");
+        assert!(card.details.contains(&"net: evil.test".to_owned()));
+        false
+    });
+    assert!(!declined.unwrap());
+    assert_eq!(f.pin(), approved, "a refusal keeps the old pin");
+
+    assert!(f.ask(|_| true).unwrap());
+    assert_ne!(f.pin(), approved);
+    assert!(f.ask(never).unwrap());
+}
+
+#[test]
+fn leaving_the_worker_asks_again_and_says_so() {
+    let f = Fixture::new(
+        r#"{"id":"my-plugin","name":"W","jasper":{"runtime":"worker"}}"#,
+        "require('jasper');",
+    );
+    assert!(f.ask(never).unwrap());
+    assert!(f.pin().unwrap().permissions.is_some());
+
+    f.write(MANIFEST_FILE, r#"{"id":"my-plugin","name":"W"}"#);
+    let asked = Cell::new(false);
+    f.ask(|p| {
+        asked.set(true);
+        assert!(p.permissions[0].details[0].contains("not isolated"));
+        true
+    })
+    .unwrap();
+    assert!(asked.get());
+    // The worker's digest does not outlive it.
+    assert_eq!(f.pin().unwrap().permissions, None);
+}
+
+#[test]
+fn permissions_swapped_while_the_dialog_is_open_are_not_trusted() {
+    let f = Fixture::new(WORKER, "require('jasper');");
+    let result = f.ask(|_| {
+        f.write(MANIFEST_FILE, &WORKER.replace("git", "bash"));
+        true
+    });
+    assert!(result.is_err());
+    assert_eq!(f.pin(), None);
 }

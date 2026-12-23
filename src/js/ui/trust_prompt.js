@@ -245,12 +245,19 @@
     if (payload.code_hash_short) addMetaPart(`${payload.code_hash_short}…`, true);
 
     const changedBanner = document.getElementById('tp-changed-banner');
+    const sameCode = payload.permissions_changed === true && payload.code_changed === false;
     if (payload.changed) {
       const iconWrap = document.getElementById('tp-changed-icon');
       iconWrap.textContent = '';
       iconWrap.appendChild(_iconEl('refresh-cw', 16));
+      document.getElementById('tp-changed-heading').textContent = sameCode
+        ? "This plugin's permissions changed"
+        : payload.permissions_changed
+          ? "This plugin's code and permissions changed"
+          : "This plugin's code changed";
       const detailEl = document.getElementById('tp-changed-detail');
-      detailEl.textContent = payload.prev_hash_short
+      if (sameCode) detailEl.textContent = 'Its code is the version you already trusted.';
+      else detailEl.textContent = payload.prev_hash_short
         ? `${payload.prev_hash_short}… → ${payload.code_hash_short}…`
         : `New hash: ${payload.code_hash_short}…`;
       changedBanner.hidden = false;
@@ -271,7 +278,7 @@
     }
 
     const trustBtn = document.getElementById('tp-trust');
-    trustBtn.textContent = payload.changed ? 'Trust New Version' : 'Trust & Enable';
+    trustBtn.textContent = sameCode ? 'Approve Permissions' : payload.changed ? 'Trust New Version' : 'Trust & Enable';
     trustBtn.classList.toggle('tp-btn-high-risk', risk === 'high');
 
     const cancelBtn = document.getElementById('tp-cancel');

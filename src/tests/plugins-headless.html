@@ -974,8 +974,12 @@ async function runTests() {
       window.__TAURI__ = { core: { invoke: async (cmd, args) => {
         calls.push(cmd + ':' + (args?.filename || ''));
         if (cmd === 'read_trusted_plugin_main') {
-          return 'const { Plugin } = require("obsidian"); module.exports = class extends Plugin { onload() { window.__rvLoaded = true; window.__rvObsidian = require("obsidian"); } };';
+          const code = 'const { Plugin } = require("obsidian"); module.exports = class extends Plugin { onload() { window.__rvLoaded = true; window.__rvObsidian = require("obsidian"); } };';
+          // Same code, but approved as an isolated worker plugin.
+          if (args.pluginId === 'rvworker') return { code, manifest: { id: 'rvworker', name: 'RV', jasper: { runtime: 'worker' } } };
+          return { code, manifest: { id: 'rvload', name: 'RV' } };
         }
+        // Whatever is on disk by now: no `runtime`, so no isolation.
         if (cmd === 'read_plugin_file') return args.filename === 'manifest.json' ? '{"id":"rvload","name":"RV"}' : null;
         if (cmd === 'plugin_request_url') {
           window.__rvReq = args.req;
@@ -989,9 +993,26 @@ async function runTests() {
       await loadPlugins([{ id: 'rvload', dir: '/tmp/rvload' }], app2);
       assert('loader evaluates main.js from read_trusted_plugin_main',
         window.__rvLoaded === true && calls.includes('read_trusted_plugin_main:'));
-      assert('loader never reads main.js via read_plugin_file',
-        !calls.includes('read_plugin_file:main.js'), calls.join(' '));
+      assert('loader never reads main.js or the manifest via read_plugin_file',
+        !calls.includes('read_plugin_file:main.js') && !calls.includes('read_plugin_file:manifest.json'), calls.join(' '));
       await unloadAllPlugins(app2);
+
+      // The verified manifest picks the runtime, not a second read of the file.
+      const prevLaunch = window.__jasperLaunchWorkerPlugin;
+      const launched = [];
+      window.__jasperLaunchWorkerPlugin = async (id, _code, manifest) => {
+        launched.push(id + ':' + manifest.jasper.runtime);
+        return { unload() {} };
+      };
+      window.__rvLoaded = false;
+      try {
+        await loadPlugins([{ id: 'rvworker', dir: '/tmp/rvworker' }], app2);
+        await unloadAllPlugins(app2);
+      } finally {
+        window.__jasperLaunchWorkerPlugin = prevLaunch;
+      }
+      assert('a plugin approved as a worker never runs in the app page',
+        launched.join() === 'rvworker:worker' && window.__rvLoaded === false, launched.join());
 
       // Each plugin's own `obsidian` module labels its requests; classes and
       // lazy getters are the shared ones.
@@ -1379,11 +1400,10 @@ async function testCancelledLoad() {
       if (cmd === 'read_trusted_plugin_main') {
         if (args.pluginId === 'cxa') {
           const quick = 'const { Plugin } = require("obsidian"); module.exports = class extends Plugin { onload() { window.__cxOnload = 1; } };';
-          return new Promise(r => { releaseMain = () => r(quick); });
+          return new Promise(r => { releaseMain = () => r({ code: quick, manifest: { name: 'CX' } }); });
         }
-        return src;
+        return { code: src, manifest: { name: 'CX' } };
       }
-      if (cmd === 'read_plugin_file') return args.filename === 'manifest.json' ? '{"name":"CX"}' : null;
       return null;
     } } };
     const app3 = new App();

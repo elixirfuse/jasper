@@ -107,8 +107,7 @@ If `id` or `name` is missing or empty, or the plugin folder name differs from `i
 
 ```
 enablePlugin(id)
-  → loadManifest()                    # parse manifest.json
-  → read_trusted_plugin_main(id)      # read main.js + verify pinned SHA-256 in one read
+  → read_trusted_plugin_main(id)      # read main.js + manifest.json, verify both against the pin
   → eval main.js                      # indirect eval with require('obsidian')
   → new PluginClass(app, manifest)    # instantiate Plugin subclass
   → plugin.loadCSS()                  # inject styles.css (if present)
@@ -809,8 +808,8 @@ Obsidian 1.15–1.16 deprecated `Node.prototype.instanceOf` and `UIEvent.prototy
 
 - Plugins run at the same privilege level as Jasper's own frontend code (Tauri webview origin)
 - Only plugins the user explicitly enabled in Settings are loaded
-- Community plugin enable-state from synced vaults is **never auto-loaded** without per-device consent **and** a matching TOFU SHA-256 hash of `main.js` (revoked on uninstall). The loader receives `main.js` from `read_trusted_plugin_main`, which hashes the exact bytes it returns, and a plugin folder must be named exactly its manifest `id`
-- If a trusted plugin's `main.js` changes (e.g. a sync pulls an update) it stops loading and the user is told it changed; turning it back on in Settings asks again, in a native dialog, before the new code is trusted
+- Community plugin enable-state from synced vaults is **never auto-loaded** without per-device consent **and** a matching TOFU SHA-256 hash of `main.js` and of the permissions the manifest declares (revoked on uninstall). The loader receives both from `read_trusted_plugin_main`, which verifies exactly what it returns, and a plugin folder must be named exactly its manifest `id`
+- If a trusted plugin's `main.js`, or the runtime or permissions in its manifest's `jasper` block, change (e.g. a sync pulls an update) it stops loading and the user is told it changed; turning it back on in Settings asks again, in a native dialog, before the new version is trusted
 - Catalog installs (Settings > Community plugins > Browse) refuse versions on Obsidian's `community-plugin-deprecation.json`. The native trust dialog says so when `main.js` requires modules Jasper cannot provide (Node/Electron) or the manifest is `isDesktopOnly`. Check for updates also flags installed plugins Obsidian deprecated or removed from its registry. See [PLUGIN.md §6](./PLUGIN.md#6-pulling-from-obsidians-community-plugin-marketplace)
 - Re-installing or overwriting a plugin quarantines any pre-existing `data.json` to `data.json.bak` and validates nested filenames against Windows reserved/ADS/traversal rules
 - Icon, command, listener, and property-type registries use null-prototype maps (`Object.create(null)`) so plugin-supplied keys (`__proto__`, `constructor`, `toString`) cannot collide with `Object.prototype`

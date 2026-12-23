@@ -40,6 +40,8 @@ pub mod plugin_exec;
 pub mod plugin_fs;
 /// Plugin `requestUrl`, its connection questions and the Settings list.
 pub mod plugin_permissions;
+/// What trusting a plugin pins: its code and its declared permissions.
+mod plugin_pin;
 /// Trusting a community plugin: the native confirm and the pinned hash.
 pub mod plugin_trust;
 /// Capability token commands for isolated Worker-runtime Jasper plugins.

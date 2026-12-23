@@ -163,6 +163,12 @@ pub struct GlobalConfig {
     #[serde(default)]
     pub trusted_plugin_hashes: BTreeMap<String, BTreeMap<String, String>>,
 
+    /// Digest of the runtime and permissions each trusted plugin's manifest
+    /// declared when it was approved, keyed like `trusted_plugin_hashes`. No
+    /// entry = it declared none (see `commands/plugin_pin.rs`).
+    #[serde(default)]
+    pub trusted_plugin_permissions: BTreeMap<String, BTreeMap<String, String>>,
+
     /// What plugins may connect to, keyed by vault id. Here and not in the
     /// synced `.jasper/`, so a vault cannot grant its own plugins anything.
     #[serde(default)]

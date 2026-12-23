@@ -381,7 +381,8 @@ content first gains code execution. That is why the controls above matter.
   - `plugin_fs_handles.rs` / `commands/plugin_fs.rs` mint opaque 32-hex handles
     only via native picker dialogs (confirming write access explicitly), reject
     sensitive locations (`~/.ssh`, `~/.gnupg`, `~/.aws`, app config dir, OS
-    dirs), re-verify canonical containment on every op, and clear on teardown.
+    dirs) and every folder that contains one (`~`, `~/.config`, `/Library`),
+    re-verify canonical containment on every op, and clear on teardown.
   - `plugin_tokens.rs` / `worker_host.js` run `manifest.jasper.runtime === "worker"`
     plugins inside a `blob:` Web Worker with no `window`, `document`, or
     `__TAURI__`. The host-side capability token is validated in Rust and

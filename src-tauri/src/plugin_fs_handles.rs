@@ -5,7 +5,7 @@
 //! - Handles are minted only from a Rust-owned native picker dialog.
 //! - Sensitive locations (`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`,
 //!   `~/.config/gcloud`, app config dir, OS system dirs) are refused even if
-//!   picked.
+//!   picked, and so is every folder that contains one of them.
 //! - Every read/write/list re-validates containment against the canonical
 //!   handle root and rejects traversal, absolute paths, and Windows hazards.
 //! - Read-only handles strictly refuse writes.
@@ -60,6 +60,8 @@ fn new_handle_id() -> String {
 
 fn norm_cmp(p: &Path) -> String {
     let s = p.to_string_lossy().replace('\\', "/");
+    // `canonicalize` on Windows returns `\\?\C:\…`, which never matched `C:\…`.
+    let s = s.strip_prefix("//?/").unwrap_or(&s).to_owned();
     if cfg!(any(target_os = "macos", target_os = "windows")) {
         s.to_ascii_lowercase()
     } else {
@@ -74,11 +76,18 @@ fn is_under(path: &Path, base: &Path) -> bool {
     p == b || p.starts_with(&format!("{b}/"))
 }
 
-/// Refuse credential stores, OS internals, and Jasper's own config directory.
+/// Either one contains the other. A handle reaches everything below its root,
+/// so the parent of a protected folder is as sensitive as the folder itself.
+fn overlaps(path: &Path, blocked: &Path) -> bool {
+    is_under(path, blocked) || is_under(blocked, path)
+}
+
+/// Refuse credential stores, OS internals, Jasper's own config directory, and
+/// any folder that contains one of them.
 pub fn is_sensitive_path(path: &Path, app_config_dir: Option<&Path>) -> bool {
     if let Some(cfg) = app_config_dir {
         let canon_cfg = std::fs::canonicalize(cfg).unwrap_or_else(|_| cfg.to_path_buf());
-        if is_under(path, &canon_cfg) || is_under(&canon_cfg, path) {
+        if overlaps(path, &canon_cfg) {
             return true;
         }
     }
@@ -96,8 +105,7 @@ pub fn is_sensitive_path(path: &Path, app_config_dir: Option<&Path>) -> bool {
             ".password-store",
             "Library/Keychains",
         ] {
-            let blocked = canon_home.join(sub);
-            if is_under(path, &blocked) {
+            if overlaps(path, &canon_home.join(sub)) {
                 return true;
             }
         }
@@ -109,9 +117,9 @@ pub fn is_sensitive_path(path: &Path, app_config_dir: Option<&Path>) -> bool {
         "/Library/Keychains",
         "C:\\Windows",
         "C:\\Program Files",
+        "C:\\Program Files (x86)",
     ] {
-        let sp = Path::new(sys);
-        if is_under(path, sp) {
+        if overlaps(path, Path::new(sys)) {
             return true;
         }
     }
@@ -259,7 +267,7 @@ impl PluginFsHandles {
         }
         if is_sensitive_path(&canon, app_config_dir) {
             return Err(VaultError::InvalidPath(
-                "access to this sensitive system location is refused".into(),
+                "access refused: this is, or contains, a protected location".into(),
             ));
         }
         let mut map = self.lock();

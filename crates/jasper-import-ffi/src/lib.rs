@@ -13,7 +13,8 @@
 //!
 //! All JSON in/out uses the same shapes as the Rust API:
 //! `ImportOptions` serializes verbatim; run results are
-//! `{"ok": bool, "error": string|null, "stats": {...}, "log": [...]}`.
+//! `{"ok": bool, "error": string|null, "durationMs": n, "stats": {...},
+//! "log": [...], "logTruncated": bool}`.
 //!
 //! Callbacks (`jasper_import_progress_cb`) receive `(kind, a, b, message,
 //! user_data)` where `kind` is 0 = status, 1 = progress, 2 = log entry
@@ -324,17 +325,21 @@ impl ImportHooks for CbHooks {
     }
 
     fn on_log(&self, entry: &ImportLogEntry) {
-        let json = serde_json::json!({
-            "outcome": entry.outcome.to_string(),
-            "name": entry.name,
-            "reason": entry.reason,
-            "code": entry.code,
-        });
-        let Ok(msg) = CString::new(json.to_string()) else {
+        let Ok(msg) = CString::new(log_entry_json(entry).to_string()) else {
             return;
         };
         (self.cb)(2, 0, 0, msg.as_ptr(), self.user_data);
     }
+}
+
+/// A log entry as hosts receive it, from the callback and in the run result.
+fn log_entry_json(entry: &ImportLogEntry) -> serde_json::Value {
+    serde_json::json!({
+        "outcome": entry.outcome.to_string(),
+        "name": entry.name,
+        "reason": entry.reason,
+        "code": entry.code,
+    })
 }
 
 /// Hand a Rust string across the FFI boundary (never null).
@@ -569,6 +574,8 @@ fn run_with_ctx(config: &RunConfig, ctx: Arc<ImportContext>) -> String {
         "error": result.as_ref().err(),
         "durationMs": started.elapsed().map(|d| d.as_millis() as u64).unwrap_or(0),
         "stats": stats,
+        "log": ctx.log().iter().map(log_entry_json).collect::<Vec<_>>(),
+        "logTruncated": ctx.log_truncated(),
     })
     .to_string()
 }
@@ -695,12 +702,16 @@ mod tests {
         let source_dir = std::env::temp_dir().join("jasper-ffi-csv-src");
         std::fs::create_dir_all(&source_dir).unwrap();
         std::fs::write(source_dir.join("rows.csv"), "Title,Content\nHello,World\n").unwrap();
+        std::fs::write(source_dir.join("empty.csv"), "").unwrap();
         let vault = std::env::temp_dir().join("jasper-ffi-csv-vault");
         std::fs::remove_dir_all(&vault).ok();
 
         let config = serde_json::json!({
             "format": "csv",
-            "sourcePaths": [source_dir.join("rows.csv").to_string_lossy()],
+            "sourcePaths": [
+                source_dir.join("rows.csv").to_string_lossy(),
+                source_dir.join("empty.csv").to_string_lossy(),
+            ],
             "vaultPath": vault.to_string_lossy(),
             "options": { "outputFolder": "CSV import" }
         });
@@ -713,6 +724,19 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(out).unwrap();
         assert_eq!(parsed["ok"], serde_json::Value::Bool(true), "{out}");
         assert_eq!(parsed["stats"]["notes"], 1);
+        // A run without a callback finds here what was left out.
+        assert_eq!(parsed["stats"]["skipped"], 1, "{out}");
+        let log = parsed["log"].as_array().expect("a log array");
+        let skipped: Vec<_> = log
+            .iter()
+            .filter(|entry| entry["outcome"] == "skipped")
+            .collect();
+        assert_eq!(skipped.len(), 1, "{out}");
+        assert!(
+            skipped[0]["name"].as_str().unwrap().contains("empty.csv"),
+            "{out}"
+        );
+        assert_eq!(parsed["logTruncated"], false);
         let note = std::fs::read_to_string(vault.join("CSV import/Hello.md")).unwrap();
         assert!(note.contains("World"));
 

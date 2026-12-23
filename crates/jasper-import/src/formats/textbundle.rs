@@ -8,15 +8,18 @@
 //! containing several bundles (grouped by their `.textbundle` folder).
 //! The bundle note keeps its markdown verbatim except that asset embeds
 //! (`![](assets/x)`) are rewritten to wikilink embeds pointing at the
-//! import's attachments folder; the assets themselves are copied there
-//! so the links resolve.
+//! import's attachments folder, and other asset links follow an asset that
+//! had to take another name; the assets themselves are copied there so the
+//! links resolve.
 
 use crate::context::ImportContext;
 use crate::error::Result;
 use crate::formats::base::{ImporterBase, NoteWrite};
+use crate::formats::html::links::percent_decode;
 use crate::formats::{FormatId, FormatImporter};
 use crate::model::{SourceEntry, SourceFile, SourceFolder, SourceRoot};
 use crate::options::ImportOptions;
+use crate::scan::ForwardFind;
 use crate::vault::VaultWriter;
 use crate::zipio::ZipSource;
 use serde_json::Value;
@@ -24,8 +27,8 @@ use std::collections::HashMap;
 
 /// The content type a bundle must declare (or omit) to import.
 const MARKDOWN_TYPE: &str = "net.daringfireball.markdown";
-/// The literal head of an asset embed link (`![](assets/<target>)`).
-const ASSET_LINK_PREFIX: &str = "![](assets/";
+/// The head of an asset link's destination.
+const ASSET_PREFIX: &str = "assets/";
 /// The folder suffix bundles are grouped by inside archives.
 const BUNDLE_SUFFIX: &str = ".textbundle";
 
@@ -91,7 +94,8 @@ pub(crate) fn bundle_note_name(bundle_name: &str) -> String {
 }
 
 /// Rewrite `![](assets/x)` embeds to `![[<folder>/x]]` wikilink embeds.
-/// Links into anywhere other than `assets/` are left alone.
+/// Links with a text keep it and their syntax. Links into anywhere other
+/// than `assets/` are left alone.
 #[cfg(test)]
 pub(crate) fn convert_textbundle_note(md_content: &str, assets_folder_path: &str) -> String {
     convert_textbundle_note_with(md_content, assets_folder_path, &HashMap::new())
@@ -105,10 +109,6 @@ fn convert_textbundle_note_with(
     assets_folder_path: &str,
     written: &HashMap<String, String>,
 ) -> String {
-    if !md_content.contains(ASSET_LINK_PREFIX) {
-        return md_content.to_string();
-    }
-
     let prefix = if !assets_folder_path.is_empty() && assets_folder_path != "/" {
         format!("{assets_folder_path}/")
     } else {
@@ -116,23 +116,53 @@ fn convert_textbundle_note_with(
     };
 
     let mut out = String::with_capacity(md_content.len());
-    let mut rest = md_content;
-    while let Some(pos) = rest.find(ASSET_LINK_PREFIX) {
-        out.push_str(&rest[..pos]);
-        let after = &rest[pos + ASSET_LINK_PREFIX.len()..];
-        let Some(end) = after.find(')') else {
-            // No closing paren remains anywhere in the rest of the note:
-            // copy verbatim and stop so repeated openers stay linear.
-            out.push_str(&rest[pos..]);
-            return out;
-        };
-        match written.get(&after[..end]) {
-            Some(path) => out.push_str(&format!("![[{path}]]")),
-            None => out.push_str(&format!("![[{prefix}{}]]", &after[..end])),
+    // Memoized, so repeated openers without a closer stay linear.
+    let mut paren = ForwardFind::new(")");
+    let mut angle = ForwardFind::new(">");
+    let mut line_end = ForwardFind::new("\n");
+    let mut copied = 0usize;
+    let mut at = 0usize;
+    while let Some(found) = md_content[at..].find("](") {
+        let bracket = at + found;
+        at = bracket + 2;
+        let angled = md_content[at..].starts_with('<');
+        let start = at + usize::from(angled);
+        if !md_content[start..].starts_with(ASSET_PREFIX) {
+            continue;
         }
-        rest = &after[end + 1..];
+        let closer = if angled { &mut angle } else { &mut paren };
+        let Some(end) = closer.find(md_content, start) else {
+            continue;
+        };
+        if line_end
+            .find(md_content, start)
+            .is_some_and(|eol| eol < end)
+            || (angled && !md_content[end + 1..].starts_with(')'))
+        {
+            continue;
+        }
+
+        // As written first: a file name can hold a literal `%20`.
+        let target = &md_content[start + ASSET_PREFIX.len()..end];
+        let decoded = percent_decode(target);
+        let landed = written.get(target).or_else(|| written.get(&decoded));
+        let after = end + if angled { 2 } else { 1 };
+        if md_content[copied..bracket].ends_with("![") {
+            out.push_str(&md_content[copied..bracket - 2]);
+            match landed {
+                Some(path) => out.push_str(&format!("![[{path}]]")),
+                None => out.push_str(&format!("![[{prefix}{decoded}]]")),
+            }
+            copied = after;
+        } else if let Some(path) = landed.filter(|path| **path != format!("{prefix}{decoded}")) {
+            // Another bundle's asset has the name this link says.
+            out.push_str(&md_content[copied..bracket]);
+            out.push_str(&format!("](<{}>)", path.replace('%', "%25")));
+            copied = after;
+        }
+        at = after;
     }
-    out.push_str(rest);
+    out.push_str(&md_content[copied..]);
     out
 }
 
@@ -180,6 +210,43 @@ fn group_files_by_textbundle<'a>(
         }
     }
     buckets
+}
+
+/// The files of an archive that is one bundle itself, with `text.md` at its
+/// root or under its only top folder, and the bundle's name. macOS noise
+/// does not count.
+fn single_bundle<'a>(
+    archive: &SourceFile,
+    files: &[&'a SourceFile],
+) -> Option<(String, Vec<BundleEntry<'a>>)> {
+    let container = format!("{}/", archive.name);
+    let files: Vec<(&SourceFile, &str)> = files
+        .iter()
+        .filter_map(|file| Some((*file, file.fullpath.strip_prefix(&container)?)))
+        .filter(|(file, path)| !path.starts_with("__MACOSX") && !file.name.starts_with("._"))
+        .collect();
+    let has_text = |root: &str| {
+        files.iter().any(|(_, path)| {
+            path.strip_prefix(root)
+                .is_some_and(|rest| matches!(rest, "text.md" | "text.markdown"))
+        })
+    };
+    let (name, root) = if has_text("") {
+        (archive.basename.as_str(), "")
+    } else {
+        let first = files.first()?.1;
+        let (name, _) = first.split_once('/')?;
+        let root = &first[..=name.len()];
+        if !has_text(root) || !files.iter().all(|(_, path)| path.starts_with(root)) {
+            return None;
+        }
+        (name, root)
+    };
+    let entries = files
+        .iter()
+        .map(|(file, path)| BundleEntry::from_file(file, &path[root.len()..]))
+        .collect();
+    Some((name.to_string(), entries))
 }
 
 /// Collect the files of a picked `.textbundle` folder: its own files,
@@ -284,7 +351,7 @@ impl FormatImporter for TextbundleImporter {
 impl BundleRun<'_> {
     /// Expand an archive file and import its bundle(s). A `.textpack`
     /// holds a single bundle; a generic zip may hold several, grouped by
-    /// their `.textbundle` folders.
+    /// their `.textbundle` folders, or be one itself.
     fn import_archive(&self, file: &SourceFile, group: bool) -> Result<()> {
         let zip = ZipSource::from_source(file)?;
         let archive_folder = zip.to_source_folder(&file.name)?;
@@ -302,10 +369,21 @@ impl BundleRun<'_> {
                     BundleEntry::from_file(f, rel)
                 })
                 .collect();
-            return self.process(&file.name, &entries);
+            // The name for a note at the archive's root.
+            return self.process(&file.basename, &entries);
         }
 
-        for (bundle_name, entries) in group_files_by_textbundle(&file.name, &files) {
+        let mut bundles = group_files_by_textbundle(&file.name, &files);
+        if bundles.is_empty() {
+            bundles.extend(single_bundle(file, &files));
+        }
+        if bundles.is_empty() {
+            self.ctx.report_failed(
+                &file.fullpath,
+                Some("no TextBundle found in the archive".into()),
+            );
+        }
+        for (bundle_name, entries) in bundles {
             if self.ctx.should_stop() {
                 return Ok(());
             }

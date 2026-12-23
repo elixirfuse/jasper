@@ -597,28 +597,6 @@ mod tests {
             .collect()
     }
 
-    /// The reference recordings quote YAML strings the crate's emitter
-    /// deliberately writes unquoted (a wikilink value round-trips either
-    /// way), so expectations normalize that one spelling.
-    fn unquote_wikilink_values(expected: &str) -> String {
-        let mut out = String::new();
-        for line in expected.lines() {
-            if let Some((key, value)) = line.split_once(": ") {
-                if value.starts_with('"')
-                    && value.ends_with('"')
-                    && value.len() > 2
-                    && value[1..value.len() - 1].starts_with("[[")
-                {
-                    out.push_str(&format!("{key}: {}\n", &value[1..value.len() - 1]));
-                    continue;
-                }
-            }
-            out.push_str(line);
-            out.push('\n');
-        }
-        out
-    }
-
     /// The importer adds the page id and timestamps to the frontmatter;
     /// the recordings predate that, so they are stripped before a diff.
     fn strip_importer_front_matter(content: &str) -> String {
@@ -664,7 +642,7 @@ mod tests {
             };
             // My note also carries the importer's frontmatter; both sides
             // lose it, so the diff is page content only.
-            let expected = unquote_wikilink_values(&strip_importer_front_matter(contents));
+            let expected = strip_importer_front_matter(contents);
             assert_eq!(
                 strip_importer_front_matter(mine).trim_end(),
                 expected.trim_end(),
@@ -1010,7 +988,7 @@ mod tests {
             [
                 "---",
                 "roam-uid: sapiens",
-                "Author: [[Yuval Noah Harari]]",
+                "Author: \"[[Yuval Noah Harari]]\"",
                 "Status: read",
                 "---",
                 "Notes",

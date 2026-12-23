@@ -279,6 +279,26 @@ impl ImporterBase {
     /// A free path for `name` under `parent`, appending ` 2`, ` 3`...
     /// style suffixes (before the extension) until untaken.
     pub fn unique_path(&self, vault: &dyn VaultWriter, parent: &str, name: &str) -> String {
+        let (stem, ext) = match name.rfind('.') {
+            Some(idx) if idx > 0 => (&name[..idx], &name[idx..]),
+            _ => (name, ""),
+        };
+        self.unique_path_for(vault, parent, stem, ext)
+    }
+
+    /// [`unique_path`](Self::unique_path) for a folder: what follows a dot
+    /// in its name is no extension, so the suffix goes last.
+    pub fn unique_folder_path(&self, vault: &dyn VaultWriter, parent: &str, name: &str) -> String {
+        self.unique_path_for(vault, parent, name, "")
+    }
+
+    fn unique_path_for(
+        &self,
+        vault: &dyn VaultWriter,
+        parent: &str,
+        stem: &str,
+        ext: &str,
+    ) -> String {
         let at = |candidate: &str| -> String {
             if parent.is_empty() {
                 candidate.to_string()
@@ -287,15 +307,11 @@ impl ImporterBase {
             }
         };
 
-        let candidate = at(name);
+        let candidate = at(&format!("{stem}{ext}"));
         if !self.is_taken(vault, &candidate) {
             return candidate;
         }
 
-        let (stem, ext) = match name.rfind('.') {
-            Some(idx) if idx > 0 => (&name[..idx], &name[idx..]),
-            _ => (name, ""),
-        };
         let start = self
             .next_suffix
             .lock()

@@ -6,10 +6,12 @@
 //! is what makes plain strings come back unquoted and empty keys come
 //! back bare).
 
-use crate::template::{apply_template, sanitize_yaml_key, source_variable_expression};
+use crate::template::{
+    apply_template, is_numeric_literal, sanitize_yaml_key, source_variable_expression,
+};
 use crate::yaml::{self, Yaml};
 use serde_json::{Map, Value as Json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The frontmatter properties whose string values are read as lists.
 const LIST_PROPERTIES: [&str; 3] = ["aliases", "cssclasses", "tags"];
@@ -27,20 +29,66 @@ pub fn convert_note_content(row: &Map<String, Json>, headers: &[String]) -> Stri
     normalize_list_properties(&content)
 }
 
+/// The property each column is written as, in the order of `headers`: the
+/// sanitized header on one line. A header with nothing usable in it becomes
+/// `Column N`, and one that reads like an earlier column's gets a number
+/// (properties ignore case), so no column is lost. An empty header names a
+/// column without data and has no property (an empty name here).
+pub fn property_names(headers: &[String]) -> Vec<String> {
+    let bases: Vec<String> = headers
+        .iter()
+        .enumerate()
+        .map(|(index, header)| {
+            if header.is_empty() {
+                return String::new();
+            }
+            let clean = sanitize_yaml_key(header);
+            let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+            // A leading `-` starts a YAML list item.
+            let clean = clean.trim_start_matches(['-', ' ']);
+            if clean.is_empty() {
+                format!("Column {}", index + 1)
+            } else {
+                clean.to_string()
+            }
+        })
+        .collect();
+
+    // Every unnumbered name is spoken for, so a numbered one cannot take
+    // the name of a column that comes later.
+    let reserved: HashSet<String> = bases.iter().map(|base| base.to_lowercase()).collect();
+    let mut last_number: HashMap<String, usize> = HashMap::new();
+    bases
+        .into_iter()
+        .map(|base| {
+            if base.is_empty() {
+                return base;
+            }
+            let key = base.to_lowercase();
+            let Some(number) = last_number.get_mut(&key) else {
+                last_number.insert(key, 1);
+                return base;
+            };
+            loop {
+                *number += 1;
+                if !reserved.contains(&format!("{key} {number}")) {
+                    return format!("{base} {number}");
+                }
+            }
+        })
+        .collect()
+}
+
 /// Frontmatter for one row: every column a property, in CSV column order.
-/// Property names are the sanitized header names; values go through the
+/// Property names come from [`property_names`]; values go through the
 /// reference's scalar rules (empty stays empty, booleans and numbers stay
 /// bare, everything else is quoted).
 pub fn generate_frontmatter(row: &Map<String, Json>, headers: &[String]) -> String {
     let data = row_strings(row);
     let mut lines = vec!["---".to_string()];
-    let mut seen = std::collections::HashSet::new();
-    for header in headers {
-        if !seen.insert(header.clone()) {
-            continue;
-        }
-        let property = sanitize_yaml_key(header);
-        if property.is_empty() {
+    let mut seen = HashSet::new();
+    for (header, property) in headers.iter().zip(property_names(headers)) {
+        if !seen.insert(header.clone()) || property.is_empty() {
             continue;
         }
         let value_template = format!("{{{{{}}}}}", source_variable_expression(header));
@@ -70,7 +118,7 @@ fn scalar_string(value: &Json) -> String {
 
 /// Quote a plain scalar for the raw frontmatter block: empty and null-ish
 /// stay empty, booleans stay bare lowercase, numbers stay bare, everything
-/// else is JSON-quoted.
+/// else (codes made of digits included) is JSON-quoted.
 fn frontmatter_scalar(value: &str) -> String {
     let lower = value.trim().to_lowercase();
     if lower == "null" || lower == "undefined" || value.is_empty() {
@@ -83,21 +131,6 @@ fn frontmatter_scalar(value: &str) -> String {
         return value.to_string();
     }
     serde_json::to_string(value).unwrap_or_default()
-}
-
-/// Whether `Number(value)` would succeed, including hex forms.
-fn is_numeric_literal(value: &str) -> bool {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    if let Some(hex) = trimmed
-        .strip_prefix("0x")
-        .or_else(|| trimmed.strip_prefix("0X"))
-    {
-        return !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit());
-    }
-    trimmed.parse::<f64>().is_ok()
 }
 
 /// Split a leading `---` frontmatter block off a note (same slicing rules
@@ -126,6 +159,7 @@ pub fn normalize_list_properties(content: &str) -> String {
         return content.to_string();
     };
 
+    let written = number_texts(block);
     let mut changed = false;
     let mut out = Vec::with_capacity(entries.len());
     for (key, value) in &entries {
@@ -134,6 +168,11 @@ pub fn normalize_list_properties(content: &str) -> String {
             out.push((key.clone(), value.clone()));
             continue;
         }
+        // A tag `1.10` is the text `1.10`, not the number 1.1.
+        let value = &match (value, written.get(key.as_str())) {
+            (Yaml::Int(_) | Yaml::Float(_), Some(text)) => Yaml::Str(text.to_string()),
+            _ => value.clone(),
+        };
         let Some(normalized) = list_property_values(value, &property) else {
             out.push((key.clone(), value.clone()));
             continue;
@@ -152,7 +191,19 @@ pub fn normalize_list_properties(content: &str) -> String {
     if !changed {
         return content.to_string();
     }
-    format!("{}{}", serialize_entries(&out), body)
+    format!("{}{}", serialize_entries(&out, &written), body)
+}
+
+/// The numbers among a block's top-level `key: value` lines, as written: a
+/// parsed number no longer knows it was `1.10` or `10.00`.
+fn number_texts(block: &str) -> HashMap<&str, &str> {
+    block
+        .lines()
+        .filter(|line| !line.starts_with([' ', '\t']))
+        .filter_map(|line| line.split_once(": "))
+        .map(|(key, value)| (key, value.trim()))
+        .filter(|(_, value)| value.parse::<f64>().is_ok())
+        .collect()
 }
 
 /// The list a property's value normalizes to, or `None` to keep the value
@@ -449,8 +500,8 @@ fn float_text(f: f64) -> String {
 
 /// Serialize frontmatter entries back to a `---` block. Nulls come back
 /// bare (`Key:`), strings through the emitter's quoting rules, lists as
-/// block sequences.
-fn serialize_entries(entries: &[(String, Yaml)]) -> String {
+/// block sequences, and numbers as they were `written`.
+fn serialize_entries(entries: &[(String, Yaml)], written: &HashMap<&str, &str>) -> String {
     let mut out = String::from("---\n");
     for (key, value) in entries {
         match value {
@@ -467,7 +518,13 @@ fn serialize_entries(entries: &[(String, Yaml)]) -> String {
                     out += &format!("  {line}\n");
                 }
             }
-            other => out += &format!("{}: {}\n", key, scalar_text(other)),
+            other => {
+                let text = match (other, written.get(key.as_str())) {
+                    (Yaml::Int(_) | Yaml::Float(_), Some(text)) => text.to_string(),
+                    _ => scalar_text(other),
+                };
+                out += &format!("{key}: {text}\n");
+            }
         }
     }
     out + "---\n"
@@ -536,7 +593,9 @@ mod tests {
         ]);
         let headers = ["Price ($)", "Notes/Extra", "Title"];
         let header_refs: Vec<&str> = headers.to_vec();
-        let config = crate::template::default_template_config(&header_refs, sanitize_yaml_key);
+        let config = crate::template::default_template_config(&header_refs, |header| {
+            sanitize_yaml_key(header).trim().to_string()
+        });
         let shared = crate::template::generate_frontmatter(
             &row_strings(&row),
             &config.property_names,
@@ -549,6 +608,71 @@ mod tests {
         a.sort_unstable();
         b.sort_unstable();
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn every_column_gets_a_property_of_its_own() {
+        assert_eq!(
+            property_names(&hs(&[
+                "Имя",
+                "Город у",
+                "Größe",
+                "Price ($)",
+                "Price (€)",
+                "price 2",
+                "PRICE",
+                "Two\nlines",
+                "- dash",
+                "%",
+                "",
+            ])),
+            [
+                "Имя",
+                "Город у",
+                "Größe",
+                "Price",
+                "Price 3",
+                "price 2",
+                "PRICE 4",
+                "Two lines",
+                "dash",
+                "Column 10",
+                "",
+            ]
+        );
+        let row = row(&[("Город у", "Paris"), ("Price ($)", "1"), ("Price (€)", "2")]);
+        assert_eq!(
+            generate_frontmatter(&row, &hs(&["Город у", "Price ($)", "Price (€)"])),
+            "---\nГород у: \"Paris\"\nPrice: 1\nPrice 2: 2\n---"
+        );
+    }
+
+    #[test]
+    fn codes_keep_their_zeros_and_signs() {
+        // With a tag the block is re-serialized, without one it is not.
+        for (tags, end) in [("a b", "Tags:\n  - a\n  - b\n"), ("", "Tags: \n")] {
+            let row = row(&[
+                ("Zip", "01234"),
+                ("Phone", "+15551234567"),
+                ("Id", "12345678901234567890123"),
+                ("Ver", "1.10"),
+                ("Cost", "10.00"),
+                ("Count", "3"),
+                ("Tags", tags),
+            ]);
+            let headers = hs(&["Zip", "Phone", "Id", "Ver", "Cost", "Count", "Tags"]);
+            assert_eq!(
+                convert_note_content(&row, &headers),
+                format!(
+                    "---\nZip: \"01234\"\nPhone: \"+15551234567\"\n\
+                     Id: \"12345678901234567890123\"\nVer: 1.10\nCost: 10.00\n\
+                     Count: 3\n{end}---\n\n"
+                )
+            );
+        }
+        let row = row(&[("Tags", "1.10")]);
+        let content = convert_note_content(&row, &hs(&["Tags"]));
+        assert_eq!(content, "---\nTags:\n  - \"1.10\"\n---\n\n");
     }
 
     #[test]

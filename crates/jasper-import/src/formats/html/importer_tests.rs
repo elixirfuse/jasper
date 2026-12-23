@@ -162,6 +162,37 @@ fn cross_page_heading_links_use_the_target_heading_text() {
 }
 
 #[test]
+fn a_link_in_a_table_cell_has_no_pipe() {
+    let (_ctx, vault) = run_import(
+        vec![folder(
+            "Site",
+            vec![
+                page(
+                    "A.html",
+                    "<main><table><tr><th>N</th><th>L</th></tr><tr><td>1</td>\
+                     <td><a href=\"B.html#sec\">bee</a> <a href=\"B.html\">B</a></td></tr></table>\
+                     <p><a href=\"B.html\">bee</a></p></main>",
+                ),
+                page("B.html", "<main><h2 id=\"sec\">Section Two</h2></main>"),
+            ],
+        )],
+        &import_opts(DuplicateHandling::CreateCopy),
+    );
+    let text = note(&vault, "Import/Site/A.md");
+    let row = text
+        .lines()
+        .find(|line| line.contains("bee") && line.starts_with('|'))
+        .expect("the row");
+    assert!(
+        row.contains("[bee](<Import/Site/B.md#Section Two>) [[B]]"),
+        "{text}"
+    );
+    assert_eq!(row.matches('|').count(), 3, "{text}");
+    // Outside a table the wikilink keeps its alias.
+    assert!(text.ends_with("[[B|bee]]"), "{text}");
+}
+
+#[test]
 fn a_same_page_heading_does_not_resolve_to_a_sibling_page_named_after_its_folder() {
     let (_ctx, vault) = run_import(
         vec![

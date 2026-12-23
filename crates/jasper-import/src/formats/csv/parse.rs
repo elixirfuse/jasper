@@ -8,6 +8,7 @@
 //! unquoted header outvote the real `;` separator that spreadsheet apps
 //! in comma-decimal locales write.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 /// The separators spreadsheet apps write. The first wins a tie.
@@ -59,6 +60,7 @@ pub fn parse_csv(content: &str, has_header_row: bool) -> ParsedCsv {
         return ParsedCsv::default();
     }
     let delimiter = detect_delimiter(&lines);
+    let content = &*close_up_spaced_quotes(content, delimiter as u8);
 
     let mut reader = csv::ReaderBuilder::new()
         .delimiter(delimiter as u8)
@@ -81,7 +83,7 @@ pub fn parse_csv(content: &str, has_header_row: bool) -> ParsedCsv {
         return ParsedCsv::default();
     }
 
-    let (headers, data): (Vec<String>, Vec<Vec<String>>) = if has_header_row {
+    let (mut headers, data): (Vec<String>, Vec<Vec<String>>) = if has_header_row {
         (records[0].clone(), records[1..].to_vec())
     } else {
         (
@@ -91,6 +93,28 @@ pub fn parse_csv(content: &str, has_header_row: bool) -> ParsedCsv {
             records,
         )
     };
+
+    // A column without a name still holds data. One that is empty all the way
+    // down (a spreadsheet's trailing `,,`) stays unnamed and is left out.
+    let mut filled = vec![false; headers.len()];
+    for fields in &data {
+        for (slot, field) in filled.iter_mut().zip(fields) {
+            *slot |= !field.is_empty();
+        }
+    }
+    let mut taken: HashSet<String> = headers.iter().cloned().collect();
+    for (index, header) in headers.iter_mut().enumerate() {
+        if header.is_empty() && filled[index] {
+            let name = format!("Column {}", index + 1);
+            *header = name.clone();
+            // Columns of one name share a value, so it must be a free one.
+            let mut number = 1usize;
+            while !taken.insert(header.clone()) {
+                number += 1;
+                *header = format!("{name} ({number})");
+            }
+        }
+    }
 
     const MAX_HEADER_CLONE_BYTES: usize = 64 << 20;
     let budget = content.len().saturating_add(MAX_FILLED_CELLS);
@@ -140,6 +164,66 @@ fn unmark_formula(cell: &str) -> String {
     } else {
         cell.to_string()
     }
+}
+
+/// Drop the spaces between a separator (or a record's start) and the quote
+/// that opens a field: `a, "b, c"` holds two fields, but the record reader
+/// takes a quote for one only at the very start of the field. Quotes are
+/// tracked by the reader's own rule, and a quoted text that does not fill
+/// its field (`5, "x" pipe`) is left as it is.
+fn close_up_spaced_quotes(content: &str, delimiter: u8) -> Cow<'_, str> {
+    let bytes = content.as_bytes();
+    let is_padding = |b: u8| b == b' ' || (b == b'\t' && delimiter != b'\t');
+    let skip_padding = |mut i: usize| {
+        while i < bytes.len() && is_padding(bytes[i]) {
+            i += 1;
+        }
+        i
+    };
+    let ends_field = |i: usize| i >= bytes.len() || [delimiter, b'\r', b'\n'].contains(&bytes[i]);
+    // The end of the quoted text opened at `open`, past its closing quote.
+    let quoted_end = |open: usize| {
+        let mut i = open + 1;
+        while i < bytes.len() {
+            if bytes[i] != b'"' {
+                i += 1;
+            } else if bytes.get(i + 1) == Some(&b'"') {
+                i += 2;
+            } else {
+                return Some(i + 1);
+            }
+        }
+        None
+    };
+
+    let mut out = String::new();
+    let mut copied = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        // At the start of a field.
+        let text = skip_padding(i);
+        if bytes.get(text) == Some(&b'"') {
+            let end = quoted_end(text);
+            if text == i {
+                i = end.unwrap_or(bytes.len());
+            } else if let Some(end) = end.filter(|end| ends_field(skip_padding(*end))) {
+                out.push_str(&content[copied..i]);
+                copied = text;
+                i = end;
+            } else {
+                i = text;
+            }
+        }
+        while !ends_field(i) {
+            i += 1;
+        }
+        i += 1;
+    }
+    if copied == 0 {
+        return Cow::Borrowed(content);
+    }
+    out.push_str(&content[copied..]);
+    Cow::Owned(out)
 }
 
 /// Split raw CSV text into physical lines, keeping quoted newlines inside
@@ -282,6 +366,76 @@ mod tests {
         // Quoting normally means "keep this exactly", so losing the spaces
         // is arguably wrong - but it is what the importer has always done.
         assert_eq!(row_fields("a,\"  padded  \",c", ','), ["a", "padded", "c"]);
+    }
+
+    #[test]
+    fn a_field_quoted_after_a_space_is_one_field() {
+        let parsed = parse_csv(
+            "Name, City, Note\nAnn, \"Paris, France\" ,\"a, \"\"b\"\"\"\n \
+             \"Bob\", \"She said \"\"hi\"\"\",\t\"two\nlines\"\n",
+            true,
+        );
+        let rows: Vec<Vec<&str>> = parsed
+            .rows
+            .iter()
+            .map(|row| {
+                ["Name", "City", "Note"]
+                    .iter()
+                    .map(|key| row[*key].as_str().unwrap())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ["Ann", "Paris, France", "a, \"b\""],
+                ["Bob", "She said \"hi\"", "two\nlines"],
+            ]
+        );
+        let parsed = parse_csv("a\tb\n1\t \"x\ty\"\n\t\"z\"\n", true);
+        assert_eq!(parsed.rows[0]["b"], json!("x\ty"));
+        assert_eq!(parsed.rows[1]["a"], json!(""));
+        assert_eq!(parsed.rows[1]["b"], json!("z"));
+    }
+
+    #[test]
+    fn quote_marks_that_quote_no_field_stay_text() {
+        // Inch marks: three rows, however the quotes pair up.
+        let parsed = parse_csv("n,d\na,5\" pipe\nb,x\nc,6\" tube\n", true);
+        let sizes: Vec<_> = parsed.rows.iter().map(|row| &row["d"]).collect();
+        assert_eq!(sizes, [&json!("5\" pipe"), &json!("x"), &json!("6\" tube")]);
+        // Nor does a spaced quote that closes early, or never.
+        let parsed = parse_csv("n,d\na, \"big\" pipe\nb, \"open\nc,x\n", true);
+        let texts: Vec<_> = parsed.rows.iter().map(|row| &row["d"]).collect();
+        assert_eq!(
+            texts,
+            [&json!("\"big\" pipe"), &json!("\"open"), &json!("x")]
+        );
+    }
+
+    #[test]
+    fn many_spaced_quotes_are_read_in_linear_time() {
+        for piece in [", \"", ", \"\"", ", \"\"\"", "  \"x\" y", ", \"x\""] {
+            let text = format!("a,b\n{}", piece.repeat(200_000));
+            let started = std::time::Instant::now();
+            close_up_spaced_quotes(&text, b',');
+            let took = started.elapsed();
+            assert!(
+                took < std::time::Duration::from_secs(2),
+                "{piece}: {took:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_column_without_a_name_is_named_when_it_holds_data() {
+        let parsed = parse_csv(",Name,,\n0,Ann,,\n1,Bob,x,\n", true);
+        assert_eq!(parsed.headers, ["Column 1", "Name", "Column 3", ""]);
+        assert_eq!(parsed.rows[1]["Column 3"], json!("x"));
+        // The name it would get can be another column's.
+        let parsed = parse_csv("Column 2,\nAnn,x\n", true);
+        assert_eq!(parsed.headers, ["Column 2", "Column 2 (2)"]);
+        assert_eq!(parsed.rows[0]["Column 2"], json!("Ann"));
     }
 
     #[test]

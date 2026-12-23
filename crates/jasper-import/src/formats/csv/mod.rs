@@ -285,12 +285,12 @@ mod engine {
         let parent = parent_of(folder).unwrap_or_default();
         let folder_name = base_name(folder);
         let mut order = vec!["file.name".to_string()];
-        for header in headers {
-            let property = crate::template::sanitize_yaml_key(header);
-            if !property.trim().is_empty() {
-                order.push(property);
-            }
-        }
+        // The names the notes were written with, or the view shows blanks.
+        order.extend(
+            convert::property_names(headers)
+                .into_iter()
+                .filter(|property| !property.is_empty()),
+        );
         let escaped_folder = folder.replace('\\', "\\\\").replace('"', "\\\"");
         let contents = Yaml::Map(vec![
             (
@@ -434,6 +434,49 @@ mod tests {
         let title_index = base.find("- Title").unwrap();
         let tags_index = base.find("- Tags").unwrap();
         assert!(name_index < title_index && title_index < tags_index);
+    }
+
+    #[test]
+    fn columns_of_any_script_reach_the_notes_and_the_table_view() {
+        let text = "Имя,Город у,Größe,Price ($),Price (€),\nAnn,Paris,5,1,2,x\nBob,Rome,6,3,4,\n";
+        let root = SourceRoot::new(vec![SourceEntry::File(SourceFile::from_bytes(
+            "people.csv",
+            text.as_bytes().to_vec(),
+        ))]);
+        let vault = MemoryVaultWriter::new();
+        CsvImporter
+            .import(
+                &ImportContext::new(),
+                &root,
+                &ImportOptions::default(),
+                &vault,
+            )
+            .expect("import succeeds");
+        let note = String::from_utf8(vault.read_file("CSV import/Ann.md").unwrap()).unwrap();
+        assert_eq!(
+            note,
+            "---\nИмя: \"Ann\"\nГород у: \"Paris\"\nGröße: 5\nPrice: 1\nPrice 2: 2\n\
+             Column 6: \"x\"\n---\n\n"
+        );
+        let base = String::from_utf8(vault.read_file("CSV import.base").unwrap()).unwrap();
+        let (map, order) = base.split_once("order:\n").unwrap();
+        assert!(map.contains("type: table"), "{base}");
+        let order: Vec<&str> = order
+            .lines()
+            .map(|line| line.trim().trim_start_matches("- "))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                "file.name",
+                "Имя",
+                "Город у",
+                "Größe",
+                "Price",
+                "Price 2",
+                "Column 6"
+            ]
+        );
     }
 
     #[test]

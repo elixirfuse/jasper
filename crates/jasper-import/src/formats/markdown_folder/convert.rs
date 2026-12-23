@@ -69,6 +69,14 @@ pub fn convert_markdown_note(content: &str, tags_as_properties: bool) -> Convert
         .unwrap_or_default();
     // The raw block text, so unrelated keys keep their original order.
     let raw_block = raw_front_matter_block(content);
+    if raw_block.is_some() && parsed.is_none() {
+        // Frontmatter outside the YAML subset: its own tags cannot be read
+        // to merge with, and the block would come out a second time as body.
+        return ConvertedMarkdown {
+            markdown: content.to_string(),
+            tags: Vec::new(),
+        };
+    }
     let body = match &parsed {
         Some((_, body)) => body.clone(),
         None => content.to_string(),
@@ -202,7 +210,8 @@ fn rebuild_front_matter(raw_block: Option<&str>, tags: &[String]) -> String {
         return out;
     };
 
-    let block_lines: Vec<&str> = block.split('\n').collect();
+    // `lines` drops a `\r` too: the caller puts the note's line breaks back.
+    let block_lines: Vec<&str> = block.lines().collect();
     let is_key_start = |line: &&str| {
         !line.is_empty()
             && !line.starts_with(' ')
@@ -233,6 +242,7 @@ fn rebuild_front_matter(raw_block: Option<&str>, tags: &[String]) -> String {
         index += 1;
     }
     if !tags_replaced {
+        out.push_str("tags:\n");
         out.push_str(&tag_lines);
     }
     out.push_str("---\n");

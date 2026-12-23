@@ -102,7 +102,8 @@ const char *jasper_import_detect(const char *paths_json);
 /* Run an import to completion (blocking). Returns run-result JSON:
  * {"ok": bool, "error": string|null, "durationMs": n, "stats":
  * {"notes","attachments","checkpoints","progressCurrent","progressTotal",
- *  "cancelled","skipped","failed"}}. Free with jasper_import_string_free. */
+ *  "cancelled","skipped","failed"}, "log": [{"outcome","name","reason",
+ *  "code"}], "logTruncated": bool}. Free with jasper_import_string_free. */
 const char *jasper_import_run(const char *config_json);
 
 /*

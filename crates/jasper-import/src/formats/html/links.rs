@@ -225,6 +225,8 @@ fn rewrite_line(line: &str, cx: &LinkContext, out: &mut String) {
     let mut i = 0usize;
     // Inline code spans: the run length that opened the current span.
     let mut code_run: Option<usize> = None;
+    // The converter writes every table row with a leading pipe.
+    let in_table = line.trim_start().starts_with('|');
     while i < bytes.len() {
         if bytes[i] == b'`' {
             let start = i;
@@ -256,7 +258,12 @@ fn rewrite_line(line: &str, cx: &LinkContext, out: &mut String) {
         match parse_link_with(line, i, &mut scan) {
             Some((content, dest, after)) => {
                 match resolve_destination(cx, dest, content, is_image) {
-                    Some(replacement) => {
+                    Some(mut replacement) => {
+                        if in_table {
+                            if let Some(link) = table_cell_link(cx, dest, &replacement) {
+                                replacement = link;
+                            }
+                        }
                         // The `!` of an embed was already copied; the
                         // replacement carries its own.
                         if is_image {
@@ -444,6 +451,38 @@ fn resolve_destination(
         return Some(write(target_text, alias, embed));
     }
     None
+}
+
+/// The Markdown form of a wikilink with an alias, for a table cell: the
+/// wikilink's pipe would end the cell. `None` when `wikilink` has no alias.
+fn table_cell_link(cx: &LinkContext, raw_dest: &str, wikilink: &str) -> Option<String> {
+    let (target, alias) = wikilink
+        .strip_prefix("[[")?
+        .strip_suffix("]]")?
+        .split_once('|')?;
+    let heading = target.find('#').map_or("", |at| &target[at..]);
+    let (path_part, _) = split_link(&strip_link_destination(raw_dest));
+    let path = if path_part.is_empty() {
+        // A heading of the same page.
+        ""
+    } else if let Some(attachment) = cx.attachments_by_vault.get(&path_part) {
+        &attachment.full
+    } else {
+        let hit = resolve_source_path(cx, &path_part, true)?;
+        let target = cx
+            .pages
+            .get(&hit)
+            .or_else(|| cx.attachments_by_tree.get(&hit))?;
+        &target.full
+    };
+    // Readers percent-decode a Markdown destination, and a `<` or `>` in a
+    // heading would end it.
+    let dest = format!("{path}{heading}")
+        .replace('%', "%25")
+        .replace('<', "%3C")
+        .replace('>', "%3E")
+        .replace('|', "%7C");
+    Some(format!("[{alias}](<{dest}>)"))
 }
 
 /// Unwrap a `<...>` destination and remove the converter's backslash

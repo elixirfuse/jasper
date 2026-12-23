@@ -126,3 +126,27 @@ fn case_colliding_notes_both_survive() {
     assert_eq!(notes.len(), 2, "{notes:?}");
     assert_eq!(ctx.stats().notes, 2);
 }
+
+#[test]
+fn many_unclosed_backtick_runs_and_table_rows_repair_in_linear_time() {
+    // Runs of ever new lengths never close; every row looks like a
+    // delimiter row.
+    let ticks: String = (1..1_500).map(|n| "`".repeat(n) + "x [b](B.md) ").collect();
+    let rows = "|-|\n".repeat(200_000);
+    let singles = "[x] `` ` ".repeat(100_000);
+    let started = std::time::Instant::now();
+    let (_, vault) = run_import(
+        SourceRoot::new(vec![
+            memory_note("B.md", "b"),
+            memory_note("A.md", &format!("{ticks}\n\n{rows}\n{singles}")),
+        ]),
+        &ImportOptions::default(),
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "took {:?}",
+        started.elapsed()
+    );
+    let body = String::from_utf8(vault.read_file("Markdown/A.md").unwrap()).unwrap();
+    assert_eq!(body.matches("[[B|b]]").count(), 1_499);
+}

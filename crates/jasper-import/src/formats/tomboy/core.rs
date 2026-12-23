@@ -14,6 +14,7 @@
 use super::xml::{XmlError, XmlEvent, XmlParser};
 use crate::time;
 use crate::util;
+use std::borrow::Cow;
 use std::rc::Rc;
 
 /// How titles survive into the body: always, never, or only when
@@ -104,6 +105,9 @@ pub fn parse_tomboy_note(xml_content: &str) -> Result<TomboyNote, XmlError> {
         }
     }
 
+    // A document cut off inside `<tags>` keeps what it had.
+    walker.finish_tag_text();
+
     let captures = walker.captures;
     let content = walker
         .finished_root
@@ -134,7 +138,7 @@ pub fn parse_tomboy_note(xml_content: &str) -> Result<TomboyNote, XmlError> {
     Ok(TomboyNote {
         title: captures.title.unwrap_or_else(|| "Untitled".to_string()),
         content,
-        tags: split_tag_list(captures.tags.as_deref()),
+        tags: captures.tag_list,
         created_ms: captures.create_date.as_deref().and_then(parse_tomboy_date),
         changed_ms: captures
             .last_change_date
@@ -148,7 +152,9 @@ pub fn parse_tomboy_note(xml_content: &str) -> Result<TomboyNote, XmlError> {
 #[derive(Debug, Default)]
 struct Captures {
     title: Option<String>,
+    /// Text inside `<tags>` not yet moved to `tag_list`.
     tags: Option<String>,
+    tag_list: Vec<String>,
     create_date: Option<String>,
     last_change_date: Option<String>,
 }
@@ -214,11 +220,25 @@ impl DocumentWalker {
         }
     }
 
+    /// Every element boundary inside `<tags>` ends a tag: the whitespace
+    /// between two `<tag>` elements must not join them into one.
+    fn finish_tag_text(&mut self) {
+        if !matches!(self.capture, Some((CaptureTarget::Tags, _))) {
+            return;
+        }
+        if let Some(text) = &mut self.captures.tags {
+            let tags = split_tag_list(text);
+            text.clear();
+            self.captures.tag_list.extend(tags);
+        }
+    }
+
     fn on_start(&mut self, name: &str, self_closing: bool) -> Result<(), XmlError> {
         if self_closing {
             // Empty elements carry no text; nothing to capture or build.
             return Ok(());
         }
+        self.finish_tag_text();
         self.element_depth += 1;
         if self.element_depth > MAX_CONTENT_DEPTH {
             return Err(XmlError::new("xml nesting too deep"));
@@ -260,6 +280,7 @@ impl DocumentWalker {
     }
 
     fn on_end(&mut self, _name: &str) {
+        self.finish_tag_text();
         let closing_depth = self.element_depth;
 
         if self.content_depth == Some(closing_depth) {
@@ -400,15 +421,14 @@ fn format_frontmatter_date(ms: i64) -> String {
     time::iso8601_from_unix_ms(ms).chars().take(19).collect()
 }
 
-/// `<tags>` text content to a list (the reference splits on commas and
-/// trims; real exports carry one `system:notebook:...` tag per child).
-fn split_tag_list(text: Option<&str>) -> Vec<String> {
-    match text {
-        Some(text) if !text.is_empty() => {
-            text.split(',').map(str::trim).map(str::to_string).collect()
-        }
-        _ => Vec::new(),
-    }
+/// The tags in one `<tag>` element's text, or in text put straight into
+/// `<tags>`; both may list several, separated by commas.
+fn split_tag_list(text: &str) -> Vec<String> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|tag| !tag.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// Escape the markdown special characters that would otherwise restructure
@@ -424,26 +444,66 @@ fn escape_markdown_special_chars(text: &str) -> String {
     out
 }
 
+/// A code span holding `text` as it is: escapes do not work inside one, so
+/// the delimiter is a backtick run longer than any in the text.
+fn code_span(text: &str) -> String {
+    let longest = text
+        .split(|c| c != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or_default();
+    let fence = "`".repeat(longest + 1);
+    // Padding keeps a backtick at the edge apart from the delimiter.
+    let pad = if text.starts_with('`') || text.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{pad}{text}{pad}{fence}")
+}
+
+/// The text of a `link:url` element, never escaped: a backslash would become
+/// part of the address. An address holding characters Markdown reads as
+/// formatting goes into angle brackets, which take only one with a scheme
+/// (the element may also hold `www.` text or a file path).
+fn url_text(url: &str) -> String {
+    let special =
+        url.contains(['\\', '`', '*', '_', '[', ']']) || url.contains("~~") || url.contains("==");
+    let has_scheme = url.split_once(':').is_some_and(|(scheme, _)| {
+        (2..=32).contains(&scheme.len())
+            && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
+    });
+    let fits = !url.contains(|c: char| c.is_whitespace() || c.is_control() || "<>".contains(c));
+    if special && has_scheme && fits {
+        format!("<{url}>")
+    } else {
+        url.to_string()
+    }
+}
+
 /// The markdown tag pair for one formatting path fragment.
 fn markdown_tag(format: &str) -> (&'static str, &'static str) {
     match format {
         "bold" => ("**", "**"),
         "italic" => ("*", "*"),
         "strikethrough" => ("~~", "~~"),
-        "monospace" => ("`", "`"),
         "highlight" => ("==", "=="),
         _ => ("", ""),
     }
 }
 
-/// The five formatting dimensions, in the canonical order tags open in.
-const FORMATS: [&str; 5] = ["strikethrough", "highlight", "bold", "italic", "monospace"];
+/// The formatting dimensions spans open for, in canonical order. Monospace
+/// is not one of them: a code span shows any markup inside it as text, so it
+/// is written around the text itself, inside all the others.
+const FORMATS: [&str; 4] = ["strikethrough", "highlight", "bold", "italic"];
 
 /// Per-line formatting state: which spans are open, in nesting order.
 struct FormatStream {
     /// Open spans: (format slot, close tag), bottom = outermost.
     stack: Vec<(usize, &'static str)>,
-    spans_opened: Vec<(usize, &'static str)>,
     out: String,
     /// Whitespace stripped off the previous section's tail, emitted before
     /// the next section's head (always outside formatting).
@@ -454,15 +514,14 @@ impl FormatStream {
     fn new() -> Self {
         Self {
             stack: Vec::new(),
-            spans_opened: Vec::new(),
             out: String::new(),
             pending_leading: String::new(),
         }
     }
 
-    /// Which of the five formats this section's path turns on.
-    fn formats_for(section: &ContentSection, bold_ignored: bool, drop_strike: bool) -> [bool; 5] {
-        let mut active = [false; 5];
+    /// Which of the formats this section's path turns on.
+    fn formats_for(section: &ContentSection, bold_ignored: bool, drop_strike: bool) -> [bool; 4] {
+        let mut active = [false; 4];
         for (idx, format) in FORMATS.iter().enumerate() {
             let on = section.xml_path.contains(format)
                 && !(*format == "bold" && bold_ignored)
@@ -472,26 +531,53 @@ impl FormatStream {
         active
     }
 
-    /// Close spans the next section no longer carries, outermost first,
-    /// stopping at the first span that continues (nesting stays proper).
-    fn close_inactive(&mut self, next: &[bool; 5]) {
-        while let Some(&(idx, close)) = self.stack.last() {
-            if next[idx] {
-                break;
-            }
-            self.stack.pop();
+    /// Close the spans the next section no longer carries, and those opened
+    /// inside them (nesting stays proper; `open_new` reopens the ones that
+    /// continue).
+    fn close_inactive(&mut self, next: &[bool; 4]) {
+        let Some(lowest) = self.stack.iter().position(|(idx, _)| !next[*idx]) else {
+            return;
+        };
+        for (_, close) in self.stack.drain(lowest..).rev() {
             self.out.push_str(close);
         }
     }
 
-    /// Open tags for formats that start here, in canonical order.
-    fn open_new(&mut self, next: &[bool; 5], was_active: &[bool; 5]) {
+    /// Open tags for formats that are not open yet, in canonical order.
+    fn open_new(&mut self, next: &[bool; 4]) {
         for (idx, format) in FORMATS.iter().enumerate() {
-            if next[idx] && !was_active[idx] {
+            if next[idx] && !self.stack.iter().any(|(open, _)| *open == idx) {
                 let (open, close) = markdown_tag(format);
                 self.out.push_str(open);
-                self.spans_opened.push((idx, close));
+                self.stack.push((idx, close));
             }
+        }
+    }
+}
+
+/// How a section's text is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextKind {
+    Plain,
+    /// Monospace text; a URL in it is text too.
+    Code,
+    /// An internal link, also in monospace: in a code span it would not be
+    /// a link.
+    Link,
+    Url,
+}
+
+impl TextKind {
+    fn of(section: &ContentSection) -> Self {
+        let path = &section.xml_path;
+        if path.contains("link:internal") || path.contains("link:inner") {
+            Self::Link
+        } else if path.contains("monospace") {
+            Self::Code
+        } else if path.contains("link:url") {
+            Self::Url
+        } else {
+            Self::Plain
         }
     }
 }
@@ -582,42 +668,50 @@ impl TomboyCoreConverter {
         bold_ignored: bool,
         drop_strike: bool,
     ) -> String {
-        let mut stream = FormatStream::new();
-        let mut was_active = [false; 5];
-
+        // Neighboring code runs of one format become one span: the backticks
+        // of two spans side by side would run together.
+        let mut runs: Vec<(TextKind, [bool; 4], Cow<str>)> = Vec::new();
         for section in sections {
-            let is_link = section.xml_path.contains("link:internal")
-                || section.xml_path.contains("link:inner");
-            let (leading, core, trailing) = extract_whitespace(&section.text);
-            let escaped_core = if is_link {
-                // Link text goes through the same sanitization the target
-                // note's file name went through, so the link still matches.
-                util::sanitize_file_name(core, "")
-            } else {
-                escape_markdown_special_chars(core)
-            };
+            let kind = TextKind::of(section);
+            let formats = FormatStream::formats_for(section, bold_ignored, drop_strike);
+            match runs.last_mut() {
+                Some((TextKind::Code, last, text))
+                    if kind == TextKind::Code && *last == formats =>
+                {
+                    text.to_mut().push_str(&section.text);
+                }
+                _ => runs.push((kind, formats, Cow::Borrowed(&section.text))),
+            }
+        }
 
-            let next = FormatStream::formats_for(section, bold_ignored, drop_strike);
-            stream.close_inactive(&next);
+        let mut stream = FormatStream::new();
+        for (kind, next, text) in &runs {
+            let (leading, core, trailing) = extract_whitespace(text);
+            stream.close_inactive(next);
             stream
                 .out
                 .push_str(&std::mem::take(&mut stream.pending_leading));
+            if core.is_empty() {
+                // Formatting around nothing would show its markers, and a
+                // span still open must not end in a space.
+                if stream.stack.is_empty() {
+                    stream.out.push_str(leading);
+                } else {
+                    stream.pending_leading.push_str(leading);
+                }
+                continue;
+            }
             stream.out.push_str(leading);
-            stream.open_new(&next, &was_active);
-            let opened = std::mem::take(&mut stream.spans_opened);
-            for span in opened {
-                stream.stack.push(span);
-            }
-
-            if is_link {
-                stream.out.push_str("[[");
-            }
-            stream.out.push_str(&escaped_core);
-            if is_link {
-                stream.out.push_str("]]");
-            }
-
-            was_active = next;
+            stream.open_new(next);
+            let written = match kind {
+                TextKind::Plain => escape_markdown_special_chars(core),
+                TextKind::Code => code_span(core),
+                // Link text goes through the same sanitization the target
+                // note's file name went through, so the link still matches.
+                TextKind::Link => format!("[[{}]]", util::sanitize_file_name(core, "")),
+                TextKind::Url => url_text(core),
+            };
+            stream.out.push_str(&written);
             stream.pending_leading = trailing.to_string();
         }
 

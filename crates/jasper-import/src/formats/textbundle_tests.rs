@@ -115,6 +115,17 @@ fn many_unterminated_asset_links_convert_in_linear_time() {
         started.elapsed()
     );
     assert_eq!(out, body);
+
+    // One closer, on a later line, ends none of them.
+    let body = format!("{body}\n)");
+    let started = std::time::Instant::now();
+    let out = convert_textbundle_note(&body, "Textbundle/assets");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(out, body);
 }
 
 // ------------------------------------------------------------------
@@ -310,6 +321,86 @@ fn same_named_assets_of_two_bundles_link_to_their_own_bytes() {
 }
 
 #[test]
+fn asset_links_with_a_text_follow_their_own_bundles_asset() {
+    let text = b"![alt](assets/i.png) [open](<assets/i.png>) ![](assets/my%20pic.png) \
+                 [far](https://e.com/assets/i.png)";
+    let zip_bytes = crate::zipio::write_zip(&[
+        ("A.textbundle/text.md".to_string(), text.to_vec()),
+        ("A.textbundle/assets/i.png".to_string(), b"AAAA".to_vec()),
+        (
+            "A.textbundle/assets/my pic.png".to_string(),
+            b"PIC".to_vec(),
+        ),
+        ("B.textbundle/text.md".to_string(), text.to_vec()),
+        ("B.textbundle/assets/i.png".to_string(), b"BBBB".to_vec()),
+        // A name holding a literal escape is matched as written.
+        (
+            "B.textbundle/assets/my%20pic.png".to_string(),
+            b"RAW".to_vec(),
+        ),
+    ])
+    .expect("zip");
+    let (_ctx, vault) = run_import(SourceRoot::new(vec![zip_entry("Export.zip", zip_bytes)]));
+    let read = |path: &str| vault.read_file(path).expect(path);
+    assert_eq!(
+        read_note(&vault, "A"),
+        "![alt](assets/i.png) [open](<assets/i.png>) ![[Textbundle/assets/my pic.png]] \
+         [far](https://e.com/assets/i.png)"
+    );
+    assert_eq!(read("Textbundle/assets/i.png"), b"AAAA");
+    assert_eq!(read("Textbundle/assets/my pic.png"), b"PIC");
+    assert_eq!(
+        read_note(&vault, "B"),
+        "![alt](<Textbundle/assets/i 1.png>) [open](<Textbundle/assets/i 1.png>) \
+         ![[Textbundle/assets/my%20pic.png]] [far](https://e.com/assets/i.png)"
+    );
+    assert_eq!(read("Textbundle/assets/i 1.png"), b"BBBB");
+    assert_eq!(read("Textbundle/assets/my%20pic.png"), b"RAW");
+}
+
+#[test]
+fn an_archive_that_is_one_bundle_is_imported() {
+    let bundle = |root: &str| {
+        let file = |name: &str, bytes: &[u8]| (format!("{root}{name}"), bytes.to_vec());
+        crate::zipio::write_zip(&[
+            file("info.json", b"{}"),
+            file("text.md", b"![](assets/i.png)"),
+            file("assets/i.png", b"I"),
+            (format!("__MACOSX/{root}._text.md"), b"junk".to_vec()),
+            file("._info.json", b"junk"),
+        ])
+        .expect("zip")
+    };
+    for (archive, root, note) in [
+        ("Foo.zip", "", "Foo"),
+        ("Foo.zip", "Bar/", "Bar"),
+        ("Foo.textpack", "", "Foo"),
+    ] {
+        let (ctx, vault) = run_import(SourceRoot::new(vec![zip_entry(archive, bundle(root))]));
+        assert_eq!(ctx.stats().notes, 1, "{archive} {root}");
+        assert_eq!(ctx.stats().failed, 0, "{archive} {root}");
+        assert_eq!(
+            read_note(&vault, note),
+            "![[Textbundle/assets/i.png]]",
+            "{archive} {root}"
+        );
+        assert_eq!(vault.file_count(), 2, "{archive} {root}");
+    }
+}
+
+#[test]
+fn an_archive_without_a_bundle_is_reported() {
+    let zip_bytes = crate::zipio::write_zip(&[
+        ("a/text.md".to_string(), b"a".to_vec()),
+        ("b/notes.md".to_string(), b"b".to_vec()),
+    ])
+    .expect("zip");
+    let (ctx, vault) = run_import(SourceRoot::new(vec![zip_entry("Export.zip", zip_bytes)]));
+    assert_eq!(vault.file_count(), 0);
+    assert_eq!(ctx.stats().failed, 1);
+}
+
+#[test]
 fn traversal_bundle_and_asset_names_stay_in_the_output_folder() {
     let zip_bytes = crate::zipio::write_zip(&[
         ("../../evil.textbundle/text.md".to_string(), b"x".to_vec()),
@@ -422,5 +513,14 @@ fn one_asset_failing_to_write_does_not_lose_the_bundles_note() {
                 && entry.name == "bad.png"),
         "{:?}",
         ctx.log()
+    );
+}
+
+#[test]
+fn an_angled_asset_link_with_a_title_does_not_swallow_the_next_one() {
+    let note = "![](<assets/a.png> \"t\") text ![](<assets/b c.png>)";
+    assert_eq!(
+        convert_textbundle_note(note, "T/assets"),
+        "![](<assets/a.png> \"t\") text ![[T/assets/b c.png]]"
     );
 }

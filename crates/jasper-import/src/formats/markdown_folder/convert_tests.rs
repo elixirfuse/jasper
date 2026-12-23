@@ -136,6 +136,25 @@ fn tags_merge_into_existing_frontmatter_in_order() {
 }
 
 #[test]
+fn tags_are_added_to_frontmatter_that_has_none() {
+    let converted = convert_markdown_note("---\ntitle: X\n---\nbody #foo\n", true);
+    let (map, body) =
+        crate::util::parse_front_matter_block(&converted.markdown).expect("valid frontmatter");
+    assert_eq!(map["title"], "X");
+    assert_eq!(map["tags"], serde_json::json!(["foo"]));
+    assert_eq!(body, "body\n");
+}
+
+#[test]
+fn a_note_whose_frontmatter_cannot_be_read_is_left_alone() {
+    // A folded plain scalar is valid YAML outside the crate's subset.
+    let content = "---\ndesc: long\n  continued\n---\nbody #foo\n";
+    let converted = convert_markdown_note(content, true);
+    assert_eq!(converted.markdown, content);
+    assert_eq!(converted.tags, Vec::<String>::new());
+}
+
+#[test]
 fn all_numeric_tags_are_left_in_place() {
     let converted = convert_markdown_note("Issue #12 stays, and #1 too.\n", true);
     assert_eq!(converted.tags, Vec::<String>::new());
@@ -178,4 +197,13 @@ fn has_absolute_link_spots_vault_breaking_targets() {
     assert!(has_absolute_link("go to [a](</root/file.md>)"));
     assert!(!has_absolute_link("relative [a](folder/file.md) stays"));
     assert!(!has_absolute_link("[[Notes/Target]] relative"));
+}
+
+#[test]
+fn tags_added_to_crlf_frontmatter_keep_its_line_breaks() {
+    let converted = convert_markdown_note("---\r\ntitle: X\r\nn: 1\r\n---\r\nbody #foo\r\n", true);
+    assert_eq!(
+        converted.markdown,
+        "---\r\ntitle: X\r\nn: 1\r\ntags:\r\n  - foo\r\n---\r\nbody\r\n"
+    );
 }

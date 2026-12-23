@@ -1428,7 +1428,7 @@ mod tests {
         let is_ref = |_: &str| false;
         let mut converter = RoamPageConverter::new(&opts, None, Box::new(is_ref), None);
         let out = converter.json_to_markdown("graph", "graph/A", &page, &[]);
-        assert!(out.contains("Author: [[Yuval Noah Harari]]"), "{out}");
+        assert!(out.contains("Author: \"[[Yuval Noah Harari]]\""), "{out}");
         assert!(out.contains("Rating: 8/10"), "{out}");
         // An empty value is not an attribute; the row stays in the outline.
         assert!(out.contains("- Themes::"), "{out}");

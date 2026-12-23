@@ -45,6 +45,12 @@ const MAX_TOTAL_ZIP_ENTRIES: usize = 100_000;
 const MAX_TOTAL_ZIP_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_NESTED_ZIPS_TOTAL: usize = 64;
 
+/// The resource forks macOS adds to a zip made in Finder, and keeps beside
+/// files on foreign disks: `__MACOSX/` and `._name`, one for every file.
+fn is_macos_metadata(file: &SourceFile) -> bool {
+    file.name.starts_with("._") || file.fullpath.split('/').any(|part| part == "__MACOSX")
+}
+
 fn is_attachment_ext(extension: &str) -> bool {
     ATTACHMENT_EXTS.contains(&extension)
 }
@@ -121,7 +127,8 @@ impl KeepRun {
         source: &SourceRoot,
         vault: &dyn VaultWriter,
     ) -> Result<()> {
-        let files = source.files();
+        let mut files = source.files();
+        files.retain(|file| !is_macos_metadata(file));
 
         // Attachments first, so note links can point at their final
         // collision-free paths.
@@ -215,13 +222,14 @@ impl KeepRun {
     ) -> Result<()> {
         let zip = ZipSource::from_source(file)?;
         let entries_folder = zip.to_source_folder(&file.name)?;
-        let entries = entries_folder.files();
+        let mut entries = entries_folder.files();
         self.zip_entries_seen = self.zip_entries_seen.saturating_add(entries.len());
         if self.zip_entries_seen > MAX_TOTAL_ZIP_ENTRIES {
             return Err(crate::error::ImportError::Other(
                 "cumulative zip entry budget exceeded".into(),
             ));
         }
+        entries.retain(|entry| !is_macos_metadata(entry));
 
         for entry in &entries {
             if ctx.should_stop() {
@@ -534,6 +542,28 @@ mod tests {
 
         let media = vault.read_file("Google Keep/drawing.png").expect("media");
         assert_eq!(media, b"png-bytes");
+    }
+
+    #[test]
+    fn macos_resource_forks_are_ignored() {
+        let zip_bytes = crate::zipio::write_zip(&[
+            ("Keep/n.json".to_string(), zip_note("n", json!({}))),
+            ("Keep/abc.jpg".to_string(), b"jpg".to_vec()),
+            ("__MACOSX/Keep/._abc.jpg".to_string(), b"fork".to_vec()),
+            ("__MACOSX/Keep/._n.json".to_string(), b"fork".to_vec()),
+            ("Keep/._abc.jpg".to_string(), b"fork".to_vec()),
+        ])
+        .expect("zip");
+        let source = SourceRoot::new(vec![
+            bytes_entry("Takeout.zip", zip_bytes),
+            bytes_entry("._loose.json", b"fork".to_vec()),
+            bytes_entry("._loose.png", b"fork".to_vec()),
+        ]);
+        let (ctx, vault) = run_import(source, &default_opts());
+        assert_eq!(ctx.stats().failed, 0);
+        assert_eq!(vault.file_count(), 2);
+        assert!(vault.exists("Google Keep/n.md"));
+        assert!(vault.exists("Google Keep/abc.jpg"));
     }
 
     #[test]

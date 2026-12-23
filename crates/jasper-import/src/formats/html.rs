@@ -15,7 +15,7 @@
 //! are not downloaded by this portable core and are reported as skipped.
 
 mod convert;
-mod links;
+pub(crate) mod links;
 
 #[cfg(test)]
 #[path = "html/importer_tests.rs"]

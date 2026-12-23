@@ -74,6 +74,84 @@ Body text.</note-content></text>
         time::unix_ms_from_iso8601("2025-09-10T23:15:20.616889Z")
     );
     assert_eq!(note.tags, vec!["system:notebook:work".to_string()]);
+
+    // Tomboy writes one element per tag, in any order, a line each.
+    let one = "<tag>system:notebook:work</tag>";
+    for tags in [
+        "<tag>system:template</tag>\n    <tag>system:notebook:Work</tag>",
+        "<tag>system:notebook:Work</tag>\n    <tag>system:template</tag>",
+        "system:notebook:Work, system:template",
+    ] {
+        let note = parse_tomboy_note(&xml.replace(one, tags)).expect("parse");
+        assert_eq!(note.tags.len(), 2, "{tags}: {:?}", note.tags);
+        let markdown =
+            TomboyCoreConverter::new(TomboySettings::default()).convert_to_markdown(&note);
+        assert!(
+            markdown.contains("\ntags: [\"Work\", \"template\"]\n"),
+            "{tags}: {markdown}"
+        );
+    }
+}
+
+/// The body one line of note content converts to.
+fn convert_line(content: &str) -> String {
+    let note = parse_tomboy_note(&format!(
+        "<note><title>N</title><text><note-content>{content}</note-content></text></note>"
+    ))
+    .expect("parse");
+    TomboyCoreConverter::new(TomboySettings::default()).convert_to_markdown(&note)
+}
+
+#[test]
+fn monospace_text_is_written_as_it_is() {
+    for (content, expected) in [
+        ("my_var[0] \\n", "x `my_var[0] \\n`"),
+        ("a `b` c", "x ``a `b` c``"),
+        ("`b`", "x `` `b` ``"),
+        ("a <bold>b</bold>c", "x `a` **`b`**`c`"),
+        ("a</monospace><monospace> b", "x `a b`"),
+        ("<link:url>e.com/a_b</link:url>", "x `e.com/a_b`"),
+    ] {
+        assert_eq!(
+            convert_line(&format!("x <monospace>{content}</monospace>")),
+            expected
+        );
+    }
+    // In a code span it would be no link.
+    assert_eq!(
+        convert_line("x <monospace>a<link:internal>T</link:internal></monospace>"),
+        "x `a`[[T]]"
+    );
+}
+
+#[test]
+fn urls_are_written_without_escapes() {
+    for (url, expected) in [
+        ("https://e.com/a_b#c_d", "<https://e.com/a_b#c_d>"),
+        ("https://e.com/a#b?c=d", "https://e.com/a#b?c=d"),
+        ("www.e.com/a_b", "www.e.com/a_b"),
+        ("/home/me/my_file 1.txt", "/home/me/my_file 1.txt"),
+        ("C:\\my_file", "C:\\my_file"),
+    ] {
+        assert_eq!(
+            convert_line(&format!("see <link:url>{url}</link:url> now")),
+            format!("see {expected} now")
+        );
+    }
+}
+
+#[test]
+fn formatting_ends_where_the_note_ends_it() {
+    assert_eq!(
+        convert_line("<strikethrough><bold>a</bold></strikethrough><bold> b</bold> c"),
+        "~~**a**~~ **b** c"
+    );
+    assert_eq!(
+        convert_line("<strikethrough><bold>a</bold></strikethrough><bold> </bold>c"),
+        "~~**a**~~ c"
+    );
+    // A marker after a space would not close.
+    assert_eq!(convert_line("<bold>a<italic> </italic></bold>c"), "**a** c");
 }
 
 #[test]

@@ -67,6 +67,99 @@ fn blocks_javascript_links_and_parses_formatted_callouts() {
 }
 
 #[test]
+fn callout_fold_markers_are_not_part_of_the_title() {
+    for (src, expected) in [
+        ("> [!faq]- Title", "Title"),
+        ("> [!faq]+ Title", "Title"),
+        ("> [!note]+", "note"),
+        ("> [!note] - x", "- x"),
+    ] {
+        let buf = TextBuffer::from_str_checked(src).unwrap();
+        match &parse_document(&buf).blocks[0].kind {
+            BlockKind::Callout { title, .. } => assert_eq!(title, expected, "{src}"),
+            other => panic!("{src}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn plus_bullets_and_parenthesized_numbers_are_lists() {
+    let buf = TextBuffer::from_str_checked("+ one\n+ two\n\ntext\n1) x\n2) y\n\n+ [ ] t").unwrap();
+    let ir = parse_document(&buf);
+    let items: Vec<_> = ir
+        .blocks
+        .iter()
+        .map(|block| match &block.kind {
+            BlockKind::ListItem {
+                ordered,
+                number,
+                spans,
+                ..
+            } => format!("{ordered} {number:?} {spans:?}"),
+            BlockKind::TaskItem { checked, spans, .. } => format!("task {checked} {spans:?}"),
+            BlockKind::Paragraph { spans } => format!("p {spans:?}"),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        items,
+        [
+            "false None [Text(\"one\")]",
+            "false None [Text(\"two\")]",
+            "p [Text(\"text\")]",
+            "true Some(1) [Text(\"x\")]",
+            "true Some(2) [Text(\"y\")]",
+            "task false [Text(\"t\")]",
+        ]
+    );
+}
+
+#[test]
+fn delimiters_in_plain_text_stay_text() {
+    let text = |t: &str| InlineSpan::Text(t.to_string());
+    for plain in [
+        "2 * 3 * 4",
+        "if a == b and c == d",
+        "a ** b ** c",
+        "x ~~ y ~~ z",
+        "a *b * c",
+        "``open ` run",
+    ] {
+        assert_eq!(parse_inlines(plain), [text(plain)], "{plain}");
+    }
+    assert_eq!(
+        parse_inlines("snake\\_case \\| \\<"),
+        [text("snake_case | <")]
+    );
+    assert_eq!(
+        parse_inlines("``a ` b`` and `c`"),
+        [
+            InlineSpan::Code("a ` b".to_string()),
+            text(" and "),
+            InlineSpan::Code("c".to_string()),
+        ]
+    );
+    // Real emphasis still renders, past a closer that cannot close.
+    assert_eq!(
+        parse_inlines("*a * b* **c ** d** ==e=="),
+        [
+            InlineSpan::Emphasis("a * b".to_string()),
+            text(" "),
+            InlineSpan::Strong("c ** d".to_string()),
+            text(" "),
+            InlineSpan::Highlight {
+                color: None,
+                text: "e".to_string()
+            },
+        ]
+    );
+    assert_eq!(
+        parse_inlines("*a **b** c*"),
+        [InlineSpan::Emphasis("a **b** c".to_string())]
+    );
+}
+
+#[test]
 fn parses_brackets_balanced_urls_embeds_images_highlights_and_lists() {
     let spans = parse_inlines(
         "[foo] and [Rust](https://en.wikipedia.org/wiki/Rust_(programming_language)) ![[img.png|200]] ![alt](https://example.com/a.png) ~~old~~ ==🟡 key== \\*escaped\\*",
@@ -112,15 +205,27 @@ fn parses_brackets_balanced_urls_embeds_images_highlights_and_lists() {
 
 #[test]
 fn inline_parser_is_linear_on_pathological_256k_lines() {
-    let pathological = "*[".repeat(120 * 1024);
-    let started = std::time::Instant::now();
-    let spans = parse_inlines(&pathological);
-    assert!(!spans.is_empty());
-    assert!(
-        started.elapsed().as_millis() < 250,
-        "inline parser took {:?}",
-        started.elapsed()
-    );
+    // Backtick runs of every length once: none has a closer of its length.
+    let runs: String = (1..700).map(|n| "`".repeat(n) + "a").collect();
+    for pathological in [
+        "*[".repeat(120 * 1024),
+        "* a ".repeat(64 * 1024),
+        "*a ".repeat(85 * 1024),
+        "**a ".repeat(64 * 1024),
+        "==a ".repeat(64 * 1024),
+        "`a``b".repeat(50 * 1024) + "```",
+        runs,
+    ] {
+        let started = std::time::Instant::now();
+        let spans = parse_inlines(&pathological);
+        assert!(!spans.is_empty());
+        assert!(
+            started.elapsed().as_millis() < 250,
+            "inline parser took {:?} on {:?}...",
+            started.elapsed(),
+            &pathological[..8]
+        );
+    }
 }
 
 #[test]

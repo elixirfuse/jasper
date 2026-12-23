@@ -4,7 +4,10 @@
 //! notes/attachments/log are asserted on — the same shape as the reference
 //! test suite.
 
-use super::store::{attachment, build_store, encode_scan, encode_table, note, Run, StoreSpec};
+use super::store::{
+    attachment, build_store, encode_scan, encode_table, encode_table_with_cell_link, note, Run,
+    StoreSpec,
+};
 use crate::context::ImportContext;
 use crate::formats::apple_notes::AppleNotesImporter;
 use crate::formats::{FormatId, FormatImporter};
@@ -28,6 +31,7 @@ const MENTION: &str = "com.apple.notes.inlinetextattachment.mention";
 const INTERNAL_LINK: &str = "com.apple.notes.inlinetextattachment.link";
 const TABLE: &str = "com.apple.notes.table";
 const SCAN: &str = "com.apple.notes.gallery";
+const MODIFIED_SCAN: &str = "com.apple.paper.doc.scan";
 const DRAWING_LEGACY_2: &str = "com.apple.drawing.2";
 
 /// A tiny valid PNG (signature + minimal chunks).
@@ -285,6 +289,108 @@ fn keeps_the_first_line_when_asked_to() {
     let (_, vault) = run_import(&source, &kept_opts);
     let kept = body(&vault, "Apple Notes/Headings.md");
     assert!(kept.starts_with("# Headings"), "{kept}");
+}
+
+/// Import one note with default options: its file name and body.
+fn import_one(runs: Vec<Run>, attachments: Vec<super::store::AttachmentSpec>) -> (String, String) {
+    let built = build_store(&StoreSpec {
+        notes: vec![note("Stored", runs)],
+        attachments,
+    });
+    let source = file_source(vec![(
+        "NoteStore.sqlite",
+        std::fs::read(&built.path).unwrap(),
+    )]);
+    let (ctx, vault) = run_import(&source, &default_opts());
+    assert_eq!(ctx.stats().notes, 1, "{:?}", ctx.log());
+    vault
+        .snapshot()
+        .into_iter()
+        .find(|(path, _)| path.ends_with(".md"))
+        .map(|(path, bytes)| (path, String::from_utf8(bytes).unwrap()))
+        .unwrap()
+}
+
+#[test]
+fn a_first_line_the_file_name_cannot_hold_stays_in_the_body() {
+    // Over the 200 character title cut, and under it but over the 240 byte
+    // file name limit (three bytes a character).
+    for first in ["words ".repeat(83) + "tail", "漢".repeat(100)] {
+        let (path, content) = import_one(
+            vec![Run::text(&format!("{first}\n")), Run::text("rest")],
+            vec![],
+        );
+        assert!(!path.contains(&first), "{path}");
+        assert_eq!(content, format!("{first}\nrest"));
+    }
+    // Nothing of this one is allowed in a file name.
+    let (path, content) = import_one(vec![Run::text("???\n"), Run::text("rest")], vec![]);
+    assert_eq!(path, "Apple Notes/Untitled.md");
+    assert_eq!(content, "???\nrest");
+    // A line the name holds in full is still not repeated.
+    let short = "漢".repeat(70);
+    let (path, content) = import_one(
+        vec![Run::text(&format!("{short}\n")), Run::text("rest")],
+        vec![],
+    );
+    assert_eq!(path, format!("Apple Notes/{short}.md"));
+    assert_eq!(content, "rest");
+}
+
+#[test]
+fn a_first_line_a_title_template_leaves_out_stays_in_the_body() {
+    let built = build_store(&StoreSpec {
+        notes: vec![note(
+            "Planning",
+            vec![Run::text("Planning\n"), Run::text("Details.")],
+        )],
+        attachments: vec![],
+    });
+    let source = file_source(vec![(
+        "NoteStore.sqlite",
+        std::fs::read(&built.path).unwrap(),
+    )]);
+    let opts = ImportOptions {
+        title_template: Some("pinned {{isPinned}}".to_string()),
+        ..default_opts()
+    };
+    let (_, vault) = run_import(&source, &opts);
+    assert_eq!(
+        body(&vault, "Apple Notes/pinned false.md"),
+        "Planning\nDetails."
+    );
+}
+
+#[test]
+fn a_code_block_ending_the_note_is_closed_on_its_own_line() {
+    let (_, content) = import_one(
+        vec![
+            Run::text("Title\n").style(TITLE),
+            Run::text("let x = 1;").style(MONOSPACED),
+        ],
+        vec![],
+    );
+    assert_eq!(content, "\n```\nlet x = 1;\n```\n");
+}
+
+#[test]
+fn a_line_starting_with_spaces_keeps_its_marker() {
+    let (_, content) = import_one(
+        vec![
+            Run::text("Title\n").style(TITLE),
+            Run::text(" Head\n").style(HEADING),
+            Run::text("Eggs\n").style(CHECKBOX).checked(true),
+            Run::text("     Milk\n").style(CHECKBOX).checked(false),
+            Run::text(" One\n     Two\n").style(NUMBERED_LIST),
+            Run::text("  plain ").style(-1),
+            Run::text("bold").style(-1).bold(),
+        ],
+        vec![],
+    );
+    assert_eq!(
+        content,
+        "## Head\n- [x] Eggs\n- [ ] Milk\n1. One\n2. Two\n  plain **bold**"
+    );
 }
 
 #[test]
@@ -746,6 +852,75 @@ fn a_table_renders_as_a_markdown_table() {
     let content = body(&vault, "Apple Notes/With table.md");
     let expected = "\n| first<br>second | plain |\n| -- | -- |\n| c1 | c2 &#124; piped |\n";
     assert!(content.contains(expected), "{content}");
+}
+
+#[test]
+fn a_note_link_in_a_table_cell_keeps_a_target_that_resolves() {
+    let target_id = "D31E6B70-1111-4C5F-8F2D-000000000003";
+    for (shown, expected) in [
+        ("the plan", "the plan ([[Apple Notes/Target]])"),
+        ("Target", "[[Apple Notes/Target]]"),
+    ] {
+        let blob = encode_table_with_cell_link(
+            &[&[shown]],
+            "com.apple.notes.ICTable",
+            &format!("applenotes:note/{}", target_id.to_lowercase()),
+        );
+        let built = build_store(&StoreSpec {
+            notes: vec![
+                note(
+                    "Target",
+                    vec![Run::text("Target\n").style(TITLE), Run::text("Text.")],
+                )
+                .identifier(Some(target_id.to_string())),
+                note(
+                    "Linker",
+                    vec![
+                        Run::text("Linker\n").style(TITLE),
+                        Run::text("").attachment("TABLE-1", TABLE),
+                    ],
+                ),
+            ],
+            attachments: vec![attachment("TABLE-1", TABLE).mergeable(blob)],
+        });
+        let source = file_source(vec![(
+            "NoteStore.sqlite",
+            std::fs::read(&built.path).unwrap(),
+        )]);
+        let (_, vault) = run_import(&source, &default_opts());
+        let content = body(&vault, "Apple Notes/Linker.md");
+        assert!(content.contains(expected), "{content}");
+        assert!(!content.contains("&#124;"), "{content}");
+    }
+}
+
+#[test]
+fn an_edited_scan_is_read_from_its_pdf_generation_folder() {
+    let built = build_store(&StoreSpec {
+        notes: vec![note(
+            "Scanned",
+            vec![
+                Run::text("Scanned\n").style(TITLE),
+                Run::text("").attachment("SCAN-1", MODIFIED_SCAN),
+            ],
+        )],
+        attachments: vec![attachment("SCAN-1", MODIFIED_SCAN)
+            .fallback_image_generation(Some("1_IMAGE".to_string()))
+            .fallback_pdf_generation("2_PDF")
+            .size(Some((768, 1024)))],
+    });
+    let source = file_source(vec![
+        ("NoteStore.sqlite", std::fs::read(&built.path).unwrap()),
+        (
+            "Accounts/ACCOUNT-1/FallbackPDFs/SCAN-1/2_PDF/FallbackPDF.pdf",
+            b"%PDF-1.4".to_vec(),
+        ),
+    ]);
+    let (ctx, vault) = run_import(&source, &default_opts());
+    assert_eq!(ctx.stats().failed, 0, "{:?}", ctx.log());
+    assert!(
+        body(&vault, "Apple Notes/Scanned.md").contains("![[Apple Notes/Attachments/Scan.pdf]]")
+    );
 }
 
 #[test]

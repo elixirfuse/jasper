@@ -103,6 +103,35 @@ fn relative_links_are_percent_decoded_and_folder_relative() {
 }
 
 #[test]
+fn an_encoded_hash_belongs_to_the_file_name() {
+    // `C.md` is what cutting the decoded name at `#` would open.
+    let files = ["C.md", "Notes/C# tips.md", "Notes/Plan.md", "Deep/Er/F#.md"];
+    assert_eq!(
+        resolve_relative_link("C%23%20tips.md", "Notes/Plan.md", &files),
+        note("Notes/C# tips.md", None)
+    );
+    assert_eq!(
+        resolve_relative_link("C%23%20tips.md#H%231", "Notes/Plan.md", &files),
+        note("Notes/C# tips.md", Some("H#1"))
+    );
+    // The vault-wide fallback, by name and by partial path.
+    for url in ["C%23%20tips.md", "C%23%20tips"] {
+        assert_eq!(
+            resolve_relative_link(url, "C.md", &files),
+            note("Notes/C# tips.md", None)
+        );
+    }
+    assert_eq!(
+        resolve_relative_link("Er/F%23", "Notes/Plan.md", &files),
+        note("Deep/Er/F#.md", None)
+    );
+    assert_eq!(
+        resolve_relative_link("C%23%20gone.md", "Notes/Plan.md", &files),
+        LinkTarget::NotFound("C# gone.md".to_string())
+    );
+}
+
+#[test]
 fn percent_decode_keeps_invalid_escapes() {
     assert_eq!(percent_decode("a%20b"), "a b");
     assert_eq!(percent_decode("%E2%82%AC"), "€");

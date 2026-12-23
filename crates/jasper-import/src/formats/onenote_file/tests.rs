@@ -955,6 +955,7 @@ fn recognized_handwriting_written_under_the_drawing() {
             recognized_text: None,
         }],
         recognized_text: Some("Hello World".to_string()),
+        truncated: false,
     })]);
 
     assert_eq!(markdown, "![](files/Test%20-%20Ink.svg)\n\nHello World");
@@ -968,7 +969,7 @@ fn asset_without_bytes_is_reported_not_linked() {
         let _ = (bytes, name);
         panic!("an asset with no bytes should never be saved");
     };
-    let mut on_skipped = |name: &str| skipped.lock().unwrap().push(name.to_string());
+    let mut on_skipped = |name: &str, _: &str| skipped.lock().unwrap().push(name.to_string());
 
     let page = page_of(vec![Element::Image(Image {
         file_name: Some("gone.png".to_string()),
@@ -1053,6 +1054,26 @@ fn line_break_inside_paragraph_stays_inside_it() {
         render(vec![text_paragraph("first\nsecond")]),
         "first  \nsecond"
     );
+}
+
+#[test]
+fn a_shift_enter_break_is_a_line_break() {
+    // OneNote stores it as U+000B; it reads the same as a carriage return.
+    let everywhere = |text: &str| {
+        let mut item = match text_paragraph(text) {
+            Element::Paragraph(paragraph) => paragraph,
+            _ => unreachable!(),
+        };
+        item.list = Some(list_element(1, false));
+        render(vec![
+            text_paragraph(text),
+            Element::Paragraph(item),
+            table_of(vec![vec![vec![text_paragraph(text)]]]),
+        ])
+    };
+    let markdown = everywhere("first\u{b}second");
+    assert!(markdown.starts_with("first  \nsecond\n"), "{markdown}");
+    assert_eq!(markdown, everywhere("first\rsecond"));
 }
 
 #[test]
@@ -1451,7 +1472,7 @@ fn table_holding_a_table_is_unwrapped() {
         let _ = (bytes, name);
         None
     };
-    let mut on_skipped = |_name: &str| {};
+    let mut on_skipped = |_: &str, _: &str| {};
 
     let inner = table_of(vec![
         vec![vec![simple_para("When")], vec![simple_para("Tuesday")]],
@@ -1569,6 +1590,24 @@ fn outbound_links_are_left_exactly_as_they_were() {
             Some("file:///C:/notes.txt".to_string()))])]),
         "[a file](file:///C:/notes.txt)"
     );
+    // Escapes the URL already has stay; a bare percent sign is escaped.
+    for (stored, written) in [
+        (
+            "https://example.com/a%20b?q=%C3%A9",
+            "https://example.com/a%20b?q=%C3%A9",
+        ),
+        (
+            "https://example.com/100% a%2",
+            "https://example.com/100%25%20a%252",
+        ),
+    ] {
+        assert_eq!(
+            render(vec![paragraph(vec![styled_run("a site", |r| r
+                .hyperlink_url =
+                Some(stored.to_string()))])]),
+            format!("[a site]({written})")
+        );
+    }
 }
 
 #[test]
@@ -1707,7 +1746,7 @@ fn write_sections_like_reference(vault: &MemoryVaultWriter, fixture_name: &str) 
                     name: file_name,
                 })
             };
-            let mut on_skipped = |_name: &str| {};
+            let mut on_skipped = |_: &str, _: &str| {};
             let mut convert_options = ConvertOptions {
                 save_attachment: &mut save,
                 resolve_internal_link: None,

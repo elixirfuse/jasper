@@ -376,16 +376,7 @@ fn sanitize_name(
     is_windows: bool,
     limit: fn(&str, usize) -> String,
 ) -> String {
-    // Compose to NFC first so the name measures and compares the way the
-    // vault sees it, then replace separators with dashes and drop
-    // characters no filesystem accepts.
-    let cleaned = tidy_name(&strip_control_characters(
-        &compose_nfc(name)
-            .chars()
-            .map(|c| if c == '/' || c == '\\' { '-' } else { c })
-            .filter(|c| !matches!(c, '?' | '<' | '>' | ':' | '*' | '"'))
-            .collect::<String>(),
-    ));
+    let cleaned = clean_name(name);
     // Reapply the tidying rules after truncation: cutting can leave a
     // trailing space or expose a reserved name.
     let limited = limit(&cleaned, chars_available(parent_path, is_windows));
@@ -407,6 +398,28 @@ fn sanitize_name(
     } else {
         trimmed.to_string()
     }
+}
+
+/// Compose to NFC first so the name measures and compares the way the vault
+/// sees it, then replace separators with dashes and drop characters no
+/// filesystem accepts.
+fn clean_name(name: &str) -> String {
+    tidy_name(&strip_control_characters(
+        &compose_nfc(name)
+            .chars()
+            .map(|c| if c == '/' || c == '\\' { '-' } else { c })
+            .filter(|c| !matches!(c, '?' | '<' | '>' | ':' | '*' | '"'))
+            .collect::<String>(),
+    ))
+}
+
+/// Whether [`sanitize_file_name`] cuts `name` short to fit the length limits
+/// or finds nothing usable in it (as opposed to only dropping characters a
+/// file name cannot hold).
+pub(crate) fn file_name_is_cut(name: &str, parent_path: &str) -> bool {
+    let cleaned = clean_name(name);
+    cleaned.is_empty()
+        || limit_name_length(&cleaned, chars_available(parent_path, cfg!(windows))) != cleaned
 }
 
 /// Sanitize a multi-segment path, applying [`sanitize_file_name`] per

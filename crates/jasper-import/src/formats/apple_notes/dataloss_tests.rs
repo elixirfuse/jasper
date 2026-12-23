@@ -149,3 +149,42 @@ fn notes_differing_only_in_case_get_distinct_paths() {
         assert_eq!(folded.len(), 2, "{mode:?}: {names:?}");
     }
 }
+
+#[test]
+fn update_keeps_a_changed_first_line_the_old_file_name_does_not_hold() {
+    // An update writes to the file the earlier import made, found by the
+    // Apple id, whatever the note's first line says now.
+    let source = |first: &str| {
+        let built = build_store(&StoreSpec {
+            notes: vec![note(
+                first,
+                vec![Run::text(&format!("{first}\n")), Run::text("Milk")],
+            )
+            .identifier(Some("NOTE-1".to_string()))],
+            ..Default::default()
+        });
+        file_source(vec![(
+            "NoteStore.sqlite".to_string(),
+            std::fs::read(&built.path).unwrap(),
+        )])
+    };
+    // A numbered name still holds the first line.
+    for (path, first, kept) in [
+        ("Apple Notes/Groceries.md", "Groceries for Sunday", true),
+        ("Apple Notes/Groceries 1.md", "Groceries", false),
+    ] {
+        let vault = MemoryVaultWriter::new();
+        import(&source("Groceries"), &vault, DuplicateHandling::Update);
+        let imported = vault.read_file("Apple Notes/Groceries.md").unwrap();
+        let vault = MemoryVaultWriter::new();
+        // Older than the Apple note, so that it is updated.
+        let old = [imported.as_slice(), b"\nold"].concat();
+        vault
+            .write_file(path, &old, FileTimes::from_millis(None, Some(0)))
+            .unwrap();
+        import(&source(first), &vault, DuplicateHandling::Update);
+        let body = String::from_utf8(vault.read_file(path).unwrap()).unwrap();
+        assert!(body.contains("Milk") && !body.contains("old"), "{body}");
+        assert_eq!(body.contains(first), kept, "{body}");
+    }
+}

@@ -12,9 +12,13 @@
 use super::db::NotesDb;
 use super::proto::{self, style_type, AttributeRun, Document, Note};
 use super::text;
-use crate::error::Result;
+use crate::error::{ImportError, Result};
 
 const MAX_INDENT: i32 = 32;
+
+/// Most lines one note may have. Every line becomes fragments that each hold
+/// a copy of their run's attributes, hundreds of bytes for one newline.
+const MAX_NOTE_LINES: usize = 500_000;
 
 /// UTIs the converter treats specially when rendering attachments.
 pub(crate) mod uti {
@@ -42,6 +46,9 @@ pub(crate) trait NoteContext {
     /// `has_fallback` mirrors the reference: the caller reports only when its
     /// fallback also fails.
     fn resolve_attachment(&mut self, id: i64, uti: &str, has_fallback: bool) -> Option<String>;
+    /// Report an attachment (`kind`: "Table", "Scan") whose stored data does
+    /// not decode. The note keeps its other text and shows a marker there.
+    fn report_undecodable(&mut self, kind: &str, note_path: &str, err: ImportError);
     /// Resolve a note row to its vault path (importing it if needed).
     fn resolve_note(&mut self, pk: i64) -> Option<String>;
 }
@@ -54,6 +61,12 @@ pub(crate) fn link_to(path: &str, display: Option<&str>) -> String {
         Some(d) if !d.is_empty() => format!("[[{target}|{d}]]"),
         _ => format!("[[{target}]]"),
     }
+}
+
+/// The name of the note at a vault path.
+pub(crate) fn note_name(path: &str) -> &str {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.strip_suffix(".md").unwrap_or(name)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,6 +99,14 @@ fn is_heading_style(style: i32) -> bool {
         style,
         style_type::TITLE | style_type::HEADING | style_type::SUBHEADING
     )
+}
+
+/// Whether a line of this style opens with a marker that only counts at the
+/// start of the line.
+fn has_line_marker(attr: &AttributeRun) -> bool {
+    attr.paragraph_style.as_ref().is_some_and(|ps| {
+        is_list_style(ps.style_type) || is_heading_style(ps.style_type) || ps.blockquote != 0
+    })
 }
 
 fn is_block_attachment(attr: &AttributeRun) -> bool {
@@ -156,6 +177,8 @@ pub(crate) struct NoteConverter {
     alignment: Option<i32>,
     /// Set while rendering a table cell; see the `uti::TABLE` arm.
     in_table: bool,
+    /// Set when the note's name does not hold its whole first line.
+    keep_first_line: bool,
 }
 
 impl NoteConverter {
@@ -167,7 +190,13 @@ impl NoteConverter {
             multi_run: MultiRun::None,
             alignment: None,
             in_table: false,
+            keep_first_line: false,
         }
+    }
+
+    /// Keep the first line in the body even when the import drops it.
+    pub fn keep_first_line(&mut self) {
+        self.keep_first_line = true;
     }
 
     pub fn note_text(&self) -> &str {
@@ -286,18 +315,28 @@ impl NoteConverter {
         parent_note_path: &str,
     ) -> Result<String> {
         self.in_table = table;
+        if self.note.note_text.matches('\n').count() > MAX_NOTE_LINES {
+            return Err(ImportError::invalid_data("the note has too many lines"));
+        }
         let fragments = self.omit_redundant_heading_bold(self.parse_tokens());
         let mut first_line_skip = !table
             && ctx.omit_first_line()
+            && !self.keep_first_line
             && self.note.note_text.contains('\n')
             && !text::is_url_line(&text::first_line(&self.note.note_text));
 
         let mut converted = String::new();
         let mut title_started = false;
         let mut in_blockquote = false;
+        // Whether the current line holds only whitespace so far.
+        let mut line_is_blank = true;
 
         for j in 0..fragments.len() {
             let mut frag = fragments[j].clone();
+            frag.at_line_start = line_is_blank;
+            // A fragment with a newline in it is whitespace throughout.
+            line_is_blank = frag.fragment.contains('\n')
+                || (line_is_blank && !text::has_nonspace(&frag.fragment));
 
             if first_line_skip {
                 if frag.attr.attachment_info.is_some()
@@ -317,11 +356,17 @@ impl NoteConverter {
                 }
             }
 
-            frag.at_line_start = if j == 0 {
-                true
-            } else {
-                fragments[j - 1].fragment.contains('\n')
-            };
+            if frag.at_line_start
+                && text::has_nonspace(&frag.fragment)
+                && has_line_marker(&frag.attr)
+            {
+                // Spaces the line started with are already written, and four
+                // of them before the marker would make it a code line.
+                let line = converted
+                    .trim_end_matches(|c| c != '\n' && text::js_whitespace(c))
+                    .len();
+                converted.truncate(line);
+            }
 
             let line_start = converted.len();
             let mut ends_quote = false;
@@ -337,7 +382,7 @@ impl NoteConverter {
                 in_blockquote = quoted;
             }
 
-            converted.push_str(&self.format_multi_run(&frag.attr));
+            self.switch_multi_run(&mut converted, &frag.attr);
 
             if frag.fragment.contains(text::SOFT_RETURN) {
                 let expanded = self.expand_soft_returns(
@@ -376,8 +421,7 @@ impl NoteConverter {
         }
 
         if self.multi_run != MultiRun::None {
-            let closing = AttributeRun::default();
-            converted.push_str(&self.format_multi_run(&closing));
+            self.switch_multi_run(&mut converted, &AttributeRun::default());
         }
         // The reference returns the conversion verbatim (no trim); leading
         // and trailing structure belongs to the caller.
@@ -413,6 +457,18 @@ impl NoteConverter {
                 .is_some_and(|ps| ps.indent_amount > indent);
         }
         false
+    }
+
+    /// Write what [`Self::format_multi_run`] opens or closes before `attr`.
+    fn switch_multi_run(&mut self, converted: &mut String, attr: &AttributeRun) {
+        let in_code = self.multi_run == MultiRun::Monospaced;
+        let prefix = self.format_multi_run(attr);
+        // A closing fence only closes on a line of its own, and code that
+        // ends the note has no newline after it.
+        if in_code && !prefix.is_empty() && !converted.ends_with('\n') {
+            converted.push('\n');
+        }
+        converted.push_str(&prefix);
     }
 
     /// Format things that cover multiple runs: code fences, list blocks,
@@ -697,7 +753,12 @@ impl NoteConverter {
             uti::TABLE => {
                 let blob = db.blob_by_identifier("zmergeabledata1", identifier);
                 match blob {
-                    Some(bytes) => Ok(Some(super::table::format_table(&bytes, ctx)?)),
+                    Some(bytes) => Ok(Some(
+                        super::table::format_table(&bytes, ctx).unwrap_or_else(|err| {
+                            ctx.report_undecodable("Table", parent_note_path, err);
+                            "**Cannot decode table**".to_string()
+                        }),
+                    )),
                     None => Ok(Some(String::new())),
                 }
             }
@@ -713,11 +774,14 @@ impl NoteConverter {
             uti::SCAN => {
                 let blob = db.blob_by_identifier("zmergeabledata1", identifier);
                 match blob {
-                    Some(bytes) => Ok(Some(super::scan::format_scan(
-                        &bytes,
-                        ctx,
-                        parent_note_path,
-                    )?)),
+                    Some(bytes) => Ok(Some(
+                        super::scan::format_scan(&bytes, ctx, parent_note_path).unwrap_or_else(
+                            |err| {
+                                ctx.report_undecodable("Scan", parent_note_path, err);
+                                "**Cannot decode scan**".to_string()
+                            },
+                        ),
+                    )),
                     None => Ok(Some("**Cannot decode scan**".to_string())),
                 }
             }
@@ -773,6 +837,14 @@ impl NoteConverter {
             return Ok("(unknown file link)".to_string());
         };
         match ctx.resolve_note(pk) {
+            // A cell's pipes are escaped, which would make the alias part of
+            // the target. No alias, then: the shown text goes beside the link.
+            Some(path) if self.in_table => Ok(match name {
+                Some(shown) if shown != note_name(&path) => {
+                    format!("{shown} ({})", link_to(&path, None))
+                }
+                _ => link_to(&path, None),
+            }),
             Some(path) => Ok(link_to(&path, name)),
             None => Ok("(unknown file link)".to_string()),
         }

@@ -154,7 +154,7 @@ fn a_table_whose_cell_embeds_the_same_table_does_not_recurse_forever() {
     let blob = encode_table_with_cell_attachment(
         &[&["\u{FFFC}"]],
         "com.apple.notes.ICTable",
-        Some(("TABLE-1", TABLE)),
+        ("TABLE-1", TABLE),
     );
     let spec = StoreSpec {
         notes: vec![note(
@@ -169,6 +169,83 @@ fn a_table_whose_cell_embeds_the_same_table_does_not_recurse_forever() {
     let built = build_store(&spec);
     let (ctx, _) = import_bytes(std::fs::read(&built.path).unwrap());
     assert_eq!(ctx.stats().notes, 1, "{:?}", ctx.log());
+}
+
+#[test]
+fn a_note_with_a_damaged_table_or_scan_keeps_its_other_text() {
+    // The decode error left the converter through `?`, so one damaged
+    // attachment blob lost the text of the whole note.
+    use super::store::attachment;
+    for (uti, marker, label) in [
+        (
+            "com.apple.notes.table",
+            "**Cannot decode table**",
+            "Table in Damaged",
+        ),
+        (
+            "com.apple.notes.gallery",
+            "**Cannot decode scan**",
+            "Scan in Damaged",
+        ),
+    ] {
+        let spec = StoreSpec {
+            notes: vec![note(
+                "Damaged",
+                vec![
+                    Run::text("Damaged\n"),
+                    Run::text("before\n"),
+                    Run::text("").attachment("BLOB-1", uti),
+                    Run::text("\nafter"),
+                ],
+            )],
+            attachments: vec![attachment("BLOB-1", uti).mergeable(b"not a gzip blob".to_vec())],
+        };
+        let built = build_store(&spec);
+        let (ctx, vault) = import_bytes(std::fs::read(&built.path).unwrap());
+        assert_eq!(ctx.stats().notes, 1, "{:?}", ctx.log());
+        assert_eq!(ctx.stats().failed, 1, "the loss is reported");
+        assert!(
+            ctx.log().iter().any(|entry| entry.name == label),
+            "{:?}",
+            ctx.log()
+        );
+        let body = String::from_utf8(vault.read_file("Apple Notes/Damaged.md").unwrap()).unwrap();
+        assert_eq!(body, format!("before\n{marker}\nafter"));
+    }
+}
+
+#[test]
+fn a_note_of_more_than_a_megabyte_is_imported() {
+    let long = "word ".repeat(300_000);
+    let spec = StoreSpec {
+        notes: vec![note(
+            "Long",
+            vec![Run::text("Long\n"), Run::text(long.trim_end())],
+        )],
+        ..Default::default()
+    };
+    let built = build_store(&spec);
+    let (ctx, vault) = import_bytes(std::fs::read(&built.path).unwrap());
+    assert_eq!(ctx.stats().notes, 1, "{:?}", ctx.log());
+    let body = String::from_utf8(vault.read_file("Apple Notes/Long.md").unwrap()).unwrap();
+    assert_eq!(body, long.trim_end());
+}
+
+#[test]
+fn a_note_with_an_absurd_number_of_lines_is_refused() {
+    // Every line becomes fragments that each carry a copy of the run's
+    // attributes, so 64 MB of newlines asked for tens of gigabytes.
+    let spec = StoreSpec {
+        notes: vec![note(
+            "Lines",
+            vec![Run::text("Lines\n"), Run::text(&"a\n".repeat(600_000))],
+        )],
+        ..Default::default()
+    };
+    let built = build_store(&spec);
+    let (ctx, _) = import_bytes(std::fs::read(&built.path).unwrap());
+    assert_eq!(ctx.stats().notes, 0);
+    assert_eq!(ctx.stats().failed, 1, "{:?}", ctx.log());
 }
 
 #[test]
@@ -350,6 +427,7 @@ fn hostile_indent_amount_is_clamped() {
         ) -> Option<String> {
             None
         }
+        fn report_undecodable(&mut self, _: &str, _: &str, _: crate::error::ImportError) {}
         fn resolve_note(&mut self, _pk: i64) -> Option<String> {
             None
         }

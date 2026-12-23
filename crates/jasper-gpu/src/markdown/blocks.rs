@@ -338,7 +338,9 @@ fn parse_callout_header(line: &str) -> Option<(&str, &str)> {
     if kind.is_empty() {
         return None;
     }
-    let title = rest[end + 1..].trim();
+    // `[!faq]-` and `[!faq]+` set the fold state, not the title.
+    let after = &rest[end + 1..];
+    let title = after.strip_prefix(['-', '+']).unwrap_or(after).trim();
     Some((kind, if title.is_empty() { kind } else { title }))
 }
 
@@ -361,11 +363,13 @@ fn leading_indent_level(raw: &str) -> (u8, &str) {
     ((cols / 2).min(16) as u8, &raw[byte_idx..])
 }
 
+fn strip_bullet(trimmed: &str) -> Option<&str> {
+    trimmed.strip_prefix(['-', '*', '+'])?.strip_prefix(' ')
+}
+
 fn parse_task_item(raw: &str) -> Option<(bool, u8, &str)> {
     let (indent, trimmed) = leading_indent_level(raw);
-    let rest = trimmed
-        .strip_prefix("- ")
-        .or_else(|| trimmed.strip_prefix("* "))?;
+    let rest = strip_bullet(trimmed)?;
     if let Some(body) = rest.strip_prefix("[ ] ") {
         return Some((false, indent, body));
     }
@@ -380,15 +384,16 @@ fn parse_task_item(raw: &str) -> Option<(bool, u8, &str)> {
 
 fn parse_list_item(raw: &str) -> Option<(bool, Option<u32>, u8, &str)> {
     let (indent, trimmed) = leading_indent_level(raw);
-    if let Some(body) = trimmed
-        .strip_prefix("- ")
-        .or_else(|| trimmed.strip_prefix("* "))
-    {
+    if let Some(body) = strip_bullet(trimmed) {
         return Some((false, None, indent, body));
     }
     let digits = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
     if digits > 0 {
-        if let Some(body) = trimmed[digits..].strip_prefix(". ") {
+        let after = &trimmed[digits..];
+        if let Some(body) = after
+            .strip_prefix(". ")
+            .or_else(|| after.strip_prefix(") "))
+        {
             let num = trimmed[..digits].parse::<u32>().ok();
             return Some((true, num, indent, body));
         }

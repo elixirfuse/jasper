@@ -3,6 +3,7 @@ use jasper_core::scanner::{can_open_tag, split_alias, tag_name_len};
 use crate::security::{sanitize_identifier_text, sanitize_prose_text, LinkDisposition, LinkPolicy};
 
 use super::InlineSpan;
+use std::collections::HashMap;
 
 /// The URL to store on a span and its disposition. Sanitizing can turn an
 /// unrecognized raw URL into a real scheme (`java\u{85}script:` becomes
@@ -18,9 +19,11 @@ fn classify_stored_url(raw: &str) -> (String, LinkDisposition) {
     (stored, disposition)
 }
 
+/// Which delimiters have no closer left. Whether a delimiter can close
+/// depends only on the characters around it, so once a search has found none,
+/// no later opener will find one either.
 #[derive(Default)]
 struct DeadDelimiters {
-    backtick: bool,
     wikilink: bool,
     md_link: bool,
     strong: bool,
@@ -29,12 +32,84 @@ struct DeadDelimiters {
     highlight: bool,
 }
 
+/// Every backtick run by length, so finding the closer of a code span never
+/// rescans the line (one failed search per run length would).
+struct BacktickRuns {
+    /// Start offsets per run length, last one first.
+    starts: HashMap<usize, Vec<usize>>,
+}
+
+impl BacktickRuns {
+    fn index(input: &str) -> Self {
+        let mut starts: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut pos = 0;
+        while let Some(at) = input[pos..].find('`') {
+            let start = pos + at;
+            let len = run_len(&input[start..], b'`');
+            starts.entry(len).or_default().push(start);
+            pos = start + len;
+        }
+        starts.values_mut().for_each(|list| list.reverse());
+        Self { starts }
+    }
+
+    /// Start of the first run of exactly `len` backticks at or after `from`.
+    /// `from` must not go backwards between calls.
+    fn next(&mut self, len: usize, from: usize) -> Option<usize> {
+        let list = self.starts.get_mut(&len)?;
+        while *list.last()? < from {
+            list.pop();
+        }
+        list.last().copied()
+    }
+}
+
+fn run_len(text: &str, delimiter: u8) -> usize {
+    text.bytes().take_while(|&b| b == delimiter).count()
+}
+
+/// Whether the text after a delimiter lets it open a span: `a == b` and
+/// `2 * 3` are plain text.
+fn can_open(rest: &str) -> bool {
+    rest.chars().next().is_some_and(|ch| !ch.is_whitespace())
+}
+
+/// Offset of the first `delimiter` in `rest` that can close a span: not the
+/// first thing in it, and not after a space.
+fn find_closer(rest: &str, delimiter: &str) -> Option<usize> {
+    rest.match_indices(delimiter)
+        .map(|(at, _)| at)
+        .find(|&at| can_close(&rest[..at]))
+}
+
+/// [`find_closer`] for a single `*`, which a `**` inside the span is not.
+fn find_emphasis_closer(rest: &str) -> Option<usize> {
+    let mut pos = 0;
+    while let Some(at) = rest[pos..].find('*') {
+        let start = pos + at;
+        let len = run_len(&rest[start..], b'*');
+        if len != 2 && can_close(&rest[..start]) {
+            return Some(start + len - 1);
+        }
+        pos = start + len;
+    }
+    None
+}
+
+fn can_close(before: &str) -> bool {
+    before
+        .chars()
+        .next_back()
+        .is_some_and(|ch| !ch.is_whitespace())
+}
+
 /// Tokenizes inline spans in strict O(N) time without recursive backtracking.
 pub fn parse_inlines(input: &str) -> Vec<InlineSpan> {
     let mut spans = Vec::new();
     let mut text_buf = String::new();
     let mut pos = 0;
     let mut dead = DeadDelimiters::default();
+    let mut backticks = BacktickRuns::index(input);
 
     while pos < input.len() {
         let rem = &input[pos..];
@@ -42,7 +117,7 @@ pub fn parse_inlines(input: &str) -> Vec<InlineSpan> {
         // Backslash escape for punctuation/markdown delimiters.
         if let Some(after_slash) = rem.strip_prefix('\\') {
             if let Some(next_ch) = after_slash.chars().next() {
-                if is_escapable(next_ch) {
+                if next_ch.is_ascii_punctuation() {
                     text_buf.push(next_ch);
                     pos += 1 + next_ch.len_utf8();
                     continue;
@@ -50,16 +125,18 @@ pub fn parse_inlines(input: &str) -> Vec<InlineSpan> {
             }
         }
 
-        if !dead.backtick {
-            if let Some(rest) = rem.strip_prefix('`') {
-                if let Some(end) = rest.find('`') {
-                    flush_text(&mut text_buf, &mut spans);
-                    spans.push(InlineSpan::Code(sanitize_prose_text(&rest[..end])));
-                    pos += 1 + end + 1;
-                    continue;
-                }
-                dead.backtick = true;
+        if rem.starts_with('`') {
+            let len = run_len(rem, b'`');
+            let body = pos + len;
+            if let Some(end) = backticks.next(len, body) {
+                flush_text(&mut text_buf, &mut spans);
+                spans.push(InlineSpan::Code(sanitize_prose_text(&input[body..end])));
+                pos = end + len;
+            } else {
+                text_buf.push_str(&rem[..len]);
+                pos = body;
             }
+            continue;
         }
 
         if !dead.wikilink {
@@ -125,8 +202,8 @@ pub fn parse_inlines(input: &str) -> Vec<InlineSpan> {
         }
 
         if !dead.strong {
-            if let Some(rest) = rem.strip_prefix("**") {
-                if let Some(end) = rest.find("**") {
+            if let Some(rest) = rem.strip_prefix("**").filter(|rest| can_open(rest)) {
+                if let Some(end) = find_closer(rest, "**") {
                     flush_text(&mut text_buf, &mut spans);
                     spans.push(InlineSpan::Strong(sanitize_prose_text(&rest[..end])));
                     pos += 2 + end + 2;
@@ -137,9 +214,9 @@ pub fn parse_inlines(input: &str) -> Vec<InlineSpan> {
         }
 
         if !dead.emphasis {
-            if let Some(rest) = rem.strip_prefix('*') {
+            if let Some(rest) = rem.strip_prefix('*').filter(|rest| can_open(rest)) {
                 if !rest.starts_with('*') {
-                    if let Some(end) = rest.find('*') {
+                    if let Some(end) = find_emphasis_closer(rest) {
                         flush_text(&mut text_buf, &mut spans);
                         spans.push(InlineSpan::Emphasis(sanitize_prose_text(&rest[..end])));
                         pos += 1 + end + 1;
@@ -151,8 +228,8 @@ pub fn parse_inlines(input: &str) -> Vec<InlineSpan> {
         }
 
         if !dead.strike {
-            if let Some(rest) = rem.strip_prefix("~~") {
-                if let Some(end) = rest.find("~~") {
+            if let Some(rest) = rem.strip_prefix("~~").filter(|rest| can_open(rest)) {
+                if let Some(end) = find_closer(rest, "~~") {
                     flush_text(&mut text_buf, &mut spans);
                     spans.push(InlineSpan::Strikethrough(sanitize_prose_text(&rest[..end])));
                     pos += 2 + end + 2;
@@ -163,8 +240,8 @@ pub fn parse_inlines(input: &str) -> Vec<InlineSpan> {
         }
 
         if !dead.highlight {
-            if let Some(rest) = rem.strip_prefix("==") {
-                if let Some(end) = rest.find("==") {
+            if let Some(rest) = rem.strip_prefix("==").filter(|rest| can_open(rest)) {
+                if let Some(end) = find_closer(rest, "==") {
                     flush_text(&mut text_buf, &mut spans);
                     let (color, text) = parse_highlight_inner(&rest[..end]);
                     spans.push(InlineSpan::Highlight {
@@ -196,13 +273,6 @@ pub fn parse_inlines(input: &str) -> Vec<InlineSpan> {
 
     flush_text(&mut text_buf, &mut spans);
     spans
-}
-
-fn is_escapable(ch: char) -> bool {
-    matches!(
-        ch,
-        '\\' | '*' | '[' | ']' | '`' | '~' | '=' | '#' | '!' | '(' | ')'
-    )
 }
 
 fn split_wikilink_inner(inner: &str) -> (String, Option<String>) {

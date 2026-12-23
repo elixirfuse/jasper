@@ -191,6 +191,8 @@ pub struct AttachmentSpec {
     pub mergeable_data: Option<Vec<u8>>,
     /// A rendered drawing's generation directory.
     pub fallback_image_generation: Option<String>,
+    /// An edited scan's PDF generation directory.
+    pub fallback_pdf_generation: Option<String>,
     pub size: Option<(i64, i64)>,
     /// UTI for the generated media row (when `media_filename` is set).
     pub media_uti: Option<String>,
@@ -258,6 +260,11 @@ impl AttachmentSpec {
 
     pub fn fallback_image_generation(mut self, gen: Option<String>) -> Self {
         self.fallback_image_generation = gen;
+        self
+    }
+
+    pub fn fallback_pdf_generation(mut self, gen: impl Into<String>) -> Self {
+        self.fallback_pdf_generation = Some(gen.into());
         self
     }
 
@@ -501,7 +508,7 @@ fn dict_element(key: &[u8], value: &[u8]) -> Vec<u8> {
 /// - 4+C..4+C+R+C: uuid wrapper objects (row wrappers, then column wrappers)
 /// - then the cell note objects, column-major
 pub fn encode_table(rows: &[&[&str]], table_type: &str) -> Vec<u8> {
-    encode_table_with_cell_attachment(rows, table_type, None)
+    encode_table_with_cell_fields(rows, table_type, &[])
 }
 
 /// [`encode_table`], with every cell's run also carrying an attachment
@@ -509,7 +516,23 @@ pub fn encode_table(rows: &[&[&str]], table_type: &str) -> Vec<u8> {
 pub fn encode_table_with_cell_attachment(
     rows: &[&[&str]],
     table_type: &str,
-    cell_attachment: Option<(&str, &str)>,
+    (identifier, uti): (&str, &str),
+) -> Vec<u8> {
+    let mut info = string_field(1, identifier);
+    info.extend(string_field(2, uti));
+    encode_table_with_cell_fields(rows, table_type, &len_field(12, &info))
+}
+
+/// [`encode_table`], with every cell's run linking to `link`.
+pub fn encode_table_with_cell_link(rows: &[&[&str]], table_type: &str, link: &str) -> Vec<u8> {
+    encode_table_with_cell_fields(rows, table_type, &string_field(9, link))
+}
+
+/// [`encode_table`], with `cell_fields` appended to every cell's run.
+fn encode_table_with_cell_fields(
+    rows: &[&[&str]],
+    table_type: &str,
+    cell_fields: &[u8],
 ) -> Vec<u8> {
     let row_count = rows.len() as u64;
     let column_count = rows.first().map(|r| r.len()).unwrap_or(0) as u64;
@@ -623,11 +646,7 @@ pub fn encode_table_with_cell_attachment(
             let mut note_msg = string_field(2, text);
             let mut run = i32_field(1, text.encode_utf16().count() as i32);
             run.extend(i32_field(2, 1)); // style -> Title, like the reference fixtures
-            if let Some((identifier, uti)) = cell_attachment {
-                let mut info = string_field(1, identifier);
-                info.extend(string_field(2, uti));
-                run.extend(len_field(12, &info));
-            }
+            run.extend_from_slice(cell_fields);
             note_msg.extend(len_field(5, &run));
             all_entries.push(len_field(10, &note_msg)); // entry.note
         }
@@ -816,8 +835,8 @@ pub fn build_store(spec: &StoreSpec) -> BuiltStore {
         let attachment_pk = pk;
         pk += 1;
         db.execute(
-            "INSERT INTO ziccloudsyncingobject (Z_PK, Z_ENT, ZIDENTIFIER, ZALTTEXT, ZTOKENCONTENTIDENTIFIER, ZURLSTRING, ZTITLE, ZTYPEUTI, ZMEDIA, ZMERGEABLEDATA1, ZHANDWRITINGSUMMARY, ZNOTE, ZCREATIONDATE, ZMODIFICATIONDATE, ZFALLBACKIMAGEGENERATION, ZSIZEWIDTH, ZSIZEHEIGHT) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14, ?15, ?16)",
+            "INSERT INTO ziccloudsyncingobject (Z_PK, Z_ENT, ZIDENTIFIER, ZALTTEXT, ZTOKENCONTENTIDENTIFIER, ZURLSTRING, ZTITLE, ZTYPEUTI, ZMEDIA, ZMERGEABLEDATA1, ZHANDWRITINGSUMMARY, ZNOTE, ZCREATIONDATE, ZMODIFICATIONDATE, ZFALLBACKIMAGEGENERATION, ZSIZEWIDTH, ZSIZEHEIGHT, ZFALLBACKPDFGENERATION) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14, ?15, ?16, ?17)",
             rusqlite::params![
                 attachment_pk,
                 entity["ICAttachment"],
@@ -835,6 +854,7 @@ pub fn build_store(spec: &StoreSpec) -> BuiltStore {
                 attachment.fallback_image_generation,
                 attachment.size.map(|s| s.0).unwrap_or(0),
                 attachment.size.map(|s| s.1).unwrap_or(0),
+                attachment.fallback_pdf_generation,
             ],
         )
         .unwrap();
@@ -875,7 +895,7 @@ const SCHEMA: &str = "
         ZCREATIONDATE1 REAL, ZMODIFICATIONDATE1 REAL,
         ZISPASSWORDPROTECTED INTEGER, ZISPINNED INTEGER, ZMARKEDFORDELETION INTEGER,
         ZFALLBACKIMAGEGENERATION TEXT, ZFALLBACKPDFGENERATION TEXT,
-        ZSIZEWIDTH INTEGER, ZSIZEHEIGHT INTEGER
+        ZSIZEWIDTH FLOAT, ZSIZEHEIGHT FLOAT
     );
 
     CREATE TABLE zicnotedata (

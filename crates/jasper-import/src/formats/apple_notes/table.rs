@@ -8,7 +8,7 @@
 
 use super::note::{NoteContext, NoteConverter};
 use super::proto::{self, MergeableDataObjectEntry, ObjectId};
-use crate::error::Result;
+use crate::error::{ImportError, Result};
 use std::collections::HashMap;
 
 /// Key names in the mergeable data (`MergeableDataObjectKeyItem`s).
@@ -162,6 +162,7 @@ impl TableConverter {
             .map(|d| d.elements.clone())
             .unwrap_or_default();
         let mut evaluated = 0usize;
+        let mut cell_bytes = 0usize;
         for column in &elements {
             let Some(col) = self
                 .target_uuid(column.key.as_ref())
@@ -199,7 +200,6 @@ impl TableConverter {
                     .as_ref()
                     .and_then(|v| v.object_index)
                     .and_then(|idx| self.objects.get(idx.max(0) as usize))
-                    .cloned()
                 else {
                     continue;
                 };
@@ -209,6 +209,14 @@ impl TableConverter {
                 let Some(note_ref) = row_content.note.as_ref() else {
                     continue;
                 };
+                // Many cells may name one long note; each renders it again.
+                cell_bytes = cell_bytes.saturating_add(
+                    note_ref.note_text.len()
+                        + std::mem::size_of_val(note_ref.attribute_runs.as_slice()),
+                );
+                if cell_bytes > MAX_CELL_BYTES {
+                    return Err(ImportError::invalid_data("the table's cells are too large"));
+                }
                 let note_ref = note_ref.clone();
                 let mut converter = NoteConverter::new(proto::Document {
                     version: None,
@@ -263,6 +271,10 @@ fn uuid_to_string(uuid: &[u8]) -> String {
 
 /// Largest grid (rows x columns) a table may claim before it renders empty.
 const MAX_TABLE_CELLS: usize = 1_000_000;
+
+/// Most cell text and attributes (decoded size) one table may render in
+/// total, far above any real table.
+const MAX_CELL_BYTES: usize = 256 * 1024 * 1024;
 
 /// Decode a table blob and render its markdown.
 pub(crate) fn format_table<C: NoteContext>(blob: &[u8], ctx: &mut C) -> Result<String> {

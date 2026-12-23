@@ -779,7 +779,6 @@ mod tests {
     use crate::reader::VaultFileEntry;
 
     #[test]
-    #[test]
     fn an_aliased_link_in_a_table_is_resolved() {
         let entry = |rel: &str| VaultFileEntry {
             rel_path: rel.into(),

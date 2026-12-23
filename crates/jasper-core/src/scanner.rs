@@ -6,7 +6,6 @@ use std::ops::Range;
 mod code;
 
 pub use code::code_ranges;
-pub(crate) use code::find_closing_backticks;
 use code::{fenced_blocks, CodeSpans};
 
 /// A `[[target]]` or `![[target]]` occurrence found outside code.

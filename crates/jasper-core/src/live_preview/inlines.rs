@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use crate::scanner::{can_open_tag, find_closing_backticks, split_alias, tag_name_len};
+use crate::scanner::{can_open_tag, split_alias, tag_name_len};
 
 use super::finder::{search_budget, Finder};
 use super::{LpInline, Utf16Mapper, MAX_INLINE_STEPS};

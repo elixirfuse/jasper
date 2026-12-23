@@ -162,3 +162,83 @@ fn list_and_adjacent_navigation() {
         None
     );
 }
+
+#[test]
+fn a_week_has_one_name_on_all_its_days() {
+    let cfg = |format: &str| PeriodConfig {
+        format: format.into(),
+        ..PeriodConfig::default_for(Period::Weekly)
+    };
+    let names = |format: &str, first: (i32, u32, u32), first_day: u32| -> Vec<String> {
+        let start = CivilDate::new(first.0, first.1, first.2).unwrap();
+        let mut names: Vec<String> = (0..7)
+            .map(|i| {
+                resolve_rel_path(&cfg(format), Period::Weekly, start.add_days(i), first_day)
+                    .unwrap()
+                    .0
+            })
+            .collect();
+        names.dedup();
+        names
+    };
+    // Monday 2026-11-30 to Sunday 2026-12-06, whatever day the user's week starts.
+    for first_day in [0, 1, 6] {
+        assert_eq!(
+            names("GGGG/MM/[W]WW", (2026, 11, 30), first_day),
+            ["2026/11/W49.md"]
+        );
+        assert_eq!(
+            names("GGGG-[W]WW", (2026, 11, 30), first_day),
+            ["2026-W49.md"]
+        );
+        // A plain year follows the week, not the day it was opened on.
+        assert_eq!(
+            names("YYYY-[W]WW", (2024, 12, 30), first_day),
+            ["2025-W01.md"]
+        );
+        // An ISO week number makes the week an ISO one, `gggg` included.
+        assert_eq!(
+            names("gggg-[W]WW", (2026, 12, 28), first_day),
+            ["2026-W53.md"]
+        );
+    }
+    // Locale weeks: Sunday 2026-11-29 to Saturday 2026-12-05.
+    assert_eq!(
+        names("gggg/MM/[W]ww", (2026, 11, 29), 0),
+        ["2026/11/W49.md"]
+    );
+    assert_eq!(names("YYYY-[W]ww", (2026, 12, 27), 0), ["2027-W01.md"]);
+
+    for (format, rel, first_day, start) in [
+        ("GGGG/MM/[W]WW", "2026/11/W49.md", 0, (2026, 11, 30)),
+        ("gggg/MM/[W]ww", "2026/11/W49.md", 0, (2026, 11, 29)),
+    ] {
+        assert_eq!(
+            parse_periodic_date(rel, &cfg(format), Period::Weekly, first_day),
+            CivilDate::new(start.0, start.1, start.2)
+        );
+    }
+}
+
+#[test]
+fn file_name_formats_keep_their_plain_letters() {
+    let d = CivilDate::new(2026, 12, 23).unwrap();
+    assert_eq!(
+        format_date(d, "Journal YYYY-MM-DD", 1),
+        "Journal 2026-12-23"
+    );
+    assert_eq!(format_date(d, "[Hh] hAa H", 1), "Hh hAa H");
+}
+
+#[test]
+fn hostile_format_does_not_backtrack_for_ever() {
+    let cfg = PeriodConfig {
+        format: "WD".repeat(32),
+        ..PeriodConfig::default_for(Period::Daily)
+    };
+    assert!(is_valid_periodic_format(&cfg.format));
+    let name = format!("{}x.md", "1".repeat(128));
+    let started = std::time::Instant::now();
+    assert_eq!(parse_periodic_date(&name, &cfg, Period::Daily, 1), None);
+    assert!(started.elapsed().as_secs() < 1);
+}

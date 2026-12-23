@@ -100,6 +100,8 @@ window.__TAURI__ = {
     assert('dtFormat named tokens + literal escape',
       dtFormat(new Date(2024, 0, 5, 9, 7), 'MMMM D, YYYY [at] ddd hh:mm A', 'en') === 'January 5, 2024 at Fri 09:07 AM',
       dtFormat(new Date(2024, 0, 5, 9, 7), 'MMMM D, YYYY [at] ddd hh:mm A', 'en'));
+    const ordinals = [1, 2, 3, 11, 23].map(d => dtFormat(new Date(2026, 11, d), 'Do', 'en')).join(' ');
+    assert('dtFormat Do gives ordinals', ordinals === '1st 2nd 3rd 11th 23rd', ordinals);
     assert('dtParseIso rejects rollover dates', dtParseIso('2024-02-31') === null);
     assert('dtToIso datetime shape', dtToIso(new Date(2024, 2, 5, 7, 4), true) === '2024-03-05T07:04');
 

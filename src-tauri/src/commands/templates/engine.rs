@@ -1,64 +1,45 @@
 use crate::session::VaultSession;
 
-/// Minimal frontmatter extraction: `---\n...\n---`.
-/// Returns `(frontmatter_raw, body)` where frontmatter_raw excludes the
-/// delimiter lines. Returns empty string + full body if no frontmatter.
+/// Split a template into `(frontmatter, body)`, the frontmatter without its
+/// fence lines and the body without the blank lines before it. Leading blank
+/// lines are skipped. Returns `("", content)` if there is no frontmatter.
 pub(crate) fn split_frontmatter(content: &str) -> (&str, &str) {
     const NEWLINE_CHARS: &[char] = &['\r', '\n'];
-    // Strip leading blank lines
     let trimmed = content.trim_start_matches(NEWLINE_CHARS);
-    if !trimmed.starts_with("---") {
+    let body = crate::parse::skip_frontmatter(trimmed);
+    if body.len() == trimmed.len() {
         return ("", content);
     }
-    // Skip the opening "---" and one newline
-    let after_open = &trimmed[3..];
-    let after_open = after_open.trim_start_matches(NEWLINE_CHARS);
-
-    // Find end delimiter: look for newline + --- at start of a line
-    if let Some(end_idx) = after_open.find("\n---") {
-        let fm = &after_open[..end_idx];
-        let fm_clean = fm.trim_end_matches(NEWLINE_CHARS);
-        let rest = &after_open[end_idx + 4..]; // skip "\n---"
-        let rest = rest.trim_start_matches(NEWLINE_CHARS);
-        return (fm_clean, rest);
-    }
-    if let Some(end_idx) = after_open.find("\r\n---") {
-        let fm = &after_open[..end_idx];
-        let fm_clean = fm.trim_end_matches(NEWLINE_CHARS);
-        let rest = &after_open[end_idx + 5..]; // skip "\r\n---"
-        let rest = rest.trim_start_matches(NEWLINE_CHARS);
-        return (fm_clean, rest);
-    }
-    ("", content)
+    // Drop the opening line, then the closing one (`---` or `...`).
+    let block = &trimmed[..trimmed.len() - body.len()];
+    let block = block.split_once('\n').map_or("", |(_, rest)| rest);
+    let block = block.trim_end_matches(NEWLINE_CHARS);
+    let fm = &block[..block.len().saturating_sub(3)];
+    (
+        fm.trim_end_matches(NEWLINE_CHARS),
+        body.trim_start_matches(NEWLINE_CHARS),
+    )
 }
 
-/// Parse simple YAML frontmatter lines into key-value pairs.
-/// Only handles `key: value` and `key: "quoted value"` forms.
+/// Split template frontmatter into one entry per top-level key: its line and
+/// the lines that continue its value, as written.
 pub(crate) fn parse_simple_frontmatter(
     fm: &str,
 ) -> Vec<crate::commands::templates::TemplateFrontmatterEntry> {
+    let lines: Vec<&str> = fm.lines().collect();
     let mut entries = Vec::new();
-    for line in fm.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
+    let mut i = 0;
+    while i < lines.len() {
+        if lines[i].starts_with([' ', '\t', '-', '#']) || !lines[i].contains(':') {
+            i += 1;
             continue;
         }
-        if let Some(colon) = line.find(':') {
-            let key = line[..colon].trim().to_owned();
-            if key.is_empty() {
-                continue;
-            }
-            let raw_val = line[colon + 1..].trim();
-            // Strip surrounding quotes
-            let val = if (raw_val.starts_with('"') && raw_val.ends_with('"'))
-                || (raw_val.starts_with('\'') && raw_val.ends_with('\''))
-            {
-                raw_val[1..raw_val.len() - 1].to_owned()
-            } else {
-                raw_val.to_owned()
-            };
-            entries.push(crate::commands::templates::TemplateFrontmatterEntry { key, value: val });
-        }
+        let end = crate::bases::frontmatter_set::value_end(&lines, i, lines.len());
+        entries.push(crate::commands::templates::TemplateFrontmatterEntry {
+            // A line of spaces counts as a continuation; not as the last one.
+            raw: lines[i..end].join("\n").trim_end().to_owned(),
+        });
+        i = end;
     }
     entries
 }
@@ -123,12 +104,12 @@ pub fn substitute_template_vars_for_date(
                     out.push_str(title);
                 } else if var_lower == "date" {
                     let fmt = var_fmt.unwrap_or(date_format);
-                    out.push_str(&crate::periodic_notes::format_datetime(
+                    out.push_str(&crate::periodic_notes::format_template_datetime(
                         date, hms, fmt, first_day,
                     ));
                 } else if var_lower == "time" {
                     let fmt = var_fmt.unwrap_or(time_format);
-                    out.push_str(&crate::periodic_notes::format_datetime(
+                    out.push_str(&crate::periodic_notes::format_template_datetime(
                         date, hms, fmt, first_day,
                     ));
                 } else {
@@ -173,17 +154,13 @@ pub fn substitute_composer_template(
         tpl.push_str("\n{{content}}");
     }
 
-    let now = std::time::SystemTime::now();
-    let (year, month, day, hours, minutes, seconds) = local_ymd_hms.unwrap_or_else(|| {
-        let dur = now
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        let secs = dur.as_secs();
-        let days = (secs / 86400) as i64;
-        let tod = (secs % 86400) as u32;
-        let (y, m, d) = civil_from_days(days);
-        (y, m, d, tod / 3600, (tod % 3600) / 60, tod % 60)
-    });
+    let (date, hms) = local_ymd_hms
+        .and_then(|(y, mo, d, h, mi, s)| {
+            let date = crate::periodic_notes::CivilDate::new(i32::try_from(y).ok()?, mo, d)?;
+            Some((date, (h, mi, s)))
+        })
+        .unwrap_or_else(crate::periodic_notes::now_utc_date_hms);
+    let format = |fmt: &str| crate::periodic_notes::format_template_datetime(date, hms, fmt, 1);
 
     let mut out = String::with_capacity(tpl.len() + content.len() + 32);
     let bytes = tpl.as_bytes();
@@ -209,24 +186,8 @@ pub fn substitute_composer_template(
                     "content" => out.push_str(content),
                     "fromtitle" => out.push_str(from_title),
                     "newtitle" => out.push_str(new_title),
-                    "date" => out.push_str(&format_tokens(
-                        year,
-                        month,
-                        day,
-                        hours,
-                        minutes,
-                        seconds,
-                        var_fmt.unwrap_or(date_format),
-                    )),
-                    "time" => out.push_str(&format_tokens(
-                        year,
-                        month,
-                        day,
-                        hours,
-                        minutes,
-                        seconds,
-                        var_fmt.unwrap_or(time_format),
-                    )),
+                    "date" => out.push_str(&format(var_fmt.unwrap_or(date_format))),
+                    "time" => out.push_str(&format(var_fmt.unwrap_or(time_format))),
                     _ => out.push_str(&tpl[start..i]),
                 }
                 continue;
@@ -239,101 +200,6 @@ pub fn substitute_composer_template(
         i += c.len_utf8();
     }
     out
-}
-
-/// Format a `SystemTime` according to a strftime-like format string.
-#[cfg(test)]
-fn format_time(t: std::time::SystemTime, fmt: &str) -> String {
-    let dur = t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    let secs = dur.as_secs();
-    let days = (secs / 86400) as i64;
-    let time_of_day = (secs % 86400) as u32;
-    let (year, month, day) = civil_from_days(days);
-    format_tokens(
-        year,
-        month,
-        day,
-        time_of_day / 3600,
-        (time_of_day % 3600) / 60,
-        time_of_day % 60,
-        fmt,
-    )
-}
-
-fn format_tokens(
-    year: i64,
-    month: u32,
-    day: u32,
-    hours: u32,
-    minutes: u32,
-    seconds: u32,
-    fmt: &str,
-) -> String {
-    let mut out = String::with_capacity(fmt.len() + 8);
-    let chars: Vec<char> = fmt.chars().collect();
-    let mut i = 0;
-    // Match tokens against the CHAR slice, never `&fmt[i..]` byte slices: `i`
-    // counts chars, so byte-indexing panics on any multi-byte format string
-    // (e.g. `YYYY年MM月`, common in CJK locales).
-    while i < chars.len() {
-        let four: String = chars[i..(i + 4).min(chars.len())].iter().collect();
-        if four == "YYYY" {
-            out.push_str(&format!("{:04}", year));
-            i += 4;
-            continue;
-        }
-        let two: String = chars[i..(i + 2).min(chars.len())].iter().collect();
-        let matched = match two.as_str() {
-            "YY" => {
-                out.push_str(&format!("{:02}", year % 100));
-                true
-            }
-            "MM" => {
-                out.push_str(&format!("{:02}", month));
-                true
-            }
-            "DD" => {
-                out.push_str(&format!("{:02}", day));
-                true
-            }
-            "HH" => {
-                out.push_str(&format!("{:02}", hours));
-                true
-            }
-            "mm" => {
-                out.push_str(&format!("{:02}", minutes));
-                true
-            }
-            "ss" => {
-                out.push_str(&format!("{:02}", seconds));
-                true
-            }
-            _ => false,
-        };
-        if matched {
-            i += 2;
-        } else {
-            out.push(chars[i]);
-            i += 1;
-        }
-    }
-    out
-}
-
-/// Convert days since Unix epoch to (year, month, day).
-/// Uses Howard Hinnant's civil-from-days algorithm.
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719468;
-    let era = if z >= 0 { z } else { z - 146096 } / 146097;
-    let doe = (z - era * 146097) as u32;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-    (y, m, d)
 }
 
 /// Read the template folder and date/time format from per-vault config.
@@ -404,12 +270,15 @@ mod tests {
         }
     }
 
+    /// Format 1970-01-01 at `hms` the way a template does.
+    fn format_time(hms: (u32, u32, u32), fmt: &str) -> String {
+        let date = crate::periodic_notes::CivilDate::civil_from_days(0);
+        crate::periodic_notes::format_template_datetime(date, hms, fmt, 1)
+    }
+
     #[test]
     fn format_time_tokens() {
-        let t = std::time::UNIX_EPOCH
-            + std::time::Duration::from_secs(
-                2026 * 365 * 86400 + 6 * 30 * 86400 + 10 * 86400 + 13 * 3600 + 45 * 60 + 30,
-            );
+        let t = (13, 45, 30);
         // Just check tokens don't panic and produce non-empty output
         let fmt = "YYYY-MM-DD HH:mm:ss";
         let out = format_time(t, fmt);
@@ -420,7 +289,7 @@ mod tests {
 
     #[test]
     fn format_time_non_ascii_does_not_panic() {
-        let t = std::time::UNIX_EPOCH;
+        let t = (0, 0, 0);
         // Multi-byte chars before/around ASCII tokens must not byte-slice-panic.
         let out = format_time(t, "YYYY年MM月DD日 HH时mm分");
         assert!(out.contains('年') && out.contains('月') && out.contains('日'));
@@ -429,10 +298,9 @@ mod tests {
 
     #[test]
     fn format_time_literal_passthrough() {
-        let t = std::time::UNIX_EPOCH;
-        let out = format_time(t, "at HH:mm");
-        assert!(out.starts_with("at "));
-        assert!(out.len() > 4);
+        // `a` is a token (am/pm), so a word needs the brackets, as in Obsidian.
+        assert_eq!(format_time((9, 5, 0), "[at] HH:mm"), "at 09:05");
+        assert_eq!(format_time((9, 5, 0), "HH:mm / x"), "09:05 / x");
     }
 
     #[test]
@@ -460,26 +328,69 @@ mod tests {
     }
 
     #[test]
+    fn split_frontmatter_needs_whole_fence_lines() {
+        // An empty block, with a rule further down.
+        let empty = "---\n---\nintro\n---\nrest";
+        assert_eq!(split_frontmatter(empty), ("", "intro\n---\nrest"));
+        let four = "---\na: 1\n---- not\nb: 2\n---\nbody";
+        assert_eq!(split_frontmatter(four), ("a: 1\n---- not\nb: 2", "body"));
+        assert_eq!(split_frontmatter("----\na: 1\n---\nx").0, "");
+        assert_eq!(
+            split_frontmatter("\r\n---\r\na: 1\r\nb: 2\r\n...\r\n\r\nbody"),
+            ("a: 1\r\nb: 2", "body")
+        );
+        assert_eq!(split_frontmatter("---\na: 1\n---"), ("a: 1", ""));
+    }
+
+    /// What inserting `template` into a note with text adds to its frontmatter.
+    fn merged(template: &str) -> Option<String> {
+        let (fm, _) = split_frontmatter(template);
+        let raws: Vec<String> = parse_simple_frontmatter(fm)
+            .into_iter()
+            .map(|e| e.raw)
+            .collect();
+        crate::bases::frontmatter_set::add_missing_frontmatter_keys("text\n", &raws).unwrap()
+    }
+
+    #[test]
+    fn template_lists_and_maps_reach_the_note_whole() {
+        let fm = "tags:\n  - meeting\n  - work\npeople: [a, b]\ncover:\n  title: z\n\
+                  nums:\n- 1\n- 2\nlast: \"x\"";
+        assert_eq!(
+            merged(&format!("---\n{fm}\n---\nbody\n")).unwrap(),
+            format!("---\n{fm}\n---\ntext\n")
+        );
+        assert_eq!(
+            merged("---\r\ntags:\r\n  - a\r\n---\r\nbody").unwrap(),
+            "---\ntags:\n  - a\n---\ntext\n"
+        );
+    }
+
+    #[test]
+    fn half_typed_quotes_do_not_panic_or_break_the_note() {
+        assert_eq!(
+            merged("---\ntitle: \"\nb: '\nc: 1\n---\n").unwrap(),
+            "---\ntitle: '\"'\nb: \"'\"\nc: 1\n---\ntext\n"
+        );
+    }
+
+    #[test]
     fn parse_simple_frontmatter_basic() {
         let fm = "title: My Note\ntags: tag1 tag2\ncount: 42";
         let entries = parse_simple_frontmatter(fm);
         assert_eq!(entries.len(), 3);
-        assert_eq!(entries[0].key, "title");
-        assert_eq!(entries[0].value, "My Note");
-        assert_eq!(entries[1].key, "tags");
-        assert_eq!(entries[1].value, "tag1 tag2");
-        assert_eq!(entries[2].key, "count");
-        assert_eq!(entries[2].value, "42");
+        assert_eq!(entries[0].raw, "title: My Note");
+        assert_eq!(entries[1].raw, "tags: tag1 tag2");
+        assert_eq!(entries[2].raw, "count: 42");
     }
 
     #[test]
     fn parse_simple_frontmatter_quoted() {
-        let fm = r#"title: "Hello World"
-        author: 'Jane Doe'"#;
+        let fm = "title: \"Hello World\"\nauthor: 'Jane Doe'";
         let entries = parse_simple_frontmatter(fm);
         assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].value, "Hello World");
-        assert_eq!(entries[1].value, "Jane Doe");
+        assert_eq!(entries[0].raw, "title: \"Hello World\"");
+        assert_eq!(entries[1].raw, "author: 'Jane Doe'");
     }
 
     #[test]
@@ -487,8 +398,8 @@ mod tests {
         let fm = "\n\n# comment\ntitle: Test\n\n  \ntags: x";
         let entries = parse_simple_frontmatter(fm);
         assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].key, "title");
-        assert_eq!(entries[1].key, "tags");
+        assert_eq!(entries[0].raw, "title: Test");
+        assert_eq!(entries[1].raw, "tags: x");
     }
 
     #[test]
@@ -510,6 +421,40 @@ mod tests {
             1,
         );
         assert_eq!(out, "# 2026-W50 (2026-W50, Q4) at 09:15");
+    }
+
+    #[test]
+    fn templates_know_twelve_hour_time_and_ordinals() {
+        let at = |day: u32, hms: (u32, u32, u32), tpl: &str| {
+            let d = crate::periodic_notes::CivilDate::new(2026, 12, day).unwrap();
+            substitute_template_vars_for_date(tpl, "t", d, hms, "YYYY-MM-DD", "HH:mm", 1)
+        };
+        assert_eq!(at(1, (0, 5, 0), "{{time:h:mm A}}"), "12:05 AM");
+        assert_eq!(at(1, (14, 47, 0), "{{time:h:mm A}}"), "2:47 PM");
+        assert_eq!(at(1, (14, 47, 0), "{{time:hh:mm a}}"), "02:47 pm");
+        assert_eq!(at(1, (9, 5, 0), "{{time:H:mm}}"), "9:05");
+        for (day, want) in [
+            (1, "1st"),
+            (2, "2nd"),
+            (3, "3rd"),
+            (11, "11th"),
+            (23, "23rd"),
+        ] {
+            assert_eq!(
+                at(day, (0, 0, 0), "{{date:MMMM Do, YYYY}}"),
+                format!("December {want}, 2026")
+            );
+        }
+        let composed = substitute_composer_template(
+            "{{date:MMMM Do}} {{time:h:mm A}} {{content}}",
+            "x",
+            "A",
+            "B",
+            "YYYY-MM-DD",
+            "HH:mm",
+            Some((2026, 12, 22, 14, 47, 0)),
+        );
+        assert_eq!(composed, "December 22nd 2:47 PM x");
     }
 
     #[test]

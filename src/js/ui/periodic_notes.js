@@ -60,13 +60,35 @@ function validatePeriodicFormat(fmt) {
 // every device and from the CLI, whatever each one's UI language is.
 const PERIODIC_NAME_LOCALE = 'en-US';
 
+// The tokens of a file name: Rust's TOKENS (periodic_notes/format.rs). dtFormat
+// knows more (`a`, `h`, ...), and would print `Journal` as `Journpml`.
+const _PERIODIC_TOKEN_RE = /\[([^\]]*)\]|YYYY|GGGG|gggg|MMMM|dddd|MMM|ddd|YY|GG|gg|MM|DD|WW|ww|HH|mm|ss|M|D|W|w|Q/g;
+
+// The day a weekly name is made from, so that a week has one name on all its
+// days, and the weekday its weeks start on. Mirror of Rust `period_stem`, which
+// explains the choice.
+function _weekNameDate(date, fmt, firstDay) {
+  const tokens = [...fmt.matchAll(_PERIODIC_TOKEN_RE)].filter(m => m[1] === undefined).map(m => m[0]);
+  const has = re => tokens.some(t => re.test(t));
+  const fd = has(/^[GW]/) ? 1 : firstDay;
+  const back = (date.getDay() - fd + 7) % 7;
+  const ahead = has(/^[MDd]/) ? 0 : (fd === 1 ? 3 : 6);
+  return { d: new Date(date.getFullYear(), date.getMonth(), date.getDate() - back + ahead), firstDay: fd };
+}
+
 function formatPeriodicPreview(period, fmt, date) {
-  const d = date instanceof Date ? date : new Date();
+  const src = date instanceof Date ? date : new Date();
+  // A file name carries no time of day: Rust fills `HH` with 00.
+  const day = new Date(src.getFullYear(), src.getMonth(), src.getDate());
   const useFmt = (typeof fmt === 'string' && !validatePeriodicFormat(fmt))
     ? fmt.trim()
     : (PERIODIC_DEFAULTS[period] || 'YYYY-MM-DD');
   const prefs = typeof dtPrefs === 'function' ? dtPrefs() : { firstDay: 1 };
-  return dtFormat(d, useFmt, PERIODIC_NAME_LOCALE, prefs.firstDay);
+  const { d, firstDay } = period === 'weekly'
+    ? _weekNameDate(day, useFmt, prefs.firstDay)
+    : { d: day, firstDay: prefs.firstDay };
+  return useFmt.replace(_PERIODIC_TOKEN_RE, (tok, lit) =>
+    (lit !== undefined ? lit : dtFormat(d, tok, PERIODIC_NAME_LOCALE, firstDay)));
 }
 
 // Tell Rust which weekday the locale starts on, so `first_day_of_week: auto`

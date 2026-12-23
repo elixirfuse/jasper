@@ -274,6 +274,25 @@ const tick = (ms = 25) => new Promise(r => setTimeout(r, ms));
   const named = formatPeriodicPreview('monthly', 'MMMM MMM dddd ddd', sep1);
   assert('periodic preview uses English names under a German UI',
     named === 'September Sep Tuesday Tue', named);
+  // The preview and the calendar marks must equal the names Rust writes
+  // (periodic_notes/tests.rs holds the same cases).
+  const plain = formatPeriodicPreview('daily', 'Journal YYYY-MM-DD HH', new Date(2026, 11, 23, 14, 47));
+  assert('file names keep letters that are only template tokens',
+    plain === 'Journal 2026-12-23 00', plain);
+  const weekNames = (fmt, y, m, d) => [...new Set([0, 1, 2, 3, 4, 5, 6]
+    .map(i => formatPeriodicPreview('weekly', fmt, new Date(y, m, d + i))))].join(',');
+  for (const [first, fmt, start, want] of [
+    ['sunday', 'GGGG/MM/[W]WW', [2026, 10, 30], '2026/11/W49'],
+    ['monday', 'GGGG/MM/[W]WW', [2026, 10, 30], '2026/11/W49'],
+    ['saturday', 'YYYY-[W]WW', [2024, 11, 30], '2025-W01'],
+    ['sunday', 'gggg/MM/[W]ww', [2026, 10, 29], '2026/11/W49'],
+    ['sunday', 'YYYY-[W]ww', [2026, 11, 27], '2027-W01'],
+    ['sunday', 'gggg-[W]WW', [2026, 11, 28], '2026-W53'],
+  ]) {
+    state.settings.first_day_of_week = first;
+    const got = weekNames(fmt, ...start);
+    assert(`a week has one name on all its days (${fmt}, ${first})`, got === want, got);
+  }
   state.settings.locale = 'en-US';
   state.settings.first_day_of_week = 'auto';
   invokeLog.length = 0;

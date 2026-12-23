@@ -20,8 +20,8 @@ pub struct TemplateExpansion {
     /// The expanded body text (everything after frontmatter, or the full text
     /// if there is no frontmatter).
     pub body: String,
-    /// Frontmatter key-value pairs parsed from the template (empty if the
-    /// template has no frontmatter).
+    /// The template's top-level frontmatter keys with their values (empty if
+    /// the template has no frontmatter).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub frontmatter: Vec<TemplateFrontmatterEntry>,
 }
@@ -29,8 +29,9 @@ pub struct TemplateExpansion {
 /// A single frontmatter entry for template-property injection.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct TemplateFrontmatterEntry {
-    pub key: String,
-    pub value: String,
+    /// The key's YAML as the template has it: its line plus the lines that
+    /// continue the value (list items, a nested map, block text).
+    pub raw: String,
 }
 
 /// Expand a template file: read it, substitute `{{title}}`/`{{date}}`/`{{time}}`,
@@ -89,8 +90,8 @@ pub fn merge_template_frontmatter(
     content: String,
     entries: Vec<TemplateFrontmatterEntry>,
 ) -> Result<Option<String>, VaultError> {
-    let pairs: Vec<(String, String)> = entries.into_iter().map(|e| (e.key, e.value)).collect();
-    crate::bases::frontmatter_set::add_missing_frontmatter_keys(&content, &pairs)
+    let entries: Vec<String> = entries.into_iter().map(|e| e.raw).collect();
+    crate::bases::frontmatter_set::add_missing_frontmatter_keys(&content, &entries)
         .map_err(VaultError::Bases)
 }
 

@@ -5,11 +5,10 @@
    date/time preferences (date_format, first_day_of_week, time_24h in
    jasper.json). Display only: stored frontmatter values stay ISO.
 
-   Token set is a superset of the Rust template engine's
-   (commands/templates/engine.rs format_time: YYYY YY MM DD HH mm ss) with
-   identical meaning for the shared tokens, plus locale-named months/weekdays
-   via Intl.DateTimeFormat. That formatter runs in Rust on SystemTime for
-   template substitution, so it cannot be called per-render from the panel.
+   Same tokens as Rust's template text (periodic_notes/format.rs TOKENS +
+   TEMPLATE_TOKENS), plus locale-named months/weekdays via
+   Intl.DateTimeFormat. Periodic note FILE names know fewer tokens: use
+   formatPeriodicPreview (periodic_notes.js) for those.
    ═══════════════════════════════════════════════════════ */
 
 'use strict';
@@ -18,7 +17,7 @@ const DT_DEFAULT_FORMAT = 'YYYY-MM-DD';
 const DT_MAX_FORMAT_LEN = 64; // mirrors config/datetime.rs MAX_DATE_FORMAT_LEN
 
 // Longest tokens first so `MMMM`/`GGGG` win over `MM`/`GG`. `[...]` is a literal escape.
-const _DT_TOKEN_RE = /\[([^\]]*)\]|YYYY|YY|GGGG|GG|gggg|gg|MMMM|MMM|MM|M|DD|D|WW|W|ww|w|dddd|ddd|HH|H|hh|h|mm|ss|Q|A|a/g;
+const _DT_TOKEN_RE = /\[([^\]]*)\]|YYYY|YY|GGGG|GG|gggg|gg|MMMM|MMM|MM|M|Do|DD|D|WW|W|ww|w|dddd|ddd|HH|H|hh|h|mm|ss|Q|A|a/g;
 
 // Intl locale tag for names/week info. 'auto' uses the OS locale (full tag,
 // so en-GB vs en-US resolves its own first weekday / clock).
@@ -75,6 +74,12 @@ function dtParseIso(value) {
   // Reject rollover (2024-02-31 -> Mar 2).
   if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return null;
   return dt;
+}
+
+// English on purpose: Intl has no ordinal formatter.
+function _dtOrdinal(n) {
+  const teen = n % 100 >= 11 && n % 100 <= 13;
+  return n + ((!teen && { 1: 'st', 2: 'nd', 3: 'rd' }[n % 10]) || 'th');
 }
 
 const _p2 = n => String(n).padStart(2, '0');
@@ -141,6 +146,7 @@ function dtFormat(date, fmt, locale, firstDayOpt) {
       case 'MMM':  return name({ month: 'short' });
       case 'MM':   return _p2(date.getMonth() + 1);
       case 'M':    return String(date.getMonth() + 1);
+      case 'Do':   return _dtOrdinal(date.getDate());
       case 'DD':   return _p2(date.getDate());
       case 'D':    return String(date.getDate());
       case 'WW':   return _p2(getIsoW().week);

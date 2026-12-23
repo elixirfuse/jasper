@@ -205,3 +205,56 @@ fn an_escaped_pipe_in_a_table_link_is_the_separator() {
         ]
     );
 }
+
+/// Openers without a closer, or with one far closer, used to search the rest of
+/// the paragraph again each: 20,000 of them took a minute in a release build.
+/// Linear work is well under a second here, so the limit leaves room for a
+/// loaded machine and still tells the two apart.
+#[test]
+fn openers_without_a_near_closer_parse_in_linear_time() {
+    let shapes: [(&str, &str); 15] = [
+        ("*note text\n", ""),
+        ("_note text\n", ""),
+        ("==note text\n", ""),
+        ("~~note text\n", ""),
+        ("*a ", "b*"),
+        ("[a ", ""),
+        ("[a ", "]"),
+        ("[a ", "\n]("),
+        ("[a ", "](javascript:x)"),
+        ("[^a ", "]"),
+        ("[[a ", "]]"),
+        ("=", ""),
+        ("[a](", ""),
+        ("[[`]] *x ", ""),
+        ("```a\n", ""),
+    ];
+    for (unit, tail) in shapes {
+        let doc = unit.repeat(20_000) + tail;
+        let started = std::time::Instant::now();
+        std::hint::black_box(parse_document(&doc));
+        let took = started.elapsed();
+        assert!(took.as_secs() < 5, "{unit:?} + {tail:?} took {took:?}");
+    }
+}
+
+#[test]
+fn openers_sharing_one_closer_all_keep_their_emphasis() {
+    let doc_str = "*a `*` \\* *b\nc* and [x [y](z) [^n] [[W]]\n";
+    let doc = parse_document(doc_str);
+    let slices: Vec<String> = doc
+        .inlines
+        .iter()
+        .filter_map(|i| match i {
+            LpInline::Emphasis { from, to, .. }
+            | LpInline::MdLink { from, to, .. }
+            | LpInline::FootnoteRef { from, to, .. }
+            | LpInline::Wikilink { from, to, .. } => Some(utf16_slice(doc_str, *from, *to)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        slices,
+        ["*a `*` \\* *b\nc*", "*b\nc*", "[x [y](z)", "[^n]", "[[W]]"]
+    );
+}

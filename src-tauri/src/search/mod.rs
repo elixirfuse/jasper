@@ -3,7 +3,8 @@
 //! Query syntax (all combinable in one query string):
 //!   `path:Folder`     — file's vault-relative path contains "Folder"
 //!   `file:name`       — file basename contains "name"
-//!   `tag:#foo`        — file contains the tag "foo" (# optional)
+//!   `tag:#foo`        — file has the tag "foo" or a nested "foo/x", in its text or
+//!                       frontmatter (# optional)
 //!   `line:42`         — match only line 42
 //!   `section:Heading` — match only lines under that heading
 //!   `[key]`           — frontmatter YAML key exists (any truthy value)

@@ -66,7 +66,8 @@ pub(crate) fn skip_frontmatter(s: &str) -> &str {
 
 /// Extract leading `---`-fenced frontmatter and parse the simple top-level
 /// `key: value` subset — enough for the `[key]` / `[key:value]` search
-/// operators and the metadata cache. Nested maps and list values are ignored.
+/// operators and the metadata cache. Nested maps, block texts and list values
+/// are ignored: an indented line never defines a key.
 /// Hand-rolled to avoid the unmaintained `serde_yaml` crate; the property
 /// operators only ever do string key-exists / key-equals checks, so the full
 /// YAML model is overkill.
@@ -81,7 +82,8 @@ pub(crate) fn extract_frontmatter(
     let mut block_lines: Vec<&str> = Vec::new();
     let mut closed = false;
     for line in &mut lines {
-        if line == "---" {
+        // `...` closes the block too, as in `skip_frontmatter`.
+        if line == "---" || line == "..." {
             closed = true;
             break;
         }
@@ -95,7 +97,7 @@ pub(crate) fn extract_frontmatter(
     let mut i = 0usize;
     while i < block_lines.len() {
         let line = block_lines[i].trim();
-        if line.is_empty() || line.starts_with('#') {
+        if line.is_empty() || line.starts_with('#') || block_lines[i].starts_with([' ', '\t']) {
             i += 1;
             continue;
         }
@@ -163,11 +165,48 @@ pub(crate) fn extract_frontmatter(
     Some(map)
 }
 
+/// The tags in the frontmatter's top-level `tags` / `tag` key, without `#`: a
+/// block list, a `[a, b]` list, or text split at commas and spaces, the same
+/// shapes the tag rename rewrites.
+pub(crate) fn frontmatter_tags(content: &str) -> Vec<String> {
+    let content = content.trim_start();
+    let fm = &content[..content.len() - skip_frontmatter(content).len()];
+    let mut tags = Vec::new();
+    let mut in_tags = false;
+    for line in fm.lines().skip(1) {
+        let item = line.trim_start();
+        let value = if let Some(v) = item.strip_prefix("- ").or_else(|| item.strip_prefix("-\t")) {
+            v
+        } else if item.is_empty() || line.starts_with([' ', '\t', '#']) {
+            continue;
+        } else {
+            let (key, v) = line.split_once(':').unwrap_or((line, ""));
+            let key = key.trim().trim_matches(['"', '\'']);
+            in_tags = key.eq_ignore_ascii_case("tags") || key.eq_ignore_ascii_case("tag");
+            v
+        };
+        if !in_tags {
+            continue;
+        }
+        // `a # note`: the rest is a YAML comment.
+        let value = value.split(" # ").next().unwrap_or(value);
+        tags.extend(
+            value
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .map(|t| t.trim_matches(['[', ']', '"', '\'']))
+                .map(|t| t.strip_prefix('#').unwrap_or(t))
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned),
+        );
+    }
+    tags
+}
+
 /// The keys of `map` (an [`extract_frontmatter`] result) in the order they
 /// appear in `raw`, the YAML between the fences. The map is a `HashMap`, so
 /// without this a properties panel lists keys in a different order on every
 /// launch; Obsidian lists them in file order. Keys are read with the same rule
-/// as `extract_frontmatter` (trimmed line, first `:`). A key not found in
+/// as `extract_frontmatter` (unindented line, first `:`). A key not found in
 /// `raw` goes last, sorted, so the order is always stable.
 pub(crate) fn frontmatter_key_order(
     raw: Option<&str>,
@@ -175,8 +214,7 @@ pub(crate) fn frontmatter_key_order(
 ) -> Vec<String> {
     let mut keys: Vec<String> = Vec::with_capacity(map.len());
     for line in raw.unwrap_or("").lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with('-') {
+        if line.trim().is_empty() || line.starts_with([' ', '\t', '-', '#']) {
             continue;
         }
         let Some((key, _)) = line.split_once(':') else {
@@ -306,6 +344,45 @@ mod tests {
             ["title", "tags", "status", "rating", "alpha", "zeta"]
         );
         assert_eq!(super::frontmatter_key_order(None, &map).len(), 4);
+    }
+
+    #[test]
+    fn indented_lines_are_not_top_level_keys() {
+        let raw = "title: Real\nauthor:\n  name: X\n  title: Dr\nsummary: |\n  a: b\n\tc: d\n\
+                   tags:\n  - one\nstatus: done";
+        let map = super::extract_frontmatter(&format!("---\n{raw}\n---\n")).expect("frontmatter");
+        let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["author", "status", "summary", "tags", "title"]);
+        assert_eq!(map["title"], "Real");
+        assert_eq!(map["tags"], "one");
+        // `title` sits where the top-level key is, not where a nested one is.
+        let raw = "author:\n  title: Dr\n  status: x\nstatus: done\ntitle: Real";
+        let map = super::extract_frontmatter(&format!("---\n{raw}\n---\n")).expect("frontmatter");
+        assert_eq!(
+            super::frontmatter_key_order(Some(raw), &map),
+            ["author", "status", "title"]
+        );
+    }
+
+    #[test]
+    fn dots_close_the_frontmatter() {
+        let map = super::extract_frontmatter("---\ntitle: x\n...\nBody: text\n---\nq")
+            .expect("frontmatter");
+        assert_eq!(map.len(), 1);
+        assert_eq!(map["title"], "x");
+        assert!(super::extract_frontmatter("---\r\ntitle: x\r\n...\r\nq").is_some());
+    }
+
+    #[test]
+    fn frontmatter_tags_read_every_shape() {
+        let tags = |fm: &str| super::frontmatter_tags(&format!("---\n{fm}\n---\n- body #x\n"));
+        assert_eq!(tags("tags: [work, \"#home\"]"), ["work", "home"]);
+        assert_eq!(tags("tags:\n  - work # why\n  - 'a/b'"), ["work", "a/b"]);
+        assert_eq!(tags("Tags:\n- work\nother:\n- no"), ["work"]);
+        assert_eq!(tags("tag: x, y z"), ["x", "y", "z"]);
+        assert!(tags("meta:\n  tags: no\ntitle: tags").is_empty());
+        assert!(super::frontmatter_tags("tags: [no]\n").is_empty());
     }
 
     #[test]

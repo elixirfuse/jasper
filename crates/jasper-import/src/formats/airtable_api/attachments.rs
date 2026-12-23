@@ -113,7 +113,7 @@ fn download_attachment(attachment: &Attachment, dl: &mut DownloadContext<'_>) ->
         return remote;
     }
 
-    let sanitized = crate::util::sanitize_file_name(&attachment.filename, dl.folder);
+    let sanitized = crate::util::sanitize_attachment_name(&attachment.filename, dl.folder);
     let desired = if dl.folder.is_empty() {
         sanitized.clone()
     } else {

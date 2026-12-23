@@ -3,8 +3,8 @@
 //! Foreign exports arrive in every encoding: UTF-8 with and without BOM,
 //! UTF-16 from Windows tools, legacy codepages declared inside HTML/XML.
 //! [`decode_text`] sniffs the encoding the same way the reference
-//! implementation does and never fails — an unknown label falls back to
-//! UTF-8 with replacements.
+//! implementation does and never fails: text without a usable label is
+//! UTF-8 with replacements, or Windows-1252 when it cannot be UTF-8.
 
 use encoding_rs::Encoding;
 
@@ -14,6 +14,8 @@ const DECLARATION_BYTES: usize = 1024;
 enum Detected {
     /// Encoding plus the number of BOM bytes to skip.
     WithOffset(&'static Encoding, usize),
+    /// No BOM and no usable declaration.
+    Undeclared,
 }
 
 fn detect_encoding(head: &[u8]) -> Detected {
@@ -26,6 +28,14 @@ fn detect_encoding(head: &[u8]) -> Detected {
     }
     if head.starts_with(&[0xFE, 0xFF]) {
         return Detected::WithOffset(encoding_rs::UTF_16BE, 2);
+    }
+
+    // Text that is valid UTF-8 beyond ASCII is UTF-8, whatever it says about
+    // charsets: a note about web development quotes `<meta charset=...>`.
+    // (A very short legacy text can be valid UTF-8 by chance; accepted.)
+    // Pure ASCII still follows its label, since ISO-2022-JP is all ASCII.
+    if !head.is_ascii() && std::str::from_utf8(head).is_ok() {
+        return Detected::WithOffset(encoding_rs::UTF_8, 0);
     }
 
     // Look for an ASCII-range charset declaration. Latin-1 decoding is
@@ -52,7 +62,19 @@ fn detect_encoding(head: &[u8]) -> Detected {
         }
     }
 
-    Detected::WithOffset(encoding_rs::UTF_8, 0)
+    Detected::Undeclared
+}
+
+/// Encoding of text that declares none: UTF-8, or Windows-1252 (Excel's
+/// plain CSV, old `.txt` notes) when no byte sequence in it is multi-byte
+/// UTF-8. One real sequence means a UTF-8 text with damaged bytes, which
+/// keeps its replacements instead of turning into mojibake.
+fn undeclared_encoding(bytes: &[u8]) -> &'static Encoding {
+    if bytes.is_ascii() || bytes.utf8_chunks().any(|chunk| !chunk.valid().is_ascii()) {
+        encoding_rs::UTF_8
+    } else {
+        encoding_rs::WINDOWS_1252
+    }
 }
 
 /// Extract candidate charset labels from an XML declaration or HTML meta
@@ -112,7 +134,10 @@ fn quoted_value(tail: &str) -> Option<String> {
 /// Decode bytes to a string using sniffed encoding. Unknown byte sequences
 /// become U+FFFD replacement characters rather than errors.
 pub fn decode_text(bytes: &[u8]) -> String {
-    let Detected::WithOffset(encoding, offset) = detect_encoding(bytes);
+    let (encoding, offset) = match detect_encoding(bytes) {
+        Detected::WithOffset(encoding, offset) => (encoding, offset),
+        Detected::Undeclared => (undeclared_encoding(bytes), 0),
+    };
     let (decoded, _, _) = encoding.decode(&bytes[offset.min(bytes.len())..]);
     decoded.into_owned()
 }
@@ -155,6 +180,32 @@ mod tests {
     #[test]
     fn plain_utf8_default() {
         assert_eq!(decode_text("héllo".as_bytes()), "héllo");
+    }
+
+    #[test]
+    fn utf8_text_that_mentions_another_charset_stays_utf8() {
+        for text in [
+            "Use `<meta charset=\"iso-8859-1\">` here: café 日本",
+            "{\"textContent\": \"charset=latin1 café\"}",
+        ] {
+            assert_eq!(decode_text(text.as_bytes()), text);
+        }
+        // All-ASCII bytes say nothing: the label decides ("日本").
+        let bytes = b"<meta charset=\"iso-2022-jp\">\x1b$BF|K\\\x1b(B";
+        assert_eq!(decode_text(bytes), "<meta charset=\"iso-2022-jp\">日本");
+    }
+
+    #[test]
+    fn undeclared_legacy_text_is_windows_1252() {
+        assert_eq!(decode_text(b"Jos\xe9"), "José");
+        assert_eq!(decode_text(b"Jos\xe9,M\xfcnchen"), "José,München");
+        // One damaged byte does not turn a UTF-8 text into mojibake.
+        assert_eq!(decode_text(b"caf\xc3\xa9 \xe9"), "café \u{FFFD}");
+        // Nor is a declared encoding second-guessed.
+        assert_eq!(
+            decode_text(b"<meta charset=\"utf-8\">Jos\xe9."),
+            "<meta charset=\"utf-8\">Jos\u{FFFD}."
+        );
     }
 
     #[test]

@@ -214,7 +214,7 @@ pub fn parse_file_info(info: &mut NotionResolverInfo, entry: &NotionExportEntry)
         // (Some unicode names are destroyed by Notion itself and cannot be
         // recovered.)
         let decoded = crate::formats::notion::utils::decode_uri_component(&entry.name);
-        let name_with_extension = util::sanitize_file_name(&decoded, "");
+        let name_with_extension = util::sanitize_attachment_name(&decoded, "");
         info.attachments.push((
             entry.filepath.clone(),
             NotionAttachmentInfo {
@@ -425,6 +425,13 @@ mod tests {
 
         let attachment = info.attachment("Export/image%20one.png").unwrap();
         assert_eq!(attachment.name_with_extension, "image one.png");
+
+        // A name over the vault's limit is cut before its extension.
+        let long = format!("{}.pdf", "\u{6587}".repeat(81));
+        let path = format!("Export/{long}");
+        parse_file_info(&mut info, &entry(&path, &long, "pdf", None)).unwrap();
+        let attachment = info.attachment(&path).unwrap();
+        assert!(attachment.name_with_extension.ends_with("\u{6587}.pdf"));
     }
 
     #[test]

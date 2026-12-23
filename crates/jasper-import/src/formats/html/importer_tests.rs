@@ -601,7 +601,7 @@ fn attachments_beside_zipped_pages_are_imported_from_the_archive() {
         "the archive attachment was written"
     );
     let markdown = note(&vault, "Import/Site/Index.md");
-    assert!(markdown.contains("![[cover]]"), "got: {markdown}");
+    assert!(markdown.contains("![[cover.png]]"), "got: {markdown}");
 }
 
 // ---------------------------------------------------------------------------
@@ -625,13 +625,13 @@ fn extensionless_media_falls_back_by_element_kind() {
     assert!(vault.exists("Import/Attachments/audio.mp3"));
     assert!(vault.exists("Import/Attachments/image.png"));
     let markdown = note(&vault, "Import/Page.md");
-    assert!(markdown.contains("![[audio]]"), "got: {markdown}");
-    assert!(markdown.contains("![[image]]"), "got: {markdown}");
+    assert!(markdown.contains("![[audio.mp3]]"), "got: {markdown}");
+    assert!(markdown.contains("![[image.png]]"), "got: {markdown}");
 }
 
 #[test]
 fn a_source_missing_from_the_tree_is_skipped_and_kept() {
-    let (_ctx, vault) = run_import(
+    let (ctx, vault) = run_import(
         vec![page(
             "Page.html",
             "<main><img src=\"missing.png\"><p>text</p></main>",
@@ -641,6 +641,144 @@ fn a_source_missing_from_the_tree_is_skipped_and_kept() {
     assert!(vault_paths(&vault).len() == 1);
     let markdown = note(&vault, "Import/Page.md");
     assert!(markdown.contains("![](missing.png)"), "got: {markdown}");
+    assert_eq!(ctx.stats().skipped, 1);
+    assert_eq!(ctx.log()[0].name, "missing.png");
+}
+
+#[test]
+fn root_anchored_images_resolve_from_the_site_root() {
+    let (ctx, vault) = run_import(
+        vec![folder(
+            "Site",
+            vec![
+                folder(
+                    "pages",
+                    vec![page(
+                        "a.html",
+                        "<main><img src=\"/img/r.png\"><img src=\"/img/gone.png\"></main>",
+                    )],
+                ),
+                folder("img", vec![page("r.png", "png")]),
+            ],
+        )],
+        &import_opts(DuplicateHandling::CreateCopy),
+    );
+    assert!(vault.exists("Import/Attachments/r.png"));
+    assert_eq!(
+        note(&vault, "Import/Site/pages/a.md"),
+        "![[r.png]]![](/img/gone.png)"
+    );
+    // The missing one is in the log.
+    assert_eq!(ctx.stats().skipped, 1);
+    assert!(ctx.log().iter().any(|entry| entry.name == "/img/gone.png"));
+}
+
+#[test]
+fn an_image_named_like_its_page_does_not_embed_the_page() {
+    let (_ctx, vault) = run_import(
+        vec![folder(
+            "Site",
+            vec![
+                page("t.html", "<p><img src=\"t.png\"></p>"),
+                page("t.png", "png"),
+            ],
+        )],
+        &import_opts(DuplicateHandling::CreateCopy),
+    );
+    assert_eq!(note(&vault, "Import/Site/t.md"), "![[t.png]]");
+}
+
+#[test]
+fn linked_images_keep_both_the_image_and_the_link() {
+    let (_ctx, vault) = run_import(
+        vec![folder(
+            "Site",
+            vec![
+                page(
+                    "a.html",
+                    "<p><a href=\"b.html\"><img src=\"t.png\" alt=\"thumb\"></a></p>\
+                     <a href=\"https://x.com\"><div><img src=\"t.png\"></div></a>",
+                ),
+                page("b.html", "<p>b</p>"),
+                page("t.png", "png"),
+            ],
+        )],
+        &import_opts(DuplicateHandling::CreateCopy),
+    );
+    assert_eq!(
+        note(&vault, "Import/Site/a.md"),
+        "[![[t.png]]](<Import/Site/b.md>)\n\n[![[t.png]]](https://x.com)"
+    );
+}
+
+#[test]
+fn media_named_in_source_elements_is_imported() {
+    let (ctx, vault) = run_import(
+        vec![folder(
+            "Site",
+            vec![
+                page(
+                    "a.html",
+                    "<main><p>x</p><video controls><source src=\"v.webm\">\
+                     <source src=\"v.mp4\">no video</video>\
+                     <audio><source src=\"gone.mp3\"></audio></main>",
+                ),
+                page("v.webm", "webm"),
+                page("v.mp4", "mp4"),
+            ],
+        )],
+        &import_opts(DuplicateHandling::CreateCopy),
+    );
+    // One embed per player: its first source that is there.
+    assert_eq!(note(&vault, "Import/Site/a.md"), "x\n\n![[v.webm]]");
+    assert_eq!(ctx.stats().attachments, 1);
+    assert!(ctx.log().iter().any(|entry| entry.name == "gone.mp3"));
+}
+
+#[test]
+fn a_page_of_several_articles_keeps_them_all() {
+    let import = |html: &str| {
+        let (_ctx, vault) = run_import(
+            vec![page("p.html", html)],
+            &import_opts(DuplicateHandling::CreateCopy),
+        );
+        let paths = vault_paths(&vault);
+        note(&vault, &paths[0])
+    };
+    let archive = import(
+        "<title>Blog</title><article><h1>One</h1><p>first</p></article>\
+         <article><h1>Two</h1><p>second</p></article>",
+    );
+    assert_eq!(archive, "## One\n\nfirst\n\n## Two\n\nsecond");
+    // An article inside the page's article is a comment, not a sibling.
+    let post = import(
+        "<title>Post</title><div>chrome</div>\
+         <article><p>body</p><article><p>comment</p></article></article>",
+    );
+    assert_eq!(post, "body\n\ncomment");
+}
+
+#[test]
+fn script_and_style_source_never_reaches_the_note() {
+    let noise = "<style>p{color:red}</style><p>Hi</p><script>var a=1;</script>\
+                 <noscript><img src=x.png></noscript>";
+    let mut whole_page = import_opts(DuplicateHandling::CreateCopy);
+    whole_page.format_options = serde_json::json!({"html": {"extractMainContent": false}})
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    for (html, opts) in [
+        (noise.to_string(), whole_page),
+        // Extraction drops the form, finds nothing left, and falls back to
+        // the page as it was.
+        (
+            format!("<body><form>{noise}</form></body>"),
+            import_opts(DuplicateHandling::CreateCopy),
+        ),
+    ] {
+        let (_ctx, vault) = run_import(vec![page("p.html", &html)], &opts);
+        assert_eq!(note(&vault, "Import/p.md"), "Hi", "{html}");
+    }
 }
 
 #[test]
@@ -760,8 +898,8 @@ fn converts_dup_example_fixture() {
     assert!(markdown.contains("The goal of this file"));
     // Two same-named source images from different folders land as two
     // files; the second reference reuses the first's target.
-    assert_eq!(markdown.matches("![[image]]").count(), 2);
-    assert_eq!(markdown.matches("![[image 1]]").count(), 1);
+    assert_eq!(markdown.matches("![[image.jpg]]").count(), 2);
+    assert_eq!(markdown.matches("![[image 1.jpg]]").count(), 1);
     // The duplicate-title h1 is dropped during extraction.
     assert!(!markdown.contains("## dup-example"));
 }
@@ -773,14 +911,19 @@ fn converts_embeds_fixture() {
         &import_opts(DuplicateHandling::CreateCopy),
     );
     let markdown = note(&vault, "Import/html/embeds.md");
-    // Local media became wikilink embeds. The extension-less and
-    // `.badext` sources share stems with their named twins, so their
-    // embeds use the unambiguous path form (identical-byte copies are
-    // reused rather than rewritten, per the shared attachment base).
-    assert_eq!(markdown.matches("![[Import/Attachments/audio]]").count(), 3);
-    assert_eq!(markdown.matches("![[Import/Attachments/image]]").count(), 3);
-    assert_eq!(markdown.matches("![[Import/Attachments/video]]").count(), 3);
-    assert_eq!(markdown.matches("![[icon]]").count(), 2);
+    // Local media became wikilink embeds. The extension-less sources have
+    // the bytes of their named twins and share the twins' file.
+    for (embed, count) in [
+        ("![[audio.mp3]]", 2),
+        ("![[audio.badext]]", 1),
+        ("![[image.png]]", 2),
+        ("![[image.badext]]", 1),
+        ("![[video.mp4]]", 2),
+        ("![[video.badext]]", 1),
+    ] {
+        assert_eq!(markdown.matches(embed).count(), count, "{embed}");
+    }
+    assert_eq!(markdown.matches("![[icon.png]]").count(), 2);
     // Remote media stays as converted (no network in this core).
     assert!(
         markdown.contains("![](https://upload.wikimedia.org/wikipedia/commons/7/70/Example.png)")
@@ -1217,8 +1360,8 @@ fn a_page_of_large_inline_images_keeps_its_formatting_and_images() {
     let text = note(&vault, "Import/Big.md");
     assert!(text.len() < 1_000, "{} bytes", text.len());
     assert!(text.contains("**bold**"), "{text}");
-    assert!(text.contains("![[embedded]]"), "{text}");
-    assert!(text.contains("![[embedded 1]]"), "{text}");
+    assert!(text.contains("![[embedded.png]]"), "{text}");
+    assert!(text.contains("![[embedded 1.png]]"), "{text}");
     let first = vault.read_file("Import/Attachments/embedded.png").unwrap();
     assert_eq!(first.len(), payload.len() / 4 * 3);
     let second = vault.read_file("Import/Attachments/embedded 1.png");

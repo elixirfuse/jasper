@@ -453,7 +453,8 @@ fn import_note(run: &mut FolderRun, item: &PlannedItem) -> Result<()> {
 fn import_attachment(run: &mut FolderRun, item: &PlannedItem) -> Result<()> {
     let bytes = item.file.read_bytes()?;
     let times = item.file.times();
-    let clean = crate::util::sanitize_file_name(&item.file.name, &item.parent_out);
+    // The name `write_attachment` gives it, or a re-import adds a copy.
+    let clean = crate::util::sanitize_attachment_name(&item.file.name, &item.parent_out);
 
     if let Some(existing) = run.find_reusable_attachment(&item.parent_out, &clean, &bytes) {
         let reason = if run.duplicates == DuplicateHandling::Skip {

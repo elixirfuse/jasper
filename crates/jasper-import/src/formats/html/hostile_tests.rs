@@ -69,6 +69,9 @@ fn a_long_run_of_open_brackets_rewrites_in_linear_time() {
         "[".repeat(200_000),
         format!("{}]", "[".repeat(200_000)),
         format!("{}](x", "[".repeat(200_000)),
+        "[![](x)".repeat(10_000),
+        format!("[{}", "![](x)".repeat(10_000)),
+        format!("[{}", "![".repeat(100_000)),
     ] {
         let started = Instant::now();
         let out = finalize_links(&line, &cx);
@@ -134,7 +137,12 @@ fn a_media_source_referenced_many_times_is_read_and_written_once() {
     );
     assert_fast(started, 15);
     let body = String::from_utf8(vault.read_file("HTML import/p.md").unwrap()).unwrap();
-    assert_eq!(body.matches("![[a]]").count(), 5_000, "{}", &body[..200]);
+    assert_eq!(
+        body.matches("![[a.png]]").count(),
+        5_000,
+        "{}",
+        &body[..200]
+    );
 }
 
 #[test]

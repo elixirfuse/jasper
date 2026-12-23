@@ -290,12 +290,37 @@ fn chars_available(parent_path: &str, is_windows: bool) -> usize {
 /// splitting a character, then prefer ending at a space when the cut lands
 /// past the halfway mark.
 fn limit_name_length(name: &str, max_chars: usize) -> String {
+    limit_name(name, MAX_NAME_BYTES, max_chars)
+}
+
+/// Longest extension, dot included, kept when a file name is cut. Anything
+/// longer after a dot is part of the name.
+const MAX_KEPT_EXTENSION_BYTES: usize = 16;
+
+/// [`limit_name_length`] for a file whose type is in its name: the stem is
+/// cut, the extension stays, or a long-named PDF opens as nothing.
+fn limit_file_name_length(name: &str, max_chars: usize) -> String {
+    let limited = limit_name_length(name, max_chars);
+    if limited == name {
+        return limited;
+    }
+    let extension = match name.rfind('.') {
+        Some(at) if at > 0 && name.len() - at <= MAX_KEPT_EXTENSION_BYTES => &name[at..],
+        _ => return limited,
+    };
+    let stem = limit_name(
+        &name[..name.len() - extension.len()],
+        MAX_NAME_BYTES - extension.len(),
+        max_chars.saturating_sub(utf16_len(extension)),
+    );
+    format!("{}{extension}", stem.trim_end_matches(['.', ' ']))
+}
+
+fn limit_name(name: &str, max_bytes: usize, max_chars: usize) -> String {
     // Cheap accept: at most four bytes per char, so a small char count
     // implies the byte budget; otherwise measure actual bytes.
     let units = utf16_len(name);
-    if units <= max_chars
-        && (name.chars().count() * 4 <= MAX_NAME_BYTES || name.len() <= MAX_NAME_BYTES)
-    {
+    if units <= max_chars && (name.chars().count() * 4 <= max_bytes || name.len() <= max_bytes) {
         return name.to_string();
     }
     // Iterating by char keeps multi-byte characters intact.
@@ -304,7 +329,7 @@ fn limit_name_length(name: &str, max_chars: usize) -> String {
     let mut kept_units = 0usize;
     for c in name.chars() {
         let size = c.len_utf8();
-        if bytes + size > MAX_NAME_BYTES || kept_units + c.len_utf16() > max_chars {
+        if bytes + size > max_bytes || kept_units + c.len_utf16() > max_chars {
             break;
         }
         truncated.push(c);
@@ -336,6 +361,21 @@ pub fn sanitize_file_name(name: &str, parent_path: &str) -> String {
 /// Like [`sanitize_file_name`] with an explicit platform, so hosts that know
 /// their target filesystem better than the build can decide.
 pub fn sanitize_file_name_for(name: &str, parent_path: &str, is_windows: bool) -> String {
+    sanitize_name(name, parent_path, is_windows, limit_name_length)
+}
+
+/// Like [`sanitize_file_name`] for the full name of an attachment: a name
+/// too long for the vault is cut before its extension.
+pub(crate) fn sanitize_attachment_name(name: &str, parent_path: &str) -> String {
+    sanitize_name(name, parent_path, cfg!(windows), limit_file_name_length)
+}
+
+fn sanitize_name(
+    name: &str,
+    parent_path: &str,
+    is_windows: bool,
+    limit: fn(&str, usize) -> String,
+) -> String {
     // Compose to NFC first so the name measures and compares the way the
     // vault sees it, then replace separators with dashes and drop
     // characters no filesystem accepts.
@@ -348,7 +388,7 @@ pub fn sanitize_file_name_for(name: &str, parent_path: &str, is_windows: bool) -
     ));
     // Reapply the tidying rules after truncation: cutting can leave a
     // trailing space or expose a reserved name.
-    let limited = limit_name_length(&cleaned, chars_available(parent_path, is_windows));
+    let limited = limit(&cleaned, chars_available(parent_path, is_windows));
     let sanitized = if limited == cleaned {
         cleaned
     } else {

@@ -72,7 +72,7 @@ pub(crate) fn download_and_format(
     if filename.trim().is_empty() {
         filename = "attachment".to_string();
     }
-    filename = util::sanitize_file_name(&filename, site.note_folder);
+    filename = util::sanitize_attachment_name(&filename, site.note_folder);
 
     site.ctx.status(format!("Downloading {filename}"));
 

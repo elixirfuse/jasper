@@ -546,7 +546,7 @@ impl ImporterBase {
         bytes: &[u8],
         times: FileTimes,
     ) -> Result<Option<String>> {
-        let clean = util::sanitize_file_name(name, folder);
+        let clean = util::sanitize_attachment_name(name, folder);
         let at = |candidate: &str| -> String {
             if folder.is_empty() {
                 candidate.to_string()
@@ -811,6 +811,34 @@ mod tests {
             .unwrap();
         assert_ne!(first, different);
         assert_eq!(vault.file_count(), files + 1);
+    }
+
+    #[test]
+    fn long_attachment_names_keep_their_extension() {
+        // 81 CJK characters plus `.pdf` is 247 bytes: legal on disk, over
+        // the vault's name budget.
+        let base = make_base(DuplicateHandling::CreateCopy);
+        let vault = MemoryVaultWriter::new();
+        let ctx = ImportContext::new();
+        let name = format!("{}.pdf", "\u{6587}".repeat(81));
+        let write = |bytes: &[u8]| {
+            base.write_attachment(&ctx, &vault, "Media", &name, bytes, FileTimes::default())
+                .unwrap()
+                .unwrap()
+        };
+        let first = write(b"one");
+        assert_eq!(first, format!("Media/{}.pdf", "\u{6587}".repeat(78)));
+        // A different file of that name gets a sibling, not a cut name.
+        let second = write(b"two");
+        assert_eq!(second, format!("Media/{} 1.pdf", "\u{6587}".repeat(78)));
+
+        // What follows a dot is not always an extension.
+        let sentence = format!("One. {}", "word ".repeat(60));
+        let path = base
+            .write_attachment(&ctx, &vault, "", &sentence, b"x", FileTimes::default())
+            .unwrap()
+            .unwrap();
+        assert!(path.starts_with("One. word") && path.len() <= 240, "{path}");
     }
 
     #[test]

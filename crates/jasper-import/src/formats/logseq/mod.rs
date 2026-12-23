@@ -1044,7 +1044,7 @@ impl LogseqImporter {
         asset_claims: &HashSet<String>,
         planned_hashes: &HashMap<String, (usize, [u8; 32])>,
     ) -> PlacedAttachment {
-        let clean = util::sanitize_file_name(name, folder);
+        let clean = util::sanitize_attachment_name(name, folder);
         let desired = if folder.is_empty() {
             clean.clone()
         } else {

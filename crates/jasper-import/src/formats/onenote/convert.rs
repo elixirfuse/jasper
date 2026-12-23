@@ -44,9 +44,7 @@ pub(crate) fn page_to_markdown(root: &Handle) -> String {
 }
 
 /// Unwrap tag-marker spans that carry no styling. They are OneNote's
-/// semantic markers, not visual runs, and the shared converter drops the
-/// whitespace where a text run meets an inline element — plain text in
-/// the parent keeps the words spaced as the reference output has them.
+/// semantic markers, not visual runs; their text belongs to the parent.
 fn unwrap_tag_spans(root: &Handle) {
     let spans = dom::collect_located(root, &|node| {
         dom::element_name(node).as_deref() == Some("span")
@@ -62,19 +60,19 @@ fn unwrap_tag_spans(root: &Handle) {
 }
 
 /// Bring the shared converter's markdown to the reference converter's
-/// recorded shape: nested list indentation (the crate nests two spaces
-/// per level, the reference four), bracket and dash escaping (the crate
-/// escapes `[`, `]`, and `-` that need no escape in the reference
-/// output), and the blank line a page-level line break leaves after a
-/// list (the crate emits an empty line, the reference a single-space
-/// one).
+/// recorded shape: nested list indentation (the crate nests by the
+/// parent marker's width, the reference four spaces per level), bracket
+/// and dash escaping (the crate escapes `[`, `]`, and `-` that need no
+/// escape in the reference output), and the blank line a page-level line
+/// break leaves after a list (the crate emits an empty line, the
+/// reference a single-space one).
 fn reference_shape(markdown: &str) -> String {
     let unescaped = markdown
         .replace("\\\\", "\\")
         .replace("\\[", "[")
         .replace("\\]", "]")
         .replace("\\-", "-");
-    let reindented = double_list_indentation(&unescaped);
+    let reindented = reindent_lists(&unescaped);
     space_blank_lines_after_lists(&reindented)
 }
 
@@ -92,18 +90,28 @@ fn is_list_line(line: &str) -> bool {
     after.starts_with(". ") || after.starts_with(") ")
 }
 
-/// Two spaces of indentation per nesting level, matching the reference
+/// Four spaces of indentation per nesting level, matching the reference
 /// converter.
-fn double_list_indentation(markdown: &str) -> String {
+fn reindent_lists(markdown: &str) -> String {
+    // Indents of the list items the current line is nested in.
+    let mut open: Vec<usize> = Vec::new();
     markdown
         .lines()
         .map(|line| {
-            let indent = line.len() - line.trim_start_matches(' ').len();
-            if is_list_line(line) {
-                format!("{}{}", " ".repeat(indent * 2), &line[indent..])
-            } else {
-                line.to_string()
+            let text = line.trim_start_matches(' ');
+            let indent = line.len() - text.len();
+            if !is_list_line(line) {
+                if indent == 0 && !text.is_empty() {
+                    open.clear();
+                }
+                return line.to_string();
             }
+            while open.last().is_some_and(|&outer| outer >= indent) {
+                open.pop();
+            }
+            let level = open.len();
+            open.push(indent);
+            format!("{}{text}", "    ".repeat(level))
         })
         .collect::<Vec<_>>()
         .join("\n")

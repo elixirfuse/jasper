@@ -339,6 +339,35 @@ fn resource_attributes_pick_file_name_and_source() {
 }
 
 #[test]
+fn a_long_resource_name_keeps_its_extension() {
+    let resource = |data: &str| {
+        format!(
+            "<resource><data encoding=\"base64\">{data}</data><mime>application/pdf</mime>\
+             <resource-attributes><file-name>{}.pdf</file-name></resource-attributes></resource>",
+            "\u{6587}".repeat(81)
+        )
+    };
+    let enex = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><en-export><note><title>n</title>\
+         <content><![CDATA[<en-note>body</en-note>]]></content>{}{}</note></en-export>",
+        resource("b25l"),
+        resource("dHdv")
+    );
+    let (_, vault) = run(&enex_from_text("long.enex", &enex), &default_opts());
+    let stem = format!("Evernote/long.enex/attachments/{}", "\u{6587}".repeat(78));
+    assert!(
+        vault.exists(&format!("{stem}.pdf")),
+        "{:?}",
+        vault.snapshot()
+    );
+    assert!(
+        vault.exists(&format!("{stem} 1.pdf")),
+        "{:?}",
+        vault.snapshot()
+    );
+}
+
+#[test]
 fn a_resource_without_data_is_reported_and_skipped() {
     let text = r#"<?xml version="1.0"?>
     <en-export>

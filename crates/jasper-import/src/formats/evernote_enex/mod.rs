@@ -417,7 +417,7 @@ impl<'a> EnexRun<'a> {
         bytes: &[u8],
         times: FileTimes,
     ) -> Option<String> {
-        let clean = util::sanitize_file_name(name, folder);
+        let clean = util::sanitize_attachment_name(name, folder);
         let desired = metadata::join_path(folder, &clean);
         match self.duplicates {
             DuplicateHandling::CreateCopy => {

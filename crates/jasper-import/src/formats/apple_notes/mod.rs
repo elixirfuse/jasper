@@ -952,7 +952,7 @@ mod run {
                 Ok(None) => Some(format!(
                     "{}/{}",
                     self.attachments_folder,
-                    util::sanitize_file_name(&attachment_name, &self.attachments_folder)
+                    util::sanitize_attachment_name(&attachment_name, &self.attachments_folder)
                 )),
                 Err(err) => {
                     if has_fallback {

@@ -182,3 +182,14 @@ fn invalid_target_rejected_before_any_write() {
     assert_eq!(validate_tag_name("#a/b-c_d1").unwrap(), "a/b-c_d1");
     assert_eq!(validate_tag_name("2024y").unwrap(), "2024y");
 }
+
+#[test]
+fn a_wide_space_before_a_tag_does_not_stop_the_rename() {
+    // The no-break space and the CJK full-width space are more than one byte.
+    let d = vault(&[("a.md", "\u{a0}[#other] \u{3000}**#x** #from\n")]);
+    apply(d.path(), "from", "to");
+    assert_eq!(
+        read(d.path(), "a.md"),
+        "\u{a0}[#other] \u{3000}**#x** #to\n"
+    );
+}

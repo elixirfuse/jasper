@@ -138,9 +138,9 @@ impl TagMapper {
 /// token containing `://` (never rewrite a link target).
 fn in_url(s: &str, hash: usize) -> bool {
     let start = s[..hash]
-        .rfind(|c: char| c.is_whitespace() || c == '(' || c == '<')
-        .map(|p| p + 1)
-        .unwrap_or(0);
+        .char_indices()
+        .rfind(|(_, c)| c.is_whitespace() || matches!(c, '(' | '<'))
+        .map_or(0, |(p, c)| p + c.len_utf8());
     s[start..hash].contains("://")
 }
 

@@ -17,7 +17,7 @@
 async function openTemplatePicker() {
   const activeLeaf = _activeLeaf();
   const activeTab = activeLeaf ? activeLeaf.tabs.find(t => t.id === activeLeaf.activeTabId) : null;
-  if (!activeTab || activeTab.type !== 'editor' || !activeTab.path) {
+  if (!activeTab || activeTab.type !== 'md' || !activeTab.path) {
     showToast(I18n.t('toast.open_note_for_template') || 'Open a note first to insert a template');
     return;
   }

@@ -105,6 +105,11 @@
           final: (cb) => {
             this._sendStdin(null, 'utf8', true).then(() => cb(), err => cb(err));
           },
+          // Also after a failed write: the program must see the end of its input.
+          destroy: (err, cb) => {
+            this._sendStdin(null, 'utf8', true).catch(() => {});
+            cb(err);
+          },
         });
         this.pid = undefined;
         this.killed = false;
@@ -174,8 +179,15 @@
 
     function spawn(command, argsOrOpts, maybeOpts) {
       const hasArgs = Array.isArray(argsOrOpts);
-      const args = hasArgs ? argsOrOpts.map(String) : [];
       const opts = (hasArgs ? maybeOpts : argsOrOpts) || {};
+      const shell = !!opts.shell;
+      let program = String(command || '');
+      let args = hasArgs ? argsOrOpts.map(String) : [];
+      if (shell) {
+        // As in Node: the shell gets the whole line as one argument.
+        args = [_isWindows() ? '/C' : '-c', [program, ...args].join(' ')];
+        program = _isWindows() ? 'cmd.exe' : '/bin/sh';
+      }
       const child = new ChildProcess();
 
       if (!window.__TAURI__?.core?.invoke) {
@@ -188,9 +200,8 @@
         return child;
       }
 
-      const shell = !!opts.shell;
       const req = {
-        program: String(command || ''),
+        program,
         args,
         cwd: typeof opts.cwd === 'string' ? opts.cwd : null,
         env: _normalizeEnv(opts.env),
@@ -304,10 +315,25 @@
     function exec(command, optsOrCb, maybeCb) {
       const opts = typeof optsOrCb === 'function' ? {} : (optsOrCb || {});
       const cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb;
-      const shellArgs = _isWindows() ? ['/C', String(command)] : ['-c', String(command)];
-      const shellBin = _isWindows() ? 'cmd.exe' : '/bin/sh';
-      const child = spawn(shellBin, shellArgs, { ...opts, shell: true });
+      const child = spawn(command, { ...opts, shell: true });
       return _collectExec(child, opts, cb);
+    }
+
+    // util.promisify(exec) resolves { stdout, stderr }, not the first value.
+    for (const run of [exec, execFile]) {
+      Object.defineProperty(run, Symbol.for('nodejs.util.promisify.custom'), {
+        value: (...args) => {
+          let child;
+          const promise = new Promise((resolve, reject) => {
+            child = run(...args, (err, stdout, stderr) => {
+              if (err) reject(Object.assign(err, { stdout, stderr }));
+              else resolve({ stdout, stderr });
+            });
+          });
+          promise.child = child;
+          return promise;
+        },
+      });
     }
 
     return Object.freeze({

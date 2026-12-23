@@ -84,6 +84,14 @@ impl StreamRegistry {
     }
 }
 
+fn default_port(uri: &Uri) -> u16 {
+    if uri.scheme_str() == Some("https") {
+        443
+    } else {
+        80
+    }
+}
+
 /// Where a request goes, in the one spelling used for rules and the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
@@ -98,12 +106,7 @@ impl Target {
         if host.is_empty() {
             return None;
         }
-        let default = if uri.scheme_str() == Some("https") {
-            443
-        } else {
-            80
-        };
-        let port = uri.port_u16().filter(|p| *p != default);
+        let port = uri.port_u16().filter(|p| *p != default_port(uri));
         Some(Self { host, port })
     }
 
@@ -392,9 +395,16 @@ impl Gate {
             .clone()
     }
 
-    fn check(&self, target: &Target, local: Option<IpAddr>, hop: u32) -> Result<(), ureq::Error> {
+    /// `port` is the one connected to; `target` leaves out a scheme's own.
+    fn check(
+        &self,
+        target: &Target,
+        port: u16,
+        local: Option<IpAddr>,
+        hop: u32,
+    ) -> Result<(), ureq::Error> {
         if let Some(worker) = &self.ceiling {
-            if !worker.allows_net(&target.host, target.port) {
+            if !worker.allows_net(&target.host, port) {
                 self.net.record(&self.plugin, target, local.is_some(), true);
                 let refusal = Refusal {
                     target: target.clone(),
@@ -459,6 +469,7 @@ impl Resolver for GateResolver {
     ) -> Result<ResolvedSocketAddrs, ureq::Error> {
         let gate = &self.gate;
         let target = Target::of(uri).ok_or(ureq::Error::HostNotFound)?;
+        let port = uri.port_u16().unwrap_or_else(|| default_port(uri));
         let hop = {
             let mut progress = gate.progress.lock().unwrap_or_else(|e| e.into_inner());
             progress.0 += 1;
@@ -466,7 +477,7 @@ impl Resolver for GateResolver {
         };
         // Before the lookup: a name server sees the name too.
         if gate.saved.blocked_hosts.contains(&target.host) {
-            gate.check(&target, None, hop)?;
+            gate.check(&target, port, None, hop)?;
         }
         let found = match self.dns.resolve(uri, config, timeout) {
             Ok(found) => found,
@@ -476,7 +487,7 @@ impl Resolver for GateResolver {
             }
         };
         let local = found.iter().map(|a| a.ip()).find(|ip| is_local(*ip));
-        gate.check(&target, local, hop)?;
+        gate.check(&target, port, local, hop)?;
         gate.net
             .record(&gate.plugin, &target, local.is_some(), false);
         Ok(found)

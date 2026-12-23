@@ -54,6 +54,7 @@
 const _pending = new Map();
 let _seq = 0;
 let _pluginInstance = null;
+const _commands = new Map(); // command id -> its callback, which cannot leave the worker
 
 function _rpc(method, params) {
   return new Promise((resolve, reject) => {
@@ -110,7 +111,11 @@ function _jasperApi(pluginId) {
       notice: (message) => _rpc('ui.notice', { message: String(message ?? '') }),
     }),
     commands: Object.freeze({
-      register: (cmd) => _rpc('commands.register', { id: String(cmd?.id || ''), name: String(cmd?.name || '') }),
+      register: (cmd) => {
+        const id = String(cmd?.id || '');
+        if (typeof cmd?.callback === 'function') _commands.set(id, cmd.callback);
+        return _rpc('commands.register', { id, name: String(cmd?.name || '') });
+      },
     }),
   });
 }
@@ -151,6 +156,15 @@ self.onmessage = async (ev) => {
       self.postMessage({ kind: 'boot-ok' });
     } catch (err) {
       self.postMessage({ kind: 'boot-err', error: String(err && err.message || err) });
+    }
+    return;
+  }
+  if (msg.kind === 'run-command') {
+    try {
+      const run = _commands.get(msg.id);
+      if (run) await run();
+    } catch (err) {
+      console.error('worker plugin command failed:', msg.id, err);
     }
     return;
   }
@@ -239,7 +253,7 @@ self.onmessage = async (ev) => {
     return Array.isArray(fsPerms) && fsPerms.some((p) => String(p).trim().toLowerCase() === 'vault');
   }
 
-  async function _dispatchRpc(id, workerToken, manifest, app, method, params) {
+  async function _dispatchRpc(id, workerToken, manifest, app, method, params, registerCommand) {
     if (!WORKER_ALLOWED_RPCS.has(method)) {
       throw new Error(`RPC method "${method}" is not permitted`);
     }
@@ -300,9 +314,7 @@ self.onmessage = async (ev) => {
       return true;
     }
     if (method === 'commands.register') {
-      if (params?.id && params?.name && typeof window.registerPluginCommand === 'function') {
-        window.registerPluginCommand({ id: `${id}:${params.id}`, name: `${id}: ${params.name}`, callback: () => {} });
-      }
+      if (params?.id && params?.name) registerCommand(String(params.id), String(params.name));
       return true;
     }
     throw new Error(`Unhandled RPC: ${method}`);
@@ -319,10 +331,23 @@ self.onmessage = async (ev) => {
     URL.revokeObjectURL(url);
 
     let disposed = false;
+    // The host prefix keeps a worker from replacing another plugin's command.
+    const commandIds = new Set();
+    const registerCommand = (cmdId, name) => {
+      if (disposed || typeof window.registerPluginCommand !== 'function') return;
+      const fullId = `${id}:${cmdId}`;
+      commandIds.add(fullId);
+      window.registerPluginCommand({
+        id: fullId,
+        name: `${id}: ${name}`,
+        callback: () => { if (!disposed) worker.postMessage({ kind: 'run-command', id: cmdId }); },
+      });
+    };
     const dispose = () => {
       if (disposed) return;
       disposed = true;
       worker.terminate();
+      for (const fullId of commandIds) window.unregisterPluginCommand?.(fullId);
       if (window.__TAURI__?.core?.invoke) {
         window.__TAURI__.core.invoke('plugin_revoke_worker_token', { pluginId: id }).catch(() => {});
         window.__TAURI__.core.invoke('plugin_exec_stop_plugin', { pluginId: id }).catch(() => {});
@@ -337,7 +362,7 @@ self.onmessage = async (ev) => {
         if (msg.kind === 'boot-err') { reject(new Error(msg.error || 'worker boot failed')); return; }
         if (msg.kind === 'rpc') {
           try {
-            const value = await _dispatchRpc(id, workerToken, manifest, app, msg.method, msg.params);
+            const value = await _dispatchRpc(id, workerToken, manifest, app, msg.method, msg.params, registerCommand);
             worker.postMessage({ kind: 'rpc-reply', id: msg.id, ok: true, value });
           } catch (err) {
             worker.postMessage({ kind: 'rpc-reply', id: msg.id, ok: false, error: String(err?.message || err) });

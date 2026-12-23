@@ -23,13 +23,12 @@ pub struct WorkerIdentity {
 }
 
 impl WorkerIdentity {
-    /// True only if `(host, port)` matches a declared `permissions.net` entry.
-    pub fn allows_net(&self, host: &str, port: Option<u16>) -> bool {
+    /// True only if a declared `permissions.net` entry names `host` (any port)
+    /// or `host:port`. `port` is the one connected to, also when it is the
+    /// scheme's own: an entry may spell out `:443`.
+    pub fn allows_net(&self, host: &str, port: u16) -> bool {
         let host_l = host.trim_end_matches('.').to_ascii_lowercase();
-        let key = match port {
-            Some(p) => format!("{host_l}:{p}"),
-            None => host_l.clone(),
-        };
+        let key = format!("{host_l}:{port}");
         self.permissions.net.iter().any(|entry| {
             let e = entry.trim().trim_end_matches('.').to_ascii_lowercase();
             !e.is_empty() && (e == key || e == host_l)
@@ -142,14 +141,18 @@ mod tests {
     #[test]
     fn net_exec_fs_ceilings_fail_closed() {
         let id = identity(
-            &["api.example.com", "local.test:8080"],
+            &["api.example.com", "local.test:8080", "tls.example.com:443"],
             &["git"],
             &["pick-read"],
         );
-        assert!(id.allows_net("API.EXAMPLE.COM.", None));
-        assert!(id.allows_net("api.example.com", Some(8443)));
-        assert!(id.allows_net("local.test", Some(8080)));
-        assert!(!id.allows_net("evil.example.com", None));
+        assert!(id.allows_net("API.EXAMPLE.COM.", 443));
+        assert!(id.allows_net("api.example.com", 8443));
+        assert!(id.allows_net("local.test", 8080));
+        assert!(!id.allows_net("local.test", 80));
+        assert!(id.allows_net("tls.example.com", 443));
+        assert!(!id.allows_net("tls.example.com", 80));
+        assert!(!id.allows_net("tls.example.com", 8443));
+        assert!(!id.allows_net("evil.example.com", 443));
 
         assert!(id.allows_exec(Path::new("/usr/bin/git")));
         assert!(id.allows_exec(Path::new("C:\\Program Files\\Git\\git.exe")));

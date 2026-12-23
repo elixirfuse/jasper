@@ -125,6 +125,37 @@ fn a_local_request_is_stopped_before_anything_is_sent() {
     assert!(gate.refusal().is_none());
 }
 
+/// Nothing is sent: past the ceiling, a local address with no saved answer is
+/// a question.
+#[test]
+fn a_worker_may_spell_out_the_port_the_scheme_implies() {
+    let verdict = |declared: &str, url: &str| {
+        let worker = crate::plugin_tokens::WorkerIdentity {
+            plugin_id: "w".into(),
+            permissions: crate::plugins::JasperManifestPermissions {
+                net: vec![declared.into()],
+                exec: vec![],
+                fs: vec![],
+            },
+        };
+        let net = Arc::new(NetSession::default());
+        let gate = Gate::with_ceiling(net, PluginPermissions::default(), "w", Some(worker));
+        assert!(!fetch(&gate, url));
+        gate.refusal().unwrap().verdict
+    };
+    for (declared, url, expected) in [
+        ("127.0.0.1:443", "https://127.0.0.1/", Verdict::Ask),
+        ("127.0.0.1:443", "https://127.0.0.1:443/", Verdict::Ask),
+        ("127.0.0.1:80", "http://127.0.0.1/", Verdict::Ask),
+        ("127.0.0.1", "https://127.0.0.1/", Verdict::Ask),
+        ("127.0.0.1:443", "http://127.0.0.1/", Verdict::Blocked),
+        ("127.0.0.1:443", "https://127.0.0.1:8443/", Verdict::Blocked),
+        ("127.0.0.1:80", "https://127.0.0.1/", Verdict::Blocked),
+    ] {
+        assert_eq!(verdict(declared, url), expected, "{declared} {url}");
+    }
+}
+
 #[test]
 fn a_redirect_is_held_to_the_same_rules() {
     let inner = TestServer::start(|_| response(200, &[], b"secret"));

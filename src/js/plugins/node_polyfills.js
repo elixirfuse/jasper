@@ -22,21 +22,28 @@
     return res;
   }
 
+  // '/' or a Windows drive ('C:/'), else ''. A drive is a root: `..` stops
+  // there, or `C:\v\..\..\x` would turn into the relative path `x`.
+  function _rootOf(slashed) {
+    if (slashed.startsWith('/')) return '/';
+    return /^[a-zA-Z]:\//.test(slashed) ? slashed.slice(0, 3) : '';
+  }
+
   const pathPolyfill = {
     sep: '/',
     delimiter: ':',
     isAbsolute(p) {
-      return typeof p === 'string' && p.startsWith('/');
+      return typeof p === 'string' && _rootOf(p.replace(/\\/g, '/')) !== '';
     },
     normalize(p) {
       if (!p) return '.';
-      const isAbs = p.startsWith('/');
-      const trailing = p.endsWith('/');
-      const segs = _normalizePosixSegments(String(p).replace(/\\/g, '/').split('/'), !isAbs);
+      const s = String(p).replace(/\\/g, '/');
+      const root = _rootOf(s);
+      const segs = _normalizePosixSegments(s.slice(root.length).split('/'), !root);
       let out = segs.join('/');
-      if (!out && !isAbs) out = '.';
-      if (out && trailing && !out.endsWith('/')) out += '/';
-      return (isAbs ? '/' : '') + out;
+      if (!out && !root) out = '.';
+      if (out && s.endsWith('/') && !out.endsWith('/')) out += '/';
+      return root + out;
     },
     join(...args) {
       const joined = args.filter(a => typeof a === 'string' && a.length > 0).join('/');
@@ -49,20 +56,20 @@
         const p = i >= 0 ? args[i] : '/';
         if (typeof p !== 'string' || !p) continue;
         resolvedPath = p + '/' + resolvedPath;
-        resolvedAbs = p.startsWith('/');
+        resolvedAbs = pathPolyfill.isAbsolute(p);
       }
-      const segs = _normalizePosixSegments(resolvedPath.replace(/\\/g, '/').split('/'), !resolvedAbs);
-      return (resolvedAbs ? '/' : '') + segs.join('/') || (resolvedAbs ? '/' : '.');
+      const s = resolvedPath.replace(/\\/g, '/');
+      const root = _rootOf(s);
+      return root + _normalizePosixSegments(s.slice(root.length).split('/'), false).join('/');
     },
     dirname(p) {
       if (!p) return '.';
       const s = String(p).replace(/\\/g, '/');
-      const hasRoot = s.startsWith('/');
-      const trimmed = s.length > 1 ? s.replace(/\/+$/, '') : s;
+      const root = _rootOf(s);
+      const trimmed = s.slice(root.length).replace(/\/+$/, '');
       const idx = trimmed.lastIndexOf('/');
-      if (idx === -1) return '.';
-      if (idx === 0) return hasRoot ? '/' : '.';
-      return trimmed.slice(0, idx);
+      if (idx === -1) return root || '.';
+      return root + trimmed.slice(0, idx);
     },
     basename(p, ext) {
       if (!p) return '';
@@ -86,7 +93,7 @@
     },
     parse(p) {
       const s = String(p || '');
-      const root = s.startsWith('/') ? '/' : '';
+      const root = _rootOf(s.replace(/\\/g, '/'));
       const dir = pathPolyfill.dirname(s);
       const base = pathPolyfill.basename(s);
       const ext = pathPolyfill.extname(s);
@@ -110,11 +117,27 @@
   const _utf8Enc = new TextEncoder();
   const _utf8Dec = new TextDecoder('utf-8', { fatal: false });
 
+  function _encodingName(encoding) {
+    const enc = String(encoding || 'utf8').toLowerCase();
+    if (enc === 'binary') return 'latin1';
+    if (enc === 'ucs2' || enc === 'ucs-2' || enc === 'utf-16le') return 'utf16le';
+    return enc;
+  }
+
+  // Both alphabets, with or without padding, and stray characters skipped:
+  // Node reads all of these, `atob` only the first.
+  function _decodeBase64(str) {
+    try { return atob(str); } catch (_) { /* not plain base64: cleaned below */ }
+    let clean = str.replace(/-/g, '+').replace(/_/g, '/').replace(/[^A-Za-z0-9+/]/g, '');
+    if (clean.length % 4 === 1) clean = clean.slice(0, -1);
+    return atob(clean);
+  }
+
   class PolyfillBuffer extends Uint8Array {
     static isBuffer(b) { return b instanceof PolyfillBuffer || b instanceof Uint8Array; }
-    static alloc(size, fill = 0) {
+    static alloc(size, fill = 0, encoding = 'utf8') {
       const buf = new PolyfillBuffer(size);
-      if (fill !== 0) buf.fill(typeof fill === 'number' ? fill : String(fill).charCodeAt(0));
+      if (fill !== 0) buf.fill(fill, encoding);
       return buf;
     }
     static allocUnsafe(size) { return new PolyfillBuffer(size); }
@@ -144,12 +167,20 @@
     }
     static from(val, encodingOrOffset, length) {
       if (typeof val === 'string') {
-        const enc = String(encodingOrOffset || 'utf8').toLowerCase();
-        if (enc === 'base64' || enc === 'base64url') {
-          const b64 = enc === 'base64url' ? val.replace(/-/g, '+').replace(/_/g, '/') : val;
-          const bin = atob(b64);
+        const enc = _encodingName(encodingOrOffset);
+        if (enc === 'base64' || enc === 'base64url' || enc === 'latin1' || enc === 'ascii') {
+          const bin = enc.startsWith('base64') ? _decodeBase64(val) : val;
           const out = new PolyfillBuffer(bin.length);
           for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+          return out;
+        }
+        if (enc === 'utf16le') {
+          const out = new PolyfillBuffer(val.length * 2);
+          for (let i = 0; i < val.length; i++) {
+            const unit = val.charCodeAt(i);
+            out[i * 2] = unit & 0xff;
+            out[i * 2 + 1] = unit >> 8;
+          }
           return out;
         }
         if (enc === 'hex') {
@@ -170,18 +201,24 @@
     }
     toString(encoding = 'utf8', start = 0, end = this.length) {
       const slice = (start === 0 && end === this.length) ? this : this.subarray(start, end);
-      const enc = String(encoding || 'utf8').toLowerCase();
+      const enc = _encodingName(encoding);
       if (enc === 'hex') {
         let s = '';
         for (let i = 0; i < slice.length; i++) s += slice[i].toString(16).padStart(2, '0');
         return s;
       }
-      if (enc === 'base64') {
+      if (enc === 'base64' || enc === 'base64url') {
         let bin = '';
         for (let i = 0; i < slice.length; i++) bin += String.fromCharCode(slice[i]);
-        return btoa(bin);
+        const b64 = btoa(bin);
+        return enc === 'base64' ? b64 : b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
       }
-      if (enc === 'ascii' || enc === 'latin1' || enc === 'binary') {
+      if (enc === 'utf16le') {
+        let s = '';
+        for (let i = 0; i + 1 < slice.length; i += 2) s += String.fromCharCode(slice[i] | (slice[i + 1] << 8));
+        return s;
+      }
+      if (enc === 'ascii' || enc === 'latin1') {
         let s = '';
         for (let i = 0; i < slice.length; i++) s += String.fromCharCode(slice[i] & (enc === 'ascii' ? 0x7f : 0xff));
         return s;
@@ -198,6 +235,40 @@
       target.set(sub, targetStart);
       return sub.length;
     }
+    // Node takes text or bytes where a typed array only takes a number.
+    indexOf(value, byteOffset, encoding) {
+      if (typeof value !== 'string' && !(value instanceof Uint8Array)) {
+        return super.indexOf(value, byteOffset);
+      }
+      if (typeof byteOffset === 'string') { encoding = byteOffset; byteOffset = 0; }
+      const needle = typeof value === 'string' ? PolyfillBuffer.from(value, encoding) : value;
+      let from = Math.trunc(Number(byteOffset)) || 0;
+      if (from < 0) from = Math.max(0, this.length + from);
+      if (needle.length === 0) return Math.min(from, this.length);
+      const last = this.length - needle.length;
+      for (let at = super.indexOf(needle[0], from); at !== -1 && at <= last; at = super.indexOf(needle[0], at + 1)) {
+        let n = 1;
+        while (n < needle.length && this[at + n] === needle[n]) n++;
+        if (n === needle.length) return at;
+      }
+      return -1;
+    }
+    includes(value, byteOffset, encoding) {
+      return this.indexOf(value, byteOffset, encoding) !== -1;
+    }
+    // Text and byte arrays repeat as a whole: fill('ab') is "abab...".
+    fill(value, offset, end, encoding) {
+      if (typeof value !== 'string' && !(value instanceof Uint8Array)) {
+        return super.fill(value, offset, end);
+      }
+      if (typeof offset === 'string') { encoding = offset; offset = undefined; }
+      else if (typeof end === 'string') { encoding = end; end = undefined; }
+      const pattern = typeof value === 'string' ? PolyfillBuffer.from(value, encoding) : value;
+      if (pattern.length === 0) return super.fill(0, offset, end);
+      const target = this.subarray(offset, end);
+      for (let i = 0; i < target.length; i++) target[i] = pattern[i % pattern.length];
+      return this;
+    }
     write(str, offset = 0, length = this.length - offset, encoding = 'utf8') {
       const buf = PolyfillBuffer.from(String(str), encoding);
       const count = Math.min(buf.length, length, this.length - offset);
@@ -206,17 +277,24 @@
     }
   }
 
-  const utilPolyfill = {
-    promisify(fn) {
-      return function (...args) {
-        return new Promise((resolve, reject) => {
-          fn.call(this, ...args, (err, ...res) => {
-            if (err) reject(err);
-            else resolve(res.length > 1 ? res : res[0]);
-          });
+  // A function with several results names its promise form under this symbol
+  // (child_process exec: { stdout, stderr }); any other gives its first value.
+  const _PROMISIFY_CUSTOM = Symbol.for('nodejs.util.promisify.custom');
+  function promisify(fn) {
+    if (typeof fn?.[_PROMISIFY_CUSTOM] === 'function') return fn[_PROMISIFY_CUSTOM];
+    return function (...args) {
+      return new Promise((resolve, reject) => {
+        fn.call(this, ...args, (err, value) => {
+          if (err) reject(err);
+          else resolve(value);
         });
-      };
-    },
+      });
+    };
+  }
+  promisify.custom = _PROMISIFY_CUSTOM;
+
+  const utilPolyfill = {
+    promisify,
     callbackify(fn) {
       return function (...args) {
         const cb = args.pop();
@@ -287,28 +365,60 @@
   const urlPolyfill = {
     URL,
     URLSearchParams,
-    parse(u) {
+    parse(u, parseQueryString) {
       try {
         const parsed = new URL(String(u), 'http://localhost');
+        const query = parsed.search.slice(1);
+        const hasAuth = parsed.username || parsed.password;
         return {
           href: parsed.href,
           protocol: parsed.protocol,
+          slashes: parsed.href.startsWith(parsed.protocol + '//'),
+          auth: hasAuth ? decodeURIComponent(parsed.username + (parsed.password ? ':' + parsed.password : '')) : null,
           host: parsed.host,
           hostname: parsed.hostname,
           port: parsed.port,
           pathname: parsed.pathname,
           search: parsed.search,
-          query: parsed.search.slice(1),
+          path: parsed.pathname + parsed.search,
+          query: parseQueryString ? querystringPolyfill.parse(query) : query,
           hash: parsed.hash,
         };
       } catch (_) {
         return { href: String(u || ''), pathname: String(u || '') };
       }
     },
-    format(obj) { return typeof obj === 'string' ? obj : (obj?.href || ''); },
+    // From the parts, not from `href`: callers change a part and format again.
+    format(obj) {
+      if (typeof obj === 'string') return obj;
+      if (!obj) return '';
+      if (obj instanceof URL) return obj.href;
+      const withLead = (v, lead) => (v && !String(v).startsWith(lead) ? lead + v : String(v || ''));
+      const protocol = obj.protocol && !String(obj.protocol).endsWith(':') ? obj.protocol + ':' : (obj.protocol || '');
+      const auth = obj.auth ? encodeURIComponent(obj.auth).replace(/%3A/i, ':') + '@' : '';
+      const name = obj.hostname && obj.hostname.includes(':') && !obj.hostname.startsWith('[')
+        ? `[${obj.hostname}]` : (obj.hostname || '');
+      const host = obj.host || (name && name + (obj.port ? ':' + obj.port : ''));
+      const query = obj.query && typeof obj.query === 'object' ? querystringPolyfill.stringify(obj.query) : (obj.query || '');
+      const search = withLead(obj.search || query, '?').replace(/#/g, '%23');
+      let pathname = String(obj.pathname || '').replace(/[?#]/g, encodeURIComponent);
+      if (!protocol && !host && !pathname && !search && !obj.hash) return obj.href || '';
+      let lead = '';
+      if (host || obj.slashes || protocol === 'file:') {
+        lead = '//' + (host ? auth + host : '');
+        pathname = withLead(pathname, '/');
+      }
+      return protocol + lead + pathname + search + withLead(obj.hash, '#');
+    },
     resolve(from, to) { try { return new URL(to, from).href; } catch (_) { return to; } },
-    pathToFileURL(p) { return new URL('file://' + pathPolyfill.resolve(p)); },
-    fileURLToPath(u) { return (u instanceof URL ? u : new URL(u)).pathname; },
+    pathToFileURL(p) {
+      const full = pathPolyfill.resolve(p).replace(/%/g, '%25').replace(/#/g, '%23').replace(/\?/g, '%3F');
+      return new URL('file://' + (full.startsWith('/') ? '' : '/') + full);
+    },
+    fileURLToPath(u) {
+      const p = decodeURIComponent((u instanceof URL ? u : new URL(u)).pathname);
+      return /^\/[a-zA-Z]:\//.test(p) ? p.slice(1) : p;
+    },
   };
 
   const plat = typeof navigator !== 'undefined' ? (navigator.platform || '') : '';

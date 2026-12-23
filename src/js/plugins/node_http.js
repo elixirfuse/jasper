@@ -5,7 +5,8 @@
    Inherits GateResolver redirect/DNS checks, local/LAN native dialogs,
    global blocked_hosts, and Settings > Connections logging.
    Server APIs (`createServer`, `Server`) throw ERR_NOT_SUPPORTED.
-   Exposes window.__jasperNodeHttpFor(pluginId, defaultProtocol).
+   Exposes window.__jasperNodeHttpFor(pluginId, defaultProtocol) and
+   window.__jasperNodeHttpAbortPlugin(pluginId).
    ═══════════════════════════════════════════════════════ */
 
 'use strict';
@@ -13,7 +14,7 @@
 (function () {
   const MAX_REQUEST_BODY_BYTES = 16 * 1024 * 1024;
   let _streamSeq = 0;
-  const _activeStreams = new Map();
+  const _activeStreams = new Map(); // stream id -> { pluginId, onEvent, release }
   let _listenerReady = null;
 
   function _getBuffer() {
@@ -45,14 +46,40 @@
     _listenerReady = listen('plugin://http-stream', (ev) => {
       const p = ev && ev.payload;
       if (!p || !p.streamId) return;
-      const handler = _activeStreams.get(p.streamId);
-      if (!handler) return;
-      handler(p);
+      _activeStreams.get(p.streamId)?.onEvent(p);
     }).catch((err) => {
       _listenerReady = null;
       console.warn('[plugins] http stream listener failed:', err);
     });
     return _listenerReady;
+  }
+
+  function _abortOnBackend(streamId) {
+    if (!window.__TAURI__?.core?.invoke) return;
+    window.__TAURI__.core.invoke('plugin_abort_http_stream', { streamId }).catch(() => {});
+  }
+
+  // An unloaded plugin's streams stop, and its handlers hear nothing more.
+  function _abortPlugin(pluginId) {
+    for (const [sid, stream] of [..._activeStreams]) {
+      if (stream.pluginId !== pluginId) continue;
+      _activeStreams.delete(sid);
+      stream.release();
+      _abortOnBackend(sid);
+    }
+  }
+
+  function _connReset(message) {
+    const err = new Error(message);
+    err.code = 'ECONNRESET';
+    return err;
+  }
+
+  function _basicAuth(auth) {
+    const bytes = new TextEncoder().encode(String(auth));
+    let bin = '';
+    for (const b of bytes) bin += String.fromCharCode(b);
+    return `Basic ${btoa(bin)}`;
   }
 
   function _parseTarget(urlOrOpts, optsOrCb, cb, defaultProtocol) {
@@ -65,7 +92,7 @@
         hostname: u.hostname,
         port: u.port,
         path: u.pathname + u.search,
-        auth: u.username ? `${decodeURIComponent(u.username)}:${decodeURIComponent(u.password)}` : undefined,
+        auth: u.username || u.password ? `${decodeURIComponent(u.username)}:${decodeURIComponent(u.password)}` : undefined,
       };
       if (typeof optsOrCb === 'function') callback = optsOrCb;
       else if (optsOrCb && typeof optsOrCb === 'object') {
@@ -89,7 +116,7 @@
     const path = opts.path || '/';
     const url = `${protocol}//${hostPart}${path.startsWith('/') ? path : '/' + path}`;
     const method = String(opts.method || 'GET').toUpperCase();
-    return { url, method, headers: opts.headers || {}, timeout: opts.timeout, callback };
+    return { url, method, headers: opts.headers || {}, auth: opts.auth, timeout: opts.timeout, callback };
   }
 
   function _buildClient(pluginId, defaultProtocol) {
@@ -108,6 +135,17 @@
         this.httpVersion = '1.1';
         this.complete = false;
         this.aborted = false;
+        this._req = null;
+      }
+
+      // Nobody wants the rest: stop the download too.
+      _destroy(err, cb) {
+        if (!this.complete) {
+          this.aborted = true;
+          this.emit('aborted');
+        }
+        this._req?._stopStream();
+        cb(err);
       }
     }
 
@@ -127,8 +165,12 @@
         this.headersSent = false;
         this._streamId = null;
         this._timer = null;
+        this._timeoutMs = 0;
         this._res = null;
-        this._ended = false;
+        this._released = false;
+        if (parsed.auth && !this._headers.has('authorization')) {
+          this.setHeader('Authorization', _basicAuth(parsed.auth));
+        }
         if (typeof parsed.callback === 'function') this.once('response', parsed.callback);
         if (typeof parsed.timeout === 'number' && parsed.timeout > 0) this.setTimeout(parsed.timeout);
       }
@@ -147,17 +189,24 @@
       hasHeader(name) { return this._headers.has(String(name).toLowerCase()); }
       flushHeaders() {}
 
+      // Node's timeout is idle time: headers and each chunk start it again.
       setTimeout(ms, cb) {
-        if (this._timer) { clearTimeout(this._timer); this._timer = null; }
         if (typeof cb === 'function') this.once('timeout', cb);
-        if (ms > 0) {
-          this._timer = setTimeout(() => { this.emit('timeout'); }, ms);
-        }
+        this._timeoutMs = ms > 0 ? ms : 0;
+        this._armTimer();
         return this;
       }
 
-      _clearTimer() {
+      _armTimer() {
         if (this._timer) { clearTimeout(this._timer); this._timer = null; }
+        if (this._timeoutMs > 0) {
+          this._timer = setTimeout(() => { this._timer = null; this.emit('timeout'); }, this._timeoutMs);
+        }
+      }
+
+      _clearTimer() {
+        this._timeoutMs = 0;
+        this._armTimer();
       }
 
       _write(chunk, encoding, cb) {
@@ -177,7 +226,6 @@
       }
 
       _final(cb) {
-        this._ended = true;
         this._dispatch();
         cb(null);
       }
@@ -190,33 +238,52 @@
         }
       }
 
+      _stopStream() {
+        const sid = this._streamId;
+        this._cleanupStream();
+        if (sid) _abortOnBackend(sid);
+      }
+
+      // The body being sent is not the end of the exchange: 'close' waits for
+      // the response (see _respond).
+      _autoClose() {}
+
+      _respond(res) {
+        this._res = res;
+        res._req = this;
+        res.once('close', () => { if (!this.destroyed) super._autoClose(); });
+        // With no one to read it, the response is thrown away, as in Node.
+        if (!this.emit('response', res)) res.resume();
+      }
+
+      // The exchange broke. Once there is a response the error belongs to it.
+      _fail(err) {
+        this._cleanupStream();
+        if (this._released) return;
+        if (!this._res) this.destroy(err);
+        else if (!this._res.complete) this._res.destroy(err);
+      }
+
+      _release() {
+        this._released = true;
+        this._cleanupStream();
+      }
+
       abort() {
         if (this.aborted) return;
         this.aborted = true;
-        this._clearTimer();
-        if (this._streamId && window.__TAURI__?.core?.invoke) {
-          window.__TAURI__.core.invoke('plugin_abort_http_stream', { streamId: this._streamId }).catch(() => {});
-        }
-        if (this._res) {
-          this._res.aborted = true;
-          this._res.destroy();
-        }
-        this._cleanupStream();
         this.emit('abort');
         this.destroy();
       }
 
+      // A caller waiting on this request must hear that it is over: 'error' on
+      // the request before a response, on the response while its body is open.
       destroy(err) {
-        if (!this.destroyed) {
-          if (this._streamId && !this.aborted) {
-            if (window.__TAURI__?.core?.invoke) {
-              window.__TAURI__.core.invoke('plugin_abort_http_stream', { streamId: this._streamId }).catch(() => {});
-            }
-            this._cleanupStream();
-          }
-          super.destroy(err);
-        }
-        return this;
+        if (this.destroyed) return this;
+        this._stopStream();
+        const res = this._res;
+        if (res && !res.complete) res.destroy(err || _connReset('aborted'));
+        return super.destroy(err || (res ? undefined : _connReset('socket hang up')));
       }
 
       async _dispatch() {
@@ -230,18 +297,14 @@
           : null;
 
         if (window.__TAURI__?.core?.invoke) {
-          await _ensureStreamListener();
-          if (this.aborted || this.destroyed) return;
           const sid = `hs-${++_streamSeq}-${Date.now().toString(36)}`;
           this._streamId = sid;
-          let gotHeaders = false;
-          _activeStreams.set(sid, (ev) => {
+          const onEvent = (ev) => {
             if (ev.kind === 'headers') {
-              gotHeaders = true;
-              const res = new IncomingMessage(ev.status, ev.headers);
-              this._res = res;
-              this.emit('response', res);
+              this._armTimer();
+              this._respond(new IncomingMessage(ev.status, ev.headers));
             } else if (ev.kind === 'chunk' && this._res) {
+              this._armTimer();
               this._res.push(_b64ToBuffer(ev.dataBase64));
             } else if (ev.kind === 'end') {
               this._cleanupStream();
@@ -250,12 +313,13 @@
                 this._res.push(null);
               }
             } else if (ev.kind === 'error') {
-              this._cleanupStream();
-              const err = new Error(ev.message || 'HTTP stream error');
-              if (gotHeaders && this._res) this._res.destroy(err);
-              else this.emit('error', err);
+              this._fail(new Error(ev.message || 'HTTP stream error'));
             }
-          });
+          };
+          _activeStreams.set(sid, { pluginId, onEvent, release: () => this._release() });
+          // Known by now: the plugin may be unloaded while this waits.
+          await _ensureStreamListener();
+          if (this.destroyed || this._released) return;
           try {
             await window.__TAURI__.core.invoke('plugin_request_url_stream', {
               pluginId,
@@ -269,9 +333,7 @@
               },
             });
           } catch (err) {
-            this._cleanupStream();
-            const out = err instanceof Error ? err : new Error(err?.message || String(err));
-            if (!gotHeaders) this.emit('error', out);
+            this._fail(err instanceof Error ? err : new Error(err?.message || String(err)));
           }
           return;
         }
@@ -289,8 +351,8 @@
           });
           if (this.aborted || this.destroyed) return;
           const res = new IncomingMessage(resp.status, resp.headers);
-          this._res = res;
-          this.emit('response', res);
+          this._clearTimer();
+          this._respond(res);
           if (resp.arrayBuffer && resp.arrayBuffer.byteLength > 0) {
             const bytes = new Uint8Array(resp.arrayBuffer);
             res.push(Buf.from ? Buf.from(bytes) : bytes);
@@ -298,7 +360,7 @@
           res.complete = true;
           res.push(null);
         } catch (err) {
-          this.emit('error', err instanceof Error ? err : new Error(err?.message || String(err)));
+          this._fail(err instanceof Error ? err : new Error(err?.message || String(err)));
         }
       }
     }
@@ -342,4 +404,5 @@
   });
 
   window.__jasperNodeHttpFor = _buildClient;
+  window.__jasperNodeHttpAbortPlugin = _abortPlugin;
 })();

@@ -345,3 +345,248 @@ fn copy_mode_writes_a_fresh_table_view_that_its_records_link_to() {
     let note = String::from_utf8(vault.read_file("Airtable/B/T/Old 1.md").unwrap()).unwrap();
     assert!(note.contains("[[Airtable/B/T/T 1.base]]"), "{note}");
 }
+
+/// A base with one table `tbl1` built from `(id, name, type, options)`
+/// fields, `primary` naming the primary one.
+fn table_of(primary: &str, fields: &[(&str, &str, &str, Json)]) -> Json {
+    let fields: Vec<Json> = fields
+        .iter()
+        .map(|(id, name, kind, options)| {
+            json!({ "id": id, "name": name, "type": kind, "options": options })
+        })
+        .collect();
+    json!({ "tables": [ {
+        "id": "tbl1", "name": "T", "primaryFieldId": primary, "fields": fields,
+        "views": [ { "id": "viw1", "name": "Grid", "type": "grid" } ] } ] })
+}
+
+/// Import one record and return its note and the table's `.base` file.
+fn note_and_base(table: Json, fields: Json, views: bool) -> (String, String) {
+    let router = single_base_router(table, records(&[("rec1", fields)]));
+    let vault = MemoryVaultWriter::new();
+    let mut opts = airtable_options("tok");
+    if let Some(Json::Object(map)) = opts.format_options.get_mut("airtable") {
+        map.insert("views".into(), json!(views));
+    }
+    run_import(router, &opts, &vault).expect("import succeeds");
+    let text = |path: &str| String::from_utf8(vault.read_file(path).expect(path)).unwrap();
+    (
+        text("Airtable/Base/T/One.md"),
+        text("Airtable/Base/T/T.base"),
+    )
+}
+
+/// The lines of a `.base` file's column order.
+fn columns(base: &str) -> Vec<String> {
+    let order = base.split("order:").nth(1).expect("order");
+    order
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("- "))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn a_field_named_views_keeps_its_value() {
+    let table = || {
+        table_of(
+            "f1",
+            &[
+                ("f1", "Name", "singleLineText", Json::Null),
+                ("f2", "Views", "number", Json::Null),
+                ("f3", "Dbl", "formula", json!({ "formula": "{f2}*2" })),
+            ],
+        )
+    };
+    let row = json!({ "Name": "One", "Views": 120, "Dbl": 240 });
+    let (note, base) = note_and_base(table(), row.clone(), false);
+    assert!(note.contains("\nViews: 120\n"), "{note}");
+    assert!(base.contains("Dbl: note[\"Views\"]*2"), "{base}");
+    assert_eq!(columns(&base), ["file.name", "Views", "formula.Dbl"]);
+
+    // With view membership on, that takes the name.
+    let (note, base) = note_and_base(table(), row, true);
+    assert!(note.contains("Views:\n  - Grid\n"), "{note}");
+    assert!(note.contains("\nViews 1: 120\n"), "{note}");
+    assert!(base.contains("Dbl: note[\"Views 1\"]*2"), "{base}");
+    assert_eq!(columns(&base), ["file.name", "Views 1", "formula.Dbl"]);
+}
+
+#[test]
+fn a_field_named_base_does_not_replace_the_table_link() {
+    let table = table_of(
+        "f1",
+        &[
+            ("f1", "Name", "singleLineText", Json::Null),
+            ("f2", "base", "singleLineText", Json::Null),
+        ],
+    );
+    let (note, base) = note_and_base(table, json!({ "Name": "One", "base": "HQ" }), false);
+    assert!(note.contains("[[Airtable/Base/T/T.base]]"), "{note}");
+    assert!(note.contains("base 1: HQ"), "{note}");
+    assert_eq!(columns(&base), ["file.name", "base 1"]);
+}
+
+#[test]
+fn the_primary_field_is_found_wherever_it_stands() {
+    let table = table_of(
+        "f2",
+        &[
+            ("f1", "Channel", "singleLineText", Json::Null),
+            ("f2", "Title", "singleLineText", Json::Null),
+        ],
+    );
+    let (_, base) = note_and_base(table, json!({ "Title": "One", "Channel": "c" }), false);
+    assert_eq!(columns(&base), ["file.name", "Channel"]);
+}
+
+#[test]
+fn a_formula_that_cannot_convert_keeps_its_value_in_the_note() {
+    let number = json!({ "type": "number" });
+    let table = table_of(
+        "f1",
+        &[
+            ("f1", "Name", "singleLineText", Json::Null),
+            ("f2", "Hits", "number", Json::Null),
+            (
+                "f3",
+                "Rounded",
+                "formula",
+                json!({ "formula": "CEILING({f2}, 10)", "result": number }),
+            ),
+            (
+                "f4",
+                "Label",
+                "formula",
+                json!({ "formula": "{f1} & \"!\"", "result": { "type": "singleLineText" } }),
+            ),
+        ],
+    );
+    let row = json!({ "Name": "One", "Hits": 117, "Rounded": 120, "Label": "One!" });
+    let (note, base) = note_and_base(table, row, false);
+    assert!(note.contains("Rounded: 120"), "{note}");
+    assert!(note.contains("Label: One!"), "{note}");
+    assert!(!base.contains("UNSUPPORTED"), "{base}");
+    assert!(!base.contains("formulas:"), "{base}");
+    assert_eq!(columns(&base), ["file.name", "Hits", "Rounded", "Label"]);
+}
+
+#[test]
+fn a_server_error_on_one_table_costs_at_most_that_table() {
+    // `failures` 503s on table two before it answers.
+    let run = |failures: u32| {
+        let left = Arc::new(Mutex::new(failures));
+        let router = Router::new(move |req| {
+            let url = req.url.as_str();
+            if url.ends_with("/meta/bases") {
+                return Some(ok_json(
+                    json!({ "bases": [ { "id": "app1", "name": "B" } ] }),
+                ));
+            }
+            if url.contains("/meta/bases/app1/tables") {
+                let mut tables = Vec::new();
+                for (id, name) in [("tblA", "One"), ("tblB", "Two"), ("tblC", "Three")] {
+                    tables.push(one_table(id, name)["tables"][0].clone());
+                }
+                return Some(ok_json(json!({ "tables": tables })));
+            }
+            if url.contains("/v0/app1/tblB") {
+                let mut left = left.lock().unwrap();
+                if *left > 0 {
+                    *left -= 1;
+                    return Some(HttpResponse {
+                        status: 503,
+                        headers: Vec::new(),
+                        body: b"unavailable".to_vec(),
+                    });
+                }
+            }
+            let table = url.split("/v0/app1/").nth(1)?.split('?').next()?;
+            Some(ok_json(records(&[(table, json!({ "Name": "Kept" }))])))
+        });
+        let vault = MemoryVaultWriter::new();
+        let (result, ctx) = run_import_logged(router, &vault);
+        result.expect("not fatal");
+        let exists =
+            ["One", "Two", "Three"].map(|t| vault.exists(&format!("Airtable/B/{t}/Kept.md")));
+        (exists, ctx)
+    };
+    let (exists, ctx) = run(1);
+    assert_eq!(exists, [true; 3], "{:?}", ctx.log());
+    assert_eq!(ctx.stats().failed, 0);
+
+    let (exists, ctx) = run(u32::MAX);
+    assert_eq!(exists, [true, false, true], "{:?}", ctx.log());
+    assert_eq!(ctx.stats().failed, 1);
+    assert!(ctx.log().iter().any(|e| e.name == "Table: B / Two"));
+}
+
+#[test]
+fn an_update_with_an_unreadable_part_keeps_what_an_earlier_import_wrote() {
+    use crate::options::DuplicateHandling;
+    // `broken` is the part of the API that answers 404.
+    let import = |vault: &MemoryVaultWriter, broken: &'static str| {
+        let router = Router::new(move |req| {
+            let url = req.url.as_str();
+            if !broken.is_empty() && url.contains(broken) {
+                return None;
+            }
+            if url.ends_with("/meta/bases") {
+                return Some(ok_json(
+                    json!({ "bases": [ { "id": "app1", "name": "B" } ] }),
+                ));
+            }
+            if url.contains("/meta/bases/app1/tables") {
+                let link = json!({ "linkedTableId": "tblB" });
+                let lookup = json!({ "recordLinkFieldId": "f2", "fieldIdInLinkedTable": "f5" });
+                return Some(ok_json(json!({ "tables": [
+                    { "id": "tblA", "name": "One", "primaryFieldId": "f1",
+                      "fields": [
+                        { "id": "f1", "name": "Name", "type": "singleLineText" },
+                        { "id": "f2", "name": "Two", "type": "multipleRecordLinks", "options": link },
+                        { "id": "f3", "name": "Ages", "type": "multipleLookupValues", "options": lookup }
+                      ],
+                      "views": [ { "id": "viw1", "name": "Grid", "type": "grid" } ] },
+                    { "id": "tblB", "name": "Two", "primaryFieldId": "f4",
+                      "fields": [
+                        { "id": "f4", "name": "Name", "type": "singleLineText" },
+                        { "id": "f5", "name": "Age", "type": "number" }
+                      ],
+                      "views": [] }
+                ] })));
+            }
+            if url.contains("/v0/app1/tblA") {
+                return Some(ok_json(records(&[(
+                    "recA",
+                    json!({ "Name": "Linker", "Two": ["recB"], "Ages": [7] }),
+                )])));
+            }
+            Some(ok_json(records(&[(
+                "recB",
+                json!({ "Name": "Target", "Age": 7 }),
+            )])))
+        });
+        let mut opts = with_duplicates(DuplicateHandling::Update);
+        if let Some(Json::Object(map)) = opts.format_options.get_mut("airtable") {
+            map.insert("views".into(), json!(true));
+        }
+        run_import(router, &opts, vault).expect("not fatal");
+    };
+
+    let vault = MemoryVaultWriter::new();
+    import(&vault, "");
+    let first = vault.snapshot();
+    let note = String::from_utf8(vault.read_file("Airtable/B/One/Linker.md").unwrap()).unwrap();
+    assert!(note.contains("[[Airtable/B/Two/Target]]"), "{note}");
+    assert!(note.contains("- Grid"), "{note}");
+    for broken in ["/v0/app1/tblB", "view=viw1"] {
+        import(&vault, broken);
+        assert_eq!(vault.snapshot(), first, "{broken}");
+    }
+
+    // With nothing to lose, the note is written with the gap.
+    let vault = MemoryVaultWriter::new();
+    import(&vault, "/v0/app1/tblB");
+    let note = String::from_utf8(vault.read_file("Airtable/B/One/Linker.md").unwrap()).unwrap();
+    assert!(note.contains("Unknown record recB"), "{note}");
+}

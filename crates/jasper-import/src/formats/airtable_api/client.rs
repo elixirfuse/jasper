@@ -5,7 +5,8 @@
 //! at least [`META_MIN_INTERVAL`] apart, Data API (records) traffic honors
 //! the documented 5 requests/second per base, and a 429 waits 30 seconds
 //! (or `Retry-After`) and retries up to [`MAX_RATE_LIMIT_RETRIES`] times
-//! before giving up. Sleep and clock are injected so tests exercise the
+//! before giving up. A server or connection failure is retried a few times
+//! with a short, growing wait. Sleep and clock are injected so tests exercise the
 //! throttle and retry paths without real waiting.
 
 use crate::context::ImportContext;
@@ -39,6 +40,13 @@ pub const RATE_LIMIT_WAIT_SECS: f64 = 30.0;
 
 /// Longest server-requested `Retry-After` wait honored, in seconds.
 pub const MAX_RETRY_AFTER_SECS: f64 = 120.0;
+
+/// Retries of one request after a server (5xx, 408) or connection failure.
+pub const MAX_TRANSIENT_RETRIES: u32 = 3;
+
+/// Wait before the first of those retries, in seconds; doubles each time.
+/// Whole-import tests sleep for real, so they get a token wait.
+pub const TRANSIENT_WAIT_SECS: f64 = if cfg!(test) { 0.001 } else { 1.0 };
 
 /// Seconds on the process clock. Injectable so tests advance time without
 /// waiting.
@@ -208,8 +216,9 @@ impl<'a> AirtableClient<'a> {
         self.transport.request(HttpRequest::get(url))
     }
 
-    /// One GET with bearer auth, throttling, and 429 retry. Returns the
-    /// parsed JSON body of a successful response.
+    /// One GET with bearer auth, throttling, and retries (429, server and
+    /// connection failures). Returns the parsed JSON body of a successful
+    /// response.
     fn request(&self, ctx: &ImportContext, url: &str, meta: bool) -> Result<Json> {
         let request = HttpRequest::get(url)
             .with_bearer(&self.token)
@@ -221,9 +230,28 @@ impl<'a> AirtableClient<'a> {
         };
 
         let mut attempt: u32 = 1;
+        let mut transient: u32 = 0;
         loop {
             self.throttle(ctx, min_interval)?;
-            let response = self.transport.request(request.clone())?;
+            let response = self.transport.request(request.clone());
+            let failed = match &response {
+                Ok(response) => response.status == 408 || response.status >= 500,
+                Err(error) => !error.is_cancelled(),
+            };
+            if failed && transient < MAX_TRANSIENT_RETRIES {
+                let backoff = TRANSIENT_WAIT_SECS * f64::from(1u32 << transient);
+                let asked = response.as_ref().ok().and_then(retry_after);
+                transient += 1;
+                ctx.status(format!(
+                    "Airtable did not answer; retrying ({transient}/{MAX_TRANSIENT_RETRIES})"
+                ));
+                (self.sleep)(asked.unwrap_or(backoff));
+                if ctx.should_stop() {
+                    return Err(ImportError::Cancelled);
+                }
+                continue;
+            }
+            let response = response?;
 
             if response.status != 429 {
                 if response.status >= 400 {
@@ -248,14 +276,7 @@ impl<'a> AirtableClient<'a> {
                     "Airtable API error: still rate limited after {MAX_RATE_LIMIT_RETRIES} attempts"
                 )));
             }
-            let wait = response
-                .header("retry-after")
-                .and_then(|v| v.trim().parse::<f64>().ok())
-                .filter(|s| *s > 0.0)
-                // Server-controlled: `inf` or a huge value would panic in
-                // `Duration::from_secs_f64` or park the import for years.
-                .map(|s| s.min(MAX_RETRY_AFTER_SECS))
-                .unwrap_or(RATE_LIMIT_WAIT_SECS);
+            let wait = retry_after(&response).unwrap_or(RATE_LIMIT_WAIT_SECS);
             ctx.status(format!(
                 "Rate limited by Airtable; waiting {wait:.0}s (attempt {attempt}/{MAX_RATE_LIMIT_RETRIES})"
             ));
@@ -280,6 +301,17 @@ impl<'a> AirtableClient<'a> {
         self.last_request.set((self.now)());
         Ok(())
     }
+}
+
+/// The wait a response asks for, in seconds. Server-controlled: `inf` or a
+/// huge value would panic in `Duration::from_secs_f64` or park the import
+/// for years, so it is capped.
+fn retry_after(response: &HttpResponse) -> Option<f64> {
+    response
+        .header("retry-after")
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|s| *s > 0.0)
+        .map(|s| s.min(MAX_RETRY_AFTER_SECS))
 }
 
 /// Percent-encode a query value (values only; the `[]` in array keys stays

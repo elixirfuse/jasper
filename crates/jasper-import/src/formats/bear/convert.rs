@@ -11,6 +11,9 @@
 use crate::error::Result;
 use crate::util;
 
+// One composition pass for both sides of every comparison key.
+pub(crate) use crate::util::compose_nfc;
+
 // ---------------------------------------------------------------------------
 // JS-flavored character classes
 // ---------------------------------------------------------------------------
@@ -53,58 +56,6 @@ fn is_tag_body(c: char) -> bool {
 /// `TAG_EDGE`: a tag may not start or end on `/` or `-`.
 fn is_tag_edge(c: char) -> bool {
     is_tag_body(c) && c != '/' && c != '-'
-}
-
-// ---------------------------------------------------------------------------
-// Minimal NFC composition
-// ---------------------------------------------------------------------------
-
-/// Compose to NFC where the standard library has no table-backed support:
-/// Hangul syllables compose algorithmically; other sequences are left
-/// decomposed (composition only ever merges characters, so results stay
-/// valid text). Every comparison key this port builds runs both of its
-/// sides through the same pass, so the partial coverage never breaks a
-/// match.
-pub(crate) fn compose_nfc(input: &str) -> String {
-    const S_BASE: u32 = 0xAC00;
-    const L_BASE: u32 = 0x1100;
-    const V_BASE: u32 = 0x1161;
-    const T_BASE: u32 = 0x11A7;
-
-    fn compose_pair(a: char, b: char) -> Option<char> {
-        let (av, bv) = (a as u32, b as u32);
-        // LV syllable + T jamo
-        if (S_BASE..S_BASE + 11172).contains(&av)
-            && (av - S_BASE).is_multiple_of(28)
-            && (T_BASE + 1..=T_BASE + 28).contains(&bv)
-        {
-            return char::from_u32(av + (bv - T_BASE));
-        }
-        // L jamo + V jamo
-        if (L_BASE..L_BASE + 19).contains(&av) && (V_BASE..V_BASE + 21).contains(&bv) {
-            return char::from_u32(S_BASE + ((av - L_BASE) * 21 + (bv - V_BASE)) * 28);
-        }
-        None
-    }
-
-    let mut out = String::with_capacity(input.len());
-    let mut starter: Option<char> = None;
-    for c in input.chars() {
-        match starter {
-            Some(s) => match compose_pair(s, c) {
-                Some(joined) => starter = Some(joined),
-                None => {
-                    out.push(s);
-                    starter = Some(c);
-                }
-            },
-            None => starter = Some(c),
-        }
-    }
-    if let Some(s) = starter {
-        out.push(s);
-    }
-    out
 }
 
 // ---------------------------------------------------------------------------
@@ -155,9 +106,35 @@ pub(crate) fn encode_bear_target(s: &str) -> String {
     encode_uri(s).replace('(', "%28").replace(')', "%29")
 }
 
+/// [`encode_uri`] for a vault path written as a link target: `#` and `?`
+/// would otherwise start a fragment or query and cut the file name short.
+fn encode_vault_target(s: &str) -> String {
+    encode_uri(s).replace('#', "%23").replace('?', "%3F")
+}
+
+/// Decode every `%XX` escape, `None` when an escape or the resulting UTF-8
+/// is malformed. `decodeURI` keeps reserved octets (`%23`, `%26`) escaped,
+/// so attachments with such characters never matched their file.
+fn percent_decode(s: &str) -> Option<String> {
+    let mut out: Vec<u8> = Vec::with_capacity(s.len());
+    let mut bytes = s.bytes();
+    while let Some(b) = bytes.next() {
+        if b != b'%' {
+            out.push(b);
+            continue;
+        }
+        let high = (bytes.next()? as char).to_digit(16)?;
+        let low = (bytes.next()? as char).to_digit(16)?;
+        out.push((high * 16 + low) as u8);
+    }
+    String::from_utf8(out).ok()
+}
+
 /// `decodeURI`: decode non-reserved `%XX` escapes as UTF-8, keep reserved
 /// octets escaped, `None` on any malformed escape or byte sequence (the
-/// thrown-URIError path).
+/// thrown-URIError path). Kept to document the reference; link targets go
+/// through [`percent_decode`].
+#[cfg(test)]
 pub(crate) fn decode_uri(s: &str) -> Option<String> {
     enum Piece {
         Text(char),
@@ -213,7 +190,7 @@ pub(crate) fn decoded_target(target: &str) -> String {
         .strip_prefix('<')
         .and_then(|t| t.strip_suffix('>'))
         .unwrap_or(target);
-    let decoded = decode_uri(unwrapped).unwrap_or_else(|| unwrapped.to_string());
+    let decoded = percent_decode(unwrapped).unwrap_or_else(|| unwrapped.to_string());
     compose_nfc(&decoded)
 }
 
@@ -451,7 +428,6 @@ pub(crate) fn transform_outside_code(
 
 /// One balanced paren level covers Bear attachment filenames while keeping
 /// the rewrite scoped to actual markdown links and images.
-#[cfg(any(feature = "sqlite", test))]
 fn match_markdown_link(
     chars: &[char],
     open_idx: usize,
@@ -499,6 +475,98 @@ fn match_markdown_link(
         }
     }
     Err((label + 1).min(chars.len()))
+}
+
+/// `[[...]]` at `open_idx`: the end past the closing brackets. Stops at a
+/// line end or the next `[`, so a run of unclosed openers stays linear.
+fn match_wiki_link(chars: &[char], open_idx: usize) -> Option<usize> {
+    if chars.get(open_idx) != Some(&'[') || chars.get(open_idx + 1) != Some(&'[') {
+        return None;
+    }
+    let mut k = open_idx + 2;
+    while k < chars.len() && !matches!(chars[k], '[' | ']' | '\n') {
+        k += 1;
+    }
+    let closed = k > open_idx + 2 && chars.get(k) == Some(&']') && chars.get(k + 1) == Some(&']');
+    closed.then_some(k + 2)
+}
+
+/// One link in (code-masked) text, as char ranges.
+struct LinkSpan {
+    /// The whole construct, brackets included.
+    whole: (usize, usize),
+    /// The part that names a file or URL, not shown as prose.
+    target: (usize, usize),
+}
+
+/// Every `[label](target)` and `[[wiki link]]`, in order.
+fn link_spans(chars: &[char]) -> Vec<LinkSpan> {
+    let mut spans = Vec::new();
+    // Every `[` before this shares a label end that is no link's.
+    let mut dead_until = 0;
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != '[' {
+            i += 1;
+            continue;
+        }
+        if let Some(end) = match_wiki_link(chars, i) {
+            spans.push(LinkSpan {
+                whole: (i, end),
+                target: (i + 2, end - 2),
+            });
+            i = end;
+            continue;
+        }
+        if i >= dead_until {
+            match match_markdown_link(chars, i) {
+                Ok((end, target)) => {
+                    spans.push(LinkSpan {
+                        whole: (i, end),
+                        target,
+                    });
+                    i = end;
+                    continue;
+                }
+                Err(next) => dead_until = next,
+            }
+        }
+        // Step one char: the failed label can hold a `[[wiki link]]`.
+        i += 1;
+    }
+    spans
+}
+
+/// Rewrite the inside of every `[[wiki link]]` outside code. The callback
+/// gets the inner text and whether the link sits on a table row (where a
+/// bare `|` would split the cell); `None` keeps the link as written.
+#[cfg(all(feature = "sqlite", feature = "zip"))]
+pub(crate) fn transform_wiki_links(
+    content: &str,
+    transform: &mut dyn FnMut(&str, bool) -> Option<String>,
+) -> String {
+    transform_outside_code(content, &mut |masked| {
+        let mut lines = Vec::new();
+        for line in masked.split('\n') {
+            let in_table = line.trim_start().starts_with('|');
+            let chars: Vec<char> = line.chars().collect();
+            let mut out = String::with_capacity(line.len());
+            let mut i = 0;
+            while i < chars.len() {
+                if let Some(end) = match_wiki_link(&chars, i) {
+                    let inner: String = chars[i + 2..end - 2].iter().collect();
+                    let inner = transform(&inner, in_table).unwrap_or(inner);
+                    out.push_str(&format!("[[{inner}]]"));
+                    i = end;
+                    continue;
+                }
+                out.push(chars[i]);
+                i += 1;
+            }
+            lines.push(out);
+        }
+        lines.join("\n")
+    })
 }
 
 /// Rewrite markdown link targets outside code (the reference
@@ -624,7 +692,8 @@ pub(crate) fn remove_markdown_header(md_filename: &str, md_content: &str) -> Str
         _ => md_content[2..].to_string(),
     };
     let heading = heading.trim();
-    if heading != md_filename.trim() && !heading.is_empty() {
+    // File names are composed, note text may not be.
+    if compose_nfc(heading) != compose_nfc(md_filename.trim()) && !heading.is_empty() {
         return md_content.to_string();
     }
     match newline {
@@ -751,19 +820,63 @@ fn match_image_size(chars: &[char], start: usize) -> Option<(usize, String)> {
     Some((r + 3, format!("![{label}]({target})")))
 }
 
+/// Marks the chars of bare URLs and link targets, where a tilde is part of
+/// the address (`https://x.edu/~bob/`).
+fn address_mask(chars: &[char]) -> Vec<bool> {
+    let mut mask = vec![false; chars.len()];
+    for span in link_spans(chars) {
+        mask[span.target.0..span.target.1].fill(true);
+    }
+    let mut i = 1;
+    while i < chars.len() {
+        if !(chars[i - 1].is_ascii_alphabetic() && chars[i..].starts_with(&[':', '/', '/'])) {
+            i += 1;
+            continue;
+        }
+        let mut end = i + 3;
+        while end < chars.len()
+            && !is_js_space(chars[end])
+            && !matches!(chars[end], '<' | '>' | '"' | '[' | ']' | '\0')
+        {
+            end += 1;
+        }
+        let next = end;
+        // `~see https://x.edu/a~`: the last tilde closes the underline.
+        while end > i
+            && matches!(
+                chars[end - 1],
+                '~' | '.' | ',' | ';' | ':' | '!' | '?' | ')'
+            )
+        {
+            end -= 1;
+        }
+        mask[i..end].fill(true);
+        i = next;
+    }
+    mask
+}
+
 /// Bear uses single tildes for underlines; the vault needs HTML.
 pub(crate) fn write_underlines(content: &str) -> String {
+    if !content.contains('~') {
+        return content.to_string();
+    }
     let bad_edge = |c: char| c == '~' || c == '\\' || is_js_space(c);
+    // ASCII only: scripts written without spaces underline mid-sentence.
+    // Not `_`: `_~both~_` is italic and underlined.
+    let is_word = |c: char| c.is_ascii_alphanumeric();
     let chars: Vec<char> = content.chars().collect();
+    let in_address = address_mask(&chars);
     let mut out = String::with_capacity(content.len());
     let mut i = 0;
     while i < chars.len() {
-        if chars[i] == '~' && (i == 0 || (chars[i - 1] != '~' && chars[i - 1] != '\\')) {
+        let opens = |prev: char| !matches!(prev, '~' | '\\' | '/') && !is_word(prev);
+        if chars[i] == '~' && !in_address[i] && (i == 0 || opens(chars[i - 1])) {
             let mut k = i + 2;
             let mut close = None;
             while k < chars.len() {
                 let c = chars[k];
-                if c == '~' {
+                if c == '~' && !in_address[k] {
                     close = Some(k);
                     break;
                 }
@@ -776,7 +889,8 @@ pub(crate) fn write_underlines(content: &str) -> String {
                 let inner = &chars[i + 1..k];
                 let first = inner[0];
                 let last = inner[inner.len() - 1];
-                if !bad_edge(first) && !bad_edge(last) && chars.get(k + 1) != Some(&'~') {
+                let closes = !chars.get(k + 1).is_some_and(|&c| c == '~' || is_word(c));
+                if !bad_edge(first) && !bad_edge(last) && closes {
                     out.push_str("<u>");
                     out.extend(inner.iter());
                     out.push_str("</u>");
@@ -860,18 +974,35 @@ fn split_tag(run: &[char]) -> (String, String) {
 /// replacement, or `None` to keep the match verbatim.
 type TagRewrite = dyn FnMut(Option<char>, &[char]) -> Option<String>;
 
+/// Marks the chars of links: a `#` in a label or target is link text, and
+/// rewriting it changed or dropped the link.
+fn link_mask(chars: &[char]) -> Vec<bool> {
+    let mut mask = vec![false; chars.len()];
+    for span in link_spans(chars) {
+        mask[span.whole.0..span.whole.1].fill(true);
+    }
+    mask
+}
+
 fn map_tags(content: &str, f: &mut TagRewrite) -> String {
+    if !content.contains('#') {
+        return content.to_string();
+    }
     let chars: Vec<char> = content.chars().collect();
+    let in_link = link_mask(&chars);
     let mut out = String::with_capacity(content.len());
     let mut i = 0;
     while i < chars.len() {
-        if chars[i] == '#' {
+        if chars[i] == '#' && !in_link[i] {
             if let Some(before) = tag_marker_at(&chars, i) {
                 let start = i + 1;
                 let mut end = start;
+                // Brackets and quotes belong to the markup around the tag.
                 while end < chars.len()
-                    && chars[end] != '#'
-                    && chars[end] != '\0'
+                    && !matches!(
+                        chars[end],
+                        '#' | '\0' | '[' | ']' | '(' | ')' | '<' | '>' | '"'
+                    )
                     && !is_js_space(chars[end])
                 {
                     end += 1;
@@ -901,10 +1032,11 @@ fn map_tags(content: &str, f: &mut TagRewrite) -> String {
 /// into underscores.
 fn replace_multi_word_tags(content: &str) -> String {
     let chars: Vec<char> = content.chars().collect();
+    let in_link = link_mask(&chars);
     let mut out = String::with_capacity(content.len());
     let mut i = 0;
     while i < chars.len() {
-        if chars[i] == '#' && tag_marker_at(&chars, i).is_some() {
+        if chars[i] == '#' && !in_link[i] && tag_marker_at(&chars, i).is_some() {
             if let Some(((r0, r1), end)) = match_multi_word_tag(&chars, i) {
                 let mut tag = String::with_capacity(r1 - r0);
                 let mut last_was_space = false;
@@ -934,7 +1066,11 @@ fn replace_multi_word_tags(content: &str) -> String {
 fn match_multi_word_tag(chars: &[char], hash_idx: usize) -> Option<((usize, usize), usize)> {
     let a = hash_idx + 1;
     let mut b = a;
-    while b < chars.len() && (is_tag_body(chars[b]) || is_js_space(chars[b])) {
+    // A tag ends with its line; a later `C#` must not close it.
+    while b < chars.len()
+        && !matches!(chars[b], '\n' | '\r')
+        && (is_tag_body(chars[b]) || is_js_space(chars[b]))
+    {
         b += 1;
     }
     // Long branch: edge (body | space)* edge, greedy from the longest.
@@ -983,10 +1119,11 @@ pub(crate) fn normalize_tags(content: &str) -> String {
 /// Tags in the content, deduplicated in first-appearance order.
 pub(crate) fn extract_tags_from_content(content: &str, flatten_tags: bool) -> Vec<String> {
     let chars: Vec<char> = content.chars().collect();
+    let in_link = link_mask(&chars);
     let mut tags: Vec<String> = Vec::new();
     let mut i = 0;
     while i < chars.len() {
-        if chars[i] != '#' {
+        if chars[i] != '#' || in_link[i] {
             i += 1;
             continue;
         }
@@ -1119,7 +1256,7 @@ pub fn convert_bear_note(
     content = rewrite_asset_links(&content, |link_path| {
         let decoded = decoded_target(link_path);
         let asset_path = normalize_path(&format!("{parent}/{decoded}"));
-        Ok(encode_uri(&resolve_asset(&asset_path)?))
+        Ok(encode_vault_target(&resolve_asset(&asset_path)?))
     })?;
 
     content = normalize_tags(&content);
@@ -1252,6 +1389,33 @@ mod tests {
             "A tag like #bear, or #bear/welcome. And #bad_tag inside."
         );
         assert_eq!(converted.tags, vec!["bear", "bear/welcome", "bad_tag"]);
+    }
+
+    #[test]
+    fn a_hash_inside_a_link_leaves_the_link_alone() {
+        let source = "See [Issue #123](https://github.com/a/b/issues/123) and \
+                      [ticket #abc](https://example.com/x), [[Plan #Goals]] end";
+        assert_eq!(convert(source).content, source);
+        let moved = convert_moved(source);
+        assert_eq!(moved.content, source);
+        assert!(moved.tags.is_empty(), "{:?}", moved.tags);
+
+        // Markup right after a real tag is not part of it.
+        let source = "#work[1](https://example.com/x) #home(see https://example.com)";
+        assert_eq!(convert(source).content, source);
+    }
+
+    #[test]
+    fn a_multi_word_tag_does_not_run_past_its_line() {
+        for source in [
+            "#work\n\nI write C# daily",
+            "#work\nI write C# daily",
+            "#work\r\nI write C# daily",
+        ] {
+            let converted = convert(source);
+            assert_eq!(converted.content, source);
+            assert_eq!(converted.tags, vec!["work"]);
+        }
     }
 
     #[test]
@@ -1396,6 +1560,23 @@ mod tests {
         let paths = convert("Look in ~/notes and ~/drafts, or `~x~`");
         assert_eq!(paths.content, "Look in ~/notes and ~/drafts, or `~x~`");
 
+        for source in [
+            "https://x.edu/~bob/ and https://y.edu/~al",
+            "https://x.edu/~user/x~y and https://x.edu/a~",
+            "[a](https://x.edu/~bob/~c~) and x.edu/~bob/ or x.edu/~al",
+            "[[a ~b~ c]]",
+            "~5-~6",
+            "a~b and c~d",
+        ] {
+            assert_eq!(convert(source).content, source);
+        }
+        assert_eq!(
+            convert("~see https://x.edu/~bob/a~, \u{4e0b}~\u{5212}~\u{7ebf}").content,
+            "<u>see https://x.edu/~bob/a</u>, \u{4e0b}<u>\u{5212}</u>\u{7ebf}"
+        );
+
+        assert_eq!(convert("_~both~_").content, "_<u>both</u>_");
+
         let escaped = convert("A \\~literal\\~ tilde");
         assert_eq!(escaped.content, "A \\~literal\\~ tilde");
     }
@@ -1477,6 +1658,10 @@ mod tests {
         assert_eq!(decode_uri("%2"), None);
         assert_eq!(decoded_target("%E4%B8%AD.png"), "\u{4e2d}.png");
         assert_eq!(decoded_target("<assets/a.png>"), "assets/a.png");
+        // A link target names a file, so nothing stays escaped in it.
+        assert_eq!(decoded_target("C%23%20a%26b%2Cc.pdf"), "C# a&b,c.pdf");
+        assert_eq!(decoded_target("100%.png"), "100%.png");
+        assert_eq!(encode_vault_target("C# 5%?.pdf"), "C%23%205%25%3F.pdf");
     }
 
     #[test]

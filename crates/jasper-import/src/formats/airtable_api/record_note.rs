@@ -144,14 +144,32 @@ pub fn front_matter_fields_for_table(
 }
 
 /// The default property configuration: every field becomes a property under
-/// its sanitized name with a `{{Field}}` value expression.
+/// its sanitized name with a `{{Field}}` value expression. A field named
+/// like a property the importer writes itself (`reserved`, any case) gets a
+/// free name (`base 1`), so neither value replaces the other.
 pub fn default_property_config(
     fields: impl Iterator<Item = super::model::FieldSchema>,
+    reserved: &[&str],
 ) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
+    let fields: Vec<_> = fields.collect();
+    let reserved: BTreeSet<String> = reserved.iter().map(|name| name.to_lowercase()).collect();
+    let mut taken = reserved.clone();
+    taken.extend(
+        fields
+            .iter()
+            .map(|field| sanitize_property_name(&field.name).to_lowercase()),
+    );
     let mut property_names = BTreeMap::new();
     let mut property_values = BTreeMap::new();
     for field in fields {
-        let sanitized = sanitize_property_name(&field.name);
+        let mut sanitized = sanitize_property_name(&field.name);
+        if reserved.contains(&sanitized.to_lowercase()) {
+            let free = (1..)
+                .map(|n| format!("{sanitized} {n}"))
+                .find(|name| !taken.contains(&name.to_lowercase()));
+            sanitized = free.unwrap_or(sanitized);
+            taken.insert(sanitized.to_lowercase());
+        }
         property_names.insert(field.name.clone(), sanitized);
         property_values.insert(field.name.clone(), format!("{{{{{}}}}}", field.name));
     }
@@ -512,12 +530,26 @@ mod tests {
     }
 
     #[test]
+    fn a_field_named_like_an_importer_property_gets_a_free_name() {
+        let fields = [
+            schema_field("fld1", "Name", "singleLineText"),
+            schema_field("fld2", "Base", "singleLineText"),
+            schema_field("fld3", "base 1", "singleLineText"),
+            schema_field("fld4", "Views", "number"),
+        ];
+        let (names, _) = default_property_config(fields.iter().cloned(), &["base"]);
+        assert_eq!(names["Base"], "Base 2");
+        assert_eq!(names["base 1"], "base 1");
+        assert_eq!(names["Views"], "Views");
+    }
+
+    #[test]
     fn front_matter_skips_the_primary_field() {
         let fields = [
             schema_field("fld1", "Name", "singleLineText"),
             schema_field("fld2", "Pages", "number"),
         ];
-        let (names, values) = default_property_config(fields.iter().cloned());
+        let (names, values) = default_property_config(fields.iter().cloned(), &[]);
         let out = front_matter_fields_for_table(&fields, "Name", &names, &values, "Views");
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].field_name, "Pages");

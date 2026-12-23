@@ -21,7 +21,7 @@ use crate::yaml;
 /// sequences outside these tables are left decomposed (composition only ever
 /// merges characters, so the result stays valid text). This matters because
 /// a composed name measures and compares the same way the vault sees it.
-fn compose_nfc(input: &str) -> String {
+pub(crate) fn compose_nfc(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut starter: Option<char> = None;
     for c in input.chars() {

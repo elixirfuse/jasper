@@ -3,9 +3,10 @@
 //! Airtable's snapshot — formula fields, counts over link fields, lookups,
 //! and rollups whose aggregation Airtable reports.
 
-use super::formula::convert_airtable_formula;
+use super::formula::{convert_airtable_formula, convert_with_references, field_references};
 use super::model::FieldSchema;
-use std::collections::{BTreeMap, BTreeSet};
+use super::record_note::sanitize_property_name;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The aggregations a rollup's formula can be translated with. Airtable's
 /// metadata API does not report which aggregation a rollup uses (checked
@@ -36,21 +37,39 @@ const ROLLUP_AGGREGATIONS: [(&str, &str); 14] = [
 pub struct TableFormulaOptions<'a> {
     pub fields: &'a [FieldSchema],
     pub primary_field_id: &'a str,
-    /// Field id -> field name across the imported tables of the base (a
-    /// lookup can point at a field in another table).
-    pub field_name_by_id: &'a BTreeMap<String, String>,
-    /// Field name -> the property name its note values are written under.
-    pub property_name_for_field: &'a dyn Fn(&str) -> String,
+    /// Field id -> the property its note values are written under, across
+    /// the imported tables of the base (a lookup can point at a field in
+    /// another table).
+    pub property_name_by_id: &'a BTreeMap<String, String>,
+    /// Fields, by id, that linked notes may not hold as a property: a
+    /// lookup over one would be a blank column.
+    pub not_in_notes: &'a BTreeSet<String>,
 }
 
 /// The fields a table's `.base` file defines formulas for: field name ->
 /// Bases formula. Callers use the same map to omit those fields' static
-/// values from the notes.
+/// values from the notes, so a formula is converted only when everything it
+/// reads is there: the primary field is not (it became the file name, which
+/// is sanitized and can carry a suffix), and a field that is itself
+/// converted is read as `formula["X"]`, not `note["X"]`.
 pub fn compute_table_formulas(options: TableFormulaOptions<'_>) -> BTreeMap<String, String> {
     let mut formulas = BTreeMap::new();
+    let mut candidates: Vec<(&FieldSchema, &str)> = Vec::new();
+
+    // Formulas name fields by id; a reference by name is accepted too.
+    let mut own: HashMap<&str, &FieldSchema> = options
+        .fields
+        .iter()
+        .map(|f| (f.name.as_str(), f))
+        .collect();
+    own.extend(options.fields.iter().map(|f| (f.id.as_str(), f)));
 
     for field in options.fields {
         if field.id == options.primary_field_id {
+            continue;
+        }
+        // Its name could not be quoted in `formula["..."]`.
+        if sanitize_property_name(&field.name) != field.name {
             continue;
         }
 
@@ -58,30 +77,31 @@ pub fn compute_table_formulas(options: TableFormulaOptions<'_>) -> BTreeMap<Stri
         let target_field_id = field.option_str("fieldIdInLinkedTable");
 
         if field.kind == "formula" {
-            let Some(expression) = field.formula() else {
-                continue;
+            let reads_primary = |expression: &str| {
+                field_references(expression).iter().any(|reference| {
+                    own.get(reference)
+                        .is_some_and(|f| f.id == options.primary_field_id)
+                })
             };
-            if let Some(converted) = convert_airtable_formula(expression, options.field_name_by_id)
-            {
-                formulas.insert(field.name.clone(), converted);
+            if let Some(expression) = field.formula().filter(|e| !reads_primary(e)) {
+                candidates.push((field, expression));
             }
         } else if let Some(linked_field_id) = linked_field_id {
-            let Some(linked_field_name) = options.field_name_by_id.get(linked_field_id) else {
+            let Some(linked) = options.property_name_by_id.get(linked_field_id) else {
                 continue;
             };
 
             if field.kind == "count" {
-                let sanitized = (options.property_name_for_field)(linked_field_name);
-                formulas.insert(field.name.clone(), format!("note[\"{sanitized}\"].length"));
+                formulas.insert(field.name.clone(), format!("note[\"{linked}\"].length"));
             } else if let Some(target_field_id) = target_field_id {
-                let Some(target_field_name) = options.field_name_by_id.get(target_field_id) else {
+                if options.not_in_notes.contains(target_field_id) {
+                    continue;
+                }
+                let Some(target) = options.property_name_by_id.get(target_field_id) else {
                     continue;
                 };
-                let sanitized_linked = (options.property_name_for_field)(linked_field_name);
-                let sanitized_target = (options.property_name_for_field)(target_field_name);
-                let map_expression = format!(
-                    "note[\"{sanitized_linked}\"].map(value.asFile().properties[\"{sanitized_target}\"])"
-                );
+                let map_expression =
+                    format!("note[\"{linked}\"].map(value.asFile().properties[\"{target}\"])");
 
                 if field.kind == "multipleLookupValues" {
                     formulas.insert(field.name.clone(), map_expression);
@@ -89,12 +109,47 @@ pub fn compute_table_formulas(options: TableFormulaOptions<'_>) -> BTreeMap<Stri
                     if let Some(converted) = convert_rollup_formula(
                         field.formula(),
                         &map_expression,
-                        options.field_name_by_id,
+                        options.property_name_by_id,
                     ) {
                         formulas.insert(field.name.clone(), converted);
                     }
                 }
             }
+        }
+    }
+
+    let convert = |expression: &str, computed: &BTreeSet<String>| {
+        convert_with_references(expression, &|reference| {
+            let Some(field) = own.get(reference) else {
+                let name = options.property_name_by_id.get(reference);
+                let name = name.map(String::as_str).unwrap_or(reference);
+                return format!("note[\"{}\"]", sanitize_property_name(name));
+            };
+            if computed.contains(&field.name) {
+                return format!("formula[\"{}\"]", field.name);
+            }
+            let name = options.property_name_by_id.get(&field.id);
+            let name = name.unwrap_or(&field.name);
+            format!("note[\"{}\"]", sanitize_property_name(name))
+        })
+    };
+    // Which candidates convert does not depend on how a reference is
+    // written, as long as the longer `formula[...]` form fits the cap: the
+    // first pass assumes it everywhere, the second writes the real one.
+    let mut computed: BTreeSet<String> = formulas.keys().cloned().collect();
+    computed.extend(candidates.iter().map(|(field, _)| field.name.clone()));
+    let refused: BTreeSet<&str> = candidates
+        .iter()
+        .filter(|(_, expression)| convert(expression, &computed).is_none())
+        .map(|(field, _)| field.name.as_str())
+        .collect();
+    computed.retain(|name| !refused.contains(name.as_str()));
+    for (field, expression) in &candidates {
+        if !computed.contains(&field.name) {
+            continue;
+        }
+        if let Some(converted) = convert(expression, &computed) {
+            formulas.insert(field.name.clone(), converted);
         }
     }
 
@@ -230,10 +285,6 @@ mod tests {
         }
     }
 
-    fn identity(name: &str) -> String {
-        name.to_string()
-    }
-
     fn compute<'a>(
         fields: &'a [FieldSchema],
         primary: &'a str,
@@ -242,9 +293,64 @@ mod tests {
         compute_table_formulas(TableFormulaOptions {
             fields,
             primary_field_id: primary,
-            field_name_by_id: names,
-            property_name_for_field: &identity,
+            property_name_by_id: names,
+            not_in_notes: &BTreeSet::new(),
         })
+    }
+
+    fn formula_field(id: &str, name: &str, formula: &str) -> FieldSchema {
+        field(id, name, "formula", json!({ "formula": formula }))
+    }
+
+    #[test]
+    fn a_formula_reads_only_what_the_notes_hold() {
+        let fields = [
+            field("fldT", "Title", "singleLineText", Json::Null),
+            field("fldV", "Views", "number", Json::Null),
+            formula_field("fldQ", "Quad", "{fldD}*2"),
+            formula_field("fldD", "Dbl", "{fldV}*2"),
+            // Reads the primary field, which is only the file name.
+            formula_field("fldL", "Label", "{fldT} & \": \" & {fldV}"),
+            formula_field("fldN", "By name", "LEN({Title})"),
+            // Reads fields that keep their static value.
+            formula_field("fldU", "Up", "UPPER({fldL})"),
+            formula_field("fldA", "After", "{fldU} & {fldL}"),
+        ];
+        let names = BTreeMap::from([
+            ("fldT".to_string(), "Title".to_string()),
+            ("fldV".to_string(), "Views 1".to_string()),
+        ]);
+        let formulas = compute(&fields, "fldT", &names);
+        let expected = BTreeMap::from(
+            [
+                ("Dbl", "note[\"Views 1\"]*2"),
+                ("Quad", "formula[\"Dbl\"]*2"),
+                ("After", "note[\"Up\"] + note[\"Label\"]"),
+            ]
+            .map(|(name, formula)| (name.to_string(), formula.to_string())),
+        );
+        assert_eq!(formulas, expected);
+    }
+
+    #[test]
+    fn a_lookup_of_a_value_linked_notes_lack_keeps_its_static_value() {
+        let fields = [field(
+            "fldLookup",
+            "Author names",
+            "multipleLookupValues",
+            json!({"recordLinkFieldId": "fldLink", "fieldIdInLinkedTable": "fldName"}),
+        )];
+        let names = BTreeMap::from([
+            ("fldLink".to_string(), "Authors".to_string()),
+            ("fldName".to_string(), "Name".to_string()),
+        ]);
+        let formulas = compute_table_formulas(TableFormulaOptions {
+            fields: &fields,
+            primary_field_id: "fldPrimary",
+            property_name_by_id: &names,
+            not_in_notes: &BTreeSet::from(["fldName".to_string()]),
+        });
+        assert!(formulas.is_empty(), "{formulas:?}");
     }
 
     #[test]
@@ -259,7 +365,7 @@ mod tests {
             ),
         ];
         let names = BTreeMap::from([("fldT".to_string(), "Title".to_string())]);
-        let formulas = compute(&fields, "fldT", &names);
+        let formulas = compute(&fields, "fldPrimary", &names);
         assert_eq!(
             formulas.get("Slug").map(String::as_str),
             Some("(note[\"Title\"]).lower()")

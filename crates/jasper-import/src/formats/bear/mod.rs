@@ -29,6 +29,7 @@ use crate::vault::VaultWriter;
 use {
     crate::formats::base::{ImporterBase, NoteWrite},
     crate::model::SourceFile,
+    crate::options::DuplicateHandling,
     crate::time::iso8601_from_unix_ms,
     crate::util,
     convert::{convert_bear_note, BearConversionOptions, BearTagPlacement},
@@ -57,11 +58,14 @@ impl BearNoteMetadata {
     }
 }
 
-/// One entry in the Bear-id -> note-name mapping used by the deep-link
-/// rewrite pass.
+/// One entry in the Bear-id -> note-name mapping used by the link rewrite
+/// pass.
 #[derive(Debug, Clone)]
 #[cfg(all(feature = "zip", any(feature = "sqlite", test)))]
 struct IdMappingEntry {
+    /// The title in Bear, which `[[wiki links]]` name; the file name can
+    /// differ (`Plan: A/B`).
+    title: String,
     filename: String,
     path: String,
     times: FileTimes,
@@ -82,6 +86,8 @@ struct BearRun<'a> {
     tags_as_properties: bool,
     attachment_map: HashMap<String, String>,
     written_attachment_paths: HashSet<String>,
+    /// Where the search for a free attachment name resumes, per wanted name.
+    attachment_next: HashMap<String, u32>,
     id_mapping: Vec<(Option<String>, IdMappingEntry)>,
 }
 
@@ -182,6 +188,7 @@ impl BearImporter {
             tags_as_properties: run_options.tags_as_properties,
             attachment_map: HashMap::new(),
             written_attachment_paths: HashSet::new(),
+            attachment_next: HashMap::new(),
             id_mapping: Vec::new(),
         };
 
@@ -255,9 +262,16 @@ impl<'a> BearRun<'a> {
     /// A vault path for an attachment source path, stable across the whole
     /// run (the same source path always maps to the same destination, even
     /// before the file exists). Colons are stripped: they are illegal in
-    /// vault paths.
-    fn get_attachment_storage_path(&mut self, attachment_path: &str) -> Result<String> {
-        let normalized = convert::normalize_path(attachment_path);
+    /// vault paths. `read` supplies the attachment's bytes (`None` when the
+    /// export lacks it); it is called only when the name is already in the
+    /// vault, to share a copy an earlier import wrote.
+    fn get_attachment_storage_path(
+        &mut self,
+        attachment_path: &str,
+        read: &mut dyn FnMut() -> Option<Vec<u8>>,
+    ) -> Result<String> {
+        // Composed, so a link and a zip entry in the other form agree.
+        let normalized = convert::compose_nfc(&convert::normalize_path(attachment_path));
         if let Some(existing) = self.attachment_map.get(&normalized) {
             return Ok(existing.clone());
         }
@@ -265,12 +279,74 @@ impl<'a> BearRun<'a> {
         // Strip before searching for a free name: the search must judge the
         // name that is written. The claim ignores case, as vault disks do.
         let name = crate::vault::base_name(&normalized).replace(':', "");
-        let output = self
-            .base
-            .unique_path(self.vault, &self.attachments_folder, &name);
+        let output = match self.earlier_attachment(&name, read) {
+            Some(path) => {
+                // Already holds these bytes: nothing left to write.
+                self.written_attachment_paths.insert(path.clone());
+                path
+            }
+            None => self
+                .base
+                .unique_path(self.vault, &self.attachments_folder, &name),
+        };
         self.base.claim(&output);
         self.attachment_map.insert(normalized, output.clone());
         Ok(output)
+    }
+
+    /// The vault file an earlier import wrote for this attachment: the first
+    /// of `name`, `name 1`, ... with the same bytes, looking no further than
+    /// the first free name (as `ImporterBase::write_attachment` does).
+    fn earlier_attachment(
+        &mut self,
+        name: &str,
+        read: &mut dyn FnMut() -> Option<Vec<u8>>,
+    ) -> Option<String> {
+        if self.base.duplicates() == DuplicateHandling::CreateCopy {
+            return None;
+        }
+        let (stem, ext) = match name.rfind('.') {
+            Some(idx) if idx > 0 => (&name[..idx], &name[idx..]),
+            _ => (name, ""),
+        };
+        let key = name.to_lowercase();
+        let start = self.attachment_next.get(&key).copied().unwrap_or(0);
+        let mut leading_claims = true;
+        let mut bytes: Option<Vec<u8>> = None;
+        for n in start..u32::MAX {
+            let candidate = match n {
+                0 => format!("{}/{name}", self.attachments_folder),
+                _ => format!("{}/{stem} {n}{ext}", self.attachments_folder),
+            };
+            // This run's own output is another attachment's file.
+            if self.base.has_claimed(&candidate) {
+                if leading_claims {
+                    self.attachment_next.insert(key.clone(), n + 1);
+                }
+                continue;
+            }
+            leading_claims = false;
+            if !self.vault.exists(&candidate) {
+                return None;
+            }
+            if bytes.is_none() {
+                bytes = Some(read()?);
+            }
+            let wanted = bytes.as_deref()?;
+            let size_fits = self
+                .vault
+                .file_size(&candidate)
+                .is_none_or(|len| len == wanted.len() as u64);
+            if size_fits
+                && self
+                    .vault
+                    .read_file(&candidate)
+                    .is_ok_and(|old| old == wanted)
+            {
+                return Some(candidate);
+            }
+        }
+        None
     }
 
     /// Merge archived/trashed/tags properties into a written note's
@@ -312,11 +388,13 @@ impl<'a> BearRun<'a> {
     }
 
     /// Write one converted note and record it in the id mapping (skipped
-    /// notes stay as link targets without being rewritten).
+    /// notes stay as link targets without being rewritten). `title` names
+    /// the file, `bear_title` is what other notes link to.
     fn write_converted_note(
         &mut self,
         target_folder: &str,
         title: &str,
+        bear_title: &str,
         converted: &convert::ConvertedBearNote,
         metadata: &BearNoteMetadata,
     ) -> Result<crate::formats::base::NoteOutcome> {
@@ -349,6 +427,7 @@ impl<'a> BearRun<'a> {
         self.id_mapping.push((
             metadata.id.clone(),
             IdMappingEntry {
+                title: bear_title.to_string(),
                 filename: crate::vault::base_name(outcome.path()).to_string(),
                 path: outcome.path().to_string(),
                 times: metadata.times(),
@@ -358,10 +437,12 @@ impl<'a> BearRun<'a> {
         Ok(outcome)
     }
 
-    /// Rewrite `bear://x-callback-url/open-note?id=...` deep links into the
-    /// imported note names (unresolvable ids are left alone).
+    /// Rewrite `bear://x-callback-url/open-note?id=...` deep links and
+    /// `[[title]]` links into the imported note names (unresolvable ones are
+    /// left alone).
     fn update_notes_links(&mut self) {
         let mapping = self.id_mapping.clone();
+        let titles = TitleIndex::new(mapping.iter().map(|(_, entry)| entry));
         for (_, entry) in &mapping {
             if !entry.written {
                 continue;
@@ -370,7 +451,7 @@ impl<'a> BearRun<'a> {
                 continue;
             };
             let content = String::from_utf8_lossy(&bytes).to_string();
-            let updated = replace_open_note_links(&content, &mapping);
+            let updated = titles.rewrite_wiki_links(&replace_open_note_links(&content, &mapping));
             if updated != content {
                 let _ = self
                     .vault
@@ -388,22 +469,33 @@ impl<'a> BearRun<'a> {
     }
 
     fn import_textbundles(&mut self, archive: &mut BearZipArchive) -> Result<()> {
-        let metadata_lookup = self.collect_metadata(archive)?;
+        let metadata_lookup = self.collect_metadata(archive);
+        let asset_entries: HashMap<String, usize> = archive
+            .entries
+            .iter()
+            .filter(|entry| asset_bundle(&entry.name).is_some())
+            .map(|entry| (convert::compose_nfc(&entry.name), entry.index))
+            .collect();
         for index in 0..archive.entries.len() {
             if self.ctx.should_stop() {
                 return Ok(());
             }
             let entry = archive.entries[index].clone();
-            let entry_name = crate::vault::base_name(&entry.name).to_string();
-            if entry_name == "info.json" || entry_name == "tags.json" || entry_name == "backup.json"
+            // Attachments first: one can be named `info.json` or `readme.md`.
+            let bundle = asset_bundle(&entry.name);
+            if bundle.is_none()
+                && matches!(
+                    crate::vault::base_name(&entry.name),
+                    "info.json" | "tags.json" | "backup.json"
+                )
             {
                 continue;
             }
             self.ctx.status(format!("Processing {}", entry.name));
-            let result = if matches!(entry.extension.as_str(), "md" | "markdown") {
-                self.import_textbundle_note(archive, index, &metadata_lookup)
-            } else if entry.name.contains("/assets/") {
-                self.import_textbundle_asset(archive, index, &metadata_lookup)
+            let result = if let Some(bundle) = bundle {
+                self.import_textbundle_asset(archive, &entry, metadata_lookup.get(bundle))
+            } else if matches!(entry.extension.as_str(), "md" | "markdown") {
+                self.import_textbundle_note(archive, index, &metadata_lookup, &asset_entries)
             } else {
                 self.ctx
                     .report_skipped(&entry.name, Some("unknown file type".into()));
@@ -421,6 +513,7 @@ impl<'a> BearRun<'a> {
         archive: &mut BearZipArchive,
         index: usize,
         metadata_lookup: &HashMap<String, BearNoteMetadata>,
+        asset_entries: &HashMap<String, usize>,
     ) -> Result<()> {
         let entry = archive.entries[index].clone();
         let parent = match entry.name.rfind('/') {
@@ -443,35 +536,50 @@ impl<'a> BearRun<'a> {
         let flatten_tags = self.flatten_tags;
         let tag_placement = self.tag_placement();
 
+        // As the file will be called: a bundle can carry a name the vault
+        // cannot (`Con`), which then survives only in the heading.
+        let basename = util::sanitize_file_name(&md_filename, &target_folder);
         let storage = &mut *self;
         let converted = convert_bear_note(
             &text,
             BearConversionOptions {
-                basename: &md_filename,
+                basename: &basename,
                 parent: &parent,
                 flatten_tags,
                 tag_placement,
-                resolve_asset: &mut |asset_path| storage.get_attachment_storage_path(asset_path),
+                resolve_asset: &mut |asset_path| {
+                    let entry = asset_entries.get(&convert::compose_nfc(asset_path));
+                    storage.get_attachment_storage_path(asset_path, &mut || {
+                        entry.and_then(|index| archive.read(*index).ok())
+                    })
+                },
             },
         )?;
-        self.write_converted_note(&target_folder, &md_filename, &converted, &metadata)?;
+        // The bundle name is already a file name; the note keeps the title.
+        let bear_title = first_line_title(&text).unwrap_or(&md_filename);
+        self.write_converted_note(
+            &target_folder,
+            &md_filename,
+            bear_title,
+            &converted,
+            &metadata,
+        )?;
         Ok(())
     }
 
     fn import_textbundle_asset(
         &mut self,
         archive: &mut BearZipArchive,
-        index: usize,
-        metadata_lookup: &HashMap<String, BearNoteMetadata>,
+        entry: &ZipEntryInfo,
+        metadata: Option<&BearNoteMetadata>,
     ) -> Result<()> {
-        let entry = archive.entries[index].clone();
-        let note_parent = entry.name[..entry.name.find("/assets/").unwrap_or(0)].to_string();
-        self.folder_for(metadata_lookup.get(&note_parent))?;
+        self.folder_for(metadata)?;
         self.ctx.status(format!(
             "Importing asset {}",
             crate::vault::base_name(&entry.name)
         ));
-        let output_path = self.get_attachment_storage_path(&entry.name)?;
+        let output_path =
+            self.get_attachment_storage_path(&entry.name, &mut || archive.read(entry.index).ok())?;
         if self.written_attachment_paths.contains(&output_path) {
             return Ok(());
         }
@@ -482,66 +590,173 @@ impl<'a> BearRun<'a> {
         Ok(())
     }
 
-    /// Read every `info.json` of the backup keyed by its bundle folder.
+    /// Read every bundle's `info.json`, keyed by its bundle folder. An
+    /// unreadable one is reported and costs only that note's metadata.
     fn collect_metadata(
         &mut self,
         archive: &mut BearZipArchive,
-    ) -> Result<HashMap<String, BearNoteMetadata>> {
+    ) -> HashMap<String, BearNoteMetadata> {
         let mut lookup = HashMap::new();
         let entries = archive.entries.clone();
         for entry in &entries {
             if self.ctx.should_stop() {
-                return Ok(lookup);
+                return lookup;
             }
-            if crate::vault::base_name(&entry.name) != "info.json" {
+            if crate::vault::base_name(&entry.name) != "info.json"
+                || asset_bundle(&entry.name).is_some()
+            {
                 continue;
             }
-            let text = crate::encoding::decode_text(&archive.read(entry.index)?);
-            let info: Value = serde_json::from_str(&text).map_err(|e| {
-                crate::error::ImportError::invalid_data(format!(
-                    "invalid info.json in {}: {e}",
-                    entry.name
-                ))
-            })?;
-            let bear = info.get("net.shinyfrog.bear").ok_or_else(|| {
-                crate::error::ImportError::invalid_data(format!(
-                    "info.json in {} has no Bear metadata",
-                    entry.name
-                ))
-            })?;
-            let date = |key: &str| -> Option<i64> {
-                bear.get(key)
-                    .and_then(Value::as_str)
-                    .and_then(crate::time::unix_ms_from_iso8601)
-            };
-            let flag = |key: &str| bear.get(key).and_then(Value::as_i64) == Some(1);
             let parent = match entry.name.rfind('/') {
                 Some(idx) => entry.name[..idx].to_string(),
                 None => String::new(),
             };
-            lookup.insert(
-                parent,
-                BearNoteMetadata {
-                    id: bear
-                        .get("uniqueIdentifier")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    ctime: date("creationDate"),
-                    mtime: date("modificationDate"),
-                    archivedtime: if flag("archived") {
-                        date("archivedDate")
-                    } else {
-                        None
-                    },
-                    trashedtime: if flag("trashed") {
-                        date("trashedDate")
-                    } else {
-                        None
-                    },
-                },
-            );
+            match read_bundle_metadata(archive, entry) {
+                Ok(metadata) => {
+                    lookup.insert(parent, metadata);
+                }
+                Err(err) => self.ctx.report_failed_err(&entry.name, err),
+            }
         }
-        Ok(lookup)
+        lookup
+    }
+}
+
+/// Parse one bundle's `info.json`.
+#[cfg(all(feature = "sqlite", feature = "zip"))]
+fn read_bundle_metadata(
+    archive: &mut BearZipArchive,
+    entry: &ZipEntryInfo,
+) -> Result<BearNoteMetadata> {
+    let text = crate::encoding::decode_text(&archive.read(entry.index)?);
+    let info: Value = serde_json::from_str(&text).map_err(|e| {
+        crate::error::ImportError::invalid_data(format!("invalid info.json in {}: {e}", entry.name))
+    })?;
+    let bear = info.get("net.shinyfrog.bear").ok_or_else(|| {
+        crate::error::ImportError::invalid_data(format!(
+            "info.json in {} has no Bear metadata",
+            entry.name
+        ))
+    })?;
+    let date = |key: &str| -> Option<i64> {
+        bear.get(key)
+            .and_then(Value::as_str)
+            .and_then(crate::time::unix_ms_from_iso8601)
+    };
+    let flag = |key: &str| bear.get(key).and_then(Value::as_i64) == Some(1);
+    Ok(BearNoteMetadata {
+        id: bear
+            .get("uniqueIdentifier")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        ctime: date("creationDate"),
+        mtime: date("modificationDate"),
+        archivedtime: if flag("archived") {
+            date("archivedDate")
+        } else {
+            None
+        },
+        trashedtime: if flag("trashed") {
+            date("trashedDate")
+        } else {
+            None
+        },
+    })
+}
+
+/// The bundle folder of an attachment (`X.textbundle/assets/...`), `None`
+/// for anything else. The bundle suffix decides when there is one, so a
+/// backup kept under a folder called `assets` still has its notes.
+#[cfg(all(feature = "sqlite", feature = "zip"))]
+fn asset_bundle(name: &str) -> Option<&str> {
+    const SUFFIX: &str = ".textbundle";
+    if let Some(at) = name.find(".textbundle/assets/") {
+        return Some(&name[..at + SUFFIX.len()]);
+    }
+    if name.contains(".textbundle/") {
+        return None;
+    }
+    name.find("/assets/").map(|at| &name[..at])
+}
+
+/// Bear titles a note by its first line, heading marks dropped.
+#[cfg(all(feature = "sqlite", feature = "zip"))]
+fn first_line_title(text: &str) -> Option<&str> {
+    let line = util::first_nonempty_line(text)?;
+    let title = line.trim().trim_start_matches('#').trim();
+    (!title.is_empty()).then_some(title)
+}
+
+/// Imported notes by Bear title, for `[[wiki links]]`.
+#[cfg(all(feature = "sqlite", feature = "zip"))]
+struct TitleIndex {
+    /// Folded title -> file stem; the first note of a repeated title wins.
+    by_title: HashMap<String, String>,
+    /// Folded file stems: a link naming one already resolves.
+    stems: HashSet<String>,
+}
+
+#[cfg(all(feature = "sqlite", feature = "zip"))]
+impl TitleIndex {
+    /// Longest link considered; bounds the title/heading split search.
+    const MAX_LINK_BYTES: usize = 4096;
+    /// Most slashes tried as the split; each try folds the title anew.
+    const MAX_SPLITS: usize = 32;
+
+    fn new<'e>(entries: impl Iterator<Item = &'e IdMappingEntry>) -> Self {
+        let mut by_title = HashMap::new();
+        let mut stems = HashSet::new();
+        for entry in entries {
+            let stem = entry.filename.strip_suffix(".md");
+            let stem = stem.unwrap_or(&entry.filename);
+            stems.insert(Self::key(stem));
+            let title = Self::key(&entry.title);
+            if !title.is_empty() {
+                by_title.entry(title).or_insert_with(|| stem.to_string());
+            }
+        }
+        Self { by_title, stems }
+    }
+
+    fn key(name: &str) -> String {
+        convert::compose_nfc(name.trim()).to_lowercase()
+    }
+
+    /// The link target for what Bear wrote: a title, or `title/heading`
+    /// (longest known title first). `None` when the link already resolves
+    /// or names no imported note.
+    fn target(&self, link: &str) -> Option<String> {
+        let whole = Self::key(link);
+        if self.stems.contains(&whole) {
+            return None;
+        }
+        if let Some(stem) = self.by_title.get(&whole) {
+            return Some(stem.clone());
+        }
+        let mut splits = link.rmatch_indices('/').take(Self::MAX_SPLITS);
+        splits.find_map(|(at, _)| {
+            let heading = link[at + 1..].trim();
+            let stem = self.by_title.get(&Self::key(&link[..at]))?;
+            (!heading.is_empty()).then(|| format!("{stem}#{heading}"))
+        })
+    }
+
+    fn rewrite_wiki_links(&self, content: &str) -> String {
+        if !content.contains("[[") {
+            return content.to_string();
+        }
+        convert::transform_wiki_links(content, &mut |inner, in_table| {
+            if inner.len() > Self::MAX_LINK_BYTES {
+                return None;
+            }
+            let (link, alias) = match inner.split_once('|') {
+                Some((link, alias)) => (link.strip_suffix('\\').unwrap_or(link), alias),
+                None => (inner, inner),
+            };
+            let target = self.target(link)?;
+            let separator = if in_table { "\\|" } else { "|" };
+            Some(format!("{target}{separator}{alias}"))
+        })
     }
 }
 
@@ -555,7 +770,8 @@ fn strip_last_extension(name: &str) -> String {
 }
 
 /// Rewrite `bear://x-callback-url/open-note?id=<ID>` deep links against the
-/// id mapping (port of `updateNotesLinks`).
+/// id mapping (port of `updateNotesLinks`). Parameters after a resolved id
+/// (`&show_window=no`) go with it.
 #[cfg(all(feature = "zip", any(feature = "sqlite", test)))]
 fn replace_open_note_links(content: &str, mapping: &[(Option<String>, IdMappingEntry)]) -> String {
     const OPEN_NOTE: &str = "bear://x-callback-url/open-note?id=";
@@ -574,16 +790,23 @@ fn replace_open_note_links(content: &str, mapping: &[(Option<String>, IdMappingE
             rest = &rest[after_prefix..];
             continue 'outer;
         }
-        let resolved = mapping
+        let filename = mapping
             .iter()
             .find(|(key, _)| key.as_deref() == Some(id.as_str()))
             .map(|(_, entry)| convert::encode_uri(&convert::compose_nfc(&entry.filename)));
-        match resolved {
+        let resolved = filename.is_some();
+        match filename {
             // The whole URL is replaced by the imported note name.
             Some(filename) => out.push_str(&filename),
             None => out.push_str(&rest[pos..after_prefix + id.len()]),
         }
         rest = &rest[after_prefix + id.len()..];
+        if resolved && rest.starts_with('&') {
+            let end = rest.find(|c: char| {
+                c.is_whitespace() || matches!(c, ')' | ']' | '<' | '>' | '"' | '`')
+            });
+            rest = &rest[end.unwrap_or(rest.len())..];
+        }
     }
     out.push_str(rest);
     out
@@ -694,13 +917,15 @@ impl<'a> BearRun<'a> {
             let converted = {
                 let attachments = &prepared.assets;
                 let entries = &attachment_entries;
-                let archive_ref = &*archive;
+                let archive = &mut *archive;
                 let storage = &mut *self;
                 let paths = &mut attachment_paths;
                 convert_bear_note(
                     &prepared.content,
                     BearConversionOptions {
-                        basename: &note.title,
+                        // Against the file name: a title it cannot hold
+                        // survives only in the heading.
+                        basename: &title,
                         parent: &parent,
                         flatten_tags,
                         tag_placement,
@@ -724,8 +949,11 @@ impl<'a> BearRun<'a> {
                             let Some(index) = entries.get(&key) else {
                                 return Ok(attachment.filename.clone());
                             };
+                            let entry = archive.entries[*index].clone();
                             let output_path = storage
-                                .get_attachment_storage_path(&archive_ref.entries[*index].name)?;
+                                .get_attachment_storage_path(&entry.name, &mut || {
+                                    archive.read(entry.index).ok()
+                                })?;
                             paths.insert(key, output_path.clone());
                             Ok(output_path)
                         },
@@ -741,9 +969,13 @@ impl<'a> BearRun<'a> {
             };
 
             self.ctx.status(format!("Importing note {title}"));
-            if let Err(err) =
-                self.write_converted_note(&target_folder, &title, &converted, &metadata)
-            {
+            if let Err(err) = self.write_converted_note(
+                &target_folder,
+                &title,
+                &note.title,
+                &converted,
+                &metadata,
+            ) {
                 self.ctx.report_failed_err(&display_name, err);
                 continue;
             }
@@ -768,7 +1000,9 @@ impl<'a> BearRun<'a> {
                     ));
                     let output_path = match attachment_paths.get(&key) {
                         Some(path) => path.clone(),
-                        None => self.get_attachment_storage_path(&entry.name)?,
+                        None => self.get_attachment_storage_path(&entry.name, &mut || {
+                            archive.read(entry.index).ok()
+                        })?,
                     };
                     if self.written_attachment_paths.contains(&output_path) {
                         return Ok(());

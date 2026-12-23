@@ -328,6 +328,36 @@ fn link_to_note(path: &str, from: &str) -> String {
     }
 }
 
+/// Byte ranges of the table rows of a converted body, code fences left
+/// out, in order. Rows the converter writes always start with a pipe, after
+/// the `>` or `-` of a quote or list around the table.
+fn table_rows(markdown: &str) -> Vec<(usize, usize)> {
+    let mut rows = Vec::new();
+    // Fence character and length while inside one.
+    let mut fence: Option<(char, usize)> = None;
+    let mut start = 0usize;
+    for line in markdown.split_inclusive('\n') {
+        let end = start + line.len();
+        let text = line.trim_start_matches([' ', '\t', '>', '-']).trim_end();
+        let marker = text.chars().next().filter(|c| matches!(c, '`' | '~'));
+        let run = marker.map_or(0, |m| text.chars().take_while(|&c| c == m).count());
+        match (fence, marker) {
+            (Some((open, len)), Some(m)) if m == open && run >= len && run == text.len() => {
+                fence = None;
+            }
+            (Some(_), _) => {}
+            // Backticks further on make it inline code, not a fence.
+            (None, Some(m)) if run >= 3 && !(m == '`' && text[run..].contains('`')) => {
+                fence = Some((m, run));
+            }
+            (None, _) if text.starts_with('|') => rows.push((start, end)),
+            _ => {}
+        }
+        start = end;
+    }
+    rows
+}
+
 /// Replace every prepared token in a note body with its resolved text,
 /// counting the links that found no note.
 pub fn apply_links(
@@ -349,6 +379,8 @@ pub fn apply_links(
         .collect();
     let mut resolved: Vec<Option<String>> = vec![None; links.len()];
     let mut used: Vec<bool> = vec![false; links.len()];
+    let rows = table_rows(markdown);
+    let mut row = 0usize;
     let mut body = String::with_capacity(markdown.len());
     let mut unresolved = 0usize;
     let mut cursor = 0usize;
@@ -381,7 +413,16 @@ pub fn apply_links(
             resolved[index] = Some(text);
         }
         body.push_str(&markdown[cursor..at]);
-        body.push_str(resolved[index].as_deref().unwrap_or_default());
+        let text = resolved[index].as_deref().unwrap_or_default();
+        while rows.get(row).is_some_and(|&(_, row_end)| row_end <= at) {
+            row += 1;
+        }
+        if rows.get(row).is_some_and(|&(row_start, _)| row_start <= at) {
+            // A bare pipe would end the cell inside the link.
+            body.push_str(&text.replace('|', "\\|"));
+        } else {
+            body.push_str(text);
+        }
         cursor = end;
         search = end;
     }
@@ -528,6 +569,33 @@ mod tests {
             "[Someone else's note](https://share.evernote.com/note/3333)"
         );
         assert!(unresolved);
+    }
+
+    #[test]
+    fn a_link_on_a_table_row_escapes_its_pipe() {
+        let planned = HashMap::from([("Two".to_string(), Some("Evernote/nb2/Two.md".to_string()))]);
+        let links: Vec<PreparedLink> = (0..5)
+            .map(|n| PreparedLink {
+                token: format!("ENEX-NOTE-LINK-{n}-END"),
+                href: "evernote:///a".into(),
+                title: "Two".into(),
+            })
+            .collect();
+        let (body, _) = apply_links(
+            "ENEX-NOTE-LINK-0-END\n\n| ENEX-NOTE-LINK-1-END | z |\n| --- | --- |\n\n\
+             ```\n| ENEX-NOTE-LINK-2-END |\n```\nENEX-NOTE-LINK-3-END\n\n\
+             ```a```\n\n> | ENEX-NOTE-LINK-4-END |\n> | --- |",
+            &links,
+            "Evernote/nb1",
+            &planned,
+            "nb1",
+        );
+        assert_eq!(
+            body,
+            "[[nb2/Two|Two]]\n\n| [[nb2/Two\\|Two]] | z |\n| --- | --- |\n\n\
+             ```\n| [[nb2/Two|Two]] |\n```\n[[nb2/Two|Two]]\n\n\
+             ```a```\n\n> | [[nb2/Two\\|Two]] |\n> | --- |"
+        );
     }
 
     #[test]

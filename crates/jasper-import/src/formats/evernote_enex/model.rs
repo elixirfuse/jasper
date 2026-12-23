@@ -35,6 +35,10 @@ pub struct EnexTask {
     pub sort_weight: String,
     pub group_id: String,
     pub due_ms: Option<i64>,
+    /// The due date is a whole day (`date_only`), not a moment.
+    pub due_all_day: bool,
+    /// IANA name of the zone the task was made in.
+    pub time_zone: String,
     pub reminder_ms: Option<i64>,
 }
 
@@ -168,6 +172,8 @@ pub fn note_from_element(element: &Element) -> Result<EnexNote, String> {
                 .child_text("duedate")
                 .as_deref()
                 .and_then(parse_datetime),
+            due_all_day: task.child_text("duedateuioption").as_deref() == Some("date_only"),
+            time_zone: task.child_text("timezone").unwrap_or_default(),
             reminder_ms: reminder.as_deref().and_then(parse_datetime),
         });
     }
@@ -427,6 +433,8 @@ mod tests {
             <taskFlag>false</taskFlag><sortWeight>M</sortWeight>
             <taskGroupNoteLevelID>g1</taskGroupNoteLevelID>
             <dueDate>20261002T215959Z</dueDate>
+            <dueDateUIOption>date_only</dueDateUIOption>
+            <timeZone>Europe/Amsterdam</timeZone>
             <reminder><reminderdate>20261001T080000Z</reminderdate></reminder>
             </task>
             <task><title>Done one</title><taskStatus>closed</taskStatus>
@@ -442,6 +450,9 @@ mod tests {
             got.tasks[0].due_ms,
             time::unix_ms_from_iso8601("2026-10-02T21:59:59Z")
         );
+        assert!(got.tasks[0].due_all_day);
+        assert_eq!(got.tasks[0].time_zone, "Europe/Amsterdam");
+        assert!(!got.tasks[1].due_all_day);
         assert!(got.tasks[0].reminder_ms.is_some());
         assert!(!got.tasks[1].open);
         assert!(got.tasks[1].flag);

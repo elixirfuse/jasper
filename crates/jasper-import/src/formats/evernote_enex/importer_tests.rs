@@ -1036,3 +1036,30 @@ fn update_mode_keeps_a_note_edited_since_the_last_import() {
     import("20240401T000000Z", "v3");
     assert_eq!(notes_in(&vault), [("N.md".to_string(), "v3".to_string())]);
 }
+
+#[test]
+fn a_second_import_reuses_every_same_named_attachment() {
+    // Two different files called `image.png`: only the first was compared,
+    // so each re-import wrote the second one again.
+    let resource = |data: &str| {
+        format!(
+            r#"<resource><data encoding="base64">{data}</data><mime>image/png</mime>
+            <resource-attributes><file-name>image.png</file-name></resource-attributes></resource>"#
+        )
+    };
+    let note = enex_note("N", "20240101T000000Z", "body").replace(
+        "</note>",
+        &format!("{}{}</note>", resource("aGVsbG8="), resource("d29ybGQ=")),
+    );
+    let source = enex_from_text("nb", &format!("<en-export>{note}</en-export>"));
+    let opts = opts_with(DuplicateHandling::Skip);
+    let vault = MemoryVaultWriter::new();
+    for _ in 0..3 {
+        EvernoteEnexImporter
+            .import(&ImportContext::new(), &source, &opts, &vault)
+            .unwrap();
+        let mut names = vault.list_dir("Evernote/nb/attachments");
+        names.sort();
+        assert_eq!(names, ["image 1.png", "image.png"]);
+    }
+}

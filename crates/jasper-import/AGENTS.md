@@ -49,6 +49,13 @@ deliberate deviation here. Current deviations:
   column an error, where the stored value was right.
 - **Notion API, mentions** of a page that is not imported become its title
   and link. The port left the `[[NOTION_PAGE:id]]` marker in the note.
+- **Airtable formulas:** a formula over the primary field, and a lookup or
+  rollup of a primary or computed field, keep Airtable's static value: the
+  notes have no such property, so upstream's column is blank. A formula over
+  a converted field reads `formula["X"]`, not `note["X"]`.
+- **Airtable partial failures:** an unreadable table or view is reported and
+  the rest imports. `Update` then leaves earlier notes that link to it (and
+  their `.base`) alone, so the gap does not replace good data.
 
 ## Untrusted input
 

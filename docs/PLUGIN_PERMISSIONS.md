@@ -188,7 +188,13 @@ Not in the list: what Jasper itself contacts, and other ways out of the app
      inside the vault is refused, so a synced vault cannot supply it.
    - No implicit shell. `exec()` / `shell: true` and known shells/interpreters
      (`sh`, `bash`, `node`, `python`, `claude`, `.cmd`, `.bat`, `.ps1`, etc.)
-     classify as Level 4 with a full-computer-access warning.
+     classify as Level 4 with a full-computer-access warning. So do their
+     versioned files (`python3.15`, `node-22`, `claude/versions/2.1.355`),
+     whether asked for by name, by path or through a link.
+   - A worker plugin's declared `exec` name is matched against the real file's
+     name, or the name it has on `PATH` (`python3`) when the plugin asked by
+     name. A path the plugin passes counts only by its real file's name, so a
+     link called `git` that leads to a shell is refused.
    - Working folder stays strictly inside the vault (`resolve_cwd`).
    - Environment starts empty (`env_clear()`) with an allowlist; `LD_*`,
      `DYLD_*`, `NODE_OPTIONS`, `PYTHON*`, `GIT_SSH_COMMAND`, etc. are dropped.

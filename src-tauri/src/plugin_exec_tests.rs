@@ -34,12 +34,88 @@ fn classify_program_distinguishes_level3_and_level4() {
         "C:\\Tools\\run.bat",
         "C:\\Tools\\script.ps1",
         "C:\\Python\\python.exe",
+        "/usr/bin/python3.15",
+        "/usr/local/bin/python3.13-intel64",
+        "/usr/bin/ruby3.3",
+        "/usr/local/bin/node-22",
+        "C:\\Python\\python3.12.exe",
+        "/home/a/.local/share/claude/versions/2.1.355",
     ] {
         assert_eq!(
             classify_program(Path::new(prog), false),
             ExecLevel::ShellOrInterpreter,
             "{prog}"
         );
+    }
+    for prog in [
+        "/usr/bin/shasum",
+        "/usr/bin/sha256sum",
+        "/usr/bin/7z",
+        "/usr/bin/2to3",
+    ] {
+        let level = classify_program(Path::new(prog), false);
+        assert_eq!(level, ExecLevel::Program, "{prog}");
+    }
+}
+
+/// `python3` is a link to `python3.15`, `claude` one to `versions/2.1.355`.
+#[cfg(unix)]
+#[test]
+fn the_file_behind_an_interpreter_needs_full_access_under_its_own_name_too() {
+    use std::os::unix::fs::symlink;
+    let vault = tempfile::tempdir().unwrap();
+    let root = vault.path().canonicalize().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let bin = bin.path().canonicalize().unwrap();
+    for (name, file) in [("python3", "python3.15"), ("claude", "2.1.355")] {
+        let (link, real) = (bin.join(name), bin.join(file));
+        write_exec(&real, "#!/bin/sh\n");
+        symlink(&real, &link).unwrap();
+        // Through the vault the link gives no name; the file's own must do.
+        let planted = root.join(format!("tool-{name}"));
+        symlink(&real, &planted).unwrap();
+        for path in [&link, &real, &planted] {
+            let found = resolve_program(&path.to_string_lossy(), &root, false).unwrap();
+            assert_eq!(found.canon, real);
+            assert_eq!(found.level, ExecLevel::ShellOrInterpreter, "{path:?}");
+            // The bare path is what the mild question used to save.
+            assert_ne!(found.grant_key(), real.to_string_lossy());
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_worker_may_run_a_declared_program_by_its_path_name_only() {
+    use std::os::unix::fs::symlink;
+    let worker = |exec: &str| WorkerIdentity {
+        plugin_id: "w".into(),
+        permissions: crate::plugins::JasperManifestPermissions {
+            exec: vec![exec.to_owned()],
+            ..Default::default()
+        },
+    };
+    let vault = tempfile::tempdir().unwrap();
+    let root = vault.path().canonicalize().unwrap();
+    assert!(resolve_program("sh", &root, false).unwrap().by_name);
+
+    let on_path = ResolvedProgram {
+        canon: "/opt/python/bin/python3.15".into(),
+        level: ExecLevel::ShellOrInterpreter,
+        link: Some("/usr/local/bin/python3".into()),
+        by_name: true,
+    };
+    assert!(on_path.allowed_by(&worker("python3")));
+    assert!(on_path.allowed_by(&worker("python3.15")));
+    assert!(!on_path.allowed_by(&worker("git")));
+
+    // A link called `git` that the plugin points at itself is not git.
+    let outside = tempfile::tempdir().unwrap();
+    for dir in [root.as_path(), outside.path()] {
+        let fake = dir.join("git");
+        symlink("/bin/sh", &fake).unwrap();
+        let found = resolve_program(&fake.to_string_lossy(), &root, false).unwrap();
+        assert!(!found.allowed_by(&worker("git")), "{fake:?}");
     }
 }
 

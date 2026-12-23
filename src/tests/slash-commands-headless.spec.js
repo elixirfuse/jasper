@@ -261,4 +261,67 @@ test.describe('slash commands — headless', () => {
     await page.evaluate(() => unmountEditor('leaf-1'));
     await expect(page.locator('.slash-command-suggest')).toHaveCount(0);
   });
+
+  test('block insert commands start and end on their own line', async ({ page }) => {
+    await loadHarness(page, true);
+    // `|` marks the caret (or `[...]` the selection), before and after.
+    const run = (fn, marked) => page.evaluate(({ fn: name, marked: m }) => {
+      const from = m.search(/[|[]/);
+      const ranged = m[from] === '[';
+      const to = ranged ? m.indexOf(']') - 1 : from;
+      window.__mountSlashEditor(m.replace(/[|[\]]/g, ''));
+      const view = getEditorHandle('leaf-1')._view();
+      view.dispatch({ selection: { anchor: from, head: to } });
+      window[name](view);
+      const sel = view.state.selection.main;
+      const doc = view.state.doc.toString();
+      return { doc, at: doc.slice(0, sel.from) + '|' + (sel.empty ? '' : doc.slice(sel.from, sel.to) + '|') + doc.slice(sel.to) };
+    }, { fn, marked });
+
+    const T = '| Column 1 | Column 2 |\n| --- | --- |\n|  |  |';
+    const cases = [
+      // An empty line: as before.
+      ['_insertCodeBlock', '|', '```\n|\n```'],
+      ['_insertMathBlock', '|', '$$\n|\n$$'],
+      ['_insertCallout', '|', '> [!note]\n> |'],
+      ['_insertHorizontalRule', '|', '---\n|'],
+      ['_insertCodeBlock', 'text\n|', 'text\n```\n|\n```'],
+      // The end of a text line.
+      ['_insertCodeBlock', 'text|', 'text\n```\n|\n```'],
+      ['_insertMathBlock', 'text|', 'text\n$$\n|\n$$'],
+      ['_insertCallout', 'text|', 'text\n> [!note]\n> |'],
+      ['_insertHorizontalRule', 'text|', 'text\n\n---\n|'],
+      // Right below one: `---` would still turn it into a heading.
+      ['_insertHorizontalRule', 'text\n|', 'text\n\n---\n|'],
+      ['_insertHorizontalRule', 'text\n\n|', 'text\n\n---\n|'],
+      // The middle of a line: what follows must not join the block.
+      ['_insertCodeBlock', 'te|xt', 'te\n```\n|\n```\nxt'],
+      ['_insertMathBlock', 'te|xt', 'te\n$$\n|\n$$\nxt'],
+      ['_insertCallout', 'te|xt', 'te\n> [!note]\n> |\n\nxt'],
+      ['_insertHorizontalRule', 'te|xt', 'te\n\n---\n|xt'],
+      ['_insertCodeBlock', '|text', '```\n|\n```\ntext'],
+      // Text on the next line would join a quote; a fence keeps it out itself.
+      ['_insertCallout', 'text|\nmore', 'text\n> [!note]\n> |\n\nmore'],
+      ['_insertCallout', '|\n\nmore', '> [!note]\n> |\n\nmore'],
+      ['_insertCodeBlock', 'text|\nmore', 'text\n```\n|\n```\nmore'],
+      // A selection becomes the body.
+      ['_insertCodeBlock', 'a [b] c', 'a \n```\nb|\n```\n c'],
+      ['_insertCallout', 'a [b] c', 'a \n> [!note]\n> b|\n\n c'],
+      // An indented empty line: four spaces before `---` are code, not a rule.
+      ['_insertHorizontalRule', '    |', '    \n---\n|'],
+      ['_insertCodeBlock', '  |', '  ```\n|\n```'],
+    ];
+    for (const [fn, before, after] of cases) {
+      expect((await run(fn, before)).at, `${fn} at ${JSON.stringify(before)}`).toBe(after);
+    }
+    const tables = [
+      ['|', T], ['text|', 'text\n\n' + T], ['text\n|', 'text\n\n' + T], ['te|xt', 'te\n\n' + T + '\n\nxt'],
+      ['text|\nmore', 'text\n\n' + T + '\n\nmore'], ['|\n\nmore', T + '\n\nmore'],
+    ];
+    for (const [before, doc] of tables) {
+      const got = await run('_insertTable', before);
+      expect(got.doc, `table at ${JSON.stringify(before)}`).toBe(doc);
+      expect(got.at).toContain('| |Column 1| |');
+    }
+  });
 });

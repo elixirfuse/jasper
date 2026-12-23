@@ -128,13 +128,14 @@ async function _renderPdfEmbed(imgEl, pdfjsLib) {
 // view's PDF embed widget (live-preview/widgets_media.js via
 // window._renderPdfPreview), so both get the same sandboxing.
 async function _pdfFirstPageCanvas(src, pdfjsLib) {
+  let loadingTask = null;
   try {
     // See the module doc comment: `url` fetches bytes via the page's
     // fetch/XHR stack, which the CSP connect-src directive governs. This is
     // the one part of the pipeline that can't be exercised headless (no
     // network/CSP-enforcing runtime here) — flagged as the EH-0004 card's
     // manual live-runtime residual.
-    const loadingTask = pdfjsLib.getDocument({ url: src, isEvalSupported: false });
+    loadingTask = pdfjsLib.getDocument({ url: src, isEvalSupported: false });
     const doc = await loadingTask.promise;
     const page = await doc.getPage(1);
     const MAX_PDF_DIM = 4096;
@@ -168,6 +169,11 @@ async function _pdfFirstPageCanvas(src, pdfjsLib) {
   } catch (_err) {
     // Degrade: callers keep their fallback rather than throwing.
     return null;
+  } finally {
+    // Ends the document's web worker, which otherwise runs (and keeps the
+    // parsed file) until the app quits. Not awaited: destroy() waits for the
+    // worker to answer, and a crashed one would hold back the drawn page.
+    try { Promise.resolve(loadingTask?.destroy?.()).catch(() => {}); } catch (_) { /* already gone */ }
   }
 }
 

@@ -2,7 +2,7 @@
 
 import { WidgetType } from "@codemirror/view";
 import { buildVaultMediaUrl, isSafeUrl, livePreviewConfigFacet, sanitizeFragmentHtml } from "./state.js";
-import { makeEditButton } from "./widgets_inline.js";
+import { focusWidgetSource, makeEditButton } from "./widgets_inline.js";
 
 export class FrontmatterFoldWidget extends WidgetType {
   constructor(from, to) {
@@ -255,8 +255,7 @@ export class CalloutBlockWidget extends WidgetType {
     outer.append(box, makeEditButton(view, c.from));
     outer.addEventListener("click", (e) => {
       if (e.target.closest(".cm-lp-edit-btn") || e.target.closest(".callout-title") || e.target.closest("a")) return;
-      view.dispatch({ selection: { anchor: c.from } });
-      view.focus();
+      focusWidgetSource(view, outer, c.from);
     });
     return outer;
   }
@@ -270,8 +269,10 @@ export class CalloutBlockWidget extends WidgetType {
       }
     } catch (_) {}
   }
-  ignoreEvent() {
-    return false;
+  // Left to CM6, the mousedown on a link moved the caret into the callout,
+  // which swapped it for its source before the click arrived.
+  ignoreEvent(e) {
+    return e.type === "mousedown" && !!e.target?.closest?.("a");
   }
   get estimatedHeight() {
     return 72;
@@ -302,11 +303,7 @@ export class TableBlockWidget extends WidgetType {
       const th = document.createElement("th");
       applyAlign(th, t.alignments[idx]);
       renderCellText(th, cell.text);
-      th.addEventListener("click", (e) => {
-        e.stopPropagation();
-        view.dispatch({ selection: { anchor: cell.from } });
-        view.focus();
-      });
+      th.addEventListener("click", (e) => this._onCellClick(e, view, cell));
       hr.appendChild(th);
     });
     thead.appendChild(hr);
@@ -319,11 +316,7 @@ export class TableBlockWidget extends WidgetType {
         const td = document.createElement("td");
         applyAlign(td, t.alignments[idx]);
         renderCellText(td, cell.text);
-        td.addEventListener("click", (e) => {
-          e.stopPropagation();
-          view.dispatch({ selection: { anchor: cell.from } });
-          view.focus();
-        });
+        td.addEventListener("click", (e) => this._onCellClick(e, view, cell));
         tr.appendChild(td);
       });
       tbody.appendChild(tr);
@@ -332,6 +325,19 @@ export class TableBlockWidget extends WidgetType {
     wrapper.appendChild(tableEl);
     outer.append(wrapper, makeEditButton(view, t.from));
     return outer;
+  }
+  // Links are opened here too: ignoreEvent keeps the mousedown from the
+  // editor, whose own link handler needs it to tell a click from a drag.
+  _onCellClick(e, view, cell) {
+    e.stopPropagation();
+    const link = e.target.closest(".cm-lp-wikilink");
+    if (link) {
+      e.preventDefault();
+      this.callbacks?.onLinkClick?.(link.getAttribute("data-wikilink"));
+      return;
+    }
+    view.dispatch({ selection: { anchor: cell.from } });
+    view.focus();
   }
   // A cell click places the caret itself (above). Left to CM6, the mousedown
   // put the caret at the table's edge first, which switched the table to

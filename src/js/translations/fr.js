@@ -1464,6 +1464,7 @@ TRANSLATIONS["fr"] = {
   "toast.attachment_saved_editor_closed": "Pièce jointe enregistrée sous ${name} ; l'éditeur a été fermé avant l'insertion du lien",
   "toast.save_failed": "Échec de l'enregistrement : ${reason}",
   "toast.paste_truncated": "Collage tronqué à ${limit} caractères",
+  "toast.paste_note_left": "Rien n'a été collé : une autre note a été ouverte avant que le texte soit prêt",
   "toast.external_change_conflict": "« ${name} » a été modifié en externe. Enregistrez ou annulez vos modifications pour synchroniser.",
   "toast.cli_open_vault_failed": "CLI : échec de l'ouverture du coffre : ${reason}"
 };

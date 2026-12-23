@@ -1464,6 +1464,7 @@ TRANSLATIONS["id"] = {
   "toast.attachment_saved_editor_closed": "Lampiran disimpan sebagai ${name}; editor ditutup sebelum tautan disisipkan",
   "toast.save_failed": "Gagal menyimpan: ${reason}",
   "toast.paste_truncated": "Tempelan dipotong menjadi ${limit} karakter",
+  "toast.paste_note_left": "Tidak ada yang ditempel: catatan lain dibuka sebelum teks siap",
   "toast.external_change_conflict": "\"${name}\" diubah secara eksternal. Simpan atau buang suntingan Anda untuk menyinkronkan.",
   "toast.cli_open_vault_failed": "CLI: gagal membuka brankas: ${reason}"
 };

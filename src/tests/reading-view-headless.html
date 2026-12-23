@@ -1020,6 +1020,22 @@ async function runTests() {
     'calls=' + window.__pdfStub.getDocumentCalls + ' lastUrl=' + window.__pdfStub.lastUrl,
   );
 
+  // Each getDocument starts a web worker that keeps the parsed file; only
+  // destroy() ends it.
+  assert(
+    'the pdf document is destroyed once its page is drawn',
+    window.__pdfStub.destroyCalls === 1,
+    'destroyCalls=' + window.__pdfStub.destroyCalls,
+  );
+  window.__pdfStub.failRender = true;
+  const failedPdf = await window._renderPdfPreview('Notes/sample.pdf');
+  window.__pdfStub.failRender = false;
+  assert(
+    'the pdf document is destroyed when its page cannot be drawn',
+    failedPdf === null && window.__pdfStub.destroyCalls === 2,
+    'canvas=' + failedPdf + ' destroyCalls=' + window.__pdfStub.destroyCalls,
+  );
+
   toggleReadingView(); // leave the PDF tab in a clean state
 
   // ── 9b. Lazy-load gate: a tab with no PDF embed never calls getDocument ──

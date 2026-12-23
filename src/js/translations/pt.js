@@ -1464,6 +1464,7 @@ TRANSLATIONS["pt"] = {
   "toast.attachment_saved_editor_closed": "Anexo salvo como ${name}; o editor foi fechado antes da inserção do link",
   "toast.save_failed": "Falha ao salvar: ${reason}",
   "toast.paste_truncated": "Colagem truncada para ${limit} caracteres",
+  "toast.paste_note_left": "Nada foi colado: outra nota foi aberta antes de o texto estar pronto",
   "toast.external_change_conflict": "\"${name}\" foi alterado externamente. Salve ou descarte suas edições para sincronizar.",
   "toast.cli_open_vault_failed": "CLI: falha ao abrir o cofre: ${reason}"
 };

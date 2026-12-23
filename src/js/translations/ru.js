@@ -1464,6 +1464,7 @@ TRANSLATIONS["ru"] = {
   "toast.attachment_saved_editor_closed": "Вложение сохранено как ${name}; редактор был закрыт до вставки ссылки",
   "toast.save_failed": "Ошибка сохранения: ${reason}",
   "toast.paste_truncated": "Вставка обрезана до ${limit} символов",
+  "toast.paste_note_left": "Ничего не вставлено: другая заметка была открыта раньше, чем текст был готов",
   "toast.external_change_conflict": "Файл «${name}» был изменён извне. Сохраните или отмените правки для синхронизации.",
   "toast.cli_open_vault_failed": "CLI: не удалось открыть хранилище: ${reason}"
 };

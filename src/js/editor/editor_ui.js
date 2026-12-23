@@ -41,7 +41,9 @@ function mountEditor(leafId, docText) {
     : null;
   const activeTab = leaf && leaf.tabs ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
   const tabId = activeTab ? activeTab.id : null;
-  const text = docText || '';
+  // The editor stores LF. Compared raw, a CRLF note never equals what is on
+  // screen, and each re-render reloaded it (caret and undo gone).
+  const text = String(docText || '').replace(/\r\n?/g, '\n');
 
   let handle = editorHandles.get(leafId);
   if (handle && host.contains(handle._view().dom)) {
@@ -55,10 +57,16 @@ function mountEditor(leafId, docText) {
     // rewrote it with the same text, and let undo pull the previous note's
     // text into this one. loadDoc is missing only from a stale bundle or a
     // test stub.
-    if (typeof handle.loadDoc === 'function') handle.loadDoc(text);
-    else handle.setDoc(text);
-    handle._tabId = tabId;
-    return handle;
+    try {
+      if (typeof handle.loadDoc === 'function') handle.loadDoc(text);
+      else handle.setDoc(text);
+      handle._tabId = tabId;
+      return handle;
+    } catch (err) {
+      // Never leave the previous note's text up under this tab, where the next
+      // key would save it: fall through to a new editor.
+      console.error('[editor] could not load the note into the open editor', err);
+    }
   }
   if (handle) {
     handle.destroy();
@@ -271,14 +279,16 @@ function flushEditorSavesNow() {
 }
 
 // Tear down `leafId`'s CM6 editor (called when leaving edit mode for reading/graph).
+// Returns the promise of the save it started, for a caller that reads the file next.
 function unmountEditor(leafId) {
   if (typeof closeSlashCommands === 'function') closeSlashCommands();
-  flushPendingSave(leafId); // don't lose a sub-500ms edit when leaving edit mode
+  const saved = flushPendingSave(leafId); // don't lose a sub-500ms edit when leaving edit mode
   const handle = editorHandles.get(leafId);
   if (handle) {
     handle.destroy();
     editorHandles.delete(leafId);
   }
+  return saved;
 }
 
 // Fire any pending debounced save for `leafId` immediately. Called before a tab
@@ -286,18 +296,21 @@ function unmountEditor(leafId) {
 // the tab is gone, saveActiveTab finds no tab, and the last ~500ms of edits are
 // dropped silently. A tab switch sets activeTabId before the old editor
 // unmounts, so the timer's tab may no longer be the active one: save every
-// unsaved note in the leaf, not only the active tab.
+// unsaved note in the leaf, not only the active tab. Returns a promise that
+// settles with those saves.
 function flushPendingSave(leafId) {
   const t = editorSaveTimers.get(leafId);
-  if (!t) return;
+  if (!t) return Promise.resolve();
   clearTimeout(t);
   editorSaveTimers.delete(leafId);
   const leaf = findNodeById(state.workspace.root, leafId);
-  if (!leaf) return;
+  if (!leaf) return Promise.resolve();
+  const saves = [];
   for (const tab of leaf.tabs) {
     const unsavedNote = tab.type === 'md' && tab.dirty && typeof tab.content === 'string';
-    if (tab.id === leaf.activeTabId || unsavedNote) saveActiveTab(tab.id, leafId);
+    if (tab.id === leaf.activeTabId || unsavedNote) saves.push(saveActiveTab(tab.id, leafId));
   }
+  return Promise.all(saves);
 }
 
 // Toggle Vim keymap for the active (and future) edit tabs. Persisted to
@@ -512,7 +525,7 @@ function _resolveWikilinkLocal(target) {
 }
 
 // Paste handler. The CM6 wrapper hands us two kinds of payloads:
-//   - { kind: 'image', filename, bytes, view }  → write bytes to the vault
+//   - { kind: 'image', filename, bytes, view, notePath }  → write bytes to the vault
 //     attachment store via api.createAttachment (resolving the folder per
 //     `attachment_default_location`), then insert `![[filename]]` at the caret.
 //   - { kind: 'html', ... }  → no-op here; the wrapper already converted the
@@ -534,13 +547,15 @@ async function handleEditorPaste(leafId, payload) {
     return;
   }
 
-  // Resolve the active note's path the same way onEditorDocChange does — via
-  // the leaf's active tab — so resolveAttachmentPath's 'current' mode (sibling
-  // of the active note) lands the attachment next to the right file even in a
-  // split pane.
-  const leaf = findNodeById(state.workspace.root, leafId);
-  const tab = leaf ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
-  const activeNotePath = tab && tab.path != null ? tab.path : null;
+  // The note the paste was made in, which the wrapper reads during the event:
+  // the pane may have moved on to another tab while the clipboard was read.
+  // resolveAttachmentPath's 'current' mode (sibling of the note) needs it too.
+  const shownPath = () => {
+    const leaf = findNodeById(state.workspace.root, leafId);
+    const tab = leaf ? leaf.tabs.find(t => t.id === leaf.activeTabId) : null;
+    return tab && tab.path != null ? tab.path : null;
+  };
+  const activeNotePath = payload.notePath !== undefined ? payload.notePath : shownPath();
 
   const rel = resolveAttachmentPath(filename, activeNotePath);
 
@@ -568,7 +583,9 @@ async function handleEditorPaste(leafId, payload) {
   // we waited (tab closed, reading-view toggle, workspace re-render). A CM6
   // view whose DOM is detached — or already destroyed — throws on dispatch or
   // writes into an orphaned node, so re-check liveness and swallow a late fail.
-  const live = view && view.dom && view.dom.isConnected && typeof view.dispatch === 'function';
+  // A live view is not enough: a tab switch puts another note into it.
+  const live = view && view.dom && view.dom.isConnected && typeof view.dispatch === 'function'
+    && shownPath() === activeNotePath;
   if (!live) {
     showToast(I18n.t('toast.attachment_saved_editor_closed', { name: justName }));
     return;

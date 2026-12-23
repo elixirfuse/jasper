@@ -1464,6 +1464,7 @@ TRANSLATIONS["ja"] = {
   "toast.attachment_saved_editor_closed": "添付ファイルを ${name} として保存しましたが、リンク挿入前にエディターが閉じられました",
   "toast.save_failed": "保存に失敗しました: ${reason}",
   "toast.paste_truncated": "貼り付けが ${limit} 文字に切り詰められました",
+  "toast.paste_note_left": "貼り付けは行われませんでした：テキストの準備ができる前に別のノートが開かれました",
   "toast.external_change_conflict": "「${name}」が外部で変更されました。同期するには編集を保存または破棄してください。",
   "toast.cli_open_vault_failed": "CLI: 保管庫を開けませんでした: ${reason}"
 };

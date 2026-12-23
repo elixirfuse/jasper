@@ -1464,6 +1464,7 @@ TRANSLATIONS["tr"] = {
   "toast.attachment_saved_editor_closed": "Ek ${name} olarak kaydedildi; bağlantı eklenmeden önce düzenleyici kapatıldı",
   "toast.save_failed": "Kaydetme başarısız: ${reason}",
   "toast.paste_truncated": "Yapıştırma ${limit} karakterle sınırlandı",
+  "toast.paste_note_left": "Hiçbir şey yapıştırılmadı: metin hazır olmadan başka bir not açıldı",
   "toast.external_change_conflict": "\"${name}\" dışarıdan değiştirildi. Eşitlemek için düzenlemelerinizi kaydedin veya atın.",
   "toast.cli_open_vault_failed": "CLI: kasa açılamadı: ${reason}"
 };

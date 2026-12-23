@@ -1464,6 +1464,7 @@ TRANSLATIONS["ko"] = {
   "toast.attachment_saved_editor_closed": "첨부 파일이 ${name}(으)로 저장되었지만 링크를 삽입하기 전에 편집기가 닫혔습니다",
   "toast.save_failed": "저장 실패: ${reason}",
   "toast.paste_truncated": "붙여넣기가 ${limit}자로 잘렸습니다",
+  "toast.paste_note_left": "붙여넣지 않았습니다: 텍스트가 준비되기 전에 다른 노트가 열렸습니다",
   "toast.external_change_conflict": "\"${name}\"이(가) 외부에서 변경되었습니다. 동기화하려면 편집 내용을 저장하거나 취소하세요.",
   "toast.cli_open_vault_failed": "CLI: 보관소 열기 실패: ${reason}"
 };

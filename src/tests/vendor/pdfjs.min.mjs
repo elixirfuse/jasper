@@ -50,6 +50,7 @@ export function getDocument(opts) {
             return { width: 120 * s, height: 160 * s };
           },
           render({ canvasContext }) {
+            if (window.__pdfStub.failRender) return { promise: Promise.reject(new Error('bad page')) };
             if (canvasContext && canvasContext.canvas) {
               canvasContext.canvas.setAttribute('data-test-pdf-rendered', 'true');
             }
@@ -58,5 +59,10 @@ export function getDocument(opts) {
         });
       },
     }),
+    // Ends the document's worker in the real library.
+    destroy() {
+      window.__pdfStub.destroyCalls = (window.__pdfStub.destroyCalls || 0) + 1;
+      return Promise.resolve();
+    },
   };
 }

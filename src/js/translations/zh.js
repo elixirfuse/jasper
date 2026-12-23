@@ -1464,6 +1464,7 @@ TRANSLATIONS["zh"] = {
   "toast.attachment_saved_editor_closed": "附件已保存为 ${name}；在插入链接前编辑器已关闭",
   "toast.save_failed": "保存失败：${reason}",
   "toast.paste_truncated": "粘贴内容已截断为 ${limit} 个字符",
+  "toast.paste_note_left": "未粘贴任何内容：在文本准备好之前打开了另一篇笔记",
   "toast.external_change_conflict": "“${name}”已在外部更改。请保存或放弃您的编辑以同步。",
   "toast.cli_open_vault_failed": "CLI：打开仓库失败：${reason}"
 };

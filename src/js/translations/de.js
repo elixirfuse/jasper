@@ -1464,6 +1464,7 @@ TRANSLATIONS["de"] = {
   "toast.attachment_saved_editor_closed": "Anhang als ${name} gespeichert; Editor wurde geschlossen, bevor der Link eingefügt wurde",
   "toast.save_failed": "Speichern fehlgeschlagen: ${reason}",
   "toast.paste_truncated": "Einfügen auf ${limit} Zeichen gekürzt",
+  "toast.paste_note_left": "Nichts eingefügt: Eine andere Notiz wurde geöffnet, bevor der Text bereit war",
   "toast.external_change_conflict": "„${name}“ wurde extern geändert. Speichere oder verwirf deine Änderungen zum Synchronisieren.",
   "toast.cli_open_vault_failed": "CLI: Vault öffnen fehlgeschlagen: ${reason}"
 };

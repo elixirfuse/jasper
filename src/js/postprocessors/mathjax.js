@@ -124,6 +124,9 @@ async function _processMathJax(containerEl) {
   // throw from typesetPromise itself lands in the registry's outer
   // try/catch (registered in postprocessors.js, logged via console.warn).
   await window.MathJax.typesetPromise(toTypeset);
+  // Drop MathJax's list of these formulas (it serves the menu, which is off);
+  // it kept every node ever rendered. The rendered output stays.
+  window.MathJax.typesetClear?.(toTypeset);
 
   // Belt-and-suspenders over the §8 macro-override lockdown above. MathJax
   // injects its rendered nodes AFTER _sanitizeHtml already ran on the reading
@@ -216,6 +219,9 @@ function _ensureMathJaxLoaded() {
         // Redundant defence-in-depth (autoload can't gate a preloaded
         // package); kept in case a future non-preloading bundle is vendored.
         autoload: { html: [] },
+        // MathJax keeps every \label for the whole session, so the second
+        // render of a note was a "multiply defined" error.
+        ignoreDuplicateLabels: true,
       },
       chtml: {
         // Local woff-v2 fonts (see the module doc comment). Resolved against

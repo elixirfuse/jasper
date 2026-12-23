@@ -1464,6 +1464,7 @@ TRANSLATIONS["pl"] = {
   "toast.attachment_saved_editor_closed": "Załącznik zapisano jako ${name}; edytor został zamknięty przed wstawieniem linku",
   "toast.save_failed": "Zapisywanie nie powiodło się: ${reason}",
   "toast.paste_truncated": "Wklejony tekst skrócono do ${limit} znaków",
+  "toast.paste_note_left": "Nic nie wklejono: inna notatka została otwarta, zanim tekst był gotowy",
   "toast.external_change_conflict": "Plik „${name}” został zmieniony zewnętrznie. Zapisz lub odrzuć zmiany, aby zsynchronizować.",
   "toast.cli_open_vault_failed": "CLI: nie udało się otworzyć skarbca: ${reason}"
 };

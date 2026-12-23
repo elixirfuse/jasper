@@ -1464,6 +1464,7 @@ TRANSLATIONS["nl"] = {
   "toast.attachment_saved_editor_closed": "Bijlage opgeslagen als ${name}; editor gesloten voordat de koppeling werd ingevoegd",
   "toast.save_failed": "Opslaan mislukt: ${reason}",
   "toast.paste_truncated": "Plakken afgekapt tot ${limit} tekens",
+  "toast.paste_note_left": "Er is niets geplakt: een andere notitie werd geopend voordat de tekst klaar was",
   "toast.external_change_conflict": "\"${name}\" is extern gewijzigd. Sla je wijzigingen op of verwerp ze om te synchroniseren.",
   "toast.cli_open_vault_failed": "CLI: kluis openen mislukt: ${reason}"
 };

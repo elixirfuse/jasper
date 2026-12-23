@@ -1464,6 +1464,7 @@ TRANSLATIONS["vi"] = {
   "toast.attachment_saved_editor_closed": "Đã lưu tệp đính kèm thành ${name}; trình soạn thảo đã đóng trước khi chèn liên kết",
   "toast.save_failed": "Lưu thất bại: ${reason}",
   "toast.paste_truncated": "Nội dung dán đã bị cắt còn ${limit} ký tự",
+  "toast.paste_note_left": "Chưa dán gì: một ghi chú khác đã được mở trước khi văn bản sẵn sàng",
   "toast.external_change_conflict": "\"${name}\" đã bị thay đổi từ bên ngoài. Hãy lưu hoặc hủy chỉnh sửa để đồng bộ.",
   "toast.cli_open_vault_failed": "CLI: mở kho thất bại: ${reason}"
 };

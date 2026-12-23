@@ -1464,6 +1464,7 @@ TRANSLATIONS["es"] = {
   "toast.attachment_saved_editor_closed": "Adjunto guardado como ${name}; el editor se cerró antes de insertar el enlace",
   "toast.save_failed": "Error al guardar: ${reason}",
   "toast.paste_truncated": "Pegado truncado a ${limit} caracteres",
+  "toast.paste_note_left": "No se pegó nada: se abrió otra nota antes de que el texto estuviera listo",
   "toast.external_change_conflict": "\"${name}\" se modificó externamente. Guarda o descarta tus cambios para sincronizar.",
   "toast.cli_open_vault_failed": "CLI: error al abrir la bóveda: ${reason}"
 };

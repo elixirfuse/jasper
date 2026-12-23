@@ -1464,6 +1464,7 @@ TRANSLATIONS["it"] = {
   "toast.attachment_saved_editor_closed": "Allegato salvato come ${name}; editor chiuso prima dell'inserimento del collegamento",
   "toast.save_failed": "Salvataggio non riuscito: ${reason}",
   "toast.paste_truncated": "Testo incollato troncato a ${limit} caratteri",
+  "toast.paste_note_left": "Non è stato incollato nulla: è stata aperta un'altra nota prima che il testo fosse pronto",
   "toast.external_change_conflict": "\"${name}\" è stato modificato esternamente. Salva o scarta le modifiche per sincronizzare.",
   "toast.cli_open_vault_failed": "CLI: apertura del vault non riuscita: ${reason}"
 };

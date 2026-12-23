@@ -1466,6 +1466,7 @@ TRANSLATIONS["en"] = {
   "toast.attachment_saved_editor_closed": "Attachment saved as ${name}; editor closed before the link was inserted",
   "toast.save_failed": "Save failed: ${reason}",
   "toast.paste_truncated": "Paste truncated to ${limit} characters",
+  "toast.paste_note_left": "Nothing was pasted: another note was opened before the text was ready",
   "toast.external_change_conflict": "\"${name}\" was changed externally. Save or discard your edits to sync.",
   "toast.cli_open_vault_failed": "CLI: open vault failed: ${reason}"
 };

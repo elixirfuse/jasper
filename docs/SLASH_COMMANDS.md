@@ -86,10 +86,12 @@ To make `/` immediately productive alongside workspace commands, Jasper includes
 | `insert-callout` | Inserts `> [!note]\n> ` (or wraps selected lines inside a note callout) |
 | `insert-code-block`, `insert-math-block` | Inserts fenced ```` ```\n...\n``` ```` or `$$\n...\n$$` with caret inside |
 | `insert-table` | Inserts a 2-column Markdown table and selects `Column 1` |
-| `insert-horizontal-rule` | Inserts `---\n` (prepends `\n` if not at line start) |
+| `insert-horizontal-rule` | Inserts `---\n` |
 | `insert-footnote` | Scans `/\[\^(\d+)\]/g` for next index, inserts `[^N]` and appends `\n\n[^N]: ` |
 | `insert-wikilink`, `insert-link` | Inserts `[[...]]` or `[...](...)` with smart caret placement |
 | `insert-current-date`, `insert-current-time` | Inserts local `YYYY-MM-DD` or `HH:MM` |
+
+The block inserts (callout, code block, math block, table, horizontal rule) add line breaks around the block when the caret is on a line with text, and a blank line where the line above would otherwise join it (`_blockPads`).
 
 ---
 

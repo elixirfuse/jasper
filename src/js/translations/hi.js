@@ -1464,6 +1464,7 @@ TRANSLATIONS["hi"] = {
   "toast.attachment_saved_editor_closed": "अनुलग्नक ${name} के रूप में सहेजा गया; लिंक डालने से पहले संपादक बंद हो गया",
   "toast.save_failed": "सहेजने में विफल: ${reason}",
   "toast.paste_truncated": "पेस्ट ${limit} वर्णों तक छोटा किया गया",
+  "toast.paste_note_left": "कुछ भी पेस्ट नहीं किया गया: पाठ तैयार होने से पहले दूसरा नोट खोल दिया गया",
   "toast.external_change_conflict": "\"${name}\" को बाहरी रूप से बदला गया था। सिंक करने के लिए अपने बदलाव सहेजें या छोड़ दें।",
   "toast.cli_open_vault_failed": "CLI: वॉल्ट खोलने में विफल: ${reason}"
 };

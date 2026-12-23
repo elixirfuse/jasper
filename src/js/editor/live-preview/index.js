@@ -3,6 +3,7 @@
 import { Decoration, EditorView } from "@codemirror/view";
 import { Prec } from "@codemirror/state";
 import {
+  decodeHref,
   editorFocusField,
   interactionStatePlugin,
   isSafeUrl,
@@ -97,7 +98,9 @@ export function livePreviewExtension(opts = {}) {
             if (/^(?:https?|mailto|tel|jasper|obsidian):/i.test(href)) {
               cfg.onExternalLinkClick?.(href);
             } else {
-              cfg.onLinkClick?.(href);
+              // `[x](My%20Note.md)`, the form the app writes with wikilinks off.
+              const target = decodeHref(href);
+              if (isSafeUrl(target)) cfg.onLinkClick?.(target);
             }
             return true;
           }

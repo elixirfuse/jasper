@@ -242,4 +242,164 @@ test.describe('Obsidian-parity Live Preview — headless', () => {
       ['0', 0], ['1', step], ['2', 2 * step], ['0', 0], ['1', step], ['0', 0], ['1', step],
     ]);
   });
+
+  // Mounts `doc` with link callbacks recorded in window.__calls.
+  async function mountDoc(page, doc, extra = '') {
+    await page.goto('/tests/live-preview-headless.html');
+    await page.evaluate(({ initialDoc, setup }) => {
+      window.__calls = { link: [], external: [] };
+      if (setup) (0, eval)(setup);
+      window.__ed = JasperEditor.create(document.getElementById('host'), {
+        initialDoc,
+        mode: 'live',
+        onLinkClick: (h) => window.__calls.link.push(h),
+        onExternalLinkClick: (h) => window.__calls.external.push(h),
+        renderMarkdownFragment: async () => window.__fragment || '',
+        parseLivePreview: async () => ({ doc: null, resolved_links: {}, resource_prefix: 'jasper-vault://tok/' }),
+      });
+    }, { initialDoc: doc, setup: extra });
+  }
+  const caret = (page) => page.evaluate(() => window.__ed._view().state.selection.main.head);
+
+  test('markers show after a mouse click, once the button is released', async ({ page }) => {
+    await mountDoc(page, 'first line\n\nsome **bold** text here');
+    const line = page.locator('.cm-line').nth(2);
+    await expect(line).toHaveText('some bold text here');
+    const box = await page.locator('.cm-lp-strong').boundingBox();
+    const y = box.y + box.height / 2;
+    await page.mouse.click(box.x + box.width / 2, y);
+    await expect(line).toHaveText('some **bold** text here');
+
+    // A drag keeps the text still until it ends.
+    await page.locator('.cm-line').first().click();
+    await expect(line).toHaveText('some bold text here');
+    await page.mouse.move(box.x + 2, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width - 2, y, { steps: 4 });
+    await page.waitForTimeout(50);
+    await expect(line).toHaveText('some bold text here');
+    await page.mouse.up();
+    await expect(line).toHaveText('some **bold** text here');
+
+    // The reveal must not break a double click's word selection.
+    await page.locator('.cm-line').first().click();
+    await expect(line).toHaveText('some bold text here');
+    const again = await page.locator('.cm-lp-strong').boundingBox();
+    await page.mouse.dblclick(again.x + again.width / 2, y);
+    const sel = await page.evaluate(() => {
+      const v = window.__ed._view();
+      const m = v.state.selection.main;
+      return v.state.sliceDoc(m.from, m.to);
+    });
+    expect(sel).toBe('bold');
+  });
+
+  test('a block click puts the caret at the block after the text above it moved', async ({ page }) => {
+    // Each entry: the source of a block, and what is clicked to edit it.
+    const cases = [
+      ['> [!note] T\n> body', '.cm-callout .cm-lp-edit-btn'],
+      ['> [!note] T\n> body', '.cm-callout .callout-content'],
+      ['$$\nx\n$$', '.cm-lp-math-block .cm-lp-edit-btn'],
+      ['$$\nx\n$$', '.cm-lp-math-block'],
+      ['mid $y$ end', '.cm-lp-math-inline'],
+      ['![[pic.png]]', '.cm-lp-image-embed.cm-embed-block .cm-lp-edit-btn'],
+      ['in ![[pic.png]] line', 'span.cm-lp-image-embed .cm-lp-edit-btn'],
+      ['![[Note]]', '.cm-lp-note-embed .cm-lp-edit-btn'],
+      ['![[a.mp3]]', '.cm-lp-media-embed .cm-lp-edit-btn'],
+      ['```plug\nq\n```', '.cm-lp-plugin-block .cm-lp-edit-btn'],
+      ['| A | B |\n|---|---|\n| 1 | 2 |', '.cm-table-widget .cm-lp-edit-btn'],
+    ];
+    for (const [src, selector] of cases) {
+      const setup = "window._pluginCodeBlockLanguages = () => new Set(['plug']); window._renderPluginCodeBlock = async () => {};";
+      await mountDoc(page, 'intro\n\n' + src + '\n\nend', setup);
+      await page.waitForTimeout(40); // the async parse has landed
+      const got = await page.evaluate(({ sel, src: block }) => {
+        const v = window.__ed._view();
+        v.dispatch({ changes: { from: 0, insert: 'x'.repeat(20) } });
+        document.querySelector(sel).click();
+        // Inline widgets sit inside their line, blocks at its start.
+        const at = v.state.doc.toString().indexOf(block) + Math.max(0, block.search(/\$y\$|!\[\[pic/));
+        return { caret: v.state.selection.main.head, at };
+      }, { sel: selector, src });
+      expect(got.caret, selector).toBe(got.at);
+    }
+  });
+
+  test('a block click after text above was deleted does not point past the end', async ({ page }) => {
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    await mountDoc(page, 'a long introduction that will go away\n\n> [!note] T\n> body\n');
+    await page.evaluate(() => {
+      const v = window.__ed._view();
+      v.dispatch({ changes: { from: 0, to: 37 } });
+      document.querySelector('.cm-callout .cm-lp-edit-btn').click();
+    });
+    expect(errors).toEqual([]);
+    expect(await caret(page)).toBe(2);
+  });
+
+  test('the edit button under an open math block still goes to its start', async ({ page }) => {
+    await mountDoc(page, 'intro\n\n$$\nx\n$$\n\nend');
+    await page.locator('.cm-line').first().click();
+    await page.evaluate(() => {
+      const v = window.__ed._view();
+      v.focus();
+      v.dispatch({ selection: { anchor: 10 } });
+    });
+    await page.locator('.cm-lp-math-block .cm-lp-edit-btn').dispatchEvent('click');
+    expect(await caret(page)).toBe(7);
+  });
+
+  test('a wikilink in a table cell opens; other cell text still places the caret', async ({ page }) => {
+    await mountDoc(page, 'para\n\n| A | [[Head]] |\n|---|---|\n| one | see [[Linked\\|label]] |\n\nend');
+    await page.locator('.cm-line').first().click(); // an earlier click elsewhere
+    await page.locator('.cm-table-widget td .cm-lp-wikilink').click();
+    await page.locator('.cm-table-widget th .cm-lp-wikilink').click();
+    expect(await page.evaluate(() => window.__calls.link)).toEqual(['Linked', 'Head']);
+    await expect(page.locator('.cm-table-widget')).toHaveCount(1);
+    await page.locator('.cm-table-widget td', { hasText: 'one' }).click();
+    await expect(page.locator('.cm-table-widget')).toHaveCount(0);
+    const at = await caret(page);
+    expect(await page.evaluate((p) => window.__ed._view().state.sliceDoc(p, p + 3), at)).toBe('one');
+  });
+
+  test('percent-encoded note links are decoded, as the reading view does', async ({ page }) => {
+    await mountDoc(page, 'para\n\n[one](My%20Note.md)\n\n[two](100%.md)\n\n[[50%20off]]');
+    await page.locator('.cm-lp-link', { hasText: 'one' }).click();
+    await page.locator('.cm-line').first().click();
+    await page.locator('.cm-lp-link', { hasText: 'two' }).click();
+    await page.locator('.cm-line').first().click();
+    await page.locator('.cm-lp-wikilink').click();
+    // A literal % is legal in a wikilink, so that one is left alone.
+    expect(await page.evaluate(() => window.__calls.link)).toEqual(['My Note.md', '100%.md', '50%20off']);
+  });
+
+  test('links inside rendered HTML and callouts go where the same Markdown link goes', async ({ page }) => {
+    await mountDoc(page, [
+      'para', '',
+      '<div><a href="mailto:a@b.c">mail</a> <a href="My%20Note.md">note</a> <a href="https://x.test/a%20b">web</a></div>', '',
+      '> [!note] T', '> body', '', 'end',
+    ].join('\n'), // The app's sanitizer keeps data-wikilink (reading_view.js).
+    "window._sanitizeHtml = (h) => DOMPurify.sanitize(h, { ALLOW_DATA_ATTR: false, ADD_ATTR: ['data-wikilink'] });" +
+    "window.__fragment = '<p><a href=\"mailto:c@d.e\">write</a> <a data-wikilink=\"50%20off\" href=\"50%20off\">wiki</a></p>';");
+    await expect(page.locator('.cm-callout a')).toHaveCount(2);
+    await page.locator('.cm-lp-html a', { hasText: 'mail' }).click();
+    await page.locator('.cm-lp-html a', { hasText: 'note' }).click();
+    await page.locator('.cm-lp-html a', { hasText: 'web' }).click();
+    await page.locator('.cm-callout a', { hasText: 'write' }).click();
+    await page.locator('.cm-callout a', { hasText: 'wiki' }).click();
+    // The sanitizer drops these; plant them to show the handler holds alone.
+    await page.evaluate(() => {
+      for (const href of ['javascript:window.__pwned=1', 'java\tscript:window.__pwned=1', 'smb://host/share', 'file:///etc/passwd']) {
+        const a = document.createElement('a');
+        a.setAttribute('href', href);
+        document.querySelector('.cm-lp-html-block').appendChild(a);
+        a.click();
+      }
+    });
+    const calls = await page.evaluate(() => window.__calls);
+    expect(calls.external).toEqual(['mailto:a@b.c', 'mailto:c@d.e']);
+    expect(calls.link.slice(0, 3)).toEqual(['My Note.md', 'https://x.test/a%20b', '50%20off']);
+    expect(await page.evaluate(() => window.__pwned)).toBeUndefined();
+  });
 });

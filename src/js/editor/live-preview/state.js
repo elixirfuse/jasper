@@ -9,6 +9,8 @@ export const setFocusEffect = StateEffect.define();
 // A plugin registered or removed a code-block processor: rebuild the block
 // widgets (the set of rendered fence languages changed, the doc did not).
 export const refreshPluginBlocksEffect = StateEffect.define();
+// The mouse button went up: draw the markers the selection now reveals.
+export const pointerReleasedEffect = StateEffect.define();
 
 export const livePreviewConfigFacet = Facet.define({
   combine: (vals) => (vals.length ? vals[vals.length - 1] : {}),
@@ -67,9 +69,14 @@ export const interactionStatePlugin = ViewPlugin.fromClass(
       this._onUp = () => {
         if (!this.mouseDown) return;
         this.mouseDown = false;
-        // Schedule a harmless measure/dispatch on mouseup so deferred
-        // selection decorations apply immediately once the drag completes.
-        view.requestMeasure();
+        // The selection moved while the button was down, when the inline
+        // plugin keeps its decorations still, so nothing would redraw them.
+        // After this event, so CM6 and the click handlers see the old layout;
+        // not between the two presses of a double click.
+        setTimeout(() => {
+          if (this.destroyed || this.mouseDown) return;
+          view.dispatch({ effects: pointerReleasedEffect.of(null) });
+        }, 0);
       };
       view.dom.addEventListener("mousedown", this._onDown, true);
       window.addEventListener("mouseup", this._onUp, true);
@@ -77,6 +84,7 @@ export const interactionStatePlugin = ViewPlugin.fromClass(
       this._view = view;
     }
     destroy() {
+      this.destroyed = true;
       this._view.dom.removeEventListener("mousedown", this._onDown, true);
       window.removeEventListener("mouseup", this._onUp, true);
       window.removeEventListener("blur", this._onUp);
@@ -104,6 +112,11 @@ export function isSafeUrl(url) {
   const stripped = url.replace(/[\u0000-\u0020]+/g, "");
   if (/^[a-z][a-z0-9+.-]*:/i.test(stripped)) return SAFE_URL_RE.test(stripped);
   return !stripped.startsWith("//");
+}
+
+/** Percent-decoded link target; as written when it holds a stray `%`. */
+export function decodeHref(href) {
+  try { return decodeURIComponent(href); } catch (_) { return href; }
 }
 
 export function sanitizeFragmentHtml(html) {

@@ -260,7 +260,9 @@ Tauri applies this CSP to the HTML it serves itself, which is the app document.
 Custom-protocol responses set their own headers in `protocol.rs`.
 
 The capability file ([`capabilities/default.json`](../src-tauri/capabilities/default.json))
-grants `core:default`, `dialog:default`, window close, destroy and drag, and
+grants `core:default`, `dialog:default`, window close, destroy and drag,
+`core:webview:allow-print` (PDF export on macOS, where Tauri turns
+`window.print` into an IPC call; it opens the system print dialog), and
 `core:webview:allow-create-webview-window`. The last one lets app script open
 a window on an `http(s)` URL. Such a page gets no IPC unless a capability lists
 it under `remote.urls`. The navigation policy also refuses to load it. Do not

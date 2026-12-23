@@ -22,6 +22,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::plugin_exec_proc::{kill_trees, ProcHandle};
+use crate::plugin_tokens::WorkerIdentity;
 
 pub const MAX_RUNNING_PROCS: usize = 8;
 pub const MAX_ARGS: usize = 256;
@@ -215,23 +216,45 @@ pub fn args_preview(args: &[String]) -> String {
     }
 }
 
-pub fn classify_program(path: &Path, shell_flag: bool) -> ExecLevel {
-    if shell_flag {
-        return ExecLevel::ShellOrInterpreter;
-    }
+fn file_name_lower(path: &Path) -> String {
     let full = path.to_string_lossy();
-    let name = full
-        .rsplit(['/', '\\'])
+    full.rsplit(['/', '\\'])
         .next()
         .unwrap_or_default()
-        .to_ascii_lowercase();
-    for ext in [".cmd", ".bat", ".ps1", ".vbs", ".js"] {
-        if name.ends_with(ext) {
-            return ExecLevel::ShellOrInterpreter;
-        }
-    }
+        .to_ascii_lowercase()
+}
+
+/// The file's name is a script or one of [`LEVEL4_PROGRAMS`], spelled exactly.
+fn is_listed(path: &Path) -> bool {
+    let name = file_name_lower(path);
+    [".cmd", ".bat", ".ps1", ".vbs", ".js"]
+        .iter()
+        .any(|ext| name.ends_with(ext))
+        || LEVEL4_PROGRAMS.contains(&name.strip_suffix(".exe").unwrap_or(&name))
+}
+
+/// A listed program under its versioned name (`python3.15`, `node-22`,
+/// `python3.13-intel64`), or a file named after nothing but its version
+/// (`claude/versions/2.1.355`), which says nothing about what it is. Without
+/// this, asking for the file behind `python3` by its own name got the mild
+/// question.
+fn is_versioned(path: &Path) -> bool {
+    let name = file_name_lower(path);
     let stem = name.strip_suffix(".exe").unwrap_or(&name);
-    if LEVEL4_PROGRAMS.contains(&stem) {
+    let starts_with_digit = |s: &str| s.starts_with(|c: char| c.is_ascii_digit());
+    let bare = stem.strip_prefix('v').unwrap_or(stem);
+    if starts_with_digit(bare) && bare.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return true;
+    }
+    LEVEL4_PROGRAMS.iter().any(|program| {
+        stem.strip_prefix(program)
+            .map(|rest| rest.strip_prefix(['-', '_', '@']).unwrap_or(rest))
+            .is_some_and(starts_with_digit)
+    })
+}
+
+pub fn classify_program(path: &Path, shell_flag: bool) -> ExecLevel {
+    if shell_flag || is_listed(path) || is_versioned(path) {
         ExecLevel::ShellOrInterpreter
     } else {
         ExecLevel::Program
@@ -251,8 +274,12 @@ fn is_executable_file(path: &Path) -> bool {
     meta.is_file()
 }
 
+fn is_bare_name(program: &str) -> bool {
+    !program.contains(['/', '\\'])
+}
+
 fn find_candidate(program: &str) -> Option<PathBuf> {
-    if program.contains('/') || program.contains('\\') {
+    if !is_bare_name(program) {
         let p = PathBuf::from(program);
         return is_executable_file(&p).then_some(p);
     }
@@ -293,21 +320,34 @@ pub struct ResolvedProgram {
     /// The link it was found under (`~/.cargo/bin/cargo`, a link to `rustup`).
     /// Multi-call programs choose their tool by this name.
     pub link: Option<PathBuf>,
+    /// Asked for by name alone and found on PATH, not by a path the plugin chose.
+    pub by_name: bool,
 }
 
 impl ResolvedProgram {
-    /// What a grant or a refusal is saved under: the canonical path. When only
-    /// the link's name makes it a shell or interpreter, that name is part of
-    /// it: allowing `volta-shim (started as yarn)` must not allow `node`, a
-    /// link to the same file, without the full-access question.
+    /// What a grant or a refusal is saved under: the canonical path. When that
+    /// path's own name is not a listed shell or interpreter, the reason for the
+    /// full-access question is part of it: allowing `volta-shim (started as
+    /// yarn)` must not allow `node`, a link to the same file, and a grant saved
+    /// for `python3.15` after the mild question must not count as full access.
     pub fn grant_key(&self) -> String {
         let canon = self.canon.to_string_lossy();
-        let raised = self.level == ExecLevel::ShellOrInterpreter
-            && classify_program(&self.canon, false) == ExecLevel::Program;
-        match self.link.as_deref().and_then(Path::file_name) {
-            Some(name) if raised => format!("{canon} (started as {})", name.to_string_lossy()),
-            _ => canon.into_owned(),
+        if self.level == ExecLevel::Program || is_listed(&self.canon) {
+            return canon.into_owned();
         }
+        match self.link.as_deref().and_then(Path::file_name) {
+            Some(name) => format!("{canon} (started as {})", name.to_string_lossy()),
+            None => format!("{canon} (full access)"),
+        }
+    }
+
+    /// Whether a worker plugin's declared `permissions.exec` covers this. The
+    /// file's own name counts, and so does the name it has on PATH (`python3`
+    /// for `python3.15`). A path the plugin passed gives no name: it could be
+    /// any link called `git`.
+    pub fn allowed_by(&self, worker: &WorkerIdentity) -> bool {
+        let path_name = self.link.as_deref().filter(|_| self.by_name);
+        worker.allows_exec(&self.canon) || path_name.is_some_and(|l| worker.allows_exec(l))
     }
 }
 
@@ -359,14 +399,19 @@ pub fn resolve_program(
         return Err("refusing to run an executable located inside the vault".to_owned());
     }
     let link = link_path(&found, &canon, &canon_vault);
-    // It acts as the link's name says, so that name can only raise the level.
+    // It acts as the name it was found under says, so that can only raise the level.
     let is_shell = |p: &Path| classify_program(p, shell_flag) == ExecLevel::ShellOrInterpreter;
-    let level = if is_shell(&canon) || link.as_deref().is_some_and(is_shell) {
+    let level = if is_shell(&canon) || is_shell(&found) {
         ExecLevel::ShellOrInterpreter
     } else {
         ExecLevel::Program
     };
-    Ok(ResolvedProgram { canon, level, link })
+    Ok(ResolvedProgram {
+        canon,
+        level,
+        link,
+        by_name: is_bare_name(&target),
+    })
 }
 
 /// The command for a resolved program. It runs the canonical file that was

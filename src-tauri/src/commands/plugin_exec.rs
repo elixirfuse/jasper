@@ -205,7 +205,7 @@ pub async fn plugin_exec_spawn(
     })
     .await?;
     if let Some(w) = &worker {
-        if req.shell || !w.allows_exec(&program.canon) {
+        if req.shell || !program.allowed_by(w) {
             return Err(VaultError::InvalidPath(
                 "program is outside this worker plugin's declared exec permissions".into(),
             ));

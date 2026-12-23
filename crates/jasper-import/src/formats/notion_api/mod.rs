@@ -205,8 +205,10 @@ pub fn run_import(
 
     // Post passes: placeholders into links now that everything is in.
     replace_relation_placeholders(&run, &client, ctx, vault, &base)?;
-    replace_mention_placeholders(&run, ctx, vault)?;
     replace_synced_child_placeholders(&run, &client, ctx, vault, &base)?;
+    // Last: the passes above still import pages, which hold mentions and
+    // are mentioned.
+    replace_mention_placeholders(&run, ctx, vault)?;
 
     ctx.status("Import complete");
     Ok(())
@@ -302,7 +304,7 @@ pub(crate) struct Run {
     finished_pages: Cell<u64>,
     id_to_path: RefCell<HashMap<String, String>>,
     pub relation_placeholders: RefCell<Vec<database::RelationPlaceholder>>,
-    mentions_by_file: RefCell<HashMap<String, HashSet<String>>>,
+    mentions_by_file: RefCell<HashMap<String, blocks::Mentions>>,
     synced_blocks: RefCell<HashMap<String, String>>,
     synced_child_pages: RefCell<HashMap<String, Vec<String>>>,
     synced_child_databases: RefCell<HashMap<String, Vec<String>>>,
@@ -324,6 +326,8 @@ pub(crate) struct Run {
     /// a block listed under itself, or twice by its parent, otherwise
     /// loops or fans out exponentially.
     pub(crate) expanded_blocks: RefCell<HashSet<String>>,
+    /// Block types already reported as skipped, per note.
+    unknown_blocks: RefCell<HashSet<(String, String)>>,
 }
 
 impl Run {
@@ -351,6 +355,7 @@ impl Run {
             block_depth: Cell::new(0),
             total_block_depth: Cell::new(0),
             expanded_blocks: RefCell::new(HashSet::new()),
+            unknown_blocks: RefCell::new(HashSet::new()),
         }
     }
 
@@ -481,16 +486,23 @@ impl Run {
         self.id_to_path.borrow().get(page_id).cloned()
     }
 
-    pub(crate) fn record_mentions(&self, file_path: &str, ids: &HashSet<String>) {
-        if ids.is_empty() {
+    /// Whether `file` had no block of this unsupported type before.
+    pub(crate) fn first_unknown_block(&self, file: &str, block_type: &str) -> bool {
+        self.unknown_blocks
+            .borrow_mut()
+            .insert((file.to_string(), block_type.to_string()))
+    }
+
+    pub(crate) fn record_mentions(&self, file_path: &str, mentions: &blocks::Mentions) {
+        if mentions.is_empty() {
             return;
         }
         self.mentions_by_file
             .borrow_mut()
-            .insert(file_path.to_string(), ids.clone());
+            .insert(file_path.to_string(), mentions.clone());
     }
 
-    fn mentions_by_file(&self) -> Vec<(String, HashSet<String>)> {
+    fn mentions_by_file(&self) -> Vec<(String, blocks::Mentions)> {
         self.mentions_by_file
             .borrow()
             .iter()
@@ -594,7 +606,9 @@ fn import_page_inner(
             if !is_safe_notion_id(&page_id) {
                 return Err(ImportError::invalid_data("invalid Notion page id"));
             }
-            client.get(ctx, &format!("/pages/{page_id}"))?
+            let mut page = client.get(ctx, &format!("/pages/{page_id}"))?;
+            database::complete_relations(client, ctx, &mut page);
+            page
         }
     };
 
@@ -648,7 +662,7 @@ fn import_page_inner(
     };
 
     let counters = RefCell::new(HashMap::<usize, usize>::new());
-    let mentions: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    let mentions = RefCell::new(blocks::Mentions::new());
     let conv = blocks::ConvCtx {
         run,
         client,
@@ -699,6 +713,7 @@ fn import_page_inner(
         ctx,
         vault,
         base,
+        &page,
         &mut frontmatter,
         &attachment_folder,
         &sanitized_title,
@@ -879,6 +894,11 @@ fn extract_properties_frontmatter(
                 prop,
                 attachment_folder,
                 page_title,
+                &|index| {
+                    let fresh = reread_page(client, ctx, page)?;
+                    let prop = model::object_of(&fresh, "properties").get(key)?;
+                    model::url_of(model::array_of(prop, "files").get(index)?)
+                },
             ),
             _ => model::property_to_frontmatter(prop),
         };
@@ -927,19 +947,21 @@ fn files_property_links(
     prop: &Json,
     attachment_folder: &str,
     page_title: &str,
+    fresh_url: &dyn Fn(usize) -> Option<String>,
 ) -> Option<Json> {
     let files = model::array_of(prop, "files");
     if files.is_empty() {
         return None;
     }
     let mut links = Vec::new();
-    for file in files {
+    for (index, file) in files.iter().enumerate() {
         let media = match file.get("type").and_then(Json::as_str) {
             Some("file") => model::MediaRef::from_file_entry(file, None),
             Some("external") => model::MediaRef::from_external_entry(file, None),
             _ => continue,
         };
         let Some(media) = media else { continue };
+        let refresh_url = || fresh_url(index);
         let site = attachment::AttachmentSite {
             client,
             base,
@@ -947,6 +969,7 @@ fn files_property_links(
             vault,
             note_folder: attachment_folder,
             page_title,
+            refresh_url: &refresh_url,
         };
         let name = media.name.clone().unwrap_or_else(|| "file".to_string());
         // Forced download: file properties are data, not links.
@@ -962,6 +985,17 @@ fn files_property_links(
     }
 }
 
+/// The page as Notion has it now. The rows of a database are read at once
+/// and a page's subpages import before its own files, so the signed links
+/// that came with a page can expire before they are used.
+fn reread_page(client: &NotionClient, ctx: &ImportContext, page: &Json) -> Option<Json> {
+    let id = model::string_of(page, "id");
+    if !is_safe_notion_id(&id) {
+        return None;
+    }
+    client.get(ctx, &format!("/pages/{id}")).ok()
+}
+
 /// Download the page cover (always, whatever the external-attachment
 /// setting) and link it from frontmatter.
 #[allow(clippy::too_many_arguments)]
@@ -971,6 +1005,7 @@ fn handle_cover(
     ctx: &ImportContext,
     vault: &dyn VaultWriter,
     base: &ImporterBase,
+    page: &Json,
     frontmatter: &mut serde_json::Map<String, Json>,
     attachment_folder: &str,
     page_title: &str,
@@ -988,8 +1023,13 @@ fn handle_cover(
         hosted: !cover_value.contains("secure.notion-static.com"),
         url: cover_value.clone(),
         name: Some(page_title.to_string()),
+        name_is_title: true,
         created_ms: None,
         modified_ms: None,
+    };
+    let refresh_url = || {
+        let fresh = reread_page(client, ctx, page)?;
+        fresh.get("cover").and_then(model::url_of)
     };
     let site = attachment::AttachmentSite {
         client,
@@ -998,6 +1038,7 @@ fn handle_cover(
         vault,
         note_folder: attachment_folder,
         page_title,
+        refresh_url: &refresh_url,
     };
     let link = attachment::download_and_format(&site, &media, "", false, page_title, true, false);
     if link.starts_with("[[") {
@@ -1027,6 +1068,14 @@ fn process_database_placeholders(
     for id in ids {
         let placeholder = richtext::placeholder("DATABASE_PLACEHOLDER", &id);
         let Some(block) = find_block_by_id(blocks, &id, cc) else {
+            if cc.ctx.should_stop() {
+                return Err(ImportError::Cancelled);
+            }
+            cc.ctx.report_failed(
+                format!("Database {id}"),
+                Some(format!("its block could not be read again in {}", cc.file)),
+            );
+            processed = processed.replace(&placeholder, "<!-- Failed to import database -->");
             continue;
         };
         if model::block_type(&block) != Some("child_database") {
@@ -1085,10 +1134,14 @@ fn find_block_in(
             return Some(block.clone());
         }
         if model::has_children(block) && visited.insert(bare_id(&model::block_id(block))) {
-            let children = cc
+            // An unreadable block (already reported) hides only its own
+            // children, not the blocks after it.
+            let Ok(children) = cc
                 .run
                 .block_children(cc.client, cc.ctx, &model::block_id(block))
-                .ok()?;
+            else {
+                continue;
+            };
             if let Some(found) = find_block_in(&children, block_id, cc, visited, depth + 1) {
                 return Some(found);
             }
@@ -1214,7 +1267,24 @@ fn import_missing_relation_targets(
     Ok(())
 }
 
-/// Turn `[[NOTION_PAGE:id]]` / `[[NOTION_DB:id]]` mentions into links.
+/// Put `replacement` where `placeholder` stands. On a table row a `|` in it
+/// (from a title) would start another cell.
+fn fill_mention(content: &str, placeholder: &str, replacement: &str) -> String {
+    if !replacement.contains('|') {
+        return content.replace(placeholder, replacement);
+    }
+    let in_cell = blocks::escape_pipes(replacement);
+    content
+        .split_inclusive('\n')
+        .map(|line| {
+            let is_row = line.trim_start_matches([' ', '>']).starts_with('|');
+            line.replace(placeholder, if is_row { &in_cell } else { replacement })
+        })
+        .collect()
+}
+
+/// Turn `[[NOTION_PAGE:id]]` / `[[NOTION_DB:id]]` mentions into links, or
+/// into the title Notion sent when the target is not in the vault.
 fn replace_mention_placeholders(
     run: &Run,
     ctx: &ImportContext,
@@ -1225,7 +1295,7 @@ fn replace_mention_placeholders(
         return Ok(());
     }
     ctx.status("Turning mentions into links");
-    for (file_path, ids) in files {
+    for (file_path, mentions) in files {
         if ctx.should_stop() {
             return Err(ImportError::Cancelled);
         }
@@ -1234,17 +1304,15 @@ fn replace_mention_placeholders(
         };
         let mut content = String::from_utf8_lossy(&content).into_owned();
         let mut changed = false;
-        for id in &ids {
-            let target = run
+        for (id, fallback) in &mentions {
+            let replacement = run
                 .page_path(id)
-                .or_else(|| run.database_info(id).map(|info| info.base_file_path));
-            let Some(target) = target else {
-                continue;
-            };
+                .or_else(|| run.database_info(id).map(|info| info.base_file_path))
+                .map_or_else(|| fallback.clone(), |target| format!("[[{target}]]"));
             for kind in ["NOTION_PAGE", "NOTION_DB"] {
                 let placeholder = richtext::placeholder(kind, id);
                 if content.contains(&placeholder) {
-                    content = content.replace(&placeholder, &format!("[[{target}]]"));
+                    content = fill_mention(&content, &placeholder, &replacement);
                     changed = true;
                 }
             }

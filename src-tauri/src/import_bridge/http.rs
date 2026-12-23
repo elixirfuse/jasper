@@ -64,7 +64,8 @@ fn agent(https_only: bool) -> ureq::Agent {
 }
 
 /// Refuse anything but https before ureq sees it, so the error is ours and
-/// the test does not depend on ureq's wording.
+/// the test does not depend on ureq's wording. Not a network error either:
+/// asking again cannot help.
 fn check_url(url: &str) -> Result<()> {
     if url
         .get(..8)
@@ -72,13 +73,14 @@ fn check_url(url: &str) -> Result<()> {
     {
         Ok(())
     } else {
-        Err(ImportError::Network(
+        Err(ImportError::InvalidData(
             "refusing a non-https request".to_string(),
         ))
     }
 }
 
-/// Read at most `max` bytes; one byte more is an error.
+/// Read at most `max` bytes; one byte more is an error, and not a network
+/// one: those are retried, which would download the whole body again.
 pub fn read_capped(reader: impl Read, max: u64) -> Result<Vec<u8>> {
     let mut body = Vec::new();
     reader
@@ -86,7 +88,7 @@ pub fn read_capped(reader: impl Read, max: u64) -> Result<Vec<u8>> {
         .read_to_end(&mut body)
         .map_err(|e| ImportError::Network(e.to_string()))?;
     if body.len() as u64 > max {
-        return Err(ImportError::Network(format!(
+        return Err(ImportError::InvalidData(format!(
             "response is larger than {max} bytes"
         )));
     }
@@ -150,14 +152,17 @@ mod tests {
             "//x",
         ] {
             let err = t.request(HttpRequest::get(url)).unwrap_err();
-            assert!(matches!(err, ImportError::Network(_)), "{url}");
+            assert!(matches!(err, ImportError::InvalidData(_)), "{url}");
         }
     }
 
     #[test]
     fn caps_the_body_while_reading() {
         assert_eq!(read_capped(&b"abcd"[..], 4).unwrap(), b"abcd");
-        assert!(read_capped(&b"abcde"[..], 4).is_err());
+        assert!(matches!(
+            read_capped(&b"abcde"[..], 4),
+            Err(ImportError::InvalidData(_))
+        ));
         // An endless body stops at the cap instead of filling memory.
         assert!(read_capped(std::io::repeat(b'x'), 1024).is_err());
     }

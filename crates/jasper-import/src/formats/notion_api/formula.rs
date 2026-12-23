@@ -122,8 +122,22 @@ fn handled_specially(name: &str) -> bool {
 /// Longest formula text converted, in bytes.
 pub const MAX_FORMULA_LEN: usize = 8 * 1024;
 
+/// Notion methods that mean the same, under the same name, in the
+/// destination. `map` and `filter` are absent: their `current` is only
+/// renamed in the call form.
+const SHARED_METHODS: [&str; 15] = [
+    "abs", "ceil", "contains", "flat", "floor", "join", "length", "lower", "replace", "reverse",
+    "round", "slice", "sort", "unique", "upper",
+];
+
+/// Calls that are already destination syntax: never rewritten, and no sign
+/// of an unfinished conversion.
+fn is_destination_global(name: &str) -> bool {
+    matches!(name, "if" | "now" | "today" | "number")
+}
+
 /// Whether every function call in a Notion formula has a destination
-/// equivalent.
+/// equivalent, and nothing else in it is Notion-only syntax.
 pub fn can_convert(notion_formula: &str) -> bool {
     // Every pass below rescans the formula per call it finds (cubic for
     // `parseDate`-heavy text: 135 KB took over 20 s). The text comes from
@@ -131,24 +145,76 @@ pub fn can_convert(notion_formula: &str) -> bool {
     if notion_formula.is_empty() || notion_formula.len() > MAX_FORMULA_LEN {
         return false;
     }
-    for (name, _) in function_calls(notion_formula) {
+    if has_notion_only_syntax(notion_formula) {
+        return false;
+    }
+    let mut from = 0;
+    while let Some((start, name)) = next_call(notion_formula, from) {
+        from = start + name.len() + 1;
         if name == "prop"
-            || handled_specially(&name)
+            || handled_specially(name)
             // Functions with dedicated rewrites in `replacement_for`.
-            || matches!(name.as_str(), "test" | "dateAdd" | "dateSubtract")
+            || matches!(name, "test" | "dateAdd" | "dateSubtract")
         {
             continue;
         }
-        if function_mapping(&name).is_some() {
+        if function_mapping(name).is_some() {
             continue;
         }
-        if UNSUPPORTED.contains(&name.as_str()) || UNSUPPORTED_EXTRAS.contains(&name.as_str()) {
+        if UNSUPPORTED.contains(&name) || UNSUPPORTED_EXTRAS.contains(&name) {
             return false;
         }
         // Unknown function.
         return false;
     }
     true
+}
+
+/// Operators, words, and methods outside string literals that the
+/// destination does not know. Passed through, they make the whole column
+/// an error, where the stored value would have been right.
+fn has_notion_only_syntax(formula: &str) -> bool {
+    let bytes = formula.as_bytes();
+    let mut string_char = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(quote) = string_char {
+            if b == quote && !prev_is_escape(bytes, i) {
+                string_char = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => string_char = Some(b),
+            // Ternary, power, and a property placeholder left unresolved.
+            b'?' | b'^' | b'{' => return true,
+            // A comment.
+            b'/' if bytes.get(i + 1) == Some(&b'*') => return true,
+            _ if b.is_ascii_alphabetic() || b == b'_' => {
+                let start = i;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                let word = &formula[start..i];
+                let is_member = formula[..start].trim_end().ends_with('.');
+                let is_call = formula[i..].trim_start().starts_with('(');
+                let unknown = if is_member {
+                    is_call && !SHARED_METHODS.contains(&word)
+                } else {
+                    matches!(word, "and" | "or" | "not")
+                };
+                if unknown {
+                    return true;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    false
 }
 
 /// The expression string of a Notion formula property config.
@@ -181,33 +247,41 @@ pub fn convert(notion_formula: &str, properties: Option<&Json>) -> Option<String
     let mut parse_date_args: Vec<String> = Vec::new();
     result = stash_parse_dates(&result, &mut parse_date_args);
 
-    // Step 2: innermost-first function-call rewrite, one match per pass to
-    // keep positions valid.
-    let mut changed = true;
-    let mut iterations = 0;
-    while changed && iterations < 20 {
-        changed = false;
-        iterations += 1;
-        for (start, name, open, close) in function_calls_with_spans(&result) {
-            if name.starts_with("__PARSEDATE_") {
-                continue;
-            }
-            let args_str = result[open + 1..close].to_string();
-            let args = parse_arguments(&args_str);
-            let replacement = replacement_for(&name, &args, &args_str);
-            if let Some(replacement) = replacement {
-                let end = close + 1;
-                result = format!("{}{replacement}{}", &result[..start], &result[end..]);
-                changed = true;
-                break;
-            }
+    // Step 2: rewrite the calls left to right. Everything before `from` is
+    // finished, so the text is walked once however many calls it holds. A
+    // call without a replacement ends the conversion: left in place it
+    // would make the column an error.
+    let mut patterns: Vec<String> = Vec::new();
+    let mut from = 0;
+    while let Some((start, name)) = next_call(&result, from) {
+        let open = start + name.len();
+        if is_destination_global(name) {
+            from = open + 1;
+            continue;
         }
+        let close = find_matching_paren(&result, open)?;
+        let args_str = &result[open + 1..close];
+        let args = parse_arguments(args_str);
+        let replacement = replacement_for(name, &args, args_str, &mut patterns)?;
+        result.replace_range(start..close + 1, &replacement);
+        from = start;
     }
 
     // Step 3: restore the parseDate arguments as date(...) calls, now that
     // every date() has become a .day property access.
     for (index, args) in parse_date_args.iter().enumerate() {
+        // The arguments were not rewritten, so a call in them is unfinished.
+        let mut from = 0;
+        while let Some((start, name)) = next_call(args, from) {
+            if !is_destination_global(name) {
+                return None;
+            }
+            from = start + name.len() + 1;
+        }
         result = result.replace(&format!("__PARSEDATE_{index}__"), &format!("date({args})"));
+    }
+    for (index, pattern) in patterns.iter().enumerate() {
+        result = result.replace(&format!("__PATTERN_{index}__"), pattern);
     }
 
     Some(result)
@@ -315,34 +389,69 @@ fn rewrite_length_calls(formula: &str) -> String {
 /// Replace `parseDate(args)` with `__PARSEDATE_N__` placeholders.
 fn stash_parse_dates(formula: &str, stash: &mut Vec<String>) -> String {
     let mut out = formula.to_string();
-    let mut i = 0;
-    loop {
-        let Some(found) = find_call(&out, i, "parseDate") else {
-            return out;
+    let mut from = 0;
+    while let Some((start, name)) = next_call(&out, from) {
+        let open = start + name.len();
+        from = open + 1;
+        if name != "parseDate" {
+            continue;
+        }
+        let Some(close) = find_matching_paren(&out, open) else {
+            continue;
         };
-        let (start, _name, open, close) = found;
-        let args = out[open + 1..close].to_string();
-        let index = stash.len();
-        stash.push(args);
-        out.replace_range(start..close + 1, &format!("__PARSEDATE_{index}__"));
-        i = start;
+        stash.push(out[open + 1..close].to_string());
+        let placeholder = format!("__PARSEDATE_{}__", stash.len() - 1);
+        out.replace_range(start..close + 1, &placeholder);
+        from = start + placeholder.len();
     }
+    out
 }
 
-/// Replacement text for one convertible function call, if any.
-fn replacement_for(name: &str, args: &[String], args_str: &str) -> Option<String> {
+/// The text between the quotes of a string literal, `None` for anything
+/// else.
+fn string_literal(text: &str) -> Option<&str> {
+    let text = text.trim();
+    ['"', '\'']
+        .iter()
+        .find_map(|quote| text.strip_prefix(*quote)?.strip_suffix(*quote))
+}
+
+/// Escape each `/` that would end a regex literal early.
+fn escape_slashes(pattern: &str) -> String {
+    let mut out = String::with_capacity(pattern.len());
+    let mut escaped = false;
+    for ch in pattern.chars() {
+        if ch == '/' && !escaped {
+            out.push('\\');
+        }
+        escaped = ch == '\\' && !escaped;
+        out.push(ch);
+    }
+    out
+}
+
+/// Replacement text for one convertible function call, if any. Regex text
+/// goes to `patterns` behind a placeholder, so the scan never reads a
+/// pattern's parentheses or quotes as formula syntax.
+fn replacement_for(
+    name: &str,
+    args: &[String],
+    args_str: &str,
+    patterns: &mut Vec<String>,
+) -> Option<String> {
     // test(string, pattern) -> /pattern/.matches(string)
     if name == "test" {
-        if args.len() == 2 {
-            let mut pattern = args[1].trim().to_string();
-            if (pattern.starts_with('"') && pattern.ends_with('"') && pattern.len() >= 2)
-                || (pattern.starts_with('\'') && pattern.ends_with('\'') && pattern.len() >= 2)
-            {
-                pattern = pattern[1..pattern.len() - 1].to_string();
-            }
-            return Some(format!("/{pattern}/.matches({})", args[0]));
+        if args.len() != 2 {
+            return None;
         }
-        return None;
+        // A computed pattern has no regex literal, and `//` is a comment.
+        let pattern = string_literal(&args[1]).filter(|p| !p.is_empty())?;
+        patterns.push(escape_slashes(pattern));
+        return Some(format!(
+            "/__PATTERN_{}__/.matches({})",
+            patterns.len() - 1,
+            args[0]
+        ));
     }
 
     // sum/mean/median/max/min -> [args...].flat().name()
@@ -425,14 +534,17 @@ fn convert_date_arithmetic(args_str: &str, operator: &str) -> Option<String> {
         return None;
     }
     let date_arg = &args[0];
+    // The duration is a literal in the destination, so only a literal
+    // amount and unit can go into it.
     let amount = &args[1];
-    let mut unit = args[2].trim().to_string();
-    if (unit.starts_with('"') && unit.ends_with('"') && unit.len() >= 2)
-        || (unit.starts_with('\'') && unit.ends_with('\'') && unit.len() >= 2)
-    {
-        unit = unit[1..unit.len() - 1].to_string();
+    let is_number = amount.starts_with(|c: char| c.is_ascii_digit())
+        && !amount.ends_with('.')
+        && amount.parse::<f64>().is_ok();
+    let unit = string_literal(&args[2])?;
+    if !is_number || unit.is_empty() || !unit.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return None;
     }
-    let unit = match unit.as_str() {
+    let unit = match unit {
         "years" => "y",
         "quarters" => "q",
         "months" => "M",
@@ -470,68 +582,37 @@ fn replace_word(text: &str, from: &str, to: &str) -> String {
     out
 }
 
-/// Scan for `(identifier)`-style function-call starts outside strings.
-/// Returns `(name, byte position)` pairs in source order.
-fn function_calls(formula: &str) -> Vec<(String, usize)> {
-    function_calls_with_spans(formula)
-        .into_iter()
-        .map(|(start, name, _, _)| (name, start))
-        .collect()
-}
-
-/// Function calls with their byte spans: `(start, name, open_paren,
-/// close_paren)`. Identifiers preceded by a word character or a dot are
-/// method calls, not free functions.
-fn function_calls_with_spans(formula: &str) -> Vec<(usize, String, usize, usize)> {
-    let mut calls = Vec::new();
+/// The next `name(` outside a string literal at or after `from` (itself
+/// outside one): its byte position and name; the parenthesis follows the
+/// name. Identifiers preceded by a word character or a dot are method
+/// calls, not free functions.
+fn next_call(formula: &str, from: usize) -> Option<(usize, &str)> {
     let bytes = formula.as_bytes();
-    let mut i = 0;
-    let mut in_string = false;
-    let mut string_char = ' ';
-    while i < formula.len() {
-        let ch = formula[i..].chars().next().unwrap();
-        if in_string {
-            if ch == string_char && !prev_is_escape(bytes, i) {
-                in_string = false;
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut string_char = None;
+    for (i, &b) in bytes.iter().enumerate().skip(from) {
+        if let Some(quote) = string_char {
+            if b == quote && !prev_is_escape(bytes, i) {
+                string_char = None;
             }
-            i += ch.len_utf8();
             continue;
         }
-        if ch == '"' || ch == '\'' {
-            in_string = true;
-            string_char = ch;
-            i += ch.len_utf8();
-            continue;
-        }
-        if ch == '(' {
-            // Walk back over an identifier.
-            let mut start = i;
-            while start > 0 {
-                let prev = formula[..start].chars().next_back().unwrap();
-                if prev.is_ascii_alphanumeric() || prev == '_' {
-                    start -= prev.len_utf8();
-                } else {
-                    break;
+        match b {
+            b'"' | b'\'' => string_char = Some(b),
+            b'(' => {
+                let mut start = i;
+                while start > 0 && is_word(bytes[start - 1]) {
+                    start -= 1;
+                }
+                let is_method = start > 0 && bytes[start - 1] == b'.';
+                if start < i && !bytes[start].is_ascii_digit() && !is_method {
+                    return Some((start, &formula[start..i]));
                 }
             }
-            let name = formula[start..i].to_string();
-            let preceded_ok = start == 0
-                || !matches!(formula[..start].chars().next_back(), Some(c) if c.is_ascii_alphanumeric() || c == '_' || c == '.');
-            if !name.is_empty()
-                && name
-                    .chars()
-                    .next()
-                    .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-                && preceded_ok
-            {
-                if let Some(close) = find_matching_paren(formula, i) {
-                    calls.push((start, name, i, close));
-                }
-            }
+            _ => {}
         }
-        i += ch.len_utf8();
     }
-    calls
+    None
 }
 
 fn prev_is_escape(bytes: &[u8], at: usize) -> bool {
@@ -618,14 +699,6 @@ fn parse_arguments(args_str: &str) -> Vec<String> {
         args.push(current.trim().to_string());
     }
     args
-}
-
-/// Locate the next free call to `name` at or after `from`.
-#[allow(dead_code)]
-fn find_call(text: &str, from: usize, name: &str) -> Option<(usize, String, usize, usize)> {
-    function_calls_with_spans(text)
-        .into_iter()
-        .find(|(start, found, _, _)| *start >= from && found == name)
 }
 
 /// Rollup config -> destination formula, approximating Notion's
@@ -866,5 +939,71 @@ mod tests {
         let config = json!({ "expression": "prop(\"A\")" });
         assert_eq!(formula_expression(&config), Some("prop(\"A\")"));
         assert_eq!(formula_expression(&json!({})), None);
+    }
+
+    /// Every formula here used to convert to a column that is an error in
+    /// the base; `None` keeps the value Notion computed.
+    #[test]
+    fn notion_only_syntax_keeps_the_stored_value() {
+        for formula in [
+            "dateAdd(prop(\"Start\"), prop(\"Days\"), \"days\")",
+            "dateSubtract(now(), 1, prop(\"Unit\"))",
+            "prop(\"Due\").formatDate(\"MMM D\")",
+            "prop(\"Title\").replaceAll(\"a\", \"b\")",
+            "prop(\"L\").map(current + 1)",
+            "prop(\"A\") and not prop(\"B\")",
+            "prop(\"A\") or prop(\"B\")",
+            "prop(\"Done\") ? \"yes\" : \"no\"",
+            "prop(\"N\") ^ 2",
+            "/* note */ prop(\"N\") + 1",
+            "test(prop(\"T\"), prop(\"Pattern\"))",
+            "add(1, 2, 3)",
+            "parseDate(format(prop(\"T\")))",
+        ] {
+            assert_eq!(convert(formula, None), None, "{formula}");
+        }
+        // The same words and marks inside text are only text.
+        let out = convert("if(prop(\"A and B\"), \"yes? not {x}\", \"\")", None).unwrap();
+        assert_eq!(out, "if(note[\"A and B\"], \"yes? not {x}\", \"\")");
+        let out = convert("prop(\"T\").lower().contains(\"x\")", None).unwrap();
+        assert_eq!(out, "note[\"T\"].lower().contains(\"x\")");
+    }
+
+    #[test]
+    fn regex_text_is_escaped_and_not_rewritten() {
+        let out = convert("test(prop(\"T\"), \"https://x\\/y\")", None).unwrap();
+        assert_eq!(out, "/https:\\/\\/x\\/y/.matches(note[\"T\"])");
+        let out = convert("test(prop(\"T\"), \"add(1,2)|'\")", None).unwrap();
+        assert_eq!(out, "/add(1,2)|'/.matches(note[\"T\"])");
+    }
+
+    #[test]
+    fn long_formulas_convert_completely() {
+        let calls = |n: usize| {
+            let parts: Vec<String> = (0..n).map(|i| format!("format(prop(\"P{i}\"))")).collect();
+            parts.join(" + ")
+        };
+        let out = convert(&calls(25), None).unwrap();
+        assert!(!out.contains("format("), "{out}");
+        assert_eq!(out.matches(".toString()").count(), 25);
+    }
+
+    #[test]
+    fn a_formula_at_the_size_cap_converts_quickly() {
+        // `if(` calls are skipped and `add(` calls rewritten, nested, so any
+        // rescan per call multiplies them.
+        let depth = 540;
+        let formula = format!(
+            "{}{}1{}{}",
+            "if(".repeat(depth),
+            "add(1,".repeat(depth),
+            ")".repeat(depth),
+            ",1,1)".repeat(depth)
+        );
+        assert!((MAX_FORMULA_LEN * 9 / 10..=MAX_FORMULA_LEN).contains(&formula.len()));
+        let started = std::time::Instant::now();
+        let out = convert(&formula, None).unwrap();
+        assert!(!out.contains("add("));
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
     }
 }

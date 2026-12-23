@@ -15,7 +15,9 @@ use crate::error::{ImportError, Result};
 /// per-entry cap `zipio` applies to archive members. The body arrives
 /// already in memory, so this crate cannot enforce it after the fact:
 /// transports must stop reading past it (e.g. `reader.take(MAX + 1)` and
-/// fail when the extra byte arrives) and return [`ImportError::Network`].
+/// fail when the extra byte arrives) and return
+/// [`ImportError::InvalidData`]: `Network` errors are retried, and the
+/// answer would be as long again.
 pub const MAX_RESPONSE_BYTES: u64 = 1 << 30;
 
 /// Bytes of an error body decoded for the message snippet (300 chars of
@@ -133,11 +135,11 @@ impl HttpResponse {
 /// worker thread or a dedicated task on the host side.
 pub trait HttpTransport: Send + Sync {
     /// Execute one request. Transport-level failures (DNS, TLS, timeout)
-    /// return [`ImportError::Network`], as does a body longer than
-    /// [`MAX_RESPONSE_BYTES`], which the implementation must refuse while
-    /// reading (a hostile server can otherwise stream an unbounded body
-    /// into memory); HTTP error statuses are returned
-    /// normally for the caller to interpret (or funneled through
+    /// return [`ImportError::Network`]. A body longer than
+    /// [`MAX_RESPONSE_BYTES`] returns [`ImportError::InvalidData`], and the
+    /// implementation must refuse it while reading (a hostile server can
+    /// otherwise stream an unbounded body into memory). HTTP error statuses
+    /// are returned normally for the caller to interpret (or funneled through
     /// [`HttpResponse::error_for_status`]).
     fn request(&self, request: HttpRequest) -> Result<HttpResponse>;
 }

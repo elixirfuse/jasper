@@ -779,7 +779,7 @@ fn emit_scalar_str(s: &str) -> String {
     }
 }
 
-fn emit_key(k: &str) -> String {
+pub(crate) fn emit_key(k: &str) -> String {
     if needs_quoting(k) || k.contains('\n') {
         quote_double(k)
     } else {

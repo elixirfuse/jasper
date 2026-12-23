@@ -10,6 +10,7 @@
 
 use crate::context::ImportContext;
 use crate::formats::base::ImporterBase;
+use crate::http::HttpResponse;
 use crate::mime::extension_for_mime;
 use crate::util;
 use crate::vault::VaultWriter;
@@ -31,6 +32,8 @@ pub(crate) struct AttachmentSite<'a> {
     pub note_folder: &'a str,
     /// Title of the page being imported (filename fallback).
     pub page_title: &'a str,
+    /// Read the file's URL again once Notion's signed link has expired.
+    pub refresh_url: &'a dyn Fn() -> Option<String>,
 }
 
 /// Download (when allowed) and render the link for one media reference.
@@ -60,7 +63,11 @@ pub(crate) fn download_and_format(
     } else {
         filename_from_url(&media.url)
     };
-    let from_page = media.name.is_none() && from_url.is_none();
+    let url_extension = from_url
+        .as_deref()
+        .and_then(util::extension_from_name)
+        .map(str::to_string);
+    let from_page = media.name_is_title || (media.name.is_none() && from_url.is_none());
     let mut filename = media
         .name
         .clone()
@@ -100,7 +107,7 @@ pub(crate) fn download_and_format(
             }
         }
     } else {
-        let response = match site.client.download(site.ctx, &media.url, media.hosted) {
+        let response = match fetch(site, media) {
             Ok(response) => response,
             Err(error) => {
                 return undownloadable(
@@ -127,7 +134,14 @@ pub(crate) fn download_and_format(
             );
         }
         let content_type = response.header("content-type").map(str::to_string);
-        filename = with_inferred_extension(&filename, content_type.as_deref(), from_page);
+        let inferred = with_inferred_extension(&filename, content_type.as_deref(), from_page);
+        filename = match url_extension {
+            // A title is no source for the extension; the URL may be.
+            Some(extension) if from_page && inferred == filename => {
+                format!("{filename}.{extension}")
+            }
+            _ => inferred,
+        };
         response.body
     };
 
@@ -155,6 +169,19 @@ pub(crate) fn download_and_format(
             is_embed,
             error_fallback,
         ),
+    }
+}
+
+/// Download one media URL, asking for a new link once when Notion's signed
+/// one has expired (403).
+fn fetch(site: &AttachmentSite, media: &MediaRef) -> crate::error::Result<HttpResponse> {
+    let response = site.client.download(site.ctx, &media.url, media.hosted)?;
+    if response.status != 403 || !media.hosted || site.ctx.should_stop() {
+        return Ok(response);
+    }
+    match (site.refresh_url)() {
+        Some(url) if url != media.url => site.client.download(site.ctx, &url, media.hosted),
+        _ => Ok(response),
     }
 }
 

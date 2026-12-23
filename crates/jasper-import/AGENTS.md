@@ -33,6 +33,22 @@ deliberate deviation here. Current deviations:
 - **Duplicate source ids:** when two vault notes record the same id,
   neither matches by id and matching falls back to the path. Upstream takes
   the first one found; ours avoids picking a user's duplicate at random.
+- **Notion HTML, code and math:** the passes that unescape brackets and
+  escape `#` skip code and equations (`notion/passes.rs`); upstream runs them
+  over the whole note and changes code samples.
+- **Notion HTML, re-import (Update, Skip):** a page or attachment imported
+  before keeps its vault path, and links in this run point there. Upstream
+  plans new names around the files of the earlier import.
+- **Notion API, dates with an offset** keep the clock time in the string
+  (`date_to_note_string`). Converting needs the host's time zone, which a
+  portable core does not know, and UTC could name another day.
+- **Notion API, styled text:** the code marker is innermost and outer spaces
+  stay outside the markers. The ported order printed the asterisks.
+- **Notion API, formulas** convert completely or not at all
+  (`notion_api/formula.rs`). A call left in Notion syntax makes the whole
+  column an error, where the stored value was right.
+- **Notion API, mentions** of a page that is not imported become its title
+  and link. The port left the `[[NOTION_PAGE:id]]` marker in the note.
 
 ## Untrusted input
 

@@ -9,7 +9,7 @@
 
 use serde_json::Value as Json;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::context::ImportContext;
 use crate::formats::base::ImporterBase;
@@ -56,8 +56,8 @@ pub(crate) struct ConvCtx<'a> {
     pub for_children_only: bool,
     /// Converting synced-block content (child pages/databases defer).
     pub in_synced_block: bool,
-    /// Mentioned page/database ids collected for the current page.
-    pub mentions: &'a RefCell<HashSet<String>>,
+    /// Mentioned pages/databases collected for the current page.
+    pub mentions: &'a RefCell<Mentions>,
 }
 
 impl<'a> ConvCtx<'a> {
@@ -68,11 +68,14 @@ impl<'a> ConvCtx<'a> {
     }
 }
 
-impl MentionSink for RefCell<HashSet<String>> {
-    fn record_mention(&self, id: &str) {
-        if !id.is_empty() {
-            self.borrow_mut().insert(id.to_string());
-        }
+/// Mentioned page/database ids, each with the text to show when its target
+/// is not imported.
+pub(crate) type Mentions = HashMap<String, String>;
+
+impl MentionSink for RefCell<Mentions> {
+    fn record_mention(&self, id: &str, fallback: &str) {
+        self.borrow_mut()
+            .insert(id.to_string(), fallback.to_string());
     }
 }
 
@@ -174,6 +177,10 @@ fn convert_block_list(
     cc: &ConvCtx,
     counters: &mut HashMap<usize, usize>,
 ) -> String {
+    // Every list numbers from 1. The caller's list may be at this indent
+    // too (quotes, callouts, and toggles restart at 0), so its count is set
+    // aside and put back.
+    let outer_count = counters.remove(&cc.indent);
     let mut list: Vec<Json> = blocks.to_vec();
     let mut lines: Vec<String> = Vec::new();
     let mut index = 0;
@@ -197,9 +204,9 @@ fn convert_block_list(
         }
 
         let block_type = model::block_type(&block).unwrap_or("");
-        // Reset deeper-level counters when a non-numbered block appears.
+        // Any other block ends a numbered list; the next one starts over.
         if block_type != "numbered_list_item" {
-            counters.retain(|level, _| *level <= cc.indent);
+            counters.remove(&cc.indent);
         }
 
         let markdown = convert_block(&block, cc, counters);
@@ -220,6 +227,10 @@ fn convert_block_list(
         }
         index += 1;
     }
+    match outer_count {
+        Some(count) => counters.insert(cc.indent, count),
+        None => counters.remove(&cc.indent),
+    };
     lines.join("\n")
 }
 
@@ -306,8 +317,50 @@ fn convert_block(block: &Json, cc: &ConvCtx, counters: &mut HashMap<usize, usize
         "child_database" => convert_child_database(block, cc),
         "synced_block" => synced::convert_synced_block(block, cc, counters),
         "transcription" | "meeting_notes" => synced::convert_meeting_notes(block, cc, counters),
-        _ => String::new(),
+        "link_to_page" => convert_link_to_page(block, cc),
+        // Generated from the page itself, so nothing is lost.
+        "table_of_contents" | "breadcrumb" => String::new(),
+        _ => skip_unknown_block(block_type, cc),
     }
+}
+
+/// Leave a block out of the note, reported once per type and note.
+fn skip_unknown_block(block_type: &str, cc: &ConvCtx) -> String {
+    if cc.run.first_unknown_block(&cc.file, block_type) {
+        cc.ctx.report_skipped(
+            format!("Block type {block_type} in {}", cc.file),
+            Some("not supported by the importer".to_string()),
+        );
+    }
+    String::new()
+}
+
+/// A "Link to page" block is a mention on its own line. It carries only an
+/// id, so its fallback is the page's address in Notion.
+fn convert_link_to_page(block: &Json, cc: &ConvCtx) -> String {
+    let payload = model::object_of(block, "link_to_page");
+    let target = model::string_of(payload, "type");
+    let kind = match target.as_str() {
+        "page_id" => "NOTION_PAGE",
+        "database_id" => "NOTION_DB",
+        // A link to a comment, which is not imported.
+        _ => return skip_unknown_block("link_to_page", cc),
+    };
+    let id = model::string_of(payload, &target);
+    if !super::is_safe_notion_id(&id) {
+        return skip_unknown_block("link_to_page", cc);
+    }
+    let address = format!("https://www.notion.so/{}", model::bare_id(&id));
+    // A mention of the same page knows its title, so that one is kept.
+    cc.mentions
+        .borrow_mut()
+        .entry(id.clone())
+        .or_insert_with(|| format!("[Notion page]({address})"));
+    format!(
+        "{}{}",
+        four_spaces(cc.indent),
+        richtext::placeholder(kind, &id)
+    )
 }
 
 fn convert_paragraph(block: &Json, cc: &ConvCtx, counters: &mut HashMap<usize, usize>) -> String {
@@ -344,6 +397,8 @@ fn convert_heading(block: &Json, cc: &ConvCtx) -> String {
     };
     let payload = model::object_of(block, key);
     let text = richtext::convert_rich_text(model::payload_rich_text(payload), Some(cc.mentions));
+    // A heading is one line; the rest of its text would drop out of it.
+    let text = text.replace('\n', " ");
     format!("{}{prefix}{text}", four_spaces(cc.indent))
 }
 
@@ -423,7 +478,7 @@ fn convert_quote(block: &Json, cc: &ConvCtx, counters: &mut HashMap<usize, usize
         return String::new();
     };
     let text = richtext::convert_rich_text(model::payload_rich_text(payload), Some(cc.mentions));
-    let mut markdown = format!("> {text}");
+    let mut markdown = quote_indent(&text);
     if let Some(children) = children_markdown(block, cc, counters, Some(0), "quote") {
         markdown.push('\n');
         markdown.push_str(&quote_indent(&children));
@@ -456,7 +511,7 @@ fn convert_callout(block: &Json, cc: &ConvCtx, counters: &mut HashMap<usize, usi
         .unwrap_or("📌");
     let text = richtext::convert_rich_text(model::payload_rich_text(payload), Some(cc.mentions));
     let kind = callout_kind(emoji);
-    let mut markdown = format!("> [!{kind}] {emoji}\n> {text}");
+    let mut markdown = format!("> [!{kind}] {emoji}\n{}", quote_indent(&text));
     if let Some(children) = children_markdown(block, cc, counters, Some(0), "callout") {
         markdown.push('\n');
         markdown.push_str(&quote_indent(&children));
@@ -470,7 +525,7 @@ fn convert_toggle(block: &Json, cc: &ConvCtx, counters: &mut HashMap<usize, usiz
     };
     let text = richtext::convert_rich_text(model::payload_rich_text(payload), Some(cc.mentions));
     // A foldable callout keeps the children reachable while collapsed.
-    let mut markdown = format!("> [!note]+ {text}\n");
+    let mut markdown = quote_indent(&format!("[!note]+ {text}")) + "\n";
     if let Some(children) = children_markdown(block, cc, counters, Some(0), "toggle") {
         markdown.push_str(&quote_indent(&children));
     }
@@ -496,7 +551,23 @@ fn convert_code(block: &Json) -> String {
         .filter_map(|t| t.get("plain_text").and_then(Json::as_str))
         .collect();
     let language = model::string_of(payload, "language");
-    format!("```{language}\n{code}\n```")
+    // Longer than any run in the code, or the block would end inside it.
+    let fence = "`".repeat(richtext::longest_backtick_run(&code).max(2) + 1);
+    format!("{fence}{language}\n{code}\n{fence}")
+}
+
+/// Escape each `|` that would end a table cell; one already escaped stays.
+pub(crate) fn escape_pipes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut escaped = false;
+    for ch in text.chars() {
+        if ch == '|' && !escaped {
+            out.push('\\');
+        }
+        escaped = ch == '\\' && !escaped;
+        out.push(ch);
+    }
+    out
 }
 
 fn convert_table(block: &Json, cc: &ConvCtx) -> String {
@@ -528,7 +599,7 @@ fn convert_table(block: &Json, cc: &ConvCtx) -> String {
             .map(|cell| {
                 let mut content =
                     richtext::convert_rich_text(model::entries(cell), Some(cc.mentions));
-                content = content.replace('\n', "<br>");
+                content = escape_pipes(&content.replace('\n', "<br>"));
                 if content.trim().is_empty() {
                     content = " ".to_string();
                 }
@@ -646,6 +717,16 @@ fn convert_attachment_block(block: &Json, cc: &ConvCtx, block_type: &str) -> Str
         return format!("![{caption}]({})", media.url);
     }
 
+    // The signed link was read with the page, but child pages imported in
+    // between can take longer than it lives.
+    let refresh_url = || {
+        let id = model::block_id(block);
+        if !super::is_safe_notion_id(&id) {
+            return None;
+        }
+        let fresh = cc.client.get(cc.ctx, &format!("/blocks/{id}")).ok()?;
+        model::media_of_block(&fresh).map(|media| media.url)
+    };
     let site = AttachmentSite {
         client: cc.client,
         base: cc.base,
@@ -653,6 +734,7 @@ fn convert_attachment_block(block: &Json, cc: &ConvCtx, block_type: &str) -> Str
         vault: cc.vault,
         note_folder: &cc.folder,
         page_title: &cc.page_title,
+        refresh_url: &refresh_url,
     };
     attachment::download_and_format(
         &site,

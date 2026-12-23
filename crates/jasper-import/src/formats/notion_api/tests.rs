@@ -15,7 +15,7 @@ use crate::time::FileTimes;
 use crate::vault::MemoryVaultWriter;
 use serde_json::{json, Value as Json};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 // ---------------------------------------------------------------------------
@@ -192,7 +192,7 @@ macro_rules! make_ctx {
             NotionOptions::from_format_options(&base_options()),
             "Notion".into(),
         );
-        let mentions: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+        let mentions = RefCell::new(blocks::Mentions::new());
         let mut $cc = blocks::ConvCtx {
             run: &run,
             client: $client,
@@ -216,7 +216,7 @@ macro_rules! make_ctx {
             NotionOptions::from_format_options(&base_options()),
             "Notion".into(),
         );
-        let mentions: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+        let mentions = RefCell::new(blocks::Mentions::new());
         let $cc = blocks::ConvCtx {
             run: &run,
             client: $client,
@@ -2187,3 +2187,5 @@ fn import_without_a_transport_is_a_clear_error() {
 mod block_graph;
 #[path = "hardening_tests.rs"]
 mod hardening;
+#[path = "regression_tests.rs"]
+mod regressions;

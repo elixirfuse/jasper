@@ -20,12 +20,13 @@ pub mod convert;
 pub mod dates;
 pub mod dom;
 pub mod info;
+mod passes;
 pub mod utils;
 
 use crate::context::ImportContext;
 use crate::error::Result;
-use crate::formats::base::{ImporterBase, NoteWrite};
-use crate::formats::notion::clean::clean_duplicates;
+use crate::formats::base::{ImporterBase, NoteOutcome, NoteWrite};
+use crate::formats::notion::clean::{clean_duplicates, flag_ambiguous_names, EarlierNote};
 use crate::formats::notion::convert::convert_html_to_markdown;
 use crate::formats::notion::dates::export_year;
 use crate::formats::notion::info::{
@@ -34,7 +35,8 @@ use crate::formats::notion::info::{
 use crate::formats::notion::utils::get_notion_id;
 use crate::formats::{FormatId, FormatImporter};
 use crate::model::{SourceEntry, SourceFile, SourceLoader, SourceRoot};
-use crate::options::ImportOptions;
+use crate::options::{DuplicateHandling, ImportOptions};
+use crate::source_ids;
 use crate::vault::{normalize_vault_path, parent_of, VaultWriter};
 use crate::zipio::ZipSource;
 use std::collections::HashSet;
@@ -134,17 +136,21 @@ impl FormatImporter for NotionImporter {
         ctx.status("Resolving links...");
         info.resolve_timestamps();
         let existing = vault_existing_paths(vault);
+        let find_earlier = |path: &str, id: &str| earlier_note(&base, vault, path, id, save_ids);
+        // `CreateCopy` never looks for one: everything gets a new name.
+        let reuse = base.duplicates() != DuplicateHandling::CreateCopy;
         clean_duplicates(
             &mut info,
             &existing,
             &target_folder(&folder),
             parents_in_subfolders,
+            reuse.then_some(&find_earlier as EarlierNote),
         );
 
         // Create every destination folder up front.
         let mut flat_folders: HashSet<String> = HashSet::new();
         flat_folders.insert(folder.clone());
-        for page in info.pages() {
+        for page in info.pages().filter(|page| page.earlier_path.is_none()) {
             flat_folders.insert(format!(
                 "{}/{}",
                 folder,
@@ -174,14 +180,36 @@ impl FormatImporter for NotionImporter {
         let mut current = 0u64;
         let mut warned: HashSet<String> = HashSet::new();
         ctx.status("Starting import...");
+        if reuse {
+            // Only writing an attachment shows whether an earlier copy is
+            // reused, so they go first and the links use what came out.
+            for entry in entries.iter().filter(|entry| entry.extension != "html") {
+                if ctx.should_stop() {
+                    return Ok(());
+                }
+                current += 1;
+                ctx.report_progress(current, total as u64);
+                if let Some(landed) = import_attachment(ctx, &base, vault, &info, entry) {
+                    if let Some(attachment) = info.attachment_mut(&entry.path) {
+                        attachment.name_with_extension =
+                            landed.rsplit('/').next().unwrap_or(&landed).to_string();
+                    }
+                }
+            }
+        }
+        flag_ambiguous_names(&mut info, &existing);
         for entry in &entries {
             if ctx.should_stop() {
                 return Ok(());
             }
+            let is_page = entry.extension == "html";
+            if reuse && !is_page {
+                continue;
+            }
             current += 1;
             ctx.report_progress(current, total as u64);
 
-            if entry.extension == "html" {
+            if is_page {
                 import_page(ctx, &base, vault, &info, entry, &folder, &mut warned);
             } else {
                 import_attachment(ctx, &base, vault, &info, entry);
@@ -189,6 +217,35 @@ impl FormatImporter for NotionImporter {
         }
         Ok(())
     }
+}
+
+/// The note an earlier import wrote for page `id`, claimed for it. A file
+/// at `path` that does not record the id is someone else's and keeps its
+/// name to itself, unless the user turned ids off and only the path is
+/// left to go by.
+fn earlier_note(
+    base: &ImporterBase,
+    vault: &dyn VaultWriter,
+    path: &str,
+    id: &str,
+    save_ids: bool,
+) -> Option<String> {
+    let found = base.previously_imported(vault, path, Some(id))?;
+    if save_ids {
+        let too_large = vault
+            .file_size(&found)
+            .is_some_and(|len| len > source_ids::MAX_TEXT_FILE_SIZE);
+        if too_large {
+            return None;
+        }
+        let text = vault.read_file(&found).ok()?;
+        let property = crate::formats::notion_api::NOTION_ID_PROPERTY;
+        if source_ids::recorded_id(&String::from_utf8_lossy(&text), property)? != id {
+            return None;
+        }
+    }
+    base.claim(&found);
+    Some(found)
 }
 
 fn target_folder(folder: &str) -> String {
@@ -563,7 +620,7 @@ fn import_page(
             ctx.report_message(format!("{}: {}", entry.display, message));
         }
     };
-    let markdown = match convert_html_to_markdown(info, &text, year, &mut on_warning) {
+    let markdown = match convert_html_to_markdown(info, &entry.path, &text, year, &mut on_warning) {
         Ok(markdown) => markdown,
         Err(err) => {
             if err.is_no_page_body() {
@@ -578,6 +635,16 @@ fn import_page(
     // The reference writes ctime into both fields, then overrides mtime
     // with a distinct edited time when one exists.
     let times = crate::time::FileTimes::from_millis(page.ctime_ms, page.mtime_ms.or(page.ctime_ms));
+    let note = NoteWrite {
+        source_id: Some(id.to_string()),
+        times,
+        template_variables: None,
+    };
+    if let Some(path) = &page.earlier_path {
+        let written = base.write_planned_note(ctx, vault, &page.title, path, true, &markdown, note);
+        report_note(ctx, entry, written);
+        return;
+    }
     let parent_path = format!(
         "{}/{}",
         folder,
@@ -596,18 +663,12 @@ fn import_page(
             return;
         }
     };
-    match base.write_note(
-        ctx,
-        vault,
-        &parent,
-        &page.title,
-        &markdown,
-        NoteWrite {
-            source_id: Some(id.to_string()),
-            times,
-            template_variables: None,
-        },
-    ) {
+    let written = base.write_note(ctx, vault, &parent, &page.title, &markdown, note);
+    report_note(ctx, entry, written);
+}
+
+fn report_note(ctx: &ImportContext, entry: &ExportEntry, written: Result<NoteOutcome>) {
+    match written {
         Ok(outcome) => {
             if outcome.written() {
                 ctx.report_note_success(&entry.display);
@@ -617,33 +678,34 @@ fn import_page(
     }
 }
 
+/// Write one attachment; returns the vault path it landed at.
 fn import_attachment(
     ctx: &ImportContext,
     base: &ImporterBase,
     vault: &dyn VaultWriter,
     info: &NotionResolverInfo,
     entry: &ExportEntry,
-) {
+) -> Option<String> {
     let Some(attachment) = info.attachment(&entry.path) else {
         ctx.report_failed(
             &entry.display,
             Some(format!("attachment info not found for {}", entry.path)),
         );
-        return;
+        return None;
     };
     ctx.status(format!("Importing {}", entry.name));
     let data = match entry.file.read_bytes() {
         Ok(data) => data,
         Err(err) => {
             ctx.report_failed_err(&entry.display, err);
-            return;
+            return None;
         }
     };
     let parent = match ensure_folder(vault, attachment.target_parent_folder.trim_end_matches('/')) {
         Ok(parent) => parent,
         Err(err) => {
             ctx.report_failed_err(&entry.display, err);
-            return;
+            return None;
         }
     };
     match base.write_attachment(
@@ -654,9 +716,11 @@ fn import_attachment(
         &data,
         entry.file.times(),
     ) {
-        Ok(Some(_)) => {}
-        Ok(None) => {}
-        Err(err) => ctx.report_failed_err(&entry.display, err),
+        Ok(landed) => landed,
+        Err(err) => {
+            ctx.report_failed_err(&entry.display, err);
+            None
+        }
     }
 }
 
@@ -1045,3 +1109,7 @@ mod tests {
 #[cfg(test)]
 #[path = "mod_hardening_tests.rs"]
 mod hardening_tests;
+
+#[cfg(test)]
+#[path = "mod_regression_tests.rs"]
+mod regression_tests;

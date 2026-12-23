@@ -311,8 +311,35 @@ impl<'a> NotionClient<'a> {
         notion_hosted: bool,
     ) -> Result<HttpResponse> {
         let mut attempt: u32 = 0;
+        // A dropped connection loses a Notion file for good. An external one
+        // keeps its link in the note, and a dead host would cost a timeout
+        // per attempt, so it gets a single retry.
+        let connection_retries = if notion_hosted {
+            MAX_ATTACHMENT_RETRIES
+        } else {
+            1
+        };
         loop {
-            let response = self.transport.request(HttpRequest::get(url))?;
+            let response = match self.transport.request(HttpRequest::get(url)) {
+                Ok(response) => response,
+                // Only network trouble can pass; a body over the host's size
+                // limit would be downloaded again for the same answer.
+                Err(error @ ImportError::Network(_)) if attempt < connection_retries => {
+                    let wait = backoff_seconds(attempt);
+                    ctx.status(format!(
+                        "download failed; retrying in {}s (attempt {}/{connection_retries})",
+                        wait as u64,
+                        attempt + 1
+                    ));
+                    (self.scheduler.sleep)(wait);
+                    if ctx.should_stop() {
+                        return Err(error);
+                    }
+                    attempt += 1;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             if attempt >= MAX_ATTACHMENT_RETRIES
                 || !worth_another_try(response.status, notion_hosted)
             {
@@ -425,6 +452,65 @@ impl<'a> NotionClient<'a> {
             cursor = Some(next_cursor(&mut seen, page.next_cursor)?);
         }
     }
+}
+
+impl NotionClient<'_> {
+    /// Every page id of one relation property. Page objects carry only the
+    /// first 25 and say `has_more`.
+    pub fn relation_ids(
+        &self,
+        ctx: &ImportContext,
+        page_id: &str,
+        property_id: &str,
+    ) -> Result<Vec<String>> {
+        /// 100 ids each; a server that never stops is cut off here.
+        const MAX_RELATION_PAGES: usize = 200;
+        let property = encode_property_id(property_id);
+        let mut ids = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut seen = HashSet::new();
+        for _ in 0..MAX_RELATION_PAGES {
+            if ctx.should_stop() {
+                return Err(ImportError::Cancelled);
+            }
+            let mut path = format!("/pages/{page_id}/properties/{property}?page_size=100");
+            if let Some(c) = cursor.as_deref() {
+                path.push_str(&format!("&start_cursor={c}"));
+            }
+            let page = ListPage::from_response(&self.get(ctx, &path)?)?;
+            ids.extend(page.results.iter().filter_map(|item| {
+                let id = item.get("relation")?.get("id")?.as_str()?;
+                Some(id.to_string())
+            }));
+            if !page.has_more {
+                return Ok(ids);
+            }
+            cursor = Some(next_cursor(&mut seen, page.next_cursor)?);
+        }
+        Err(ImportError::Network(format!(
+            "the relation has more than {} entries",
+            MAX_RELATION_PAGES * 100
+        )))
+    }
+}
+
+/// A property id as a URL path segment. Notion sends ids that are already
+/// percent-encoded (`Y%3Ecd`), so a valid escape is kept.
+fn encode_property_id(id: &str) -> String {
+    let bytes = id.as_bytes();
+    let mut out = String::with_capacity(id.len());
+    for (i, &b) in bytes.iter().enumerate() {
+        let is_escape = b == b'%'
+            && bytes
+                .get(i + 1..i + 3)
+                .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit));
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'~') || is_escape {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// One page of a list endpoint's answer.

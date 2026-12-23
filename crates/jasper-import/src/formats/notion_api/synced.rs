@@ -8,7 +8,7 @@
 
 use serde_json::Value as Json;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::time::FileTimes;
 use crate::util;
@@ -97,7 +97,7 @@ fn create_synced_block_file(
         format!("{}/{file_name}", cc.folder)
     };
     // Mentions are linked per file, so this note collects its own.
-    let mentions = RefCell::new(HashSet::new());
+    let mentions = RefCell::new(HashMap::new());
     let mut child_cc = cc.clone();
     child_cc.mentions = &mentions;
     child_cc.file = file_path;

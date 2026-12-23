@@ -7,10 +7,15 @@
 //! already in the vault (those links need the full path), and — with
 //! `parents_in_subfolders` — nests pages that have children into their own
 //! subfolder so folder-note layouts keep working.
+//!
+//! Unlike the reference, a run that updates or skips earlier imports plans
+//! each page it already imported under that note's name. The reference
+//! suffixes every name the vault holds, so its links pointed at `Page 1`
+//! while the update went to `Page`.
 
 use crate::formats::notion::info::{get_path_for_file, NotionResolverInfo, PathEntry};
 use crate::util;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Every path already in the vault, collected case-insensitively.
 struct ReservedPaths {
@@ -51,36 +56,73 @@ fn normalize_lower(path: &str) -> String {
         .to_lowercase()
 }
 
+/// Finds the note an earlier import wrote for a page, from the path the
+/// page would get and its id.
+pub type EarlierNote<'a> = &'a dyn Fn(&str, &str) -> Option<String>;
+
 /// Plan destination names for every page and attachment in the export.
+///
+/// `earlier` is given when the run updates or skips earlier imports.
+/// Attachments then keep their own names: writing one finds its earlier
+/// copy, and the caller records where it landed.
 pub fn clean_duplicates(
     info: &mut NotionResolverInfo,
     existing_vault_paths: &[String],
     target_folder_path: &str,
     parents_in_subfolders: bool,
+    earlier: Option<EarlierNote>,
 ) {
     let mut reserved = ReservedPaths::new(existing_vault_paths);
-    // Bare wikilinks need a path when a basename appears more than once.
-    let mut ambiguous_names: HashSet<String> = existing_vault_paths
-        .iter()
-        .map(|path| base_name_lower(path))
-        .collect();
 
     if parents_in_subfolders {
         move_parents_to_subfolders(info);
     }
 
-    clean_duplicate_notes(
-        info,
-        target_folder_path,
-        &mut reserved,
-        &mut ambiguous_names,
-    );
-    clean_duplicate_attachments(
-        info,
-        target_folder_path,
-        &mut reserved,
-        &mut ambiguous_names,
-    );
+    clean_duplicate_notes(info, target_folder_path, &mut reserved, earlier);
+    clean_duplicate_attachments(info, target_folder_path, &mut reserved, earlier.is_some());
+}
+
+/// Flag the entries whose name occurs elsewhere in the export or the vault:
+/// a bare wikilink to them needs a path. Runs once every name is final.
+pub fn flag_ambiguous_names(info: &mut NotionResolverInfo, existing_vault_paths: &[String]) {
+    let mut names: HashMap<String, usize> = HashMap::new();
+    let mut existing: HashSet<String> = HashSet::new();
+    for path in existing_vault_paths {
+        *names.entry(base_name_lower(path)).or_default() += 1;
+        existing.insert(normalize_lower(path));
+    }
+    // What an earlier import of this export left is not another file.
+    let own: HashSet<String> = info
+        .pages()
+        .filter_map(|page| page.earlier_path.as_deref().map(normalize_lower))
+        .chain(info.attachments().map(|a| {
+            normalize_lower(&format!(
+                "{}{}",
+                a.target_parent_folder, a.name_with_extension
+            ))
+        }))
+        .collect();
+    for path in own.intersection(&existing) {
+        if let Some(count) = names.get_mut(&base_name_lower(path)) {
+            *count -= 1;
+        }
+    }
+    names.retain(|_, count| *count > 0);
+
+    for page in info.pages_mut() {
+        let count = names
+            .entry(format!("{}.md", page.title).to_lowercase())
+            .or_default();
+        page.full_link_path_needed = *count > 0;
+        *count += 1;
+    }
+    for attachment in info.attachments_mut() {
+        let count = names
+            .entry(attachment.name_with_extension.to_lowercase())
+            .or_default();
+        attachment.full_link_path_needed = *count > 0;
+        *count += 1;
+    }
 }
 
 fn base_name_lower(path: &str) -> String {
@@ -91,7 +133,7 @@ fn clean_duplicate_notes(
     info: &mut NotionResolverInfo,
     target_folder_path: &str,
     reserved: &mut ReservedPaths,
-    ambiguous_names: &mut HashSet<String>,
+    earlier: Option<EarlierNote>,
 ) {
     let page_ids: Vec<String> = info.page_ids();
     for id in page_ids {
@@ -113,20 +155,18 @@ fn clean_duplicate_notes(
                 }
             )
         );
-        let file_name = reserved.take(&parent_path, &format!("{title}.md"));
-        let new_title = file_name
-            .strip_suffix(".md")
-            .unwrap_or(&file_name)
-            .to_string();
-
-        if ambiguous_names.contains(&file_name.to_lowercase()) {
-            if let Some(page) = info.page_mut(&id) {
-                page.full_link_path_needed = true;
-            }
-        }
-        ambiguous_names.insert(file_name.to_lowercase());
+        let file_name = format!("{title}.md");
+        let earlier_path = earlier.and_then(|find| find(&format!("{parent_path}{file_name}"), &id));
+        let file_name = match &earlier_path {
+            Some(path) => path.rsplit('/').next().unwrap_or(path).to_string(),
+            None => reserved.take(&parent_path, &file_name),
+        };
         if let Some(page) = info.page_mut(&id) {
-            page.title = new_title;
+            page.title = file_name
+                .strip_suffix(".md")
+                .unwrap_or(&file_name)
+                .to_string();
+            page.earlier_path = earlier_path;
         }
     }
 }
@@ -159,7 +199,7 @@ fn clean_duplicate_attachments(
     info: &mut NotionResolverInfo,
     target_folder_path: &str,
     reserved: &mut ReservedPaths,
-    ambiguous_names: &mut HashSet<String>,
+    keep_names: bool,
 ) {
     let attachment_path = info.attachment_path.clone();
     // The reference's `./<folder>` shape writes into the note's own
@@ -195,15 +235,15 @@ fn clean_duplicate_attachments(
             format!("{}/", attachment_path.trim_end_matches('/'))
         };
 
-        let new_name = reserved.take(&parent_folder_path, &original_name);
-
-        let full_link_needed = ambiguous_names.contains(&new_name.to_lowercase());
-        ambiguous_names.insert(new_name.to_lowercase());
+        let new_name = if keep_names {
+            original_name
+        } else {
+            reserved.take(&parent_folder_path, &original_name)
+        };
 
         if let Some(attachment) = info.attachment_mut(&path) {
             attachment.name_with_extension = new_name;
             attachment.target_parent_folder = parent_folder_path;
-            attachment.full_link_path_needed = full_link_needed;
         }
     }
 }
@@ -247,7 +287,8 @@ mod tests {
                 .map_err(|e| format!("{e} for {filepath}"))
                 .unwrap();
         }
-        clean_duplicates(&mut info, existing, "Out/", false);
+        clean_duplicates(&mut info, existing, "Out/", false, None);
+        flag_ambiguous_names(&mut info, existing);
         info
     }
 
@@ -324,7 +365,7 @@ mod tests {
             )
             .unwrap();
         }
-        clean_duplicates(&mut info, &[], "Out/", false);
+        clean_duplicates(&mut info, &[], "Out/", false, None);
         let names: Vec<String> = info
             .attachments()
             .map(|a| a.name_with_extension.clone())
@@ -350,7 +391,7 @@ mod tests {
             )
             .unwrap();
         }
-        clean_duplicates(&mut info, &[], "Out/", false);
+        clean_duplicates(&mut info, &[], "Out/", false, None);
         let names: Vec<String> = info
             .attachments()
             .map(|a| a.name_with_extension.clone())
@@ -378,7 +419,7 @@ mod tests {
             },
         )
         .unwrap();
-        clean_duplicates(&mut info, &[], "Out/", true);
+        clean_duplicates(&mut info, &[], "Out/", true, None);
 
         let parent = info.page(parent_id).unwrap();
         // The parent page gains its own id as a final parent: it nests

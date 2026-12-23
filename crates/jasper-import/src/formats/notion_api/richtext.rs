@@ -12,8 +12,9 @@ use super::model;
 /// What a conversion needs to render rich text. Placeholder mentions must
 /// be recorded so the post pass knows which files carry them.
 pub(crate) trait MentionSink {
-    /// Record a page or database id a mention points at.
-    fn record_mention(&self, id: &str);
+    /// Record a page or database id a mention points at, with the markdown
+    /// that stands in for the link when the target is not imported.
+    fn record_mention(&self, id: &str, fallback: &str);
 }
 
 /// Render a rich-text array to markdown with formatting applied.
@@ -37,7 +38,17 @@ fn convert_item(item: &Json, mentions: Option<&dyn MentionSink>) -> String {
     };
 
     // Annotations (inline styles); equations render as math already.
+    // Markers next to a space do not open or close emphasis, and Notion
+    // includes the space typed after a styled word, so the outer whitespace
+    // stays outside of them.
+    let content = text.trim().to_string();
+    if content.is_empty() {
+        return text;
+    }
     if item_type != "equation" {
+        let lead = text[..text.len() - text.trim_start().len()].to_string();
+        let tail = text[text.trim_end().len()..].to_string();
+        text = content;
         let annotations = model::object_of(item, "annotations");
         let flag = |key: &str| {
             annotations
@@ -45,14 +56,15 @@ fn convert_item(item: &Json, mentions: Option<&dyn MentionSink>) -> String {
                 .and_then(Value::as_bool)
                 .unwrap_or(false)
         };
+        // Innermost: a marker inside a code span is literal text.
+        if flag("code") {
+            text = code_span(&text);
+        }
         if flag("bold") {
             text = format!("**{text}**");
         }
         if flag("italic") {
             text = format!("*{text}*");
-        }
-        if flag("code") {
-            text = format!("`{text}`");
         }
         if flag("strikethrough") {
             text = format!("~~{text}~~");
@@ -63,6 +75,7 @@ fn convert_item(item: &Json, mentions: Option<&dyn MentionSink>) -> String {
         if model::string_of(annotations, "color").contains("background") {
             text = format!("=={text}==");
         }
+        text = format!("{lead}{text}{tail}");
     }
 
     // External links wrap the styled text.
@@ -79,6 +92,45 @@ fn convert_item(item: &Json, mentions: Option<&dyn MentionSink>) -> String {
     text
 }
 
+/// A code span whose fence is longer than any backtick run inside it.
+fn code_span(text: &str) -> String {
+    let longest = longest_backtick_run(text);
+    let fence = "`".repeat(longest + 1);
+    // A space keeps a backtick at either end apart from the fence; the
+    // renderer strips it again.
+    let pad = if longest > 0 { " " } else { "" };
+    format!("{fence}{pad}{text}{pad}{fence}")
+}
+
+/// Length of the longest run of backticks in `text`.
+pub(crate) fn longest_backtick_run(text: &str) -> usize {
+    text.split(|c| c != '`').map(str::len).max().unwrap_or(0)
+}
+
+/// A page or database mention: a placeholder for the post pass, recorded
+/// with the title and link Notion sent, which is all there is to show when
+/// the target was not shared or not imported.
+fn page_mention(kind: &str, id: &str, item: &Json, mentions: Option<&dyn MentionSink>) -> String {
+    let title = match model::string_of(item, "plain_text") {
+        t if t.trim().is_empty() => "Untitled".to_string(),
+        t => t,
+    };
+    let href = model::string_of(item, "href");
+    let fallback = if href.is_empty() {
+        title
+    } else {
+        let label = title.replace('[', "\\[").replace(']', "\\]");
+        format!("[{label}]({href})")
+    };
+    if id.is_empty() {
+        return fallback;
+    }
+    if let Some(sink) = mentions {
+        sink.record_mention(id, &fallback);
+    }
+    placeholder(kind, id)
+}
+
 fn convert_mention(item: &Json, mentions: Option<&dyn MentionSink>) -> String {
     let mention = model::object_of(item, "mention");
     if mention.is_null() {
@@ -88,17 +140,11 @@ fn convert_mention(item: &Json, mentions: Option<&dyn MentionSink>) -> String {
     match mention_type.as_str() {
         "database" => {
             let id = model::string_of(model::object_of(mention, "database"), "id");
-            if let Some(sink) = mentions {
-                sink.record_mention(&id);
-            }
-            placeholder("NOTION_DB", &id)
+            page_mention("NOTION_DB", &id, item, mentions)
         }
         "page" => {
             let id = model::string_of(model::object_of(mention, "page"), "id");
-            if let Some(sink) = mentions {
-                sink.record_mention(&id);
-            }
-            placeholder("NOTION_PAGE", &id)
+            page_mention("NOTION_PAGE", &id, item, mentions)
         }
         "date" => {
             let date = model::object_of(mention, "date");
@@ -263,8 +309,8 @@ mod tests {
     #[derive(Default)]
     struct Collector(std::cell::RefCell<Vec<String>>);
     impl MentionSink for Collector {
-        fn record_mention(&self, id: &str) {
-            self.0.borrow_mut().push(id.to_string());
+        fn record_mention(&self, id: &str, fallback: &str) {
+            self.0.borrow_mut().push(format!("{id}={fallback}"));
         }
     }
 
@@ -278,7 +324,50 @@ mod tests {
         let sink = Collector::default();
         let markdown = convert_rich_text(&[item], Some(&sink));
         assert_eq!(markdown, "[[NOTION_PAGE:abc-123]]");
-        assert_eq!(sink.0.into_inner(), vec!["abc-123"]);
+        assert_eq!(sink.0.into_inner(), vec!["abc-123=A page"]);
+    }
+
+    #[test]
+    fn a_mention_keeps_its_title_and_link_as_a_fallback() {
+        let mut item = serde_json::json!({
+            "type": "mention",
+            "mention": { "type": "database", "database": { "id": "abc-123" } },
+            "plain_text": "Plan [b]",
+            "href": "https://www.notion.so/abc123"
+        });
+        let sink = Collector::default();
+        convert_rich_text(&[item.clone()], Some(&sink));
+        assert_eq!(
+            sink.0.into_inner(),
+            vec!["abc-123=[Plan \\[b\\]](https://www.notion.so/abc123)"]
+        );
+        // Without an id there is nothing to resolve later.
+        item["mention"]["database"] = serde_json::json!({});
+        assert_eq!(
+            convert_rich_text(&[item], None),
+            "[Plan \\[b\\]](https://www.notion.so/abc123)"
+        );
+    }
+
+    #[test]
+    fn markers_wrap_words_and_code_is_innermost() {
+        let styled = |content: &str, keys: &[&str]| {
+            let mut item = text(content);
+            for key in keys {
+                item["annotations"][*key] = serde_json::Value::Bool(true);
+            }
+            item
+        };
+        let md = |items: &[Json]| convert_rich_text(items, None);
+        assert_eq!(md(&[styled("code", &["bold", "code"])]), "**`code`**");
+        assert_eq!(
+            md(&[styled("Bold ", &["bold"]), text("then")]),
+            "**Bold** then"
+        );
+        assert_eq!(md(&[styled(" a ", &["italic", "code"])]), " *`a`* ");
+        assert_eq!(md(&[styled("  ", &["bold", "code"])]), "  ");
+        assert_eq!(md(&[styled("a`b", &["code"])]), "`` a`b ``");
+        assert_eq!(md(&[styled("``", &["code"])]), "``` `` ```");
     }
 
     #[test]

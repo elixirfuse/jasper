@@ -221,7 +221,8 @@ The status-bar sync button opens a menu with **Sync now**, **Pause** or
 - **Deleted files** lists what any device deleted, as far back as the history
   goes. **Restore** brings a file back as it was just before the deletion.
 - **The sync log** says what each cycle did, in your language, with one line
-  per failure. Up to 500 lines are kept.
+  per failure. Cycles in a row that did the same share a line, and so does a
+  failure that repeats. Up to 500 lines are kept.
 
 ### Keeping the history bounded
 
@@ -247,6 +248,10 @@ nothing is checked out.
 - Two devices can push at once. The second push is rejected. Its writes are
   replayed on top of the first and pushed again. Every key has one writer, so
   the two never disagree about a value.
+- A push or a fetch is given up on after two minutes without progress, not
+  after a fixed time: the first push of a large vault can take long. An hour
+  is the most one may take. Stopping sync ends one that has already run for
+  two minutes; what was not pushed goes out on the next start.
 - The **readable copy** keeps every synced file at its real path. That lets
   the notes be browsed on the hosting site. A file is removed from the copy
   when it is deleted.

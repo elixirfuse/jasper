@@ -36,6 +36,8 @@ pub struct VersionInfo {
     pub mtime: u64,
     pub size: u64,
     pub deleted: bool,
+    /// The version this one replaced, as far as its writer knew.
+    pub prev: Option<String>,
     /// Set on the first version after a rename: the name it moved from.
     pub prev_path: Option<String>,
 }
@@ -188,8 +190,24 @@ fn head(store: &dyn ObjectStore, path: &str, dev: &str, id: &str) -> Option<Vers
         mtime: header.mtime,
         size: header.size,
         deleted: header.deleted,
+        prev: header.prev,
         prev_path: header.prev_path,
     })
+}
+
+/// The version a deleted file held when it was deleted, from its history with
+/// the newest first: the one the deletion says it replaced. The text that
+/// lost a conflict is stored as a later version than the one that won, so the
+/// next version down can be one the file never held. That one is still the
+/// best guess when the deletion names none, or one that is gone.
+pub fn before_deletion(versions: &[VersionInfo]) -> Option<&VersionInfo> {
+    let replaced = versions
+        .iter()
+        .find(|v| v.deleted)
+        .and_then(|deletion| deletion.prev.as_deref());
+    let mut kept = versions.iter().filter(|v| !v.deleted);
+    let newest = kept.clone().next();
+    kept.find(|v| Some(v.id.as_str()) == replaced).or(newest)
 }
 
 /// A version's content. Unlike a listing this must be exact: the bytes go

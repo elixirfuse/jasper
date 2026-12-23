@@ -2,7 +2,7 @@
 
 use std::process::Command;
 
-use super::super::harness::{round_trip, Device};
+use super::super::harness::{ran, round_trip, Device};
 use super::super::store::ObjectStore;
 use super::*;
 
@@ -472,5 +472,287 @@ impl GitStore {
         run(&["push", "--quiet", "origin", &to], b"", &[]);
         self.refresh().unwrap();
         commit
+    }
+}
+
+/// A version key as long as real ones get: 93 bytes.
+fn version_key_of(path: &str) -> String {
+    let id = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    super::super::keys::version_key("0123456789abcdef", &super::super::keys::path_key(path), id)
+}
+
+#[test]
+fn a_missing_object_with_a_long_key_is_missing_and_not_an_error() {
+    let Some(lab) = lab() else { return };
+    let a = store(&lab, "a");
+    a.put(INDEX, b"first").unwrap();
+    a.flush().unwrap();
+    let long = format!("notes/{}.md", "long name ".repeat(20).trim_end());
+    for key in [version_key_of("notes/a longer name than most.md"), long] {
+        assert_eq!(a.get(&key).unwrap(), None, "{key}");
+        assert_eq!(a.get_head(&key, 16).unwrap(), None, "{key}");
+        a.delete(&key).unwrap();
+        assert!(a.lock().pending.is_empty(), "{key}");
+    }
+}
+
+/// A device was away while a second and a third one edited its note in turn:
+/// the version between is looked for under every device.
+#[test]
+fn a_device_that_was_away_gets_an_edit_made_on_top_of_an_edit() {
+    const LONG: &str = "notes/a name as long as names get in practice.md";
+    let Some(lab) = lab() else { return };
+    let stores = [store(&lab, "a"), store(&lab, "b"), store(&lab, "c")];
+    let [a_store, b_store, c_store] = &stores;
+    let (mut a, mut b, mut c) = (Device::new("A"), Device::new("B"), Device::new("C"));
+    a.write(LONG, "one\n");
+    ran(a.sync(a_store));
+    ran(b.sync(b_store));
+    ran(c.sync(c_store));
+    c.advance(1_000);
+    c.write(LONG, "one\ntwo\n");
+    ran(c.sync(c_store));
+    ran(b.sync(b_store));
+    b.advance(60_000);
+    b.write(LONG, "one\ntwo\nthree\n");
+    ran(b.sync(b_store));
+    let report = ran(a.sync(a_store));
+    assert_eq!(
+        (report.failed, report.downloaded),
+        (0, 1),
+        "{:?}",
+        a.state.log
+    );
+    assert_eq!(a.text(LONG), "one\ntwo\nthree\n");
+}
+
+/// Its messages are read, so they have to be in the language they are
+/// compared with. The variables are looked at on the command: setting them
+/// for this process would race every other test.
+#[test]
+fn git_is_asked_to_speak_english_whatever_the_user_speaks() {
+    let Some(lab) = lab() else { return };
+    let command = store(&lab, "a").command();
+    let value = |name: &str| {
+        command
+            .get_envs()
+            .find(|(key, _)| *key == name)
+            .and_then(|(_, value)| value)
+            .map(|value| value.to_string_lossy().into_owned())
+    };
+    assert_eq!(value("LC_ALL").as_deref(), Some("C"));
+    assert_eq!(value("LANG"), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_push_the_server_refuses_says_what_the_server_said() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(lab) = lab() else { return };
+    let hook = lab.dir.path().join("origin.git/hooks/pre-receive");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    // The number must not make it a credential problem.
+    let script = "#!/bin/sh\necho 'secret 403 not found in the vault' >&2\nexit 1\n";
+    std::fs::write(&hook, script).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let a = store(&lab, "a");
+    a.put("notes/a.md", b"x").unwrap();
+    let Err(StoreError::Io(message)) = a.flush() else {
+        panic!("the push went through");
+    };
+    assert!(message.contains("pre-receive hook declined"), "{message}");
+    assert!(
+        message.contains("secret 403 not found in the vault"),
+        "{message}"
+    );
+}
+
+fn commits(lab: &Lab) -> String {
+    let counted = Command::new(git_program())
+        .args(["-C", &lab.remote.url, "rev-list", "--count", "main"])
+        .output()
+        .unwrap();
+    String::from_utf8(counted.stdout).unwrap().trim().to_owned()
+}
+
+/// The readable copy a download writes is the one the other device pushed.
+#[test]
+fn a_download_does_not_push_a_commit_that_changes_nothing() {
+    let Some(lab) = lab() else { return };
+    let (a_store, b_store) = (store(&lab, "a"), store(&lab, "b"));
+    let (mut a, mut b) = (Device::new("Laptop"), Device::new("Phone"));
+    for device in [&mut a, &mut b] {
+        device.settings.remote = super::super::state::RemoteConfig::Git {
+            url: lab.remote.url.clone(),
+            branch: "main".into(),
+            mirror: true,
+        };
+    }
+    a.write("notes/a.md", "one\n");
+    ran(a.sync(&a_store));
+    ran(b.sync(&b_store));
+    a.write("notes/a.md", "one\ntwo\n");
+    ran(a.sync(&a_store));
+    let before = commits(&lab);
+    assert_eq!(ran(b.sync(&b_store)).downloaded, 1);
+    assert_eq!(commits(&lab), before);
+    assert!(b_store.lock().pending.is_empty());
+    assert_eq!(b_store.pending_commit().unwrap(), None);
+    // Real changes still go out.
+    b.write("notes/b.md", "b\n");
+    ran(b.sync(&b_store));
+    assert_eq!(ran(a.sync(&a_store)).downloaded, 1);
+}
+
+// ── a slow line ─────────────────────────────────────────────────────────
+
+/// A store that reaches the origin through `script`, which stands in for
+/// ssh: it is run as `script host "git-upload-pack '/path'"`.
+#[cfg(unix)]
+fn over_ssh(lab: &Lab, name: &str, script: &str) -> GitStore {
+    use std::os::unix::fs::PermissionsExt;
+    let program = lab.dir.path().join(format!("{name}-ssh"));
+    // Git asks an ssh it does not know whether it is OpenSSH, with `-G`.
+    let script = format!("#!/bin/sh\n[ \"$1\" = -G ] && exit 1\n{script}\n");
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let remote = GitRemote {
+        url: format!("ssh://localhost{}", lab.remote.url),
+        branch: "main".into(),
+    };
+    let store = GitStore::open(&lab.dir.path().join(name), &remote, name).unwrap();
+    let program = program.to_string_lossy();
+    store
+        .git(&["config", "core.sshCommand", &program], b"", 0)
+        .unwrap();
+    store
+}
+
+/// Passes on 20 kB every fifth of a second.
+#[cfg(unix)]
+const SLOW: &str = r#"
+part=$0.$$
+slow() {
+  while dd bs=20000 count=1 2>/dev/null >"$part" && [ -s "$part" ]; do
+    cat "$part"
+    sleep 0.2
+  done
+  rm -f "$part"
+}
+"#;
+
+/// 40 files of 20 kB that do not compress: at least 8 seconds of [`SLOW`].
+#[cfg(unix)]
+fn put_much(store: &GitStore) {
+    for i in 0..40 {
+        let mut bytes = vec![0u8; 20_000];
+        getrandom::fill(&mut bytes).unwrap();
+        store.put(&format!("i/{i}.png"), &bytes).unwrap();
+    }
+}
+
+#[cfg(unix)]
+const STALL: Duration = Duration::from_secs(3);
+
+#[cfg(unix)]
+#[test]
+fn a_slow_push_that_makes_progress_is_not_cut_off() {
+    let Some(lab) = lab() else { return };
+    let mut a = over_ssh(&lab, "a", &format!("{SLOW}slow | eval \"$2\""));
+    a.patience.stall = STALL;
+    put_much(&a);
+    let started = Instant::now();
+    a.flush().unwrap();
+    assert!(started.elapsed() > STALL, "too fast to say anything");
+    let b = store(&lab, "b");
+    b.refresh().unwrap();
+    assert_eq!(b.list("i/").unwrap().len(), 40);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_slow_fetch_that_makes_progress_is_not_cut_off() {
+    let Some(lab) = lab() else { return };
+    let a = store(&lab, "a");
+    put_much(&a);
+    a.flush().unwrap();
+    let mut b = over_ssh(&lab, "b", &format!("{SLOW}eval \"$2\" | slow"));
+    b.patience.stall = STALL;
+    // Git says nothing while it unpacks this few files, so the first attempt
+    // is given up on. The next one is not, and there is no third.
+    assert_eq!(b.refresh(), Err(StoreError::Io(TOO_SLOW.into())));
+    let started = Instant::now();
+    b.refresh().unwrap();
+    assert!(started.elapsed() > STALL, "too fast to say anything");
+    assert_eq!(b.list("i/").unwrap().len(), 40);
+}
+
+/// Progress or not, sync that was told to stop does not go on for an hour.
+#[cfg(unix)]
+#[test]
+fn a_long_push_ends_when_sync_is_stopped_and_goes_out_later() {
+    let Some(lab) = lab() else { return };
+    let stop = Arc::new(AtomicBool::new(true));
+    let mut a = over_ssh(&lab, "a", &format!("{SLOW}slow | eval \"$2\"")).until(stop);
+    a.patience.stall = Duration::from_secs(1);
+    put_much(&a);
+    let started = Instant::now();
+    assert_eq!(a.flush(), Err(StoreError::Io(CLOSED.into())));
+    assert!(started.elapsed() < Duration::from_secs(6));
+    drop(a);
+    let a = store(&lab, "a");
+    a.refresh().unwrap();
+    assert!(a.lock().pending.is_empty());
+    assert_eq!(a.list("i/").unwrap().len(), 40);
+    // One that is done in time is let finish: the last edits get out.
+    let a = store(&lab, "a").until(Arc::new(AtomicBool::new(true)));
+    a.put("notes/last.md", b"x").unwrap();
+    a.flush().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_transfer_that_hangs_is_ended_with_everything_it_started() {
+    let Some(lab) = lab() else { return };
+    let pid_file = lab.dir.path().join("pid");
+    let script = format!("echo $$ >'{}'\nsleep 60", pid_file.display());
+    let mut a = over_ssh(&lab, "a", &script);
+    a.patience.stall = Duration::from_secs(2);
+    let error = a.refresh().unwrap_err().to_string();
+    assert_eq!(error, "git did not finish in time");
+    let pid = std::fs::read_to_string(&pid_file).unwrap();
+    let alive = || {
+        let asked = Command::new("kill").args(["-0", pid.trim()]).output();
+        asked.unwrap().status.success()
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while alive() {
+        assert!(Instant::now() < deadline, "the helper was left running");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn the_progress_git_prints_is_not_read_as_an_error() {
+    let printed = "Enumerating objects: 403, done.\n\
+        Counting objects:  40% (403/1000)\rCounting objects: 100% (1000/1000), done.\n\
+        Delta compression using up to 8 threads\n\
+        Writing objects:  40% (403/1000), 1.2 MiB | 401.00 KiB/s\r\
+        Total 1000 (delta 401), reused 0 (delta 0), pack-reused 0 (from 0)\n\
+        remote: Enumerating objects: 40\rremote: Enumerating objects: 403, done.        \n\
+        remote: Total 403 (delta 1), reused 0 (delta 0)        \n\
+        fatal: the remote end hung up unexpectedly\n";
+    let left = without_progress(printed);
+    assert_eq!(left, "fatal: the remote end hung up unexpectedly");
+    assert!(matches!(classify(&left), StoreError::Io(_)));
+    // Errors that carry a number are still there.
+    for error in [
+        "fatal: unable to access 'https://x.org/r.git/': The requested URL returned error: 403",
+        "error: RPC failed; HTTP 403 curl 22 The requested URL returned error: 403",
+        "The requested URL returned error: 401",
+        "remote: Permission to u/r.git denied to u.\nfatal: error 403",
+    ] {
+        assert_eq!(without_progress(error), error);
+        assert_eq!(classify(error), StoreError::Unauthorized);
     }
 }

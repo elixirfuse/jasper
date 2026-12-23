@@ -13,20 +13,28 @@ use super::super::store::{
 };
 use super::{
     classify, create_new, decode, io, parse_entries, read_prefix, wait, Finished, GitStore,
-    EMPTY_TREE, MAX_CAPTURE, MAX_LISTING, NETWORK_TIMEOUT, PENDING_REF, PUSH_ATTEMPTS, SCRATCH_IDS,
-    TIMEOUT,
+    EMPTY_TREE, MAX_CAPTURE, MAX_LISTING, PENDING_REF, PUSH_ATTEMPTS, SCRATCH_IDS, TIMEOUT,
+    TOO_SLOW,
 };
 
 impl GitStore {
     /// Bring the remote branch's commit up to date.
     fn fetch(&self) -> Result<(), StoreError> {
-        match self.execute(
-            &["fetch", "--quiet", "origin"],
-            b"",
-            0,
-            NETWORK_TIMEOUT,
-            &[],
-        ) {
+        // Git unpacks fewer than 100 objects without a word about it, however
+        // large they are: over a slow line that looks like a hang. Told to
+        // keep them as a pack it does say. Not on every fetch, as each one
+        // then leaves a pack, and git tidies those up by repacking them all.
+        let slow = self.slow_fetch.load(Ordering::Relaxed);
+        let keep: &[&str] = if slow {
+            &["-c", "fetch.unpackLimit=1"]
+        } else {
+            &[]
+        };
+        let fetched = self.transfer(&[keep, &["fetch", "--progress", "origin"]].concat(), 0);
+        if matches!(&fetched, Err(StoreError::Io(why)) if why == TOO_SLOW) {
+            self.slow_fetch.store(true, Ordering::Relaxed);
+        }
+        match fetched {
             Ok(done) if done.ok => {}
             // A repository with nothing pushed to it yet has no such branch.
             Ok(done) if done.stderr.contains("couldn't find remote ref") => {}
@@ -61,7 +69,8 @@ impl GitStore {
         let out = self.git(
             &["cat-file", "--batch-check"],
             format!("{tree}:{key}\n").as_bytes(),
-            128,
+            // For an object that is not there git repeats the whole name.
+            key.len() + 256,
         )?;
         let text = decode(out);
         let mut fields = text.split_whitespace();
@@ -140,7 +149,7 @@ impl GitStore {
     }
 
     /// The commit left unpushed by an earlier run, if there is one.
-    fn pending_commit(&self) -> Result<Option<String>, StoreError> {
+    pub(super) fn pending_commit(&self) -> Result<Option<String>, StoreError> {
         Ok(self
             .git(&["rev-parse", "--verify", "--quiet", PENDING_REF], b"", 64)
             .ok()
@@ -197,9 +206,10 @@ impl GitStore {
 
     /// Build the remote tree with the pending writes applied and commit it
     /// on top of `head`. The commit is recorded as pending before it is
-    /// pushed anywhere.
-    fn commit_pending(&self, head: Option<&str>) -> Result<String, StoreError> {
-        let tree = self.tree(head)?;
+    /// pushed anywhere. `None` when the writes leave the tree as it is: the
+    /// readable copy of a download is the file the other device pushed.
+    fn commit_pending(&self, head: Option<&str>) -> Result<Option<String>, StoreError> {
+        let before = self.tree(head)?;
         let scratch = self.dir.join("jasper-scratch");
         std::fs::create_dir_all(&scratch).map_err(io)?;
         let index = scratch.join(format!(
@@ -214,7 +224,7 @@ impl GitStore {
         // runs commands, and another thread may add writes meanwhile.
         let pending = self.lock().pending.clone();
         let built = (|| {
-            self.git_env(&["read-tree", &tree], b"", &index_env)?;
+            self.git_env(&["read-tree", &before], b"", &index_env)?;
             // `mode SP sha TAB path NUL`: the NUL keeps any path intact.
             let mut feed: Vec<u8> = Vec::new();
             for (key, change) in &pending {
@@ -231,6 +241,9 @@ impl GitStore {
         })();
         let _ = std::fs::remove_file(&index);
         let tree = decode(built?).trim().to_owned();
+        if tree == before {
+            return Ok(None);
+        }
 
         let mut args: Vec<String> = vec![
             "-c".into(),
@@ -251,45 +264,52 @@ impl GitStore {
         }
         self.git(&["update-ref", PENDING_REF, &commit], b"", 0)?;
         self.lock().recovered = Some(commit.clone());
-        Ok(commit)
+        Ok(Some(commit))
     }
 
     /// Push the pending writes. A rejection means another device pushed in
     /// between: its tree becomes the base and the same writes go on top.
     fn push_pending(&self) -> Result<(), StoreError> {
+        let mut refused = None;
         for attempt in 0..PUSH_ATTEMPTS {
             if attempt > 0 {
                 self.fetch()?;
             }
             let head = self.current_head()?;
-            let commit = self.commit_pending(head.as_deref())?;
+            let Some(commit) = self.commit_pending(head.as_deref())? else {
+                return self.pushed(head);
+            };
             let target = format!("{commit}:refs/heads/{}", self.branch);
-            let pushed: Finished = self.execute(
-                &["push", "--porcelain", "--quiet", "origin", &target],
-                b"",
+            let pushed: Finished = self.transfer(
+                &["push", "--porcelain", "--progress", "origin", &target],
                 MAX_CAPTURE,
-                NETWORK_TIMEOUT,
-                &[],
             )?;
-            // A refused push is reported as a line starting `!\t`.
-            let rejected = pushed
-                .stdout
-                .split(|b| *b == b'\n')
-                .any(|line| line.starts_with(b"!\t"));
-            if pushed.ok && !rejected {
-                self.git(&["update-ref", &self.remote_ref, &commit], b"", 0)?;
-                self.git(&["update-ref", "-d", PENDING_REF], b"", 0)?;
-                let mut state = self.lock();
-                state.pending.clear();
-                state.recovered = None;
-                state.head = Some(commit);
-                return Ok(());
-            }
-            if !rejected {
-                return Err(classify(&pushed.stderr));
+            // A refused push is reported as a line `!\t<refs>\t<why>`.
+            let stdout = decode(pushed.stdout);
+            let rejected = stdout.lines().rfind(|line| line.starts_with("!\t"));
+            match rejected {
+                None if pushed.ok => {
+                    self.git(&["update-ref", &self.remote_ref, &commit], b"", 0)?;
+                    return self.pushed(Some(commit));
+                }
+                None => return Err(classify(&pushed.stderr)),
+                Some(line) => refused = refusal(line, &pushed.stderr),
             }
         }
-        Err(io("another device keeps pushing first"))
+        Err(refused.unwrap_or_else(|| io("another device keeps pushing first")))
+    }
+
+    /// Everything written is on the remote, whose branch is now at `head`.
+    fn pushed(&self, head: Option<String>) -> Result<(), StoreError> {
+        // Without the check a push would fail over a commit never made.
+        if self.pending_commit()?.is_some() {
+            self.git(&["update-ref", "-d", PENDING_REF], b"", 0)?;
+        }
+        let mut state = self.lock();
+        state.pending.clear();
+        state.recovered = None;
+        state.head = head;
+        Ok(())
     }
 
     /// The object at `key`, with the pending writes applied: its first
@@ -440,6 +460,23 @@ impl ObjectStore for GitStore {
         }
         self.push_pending()
     }
+}
+
+/// The server's own reason for refusing a push, when that is what happened: a
+/// hook, a protected branch, a file it does not take. Not told apart from
+/// here is a race on the server between two pushes, which it words the same
+/// way, so this too is only said once trying again did not help. The text is
+/// the server's and never searched for hints as [`classify`] does.
+fn refusal(line: &str, stderr: &str) -> Option<StoreError> {
+    let why = line.rsplit('\t').next()?;
+    if !why.contains("[remote rejected]") {
+        return None;
+    }
+    let said = stderr.lines().filter(|line| line.starts_with("remote:"));
+    let all: Vec<&str> = std::iter::once(why)
+        .chain(said.map(str::trim_end))
+        .collect();
+    Some(io(all.join("\n").chars().take(600).collect::<String>()))
 }
 
 fn is_sha(text: &str) -> bool {

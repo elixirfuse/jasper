@@ -160,6 +160,14 @@ fn classify_throttles_a_file_that_changed_right_after_a_sync() {
         ),
         changed(NOW - 60_000)
     );
+    // Synced while the clock was days ahead: that is not a moment ago.
+    b.synced_ms = NOW + 3 * 24 * 60 * 60 * 1000;
+    let edited = stat("a.md", 5, NOW - 60_000);
+    assert_eq!(
+        classify(Some(&edited), Some(&b), 100, NOW, false),
+        changed(NOW - 60_000)
+    );
+    assert_eq!(classify(None, Some(&b), 100, NOW, false), Local::Missing);
     // A big file waits 30 seconds.
     b.synced_ms = NOW - 25_000;
     assert_eq!(

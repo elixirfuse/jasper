@@ -12,9 +12,10 @@
 //! [`runner_thread`] is the loop itself; this file is what a session holds
 //! and what commands say to it.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -45,7 +46,8 @@ const SWEEP_BUDGET: usize = 200;
 const SWEEP_EVERY_MS: u64 = 60 * 60 * 1000;
 const MAX_DELETED: usize = 2000;
 /// How long the engine's own writes are remembered, to tell them from the
-/// user's changes when the watcher reports them.
+/// user's changes when the watcher reports them. Usually it does within a
+/// second, and that ends it.
 const OWN_WINDOW: Duration = Duration::from_secs(60);
 /// The on-disk state is refreshed at least this often, so "last synced" is
 /// not far behind after a restart.
@@ -65,8 +67,27 @@ enum Message {
     Stop,
 }
 
+/// The thread's end of the queue.
+struct Inbox {
+    messages: Receiver<Message>,
+    /// Set while a [`Message::Changed`] waits in the queue.
+    change_queued: Arc<AtomicBool>,
+}
+
+impl Inbox {
+    fn recv_timeout(&self, timeout: Duration) -> Result<Message, RecvTimeoutError> {
+        let message = self.messages.recv_timeout(timeout)?;
+        // Cleared before the thread acts on it, so that a change made from
+        // here on is news again.
+        if matches!(message, Message::Changed) {
+            self.change_queued.store(false, Ordering::SeqCst);
+        }
+        Ok(message)
+    }
+}
+
 struct Context {
-    receiver: Receiver<Message>,
+    receiver: Inbox,
     stop: Arc<AtomicBool>,
     /// Paths the engine wrote, with when.
     own: Arc<Mutex<Vec<(String, Instant)>>>,
@@ -101,6 +122,7 @@ pub struct SyncSlots {
 
 struct Running {
     sender: SyncSender<Message>,
+    change_queued: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     own: Arc<Mutex<Vec<(String, Instant)>>>,
     shared: Arc<Shared>,
@@ -110,7 +132,7 @@ struct Running {
 
 /// What a sync thread is started with, apart from the vault it works on.
 struct Parts {
-    receiver: Receiver<Message>,
+    receiver: Inbox,
     stop: Arc<AtomicBool>,
     own: Arc<Mutex<Vec<(String, Instant)>>>,
     shared: Arc<Shared>,
@@ -154,12 +176,16 @@ impl SyncSlots {
     fn launch(&self, dir: PathBuf, body: impl FnOnce(Parts) + Send + 'static) {
         self.stop();
         let earlier = self.take_retired();
-        let (sender, receiver) = std::sync::mpsc::sync_channel(32);
+        let (sender, messages) = std::sync::mpsc::sync_channel(32);
+        let change_queued = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
         let own = Arc::new(Mutex::new(Vec::new()));
         let shared = Arc::new(Shared::default());
         let parts = Parts {
-            receiver,
+            receiver: Inbox {
+                messages,
+                change_queued: Arc::clone(&change_queued),
+            },
             stop: Arc::clone(&stop),
             own: Arc::clone(&own),
             shared: Arc::clone(&shared),
@@ -178,6 +204,7 @@ impl SyncSlots {
             .ok();
         *self.running.lock().unwrap_or_else(|e| e.into_inner()) = thread.map(|thread| Running {
             sender,
+            change_queued,
             stop,
             own,
             shared,
@@ -234,12 +261,21 @@ impl SyncSlots {
         own.retain(|(_, at)| now.duration_since(*at) < OWN_WINDOW);
         // The watcher reports everything, `.jasper/workspace.json` on every
         // tab switch included. Only a path that can sync is worth a cycle.
-        if paths
-            .iter()
-            .map(AsRef::as_ref)
-            .any(|path| super::keys::is_syncable(path) && !own.iter().any(|(rel, _)| rel == path))
-        {
-            let _ = running.sender.try_send(Message::Changed);
+        let paths = || paths.iter().map(AsRef::as_ref);
+        let news = paths()
+            .any(|path| super::keys::is_syncable(path) && !own.iter().any(|(rel, _)| rel == path));
+        // A write answers for one report. The next one is the user, who may
+        // well edit a note the moment it arrives.
+        let reported: HashSet<&str> = paths().collect();
+        own.retain(|(rel, _)| !reported.contains(rel.as_str()));
+        // One waiting notice says it all. A cycle can take minutes, and the
+        // thread reads nothing meanwhile: a notice for every save would fill
+        // the queue, and a pause sent then would be lost.
+        if news && !running.change_queued.swap(true, Ordering::SeqCst) {
+            let sent = running.sender.try_send(Message::Changed);
+            if sent.is_err() {
+                running.change_queued.store(false, Ordering::SeqCst);
+            }
         }
     }
 

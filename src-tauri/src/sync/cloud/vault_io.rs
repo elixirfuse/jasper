@@ -11,7 +11,9 @@ use std::time::Instant;
 
 use tauri::AppHandle;
 
-use super::io::{scanned_stat, stat_of, walk_folder, IoError, LocalStat, VaultIo, CLOSED, MOVED};
+use super::io::{
+    is_listed, scanned_stat, stat_of, walk_folder, IoError, LocalStat, VaultIo, CLOSED, MOVED,
+};
 use super::keys::{is_markdown, SyncFilter};
 use crate::commands::helpers::{mutate_and_record, run_mutation, submit_mutation};
 use crate::session::VaultSession;
@@ -140,6 +142,13 @@ impl VaultIo for SessionIo {
 
     fn stat(&self, rel: &str) -> Result<Option<LocalStat>, String> {
         self.lookup(rel)
+    }
+
+    fn listed(&self, rel: &str) -> Result<bool, String> {
+        if !self.open() {
+            return Err(CLOSED.into());
+        }
+        is_listed(&self.root, rel)
     }
 
     fn read(&self, rel: &str, max: u64) -> Result<Vec<u8>, IoError> {

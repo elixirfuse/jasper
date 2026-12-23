@@ -133,7 +133,7 @@ fn only_a_file_that_syncs_wakes_the_thread() {
     let slots = SyncSlots::default();
     let (seen, changes) = std::sync::mpsc::channel();
     slots.launch(PathBuf::from("a"), move |parts: Parts| {
-        while let Ok(message) = parts.receiver.recv() {
+        while let Ok(message) = parts.receiver.recv_timeout(Duration::from_secs(10)) {
             match message {
                 Message::Changed => seen.send(()).unwrap(),
                 Message::Stop => break,
@@ -148,6 +148,64 @@ fn only_a_file_that_syncs_wakes_the_thread() {
         "a settings file woke the sync"
     );
     slots.changed(&[".jasper/workspace.json", "notes/a.md"]);
+    assert!(changes.recv_timeout(Duration::from_secs(10)).is_ok());
+    slots.stop_and_wait();
+}
+
+/// A cycle can last minutes, and the thread reads nothing until it ends.
+/// What the user asks for meanwhile must not be crowded out by edits.
+#[test]
+fn a_pause_arrives_however_many_changes_came_before_it() {
+    let slots = SyncSlots::default();
+    let (cycle_ends, wait) = std::sync::mpsc::channel::<()>();
+    let (seen, said) = std::sync::mpsc::channel();
+    slots.launch(PathBuf::from("a"), move |parts: Parts| {
+        wait.recv().unwrap();
+        while let Ok(message) = parts.receiver.recv_timeout(Duration::from_secs(10)) {
+            match message {
+                Message::Changed => seen.send("changed").unwrap(),
+                Message::Pause(true) => seen.send("pause").unwrap(),
+                Message::Stop => break,
+                _ => {}
+            }
+        }
+    });
+    for _ in 0..100 {
+        slots.changed(&["notes/a.md"]);
+    }
+    slots.pause(true);
+    cycle_ends.send(()).unwrap();
+    let next = || said.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!([next(), next()], ["changed", "pause"]);
+    // And the next change is news again.
+    slots.changed(&["notes/a.md"]);
+    assert_eq!(next(), "changed");
+    slots.stop_and_wait();
+}
+
+/// The echo of a download is not news; the edit made right after it is.
+#[test]
+fn a_file_sync_wrote_is_passed_over_once_and_not_for_a_minute() {
+    let slots = SyncSlots::default();
+    let (seen, changes) = std::sync::mpsc::channel();
+    let (ready, is_ready) = std::sync::mpsc::channel();
+    slots.launch(PathBuf::from("a"), move |parts: Parts| {
+        let written = ("notes/a.md".to_owned(), Instant::now());
+        parts.own.lock().unwrap().push(written);
+        ready.send(()).unwrap();
+        while let Ok(message) = parts.receiver.recv_timeout(Duration::from_secs(10)) {
+            match message {
+                Message::Changed => seen.send(()).unwrap(),
+                Message::Stop => break,
+                _ => {}
+            }
+        }
+    });
+    is_ready.recv().unwrap();
+    // One write can be reported as created and modified in one go.
+    slots.changed(&["notes/a.md", "notes/a.md"]);
+    assert!(changes.recv_timeout(Duration::from_millis(200)).is_err());
+    slots.changed(&["notes/a.md"]);
     assert!(changes.recv_timeout(Duration::from_secs(10)).is_ok());
     slots.stop_and_wait();
 }

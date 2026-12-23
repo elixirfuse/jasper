@@ -53,6 +53,9 @@ pub trait VaultIo: Send + Sync {
 
     fn stat(&self, rel: &str) -> Result<Option<LocalStat>, String>;
 
+    /// Whether a scan would list a file under exactly this name now.
+    fn listed(&self, rel: &str) -> Result<bool, String>;
+
     /// A file's bytes, refusing anything above `max`.
     fn read(&self, rel: &str, max: u64) -> Result<Vec<u8>, IoError>;
 
@@ -133,6 +136,40 @@ pub(crate) fn scanned_stat(root: &Path, rel: &str) -> Result<Option<LocalStat>, 
         })),
         _ => Err("something that is not a file is in the way".into()),
     }
+}
+
+/// Whether [`walk_folder`] would come across a file named `rel`. A link or a
+/// folder in its place is no file. The folders are read because a lookup is
+/// not enough: after a rename from `note.md` to `Note.md`, a disk that ignores
+/// case (or the encoding of accents) answers for the old name too.
+pub(crate) fn is_listed(root: &Path, rel: &str) -> Result<bool, String> {
+    // Most files asked about are really gone, and that is quick to tell.
+    if std::fs::symlink_metadata(root.join(rel)).is_err_and(|e| vanished(&e)) {
+        return Ok(false);
+    }
+    let mut dir = root.to_path_buf();
+    let mut parts = rel.split('/').peekable();
+    while let Some(part) = parts.next() {
+        match kind_in(&dir, part) {
+            Ok(Some(kind)) if parts.peek().is_some() && kind.is_dir() => dir.push(part),
+            Ok(Some(kind)) => return Ok(parts.peek().is_none() && kind.is_file()),
+            Ok(None) => return Ok(false),
+            Err(e) if vanished(&e) => return Ok(false),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(false)
+}
+
+/// What the entry with exactly this name in a folder is.
+fn kind_in(dir: &Path, name: &str) -> std::io::Result<Option<std::fs::FileType>> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_name() == name {
+            return entry.file_type().map(Some);
+        }
+    }
+    Ok(None)
 }
 
 /// The scan every folder-backed vault uses: hidden entries never travel, a

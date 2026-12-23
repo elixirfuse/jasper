@@ -21,6 +21,71 @@ fn sensitive_paths_are_refused() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_folder_that_contains_a_protected_one_is_refused() {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap();
+    let home = std::fs::canonicalize(&home).unwrap_or(home);
+    for path in [
+        home.clone(),
+        home.join(".config"),
+        home.join("Library"),
+        PathBuf::from("/"),
+        PathBuf::from("/Library"),
+        PathBuf::from("/private"),
+        PathBuf::from("C:\\"),
+    ] {
+        assert!(is_sensitive_path(&path, None), "{path:?}");
+    }
+    // Neighbours stay pickable, similar names included.
+    for path in [
+        home.join("Documents"),
+        home.join(".config/nvim"),
+        home.join(".config/gcloud-notes"),
+        home.join(".sshfs"),
+        PathBuf::from("/Library/Fonts"),
+        PathBuf::from("/private/tmp"),
+        PathBuf::from("/Volumes/Backup"),
+        PathBuf::from("D:\\Notes"),
+    ] {
+        assert!(!is_sensitive_path(&path, None), "{path:?}");
+    }
+}
+
+/// The form `canonicalize` returns on Windows, compared as text so that every
+/// platform runs it.
+#[test]
+fn verbatim_windows_paths_match_the_protected_folders() {
+    for path in [
+        r"\\?\C:\Windows",
+        r"\\?\C:\Windows\System32\config",
+        r"\\?\C:\Program Files\App",
+        r"\\?\C:\Program Files (x86)\App",
+        r"\\?\C:\",
+    ] {
+        assert!(is_sensitive_path(Path::new(path), None), "{path}");
+    }
+    for path in [r"\\?\C:\Notes", r"\\?\C:\WindowsNotes", r"\\?\D:\"] {
+        assert!(!is_sensitive_path(Path::new(path), None), "{path}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn minting_refuses_the_parent_of_a_protected_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = tmp.path().join("apps/jasper");
+    let other = tmp.path().join("notes");
+    fs::create_dir_all(&cfg).unwrap();
+    fs::create_dir(&other).unwrap();
+    let handles = PluginFsHandles::default();
+    let mint = |p: &Path| handles.mint("p1", p, HandleKind::Dir, false, Some(&cfg));
+    assert!(mint(&tmp.path().join("apps")).is_err());
+    assert!(mint(tmp.path()).is_err());
+    assert!(mint(&other).is_ok());
+    assert!(mint(Path::new("/")).is_err());
+}
+
 #[test]
 fn mint_caps_and_revocation() {
     let tmp = tempfile::tempdir().unwrap();

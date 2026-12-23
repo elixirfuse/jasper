@@ -736,7 +736,7 @@ When `vendor/cm-editor.bundle.js` is loaded, `require()` returns the **exact liv
 - **First-class Jasper API (`require('jasper')` / `app.jasper`)**: async, capability-oriented surface in `src/js/plugins/jasper_api.js`:
   - `net.request(opts)` / `net.stream(opts, handlers)` (supports `AbortSignal`)
   - `exec.run(program, args, opts)` / `exec.spawn(program, args, opts)` (argv-array only — rejects `shell: true`; `run` resolves with `signal` set and a null exit code when the process was killed or timed out)
-  - `fs.pickFile(opts)` / `fs.pickDirectory(opts)` (returns opaque, revocable handles via native picker; read-only by default, explicit confirm dialog for `writable: true`)
+  - `fs.pickFile(opts)` / `fs.pickDirectory(opts)` (returns opaque, revocable handles via native picker; read-only by default, explicit confirm dialog for `writable: true`; a protected folder such as `~/.ssh`, or any folder that contains one, such as `~/.config`, is refused)
   - `compress.gzip/gunzip/deflate/inflate` (bounded output cap)
   - `shell.openExternal(url)` (http/https only), `clipboard.readText/writeText`, `secrets`, `vault`
 - **Declarative `manifest.json` `"jasper"` block & isolated Worker runtime**:

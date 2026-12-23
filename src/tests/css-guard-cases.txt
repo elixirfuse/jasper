@@ -1,0 +1,62 @@
+# Cases for the untrusted-CSS pass, read by both sides so they stay in step:
+# crates/jasper-ui/src/css/tests.rs and src/tests/css-guard.spec.js.
+# `keep <css>`: must come back byte for byte.
+# `drop <css> => <css>`: must become exactly this. Every address to block
+# contains "evil". <LF> is a line break, <M> the @import marker.
+
+# Escapes and comment marks that belong to valid stylesheets.
+keep .a::before{content:"\a"}.b{color:red}
+keep .a::before{content:"\22"}.b{color:red}
+keep .a::before{content:"\5c"}.b{color:red}
+keep .a::before{content:"\f101"}.b{color:red}
+keep .a::before{content:"a\"b"}
+keep .\32xl\:grid{display:grid}.b{color:red}
+keep .a\2c b{color:red}
+keep .sm\3a flex{display:flex}
+keep .w-1\/2{width:50%}
+keep .a::before{content:"/*"}.b{color:red}.c::before{content:"*/"}
+keep /* @settings name: x */.a{color:red}
+keep .a{margin:1px/**/2px}
+keep .a::before{content:"url(https://evil/x)"}
+keep .a::before{content:"@import 'x'"}
+keep @importance{}
+keep .a{background:url(bg.png)}.b{background:url( 'img/a b.png' )}
+keep .a{background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E")}
+keep .a{background:url(a\)b.png)}
+keep .a{background:image-set('a.png' 1x, "b.png" 2x)}
+keep .a{color:red
+
+# @import goes as a whole, also when its address contains a `;`.
+drop @import url('https://evil/x.css');a{color:red} => <M>a{color:red}
+drop @import url(https://evil/css2?f=A:wght@0,400;0,700&d=swap);a{color:red} => <M>a{color:red}
+drop @import "https://evil/a;b.css" screen;a{color:red} => <M>a{color:red}
+drop @\69mport "https://evil/x.css";a{color:red} => <M>a{color:red}
+drop @IMPORT/**/"https://evil/x.css" => <M>
+drop @media all{@import "https://evil/x.css"}a{color:red} => @media all{<M>}a{color:red}
+
+# url() in every spelling a browser accepts.
+drop a{background:u\72l(https://evil/x)} => a{background:url('')}
+drop a{background:\75 rl("https://evil/x")} => a{background:url('')}
+drop a{background:URL( 'HTTPS://evil/x' )} => a{background:url('')}
+drop a{background:url(https\3a //evil/x)} => a{background:url('')}
+drop a{background:url(\2f\2f evil/x)} => a{background:url('')}
+drop a{background:url(ht\a tp://evil/x)} => a{background:url('')}
+drop a{background:url("ht\<LF>tps://evil/x")} => a{background:url('')}
+drop a{background:url("ht<LF>tps://evil/x")} => a{background:url('')}
+drop a{background:url("\5c\5c evil/x")} => a{background:url('')}
+drop a{background:url("https://evil/x" foo)} => a{background:url('' foo)}
+drop a{background:url(/*x*/https://evil/x)} => a{background:url('')}
+drop a{background:url(https://evil/x => a{background:url('')
+drop a{background:-webkit-image-set("//evil/x" 1x)} => a{background:-webkit-image-set("" 1x)}
+drop a{background:im\61ge-set('\68ttps://evil/x' 1x)} => a{background:im\61ge-set('' 1x)}
+
+# Text that could hide a url() from a scan that reads quotes, comments or
+# names differently than the browser does.
+drop a{b:url(x'y)}a{background:url(https://evil/x)}c{d:'e'} => a{b:url(x'y)}a{background:url('')}c{d:'e'}
+drop a{b:url(x(y)}a{background:url(https://evil/x)} => a{b:url(x(y)}a{background:url('')}
+drop a{b:"c<LF>}a{background:url(https://evil/x)}d{e:"f"} => a{b:"c<LF>}a{background:url('')}d{e:"f"}
+keep a{b:"\"}a{background:url(https://evil/x)}"}
+drop a{b:"/*"}a{background:url(https://evil/x)}c{d:"*/"} => a{b:"/*"}a{background:url('')}c{d:"*/"}
+drop <!--url(https://evil/x){} => <!--url(''){}
+drop #url(x'a)b'url(https://evil/x)){} => #url(x'a)b'url('')){}
+drop 1url(x'a)b'url(https://evil/x)){} => 1url(x'a)b'url('')){}

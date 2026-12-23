@@ -172,3 +172,57 @@ fn plugin_css_sanitizer_strips_a_control_char_prefixed_url() {
     let out = sanitize_css("a{background:url(\\1 https://evil/x.png)}");
     assert!(!out.contains("evil"), "{out}");
 }
+
+/// `src/tests/css-guard-cases.txt` as (input, expected output) pairs.
+fn shared_cases() -> Vec<(String, String)> {
+    let expand = |s: &str| s.replace("<LF>", "\n").replace("<M>", IMPORT_MARKER);
+    include_str!("../../../../src/tests/css-guard-cases.txt")
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|line| match line.split_once(' ') {
+            Some(("keep", css)) => (expand(css), expand(css)),
+            Some(("drop", rest)) => {
+                let (input, output) = rest.split_once(" => ").expect(line);
+                (expand(input), expand(output))
+            }
+            _ => panic!("unreadable case: {line}"),
+        })
+        .collect()
+}
+
+#[test]
+fn shared_cases_come_out_as_written() {
+    for (input, output) in shared_cases() {
+        assert_eq!(sanitize_css(&input), output, "input: {input}");
+        // The JS layer runs the same pass again on this output.
+        assert_eq!(sanitize_css(&output), output, "second pass over: {output}");
+    }
+}
+
+/// The theme guard uses the same pass, so nothing it would replace gets through.
+#[test]
+fn a_theme_with_anything_the_sanitizer_replaces_is_refused() {
+    for (input, output) in shared_cases() {
+        if input != output {
+            assert!(contains_remote_reference(&input), "{input}");
+        }
+    }
+}
+
+#[test]
+fn css_sanitizer_linear_time() {
+    // Each pattern restarts a search that could run to the end of the file.
+    for unit in [
+        "url(/*",
+        "@import ",
+        "url('a\n",
+        "image-set(",
+        "\"\\\n",
+        "/*",
+    ] {
+        let css = unit.repeat(400_000);
+        let start = std::time::Instant::now();
+        let _ = sanitize_css(&css);
+        assert!(start.elapsed().as_secs() < 5, "{unit:?}");
+    }
+}

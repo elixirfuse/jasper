@@ -23,52 +23,15 @@
 'use strict';
 
 // Scrub a plugin's styles.css before injecting it as a <style> tag. Plugin CSS
-// is untrusted (a synced/attacker-writable vault can plant it), and CSS is an
-// exfil + spoof surface: url()/@import to a remote host leaks the fact-of-load
-// (and referer) to that host, and can even beacon on hover via background-image.
-// Neutralize the two remote-fetch vectors:
-//   - @import rules (whole rule dropped)
-//   - url(...) values whose target is remote (http:, https:, protocol-relative //)
-// Local references (data:, jasper-vault:, relative, #fragments) are kept so
-// plugins can still ship bundled assets.
+// is untrusted (a synced/attacker-writable vault can plant it), and a remote
+// url()/@import leaks the fact-of-load (and can even beacon on hover via
+// background-image). Local references (data:, jasper-vault:, relative,
+// #fragments) are kept so plugins can still ship bundled assets.
 // Primary layer is Rust: `read_plugin_file` returns styles.css already run
-// through `jasper_ui::css::sanitize_css`. This JS pass is the second layer.
-// ponytail: regex scrub, not a real CSS parser. It errs safe (a url() it can't
-// classify is neutralized) and can't be fooled by CSS comments hiding a scheme
-// because comments are stripped first. Upgrade to a tokenizing parser only if a
-// real plugin needs richer url() support than this allows.
-function _isSafeCssUrl(target) {
-  const t = (target || '').trim();
-  if (!t) return true;
-  if (/^(https?:)?\/\//i.test(t)) return false;
-  if (/^[a-z][a-z0-9+.-]*:/i.test(t) && !/^(data|jasper-vault):/i.test(t)) return false;
-  return true;
-}
-
+// through `jasper_ui::css::sanitize_css`. This is the second layer.
 function _sanitizePluginCss(css) {
   if (typeof css !== 'string') return '';
-  // Strip comments first so `/* */`-obfuscated schemes can't slip through.
-  let out = css.replace(/\/\*[\s\S]*?\*\//g, '');
-  // Decode CSS hex escapes (`\69 mport`, `\75rl`) and backslash-escaped ASCII
-  // letters so obfuscated `@import` / `url(...)` / `image-set(...)` are caught.
-  out = out.replace(/\\([0-9a-fA-F]{1,6})\s?/g, (_, hex) => {
-    const cp = parseInt(hex, 16);
-    return (cp > 0 && cp <= 0x10ffff) ? String.fromCodePoint(cp) : '';
-  });
-  out = out.replace(/\\([a-zA-Z])/g, '$1');
-  // Drop @import rules (both `;`-terminated and EOF-terminated).
-  out = out.replace(/@import\b[^;]*(?:;|$)/gi, '/* @import removed by plugin CSS sanitizer */');
-  // Neutralize remote/unknown-scheme url(...) targets (quoted or unquoted).
-  out = out.replace(/url\(\s*(['"]?)([^'")]*)\1\s*\)/gi, (match, _quote, target) => (
-    _isSafeCssUrl(target) ? match : "url('')"
-  ));
-  // Neutralize bare quoted URLs inside image-set(...).
-  out = out.replace(/image-set\(([^)]*)\)/gi, (match, inner) => (
-    'image-set(' + inner.replace(/(['"])([^'"]*)\1/g, (qMatch, q, target) => (
-      _isSafeCssUrl(target) ? qMatch : `${q}${q}`
-    )) + ')'
-  ));
-  return out;
+  return _neutralizeCss(css, ['data', 'jasper-vault']);
 }
 
 // Component: the base lifecycle/teardown primitive every Plugin (and any

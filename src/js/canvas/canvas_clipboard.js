@@ -89,6 +89,7 @@ function _canvasPastePayloadAt(leafId, state, payload, targetWorld) {
       });
     }
   }
+  _canvasRevealScene(leafId, state);
   state._selection = new Set(created);
   state._selectedEdgeId = null;
   if (typeof scheduleCanvasSave === 'function') scheduleCanvasSave(leafId);
@@ -96,33 +97,33 @@ function _canvasPastePayloadAt(leafId, state, payload, targetWorld) {
   return created;
 }
 
-function _canvasPaste(leafId, state, targetWorld, textFallback) {
+// Pastes the last copied cards. Only for callers that have no clipboard text:
+// the copied cards are kept across sessions, so they may be older than it.
+function _canvasPaste(leafId, state, targetWorld) {
   if (!state || state.readonly) return false;
   const mem = _canvasReadClipboardMem();
-  if (mem) {
-    _canvasPastePayloadAt(leafId, state, mem, targetWorld);
-    return true;
+  if (!mem) return false;
+  _canvasPastePayloadAt(leafId, state, mem, targetWorld);
+  return true;
+}
+
+function _canvasPasteText(leafId, state, text) {
+  const trimmed = text.trim();
+  if (!state || state.readonly || !trimmed) return;
+  const safeUrl = typeof _canvasSafeHttpUrl === 'function' ? _canvasSafeHttpUrl(trimmed) : null;
+  if (safeUrl) {
+    const d = CANVAS_CONFIG.defaultLinkNode;
+    _canvasAddNode(leafId, (_s, pos) => ({ id: _canvasMakeId('n'), type: 'link', x: Math.round(pos.x - d.width / 2), y: Math.round(pos.y - d.height / 2), width: d.width, height: d.height, url: safeUrl, color: null }));
+  } else {
+    const d = CANVAS_CONFIG.defaultTextNode;
+    _canvasAddNode(leafId, (_s, pos) => ({ id: _canvasMakeId('n'), type: 'text', x: Math.round(pos.x - d.width / 2), y: Math.round(pos.y - d.height / 2), width: d.width, height: d.height, text: trimmed, color: null }));
   }
-  if (typeof textFallback === 'string' && textFallback.trim()) {
-    const trimmed = textFallback.trim();
-    const safeUrl = typeof _canvasSafeHttpUrl === 'function' ? _canvasSafeHttpUrl(trimmed) : null;
-    const pos = targetWorld || _canvasDefaultPlacement(state);
-    if (safeUrl) {
-      const d = CANVAS_CONFIG.defaultLinkNode;
-      _canvasAddNode(leafId, () => ({ id: _canvasMakeId('n'), type: 'link', x: Math.round(pos.x - d.width / 2), y: Math.round(pos.y - d.height / 2), width: d.width, height: d.height, url: safeUrl, color: null }));
-    } else {
-      const d = CANVAS_CONFIG.defaultTextNode;
-      _canvasAddNode(leafId, () => ({ id: _canvasMakeId('n'), type: 'text', x: Math.round(pos.x - d.width / 2), y: Math.round(pos.y - d.height / 2), width: d.width, height: d.height, text: trimmed, color: null }));
-    }
-    return true;
-  }
-  return false;
 }
 
 function _attachCanvasClipboardAndDrop(leafId, state, wrapper, signal) {
   window.addEventListener('copy', (ev) => {
     if (typeof _activeLeaf !== 'function' || _activeLeaf()?.id !== leafId) return;
-    if (typeof _canvasIsEditableFocus === 'function' && _canvasIsEditableFocus()) return;
+    if (_canvasKeysBlocked() || _canvasTextSelectedOutside(wrapper)) return;
     const payload = _canvasBuildClipboardPayload(state);
     if (!payload) return;
     _canvasCopySelection(state);
@@ -134,7 +135,7 @@ function _attachCanvasClipboardAndDrop(leafId, state, wrapper, signal) {
 
   window.addEventListener('cut', (ev) => {
     if (state.readonly || typeof _activeLeaf !== 'function' || _activeLeaf()?.id !== leafId) return;
-    if (typeof _canvasIsEditableFocus === 'function' && _canvasIsEditableFocus()) return;
+    if (_canvasKeysBlocked() || _canvasTextSelectedOutside(wrapper)) return;
     const payload = _canvasBuildClipboardPayload(state);
     if (!payload) return;
     if (ev.clipboardData) {
@@ -146,7 +147,7 @@ function _attachCanvasClipboardAndDrop(leafId, state, wrapper, signal) {
 
   window.addEventListener('paste', (ev) => {
     if (state.readonly || typeof _activeLeaf !== 'function' || _activeLeaf()?.id !== leafId) return;
-    if (typeof _canvasIsEditableFocus === 'function' && _canvasIsEditableFocus()) return;
+    if (_canvasKeysBlocked()) return;
     const txt = ev.clipboardData ? ev.clipboardData.getData('text/plain') : '';
     if (txt) {
       try {
@@ -158,7 +159,7 @@ function _attachCanvasClipboardAndDrop(leafId, state, wrapper, signal) {
         }
       } catch (_e) { /* treat as plain text/URL */ }
       ev.preventDefault();
-      _canvasPaste(leafId, state, null, txt);
+      _canvasPasteText(leafId, state, txt);
       return;
     }
     if (_canvasPaste(leafId, state)) ev.preventDefault();

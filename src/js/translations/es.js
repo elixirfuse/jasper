@@ -621,6 +621,7 @@ TRANSLATIONS["es"] = {
   "commands.create-canvas": "Crear nuevo lienzo",
   "commands.export-canvas-png": "Exportar lienzo a PNG",
   "canvas.export_needs_canvas": "Abre un lienzo para exportarlo como PNG.",
+  "canvas.export_failed": "No se pudo exportar el lienzo",
   "commands.search-in-vault": "Buscar en la bóveda",
   "commands.open-file-recovery": "Abrir recuperación de archivos",
   "commands.export-pdf": "Exportar a PDF",

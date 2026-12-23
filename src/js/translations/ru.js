@@ -620,6 +620,7 @@ TRANSLATIONS["ru"] = {
   "commands.create-canvas": "Создать новый холст",
   "commands.export-canvas-png": "Экспортировать холст в PNG",
   "canvas.export_needs_canvas": "Откройте холст, чтобы экспортировать его в PNG.",
+  "canvas.export_failed": "Не удалось экспортировать холст",
   "commands.search-in-vault": "Поиск в хранилище",
   "commands.open-file-recovery": "Открыть восстановление файлов",
   "commands.export-pdf": "Экспортировать в PDF",

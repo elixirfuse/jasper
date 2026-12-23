@@ -610,6 +610,7 @@ TRANSLATIONS["id"] = {
   "commands.create-canvas": "Buat kanvas baru",
   "commands.export-canvas-png": "Ekspor kanvas ke PNG",
   "canvas.export_needs_canvas": "Buka kanvas untuk mengekspornya sebagai PNG.",
+  "canvas.export_failed": "Tidak dapat mengekspor kanvas",
   "commands.search-in-vault": "Cari di brankas",
   "commands.open-file-recovery": "Buka pemulihan file",
   "commands.export-pdf": "Ekspor ke PDF",

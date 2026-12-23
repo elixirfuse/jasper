@@ -312,6 +312,7 @@ function _canvasSwapNodeFile(leafId, state, node) {
       if (typeof _canvasSnapshot === 'function') _canvasSnapshot(state);
       node.file = f.rel_path;
       node.subpath = null;
+      node._aspectRatio = 0; // the old image's; a new image sets its own on load
       if (typeof scheduleCanvasSave === 'function') scheduleCanvasSave(leafId);
       drawCanvasScene(state);
     },

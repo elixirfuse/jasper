@@ -621,6 +621,7 @@ TRANSLATIONS["de"] = {
   "commands.create-canvas": "Neues Canvas erstellen",
   "commands.export-canvas-png": "Canvas als PNG exportieren",
   "canvas.export_needs_canvas": "Öffne ein Canvas, um es als PNG zu exportieren.",
+  "canvas.export_failed": "Canvas konnte nicht exportiert werden",
   "commands.search-in-vault": "Im Vault suchen",
   "commands.open-file-recovery": "Dateiwiederherstellung öffnen",
   "commands.export-pdf": "Als PDF exportieren",

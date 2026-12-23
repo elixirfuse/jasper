@@ -610,6 +610,7 @@ TRANSLATIONS["nl"] = {
   "commands.create-canvas": "Nieuw canvas maken",
   "commands.export-canvas-png": "Canvas exporteren naar PNG",
   "canvas.export_needs_canvas": "Open een canvas om het als PNG te exporteren.",
+  "canvas.export_failed": "Kan het canvas niet exporteren",
   "commands.search-in-vault": "Zoeken in kluis",
   "commands.open-file-recovery": "Bestandsherstel openen",
   "commands.export-pdf": "Exporteren naar PDF",

@@ -621,6 +621,7 @@ TRANSLATIONS["ja"] = {
   "commands.create-canvas": "新規キャンバス作成",
   "commands.export-canvas-png": "キャンバスを PNG に書き出し",
   "canvas.export_needs_canvas": "PNG に書き出すにはキャンバスを開いてください。",
+  "canvas.export_failed": "キャンバスを書き出せませんでした",
   "commands.search-in-vault": "保管庫内を検索",
   "commands.open-file-recovery": "ファイル回復を開く",
   "commands.export-pdf": "PDFにエクスポート",

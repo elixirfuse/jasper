@@ -610,6 +610,7 @@ TRANSLATIONS["vi"] = {
   "commands.create-canvas": "Tạo canvas mới",
   "commands.export-canvas-png": "Xuất canvas ra PNG",
   "canvas.export_needs_canvas": "Mở một canvas để xuất thành PNG.",
+  "canvas.export_failed": "Không thể xuất canvas",
   "commands.search-in-vault": "Tìm trong kho",
   "commands.open-file-recovery": "Mở khôi phục tệp",
   "commands.export-pdf": "Xuất ra PDF",

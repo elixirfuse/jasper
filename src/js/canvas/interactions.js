@@ -237,6 +237,8 @@ function _attachCanvasInteractions(leafId, state, redraw) {
     const dx = ev.clientX - drag.startX;
     const dy = ev.clientY - drag.startY;
     if (Math.abs(dx) + Math.abs(dy) > 2) didDrag = true;
+    // Still a click: snapping would move the card, and _onDragEnd saves drags only.
+    if (!didDrag && (drag.kind === 'move' || drag.kind === 'resize')) return;
     const scale = state.view.scale || 1;
 
     if (drag.kind === 'pan') {
@@ -283,6 +285,8 @@ function _attachCanvasInteractions(leafId, state, redraw) {
       if (!ev.altKey && !ev.metaKey && ratio === 0) {
         const snap = _canvasSnapPosition({ x, y, width: w, height: h }, drag.otherNodes, {
           objectSnapDistance: CANVAS_CONFIG.objectSnapDistance, gridSpacing: CANVAS_CONFIG.gridSpacing, snapToGrid: state.snapToGrid,
+          edgesX: dir.includes('right') ? ['end'] : (dir.includes('left') ? ['start'] : []),
+          edgesY: dir.includes('bottom') ? ['end'] : (dir.includes('top') ? ['start'] : []),
         });
         if (dir.includes('right')) w = Math.max(minD, w + snap.dx);
         else if (dir.includes('left')) { const nw = Math.max(minD, w - snap.dx); x = drag.origX + drag.origW - nw; w = nw; }
@@ -336,6 +340,12 @@ function _attachCanvasInteractions(leafId, state, redraw) {
 
     if (cancelled) {
       if (state.marqueeEl) state.marqueeEl.classList.add('hidden');
+      state._draftEdge = null;
+      // Keep what is on screen, and make it undoable and saved like a drop.
+      if ((drag.kind === 'move' || drag.kind === 'resize') && didDrag && drag.pre) {
+        if (typeof _canvasPushSnapshot === 'function') _canvasPushSnapshot(state, drag.pre);
+        if (typeof scheduleCanvasSave === 'function') scheduleCanvasSave(leafId);
+      }
       drag = null;
       redraw(state);
       return;

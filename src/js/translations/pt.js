@@ -620,6 +620,7 @@ TRANSLATIONS["pt"] = {
   "commands.create-canvas": "Criar nova tela",
   "commands.export-canvas-png": "Exportar tela para PNG",
   "canvas.export_needs_canvas": "Abra uma tela para exportá-la como PNG.",
+  "canvas.export_failed": "Não foi possível exportar a tela",
   "commands.search-in-vault": "Buscar no cofre",
   "commands.open-file-recovery": "Abrir recuperação de arquivos",
   "commands.export-pdf": "Exportar para PDF",

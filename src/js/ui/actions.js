@@ -219,7 +219,7 @@ function handleAction(action, btn) {
       }
       if (typeof exportCanvasPng === 'function') {
         const base = (tab.title || 'canvas').replace(/\.canvas$/i, '');
-        exportCanvasPng(leaf.id, base + '.png');
+        exportCanvasPng(leaf.id, base + '.png').catch(() => showToast(I18n.t('canvas.export_failed')));
       }
       break;
     }

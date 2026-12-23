@@ -46,9 +46,26 @@ function _drawExportWrappedText(ctx, text, x, y, maxW, maxH, lineH) {
   return count;
 }
 
-function _renderCanvasTo2DContext(ctx, stateOrModel, bounds, padding) {
+// The cards' own <img> elements load from `jasper-vault:`, another origin than
+// the page: drawing one taints the canvas and toDataURL then throws. So the
+// pixels come from the file's bytes. An image that cannot be read or decoded
+// here (SVG) is left out, and its card shows the file name.
+async function _loadExportBitmaps(model) {
+  const bitmaps = new Map();
+  if (typeof api === 'undefined' || typeof api.readFileBinary !== 'function' || typeof createImageBitmap !== 'function') return bitmaps;
+  for (const n of model.nodes) {
+    if (n.type !== 'file' || !_CANVAS_IMG_EXTS.has(_canvasFileExt(n.file))) continue;
+    const entry = _canvasResolveVaultFile(n.file);
+    try {
+      const bytes = await api.readFileBinary(entry ? entry.rel_path : n.file);
+      bitmaps.set(n.id, await createImageBitmap(new Blob([bytes])));
+    } catch (_e) { /* the file name is drawn instead */ }
+  }
+  return bitmaps;
+}
+
+function _renderCanvasTo2DContext(ctx, stateOrModel, bounds, padding, bitmaps) {
   const model = stateOrModel && stateOrModel.model ? stateOrModel.model : stateOrModel;
-  const nodeEls = stateOrModel && stateOrModel._nodeEls ? stateOrModel._nodeEls : null;
   const cs = typeof getComputedStyle === 'function' ? getComputedStyle(document.documentElement) : null;
   const tok = (k, fb) => (cs ? cs.getPropertyValue(k).trim() : '') || fb;
   const bg = tok('--canvas-bg', '#11100f');
@@ -117,12 +134,11 @@ function _renderCanvasTo2DContext(ctx, stateOrModel, bounds, padding) {
     ctx.stroke();
     ctx.clip();
 
-    const domEl = nodeEls ? nodeEls.get(n.id) : null;
-    const imgEl = domEl ? domEl.querySelector('img.canvas-media-img') : null;
-    if (imgEl && imgEl.complete && imgEl.naturalWidth > 0) {
-      const s = Math.min(n.width / imgEl.naturalWidth, n.height / imgEl.naturalHeight);
-      const dw = imgEl.naturalWidth * s, dh = imgEl.naturalHeight * s;
-      ctx.drawImage(imgEl, n.x + (n.width - dw) / 2, n.y + (n.height - dh) / 2, dw, dh);
+    const img = bitmaps ? bitmaps.get(n.id) : null;
+    if (img) {
+      const s = Math.min(n.width / img.width, n.height / img.height);
+      const dw = img.width * s, dh = img.height * s;
+      ctx.drawImage(img, n.x + (n.width - dw) / 2, n.y + (n.height - dh) / 2, dw, dh);
     } else {
       ctx.fillStyle = textColor;
       ctx.font = `13px ${fontUi}`;
@@ -136,9 +152,10 @@ function _renderCanvasTo2DContext(ctx, stateOrModel, bounds, padding) {
   ctx.restore();
 }
 
-function exportCanvasPng(leafId, filename) {
+async function exportCanvasPng(leafId, filename) {
   const state = _canvasStateFor(leafId);
   if (!state || !state.model) return;
+  const bitmaps = await _loadExportBitmaps(state.model);
   const bounds = _Camera.computeNodeBounds(state.model.nodes) || { minX: 0, minY: 0, width: 800, height: 600 };
   const pad = 40;
   const scale = 2;
@@ -150,10 +167,13 @@ function exportCanvasPng(leafId, filename) {
   const ctx = offscreen.getContext('2d');
   if (!ctx) return;
   ctx.scale(scale, scale);
-  _renderCanvasTo2DContext(ctx, state, bounds, pad);
+  _renderCanvasTo2DContext(ctx, state, bounds, pad, bitmaps);
+  const url = offscreen.toDataURL('image/png');
+  // A board past the platform's canvas size limit gives `data:,`.
+  if (!url.startsWith('data:image/png')) throw new Error('canvas too large to export');
   const a = document.createElement('a');
   a.download = filename || 'canvas.png';
-  a.href = offscreen.toDataURL('image/png');
+  a.href = url;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

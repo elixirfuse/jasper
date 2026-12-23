@@ -168,12 +168,17 @@ function _canvasRectsOverlap(a, b) {
     && a.y <= b.y + b.height && a.y + a.height >= b.y;
 }
 
+// opts.edgesX / opts.edgesY name the edges that may snap ('start', 'center',
+// 'end'; default all). A resize passes the edge being dragged, [] for an axis
+// it leaves alone. The grid takes the first edge named.
 function _canvasSnapPosition(rect, otherNodes, opts) {
   const o = opts || {};
   const snapDist = o.objectSnapDistance != null ? o.objectSnapDistance : CANVAS_CONFIG.objectSnapDistance;
   const grid = o.gridSpacing || CANVAS_CONFIG.gridSpacing;
-  const srcX = [rect.x, rect.x + rect.width / 2, rect.x + rect.width];
-  const srcY = [rect.y, rect.y + rect.height / 2, rect.y + rect.height];
+  const pick = (edges, start, size) => (edges || ['start', 'center', 'end'])
+    .map(e => start + (e === 'end' ? size : (e === 'center' ? size / 2 : 0)));
+  const srcX = pick(o.edgesX, rect.x, rect.width);
+  const srcY = pick(o.edgesY, rect.y, rect.height);
 
   let bestX = null;
   let bestY = null;
@@ -211,8 +216,8 @@ function _canvasSnapPosition(rect, otherNodes, opts) {
   let dx = bestX ? bestX.delta : 0;
   let dy = bestY ? bestY.delta : 0;
   if (o.snapToGrid) {
-    if (!bestX) dx = Math.round(rect.x / grid) * grid - rect.x;
-    if (!bestY) dy = Math.round(rect.y / grid) * grid - rect.y;
+    if (!bestX && srcX.length) dx = Math.round(srcX[0] / grid) * grid - srcX[0];
+    if (!bestY && srcY.length) dy = Math.round(srcY[0] / grid) * grid - srcY[0];
   }
 
   const guides = [];

@@ -621,6 +621,7 @@ TRANSLATIONS["zh"] = {
   "commands.create-canvas": "新建无界白板",
   "commands.export-canvas-png": "导出白板为 PNG",
   "canvas.export_needs_canvas": "打开白板以将其导出为 PNG。",
+  "canvas.export_failed": "无法导出白板",
   "commands.search-in-vault": "在仓库中搜索",
   "commands.open-file-recovery": "打开文件恢复",
   "commands.export-pdf": "导出为 PDF",

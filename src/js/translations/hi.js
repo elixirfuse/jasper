@@ -620,6 +620,7 @@ TRANSLATIONS["hi"] = {
   "commands.create-canvas": "नया कैनवास बनाएँ",
   "commands.export-canvas-png": "कैनवास को PNG में निर्यात करें",
   "canvas.export_needs_canvas": "इसे PNG के रूप में निर्यात करने के लिए एक कैनवास खोलें।",
+  "canvas.export_failed": "कैनवास निर्यात नहीं किया जा सका",
   "commands.search-in-vault": "वॉल्ट में खोजें",
   "commands.open-file-recovery": "फ़ाइल पुनर्प्राप्ति खोलें",
   "commands.export-pdf": "PDF में निर्यात करें",

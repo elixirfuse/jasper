@@ -83,7 +83,7 @@ window.VAULT = [
 <script>
 'use strict';
 
-(() => {
+(async () => {
   // 1. JSON Canvas compatibility: unknown fields, rgb colors, omitted defaults
   const rawJson = JSON.stringify({
     customRootFlag: true,
@@ -200,6 +200,129 @@ window.VAULT = [
   drawCanvasScene(cs);
   scene.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, clientX: 700, clientY: 500 }));
   assert('readonly blocks double-click node creation', cs.model.nodes.length === 5);
+
+  // 12. Keys meant for a dialog, a menu or a focused control stay out of the canvas
+  cs.readonly = false;
+  {
+    const key = (k, more) => { const ev = new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...more }); window.dispatchEvent(ev); return ev; };
+    const front = (cls, id) => { const el = document.createElement('div'); el.className = cls; if (id) el.id = id; document.body.appendChild(el); return el; };
+    const l1 = cs.model.nodes.find(n => n.id === 'l1');
+    for (const [cls, id] of [['modal-overlay'], ['transfer-overlay'], ['modal-container plugin-modal'], ['context-menu', 'context-menu'], ['publish-overlay']]) {
+      cs._selection = new Set([l1]);
+      const el = front(cls, id);
+      if (cls === 'publish-overlay') el.setAttribute('aria-modal', 'true');
+      const x = l1.x;
+      key('Backspace'); key('ArrowRight'); key('x', { metaKey: true });
+      window.dispatchEvent(new ClipboardEvent('cut', { clipboardData: new DataTransfer(), bubbles: true, cancelable: true }));
+      assert(`keys do not reach the canvas behind .${cls}`, cs.model.nodes.length === 5 && l1.x === x);
+      el.remove();
+      while (cs.model.nodes.length < 5) _canvasUndo('leaf-1');
+    }
+    const hidden = front('modal-overlay hidden');
+    const live = cs.model.nodes.find(n => n.id === 'l1');
+    const x0 = live.x;
+    cs._selection = new Set([live]);
+    key('ArrowRight');
+    assert('a hidden dialog does not block canvas keys', live.x === x0 + 5);
+    hidden.remove();
+
+    const btn = document.createElement('button');
+    btn.textContent = 'ribbon';
+    document.body.appendChild(btn);
+    btn.focus();
+    assert('Space is left to a focused button outside the canvas', !key(' ').defaultPrevented && !cs._spaceDown);
+    scene.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 1, clientX: 700, clientY: 500 }));
+    window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 1, clientX: 700, clientY: 500 }));
+    assert('after a press on the canvas, Space pans it again', key(' ').defaultPrevented && cs._spaceDown);
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: ' ' }));
+    btn.remove();
+
+    const note = document.createElement('div');
+    note.contentEditable = 'true';
+    note.textContent = 'a note in the next pane';
+    document.body.appendChild(note);
+    note.focus();
+    scene.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 1, clientX: 700, clientY: 500 }));
+    window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 1, clientX: 700, clientY: 500 }));
+    assert('a press on the canvas takes the keys from a note being edited', document.activeElement !== note);
+    note.remove();
+
+    const side = document.createElement('p');
+    side.textContent = 'text in a side panel';
+    document.body.appendChild(side);
+    cs._selection = new Set([cs.model.nodes[0]]);
+    getSelection().selectAllChildren(side);
+    const copyEv = new ClipboardEvent('copy', { clipboardData: new DataTransfer(), bubbles: true, cancelable: true });
+    window.dispatchEvent(copyEv);
+    const kc = key('c', { metaKey: true });
+    assert('copy takes text selected outside the canvas, not the card', !copyEv.defaultPrevented && !kc.defaultPrevented);
+    scene.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 1, clientX: 700, clientY: 500 }));
+    window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 1, clientX: 700, clientY: 500 }));
+    assert('after a press on the canvas, copy takes the card again', key('c', { metaKey: true }).defaultPrevented);
+    getSelection().removeAllRanges();
+    side.remove();
+  }
+
+  // 13. A resize snaps the edge being dragged, not the fixed one
+  {
+    const near = [{ x: 0, y: 1000, width: 200, height: 60 }];
+    const r = _canvasSnapPosition({ x: 8, y: 0, width: 222, height: 60 }, near, { edgesX: ['end'], edgesY: [] });
+    assert('edgesX [end] ignores the fixed left edge', r.dx === 0 && r.dy === 0 && r.guides.length === 0, JSON.stringify(r));
+    const s = _canvasSnapPosition({ x: 8, y: 0, width: 190, height: 60 }, near, { edgesX: ['end'], edgesY: [] });
+    assert('edgesX [end] snaps the right edge', s.dx === 2 && s.guides.length === 1, JSON.stringify(s));
+    const g = _canvasSnapPosition({ x: 8, y: 3, width: 225, height: 60 }, [], { edgesX: ['end'], edgesY: [], snapToGrid: true });
+    assert('the grid takes the named edge', g.dx === 7 && g.dy === 0, JSON.stringify(g));
+    const m = _canvasSnapPosition({ x: 8, y: 0, width: 222, height: 60 }, near, {});
+    assert('a move still snaps any edge', m.dx === -8, JSON.stringify(m));
+
+    const box = scene.getBoundingClientRect();
+    const widthAfter = (by, grid) => {
+      mountCanvasScene('leaf-1', scene, stage, { nodes: [
+        { id: 'top', type: 'text', x: 0, y: 0, width: 100, height: 60, text: '' },
+        { id: 'low', type: 'text', x: 8, y: 200, width: 200, height: 60, text: '' },
+      ], edges: [] });
+      Object.assign(cs.view, { offsetX: 0, offsetY: 0, scale: 1 });
+      cs.snapToGrid = grid;
+      const low = cs.model.nodes[1];
+      cs._selection = new Set([low]);
+      drawCanvasScene(cs);
+      const at = (type, x) => new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: box.left + x, clientY: box.top + 230 });
+      scene.querySelector('.canvas-node-resizer[data-resize="right"]').dispatchEvent(at('mousedown', 208));
+      window.dispatchEvent(at('mousemove', 208 + by));
+      window.dispatchEvent(at('mouseup', 208 + by));
+      return low.width;
+    };
+    const free = [30, 37, 51].map(by => widthAfter(by, false));
+    assert('the width follows the pointer beside an aligned neighbour', free.join() === '230,237,251', free.join());
+    const snapped = [30, 37, 51].map(by => (8 + widthAfter(by, true)) % 20);
+    assert('with snap to grid the right edge lands on the grid', snapped.join() === '0,0,0', snapped.join());
+    cs.snapToGrid = false;
+  }
+
+  // 14. Culling keeps a line that crosses the view between two far cards
+  {
+    const nodes = [
+      { id: 'w', type: 'text', x: -3000, y: 200, width: 100, height: 60, text: '' },
+      { id: 'e', type: 'text', x: 4000, y: 200, width: 100, height: 60, text: '' },
+    ];
+    for (let i = 0; i < 45; i++) nodes.push({ id: `far${i}`, type: 'text', x: 6000 + i * 200, y: 6000, width: 100, height: 60, text: '' });
+    mountCanvasScene('leaf-1', scene, stage, { nodes, edges: [
+      { id: 'long', fromNode: 'w', fromSide: 'right', toNode: 'e', toSide: 'left', toEnd: 'arrow' },
+      { id: 'off', fromNode: 'far0', fromSide: 'right', toNode: 'far1', toSide: 'left', toEnd: 'arrow' },
+    ] });
+    Object.assign(cs.view, { offsetX: 0, offsetY: 0, scale: 1 });
+    drawCanvasScene(cs);
+    const drawn = (id) => !!scene.querySelector(`.canvas-edges-lines g[data-edge-id="${id}"]`);
+    assert('a long edge through the view is drawn on a large board', drawn('long'));
+    assert('an edge fully off screen is still culled', !drawn('off'));
+    // Few edges on purpose: they are culled by the number of cards.
+    const frames = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    await frames(); // the frame the drags above asked for, which redraws edges
+    Object.assign(cs.view, { offsetX: -5900, offsetY: -5900 });
+    requestCanvasFrame(cs, { viewport: true });
+    await frames();
+    assert('a culled edge comes back when the view pans to it', drawn('off'));
+  }
 
   disposeCanvasLeaf('leaf-1');
   printResults();

@@ -13,16 +13,49 @@ function _canvasIsEditableFocus() {
   return tag === 'INPUT' || tag === 'TEXTAREA' || el.isContentEditable;
 }
 
+// The canvas listens on `window`, so keys meant for a text field, a dialog or
+// a menu in front of it arrive here too. aria-modal covers the dialogs that do
+// not use the shared overlay classes (publish, image lightbox).
+function _canvasKeysBlocked() {
+  return _canvasIsEditableFocus() || !!document.querySelector(
+    '[aria-modal="true"]:not(.hidden), .modal-overlay:not(.hidden), .transfer-overlay:not(.hidden), #context-menu:not(.hidden), .modal-container.plugin-modal',
+  );
+}
+
+// Text selected elsewhere in the window (a side panel, another pane) is what
+// the user copies, not the selected card.
+function _canvasTextSelectedOutside(wrapper) {
+  const sel = typeof getSelection === 'function' ? getSelection() : null;
+  return !!(sel && !sel.isCollapsed && sel.anchorNode && !wrapper.contains(sel.anchorNode));
+}
+
+// The focused button or link outside the canvas, if any: Space presses it.
+function _canvasFocusedOutsideControl(wrapper) {
+  const el = document.activeElement;
+  return el && !wrapper.contains(el) && el.closest('button, a[href], select, summary, [role="button"]') ? el : null;
+}
+
 function _attachCanvasKeyboard(leafId, state, wrapper, redraw, signal) {
+  // The canvas prevents the default of a press, so the focus stays where it
+  // was: a note in the next pane would take the Backspace meant for a card, a
+  // button the Space of a space-drag. Text selected before would also stay
+  // what Cmd+C copies.
+  wrapper.addEventListener('pointerdown', () => {
+    const focused = document.activeElement;
+    if (focused && focused !== document.body && !wrapper.contains(focused)) focused.blur();
+    if (!_canvasIsEditableFocus() && _canvasTextSelectedOutside(wrapper)) getSelection().removeAllRanges();
+  }, { signal });
+
   window.addEventListener('keydown', (ev) => {
     if (typeof _activeLeaf !== 'function' || _activeLeaf()?.id !== leafId) return;
-    if (ev.key === ' ' && !_canvasIsEditableFocus()) {
+    if (_canvasKeysBlocked()) return;
+    if (ev.key === ' ') {
+      if (_canvasFocusedOutsideControl(wrapper)) return;
       state._spaceDown = true;
       wrapper.classList.add('is-space-panning');
       ev.preventDefault();
       return;
     }
-    if (_canvasIsEditableFocus()) return;
 
     const mod = ev.metaKey || ev.ctrlKey;
     const key = (ev.key || '').toLowerCase();
@@ -45,6 +78,7 @@ function _attachCanvasKeyboard(leafId, state, wrapper, redraw, signal) {
       if (typeof _canvasDuplicateSelection === 'function') _canvasDuplicateSelection(leafId, state);
       return;
     }
+    if (mod && (key === 'c' || key === 'x') && _canvasTextSelectedOutside(wrapper)) return;
     if (mod && key === 'c') {
       if (typeof _canvasCopySelection === 'function' && _canvasCopySelection(state)) ev.preventDefault();
       return;

@@ -621,6 +621,7 @@ TRANSLATIONS["ko"] = {
   "commands.create-canvas": "새 캔버스 생성",
   "commands.export-canvas-png": "캔버스를 PNG로 내보내기",
   "canvas.export_needs_canvas": "PNG로 내보내려면 캔버스를 여세요.",
+  "canvas.export_failed": "캔버스를 내보낼 수 없습니다",
   "commands.search-in-vault": "보관소 내 검색",
   "commands.open-file-recovery": "파일 복구 열기",
   "commands.export-pdf": "PDF로 내보내기",

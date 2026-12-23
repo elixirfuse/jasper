@@ -105,17 +105,24 @@ function _openCanvasEdgeDropMenu(leafId, state, drag, clientX, clientY) {
   // Enrich with outgoing wikilinks from source note if available
   const srcNode = drag.fromNode;
   if (srcNode.type === 'file' && srcNode.file && window.__TAURI__ && typeof api !== 'undefined' && api.readFile) {
+    const ownItem = document.getElementById('context-menu')?.firstElementChild;
     api.readFile(srcNode.file).then(raw => {
-      const links = _canvasExtractWikiTargets(raw);
-      if (!links.length) return;
+      if (typeof _canvasResolveVaultFile !== 'function') return;
+      // [[Note]] has no extension, vault entries do. Keyed by path: two links
+      // can name one file.
+      const entries = new Map();
+      for (const target of _canvasExtractWikiTargets(raw)) {
+        const entry = _canvasResolveVaultFile(target) || _canvasResolveVaultFile(`${target}.md`);
+        if (entry) entries.set(entry.rel_path, entry);
+      }
+      if (!entries.size) return;
       const ctxMenu = document.getElementById('context-menu');
       if (!ctxMenu || ctxMenu.classList.contains('hidden')) return;
+      if (ctxMenu.firstElementChild !== ownItem) return; // another menu opened meanwhile
       const sep = document.createElement('div');
-      sep.className = 'context-menu-sep';
+      sep.className = 'context-menu-separator';
       ctxMenu.appendChild(sep);
-      for (const target of links) {
-        const entry = typeof _canvasResolveVaultFile === 'function' ? _canvasResolveVaultFile(target) : null;
-        if (!entry) continue;
+      for (const entry of entries.values()) {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'context-menu-item';
@@ -126,6 +133,10 @@ function _openCanvasEdgeDropMenu(leafId, state, drag, clientX, clientY) {
         });
         ctxMenu.appendChild(btn);
       }
+      // showContextMenu placed the shorter menu: keep the longer one in the window.
+      const rect = ctxMenu.getBoundingClientRect();
+      const top = Math.max(8, window.innerHeight - rect.height - 8);
+      if (rect.top > top) ctxMenu.style.top = `${top}px`;
     }).catch(() => {});
   }
 }
@@ -185,15 +196,19 @@ function _openCanvasContextMenu(leafId, state, ev, hitNode, hitEdgeId) {
       items.push({
         label: _ct('canvas.bring_front', 'Bring to front'),
         action: () => {
+          if (typeof _canvasSnapshot === 'function') _canvasSnapshot(state);
           for (const n of sel) n._zIndex = ++state._zCounter;
+          if (typeof scheduleCanvasSave === 'function') scheduleCanvasSave(leafId);
           drawCanvasScene(state);
         },
       });
       items.push({
         label: _ct('canvas.send_back', 'Send to back'),
         action: () => {
+          if (typeof _canvasSnapshot === 'function') _canvasSnapshot(state);
           const minZ = Math.min(...(state.model.nodes || []).map(n => n._zIndex || 0), 1);
           for (const n of sel) n._zIndex = minZ - 1;
+          if (typeof scheduleCanvasSave === 'function') scheduleCanvasSave(leafId);
           drawCanvasScene(state);
         },
       });
@@ -269,13 +284,13 @@ function _openCanvasSubpathPicker(leafId, state, node) {
   inp.value = node.subpath || '';
   inp.addEventListener('keydown', e => {
     e.stopPropagation();
-    if (e.key === 'Escape') { e.preventDefault(); drawCanvasScene(state); }
+    if (e.key === 'Escape') { e.preventDefault(); _canvasClosePrompt(state); }
   });
   const applySubpath = (val) => {
     if (typeof _canvasSnapshot === 'function') _canvasSnapshot(state);
     node.subpath = (val || '').trim() || null;
     if (typeof scheduleCanvasSave === 'function') scheduleCanvasSave(leafId);
-    drawCanvasScene(state);
+    _canvasClosePrompt(state);
   };
   form.addEventListener('submit', e => { e.preventDefault(); e.stopPropagation(); applySubpath(inp.value); });
   form.appendChild(inp);

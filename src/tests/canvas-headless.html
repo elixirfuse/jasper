@@ -899,6 +899,132 @@ const FIXTURE_CANVAS = JSON.stringify({
     disposeCanvasLeaf(L);
   }
 
+  // ── Bug hunt 2026-12-23: a click never moves a card; an interrupted drag is
+  // kept like a drop; ids made in one millisecond differ.
+  {
+    window.api = { writeFile: () => Promise.resolve() };
+    const tab = { id: 'drag-tab', type: 'canvas', path: 'Drag.canvas', dirty: false };
+    const L = 'leaf-drag';
+    window.state = { workspace: { root: { id: L, kind: 'leaf', tabs: [tab], activeTabId: tab.id }, activeLeafId: L } };
+    const host = document.createElement('div');
+    host.className = 'canvas-scene canvas-wrapper';
+    host.style.cssText = 'width:900px;height:500px;';
+    document.body.appendChild(host);
+    const box = (id, x, y) => ({ id, type: 'text', text: id, x, y, width: 100, height: 60 });
+    const start = () => {
+      mountCanvasScene(L, host, host, {
+        nodes: [box('a', 0, 0), box('b', 300, 10), box('c', 600, 300)],
+        edges: [{ id: 'e', fromNode: 'a', toNode: 'b', toEnd: 'arrow' }],
+      }, { tabId: tab.id });
+      const s = _canvasStateFor(L);
+      Object.assign(s.view, { offsetX: 0, offsetY: 0, scale: 1 });
+      s._undoStack = [];
+      tab.dirty = false;
+      drawCanvasScene(s);
+      return s;
+    };
+    const at = (type, x, y) => {
+      const r = host.getBoundingClientRect();
+      return new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: r.left + x, clientY: r.top + y });
+    };
+    const node = (s, id) => s.model.nodes.find(n => n.id === id);
+    const pos = n => `${n.x},${n.y}`;
+
+    let s = start();
+    s._nodeEls.get('b').dispatchEvent(at('mousedown', 350, 40));
+    window.dispatchEvent(at('mousemove', 351, 40));
+    window.dispatchEvent(at('mouseup', 351, 40));
+    assert('a click with 1 px of movement leaves the card alone',
+      pos(node(s, 'b')) === '300,10' && s._undoStack.length === 0 && !tab.dirty, pos(node(s, 'b')));
+    s._nodeEls.get('b').dispatchEvent(at('mousedown', 350, 40));
+    window.dispatchEvent(at('mousemove', 390, 140));
+    window.dispatchEvent(at('mousemove', 350, 40));
+    window.dispatchEvent(at('mouseup', 350, 40));
+    assert('a real drag still follows the pointer back', node(s, 'b').x === 300, pos(node(s, 'b')));
+
+    s = start();
+    s._nodeEls.get('c').dispatchEvent(at('mousedown', 650, 330));
+    window.dispatchEvent(at('mousemove', 550, 430));
+    window.dispatchEvent(new Event('blur'));
+    const moved = pos(node(s, 'c'));
+    assert('a drag cut off by a window blur is kept, saved and undoable',
+      moved === '500,400' && tab.dirty && s._undoStack.length === 1, `${moved} dirty=${tab.dirty} undo=${s._undoStack.length}`);
+    window.dispatchEvent(at('mouseup', 550, 430));
+    assert('the late mouseup adds no second undo step', s._undoStack.length <= 1);
+    _canvasUndo(L);
+    assert('undo puts the card back', pos(node(s, 'c')) === '600,300', pos(node(s, 'c')));
+
+    s = start();
+    s._selection = new Set([node(s, 'a')]);
+    drawCanvasScene(s);
+    host.querySelector('.canvas-node-connection-point[data-side="right"]').dispatchEvent(at('mousedown', 100, 30));
+    window.dispatchEvent(at('mousemove', 200, 200));
+    window.dispatchEvent(new Event('blur'));
+    assert('a connection cut off by a window blur leaves no ghost edge',
+      !s._draftEdge && !host.querySelector('[data-edge-id="__draft__"]') && s.model.edges.length === 1);
+    assert('and nothing to save', !tab.dirty && s._undoStack.length === 0);
+
+    const now = Date.now, rnd = Math.random;
+    Date.now = () => 1700000000000; Math.random = () => 0.5;
+    const made = new Set(Array.from({ length: 1000 }, () => _canvasMakeId('n')));
+    Date.now = now; Math.random = rnd;
+    assert('ids made in the same millisecond are unique', made.size === 1000, 'unique=' + made.size);
+
+    clearTimeout(canvasSaveTimers.get(L)); canvasSaveTimers.delete(L);
+    disposeCanvasLeaf(L);
+    host.remove();
+  }
+
+  // ── Bug hunt 2026-12-23: emptying a board and rebuilding the workspace
+  // leaves the state on the old scene element. A card added, pasted or brought
+  // back by undo after that must be drawn, draggable and saved to its tab.
+  for (const how of ['add', 'paste', 'undo']) {
+    const writes = [];
+    window.api = { writeFile: (p, d) => { writes.push({ p, d }); return Promise.resolve(); } };
+    const L = 'leaf-loading-test';
+    const tab = {
+      id: 'empty-tab', type: 'canvas', path: 'E.canvas', dirty: false,
+      content: JSON.stringify({ nodes: [{ id: 'one', type: 'text', text: 'one', x: 100, y: 100, width: 100, height: 60 }], edges: [] }),
+    };
+    const other = { id: 'other-tab', type: 'canvas', path: 'Other.canvas', dirty: false, content: '' };
+    window.state = { workspace: { root: { id: L, kind: 'leaf', tabs: [other, tab], activeTabId: tab.id }, activeLeafId: L } };
+    const role = r => document.querySelector(`.workspace-leaf[data-leaf-id="${L}"] [data-role="${r}"]`);
+    getView('canvas').mount(L, tab);
+    const s = _canvasStateFor(L);
+    Object.assign(s.view, { offsetX: 0, offsetY: 0, scale: 1 });
+    s._selection = new Set(s.model.nodes);
+    _canvasDeleteSelection(L, s);
+    // What renderWorkspaceTree does: a new clone of the template, then mount.
+    const oldScene = role('canvas-scene');
+    const newScene = document.createElement('div');
+    newScene.className = 'canvas-scene canvas-wrapper';
+    newScene.dataset.role = 'canvas-scene';
+    newScene.style.cssText = 'width:900px;height:500px;';
+    oldScene.replaceWith(newScene);
+    getView('canvas').mount(L, tab);
+
+    if (how === 'add') canvasAddBlankCard(L);
+    else if (how === 'undo') _canvasUndo(L);
+    else _canvasPastePayloadAt(L, s, { nodes: [{ id: 'p', type: 'text', text: 'p', x: 0, y: 0, width: 100, height: 60 }], edges: [] });
+
+    const els = document.querySelectorAll(`.workspace-leaf[data-leaf-id="${L}"] .canvas-node`);
+    assert(`${how}: a card on an emptied, rebuilt board is drawn`,
+      els.length === 1 && s.model.nodes.length === 1 && !newScene.classList.contains('hidden') && role('canvas-empty').classList.contains('hidden'),
+      `drawn=${els.length} model=${s.model.nodes.length}`);
+    const n = s.model.nodes[0];
+    const x0 = n.x;
+    const ev = (type, dx) => new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: 300 + dx, clientY: 300 });
+    els[0]?.dispatchEvent(ev('mousedown', 0));
+    window.dispatchEvent(ev('mousemove', 40));
+    window.dispatchEvent(ev('mouseup', 40));
+    assert(`${how}: that card can be dragged`, n.x === x0 + 40, `${x0} -> ${n.x}`);
+    flushCanvasSave(L);
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    assert(`${how}: the save goes to its own file`,
+      writes.length === 1 && writes[0].p === 'E.canvas' && JSON.parse(writes[0].d).nodes.length === 1, JSON.stringify(writes));
+    disposeCanvasLeaf(L);
+  }
+
   printResults();
 })();
 </script>

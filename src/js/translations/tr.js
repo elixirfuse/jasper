@@ -620,6 +620,7 @@ TRANSLATIONS["tr"] = {
   "commands.create-canvas": "Yeni tuval oluştur",
   "commands.export-canvas-png": "Tuvali PNG olarak dışa aktar",
   "canvas.export_needs_canvas": "PNG olarak dışa aktarmak için bir tuval açın.",
+  "canvas.export_failed": "Tuval dışa aktarılamadı",
   "commands.search-in-vault": "Kasada ara",
   "commands.open-file-recovery": "Dosya kurtarmayı aç",
   "commands.export-pdf": "PDF'e aktar",

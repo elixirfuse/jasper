@@ -620,6 +620,7 @@ TRANSLATIONS["pl"] = {
   "commands.create-canvas": "Utwórz nowe płótno",
   "commands.export-canvas-png": "Eksportuj płótno do PNG",
   "canvas.export_needs_canvas": "Otwórz płótno, aby wyeksportować je jako PNG.",
+  "canvas.export_failed": "Nie udało się wyeksportować płótna",
   "commands.search-in-vault": "Szukaj w sejfie",
   "commands.open-file-recovery": "Otwórz odzyskiwanie plików",
   "commands.export-pdf": "Eksportuj do PDF",

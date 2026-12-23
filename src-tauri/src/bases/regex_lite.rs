@@ -4,13 +4,14 @@
 //! parser — ask-first for new deps, and a small subset covers every example
 //! in the Bases deep-dive card).
 //!
-//! Supported: literal characters, `.` (any char), `\c` (escaped literal),
-//! `*`/`+`/`?` quantifiers on the preceding atom (greedy, backtracking),
-//! `^`/`$` anchors, `[abc]`/`[^abc]`/`[a-z]` character classes, and `|`
-//! top-level alternation, and `\d`/`\w`/`\s` (with negations) outside classes.
-//! NOT supported: groups `(...)`, backreferences, lazy quantifiers. An unsupported
-//! construct is a parse error (surfaced as [`super::BaseParseError::Filter`]),
-//! never a silently-wrong match.
+//! Supported: literal characters, `.` (any char), `\.` (escaped punctuation),
+//! `\n`/`\r`/`\t`, `*`/`+`/`?` quantifiers on the preceding atom (greedy,
+//! backtracking), `[abc]`/`[^abc]`/`[a-z]` character classes, `|` top-level
+//! alternation with `^`/`$` anchors per alternative, and `\d`/`\w`/`\s` (their
+//! negations only outside classes). NOT supported: groups `(...)`,
+//! backreferences, word boundaries `\b`, repeat counts `{n}`, lazy
+//! quantifiers. An unsupported construct is a parse error (surfaced as
+//! [`super::BaseParseError::Filter`]), never a silently-wrong match.
 
 use super::BaseParseError;
 
@@ -72,45 +73,73 @@ fn atom_matches(kind: &AtomKind, c: char) -> bool {
     }
 }
 
-/// Split `pattern` on top-level `|` (not inside a `[...]` class, and not
-/// preceded by an unescaped backslash — `\|` is an escaped literal pipe per
-/// the module doc, not an alternation split).
+fn unsupported(what: &str) -> BaseParseError {
+    BaseParseError::Filter(format!("regex: {what} is not supported"))
+}
+
+/// Split `pattern` on top-level `|`: not inside a `[...]` class and not
+/// escaped. Classes end where [`parse_class`] ends them, at the first
+/// unescaped `]`.
 fn split_alternation(pattern: &str) -> Vec<&str> {
     let mut parts = Vec::new();
-    let mut depth = 0i32;
+    let mut in_class = false;
     let mut start = 0usize;
     let mut escaped = false;
-    let bytes = pattern.as_bytes();
-    for (i, &b) in bytes.iter().enumerate() {
-        // Escape tracking applies only at depth 0 (outside `[...]`): inside a
-        // class, parse_class treats `\` as a literal char, so the class-depth
-        // bookkeeping here must match that (a `\]` inside a class is NOT an
-        // escaped close from parse_class's perspective).
-        if depth == 0 {
-            if escaped {
-                // The previous byte was a top-level backslash; this byte is an
-                // escaped literal (e.g. `\|` is a literal pipe, NOT a split).
-                escaped = false;
-                continue;
-            }
-            if b == b'\\' {
-                escaped = true;
-                continue;
-            }
-            if b == b'|' {
-                parts.push(&pattern[start..i]);
-                start = i + 1;
-                continue;
-            }
+    for (i, &b) in pattern.as_bytes().iter().enumerate() {
+        if escaped {
+            escaped = false;
+            continue;
         }
         match b {
-            b'[' => depth += 1,
-            b']' if depth > 0 => depth -= 1,
+            b'\\' => escaped = true,
+            b'[' => in_class = true,
+            b']' => in_class = false,
+            b'|' if !in_class => {
+                parts.push(&pattern[start..i]);
+                start = i + 1;
+            }
             _ => {}
         }
     }
     parts.push(&pattern[start..]);
     parts
+}
+
+/// One member of a class, escape resolved: a character, or the items of a
+/// `\d`/`\w`/`\s` shorthand.
+enum ClassMember {
+    Char(char),
+    Items(Vec<ClassItem>),
+}
+
+fn parse_class_member(chars: &[char], i: &mut usize) -> Result<ClassMember, BaseParseError> {
+    let c = chars[*i];
+    *i += 1;
+    if c != '\\' {
+        return Ok(ClassMember::Char(c));
+    }
+    let c = *chars
+        .get(*i)
+        .ok_or_else(|| BaseParseError::Filter("regex: trailing backslash".to_string()))?;
+    *i += 1;
+    match shorthand(c) {
+        // "Any but a digit, or an `a`" has no form as a list of items.
+        Some(cls) if cls.negate => Err(unsupported("a negated shorthand inside '[...]'")),
+        Some(cls) => Ok(ClassMember::Items(cls.items)),
+        None => Ok(ClassMember::Char(escaped_literal(c)?)),
+    }
+}
+
+/// The character `\c` stands for. Escaped letters and digits have meanings of
+/// their own (`\b`, `\1`, `\u`): one not known here must not match as itself.
+fn escaped_literal(c: char) -> Result<char, BaseParseError> {
+    match c {
+        'n' => Ok('\n'),
+        'r' => Ok('\r'),
+        't' => Ok('\t'),
+        c if c.is_ascii_alphanumeric() => Err(unsupported(&format!("'\\{c}'"))),
+        c => Ok(c),
+    }
 }
 
 fn parse_class(chars: &[char], i: &mut usize) -> Result<CharClass, BaseParseError> {
@@ -123,14 +152,23 @@ fn parse_class(chars: &[char], i: &mut usize) -> Result<CharClass, BaseParseErro
     };
     let mut items = Vec::new();
     while *i < chars.len() && chars[*i] != ']' {
-        let c = chars[*i];
-        if *i + 2 < chars.len() && chars[*i + 1] == '-' && chars[*i + 2] != ']' {
-            items.push(ClassItem::Range(c, chars[*i + 2]));
-            *i += 3;
-        } else {
-            items.push(ClassItem::Char(c));
-            *i += 1;
+        let first = match parse_class_member(chars, i)? {
+            ClassMember::Items(shorthand) => {
+                items.extend(shorthand);
+                continue;
+            }
+            ClassMember::Char(c) => c,
+        };
+        if chars.get(*i) == Some(&'-') && chars.get(*i + 1).is_some_and(|c| *c != ']') {
+            let mut end = *i + 1;
+            if let ClassMember::Char(last) = parse_class_member(chars, &mut end)? {
+                items.push(ClassItem::Range(first, last));
+                *i = end;
+                continue;
+            }
+            // `[a-\d]`: not a range, so the `-` is read as itself next.
         }
+        items.push(ClassItem::Char(first));
     }
     if *i >= chars.len() {
         return Err(BaseParseError::Filter(
@@ -160,6 +198,19 @@ fn shorthand(c: char) -> Option<CharClass> {
     })
 }
 
+/// Whether `chars` starts with a repeat count: `{2}`, `{2,}`, `{2,3}`. Any
+/// other `{` is an ordinary character, as in `{{title}}`.
+fn is_repeat_count(chars: &[char]) -> bool {
+    let Some(close) = chars.iter().position(|c| *c == '}') else {
+        return false;
+    };
+    chars[0] == '{'
+        && chars.get(1).is_some_and(char::is_ascii_digit)
+        && chars[1..close]
+            .iter()
+            .all(|c| c.is_ascii_digit() || *c == ',')
+}
+
 fn parse_atoms(pattern: &str) -> Result<Vec<Atom>, BaseParseError> {
     let chars: Vec<char> = pattern.chars().collect();
     let mut atoms = Vec::new();
@@ -180,7 +231,15 @@ fn parse_atoms(pattern: &str) -> Result<Vec<Atom>, BaseParseError> {
                     BaseParseError::Filter("regex: trailing backslash".to_string())
                 })?;
                 i += 1;
-                shorthand(c).map_or(AtomKind::Char(c), AtomKind::Class)
+                match shorthand(c) {
+                    Some(cls) => AtomKind::Class(cls),
+                    None => AtomKind::Char(escaped_literal(c)?),
+                }
+            }
+            '(' | ')' => return Err(unsupported("a group '(...)'")),
+            '*' | '+' | '?' => return Err(unsupported("a quantifier with nothing to repeat")),
+            '{' if is_repeat_count(&chars[i..]) => {
+                return Err(unsupported("a repeat count '{n}'"));
             }
             c => {
                 i += 1;
@@ -202,6 +261,9 @@ fn parse_atoms(pattern: &str) -> Result<Vec<Atom>, BaseParseError> {
             }
             _ => Quant::One,
         };
+        if quant != Quant::One && matches!(chars.get(i), Some('*' | '+' | '?')) {
+            return Err(unsupported("a lazy or doubled quantifier"));
+        }
         atoms.push(Atom { kind, quant });
     }
     Ok(atoms)
@@ -281,7 +343,7 @@ fn match_atoms(
     }
 }
 
-/// Strip `^`/`$` anchors (if present) and return the remaining pattern body
+/// Strip one alternative's `^`/`$` anchors (if present) and return the rest
 /// plus whether each anchor was present.
 fn strip_anchors(pattern: &str) -> (&str, bool, bool) {
     let mut pat = pattern;
@@ -289,24 +351,34 @@ fn strip_anchors(pattern: &str) -> (&str, bool, bool) {
     if anchored_start {
         pat = &pat[1..];
     }
-    let anchored_end = pat.ends_with('$') && !pat.ends_with("\\$");
+    // An even number of backslashes before the `$` escape each other, not it.
+    let anchored_end = pat.strip_suffix('$').is_some_and(|body| {
+        let backslashes = body.bytes().rev().take_while(|b| *b == b'\\').count();
+        backslashes % 2 == 0
+    });
     if anchored_end {
         pat = &pat[..pat.len() - 1];
     }
     (pat, anchored_start, anchored_end)
 }
 
-/// A fully-parsed pattern: the atoms of each top-level alternative plus the
-/// start/end anchor flags. Built once from the pattern text (via
-/// [`compile`]) and stored inside the compiled filter leaf, so the
+/// One top-level alternative. The anchors are its own: `^cat|dog$` is "starts
+/// with cat, or ends with dog".
+#[derive(Debug, Clone, PartialEq)]
+struct Alternative {
+    atoms: Vec<Atom>,
+    anchored_start: bool,
+    anchored_end: bool,
+}
+
+/// A fully-parsed pattern: its top-level alternatives. Built once from the
+/// pattern text (via [`compile`]) and stored inside the compiled filter leaf, so the
 /// `query_base` path (one match per file) parses the constant pattern ONCE and
 /// the parsed form is dropped when the query's compiled filter is dropped —
 /// query-scoped lifetime, no process-lifetime global cache.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParsedPattern {
-    alts: Vec<Vec<Atom>>,
-    anchored_start: bool,
-    anchored_end: bool,
+    alts: Vec<Alternative>,
 }
 
 impl ParsedPattern {
@@ -318,16 +390,16 @@ impl ParsedPattern {
 }
 
 fn parse_pattern(pattern: &str) -> Result<ParsedPattern, BaseParseError> {
-    let (pat, anchored_start, anchored_end) = strip_anchors(pattern);
     let mut alts = Vec::new();
-    for alt in split_alternation(pat) {
-        alts.push(parse_atoms(alt)?);
+    for alt in split_alternation(pattern) {
+        let (body, anchored_start, anchored_end) = strip_anchors(alt);
+        alts.push(Alternative {
+            atoms: parse_atoms(body)?,
+            anchored_start,
+            anchored_end,
+        });
     }
-    Ok(ParsedPattern {
-        alts,
-        anchored_start,
-        anchored_end,
-    })
+    Ok(ParsedPattern { alts })
 }
 
 /// Compile `pattern` into a reusable [`ParsedPattern`], rejecting patterns
@@ -352,7 +424,7 @@ impl ParsedPattern {
     /// the parsed atoms: lowercasing the source would turn `\D` into `\d`.
     pub fn case_insensitive(mut self) -> Self {
         let lower = |c: char| c.to_lowercase().next().unwrap_or(c);
-        for atom in self.alts.iter_mut().flatten() {
+        for atom in self.alts.iter_mut().flat_map(|alt| &mut alt.atoms) {
             match &mut atom.kind {
                 AtomKind::Any => {}
                 AtomKind::Char(c) => *c = lower(*c),
@@ -382,15 +454,15 @@ pub fn is_match(pattern: &str, text: &str) -> Result<bool, BaseParseError> {
 fn match_parsed(parsed: &ParsedPattern, text: &str) -> Result<bool, BaseParseError> {
     let text_chars: Vec<char> = text.chars().collect();
     let mut steps: u64 = 0;
-    for atoms in &parsed.alts {
-        let starts: Vec<usize> = if parsed.anchored_start {
+    for alt in &parsed.alts {
+        let starts: Vec<usize> = if alt.anchored_start {
             vec![0]
         } else {
             (0..=text_chars.len()).collect()
         };
         for start in starts {
-            if let Some(end) = match_atoms(atoms, &text_chars, start, &mut steps)? {
-                if !parsed.anchored_end || end == text_chars.len() {
+            if let Some(end) = match_atoms(&alt.atoms, &text_chars, start, &mut steps)? {
+                if !alt.anchored_end || end == text_chars.len() {
                     return Ok(true);
                 }
             }
@@ -491,5 +563,63 @@ mod tests {
             "took {:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn unsupported_syntax_is_an_error_not_literal_text() {
+        for pat in [
+            "(foo|bar)",
+            "a)",
+            "a{2}",
+            "a{2,}",
+            "a{2,3}",
+            "a.*?b",
+            "a+?",
+            "a??",
+            "a**",
+            "*a",
+            "+a",
+            "?a",
+            "x|*a",
+            "[\\D]",
+            r"\bcat\b",
+            r"[\b]",
+            r"a\1",
+        ] {
+            assert!(compile(pat).is_err(), "{pat}");
+        }
+        // Escaped, or not a repeat count: still ordinary characters.
+        assert!(is_match(r"\(a\)\*", "(a)*").unwrap());
+        assert!(is_match("{{title}}", "x {{title}} y").unwrap());
+        assert!(is_match(r"a\tb[\t]", "a\tb\t").unwrap());
+    }
+
+    #[test]
+    fn classes_accept_shorthands_and_escapes() {
+        assert!(is_match(r"^[\d]+$", "42").unwrap());
+        assert!(!is_match(r"[\d]", "d").unwrap());
+        assert!(is_match(r"^[\w-]+$", "a-b_1").unwrap());
+        assert!(is_match(r"^[^\s]+$", "ab").unwrap());
+        assert!(!is_match(r"^[^\s]+$", "a b").unwrap());
+        assert!(is_match(r"^[\]a]+$", "a]").unwrap());
+        assert!(is_match(r"^[+\--\/]+$", "+-./").unwrap());
+        // The splitter and the class parser agree on where a class ends.
+        assert!(is_match(r"^[\]|]$", "|").unwrap());
+        assert!(!is_match(r"^[\]|]$", "x").unwrap());
+        assert!(is_match("[[]|x", "x").unwrap());
+        let re = compile(r"^[A-F\d]+$").unwrap().case_insensitive();
+        assert!(re.is_match("a1f").unwrap());
+    }
+
+    #[test]
+    fn anchors_belong_to_their_own_alternative() {
+        assert!(is_match("^cat|dog$", "catalog").unwrap());
+        assert!(is_match("^cat|dog$", "hotdog").unwrap());
+        assert!(!is_match("^cat|dog$", "a cat").unwrap());
+        assert!(!is_match("^cat|dog$", "dogs").unwrap());
+        // `\\$` is a literal backslash, then the anchor; `\$` is a dollar sign.
+        assert!(is_match(r"a\\$", r"a\").unwrap());
+        assert!(!is_match(r"a\\$", r"a\b").unwrap());
+        assert!(is_match(r"a\$", "a$b").unwrap());
     }
 }

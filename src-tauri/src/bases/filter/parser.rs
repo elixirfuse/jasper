@@ -1,5 +1,5 @@
-use super::types::{FilterExpr, FilterOp};
-use crate::bases::{regex_lite, unquote, BaseParseError};
+use super::types::{CompiledFilter, FilterExpr, FilterOp};
+use crate::bases::{regex_lite, unquote, BaseParseError, MAX_NESTING_DEPTH};
 
 /// Preserve the property text verbatim (only trimming surrounding space). Any
 /// `file.`/`note.` prefix is intentionally KEPT — resolution happens at eval
@@ -27,10 +27,23 @@ fn strip_dot_call_arg<'a>(s: &'a str, name: &str) -> Option<(&'a str, &'a str)> 
     Some((&s[..idx], &arg[idx + marker.len()..]))
 }
 
-/// Find the first top-level (not-inside-quotes) occurrence of `op` in `s`.
-fn find_top_level(s: &str, op: &str) -> Option<usize> {
+/// Find the first occurrence of `op` in `s` that is not inside quotes.
+fn find_unquoted(s: &str, op: &str) -> Option<usize> {
     let bytes = s.as_bytes();
-    let opb = op.as_bytes();
+    let mut found = None;
+    scan_unquoted(s, |i| {
+        if bytes[i..].starts_with(op.as_bytes()) {
+            found = Some(i);
+        }
+        found.is_none()
+    });
+    found
+}
+
+/// Call `visit` with the offset of each byte of `s` outside quotes, until it
+/// returns false.
+fn scan_unquoted(s: &str, mut visit: impl FnMut(usize) -> bool) {
+    let bytes = s.as_bytes();
     let mut in_quote: Option<u8> = None;
     let mut i = 0;
     while i < bytes.len() {
@@ -47,17 +60,58 @@ fn find_top_level(s: &str, op: &str) -> Option<usize> {
             }
         } else if c == b'"' || c == b'\'' {
             in_quote = Some(c);
-        } else if i + opb.len() <= bytes.len() && &bytes[i..i + opb.len()] == opb {
-            return Some(i);
+        } else if !visit(i) {
+            return;
         }
         i += 1;
     }
-    None
+}
+
+/// Split `s` on every `op` that is outside quotes and parentheses.
+fn split_top_level<'a>(s: &'a str, op: &str) -> Vec<&'a str> {
+    let bytes = s.as_bytes();
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut depth = 0usize;
+    scan_unquoted(s, |i| {
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            _ if depth == 0 && i >= start && bytes[i..].starts_with(op.as_bytes()) => {
+                parts.push(&s[start..i]);
+                start = i + op.len();
+            }
+            _ => {}
+        }
+        true
+    });
+    parts.push(&s[start..]);
+    parts
+}
+
+/// `(<inner>)` -> `Some(inner)` when the first `(` closes at the very end.
+fn strip_wrapping_parens(s: &str) -> Option<&str> {
+    let inner = s.strip_prefix('(')?.strip_suffix(')')?;
+    let bytes = s.as_bytes();
+    let mut depth = 0usize;
+    let mut close = None;
+    scan_unquoted(s, |i| {
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            close = Some(i);
+        }
+        close.is_none()
+    });
+    (close == Some(s.len() - 1)).then_some(inner)
 }
 
 /// Strip surrounding quotes from a filter literal and, for double-quoted
 /// literals, resolve the `\"` and `\\` escapes. Single-quoted and bare
-/// literals are verbatim (YAML-style), matching `find_top_level`.
+/// literals are verbatim (YAML-style), matching `scan_unquoted`.
 fn unquote_literal(s: &str) -> String {
     let t = s.trim();
     if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
@@ -83,8 +137,8 @@ fn unquote_literal(s: &str) -> String {
     unquote(t)
 }
 
-/// Comparison operators tried longest-first so `>=`/`<=` aren't shadowed by
-/// a `>`/`<` match on their first byte.
+/// Comparison operators, longest first so that `>=`/`<=` win over the `>`/`<`
+/// at the same position.
 const COMPARISON_OPS: [&str; 6] = [">=", "<=", "==", "!=", ">", "<"];
 
 fn comparison_op(op: &str, literal: String) -> FilterOp {
@@ -128,9 +182,64 @@ pub(crate) fn is_iso_date(s: &str) -> bool {
     (1..=max_day).contains(&day)
 }
 
-/// Parse a leaf filter's raw expression string into a [`FilterExpr`].
-pub fn parse_filter_expr(raw: &str) -> Result<FilterExpr, BaseParseError> {
+/// Parse one filter line: `||`, then `&&`, then a leading `!` or a pair of
+/// parentheses, then a single test ([`parse_filter_expr`]). Chains become one
+/// flat `Or`/`And`, so a long one adds no nesting.
+pub(super) fn parse_filter_tree(raw: &str) -> Result<CompiledFilter, BaseParseError> {
+    parse_filter_tree_depth(raw, 0)
+}
+
+fn parse_filter_tree_depth(raw: &str, depth: usize) -> Result<CompiledFilter, BaseParseError> {
+    if depth > MAX_NESTING_DEPTH {
+        return Err(BaseParseError::Filter(
+            "maximum nesting depth exceeded".to_string(),
+        ));
+    }
     let s = raw.trim();
+    let children = |parts: Vec<&str>| {
+        parts
+            .into_iter()
+            .map(|p| parse_filter_tree_depth(p, depth + 1))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let any = split_top_level(s, "||");
+    if any.len() > 1 {
+        return Ok(CompiledFilter::Or(children(any)?));
+    }
+    let all = split_top_level(s, "&&");
+    if all.len() > 1 {
+        return Ok(CompiledFilter::And(children(all)?));
+    }
+    if let Some(rest) = s.strip_prefix('!').filter(|r| !r.starts_with('=')) {
+        // `Not` over one child is plain negation.
+        return Ok(CompiledFilter::Not(children(vec![rest])?));
+    }
+    if let Some(inner) = strip_wrapping_parens(s) {
+        return parse_filter_tree_depth(inner, depth + 1);
+    }
+    parse_filter_expr(s).map(CompiledFilter::Leaf)
+}
+
+/// Parse a single test (no `&&`, `||` or leading `!`) into a [`FilterExpr`].
+pub fn parse_filter_expr(raw: &str) -> Result<FilterExpr, BaseParseError> {
+    let expr = parse_test(raw.trim())?;
+    // Formulas are only computed for the rows a filter lets through, so this
+    // would always see a missing value.
+    if expr.property.starts_with("formula.") {
+        return Err(BaseParseError::Filter(format!(
+            "filtering on a formula is not supported: '{}'",
+            expr.property
+        )));
+    }
+    Ok(expr)
+}
+
+fn parse_test(s: &str) -> Result<FilterExpr, BaseParseError> {
+    if find_unquoted(s, "&&").is_some() || find_unquoted(s, "||").is_some() {
+        return Err(BaseParseError::Filter(format!(
+            "unbalanced parentheses in filter expression: '{s}'"
+        )));
+    }
 
     if let Some(prop) = strip_dot_call(s, "isEmpty") {
         return Ok(FilterExpr {
@@ -161,18 +270,20 @@ pub fn parse_filter_expr(raw: &str) -> Result<FilterExpr, BaseParseError> {
         });
     }
 
-    for op in COMPARISON_OPS {
-        if let Some(idx) = find_top_level(s, op) {
-            let prop = normalize_property(&s[..idx]);
-            let literal = unquote_literal(&s[idx + op.len()..]);
-            // No parse-time type check: numeric-vs-date-vs-string is decided
-            // per file at eval time, so a numeric literal (`rating > 3`) is
-            // valid instead of erroring the whole view.
-            return Ok(FilterExpr {
-                property: prop,
-                op: comparison_op(op, literal),
-            });
-        }
+    // The operator is the first one in the text: in `range == a>=b` the `>=`
+    // belongs to the literal. `min_by_key` keeps the earlier entry on a tie.
+    let first = COMPARISON_OPS
+        .iter()
+        .filter_map(|op| find_unquoted(s, op).map(|idx| (idx, *op)))
+        .min_by_key(|(idx, _)| *idx);
+    if let Some((idx, op)) = first {
+        // No parse-time type check: numeric-vs-date-vs-string is decided
+        // per file at eval time, so a numeric literal (`rating > 3`) is
+        // valid instead of erroring the whole view.
+        return Ok(FilterExpr {
+            property: normalize_property(&s[..idx]),
+            op: comparison_op(op, unquote_literal(&s[idx + op.len()..])),
+        });
     }
 
     Err(BaseParseError::Filter(format!(

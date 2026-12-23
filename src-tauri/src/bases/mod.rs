@@ -33,7 +33,7 @@ mod property;
 mod schema;
 mod yaml;
 
-pub use property::resolve_property_value;
+pub use property::{resolve_property_value, SortKey};
 pub use schema::{parse_base, BaseSchema, BaseView, FilterNode, GroupBy, SortSpec};
 pub use yaml::{unquote, Yaml};
 

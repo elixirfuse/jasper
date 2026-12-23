@@ -1,4 +1,4 @@
-use super::parser::{is_iso_date, parse_filter_expr};
+use super::parser::{is_iso_date, parse_filter_tree};
 use super::types::{CompiledFilter, FilterExpr, FilterOp};
 use crate::bases::{resolve_property_value, BaseParseError, FilterNode};
 use crate::unicode_fold::fold_marks;
@@ -68,7 +68,7 @@ fn compare(value: Option<&str>, lit: &str, want: impl Fn(std::cmp::Ordering) -> 
 /// Parse every leaf of `node` once, returning an eval-ready [`CompiledFilter`].
 pub fn compile_filter_node(node: &FilterNode) -> Result<CompiledFilter, BaseParseError> {
     Ok(match node {
-        FilterNode::Leaf(raw) => CompiledFilter::Leaf(parse_filter_expr(raw)?),
+        FilterNode::Leaf(raw) => parse_filter_tree(raw)?,
         FilterNode::And(children) => CompiledFilter::And(compile_children(children)?),
         FilterNode::Or(children) => CompiledFilter::Or(compile_children(children)?),
         FilterNode::Not(children) => CompiledFilter::Not(compile_children(children)?),

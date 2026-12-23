@@ -4,15 +4,16 @@ use crate::context::ExportContext;
 use crate::error::{ExportError, Result};
 use crate::formats::markdown_shared::note_title_from_path;
 use crate::formats::{DestinationKind, ExportFormatId, FormatExporter};
+use crate::html_render::{render_note_html, HtmlDialect, TargetOut};
 use crate::markdown::{
-    escape_xml, md5_hex, parse_note, percent_encode_href, render_markdown_to_html_fragment,
-    rewrite_note_markdown, VaultIndex,
+    escape_xml, frontmatter_title, md5_hex, parse_note, percent_decode, rewrite_note_markdown,
+    VaultIndex,
 };
 use crate::options::{ExportOptions, FrontmatterMode, WikilinkMode};
 use crate::reader::{select_scope_files, VaultReader};
 use crate::sink::SingleFileSink;
 use base64::Engine as _;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 pub struct EvernoteEnexExporter;
@@ -75,33 +76,7 @@ fn wrap_base64_lines(b64: &str) -> String {
     out
 }
 
-fn enex_placeholder(vault_rel: &str) -> String {
-    format!("__jasper_enex_media/{vault_rel}")
-}
-
-fn replace_img_src_with_tag(html: &str, placeholder: &str, replacement_tag: &str) -> String {
-    let encoded = percent_encode_href(placeholder);
-    let mut out = html.to_string();
-    let mut matched = false;
-    for candidate in [&encoded, placeholder] {
-        let needle = format!("src=\"{candidate}\"");
-        while let Some(src_pos) = out.find(&needle) {
-            let Some(tag_start) = out[..src_pos].rfind("<img") else {
-                break;
-            };
-            let Some(tag_end_rel) = out[src_pos..].find('>') else {
-                break;
-            };
-            let tag_end = src_pos + tag_end_rel + 1;
-            out.replace_range(tag_start..tag_end, replacement_tag);
-            matched = true;
-        }
-    }
-    if !matched {
-        out.push_str(&format!("\n<div>{replacement_tag}</div>"));
-    }
-    out
-}
+const MEDIA_PLACEHOLDER: &str = "__jasper_enex_media/";
 
 impl FormatExporter for EvernoteEnexExporter {
     fn id(&self) -> ExportFormatId {
@@ -165,12 +140,7 @@ impl FormatExporter for EvernoteEnexExporter {
             };
 
             let parsed = parse_note(&raw);
-            let title = parsed
-                .properties
-                .get("title")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-                .map(str::to_string)
+            let title = frontmatter_title(&parsed.properties)
                 .unwrap_or_else(|| note_title_from_path(&entry.rel_path));
 
             let rewritten = rewrite_note_markdown(
@@ -182,15 +152,12 @@ impl FormatExporter for EvernoteEnexExporter {
                 FrontmatterMode::Strip,
                 None,
                 &mut |vault_rel, is_attachment| {
-                    if is_attachment {
-                        enex_placeholder(vault_rel)
-                    } else {
-                        vault_rel.to_string()
-                    }
+                    // A note has no address inside an Evernote archive.
+                    is_attachment.then(|| format!("{MEDIA_PLACEHOLDER}{vault_rel}"))
                 },
             );
 
-            let mut html_body = render_markdown_to_html_fragment(&rewritten.markdown);
+            let mut media_tags: BTreeMap<String, String> = BTreeMap::new();
             let mut resources: BTreeMap<String, (String, String, Vec<u8>)> = BTreeMap::new();
 
             if opts.include_attachments {
@@ -205,16 +172,38 @@ impl FormatExporter for EvernoteEnexExporter {
                                 escape_xml(&mime),
                                 escape_xml(&hash)
                             );
-                            html_body = replace_img_src_with_tag(
-                                &html_body,
-                                &enex_placeholder(att),
-                                &media_tag,
-                            );
+                            media_tags.insert(att.clone(), media_tag);
                             resources.insert(hash, (mime, file_name, bytes));
                             ctx.report_attachment_success(att);
                         }
                         Err(err) => ctx.report_failed_err(att, err),
                     }
+                }
+            }
+
+            let mut placed: BTreeSet<String> = BTreeSet::new();
+            let mut html_body = render_note_html(
+                &rewritten.markdown,
+                HtmlDialect::Enml,
+                &mut |url, is_image| {
+                    let decoded = percent_decode(&url);
+                    let Some(att) = decoded.strip_prefix(MEDIA_PLACEHOLDER) else {
+                        return TargetOut::Url(url);
+                    };
+                    match media_tags.get(att).filter(|_| is_image) {
+                        Some(tag) => {
+                            placed.insert(att.to_string());
+                            TargetOut::Html(tag.clone())
+                        }
+                        // Not exported, not readable, or only linked to.
+                        None => TargetOut::Text,
+                    }
+                },
+            )
+            .html;
+            for (att, tag) in &media_tags {
+                if !placed.contains(att) {
+                    html_body.push_str(&format!("\n<div>{tag}</div>"));
                 }
             }
 

@@ -136,6 +136,15 @@ function _transferApplyFinalResult(res) {
     : (res.ok ? I18n.t('transfer.status_done') : I18n.t('transfer.status_failed'));
 }
 
+// Every failed or skipped file, then the newest other entries while the list is
+// under `max` rows, in log order. A plain tail hid a failure early in the run.
+function _transferVisibleLog(log, max = 120) {
+  const isProblem = item => item.outcome === 'failed' || item.outcome === 'skipped';
+  const others = log.filter(item => !isProblem(item));
+  let hide = others.length - Math.max(0, max - (log.length - others.length));
+  return log.filter(item => isProblem(item) || --hide < 0);
+}
+
 function _renderTransferProgressSection(direction) {
   const p = _transferState.progress;
   if (!p.active || p.direction !== direction) return '';
@@ -150,7 +159,7 @@ function _renderTransferProgressSection(direction) {
 
   const logHtml = p.log.length ? `
     <div class="transfer-log" id="transfer-log-list">
-      ${p.log.slice(-120).map(item => {
+      ${_transferVisibleLog(p.log).map(item => {
         const cls = item.outcome === 'failed' ? 'is-failed'
           : (item.outcome === 'skipped' ? 'is-skipped' : 'is-message');
         const reason = item.reason ? ` — ${item.reason}` : '';

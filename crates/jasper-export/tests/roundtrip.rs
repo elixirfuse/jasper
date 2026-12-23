@@ -341,3 +341,402 @@ fn special_chars_and_utf8_attachments_inline_in_html_and_enex() {
     assert!(enex.contains("<en-media"));
     assert!(!enex.contains("__jasper_enex_media"));
 }
+
+fn vault(files: &[(&str, &str)]) -> MemoryVaultReader {
+    let mut r = MemoryVaultReader::new("V");
+    for (path, text) in files {
+        if path.ends_with(".png") {
+            r.insert_bytes(*path, TINY_PNG.to_vec());
+        } else {
+            r.insert_text(*path, *text);
+        }
+    }
+    r
+}
+
+/// Export to one file and return its text with the run's context.
+fn export_text(
+    format: ExportFormatId,
+    reader: &dyn VaultReader,
+    opts: &ExportOptions,
+) -> (String, ExportContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("out");
+    let ctx = ExportContext::new();
+    exporter_for(format)
+        .export(&ctx, reader, opts, &file)
+        .unwrap();
+    (std::fs::read_to_string(file).unwrap(), ctx)
+}
+
+/// The notes an importer makes of an exported file.
+fn reimport(format: FormatId, name: &str, text: &str) -> MemoryVaultWriter {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(name);
+    std::fs::write(&file, text).unwrap();
+    let source = SourceRoot::from_disk_paths(&[file]).unwrap();
+    let dest = MemoryVaultWriter::new();
+    let ctx = ImportContext::new();
+    importer_for(format)
+        .import(&ctx, &source, &ImportOptions::default(), &dest)
+        .unwrap();
+    assert_eq!(ctx.stats().failed, 0, "{:?}", ctx.log());
+    assert_eq!(ctx.stats().skipped, 0, "{:?}", ctx.log());
+    dest
+}
+
+fn imported_note(dest: &MemoryVaultWriter, name: &str) -> String {
+    let files = dest.snapshot();
+    let end = format!("/{name}.md");
+    let hit = files.iter().find(|(path, _)| path.ends_with(&end));
+    let (_, bytes) = hit.unwrap_or_else(|| panic!("no {name} in {files:?}"));
+    String::from_utf8(bytes.clone()).unwrap()
+}
+
+/// Values of `attr="…"` in `html`.
+fn attr_values<'a>(html: &'a str, attr: &str) -> Vec<&'a str> {
+    html.split(&format!(" {attr}=\""))
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .collect()
+}
+
+#[test]
+fn kept_wikilinks_bring_their_attachments_at_the_vault_path() {
+    let reader = vault(&[
+        (
+            "N/A.md",
+            "![[photo.png]] [[Media/doc.pdf]] ![](../Media/md.png)\n",
+        ),
+        ("Media/photo.png", ""),
+        ("Media/md.png", ""),
+        ("Media/doc.pdf", "pdf"),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let keep = |include_attachments, flatten_folders| ExportOptions {
+        wikilink_mode: WikilinkMode::KeepWikilinks,
+        include_attachments,
+        flatten_folders,
+        ..Default::default()
+    };
+
+    let out = dir.path().join("kept");
+    let ctx = ExportContext::new();
+    exporter_for(ExportFormatId::MarkdownFolder)
+        .export(&ctx, &reader, &keep(true, false), &out)
+        .unwrap();
+    assert_eq!(ctx.stats().attachments, 3);
+    for file in ["Media/photo.png", "Media/doc.pdf", "Media/md.png"] {
+        assert!(out.join(file).exists(), "{file}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(out.join("N/A.md")).unwrap(),
+        reader.read_text("N/A.md").unwrap()
+    );
+
+    // The note moves, the files do not: only the Markdown link has to follow.
+    let flat = dir.path().join("flat");
+    exporter_for(ExportFormatId::MarkdownFolder)
+        .export(&ExportContext::new(), &reader, &keep(true, true), &flat)
+        .unwrap();
+    assert!(flat.join("Media/photo.png").exists());
+    assert_eq!(
+        std::fs::read_to_string(flat.join("A.md")).unwrap(),
+        "![[photo.png]] [[Media/doc.pdf]] ![](Media/md.png)\n"
+    );
+
+    let bare = dir.path().join("bare");
+    let ctx = ExportContext::new();
+    exporter_for(ExportFormatId::MarkdownFolder)
+        .export(&ctx, &reader, &keep(false, false), &bare)
+        .unwrap();
+    assert_eq!(ctx.stats().attachments, 0);
+    assert!(!bare.join("Media").exists());
+
+    #[cfg(feature = "zip")]
+    {
+        let zip = dir.path().join("kept.zip");
+        let ctx = ExportContext::new();
+        exporter_for(ExportFormatId::MarkdownZip)
+            .export(&ctx, &reader, &keep(true, false), &zip)
+            .unwrap();
+        assert_eq!(ctx.stats().attachments, 3);
+        // Names are stored as they are in a zip's directory.
+        let bytes = std::fs::read(&zip).unwrap();
+        let name = b"Media/photo.png";
+        assert!(bytes.windows(name.len()).any(|w| w == name));
+    }
+}
+
+#[test]
+fn markdown_images_and_links_are_exported() {
+    let reader = vault(&[
+        (
+            "N/A.md",
+            "![](images/pic.png) ![b](<images/a b.png> \"T\") ![c](images/c%20d.png)\n\n\
+             [x](Other.md#Sub%20H)\n\n```\n![](images/code.png)\n```\n",
+        ),
+        ("N/Other.md", "## Sub H\n"),
+        ("N/images/pic.png", ""),
+        ("N/images/a b.png", ""),
+        ("N/images/c d.png", ""),
+        ("N/images/code.png", ""),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+
+    let md = dir.path().join("md");
+    let ctx = ExportContext::new();
+    exporter_for(ExportFormatId::MarkdownFolder)
+        .export(&ctx, &reader, &ExportOptions::default(), &md)
+        .unwrap();
+    assert_eq!(ctx.stats().attachments, 3);
+    let note = std::fs::read_to_string(md.join("N/A.md")).unwrap();
+    for part in [
+        "![](../assets/pic.png)",
+        "![b](../assets/a%20b.png \"T\")",
+        "![c](../assets/c%20d.png)",
+        "[x](Other.md#Sub%20H)",
+        "![](images/code.png)",
+    ] {
+        assert!(note.contains(part), "{part} in {note}");
+    }
+    assert!(md.join("assets/a b.png").exists());
+    assert!(!md.join("assets/code.png").exists());
+
+    let site = dir.path().join("site");
+    exporter_for(ExportFormatId::HtmlFolder)
+        .export(
+            &ExportContext::new(),
+            &reader,
+            &ExportOptions::default(),
+            &site,
+        )
+        .unwrap();
+    let page = std::fs::read_to_string(site.join("N/A.html")).unwrap();
+    assert!(page.contains("src=\"../assets/pic.png\""), "{page}");
+    assert!(page.contains("href=\"Other.html#sub-h\""), "{page}");
+    assert!(site.join("assets/c d.png").exists());
+    let other = std::fs::read_to_string(site.join("N/Other.html")).unwrap();
+    assert!(other.contains("<h2 id=\"sub-h\">"), "{other}");
+
+    let (html, ctx) = export_text(ExportFormatId::Html, &reader, &ExportOptions::default());
+    assert_eq!(html.matches("data:image/png;base64,").count(), 3);
+    assert_eq!(ctx.stats().attachments, 3);
+
+    let (enex, ctx) = export_text(
+        ExportFormatId::EvernoteEnex,
+        &reader,
+        &ExportOptions::default(),
+    );
+    assert_eq!(enex.matches("<en-media").count(), 3);
+    assert_eq!(ctx.stats().attachments, 3);
+}
+
+#[test]
+fn every_picture_type_is_embedded_in_a_single_html_file() {
+    let reader = vault(&[
+        ("A.md", "![[a.avif]] ![](b.ico) ![[c.TIFF]]\n"),
+        ("a.avif", "x"),
+        ("b.ico", "x"),
+        ("c.TIFF", "x"),
+    ]);
+    let (html, ctx) = export_text(ExportFormatId::Html, &reader, &ExportOptions::default());
+    for mime in ["image/avif", "image/x-icon", "image/tiff"] {
+        assert!(
+            html.contains(&format!("src=\"data:{mime};base64,")),
+            "{html}"
+        );
+    }
+    assert_eq!(ctx.stats().attachments, 3);
+}
+
+#[test]
+fn links_between_notes_of_one_html_file_lead_to_an_id() {
+    let reader = vault(&[
+        (
+            "N/A.md",
+            "## Same\n\n[[Beta]] [[Beta#Sub Heading]] [[Beta#Gone]] [m](Beta.md#Same) \
+             [[#Same]] [[Out]] [text](../Out.md) [^1]\n\n[^1]: Foot\n",
+        ),
+        (
+            "N/Beta.md",
+            "## Same\n\n## Sub Heading\n\n## Same\n\n[[A]] [^1]\n\n[^1]: Foot\n",
+        ),
+        ("Out.md", "not exported\n"),
+    ]);
+    let folder = |f: &str| ExportOptions {
+        scope: ExportScope::Folder(f.into()),
+        ..Default::default()
+    };
+    let (html, _) = export_text(ExportFormatId::Html, &reader, &folder("N"));
+    let ids = attr_values(&html, "id");
+    let mut unique = ids.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), ids.len(), "{ids:?}");
+    let hrefs = attr_values(&html, "href");
+    for href in &hrefs {
+        let id = href.strip_prefix('#').unwrap_or("not a fragment");
+        assert!(ids.contains(&id), "{href} has no id in {ids:?}");
+    }
+    for want in [
+        "#note-1",
+        "#note-1-sub-heading",
+        "#note-1-same",
+        "#note-0-same",
+    ] {
+        assert!(hrefs.contains(&want), "{want} in {hrefs:?}");
+    }
+    assert!(html.contains(" Out text "), "{html}");
+    assert!(!html.contains("__jasper_"));
+
+    // One note alone has no sections around it.
+    let alone = ExportOptions {
+        scope: ExportScope::SingleNote("N/A.md".into()),
+        ..Default::default()
+    };
+    let (html, _) = export_text(ExportFormatId::Html, &reader, &alone);
+    assert!(html.contains("<h2 id=\"same\">"), "{html}");
+    assert!(html.contains("href=\"#same\""), "{html}");
+    assert!(
+        !html.contains(".md") && !html.contains("__jasper_"),
+        "{html}"
+    );
+}
+
+#[test]
+fn embeds_that_are_not_pictures_are_links_in_html() {
+    let reader = vault(&[
+        ("A.md", "![[Beta]] ![[doc.pdf]]\n"),
+        ("Beta.md", "b\n"),
+        ("doc.pdf", "pdf"),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let site = dir.path().join("site");
+    exporter_for(ExportFormatId::HtmlFolder)
+        .export(
+            &ExportContext::new(),
+            &reader,
+            &ExportOptions::default(),
+            &site,
+        )
+        .unwrap();
+    let page = std::fs::read_to_string(site.join("A.html")).unwrap();
+    assert!(!page.contains("<img"), "{page}");
+    assert!(page.contains("<a href=\"Beta.html\">Beta</a>"), "{page}");
+    assert!(
+        page.contains("<a href=\"assets/doc.pdf\">doc.pdf</a>"),
+        "{page}"
+    );
+}
+
+/// A vault whose pictures are listed but cannot be read.
+struct UnreadablePictures(MemoryVaultReader);
+
+impl VaultReader for UnreadablePictures {
+    fn vault_name(&self) -> &str {
+        self.0.vault_name()
+    }
+    fn list_files(&self) -> jasper_export::Result<Vec<jasper_export::VaultFileEntry>> {
+        self.0.list_files()
+    }
+    fn exists(&self, rel_path: &str) -> bool {
+        self.0.exists(rel_path)
+    }
+    fn read_bytes(&self, rel_path: &str) -> jasper_export::Result<Vec<u8>> {
+        if rel_path.ends_with(".png") {
+            return Err(jasper_export::ExportError::InvalidData("no".into()));
+        }
+        self.0.read_bytes(rel_path)
+    }
+    fn read_text(&self, rel_path: &str) -> jasper_export::Result<String> {
+        self.0.read_text(rel_path)
+    }
+    fn file_times(&self, rel_path: &str) -> (Option<i64>, Option<i64>) {
+        self.0.file_times(rel_path)
+    }
+}
+
+#[test]
+fn no_internal_placeholder_reaches_the_output() {
+    let reader = UnreadablePictures(vault(&[
+        (
+            "A.md",
+            "![[pic 1.png]] ![[doc.pdf]] [[doc.pdf|the doc]] ![](<pic 1.png>)\n",
+        ),
+        ("pic 1.png", ""),
+        ("doc.pdf", "pdf"),
+    ]));
+    for format in [ExportFormatId::Html, ExportFormatId::EvernoteEnex] {
+        for include_attachments in [true, false] {
+            let opts = ExportOptions {
+                include_attachments,
+                ..Default::default()
+            };
+            let (text, _) = export_text(format, &reader, &opts);
+            assert!(!text.contains("__jasper_"), "{text}");
+            assert_eq!(text.matches("pic 1.png").count(), 2, "{text}");
+            assert!(text.contains("the doc"), "{text}");
+        }
+    }
+}
+
+#[cfg(feature = "csv")]
+#[test]
+fn csv_marks_formulas_and_keeps_the_frontmatter_title() {
+    let reader = vault(&[
+        (
+            "2024-01-03.md",
+            "---\ntitle: Kickoff meeting\nlink: =HYPERLINK(\"e\")\nn: -5\n\"@who\": +a\nq: \"'=x\"\n---\n- item\n",
+        ),
+        ("B.md", "---\ntitle: 2024\n---\n=1+1\n"),
+        ("C.md", "plain\n"),
+    ]);
+    let (csv, _) = export_text(ExportFormatId::Csv, &reader, &ExportOptions::default());
+    let header = csv.lines().next().unwrap();
+    assert_eq!(header, "Title,Path,Tags,'@who,link,n,q,Content");
+    for cell in [
+        "Kickoff meeting,2024-01-03.md,",
+        "\n2024,B.md,",
+        "\nC,C.md,",
+        ",'+a,\"'=HYPERLINK(\"\"e\"\")\",-5,''=x,\"'- item\n\"",
+        ",\"'=1+1\n\"",
+    ] {
+        assert!(csv.contains(cell), "{cell} in {csv}");
+    }
+
+    let dest = reimport(FormatId::Csv, "notes.csv", &csv);
+    let note = |name: &str| imported_note(&dest, name);
+    let kickoff = note("Kickoff meeting");
+    assert!(kickoff.contains("Content: \"- item\""), "{kickoff}");
+    assert!(kickoff.contains("link: \"=HYPERLINK("), "{kickoff}");
+    assert!(kickoff.contains("\"'=x\""), "{kickoff}");
+    assert!(note("2024").contains("Content: \"=1+1\""));
+}
+
+#[test]
+fn enex_notes_hold_only_what_enml_allows() {
+    let reader = vault(&[
+        (
+            "A.md",
+            "---\ntitle: 2024\n---\n- [x] done\n- [ ] open\n\n```js\nlet a;\n```\n\n\
+             ## Head\n\nText[^1] [o](Other.md) [w](https://e.org) ![](gone.png)\n\n[^1]: Foot\n",
+        ),
+        ("Other.md", "o\n"),
+    ]);
+    let (enex, _) = export_text(
+        ExportFormatId::EvernoteEnex,
+        &reader,
+        &ExportOptions::default(),
+    );
+    for bad in ["<input", " class=", " id=", "Other.md", "<img", "href=\"#"] {
+        assert!(!enex.contains(bad), "{bad} in {enex}");
+    }
+    assert!(enex.contains("<title>2024</title>"));
+    assert!(enex.contains("<a href=\"https://e.org\">w</a>"));
+
+    let dest = reimport(FormatId::EvernoteEnex, "notes.enex", &enex);
+    let note = imported_note(&dest, "2024");
+    assert!(note.contains("- [x] done\n- [ ] open"), "{note}");
+    assert!(note.contains("let a;"), "{note}");
+}

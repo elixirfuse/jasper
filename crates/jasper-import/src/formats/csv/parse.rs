@@ -70,7 +70,7 @@ pub fn parse_csv(content: &str, has_header_row: bool) -> ParsedCsv {
     let mut records: Vec<Vec<String>> = Vec::new();
     for record in reader.records() {
         let Ok(record) = record else { continue };
-        let fields: Vec<String> = record.iter().map(str::to_string).collect();
+        let fields: Vec<String> = record.iter().map(unmark_formula).collect();
         // The reference's line splitter drops blank lines entirely.
         if fields.len() == 1 && fields[0].trim().is_empty() {
             continue;
@@ -118,6 +118,27 @@ pub fn parse_csv(content: &str, has_header_row: bool) -> ParsedCsv {
         headers,
         rows,
         dropped_rows: data.len() - kept,
+    }
+}
+
+/// Take off the `'` a CSV export puts before a cell that a spreadsheet would
+/// run as a formula. The mirror of `neutralize_formula` in `jasper-export`: a
+/// `'` before anything else, a plain number included, is part of the text.
+fn unmark_formula(cell: &str) -> String {
+    let Some(rest) = cell.strip_prefix('\'') else {
+        return cell.to_string();
+    };
+    let text = rest.trim_start_matches('\'');
+    let number = text.strip_prefix(['+', '-']).is_some_and(|n| {
+        let (int, frac) = n.split_once('.').unwrap_or((n, "0"));
+        [int, frac]
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    });
+    if text.starts_with(['=', '+', '-', '@', '\t', '\r']) && !number {
+        rest.trim().to_string()
+    } else {
+        cell.to_string()
     }
 }
 
@@ -312,6 +333,24 @@ mod tests {
         assert_eq!(parsed.rows[0]["h1"], json!("v1"));
         assert_eq!(parsed.rows[0]["h2"], json!(""));
         assert_eq!(parsed.rows[1]["h2"], json!("v2"));
+    }
+
+    #[test]
+    fn the_formula_mark_of_an_export_is_taken_off_once() {
+        let parsed = parse_csv(
+            "'=h,b,c,d,e\n'=1+1,'- item,''=x,'-5,'tis\n-5,@a,'\t=1,',''\n",
+            true,
+        );
+        assert_eq!(parsed.headers[0], "=h");
+        let row = |i: usize| -> Vec<&str> {
+            parsed
+                .headers
+                .iter()
+                .map(|h| parsed.rows[i][h].as_str().unwrap())
+                .collect()
+        };
+        assert_eq!(row(0), ["=1+1", "- item", "'=x", "'-5", "'tis"]);
+        assert_eq!(row(1), ["-5", "@a", "=1", "'", "''"]);
     }
 
     #[test]

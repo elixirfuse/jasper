@@ -3,7 +3,7 @@
 use crate::context::ExportContext;
 use crate::error::{ExportError, Result};
 use crate::markdown::{rewrite_note_markdown, VaultIndex};
-use crate::options::ExportOptions;
+use crate::options::{ExportOptions, WikilinkMode};
 use crate::reader::{select_scope_files, VaultReader};
 use crate::sink::ExportSink;
 use std::collections::{BTreeMap, BTreeSet};
@@ -69,6 +69,7 @@ pub fn export_markdown_into_sink(
         .trim_matches('/')
         .to_string();
 
+    let keep_wikilinks = opts.wikilink_mode == WikilinkMode::KeepWikilinks;
     let mut attachment_out_map: BTreeMap<String, String> = BTreeMap::new();
     let mut used_asset_names = BTreeSet::new();
     let total = notes.len() as u64;
@@ -109,16 +110,14 @@ pub fn export_markdown_into_sink(
             h1,
             &mut |vault_rel, is_attachment| {
                 if !is_attachment {
-                    if let Some(mapped) = note_out_map.get(vault_rel) {
-                        return mapped.clone();
-                    }
-                    return vault_rel.to_string();
+                    let mapped = note_out_map.get(vault_rel).map(String::as_str);
+                    return Some(mapped.unwrap_or(vault_rel).to_string());
                 }
-                if !opts.include_attachments {
-                    return vault_rel.to_string();
+                if !opts.include_attachments || keep_wikilinks {
+                    return Some(vault_rel.to_string());
                 }
                 if let Some(existing) = attachment_out_map.get(vault_rel) {
-                    return existing.clone();
+                    return Some(existing.clone());
                 }
                 let asset_name = flattened_name(vault_rel, &mut used_asset_names);
                 let out_path = if assets_dir.is_empty() {
@@ -128,9 +127,19 @@ pub fn export_markdown_into_sink(
                 };
                 attachment_out_map.insert(vault_rel.to_string(), out_path.clone());
                 new_attachments.push((vault_rel.to_string(), out_path.clone()));
-                out_path
+                Some(out_path)
             },
         );
+        // A kept `[[name]]` or `[[folder/name]]` only finds the file where the
+        // vault has it, so nothing is moved in this mode.
+        if keep_wikilinks && opts.include_attachments {
+            for att in &rewritten.attachments {
+                if !attachment_out_map.contains_key(att) {
+                    attachment_out_map.insert(att.clone(), att.clone());
+                    new_attachments.push((att.clone(), att.clone()));
+                }
+            }
+        }
 
         // Write attachments before/alongside the note (skip errors per-item).
         for (att_rel, out_path) in new_attachments {

@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use jasper_export::{
     exporter_for, ExportContext, ExportFormatId, ExportHooks, ExportLogEntry, ExportOptions,
-    FsVaultReader,
+    FsVaultReader, LogOutcome,
 };
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
@@ -162,6 +162,33 @@ impl ExportHooks for TauriExportHooks {
             },
         );
     }
+}
+
+/// At most `cap` entries, in their order. Failed and skipped files come first
+/// when some must go: their names are what the user cannot find elsewhere, and
+/// one success entry per file used to push them out. The rest of the room goes
+/// to the newest entries.
+fn trim_log(log: Vec<ExportLogEntry>, cap: usize) -> Vec<ExportLogEntry> {
+    if log.len() <= cap {
+        return log;
+    }
+    let is_problem = |e: &ExportLogEntry| e.outcome != LogOutcome::Message;
+    let problems = log.iter().filter(|e| is_problem(e)).count();
+    let mut problems_left = cap.min(problems);
+    let mut others_dropped = (log.len() - problems) - (cap - problems_left);
+    log.into_iter()
+        .filter(|e| {
+            if is_problem(e) {
+                let keep = problems_left > 0;
+                problems_left = problems_left.saturating_sub(1);
+                keep
+            } else {
+                let keep = others_dropped == 0;
+                others_dropped = others_dropped.saturating_sub(1);
+                keep
+            }
+        })
+        .collect()
 }
 
 fn find_export_format(id: &str) -> Result<ExportFormatId, VaultError> {
@@ -338,9 +365,8 @@ pub async fn transfer_run_export(
     let stats = ctx.stats();
     let full_log = ctx.log();
     let log_truncated = full_log.len() > MAX_RETURNED_LOG_ENTRIES;
-    let log = full_log
+    let log = trim_log(full_log, MAX_RETURNED_LOG_ENTRIES)
         .into_iter()
-        .take(MAX_RETURNED_LOG_ENTRIES)
         .map(|e| TransferLogItem {
             outcome: e.outcome.to_string(),
             name: e.name,
@@ -448,8 +474,30 @@ pub async fn transfer_save_text_export(
 
 #[cfg(test)]
 mod tests {
-    use super::ActiveSlotGuard;
+    use super::{trim_log, ActiveSlotGuard};
+    use jasper_export::ExportLogEntry;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn trimming_the_log_keeps_the_failed_and_the_newest_entries() {
+        let log = || {
+            let mut log: Vec<_> = (0..10)
+                .map(|i| ExportLogEntry::message(format!("ok{i}")))
+                .collect();
+            log.insert(1, ExportLogEntry::failed("early", None));
+            log.insert(5, ExportLogEntry::skipped("mid", None));
+            log.push(ExportLogEntry::failed("late", None));
+            log
+        };
+        let names = |cap| -> Vec<String> {
+            let kept = trim_log(log(), cap);
+            kept.into_iter().map(|e| e.name).collect()
+        };
+        assert_eq!(names(5), ["early", "mid", "ok8", "ok9", "late"]);
+        assert_eq!(names(2), ["early", "mid"]);
+        assert_eq!(names(12)[..2], ["early", "ok1"]);
+        assert_eq!(names(13).len(), 13);
+    }
 
     #[test]
     fn active_slot_guard_clears_slot_on_panic() {

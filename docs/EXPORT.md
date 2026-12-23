@@ -34,7 +34,17 @@ The transfer log names these files with the reason:
 - **Failed**: folders that cannot be opened and names that are not portable (for example `a:b.md`), for `vault` and `folder` scopes (`FsVaultReader::unlisted`). Attachments the single-file HTML export cannot read are listed here too.
 - **Skipped**: images over 25 MiB in a single-file HTML export (`MAX_INLINE_IMAGE_BYTES`), which are not embedded.
 
-### 4. Single-Note PDF Export (`src/js/ui/export_pdf.js`)
+A long run returns at most 500 log entries: all failed and skipped ones first, then the newest others (`trim_log`).
+
+Not in the log: images written in reference style (`![alt][id]`), which are not followed, and files other than images in a single-file HTML export, which appear there by name only.
+
+### 4. Links
+- `[[wikilinks]]` resolve as in the app (`jasper_core::link_resolver::LinkIndex`). Inline Markdown links and images (`![](path)`) resolve from the note's folder first, then like a wikilink. An image in either form is exported.
+- `keep-wikilinks` leaves attachments at their vault path, so `[[name]]` and `[[folder/name]]` still find them.
+- In HTML and Evernote exports a link to a note outside the export becomes plain text. Headings in HTML have ids; in a single file with several notes these start with `note-<n>-`.
+- CSV cells that a spreadsheet would run as a formula get a leading `'`; the CSV importer takes it off again. `Title` is the frontmatter `title` when there is one, else the file name.
+
+### 5. Single-Note PDF Export (`src/js/ui/export_pdf.js`)
 - `exportNoteToPdf(relPath)` renders the note via `api.renderMarkdown(targetPath)`, sanitizes with `_sanitizeHtml`, rewrites `jasper-vault://` media URLs, runs post-processors (MathJax, Mermaid/Pele, syntax highlight), waits up to `1500 ms` for images to finish loading, mounts into `#jasper-print-root` (`body.jasper-printing`), and invokes `window.print()` with `afterprint` cleanup.
 
 ---
@@ -59,6 +69,8 @@ The transfer log names these files with the reason:
 | [crates/jasper-export/src/formats/mod.rs](../crates/jasper-export/src/formats/mod.rs) | `ExportFormatId`, `DestinationKind`, `FormatExporter` trait, and `exporter_for()` dispatch |
 | [crates/jasper-export/src/options.rs](../crates/jasper-export/src/options.rs) | `ExportScope`, `WikilinkMode`, `FrontmatterMode`, `ExportOptions` |
 | [crates/jasper-export/src/markdown.rs](../crates/jasper-export/src/markdown.rs) | Wikilink/embed rewriting & Markdown normalization |
+| [crates/jasper-export/src/md_links.rs](../crates/jasper-export/src/md_links.rs) | Byte ranges of inline Markdown links and images |
+| [crates/jasper-export/src/html_render.rs](../crates/jasper-export/src/html_render.rs) | Markdown to HTML and ENML, heading ids, URL scheme check |
 | [crates/jasper-export/src/reader.rs](../crates/jasper-export/src/reader.rs) & [sink.rs](../crates/jasper-export/src/sink.rs) | `FsVaultReader`/`MemoryVaultReader` and `FsExportSink`/`SingleFileSink`/`MemoryExportSink` |
 | [crates/jasper-export/tests/roundtrip.rs](../crates/jasper-export/tests/roundtrip.rs) | Crate-level format roundtrip tests |
 | [src-tauri/src/export_bridge.rs](../src-tauri/src/export_bridge.rs) | `ExportSlots`, `validate_import_source`, `validate_export_dest` |

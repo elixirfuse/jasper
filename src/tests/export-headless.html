@@ -179,6 +179,17 @@ window.__TAURI__ = {
     await new Promise(r => setTimeout(r, 20));
     assert('reveal output invoked', calls.some(c => c.cmd === 'transfer_reveal_output'));
 
+    // 2b. A failure early in a long run stays in the shown log.
+    const longLog = Array.from({ length: 200 }, (_, i) => ({ outcome: 'message', name: `ok-${i}.md` }));
+    longLog.splice(3, 0, { outcome: 'failed', name: 'locked-folder', reason: 'denied' });
+    _transferApplyFinalResult({ ok: true, stats: { failed: 1 }, log: longLog });
+    const logBox = document.createElement('div');
+    logBox.innerHTML = _renderTransferProgressSection('export');
+    const logRows = [...logBox.querySelectorAll('.transfer-log-row')].map(r => r.textContent);
+    assert('early failure is listed first', logRows.length === 120 && logRows[0].includes('locked-folder'), `${logRows.length} ${logRows[0]}`);
+    assert('newest successes fill the rest', logRows[1].includes('ok-81.md') && logRows[119].includes('ok-199.md'), logRows[1]);
+    assert('a short log is shown whole', _transferVisibleLog(longLog.slice(0, 10)).length === 10);
+
     // 3. Import tab handoff closes export modal and opens import modal.
     $('transfer-tab-import').click();
     assert('clicking Import tab closes export modal & hands off',

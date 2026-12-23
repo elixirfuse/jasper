@@ -194,9 +194,9 @@ async function unloadAllPlugins(app) {
   _pluginLoadGen++; // cancels loads still in flight (see _pluginLoadGen)
   _pluginLoadErrors.clear();
   const ids = [..._loadedPlugins.keys()].reverse();
-  for (const id of ids) {
-    await _unloadOnePlugin(id);
-  }
+  // Each call unloads its plugin before it first waits, so the order holds.
+  // What is waited for is worker plugins finishing, all of them at once.
+  await Promise.all(ids.map((id) => _unloadOnePlugin(id)));
   app?._teardownPluginRegistrations?.();
 }
 
@@ -330,8 +330,9 @@ async function _unloadOnePlugin(id) {
 
   // Plugin.unload() handles CSS removal via its register() chain
   // (loadCSS registers the style-removal teardown).
+  let unloading;
   try {
-    instance.unload();
+    unloading = instance.unload();
   } catch (err) {
     console.error(`[plugins] ${id}: onunload() threw`, err);
   }
@@ -339,6 +340,8 @@ async function _unloadOnePlugin(id) {
   if (window.__TAURI__?.core?.invoke) {
     window.__TAURI__.core.invoke('plugin_exec_stop_plugin', { pluginId: id }).catch(() => {});
   }
+  // Bounded by worker_host.js. Never wait on what an ordinary plugin returns.
+  if (instance._isWorkerHost) await unloading;
 
   console.log(`[plugins] unloaded: ${id}`);
 }

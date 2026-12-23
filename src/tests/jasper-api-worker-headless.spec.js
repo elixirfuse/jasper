@@ -260,3 +260,96 @@ test('jasper.net.stream ends with an error when its timeout passes', async ({ pa
   });
   expect(r).toEqual({ code: 'ETIMEDOUT', cmds: ['plugin_request_url_stream', 'plugin_abort_http_stream'] });
 });
+
+// Launches a worker plugin whose onunload is `body`. It reports through a
+// BroadcastChannel, the one way out left to it while it is being unloaded.
+async function unloadWorker(page, body, act = 'await host.unload();') {
+  return page.evaluate(async ({ body, act }) => {
+    const calls = [];
+    const said = [];
+    const writes = [];
+    window.showToast = (m) => said.push(`toast:${m}`);
+    window.__TAURI__ = { core: { invoke: async (cmd) => {
+      calls.push(cmd);
+      return cmd === 'plugin_mint_worker_token' ? 'tok' : null;
+    } } };
+    const channel = new BroadcastChannel('w-unload');
+    channel.onmessage = (ev) => said.push(ev.data);
+    const app = new window.__obsidianModule.App();
+    app.vault.adapter.write = async (path) => { writes.push(path); };
+    const code = `
+      const jasper = require('jasper');
+      const say = (m) => new BroadcastChannel('w-unload').postMessage(m);
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      module.exports = { async onload() {}, async onunload() { ${body} } };
+    `;
+    const manifest = { id: 'w-unload', jasper: { runtime: 'worker', permissions: { fs: ['vault'], exec: ['git'], net: ['a.example'] } } };
+    const launch = () => window.__jasperLaunchWorkerPlugin('w-unload', code, manifest, app);
+    const host = await launch();
+    calls.length = 0;
+    const start = performance.now();
+    await new Function('host', 'launch', 'calls', 'said', `return (async () => { ${act} })()`)(host, launch, calls, said);
+    const took = performance.now() - start;
+    await new Promise((r) => setTimeout(r, 100));
+    channel.close();
+    return { calls, said, writes, took };
+  }, { body, act });
+}
+
+test('a worker plugin runs onunload, and unload waits for it to finish', async ({ page }) => {
+  const r = await unloadWorker(page, `say('start'); await sleep(50); say('end');`,
+    'await host.unload(); await host.unload();');
+  expect(r.said).toEqual(['start', 'end']); // once, although unloaded twice
+  expect(r.took).toBeLessThan(500);
+});
+
+test('a worker plugin reaches nothing while it is being unloaded', async ({ page }) => {
+  const r = await unloadWorker(page, `
+    for (const run of [
+      () => jasper.vault.write('late.md', 'x'),
+      () => jasper.vault.read('a.md'),
+      () => jasper.net.request({ url: 'https://a.example/' }),
+      () => jasper.exec.run('git', ['status']),
+      () => jasper.fs.pickFile(),
+      () => jasper.ui.notice('late'),
+    ]) await run().then(() => say('allowed'), (e) => say(e.message));
+  `, `const done = host.unload(); said.push('sync:' + calls.join()); await done;`);
+  // Revoked before onunload gets to run, not after.
+  expect(r.said[0]).toBe('sync:plugin_revoke_worker_token,plugin_exec_stop_plugin');
+  expect(r.said.slice(1)).toEqual(Array(6).fill('the plugin is being unloaded'));
+  expect(r.writes).toEqual([]);
+  expect(r.calls).toEqual(['plugin_revoke_worker_token', 'plugin_exec_stop_plugin']);
+});
+
+test('a worker plugin that does not finish is stopped after half a second', async ({ page }) => {
+  for (const body of [`say('start'); await sleep(900); say('too late');`, `say('start'); for (;;) {}`]) {
+    const r = await unloadWorker(page, body, 'await host.unload(); await new Promise((r) => setTimeout(r, 600));');
+    expect(r.said).toEqual(['start']);
+    expect(r.took - 600).toBeGreaterThan(450);
+    expect(r.took - 600).toBeLessThan(1500);
+  }
+});
+
+test('a worker plugin whose onunload throws does not hold up the unload', async ({ page }) => {
+  const r = await unloadWorker(page, `say('start'); throw new Error('boom');`);
+  expect(r.said).toEqual(['start']);
+  expect(r.took).toBeLessThan(500);
+});
+
+test('unloading all plugins waits for every worker at once', async ({ page }) => {
+  const r = await page.evaluate(async () => {
+    const order = [];
+    const slow = (id) => ({
+      _isWorkerHost: true,
+      unload: async () => { order.push(id); await new Promise((res) => setTimeout(res, 200)); order.push(`${id} done`); },
+    });
+    // An ordinary plugin that hands back a promise is not waited for.
+    const plain = (id) => ({ unload: () => { order.push(id); return new Promise(() => {}); } });
+    _loadedPlugins.set('a', slow('a'));
+    _loadedPlugins.set('b', plain('b'));
+    _loadedPlugins.set('c', slow('c'));
+    await window._unloadAllPlugins(null);
+    return order;
+  });
+  expect(r).toEqual(['c', 'b', 'a', 'c done', 'a done']);
+});

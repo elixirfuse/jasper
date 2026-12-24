@@ -189,10 +189,10 @@ impl VaultSession {
         // can no longer write to any vault, and it leaves when it finishes.
         #[cfg(feature = "sync")]
         self.sync.stop();
-        self.plugin_scripts.clear();
         self.import.reset();
         self.export.reset();
         self.publish.reset();
+        self.reset_plugin_runtime();
     }
 
     pub(crate) fn reset_plugin_runtime(&self) {
@@ -630,5 +630,20 @@ mod tests {
         assert!(s.active_vault_is_temporary());
         s.clear_identity();
         assert!(!s.active_vault_is_temporary());
+    }
+
+    /// A plugin program, worker token or file handle belongs to the vault it
+    /// was started in: none may outlive the vault in this window.
+    #[test]
+    fn leaving_a_vault_drops_the_plugin_runtime() {
+        let state = AppState::default();
+        let s = open(&state, "main", "a");
+        let exec = s.plugin_exec();
+        let net = s.plugin_net();
+        let token = s.plugin_tokens().mint("p", Default::default());
+        s.clear_identity();
+        assert!(!Arc::ptr_eq(&exec, &s.plugin_exec()), "programs kept");
+        assert!(!Arc::ptr_eq(&net, &s.plugin_net()), "connections kept");
+        assert!(s.plugin_tokens().get(&token).is_none(), "token kept");
     }
 }

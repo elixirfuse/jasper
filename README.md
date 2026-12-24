@@ -93,19 +93,18 @@ The bundle lands in `target/release/bundle/`. To run it in development mode inst
 - modals, menus, settings tabs and Markdown post-processors
 - the Lucide icon set, and CodeMirror 6 editor extensions that share the editor's own modules
 
-Of 20 popular community plugins tested headlessly against the real loader:
+The 25 most downloaded community plugins, tested on 2026-12-23 in a real macOS build with all of them enabled at once. 23 of 25 load:
 
 | Result | Plugins |
 |---|---|
-| Work end to end (3) | Dataview, Tasks, Reading Time |
-| Load with no errors (10) | Natural Language Dates, Style Settings, Minimal Theme Settings, Advanced Tables, Homepage, QuickAdd, Tag Wrangler, Linter, Iconize, Excalidraw |
-| Partial (4) | Outliner, Calendar, Kanban, Omnisearch |
-| Not supported (2) | Obsidian Git (needs `child_process`), Periodic Notes 0.0.17 (upstream bug) |
-| Untested (1) | Templater (shell commands are refused) |
+| Work: main feature used in the app (19) | Excalidraw, Templater, Dataview, Tasks, Advanced Tables, Calendar, TaskNotes, Style Settings, Kanban, QuickAdd, Editing Toolbar, Iconize, Omnisearch, Minimal Theme Settings, Outliner, Homepage, Linter, Notebook Navigator, Recent Files |
+| Partly work (2) | Git (commits work; no password prompt, push and pull not tested), Smart Connections (its built-in embedding model is blocked) |
+| Load, main feature not tested (2) | Copilot (needs a provider key), Remotely Save (needs a remote) |
+| Do not load (2) | Claudian (needs raw network sockets), Importer (use Jasper's own import) |
 
-"Load with no errors" means `onload()` and the settings tab ran cleanly; it does not mean every feature was exercised.
+"Work" means the main feature did its job, not that every option was tried.
 
-Plugins that need Node or Electron (`child_process`, `net`, unscoped `fs`) are refused: Jasper gives plugins a vault-scoped `fs` and no shell. The full matrix and the API comparison are in [docs/PLUGIN.md](docs/PLUGIN.md) and [docs/PLUGIN-API.md](docs/PLUGIN-API.md).
+Plugins get a vault-scoped `fs`. Starting a program such as `git` asks you first in a native dialog, and Electron and raw sockets (`net`) are refused. Versions, what was tried for each plugin, and the API comparison are in [docs/PLUGIN.md](docs/PLUGIN.md) and [docs/PLUGIN-API.md](docs/PLUGIN-API.md).
 
 ## Performance
 

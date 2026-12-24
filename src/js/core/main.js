@@ -321,7 +321,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (typeof registerPopoutListeners === 'function') registerPopoutListeners();
   if (typeof registerRestartListeners === 'function') registerRestartListeners();
   registerCloseFlush();
-  await _replayPendingCliEvents();
+  // A launch that names a file or a link opens that, not a plugin's home note.
+  if (!(await _replayPendingCliEvents())) _runPluginOpeningBehavior();
   if (typeof maybeAutoCheckForUpdate === 'function') maybeAutoCheckForUpdate();
 });
 
@@ -453,6 +454,16 @@ async function _bootPlugins(vaultPathHint) {
   } catch (err) {
     console.error('[plugins] _bootPlugins failed:', err);
   }
+}
+
+// Once per vault opened in this window, after its tabs are restored. Never from
+// _bootPlugins: that also runs when a plugin is switched on or off, and
+// Homepage closes every open tab here.
+function _runPluginOpeningBehavior() {
+  const app = window.__pluginApp;
+  if (!state.vaultOpen || typeof app?.runOpeningBehavior !== 'function') return;
+  Promise.resolve().then(() => app.runOpeningBehavior(''))
+    .catch(err => console.error('[plugins] runOpeningBehavior failed:', err));
 }
 
 // Unload all loaded plugins. Called on vault close or when the user

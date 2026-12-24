@@ -141,7 +141,7 @@ Jasper tracks **32 core plugin IDs** in `CORE_PLUGIN_DEFAULTS` (`src-tauri/src/p
 | **Workspace view & Canvas/Board plugins** (Kanban, Excalidraw, Calendar) | **Medium–High** | `registerView()` mounts `ItemView` into root leaves and sidebars with `WorkspaceLeaf`/`FileView`/`TextFileView`; individual plugins that reach directly into Obsidian private DOM classes (e.g. `.app-container`) or custom workspace internals (`viewStateReceivers`) hit partial caveats. |
 | **Pure-JS Node utility / vault-`fs` plugins** | **Medium** | `path`, `events`, `buffer`, `util`, `url`, `querystring`, minimal `os.platform()`, and async vault-scoped `fs`/`fs/promises` resolve; `readFileSync`/`writeFileSync` throw `ENOTSUP` and outside-vault paths throw `EACCES`. |
 | **Network / Web-clipper plugins** | **Medium** (HTTP via `requestUrl`) | `requestUrl()` proxies HTTP/HTTPS through Rust (`ureq`), bypassing webview CORS while keeping `connect-src` locked down. |
-| **Desktop-only Node/Electron plugins** (Obsidian Git, Templater system shell) | **Incompatible** | Jasper runs in a Tauri webview with no `child_process`, `electron`, `http`/`net` servers, or outside-vault filesystem access (by design). |
+| **Desktop-only Node/Electron plugins** (Obsidian Git, Claudian, Templater system shell) | **Low** | Programs start only through the permission-gated async `child_process`; `electron`, `net`, listening servers and sync file reads stay refused. Obsidian Git commits, without its own password prompt (see the corpus). Templater still gets a `child_process` stand-in that throws. |
 
 ### Compatibility Corpus (Top 25 Community Plugins)
 
@@ -153,35 +153,51 @@ Jasper tracks **32 core plugin IDs** in `CORE_PLUGIN_DEFAULTS` (`src-tauri/src/p
 
 Totals at baseline: **19/25 load, 6 fully work**. After the fixes (same day, branch `plugin-compat-top25`, same live setup): **22/25 load**. Git and Claudian are refused by design; Importer needs a Node module Jasper does not provide. In **Post-fix**, "Works" means its main feature was used or seen on screen in the running app; "Loads" means it starts without errors and its settings and views open, with what was not tried named.
 
-The re-run's lesson for the next one: look at screenshots. The probe counts DOM nodes, so Excalidraw passed two sweeps with a drawing area 0 px tall.
+**Re-run: 2026-12-23, commit `e54859d`.** Same live setup, same 25 plugins (two pairs swapped rank), five of them at newer versions, all settings reset to first run. **23/25 load.** This time the main feature of each plugin was driven too, which the earlier runs mostly left as "not tried". Result: 16 work, 3 partly work, 2 load but were not tested further (Copilot, Remotely Save), 2 load but their main feature fails (Git, Homepage), 2 do not load (Claudian, Importer). In the last column, "Works" means the feature did its job in the running app.
 
-| # | Plugin (`id`) | Version | Loaded at baseline | Baseline 2026-12-18 | Post-fix |
-|---|---|---|---|---|---|
-| 1 | Excalidraw (`obsidian-excalidraw-plugin`) | 2.30.1 | yes | **Broken**: cannot create a drawing (`vault.getAbstractFileByPathInsensitive` missing) | **Works**: creates and reopens drawings; toolbar and canvas fill the pane |
-| 2 | Templater (`templater-obsidian`) | 2.27.0 | yes | **Partial**: settings render; layout-ready init throws (ribbon actions, `internalPlugins.getEnabledPluginById`). Gets a `child_process` stand-in that throws when called, so shell commands never run | **Works**: settings; `tp.date` and `tp.file` commands run on a note. `child_process` stays a stand-in that throws |
-| 3 | Dataview (`dataview`) | 0.5.68 | yes | **Partial**: LIST by tag and inline queries work; any `FROM "folder"` query returns nothing | **Works**: `FROM "folder"` lists and tables, inline queries in both views, refresh after a cold start. An inline query in the note restored at launch stays raw until the caret moves (Dataview skips it while its index loads) |
-| 4 | Tasks (`obsidian-tasks-plugin`) | 8.7.0 | yes | **Broken display**: cache warm (9 tasks), but a `tasks` block renders an empty div; settings fine | **Works**: `tasks` blocks render in both views; settings |
-| 5 | Copilot (`copilot`) | 4.2.0 | no | `onload` throws `n[D5n]` (not diagnosed) | **Loads**: 25 commands, chat and settings. Not tried: a real conversation with a provider key. Local agents (Claude Code, Codex) need processes and stay refused; its diff and plan views are empty until a chat fills them |
-| 6 | Git (`obsidian-git`) | 2.45.0 | no | **Refused by design**: `require('child_process')` | **Refused by design** (`child_process`), and Settings says so |
-| 7 | Advanced Tables (`table-editor-obsidian`) | 0.23.2 | yes | **Works** (toolbar view, settings, table widget) | **Works** |
-| 8 | Calendar (`calendar`) | 1.5.10 | yes | **Partial**: view renders; settings stop after row 1 (`window._bundledLocaleWeekSpec` missing) | **Works**: view and all 5 settings rows |
-| 9 | TaskNotes (`tasknotes`) | 5.2.0 | no | `app.secretStorage` missing | **Loads**: settings, Pomodoro and release-notes views. Task create and edit not tried |
-| 10 | Claudian (`realclaudian`) | 2.3.61 | no | **Refused by design** (desktop-only, drives the Claude CLI as a subprocess). Baseline died earlier, at eval, on the missing static `events.setMaxListeners` | **Refused by design** (`child_process`) |
-| 11 | Style Settings (`obsidian-style-settings`) | 1.0.9 | yes | **Works** ("No style settings found" is correct with no theme) | **Works** |
-| 12 | Kanban (`obsidian-kanban`) | 2.0.51 | yes | **Broken**: board blank (`workspace.editorSuggest.suggests` missing, then a Preact ref crash); settings blank (`t.enabled`) | **Works**: board renders with its lanes and cards; settings. Drag and drop not tried |
-| 13 | QuickAdd (`quickadd`) | 2.35.1 | yes | **Partial**: settings migration fails on load (Notice shown) | **Loads**: settings and commands, no migration error. Running a choice not tried |
-| 14 | Remotely Save (`remotely-save`) | 0.5.25 | yes | **Works** (settings 112 rows); first-run modal buttons render as plain text | **Loads**: settings. No real remote tried |
-| 15 | Iconize (`obsidian-icon-folder`) | 2.14.7 | no | `onload` rejects with a raw `{code:"Io", "No such file or directory"}` (path not diagnosed) | **Loads**: settings. Assigning an icon not tried |
-| 16 | Editing Toolbar (`editing-toolbar`) | 4.1.16 | yes | **Broken display**: no toolbar mounted in the editor (`positionStyle: top`), only a status bar item | **Works**: toolbar mounts above the editor |
-| 17 | Omnisearch (`omnisearch`) | 1.32.0 | yes | **Works**; its optional HTTP API server is refused (expected) | **Works**: search API returns the right note |
-| 18 | Importer (`obsidian-importer`) | 3.2.0 | no | Eval fails on Electron's global `window.require("node:crypto")`. Jasper has a native importer | **Refused**: needs `node:original-fs`. Use Jasper's own importer |
-| 19 | Minimal Settings (`obsidian-minimal-settings`) | 9.0.0 | yes | **Partial**: settings throw (`app.plugins.manifests` missing) | **Loads**: settings, 51 commands |
-| 20 | Outliner (`obsidian-outliner`) | 4.16.6 | yes | **Works** (indent guides, 11 CM6 extensions) | **Loads**: settings, 7 commands. List editing not retried |
-| 21 | Homepage (`homepage`) | 4.6.0 | yes | **Partial**: settings throw (`setErrorMessage` missing on a `Setting`) | **Loads**: settings. Opening the homepage at launch not tried |
-| 22 | Linter (`obsidian-linter`) | 1.35.0 | yes | **Works** (settings 28 rows, diff view) | **Loads**: settings, diff view. A lint run not tried |
-| 23 | Smart Connections (`smart-connections`) | 4.7.2 | no | `onload`: "Attempted to assign to readonly property" in its settings-tab constructor (likely getter-only `SettingTab.id`/`name`) | **Partial**: settings, views and index load. Its built-in embedding model does not: it is code fetched from a CDN, which the CSP blocks on purpose. Other model providers not tried |
-| 24 | Notebook Navigator (`notebook-navigator`) | 3.6.2 | yes | **Broken**: main view blank; IndexedDB init fails (`app.appId` undefined); settings throw (`s.addClass`) | **Works**: folders, tags, note list and calendar fill the pane |
-| 25 | Recent Files (`recent-files-obsidian`) | 1.7.10 | yes | **Partial**: view mounts but stays empty after opening 8 notes | **Works**: lists opened notes |
+The run found these gaps, all fixed the same day and checked again in a new build of the app (the last column shows the result after the fixes, which moves Templater, Iconize and Homepage to "works" and Git to "partly works": 19 work, 2 partly work):
+
+| Was missing | Effect | Now |
+|---|---|---|
+| `workspace.getLayout()` / `changeLayout()`, `app.runOpeningBehavior()` | Homepage could not open its page, by command or at launch | `obsidian/workspace_layout.js`. `changeLayout()` saves the notes it closes and asks before dropping text it cannot save. `runOpeningBehavior()` runs once per vault opened, not when a launch link or file is opened |
+| `vault.getAvailablePath()` | Templater could not create a note from a template | `obsidian/files.js` |
+| `file-explorer` leaf | Iconize's icons were gone after a restart | `obsidian/file_explorer.js`: one leaf, with `fileItems` and `revealInFolder()`. What plugins add to a row survives a redraw and a rename |
+| `leftSplit` / `rightSplit` `.toggle()`, `.expand()`, `.collapse()` | Smart Connections' open command did nothing with the right sidebar closed | `obsidian/app.js` |
+| `global.Buffer` while a plugin loads | Git stopped with `A.concat` of undefined | `plugins/plugin_loader.js`, during the load only |
+| A listening server for Git's password prompt | Git never became ready | Still refused. Git gets an empty `SSH_ASKPASS` (`plugins/node_standins.js`), so it relies on the credential helper or SSH agent |
+| Note styles for `markdown-preview-view` / `markdown-rendered` in plugin views | Pages such as Smart Connections' release notes had no side margins or paragraph spacing | They share the reading view's rules (`styles/layout.css`, `styles/plugins.css`) |
+
+Left out on purpose: `os.userInfo()`. Git uses it to find your shell, then runs that shell to import its environment. At launch it shows "userInfo is not a function ... Using Obsidian's inherited environment" and carries on. Turn off **Import shell environment** in Git's Advanced settings to stop the message.
+
+The first re-run's lesson for the next one: look at screenshots. The probe counts DOM nodes, so Excalidraw passed two sweeps with a drawing area 0 px tall.
+
+| # | Plugin (`id`) | Version | Loaded at baseline | Baseline 2026-12-18 | Post-fix 2026-12-18 | Re-run 2026-12-23 |
+|---|---|---|---|---|---|---|
+| 1 | Excalidraw (`obsidian-excalidraw-plugin`) | 2.30.1 | yes | **Broken**: cannot create a drawing (`vault.getAbstractFileByPathInsensitive` missing) | **Works**: creates and reopens drawings; toolbar and canvas fill the pane | **Works**: created a drawing, added a shape and text through its script API, saved, reopened after a restart |
+| 2 | Templater (`templater-obsidian`) | 2.27.0 | yes | **Partial**: settings render; layout-ready init throws (ribbon actions, `internalPlugins.getEnabledPluginById`). Gets a `child_process` stand-in that throws when called, so shell commands never run | **Works**: settings; `tp.date` and `tp.file` commands run on a note. `child_process` stays a stand-in that throws | **Works** after the fix: inserts a template, and creates a note from one |
+| 3 | Dataview (`dataview`) | 0.5.68 | yes | **Partial**: LIST by tag and inline queries work; any `FROM "folder"` query returns nothing | **Works**: `FROM "folder"` lists and tables, inline queries in both views, refresh after a cold start. An inline query in the note restored at launch stays raw until the caret moves (Dataview skips it while its index loads) | **Works**: `LIST`, `TABLE`, inline and, once enabled, `dataviewjs`, in both views |
+| 4 | Tasks (`obsidian-tasks-plugin`) | 8.7.0, now 8.8.0 | yes | **Broken display**: cache warm (9 tasks), but a `tasks` block renders an empty div; settings fine | **Works**: `tasks` blocks render in both views; settings | **Works**: a `tasks` block lists every open task |
+| 5 | Copilot (`copilot`) | 4.2.0 | no | `onload` throws `n[D5n]` (not diagnosed) | **Loads**: 25 commands, chat and settings. Not tried: a real conversation with a provider key. Local agents (Claude Code, Codex) need processes and stay refused; its diff and plan views are empty until a chat fills them | **Loads**: chat view and settings. A conversation needs a provider key, not tried |
+| 6 | Git (`obsidian-git`) | 2.45.0 | no | **Refused by design**: `require('child_process')` | **Refused by design** (`child_process`), and Settings says so | **Partial** after the fixes: becomes ready and committed files in a test repository, after the permission dialog. Push and pull not tried; no password prompt |
+| 7 | Advanced Tables (`table-editor-obsidian`) | 0.23.2 | yes | **Works** (toolbar view, settings, table widget) | **Works** | **Works**: formatted a table |
+| 8 | Calendar (`calendar`) | 1.5.10 | yes | **Partial**: view renders; settings stop after row 1 (`window._bundledLocaleWeekSpec` missing) | **Works**: view and all 5 settings rows | **Works**: clicking a day created its daily note |
+| 9 | Claudian (`realclaudian`) | 2.3.61, now 2.3.64 | no | **Refused by design** (desktop-only, drives the Claude CLI as a subprocess). Baseline died earlier, at eval, on the missing static `events.setMaxListeners` | **Refused by design** (`child_process`) | **Does not load**: `net` is refused |
+| 10 | TaskNotes (`tasknotes`) | 5.2.0 | no | `app.secretStorage` missing | **Loads**: settings, Pomodoro and release-notes views. Task create and edit not tried | **Works**: created a task note and marked it done |
+| 11 | Style Settings (`obsidian-style-settings`) | 1.0.9 | yes | **Works** ("No style settings found" is correct with no theme) | **Works** | **Works**: lists Notebook Navigator's 168 settings; changing one writes its CSS variable |
+| 12 | Kanban (`obsidian-kanban`) | 2.0.51 | yes | **Broken**: board blank (`workspace.editorSuggest.suggests` missing, then a Preact ref crash); settings blank (`t.enabled`) | **Works**: board renders with its lanes and cards; settings. Drag and drop not tried | **Works**: added a card in the board, saved to the note. Drag and drop not tried |
+| 13 | QuickAdd (`quickadd`) | 2.35.1, now 2.37.0 | yes | **Partial**: settings migration fails on load (Notice shown) | **Loads**: settings and commands, no migration error. Running a choice not tried | **Works**: a capture choice created and filled its note |
+| 14 | Remotely Save (`remotely-save`) | 0.5.25 | yes | **Works** (settings 112 rows); first-run modal buttons render as plain text | **Loads**: settings. No real remote tried | **Loads**: settings. No real remote tried |
+| 15 | Editing Toolbar (`editing-toolbar`) | 4.1.16 | yes | **Broken display**: no toolbar mounted in the editor (`positionStyle: top`), only a status bar item | **Works**: toolbar mounts above the editor | **Works**: the Bold button toggles bold on the selection |
+| 16 | Iconize (`obsidian-icon-folder`) | 2.14.7 | no | `onload` rejects with a raw `{code:"Io", "No such file or directory"}` (path not diagnosed) | **Loads**: settings. Assigning an icon not tried | **Works** after the fix: icons stay after a restart, a folder toggle and a rename |
+| 17 | Omnisearch (`omnisearch`) | 1.32.0 | yes | **Works**; its optional HTTP API server is refused (expected) | **Works**: search API returns the right note | **Works**: search API returns the right note |
+| 18 | Importer (`obsidian-importer`) | 3.2.0 | no | Eval fails on Electron's global `window.require("node:crypto")`. Jasper has a native importer | **Refused**: needs `node:original-fs`. Use Jasper's own importer | **Does not load**: `node:original-fs` is refused. Use Jasper's own importer |
+| 19 | Minimal Settings (`obsidian-minimal-settings`) | 9.0.0 | yes | **Partial**: settings throw (`app.plugins.manifests` missing) | **Loads**: settings, 51 commands | **Works**: the focus-mode command switches its class. Not tried with the Minimal theme |
+| 20 | Outliner (`obsidian-outliner`) | 4.16.6, now 4.17.0 | yes | **Works** (indent guides, 11 CM6 extensions) | **Loads**: settings, 7 commands. List editing not retried | **Works**: move, indent and outdent carry the sub-items along |
+| 21 | Homepage (`homepage`) | 4.6.0, now 4.6.1 | yes | **Partial**: settings throw (`setErrorMessage` missing on a `Setting`) | **Loads**: settings. Opening the homepage at launch not tried | **Works** after the fix: opens the homepage at launch and by command, keeping or replacing the open notes |
+| 22 | Linter (`obsidian-linter`) | 1.35.0 | yes | **Works** (settings 28 rows, diff view) | **Loads**: settings, diff view. A lint run not tried | **Works**: fixed a messy note with five rules on |
+| 23 | Smart Connections (`smart-connections`) | 4.7.2 | no | `onload`: "Attempted to assign to readonly property" in its settings-tab constructor (likely getter-only `SettingTab.id`/`name`) | **Partial**: settings, views and index load. Its built-in embedding model does not: it is code fetched from a CDN, which the CSP blocks on purpose. Other model providers not tried | **Partial**: settings, views and index; its open command now opens the right sidebar. The embedding model is still blocked |
+| 24 | Notebook Navigator (`notebook-navigator`) | 3.6.2 | yes | **Broken**: main view blank; IndexedDB init fails (`app.appId` undefined); settings throw (`s.addClass`) | **Works**: folders, tags, note list and calendar fill the pane | **Works**: folders, tags and a folder's notes |
+| 25 | Recent Files (`recent-files-obsidian`) | 1.7.10 | yes | **Partial**: view mounts but stays empty after opening 8 notes | **Works**: lists opened notes | **Works**: lists opened notes |
 
 Before 2026-12-18 a plugin that failed to load only logged to the console: its Settings row still looked enabled and healthy. Now the loader records the first line of the error per plugin (`window._pluginLoadError(id)`), Settings → Community plugins shows it under the plugin, a module Jasper refuses is named ("it needs the Node.js module `child_process`"), and one notice per load run lists the plugins that failed.
 
@@ -198,7 +214,9 @@ The harness, bundles and fixture vault live in the main checkout under `referenc
 4. `open -g target/debug/bundle/macos/jasper.app`. The probe sweeps settings tabs, views and notes, then writes `probe-report.json` at the vault root. `touch probe-skip-run` in the vault to skip the sweep.
 5. `harness/pq.sh 'return app.plugins.enabledPlugins'` evaluates JS in the running app: it writes `probe-cmd.js` to the vault root and waits for `probe-out.json` (`{ok, value | error}`). Truncate `probe-out.json`, never delete it from the shell (the adapter answers from a cached file list, so a deleted file cannot be rewritten until restart).
 
-Caveats: a window in the background reports `document.hidden`, so CSS animations sit at frame 0 in captures (the settings modal looks invisible); that is not a bug. Restore `jasper.json` from a backup after a run.
+The five bundles updated for the 2026-12-23 run are in `updates-2026-12-23/`, and the scripts that drive each plugin's main feature in `harness/features-2026-12-23/` (run `setup.js` through `pq.sh` first).
+
+Caveats: a window in the background reports `document.hidden`, so CSS animations sit at frame 0 in captures (the settings modal looks invisible); that is not a bug. `requestAnimationFrame` pauses too, so Tasks blocks stay empty until the window shows (`setup.js` works around it), and a fully covered window can stop answering for minutes. Restore `jasper.json` from a backup after a run.
 
 ---
 

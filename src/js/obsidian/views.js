@@ -361,6 +361,8 @@ class WorkspaceLeaf {
         v.getViewType = () => tab.type;
         v.getDisplayText = () => tab.title || tab.type;
         v.file = tab.path && this.app?.vault ? _heldFile(this.app.vault, tab.path) : null;
+        // Homepage compares the file of every open canvas and base.
+        v.getState = () => (tab.path ? { file: tab.path } : {});
         return v;
       }
     }

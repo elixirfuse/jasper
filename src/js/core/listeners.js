@@ -521,20 +521,22 @@ function registerCliListener() {
   }
 }
 
-// Replay any pending CLI events resolved from cold-start argv.
+// Replay any pending CLI events resolved from cold-start argv. Resolves true
+// when there were any.
 async function _replayPendingCliEvents() {
-  if (!window.__TAURI__) return;
+  if (!window.__TAURI__) return false;
   let events;
   try {
     events = await api.takePendingCliEvents();
   } catch (err) {
-    return;
+    return false;
   }
   for (const [name, payload] of events || []) {
     let parsed;
     try { parsed = JSON.parse(payload); } catch (_) { parsed = payload; }
     await _dispatchCliEvent(name, parsed);
   }
+  return !!events?.length;
 }
 
 // Flush every pending debounced write (editor, canvas, hotkeys, workspace,

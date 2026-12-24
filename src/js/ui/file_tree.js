@@ -52,6 +52,7 @@ function _treeCollapseVisibility() {
 function renderFileTree() {
   const tree = $('file-tree');
   if (!tree) return;
+  window._keepTreeAdditions?.(); // icons plugins put into rows (obsidian/file_explorer.js)
   tree.innerHTML = '';
 
   if (VAULT.length === 0) {
@@ -96,10 +97,13 @@ function renderFileTree() {
       // Chevron rotates when folder is open.
       const isOpen = item.open || filterSet;
       // Obsidian marks the collapsed state on the icon as well as the row.
+      // The icons share one element: Iconize skips a row with over two children.
       const chevronClass = (isOpen ? 'folder-chevron open' : 'folder-chevron is-collapsed') + ' tree-item-icon collapse-icon';
       el.innerHTML = `
-        <svg class="${chevronClass}" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
-        <svg class="nav-folder-icon" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+        <div class="nav-folder-icons">
+          <svg class="${chevronClass}" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+          <svg class="nav-folder-icon" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+        </div>
         <span class="tree-item-inner nav-folder-title-content">${_escapeHtml(item.name)}</span>
       `;
       if (!isOpen) el.classList.add('is-collapsed');
@@ -214,6 +218,7 @@ function renderFileTree() {
 
     tree.appendChild(el);
   });
+  window._restoreTreeAdditions?.(tree);
 }
 
 // `rel` below the open vault's folder, written the way the OS writes paths.
@@ -608,6 +613,7 @@ async function _applyOpenedVault(nodes, meta) {
   // Boot this vault's plugins (open -> config -> plugins ordering).
   await _bootPlugins(vaultPath);
   renderFileTree();
+  if (typeof _runPluginOpeningBehavior === 'function') _runPluginOpeningBehavior();
 }
 
 // Shared HTML-entity escaper for untrusted vault text (filenames, frontmatter,
@@ -632,9 +638,11 @@ function _revealActiveFileInTree() {
   if (!leaf) return;
   const activeTab = leaf.tabs.find(t => t.id === leaf.activeTabId);
   if (!activeTab || !activeTab.path) return;
-  const activePath = activeTab.path;
+  if (_openTreeFoldersAbove(activeTab.path)) renderFileTree();
+}
 
-  // Open every ancestor folder of the active path.
+// Open every ancestor folder of a path. True when one was closed.
+function _openTreeFoldersAbove(activePath) {
   let changed = false;
   for (const node of VAULT) {
     if (node.type !== 'folder') continue;
@@ -644,5 +652,5 @@ function _revealActiveFileInTree() {
       if (!node.open) { node.open = true; changed = true; }
     }
   }
-  if (changed) renderFileTree();
+  return changed;
 }

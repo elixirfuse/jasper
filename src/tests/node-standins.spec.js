@@ -232,3 +232,28 @@ test('debounce always delivers the last call, as in Obsidian', async ({ page }) 
     idle: true, ran: 'x', manual: ['x'], afterCancel: true,
   });
 });
+
+// Git reads `global.Buffer` once, at the top of its bundle, never the bare name.
+test('global.Buffer is there during eval only', async ({ page }) => {
+  const r = await page.evaluate(() => {
+    const out = _evalPlugin(`const B = global.Buffer;
+      module.exports = { same: B === Buffer, joined: B.concat([B.from('a'), B.from('b')]).toString() };`, 'p1', '', null);
+    let threw = false;
+    try { _evalPlugin('throw new Error("boom")', 'p2', '', null); } catch (_) { threw = true; }
+    return { out, threw, after: 'Buffer' in window };
+  });
+  expect(r).toEqual({ out: { same: true, joined: 'ab' }, threw: true, after: false });
+});
+
+// With SSH_ASKPASS unset, Git starts a local server for its password prompt,
+// which Jasper refuses, and then never becomes ready. Empty means "no prompt".
+test('only the Git plugin sees an empty SSH_ASKPASS', async ({ page }) => {
+  const r = await page.evaluate(() => {
+    const code = `module.exports = { env: { ...process.env }, frozen: Object.isFrozen(process) && Object.isFrozen(process.env), kept: process.platform === require('process').platform };`;
+    return { git: _evalPlugin(code, 'obsidian-git', '', null), other: _evalPlugin(code, 'other', '', null) };
+  });
+  expect(r).toEqual({
+    git: { env: { NODE_ENV: 'production', SSH_ASKPASS: '' }, frozen: true, kept: true },
+    other: { env: { NODE_ENV: 'production' }, frozen: true, kept: true },
+  });
+});

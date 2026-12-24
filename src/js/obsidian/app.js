@@ -79,8 +79,16 @@ class Workspace extends Events {
     // without these every leaf.getRoot() threw (Notebook Navigator's view).
     const selfRoot = { getRoot() { return this; }, getContainer() { return this; } };
     this.rootSplit = { ...selfRoot, id: 'root', type: 'split' };
-    this.leftSplit = { ...selfRoot, id: 'left', type: 'sidedock', get collapsed() { return typeof state !== 'undefined' ? !state.leftPanelOpen : false; } };
-    this.rightSplit = { ...selfRoot, id: 'right', type: 'sidedock', get collapsed() { return typeof state !== 'undefined' ? !state.rightPanelOpen : true; } };
+    // Smart Connections and Excalidraw open a closed sidebar with toggle().
+    const sidedock = {
+      ...selfRoot,
+      type: 'sidedock',
+      expand() { if (this.collapsed) this._setOpen(true); },
+      collapse() { if (!this.collapsed) this._setOpen(false); },
+      toggle() { this._setOpen(this.collapsed); },
+    };
+    this.leftSplit = { ...sidedock, id: 'left', _setOpen(open) { setLeftPanel(open); }, get collapsed() { return typeof state !== 'undefined' ? !state.leftPanelOpen : false; } };
+    this.rightSplit = { ...sidedock, id: 'right', _setOpen(open) { setRightPanel(open); }, get collapsed() { return typeof state !== 'undefined' ? !state.rightPanelOpen : true; } };
   }
 
   get layoutReady() {
@@ -196,6 +204,26 @@ class Workspace extends Events {
     if (typeof window._iterateRootLeaves === 'function') {
       window._iterateRootLeaves(callback);
     }
+  }
+  // `parent`: one of the splits above or a plugin's own. Homepage passes
+  // `floatingSplit`, which Jasper does not have: no leaves.
+  iterateLeaves(parent, callback) {
+    if (parent === this.rootSplit) this.iterateRootLeaves(callback);
+    else if (parent === this.leftSplit || parent === this.rightSplit) {
+      this.iterateAllLeaves(leaf => { if (leaf._side === parent.id) callback(leaf); });
+    } else if (typeof WorkspaceParent === 'function' && parent instanceof WorkspaceParent) {
+      for (const child of parent.children) {
+        if (child instanceof WorkspaceParent) this.iterateLeaves(child, callback);
+        else callback(child);
+      }
+    }
+  }
+  // See workspace_layout.js. Homepage replaces all open tabs through these.
+  getLayout() {
+    return window._getPluginLayout();
+  }
+  async changeLayout(layout) {
+    await window._changePluginLayout(layout);
   }
   iterateAllLeaves(callback) {
     if (typeof window._iterateAllLeaves === 'function') {
@@ -1108,7 +1136,11 @@ class App {
     this._vaultRoot = vaultRoot || '';
   }
 
+  // Obsidian calls this once per launch, with the layout ready. Empty here: the
+  // open tabs are already restored. Homepage puts its own function in its place.
+  async runOpeningBehavior(_path) {}
   _teardownPluginRegistrations() {
+    window._dropTreeAdditions?.();
     this.commands._teardownAll();
     this.workspace.leftRibbon._teardownAll();
     this.workspace.rightRibbon._teardownAll();

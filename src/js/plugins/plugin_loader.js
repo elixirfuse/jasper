@@ -517,15 +517,23 @@ function _evalPlugin(code, id, pluginDir, app) {
   // `var process = globalThis.process || {mobile stub}`, which replaces that
   // parameter, and its desktop path then reads `process.stdout`. A lasting
   // global would flip every script's "running in Node" check.
+  // `global.Buffer` too: Git reads that, never the bare name, as it loads.
   const prevRequire = Object.getOwnPropertyDescriptor(window, 'require');
   const prevProcess = Object.getOwnPropertyDescriptor(window, 'process');
+  const prevBuffer = Object.getOwnPropertyDescriptor(window, 'Buffer');
+  const pluginProcess = window.__jasperPluginGlobal?.(id, 'process') || poly.process;
   try {
     Object.defineProperty(window, 'require', {
       value: require, writable: true, configurable: true, enumerable: false,
     });
-    if (poly.process) {
+    if (poly.Buffer) {
+      Object.defineProperty(window, 'Buffer', {
+        value: poly.Buffer, writable: true, configurable: true, enumerable: false,
+      });
+    }
+    if (pluginProcess) {
       Object.defineProperty(window, 'process', {
-        value: poly.process, writable: true, configurable: true, enumerable: false,
+        value: pluginProcess, writable: true, configurable: true, enumerable: false,
       });
     }
     // Use indirect eval through Function to get the module's export.
@@ -537,7 +545,7 @@ function _evalPlugin(code, id, pluginDir, app) {
       console, setTimeout, setInterval, clearTimeout, clearInterval,
       Promise, Array, Object, String, Number, Boolean, RegExp, Error,
       Date, JSON, Math, parseInt, parseFloat, isNaN, isFinite,
-      poly.Buffer, poly.process, window,
+      poly.Buffer, pluginProcess, window,
       // undefined (a ReferenceError becomes a TypeError) unless the page has
       // one or node_standins.js gives this plugin a stand-in.
       window.__jasperPluginGlobal?.(id, 'SharedArrayBuffer'),
@@ -557,6 +565,8 @@ function _evalPlugin(code, id, pluginDir, app) {
     else delete window.require;
     if (prevProcess) Object.defineProperty(window, 'process', prevProcess);
     else delete window.process;
+    if (prevBuffer) Object.defineProperty(window, 'Buffer', prevBuffer);
+    else delete window.Buffer;
   }
 }
 

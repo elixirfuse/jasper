@@ -173,7 +173,7 @@
   cursor: pointer;
 }
 .cm-live-preview .task-list-item-checkbox,
-.reading-view-body .task-list-item-checkbox {
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .task-list-item-checkbox {
   appearance: none;
   -webkit-appearance: none;
   box-sizing: border-box;
@@ -192,12 +192,12 @@
   margin: 0;
 }
 .cm-live-preview .task-list-item-checkbox:checked,
-.reading-view-body .task-list-item-checkbox:checked {
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .task-list-item-checkbox:checked {
   background: var(--accent);
   border-color: var(--accent);
 }
 .cm-live-preview .task-list-item-checkbox:checked::after,
-.reading-view-body .task-list-item-checkbox:checked::after {
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .task-list-item-checkbox:checked::after {
   content: "";
   position: absolute;
   left: 4px;

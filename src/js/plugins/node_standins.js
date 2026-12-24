@@ -157,6 +157,16 @@
   // to pick a threaded build it could not run.
   const _PLUGIN_GLOBALS = new Map([
     ['copilot', { SharedArrayBuffer: ArrayBuffer }],
+    // Unset, Git starts a local server for its password prompt. Jasper refuses
+    // listening servers, and Git then never becomes ready. git takes an empty
+    // value as "no prompt program": it uses the credential helper or the SSH
+    // agent, and fails with a message when neither knows the password.
+    ['obsidian-git', {
+      get process() {
+        const base = window.__jasperNodePolyfills.process;
+        return Object.freeze({ ...base, env: Object.freeze({ ...base.env, SSH_ASKPASS: '' }) });
+      },
+    }],
   ]);
   window.__jasperPluginGlobal = function (id, name) {
     if (name === 'SharedArrayBuffer' && typeof SharedArrayBuffer === 'function') {

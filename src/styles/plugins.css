@@ -364,6 +364,26 @@
    and the padding belong to .view-content, where plugin CSS overrides them. */
 .view-content-wrapper { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; }
 .view-content-wrapper > .view-content { flex: 1 1 0; min-height: 0; width: 100%; overflow: auto; padding: 12px 12px 32px; box-sizing: border-box; }
+/* A page of Markdown in a plugin view, as Obsidian builds it. Plugins turn the
+   margins off with `--file-margins: 0` (Kanban's cards). */
+:where(.view-content) .markdown-preview-view {
+  padding: var(--file-margins);
+  font-family: var(--font-editor);
+  font-size: var(--font-size-editor);
+  line-height: var(--line-height-prose);
+  color: var(--text);
+  user-select: text;
+}
+:where(.view-content) :is(.canvas-node-content, .markdown-embed) :where(.markdown-preview-view) { padding: 0; }
+/* The column of a note: the margins of .editor-content, in place of the
+   padding of .view-content, and the line length of .reading-view-body. */
+.view-content-wrapper > .view-content:has(> .is-readable-line-width > .markdown-preview-view, > .markdown-preview-view.is-readable-line-width) { padding: 0; }
+:where(.view-plugin-pane) :is(.is-readable-line-width .markdown-preview-view, .markdown-preview-view.is-readable-line-width) {
+  box-sizing: content-box;
+  max-width: 66ch;
+  padding: var(--note-margins);
+}
+:root[data-readable-lines="off"] :where(.view-plugin-pane) :is(.is-readable-line-width .markdown-preview-view, .markdown-preview-view.is-readable-line-width) { max-width: none; }
 /* The tab strip already names the view, so the header shows only for its
    buttons, and never in a sidebar. */
 .view-content-wrapper > .view-header { flex: none; display: flex; align-items: center; gap: 8px; height: var(--header-height); padding: 0 12px; }

@@ -422,6 +422,7 @@ body.platform-mac.titlebar-overlay .ribbon { padding-top: calc(8px + var(--heade
 .file-item.active { background: var(--active-bg); font-weight: 500; }
 .file-item:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 .file-item svg { color: var(--text-muted); flex-shrink: 0; }
+.nav-folder-icons { display: contents; }
 
 .folder-item {
   padding-left: calc(8px + var(--depth, 0) * 16px);
@@ -579,15 +580,16 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
 }
 .tab-action-btn:hover { background: var(--hover-bg); }
 
+/* The margins of a note, also used by a plugin's page of Markdown (plugins.css). */
+.editor-content, .view-plugin-pane { --note-margins: 36px max(clamp(16px, 3.5vw, 48px), calc(50% - 340px)); }
+.workspace-split :is(.editor-content, .view-plugin-pane) { --note-margins: 28px max(20px, calc(50% - 340px)); }
+
 /* Editor content */
 .editor-content {
   flex: 1;
   overflow-y: auto;
-  padding: 36px max(clamp(16px, 3.5vw, 48px), calc(50% - 340px));
+  padding: var(--note-margins);
   user-select: text;
-}
-.workspace-split .editor-content {
-  padding: 28px max(20px, calc(50% - 340px));
 }
 
 /* Plugin top toolbars (e.g. Editing Toolbar) mount via afterbegin inside
@@ -781,7 +783,7 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
    in <p> text, so pre-line is enough. Scoped to <p> only: on <li> it would also
    render the whitespace between block children as blank lines. */
 :root[data-readable-lines="off"] .reading-view-body { max-width: none; }
-:root:not([data-strict-breaks="on"]) .reading-view-body p { white-space: pre-line; }
+:root:not([data-strict-breaks="on"]) :is(.reading-view-body, :where(.view-content) .markdown-rendered) p { white-space: pre-line; }
 /* Settings > Interface toggles (same _applyLayoutFlags). The ribbon rule
    needs !important to beat collapse/resize inline styles. */
 :root[data-ribbon="off"] .ribbon { display: none !important; }
@@ -815,29 +817,33 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
   contain: layout;
 }
 .reading-view-body.hidden { display: none; }
-/* Block rhythm: every block carries only a bottom margin, so the gap
+/* From here on the rules also style Markdown a plugin renders into its view
+   (Obsidian's `.markdown-rendered`), so it reads like a note. `:where` keeps
+   them as weak as before: a plugin's own CSS loads later and wins. The page
+   margins are in plugins.css.
+   Block rhythm: every block carries only a bottom margin, so the gap
    between two blocks is one --prose-block-spacing whatever the pair. */
-.reading-view-body p {
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) p {
   margin-bottom: var(--prose-block-spacing);
   text-wrap: pretty;
 }
-.reading-view-body ul, .reading-view-body ol { padding-left: var(--prose-list-indent); margin-bottom: var(--prose-block-spacing); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) ul, :is(.reading-view-body, :where(.view-content) .markdown-rendered) ol { padding-left: var(--prose-list-indent); margin-bottom: var(--prose-block-spacing); }
 /* Items are spaced from the item above, and a nested list from its parent
    item's text, by the same step. A bottom margin on both <li> and the nested
    list stacked up after the last nested item (13.6px there, 4px elsewhere). */
-.reading-view-body li + li,
-.reading-view-body li > :is(ul, ol) { margin-top: var(--prose-list-item-spacing); }
-.reading-view-body li > :is(ul, ol) { margin-bottom: 0; }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) li + li,
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) li > :is(ul, ol) { margin-top: var(--prose-list-item-spacing); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) li > :is(ul, ol) { margin-bottom: 0; }
 /* Obsidian: one faint marker colour (--list-marker-color: --text-faint), and
    a disc at every bullet depth. */
-.reading-view-body :is(ul, ol) > li::marker { color: var(--text-faint); }
-.reading-view-body ul ul { list-style-type: disc; }
-.reading-view-body details { margin-bottom: var(--prose-block-spacing); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) :is(ul, ol) > li::marker { color: var(--text-faint); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) ul ul { list-style-type: disc; }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) details { margin-bottom: var(--prose-block-spacing); }
 /* The last block inside a box sits on the box's padding, not padding plus a
    paragraph margin (blockquote and callout bottoms were 13.6px deeper than
    their tops). */
-.reading-view-body :is(li, blockquote, .callout-content, th, td, .footnote-definition) > :last-child { margin-bottom: 0; }
-.reading-view-body :is(h1, h2, h3, h4, h5, h6) {
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) :is(li, blockquote, .callout-content, th, td, .footnote-definition) > :last-child { margin-bottom: 0; }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) :is(h1, h2, h3, h4, h5, h6) {
   margin: var(--prose-heading-spacing-top) 0 var(--prose-heading-spacing-bottom);
   font-weight: 600;
   line-height: var(--line-height-tight);
@@ -846,15 +852,15 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
 }
 /* The inline title already sits above the note: both Edit and Reading views
    zero top spacing on a leading heading so it does not jump on toggle. */
-.reading-view-body > :first-child { margin-top: 0; }
-.reading-view-body h1 { font-size: 1.55em; }
-.reading-view-body h2 { font-size: 1.28em; }
-.reading-view-body h3 { font-size: 1.1em; }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) > :first-child { margin-top: 0; }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) h1 { font-size: 1.55em; }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) h2 { font-size: 1.28em; }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) h3 { font-size: 1.1em; }
 /* h4 to h6 had no rule (reset margins, UA bold): same scale as live preview. */
-.reading-view-body h4 { font-size: 1.04em; }
-.reading-view-body h5 { font-size: 0.96em; color: var(--text-muted); }
-.reading-view-body h6 { font-size: 0.9em; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
-.reading-view-body hr {
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) h4 { font-size: 1.04em; }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) h5 { font-size: 0.96em; color: var(--text-muted); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) h6 { font-size: 0.9em; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) hr {
   border: none;
   border-top: 1px solid var(--border);
   margin: calc(var(--prose-block-spacing) * 2) 0;
@@ -862,30 +868,30 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
 /* A standalone embed is an inline <img> on its own line box: make it a
    block so the line box's descender gap does not replace the block margin,
    and keep wide images inside the readable column. */
-.reading-view-body img { max-width: 100%; height: auto; }
-.reading-view-body > img { display: block; margin-bottom: var(--prose-block-spacing); }
-.reading-view-body table {
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) img { max-width: 100%; height: auto; }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) > img { display: block; margin-bottom: var(--prose-block-spacing); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) table {
   border-collapse: collapse;
   max-width: 100%;
   margin-bottom: var(--prose-block-spacing);
   font-size: 0.94em;
 }
-.reading-view-body th,
-.reading-view-body td {
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) th,
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) td {
   border: 1px solid var(--border);
   padding: 0.45em 0.75em;
   text-align: start;
   vertical-align: top;
 }
-.reading-view-body th { background: var(--panel-bg); font-weight: 600; }
-.reading-view-body tbody tr:hover td { background: color-mix(in oklab, var(--hover-bg) 45%, transparent); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) th { background: var(--panel-bg); font-weight: 600; }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) tbody tr:hover td { background: color-mix(in oklab, var(--hover-bg) 45%, transparent); }
 /* Task items (render.rs emits a disabled input.task-list-item-checkbox; its
    look is shared with live preview in live_preview.css). The checkbox takes
    the bullet's place in the list gutter, so a wrapped label lines up with
    its first line. The margins together absorb the space pulldown-cmark
    writes after the input. Loose lists put the input inside a <p>. */
-.reading-view-body li:has(> .task-list-item-checkbox, > p:first-child > .task-list-item-checkbox) { list-style: none; }
-.reading-view-body .task-list-item-checkbox {
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) li:has(> .task-list-item-checkbox, > p:first-child > .task-list-item-checkbox) { list-style: none; }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .task-list-item-checkbox {
   vertical-align: middle;
   margin-inline: calc(-15px - 0.7em) 0.2em;
   cursor: default;
@@ -893,12 +899,12 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
 /* Only `[x]` reads as done. Other statuses (`[-]`, `[/]`, ...) are checked
    but not struck, as in Obsidian's default theme; render.rs tags every task
    item with its status in data-task. */
-.reading-view-body li.task-list-item[data-task="x" i] {
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) li.task-list-item[data-task="x" i] {
   color: var(--text-muted);
   text-decoration: line-through;
   text-decoration-color: var(--text-faint);
 }
-.reading-view-body code {
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) code {
   font-family: var(--font-mono);
   background: var(--hover-bg);
   border-radius: var(--radius-xs);
@@ -910,7 +916,7 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
    token runs in <span class="tok-*"> via @lezer/highlight's
    classHighlighter. Inline `<code>` above keeps its hover-bg pill; fenced
    <pre><code> is a full-width block so it overrides background/padding. */
-.reading-view-body pre {
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) pre {
   background: var(--sidebar-bg);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
@@ -918,7 +924,7 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
   overflow-x: auto;
   margin: 0 0 var(--prose-block-spacing);
 }
-.reading-view-body pre code {
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) pre code {
   /* Block, not inline: an inline <code> sits on <pre>'s 1.68 strut, so
      code lines were 26.9px apart instead of the 1.5 below. */
   display: block;
@@ -960,52 +966,52 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
    was clipped by overflow-x (reading view). Pele sets `hidden` on the panel
    when the diagram fits unscaled. */
 .mermaid-diagram:has(> .pele-zoom:not([hidden])) { min-height: 96px; }
-.reading-view-body .mermaid-diagram {
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .mermaid-diagram {
   margin: 8px 0;
   overflow-x: auto;
 }
 /* Failed render: the source <pre> is restored above Pele's error box, so
    drop the gap between them. */
-.reading-view-body pre:has(+ .mermaid-diagram-error) { margin-bottom: 0; }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) pre:has(+ .mermaid-diagram-error) { margin-bottom: 0; }
 /* @lezer/highlight classHighlighter token colors. Reads the app's CSS
    vars so the palette follows --accent and the text-muted family; adding
    a theme system later just means overriding these vars. The class set is
    the canonical, stable one classHighlighter emits (tok-keyword …). */
-.reading-view-body .tok-keyword   { color: var(--accent-text); }
-.reading-view-body .tok-atom,
-.reading-view-body .tok-bool      { color: var(--accent-text); }
-.reading-view-body .tok-string,
-.reading-view-body .tok-string2   { color: var(--link); }
-.reading-view-body .tok-number    { color: var(--link); }
-.reading-view-body .tok-comment   { color: var(--text-faint); font-style: italic; }
-.reading-view-body .tok-variableName,
-.reading-view-body .tok-propertyName { color: var(--text); }
-.reading-view-body .tok-definition { color: var(--text); font-weight: 600; }
-.reading-view-body .tok-typeName,
-.reading-view-body .tok-namespace { color: var(--accent-text); }
-.reading-view-body .tok-operator,
-.reading-view-body .tok-punctuation { color: var(--text-muted); }
-.reading-view-body .tok-heading,
-.reading-view-body .tok-link,
-.reading-view-body .tok-url       { color: var(--link); }
-.reading-view-body .tok-emphasis  { font-style: italic; }
-.reading-view-body .tok-strong    { font-weight: 700; }
-.reading-view-body .tok-deleted   { color: var(--warning); }
-.reading-view-body .tok-inserted  { color: var(--link); }
-.reading-view-body .tok-invalid   { color: var(--warning); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .tok-keyword   { color: var(--accent-text); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .tok-atom,
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .tok-bool      { color: var(--accent-text); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .tok-string,
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .tok-string2   { color: var(--link); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .tok-number    { color: var(--link); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .tok-comment   { color: var(--text-faint); font-style: italic; }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .tok-variableName,
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .tok-propertyName { color: var(--text); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .tok-definition { color: var(--text); font-weight: 600; }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .tok-typeName,
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .tok-namespace { color: var(--accent-text); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .tok-operator,
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .tok-punctuation { color: var(--text-muted); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .tok-heading,
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .tok-link,
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .tok-url       { color: var(--link); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .tok-emphasis  { font-style: italic; }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .tok-strong    { font-weight: 700; }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .tok-deleted   { color: var(--warning); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .tok-inserted  { color: var(--link); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .tok-invalid   { color: var(--warning); }
 /* Underlined like Obsidian's links and like wikilinks in live preview
    (live_preview.css .cm-lp-wikilink). */
-.reading-view-body a {
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) a {
   color: var(--link);
   text-decoration: underline;
   text-decoration-color: color-mix(in oklab, var(--link) 45%, transparent);
   text-underline-offset: 2px;
 }
-.reading-view-body a:hover { text-decoration-color: currentColor; }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) a:hover { text-decoration-color: currentColor; }
 /* Web links end in an external-link icon (Obsidian `.external-link`; the
    Lucide glyph live preview's .cm-lp-ext-icon draws). A mask, so it takes
    the link colour. */
-.reading-view-body a:is([href^="http:" i], [href^="https:" i], [href^="mailto:" i])::after {
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) a:is([href^="http:" i], [href^="https:" i], [href^="mailto:" i])::after {
   --external-link-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6'/%3E%3Cpolyline points='15 3 21 3 21 9'/%3E%3Cline x1='10' y1='14' x2='21' y2='3'/%3E%3C/svg%3E");
   content: "";
   display: inline-block;
@@ -1019,7 +1025,7 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
   mask: var(--external-link-icon) center / contain no-repeat;
 }
 /* `#tag` pills (render.rs emits a.tag; click runs a tag search, reading_view.js). */
-.reading-view-body a.tag {
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) a.tag {
   color: var(--accent-text);
   background: var(--accent-soft);
   border-radius: var(--radius-full);
@@ -1028,11 +1034,11 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
   white-space: nowrap;
   text-decoration: none;
 }
-.reading-view-body a.tag:hover {
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) a.tag:hover {
   background: color-mix(in oklab, var(--accent) 26%, transparent);
   text-decoration: none;
 }
-.reading-view-body blockquote {
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) blockquote {
   border-left: 3px solid var(--accent);
   background: var(--panel-bg);
   padding: 0.6em 1em;
@@ -1042,11 +1048,11 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
   text-wrap: pretty;
 }
 /* Broken wikilinks rendered by the Rust parser */
-.reading-view-body a.wikilink-unresolved { color: var(--text-faint); text-decoration-style: dotted; }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) a.wikilink-unresolved { color: var(--text-faint); text-decoration-style: dotted; }
 .reading-view-loading, .reading-view-error { color: var(--text-muted); font-style: italic; }
 
 /* Obsidian 1.13+ Callout & 1.16+ Footnote ref compatibility primitives */
-.reading-view-body .callout {
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .callout {
   --callout-color: var(--callout-default);
   overflow: hidden;
   border-radius: var(--callout-radius);
@@ -1062,28 +1068,28 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
   background-image: linear-gradient(rgba(var(--callout-color), 0.1), rgba(var(--callout-color), 0.1));
   border: var(--callout-border-width) solid color-mix(in oklab, var(--callout-color) calc(var(--callout-border-opacity) * 100%), transparent);
 }
-.reading-view-body .callout[data-callout="info"],
-.reading-view-body .callout[data-callout="todo"]      { --callout-color: var(--callout-info); }
-.reading-view-body .callout[data-callout="tip"],
-.reading-view-body .callout[data-callout="hint"],
-.reading-view-body .callout[data-callout="important"] { --callout-color: var(--callout-tip); }
-.reading-view-body .callout[data-callout="success"],
-.reading-view-body .callout[data-callout="check"],
-.reading-view-body .callout[data-callout="done"]      { --callout-color: var(--callout-success); }
-.reading-view-body .callout[data-callout="warning"],
-.reading-view-body .callout[data-callout="caution"],
-.reading-view-body .callout[data-callout="attention"],
-.reading-view-body .callout[data-callout="question"]  { --callout-color: var(--callout-warning); }
-.reading-view-body .callout[data-callout="danger"],
-.reading-view-body .callout[data-callout="error"],
-.reading-view-body .callout[data-callout="fail"],
-.reading-view-body .callout[data-callout="failure"],
-.reading-view-body .callout[data-callout="missing"],
-.reading-view-body .callout[data-callout="bug"]       { --callout-color: var(--callout-error); }
-.reading-view-body .callout[data-callout="example"]   { --callout-color: var(--callout-example); }
-.reading-view-body .callout[data-callout="quote"],
-.reading-view-body .callout[data-callout="cite"]      { --callout-color: var(--callout-quote); }
-.reading-view-body .callout-title {
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .callout[data-callout="info"],
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .callout[data-callout="todo"]      { --callout-color: var(--callout-info); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .callout[data-callout="tip"],
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .callout[data-callout="hint"],
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .callout[data-callout="important"] { --callout-color: var(--callout-tip); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .callout[data-callout="success"],
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .callout[data-callout="check"],
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .callout[data-callout="done"]      { --callout-color: var(--callout-success); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .callout[data-callout="warning"],
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .callout[data-callout="caution"],
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .callout[data-callout="attention"],
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .callout[data-callout="question"]  { --callout-color: var(--callout-warning); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .callout[data-callout="danger"],
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .callout[data-callout="error"],
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .callout[data-callout="fail"],
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .callout[data-callout="failure"],
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .callout[data-callout="missing"],
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .callout[data-callout="bug"]       { --callout-color: var(--callout-error); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .callout[data-callout="example"]   { --callout-color: var(--callout-example); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .callout[data-callout="quote"],
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .callout[data-callout="cite"]      { --callout-color: var(--callout-quote); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .callout-title {
   display: flex;
   align-items: flex-start;
   gap: 6px;
@@ -1093,62 +1099,62 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
 }
 /* Icon and fold chevron are added by postprocessors/callouts.js; each box is
    one title line tall so it lines up with a wrapped title's first line. */
-.reading-view-body :is(.callout-icon, .callout-fold) {
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) :is(.callout-icon, .callout-fold) {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
   height: calc(var(--line-height-tight) * 1em);
 }
-.reading-view-body :is(.callout-icon, .callout-fold) svg { width: 16px; height: 16px; }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) :is(.callout-icon, .callout-fold) svg { width: 16px; height: 16px; }
 /* No transition on the rotation: in a background window WebKit never ran it,
    leaving the chevron at its old angle after a toggle (live check). */
-.reading-view-body .callout-fold.is-collapsed svg { transform: rotate(-90deg); }
-.reading-view-body .callout.is-collapsible > .callout-title { cursor: pointer; }
-.reading-view-body .callout.is-collapsed > .callout-content { display: none; }
-.reading-view-body .callout-content {
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .callout-fold.is-collapsed svg { transform: rotate(-90deg); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .callout.is-collapsible > .callout-title { cursor: pointer; }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .callout.is-collapsed > .callout-content { display: none; }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .callout-content {
   overflow-x: auto;
   /* Title and body were flush; 0.5em matches live preview's 8px. */
   margin-top: 0.5em;
   padding: var(--callout-content-padding);
   margin-inline-start: var(--callout-content-indent);
 }
-.reading-view-body sup.footnote-ref,
-.reading-view-body .footnote-ref {
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) sup.footnote-ref,
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .footnote-ref {
   background: var(--footnote-ref-background);
   color: var(--footnote-ref-color);
   border-radius: var(--footnote-ref-radius);
   font-size: var(--footnote-ref-size);
 }
-.reading-view-body :is(h1, h2, h3, h4, h5, h6) .footnote-ref {
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) :is(h1, h2, h3, h4, h5, h6) .footnote-ref {
   font-size: var(--footnote-ref-heading-size);
 }
 /* Bracketless "pill" footnote refs (Obsidian 1.16): the number alone in a
    rounded chip; the renderer emits no literal [1] brackets. */
-.reading-view-body sup.footnote-ref {
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) sup.footnote-ref {
   padding: 0 0.45em;
   margin-inline: 1px;
   line-height: 1.4;
 }
-.reading-view-body sup.footnote-ref a { color: inherit; text-decoration: none; }
-.reading-view-body .footnote-definition {
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) sup.footnote-ref a { color: inherit; text-decoration: none; }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .footnote-definition {
   display: flex;
   align-items: baseline;
   gap: 6px;
   font-size: var(--font-size-sm);
   color: var(--text-muted);
 }
-.reading-view-body .footnote-definition > p { margin: 0.2em 0; }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .footnote-definition > p { margin: 0.2em 0; }
 /* Set the footnotes apart from the body, as Obsidian's footnote section is. */
-.reading-view-body :not(.footnote-definition) + .footnote-definition {
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) :not(.footnote-definition) + .footnote-definition {
   margin-top: calc(var(--prose-block-spacing) * 2);
   padding-top: var(--prose-block-spacing);
   border-top: 1px solid var(--border-subtle);
 }
-.reading-view-body .footnote-backref { text-decoration: none; color: var(--link); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) .footnote-backref { text-decoration: none; color: var(--link); }
 
 /* ==Highlights== and Obsidian color highlights (==🔴 text==). Plain marks use
    Obsidian's --text-highlight-bg when a community theme sets it. */
-.reading-view-body mark {
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) mark {
   background-color: var(--text-highlight-bg, var(--highlight-yellow, rgba(250, 210, 40, 0.42)));
   color: inherit;
   border-radius: 2px;
@@ -1156,12 +1162,12 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }
-.reading-view-body mark.hl-red    { background-color: var(--highlight-red); }
-.reading-view-body mark.hl-orange { background-color: var(--highlight-orange); }
-.reading-view-body mark.hl-yellow { background-color: var(--highlight-yellow); }
-.reading-view-body mark.hl-green  { background-color: var(--highlight-green); }
-.reading-view-body mark.hl-blue   { background-color: var(--highlight-blue); }
-.reading-view-body mark.hl-purple { background-color: var(--highlight-purple); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) mark.hl-red    { background-color: var(--highlight-red); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) mark.hl-orange { background-color: var(--highlight-orange); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) mark.hl-yellow { background-color: var(--highlight-yellow); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) mark.hl-green  { background-color: var(--highlight-green); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) mark.hl-blue   { background-color: var(--highlight-blue); }
+:is(.reading-view-body, :where(.view-content) .markdown-rendered) mark.hl-purple { background-color: var(--highlight-purple); }
 
 /* Scrollbar styles (legacy WebKit fallback only when scrollbar-color unsupported) */
 @supports not (scrollbar-color: auto) {
@@ -1245,9 +1251,9 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
     --left-panel-w: 212px;
     --right-panel-w: 212px;
   }
-  .editor-content,
-  .workspace-split .editor-content {
-    padding: 24px 20px;
+  .editor-content, .view-plugin-pane,
+  .workspace-split :is(.editor-content, .view-plugin-pane) {
+    --note-margins: 24px 20px;
   }
 }
 @media (max-width: 760px) {
@@ -1268,9 +1274,9 @@ body:not(.layout-unsplit) .header-bar { border-bottom: none; }
 @media (max-width: 640px) {
   :root { --ribbon-width: 38px; }
   .ribbon-icon { width: 32px; height: 32px; }
-  .editor-content,
-  .workspace-split .editor-content {
-    padding: 20px 16px;
+  .editor-content, .view-plugin-pane,
+  .workspace-split :is(.editor-content, .view-plugin-pane) {
+    --note-margins: 20px 16px;
   }
   .status-bar { overflow: hidden; }
   .vault-name {
@@ -1358,6 +1364,6 @@ body.startup-snapshot #file-tree { opacity: 0.6; }
 [dir="rtl"] .folder-item { padding-left: 0; padding-right: calc(8px + var(--depth, 0) * 16px); }
 [dir="rtl"] .folder-chevron:not(.open) { transform: scaleX(-1); }
 [dir="rtl"] .editor-body ul, [dir="rtl"] .editor-body ol,
-[dir="rtl"] .reading-view-body ul, [dir="rtl"] .reading-view-body ol { padding-left: 0; padding-right: var(--prose-list-indent); }
-[dir="rtl"] .editor-body blockquote, [dir="rtl"] .reading-view-body blockquote { border-left: none; border-right: 3px solid var(--accent); }
+[dir="rtl"] :is(.reading-view-body, :where(.view-content) .markdown-rendered) ul, [dir="rtl"] :is(.reading-view-body, :where(.view-content) .markdown-rendered) ol { padding-left: 0; padding-right: var(--prose-list-indent); }
+[dir="rtl"] .editor-body blockquote, [dir="rtl"] :is(.reading-view-body, :where(.view-content) .markdown-rendered) blockquote { border-left: none; border-right: 3px solid var(--accent); }
 [dir="rtl"] .file-item.depth-1 { padding-left: 0; }

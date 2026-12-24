@@ -199,6 +199,15 @@ class Vault extends Events {
     }
     return null;
   }
+  // `path` has no extension. Obsidian numbers a taken name: 'Note 1.md'. Case
+  // is ignored, as on most disks. Templater names its new notes with this.
+  getAvailablePath(path, extension) {
+    const base = _normVaultRel(path);
+    const suffix = extension ? `.${extension}` : '';
+    let candidate = base + suffix;
+    for (let n = 1; this.getAbstractFileByPathInsensitive(candidate); n++) candidate = `${base} ${n}${suffix}`;
+    return candidate;
+  }
   getFileByPath(path) {
     const f = this.getAbstractFileByPath(path);
     return f instanceof TFile ? f : null;
@@ -462,6 +471,7 @@ class Vault extends Events {
       if (!found) list.push((held || file) instanceof TFolder ? normNew + '/' : normNew);
     }
     this.app.metadataCache?._renamePath?.(oldPath, normNew);
+    window._renameTreeAdditions?.(oldPath, normNew);
     this.trigger('rename', held || file, oldPath);
   }
   // `file`: a file or a folder with everything in it. Never over an existing

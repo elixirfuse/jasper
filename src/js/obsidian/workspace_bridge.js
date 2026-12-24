@@ -480,6 +480,7 @@
 
   window._getLeavesOfType = function (viewType) {
     const target = String(viewType || '');
+    if (target === 'file-explorer') return [window._fileExplorerLeaf?.(_app())].filter(Boolean);
     const out = [];
     for (const leaf of _allLeaves()) {
       const t = leaf.getViewState().type;
@@ -533,7 +534,7 @@
   };
 
   window._setActiveLeaf = function (leaf) {
-    if (!leaf) return;
+    if (!leaf || window._revealFileExplorer?.(leaf)) return;
     if (leaf._jasperLeafId && state?.workspace) {
       state.workspace.activeLeafId = leaf._jasperLeafId;
       window._emitWorkspaceActiveChange?.();

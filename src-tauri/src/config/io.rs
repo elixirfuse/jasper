@@ -85,10 +85,12 @@ pub(crate) fn atomic_write_json(path: &Path, json: &str) -> Result<(), SettingsE
     if let Ok(meta) = std::fs::metadata(path) {
         let _ = f.set_permissions(meta.permissions());
     }
-    std::io::Write::write_all(&mut f, json.as_bytes())
-        .and_then(|()| f.sync_all())
+    let written = std::io::Write::write_all(&mut f, json.as_bytes()).and_then(|()| f.sync_all());
+    // Still open after the rename, it would make Windows refuse the next save.
+    drop(f);
+    written
         .and_then(|()| super::aside::keep_if_unreadable(path))
-        .and_then(|()| std::fs::rename(&tmp, path))
+        .and_then(|()| super::aside::retry_while_busy(|| std::fs::rename(&tmp, path)))
         .inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp); // best-effort: don't litter the config dir
         })?;

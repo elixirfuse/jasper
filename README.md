@@ -64,7 +64,7 @@ Cloud sync to a private git repository or a WebDAV share exists but is off in de
 
 ## Install
 
-There is no published release yet: `v0.1.0` is still a draft. The release workflow builds macOS (Apple Silicon and Intel), Windows and Linux bundles, and publishing a release adds the cask to the [Elixirfuse Homebrew tap](https://github.com/elixirfuse/homebrew-tap). Once that has happened, this installs Jasper on macOS:
+Download Jasper for macOS (Apple Silicon and Intel), Windows or Linux from the [releases page](https://github.com/elixirfuse/jasper/releases/latest). On macOS you can also install it from the [Elixirfuse Homebrew tap](https://github.com/elixirfuse/homebrew-tap):
 
 ```bash
 brew install --cask elixirfuse/tap/jasper
@@ -78,7 +78,7 @@ xattr -dr com.apple.quarantine /Applications/jasper.app
 
 This skips Apple's check for this one app, so only do it for a copy you got from one of those two places. You may need to do it again after reinstalling or upgrading. Without Terminal: try to open Jasper once, then choose **Open Anyway** in System Settings > Privacy & Security.
 
-Until then, build from source.
+### Build from source
 
 **Prerequisites:** [Rust](https://rustup.rs/), [Node.js](https://nodejs.org/) and the Tauri CLI (`cargo install tauri-cli`). Linux also needs the [Tauri system packages](https://v2.tauri.app/start/prerequisites/).
 

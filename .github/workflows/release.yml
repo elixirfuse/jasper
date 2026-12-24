@@ -144,7 +144,9 @@ jobs:
       # Fails if Cargo.toml and the committed Cargo.lock disagree. `tauri build`
       # runs a plain `cargo build`, which would otherwise silently re-resolve
       # and ship dependency versions nobody tested or audited.
+      # bash on every platform: PowerShell (the Windows default) has no /dev/null.
       - name: Check Cargo.lock is up to date
+        shell: bash
         run: cargo metadata --locked --format-version 1 > /dev/null
 
       # Exports signing env vars ONLY when the matching secrets are non-empty.

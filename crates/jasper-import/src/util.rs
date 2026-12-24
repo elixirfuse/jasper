@@ -351,11 +351,39 @@ fn limit_name(name: &str, max_bytes: usize, max_chars: usize) -> String {
 // Sanitization
 // ---------------------------------------------------------------------------
 
+/// Whether names are cut to Windows' whole-path limit.
+fn windows_paths() -> bool {
+    #[cfg(test)]
+    if FORCE_WINDOWS_PATHS.get() {
+        return true;
+    }
+    cfg!(windows)
+}
+
+#[cfg(test)]
+thread_local! {
+    static FORCE_WINDOWS_PATHS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run a whole importer under the Windows limit on any system.
+#[cfg(test)]
+pub(crate) fn with_windows_paths<T>(run: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            FORCE_WINDOWS_PATHS.set(false);
+        }
+    }
+    let _reset = Reset;
+    FORCE_WINDOWS_PATHS.set(true);
+    run()
+}
+
 /// Sanitize a single file-name component for the destination vault, using
 /// the Windows whole-path budget on Windows builds. Empty or fully
 /// sanitized names become `Untitled`.
 pub fn sanitize_file_name(name: &str, parent_path: &str) -> String {
-    sanitize_file_name_for(name, parent_path, cfg!(windows))
+    sanitize_file_name_for(name, parent_path, windows_paths())
 }
 
 /// Like [`sanitize_file_name`] with an explicit platform, so hosts that know
@@ -367,7 +395,7 @@ pub fn sanitize_file_name_for(name: &str, parent_path: &str, is_windows: bool) -
 /// Like [`sanitize_file_name`] for the full name of an attachment: a name
 /// too long for the vault is cut before its extension.
 pub(crate) fn sanitize_attachment_name(name: &str, parent_path: &str) -> String {
-    sanitize_attachment_name_for(name, parent_path, cfg!(windows))
+    sanitize_attachment_name_for(name, parent_path, windows_paths())
 }
 
 /// Like [`sanitize_attachment_name`] with an explicit platform.
@@ -428,14 +456,14 @@ fn clean_name(name: &str) -> String {
 pub(crate) fn file_name_is_cut(name: &str, parent_path: &str) -> bool {
     let cleaned = clean_name(name);
     cleaned.is_empty()
-        || limit_name_length(&cleaned, chars_available(parent_path, cfg!(windows))) != cleaned
+        || limit_name_length(&cleaned, chars_available(parent_path, windows_paths())) != cleaned
 }
 
 /// Sanitize a multi-segment path, applying [`sanitize_file_name`] per
 /// component. `parent_path` counts toward Windows' whole-path budget but is
 /// not sanitized or returned.
 pub fn sanitize_file_path(path: &str, parent_path: &str) -> String {
-    sanitize_file_path_for(path, parent_path, cfg!(windows))
+    sanitize_file_path_for(path, parent_path, windows_paths())
 }
 
 /// Like [`sanitize_file_path`] with an explicit platform.

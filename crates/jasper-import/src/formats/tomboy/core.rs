@@ -623,6 +623,9 @@ fn is_todo_title(title: &str) -> bool {
 /// The conversion state shared by one note's lines (todo context).
 pub struct TomboyCoreConverter {
     settings: TomboySettings,
+    /// The vault folder the notes land in: on Windows its length decides
+    /// where a long title is cut, in links as in file names.
+    folder: String,
     /// Level of the heading that turned todo mode on, when on.
     todo_heading_level: Option<usize>,
 }
@@ -637,8 +640,14 @@ impl TomboyCoreConverter {
     pub fn new(settings: TomboySettings) -> Self {
         Self {
             settings,
+            folder: String::new(),
             todo_heading_level: None,
         }
+    }
+
+    pub fn in_folder(mut self, folder: &str) -> Self {
+        self.folder = folder.to_string();
+        self
     }
 
     fn update_todo_context(&mut self, level: usize, text: &str) {
@@ -708,7 +717,7 @@ impl TomboyCoreConverter {
                 TextKind::Code => code_span(core),
                 // Link text goes through the same sanitization the target
                 // note's file name went through, so the link still matches.
-                TextKind::Link => format!("[[{}]]", util::sanitize_file_name(core, "")),
+                TextKind::Link => format!("[[{}]]", util::sanitize_file_name(core, &self.folder)),
                 TextKind::Url => url_text(core),
             };
             stream.out.push_str(&written);
@@ -810,7 +819,7 @@ impl TomboyCoreConverter {
 
         let markdown_content = self.convert_structured_content(&note.content);
 
-        let sanitized_title = util::sanitize_file_name(&note.title, "");
+        let sanitized_title = util::sanitize_file_name(&note.title, &self.folder);
         let information_lost = note.title != sanitized_title;
         let should_keep_title = match self.settings.keep_title {
             KeepTitleMode::Yes => true,

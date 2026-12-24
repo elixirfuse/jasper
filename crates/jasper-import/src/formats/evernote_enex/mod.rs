@@ -283,8 +283,9 @@ impl<'a> EnexRun<'a> {
         };
         let (planned_path, skip_write) = self.plan_note(&title, parent);
         // Links resolve by title; a repeated title is ambiguous and no
-        // link may single one out.
-        let title_key = util::sanitize_file_name(&note.title, parent);
+        // link may single one out. The key leaves the folder out, as a link
+        // does not know which notebook its note is in.
+        let title_key = util::sanitize_file_name(&note.title, "");
         let planned_value = if self.planned.contains_key(&title_key) {
             None
         } else {

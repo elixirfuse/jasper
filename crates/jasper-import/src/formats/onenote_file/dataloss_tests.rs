@@ -58,11 +58,11 @@ fn same_named_attachments_never_overwrite_each_other_or_the_vault() {
         limits: &limits,
     };
 
-    run.import_page(&page_with_image("P", b"first"), "Sec")
+    run.import_page(&page_with_image("P", b"first"), "Sec", &HashMap::new())
         .unwrap();
-    run.import_page(&page_with_image("P", b"second"), "Sec")
+    run.import_page(&page_with_image("P", b"second"), "Sec", &HashMap::new())
         .unwrap();
-    run.import_page(&page_with_image("Q", b"third"), "Sec")
+    run.import_page(&page_with_image("Q", b"third"), "Sec", &HashMap::new())
         .unwrap();
 
     assert_eq!(
@@ -107,7 +107,7 @@ fn a_renamed_page_updates_its_earlier_note() {
         };
         let mut page = page_with_image(title, b"img");
         page.id = "page-1".to_string();
-        run.import_page(&page, "Sec").unwrap();
+        run.import_page(&page, "Sec", &HashMap::new()).unwrap();
     };
     import("Old", DuplicateHandling::Update);
     let old = String::from_utf8(vault.read_file("Sec/Old.md").unwrap()).unwrap();
@@ -222,4 +222,73 @@ fn a_backup_folder_pick_reads_only_the_selected_version() {
         .collect();
     // One section, not one per backup version.
     assert_eq!(reported.len(), 1, "{reported:?}");
+}
+
+#[test]
+fn links_to_long_titles_name_their_notes_under_the_windows_limit() {
+    use super::semantic::content::{Paragraph, TextRun};
+    let long = |word: &str| format!("{word} ").repeat(30).trim().to_string();
+    let page = |title: &str, level: u32, links: &[&str]| Page {
+        level,
+        direct_content: links
+            .iter()
+            .map(|to| {
+                Element::Paragraph(Paragraph {
+                    runs: vec![TextRun {
+                        text: "link".to_string(),
+                        hyperlink_url: Some(format!("onenote:#{}&section-id=1", to)),
+                        ..Default::default()
+                    }],
+                    children: Vec::new(),
+                    list: None,
+                    style_id: None,
+                    tags: None,
+                })
+            })
+            .collect(),
+        ..page_with_image(title, b"")
+    };
+    // One in the section folder, one in the folder of the page above it,
+    // where less of the path is left.
+    let (top, sub) = (long("abcd"), long("wxyz"));
+    let section = Section {
+        name: "Sec".to_string(),
+        pages: vec![
+            page("Home", 0, &[&top, &sub]),
+            page(&top, 0, &[]),
+            page("Projects", 0, &[]),
+            page(&sub, 1, &[]),
+        ],
+        ..Default::default()
+    };
+    let ctx = ImportContext::new();
+    let opts = ImportOptions::default();
+    let base = ImporterBase::new(FormatId::OneNoteFile, &opts);
+    let vault = MemoryVaultWriter::new();
+    let reader_options = ReaderOptions::default();
+    let limits = CabinetLimits::default();
+    let run = OneNoteRun {
+        ctx: &ctx,
+        base: &base,
+        vault: &vault,
+        duplicates: opts.duplicates,
+        reader_options: &reader_options,
+        limits: &limits,
+    };
+    let done = crate::util::with_windows_paths(|| run.import_section(&section, "Sec", "", &[]));
+    assert!(done.is_ok());
+
+    let home = String::from_utf8(vault.read_file("Sec/Home.md").unwrap()).unwrap();
+    let targets: Vec<String> = home
+        .split("](")
+        .skip(1)
+        .map(|rest| rest.split(')').next().unwrap().replace("%20", " "))
+        .collect();
+    assert_eq!(targets.len(), 2, "{home}");
+    for (folder, target) in ["Sec", "Sec/Projects"].iter().zip(&targets) {
+        assert!(
+            vault.exists(&format!("{folder}/{target}.md")),
+            "no note {folder}/{target}.md"
+        );
+    }
 }

@@ -1063,3 +1063,22 @@ fn a_second_import_reuses_every_same_named_attachment() {
         assert_eq!(names, ["image 1.png", "image.png"]);
     }
 }
+
+#[test]
+fn a_link_to_a_long_title_names_its_note_under_the_windows_limit() {
+    let title = "word ".repeat(30);
+    let title = title.trim();
+    let text = format!(
+        "<en-export><note><title>Home</title><content><![CDATA[<en-note><div><a href=\"evernote:///view/1/s1/a/b/\">{title}</a></div></en-note>]]></content></note><note><title>{title}</title><content><![CDATA[<en-note><div>x</div></en-note>]]></content></note></en-export>"
+    );
+    let (_, vault) = crate::util::with_windows_paths(|| {
+        run(&enex_from_text("nb", &text), &ImportOptions::default())
+    });
+    let home = read_note(&vault, "Evernote/nb/Home.md");
+    let link = home.split("[[").nth(1).unwrap().split("]]").next().unwrap();
+    let target = link.split('|').next().unwrap();
+    assert!(
+        vault.exists(&format!("Evernote/nb/{target}.md")),
+        "no note for {link}"
+    );
+}

@@ -126,7 +126,7 @@ impl TomboyImporter {
         let note = core::parse_tomboy_note(&xml_content).map_err(|err| {
             crate::error::ImportError::invalid_data(format!("malformed .note XML: {err}"))
         })?;
-        let mut converter = core::TomboyCoreConverter::new(converter_settings);
+        let mut converter = core::TomboyCoreConverter::new(converter_settings).in_folder(folder);
         let markdown = converter.convert_to_markdown(&note);
 
         let outcome = base.write_note(

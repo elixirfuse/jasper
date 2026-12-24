@@ -167,3 +167,33 @@ fn empty_source_reports_a_message() {
     assert_eq!(vault.file_count(), 0);
     assert!(!ctx.log().is_empty());
 }
+
+#[test]
+fn a_link_to_a_long_title_names_its_note_under_the_windows_limit() {
+    let title = "word ".repeat(30);
+    let title = title.trim();
+    let date = "2025-09-04T22:43:01.1881560+02:00";
+    let link = format!("<link:internal>{title}</link:internal>");
+    let notes = [
+        ("a.note", note_with("Home", &link, date, date)),
+        ("b.note", note_with(title, "Body.", date, date)),
+    ];
+    let source = SourceRoot::new(
+        notes
+            .into_iter()
+            .map(|(name, bytes)| {
+                SourceEntry::File(crate::model::SourceFile::from_bytes(name, bytes))
+            })
+            .collect(),
+    );
+    let (_, vault) =
+        crate::util::with_windows_paths(|| run_import(source, &ImportOptions::default()));
+
+    let home = String::from_utf8(vault.read_file("Tomboy/Home.md").unwrap()).unwrap();
+    let target = home.split("[[").nth(1).unwrap().split("]]").next().unwrap();
+    let path = format!("Tomboy/{target}.md");
+    assert!(vault.exists(&path), "no note {path}");
+    // The name lost part of the title, so the note keeps all of it.
+    let note = String::from_utf8(vault.read_file(&path).unwrap()).unwrap();
+    assert!(note.contains(&format!("# {title}")), "{note}");
+}

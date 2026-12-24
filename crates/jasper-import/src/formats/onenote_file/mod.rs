@@ -36,6 +36,7 @@ use crate::options::{DuplicateHandling, ImportOptions};
 use crate::time::FileTimes;
 use crate::util;
 use crate::vault::{base_name, VaultWriter};
+use std::collections::{HashMap, HashSet};
 
 use cabinet::CabinetLimits;
 use errors::{OneNoteError, OneNoteErrorKind};
@@ -87,7 +88,7 @@ impl FormatImporter for OneNoteFileImporter {
             )
         };
         let mut picked: Vec<&SourceFile> = Vec::new();
-        let mut claimed: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut claimed: HashSet<String> = HashSet::new();
         for entry in &source.entries {
             let candidates: Vec<&SourceFile> = match entry {
                 SourceEntry::File(file) => vec![file],
@@ -242,6 +243,8 @@ impl OneNoteRun<'_> {
             &format!("{parent}/{}", util::sanitize_file_name(section_name, "")),
         )?;
 
+        let names = self.planned_names(&section.pages, &section_folder);
+
         // A page folder is created only when its first subpage arrives.
         enum Level {
             Folder(String),
@@ -273,7 +276,7 @@ impl OneNoteRun<'_> {
                 levels[depth] = Level::Folder(target.clone());
             }
 
-            let written = self.import_page(page, &target);
+            let written = self.import_page(page, &target, &names);
 
             levels.push(match written {
                 Some(name) => Level::Path(format!("{target}/{name}")),
@@ -283,10 +286,36 @@ impl OneNoteRun<'_> {
         Ok(())
     }
 
+    /// The note name of every page in a section, by its sanitized title.
+    /// Windows limits the whole path, so where a long title is cut depends on
+    /// the folder the page lands in, and a link knows only the title. Follows
+    /// the levels as [`Self::import_section`] does; the first of several pages
+    /// with one title is the one that keeps the name.
+    fn planned_names(&self, pages: &[Page], section_folder: &str) -> HashMap<String, String> {
+        let mut names = HashMap::new();
+        let mut folders = vec![section_folder.to_string()];
+        for page in pages.iter().filter(|page| !page.is_deleted) {
+            folders.truncate((page.level as usize).min(folders.len() - 1) + 1);
+            let folder = &folders[folders.len() - 1];
+            let title = util::sanitize_file_name(&page.title, "");
+            let file_name = self.base.note_file_name(&title, folder);
+            let name = file_name.strip_suffix(".md").unwrap_or(&file_name);
+            let own_folder = format!("{folder}/{name}");
+            names.entry(title).or_insert_with(|| name.to_string());
+            folders.push(own_folder);
+        }
+        names
+    }
+
     /// Converts and writes one page; failures are reported and keep the
     /// run going. Returns the note's name (without `.md`) when one exists
     /// at the destination, so subpages nest in a folder of that name.
-    fn import_page(&self, page: &Page, target: &str) -> Option<String> {
+    fn import_page(
+        &self,
+        page: &Page,
+        target: &str,
+        names: &HashMap<String, String>,
+    ) -> Option<String> {
         let title = util::sanitize_file_name(&page.title, "");
         let times = FileTimes::from_millis(page.created_utc, page.last_modified_utc);
         let file_name = self.base.note_file_name(&title, target);
@@ -330,7 +359,7 @@ impl OneNoteRun<'_> {
             format!("{target}/attachments")
         };
 
-        match self.convert_and_write(page, target, &title, &attachments_dir, times) {
+        match self.convert_and_write(page, target, &title, &attachments_dir, times, names) {
             Ok(outcome) => {
                 if outcome.written() {
                     self.ctx.report_note_success(&title);
@@ -353,6 +382,7 @@ impl OneNoteRun<'_> {
         title: &str,
         attachments_dir: &str,
         times: FileTimes,
+        names: &HashMap<String, String>,
     ) -> Result<NoteOutcome> {
         let attachments_dir = attachments_dir.to_string();
         let note_folder = target.to_string();
@@ -400,7 +430,11 @@ impl OneNoteRun<'_> {
                     name: clean,
                 })
             };
-        let resolve_internal_link = |page_title: &str| util::sanitize_file_name(page_title, "");
+        let resolve_internal_link = |page_title: &str| {
+            let title = util::sanitize_file_name(page_title, "");
+            // A page of another section is not in `names`.
+            names.get(&title).cloned().unwrap_or(title)
+        };
         let mut on_skipped = |name: &str, reason: &str| {
             self.ctx.report_skipped(name, Some(reason.to_string()));
         };

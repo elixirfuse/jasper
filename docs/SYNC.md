@@ -15,7 +15,7 @@ Sync is off by default. It is built with the `sync` Cargo feature:
 
 ```bash
 cargo tauri dev --features sync      # from src-tauri/
-cargo tauri build --features sync
+cargo tauri build --no-sign --features sync
 ```
 
 A build without it has no Sync tab and no sync button in the status bar.

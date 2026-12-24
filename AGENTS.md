@@ -17,8 +17,9 @@ The repository uses a unified root Cargo workspace (`/Cargo.toml` covering `src-
 # Start development server (from src-tauri/)
 cargo tauri dev
 
-# Build the release bundle (from src-tauri/)
-cargo tauri build
+# Build the release bundle (from src-tauri/). Without --no-sign it fails:
+# createUpdaterArtifacts is on and only CI has the updater's private key.
+cargo tauri build --no-sign
 
 # Run Rust formatting, lints, and tests (from repo root)
 cargo fmt --all

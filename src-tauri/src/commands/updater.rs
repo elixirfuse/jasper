@@ -100,7 +100,7 @@ pub(crate) fn should_skip_auto_update(update_disabled: bool, auto_check: bool) -
 }
 
 /// True when `plugins.updater.pubkey` is missing, empty, or still the
-/// `PLACEHOLDER_...` value `tauri.conf.json` ships with. Automatic startup
+/// `PLACEHOLDER_...` value `tauri.conf.json` had before the first key. Automatic startup
 /// checks are skipped in that state: with no real signing key and no published
 /// `latest.json`, they would make a request on every launch that can never
 /// succeed. Manual checks still run so the failure stays visible.

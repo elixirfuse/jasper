@@ -74,10 +74,10 @@ cd jasper
 npm install
 npm run build:editor
 cd src-tauri
-cargo tauri build
+cargo tauri build --no-sign
 ```
 
-The bundle lands in `target/release/bundle/`. To run it in development mode instead, use `cargo tauri dev` from `src-tauri/`.
+The bundle lands in `target/release/bundle/`. `--no-sign` is needed because updates are signed with a key only the release workflow has. To run it in development mode instead, use `cargo tauri dev` from `src-tauri/`.
 
 ## Obsidian compatibility
 

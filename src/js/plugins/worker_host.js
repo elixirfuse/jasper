@@ -11,7 +11,10 @@
    - Every privileged RPC call is validated against an allowlist and forwarded
      to Rust with `workerToken`, so Rust enforces the manifest's declared
      permissions as a hard default-deny ceiling.
-   - Unloading terminates the Worker, revokes its token, and stops its procs.
+   - Unloading revokes the token, stops its procs and refuses every further RPC
+     at once. Only then does onunload() run, for UNLOAD_GRACE_MS at most, and
+     the Worker is terminated. The order matters: on a vault switch, a write
+     still accepted here could land in the next vault.
    Exposes window.__jasperLaunchWorkerPlugin(id, code, manifest, app).
    ═══════════════════════════════════════════════════════ */
 
@@ -33,6 +36,9 @@
     'ui.notice',
     'commands.register',
   ]);
+
+  // How long onunload() may take. Closing a vault or quitting waits for it.
+  const UNLOAD_GRACE_MS = 500;
 
   function _b64ToBytes(b64) {
     if (!b64) return new Uint8Array(0);
@@ -173,6 +179,8 @@ self.onmessage = async (ev) => {
       if (_pluginInstance && typeof _pluginInstance.onunload === 'function') {
         await _pluginInstance.onunload();
       }
+    } catch (err) {
+      console.error('worker plugin onunload failed:', err);
     } finally {
       self.postMessage({ kind: 'unloaded' });
     }
@@ -343,16 +351,16 @@ self.onmessage = async (ev) => {
         callback: () => { if (!disposed) worker.postMessage({ kind: 'run-command', id: cmdId }); },
       });
     };
-    const dispose = () => {
-      if (disposed) return;
+    // Takes away everything the plugin can reach. The Worker itself still runs.
+    const cutOff = () => {
       disposed = true;
-      worker.terminate();
       for (const fullId of commandIds) window.unregisterPluginCommand?.(fullId);
       if (window.__TAURI__?.core?.invoke) {
         window.__TAURI__.core.invoke('plugin_revoke_worker_token', { pluginId: id }).catch(() => {});
         window.__TAURI__.core.invoke('plugin_exec_stop_plugin', { pluginId: id }).catch(() => {});
       }
     };
+    let onUnloaded = () => {};
 
     const bootPromise = new Promise((resolve, reject) => {
       worker.onmessage = async (ev) => {
@@ -360,9 +368,15 @@ self.onmessage = async (ev) => {
         if (!msg || typeof msg !== 'object') return;
         if (msg.kind === 'boot-ok') { resolve(); return; }
         if (msg.kind === 'boot-err') { reject(new Error(msg.error || 'worker boot failed')); return; }
+        if (msg.kind === 'unloaded') { onUnloaded(); return; }
         if (msg.kind === 'rpc') {
+          const refuseIfUnloading = () => {
+            if (disposed) throw new Error('the plugin is being unloaded');
+          };
           try {
+            refuseIfUnloading();
             const value = await _dispatchRpc(id, workerToken, manifest, app, msg.method, msg.params, registerCommand);
+            refuseIfUnloading(); // asked for before the unload, answered after it
             worker.postMessage({ kind: 'rpc-reply', id: msg.id, ok: true, value });
           } catch (err) {
             worker.postMessage({ kind: 'rpc-reply', id: msg.id, ok: false, error: String(err?.message || err) });
@@ -378,7 +392,8 @@ self.onmessage = async (ev) => {
     try {
       await bootPromise;
     } catch (err) {
-      dispose();
+      worker.terminate();
+      cutOff();
       throw err;
     }
 
@@ -387,10 +402,17 @@ self.onmessage = async (ev) => {
       _isWorkerHost: true,
       manifest,
       load: async () => {},
-      unload() {
+      // Resolves once the Worker is gone.
+      async unload() {
         if (!this._loaded) return;
         this._loaded = false;
-        dispose();
+        cutOff();
+        await new Promise((resolve) => {
+          onUnloaded = resolve;
+          setTimeout(resolve, UNLOAD_GRACE_MS);
+          worker.postMessage({ kind: 'unload' });
+        });
+        worker.terminate();
       },
     };
   }

@@ -752,6 +752,7 @@ When `vendor/cm-editor.bundle.js` is loaded, `require()` returns the **exact liv
   }
   ```
   When `"runtime": "worker"`, `worker_host.js` runs `main.js` inside a dedicated `blob:` Web Worker with no `window`, `document`, or `__TAURI__`. Rust mints an unforgeable capability token (`plugin_mint_worker_token`) kept only on the host side; privileged RPCs enforce `permissions` as a hard default-deny ceiling in Rust (and `vault.*` RPCs require `"vault"` in `permissions.fs`).
+  On unload the token is revoked and every `jasper.*` call is refused first; then `onunload()` runs, for 500 ms at most, and the worker is terminated. Save vault files as they change, not in `onunload()`.
 - **Blocked modules:** `net`, `tls`, `vm`, `original-fs`, and `@codemirror/collab` throw `JASPER_UNSUPPORTED_MODULE`. `child_process`, `http`, `https`, `electron`, `fs`, and `os` remain flagged in `compat.rs` so pre-trust warnings stay honest.
 
 ---

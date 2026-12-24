@@ -267,15 +267,41 @@ function _tabDisplayTitle(tab) {
 // Renders `leafId`'s (default: the focused leaf's) own tab strip from its own
 // tabs — each leaf's .tab-bar is scoped to that leaf, so re-rendering one
 // leaf's tabs must never touch another leaf's tab-bar.
+// Obsidian keeps a tab's header element, Jasper builds it again on every
+// render. What a plugin changed in it (Iconize's file icons, Excalidraw's
+// title color) is carried over while the tab shows the same file.
+function _pluginTabHeaders(bar) {
+  const out = new Map();
+  bar.querySelectorAll('.tab').forEach(el => {
+    const icon = el.querySelector('.tab-icon-slot');
+    const title = el.querySelector('.tab-title');
+    if (!icon || !title) return;
+    const iconChanged = icon.innerHTML !== el._ownIcon || icon.getAttribute('style');
+    if (iconChanged || title.getAttribute('style')) {
+      out.set(el.dataset.tab, { path: el.dataset.path, icon: iconChanged ? icon : null, titleStyle: title.style.cssText });
+    }
+  });
+  return out;
+}
+
+function _restorePluginTabHeader(el, kept) {
+  const icon = el.querySelector('.tab-icon-slot');
+  el._ownIcon = icon.innerHTML;
+  if (!kept || kept.path !== el.dataset.path) return;
+  if (kept.icon) icon.replaceWith(kept.icon);
+  if (kept.titleStyle) el.querySelector('.tab-title').style.cssText = kept.titleStyle;
+}
+
 function renderTabs(leafId) {
   leafId = leafId || _activeLeaf().id;
   const leaf = findNodeById(state.workspace.root, leafId);
   if (!leaf) return;
   const bar = _tabBarEl(leafId);
   if (!bar) return;
-  bar.querySelectorAll('.tab, .tab-overflow').forEach(t => t.remove());
   bar.parentElement?.querySelectorAll(':scope > .tab-overflow').forEach(t => t.remove());
   const newTabBtn = bar.querySelector('.tab-new');
+  const kept = _pluginTabHeaders(bar);
+  bar.querySelectorAll('.tab, .tab-overflow').forEach(t => t.remove());
 
   leaf.tabs.forEach(tab => {
     const isActive = tab.id === leaf.activeTabId;
@@ -296,9 +322,11 @@ function renderTabs(leafId) {
     const registeredView = getView(tab.type);
     const icon = (registeredView && registeredView.icon) || TAB_ICONS[tab.icon] || TAB_ICONS.md;
     el.innerHTML = `
-      ${icon}<span class="tab-title workspace-tab-header-inner-title">${_escapeHtml(displayTitle)}${tab.dirty ? ' •' : ''}</span>
+      <span class="tab-icon-slot workspace-tab-header-inner-icon">${icon}</span><span class="tab-title workspace-tab-header-inner-title">${_escapeHtml(displayTitle)}${tab.dirty ? ' •' : ''}</span>
       ${isActive ? `<button class="tab-close workspace-tab-header-inner-close-button" title="${_escapeHtml(I18n.t("commands.close-tab"))}" aria-label="${_escapeHtml(I18n.t("commands.close-tab"))}" data-i18n-title="commands.close-tab" data-i18n-aria-label="commands.close-tab">×</button>` : ''}
     `;
+    el.dataset.path = tab.path || '';
+    _restorePluginTabHeader(el, kept.get(tab.id));
     bar.insertBefore(el, newTabBtn);
   });
 

@@ -251,7 +251,9 @@ class Vault extends Events {
     const vc = (typeof state !== 'undefined' && state?.vaultConfig) || {};
     const map = {
       accentColor: vc.accent_color,
-      theme: vc.theme || vc.color_scheme,
+      // The color scheme, in Obsidian's words. App-wide in jasper.
+      theme: { dark: 'obsidian', light: 'moonstone' }[(typeof state !== 'undefined' && state?.settings?.theme) || ''] || 'system',
+      baseFontSize: vc.font_size ?? 16,
       cssTheme: vc.css_theme || '',
       vimMode: !!vc.vim_mode,
       spellcheck: vc.spellcheck ?? true,
@@ -273,12 +275,57 @@ class Vault extends Events {
       tabSize: vc.tab_size ?? 4,
       livePreview: vc.live_preview ?? true,
       strictLineBreaks: !!vc.strict_line_breaks,
+      defaultViewMode: vc.default_view_mode === 'reading' ? 'preview' : 'source',
+      showLineNumber: !!vc.show_line_numbers,
+      foldHeading: vc.fold_heading ?? true,
+      foldIndent: vc.fold_indent ?? true,
+      smartIndentList: vc.smart_indent_lists ?? true,
     };
+    if (key === undefined) return map; // see `config`
     return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : vc[key];
   }
   setConfig(key, value) {
-    this._configOverrides ||= Object.create(null);
-    this._configOverrides[key] = value;
+    // These two change what the user sees, so they go through the app's own
+    // settings and are kept. Everything else lasts for the session.
+    if (key === 'theme') {
+      const scheme = { obsidian: 'dark', moonstone: 'light', system: 'system' }[value];
+      if (scheme && typeof state !== 'undefined' && state.settings && state.settings.theme !== scheme) {
+        state.settings.theme = scheme;
+        if (typeof applyColorScheme === 'function') applyColorScheme();
+        if (typeof _persistSettings === 'function') _persistSettings();
+      }
+    } else if (key === 'baseFontSize') {
+      const size = Math.round(Number(value));
+      if (Number.isFinite(size) && size > 0 && typeof adjustEditorFontSize === 'function') {
+        adjustEditorFontSize(size - _currentEditorFontSize());
+      }
+    } else {
+      this._configOverrides ||= Object.create(null);
+      this._configOverrides[key] = value;
+    }
+    this.trigger('config-changed', key);
+  }
+  // Obsidian's settings object. Outliner spreads it, Kanban wraps it, Homepage
+  // reads defaultViewMode: a value is looked up when it is read.
+  get config() {
+    const out = {};
+    for (const key of new Set([...Object.keys(this.getConfig()), ...Object.keys(this._configOverrides || {})])) {
+      Object.defineProperty(out, key, {
+        enumerable: true, configurable: true,
+        get: () => this.getConfig(key),
+        set: (value) => this.setConfig(key, value),
+      });
+    }
+    return out;
+  }
+  // On disk, like adapter.exists (Templater waits for a new file with it).
+  async exists(path, sensitive) {
+    return this.adapter.exists(normalizePath(String(path ?? '')), sensitive);
+  }
+  // `file`: the note the attachment is for. Creates the folder when missing.
+  async getAvailablePathForAttachments(name, extension, file) {
+    const suffix = extension ? `.${extension}` : '';
+    return this.app.fileManager.getAvailablePathForAttachment(`${name}${suffix}`, file?.path);
   }
   // Root first, then every folder and file (Obsidian includes the root).
   getAllLoadedFiles() {

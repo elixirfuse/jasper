@@ -92,6 +92,8 @@ function _setVaultConfigKey(key, value) {
     console.warn('[vaultConfig] setVaultConfig failed:', err);
   });
   _requestSaveVaultConfig();
+  // Minimal Theme Settings follows readable line length and line numbers.
+  window.__pluginApp?.vault?.trigger?.('config-changed', key);
 }
 
 // Fetch the newly-open vault's per-vault config and apply its appearance

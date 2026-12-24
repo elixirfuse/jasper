@@ -8,7 +8,16 @@
 
 class SettingPage {
   constructor() {
-    this.containerEl = document.createElement('div');
+    // Obsidian draws a page in its own frame; QuickAdd styles `rootEl` and
+    // puts controls into `titlebarEl`.
+    this.rootEl = document.createElement('div');
+    this.rootEl.className = 'setting-page';
+    this.titlebarEl = this.rootEl.appendChild(document.createElement('div'));
+    this.titlebarEl.className = 'setting-page-titlebar';
+    this.titleEl = this.titlebarEl.appendChild(document.createElement('div'));
+    this.titleEl.className = 'setting-page-title';
+    this.containerEl = this.rootEl.appendChild(document.createElement('div'));
+    this.containerEl.className = 'setting-page-content';
     this.title = '';
   }
   display() {}
@@ -22,7 +31,8 @@ const _flag = (v, fallback) => {
 
 const _t = (key) => (typeof I18n !== 'undefined' ? I18n.t(key) : key);
 
-Object.assign(SettingTab.prototype, {
+// Descriptors, so that settingItems stays a getter.
+Object.defineProperties(SettingTab.prototype, Object.getOwnPropertyDescriptors({
   getSettingDefinitions() { return []; },
 
   getControlValue(key) { return this.plugin?.settings?.[key]; },
@@ -42,6 +52,11 @@ Object.assign(SettingTab.prototype, {
     this._shown = true;
     const gen = this._renderGen = (this._renderGen || 0) + 1;
     const failed = (err) => this._displayFailed(err, gen);
+    if (this._pageObject) {
+      this.containerEl.replaceChildren();
+      try { this._renderPageObject(this._pageObject); } catch (err) { failed(err); }
+      return;
+    }
     let defs;
     try { defs = this.getSettingDefinitions() || []; } catch (err) { return failed(err); }
     if (!defs.length) {
@@ -69,6 +84,7 @@ Object.assign(SettingTab.prototype, {
     if (!this._shown) return;
     this._teardown();
     this._shown = false;
+    this._pageObject = null;
     this.hide();
   },
 
@@ -87,11 +103,61 @@ Object.assign(SettingTab.prototype, {
     }
     this._cleanups = [];
     this._predicates = [];
+    this._rowByDef = new Map();
+  },
+
+  // The definitions as they are now, and the row one of them was drawn as
+  // (TaskNotes scrolls to a setting and focuses its button).
+  get settingItems() { return this.getSettingDefinitions() || []; },
+  getElementForDefinition(def) {
+    if (!def) return null;
+    const rows = this._rowByDef || new Map();
+    if (rows.has(def)) return rows.get(def);
+    // A definition from an earlier or later call is another object.
+    for (const [known, el] of rows) if (known.name === def.name && known.type === def.type) return el;
+    return null;
   },
 
   _openPages(pages) {
     this._pages = pages;
+    this._pageObject = null;
     this._show();
+  },
+
+  _findPage(items, name) {
+    const flat = (items || []).flatMap(d => (d?.type === 'group' || d?.type === 'list' ? d.items || [] : [d]));
+    return flat.find(d => d?.type === 'page' && d.name === name) || null;
+  },
+
+  _hasPages(names) {
+    let items = this.settingItems;
+    for (const name of Array.isArray(names) ? names : []) {
+      const page = this._findPage(items, name);
+      if (!page) return false;
+      items = page.items || [];
+    }
+    return true;
+  },
+
+  // A SettingPage the plugin made itself, shown in place of the tab.
+  _openPageObject(page) {
+    if (!this._shown || !(page instanceof SettingPage)) return false;
+    this._pageObject = page;
+    this._show();
+    return true;
+  },
+  _closePage() {
+    if (!this._shown) return;
+    if (this._pageObject) this._openPages(this._pages || []);
+    else if (this._pages?.length) this._openPages(this._pages.slice(0, -1));
+  },
+  _renderPageObject(page) {
+    const back = new Setting(this.containerEl).setName(page.title || '').setHeading();
+    back.addButton(b => b.setButtonText(_t('publish.back')).onClick(() => this._closePage()));
+    page.titleEl.textContent = page.title || '';
+    this.containerEl.appendChild(page.rootEl);
+    page.display();
+    this._cleanups.push(() => page.hide());
   },
 
   // Pages are tracked by name, so update() can find them again in the fresh
@@ -101,8 +167,7 @@ Object.assign(SettingTab.prototype, {
     let items = defs;
     let page = null;
     for (const name of names) {
-      const flat = items.flatMap(d => (d?.type === 'group' || d?.type === 'list' ? d.items || [] : [d]));
-      page = flat.find(d => d?.type === 'page' && d.name === name);
+      page = this._findPage(items, name);
       if (!page) { this._pages = []; page = null; items = defs; break; }
       items = page.items || [];
     }
@@ -113,7 +178,7 @@ Object.assign(SettingTab.prototype, {
       .onClick(() => this._openPages(this._pages.slice(0, -1))));
     if (typeof page.page !== 'function') return this._renderItems(this.containerEl, items);
     const sub = page.page();
-    this.containerEl.appendChild(sub.containerEl);
+    this.containerEl.appendChild(sub.rootEl || sub.containerEl);
     sub.display();
     this._cleanups.push(() => sub.hide());
   },
@@ -210,6 +275,7 @@ Object.assign(SettingTab.prototype, {
 
   _renderRow(parent, def, group) {
     const setting = new Setting(parent);
+    this._rowByDef.set(def, setting.settingEl);
     if (def.name !== undefined) setting.setName(def.name);
     if (def.desc !== undefined) setting.setDesc(def.desc);
     this._watchVisible(setting.settingEl, def);
@@ -364,6 +430,6 @@ Object.assign(SettingTab.prototype, {
     input.setAttribute('list', list.id);
     input.after(list);
   },
-});
+}));
 
 SettingTab._listSeq = 0;

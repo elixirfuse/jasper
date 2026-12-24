@@ -131,6 +131,10 @@ function renderFileTree() {
           ev.dataTransfer.setData('text/plain', item.rel_path);
           ev.dataTransfer.effectAllowed = 'copy';
         }
+        // What plugins look at while the pointer moves (obsidian/fold_drag.js).
+        const app = window.__pluginApp;
+        const file = app?.vault?.getFileByPath?.(item.rel_path);
+        if (file && app.dragManager) app.dragManager.draggable = app.dragManager.dragFile(ev, file, 'file-explorer');
       });
 
       el.addEventListener('click', (ev) => {

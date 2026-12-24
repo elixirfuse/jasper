@@ -302,6 +302,6 @@ function getLanguage() {
   return (typeof I18n !== 'undefined' && I18n.currentLocale) || document.documentElement.lang || 'en';
 }
 
-async function loadMathJax() { return window.MathJax || null; }
+async function loadMathJax() { return window.MathJax || null; } // see math.js
 async function loadPdfJs() { return window.pdfjsLib || null; }
 async function loadPrism() { return window.Prism || null; }

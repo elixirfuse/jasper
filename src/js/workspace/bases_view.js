@@ -13,6 +13,8 @@ function _loadBaseTab(leafId, tab) {
   const container = _leafEl(leafId, 'base-table-container');
   const empty = _leafEl(leafId, 'base-empty');
   if (!container || !empty) return;
+  // A plugin's view that is still up updates itself (obsidian/bases_host.js).
+  if (window._refreshBasesHost?.(leafId, tab)) return;
 
   container.innerHTML = '';
   empty.classList.add('hidden');
@@ -25,7 +27,7 @@ function _loadBaseTab(leafId, tab) {
     return !!activeTab && activeTab.id === tab.id && activeTab.type === 'base';
   };
 
-  api.queryBase(tab.path, null)
+  const query = () => api.queryBase(tab.path, tab._baseView || null)
     .then(result => {
       if (!isStillActive()) return;
       // Cache the result per leaf so group collapse/menu changes re-render
@@ -43,6 +45,10 @@ function _loadBaseTab(leafId, tab) {
         message: (err && (err.message || err.code)) || String(err),
       });
     });
+
+  const plugin = window._openBasesHost?.(leafId, tab, container, isStillActive);
+  if (!plugin) { query(); return; }
+  plugin.then(drawn => { if (!drawn && isStillActive()) query(); });
 }
 
 function _renderBaseResult(container, empty, result, leafId) {

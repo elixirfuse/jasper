@@ -326,6 +326,7 @@
       try { return JSON.stringify(v, null, 2); } catch (_) { return String(v); }
     },
     deprecate(fn) { return fn; },
+    isDeepStrictEqual: (a, b) => _deepStrictEqual(a, b, new Map()),
     types: {
       isDate: (v) => v instanceof Date,
       isRegExp: (v) => v instanceof RegExp,
@@ -336,6 +337,38 @@
     TextEncoder,
     TextDecoder,
   };
+
+  // `seen` pairs what is being compared, so two equal cycles end.
+  function _deepStrictEqual(a, b, seen) {
+    if (Object.is(a, b)) return true;
+    if (typeof a !== 'object' || typeof b !== 'object' || !a || !b) return false;
+    if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
+    if (seen.get(a) === b) return true;
+    seen.set(a, b);
+    if (a instanceof Date) { if (!Object.is(a.getTime(), b.getTime())) return false; }
+    else if (a instanceof RegExp) { if (String(a) !== String(b)) return false; }
+    else if (a instanceof Number || a instanceof String || a instanceof Boolean) {
+      if (!Object.is(a.valueOf(), b.valueOf())) return false;
+    } else if (a instanceof ArrayBuffer) {
+      return _deepStrictEqual(new Uint8Array(a), new Uint8Array(b), seen);
+    } else if (a instanceof Error) {
+      if (a.message !== b.message || a.name !== b.name) return false;
+    } else if (a instanceof Map) {
+      if (a.size !== b.size) return false;
+      for (const [k, v] of a) if (!b.has(k) || !_deepStrictEqual(v, b.get(k), seen)) return false;
+    } else if (a instanceof Set) {
+      if (a.size !== b.size) return false;
+      const rest = [...b];
+      for (const v of a) {
+        const i = rest.findIndex(w => _deepStrictEqual(v, w, new Map(seen)));
+        if (i < 0) return false;
+        rest.splice(i, 1);
+      }
+    }
+    const keys = Object.keys(a);
+    return keys.length === Object.keys(b).length
+      && keys.every(k => Object.hasOwn(b, k) && _deepStrictEqual(a[k], b[k], seen));
+  }
 
   const querystringPolyfill = {
     escape: encodeURIComponent,

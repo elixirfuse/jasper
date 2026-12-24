@@ -377,8 +377,11 @@ class MenuItem {
   }
 }
 
-class Menu {
+// A Component, as in Obsidian: loaded while it is on screen, so what a plugin
+// registers on it goes away with it.
+class Menu extends (typeof Component === 'function' ? Component : class { load() {} unload() {} }) {
   constructor() {
+    super();
     this._items = [];
     this._domEl = null;
     this._cleanup = null;
@@ -389,6 +392,28 @@ class Menu {
     this._useNativeMenu = false;
     this._noIcon = false;
     this._shown = false;
+    this._sections = [];
+  }
+  // The order of the named sections ('' is the items that name none). Items of
+  // a section that was never listed come after the listed ones.
+  addSections(sections) {
+    for (const s of Array.isArray(sections) ? sections : []) {
+      if (!this._sections.includes(s)) this._sections.push(s);
+    }
+    return this;
+  }
+  // Only a menu that asked for sections is sorted: the separators a plugin
+  // placed by hand belong between the items around them.
+  _orderedItems() {
+    if (!this._sections.length) return this._items;
+    const groups = new Map(this._sections.map(s => [s, []]));
+    for (const item of this._items) {
+      const key = item.isSeparator ? '' : (item.section || '');
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(item);
+    }
+    const filled = [...groups.values()].filter(items => items.some(i => !i.isSeparator));
+    return filled.flatMap((items, i) => (i ? [{ isSeparator: true }, ...items] : items));
   }
   addItem(cb) {
     const item = new MenuItem();
@@ -403,7 +428,7 @@ class Menu {
   // Jasper's menus are one level deep: a submenu's entries follow their
   // parent, which becomes a heading.
   _flatItems() {
-    return this._items.flatMap(item => (item._submenu?._items.length
+    return this._orderedItems().flatMap(item => (item._submenu?._items.length
       ? [Object.assign(item, { isLabel: true }), ...item._submenu._flatItems()]
       : [item]));
   }
@@ -431,12 +456,14 @@ class Menu {
       // it replaces as hidden, which may be this one being re-shown.
       showContextMenu(x, y, this._toContextMenuItems(), { onHide: () => this._fireHide() });
       this._shown = true;
+      this.load();
       return this;
     }
     // Re-show: drop the previous DOM without reporting a hide. (Calling
     // hide() here fired onHide at SHOW time.)
     this._teardownDom();
     this._shown = true;
+    this.load();
     const menu = document.createElement('div');
     menu.className = 'menu plugin-menu context-menu';
     menu.style.left = `${x}px`;
@@ -529,6 +556,7 @@ class Menu {
   _fireHide() {
     if (!this._shown) return;
     this._shown = false;
+    this.unload();
     for (const cb of this._hideCallbacks) {
       try { cb(); } catch (err) { console.error('[obsidian] Menu.onHide callback failed:', err); }
     }

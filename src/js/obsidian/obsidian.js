@@ -176,6 +176,8 @@ const obsidian = {
   },
 };
 
+// More exports are added by hover_popover.js, secret_component.js, math.js and
+// the bases_*.js files, which load after this one.
 window.__obsidian = obsidian;
 window.__obsidianModule = obsidian;
 

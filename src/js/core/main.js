@@ -439,6 +439,7 @@ async function _bootPlugins(vaultPathHint) {
   // build's write lock, and the rest of boot (sidebar views, settings,
   // hotkeys) used to wait on it even in a vault with no plugins.
   app._metadataSnapshotWanted = true;
+  app._loadAssignedTypes?.();
   if (window.__TAURI__ && app.metadataCache && typeof api.getVaultMetadataSnapshot === 'function') {
     try {
       const snap = await api.getVaultMetadataSnapshot();

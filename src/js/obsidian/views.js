@@ -210,16 +210,71 @@ class MarkdownView extends TextFileView {
           _showReadingView(tab, lid);
         }
       },
+      type: 'preview',
       getScroll: () => 0,
       applyScroll: () => {},
+      getFoldInfo: () => null,
+      applyFoldInfo: () => {},
+      show: () => {},
+      hide: () => {},
     };
-    this.currentMode = {
+    const view = this;
+    Object.defineProperty(this.previewMode, 'containerEl', {
+      get: () => view._leafDom('editor-content')?.querySelector('.reading-view-body') || view.contentEl,
+    });
+    // The folds of the live editor: 0-based lines, as in Obsidian.
+    this.sourceMode = {
+      type: 'source',
       getScroll: () => 0,
       applyScroll: () => {},
+      getFoldInfo: () => (typeof _foldInfoOf === 'function' ? _foldInfoOf(view.editor?.cm) : null),
+      applyFoldInfo: (info) => { if (typeof _applyFoldInfo === 'function') _applyFoldInfo(view.editor?.cm, info); },
+      show: () => {},
+      hide: () => {},
     };
+    this.modes = { source: this.sourceMode, preview: this.previewMode };
+    // Importer reads the rows of a template preview. Jasper's properties
+    // panel is not part of the view, so this stays empty.
+    this.metadataEditor = { containerEl: document.createElement('div') };
+  }
+  get currentMode() { return this._currentMode || this.modes[this.getMode()]; }
+  set currentMode(mode) { this._currentMode = mode; }
+  _leafDom(role) {
+    return this._jasperLeafId && typeof _leafEl === 'function' ? _leafEl(this._jasperLeafId, role) : null;
+  }
+  get inlineTitleEl() {
+    return this._leafDom('inline-title') || (this._ownInlineTitleEl ||= document.createElement('div'));
   }
   getViewType() { return 'markdown'; }
+  getState() {
+    const tab = this._jasperTab();
+    return {
+      file: this.file?.path || null,
+      mode: this.getMode(),
+      source: !!tab && typeof _tabIsSourceMode === 'function' && _tabIsSourceMode(tab),
+    };
+  }
   canAcceptExtension(ext) { return ext === 'md'; }
+  // Where to look in the note that is already open: `line` counts from 0,
+  // `match.matches` are [start, end] offsets in the text.
+  setEphemeralState(eState) {
+    const tab = this._jasperTab();
+    if (!eState || tab?.type !== 'md') return;
+    const id = this._jasperLeafId;
+    const { cm } = this.editor || {};
+    const range = eState.match?.matches?.[0];
+    const keepFocus = !eState.focus;
+    if (eState.subpath) {
+      this.leaf._goToSubpath(tab.path, String(eState.subpath).replace(/^#/, ''), keepFocus);
+    } else if (range && cm) {
+      const at = n => Math.max(0, Math.min(Number(n) || 0, cm.state.doc.length));
+      cm.dispatch({ selection: { anchor: at(range[0]), head: at(range[1]) }, scrollIntoView: true });
+    } else if (Number.isInteger(eState.line)) {
+      _scrollEditorToLine(eState.line + 1, id, keepFocus);
+    }
+    if (eState.rename) _focusInlineTitleForRename(id);
+    else if (eState.focus) cm?.focus();
+  }
   _jasperTab() {
     if (!this._jasperLeafId || typeof findNodeById !== 'function' || !state?.workspace) return null;
     const jLeaf = findNodeById(state.workspace.root, this._jasperLeafId);
@@ -244,6 +299,7 @@ class MarkdownView extends TextFileView {
       ? getEditorHandle(this._jasperLeafId)
       : null;
     if (handle && typeof handle.getDoc === 'function') return handle.getDoc();
+    if (this._ownEditor) return this._ownEditor.get();
     const tab = this._jasperTab();
     if (tab && typeof tab.content === 'string') return tab.content;
     return this.data || '';
@@ -251,6 +307,7 @@ class MarkdownView extends TextFileView {
   setViewData(data, _clear) {
     const text = String(data ?? '');
     this.data = text;
+    this._ownEditor?.set(text);
     const tab = this._jasperTab();
     const handle = this._jasperLeafId && typeof getEditorHandle === 'function'
       ? getEditorHandle(this._jasperLeafId)
@@ -315,6 +372,16 @@ class MarkdownView extends TextFileView {
   set contentEl(el) {
     this._fallbackContentEl = el;
   }
+  // A view outside the panes has no Jasper editor. It gets a plain one, so the
+  // text can be edited and read back.
+  _mountOwnEditor() {
+    if (this._jasperLeafId || this._ownEditor || typeof _markdownEditorBase !== 'function') return;
+    this.containerEl.appendChild(this.contentEl);
+    this._ownEditor = new (_markdownEditorBase())(this.app, this.contentEl, this);
+    this._ownEditor.set(this.data || '');
+    this.editor = this._ownEditor.editor;
+    this.register?.(() => this._ownEditor?.destroy());
+  }
   getDisplayText() {
     const f = this.file;
     if (f) return f.basename;
@@ -330,8 +397,10 @@ class MarkdownView extends TextFileView {
   }
 }
 
-class WorkspaceLeaf {
+// An Events object, as in Obsidian ('pinned-change').
+class WorkspaceLeaf extends Events {
   constructor(app, jasperLeafId, opts = {}) {
+    super();
     this.app = app || window.__pluginApp || null;
     this.id = jasperLeafId || ('leaf-' + Math.random().toString(36).slice(2, 9));
     this._jasperLeafId = jasperLeafId || null;
@@ -339,12 +408,56 @@ class WorkspaceLeaf {
     this._view = null;
     this._viewState = { type: 'empty', state: {} };
     this.parent = null;
-    this.pinned = false;
+    this._pinned = false;
     this.containerEl = document.createElement('div');
     this.containerEl.className = 'workspace-leaf';
     this.tabHeaderEl = document.createElement('div');
     this.tabHeaderEl.className = 'workspace-tab-header';
+    // Homepage puts this back after it changes a leaf's mode. Jasper keeps no
+    // per-pane history, so it is always empty.
+    this.history = { backHistory: [], forwardHistory: [], back() {}, forward() {} };
   }
+  // The tab this leaf stands for: its pane's active one.
+  _jasperTab() {
+    if (!this._jasperLeafId || typeof findNodeById !== 'function' || !state?.workspace) return null;
+    const jLeaf = findNodeById(state.workspace.root, this._jasperLeafId);
+    return jLeaf?.tabs?.find(t => t.id === jLeaf.activeTabId) || null;
+  }
+  // Jasper pins tabs, so a leaf is pinned while its active tab is.
+  get pinned() {
+    const tab = this._jasperTab();
+    return tab ? !!tab.pinned : this._pinned;
+  }
+  set pinned(value) {
+    this._pinned = !!value;
+    const tab = this._jasperTab();
+    if (tab) tab.pinned = !!value;
+  }
+  setPinned(pinned) {
+    if (this.pinned === !!pinned) return;
+    this.pinned = pinned;
+    this.trigger('pinned-change', !!pinned);
+    if (this._jasperTab() && typeof requestSaveWorkspace === 'function') requestSaveWorkspace();
+  }
+  togglePinned() { this.setPinned(!this.pinned); }
+  // The live header of the active tab. renderTabs rebuilds it, and carries an
+  // icon a plugin put in over to the new one (workspace/views.js).
+  _tabHeaderPart(cls) {
+    const bar = this._jasperLeafId && typeof _tabBarEl === 'function' ? _tabBarEl(this._jasperLeafId) : null;
+    const live = bar?.querySelector(`.tab-active .${cls}`);
+    if (live) return live;
+    this._headerParts ||= {};
+    if (!this._headerParts[cls]) {
+      const el = this._headerParts[cls] = document.createElement('div');
+      el.className = cls;
+      this.tabHeaderEl.appendChild(el);
+    }
+    return this._headerParts[cls];
+  }
+  get tabHeaderInnerIconEl() { return this._tabHeaderPart('workspace-tab-header-inner-icon'); }
+  get tabHeaderInnerTitleEl() { return this._tabHeaderPart('workspace-tab-header-inner-title'); }
+  getEphemeralState() { return this.view?.getEphemeralState?.() || {}; }
+  setEphemeralState(eState) { this.view?.setEphemeralState?.(eState); }
   get view() {
     if (this._view) return this._view;
     if (this._jasperLeafId && typeof findNodeById === 'function' && state?.workspace) {
@@ -358,11 +471,14 @@ class WorkspaceLeaf {
       }
       if (tab) {
         const v = new View(this);
-        v.getViewType = () => tab.type;
+        v.getViewType = () => window._toObsidianViewType?.(tab.type) || tab.type;
         v.getDisplayText = () => tab.title || tab.type;
         v.file = tab.path && this.app?.vault ? _heldFile(this.app.vault, tab.path) : null;
         // Homepage compares the file of every open canvas and base.
-        v.getState = () => (tab.path ? { file: tab.path } : {});
+        v.getState = () => ({
+          ...(tab.path ? { file: tab.path } : {}),
+          ...(tab.type === 'base' && tab._baseView ? { viewName: tab._baseView } : {}),
+        });
         return v;
       }
     }
@@ -373,7 +489,13 @@ class WorkspaceLeaf {
   }
   // Recorded only: Jasper has no linked-view groups.
   setGroup(group) { this.group = group; }
+  // `pinned` is there only when set, as in Obsidian.
   getViewState() {
+    const viewState = this._describeView();
+    if (this.pinned) viewState.pinned = true;
+    return viewState;
+  }
+  _describeView() {
     if (this._view) {
       return {
         type: this._view.getViewType(),
@@ -385,8 +507,8 @@ class WorkspaceLeaf {
       const tab = jLeaf?.tabs?.find(t => t.id === jLeaf.activeTabId);
       if (tab) {
         return {
-          type: tab.type === 'md' ? 'markdown' : tab.type,
-          state: { file: tab.path || null, ...(tab.viewState || {}) },
+          type: window._toObsidianViewType?.(tab.type) || tab.type,
+          state: tab.type === 'md' || tab.type === 'base' ? this.view.getState() : { file: tab.path || null, ...(tab.viewState || {}) },
         };
       }
     }
@@ -398,6 +520,51 @@ class WorkspaceLeaf {
     if (typeof window._applyPluginViewState === 'function') {
       await window._applyPluginViewState(this, viewState, eState);
     }
+    if (viewState.type === 'markdown') this._applyMode(viewState.state);
+    if (typeof viewState.pinned === 'boolean') this.setPinned(viewState.pinned);
+  }
+  // Reading, live preview or source, for a note in a pane.
+  _applyMode(viewState) {
+    const tab = this._jasperTab();
+    if (tab?.type !== 'md' || tab.path == null || !viewState?.mode) return;
+    const reading = viewState.mode === 'preview';
+    const source = typeof viewState.source === 'boolean' ? viewState.source : null;
+    const same = !!tab.readingView === reading
+      && (reading || source === null || typeof _tabIsSourceMode !== 'function' || _tabIsSourceMode(tab) === source);
+    if (same) return;
+    if (reading) tab._renderedHtml = null;
+    tab.readingView = reading;
+    if (!reading && source !== null) tab.sourceMode = source;
+    if (typeof renderEditorForActiveTab === 'function') renderEditorForActiveTab(this._jasperLeafId);
+    if (typeof updateViewModeStatus === 'function') updateViewModeStatus();
+  }
+  // Show a view the plugin built itself. Only for a leaf outside the panes
+  // (Importer's template preview); a pane goes through its registered view.
+  async open(view) {
+    if (!view) return view;
+    if (!this._isDetached()) {
+      await this.setViewState({ type: view.getViewType(), state: view.getState?.() || {} });
+      return this.view;
+    }
+    if (this._view && this._view !== view) this._view.unload?.();
+    this._view = view;
+    view.leaf = this;
+    if (view instanceof MarkdownView) view._mountOwnEditor();
+    this.containerEl.replaceChildren(view.containerEl);
+    view.load?.();
+    await view.onOpen?.();
+    return view;
+  }
+  // Dataview: draw the view again, keeping the file and the state.
+  async rebuildView() {
+    const viewState = this.getViewState();
+    if (viewState.type === 'markdown' && this._jasperTab()) {
+      this._jasperTab()._renderedHtml = null;
+      if (typeof renderEditorForActiveTab === 'function') renderEditorForActiveTab(this._jasperLeafId);
+      return;
+    }
+    if (this._jasperLeafId) await window._unmountPluginViewInLeaf?.(this._jasperLeafId);
+    await this.setViewState({ ...viewState, active: false });
   }
   // Jasper never defers loading a leaf's view (Obsidian 1.7.2+ API; Iconize
   // waits on it for the file explorer, bookmarks and outline leaves).
@@ -488,7 +655,6 @@ class WorkspaceLeaf {
     if (this.parent instanceof WorkspaceItem) return this.parent.getContainer();
     return this.getRoot();
   }
-  setPinned(pinned) { this.pinned = !!pinned; }
 }
 
 // ── Workspace splits ────────────────────────────────────────────────────

@@ -168,7 +168,9 @@
       return m;
     };
 
-    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    // Resolves when the CSS transitions and animations under `el` have ended. A
+    // fixed wait read the Agree button's opacity as 0.997 on a slow CI runner.
+    const settled = (el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished));
 
     async function runTests() {
       const app = {};
@@ -177,7 +179,7 @@
       setScheme('dark');
       const syncModal = new SyncAlgoV3Modal(app);
       syncModal.open();
-      await wait(160);
+      await settled(syncModal.containerEl);
 
       const labels = syncModal.contentEl.querySelectorAll('label.mod-checkbox');
       const checkboxes = syncModal.contentEl.querySelectorAll('label.mod-checkbox input[type="checkbox"]');
@@ -223,7 +225,7 @@
         checkboxes[0].checked === true && agreeBtn.disabled === true);
 
       labels[1].click();
-      await wait(160);
+      await settled(agreeBtn);
       const agreeEnabledStyle = getComputedStyle(agreeBtn);
       assert('Clicking label 2 checks box 2 and enables Agree with pointer, opacity 1, accent bg',
         checkboxes[1].checked === true &&

@@ -136,6 +136,18 @@ fn local_abs_path(v: String) -> Result<String, String> {
     Ok(v)
 }
 
+/// The path of a `jasper:///<rest>` link. On Windows the slash is not part of
+/// the path (`jasper:///C:/x.md`). It still counts for the network check, or
+/// `jasper:////host/share` would pass there as a path on the current drive.
+fn triple_slash_path(rest: String, windows: bool) -> Result<String, String> {
+    let rooted = local_abs_path(format!("/{rest}"))?;
+    if windows {
+        local_abs_path(rest)
+    } else {
+        Ok(rooted)
+    }
+}
+
 /// Validate a vault-relative path from a deep link. Returns it with `\`
 /// normalized to `/` and surrounding whitespace trimmed.
 pub fn valid_rel(raw: &str) -> Option<String> {
@@ -217,12 +229,11 @@ pub fn parse(raw: &str, allow_obsidian: bool) -> Result<DeepLink, String> {
 
     // `jasper:///abs/path` (Obsidian's `obsidian:///path`): open by path.
     if let Some(abs) = rest.strip_prefix('/') {
-        let p = decode(abs)?;
-        let path = if cfg!(windows) { p } else { format!("/{p}") };
+        let path = triple_slash_path(decode(abs)?, cfg!(windows))?;
         return Ok(DeepLink::Open {
             vault: None,
             file: None,
-            path: Some(local_abs_path(path)?),
+            path: Some(path),
             subpath: None,
         });
     }
@@ -421,6 +432,30 @@ mod tests {
         }
         assert!(parse("jasper://open?path=%2Ftmp%2Fx.md", false).is_ok());
         assert!(parse("jasper://open?path=C%3A%5Cnotes%5Cx.md", false).is_ok());
+    }
+
+    #[test]
+    fn triple_slash_links_refuse_network_paths_on_every_platform() {
+        for windows in [true, false] {
+            for bad in [
+                "/host/share/x.md",
+                "\\\\host\\share",
+                "\\host",
+                "//host/share",
+            ] {
+                assert!(
+                    triple_slash_path(bad.into(), windows).is_err(),
+                    "{bad} windows={windows}"
+                );
+            }
+        }
+        // Only Windows drops the slash, so only there can these start the path.
+        for bad in [" \\\\host\\share", "file://host/share"] {
+            assert!(triple_slash_path(bad.into(), true).is_err(), "{bad}");
+        }
+        let path = |rest: &str, windows| triple_slash_path(rest.into(), windows).unwrap();
+        assert_eq!(path("C:/notes/x.md", true), "C:/notes/x.md");
+        assert_eq!(path("tmp/x.md", false), "/tmp/x.md");
     }
 
     #[test]

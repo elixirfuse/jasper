@@ -36,6 +36,9 @@ test.describe('highlights, callouts, footnotes — headless', () => {
     await expect(items.first()).toContainText('🔴');
     await expect(items.first()).toContainText('Red');
     await expect(items.last()).toContainText('🟣');
+    // CodeMirror ignores these keys for 75 ms after the list opens
+    // (interactionDelay), and Enter then breaks the line instead.
+    await page.waitForTimeout(150);
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press('Enter');
     expect(await page.evaluate(() => window.__ed.getDoc())).toBe('a ==🟠 ');

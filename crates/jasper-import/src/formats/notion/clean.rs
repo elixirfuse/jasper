@@ -78,8 +78,15 @@ pub fn clean_duplicates(
         move_parents_to_subfolders(info);
     }
 
-    clean_duplicate_notes(info, target_folder_path, &mut reserved, earlier);
-    clean_duplicate_attachments(info, target_folder_path, &mut reserved, earlier.is_some());
+    let is_windows = cfg!(windows);
+    clean_duplicate_notes(info, target_folder_path, &mut reserved, earlier, is_windows);
+    clean_duplicate_attachments(
+        info,
+        target_folder_path,
+        &mut reserved,
+        earlier.is_some(),
+        is_windows,
+    );
 }
 
 /// Flag the entries whose name occurs elsewhere in the export or the vault:
@@ -134,6 +141,7 @@ fn clean_duplicate_notes(
     target_folder_path: &str,
     reserved: &mut ReservedPaths,
     earlier: Option<EarlierNote>,
+    is_windows: bool,
 ) {
     let page_ids: Vec<String> = info.page_ids();
     for id in page_ids {
@@ -155,6 +163,10 @@ fn clean_duplicate_notes(
                 }
             )
         );
+        // Windows limits the whole path, so the writer cuts a long title by
+        // its folder. Cut here too, or links name a note that is not there.
+        let title =
+            util::sanitize_file_name_for(&title, parent_path.trim_end_matches('/'), is_windows);
         let file_name = format!("{title}.md");
         let earlier_path = earlier.and_then(|find| find(&format!("{parent_path}{file_name}"), &id));
         let file_name = match &earlier_path {
@@ -200,6 +212,7 @@ fn clean_duplicate_attachments(
     target_folder_path: &str,
     reserved: &mut ReservedPaths,
     keep_names: bool,
+    is_windows: bool,
 ) {
     let attachment_path = info.attachment_path.clone();
     // The reference's `./<folder>` shape writes into the note's own
@@ -235,6 +248,11 @@ fn clean_duplicate_attachments(
             format!("{}/", attachment_path.trim_end_matches('/'))
         };
 
+        let original_name = util::sanitize_attachment_name_for(
+            &original_name,
+            parent_folder_path.trim_end_matches('/'),
+            is_windows,
+        );
         let new_name = if keep_names {
             original_name
         } else {
@@ -294,6 +312,54 @@ mod tests {
 
     fn titles(info: &NotionResolverInfo) -> Vec<String> {
         info.pages().map(|p| p.title.clone()).collect()
+    }
+
+    #[test]
+    fn long_names_are_planned_as_the_writer_cuts_them_on_windows() {
+        let long = "word ".repeat(38);
+        let long = long.trim();
+        let mut info = NotionResolverInfo::new("Out/Attachments".to_string(), false);
+        parse_file_info(&mut info, &page_entry(long, ID1, "Export").1).unwrap();
+        // Has a child, so it moves into a folder of its own name.
+        parse_file_info(
+            &mut info,
+            &page_entry("Child", ID2, &format!("Export/{long} {ID1}")).1,
+        )
+        .unwrap();
+        let name = format!("{long}.png");
+        parse_file_info(
+            &mut info,
+            &NotionExportEntry {
+                filepath: format!("Export/{name}"),
+                name: name.clone(),
+                extension: "png".to_string(),
+                year: None,
+                text: None,
+            },
+        )
+        .unwrap();
+        move_parents_to_subfolders(&mut info);
+        let mut reserved = ReservedPaths::new(&[]);
+        clean_duplicate_notes(&mut info, "Out/", &mut reserved, None, true);
+        clean_duplicate_attachments(&mut info, "Out/", &mut reserved, false, true);
+
+        assert!(titles(&info)[0].len() < long.len());
+        for page in info.pages() {
+            let parent = format!("Out/{}", get_path_for_file(&info, page.into()));
+            let parent = parent.trim_end_matches('/');
+            assert_eq!(
+                util::sanitize_file_name_for(&page.title, parent, true),
+                page.title,
+                "the writer would cut it again"
+            );
+        }
+        let image = info.attachments().next().unwrap();
+        assert!(image.name_with_extension.len() < name.len());
+        assert!(image.name_with_extension.ends_with(".png"));
+        assert_eq!(
+            util::sanitize_attachment_name_for(&image.name_with_extension, "Out/Attachments", true),
+            image.name_with_extension
+        );
     }
 
     #[test]

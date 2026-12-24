@@ -367,7 +367,16 @@ pub fn sanitize_file_name_for(name: &str, parent_path: &str, is_windows: bool) -
 /// Like [`sanitize_file_name`] for the full name of an attachment: a name
 /// too long for the vault is cut before its extension.
 pub(crate) fn sanitize_attachment_name(name: &str, parent_path: &str) -> String {
-    sanitize_name(name, parent_path, cfg!(windows), limit_file_name_length)
+    sanitize_attachment_name_for(name, parent_path, cfg!(windows))
+}
+
+/// Like [`sanitize_attachment_name`] with an explicit platform.
+pub(crate) fn sanitize_attachment_name_for(
+    name: &str,
+    parent_path: &str,
+    is_windows: bool,
+) -> String {
+    sanitize_name(name, parent_path, is_windows, limit_file_name_length)
 }
 
 fn sanitize_name(
@@ -924,9 +933,11 @@ mod tests {
 
     const SENTENCE: &str = "In a single-tenant setup, a SaaS application is uniquely deployed to a specific environment not shared with other consumer tenants. This involves having a separate application instance, along with a dedicated database and runtime memory exclusively for each SaaS client.";
 
+    // The byte limit alone: on Windows the path limit cuts sooner, and has
+    // its own tests below.
     #[test]
     fn oversized_names_are_cut_down() {
-        let name = sanitize_file_name(SENTENCE, "");
+        let name = sanitize_file_name_for(SENTENCE, "", false);
         assert!(name.len() <= 240, "{} chars is still too long", name.len());
         assert!(
             SENTENCE.starts_with(&name),
@@ -942,7 +953,7 @@ mod tests {
     #[test]
     fn the_limit_is_in_bytes_and_no_character_is_split() {
         for character in ['a', 'é', '漢', '🙂'] {
-            let name = sanitize_file_name(&character.to_string().repeat(400), "");
+            let name = sanitize_file_name_for(&character.to_string().repeat(400), "", false);
             let bytes = name.len();
             assert!(bytes <= 240, "{character} gave {bytes} bytes");
             assert!(
@@ -971,7 +982,7 @@ mod tests {
     #[test]
     fn names_that_already_fit_are_not_touched() {
         let name = "a".repeat(240);
-        assert_eq!(sanitize_file_name(&name, ""), name);
+        assert_eq!(sanitize_file_name_for(&name, "", false), name);
     }
 
     // Regression cases from the reference importer's issue tracker: long
@@ -1027,7 +1038,7 @@ mod tests {
             "OneNote/Work notebook/Archive/2019/Reference/Snippets",
             false,
         );
-        assert_eq!(deep, sanitize_file_name(MINIFIED_CSS, ""));
+        assert_eq!(deep, sanitize_file_name_for(MINIFIED_CSS, "", false));
         assert!(deep.len() > 200, "this one is inside the byte limit anyway");
     }
 

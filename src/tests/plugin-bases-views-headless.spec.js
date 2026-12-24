@@ -289,6 +289,11 @@ test('formulas follow the language, and a hostile one is stopped', async ({ page
         'constructor', 'list.constructor', 'file.constructor', 'foo()', '1 +', '"open',
       ].map(t => [t, value(t)])),
       regex: ['/(a+)+$/', '/(a|a)*b/', '/.*.*.*.*x/'].map(p => value(`${p}.matches("aaaa")`)),
+      // Passes the check of the pattern alone; one match took over 20 s.
+      slow: [['a{0,99}'.repeat(6) + 'x', 100], ['a?'.repeat(60) + 'a'.repeat(60), 60], ['(a|a)'.repeat(40) + 'x', 40], ['a*a*a*x', 500]]
+        .map(([p, n]) => timed(() => run().evaluate(`/${p}/.matches("${'a'.repeat(n)}")`, entry))),
+      usual: [['^(todo|in progress|done)$', 'done'], ['https?://[^/]+/.*', `see https://example.com/${'a'.repeat(470)}`], ['(\\d{4})-(\\d{1,2})-(\\d{1,2})', '2026-12-23'], ['.*draft.*', `${'word '.repeat(90)}draft`]]
+        .map(([p, t]) => value(`/${p.replaceAll('/', '\\/')}/.matches("${t}")`)),
       doubling: timed(() => run(doubling).evaluate('formula.f59.length', entry)),
       nested: timed(() => run().evaluate(nested, entry)),
       deep: timed(() => run().evaluate('('.repeat(3000) + '1' + ')'.repeat(3000), entry)),
@@ -306,6 +311,8 @@ test('formulas follow the language, and a hostile one is stopped', async ({ page
     'foo()': '! unknown function "foo"', '1 +': expect.stringMatching(/^! unexpected/), '"open': expect.stringMatching(/^! unexpected/),
   });
   for (const p of r.regex) expect(p).toContain('pattern not supported');
+  expect(r.slow).toEqual(Array(4).fill(['text too long for a pattern', true]));
+  expect(r.usual).toEqual(['true', 'true', 'true', 'true']);
   expect(r.doubling).toEqual(['formula result too big', true]);
   expect(r.nested).toEqual(['the filters or formulas take too long', true]);
   expect(r.deep).toEqual(['formula nested too deeply', true]);

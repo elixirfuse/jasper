@@ -18,6 +18,7 @@ const _FORMULA_MAX_MS = 3000; // the filters, and later one value
 const _FORMULA_MAX_TOTAL_MS = 10_000; // all values a drawn view asks for
 const _FORMULA_MAX_SIZE = 100_000; // characters of a text, items of a list
 const _REGEX_MAX_INPUT = 500;
+const _REGEX_MAX_WORK = 50_000_000; // ways to match: a few tenths of a second
 
 // ── Reading ───────────────────────────────────────────────────────────
 
@@ -47,7 +48,28 @@ function _safeRegex(source, flags) {
     }
   }
   if (nested || loops.length > 3 || /\\[1-9k]/.test(source)) throw new Error(`pattern not supported: /${source}/`);
-  return new RegExp(source, flags.replace('y', ''));
+  const regexp = new RegExp(source, flags.replace('y', ''));
+  // How many lengths each repeat can take (`a?` 2, `a{2,5}` 4), and the
+  // branches: together they bound what a failed match tries (_regexFor).
+  const repeats = plain.replace(/\(\?/g, '(').matchAll(/([*+?]|\{(\d+)(,(\d*))?\})\??/g);
+  regexp._ways = [...repeats].map(([, sign, min, open, max]) => (
+    sign === '?' ? 2 : sign === '*' || sign === '+' || (open && !max) ? Infinity : open ? max - min + 1 : 1));
+  regexp._branches = (plain.match(/\|/g) || []).length;
+  return regexp;
+}
+
+// The most ways a pattern can be tried on a text of this length, from every
+// start. Each repeat counts its own lengths, or its part in sharing out the
+// text with the other long ones, whichever is less.
+function _regexWork(regexp, length) {
+  let work = length + 1;
+  let sharing = 1;
+  for (const ways of [...regexp._ways].sort((x, y) => (x < y ? 1 : x > y ? -1 : 0))) {
+    const part = (length + sharing + 1) / (sharing + 1);
+    if (ways > part) sharing++;
+    work *= Math.max(1, Math.min(ways, part));
+  }
+  return work * 2 ** regexp._branches;
 }
 
 function _parseFormula(text) {
@@ -317,7 +339,9 @@ const _FORMULA_METHODS = [
 ];
 
 function _regexFor(v, input) {
-  if (input.length > _REGEX_MAX_INPUT) throw new _FormulaTooBig('text too long for a pattern');
+  if (input.length > _REGEX_MAX_INPUT || _regexWork(v.regexp, input.length) > _REGEX_MAX_WORK) {
+    throw new _FormulaTooBig('text too long for a pattern');
+  }
   v.regexp.lastIndex = 0;
   return v.regexp;
 }

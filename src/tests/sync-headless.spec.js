@@ -9,6 +9,9 @@ test.describe('sync — headless', () => {
     page.on('console', msg => { if (msg.type() === 'error') consoleErrors.push(msg.text()); });
     page.on('pageerror', err => consoleErrors.push(String(err)));
 
+    // The fixture places versions hours before now and expects them under
+    // "Today", which is wrong just after midnight. Pin the clock to midday.
+    await page.clock.setFixedTime(new Date(2026, 5, 15, 12));
     await page.goto('/tests/sync-headless.html');
     await page.waitForFunction(() => typeof window.__TEST_RESULT__ === 'string', { timeout: 10_000 });
 

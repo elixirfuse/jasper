@@ -311,7 +311,7 @@ the editor hung. Re-apply it when bumping Pele unless upstream has fixed it
 (`pele-fonts-headless` fails without it).
 
 On the Rust side: tauri 2.13.0, wry 0.58.2, tauri-plugin-opener 2.7.3,
-tauri-plugin-dialog 2.9.0, ammonia 4.2.6, pulldown-cmark 0.12.2, url 2.5.9.
+tauri-plugin-dialog 2.9.0, ammonia 4.2.7, pulldown-cmark 0.12.2, url 2.5.9.
 The note importer (`jasper-import`) adds zip 9.9.0, rusqlite 0.43.0 (bundled
 SQLite), csv 1.4.0, html5ever 0.40.1 and encoding_rs 0.8.44.
 

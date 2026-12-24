@@ -11,7 +11,6 @@ use std::sync::Arc;
 
 use jasper_import::{FileTimes, ImportContext, VaultWriter};
 use jasper_lib::cli::ops::{execute_op, TemplateCfg, VaultOp};
-use jasper_lib::folder_import::{import_path, ExecOp, DEFAULT_IMPORT_LIMITS};
 use jasper_lib::import_bridge::BridgeWriter;
 use jasper_lib::{
     create_attachment_at, create_folder_at, create_note_at, read_file_at, rename_at, VaultError,
@@ -91,6 +90,7 @@ fn an_import_makes_no_such_name() {
 #[cfg(unix)]
 mod on_disk_already {
     use super::*;
+    use jasper_lib::folder_import::{import_path, ExecOp, DEFAULT_IMPORT_LIMITS};
     use jasper_lib::metadata::MetadataCache;
     use jasper_lib::{delete_at, read_tree, stat_at, write_file_at};
 

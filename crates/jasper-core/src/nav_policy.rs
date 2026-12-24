@@ -116,6 +116,9 @@ pub fn classify_uri(raw_url: &str) -> LinkDisposition {
             "jasper-vault" => LinkDisposition::Blocked {
                 reason: "malformed `jasper-vault` URL missing `//`".to_string(),
             },
+            "jasper-plugin" => LinkDisposition::Blocked {
+                reason: "internal scheme `jasper-plugin`".to_string(),
+            },
             "mailto" | "tel" | "sms" if !rest.is_empty() => LinkDisposition::ExternalContact,
             "mailto" | "tel" | "sms" => LinkDisposition::Blocked {
                 reason: format!("empty `{lower}` target"),

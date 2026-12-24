@@ -126,11 +126,11 @@ fn restricted_mode_overrides_matching_pins_enabled_files_and_plugin_capabilities
     let pin = PluginPin::live(&root, "sample").unwrap();
     mode(&state, false);
     tauri::async_runtime::block_on(async {
-        assert!(commands::read_trusted_plugin_main(state.clone(), id())
+        assert!(commands::prepare_trusted_plugin(state.clone(), id())
             .await
             .is_err());
         pin.store(&mut state.config.lock().unwrap(), "v1", "sample");
-        assert!(commands::read_trusted_plugin_main(state.clone(), id())
+        assert!(commands::prepare_trusted_plugin(state.clone(), id())
             .await
             .is_ok());
         assert_eq!(
@@ -156,7 +156,7 @@ fn restricted_mode_overrides_matching_pins_enabled_files_and_plugin_capabilities
             .unwrap()
             .is_empty());
         assert!(!commands::is_plugin_trusted(state.clone(), "v1".into(), id()).await);
-        assert!(commands::read_trusted_plugin_main(state.clone(), id())
+        assert!(commands::prepare_trusted_plugin(state.clone(), id())
             .await
             .is_err());
         assert!(commands::plugin_mint_worker_token(state.clone(), id())
@@ -168,13 +168,11 @@ fn restricted_mode_overrides_matching_pins_enabled_files_and_plugin_capabilities
         // The shared folder is unchanged. Reopening it cannot lift this device's gate.
         assert_eq!(crate::plugins::load_community_plugins(&root), [id()]);
         mode(&state, false);
-        assert!(commands::read_trusted_plugin_main(state.clone(), id())
+        assert!(commands::prepare_trusted_plugin(state.clone(), id())
             .await
             .is_ok());
         PluginPin::forget(&mut state.config.lock().unwrap(), "v1", "sample");
-        assert!(commands::read_trusted_plugin_main(state, id())
-            .await
-            .is_err());
+        assert!(commands::prepare_trusted_plugin(state, id()).await.is_err());
     });
 }
 

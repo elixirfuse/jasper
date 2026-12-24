@@ -210,11 +210,11 @@ pub async fn read_plugin_file(
                 "filename must be a simple leaf name".to_string(),
             ));
         }
-        // Plugin executable code must go through `read_trusted_plugin_main`,
+        // Plugin executable code must go through `prepare_trusted_plugin`,
         // which enforces the per-device trust + SHA-256 hash gate.
         if filename.eq_ignore_ascii_case("main.js") {
             return Err(VaultError::InvalidPath(
-                "main.js must be read via read_trusted_plugin_main".to_string(),
+                "main.js is loaded via prepare_trusted_plugin".to_string(),
             ));
         }
         with_root(&state, |root| {
@@ -865,17 +865,18 @@ pub async fn plugin_trust_status(
 
 /// A trusted plugin as the loader runs it. The manifest comes along because it
 /// picks the runtime: the page must not decide that from a second, unverified
-/// read.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct TrustedPlugin {
+/// read. `pin` is the approval both were checked against.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct TrustedPlugin {
     pub code: String,
     pub manifest: PluginManifest,
+    pub pin: PluginPin,
 }
 
 /// Verify-then-return in ONE read: the bytes hashed are the bytes evaluated.
 /// Checking trust with [`is_plugin_trusted`] and then reading the files
 /// separately leaves a window where a sync client can swap them.
-fn read_trusted_plugin_at(
+pub(super) fn read_trusted_plugin_at(
     cfg: &GlobalConfig,
     root: &Path,
     vault_id: &str,
@@ -896,29 +897,11 @@ fn read_trusted_plugin_at(
     }
     let code = String::from_utf8(bytes)
         .map_err(|_| VaultError::Io("plugin main.js is not UTF-8".into()))?;
-    Ok(TrustedPlugin { code, manifest })
-}
-
-/// Return a trusted plugin's `main.js` and manifest for the loader to run,
-/// verified against the pin in the same read.
-#[tauri::command]
-pub async fn read_trusted_plugin_main(
-    state: Session,
-    plugin_id: String,
-) -> Result<TrustedPlugin, VaultError> {
-    crate::commands::helpers::blocking(move || {
-        let (vault_root, vault_id) = super::restricted::unrestricted(&state)?;
-        // Snapshot config so the lock isn't held across file IO.
-        let cfg = state
-            .config
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let plugin = read_trusted_plugin_at(&cfg, &vault_root, &vault_id, &plugin_id)?;
-        super::restricted::check_approval(&state, &cfg, &vault_id, &plugin_id)?;
-        Ok(plugin)
+    Ok(TrustedPlugin {
+        code,
+        manifest,
+        pin: live,
     })
-    .await
 }
 
 /// Per-plugin trust status, live `main.js` SHA-256, and compatibility hint for
@@ -1718,10 +1701,8 @@ mod tests {
         let cfg = trusted_cfg(&root);
         assert_eq!(status(&cfg), PluginTrustStatus::Trusted);
         let loaded = read_trusted_plugin_at(&cfg, &root, "v1", "my-plugin").unwrap();
-        // As plugin_loader.js reads it.
-        let sent = serde_json::to_value(&loaded).unwrap();
-        assert_eq!(sent["code"], "console.log('hi');");
-        assert_eq!(sent["manifest"]["jasper"]["runtime"], "worker");
+        assert_eq!(loaded.code, "console.log('hi');");
+        assert_eq!(loaded.manifest.jasper.unwrap().runtime, "worker");
 
         for changed in [
             &WORKER.replace("a.test", "b.test"),

@@ -86,6 +86,8 @@ pub struct VaultSession {
     plugin_fs: Mutex<Arc<crate::plugin_fs_handles::PluginFsHandles>>,
     /// Unforgeable capability tokens for isolated Worker-runtime Jasper plugins.
     plugin_tokens: Mutex<Arc<crate::plugin_tokens::PluginTokenRegistry>>,
+    /// Approved plugin code waiting for the page to load it.
+    pub(crate) plugin_scripts: crate::commands::plugin_script::PluginScripts,
     /// Cloud sync for this vault: the background thread, when one is running.
     #[cfg(feature = "sync")]
     pub(crate) sync: crate::sync::cloud::runner::SyncSlots,
@@ -109,6 +111,7 @@ impl VaultSession {
             active_workspace: Arc::new(Mutex::new(workspace::WorkspaceState::default_tree())),
             active_types_config: Arc::new(Mutex::new(JsonMap::new())),
             import: Default::default(),
+            plugin_scripts: Default::default(),
             export: Default::default(),
             publish: Default::default(),
             core_plugins_lock: Mutex::new(()),
@@ -186,12 +189,14 @@ impl VaultSession {
         // can no longer write to any vault, and it leaves when it finishes.
         #[cfg(feature = "sync")]
         self.sync.stop();
+        self.plugin_scripts.clear();
         self.import.reset();
         self.export.reset();
         self.publish.reset();
     }
 
     pub(crate) fn reset_plugin_runtime(&self) {
+        self.plugin_scripts.clear();
         let old_net =
             std::mem::take(&mut *self.plugin_net.lock().unwrap_or_else(|e| e.into_inner()));
         old_net.streams.abort_all();

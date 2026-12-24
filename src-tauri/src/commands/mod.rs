@@ -43,6 +43,7 @@ pub mod plugin_permissions;
 /// What trusting a plugin pins: its code and its declared permissions.
 mod plugin_pin;
 /// Trusting a community plugin: the native confirm and the pinned hash.
+pub mod plugin_script;
 pub mod plugin_trust;
 /// Capability token commands for isolated Worker-runtime Jasper plugins.
 pub mod plugin_worker;
@@ -106,6 +107,7 @@ pub use plugin_catalog::*;
 pub use plugin_exec::*;
 pub use plugin_fs::*;
 pub use plugin_permissions::*;
+pub use plugin_script::*;
 pub use plugin_trust::*;
 pub use plugin_worker::*;
 pub use plugins::*;

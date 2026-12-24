@@ -5,6 +5,8 @@
 // capability call. `process` and `string_decoder` are harmless for all.
 const { test, expect } = require('@playwright/test');
 
+test.beforeEach(({ page }) => page.addInitScript({ path: require.resolve('./plugin-script-helper.js') }));
+
 async function run(page, id, body) {
   return page.evaluate(([pid, src]) => {
     try {
@@ -256,4 +258,27 @@ test('only the Git plugin sees an empty SSH_ASKPASS', async ({ page }) => {
     git: { env: { NODE_ENV: 'production', SSH_ASKPASS: '' }, frozen: true, kept: true },
     other: { env: { NODE_ENV: 'production' }, frozen: true, kept: true },
   });
+});
+
+test('Git gets its shell import switched off, other plugins their settings as saved', async ({ page }) => {
+  await page.goto('/index.html');
+  const seen = await page.evaluate(async () => {
+    const { Plugin } = window.__obsidianModule;
+    const load = async (id, saved) => {
+      window.__TAURI__ = { core: { invoke: async cmd => (cmd === 'read_plugin_data' ? saved : null) } };
+      return new Plugin({}, { id, dir: '.jasper/plugins/' + id }).loadData();
+    };
+    return [
+      await load('obsidian-git', null),
+      await load('obsidian-git', { importShellEnvironment: true, commitMessage: 'x' }),
+      await load('other', { importShellEnvironment: true }),
+      await load('other', null),
+    ];
+  });
+  expect(seen).toEqual([
+    { importShellEnvironment: false },
+    { importShellEnvironment: false, commitMessage: 'x' },
+    { importShellEnvironment: true },
+    null,
+  ]);
 });

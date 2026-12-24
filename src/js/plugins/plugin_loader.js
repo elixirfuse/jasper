@@ -1,9 +1,9 @@
 /* ═══════════════════════════════════════════════════════
    JASPER UI — plugin_loader.js
-   Plugin eval loader: reads a plugin's main.js from disk, evaluates it
-   in a controlled context where `require('obsidian')` returns the
-   Obsidian API shim (obsidian.js), instantiates the Plugin subclass,
-   calls onload(), and manages teardown on vault close.
+   Plugin loader: runs a plugin's approved main.js in a controlled
+   context where `require('obsidian')` returns the Obsidian API shim
+   (obsidian.js), instantiates the Plugin subclass, calls onload(), and
+   manages teardown on vault close.
 
    Security model (consent gate, 2026-07-10):
    - Core plugins are native app features, never JS loaded from the vault, so
@@ -17,25 +17,21 @@
      trusted is skipped with a notice pointing to Settings → Community
      Plugins to review and trust it. This closes the synced-vault RCE
      path where a writable synced folder could plant + enable a plugin.
-   - main.js and the manifest are fetched via read_trusted_plugin_main, which
-     re-verifies the pin (code hash, runtime and declared permissions) against
-     exactly what it returns, so a sync client swapping either file between the
-     trust check and eval cannot win the race.
+   - main.js never reaches this file as text. prepare_trusted_plugin verifies
+     it and the manifest against the pin (code hash, runtime and declared
+     permissions) and returns a one-use script URL for exactly those bytes, so
+     a sync client swapping either file cannot win the race.
    - Plugin network access (requestUrl) is governed by CSP connect-src
      in tauri.conf.json — see obsidian.js's requestUrl doc comment.
-   - The eval context inherits the webview origin (tauri://localhost)
+   - The code runs in the webview origin (tauri://localhost)
      which already has full IPC access — plugin code runs at the same
      privilege level as Jasper's own frontend code. This is the same
      trust model as Obsidian Desktop.
-   - CSP TRADEOFF: script-src carries 'unsafe-eval' (tauri.conf.json) SOLELY
-     so this loader's indirect eval of consented plugin code can run. It does
-     NOT weaken the defense against untrusted VAULT CONTENT: rendered notes
-     never reach eval — they go through the reading-view double-sanitize
-     (DOMPurify) path, which is unchanged. script-src keeps 'unsafe-inline'
-     OFF (no inline <script>/on*= handlers). The only code that eval runs is
-     a community plugin the user has explicitly trusted per-device (gate above)
-     or a bundled core plugin. If the plugin system is ever removed, drop
-     'unsafe-eval' from the CSP with it.
+   - CSP: this loader needs no 'unsafe-eval'. Approved code is a <script> from
+     jasper-plugin: (commands/plugin_script.rs), a scheme that serves nothing
+     else. The page still carries 'unsafe-eval' (tauri.conf.json) for plugins
+     that generate code themselves, such as Templater and dataviewjs. Never
+     add eval, new Function or a string timer here.
    - Plugin CSS (styles.css) is injected as a <style> tag scoped to
      the plugin's id so it can be removed on unload.
    ═══════════════════════════════════════════════════════ */
@@ -234,13 +230,13 @@ async function _loadOnePluginInner(id, dir, app, gen) {
   let stage = 'eval';
   let pluginName = '';
   try {
-    // 1. Read main.js and the manifest, both verified against the pin in the
-    //    same read. The manifest decides below whether the code runs isolated,
-    //    so it must never come from read_plugin_file, which checks nothing.
-    const trusted = await _readTrustedPlugin(id);
+    // 1. Have main.js and the manifest verified against the pin in one read.
+    //    The manifest decides below whether the code runs isolated, so it
+    //    must never come from read_plugin_file, which checks nothing.
+    const prepared = await _prepareTrustedPlugin(id);
     if (cancelled()) return;
-    const { code, manifest } = trusted || {};
-    if (!code || !manifest) {
+    const { url, code, manifest } = prepared || {};
+    if (!manifest || !(url || code)) {
       console.warn(`[plugins] ${id}: missing, unreadable, changed, or not trusted; skipping`);
       return;
     }
@@ -281,10 +277,12 @@ async function _loadOnePluginInner(id, dir, app, gen) {
       return;
     }
 
-    // 3. Evaluate the plugin code. The code should export a Plugin
+    // 3. Run the plugin code. The code should export a Plugin
     //    subclass via module.exports (CommonJS) or a default export.
-    const pluginDir = dir;
-    const PluginClass = _evalPlugin(code, id, pluginDir, app);
+    await window.__jasperPluginLibrary?.(id);
+    const factory = await _loadPluginFactory(url);
+    if (cancelled()) return;
+    const PluginClass = _runPluginFactory(factory, id, dir, app);
 
     if (!PluginClass || typeof PluginClass !== 'function') {
       console.warn(`[plugins] ${id}: main.js did not export a Plugin class, got ${typeof PluginClass}`);
@@ -352,21 +350,58 @@ async function _unloadOnePlugin(id) {
   window.__pluginApp?.plugins?.trigger?.('changed');
 }
 
-// ── Code evaluation ─────────────────────────────────────────────────────
+// ── Running plugin code ─────────────────────────────────────────────────
 
-// Evaluates a plugin's main.js source text and returns the exported class.
-// Uses a Controlled Function constructor for evaluation (inheriting the
-// webview origin's privileges — no sandboxing beyond what the webview
-// origin already grants).
+// What a plugin's code receives, by name. Rust writes the function around the
+// code (WRAPPER_PARAMS in commands/plugin_script.rs); a Rust test keeps the two
+// lists equal.
+const _PLUGIN_WRAPPER_PARAMS = 'module,exports,require,console,setTimeout,setInterval,clearTimeout,clearInterval,Promise,Array,Object,String,Number,Boolean,RegExp,Error,Date,JSON,Math,parseInt,parseFloat,isNaN,isFinite,Buffer,process,global,SharedArrayBuffer,window,undefined'.split(',');
+
+// Loads the script prepare_trusted_plugin made ready. It leaves the wrapped
+// code as a function on its own element; nothing of the plugin has run yet.
+// A syntax error is only reported to the window, so it is picked up there and
+// thrown, for the message in Settings. Without `crossOrigin` the browser would
+// replace that message with "Script error.".
+function _loadPluginFactory(url) {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.crossOrigin = 'anonymous';
+    script.src = url;
+    let syntaxError = null;
+    // Fires right before this script's `load`, so with two plugins loading at
+    // once the last one seen is still this script's own.
+    const onError = (ev) => {
+      if (!(ev.error instanceof SyntaxError)) return;
+      syntaxError = ev.error;
+      ev.preventDefault();
+    };
+    window.addEventListener('error', onError);
+    const finish = (settle, value) => {
+      window.removeEventListener('error', onError);
+      script.remove();
+      settle(value);
+    };
+    script.onload = () => {
+      const factory = script.__jasperFactory;
+      if (typeof factory === 'function') finish(resolve, factory);
+      else finish(reject, syntaxError || new SyntaxError('the plugin code could not be parsed'));
+    };
+    script.onerror = () => finish(reject, new Error('the plugin code was refused'));
+    document.head.appendChild(script);
+  });
+}
+
+// Runs a plugin's code and returns the exported class. The code has the
+// webview origin's privileges: no sandboxing beyond what that origin has.
 //
-// The plugin code runs in an IIFE that receives:
+// It is a function that receives, among others:
 //   module  — CommonJS module object (plugin sets module.exports)
 //   exports — alias for module.exports
 //   require — function that, when called as require('obsidian'), returns
 //             the Obsidian API shim (window.__obsidianModuleFor(id)).
 const _warnedDeprecatedCm6 = new Set();
 
-function _evalPlugin(code, id, pluginDir, app) {
+function _runPluginFactory(factory, id, pluginDir, app) {
   const module = { exports: {} };
   const exports = module.exports;
   const poly = window.__jasperNodePolyfills || {};
@@ -504,19 +539,11 @@ function _evalPlugin(code, id, pluginDir, app) {
     throw _unsupportedModuleError(id, name);
   };
 
-  // Wrap the plugin code in an IIFE so `module`, `exports`, and
-  // `require` are available. The code runs at webview origin privilege.
-  // No forced "use strict": Obsidian evaluates bundles as-is, and bundlers
-  // emit their own directive when the source is strict. sourceURL gives the
-  // plugin a readable name in devtools stack traces (ids are folder-safe).
-  const sourceUrl = `jasper-plugin://${encodeURIComponent(id)}/main.js`;
-  const wrapped = `(function(module,exports,require,console,setTimeout,setInterval,clearTimeout,clearInterval,Promise,Array,Object,String,Number,Boolean,RegExp,Error,Date,JSON,Math,parseInt,parseFloat,isNaN,isFinite,Buffer,process,global,SharedArrayBuffer,window,undefined){\n${code}\nreturn module.exports;})\n//# sourceURL=${sourceUrl}`;
-
   // Some bundles (Importer) call `window.require(...)` at top level, as
-  // Electron's renderer has one. For the synchronous eval only, that global
+  // Electron's renderer has one. For the synchronous run only, that global
   // is this plugin's own restricted `require` (same module map, never an
   // unrestricted one); `finally` puts back whatever was there before, so a
-  // throwing eval cannot leave it installed and later code cannot reach it.
+  // throwing plugin cannot leave it installed and later code cannot reach it.
   //
   // `globalThis.process` follows the same rule, as the frozen process the
   // plugin already gets as a parameter: Copilot's bundle starts with
@@ -542,29 +569,26 @@ function _evalPlugin(code, id, pluginDir, app) {
         value: pluginProcess, writable: true, configurable: true, enumerable: false,
       });
     }
-    // Use indirect eval through Function to get the module's export.
-    const fn = (0, eval)(wrapped);
-    // CommonJS semantics: top-level `this` is module.exports.
-    const result = fn.call(
-      module.exports,
+    const values = {
       module, exports, require,
       console, setTimeout, setInterval, clearTimeout, clearInterval,
       Promise, Array, Object, String, Number, Boolean, RegExp, Error,
       Date, JSON, Math, parseInt, parseFloat, isNaN, isFinite,
-      poly.Buffer, pluginProcess, window,
+      Buffer: poly.Buffer, process: pluginProcess, global: window,
       // undefined (a ReferenceError becomes a TypeError) unless the page has
       // one or node_standins.js gives this plugin a stand-in.
-      window.__jasperPluginGlobal?.(id, 'SharedArrayBuffer'),
+      SharedArrayBuffer: window.__jasperPluginGlobal?.(id, 'SharedArrayBuffer'),
       // The page's window, except for a plugin node_standins.js names (Copilot).
-      window.__jasperPluginWindow?.(id, require) || window,
-      undefined
-    );
+      window: window.__jasperPluginWindow?.(id, require) || window,
+    };
+    // CommonJS semantics: top-level `this` is module.exports.
+    const result = factory.apply(module.exports, _PLUGIN_WRAPPER_PARAMS.map((name) => values[name]));
     const exported = result || module.exports;
     return (exported && typeof exported === 'object' && typeof exported.default === 'function')
       ? exported.default
       : exported;
   } catch (err) {
-    console.error(`[plugins] ${id}: eval failed`, err);
+    console.error(`[plugins] ${id}: its code threw while loading`, err);
     throw err;
   } finally {
     if (prevRequire) Object.defineProperty(window, 'require', prevRequire);
@@ -598,12 +622,13 @@ async function _readPluginFile(dir, filename) {
   }
 }
 
-// Reads a trusted plugin's { code, manifest } through the verify-in-one-read
-// command. Returns null when untrusted, changed since trust, or outside Tauri.
-async function _readTrustedPlugin(id) {
+// Has Rust verify an approved plugin. Returns { manifest, url } for one that
+// runs in the page, { manifest, code } for one that runs in a Worker, or null
+// when untrusted, changed since trust, or outside Tauri.
+async function _prepareTrustedPlugin(id) {
   if (!window.__TAURI__?.core?.invoke) return null;
   try {
-    return await window.__TAURI__.core.invoke('read_trusted_plugin_main', { pluginId: id });
+    return await window.__TAURI__.core.invoke('prepare_trusted_plugin', { pluginId: id });
   } catch (err) {
     console.warn(`[plugins] ${id}: verified read refused:`, err);
     return null;

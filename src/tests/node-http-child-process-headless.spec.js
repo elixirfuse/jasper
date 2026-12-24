@@ -2,6 +2,8 @@
 // and narrow safe `electron` shims.
 const { test, expect } = require('@playwright/test');
 
+test.beforeEach(({ page }) => page.addInitScript({ path: require.resolve('./plugin-script-helper.js') }));
+
 test.beforeEach(async ({ page }) => {
   await page.goto('/index.html');
 });

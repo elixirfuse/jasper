@@ -107,6 +107,10 @@ pub fn classify(url: &Url) -> NavDecision {
             NavDecision::Deny
         };
     }
+    // Plugin code: loaded by a <script> tag only, never a page.
+    if scheme == crate::PLUGIN_SCHEME || is_plugin_script_host(url.host_str().unwrap_or("")) {
+        return NavDecision::Deny;
+    }
     if scheme == "jasper-vault"
         || scheme == "about"
         || scheme == "chrome"
@@ -194,6 +198,11 @@ pub(crate) fn is_vault_media_host(host: &str) -> bool {
     host.trim_end_matches('.') == "jasper-vault.localhost"
 }
 
+/// Windows form of the scheme plugin code is loaded from.
+fn is_plugin_script_host(host: &str) -> bool {
+    host.trim_end_matches('.') == "jasper-plugin.localhost"
+}
+
 pub fn classify_for_webview(label: &str, url: &Url) -> NavDecision {
     if label.starts_with("plugin-trust-") {
         return classify_trust_prompt(url);
@@ -211,9 +220,10 @@ pub fn classify_for_webview(label: &str, url: &Url) -> NavDecision {
     let host = url.host_str().unwrap_or("");
     if matches!(
         scheme,
-        "jasper-vault" | "tauri" | "chrome" | "edge" | "ms-appx-web"
+        "jasper-vault" | "jasper-plugin" | "tauri" | "chrome" | "edge" | "ms-appx-web"
     ) || host == "tauri.localhost"
         || is_vault_media_host(host)
+        || is_plugin_script_host(host)
     {
         return NavDecision::Deny;
     }
@@ -447,6 +457,23 @@ mod tests {
             classify(&u("jasper-vault://abc123/note.md")),
             NavDecision::Allow
         );
+    }
+
+    #[test]
+    fn plugin_code_is_never_a_page_in_any_webview() {
+        for url in [
+            "jasper-plugin://localhost/ticket",
+            "http://jasper-plugin.localhost/ticket",
+            "http://jasper-plugin.localhost./ticket",
+        ] {
+            for label in ["main", "vault-1", "floating-1", "wv-1", "plugin-trust-1"] {
+                assert_eq!(
+                    classify_for_webview(label, &u(url)),
+                    NavDecision::Deny,
+                    "{label} {url}"
+                );
+            }
+        }
     }
 
     #[test]

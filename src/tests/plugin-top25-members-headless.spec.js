@@ -3,6 +3,7 @@
 const { test, expect } = require('@playwright/test');
 const { openVault } = require('./plugin-api-vault.js');
 
+test.beforeEach(({ page }) => page.addInitScript({ path: require.resolve('./plugin-script-helper.js') }));
 test.beforeEach(({ page }) => openVault(page, {
   'P.md': '---\nup: "[[A]]"\nrelated:\n  - "[[B|bee]]"\n  - plain\nweb: "[x](https://a.b)"\ntags: [Work, work/x]\naliases: [Pea]\n---\n# Title\n\npara [[Gone]] #work\n\n- one ^id1\n- two\n',
 }));
@@ -343,7 +344,7 @@ test('switching plugins on and off is announced', async ({ page }) => {
     const listener = new Component();
     listener.load();
     listener.registerEvent(app.internalPlugins.on('change', () => seen.push('core')));
-    window._readTrustedPlugin = async () => ({
+    window._prepareTrustedPlugin = async () => _preparedPlugin({
       code: 'module.exports = class extends require("obsidian").Plugin {};', manifest: { id: 'demo', name: 'Demo', version: '1.0.0' },
     });
     await loadPlugins([{ id: 'demo', dir: '/v/.jasper/plugins/demo' }], app);

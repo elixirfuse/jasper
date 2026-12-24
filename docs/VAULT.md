@@ -159,7 +159,7 @@ snippets loader**. Themes are never auto-imported.
 | File serving | `app://<random36>/…` file protocol; `ACAO: *`; Range support | `jasper-vault://<token>/…`, constant-time token check, `ACAO: tauri://localhost`, `CSP: sandbox`, `nosniff`, `X-Frame-Options: DENY`, 100 MB cap, 16 MB range chunk |
 | Path containment | `normalizePath` + `PS()` rejects `..` segments | `resolve_in_vault`: no abs/`..`, canonicalize + prefix check, Windows hazards (`CON`, `:`, trailing dot/space) |
 | Symlinks | Followed, with realpath cycle detection | External symlinks **blocked** (stricter) |
-| HTML sanitize | DOMPurify; `iframe` allowed with forced `sandbox`/`allow` allowlist hook; `style` forbidden | `ammonia` (Rust) + DOMPurify; no `iframe`; `data-*` allowlisted to four names; CSP without `'unsafe-inline'` for scripts (`'unsafe-eval'` only for the consent-gated plugin loader) — see [SECURITY.md](SECURITY.md) |
+| HTML sanitize | DOMPurify; `iframe` allowed with forced `sandbox`/`allow` allowlist hook; `style` forbidden | `ammonia` (Rust) + DOMPurify; no `iframe`; `data-*` allowlisted to four names; CSP without `'unsafe-inline'` for scripts (`'unsafe-eval'` only for approved plugins that generate code) — see [SECURITY.md](SECURITY.md) |
 | External URLs | `javascript:/vbscript:/data:` blocked; confirm dialog for unknown schemes (remember via `openSchemes`); executable/UNC-share warnings before opening files | Same scheme policy (`classify`); `file:` hard-denied; loopback in-app **debug builds only** |
 | Plugin gate | Restricted Mode toggle; first-open themes/snippets disabled | Restricted Mode by default, then per-device plugin approval |
 | Config files | read with no size cap (observed) | size-capped (1 MB), validated types/ranges, corrupt → defaults |

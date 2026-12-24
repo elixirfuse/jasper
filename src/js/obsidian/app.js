@@ -1091,7 +1091,7 @@ class App {
       requestSaveConfig() {},
       // Session-only, like Obsidian's (the *AndSave variants are not offered).
       // Goes through the normal loader path, which reads main.js only via the
-      // hash-pinned read_trusted_plugin_main: an untrusted or changed plugin
+      // hash-pinned prepare_trusted_plugin: an untrusted or changed plugin
       // stays unloaded, so this is no way around the per-device trust gate.
       async enablePlugin(id) {
         if (this.isEnabled(id)) return true;

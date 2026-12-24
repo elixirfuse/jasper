@@ -4,6 +4,8 @@
 // and the seven plugins that failed to load only logged to the console.
 const { test, expect } = require('@playwright/test');
 
+test.beforeEach(({ page }) => page.addInitScript({ path: require.resolve('./plugin-script-helper.js') }));
+
 test('require("events") carries Node\'s module-level functions', async ({ page }) => {
   await page.goto('/index.html');
   const r = await page.evaluate(async () => {
@@ -89,9 +91,9 @@ test('a plugin that fails to load says why in Settings and in a notice', async (
       'works': "module.exports = class extends require('obsidian').Plugin { onload() {} };",
     };
     window.__TAURI__ = { core: { invoke: async (cmd, args) => {
-      if (cmd === 'read_trusted_plugin_main') {
+      if (cmd === 'prepare_trusted_plugin') {
         const id = args.pluginId;
-        return { code: bundles[id], manifest: { id, name: 'Name of ' + id, version: '1.0.0' } };
+        return _preparedPlugin({ code: bundles[id], manifest: { id, name: 'Name of ' + id, version: '1.0.0' } });
       }
       return null;
     } } };
@@ -155,11 +157,11 @@ test('plugins see a vault-relative manifest.dir; Jasper reads files from the rea
     const calls = [];
     window.__TAURI__ = { core: { invoke: async (cmd, args) => {
       calls.push([cmd, args?.dir ?? args?.pluginId]);
-      if (cmd === 'read_trusted_plugin_main') {
-        return {
+      if (cmd === 'prepare_trusted_plugin') {
+        return _preparedPlugin({
           code: "module.exports = class extends require('obsidian').Plugin { async onload() { window.__seenDir = this.manifest.dir; await this.loadData(); await this.saveData({ a: 1 }); } };",
           manifest: { id: 'dir-probe', name: 'Dir probe', dir: '' },
-        };
+        });
       }
       return null;
     } } };
@@ -167,7 +169,7 @@ test('plugins see a vault-relative manifest.dir; Jasper reads files from the rea
     app._syncFromJasper('v', [], '', '/abs/vault');
     await window._loadPlugins([{ id: 'dir-probe', dir: '/abs/vault/.jasper/plugins/dir-probe' }], app);
     if (typeof api !== 'undefined' && api.waitForPendingWrites) await api.waitForPendingWrites();
-    return { seen: window.__seenDir, calls: calls.filter(c => c[0] !== 'read_trusted_plugin_main'), error: window._pluginLoadError('dir-probe') };
+    return { seen: window.__seenDir, calls: calls.filter(c => c[0] !== 'prepare_trusted_plugin'), error: window._pluginLoadError('dir-probe') };
   });
   expect(r.error).toBeNull();
   expect(r.seen).toBe('.jasper/plugins/dir-probe');
@@ -200,9 +202,9 @@ test('window.require is the plugin\'s own require, only while main.js is evaluat
       'sentinel': 'window.__capSentinel = window.require === require;\n' + plugin,
     };
     window.__TAURI__ = { core: { invoke: async (cmd, args) => {
-      if (cmd === 'read_trusted_plugin_main') {
+      if (cmd === 'prepare_trusted_plugin') {
         const id = args.pluginId;
-        return { code: bundles[id], manifest: { id, name: id, version: '1.0.0' } };
+        return _preparedPlugin({ code: bundles[id], manifest: { id, name: id, version: '1.0.0' } });
       }
       return null;
     } } };
@@ -274,8 +276,8 @@ test('a worker approval cannot fall back to page execution', async ({ page }) =>
   await page.goto('/index.html');
   const ran = await page.evaluate(async () => {
     window.__jasperLaunchWorkerPlugin = undefined;
-    window.__TAURI__ = { core: { invoke: async cmd => cmd === 'read_trusted_plugin_main'
-      ? { code: 'window.__ranInPage = true;', manifest: { id: 'test', jasper: { runtime: 'worker' } } }
+    window.__TAURI__ = { core: { invoke: async cmd => cmd === 'prepare_trusted_plugin'
+      ? _preparedPlugin({ code: 'window.__ranInPage = true;', manifest: { id: 'test', jasper: { runtime: 'worker' } } })
       : null } };
     const app = window.__pluginApp = new window.__obsidianModule.App();
     app._syncFromJasper('v', [], '', '/v');

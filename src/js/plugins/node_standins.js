@@ -11,7 +11,7 @@
 // - Per plugin: `_STANDIN_PLUGINS` names which refusing modules a plugin
 //   gets. Others keep the clear "needs the Node.js module" load error, which
 //   tells the user more than a plugin that loads and then fails on every use.
-// Read by plugin_loader.js `_evalPlugin` at require time; loads after
+// Read by plugin_loader.js `_runPluginFactory` at require time; loads after
 // node_polyfills.js (it reads window.__jasperNodePolyfills.process lazily).
 (function () {
   'use strict';
@@ -174,6 +174,43 @@
     }
     const g = _PLUGIN_GLOBALS.get(id);
     return g && Object.prototype.hasOwnProperty.call(g, name) ? g[name] : undefined;
+  };
+
+  // Settings that cannot work in Jasper, handed to the plugin as off. Git finds
+  // the user's shell with os.userInfo() and runs it to import its variables.
+  // Jasper gives it neither, so it always ended with the inherited environment
+  // anyway, after an error at every launch.
+  const _PLUGIN_FIXED_SETTINGS = new Map([['obsidian-git', { importShellEnvironment: false }]]);
+  window.__jasperPluginSettings = function (id, data) {
+    const fixed = _PLUGIN_FIXED_SETTINGS.get(id);
+    return fixed ? { ...data, ...fixed } : data;
+  };
+
+  // Libraries a named plugin would otherwise import from a CDN, which the CSP
+  // refuses: remote code would run unreviewed. Smart Connections draws its
+  // graph with `window.d3` when there is one and imports d3 from jsdelivr when
+  // not. Loaded with the plugin, because it looks synchronously.
+  const _PLUGIN_LIBRARIES = new Map([['smart-connections', { global: 'd3', src: 'vendor/d3.min.js' }]]);
+  const _libraryLoads = new Map();
+  window.__jasperPluginLibrary = function (id) {
+    const lib = _PLUGIN_LIBRARIES.get(id);
+    if (!lib || window[lib.global]) return Promise.resolve();
+    if (!_libraryLoads.has(lib.src)) {
+      _libraryLoads.set(lib.src, new Promise(resolve => {
+        const script = document.createElement('script');
+        script.src = lib.src;
+        script.onload = script.onerror = () => {
+          // Without it only that feature is missing, so the plugin still loads.
+          if (!window[lib.global]) {
+            console.warn(`[plugins] ${id}: ${lib.src} did not load`);
+            _libraryLoads.delete(lib.src);
+          }
+          resolve();
+        };
+        document.head.appendChild(script);
+      }));
+    }
+    return _libraryLoads.get(lib.src);
   };
 
   // A lasting window.require for named plugins whose code reads it after

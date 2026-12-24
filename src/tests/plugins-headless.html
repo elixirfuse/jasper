@@ -110,6 +110,7 @@ function printResults() {
 <script src="../js/plugins/vault_fs_shim.js"></script>
 <script src="../js/plugins/node_standins.js"></script>
 <script src="../js/plugins/plugin_loader.js"></script>
+<script src="plugin-script-helper.js"></script>
 
 <script>
 'use strict';
@@ -974,11 +975,11 @@ async function runTests() {
     try {
       window.__TAURI__ = { core: { invoke: async (cmd, args) => {
         calls.push(cmd + ':' + (args?.filename || ''));
-        if (cmd === 'read_trusted_plugin_main') {
+        if (cmd === 'prepare_trusted_plugin') {
           const code = 'const { Plugin } = require("obsidian"); module.exports = class extends Plugin { onload() { window.__rvLoaded = true; window.__rvObsidian = require("obsidian"); } };';
           // Same code, but approved as an isolated worker plugin.
-          if (args.pluginId === 'rvworker') return { code, manifest: { id: 'rvworker', name: 'RV', jasper: { runtime: 'worker' } } };
-          return { code, manifest: { id: 'rvload', name: 'RV' } };
+          if (args.pluginId === 'rvworker') return _preparedPlugin({ code, manifest: { id: 'rvworker', name: 'RV', jasper: { runtime: 'worker' } } });
+          return _preparedPlugin({ code, manifest: { id: 'rvload', name: 'RV' } });
         }
         // Whatever is on disk by now: no `runtime`, so no isolation.
         if (cmd === 'read_plugin_file') return args.filename === 'manifest.json' ? '{"id":"rvload","name":"RV"}' : null;
@@ -992,8 +993,8 @@ async function runTests() {
       } } };
       const app2 = new App();
       await loadPlugins([{ id: 'rvload', dir: '/tmp/rvload' }], app2);
-      assert('loader evaluates main.js from read_trusted_plugin_main',
-        window.__rvLoaded === true && calls.includes('read_trusted_plugin_main:'));
+      assert('loader runs what prepare_trusted_plugin returns',
+        window.__rvLoaded === true && calls.includes('prepare_trusted_plugin:'));
       assert('loader never reads main.js or the manifest via read_plugin_file',
         !calls.includes('read_plugin_file:main.js') && !calls.includes('read_plugin_file:manifest.json'), calls.join(' '));
       await unloadAllPlugins(app2);
@@ -1398,12 +1399,12 @@ async function testCancelledLoad() {
     + '   this.register(() => { window.__cxTornDown = true; }); } };';
   try {
     window.__TAURI__ = { core: { invoke: async (cmd, args) => {
-      if (cmd === 'read_trusted_plugin_main') {
+      if (cmd === 'prepare_trusted_plugin') {
         if (args.pluginId === 'cxa') {
           const quick = 'const { Plugin } = require("obsidian"); module.exports = class extends Plugin { onload() { window.__cxOnload = 1; } };';
-          return new Promise(r => { releaseMain = () => r({ code: quick, manifest: { name: 'CX' } }); });
+          return new Promise(r => { releaseMain = () => r(_preparedPlugin({ code: quick, manifest: { name: 'CX' } })); });
         }
-        return { code: src, manifest: { name: 'CX' } };
+        return _preparedPlugin({ code: src, manifest: { name: 'CX' } });
       }
       return null;
     } } };

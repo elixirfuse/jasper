@@ -8,7 +8,7 @@ use crate::{
         self, delete_window_state, load_global, reconcile_legacy_vault_path, save_global,
         SettingsError,
     },
-    nav_policy, new_vault_id, protocol, AppState, VAULT_SCHEME,
+    nav_policy, new_vault_id, protocol, AppState, PLUGIN_SCHEME, VAULT_SCHEME,
 };
 
 /// The main entrypoint for the Jasper backend application. Initializes the Tauri builder,
@@ -69,6 +69,10 @@ pub fn run() {
         // `nav_policy::permission_response` (CVE-2023-33244).
         .on_permission_request(|_webview, kind| nav_policy::permission_response(kind))
         .register_asynchronous_uri_scheme_protocol(VAULT_SCHEME, protocol::handle_vault_uri)
+        .register_asynchronous_uri_scheme_protocol(
+            PLUGIN_SCHEME,
+            commands::plugin_script::handle_plugin_uri,
+        )
         // Backstop cleanup for process-lifetime per-window maps: a closed window
         // must drop its stashed floating-subtree (#1) and pending-update handle
         // (#2), which are otherwise never removed and leak for the process run.
@@ -289,7 +293,7 @@ pub fn run() {
             commands::is_plugin_trusted,
             commands::plugin_trust_status,
             commands::list_plugin_statuses,
-            commands::read_trusted_plugin_main,
+            commands::prepare_trusted_plugin,
             commands::trust_plugin,
             commands::get_plugin_trust_prompt,
             commands::ready_plugin_trust_prompt,

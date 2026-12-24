@@ -194,6 +194,21 @@ app-registered custom scheme as a **local** origin for IPC access
 (`is_local_url`, tauri 2.13.0). A script running on `jasper-vault://` would
 hold full IPC. Nothing may ever weaken `CSP: sandbox` on that scheme.
 
+### Plugin code: `jasper-plugin://`
+
+Approved plugin code reaches the page as a `<script>` from a second scheme,
+[`plugin_script.rs`](../src-tauri/src/commands/plugin_script.rs), so the loader
+needs no `eval`. It is separate from `jasper-vault://` on purpose: that scheme
+serves whatever is in the vault and must never be allowed in `script-src`.
+
+| Property | Why |
+|---|---|
+| `prepare_trusted_plugin` checks the pin, wraps those bytes and keeps them in memory. The scheme serves only them | The code that runs is the code that was hashed. A sync client cannot swap the file in between |
+| The URL is a random ticket, used once, held by the window that asked | Another window, a pop-out or a Web Viewer page gets nothing |
+| Approval, Restricted Mode and the open vault are checked again when the script is fetched. Tickets are dropped on a vault switch | Revoking wins over a load already under way |
+| A worker plugin gets its code as text and never a ticket | An approval for isolated code cannot become page execution |
+| `CSP: sandbox`, `X-Frame-Options: DENY`, `nosniff`, `no-store`, CORS for the app origin only. `classify` refuses to navigate to it in every webview | The scheme counts as local for IPC too, so it must never be a document |
+
 ## 6. Navigation, egress and web permissions
 
 [`nav_policy.rs`](../src-tauri/src/nav_policy.rs) holds one pure function,
@@ -206,6 +221,7 @@ including windows created from script. All policy changes go there.
 | Any other path or host on the app origin | Deny. A relative link that falls through to navigation must not replace the app. The app origin is never handed to the browser |
 | `jasper-vault://`, `about:`, webview-internal schemes | Allow |
 | `http://jasper-vault.localhost` (the form vault media URLs take on Windows, `protocol::resource_prefix`) | Deny: it carries the session token, so the OS browser must not get it |
+| `jasper-plugin://` and `http://jasper-plugin.localhost` | Deny in every webview: plugin code is a script, never a page |
 | Loopback hosts | Allow in debug builds only (dev server); release sends them to the browser |
 | `http`, `https`, `mailto`, `tel`, `sms` | Never loaded in-app; handed to the OS browser |
 | `javascript:`, `vbscript:`, `file:`, `data:` | Deny, no escalation |
@@ -243,12 +259,12 @@ not covered by tests.
 From [`tauri.conf.json`](../src-tauri/tauri.conf.json):
 
 ```
-default-src 'self'; img-src 'self' asset: http://asset.localhost data: jasper-vault: http://jasper-vault.localhost; media-src 'self' blob: jasper-vault: http://jasper-vault.localhost; font-src 'self' data:; frame-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-eval'; worker-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'
+default-src 'self'; img-src 'self' asset: http://asset.localhost data: jasper-vault: http://jasper-vault.localhost; media-src 'self' blob: jasper-vault: http://jasper-vault.localhost; font-src 'self' data:; frame-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-eval' jasper-plugin: http://jasper-plugin.localhost; worker-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'
 ```
 
 | Directive | Why it is what it is |
 |---|---|
-| `script-src 'self' 'unsafe-eval'` | No `'unsafe-inline'` for scripts, so an injected `javascript:` URL or `on*` handler cannot run. `'unsafe-eval'` is required by the plugin loader. It is the one deliberate relaxation |
+| `script-src 'self' 'unsafe-eval' jasper-plugin: …` | No `'unsafe-inline'` for scripts, so an injected `javascript:` URL or `on*` handler cannot run. `jasper-plugin:` serves approved plugin code only (section 5). `'unsafe-eval'` is the one deliberate relaxation. Jasper itself no longer needs it, and neither does the plugin loader (`plugin-csp.spec.js` runs both without it). It stays for plugins that generate code themselves, such as Templater and dataviewjs. Removing it does not contain a plugin: approved page plugins have full IPC either way |
 | `worker-src 'self' blob:` | `'self'` for pdf.js. `blob:` because plugins (Dataview) build their Web Workers at run time. A blob worker inherits this policy, so it gets no remote origin. It grants nothing that `'unsafe-eval'` had not already |
 | `connect-src 'self' ipc: http://ipc.localhost` | `fetch` and XHR reach only the app and IPC. No remote origin, ever |
 | `img-src`, `media-src`, `font-src` | Only app assets, `data:` images and fonts, and vault files. No remote origin. This is what makes theme CSS unable to exfiltrate. `font-src` gained `data:` (and only that) for plugins that inline their fonts (Excalidraw's `data:font/woff2` faces): an inline font is bytes already in the page, so it opens no request to anywhere. Pinned by `csp-font-src-headless` |
@@ -288,6 +304,7 @@ one of them stays invisible to CI until someone bumps the file by hand.
 | Moment.js (`moment.min.js`) | 2.31.0 | Eager | Pure date/time utility for Obsidian plugin compatibility |
 | `js-yaml` (`js-yaml.bundle.js`) | 4.3.3 | Eager (built bundle) | YAML parsing with the core schema (no timestamp type, so frontmatter dates stay strings) and dumping (`parseYaml`/`stringifyYaml`); `__proto__`/`constructor` stripped |
 | Lucide (`lucide-icons.bundle.js`) | 1.94.0 | Eager (built icon data) | Bundled SVG paths (`2,199` icons); rendered via `DOMPurify` SVG profile in `setIcon()` / `getIcon()` |
+| D3 (`d3.min.js`) | 7.9.2 | Lazy, only when the Smart Connections plugin loads | Unchanged from the npm tarball (sha512 checked against the registry). Replaces that plugin's CDN import, which the CSP refuses. Its CSV row parser (`d3-dsv`) uses `new Function`; the graph never calls it |
 
 The MathJax fonts are the 22 `woff-v2` files `mathjax.min.js` references,
 copied unchanged from `es5/output/chtml/fonts/woff-v2/` in the npm tarball
@@ -343,8 +360,8 @@ content first gains code execution. That is why the controls above matter.
   only a Web Crypto equivalent (below), and scopes `fs` to the vault, but
   app-origin script has IPC either way. For Electron-style bundles,
   `window.require` is that plugin's own restricted `require` during the
-  synchronous eval of its `main.js` only, restored in a `finally`
-  (`plugin_loader.js::_evalPlugin`). Never make it a lasting global
+  synchronous run of its `main.js` only, restored in a `finally`
+  (`plugin_loader.js::_runPluginFactory`). Never make it a lasting global
   and never point it at an unrestricted `require`: a global `require` is the
   usual "running in Electron" test, so it would also switch other plugins and
   user scripts onto Node code paths (`plugin-load-errors.spec.js`).

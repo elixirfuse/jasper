@@ -26,7 +26,7 @@ var state = {
   bookmarkItems: [{ type: 'file', path: 'Notes/Alpha.md' }],
 };
 
-// Tauri stub: the Rust trust gate. read_trusted_plugin_main returns code only
+// Tauri stub: the Rust trust gate. prepare_trusted_plugin returns code only
 // for a plugin pinned as trusted; anything else is refused, as in Rust.
 const invoked = [];
 const TRUSTED_MAIN = `
@@ -35,8 +35,8 @@ const TRUSTED_MAIN = `
 `;
 window.__TAURI__ = { core: { invoke: async (cmd, args) => {
   invoked.push({ cmd, args });
-  if (cmd === 'read_trusted_plugin_main') {
-    if (args && args.pluginId === 'trusted-x') return { code: TRUSTED_MAIN, manifest: { id: 'trusted-x', name: 'Trusted X', version: '1.0.0' } };
+  if (cmd === 'prepare_trusted_plugin') {
+    if (args && args.pluginId === 'trusted-x') return _preparedPlugin({ code: TRUSTED_MAIN, manifest: { id: 'trusted-x', name: 'Trusted X', version: '1.0.0' } });
     throw { code: 'NotTrusted', message: 'plugin is not trusted' };
   }
   return null;
@@ -81,6 +81,7 @@ window.api = {
 <script src="../js/plugins/vault_fs_shim.js"></script>
 <script src="../js/plugins/node_standins.js"></script>
 <script src="../js/plugins/plugin_loader.js"></script>
+<script src="plugin-script-helper.js"></script>
 
 <script>
 'use strict';
@@ -161,7 +162,7 @@ window.api = {
     const refused = await app.plugins.enablePlugin('untrusted-y');
     assert('enablePlugin cannot load an untrusted plugin (Rust trust gate refuses)',
       refused === false && !app.plugins.isEnabled('untrusted-y') &&
-      invoked.some(c => c.cmd === 'read_trusted_plugin_main' && c.args.pluginId === 'untrusted-y'));
+      invoked.some(c => c.cmd === 'prepare_trusted_plugin' && c.args.pluginId === 'untrusted-y'));
     assert('enablePlugin of an id not installed does nothing',
       (await app.plugins.enablePlugin('not-installed')) === false &&
       !invoked.some(c => c.args && c.args.pluginId === 'not-installed'));

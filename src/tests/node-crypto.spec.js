@@ -6,6 +6,8 @@
 // stay refused.
 const { test, expect } = require('@playwright/test');
 
+test.beforeEach(({ page }) => page.addInitScript({ path: require.resolve('./plugin-script-helper.js') }));
+
 // FIPS 180-2 / RFC 1321 vectors; expected values agree with OpenSSL.
 const N448 = 'abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq';
 const N896 = 'abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu';

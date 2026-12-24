@@ -55,7 +55,9 @@
   }
 
   // Self-contained Worker bootstrap: zero window, zero document, zero __TAURI__.
-  const WORKER_BOOTSTRAP = `
+  // In a function of its own, so its strict mode and names stay out of the
+  // plugin's code, which follows it in the same script.
+  const WORKER_BOOTSTRAP = `(function () {
 'use strict';
 const _pending = new Map();
 let _seq = 0;
@@ -146,8 +148,7 @@ self.onmessage = async (ev) => {
         if (name === 'jasper') return api;
         throw new Error('module "' + name + '" is not available in worker runtime');
       };
-      const fn = (0, eval)('(function(module,exports,require){\\n' + msg.code + '\\nreturn module.exports;})');
-      const raw = fn.call(module.exports, module, exports, req);
+      const raw = self.__jasperPluginMain.call(module.exports, module, exports, req);
       const exported = (raw && typeof raw === 'object' && raw.default) ? raw.default : raw;
       if (typeof exported === 'function') {
         _pluginInstance = new exported(api, msg.manifest);
@@ -186,7 +187,15 @@ self.onmessage = async (ev) => {
     }
   }
 };
+})();
 `;
+
+  // The code is part of the Worker's script: a Worker has the page's CSP, so
+  // eval in it would need 'unsafe-eval'. A syntax error reaches worker.onerror.
+  const _workerSource = (code) => [
+    WORKER_BOOTSTRAP,
+    'self.__jasperPluginMain = function (module, exports, require) {\n', code, '\nreturn module.exports;\n};\n',
+  ];
 
   function _execWithToken(pluginId, workerToken, params) {
     return new Promise((resolve, reject) => {
@@ -333,7 +342,7 @@ self.onmessage = async (ev) => {
     if (window.__TAURI__?.core?.invoke) {
       workerToken = await window.__TAURI__.core.invoke('plugin_mint_worker_token', { pluginId: id });
     }
-    const blob = new Blob([WORKER_BOOTSTRAP], { type: 'application/javascript' });
+    const blob = new Blob(_workerSource(code), { type: 'application/javascript' });
     const url = URL.createObjectURL(blob);
     const worker = new Worker(url);
     URL.revokeObjectURL(url);
@@ -388,7 +397,7 @@ self.onmessage = async (ev) => {
       };
     });
 
-    worker.postMessage({ kind: 'boot', pluginId: id, code, manifest });
+    worker.postMessage({ kind: 'boot', pluginId: id, manifest });
     try {
       await bootPromise;
     } catch (err) {

@@ -484,7 +484,8 @@ class Plugin extends Component {
     const dir = _pluginDiskDir(this);
     if (!dir) return null;
     try {
-      return await window.__TAURI__?.core?.invoke?.('read_plugin_data', { dir });
+      const data = await window.__TAURI__?.core?.invoke?.('read_plugin_data', { dir });
+      return window.__jasperPluginSettings ? window.__jasperPluginSettings(this.manifest?.id, data) : data;
     } catch (err) {
       console.warn('[plugins] loadData() failed', err);
       return null;

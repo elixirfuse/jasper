@@ -169,7 +169,7 @@ Heap over 40 cycles: 7.50 to 8.52 MB before `b1e5fb6`, 7.56 to 7.88 MB after. Th
 
 ### Per-plugin cost (Chromium, each plugin loaded alone)
 
-Load is the time from `read_trusted_plugin_main` to the loader's "loaded" log (eval plus `onload`). Heap is after forced GC; the no-plugin baseline is 5.1 MB.
+Load is the time from `read_trusted_plugin_main` to the loader's "loaded" log (eval plus `onload`). Measured before plugin code became a script (`prepare_trusted_plugin`). Heap is after forced GC; the no-plugin baseline is 5.1 MB.
 
 | Plugin | Load | Heap added |
 |---|---|---|

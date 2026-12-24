@@ -113,10 +113,10 @@ The plugin is enabled only if the answer is exactly `true`. Declining a fresh
 install removes its files. Declining an update keeps the new files, untrusted,
 so the plugin stays off.
 
-Later, at every start, `read_trusted_plugin_main` reads `main.js` and the
-manifest once, checks both against the pin, and returns exactly those to the
-loader (`plugin_loader.js`), which picks the worker or the app page from that
-manifest. A changed plugin does not run until you approve it again.
+Later, at every start, `prepare_trusted_plugin` reads `main.js` and the
+manifest once and checks both against the pin. That manifest decides where the
+code runs. For the app page the loader (`plugin_loader.js`) gets a one-use
+script URL for exactly those bytes, for a worker plugin their text. A changed plugin does not run until you approve it again.
 
 ### Why each step is there
 

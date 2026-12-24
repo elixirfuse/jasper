@@ -173,6 +173,9 @@ use std::path::PathBuf;
 /// Scheme name registered with Tauri for serving vault files to the webview.
 pub const VAULT_SCHEME: &str = "jasper-vault";
 
+/// Scheme approved plugin code is loaded from (`commands/plugin_script.rs`).
+pub(crate) const PLUGIN_SCHEME: &str = "jasper-plugin";
+
 // ── State ───────────────────────────────────────────────
 /// The coherence-critical identity of the currently-open vault. Bundled so it
 /// swaps atomically — see [`crate::VaultSession::identity`].

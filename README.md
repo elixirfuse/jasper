@@ -70,6 +70,14 @@ There is no published release yet: `v0.1.0` is still a draft. The release workfl
 brew install --cask elixirfuse/tap/jasper
 ```
 
+**First launch on macOS.** Jasper is not notarized by Apple yet, so macOS blocks it the first time, whether it came from Homebrew or from a `.dmg` on the [releases page](https://github.com/elixirfuse/jasper/releases). Move `jasper.app` to Applications, then remove the download flag:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/jasper.app
+```
+
+This skips Apple's check for this one app, so only do it for a copy you got from one of those two places. You may need to do it again after reinstalling or upgrading. Without Terminal: try to open Jasper once, then choose **Open Anyway** in System Settings > Privacy & Security.
+
 Until then, build from source.
 
 **Prerequisites:** [Rust](https://rustup.rs/), [Node.js](https://nodejs.org/) and the Tauri CLI (`cargo install tauri-cli`). Linux also needs the [Tauri system packages](https://v2.tauri.app/start/prerequisites/).

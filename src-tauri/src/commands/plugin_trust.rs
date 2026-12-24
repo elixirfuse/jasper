@@ -185,15 +185,21 @@ fn permissions_changed_item(manifest: &PluginManifest) -> PermissionItem {
 
 /// Whether a saved program permission (`ResolvedProgram::grant_key`) is for a
 /// shell or interpreter. The key can end in ` (started as zsh)` or
-/// ` (full access)`.
+/// ` (full access)`. Only those endings are cut off: a folder can hold ` (`
+/// too (`C:\Program Files (x86)`).
 fn grants_full_access(grant: &str) -> bool {
-    let (path, how) = grant.rsplit_once(" (").unwrap_or((grant, ""));
-    how == "full access)"
-        || permissions::is_shell_or_agent(path)
-        || how
-            .strip_prefix("started as ")
-            .and_then(|name| name.strip_suffix(')'))
-            .is_some_and(permissions::is_shell_or_agent)
+    if grant.ends_with(" (full access)") {
+        return true;
+    }
+    let started_as = grant
+        .strip_suffix(')')
+        .and_then(|g| g.rsplit_once(" (started as "));
+    match started_as {
+        Some((path, name)) => {
+            permissions::is_shell_or_agent(path) || permissions::is_shell_or_agent(name)
+        }
+        None => permissions::is_shell_or_agent(grant),
+    }
 }
 
 fn build_prompt_payload(

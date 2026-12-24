@@ -451,6 +451,8 @@ fn a_kept_shell_permission_counts_as_full_access() {
         "/usr/bin/python3.13",
         "/opt/tool (full access)",
         "/usr/bin/busybox (started as sh)",
+        r"C:\Program Files (x86)\Git\bin\bash.exe",
+        r"C:\Program Files (x86)\Tool\run.exe (started as bash.exe)",
     ] {
         assert!(grants_full_access(grant), "{grant}");
     }
@@ -458,6 +460,7 @@ fn a_kept_shell_permission_counts_as_full_access() {
         "/opt/homebrew/bin/git",
         "/home/u/.cargo/bin/rustup (started as cargo)",
         "/Applications/Tool (beta)/bin/git",
+        r"C:\Program Files (x86)\Git\bin\git.exe",
     ] {
         assert!(!grants_full_access(grant), "{grant}");
     }
